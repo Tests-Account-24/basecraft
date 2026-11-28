@@ -120,6 +120,12 @@ impl App {
                 self.save_to(ctx, true, target, *kind == 3);
                 Some(Answer::Continue)
             }
+            // An XML source: the XML and XSL options dialog (the step's
+            // stored XML path and style sheet are not decoded).
+            UiRequest::Import { source: 4, .. } if !cfg!(target_arch = "wasm32") => {
+                self.open_xml_import();
+                Some(Answer::Continue)
+            }
             UiRequest::Import { .. } => {
                 self.pick_import_file(ctx);
                 Some(Answer::Continue)

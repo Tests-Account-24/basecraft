@@ -10,6 +10,7 @@ mod find;
 pub mod format;
 mod host;
 pub mod import;
+pub mod odbc;
 pub mod replace;
 pub mod summary;
 mod xlsx;

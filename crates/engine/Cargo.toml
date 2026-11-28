@@ -16,5 +16,17 @@ roxmltree = "0.21.2"
 # Folder import thumbnails; already in the tree through eframe and print.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 
+# Import Records › XML with an XSL style sheet: xrust, a pure-Rust XPath /
+# XSLT processor (Apache-2.0). Not in the web build: its stacker / psm
+# dependency compiles C and assembly, which needs a wasm C toolchain.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+xrust = "2.4.1"
+# Import Records › ODBC Data Source (the `odbc` feature): links the system
+# driver manager (odbc32 on Windows, unixODBC elsewhere). MIT.
+odbc-api = { version = "30.1.0", default-features = false, features = ["odbc_version_3_80"], optional = true }
+
+[features]
+odbc = ["dep:odbc-api"]
+
 [lints]
 workspace = true

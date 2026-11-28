@@ -28,6 +28,10 @@ exceptions = [
     # A build dependency of wry's Linux (WebKitGTK) bindings, in the graph
     # cargo-deny checks: Apache 2.0 with LLVM's permissive linking exception.
     { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+    # Dependencies of xrust (XSLT for Import Records › XML): the BSD Zero
+    # Clause licence, more permissive than MIT.
+    { allow = ["0BSD"], crate = "pkg-version" },
+    { allow = ["0BSD"], crate = "pkg-version-impl" },
 ]
 
 [bans]

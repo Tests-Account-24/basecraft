@@ -83,6 +83,20 @@ updated as milestones move; details live in [PROGRESS.md](PROGRESS.md).
 | M7 Write `.fmp12` | 10 | 95 % |
 | M8 Import/export, print, security… | 12 | 91 % |
 
+## ODBC import
+
+File › Import Records › ODBC Data Source… reads the rows of an SQL query from a
+data source name (DSN) of the system's ODBC driver manager. Windows builds always
+have it (odbc32 ships with Windows). Linux and macOS builds leave it out by
+default, so they keep running without the driver manager; to have it, install
+unixODBC and build with the `odbc` feature:
+
+```sh
+sudo apt install unixodbc-dev               # Debian, Ubuntu (to run only: libodbc2)
+brew install unixodbc                       # macOS
+cargo build --release -p basecraft --features odbc
+```
+
 ## Known limitations
 
 - **Encrypted files** (encryption at rest) open with their encryption password (the

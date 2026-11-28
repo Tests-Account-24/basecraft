@@ -429,6 +429,8 @@ pub enum UiRequest {
     },
     Import {
         dialog: bool,
+        /// The stored source (bytes 22–23): 1 a file, 2 a folder, 4 XML.
+        source: u16,
     },
     Export {
         dialog: bool,

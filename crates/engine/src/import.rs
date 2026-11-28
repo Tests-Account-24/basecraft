@@ -385,11 +385,63 @@ pub struct Options {
     pub split_repetitions: bool,
     /// A folder import: container fields get the files the cells name.
     pub container_files: Option<Files>,
+    /// XML source: the XSL style sheet applied before reading (its text).
+    pub stylesheet: Option<String>,
 }
 
 /// Parses a source file with `opts`' format, character set and delimiter.
+/// An XML source with a style sheet is transformed first.
 pub fn read_source(opts: &Options, bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
+    if let (Format::Xml, Some(xsl)) = (opts.format, &opts.stylesheet) {
+        return xml_rows(&xslt(&charset::decode(bytes, opts.charset), xsl)?);
+    }
     read_rows_in(opts.format, bytes, opts.charset, opts.delimiter)
+}
+
+/// XSL style sheets are not applied in the web build.
+#[cfg(target_arch = "wasm32")]
+pub fn xslt(_xml: &str, _xsl: &str) -> Result<String, String> {
+    Err("XSL style sheets are not available in the browser".into())
+}
+
+/// Applies an XSL style sheet to an XML document (Import Records › XML
+/// Data Source, "Specify XSL style sheet"); the result must be
+/// FMPXMLRESULT to be imported. `xsl:include` and `xsl:import` are not
+/// resolved.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn xslt(xml: &str, xsl: &str) -> Result<String, String> {
+    use xrust::item::{Item, Node, SequenceTrait};
+    use xrust::parser::ParseError;
+    use xrust::transform::context::StaticContextBuilder;
+    use xrust::trees::smite::RNode;
+    use xrust::xdmerror::{Error, ErrorKind};
+    fn doc(s: &str) -> Result<RNode, Error> {
+        let d = RNode::new_document();
+        // Only the document's own namespace declarations.
+        let undeclared = |_: &_| {
+            Err(ParseError::MissingNameSpace {
+                prefix: None,
+                nsuri: None,
+                message: None,
+            })
+        };
+        xrust::parser::xml::parse(d.clone(), s, Some(undeclared))?;
+        Ok(d)
+    }
+    let e = |e: Error| e.to_string();
+    let src = doc(xml).map_err(e)?;
+    let mut ctx = xrust::xslt::from_document(doc(xsl).map_err(e)?, None, doc, |_| {
+        Err(Error::new(ErrorKind::NotImplemented, "not supported"))
+    })
+    .map_err(e)?;
+    ctx.context(vec![Item::Node(src)], 0);
+    ctx.result_document(RNode::new_document());
+    let mut sc = StaticContextBuilder::new()
+        .message(|_| Ok(()))
+        .external(|_| Err(Error::new(ErrorKind::NotImplemented, "not supported")))
+        .parser(|_| Err(Error::new(ErrorKind::NotImplemented, "not supported")))
+        .build();
+    Ok(ctx.evaluate(&mut sc).map_err(e)?.to_xml())
 }
 
 /// A validation failure on one source row.
@@ -1017,5 +1069,54 @@ mod tests {
         assert!(import(&mut db, T, &[], rows.clone(), &o).is_err());
         o.mapping = Mapping::ByOrder(vec!["Nope".into()]);
         assert!(import(&mut db, T, &[], rows, &o).is_err());
+    }
+
+    /// An XML source of another grammar, turned into FMPXMLRESULT by a
+    /// style sheet (for-each, value-of on attributes and children).
+    #[test]
+    fn xml_with_style_sheet() {
+        let xml = r#"<?xml version="1.0"?>
+<people>
+  <person city="Paris"><name>Ann</name></person>
+  <person city="Lyon"><name>Bob</name></person>
+</people>"#;
+        let xsl = r#"<?xml version="1.0"?>
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult">
+      <METADATA>
+        <FIELD NAME="Name"/>
+        <FIELD NAME="City"/>
+      </METADATA>
+      <RESULTSET>
+        <xsl:for-each select="people/person">
+          <ROW>
+            <COL><DATA><xsl:value-of select="name"/></DATA></COL>
+            <COL><DATA><xsl:value-of select="@city"/></DATA></COL>
+          </ROW>
+        </xsl:for-each>
+      </RESULTSET>
+    </FMPXMLRESULT>
+  </xsl:template>
+</xsl:stylesheet>"#;
+        let mut o = opts(Format::Xml, Mode::Add);
+        o.stylesheet = Some(xsl.into());
+        assert_eq!(
+            read_source(&o, xml.as_bytes()).unwrap(),
+            vec![
+                vec!["Name", "City"],
+                vec!["Ann", "Paris"],
+                vec!["Bob", "Lyon"]
+            ]
+        );
+        let mut db = sample();
+        let rows = read_source(&o, xml.as_bytes()).unwrap();
+        let rep = import(&mut db, T, &[], rows, &o).unwrap();
+        assert_eq!(rep.added.len(), 2);
+        // Not a style sheet, or not FMPXMLRESULT once transformed.
+        o.stylesheet = Some("<x/>".into());
+        assert!(read_source(&o, xml.as_bytes()).is_err());
+        o.stylesheet = Some(xsl.replace("FMPXMLRESULT", "OTHER"));
+        assert!(read_source(&o, xml.as_bytes()).is_err());
     }
 }
