@@ -152,9 +152,15 @@ Open Storage) and writes the copy with `fmp12::ear` (AES-256, as FMDeveloperTool
 done in Tools › Developer Utilities); BaseCraft has no Developer Utilities, so the File menu
 holds it. FileMaker Server 26's FMDeveloperTool opens a copy written this way with its
 password (`FMS_EAR=… tools/oracle/fms_check.sh`: consistency check without problems, Save as
-XML) and refuses a wrong one ("Encryption key not correct"). Not done: carrying containers over as FileMaker does (re-keying secure storage of a
-plain file, moving open storage into secure storage): the copy is refused when that would be
-needed (secure storage in a plain file; open storage without Keep Open Storage).
+XML) and refuses a wrong one ("Encryption key not correct"). Containers kept outside are
+carried over as FMDeveloperTool does (FORMAT.md §13, "Encrypted copies"): secure storage gets
+new AES-256 keys and moves to its new folder, open storage (and its fields) moves into secure
+storage unless Keep Open Storage (with it, open files stay in their folder, where
+FMDeveloperTool stores every container of the field anew in the folder its folder calculation
+gives, which BaseCraft does not evaluate), and the copy's `Files/` folder is written next to it; Save a
+Copy Without Encryption does the reverse for secure storage. A container whose file cannot be
+read refuses the copy ("Container file not found"), where FMDeveloperTool writes the copy and
+reports error 853. The copy's base directory keeps the original's path (`Files/<name>/`).
 **AES-128** is not done: header byte 48 (cipher) is `2` = AES-256 in every file seen;
 FileMaker's code names a value `1` = AES-128, but no FileMaker tool writes it (FMDeveloperTool
 `--enableEncryption` has no cipher option, Claris' help names no key size) and the AES-128

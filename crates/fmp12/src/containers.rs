@@ -54,6 +54,50 @@ pub fn secure_files(dir: &std::path::Path) -> BTreeMap<[u8; 16], std::path::Path
     out
 }
 
+/// The external storage of `file` (base directory `base`) as text, one
+/// line per container kept outside: table, store id, name, `REMO` flags,
+/// the path of its file under `base` (as found: secure files by their MD5)
+/// and the MD5 of its content, decrypted (`missing` when not found). Keys
+/// are left out: they are random. Compares FMDeveloperTool's encrypted
+/// copies with BaseCraft's (`examples/storedump.rs`, tests).
+pub fn describe_external(file: &File, base: &std::path::Path) -> Result<Vec<String>, Error> {
+    let secure = secure_files(&base.join("Secure"));
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mut out = Vec::new();
+    for t in crate::schema::tables(file)? {
+        for f in t.fields.values() {
+            if let Some(st) = f.external_storage() {
+                out.push(format!("{} field {} {st:?}", t.id, f.name));
+            }
+        }
+        for (id, s) in read(file, t.id)? {
+            let Some(x) = s.external() else { continue };
+            let flags = s.streams.get(b"REMO").and_then(|r| r.first()).copied();
+            let (path, data) = match x.path() {
+                Some(p) => (Some(base.join(&p)), std::fs::read(base.join(&p)).ok()),
+                None => {
+                    let p = secure.get(&x.md5).cloned();
+                    let d = p.as_ref().and_then(|p| std::fs::read(p).ok());
+                    (p, d.and_then(|b| s.decrypt_secure(&b)))
+                }
+            };
+            let rel = path
+                .as_ref()
+                .and_then(|p| p.strip_prefix(base).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"));
+            out.push(format!(
+                "{} {id} {} flags={} {} {}",
+                t.id,
+                s.name,
+                flags.unwrap_or(0),
+                rel.as_deref().unwrap_or("missing"),
+                data.map_or("missing".into(), |d| hex(&md5::Md5::digest(&d)))
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// How a container field stores its data outside the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
@@ -215,22 +259,32 @@ impl Stored {
         at_rest: bool,
         data: Vec<u8>,
     ) -> Option<Stored> {
-        let mut s = Stored::new_open(name, "", "", data);
+        Stored::new_open(name, "", "", data).into_secure(table, fewer_folders, at_rest)
+    }
+
+    /// This container (its file read: [`Stored::external_data`]) moved
+    /// into secure storage with a fresh key: what FileMaker Server 26's
+    /// FMDeveloperTool `--enableEncryption` does to open storage and to
+    /// secure storage of a plain file (`REMO` flag 1 → 2), and
+    /// `--removeEncryption` to secure storage (2 → 1). The other streams
+    /// stay; the file then lies at a new [`Stored::secure_path`].
+    pub fn into_secure(mut self, table: u32, fewer_folders: bool, at_rest: bool) -> Option<Stored> {
+        let size = self.external_data.as_ref()?.len() as u64;
         // 10 (fewer folders, encryption at rest) seen in --enableEncryption output.
         let flags = if at_rest { 2 } else { 1 } | if fewer_folders { 8 } else { 0 };
         let mut remo = vec![0; 8];
         remo[0] = flags;
-        s.streams.insert(*b"REMO", remo);
+        self.streams.insert(*b"REMO", remo);
         let mut key = vec![0; 32];
         crate::ear::random(&mut key).ok()?;
-        s.streams.insert(*b"ENCR", key);
-        let encrypted = s.encrypt_secure()?;
-        let tag = s.tag()?;
-        let d = s.streams.get_mut(&tag)?;
-        d.truncate(8);
+        self.streams.insert(*b"ENCR", key);
+        let encrypted = self.encrypt_secure()?;
+        let tag = self.tag()?;
+        let mut d = size.to_le_bytes().to_vec();
         d.extend(md5::Md5::digest(&encrypted));
         d.extend(format!("_{table}\0").as_bytes());
-        Some(s)
+        self.streams.insert(tag, d);
+        Some(self)
     }
 
     /// The file of a secure-storage container as it lies on disk: its
@@ -555,7 +609,8 @@ const INLINE_MAX: usize = 1000;
 /// refer to: containers of `stores` (table id → store id → container) that
 /// the file lacks are added, the use counts (key 18) are recounted from
 /// the record values, and containers no record uses any more are removed.
-/// Containers already in the file keep their bytes.
+/// Containers already in the file keep their bytes, unless `stores` gives
+/// other streams for them (a re-keyed copy).
 pub fn save_containers(
     file: &File,
     stores: &BTreeMap<u32, BTreeMap<u32, Stored>>,
@@ -578,11 +633,26 @@ pub fn save_containers(
                 }
             }
         }
+        // Containers whose streams changed (re-keyed for an encrypted
+        // copy, [`Stored::into_secure`]) are written anew under their id.
+        let replaced: std::collections::BTreeSet<u32> = given
+            .iter()
+            .filter(|(id, s)| old.get(id).is_some_and(|o| o.streams != s.streams))
+            .map(|(id, _)| *id)
+            .collect();
         let live: BTreeMap<u32, &Stored> = uses
             .keys()
-            .filter_map(|id| Some((*id, old.get(id).or_else(|| given.get(id))?)))
+            .filter_map(|id| {
+                let s = if replaced.contains(id) {
+                    given.get(id)
+                } else {
+                    old.get(id).or_else(|| given.get(id))
+                };
+                Some((*id, s?))
+            })
             .collect();
-        let same = live.len() == old.len()
+        let same = replaced.is_empty()
+            && live.len() == old.len()
             && live
                 .iter()
                 .all(|(id, _)| old.get(id).is_some_and(|o| o.uses == uses[id]));
@@ -622,7 +692,11 @@ pub fn save_containers(
                 Some(1) => !matches!(e.path.get(3).and_then(|x| path_int(x)), Some(7 | 8)),
                 // A container: kept while used, its use count rewritten.
                 Some(5) => match id_of(e) {
-                    Some(id) if old.contains_key(&id) && live.contains_key(&id) => {
+                    Some(id)
+                        if old.contains_key(&id)
+                            && live.contains_key(&id)
+                            && !replaced.contains(&id) =>
+                    {
                         !(e.path.len() == 4 && key == Some(18))
                     }
                     Some(_) => false,
@@ -655,12 +729,18 @@ pub fn save_containers(
         for (id, s) in &live {
             add(at(&[1, 7]), empty_item(&path_elem(*id)));
             let mut hp = at(&[1, 8]);
-            hp.push(s.hash().to_vec());
+            // Key 4 of a file stored outside needs its content, which the
+            // store read from the file lacks.
+            let h = given
+                .get(id)
+                .filter(|g| g.external_data.is_some())
+                .unwrap_or(s);
+            hp.push(h.hash().to_vec());
             add(hp.clone(), vec![0x80]);
             add(hp, empty_item(&path_elem(*id)));
             let node = at(&[5, *id]);
             add(node.clone(), kv_raw(&[18], &uses[id].to_be_bytes()));
-            if old.contains_key(id) {
+            if old.contains_key(id) && !replaced.contains(id) {
                 continue;
             }
             for e in item_entries(&node, *id, s) {
@@ -818,6 +898,41 @@ pub fn save_layout_pictures(
     }
     write::sort(&mut entries);
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+}
+
+/// `file` with its container fields of external storage `from` set to
+/// `to` (field options byte 10 bit `0x20`: open storage):
+/// FMDeveloperTool `--enableEncryption` turns open storage into secure
+/// storage unless Keep Open Storage.
+pub fn set_field_storage(file: &File, from: Storage, to: Storage) -> Result<Vec<u8>, Error> {
+    use crate::save::{entry_kv, kv_raw, path_elem};
+    let mut fields = Vec::new();
+    for t in crate::schema::tables(file)? {
+        for (id, f) in &t.fields {
+            if f.external_storage() == Some(from) {
+                fields.push(vec![path_elem(t.id), vec![3], vec![5], path_elem(*id)]);
+            }
+        }
+    }
+    if fields.is_empty() {
+        return Ok(file.bytes().to_vec());
+    }
+    let mut entries = crate::write::entries(file)?;
+    for e in entries.iter_mut().filter(|e| fields.contains(&e.path)) {
+        if let Some((2, mut o)) = entry_kv(e)
+            && o.len() > 10
+        {
+            o[10] = o[10] & !0x20 | if to == Storage::Open { 0x20 } else { 0 };
+            if let Storage::Secure { fewer_folders } = to {
+                o[8] = o[8] & !0x04 | if fewer_folders { 0x04 } else { 0 };
+            }
+            e.item = kv_raw(&[2], &o);
+        }
+    }
+    Ok(crate::write::build(
+        &file.bytes()[..crate::SECTOR],
+        &entries,
+    ))
 }
 
 /// Item of key `key` with an empty value: `00 k`, `08 k k`, `10 k k k`.

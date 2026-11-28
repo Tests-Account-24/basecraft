@@ -117,7 +117,7 @@ impl App {
                 folders,
             } => {
                 let target = self.stored_target(path.as_deref(), *folders);
-                self.save_to(ctx, true, target, *kind == 3);
+                self.save_to(ctx, true, target, *kind == 3, true);
                 Some(Answer::Continue)
             }
             // An XML source: the XML and XSL options dialog (the step's

@@ -509,6 +509,49 @@ impl Database {
         Ok(out)
     }
 
+    /// Carries the containers kept outside over to a copy with
+    /// (`at_rest`) or without encryption at rest, as FileMaker Server 26's
+    /// FMDeveloperTool `--enableEncryption` / `--removeEncryption` do
+    /// (FORMAT.md §13): secure storage gets new keys (`REMO` flag 1 ↔ 2)
+    /// and with encryption at rest open storage moves into secure storage
+    /// unless `keep_open` (Keep Open Storage). The files must have been
+    /// read ([`Self::read_external_containers`]); `Err` names one that
+    /// was not. `Ok(true)` when a container changed.
+    pub fn rekey_external_containers(
+        &mut self,
+        at_rest: bool,
+        keep_open: bool,
+    ) -> Result<bool, String> {
+        use fmp12::containers::Storage;
+        self.encrypted_at_rest = at_rest;
+        let mut changed = false;
+        for t in self.tables.iter_mut() {
+            for s in t.containers.values_mut() {
+                let Some(x) = s.external() else { continue };
+                let fewer_folders = match x.storage {
+                    Storage::Open if !at_rest || keep_open => continue,
+                    Storage::Open => false,
+                    Storage::Secure { fewer_folders } => {
+                        let flag = s.streams.get(b"REMO").and_then(|r| r.first()).copied();
+                        if flag.is_some_and(|f| (f & 3 == 2) == at_rest) {
+                            continue;
+                        }
+                        fewer_folders
+                    }
+                };
+                if s.external_data.is_none() {
+                    return Err(format!("{}: {}", s.name, x.path().unwrap_or(x.file)));
+                }
+                *s = s
+                    .clone()
+                    .into_secure(t.id, fewer_folders, at_rest)
+                    .ok_or_else(|| s.name.clone())?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
     /// Folder of the first base directory ("[database location]/…").
     // ponytail: other base directories and absolute ones are not used.
     #[cfg(not(target_arch = "wasm32"))]

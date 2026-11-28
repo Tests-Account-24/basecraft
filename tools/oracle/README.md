@@ -145,6 +145,8 @@ tools/oracle/fms_check.sh file.fmp12                       # consistency check, 
 tools/oracle/fms_check.sh file.fmp12 Admin "" out.xml      # also FileMaker's Save as XML export
 FMS_EAR=test123 tools/oracle/fms_check.sh enc.fmp12         # an encrypted test file (-e)
 cargo run -p fmp12 --example encrypt -- in.fmp12 enc.fmp12 test123 shared-id   # encrypt a test file
+tools/oracle/fms_encrypt.sh file.fmp12 outdir [enable|remove]   # --enableEncryption with the Files/ folder (FMS_EAR, FMS_SHARED, FMS_KEEP_OPEN=1)
+cargo run -p fmp12 --example storedump -- file.fmp12 [password]  # where its external containers lie (compare outputs)
 tools/oracle/fms_batch.sh a.fmp12 b.fmp12 …                # many files over one SSH session: OK/BAD per file
 cargo run -p fmp12 --example fmscorpus -- in.fmp12 outdir p # edited copies (tables, fields, layouts, scripts) to check
 BASECRAFT_FMS_CORPUS=outdir cargo test -p basecraft fms_corpus -- --nocapture  # File › Save's path: globals, Layout Setup, triggers, objects, buttons, containers

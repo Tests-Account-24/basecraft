@@ -248,6 +248,45 @@ pub(crate) fn saved_bytes(
     }
 }
 
+/// The bytes of a Save a Copy as of `d` (`bytes`: the file as saved), and
+/// the records it holds when they differ from `d.db`'s. A clone has the
+/// schema and no records. A copy with or without encryption at rest (the
+/// file's encryption, set for the copy) carries the containers kept
+/// outside over as FMDeveloperTool does (FORMAT.md §13): new keys, and
+/// open storage, its fields included, into secure storage unless Keep
+/// Open Storage.
+fn copy_bytes(
+    d: &Doc,
+    bytes: &[u8],
+    clone: bool,
+    keep_open: bool,
+) -> Result<(Vec<u8>, Option<engine::Database>), String> {
+    use fmp12::containers::{Storage, set_field_storage};
+    let at_rest = d.file.encryption().is_some();
+    let mut db = d.db.clone();
+    if clone {
+        db.tables.iter_mut().for_each(|t| t.records.clear());
+    }
+    let rekeyed = db
+        .rekey_external_containers(at_rest, keep_open)
+        .map_err(|e| format!("{} {e}", security_ui::t("Container file not found:")))?;
+    let mut out = bytes.to_vec();
+    if clone || rekeyed {
+        out = fmp12::File::from_bytes(out)
+            .and_then(|f| db.save(&f))
+            .map_err(|e| e.to_string())?;
+    }
+    if at_rest && !keep_open {
+        let secure = Storage::Secure {
+            fewer_folders: false,
+        };
+        out = fmp12::File::from_bytes(out)
+            .and_then(|f| set_field_storage(&f, Storage::Open, secure))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok((out, (clone || rekeyed).then_some(db)))
+}
+
 impl App {
     fn mode(&self) -> Mode {
         self.mode.unwrap_or(Mode::Browse)
@@ -452,34 +491,38 @@ impl App {
 
     /// Saves the records into a new `.fmp12` image. `as_copy` asks where.
     fn save(&mut self, ctx: &egui::Context, as_copy: bool) {
-        self.save_to(ctx, as_copy, None, false);
+        self.save_to(ctx, as_copy, None, false, true);
     }
 
     /// Save a Copy as with `enc` as the copy's encryption (`None`: plain);
-    /// the open file keeps its own.
+    /// the open file keeps its own. `keep_open`: Keep Open Storage.
     pub(crate) fn save_copy_encrypted(
         &mut self,
         ctx: &egui::Context,
         enc: Option<fmp12::ear::Encryption>,
+        keep_open: bool,
         target: Option<std::path::PathBuf>,
     ) {
         let Some(d) = self.doc.as_mut() else { return };
         let own = d.file.encryption().cloned();
         d.file.set_encryption(enc);
-        self.save_to(ctx, true, target, false);
+        self.save_to(ctx, true, target, false, keep_open);
         if let Some(d) = self.doc.as_mut() {
             d.file.set_encryption(own);
         }
     }
 
     /// [`Self::save`]; a copy goes to `target` when given (Save a Copy as
-    /// with a stored path) and `clone` leaves the records out.
+    /// with a stored path), `clone` leaves the records out, and a copy
+    /// with encryption at rest moves open storage into secure storage
+    /// unless `keep_open` ([`copy_bytes`]).
     pub(crate) fn save_to(
         &mut self,
         ctx: &egui::Context,
         as_copy: bool,
         target: Option<std::path::PathBuf>,
         clone: bool,
+        keep_open: bool,
     ) {
         if self.remote_save() || !self.commit_record() {
             return;
@@ -504,19 +547,20 @@ impl App {
                 return;
             }
         };
-        // A clone (Save a Copy as) has the schema and no records.
-        let copy = if clone {
-            let mut db = d.db.clone();
-            db.tables.iter_mut().for_each(|t| t.records.clear());
-            match fmp12::File::from_bytes(bytes.clone()).and_then(|f| db.save(&f)) {
-                Ok(b) => b,
+        // A clone (Save a Copy as) has the schema and no records. A copy
+        // with or without encryption at rest carries the containers kept
+        // outside over as FMDeveloperTool does (new keys, open storage
+        // into secure storage unless Keep Open Storage).
+        let (copy, copy_db) = if as_copy {
+            match copy_bytes(d, &bytes, clone, keep_open) {
+                Ok(c) => c,
                 Err(e) => {
-                    self.error = Some(e.to_string());
+                    self.error = Some(e);
                     return;
                 }
             }
         } else {
-            bytes.clone()
+            (bytes.clone(), None)
         };
         // An encrypted file is written encrypted again (FORMAT.md §17).
         let disk = d.file.to_disk(copy);
@@ -570,7 +614,10 @@ impl App {
                 return;
             }
             if let Some(dir) = t.parent()
-                && let Err(e) = d.db.write_external_containers(dir)
+                && let Err(e) = copy_db
+                    .as_ref()
+                    .unwrap_or(&d.db)
+                    .write_external_containers(dir)
             {
                 self.error = Some(e.to_string());
                 return;
@@ -582,7 +629,7 @@ impl App {
         // In the browser, saving downloads the file.
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (ctx, as_copy, target);
+            let _ = (ctx, as_copy, target, copy_db);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(h) = rfd::AsyncFileDialog::new()
                     .set_file_name(&file_name)
@@ -1307,7 +1354,7 @@ impl App {
                         .clicked()
                 {
                     ui.close();
-                    self.save_copy_encrypted(&ui.ctx().clone(), None, None);
+                    self.save_copy_encrypted(&ui.ctx().clone(), None, true, None);
                 }
                 // FileMaker's Developer Utilities "Enable Database
                 // Encryption": an encrypted copy (security_ui.rs).

@@ -51,12 +51,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Encryption passwords cannot be recovered." => {
             "Les mots de passe de chiffrement ne peuvent pas être récupérés."
         }
-        "Containers in secure storage cannot be carried over to an encrypted copy yet." => {
-            "Les conteneurs en stockage sécurisé ne peuvent pas encore être repris dans une copie chiffrée."
-        }
-        "Containers in open storage need Keep Open Storage." => {
-            "Les conteneurs en stockage ouvert nécessitent « Conserver le stockage ouvert »."
-        }
+        "Container file not found:" => "Fichier de conteneur introuvable :",
         "Accounts" => "Comptes",
         "Privilege Sets" => "Jeux de privilèges",
         "New" => "Nouveau",
@@ -210,27 +205,9 @@ pub struct State {
     manage: Option<Manage>,
 }
 
-/// Whether the file keeps container data in (open, secure) external
-/// storage.
-fn external_storage(db: &Database) -> (bool, bool) {
-    use fmp12::containers::Storage;
-    let kinds = db
-        .tables
-        .iter()
-        .flat_map(|t| t.containers.values())
-        .filter_map(|s| s.external().map(|x| x.storage));
-    kinds.fold((false, false), |(o, s), k| {
-        (o || k == Storage::Open, s || k != Storage::Open)
-    })
-}
-
 /// The [`fmp12::ear::Encryption`] of the encrypted copy dialog, or why not.
-/// Claris: the shared ID has 1 to 32 characters. `storage`: the file's
-/// external (open, secure) containers, and whether it is encrypted.
-pub(crate) fn encrypt_options(
-    p: &EncryptCopy,
-    ((open, secure), encrypted): ((bool, bool), bool),
-) -> Result<fmp12::ear::Encryption, String> {
+/// Claris: the shared ID has 1 to 32 characters.
+pub(crate) fn encrypt_options(p: &EncryptCopy) -> Result<fmp12::ear::Encryption, String> {
     let n = p.shared_id.chars().count();
     if !(1..=32).contains(&n) {
         return Err(t("The shared ID must have 1 to 32 characters.").into());
@@ -240,18 +217,6 @@ pub(crate) fn encrypt_options(
     }
     if p.password != p.confirm {
         return Err(t("The passwords do not match.").into());
-    }
-    // ponytail: FileMaker re-keys secure containers (REMO flag 1 → 2) and
-    // moves open storage into secure storage; BaseCraft writes them as
-    // they are, so it refuses the cases that would need that.
-    if secure && !encrypted {
-        return Err(t(
-            "Containers in secure storage cannot be carried over to an encrypted copy yet.",
-        )
-        .into());
-    }
-    if open && !p.keep_open {
-        return Err(t("Containers in open storage need Keep Open Storage.").into());
     }
     fmp12::ear::Encryption::new(&p.password, &p.hint, &p.shared_id).map_err(|e| e.to_string())
 }
@@ -431,18 +396,11 @@ impl App {
         if !submit {
             return;
         }
-        let storage = self
-            .doc
-            .as_ref()
-            .map(|d| (external_storage(&d.db), d.file.is_encrypted()))
-            .unwrap_or_default();
-        let Some(p) = self.security.encrypt.as_mut() else {
-            return;
-        };
-        match encrypt_options(p, storage) {
+        match encrypt_options(p) {
             Ok(enc) => {
+                let keep_open = p.keep_open;
                 self.security.encrypt = None;
-                self.save_copy_encrypted(ctx, Some(enc), None);
+                self.save_copy_encrypted(ctx, Some(enc), keep_open, None);
             }
             Err(e) => p.error = Some(e),
         }
