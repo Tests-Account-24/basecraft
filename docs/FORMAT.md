@@ -1872,6 +1872,58 @@ BaseCraft wrote.
   FMDeveloperTool itself sometimes fails to carry one of the three files
   over (error 853 on `--copySelfContained`, a file missing after
   `--removeEncryption`; a different one on each run).
+* **Encrypted copies** (`--enableEncryption`, BaseCraft's File › Save an
+  Encrypted Copy…). Observed with `tools/oracle/fms_encrypt.sh` on a
+  plain file (the `plain/` fixture with its field set to open storage
+  by `containers::set_field_storage`, three FileMaker-made secure files
+  with `REMO` flag 1, two open files `T/Photo/open1.txt`, `blue.png`
+  added by BaseCraft), outputs compared with `examples/storedump.rs`
+  (`containers::describe_external`):
+  * secure storage of a plain file: each entry gets `REMO` flag 2 (+ 8
+    with fewer folders), a new 32-byte `ENCR` used as an AES-256 key, the
+    data stream's MD5 of the new encrypted file, and the file moves to
+    the folder computed from the new key 4 (the flag is in `REMO`, so the
+    id changes): `hello.txt` from `Secure/6C/F3/…/1239_129` to
+    `Secure/D3/6B/FBC82AA2/541F2A94/0E08CDD2/711D_129`, the same folder
+    as in the `ear/` fixture, made months earlier from another file;
+  * open storage without `-keep_open_storage`: the field's options turn
+    to secure storage (byte 10 bit `0x20` cleared; the Save as XML
+    export then says `<Remote type="Secure">`) and its entries become
+    secure ones as above (`_<table>` instead of the file name);
+  * with `-keep_open_storage` the field stays open, and FMDeveloperTool
+    stores *every* container of the field anew as the field says: the
+    three secure entries of this (deliberately inconsistent) field
+    became open files too, and all five landed in the folder of the
+    field's folder calculation, which this hand-made field lacks (no
+    `[39]`): `Files/sec/hello.txt`, not `T/Photo/`.
+  The entries' streams are byte for byte BaseCraft's layout (`REMO`
+  `02` + 7 zeros, `ENCR`, `FNAM`, `SIZE`, the data stream), plus per
+  entry the `[252]` / 31874 (account, XOR-ed: `Admin`) / 31875 keys of
+  other catalog nodes. FMDeveloperTool numbers the entries anew (ids
+  12–16), once gave two entries the same `ENCR`, once named two files
+  `_129_2` / `_129_4` and then did not write them, and leaves an entry it
+  failed to carry over as it was (flag 1, no file): it fails with error
+  853 ("Data missing", error 10, for random records) on most runs,
+  FileMaker's own entries included, so the layout above is the union of
+  several runs (each file always in the same folder).
+  BaseCraft (`Stored::into_secure`, `Database::rekey_external_containers`,
+  `save_containers` writing changed entries anew under their ids,
+  `set_field_storage`) gives the same folders, flags and field options
+  without Keep Open Storage (`ui_tests::
+  encrypted_copy_carries_external_storage` holds FMDeveloperTool's
+  layout). With Keep Open Storage it re-keys secure entries and leaves
+  open files where they are (it does not evaluate folder calculations).
+  The copy's `Files/` folder is written next to it; the open file and
+  its folder do not change. Save a Copy Without Encryption turns flag 2
+  back into 1 with new keys, as `--removeEncryption`.
+  On FileMaker Server 26, `FMS_EAR=test123 fms_check.sh` finds no
+  problem in BaseCraft's copies, and `--copySelfContained -e test123`
+  of the copy without Keep Open Storage transferred all five files on
+  five runs out of six (the sixth did not finish), and the files it
+  embedded have the original MD5s: FMDeveloperTool found and decrypted
+  every re-keyed file, the three re-keyed from flag 1 and the two moved
+  from open storage. `--removeEncryption` of the same copy
+  failed on some files on every run (error 853, as on its own files).
 * **Thumbnails**: Manage › Containers › Thumbnails says FileMaker makes
   them for large pictures of *hosted* files. With "permanent" chosen and
   an 800 × 600 picture shown in a smaller field, a local file got no

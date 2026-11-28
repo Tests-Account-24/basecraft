@@ -1669,12 +1669,12 @@ fn encrypted_copy() {
     let opts = {
         let p = h.state_mut().security.encrypt.as_mut().unwrap();
         p.confirm = "test123".into();
-        security_ui::encrypt_options(p, ((false, false), false)).unwrap()
+        security_ui::encrypt_options(p).unwrap()
     };
     let out = std::env::temp_dir().join("basecraft_ui_encrypted_copy.fmp12");
     let ctx = h.ctx.clone();
     h.state_mut()
-        .save_copy_encrypted(&ctx, Some(opts), Some(out.clone()));
+        .save_copy_encrypted(&ctx, Some(opts), false, Some(out.clone()));
     let app = h.state();
     assert!(app.error.is_none(), "{:?}", app.error);
     let d = app.doc.as_ref().unwrap();
@@ -1698,21 +1698,19 @@ fn encrypted_copy() {
     };
     assert!(d.db.tables.iter().any(|t| !t.records.is_empty()));
     assert_eq!(records(&db), records(&d.db));
-    // Options FileMaker would carry over differently are refused.
+    // A shared ID over 32 characters is refused.
     let p = security_ui::EncryptCopy {
         shared_id: "x".repeat(33),
         ..Default::default()
     };
-    assert!(security_ui::encrypt_options(&p, Default::default()).is_err());
+    assert!(security_ui::encrypt_options(&p).is_err());
     let p = security_ui::EncryptCopy {
         shared_id: "s".into(),
         password: "p".into(),
         confirm: "p".into(),
         ..Default::default()
     };
-    assert!(security_ui::encrypt_options(&p, ((true, false), false)).is_err());
-    assert!(security_ui::encrypt_options(&p, ((false, true), false)).is_err());
-    assert!(security_ui::encrypt_options(&p, ((false, true), true)).is_ok());
+    assert!(security_ui::encrypt_options(&p).is_ok());
     // The copy, shown: Get ( EncryptionState ) is 1 and its shared ID.
     let mut app = App::default();
     app.open_file("copy".into(), back);
@@ -1722,4 +1720,161 @@ fn encrypted_copy() {
         calc::functions::builtin_get("EncryptionState").map(|v| v.to_text()),
         Some("1\rsid42".into())
     );
+}
+
+/// The containers of a file kept outside (base directory `Files/sec/`), as
+/// `fmp12::containers::describe_external` gives them, store ids left out
+/// (FMDeveloperTool numbers them anew), sorted.
+fn external_layout(path: &std::path::Path, pw: &str) -> Vec<String> {
+    let f = fmp12::File::open_encrypted(path, pw).unwrap();
+    let base = path.parent().unwrap().join("Files/sec");
+    let mut v: Vec<String> = fmp12::containers::describe_external(&f, &base)
+        .unwrap()
+        .into_iter()
+        .map(|l| {
+            let mut w: Vec<&str> = l.split(' ').collect();
+            if w[1] != "field" {
+                w.remove(1);
+            }
+            w.join(" ")
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// What FMDeveloperTool `--enableEncryption` wrote for the file of
+/// [`encrypted_copy_carries_external_storage`] (`tools/oracle/
+/// fms_encrypt.sh`, test password test123): `describe_external` of its
+/// output, store ids left out.
+const FMS_ENCRYPTED: &[&str] = &[
+    "129 blue.png flags=2 Secure/BD/36/000B529A/68B27429/D61E0AAB/1278_129 ccc6e65c705d32e805d9e72919ba29db",
+    "129 field Photo Secure { fewer_folders: false }",
+    "129 hello.txt flags=2 Secure/D3/6B/FBC82AA2/541F2A94/0E08CDD2/711D_129 c34789f5e91b9a04daf1214cbf6e59b0",
+    "129 open1.txt flags=2 Secure/25/2A/B4DECA5E/E2840790/AE510534/A183_129 967acfdde67364e2530938c048a55699",
+    "129 rand.bin flags=2 Secure/4A/99/52C71297/B44A9B96/4A641C4A/7ACA_129 87daa51868fc838745ddada9d6ed6201",
+    "129 red.png flags=2 Secure/F9/48/A1304ED7/6CBE0618/4639685D/F578_129 9a866eecd60b4fb878738e16d4053441",
+];
+/// BaseCraft's copy with Keep Open Storage: open files stay where they
+/// are, secure ones are re-keyed. (FMDeveloperTool `-keep_open_storage`
+/// instead stores every container of this field anew as its options say,
+/// open, in the folder of the field's folder calculation, which this
+/// hand-made field lacks: all five files at `Files/sec/<name>`; FORMAT.md
+/// §13.)
+const KEEP_OPEN: &[&str] = &[
+    "129 blue.png flags=0 T/Photo/blue.png ccc6e65c705d32e805d9e72919ba29db",
+    "129 field Photo Open",
+    "129 hello.txt flags=2 Secure/D3/6B/FBC82AA2/541F2A94/0E08CDD2/711D_129 c34789f5e91b9a04daf1214cbf6e59b0",
+    "129 open1.txt flags=0 T/Photo/open1.txt 967acfdde67364e2530938c048a55699",
+    "129 rand.bin flags=2 Secure/4A/99/52C71297/B44A9B96/4A641C4A/7ACA_129 87daa51868fc838745ddada9d6ed6201",
+    "129 red.png flags=2 Secure/F9/48/A1304ED7/6CBE0618/4639685D/F578_129 9a866eecd60b4fb878738e16d4053441",
+];
+
+/// File › Save an Encrypted Copy… of a plain file whose container field
+/// keeps open storage and older secure storage (flag 1, made by
+/// FileMaker): the copy's files lie where FileMaker Server 26's
+/// FMDeveloperTool `--enableEncryption` puts them for the same file, with
+/// and without Keep Open Storage, and read back.
+#[test]
+fn encrypted_copy_carries_external_storage() {
+    use fmp12::containers::{Storage, set_field_storage};
+    let fix = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fmp12/tests/fixtures/secure/plain/"
+    );
+    // BASECRAFT_EAR_COPY_OUT: a folder to keep the files in (to check them
+    // with tools/oracle/fms_check.sh).
+    let keep = std::env::var_os("BASECRAFT_EAR_COPY_OUT");
+    let root = keep.clone().map_or_else(
+        || std::env::temp_dir().join(format!("basecraft-ear-ext-{}", std::process::id())),
+        std::path::PathBuf::from,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let src = root.join("src");
+    // The fixture's three secure files, its field set to open storage.
+    let mut todo = vec![(
+        std::path::PathBuf::from(format!("{fix}Files")),
+        src.join("Files"),
+    )];
+    while let Some((a, b)) = todo.pop() {
+        std::fs::create_dir_all(&b).unwrap();
+        for e in std::fs::read_dir(&a).unwrap().flatten() {
+            if e.path().is_dir() {
+                todo.push((e.path(), b.join(e.file_name())));
+            } else {
+                std::fs::copy(e.path(), b.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let plain = fmp12::File::open(format!("{fix}sec.fmp12")).unwrap();
+    let secure = Storage::Secure {
+        fewer_folders: false,
+    };
+    let file =
+        fmp12::File::from_bytes(set_field_storage(&plain, secure, Storage::Open).unwrap()).unwrap();
+    let mut db = engine::Database::load(&file).unwrap();
+    db.read_external_containers(&src);
+    let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+    // A 5 × 2 blue PNG.
+    let blue = "89504e470d0a1a0a0000000d49484452000000050000000208020000001f08810a0000000f49444154789c636060f88f8a50f900958a09f70e5345310000000049454e44ae426082";
+    let blue: Vec<u8> = (0..blue.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&blue[i..i + 2], 16).unwrap())
+        .collect();
+    for (name, data) in [
+        ("open1.txt", b"Open storage text one.\n".to_vec()),
+        ("blue.png", blue),
+    ] {
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, photo, 1, name, data);
+    }
+    let path = src.join("sec.fmp12");
+    std::fs::write(&path, db.save(&file).unwrap()).unwrap();
+    db.write_external_containers(&src).unwrap();
+    let before = external_layout(&path, "");
+    assert_eq!(before.len(), 6, "{before:?}");
+    for (keep_open, want) in [(false, FMS_ENCRYPTED), (true, KEEP_OPEN)] {
+        let mut app = App::default();
+        app.open_path(&path);
+        assert!(app.doc.is_some(), "{:?}", app.error);
+        let out = root.join(format!("out{keep_open}"));
+        std::fs::create_dir_all(&out).unwrap();
+        let target = out.join("sec.fmp12");
+        let enc = fmp12::ear::Encryption::new("test123", "", "basecraft").unwrap();
+        let ctx = egui::Context::default();
+        app.save_copy_encrypted(&ctx, Some(enc), keep_open, Some(target.clone()));
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(
+            external_layout(&target, "test123"),
+            want,
+            "keep open: {keep_open}"
+        );
+        // The open file and its folder stay as they were.
+        assert!(!app.doc.as_ref().unwrap().file.is_encrypted());
+        assert_eq!(external_layout(&path, ""), before);
+        // BaseCraft reads its own copy's containers back.
+        let f = fmp12::File::open_encrypted(&target, "test123").unwrap();
+        let mut back = engine::Database::load(&f).unwrap();
+        back.read_external_containers(&out);
+        let t = &back.tables[0];
+        assert_eq!(t.containers.len(), 5);
+        assert!(t.containers.values().all(|s| s.external_data.is_some()));
+        // Without encryption again, as --removeEncryption: secure storage
+        // gets new keys (flag 2 → 1) and lies where it did at first.
+        assert_eq!(back.rekey_external_containers(false, true), Ok(true));
+        let plain = out.join("plain");
+        let bytes = back.save(&f).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("sec.fmp12"), bytes).unwrap();
+        back.write_external_containers(&plain).unwrap();
+        let again = external_layout(&plain.join("sec.fmp12"), "");
+        if !keep_open {
+            assert!(again.iter().all(|l| !l.contains("flags=2")), "{again:?}");
+        } else {
+            assert_eq!(again, before);
+        }
+    }
+    if keep.is_none() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
