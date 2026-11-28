@@ -1,5 +1,5 @@
 //! Import Records from comma-separated text, tab-separated text, custom-
-//! separated text, Merge, Excel `.xlsx`, FMPXMLRESULT XML, dBASE DBF,
+//! separated text, Merge, Excel `.xlsx`, FMPXMLRESULT and FMPDSORESULT XML, dBASE DBF,
 //! another FileMaker file or a folder of files: map source columns to fields
 //! by name or by order, then add records, update matching records, or
 //! replace the found set's data.
@@ -59,20 +59,64 @@ pub fn read_rows_in(
 
 /// Rows of an FMPXMLRESULT document: the `METADATA` field names, then one
 /// row per `ROW`, a `COL`'s `DATA` elements joined with the group separator.
+/// FMPDSORESULT documents are read too (field names from the elements).
 // ponytail: dates and times are taken as written; the DATABASE element's
 // DATEFORMAT / TIMEFORMAT are not used to convert them.
 fn xml_rows(s: &str) -> Result<Vec<Vec<String>>, String> {
     let doc = roxmltree::Document::parse(s).map_err(|e| e.to_string())?;
     let root = doc.root_element();
-    if root.tag_name().name() != "FMPXMLRESULT" {
-        return Err("only the FMPXMLRESULT grammar can be imported".into());
-    }
     fn child<'a, 'i>(
         n: roxmltree::Node<'a, 'i>,
         name: &'static str,
     ) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
         n.children()
             .filter(move |c| c.is_element() && c.tag_name().name() == name)
+    }
+    // A value's DATA elements (repetitions), joined with the group
+    // separator; an empty COL's single DATA gives no trailing separators.
+    let data = |n: roxmltree::Node| {
+        let data: Vec<&str> = child(n, "DATA").map(|d| d.text().unwrap_or("")).collect();
+        let mut v = data.join(&GROUP_SEPARATOR.to_string());
+        v.truncate(v.trim_end_matches(GROUP_SEPARATOR).len());
+        v
+    };
+    match root.tag_name().name() {
+        "FMPXMLRESULT" => {}
+        // FMPDSORESULT (Claris's other export grammar): one element per
+        // field in each ROW, named after the field (spaces as `_`); the
+        // first row lists the names in order of first appearance.
+        "FMPDSORESULT" => {
+            let records: Vec<_> = child(root, "ROW").collect();
+            let mut names: Vec<&str> = Vec::new();
+            for f in records.iter().flat_map(|r| r.children()) {
+                let n = f.tag_name().name();
+                if f.is_element() && !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            if names.is_empty() {
+                return Err("FMPDSORESULT without fields".into());
+            }
+            let mut rows = vec![names.iter().map(|n| n.to_string()).collect::<Vec<_>>()];
+            for r in records {
+                rows.push(
+                    names
+                        .iter()
+                        .map(|n| {
+                            r.children()
+                                .find(|c| c.is_element() && c.tag_name().name() == *n)
+                                .map(|f| match child(f, "DATA").next() {
+                                    Some(_) => data(f),
+                                    None => f.text().unwrap_or("").to_string(),
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                );
+            }
+            return Ok(rows);
+        }
+        _ => return Err("only the FMPXMLRESULT and FMPDSORESULT grammars can be imported".into()),
     }
     let mut rows = Vec::new();
     let names: Vec<String> = child(root, "METADATA")
@@ -84,19 +128,7 @@ fn xml_rows(s: &str) -> Result<Vec<Vec<String>>, String> {
     }
     rows.push(names);
     for row in child(root, "RESULTSET").flat_map(|r| child(r, "ROW")) {
-        rows.push(
-            child(row, "COL")
-                .map(|col| {
-                    let data: Vec<String> = child(col, "DATA")
-                        .map(|d| d.text().unwrap_or("").to_string())
-                        .collect();
-                    let mut v = data.join(&GROUP_SEPARATOR.to_string());
-                    // An empty COL's single DATA: no trailing separators.
-                    v.truncate(v.trim_end_matches(GROUP_SEPARATOR).len());
-                    v
-                })
-                .collect(),
-        );
+        rows.push(child(row, "COL").map(data).collect());
     }
     Ok(rows)
 }
@@ -1118,5 +1150,45 @@ mod tests {
         assert!(read_source(&o, xml.as_bytes()).is_err());
         o.stylesheet = Some(xsl.replace("FMPXMLRESULT", "OTHER"));
         assert!(read_source(&o, xml.as_bytes()).is_err());
+    }
+
+    /// FMPDSORESULT as Claris documents it: one element per field, a
+    /// repeating field's values in DATA elements, a field missing from a
+    /// row is empty.
+    #[test]
+    fn fmpdsoresult() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<FMPDSORESULT xmlns="http://www.filemaker.com/fmpdsoresult">
+  <ERRORCODE>0</ERRORCODE>
+  <DATABASE>People.fmp12</DATABASE>
+  <LAYOUT></LAYOUT>
+  <ROW MODID="1" RECORDID="1">
+    <Name>Ann</Name>
+    <Phone><DATA>111</DATA><DATA>222</DATA></Phone>
+  </ROW>
+  <ROW MODID="3" RECORDID="2">
+    <Name>Bob</Name>
+    <City>Lyon</City>
+  </ROW>
+</FMPDSORESULT>"#;
+        let rows = read_rows(Format::Xml, xml.as_bytes()).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                vec!["Name", "Phone", "City"],
+                vec!["Ann", "111\u{1d}222", ""],
+                vec!["Bob", "", "Lyon"],
+            ]
+        );
+        let mut db = sample();
+        let o = opts(Format::Xml, Mode::Add);
+        assert_eq!(import(&mut db, T, &[], rows, &o).unwrap().added.len(), 2);
+        assert!(
+            read_rows(
+                Format::Xml,
+                b"<FMPDSORESULT><ERRORCODE>0</ERRORCODE></FMPDSORESULT>"
+            )
+            .is_err()
+        );
     }
 }

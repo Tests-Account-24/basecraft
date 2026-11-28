@@ -10,6 +10,7 @@ pub(super) struct FileHost {
     pub(super) h: TestHost,
     pub(super) disk: Disk,
     pub(super) asked: Vec<String>,
+    pub(super) ui: Vec<UiRequest>,
 }
 
 impl Host for FileHost {
@@ -38,6 +39,13 @@ impl Host for FileHost {
         self.asked.push(path.to_string());
         self.disk.confirm(path);
     }
+    fn ui(&mut self, r: &UiRequest) -> Answer {
+        self.ui.push(r.clone());
+        match r {
+            UiRequest::Index { .. } | UiRequest::FolderPath { .. } => Answer::Cancel,
+            _ => Answer::Continue,
+        }
+    }
 }
 
 /// A fresh folder under the system's temporary folder.
@@ -56,6 +64,7 @@ pub(super) fn host(name: &str) -> FileHost {
             confirmed: Vec::new(),
         },
         asked: Vec::new(),
+        ui: Vec::new(),
     }
 }
 
@@ -693,4 +702,80 @@ fn stored_import_and_export() {
     assert_eq!(run(&mut e, &mut h, named), 0);
     assert_eq!(h.h.names(), ["Gil"]);
     assert_eq!(h.h.db.tables[0].records.len(), 7);
+}
+
+/// Import Records [No dialog; XML data source "people.xml" through the
+/// style sheet "people.xsl"] as FileMaker 26 stored it (root key 134), no
+/// mapping stored: the columns go to the fields of the same name.
+#[test]
+fn import_stored_xml_with_style_sheet() {
+    let mut h = host("xmlimport");
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(
+        dir.join("people.xml"),
+        r#"<people><person city="Lyon"><name>Eve</name></person><person city="Nice"><name>Fay</name></person></people>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("people.xsl"),
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:template match="/"><FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult">
+<METADATA><FIELD NAME="Name"/><FIELD NAME="City"/></METADATA><RESULTSET>
+<xsl:for-each select="people/person"><ROW><COL><DATA><xsl:value-of select="name"/></DATA></COL>
+<COL><DATA><xsl:value-of select="@city"/></DATA></COL></ROW></xsl:for-each>
+</RESULTSET></FMPXMLRESULT></xsl:template></xsl:stylesheet>"#,
+    )
+    .unwrap();
+    let hex = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let mut e = Engine::new(vec![]);
+    let mut imp = st(35, 0x80, 4, Some("file:people.xml"), None, &[]);
+    imp.raw_params.kv.insert(
+        (vec![], 134),
+        hex("584d4c200001010a2a3f352a363f742237360100000001043c33363f000a2a3f352a363f74222936"),
+    );
+    // With the dialog: the dialog opens with the stored source.
+    let mut with_dialog = imp.clone();
+    with_dialog.options &= !0x80;
+    assert_eq!(run(&mut e, &mut h, with_dialog), 0);
+    assert_eq!(
+        h.ui,
+        [UiRequest::Import {
+            dialog: true,
+            source: 4,
+            stored: Some(crate::io::ImportSource::Xml {
+                xml: "file:people.xml".into(),
+                xsl: Some("file:people.xsl".into()),
+            }),
+        }]
+    );
+    assert_eq!(h.h.db.tables[0].records.len(), 4);
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 0);
+    assert_eq!(h.h.names(), ["Eve", "Fay"]);
+    let t = &h.h.db.tables[0];
+    assert_eq!(t.records.len(), 6);
+    assert_eq!(t.records[5].values[&CITY], "Nice");
+    // A style sheet that is not one: FileMaker's XSL error.
+    std::fs::write(dir.join("people.xsl"), "<x/>").unwrap();
+    assert_eq!(run(&mut e, &mut h, imp.clone()), crate::io::XSL_ERROR);
+    // An ODBC source in a build without ODBC: 1400; with ODBC, a data
+    // source that does not exist: 1408.
+    let mut odbc = st(35, 0x80, 5, None, None, &[]);
+    odbc.raw_params.kv.insert(
+        (vec![], 134),
+        // DSN "BCNoDSN", no account, query "SELECT 1".
+        hex("4f444243000107181914351e0914000000000008091f161f190e7a6b"),
+    );
+    let code = run(&mut e, &mut h, odbc);
+    assert_eq!(
+        code,
+        match engine::odbc::AVAILABLE {
+            true => crate::io::ODBC_ERROR,
+            false => crate::io::ODBC_UNAVAILABLE,
+        }
+    );
 }

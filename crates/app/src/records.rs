@@ -573,20 +573,11 @@ impl App {
                 // XSL style sheets and URLs: desktop only.
                 if !cfg!(target_arch = "wasm32") && ui.button(t("XML Data Source…")).clicked() {
                     ui.close();
-                    self.open_xml_import();
+                    self.open_xml_import(None);
                 }
                 if engine::odbc::AVAILABLE && ui.button(t("ODBC Data Source…")).clicked() {
                     ui.close();
-                    match engine::odbc::data_sources() {
-                        Ok(dsns) => {
-                            self.m8.odbc = Some(OdbcDialog {
-                                dsn: dsns.first().cloned().unwrap_or_default(),
-                                dsns,
-                                ..Default::default()
-                            })
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+                    self.open_odbc_import(None);
                 }
             });
         });
@@ -863,9 +854,56 @@ impl App {
         }
     }
 
-    /// Import Records › XML Data Source… (also the script step with an XML source).
-    pub(crate) fn open_xml_import(&mut self) {
-        self.m8.xml = Some(XmlDialog::default());
+    /// Import Records › XML Data Source… (also the script step with an XML
+    /// source, filled with the step's XML and style sheet).
+    pub(crate) fn open_xml_import(&mut self, stored: Option<(String, Option<String>)>) {
+        let (xml, xsl) = stored.unwrap_or_default();
+        self.m8.xml = Some(XmlDialog {
+            xml: self.local_source(&xml),
+            use_xsl: xsl.is_some(),
+            xsl: xsl.map(|x| self.local_source(&x)).unwrap_or_default(),
+        });
+    }
+
+    /// Import Records › ODBC Data Source… (also the script step with an
+    /// ODBC source: its DSN, account and query).
+    pub(crate) fn open_odbc_import(&mut self, stored: Option<(String, String, String, String)>) {
+        match engine::odbc::data_sources() {
+            Ok(dsns) => {
+                let (dsn, user, password, sql) = stored.unwrap_or_else(|| {
+                    let first = dsns.first().cloned().unwrap_or_default();
+                    (first, String::new(), String::new(), String::new())
+                });
+                self.m8.odbc = Some(OdbcDialog {
+                    dsns,
+                    dsn,
+                    user,
+                    password,
+                    sql,
+                })
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// A step's FileMaker path list as a path on this computer (the first
+    /// line naming an existing file, relative to the database file's
+    /// folder); a URL as it is.
+    fn local_source(&self, src: &str) -> String {
+        let folder = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.as_ref())
+            .and_then(|p| p.parent());
+        let paths: Vec<_> = script::files::candidates(src)
+            .filter(|l| !l.contains("://"))
+            .filter_map(|l| script::files::resolve(l, folder))
+            .map(|(p, _)| p)
+            .collect();
+        match paths.iter().find(|p| p.is_file()).or(paths.first()) {
+            Some(p) => p.display().to_string(),
+            None => src.trim().to_string(),
+        }
     }
 
     /// Specify XML and XSL Options; Continue reads the source, applies the

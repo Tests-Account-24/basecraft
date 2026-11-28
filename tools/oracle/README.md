@@ -102,6 +102,12 @@ from files we authored ourselves.
   with it). FileMaker's Script Workspace is WPF: PrintWindow draws it blank, read it through
   UI Automation; a double click on an Import Records step with a stored file opens its
   "Définir l'ordre d'importation" dialog (a top-level window found with `EnumWindows`).
+  A selected step's options popover opens from the 16×16 gear image, the last child of the
+  step's `ListItem` in the `fabric` list (often only on the second click; the popover is
+  `popoverControl`, its source menu `comboBox1`, whose items appear in a `Popup` window).
+  The popover closes when the Script Workspace loses focus: open it and pick in the same
+  PowerShell call. Pasting steps: FileMaker's `Import.log` (next to the file) names unknown
+  step elements and values, but not unknown children of `<Profile>`.
 * `calc_oracle.ps1` + `calc_snippet.py`: calculation oracle. `Invoke-FmCalcs exprs.txt out.tsv`
   (or `Invoke-FmCalcBatches` for long files, 150 lines per script) pastes a script that
   `Evaluate`s each line and stores `index TAB result TAB EvaluationError` in

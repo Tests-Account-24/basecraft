@@ -19,7 +19,7 @@ test until this page and the test are updated together.
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 65 raised | — | 235 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 69 raised | — | 231 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -292,16 +292,16 @@ source (a `u32` constant, `Err(n)`, `EvalError::new(n`, a validation rule's code
 heuristic: a `u32` constant that happens to equal a code counts too, and a code computed
 elsewhere would be missed.
 
-Raised (65): 0, 1, 3, 4, 5, 9, 10, 12, 14, 15, 17, 20, 100, 101, 102, 104, 105, 106, 112, 116,
+Raised (69): 0, 1, 3, 4, 5, 9, 10, 12, 14, 15, 17, 20, 100, 101, 102, 104, 105, 106, 112, 116,
 200, 201, 212, 217, 300, 400, 401, 414, 500, 501, 502, 503, 504, 505, 506, 507, 509, 511,
-800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223, 1224, 1225, 1626, 1627,
+719, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223, 1224, 1225, 1400, 1408, 1626, 1627,
 1630, 1631, 1708, 1710.
 
-Never raised (235): -1, 2, 6, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130,
+Never raised (231): -1, 2, 6, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130,
 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412, 413, 415–418, 508, 510,
-512, 513, 600–608, 700, 706–708, 711, 714–727, 729–736, 738, 801–817, 819–827, 830–832,
+512, 513, 600–608, 700, 706–708, 711, 714–718, 721–727, 729–736, 738, 801–817, 819–827, 830–832,
 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923,
-951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451,
+951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451,
 1501–1507, 1541–1543, 1550–1559, 1628, 1629, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
 matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
@@ -347,13 +347,13 @@ a FileMaker export except the HTML table:
 |---|---|---|
 | Comma-separated, tab-separated, Merge | ✅ quotes, VT for returns, GS between repetitions and related values, tabs as spaces; output character set | ✅ character set (a byte order mark wins), custom delimiter |
 | Custom-separated | — (FileMaker: import only) | ✅ any one-character delimiter, quoted values as in CSV |
-| FMPXMLRESULT XML | ✅ one `DATA` per repetition (MAXREPEAT) and per related record | ✅ METADATA names, one value per `DATA`; an XSL style sheet (a file or an HTTP URL) applied first, its result FMPXMLRESULT (desktop only; `xsl:include` / `xsl:import` not resolved); FMPDSORESULT ❌ |
+| FMPXMLRESULT XML | ✅ one `DATA` per repetition (MAXREPEAT) and per related record | ✅ METADATA names, one value per `DATA`; an XSL style sheet (a file or an HTTP URL) applied first, its result FMPXMLRESULT (desktop only; `xsl:include` / `xsl:import` not resolved); FMPDSORESULT ✅ (field names from the row elements, repetitions from `DATA`) |
 | HTML table | ✅ (repeating fields as a nested table) | — (export only) |
 | Excel | ✅ | ✅ |
 | dBASE DBF | ✅ DBF III, Claris's limits enforced (an error when two names collide once cut) | ✅ C/N/D/L fields; memo (`.dbt`) ❌ |
 | FileMaker Pro | ✅ a new file, one table, field types and repetitions; its layout has no field objects 🔸 | ✅ one source table at a time |
 | Folder of files | — | ✅ pictures and movies (Image, File Name, File Path, Image Thumbnail), text files (Text Content, File Name, File Path), enclosed folders, references only; desktop only |
-| ODBC | — | ✅ a DSN, user name, password, SQL query; column names as the source field names, NULL as empty, ISO dates, times and timestamps converted; Windows builds (Linux / macOS with the `odbc` feature) |
+| ODBC | — | ✅ a DSN, user name, password, SQL query; column names as the source field names, NULL as empty, ISO dates, times and timestamps converted; Windows builds (Linux / macOS with the `odbc` feature); the script step's stored DSN, account and query |
 
 Character sets: UTF-8, UTF-16 (little endian with a byte order mark on export), Windows ANSI
 (code page 1252), Macintosh (Mac OS Roman), ASCII (7-bit; FileMaker's "ASCII (DOS)" is
@@ -363,7 +363,7 @@ DBF and FileMaker Pro. Gaps: Number fields export as stored (FileMaker documents
 only their numeric characters), XML dates are imported as written, auto-enter on import is
 all-or-nothing, and the Import / Export Records script steps still open the dialogs (their
 stored options are not decoded yet: `engine::import::Options` and `engine::export::Options`
-are what a decoder fills). An Import Records step with an XML source opens the XML and XSL
-options dialog: where the step stores its XML source and style sheet is not decoded
-(FORMAT.md does not have it), nor how it stores an ODBC source (DSN, account, query), so
-ODBC imports are dialog-only.
+are what a decoder fills). An Import Records step with a stored XML source (file, HTTP
+request or calculation, with its style sheet) or ODBC source (DSN, account, query text or
+calculation; FORMAT.md §8, root key 134) runs without a dialog when its dialog is off, and
+opens the XML or ODBC dialog filled with them otherwise; the ODBC flags are not decoded.

@@ -722,7 +722,7 @@ did not know; those steps were left out below.
 | Open File, Close File | 0 | `0x100` hidden | key 32 file reference |
 | Save a Copy as | 1 copy, 2 compacted, 3 clone, 4 self-contained (clipboard `<SaveAsType value="Copy|CompactedCopy|Clone|SelfContainedCopy">`) | `0x2000_0000` automatically open, `0x200` create folders | [128] key 130 path list |
 | Print, Print Setup | 0 | `0x80` no dialog | — |
-| Import Records | 1 a file, 2 a folder, 4 XML | `0x80` no dialog, `0x200_0000` restore (with stored options), `0x8000` with a mapping, `0x1000_0000` verify SSL certificates | [128] key 130 the source; root key 132 the mapping (below) |
+| Import Records | 1 a file, 2 a folder, 4 XML, 5 ODBC | `0x80` no dialog, `0x200_0000` restore (with stored options), `0x8000` with a mapping, `0x1000_0000` verify SSL certificates, `0x4000` a calculated XML, style sheet or query source | [128] key 130 the source; root key 132 the mapping, root key 134 the XML or ODBC source (below); [128].[5] the XML's or query's calculation, [129].[5] the style sheet's |
 | Export Records | 0 | `0x80` no dialog, `0x200_0000` restore, `0x200` create folders, `0x2000_0000` automatically open | [128] key 130 the output file; root key 133 the order (below) |
 | Insert Picture, Insert File | 0 | `0x800` store only a reference; Insert File `0x200` dialog options set | inline field; [128] key 130 the file (`image:` for pictures); Insert File: [128] key 3 storage (0 let user choose, 1 reference, 2 insert), [129] key 3 compression (0 let user choose, 1 never, 2 when possible), [130] key 3 display (0 icon, 1 content) |
 | Save Records as PDF / Excel | (PDF: 1 records being browsed) | `0x80` no dialog, `0x200` create folders | [128] key 130 path list |
@@ -786,6 +786,42 @@ file, then bytes overwritten in a copy and read back the same way):
   fichier au format sélectionné"). BaseCraft skips the rows up to and
   including `FieldNameRow` (`script::io::ImportSpec::field_name_row`); it
   writes no import step options, so a saved step keeps FileMaker's keys.
+* Import from XML or ODBC (bytes 22–23 = 4 / 5), root key 134 after the
+  type and `00 01`: strings are XOR 0x5A after a length byte, or two
+  length bytes with the top bit set (`81 30` = 304 bytes; seen with a
+  304-byte query and a 313-byte URL).
+  * `XML `: the XML's kind (0 none, 1 file, 2 HTTP request, 3
+    calculation) and for 1 its display name (the path is [128] key 130),
+    for 2 the URL; then the style sheet's kind (0 none, 1 file: a path
+    list as in key 130, inline, 2 HTTP: the URL, 3 calculation). The
+    calculations are [128].[5] (XML) and [129].[5] (style sheet).
+    Clipboard: `<DataSourceType value="XMLSource"/>`, `<Profile
+    DataType="XML " XMLType="NoXML|XMLFile|XMLHttp|XMLCalculation"
+    XSLType="NoXSL|XSLFile|XSLHttp|XSLCalculation">` with `<XMLFile>name`,
+    `<XMLHttp>url`, `<XMLCalc><Calculation>`, `<XSLFile>file:…`,
+    `<XSLHttp>url`, `<XSLCalc><Calculation>` children; the XML file's path
+    as `<UniversalPathList>`, an XML calculation also as the step's
+    `<Calculation>`.
+  * `ODBC`: DSN, user name, password (stored in the step, XOR 0x5A like
+    every other string here: only obfuscated), u16 flags, the query kind
+    (0 text: the query follows; 1 calculation at [128].[5]). Clipboard:
+    `<DataSourceType value="ODBCSource"/>`, `<Profile DataType="ODBC"
+    dsn UserName password flags QueryType="Query|Calculation">` with
+    `<Query>` or `<QueryCalc><Calculation>`. The flags are not decoded
+    (1, 2, 4, 8, 16 pasted are stored as such): this machine has no 64-bit
+    DSN, so FileMaker's ODBC dialog could not be filled.
+
+  Decoded Nov 2026: steps made in the Script Workspace ("Données XML…",
+  file / HTTP / calculation for both) and pasted with each attribute
+  changed, copied back from the Script Workspace and read with
+  `stepdump`. BaseCraft runs them with no dialog (`script::io`): the XML
+  read from the path list or URL, the style sheet applied
+  (`engine::import::xslt`), the ODBC query run through
+  `engine::odbc::query` (error 1400 in a build without ODBC, 1408 when
+  the query fails; 719 an XML that cannot be read, 720 a style sheet that
+  cannot be applied); with the dialog, the XML or ODBC dialog opens
+  filled. Without a stored mapping (key 132) the columns go to the
+  fields of the same name.
 * Export, root key 133: `u16 n | n × (len TO, len 01 field, u16 1,
   len 01 id, len 01 summary field, u16 1) | u16 g | g × (len TO, len 01
   field, u16 1, u8 selected) | formatting | charset | 01`. The TO is the
@@ -797,8 +833,9 @@ file, then bytes overwritten in a copy and read back the same way):
   = "Apply current layout's data formatting". The step stores no file
   type: the extension of the output file names it.
 
-BaseCraft runs both with no dialog when the step names a file (folder and
-XML sources, and steps with dialog, still open the dialog): the mapping
+BaseCraft runs both with no dialog when the step names a file, an XML
+source or an ODBC query (folder sources, and steps with dialog, still open
+the dialog): the mapping
 or order as stored, the format from the extension, the character set
 converted (Windows, DOS and Mac read and written as Latin-1).
 
