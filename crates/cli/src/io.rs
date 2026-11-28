@@ -160,6 +160,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: &str, o: &Opts) -> Res<Json
         } else {
             engine::import::Files::Copy
         }),
+        stylesheet: None,
     };
     let r = import(&mut d.db, tid, &found, rows, &opts)?;
     let t = d.db.table(tid).ok_or("no table")?;

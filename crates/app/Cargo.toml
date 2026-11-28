@@ -43,6 +43,9 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 # Windows: the native handles of the other OS windows (`webview.rs`),
 # already in the build through winit.
 [target.'cfg(windows)'.dependencies]
+# Import Records › ODBC Data Source: Windows always has the driver manager
+# (odbc32); elsewhere build with `--features odbc` and unixODBC installed.
+engine = { version = "0.1.0", path = "../engine", features = ["odbc"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -53,6 +56,10 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview", 
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = ["Window", "Document", "HtmlCanvasElement", "Navigator", "console", "Element", "HtmlElement", "HtmlIFrameElement", "Node", "EventTarget", "MessageEvent", "DomRect"] }
+
+[features]
+# ODBC import on Linux and macOS (needs unixODBC's libodbc to link and run).
+odbc = ["engine/odbc"]
 
 [lints]
 workspace = true

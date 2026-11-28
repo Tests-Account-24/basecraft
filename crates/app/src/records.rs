@@ -136,6 +136,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Merge" => "Fusion",
         "Character set:" => "Jeu de caractères :",
         "Continue…" => "Continuer…",
+        "Execute" => "Exécuter",
         "Field delimiter:" => "Séparateur de rubriques :",
         "File Type" => "Type de fichier",
         "Folder Location" => "Emplacement du dossier",
@@ -157,6 +158,17 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Tab" => "Tabulation",
         "Text files" => "Fichiers texte",
+        "XML Data Source…" => "Source de données XML…",
+        "Specify XML and XSL Options" => "Définir les options XML et XSL",
+        "Specify XML Data Source" => "Indiquer la source de données XML",
+        "Use XSL style sheet" => "Utiliser une feuille de style XSL",
+        "File path or HTTP URL:" => "Chemin du fichier ou URL HTTP :",
+        "ODBC Data Source…" => "Source de données ODBC…",
+        "Select ODBC Data Source" => "Sélectionner une source de données ODBC",
+        "Data source:" => "Source de données :",
+        "User name:" => "Nom d'utilisateur :",
+        "Password:" => "Mot de passe :",
+        "SQL Query:" => "Requête SQL :",
         other => i18n::tr(other),
     }
 }
@@ -206,6 +218,26 @@ struct Import {
     split: bool,
     /// A folder import: how container fields get the files.
     files: Option<engine::import::Files>,
+}
+
+/// Specify XML and XSL Options: the XML source and the style sheet, each
+/// a file path or an HTTP URL.
+#[derive(Default)]
+struct XmlDialog {
+    xml: String,
+    use_xsl: bool,
+    xsl: String,
+}
+
+/// ODBC Data Source: the DSN, the account, then the SQL query. The
+/// password is only passed to the driver, never kept after the query.
+#[derive(Default)]
+struct OdbcDialog {
+    dsns: Vec<String>,
+    dsn: String,
+    user: String,
+    password: String,
+    sql: String,
 }
 
 /// Folder of Files Import Options.
@@ -268,6 +300,8 @@ pub struct Dialogs {
     replace: Option<ReplaceContents>,
     import: Option<Import>,
     folder: Option<FolderDialog>,
+    xml: Option<XmlDialog>,
+    odbc: Option<OdbcDialog>,
     export: Option<Export>,
     omit: Option<String>,
     confirm: Option<Confirm>,
@@ -535,6 +569,24 @@ impl App {
                         folder: Default::default(),
                         reference: false,
                     });
+                }
+                // XSL style sheets and URLs: desktop only.
+                if !cfg!(target_arch = "wasm32") && ui.button(t("XML Data Source…")).clicked() {
+                    ui.close();
+                    self.open_xml_import();
+                }
+                if engine::odbc::AVAILABLE && ui.button(t("ODBC Data Source…")).clicked() {
+                    ui.close();
+                    match engine::odbc::data_sources() {
+                        Ok(dsns) => {
+                            self.m8.odbc = Some(OdbcDialog {
+                                dsn: dsns.first().cloned().unwrap_or_default(),
+                                dsns,
+                                ..Default::default()
+                            })
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
                 }
             });
         });
@@ -811,6 +863,134 @@ impl App {
         }
     }
 
+    /// Import Records › XML Data Source… (also the script step with an XML source).
+    pub(crate) fn open_xml_import(&mut self) {
+        self.m8.xml = Some(XmlDialog::default());
+    }
+
+    /// Specify XML and XSL Options; Continue reads the source, applies the
+    /// style sheet and opens the field mapping (FMPXMLRESULT).
+    fn xml_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut xd) = self.m8.xml.take() else {
+            return;
+        };
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("m8_xml")).show(ctx, |ui| {
+            ui.strong(t("Specify XML and XSL Options"));
+            ui.label(t("Specify XML Data Source"));
+            source_field(ui, &mut xd.xml, "xml");
+            ui.checkbox(&mut xd.use_xsl, t("Use XSL style sheet"));
+            ui.add_enabled_ui(xd.use_xsl, |ui| source_field(ui, &mut xd.xsl, "xsl"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.button(t("Cancel")).clicked() {
+                    done = Some(false);
+                }
+                let ok = !xd.xml.trim().is_empty() && (!xd.use_xsl || !xd.xsl.trim().is_empty());
+                if ui
+                    .add_enabled(ok, egui::Button::new(t("Continue…")))
+                    .clicked()
+                {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            None => self.m8.xml = Some(xd),
+            Some(false) => {}
+            Some(true) => {
+                let read = || -> Result<Vec<u8>, String> {
+                    let xml = fetch(xd.xml.trim())?;
+                    if !xd.use_xsl {
+                        return Ok(xml);
+                    }
+                    let xsl = fetch(xd.xsl.trim())?;
+                    let text = |b: &[u8]| engine::charset::decode(b, Charset::Utf8);
+                    Ok(engine::import::xslt(&text(&xml), &text(&xsl))?.into_bytes())
+                };
+                match read().and_then(|b| Ok((engine::import::read_rows(Format::Xml, &b)?, b))) {
+                    Ok((rows, bytes)) => {
+                        let name = xd.xml.trim().to_string();
+                        self.open_mapping(name, Format::Xml, Vec::new(), rows, true, bytes, None);
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+    }
+
+    /// ODBC Data Source: pick a DSN, the account, the SQL query; Execute
+    /// runs it and opens the field mapping (the columns' names first).
+    fn odbc_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut od) = self.m8.odbc.take() else {
+            return;
+        };
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
+            ui.strong(t("Select ODBC Data Source"));
+            egui::Grid::new("m8_odbc_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label(t("Data source:"));
+                    egui::ComboBox::from_id_salt("m8_odbc_dsn")
+                        .selected_text(od.dsn.clone())
+                        .show_ui(ui, |ui| {
+                            for d in &od.dsns {
+                                ui.selectable_value(&mut od.dsn, d.clone(), d);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label(t("User name:"));
+                    ui.text_edit_singleline(&mut od.user);
+                    ui.end_row();
+                    ui.label(t("Password:"));
+                    ui.add(egui::TextEdit::singleline(&mut od.password).password(true));
+                    ui.end_row();
+                });
+            ui.label(t("SQL Query:"));
+            ui.add(
+                egui::TextEdit::multiline(&mut od.sql)
+                    .code_editor()
+                    .desired_rows(6)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.button(t("Cancel")).clicked() {
+                    done = Some(false);
+                }
+                let ok = !od.dsn.is_empty() && !od.sql.trim().is_empty();
+                if ui
+                    .add_enabled(ok, egui::Button::new(t("Execute")))
+                    .clicked()
+                {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            None => self.m8.odbc = Some(od),
+            Some(false) => {}
+            Some(true) => {
+                let Some(d) = self.doc.as_ref() else { return };
+                // ponytail: the query runs on the UI thread; a worker
+                // thread if long queries freeze the window.
+                let rows =
+                    engine::odbc::query(&od.dsn, &od.user, &od.password, &od.sql, &d.db.locale);
+                match rows {
+                    Ok(rows) => self.open_mapping(
+                        od.dsn,
+                        Format::Tab,
+                        Vec::new(),
+                        rows,
+                        true,
+                        Vec::new(),
+                        None,
+                    ),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+    }
+
     /// Importable fields of the current table (normal fields), in creation order.
     fn importable(&self) -> Vec<(u32, String)> {
         let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
@@ -898,6 +1078,7 @@ impl App {
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
             container_files: imp.files,
+            stylesheet: None,
         };
         let found = self.found(tb).clone();
         let Some(d) = self.doc.as_mut() else { return };
@@ -996,6 +1177,8 @@ impl App {
         self.replace_contents_ui(ctx);
         self.import_ui(ctx);
         self.folder_ui(ctx);
+        self.xml_ui(ctx);
+        self.odbc_ui(ctx);
         self.export_ui(ctx);
     }
 
@@ -1817,6 +2000,50 @@ impl App {
     }
 }
 
+/// A file path or HTTP URL with a Specify… button that picks a file.
+fn source_field(ui: &mut egui::Ui, value: &mut String, id: &str) {
+    ui.horizontal(|ui| {
+        ui.label(t("File path or HTTP URL:"));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .id_salt(id)
+                .desired_width(320.0),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button(t("Specify…")).clicked()
+            && let Some(p) = rfd::FileDialog::new().add_filter(id, &[id]).pick_file()
+        {
+            *value = p.display().to_string();
+        }
+    });
+}
+
+/// The bytes of a file, or of an `http://` or `https://` URL (GET).
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch(src: &str) -> Result<Vec<u8>, String> {
+    let lower = src.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return std::fs::read(src).map_err(|e| format!("{src}: {e}"));
+    }
+    let r = remote::http::send(&remote::http::Request {
+        method: "GET".into(),
+        url: src.into(),
+        verify: true,
+        follow: true,
+        ..Default::default()
+    })
+    .map_err(|e| format!("{src}: {e:?}"))?;
+    if r.status >= 400 {
+        return Err(format!("{src}: HTTP {} {}", r.status, r.reason));
+    }
+    Ok(r.body)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch(src: &str) -> Result<Vec<u8>, String> {
+    Err(format!("{src}: not available in the browser"))
+}
+
 /// Character set and field delimiter choices of a text source; the rows
 /// are read again when one changes (`Some`).
 fn source_options(ui: &mut egui::Ui, imp: &mut Import) -> Option<Result<(), String>> {
@@ -1906,6 +2133,8 @@ impl App {
             || m.replace.is_some()
             || m.import.is_some()
             || m.folder.is_some()
+            || m.xml.is_some()
+            || m.odbc.is_some()
             || m.export.is_some()
             || m.omit.is_some()
             || m.confirm.is_some()

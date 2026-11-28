@@ -213,6 +213,7 @@ impl Engine {
                 delimiter: None,
                 split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
                 container_files: None,
+                stylesheet: None,
             };
             let mut rows = engine::import::read_source(&opts, &bytes).map_err(|_| 100u32)?;
             // Rows before the field names row are excluded too.

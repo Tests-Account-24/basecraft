@@ -17,7 +17,7 @@ Legend: ✅ done and tested · 🚧 in progress · ⏳ not started
 | M6 | Layout mode | 🚧 (most of FileMaker's Layout mode; to come: the Chart tool for new charts, button icons, object script triggers) |
 | M7 | Write `.fmp12` files that FileMaker Pro opens | 🚧 |
 | M8 | Import/export, Preview/print/PDF, charts, security, Data Viewer | 🚧 |
-| M9 | Out of scope for now: Server hosting, WebDirect, ODBC, plug-ins, AI steps | — |
+| M9 | Out of scope for now: Server hosting, WebDirect, ODBC sharing (ODBC import is in M8), plug-ins, AI steps | — |
 
 Coverage audit against FileMaker Pro 26's own inventories ([docs/COVERAGE.md](docs/COVERAGE.md),
 counts asserted by tests), implemented / partial / missing:
@@ -370,7 +370,9 @@ Engine API for the app (not wired in `crates/app` yet):
 | Import from a FileMaker file (`engine::import::fmp12_source`: every table, values converted to the target file's formats) | ✅ |
 | File › Import Records › File… dialog (Import Field Mapping: source record browser, Import / `=` / Don't import per field, target by matching names or creation order, Add / Update / Replace with "add remaining", auto-enter on or off, Import Summary; the imported records become the found set) | ✅ compared with FileMaker 26's dialog |
 | Import: FMPXMLRESULT XML, dBASE DBF (`.dbf`, dates as `YYYYMMDD`), a folder of files (pictures and movies: Image, File Name, File Path, Image Thumbnail; text files: Text Content, File Name, File Path; enclosed folders, only a reference), another FileMaker file's chosen table (repetitions too), source character set (a byte order mark wins; UTF-16 needs one), custom field delimiter, repeating values kept in the field's repetitions or split into separate records, a row whose match fields are all empty updates nothing; File › Import Records › Folder…, CLI `--charset`, `--delimiter`, `--split-repetitions`, `--source-table`, folder sources; `engine::import::Options` for the script step | ✅ Claris documentation, not compared with FileMaker; XML dates and times are taken as written (DATEFORMAT not used), DBF memo fields (`.dbt`) are empty, thumbnails are 256-pixel PNGs, references are stored as `file:` paths, auto-enter is on or off for all fields (not per field) |
-| Import from ODBC; FMPDSORESULT or XSLT on import | ⏳ |
+| Import: XML with an XSL style sheet (File › Import Records › XML Data Source…, the XML and the style sheet from a file or an HTTP URL; `engine::import::xslt`, xrust; an Import Records step with an XML source opens this dialog) | ✅ own XML and XSL test; desktop only; the step's stored XML / XSL paths not decoded |
+| Import from ODBC (File › Import Records › ODBC Data Source…: DSNs from the driver manager, user name, masked password never kept, SQL query, then the field mapping; `engine::odbc`, odbc-api) | ✅ row conversion tested on a fake source; Windows builds, Linux / macOS with the `odbc` feature; the step's stored ODBC source not decoded (dialog only); no real data source tested |
+| Import: FMPDSORESULT | ⏳ |
 | Summary field definitions (field key 9) and sub-summary break fields (part field 6) decoded | ✅ (operation numbers and options checked in FileMaker's Table view) |
 | Preview pagination (`crates/print`): header/footer per page, title header/footer on page 1, body per record, leading/trailing sub-summaries by sorted break field, grand summaries, letter/A4, landscape, margins | ✅ |
 | PDF output: hand-written PDF 1.4, the layout's installed fonts embedded (TrueType `/FontFile2`, OpenType `/FontFile3`, faces taken out of `.ttc` collections, WinAnsi; Helvetica when a font cannot be found or read, and on the web), theme backgrounds, borders, text colours, sizes, bold, alignment, padding; fields, text with merge fields and `{{Symbol}}`s (`{{PageNumber}}`, `{{PageCount}}`, any `Get` flag), button labels, portals | ✅ |
