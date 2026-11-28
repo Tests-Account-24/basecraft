@@ -134,6 +134,29 @@ pub fn t(key: &'static str) -> &'static str {
         "HTML Table" => "Tableau HTML",
         "XML" => "XML",
         "Merge" => "Fusion",
+        "Character set:" => "Jeu de caractères :",
+        "Continue…" => "Continuer…",
+        "Field delimiter:" => "Séparateur de rubriques :",
+        "File Type" => "Type de fichier",
+        "Folder Location" => "Emplacement du dossier",
+        "Folder of Files Import Options" => "Options d'importation de dossier",
+        "Folder…" => "Dossier…",
+        "Import only a reference to each file" => {
+            "Importer uniquement une référence à chaque fichier"
+        }
+        "Include all enclosed folders" => "Inclure tous les dossiers imbriqués",
+        "Keep values in the original record" => {
+            "Conserver les valeurs dans l'enregistrement d'origine"
+        }
+        "Output file character set:" => "Jeu de caractères du fichier de sortie :",
+        "Picture and movie files" => "Fichiers image et vidéo",
+        "Space" => "Espace",
+        "Specify…" => "Indiquer…",
+        "Split values into separate records" => {
+            "Répartir les valeurs dans des enregistrements distincts"
+        }
+        "Tab" => "Tabulation",
+        "Text files" => "Fichiers texte",
         other => i18n::tr(other),
     }
 }

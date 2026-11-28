@@ -17,7 +17,7 @@ use eframe::egui;
 use crate::{App, i18n};
 
 /// UI strings: English keys, French as FileMaker 26's French UI writes them.
-fn t(key: &'static str) -> &'static str {
+pub fn t(key: &'static str) -> &'static str {
     if !i18n::french() {
         return key;
     }

@@ -359,6 +359,158 @@ pub fn tr(key: &'static str) -> &'static str {
         "Variable names start with $ or $$" => "Les noms de variables commencent par $ ou $$",
         "With dialog" => "Avec boîte de dialogue",
         "or variable:" => "ou variable :",
+        // Layout mode: objects, Inspector, charts, web viewers.
+        "Active segment" => "Segment actif",
+        "Add Series" => "Ajouter une série",
+        "Add segment" => "Ajouter un segment",
+        "Add…" => "Ajouter…",
+        "Apply in Find mode" => "Appliquer en mode Recherche",
+        "As entered" => "Tel que saisi",
+        "Bubble size" => "Taille des bulles",
+        "Button bar" => "Barre de boutons",
+        "Chart Setup" => "Configuration du graphique",
+        "Chart Setup…" => "Configuration du graphique…",
+        "Chart type" => "Type de graphique",
+        "Conditional Formatting" => "Mise en forme conditionnelle",
+        "Conditional Formatting…" => "Mise en forme conditionnelle…",
+        "Currency symbol" => "Symbole monétaire",
+        "Current Found Set" => "Ensemble trouvé actif",
+        "Current Record (delimited data)" => "Enregistrement actif (données délimitées)",
+        "Custom" => "Personnalisé",
+        "Data source" => "Source de données",
+        "Decimal" => "Décimal",
+        "Fill color" => "Couleur de remplissage",
+        "Formula is" => "La formule est",
+        "Graphic format" => "Format graphique",
+        "Hide object when" => "Masquer l'objet si",
+        "Negative" => "Négatif",
+        "Non-zero" => "Non nul",
+        "Number" => "Nombre",
+        "Object" => "Objet",
+        "Objects in the tab order, first to last:" => {
+            "Objets dans l'ordre de tabulation, du premier au dernier :"
+        }
+        "Open" => "Ouvrir",
+        "Open in Browser…" => "Ouvrir dans le navigateur…",
+        "Open this address in your web browser?" => {
+            "Ouvrir cette adresse dans votre navigateur Web ?"
+        }
+        "Placeholder text" => "Texte indicatif",
+        "Popover" => "Fenêtre contextuelle",
+        "Popover button" => "Bouton de fenêtre contextuelle",
+        "Related Records" => "Enregistrements liés",
+        "Remove" => "Supprimer",
+        "Separator" => "Séparateur",
+        "Series" => "Série",
+        "Series name" => "Nom de la série",
+        "Set Tab Order" => "Définir l'ordre de tabulation",
+        "Set Tab Order…" => "Définir l'ordre de tabulation…",
+        "Set data formats" => "Définir les formats de données",
+        "Show data points on chart" => "Afficher les points de données sur le graphique",
+        "Show legend" => "Afficher la légende",
+        "Slide control" => "Contrôle diapositive",
+        "Specify a calculation for each series." => "Indiquez un calcul pour chaque série.",
+        "Tab control" => "Contrôle onglet",
+        "Thousands" => "Milliers",
+        "Time" => "Heure",
+        "Tooltip" => "Info-bulle",
+        "Web Viewer" => "Visionneuse Web",
+        "Web viewer" => "Visionneuse Web",
+        "Web Viewer Setup" => "Configuration de la visionneuse Web",
+        "Web Viewer Setup…" => "Configuration de la visionneuse Web…",
+        "Web address" => "Adresse Web",
+        "Web address (a calculation):" => "Adresse Web (un calcul) :",
+        "Zero" => "Zéro",
+        "and" => "et",
+        "Breakpoint" => "Point d'arrêt",
+        // Chart Setup.
+        "Column" => "Colonnes",
+        "Bar" => "Barres",
+        "Area" => "Aires",
+        "Pie" => "Secteurs",
+        "Positive/Negative" => "Positif/Négatif",
+        "Stacked Column" => "Colonnes empilées",
+        "Stacked Bar" => "Barres empilées",
+        "Bubble" => "Bulles",
+        "Scatter" => "Nuage de points",
+        "Title" => "Titre",
+        "X-axis title" => "Titre de l'axe des X",
+        "Y-axis title" => "Titre de l'axe des Y",
+        "X-axis data" => "Données de l'axe des X",
+        // Web Viewer Setup.
+        "Allow interaction with web viewer content" => {
+            "Autoriser l'interaction avec le contenu de la visionneuse Web"
+        }
+        "Allow JavaScript to perform FileMaker scripts" => {
+            "Autoriser JavaScript à exécuter des scripts FileMaker"
+        }
+        "Display content in Find mode" => "Afficher le contenu en mode Recherche",
+        "Display progress bar" => "Afficher la barre de progression",
+        "Display status messages" => "Afficher les messages d'état",
+        "Automatically encode URL" => "Encoder automatiquement l'URL",
+        // Conditional Formatting.
+        "Value is between" => "La valeur est comprise entre",
+        "Value is not between" => "La valeur n'est pas comprise entre",
+        "Value is equal to" => "La valeur est égale à",
+        "Value is not equal to" => "La valeur n'est pas égale à",
+        "Value is greater than" => "La valeur est supérieure à",
+        "Value is less than" => "La valeur est inférieure à",
+        "Value is greater than or equal to" => "La valeur est supérieure ou égale à",
+        "Value is less than or equal to" => "La valeur est inférieure ou égale à",
+        "Value is containing" => "La valeur contient",
+        "Value is not containing" => "La valeur ne contient pas",
+        "Value is beginning with" => "La valeur commence par",
+        "Value is ending with" => "La valeur se termine par",
+        "Value is empty" => "La valeur est vide",
+        "Value is before today" => "La valeur est antérieure à aujourd'hui",
+        "Value is today" => "La valeur est aujourd'hui",
+        "Value is after today" => "La valeur est postérieure à aujourd'hui",
+        "Value is more than x days after" => "La valeur est postérieure de plus de x jours",
+        "Value is more than x days before" => "La valeur est antérieure de plus de x jours",
+        "Value is less than x days after" => "La valeur est postérieure de moins de x jours",
+        "Value is less than x days before" => "La valeur est antérieure de moins de x jours",
+        // Data formats.
+        "General" => "Général",
+        "Currency" => "Devise",
+        "Percent" => "Pourcentage",
+        "Boolean" => "Booléen",
+        "Fixed number of decimal digits" => "Nombre fixe de décimales",
+        "Use thousands separator" => "Utiliser le séparateur des milliers",
+        "Use system separators" => "Utiliser les séparateurs du système",
+        "Leading" => "Devant",
+        "Negative in red" => "Négatif en rouge",
+        "Hide zero" => "Masquer le zéro",
+        "Day" => "Jour",
+        "Weekday (abbreviated)" => "Jour de la semaine (abrégé)",
+        "Weekday" => "Jour de la semaine",
+        "Month (number)" => "Mois (nombre)",
+        "Month (abbreviated)" => "Mois (abrégé)",
+        "Month" => "Mois",
+        "Year (2 digits)" => "Année (2 chiffres)",
+        "Year (4 digits)" => "Année (4 chiffres)",
+        "Quarter (short)" => "Trimestre (court)",
+        "Quarter" => "Trimestre",
+        "Leading zero" => "Zéro initial",
+        "Leading space" => "Espace initial",
+        "Hours" => "Heures",
+        "Minutes" => "Minutes",
+        "Seconds" => "Secondes",
+        "Minutes and seconds" => "Minutes et secondes",
+        "Only objects directly above" => "Uniquement les objets situés juste au-dessus",
+        "Also resize enclosing part" => "Redimensionner aussi la partie englobante",
+        // Drop-down calendar.
+        "January" => "janvier",
+        "February" => "février",
+        "March" => "mars",
+        "April" => "avril",
+        "May" => "mai",
+        "June" => "juin",
+        "July" => "juillet",
+        "August" => "août",
+        "September" => "septembre",
+        "October" => "octobre",
+        "November" => "novembre",
+        "December" => "décembre",
         other => other,
     }
 }
@@ -378,5 +530,145 @@ pub fn delete_layout_question(name: &str) -> String {
         format!("Supprimer définitivement le modèle « {name} » ?")
     } else {
         format!("Permanently delete the layout \u{201C}{name}\u{201D}?")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        browse, controls, custom_functions, debugger, editing, launch, layout_setup, prefs,
+        records, remote_ui, script_ui, security_ui, toolbar, views,
+    };
+
+    /// Words FileMaker's French UI spells like the English.
+    const SAME: &[&str] = &[
+        "Format",
+        "Scripts",
+        "Script",
+        "Total",
+        "Pause",
+        "OK",
+        "Message",
+        "Options",
+        "Date",
+        "Type",
+        "Description",
+        "Images",
+        "Signature",
+        "Web",
+        "Local",
+        "Excel",
+        "JSON",
+        "CSV",
+        "XML",
+        "HTML",
+        "Action…",
+        "Segment",
+        "Minimum",
+        "Page",
+        "SOURCE",
+        "Points",
+        "modifiable",
+    ];
+
+    type Tr = fn(&'static str) -> &'static str;
+
+    /// The translator a `[module::]name(` call reaches from `file`.
+    fn translator(file: &str, module: Option<&str>, name: &str) -> Tr {
+        let m = module
+            .filter(|m| !matches!(*m, "self" | "crate"))
+            .unwrap_or(file);
+        match (name, m) {
+            ("tr", _) => super::tr,
+            ("tv", _) => views::tv,
+            ("tx", "editing") => editing::tx,
+            ("tx", _) | ("item", "toolbar") => toolbar::tx,
+            (_, "browse") => browse::t,
+            (_, "controls") => controls::t,
+            (_, "custom_functions") => custom_functions::t,
+            (_, "debugger") => debugger::t,
+            (_, "launch") => launch::t,
+            (_, "layout_setup") => layout_setup::t,
+            (_, "prefs") => prefs::t,
+            (_, "records") => records::t,
+            (_, "remote_ui") => remote_ui::t,
+            (_, "script_ui") => script_ui::t,
+            (_, "security_ui") => security_ui::t,
+            _ => panic!("no translator for {m}::{name} in {file}"),
+        }
+    }
+
+    fn ident_start(s: &str) -> usize {
+        s.rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(0, |j| j + 1)
+    }
+
+    /// Every `tr("…")` / `t("…")` / `tx("…")` / `tv("…")` literal in the
+    /// app's non-test source has a French entry.
+    #[test]
+    fn every_ui_literal_has_french() {
+        super::set_french(Some(true));
+        let mut files = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && !p.to_string_lossy().contains("tests")
+                {
+                    files.push(p);
+                }
+            }
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        for p in files {
+            // The Records and Requests menus' `item(ui, "…", …)` translate too.
+            let full = std::fs::read_to_string(&p)
+                .unwrap()
+                .replace("\r\n", "\n")
+                .replace("item(ui, \"", "item(\"");
+            let src = full
+                .split("\n#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
+            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+            for (i, _) in src.match_indices("(\"") {
+                let head = &src[..i];
+                let start = ident_start(head);
+                let name = &head[start..];
+                if !matches!(name, "tr" | "t" | "tx" | "tv" | "item") {
+                    continue;
+                }
+                let before = &head[..start];
+                if before.ends_with('.') {
+                    continue; // a method, not a translator
+                }
+                let module = before.strip_suffix("::").map(|b| &b[ident_start(b)..]);
+                let rest = &src[i + 2..];
+                let Some(end) = rest.find('"') else { continue };
+                let key = &rest[..end];
+                // ponytail: escaped literals skipped; unescape them if any appear.
+                if key.contains('\\')
+                    || !key.chars().any(char::is_alphabetic)
+                    || SAME.contains(&key)
+                {
+                    continue;
+                }
+                let f = translator(&stem, module, name);
+                let key: &'static str = key.to_string().leak();
+                if f(key) == key {
+                    missing.insert(format!("{stem}: {key}"));
+                }
+            }
+        }
+        super::set_french(None);
+        let n = missing.len();
+        let list: Vec<String> = missing.into_iter().collect();
+        assert!(n == 0, "{n} untranslated:\n{}", list.join("\n"));
     }
 }

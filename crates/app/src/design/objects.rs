@@ -1634,7 +1634,8 @@ pub(super) fn paint(
                 .as_ref()
                 .map(|t| calc_text(doc, t))
                 .unwrap_or_default();
-            painter.text(
+            // The address stays inside the box, as in Browse mode.
+            painter.with_clip_rect(r.shrink(4.0)).text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
                 format!("{}\n{url}", tr("Web Viewer")),
@@ -2340,5 +2341,52 @@ pub(crate) mod tests {
         h.run_steps(2);
         let ds = h.state().designer.as_ref().unwrap();
         assert_eq!(ds.layout.tab_order[..2], [price, name]);
+    }
+
+    /// Layout mode clips a web viewer's address to its box.
+    #[test]
+    fn web_viewer_address_clipped() {
+        let Some(d) = objects_demo() else { return };
+        let Some(l) = d.layouts.iter().find(|l| l.name == "Objects Demo") else {
+            panic!("no demo layout")
+        };
+        let mut o = l
+            .objects
+            .iter()
+            .find(|o| o.external.is_some_and(|e| e.0 == ly::WEB_VIEWER))
+            .unwrap()
+            .clone();
+        o.url = Some(compile(&d, &format!("\"https://{}\"", "x".repeat(300))).unwrap());
+        let r = Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(80.0, 40.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.ctx().layer_painter(egui::LayerId::background());
+            assert!(paint(&p, &d, l, &o, &Look::default(), r, 0, 0));
+        });
+        out.textures_delta.clear();
+        let text = out
+            .shapes
+            .iter()
+            .find(|s| matches!(s.shape, egui::Shape::Text(_)))
+            .unwrap();
+        assert!(r.contains_rect(text.clip_rect));
+    }
+
+    /// The Inspector's choice tables have French names (the source scan
+    /// of `i18n` sees only literal `tr("…")` calls).
+    #[test]
+    fn choice_tables_have_french() {
+        crate::i18n::set_french(Some(true));
+        let names = CHART_KINDS
+            .iter()
+            .map(|x| x.1)
+            .chain(WEB_OPTIONS.iter().map(|x| x.1))
+            .chain(OPS.iter().map(|x| x.1))
+            .chain(NUMBER_FORMATS)
+            .chain(DATE_ELEMENTS)
+            .chain(PADS);
+        let missing: Vec<&str> = names.filter(|n| tr(n) == *n).collect();
+        crate::i18n::set_french(None);
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }
