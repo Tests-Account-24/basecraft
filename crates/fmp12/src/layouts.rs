@@ -109,6 +109,30 @@ pub mod web {
     pub const JAVASCRIPT: u64 = 0x40;
 }
 
+/// A button's icon (object field 16): `4` = its picture in the file-wide
+/// store `[31].[5].[id]` (streams `FNAM`, `GLPH` = 1, `SVG `), `5` = size
+/// in points, `6` = label position (XML `IconData type`/`size`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Icon {
+    pub picture: u32,
+    pub size: u32,
+    /// [`icon_position`].
+    pub position: u32,
+}
+
+/// Label position of a button icon (field 16.6, XML `IconData type`).
+/// 0 and 1 are seen with and without an icon, 4 on the templates' icons
+/// beside a label (on the left); ponytail: 2, 3 and 5 follow the order of
+/// FileMaker's Button Setup (top, bottom, right) and were not seen.
+pub mod icon_position {
+    pub const LABEL_ONLY: u32 = 0;
+    pub const ICON_ONLY: u32 = 1;
+    pub const TOP: u32 = 2;
+    pub const BOTTOM: u32 = 3;
+    pub const LEFT: u32 = 4;
+    pub const RIGHT: u32 = 5;
+}
+
 /// Slide control option bits (object field 19.1).
 pub mod slide {
     /// Swipe gestures off.
@@ -407,6 +431,10 @@ pub struct LayoutObject {
     pub selected: Option<u64>,
     /// Chart settings (external object `CHRT`), see [`crate::charts`].
     pub chart: Option<Box<crate::charts::Chart>>,
+    /// Button icon (field 16.4–6); `None`: a label only.
+    pub icon: Option<Icon>,
+    /// Object script triggers (node `.[48]`, [`crate::triggers`]).
+    pub triggers: Vec<crate::triggers::Trigger>,
 }
 
 impl Bounds {
@@ -880,6 +908,13 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
             .find_map(|f| m.msg(*f).and_then(|x| x.uint(1)))
             .unwrap_or(0),
         selected: m.msg(21).and_then(|x| x.uint(2)),
+        icon: m.msg(16).and_then(|b| {
+            Some(Icon {
+                picture: b.uint(4)? as u32,
+                size: b.uint(5).unwrap_or(16) as u32,
+                position: b.uint(6).unwrap_or(0) as u32,
+            })
+        }),
         ..Default::default()
     }
     .with_node(r)
@@ -1067,7 +1102,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             _ => {}
         }
     })?;
-    let mut triggers = crate::triggers::triggers(file)?.layouts;
+    let all = crate::triggers::triggers(file)?;
+    let (mut triggers, mut object_triggers) = (all.layouts, all.objects);
     Ok(raw
         .into_iter()
         .map(|(id, r)| {
@@ -1090,6 +1126,9 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             let blob: Vec<u8> = r.objects.values().flatten().copied().collect();
             let list = Msg::parse(&blob).unwrap_or_default();
             let mut objects: Vec<LayoutObject> = list.msgs(2).map(|o| object(&o, &r)).collect();
+            for o in objects.iter_mut() {
+                o.triggers = object_triggers.remove(&(id, o.id)).unwrap_or_default();
+            }
             let top = list
                 .all(1)
                 .filter_map(|v| match v {
@@ -1313,10 +1352,34 @@ pub fn patch_object(
         }
         changed = true;
     }
+    if new.icon != old.icon && m.get(16).is_some() {
+        let mut b = m.msg(16);
+        icon_fields(&mut b, new.icon.as_ref());
+        m.set_msg(16, &b);
+        changed = true;
+    }
     if new.kind == 2 && new.text != old.text {
         changed |= set_merge_bit(&mut m, new);
     }
     if changed { m.encode() } else { raw.to_vec() }
+}
+
+/// Button fields 16.4–6 ([`Icon`]): picture, size and label position; a
+/// button without an icon keeps its size and gets position 0. Fields stay
+/// in ascending order, as FileMaker writes them.
+fn icon_fields(b: &mut MsgBuf, icon: Option<&Icon>) {
+    match icon {
+        Some(i) => {
+            b.set(4, Field::Varint(i.picture as u64));
+            b.set(5, Field::Varint(i.size as u64));
+            b.set(6, Field::Varint(i.position as u64));
+        }
+        None => {
+            b.remove(4);
+            b.set(6, Field::Varint(0));
+        }
+    }
+    b.0.sort_by_key(|f| f.0);
 }
 
 /// Text options (field 7.1) bit 0x8: the text holds stored merge-field
@@ -1526,10 +1589,14 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
             let mut b = MsgBuf(vec![(1, Field::Varint(0)), (2, Field::Varint(2))]);
             b.set_msg(3, &step);
             b.set(5, Field::Varint(12));
-            b.set(6, Field::Varint(0));
+            icon_fields(&mut b, o.icon.as_ref());
             m.set_msg(16, &b);
         }
-        None if o.kind == kind::BUTTON => {}
+        None if o.kind == kind::BUTTON => {
+            let mut b = m.msg(16);
+            icon_fields(&mut b, o.icon.as_ref());
+            m.set_msg(16, &b);
+        }
         Some(s) => {
             let mut b = m.msg(16);
             if b.0.is_empty() {
@@ -1542,10 +1609,8 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
             if b.get(5).is_none() {
                 b.set(5, Field::Varint(16));
             }
-            // A text button: no icon (field 4 = icon type, as XML
-            // `IconData type`; 5 = its size).
-            b.remove(4);
-            b.set(6, Field::Varint(0));
+            // Its own icon, not the prototype's.
+            icon_fields(&mut b, o.icon.as_ref());
             m.set_msg(16, &b);
         }
         None => m.remove(16),

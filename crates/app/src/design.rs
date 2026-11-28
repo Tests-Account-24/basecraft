@@ -109,6 +109,7 @@ pub enum Tool {
     SlideControl,
     ButtonBar,
     WebViewer,
+    Chart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,9 +504,18 @@ impl Designer {
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
         doc.layouts[self.index] = self.layout.clone();
-        doc.triggers
-            .layouts
-            .insert(self.layout.id, self.layout.triggers.clone());
+        let l = self.layout.id;
+        doc.triggers.layouts.insert(l, self.layout.triggers.clone());
+        doc.triggers.objects.retain(|k, _| k.0 != l);
+        for o in self
+            .layout
+            .objects
+            .iter()
+            .filter(|o| !o.triggers.is_empty())
+        {
+            doc.triggers.objects.insert((l, o.id), o.triggers.clone());
+        }
+        doc.db.pictures.append(&mut self.extra.pictures);
         match doc.db.layouts.iter_mut().find(|l| l.id == self.layout.id) {
             Some(l) => *l = self.layout.clone(),
             None => doc.db.layouts.push(self.layout.clone()),
@@ -804,6 +814,7 @@ impl Designer {
             (Tool::SlideControl, "[•••]", "Slide control tool"),
             (Tool::ButtonBar, "[|||]", "Button bar tool"),
             (Tool::WebViewer, "[www]", "Web viewer tool"),
+            (Tool::Chart, "[▥]", "Chart tool"),
         ] {
             if ui
                 .selectable_label(self.tool == t, icon)
@@ -1321,6 +1332,7 @@ impl Designer {
             Tool::SlideControl => (290.0, 170.0),
             Tool::ButtonBar => (300.0, 30.0),
             Tool::WebViewer => (300.0, 150.0),
+            Tool::Chart => (360.0, 240.0),
             _ => (100.0, 60.0),
         };
         if r.width() < 3.0 && r.height() < 3.0 {
@@ -1407,6 +1419,7 @@ impl Designer {
             Tool::SlideControl => self.insert_slide_control(rect),
             Tool::ButtonBar => self.insert_button_bar(rect),
             Tool::WebViewer => self.new_web_setup(rect),
+            Tool::Chart => self.new_chart_setup(rect),
             Tool::Select => {}
         }
     }
@@ -1906,7 +1919,8 @@ impl Designer {
             }
             let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
             let r = to_screen(rect_of(&l.absolute(o)));
-            paint_object(&painter, doc, &l, o, &lk, r, table, layout_to);
+            let pics = [&doc.db.pictures, &self.extra.pictures];
+            paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
         }
         // Part boundaries and labels.
         let font = egui::FontId::proportional(11.0);
@@ -2168,6 +2182,7 @@ impl Designer {
             (Tool::TabControl, "Tab Control…"),
             (Tool::SlideControl, "Slide Control"),
             (Tool::WebViewer, "Web Viewer…"),
+            (Tool::Chart, "Chart…"),
             (Tool::Button, "Button…"),
             (Tool::PopoverButton, "Popover Button"),
             (Tool::ButtonBar, "Button Bar"),
@@ -3027,6 +3042,9 @@ impl Designer {
     /// Specify Field, Portal Setup, Tab Control Setup, Part Setup, Button
     /// Setup, New Layout, Delete Layout and Layout Setup dialogs.
     pub fn dialogs(&mut self, ctx: &egui::Context, doc: &Doc, scripts: &[(u32, String)]) {
+        if self.extra.scripts.as_slice() != scripts {
+            self.extra.scripts = scripts.to_vec();
+        }
         self.object_dialogs(ctx, doc);
         let mut close = false;
         let mut done = false;
@@ -3577,6 +3595,7 @@ fn related(doc: &Doc, to: u32) -> Vec<(u32, String)> {
 fn paint_object(
     painter: &egui::Painter,
     doc: &Doc,
+    pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
     o: &LayoutObject,
     lk: &Look,
@@ -3672,12 +3691,13 @@ fn paint_object(
             painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
         }
         kind::BUTTON => {
-            if let Some(t) = &o.label {
-                let text = doc.db.eval_tokens(t, table, layout_to, None).to_text();
-                lk.paint_text(painter, r, &text);
-            } else if let Some(t) = &o.text {
-                lk.paint_text(painter, r, t);
-            }
+            let text = match (&o.label, &o.text) {
+                (Some(t), _) => doc.db.eval_tokens(t, table, layout_to, None).to_text(),
+                (None, Some(t)) => t.clone(),
+                _ => String::new(),
+            };
+            let ctx = painter.ctx().clone();
+            crate::svg::paint_button(&ctx, painter, lk, o, pictures, r, 1.0, &text);
             if !boxed {
                 painter.rect_stroke(r, 4.0, thin, StrokeKind::Inside);
             }

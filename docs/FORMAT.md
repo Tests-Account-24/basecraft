@@ -631,6 +631,17 @@ lack the `00` slot); the parameter is a calculation in
 FileMaker also changes field 3 of the layout's protobuf `[4].[5].[L].[7]`
 key 1 when a trigger is added (not decoded).
 
+Object triggers (checked on copies of Tasks where FileMaker Pro 26 set
+OnObjectEnter with a parameter, OnObjectExit and OnObjectKeystroke on
+the Task field): only the object's node changes, spelled
+`.[30].[05].[00 e]` and the parameter `.[00 e].[31]`; the object's
+protobuf message and the catalog's trigger count (`[4].[1].[7].[L]` key
+48, layout triggers only) stay as they were. BaseCraft's writer
+(`save::write_triggers`, for layouts and objects) rewrites the whole
+`.[48]` node, parameters included, and removes it when no trigger is
+left; FileMaker Server's XML export of the files it wrote lists every
+object trigger with its script, modes and parameter.
+
 Event ids (XML `ScriptTrigger id`): objects 1 OnObjectEnter, 2
 OnObjectExit, 3 OnObjectModify, 4 OnObjectSave, 5 OnObjectKeystroke, 6
 OnObjectValidate, 7 OnPanelSwitch (by elimination), 8
@@ -1220,9 +1231,24 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   in the part (`top ≤ y < top + height`), ascending ids: u32 count, then
   `len 01 path-int id` each. The rule reproduces all 726 template parts.
 * Buttons (object field 16): `{1 options, 2, 3: step {1 id, 2 arg,
-  3 options, 4 14-byte inline block}, 4 icon type (none = text only,
-  1 SVG), 5 icon size, 6}`. The inline block is `len 01 id` then one byte
-  `BE` or `6F` that does not depend on the target.
+  3 options, 4 14-byte inline block}, 4 icon, 5 icon size (points), 6
+  label position}`. The inline block is `len 01 id` then one byte
+  `BE` or `6F` that does not depend on the target. Field 4 is the icon's
+  id in the file-wide picture store `[31].[5].[id]` (the XML
+  `LibraryCatalog`; the templates' buttons use ids 1–10 of their store),
+  absent on a text button. Field 6 is the XML `IconData type`: 0 label
+  only, 1 icon only, 4 icon left of the label (the only values in 5,871
+  exported template buttons); BaseCraft takes 2, 3, 5 as top, bottom,
+  right (Button Setup's order, 🔸 not seen). XML `IconData size` = field
+  5. An icon's store entry has the streams `FNAM` (`image`, the file
+  name), `GLPH` = `01` (a glyph FileMaker tints) and `SVG ` (the SVG
+  file; FileMaker's own icons fill shapes of a `<g class="fm_fill">`),
+  keys 2, 4, 18 (uses), 216 as in a table's container store (§13); the
+  header `[31].[1]` has key 0 = last id, key 4 = count, and the id in both
+  sets `.[6]` and `.[7]` (`.[8]` is empty). Written by
+  `containers::save_layout_pictures` on `blank.fmp12` (no store before)
+  and on a new file: FileMaker Server's check passes and its XML shows
+  the button's `IconData` with a `LibraryReference` to the stored SVG.
 * `[4].[5].[L].[13]` holds a second copy of parts, objects and indexes
   (meaning not settled; left as is).
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose
@@ -1326,6 +1352,12 @@ fixture `crates/fmp12/tests/fixtures/charts.fmp12`, 14 charts).
   first list's first item is 11 pt `#333333`, every other item 12 pt
   black. These are the 75 bytes per series (all 14 fixture charts parse
   this way).
+* New charts (the Chart tool): object kind 13 with field 11 `{1 CHRT,
+  2: 0, 3: 19}`, options `0x30000000`, style type 85, and the settings
+  record of fixture object 12 (one-series column chart FileMaker made,
+  `src/chart_default.bin`) with the type, source and series lists of
+  Chart Setup; FileMaker Server's check passes on `blank.fmp12` with one
+  (its XML, like the fixture's, has an empty `<Chart>` element).
 * Writing (`save_layouts`, `LayoutObject::chart`): the calculations are
   rewritten as web viewer addresses are (`.[K]` and `.[K].[5]` marked), the
   record with words 4, 8, 20, 56 and the source (byte 120 and its

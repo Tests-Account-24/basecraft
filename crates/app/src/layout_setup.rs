@@ -89,6 +89,15 @@ pub fn t(key: &'static str) -> &'static str {
         "OnViewChange" => "SurChangementVue",
         "OnGestureTap" => "SurGesteAppui",
         "OnExternalCommandReceived" => "SurRéceptionCommandeExterne",
+        "OnObjectEnter" => "SurEntreeObjet",
+        "OnObjectKeystroke" => "SurFrappeClavierObjet",
+        "OnObjectModify" => "SurModificationObjet",
+        "OnObjectValidate" => "SurValidationObjet",
+        "OnObjectSave" => "SurEnregistrementObjet",
+        "OnObjectExit" => "SurSortieObjet",
+        "OnPanelSwitch" => "SurChangementVolet",
+        "OnObjectAVPlayerChange" => "SurChangementLecteurAVObjet",
+        "Parameter:" => "Paramètre :",
         k => i18n::tr(k),
     }
 }

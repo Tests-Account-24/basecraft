@@ -663,37 +663,158 @@ pub fn save_containers(
             if old.contains_key(id) {
                 continue;
             }
-            add(node.clone(), vec![0x80]);
-            add(node.clone(), kv_raw(&[2], &s.directory()));
-            add(node.clone(), kv_raw(&[4], &s.hash()));
-            add(
-                node.clone(),
-                kv_raw(&[216], &crate::save::fresh_uuid(*id as u64)),
-            );
-            for (tag, d) in &s.streams {
-                if d.len() <= INLINE_MAX {
-                    add(
-                        node.clone(),
-                        write::encode(&write::Item::KvLong {
-                            key: tag.to_vec(),
-                            data: d.clone(),
-                        }),
-                    );
-                    continue;
-                }
-                let mut sp = node.clone();
-                sp.push(tag.to_vec());
-                add(sp.clone(), vec![0x80]);
-                add(sp.clone(), kv_raw(&[0], &(d.len() as u32).to_be_bytes()));
-                for (i, c) in d.chunks(INLINE_MAX).enumerate() {
-                    let k = path_elem(i as u32 + 1);
-                    add(sp.clone(), kv_raw(&k, c));
-                }
+            for e in item_entries(&node, *id, s) {
+                add(e.path, e.item);
             }
         }
     }
     if !changed {
         return Ok(file.bytes().to_vec());
+    }
+    write::sort(&mut entries);
+    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+}
+
+/// The node of a new stored file (without its use count): marker,
+/// directory (key 2), MD5 (key 4), UUID (key 216) and the streams, inline
+/// or in 1000-byte chunks under `[id].[tag]`.
+fn item_entries(node: &[Vec<u8>], id: u32, s: &Stored) -> Vec<crate::write::Entry> {
+    use crate::save::{kv_raw, path_elem};
+    use crate::write::{self, Entry};
+    let at = |path: Vec<Vec<u8>>, item: Vec<u8>| Entry { path, item };
+    let mut out = vec![
+        at(node.to_vec(), vec![0x80]),
+        at(node.to_vec(), kv_raw(&[2], &s.directory())),
+        at(node.to_vec(), kv_raw(&[4], &s.hash())),
+        at(
+            node.to_vec(),
+            kv_raw(&[216], &crate::save::fresh_uuid(id as u64)),
+        ),
+    ];
+    for (tag, d) in &s.streams {
+        if d.len() <= INLINE_MAX {
+            out.push(at(
+                node.to_vec(),
+                write::encode(&write::Item::KvLong {
+                    key: tag.to_vec(),
+                    data: d.clone(),
+                }),
+            ));
+            continue;
+        }
+        let mut sp = node.to_vec();
+        sp.push(tag.to_vec());
+        out.push(at(sp.clone(), vec![0x80]));
+        out.push(at(
+            sp.clone(),
+            kv_raw(&[0], &(d.len() as u32).to_be_bytes()),
+        ));
+        for (i, c) in d.chunks(INLINE_MAX).enumerate() {
+            out.push(at(sp.clone(), kv_raw(&path_elem(i as u32 + 1), c)));
+        }
+    }
+    out
+}
+
+impl Stored {
+    /// A button icon as FileMaker stores one in the file-wide picture
+    /// store: `FNAM` (`image`, the file name), `GLPH` = 1 (a glyph, drawn
+    /// in the icon colour) and the `SVG ` stream.
+    pub fn new_icon(name: &str, svg: &[u8]) -> Stored {
+        let mut streams = BTreeMap::new();
+        streams.insert(*b"FNAM", fnam("image", name));
+        streams.insert(*b"GLPH", vec![1]);
+        streams.insert(*b"SVG ", svg.to_vec());
+        Stored {
+            kind: "image".into(),
+            name: name.into(),
+            streams,
+            uses: 0,
+            external_data: None,
+        }
+    }
+}
+
+/// Adds the pictures of `pictures` (store id → picture) that the file's
+/// layout picture store `[31]` lacks and some layout object uses (a
+/// graphic's picture, a button's icon): their nodes `[31].[5].[id]` with
+/// the use count (key 18), the ids in the header's sets `[31].[1].[6]` and
+/// `.[7]` (both list every id in FileMaker's files), the last id (key 0)
+/// and the count (key 4). Pictures already stored keep their bytes.
+/// ponytail: use counts of stored pictures are not recounted when objects
+/// change icons; FileMaker Server's check does not report them.
+pub fn save_layout_pictures(
+    file: &File,
+    pictures: &BTreeMap<u32, Stored>,
+) -> Result<Vec<u8>, Error> {
+    use crate::save::{item_raw_key, kv_raw, len_int, path_elem};
+    use crate::write::{self, Entry};
+    let old = layout_pictures(file)?;
+    let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
+    for l in crate::layouts::layouts(file)? {
+        for o in &l.objects {
+            for id in o.picture.into_iter().chain(o.icon.map(|i| i.picture)) {
+                *uses.entry(id).or_default() += 1;
+            }
+        }
+    }
+    let new: Vec<(u32, &Stored)> = pictures
+        .iter()
+        .filter(|(id, _)| !old.contains_key(id) && uses.contains_key(id))
+        .map(|(id, s)| (*id, s))
+        .collect();
+    if new.is_empty() {
+        return Ok(file.bytes().to_vec());
+    }
+    let mut entries = write::entries(file)?;
+    let at = |rest: &[u32]| -> Vec<Vec<u8>> {
+        std::iter::once(vec![31])
+            .chain(rest.iter().map(|x| path_elem(*x)))
+            .collect()
+    };
+    let (mut last, mut counter, mut uuid) = (0, 0, None);
+    entries.retain(|e| {
+        if e.path != at(&[1]) {
+            return true;
+        }
+        let v = crate::save::entry_kv(e).map(|(_, v)| v);
+        match item_raw_key(&e.item).and_then(path_int) {
+            Some(0) => last = v.and_then(|v| crate::save::read_len_int(&v)).unwrap_or(0),
+            Some(4) => {}
+            Some(216) => uuid = v,
+            Some(252) => counter = v.and_then(|v| crate::save::read_len_int(&v)).unwrap_or(0),
+            _ => return true,
+        }
+        false
+    });
+    for p in [&[][..], &[1], &[1, 6], &[1, 7], &[1, 8], &[5]] {
+        let path = at(p);
+        if !entries.iter().any(|e| e.path == path && e.item == [0x80]) {
+            entries.push(Entry {
+                path,
+                item: vec![0x80],
+            });
+        }
+    }
+    let max = new.iter().map(|x| x.0 as u64).max().unwrap_or(0);
+    let mut add = |path: Vec<Vec<u8>>, item: Vec<u8>| entries.push(Entry { path, item });
+    add(at(&[1]), kv_raw(&[0], &len_int(last.max(max))));
+    add(
+        at(&[1]),
+        kv_raw(&[4], &((old.len() + new.len()) as u32).to_be_bytes()),
+    );
+    let uuid = uuid.unwrap_or_else(|| crate::save::fresh_uuid(31));
+    add(at(&[1]), kv_raw(&[216], &uuid));
+    add(at(&[1]), kv_raw(&[252], &len_int(counter + 1)));
+    for (id, s) in new {
+        for set in [6, 7] {
+            add(at(&[1, set]), empty_item(&path_elem(id)));
+        }
+        let node = at(&[5, id]);
+        add(node.clone(), kv_raw(&[18], &uses[&id].to_be_bytes()));
+        for e in item_entries(&node, id, s) {
+            add(e.path, e.item);
+        }
     }
     write::sort(&mut entries);
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))

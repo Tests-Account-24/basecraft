@@ -22,6 +22,9 @@ const POPOVER_TYPE: u8 = 89;
 const SLIDE_TYPE: u8 = 91;
 const SLIDE_PANEL_TYPE: u8 = 92;
 const WEB_TYPE: u8 = 86;
+const CHART_TYPE: u8 = 85;
+/// External object options of a chart (field 11.3, every chart seen).
+const CHART_FLAGS: u64 = 19;
 const BAR_TYPE: u8 = 78;
 const SEGMENT_TYPE: u8 = 79;
 /// Web viewer options of a new one in FileMaker 26 (interaction allowed,
@@ -43,11 +46,20 @@ pub(super) struct Extra {
     calcs: BTreeMap<(u64, &'static str), String>,
     /// Chart Setup: the chart being edited.
     chart: Option<ChartEdit>,
+    /// Scripts of the file (id, name), for the script trigger pickers.
+    pub(super) scripts: Vec<(u32, String)>,
+    /// Script trigger parameters being typed per (object, event).
+    params: BTreeMap<(u64, u16), String>,
+    /// Button icons added in Layout mode, by store id, not yet in the
+    /// document (`Designer::apply` moves them to `Database::pictures`).
+    pub(super) pictures: BTreeMap<u32, fmp12::containers::Stored>,
 }
 
 /// Chart Setup's fields: the calculations as text, the rest as read.
 struct ChartEdit {
     id: u64,
+    /// A new chart (the Chart tool): where it goes.
+    rect: Option<Bounds>,
     chart: Chart,
     title: String,
     x_title: String,
@@ -72,6 +84,45 @@ const CHART_KINDS: [(Kind, &str); 10] = [
     (Kind::Scatter, "Scatter"),
 ];
 
+/// An icon to pick: its store id if stored, its name, its SVG.
+type IconChoice = (Option<u32>, String, Vec<u8>);
+
+/// Label positions of a button icon (Button Setup).
+const ICON_POSITIONS: [(u32, &str); 6] = [
+    (ly::icon_position::LABEL_ONLY, "Label only"),
+    (ly::icon_position::ICON_ONLY, "Icon only"),
+    (ly::icon_position::TOP, "Icon on top"),
+    (ly::icon_position::BOTTOM, "Icon at bottom"),
+    (ly::icon_position::LEFT, "Icon at left"),
+    (ly::icon_position::RIGHT, "Icon at right"),
+];
+
+/// Object events FileMaker offers for an object of `kind` (Format › Set
+/// Script Triggers…), in its order.
+fn object_events(k: u64) -> &'static [u16] {
+    // `ev`, not `event`: coverage_tests counts `event::` uses as triggers
+    // the app fires; this only lists them.
+    use fmp12::triggers::event as ev;
+    match k {
+        kind::FIELD => &[
+            ev::OBJECT_ENTER,
+            ev::OBJECT_KEYSTROKE,
+            ev::OBJECT_MODIFY,
+            ev::OBJECT_VALIDATE,
+            ev::OBJECT_SAVE,
+            ev::OBJECT_EXIT,
+            ev::OBJECT_AVPLAYER_CHANGE,
+        ],
+        kind::TAB_CONTROL | kind::SLIDE_CONTROL => &[
+            ev::OBJECT_ENTER,
+            ev::OBJECT_KEYSTROKE,
+            ev::PANEL_SWITCH,
+            ev::OBJECT_EXIT,
+        ],
+        _ => &[ev::OBJECT_ENTER, ev::OBJECT_KEYSTROKE, ev::OBJECT_EXIT],
+    }
+}
+
 /// Web Viewer Setup's options (FORMAT.md §10, [`ly::web`]); the URL one is
 /// on when its bit is clear.
 const WEB_OPTIONS: [(u64, &str); 6] = [
@@ -94,6 +145,7 @@ impl ChartEdit {
         let t = |x: &Option<Vec<u8>>| x.as_ref().map(|t| calc_text(doc, t)).unwrap_or_default();
         ChartEdit {
             id,
+            rect: None,
             chart: c.clone(),
             title: t(&c.title),
             x_title: t(&c.x_title),
@@ -140,6 +192,8 @@ impl ChartEdit {
         if c.size.is_some() {
             c.size = Some(req(&self.size)?);
         }
+        // The record as it will be written (type, source, series lists).
+        c.record = c.encode_record();
         Ok(c)
     }
 }
@@ -534,6 +588,37 @@ impl Designer {
         }
     }
 
+    /// The Chart tool / Insert › Chart…: Chart Setup for a new chart in
+    /// `rect` (one series to fill in); OK inserts it.
+    pub(super) fn new_chart_setup(&mut self, rect: Bounds) {
+        self.extra.chart = Some(ChartEdit {
+            id: 0,
+            rect: Some(rect),
+            chart: Chart::new_default(),
+            title: String::new(),
+            x_title: String::new(),
+            y_title: String::new(),
+            x: String::new(),
+            series: vec![(String::new(), String::new())],
+            size: String::new(),
+            error: None,
+        });
+    }
+
+    fn insert_chart(&mut self, rect: Bounds, c: Chart) -> u64 {
+        self.checkpoint();
+        let id = self.add(LayoutObject {
+            kind: kind::EXTERNAL,
+            bounds: rect,
+            style_raw: new_style(CHART_TYPE),
+            external: Some((ly::CHART, CHART_FLAGS)),
+            chart: Some(Box::new(c)),
+            ..Default::default()
+        });
+        self.place_inside(id);
+        id
+    }
+
     /// The segments of button bar `bar`, left to right.
     fn segments(&self, bar: u64) -> Vec<u64> {
         let mut s: Vec<&LayoutObject> = self
@@ -823,7 +908,12 @@ impl Designer {
             });
         match done {
             Some(true) => match e.build(doc) {
-                Ok(c) => self.set_chart(e.id, c),
+                Ok(c) => match e.rect.take() {
+                    Some(r) => {
+                        self.insert_chart(r, c);
+                    }
+                    None => self.set_chart(e.id, c),
+                },
                 Err(err) => {
                     e.error = Some(err);
                     self.extra.chart = Some(e);
@@ -1009,6 +1099,10 @@ impl Designer {
                 }
             }
         }
+        if ids.len() == 1 {
+            self.icon_section(ui, doc, o.id);
+            self.triggers_section(ui, doc, o.id);
+        }
         if o.kind != kind::FIELD {
             return;
         }
@@ -1039,6 +1133,270 @@ impl Designer {
                 .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
             {
                 x.format = Some(f.clone());
+            }
+        }
+    }
+
+    /// The store id of an icon with this SVG: one the file (or this
+    /// session) already holds, else a new one.
+    fn icon_picture(&mut self, doc: &Doc, name: &str, svg: &[u8]) -> u32 {
+        let found = doc
+            .db
+            .pictures
+            .iter()
+            .chain(&self.extra.pictures)
+            .find(|(_, p)| p.streams.get(b"SVG ").map(Vec::as_slice) == Some(svg))
+            .map(|(id, _)| *id);
+        if let Some(id) = found {
+            return id;
+        }
+        let id = doc
+            .db
+            .pictures
+            .keys()
+            .chain(self.extra.pictures.keys())
+            .max()
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        self.extra
+            .pictures
+            .insert(id, fmp12::containers::Stored::new_icon(name, svg));
+        id
+    }
+
+    fn set_icon(&mut self, id: u64, icon: Option<ly::Icon>) {
+        if self.object(id).map(|o| o.icon) == Some(icon) {
+            return;
+        }
+        self.touch("icon");
+        if let Some(o) = self.object_mut(id) {
+            o.icon = icon;
+        }
+    }
+
+    /// Inspector › Data of a button or button bar segment: its icon (none,
+    /// the file's icons, BaseCraft's own, or an SVG file), size and label
+    /// position (Button Setup's icon choices in FileMaker).
+    fn icon_section(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+        let Some(o) = self.object(id).cloned() else {
+            return;
+        };
+        if o.kind != kind::BUTTON {
+            return;
+        }
+        ui.separator();
+        ui.label(tr("Icon"));
+        let mut choices: Vec<IconChoice> = doc
+            .db
+            .pictures
+            .iter()
+            .chain(&self.extra.pictures)
+            .filter_map(|(id, p)| {
+                Some((Some(*id), p.name.clone(), p.streams.get(b"SVG ")?.clone()))
+            })
+            .collect();
+        for (name, d) in crate::svg::ICONS {
+            let svg = crate::svg::icon_svg(d).into_bytes();
+            if !choices.iter().any(|c| c.2 == svg) {
+                choices.push((None, format!("basecraft-{name}.svg"), svg));
+            }
+        }
+        let current = o.icon.map(|i| i.picture);
+        let size = o.icon.map_or(16, |i| i.size);
+        let label = o.label.is_some() || o.text.as_ref().is_some_and(|t| !t.is_empty());
+        let position = o.icon.map_or(
+            if label {
+                ly::icon_position::LEFT
+            } else {
+                ly::icon_position::ICON_ONLY
+            },
+            |i| i.position,
+        );
+        let mut picked: Option<Option<IconChoice>> = None;
+        let mut bad_file = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(current.is_none(), tr("No icon"))
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            for c in &choices {
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                let on = c.0.is_some() && c.0 == current;
+                if on || resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r, 3.0, ui.visuals().selection.bg_fill);
+                }
+                crate::svg::paint(
+                    ui.ctx(),
+                    ui.painter(),
+                    r.shrink(4.0),
+                    &c.2,
+                    ui.visuals().text_color(),
+                );
+                if resp.on_hover_text(&c.1).clicked() {
+                    picked = Some(Some(c.clone()));
+                }
+            }
+            if ui.button(tr("SVG file…")).clicked()
+                && let Some((name, data)) = crate::container::pick_file(false)
+            {
+                if crate::svg::coverage(&data, 16, 16).is_some() {
+                    picked = Some(Some((None, name, data)));
+                } else {
+                    bad_file = true;
+                }
+            }
+        });
+        if bad_file {
+            self.extra.calcs.insert(
+                (id, "icon_error"),
+                tr("This SVG file cannot be drawn.").into(),
+            );
+        }
+        if let Some(err) = self.extra.calcs.get(&(id, "icon_error")) {
+            ui.colored_label(Color32::from_rgb(190, 40, 40), err);
+        }
+        match picked {
+            Some(None) => self.set_icon(id, None),
+            Some(Some((stored, name, svg))) => {
+                self.extra.calcs.remove(&(id, "icon_error"));
+                let picture = match stored {
+                    Some(p) => p,
+                    None => self.icon_picture(doc, &name, &svg),
+                };
+                self.set_icon(
+                    id,
+                    Some(ly::Icon {
+                        picture,
+                        size,
+                        position,
+                    }),
+                );
+            }
+            None => {}
+        }
+        let Some(icon) = self.object(id).and_then(|o| o.icon) else {
+            return;
+        };
+        let mut i = icon;
+        ui.horizontal(|ui| {
+            ui.label(tr("Icon size"));
+            ui.add(egui::DragValue::new(&mut i.size).range(4..=256));
+        });
+        egui::ComboBox::from_id_salt("icon_position")
+            .selected_text(
+                ICON_POSITIONS
+                    .iter()
+                    .find(|p| p.0 == i.position)
+                    .map_or("?", |p| tr(p.1)),
+            )
+            .show_ui(ui, |ui| {
+                for (v, n) in ICON_POSITIONS {
+                    ui.selectable_value(&mut i.position, v, tr(n));
+                }
+            });
+        if i != icon {
+            self.set_icon(id, Some(i));
+        }
+    }
+
+    /// Inspector › Data: the object's script triggers (FileMaker's Format ›
+    /// Set Script Triggers…): per event a script, its parameter and the
+    /// modes it runs in.
+    fn triggers_section(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+        use crate::layout_setup;
+        use fmp12::triggers::{Trigger, mode};
+        let Some(o) = self.object(id).cloned() else {
+            return;
+        };
+        ui.separator();
+        let scripts = self.extra.scripts.clone();
+        let script_name = |sid: u32| {
+            scripts
+                .iter()
+                .find(|s| s.0 == sid)
+                .map_or(format!("#{sid}"), |s| s.1.clone())
+        };
+        let mut ts = o.triggers.clone();
+        let params = &mut self.extra.params;
+        egui::CollapsingHeader::new(layout_setup::t("Script Triggers"))
+            .id_salt(("object_triggers", id))
+            .default_open(!ts.is_empty())
+            .show(ui, |ui| {
+                for &e in object_events(o.kind) {
+                    let name = fmp12::triggers::event_name(e).unwrap_or("?");
+                    let at = ts.iter().position(|x| x.event == e);
+                    let mut on = at.is_some();
+                    if ui.checkbox(&mut on, layout_setup::t(name)).changed() {
+                        match at {
+                            None => ts.push(Trigger {
+                                event: e,
+                                script: scripts.first().map_or(0, |s| s.0),
+                                modes: mode::BROWSE,
+                                parameter: None,
+                            }),
+                            Some(i) => {
+                                ts.remove(i);
+                                params.remove(&(id, e));
+                            }
+                        }
+                    }
+                    let Some(tg) = ts.iter_mut().find(|x| x.event == e) else {
+                        continue;
+                    };
+                    ui.indent(("trigger", e), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(layout_setup::t("Script:"));
+                            egui::ComboBox::from_id_salt(("trigger_script", id, e))
+                                .selected_text(script_name(tg.script))
+                                .show_ui(ui, |ui| {
+                                    for (sid, n) in &scripts {
+                                        ui.selectable_value(&mut tg.script, *sid, n);
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(layout_setup::t("Enable in:"));
+                            for (bit, n) in [(mode::BROWSE, "Browse"), (mode::FIND, "Find")] {
+                                let mut m = tg.modes & bit != 0;
+                                if ui.checkbox(&mut m, layout_setup::t(n)).changed() {
+                                    tg.modes ^= bit;
+                                }
+                            }
+                        });
+                        ui.label(layout_setup::t("Parameter:"));
+                        let cur = tg
+                            .parameter
+                            .as_ref()
+                            .map(|p| calc_text(doc, &p.0))
+                            .unwrap_or_default();
+                        let buf = params.entry((id, e)).or_insert(cur);
+                        let resp =
+                            ui.add(egui::TextEdit::singleline(buf).desired_width(f32::INFINITY));
+                        let result = if buf.trim().is_empty() {
+                            Ok(None)
+                        } else {
+                            compile(doc, buf).map(Some)
+                        };
+                        match result {
+                            Err(err) => {
+                                ui.colored_label(Color32::from_rgb(190, 40, 40), err);
+                            }
+                            Ok(p) if resp.changed() => {
+                                tg.parameter = p.map(fmp12::scripts::Calc);
+                            }
+                            Ok(_) => {}
+                        }
+                    });
+                }
+            });
+        if ts != o.triggers {
+            self.touch("triggers");
+            if let Some(x) = self.object_mut(id) {
+                x.triggers = ts;
             }
         }
     }
@@ -2372,6 +2730,130 @@ pub(crate) mod tests {
         assert!(r.contains_rect(text.clip_rect));
     }
 
+    /// The Chart tool, a button bar segment and a button with icons, and a
+    /// field with script triggers, on a new file: written by File › Save's
+    /// writer (`saved_bytes`, the icons into the picture store) and read
+    /// back. `BASECRAFT_TOOLS_APP_DEMO=<out.fmp12>` keeps the file
+    /// (checked with `tools/oracle/fms_check.sh`).
+    #[test]
+    fn chart_tool_icons_and_object_triggers_are_saved() {
+        use fmp12::triggers::{Trigger, mode};
+        let bytes = fmp12::schema_edit::new_file("Contacts").unwrap();
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut ed = fmp12::schema_edit::Editor::open(&file).unwrap();
+        let t = ed.table_id("Contacts").unwrap();
+        let spec = fmp12::schema_edit::FieldSpec::new("Name", fmp12::schema::DataType::Text);
+        let f = ed.add_field(t, &spec).unwrap();
+        let file = fmp12::File::from_bytes(ed.finish()).unwrap();
+        let list = vec![fmp12::scripts::Script {
+            id: 1,
+            name: "Greet".into(),
+            options: 8,
+            steps: vec![fmp12::scripts::Step::new(fmp12::scripts::id::BEEP)],
+        }];
+        let file =
+            fmp12::File::from_bytes(fmp12::scripts_save::save_scripts(&file, &list).unwrap())
+                .unwrap();
+        let db = engine::Database::load(&file).unwrap();
+        let layouts = db.layouts.clone();
+        let mut d = Doc {
+            name: "Tools".into(),
+            db,
+            layouts,
+            file,
+            path: None,
+            triggers: Default::default(),
+            related_cache: Default::default(),
+        };
+        let mut ds = Designer::new(&d, 0);
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let y = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap().top;
+        // The Chart tool opens Chart Setup; OK inserts the chart.
+        ds.tool = super::super::Tool::Chart;
+        ds.create(
+            egui::pos2(20.0, (y + 10.0) as f32),
+            egui::pos2(380.0, (y + 250.0) as f32),
+        );
+        let mut e = ds.extra.chart.take().unwrap();
+        assert!(e.rect.is_some() && ds.layout.objects.is_empty());
+        e.title = "\"Names\"".into();
+        e.x = "\"a¶b¶c\"".into();
+        e.series[0] = ("\"1¶2¶3\"".into(), "\"Count\"".into());
+        e.chart.source = Source::CurrentRecord;
+        let c = e.build(&d).unwrap();
+        let chart = ds.insert_chart(e.rect.unwrap(), c.clone());
+        // A field with OnObjectEnter (parameter) and OnObjectModify.
+        ds.insert_field(&d, b(y + 270.0, 130.0, y + 294.0, 330.0), to, f, true);
+        let field = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.kind == kind::FIELD)
+            .unwrap()
+            .id;
+        let triggers = vec![
+            Trigger {
+                event: fmp12::triggers::event::OBJECT_ENTER,
+                script: 1,
+                modes: mode::BROWSE,
+                parameter: Some(fmp12::scripts::Calc(compile(&d, "\"hi\"").unwrap())),
+            },
+            Trigger {
+                event: fmp12::triggers::event::OBJECT_MODIFY,
+                script: 1,
+                modes: mode::BROWSE | mode::FIND,
+                parameter: None,
+            },
+        ];
+        ds.object_mut(field).unwrap().triggers = triggers.clone();
+        // A button bar whose first segment shows an icon beside its label,
+        // and an icon-only button of the same icon (stored once).
+        ds.insert_button_bar(b(y + 310.0, 20.0, y + 340.0, 320.0));
+        let bar = last(&ds);
+        let seg = ds.segments(bar)[0];
+        let svg = crate::svg::icon_svg(crate::svg::ICONS[0].1).into_bytes();
+        let pic = ds.icon_picture(&d, "basecraft-plus.svg", &svg);
+        assert_eq!(ds.icon_picture(&d, "again.svg", &svg), pic);
+        let left = ly::Icon {
+            picture: pic,
+            size: 16,
+            position: ly::icon_position::LEFT,
+        };
+        ds.set_icon(seg, Some(left));
+        let lid = ds.layout.id;
+        ds.set_button(b(y + 350.0, 20.0, y + 390.0, 60.0), None, "", false, lid);
+        let button = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.kind == kind::BUTTON && o.parent.is_none())
+            .unwrap()
+            .id;
+        let only = ly::Icon {
+            position: ly::icon_position::ICON_ONLY,
+            size: 24,
+            ..left
+        };
+        ds.set_icon(button, Some(only));
+        ds.apply(&mut d);
+        assert!(d.db.pictures.contains_key(&pic));
+        assert_eq!(d.triggers.objects[&(lid, field)], triggers);
+        let out = crate::saved_bytes(&d, None).unwrap();
+        if let Some(p) = std::env::var_os("BASECRAFT_TOOLS_APP_DEMO") {
+            std::fs::write(p, &out).unwrap();
+        }
+        let g = fmp12::File::from_bytes(out).unwrap();
+        let back = fmp12::layouts::layouts(&g).unwrap();
+        let l = back.iter().find(|l| l.id == lid).unwrap();
+        let get = |id: u64| l.objects.iter().find(|o| o.id == id).unwrap();
+        assert_eq!(get(chart).chart.as_deref(), Some(&c));
+        assert_eq!(get(field).triggers, triggers);
+        assert_eq!((get(seg).icon, get(button).icon), (Some(left), Some(only)));
+        let pics = fmp12::containers::layout_pictures(&g).unwrap();
+        assert_eq!(pics[&pic].streams[b"SVG "], svg);
+        assert_eq!(pics[&pic].uses, 2);
+    }
+
     /// The Inspector's choice tables have French names (the source scan
     /// of `i18n` sees only literal `tr("…")` calls).
     #[test]
@@ -2382,10 +2864,19 @@ pub(crate) mod tests {
             .map(|x| x.1)
             .chain(WEB_OPTIONS.iter().map(|x| x.1))
             .chain(OPS.iter().map(|x| x.1))
+            .chain(ICON_POSITIONS.iter().map(|x| x.1))
             .chain(NUMBER_FORMATS)
             .chain(DATE_ELEMENTS)
             .chain(PADS);
-        let missing: Vec<&str> = names.filter(|n| tr(n) == *n).collect();
+        let mut missing: Vec<&str> = names.filter(|n| tr(n) == *n).collect();
+        for k in [kind::FIELD, kind::TAB_CONTROL] {
+            for e in object_events(k) {
+                let n = fmp12::triggers::event_name(*e).unwrap();
+                if crate::layout_setup::t(n) == n {
+                    missing.push(n);
+                }
+            }
+        }
         crate::i18n::set_french(None);
         assert!(missing.is_empty(), "{missing:?}");
     }

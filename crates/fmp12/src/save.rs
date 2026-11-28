@@ -1330,7 +1330,13 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
         }
         if old.triggers != new.triggers {
-            layout_triggers(&mut entries, &mut add, l, &new.triggers);
+            write_triggers(&mut entries, &mut add, &lp, &new.triggers, Some(l));
+        }
+        for n in &new.objects {
+            let before = olds.get(&n.id).map_or(&[][..], |o| o.triggers.as_slice());
+            if before != n.triggers.as_slice() {
+                write_triggers(&mut entries, &mut add, &node(n.id), &n.triggers, None);
+            }
         }
         if old.name != new.name {
             renamed.push((l, new.name.clone()));
@@ -1353,70 +1359,67 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     Ok(ed.finish())
 }
 
-/// Rewrites a layout's script triggers `[4].[5].[L].[48]` (key 4 = u16
-/// count, `.[5].[128 + event]` key 1 = record) and the count FileMaker
-/// keeps in the catalog entry (`[4].[1].[7].[L]` key 48, u32; 0, 1 and 2
-/// seen). A kept event keeps its parameter node `.[49]`; new triggers get
-/// none (ponytail: no parameter editing in Layout Setup yet).
-fn layout_triggers(
+/// Rewrites the script triggers of a layout (`owner` = `[4].[5].[L]`) or
+/// a layout object (`[4].[5].[L].[5].[obj]`): node `.[48]` key 4 = u16
+/// count, `.[48].[5].[128 + event]` (spelled `00 e`) key 1 = the record,
+/// `.[49]` = its parameter (keys 4, 5, 6 as for other calculations). The
+/// node goes when there are no triggers left. For a layout, `catalog`
+/// also sets the count FileMaker keeps in its catalog entry
+/// (`[4].[1].[7].[L]` key 48, u32; object triggers are not counted there).
+fn write_triggers(
     entries: &mut Vec<Entry>,
     add: &mut Vec<Entry>,
-    l: u32,
+    owner: &[u32],
     ts: &[crate::triggers::Trigger],
+    catalog: Option<u32>,
 ) {
-    let slot = |t: &crate::triggers::Trigger| 128 + t.event as u32;
-    let events: BTreeSet<u32> = ts.iter().map(slot).collect();
-    entries.retain(|e| {
-        !matches!(ipath(e).as_deref(), Some([4, 5, x, 48, 5, n, ..]) if *x == l && !events.contains(n))
-    });
-    let (mut has, mut count, mut listed) = (BTreeSet::new(), false, false);
-    for e in entries.iter_mut() {
-        let p = ipath(e);
-        let Some((key, _)) = entry_kv(e) else {
-            continue;
-        };
-        let (key, data) = match (p.as_deref(), key) {
-            (Some([4, 5, x, 48, 5, n]), 1) if *x == l => {
-                let Some(t) = ts.iter().find(|t| slot(t) == *n) else {
-                    continue;
-                };
-                has.insert(*n);
-                (1, crate::triggers::encode_record(t))
-            }
-            (Some([4, 5, x, 48]), 4) if *x == l => {
-                count = true;
-                (4, (ts.len() as u16).to_be_bytes().to_vec())
-            }
-            (Some([4, 1, 7, x]), 48) if *x == l => {
+    let n = owner.len();
+    entries.retain(|e| !ipath(e).is_some_and(|p| p.len() > n && p[..n] == *owner && p[n] == 48));
+    if let Some(l) = catalog {
+        let count = (ts.len() as u32).to_be_bytes().to_vec();
+        let mut listed = false;
+        for e in entries.iter_mut() {
+            if ipath(e).as_deref() == Some(&[4, 1, 7, l]) && entry_kv(e).is_some_and(|x| x.0 == 48)
+            {
                 listed = true;
-                (48, (ts.len() as u32).to_be_bytes().to_vec())
+                e.item = write::encode(&Item::Kv {
+                    key: 48,
+                    data: count.clone(),
+                });
             }
-            _ => continue,
-        };
-        e.item = write::encode(&Item::Kv { key, data });
+        }
+        if !listed && !ts.is_empty() {
+            add.push(kv_entry(&[4, 1, 7, l], 48, count));
+        }
     }
-    let node = [4, 5, l, 48];
+    if ts.is_empty() {
+        return;
+    }
+    let node: Vec<u32> = owner.iter().copied().chain([48]).collect();
     add.push(marker(&node));
-    add.push(marker(&[4, 5, l, 48, 5]));
-    if !count {
-        add.push(kv_entry(&node, 4, (ts.len() as u16).to_be_bytes().to_vec()));
-    }
-    for t in ts.iter().filter(|t| !has.contains(&slot(t))) {
-        // Spelled `00 e` like FileMaker's (`[48].[5].[229]` = `00 65`).
-        let mut path = spelled(&[4, 5, l, 48, 5]);
+    add.push(kv_entry(&node, 4, (ts.len() as u16).to_be_bytes().to_vec()));
+    let list: Vec<u32> = node.iter().copied().chain([5]).collect();
+    add.push(marker(&list));
+    for t in ts {
+        // `00 e`, as FileMaker spells it (`[48].[5].[229]` = `00 65`).
+        let mut path = spelled(&list);
         path.push(vec![(t.event >> 8) as u8 & 0x7F, t.event as u8]);
         add.push(Entry {
             path: path.clone(),
             item: vec![0x80],
         });
-        add.push(kv(path, 1, crate::triggers::encode_record(t)));
-    }
-    if !listed {
-        add.push(kv_entry(
-            &[4, 1, 7, l],
-            48,
-            (ts.len() as u32).to_be_bytes().to_vec(),
-        ));
+        add.push(kv(path.clone(), 1, crate::triggers::encode_record(t)));
+        if let Some(p) = &t.parameter {
+            path.push(vec![49]);
+            let compiled = crate::calc::compiled(&p.0).unwrap_or_else(|_| p.0.clone());
+            add.push(Entry {
+                path: path.clone(),
+                item: vec![0x80],
+            });
+            add.push(kv(path.clone(), 4, vec![1, 0]));
+            add.push(kv(path.clone(), 5, p.0.clone()));
+            add.push(kv(path, 6, compiled));
+        }
     }
 }
 

@@ -151,6 +151,17 @@ impl Chart {
         c
     }
 
+    /// A new chart (the Chart tool, Insert › Chart): one column series of
+    /// the found set, with the legend, on the settings record of a
+    /// one-series column chart FileMaker Pro 26 made (fixture
+    /// `charts.fmp12`, object 12: Earth colours, default fonts).
+    pub fn new_default() -> Chart {
+        let mut c = Chart::from_node(include_bytes!("chart_default.bin").to_vec(), |_| None);
+        c.source = Source::FoundSet;
+        c.record = c.encode_record();
+        c
+    }
+
     /// The calculations by sub-node key, as [`Chart::from_node`] reads them.
     pub fn calcs(&self) -> Vec<(u32, &Vec<u8>)> {
         let mut out: Vec<(u32, &Vec<u8>)> = [

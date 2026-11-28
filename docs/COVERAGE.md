@@ -259,7 +259,9 @@ Partial objects (4): Graphic (PNG, JPEG, BMP pictures drawn in Browse, Preview a
 GIF, SVG or PDF pictures; no Insert › Picture in Layout mode), Rounded Rectangle
 (drawn as read; no tool makes one), Web Viewer (its page in a native webview on Windows,
 macOS and Linux under X11, a sandboxed iframe in the web version, a placeholder box with its address elsewhere; Layout mode edits its address and options), Chart (drawn; Chart Setup edits existing charts,
-series added and removed; no Chart tool in Layout mode).
+series added and removed; the Chart tool and Insert › Chart… make new ones).
+Buttons and button bar segments show their SVG icons (BaseCraft's rasterizer: filled shapes
+only) in Browse and Layout mode, not in Preview or PDF.
 
 Text is drawn in the font the file asks for (theme and local font-family, font-weight,
 font-style; the font of each style run, FORMAT.md §10), looked up among the installed fonts

@@ -14,7 +14,7 @@ Legend: ✅ done and tested · 🚧 in progress · ⏳ not started
 | M3 | Data engine: CRUD, find, sort, relationships, calc and summary fields | 🚧 |
 | M4 | GUI: Browse / Find / List / Table views | 🚧 |
 | M5 | Script engine and Script Workspace | 🚧 |
-| M6 | Layout mode | 🚧 (most of FileMaker's Layout mode; to come: the Chart tool for new charts, button icons, object script triggers) |
+| M6 | Layout mode | 🚧 (most of FileMaker's Layout mode; to come: popover and slide control options, icons on popover buttons) |
 | M7 | Write `.fmp12` files that FileMaker Pro opens | 🚧 |
 | M8 | Import/export, Preview/print/PDF, charts, security, Data Viewer | 🚧 |
 | M9 | Out of scope for now: Server hosting, WebDirect, ODBC sharing (ODBC import is in M8), plug-ins, AI steps | — |
@@ -270,7 +270,10 @@ web build returns 3).
 | Save to `.fmp12`: object list, container child lists (field 6), per-object nodes (text, name, button/tab labels, UUIDs), parts (added, removed, reordered) and their object lists, layout name, table occurrence, width, last object id, spatial index and tab order | ✅ verified in FileMaker |
 | Protobuf encoder (`pb::Msg::encode`, `pb::MsgBuf`): all 418 template layouts and 5,544 objects re-encode byte for byte | ✅ |
 | Layout object nesting read from the containers' child lists: 633/633 objects match the XML | ✅ |
-| Chart tool; script triggers on objects; icons of buttons; popover and slide control options (position, title bar, dots, swipe bits 🔸) | ⏳ |
+| Chart tool and Insert › Chart…: draw a rectangle, Chart Setup opens on a new one-series column chart (type, title, axis titles, X data and series as fields or delimited data, data source…); OK inserts it, Cancel draws nothing. Written from scratch on FileMaker Pro 26's own settings record of a one-series chart (`Chart::new_default`) | ✅ round trip; FileMaker Server's consistency check passes, its XML lists the `CHRT` object as for FileMaker's charts; 🔸 not yet opened in FileMaker Pro |
+| Button icons (buttons and button bar segments): Inspector › Data › Icon picks none, an icon of the file's picture store, one of BaseCraft's ten icons (drawn for BaseCraft) or an SVG file; size; label position (label only, icon only, top, bottom, left, right). Drawn in Browse and Layout mode (`svg.rs`, a small SVG rasterizer tinted in the text colour); new icons go into the file-wide picture store `[31]` (`containers::save_layout_pictures`) | ✅ round trip; FileMaker Server's XML shows `IconData` with the `LibraryCatalog` SVG; 🔸 positions 2, 3, 5 not seen in FileMaker's files; strokes and transforms of SVG files are not drawn; Preview and PDF draw no icons; popover buttons have no icon editing |
+| Object script triggers: Inspector › Data › Script Triggers (OnObjectEnter, OnObjectKeystroke, OnObjectModify, OnObjectValidate, OnObjectSave, OnObjectExit, OnObjectAVPlayerChange for fields; OnPanelSwitch for tab and slide controls), each with its script, parameter calculation and Browse / Find modes; written to the object's node `.[48]` (Browse mode runs them at once) | ✅ round trip; FileMaker Server's XML export lists every trigger with its script, modes and parameter |
+| Popover and slide control options (position, title bar, dots, swipe bits 🔸) | ⏳ |
 
 ## M7 — Writing `.fmp12`
 

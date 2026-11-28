@@ -40,6 +40,7 @@ mod records;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
+mod svg;
 mod toolbar;
 #[cfg(test)]
 mod trigger_tests;
@@ -239,6 +240,8 @@ pub(crate) fn saved_bytes(
 ) -> Result<Vec<u8>, fmp12::Error> {
     let b = d.db.save(&d.file)?;
     let b = fmp12::save::save_layouts(&fmp12::File::from_bytes(b)?, &d.db.layouts)?;
+    // Button icons added in Layout mode.
+    let b = fmp12::containers::save_layout_pictures(&fmp12::File::from_bytes(b)?, &d.db.pictures)?;
     match scripts {
         Some(list) => fmp12::scripts_save::save_scripts(&fmp12::File::from_bytes(b)?, list),
         None => Ok(b),
@@ -1976,11 +1979,28 @@ impl App {
                                 self.pending_step = Some(step.clone());
                             }
                         }
-                        if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 18)) {
-                            let text = doc.db.eval_tokens(l, t, layout_to, rec).to_text();
+                        let icon =
+                            o.kind == 10 && svg::button_icon(o, &[&doc.db.pictures]).is_some();
+                        if o.label.is_some() && matches!(o.kind, 10 | 18) || icon {
+                            let text = o
+                                .label
+                                .as_ref()
+                                .map(|l| doc.db.eval_tokens(l, t, layout_to, rec).to_text())
+                                .unwrap_or_default();
                             lk.paint_box(&painter, r);
                             objects::segment_highlight(&painter, &layout, o, r);
-                            lk.paint_text(&painter, r, &text);
+                            let w = (o.bounds.right - o.bounds.left) as f32;
+                            let scale = if w > 0.0 { r.width() / w } else { 1.0 };
+                            svg::paint_button(
+                                ui.ctx(),
+                                &painter,
+                                lk,
+                                o,
+                                &[&doc.db.pictures],
+                                r,
+                                scale,
+                                &text,
+                            );
                             continue;
                         }
                         if o.text.as_ref().is_some_and(|x| x.contains("<<"))
