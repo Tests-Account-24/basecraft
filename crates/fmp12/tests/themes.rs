@@ -165,3 +165,54 @@ fn plain_theme_gives_text_a_box() {
         assert_eq!(p.color(prop::COLOR).unwrap().hex(), "#000000");
     }
 }
+
+/// BaseCraft's own theme: FileMaker Pro 26 draws nothing for a field
+/// control whose type has no default style in the theme. With only a
+/// `.self` rule it draws the box of a pop-up menu, drop-down list or
+/// calendar but no text, and nothing of a checkbox or radio button set;
+/// with `.text` positioned too, the text and the sets' first item; with
+/// `.icon` and `:checked .icon { -fm-icon }`, everything (checked in
+/// FileMaker, Browse and Layout modes). The styles now exceed 1000 bytes
+/// and are a long value `[6].[5].[1].[22]`.
+#[test]
+fn plain_theme_draws_field_controls() {
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let th = &theme::themes(&file).unwrap()[0];
+    let absolute = |p: &theme::Props| {
+        p.enum_value(121) == Some(3)
+            && p.enum_value(123) == Some(1)
+            && [117, 119].iter().all(|i| p.length(*i).is_some())
+    };
+    // (type, `.icon` icon, `:checked .icon` icon)
+    for (ty, icon, checked) in [
+        (62, Some(2), None),
+        (63, Some(2), None),
+        (66, Some(3), None),
+        (64, None, Some(6)),
+        (65, None, Some(5)),
+    ] {
+        let rules = &th.styles[&(ty, String::new())];
+        assert!(rules.contains_key(&(SELF, NORMAL)), "type {ty}");
+        assert!(absolute(&rules[&(theme::TEXT, NORMAL)]), "type {ty}");
+        let i = &rules[&(ICON, NORMAL)];
+        assert!(absolute(i), "type {ty}");
+        assert_eq!(i.enum_value(513), icon, "type {ty}");
+        let c = rules.get(&(ICON, 7)).and_then(|p| p.enum_value(513));
+        assert_eq!(c, checked, "type {ty}");
+    }
+    let i = &th.styles[&(65, String::new())][&(ICON, NORMAL)];
+    let w = i.length(109).unwrap();
+    assert_eq!((w.value, w.unit), (1.0, Unit::Em));
+    // The long value: key 0 = length, keys 1… = 1000-byte chunks.
+    let mut chunks = Vec::new();
+    file.walk(|p, c| {
+        if fmp12::int_path(p).as_deref() == Some(&[6, 5, 1, 22])
+            && let fmp12::Chunk::Kv { key, data } = c
+        {
+            chunks.push((*key, data.len()));
+        }
+    })
+    .unwrap();
+    assert_eq!(chunks[0], (0, 4));
+    assert!(chunks[1..].iter().all(|c| c.1 <= 1000));
+}

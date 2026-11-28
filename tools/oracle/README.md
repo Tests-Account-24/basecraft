@@ -95,8 +95,9 @@ from files we authored ourselves.
   file with a field, a text and a button drawn with the theme's default styles
   (open it with `Test-FmLayout <out> -Layouts "Contacts:1"`).
 * `BASECRAFT_FIELDS_DEMO=<file.fmp12> cargo test -p basecraft fields_demo_file`: puts every
-  field of the first layout's table on it with the designer's field tool, in place (`Choice`
-  becomes a radio button set); `cargo run -p fmp12 --example stepdump -- <file>` prints every
+  field of the first layout's table on it with the designer's field tool, in place (`Pick`,
+  `Menu`, `Tick`, `Choice` become a drop-down list, pop-up menu, checkbox set and radio button
+  set on the first value list, `Day` a drop-down calendar); `cargo run -p fmp12 --example stepdump -- <file>` prints every
   script step's record and parameter keys in hex (Import Records' keys 132–135 were diffed
   with it). FileMaker's Script Workspace is WPF: PrintWindow draws it blank, read it through
   UI Automation; a double click on an Import Records step with a stored file opens its

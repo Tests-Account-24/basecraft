@@ -57,8 +57,8 @@ decompiled.
    system tables; still no correlated subqueries or EXISTS, ModCount is NULL, no
    FileMaker_ValueLists, and nothing was checked against FileMaker's own output.
 2. **Checkbox sets and radio button sets**: their columns are not checked against
-   FileMaker's (PROGRESS.md M4); a radio button set the designer puts in a new file
-   (BaseCraft's plain theme) draws nothing in FileMaker 26 (FORMAT.md §14, New files).
+   FileMaker's (PROGRESS.md M4). In a new file (BaseCraft's plain theme) FileMaker 26
+   draws the five field controls the designer places (FORMAT.md §14, New files).
 3. **`Get()` flags a local solution still misses**: SystemLocaleElements / FileLocaleElements, CustomMenuSetName
    (custom menu sets are not decoded), WindowStyle, WindowUUID, PersistentID (error 1225
    where FileMaker answers). The active-field flags see only fields a script entered, and

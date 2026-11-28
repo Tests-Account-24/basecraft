@@ -4483,8 +4483,10 @@ mod tests {
     }
 
     /// Puts every field of the first layout's table on that layout with the
-    /// field tool, in place: `BASECRAFT_FIELDS_DEMO=<file.fmp12>`. A field
-    /// named `Choice` becomes a radio button set on the first value list.
+    /// field tool, in place: `BASECRAFT_FIELDS_DEMO=<file.fmp12>`. Fields
+    /// named `Pick`, `Menu`, `Tick` and `Choice` become a drop-down list, a
+    /// pop-up menu, a checkbox set and a radio button set on the first
+    /// value list, `Day` a drop-down calendar.
     /// What FileMaker was asked to draw (number and date formatting, the
     /// radio set's "Other…" item, FORMAT.md §10).
     #[test]
@@ -4521,21 +4523,35 @@ mod tests {
                 .map(|f| (f.id, f.name.clone()))
                 .collect();
         let vl = d.db.value_lists.first().map(|v| v.id);
-        for (i, (f, name)) in fields.iter().enumerate() {
-            let top = y + 10.0 + 40.0 * i as f64;
+        // Field name → control style (CONTROLS index).
+        let control = |name: &str| match name {
+            "Pick" => Some(1),
+            "Menu" => Some(2),
+            "Tick" => Some(3),
+            "Choice" => Some(4),
+            "Day" => Some(5),
+            _ => None,
+        };
+        let mut top = y + 10.0;
+        for (f, name) in &fields {
+            let set = matches!(control(name), Some(3 | 4));
             let b = Bounds {
                 top,
                 left: 130.0,
-                bottom: top + if name == "Choice" { 70.0 } else { 24.0 },
+                bottom: top + if set { 70.0 } else { 24.0 },
                 right: 330.0,
             };
+            top = b.bottom + 16.0;
             ds.insert_field(&d, b, to, *f, true);
-            if name == "Choice" {
+            if let Some(c) = control(name) {
+                let (display, ty, _) = CONTROLS[c];
                 let id = *ds.sel.iter().max().unwrap();
                 let o = ds.object_mut(id).unwrap();
-                o.display = 4;
-                o.style_raw = theme::with_object_type(&o.style_raw, 65);
-                o.value_list = vl;
+                o.display = display;
+                o.style_raw = theme::with_object_type(&o.style_raw, ty);
+                if c != 5 {
+                    o.value_list = vl;
+                }
             }
         }
         ds.apply(&mut d);
