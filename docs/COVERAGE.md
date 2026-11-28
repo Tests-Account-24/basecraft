@@ -148,7 +148,9 @@ Database Encryption" asks (shared ID of 1 to 32 characters, encryption password,
 Open Storage) and writes the copy with `fmp12::ear` (AES-256, as FMDeveloperTool
 `--enableEncryption`). FileMaker Pro has no such Save a Copy As type (Claris: encryption is
 done in Tools › Developer Utilities); BaseCraft has no Developer Utilities, so the File menu
-holds it. Not done: carrying containers over as FileMaker does (re-keying secure storage of a
+holds it. FileMaker Server 26's FMDeveloperTool opens a copy written this way with its
+password (`FMS_EAR=… tools/oracle/fms_check.sh`: consistency check without problems, Save as
+XML) and refuses a wrong one ("Encryption key not correct"). Not done: carrying containers over as FileMaker does (re-keying secure storage of a
 plain file, moving open storage into secure storage): the copy is refused when that would be
 needed (secure storage in a plain file; open storage without Keep Open Storage).
 **AES-128** is not done: header byte 48 (cipher) is `2` = AES-256 in every file seen;
