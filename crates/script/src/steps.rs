@@ -378,12 +378,18 @@ impl Engine {
                 Ok(Flow::Next)
             })(),
             // With a stored file and no dialog they run as stored.
-            IMPORT_RECORDS => self.import_stored(host, frame, s).unwrap_or_else(|| {
-                ui(UiRequest::Import {
-                    dialog,
-                    source: s.arg,
-                })
-            }),
+            IMPORT_RECORDS => match self.import_stored(host, frame, s) {
+                Some(r) => r,
+                // The dialog opens with the stored XML or ODBC source.
+                None => match self.import_source(host, frame, s) {
+                    Ok(stored) => ui(UiRequest::Import {
+                        dialog,
+                        source: s.arg,
+                        stored,
+                    }),
+                    Err(e) => Err(e),
+                },
+            },
             EXPORT_RECORDS => self
                 .export_stored(host, frame, s)
                 .unwrap_or_else(|| ui(UiRequest::Export { dialog })),

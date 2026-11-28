@@ -2,7 +2,8 @@
 //! Insert File (FORMAT.md §8, decoded from steps FileMaker Pro 26 wrote),
 //! and those steps run without a dialog when they name a file.
 //!
-//! * Import Records: bytes 22–23 the source (1 a file, 2 a folder, 4 XML);
+//! * Import Records: bytes 22–23 the source (1 a file, 2 a folder, 4 XML,
+//!   5 ODBC; the XML and ODBC sources in root key 134, [`import_source`]);
 //!   step root key 132 = `len TO | action | options | charset | u16 n |
 //!   n × (len 01 field, kind)`, one entry per source column, kind 0
 //!   import, 1 skip, 2 match; root key 240 = `00 | u16 n | n × (len 01
@@ -27,6 +28,17 @@ pub const NO_DIALOG: u32 = 0x80;
 pub const CREATE_FOLDERS: u32 = 0x200;
 /// Insert Picture / Insert File: store only a reference.
 pub const REFERENCE: u32 = 0x800;
+/// Import Records: verify SSL certificates (HTTP sources).
+pub const VERIFY_SSL: u32 = 0x1000_0000;
+/// Import Records' sources (bytes 22–23).
+pub const XML: u16 = 4;
+pub const ODBC: u16 = 5;
+/// FileMaker's error codes: XML parsing, XSL transformation, ODBC client
+/// driver initialization (no ODBC in this build), ODBC extended error.
+pub const XML_ERROR: u32 = 719;
+pub const XSL_ERROR: u32 = 720;
+pub const ODBC_UNAVAILABLE: u32 = 1400;
+pub const ODBC_ERROR: u32 = 1408;
 
 /// Import options byte (root key 132, byte 6).
 pub mod import_opt {
@@ -100,6 +112,165 @@ impl Reader<'_> {
     }
 }
 
+/// Where an XML source or its style sheet is (root key 134).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Loc {
+    /// FileMaker paths: the XML's at [128] key 130, the style sheet's in
+    /// key 134 (a path list).
+    File(Vec<String>),
+    /// An HTTP request (clipboard `XMLHttp` / `XSLHttp`).
+    Url(String),
+    /// A calculation giving a path or URL: the XML's at parameter 0, the
+    /// style sheet's at parameter 1 (clipboard `XMLCalc` / `XSLCalc`).
+    Calc(u32),
+}
+
+/// A password kept out of `Debug` output.
+#[derive(Clone, PartialEq, Default)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "\"\"" } else { "\"***\"" })
+    }
+}
+
+/// Import Records' stored XML or ODBC source, as stored.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoredSource {
+    Xml {
+        xml: Option<Loc>,
+        xsl: Option<Loc>,
+    },
+    Odbc {
+        dsn: String,
+        user: String,
+        password: Secret,
+        /// Not decoded (clipboard `flags`).
+        flags: u16,
+        /// The SQL text; `None`: a calculation at parameter 0.
+        query: Option<String>,
+    },
+}
+
+/// A stored XML or ODBC source ready to read: calculations evaluated,
+/// variables read. Paths are FileMaker path lists (lines tried in order)
+/// or HTTP URLs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportSource {
+    Xml {
+        xml: String,
+        xsl: Option<String>,
+    },
+    Odbc {
+        dsn: String,
+        user: String,
+        password: Secret,
+        sql: String,
+    },
+}
+
+/// The stored XML or ODBC source. Root key 134 starts with the 4-byte
+/// data type and two bytes (`00 01`), then for `XML `: the XML's kind (0
+/// none, 1 file: its display name, 2 HTTP: the URL, 3 calculation), the
+/// style sheet's kind (0 none, 1 file: a path list, 2 HTTP: the URL, 3
+/// calculation); for `ODBC`: the DSN, user name and password, a u16 of
+/// flags, the query kind (0 text: the query follows, 1 calculation).
+/// Strings are XOR 0x5A after a length of one byte, or of two bytes with
+/// the top bit set (`81 30` = 304).
+pub fn import_source(p: &RawParams) -> Option<StoredSource> {
+    let b = p.get(&[], 134)?;
+    let mut r = Reader(b.get(6..)?);
+    fn text(r: &mut Reader) -> Option<String> {
+        let mut n = r.u8()? as usize;
+        if n & 0x80 != 0 {
+            n = (n & 0x7f) << 8 | r.u8()? as usize;
+        }
+        let s = r.0.get(..n)?;
+        r.0 = &r.0[n..];
+        let s: Vec<u8> = s.iter().map(|c| c ^ 0x5A).collect();
+        Some(String::from_utf8_lossy(&s).into_owned())
+    }
+    match b.get(..4)? {
+        b"XML " => {
+            let xml = match r.u8()? {
+                1 => {
+                    text(&mut r)?;
+                    let list = p.get(&[128], 130)?;
+                    Some(Loc::File(crate::files::decode_path_list(&list)))
+                }
+                2 => Some(Loc::Url(text(&mut r)?)),
+                3 => Some(Loc::Calc(0)),
+                _ => None,
+            };
+            let xsl = match r.u8().unwrap_or(0) {
+                1 => Some(Loc::File(crate::files::decode_path_list(r.0))),
+                2 => Some(Loc::Url(text(&mut r)?)),
+                3 => Some(Loc::Calc(1)),
+                _ => None,
+            };
+            Some(StoredSource::Xml { xml, xsl })
+        }
+        b"ODBC" => {
+            let (dsn, user) = (text(&mut r)?, text(&mut r)?);
+            let password = Secret(text(&mut r)?);
+            let flags = r.u16()?;
+            let query = match r.u8()? {
+                0 => Some(text(&mut r)?),
+                _ => None,
+            };
+            Some(StoredSource::Odbc {
+                dsn,
+                user,
+                password,
+                flags,
+                query,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The bytes of a FileMaker path list's first readable file, or of an
+/// HTTP URL (GET).
+fn read_source(host: &mut dyn Host, src: &str, verify: bool) -> Result<Vec<u8>, u32> {
+    let lower = src.trim().to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return fetch(src.trim(), verify);
+    }
+    let mut last = crate::files::FILE_MISSING;
+    for p in crate::files::candidates(src) {
+        match host.file_read(p) {
+            Ok(b) => return Ok(b),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch(url: &str, verify: bool) -> Result<Vec<u8>, u32> {
+    let failed = crate::net::curl::CONNECTION_FAILED;
+    let r = remote::http::send(&remote::http::Request {
+        method: "GET".into(),
+        url: url.into(),
+        verify,
+        follow: true,
+        ..Default::default()
+    })
+    .map_err(|_| failed)?;
+    if r.status >= 400 {
+        return Err(failed);
+    }
+    Ok(r.body)
+}
+
+/// No sockets in the web build: the dialog.
+#[cfg(target_arch = "wasm32")]
+fn fetch(_url: &str, _verify: bool) -> Result<Vec<u8>, u32> {
+    Err(error::UNAVAILABLE)
+}
+
 pub fn import_spec(p: &RawParams) -> Option<ImportSpec> {
     let b = p.get(&[], 132)?;
     let mut r = Reader(&b);
@@ -156,15 +327,22 @@ pub fn step_charset(code: u8) -> engine::charset::Charset {
 }
 
 impl Engine {
-    /// Import Records with no dialog and a stored file: the mapping as
-    /// stored. `None`: FileMaker would ask (the host's dialog).
+    /// Import Records with no dialog and a stored file, XML source or
+    /// ODBC query: the mapping as stored. `None`: FileMaker would ask (the
+    /// host's dialog).
     pub(crate) fn import_stored(
         &mut self,
         host: &mut dyn Host,
-        frame: &Frame,
+        frame: &mut Frame,
         s: &Step,
     ) -> Option<Result<Flow, u32>> {
-        if s.options & NO_DIALOG == 0 || s.arg != 1 {
+        if s.options & NO_DIALOG == 0 {
+            return None;
+        }
+        if matches!(s.arg, XML | ODBC) {
+            return self.import_xml_odbc(host, frame, s);
+        }
+        if s.arg != 1 {
             return None;
         }
         let spec = import_spec(&s.raw_params)?;
@@ -175,67 +353,201 @@ impl Engine {
             r => r,
         };
         Some((|| {
-            self.commit(host)?;
-            let bytes = bytes?;
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
-            let charset = step_charset(spec.charset);
-            let db = host.db();
-            let t = db.table_of(spec.to).ok_or(error::FIELD_MISSING)?;
-            let tid = t.id;
-            let name = |f: u32| t.field(f).map_or(String::new(), |x| x.name.clone());
-            let names: Vec<String> = spec
-                .map
-                .iter()
-                .map(|&(f, k)| if k == 1 { String::new() } else { name(f) })
-                .collect();
-            let matching: Vec<String> = spec
-                .map
-                .iter()
-                .filter(|m| m.1 == 2)
-                .map(|m| name(m.0))
-                .collect();
-            let add_remaining = spec.options & import_opt::ADD_REMAINING != 0;
-            let mode = match spec.action {
-                1 => engine::import::Mode::Replace { add_remaining },
-                2 => engine::import::Mode::Update {
-                    match_fields: matching,
-                    add_remaining,
-                },
-                _ => engine::import::Mode::Add,
-            };
-            let opts = engine::import::Options {
+            let o = engine::import::Options {
                 format,
-                first_row_names: spec.field_name_row.is_some(),
-                mapping: engine::import::Mapping::ByOrder(names),
-                mode,
-                auto_enter: spec.options & import_opt::AUTO_ENTER != 0 && self.auto_enter(),
-                charset,
-                delimiter: None,
-                split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
-                container_files: None,
-                stylesheet: None,
+                charset: step_charset(spec.charset),
+                ..Default::default()
             };
-            let mut rows = engine::import::read_source(&opts, &bytes).map_err(|_| 100u32)?;
+            let mut rows = engine::import::read_source(&o, &bytes?).map_err(|_| 100u32)?;
             // Rows before the field names row are excluded too.
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
-            let (table, _, _) = Self::context(host);
-            let found = if tid == table {
-                host.window().found.clone()
-            } else {
-                Vec::new()
-            };
-            let rep = engine::import::import(host.db(), tid, &found, rows, &opts)
-                .map_err(|_| error::UNAVAILABLE)?;
-            if tid == table {
-                let w = host.window();
-                w.found = rep.found;
-                w.current = 0;
-                w.sorted = false;
-                w.sort.clear();
-            }
-            Ok(Flow::Next)
+            let names = spec.field_name_row.is_some();
+            self.import_rows(host, Some(&spec), rows, format, names)
         })())
+    }
+
+    /// The stored XML or ODBC source with its calculations evaluated and
+    /// its variables read (`None`: the step stores none).
+    pub(crate) fn import_source(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Result<Option<ImportSource>, u32> {
+        let Some(src) = import_source(&s.raw_params) else {
+            return Ok(None);
+        };
+        let mut loc = |e: &mut Self, l: Option<Loc>| -> Result<Option<String>, u32> {
+            Ok(match l {
+                None => None,
+                Some(Loc::Url(u)) => Some(u),
+                Some(Loc::File(paths)) => Some(
+                    paths
+                        .iter()
+                        .map(|p| match p.starts_with('$') {
+                            true => crate::datafiles::variable(&e.globals, frame, p).to_text(),
+                            false => p.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\r"),
+                ),
+                Some(Loc::Calc(i)) => match s.raw_params.calc(i) {
+                    Some(c) => Some(e.eval(host, frame, &c)?.to_text()),
+                    None => None,
+                },
+            })
+        };
+        Ok(Some(match src {
+            StoredSource::Xml { xml, xsl } => match loc(self, xml)? {
+                Some(xml) => ImportSource::Xml {
+                    xml,
+                    xsl: loc(self, xsl)?,
+                },
+                None => return Ok(None),
+            },
+            StoredSource::Odbc {
+                dsn,
+                user,
+                password,
+                query,
+                ..
+            } => ImportSource::Odbc {
+                dsn,
+                user,
+                password,
+                sql: match query {
+                    Some(q) => q,
+                    None => loc(self, Some(Loc::Calc(0)))?.unwrap_or_default(),
+                },
+            },
+        }))
+    }
+
+    /// Import Records with no dialog from a stored XML source (through its
+    /// style sheet) or ODBC query. Without a stored mapping the columns go
+    /// to the current table's fields of the same name.
+    fn import_xml_odbc(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Option<Result<Flow, u32>> {
+        let src = match self.import_source(host, frame, s) {
+            Ok(src) => src?,
+            Err(e) => return Some(Err(e)),
+        };
+        let verify = s.options & VERIFY_SSL != 0;
+        let rows = match src {
+            ImportSource::Xml { xml, xsl } => (|| {
+                let text = |b: Vec<u8>| engine::charset::decode(&b, engine::charset::Charset::Utf8);
+                let xml = text(read_source(host, &xml, verify)?);
+                let xml = match xsl {
+                    Some(x) => {
+                        let xsl = text(read_source(host, &x, verify)?);
+                        engine::import::xslt(&xml, &xsl).map_err(|_| XSL_ERROR)?
+                    }
+                    None => xml,
+                };
+                engine::import::read_rows(Format::Xml, xml.as_bytes()).map_err(|_| XML_ERROR)
+            })(),
+            ImportSource::Odbc { .. } if !engine::odbc::AVAILABLE => Err(ODBC_UNAVAILABLE),
+            ImportSource::Odbc {
+                dsn,
+                user,
+                password,
+                sql,
+            } => {
+                let loc = host.db().locale.clone();
+                engine::odbc::query(&dsn, &user, &password.0, &sql, &loc).map_err(|_| ODBC_ERROR)
+            }
+        };
+        Some(match rows {
+            // No file system or sockets (the web build): the dialog.
+            Err(error::UNAVAILABLE) => return None,
+            Err(e) => Err(e),
+            Ok(rows) => {
+                let spec = import_spec(&s.raw_params);
+                self.import_rows(host, spec.as_ref(), rows, Format::Xml, true)
+            }
+        })
+    }
+
+    /// Imports `rows` with the stored mapping, or (none stored) into the
+    /// current table by field names.
+    fn import_rows(
+        &mut self,
+        host: &mut dyn Host,
+        spec: Option<&ImportSpec>,
+        rows: Vec<Vec<String>>,
+        format: Format,
+        first_row_names: bool,
+    ) -> Result<Flow, u32> {
+        self.commit(host)?;
+        let (table, layout_to, _) = Self::context(host);
+        let auto_enter = self.auto_enter();
+        let db = host.db();
+        let t = db
+            .table_of(spec.map_or(layout_to, |s| s.to))
+            .ok_or(error::FIELD_MISSING)?;
+        let tid = t.id;
+        let opts = match spec {
+            None => engine::import::Options {
+                format,
+                first_row_names,
+                auto_enter,
+                ..Default::default()
+            },
+            Some(spec) => {
+                let name = |f: u32| t.field(f).map_or(String::new(), |x| x.name.clone());
+                let names: Vec<String> = spec
+                    .map
+                    .iter()
+                    .map(|&(f, k)| if k == 1 { String::new() } else { name(f) })
+                    .collect();
+                let matching: Vec<String> = spec
+                    .map
+                    .iter()
+                    .filter(|m| m.1 == 2)
+                    .map(|m| name(m.0))
+                    .collect();
+                let add_remaining = spec.options & import_opt::ADD_REMAINING != 0;
+                let mode = match spec.action {
+                    1 => engine::import::Mode::Replace { add_remaining },
+                    2 => engine::import::Mode::Update {
+                        match_fields: matching,
+                        add_remaining,
+                    },
+                    _ => engine::import::Mode::Add,
+                };
+                engine::import::Options {
+                    format,
+                    first_row_names,
+                    mapping: engine::import::Mapping::ByOrder(names),
+                    mode,
+                    auto_enter: spec.options & import_opt::AUTO_ENTER != 0 && auto_enter,
+                    charset: step_charset(spec.charset),
+                    split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
+                    ..Default::default()
+                }
+            }
+        };
+        let found = if tid == table {
+            host.window().found.clone()
+        } else {
+            Vec::new()
+        };
+        let rep = engine::import::import(host.db(), tid, &found, rows, &opts)
+            .map_err(|_| error::UNAVAILABLE)?;
+        if tid == table {
+            let w = host.window();
+            w.found = rep.found;
+            w.current = 0;
+            w.sorted = false;
+            w.sort.clear();
+        }
+        Ok(Flow::Next)
     }
 
     /// Export Records with no dialog and a stored file, in the order
@@ -436,6 +748,97 @@ mod tests {
         assert_eq!(s.fields, vec![(130, 1), (130, 3)]);
         assert!(s.group_by.is_empty());
         assert_eq!((s.formatted, s.charset), (true, 4));
+    }
+
+    /// Root key 134 as FileMaker Pro 26 wrote it for XML and ODBC sources
+    /// (steps made in the Script Workspace or pasted, read back from the
+    /// file and the clipboard).
+    #[test]
+    fn xml_and_odbc_sources_as_filemaker_wrote_them() {
+        use StoredSource::*;
+        let src = |hex: &str| import_source(&raw(134, hex)).unwrap();
+        // XML file "people.xml" ([128] key 130), XSL file:people.xsl.
+        let mut p = raw(
+            134,
+            "584d4c200001010a2a3f352a363f742237360100000001043c33363f000a2a3f352a363f74222936",
+        );
+        p.kv.insert(
+            (vec![128], 130),
+            crate::files::encode_path_list(&["file:people.xml"]),
+        );
+        assert_eq!(
+            import_source(&p).unwrap(),
+            Xml {
+                xml: Some(Loc::File(vec!["file:people.xml".into()])),
+                xsl: Some(Loc::File(vec!["file:people.xsl".into()])),
+            }
+        );
+        // HTTP requests.
+        assert_eq!(
+            src(
+                "584d4c2000010218322e2e2a6075753f223b372a363f74393537753b742237360219322e2e2a296075753f223b372a363f74393537753874222936"
+            ),
+            Xml {
+                xml: Some(Loc::Url("http://example.com/a.xml".into())),
+                xsl: Some(Loc::Url("https://example.com/b.xsl".into())),
+            }
+        );
+        // Calculations ([128].[5] and [129].[5]); none set.
+        assert_eq!(
+            src("584d4c2000010303"),
+            Xml {
+                xml: Some(Loc::Calc(0)),
+                xsl: Some(Loc::Calc(1)),
+            }
+        );
+        assert_eq!(
+            src("584d4c2000010000"),
+            Xml {
+                xml: None,
+                xsl: None
+            }
+        );
+        // A 313-byte URL: its length in two bytes (`81 39`).
+        let url = format!("http://example.com/{}.xml", "x".repeat(290));
+        let x: String = url.bytes().map(|c| format!("{:02x}", c ^ 0x5A)).collect();
+        assert_eq!(
+            src(&format!("584d4c200001028139{x}00")),
+            Xml {
+                xml: Some(Loc::Url(url)),
+                xsl: None
+            }
+        );
+        // ODBC: DSN TestDSN, user tester, password test123 (stored XOR
+        // 0x5A like the other strings), flags 0, query text.
+        let Odbc {
+            dsn,
+            user,
+            password,
+            flags,
+            query,
+        } = src(
+            "4f4442430001070e3f292e1e0914062e3f292e3f28072e3f292e6b686900000012091f161f190e7a3b767a387a1c0815177a2e",
+        )
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (dsn.as_str(), user.as_str(), password.0.as_str(), flags),
+            ("TestDSN", "tester", "test123", 0)
+        );
+        assert_eq!(query.as_deref(), Some("SELECT a, b FROM t"));
+        assert_eq!(format!("{password:?}"), "\"***\"");
+        // flags 1, query "Q"; a calculated query.
+        assert!(matches!(
+            src("4f4442430001070e3f292e1e09140000000100010b"),
+            Odbc { flags: 1, query: Some(q), .. } if q == "Q"
+        ));
+        assert!(matches!(
+            src("4f4442430001070e3f292e1e09140000000001"),
+            Odbc { query: None, .. }
+        ));
+        // Not a source of either kind.
+        assert_eq!(import_source(&raw(134, "5441425300010000")), None);
     }
 
     #[test]

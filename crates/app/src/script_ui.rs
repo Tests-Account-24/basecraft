@@ -120,10 +120,35 @@ impl App {
                 self.save_to(ctx, true, target, *kind == 3);
                 Some(Answer::Continue)
             }
-            // An XML source: the XML and XSL options dialog (the step's
-            // stored XML path and style sheet are not decoded).
-            UiRequest::Import { source: 4, .. } if !cfg!(target_arch = "wasm32") => {
-                self.open_xml_import();
+            // An XML or ODBC source: its dialog, filled with the step's
+            // stored source.
+            UiRequest::Import {
+                source: script::io::XML,
+                stored,
+                ..
+            } if !cfg!(target_arch = "wasm32") => {
+                self.open_xml_import(match stored {
+                    Some(script::io::ImportSource::Xml { xml, xsl }) => {
+                        Some((xml.clone(), xsl.clone()))
+                    }
+                    _ => None,
+                });
+                Some(Answer::Continue)
+            }
+            UiRequest::Import {
+                source: script::io::ODBC,
+                stored,
+                ..
+            } if engine::odbc::AVAILABLE => {
+                self.open_odbc_import(match stored {
+                    Some(script::io::ImportSource::Odbc {
+                        dsn,
+                        user,
+                        password,
+                        sql,
+                    }) => Some((dsn.clone(), user.clone(), password.0.clone(), sql.clone())),
+                    _ => None,
+                });
                 Some(Answer::Continue)
             }
             UiRequest::Import { .. } => {
