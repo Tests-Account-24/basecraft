@@ -343,8 +343,12 @@ pub fn web_viewer(
         .as_ref()
         .map(|u| doc.db.eval_tokens(u, c.table, c.to, c.record).to_text())
         .unwrap_or_default();
-    // Live webviews are children of the main OS window only.
-    if let Some(key) = live.filter(|_| ui.ctx().viewport_id() == egui::ViewportId::ROOT) {
+    // Live webviews: in the main OS window, and on Windows in the others
+    // too, but not in a window asked to close (`webview::os_window`).
+    let viewport = ui.ctx().viewport_id();
+    let shown = viewport == egui::ViewportId::ROOT
+        || cfg!(windows) && !ui.input(|i| i.viewport().close_requested());
+    if let Some(key) = live.filter(|_| shown) {
         let ppp = ui.ctx().pixels_per_point();
         let vis = r.intersect(painter.clip_rect());
         let rect = vis.is_positive().then(|| {
@@ -352,6 +356,7 @@ pub fn web_viewer(
         });
         crate::webview::want(crate::webview::Want {
             key,
+            viewport,
             name: o.name.clone(),
             url: crate::webview::resolve(&url, flags & fmp12::layouts::web::NO_ENCODE_URL == 0),
             flags,

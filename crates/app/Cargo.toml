@@ -40,6 +40,11 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 
 # Linux: WebKitGTK child webviews of the X11 window, GTK driven from
 # eframe's frames (`webview.rs`). gtk is wry's own version.
+# Windows: the native handles of the other OS windows (`webview.rs`),
+# already in the build through winit.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19.0"
 wry = { version = "0.58.2", default-features = false, features = ["os-webview", "x11"] }

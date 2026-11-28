@@ -69,10 +69,11 @@ decompiled.
 5. **Web viewers** show their page on Windows, macOS and Linux under X11 or XWayland
    (native webview: WebView2, WKWebView, WebKitGTK 4.1) and in the web
    version (a sandboxed `<iframe>` over the canvas: scripts and forms only, no same origin,
-   no popups or top navigation), in the main window only (a placeholder box elsewhere:
-   Linux when BaseCraft's window is a Wayland window — wry's child webviews need an X11
-   parent, `env -u WAYLAND_DISPLAY basecraft` runs it on XWayland —, the file's other
-   windows and other files' windows). On Linux the webviews are untested on a real
+   no popups or top navigation), in the main window, and on Windows in the other OS
+   windows too (the file's other windows, other files' windows; made 0.5 s after the
+   window opens). A placeholder box elsewhere: Linux when BaseCraft's window is a
+   Wayland window — wry's child webviews need an X11 parent, `env -u WAYLAND_DISPLAY
+   basecraft` runs it on XWayland —, and the other OS windows on macOS and Linux. On Linux the webviews are untested on a real
    desktop 🔸. A partly scrolled-away viewer
    is shrunk, not clipped, and viewers are hidden while a menu or modal dialog is open. In
    the web version the browser's cross-origin rules apply: the `FileMaker.PerformScript`

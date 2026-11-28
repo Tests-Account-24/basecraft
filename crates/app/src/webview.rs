@@ -1,9 +1,13 @@
 //! Web viewers in Browse mode: a native child webview (wry: WebView2 on
 //! Windows, WKWebView on macOS, WebKitGTK on Linux under X11) over the
-//! object's rectangle in the main window; in the web version a sandboxed
+//! object's rectangle in its window; in the web version a sandboxed
 //! `<iframe>` over the canvas (`iframe`). Elsewhere (Linux under Wayland,
-//! the other OS windows, the UI tests) the placeholder of `objects.rs`
-//! shows.
+//! the other OS windows outside Windows, the UI tests) the placeholder of
+//! `objects.rs` shows.
+//!
+//! Windows: egui gives no native handle for its other OS windows; theirs
+//! is found by title (`os_window`, the project's only `unsafe` code: two
+//! Win32 calls).
 //!
 //! Linux: GTK is initialised once, on the X11 backend (XWayland under a
 //! Wayland session), and its main loop is pumped at each frame, as wry
@@ -37,6 +41,8 @@ pub type Key = (u32, u64, i64);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Want {
     pub key: Key,
+    /// The OS window it is drawn in.
+    pub viewport: egui::ViewportId,
     pub name: String,
     /// The address calculation's result, as loaded ([`resolve`]).
     pub url: String,
@@ -78,7 +84,16 @@ pub enum Message {
     Page { url: String, html: String },
 }
 
-type Inbox = Rc<RefCell<Vec<(Key, String)>>>;
+/// A webview: its OS window and its web viewer.
+type Id = (egui::ViewportId, Key);
+
+impl Want {
+    fn id(&self) -> Id {
+        (self.viewport, self.key)
+    }
+}
+
+type Inbox = Rc<RefCell<Vec<(Id, String)>>>;
 
 struct Live {
     want: Want,
@@ -96,6 +111,10 @@ struct State {
     pages: BTreeMap<String, (String, String)>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     context: Option<wry::WebContext>,
+    /// Windows: when each other OS window with web viewers was first
+    /// drawn (`SETTLE`).
+    #[cfg(windows)]
+    born: std::collections::HashMap<egui::ViewportId, std::time::Instant>,
     /// Linux: whether GTK started (asked once).
     #[cfg(target_os = "linux")]
     gtk: Option<bool>,
@@ -116,7 +135,7 @@ const NATIVE: bool = cfg!(any(
 /// A web viewer drawn this frame.
 pub fn want(w: Want) {
     STATE.with_borrow_mut(|s| {
-        s.wants.retain(|x| x.key != w.key);
+        s.wants.retain(|x| x.id() != w.id());
         s.wants.push(w);
     });
 }
@@ -143,8 +162,8 @@ pub fn pages() -> BTreeMap<String, (String, String)> {
 }
 
 /// Brings the webviews in line with the web viewers drawn this frame in
-/// the main window (`frame`'s). Menus and modal dialogs hide them: a
-/// native webview would cover them.
+/// their windows (`frame`'s, or found by `os_window`). Menus and modal
+/// dialogs hide them: a native webview would cover them.
 pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
     let hide = egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
     STATE.with_borrow_mut(|s| {
@@ -160,8 +179,27 @@ pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
             let mut wc = s.context.take().unwrap_or_else(|| {
                 wry::WebContext::new(crate::prefs::dir().map(|d| d.join("WebView")))
             });
+            #[cfg(windows)]
+            let born = s.born(std::time::Instant::now());
             s.update(hide, &mut |w| {
-                native::create(frame, &mut wc, w, inbox.clone(), ctx.clone())
+                // Another OS window: made in the main one, then moved
+                // into it by its handle (wry's safe `reparent`).
+                let into = if w.viewport == egui::ViewportId::ROOT {
+                    None
+                } else {
+                    #[cfg(windows)]
+                    {
+                        if born.get(&w.viewport).is_none_or(|t| t.elapsed() < SETTLE) {
+                            ctx.request_repaint_after(SETTLE);
+                            return None;
+                        }
+                        let title = ctx.input_for(w.viewport, |i| i.viewport().title.clone())?;
+                        Some(os_window::find(&title)?)
+                    }
+                    #[cfg(not(windows))]
+                    return None;
+                };
+                native::create(frame, &mut wc, w, inbox.clone(), ctx.clone(), into)
             });
             s.context = Some(wc);
             // ponytail: GTK only runs while egui repaints; a 30 ms tick
@@ -190,13 +228,34 @@ pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
     });
 }
 
+/// Windows: how long a new OS window shows before webviews are made for
+/// it. ponytail: made sooner, wry's webview never finishes starting (its
+/// wait for WebView2 spins); the cause was not found, 0.5 s was enough.
+#[cfg(windows)]
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl State {
+    /// When each OS window drawing web viewers this frame was first drawn.
+    #[cfg(windows)]
+    fn born(
+        &mut self,
+        now: std::time::Instant,
+    ) -> std::collections::HashMap<egui::ViewportId, std::time::Instant> {
+        let wants = &self.wants;
+        self.born
+            .retain(|v, _| wants.iter().any(|w| w.viewport == *v));
+        for w in wants {
+            self.born.entry(w.viewport).or_insert(now);
+        }
+        self.born.clone()
+    }
+
     fn update(&mut self, hide: bool, make: &mut dyn FnMut(&Want) -> Option<Box<dyn View>>) {
         let wants = std::mem::take(&mut self.wants);
         // Not drawn this frame (another layout or mode, hidden, closed): gone.
         let pages = &mut self.pages;
         self.live.retain(|l| {
-            let keep = wants.iter().any(|w| w.key == l.want.key);
+            let keep = wants.iter().any(|w| w.id() == l.want.id());
             if !keep {
                 pages.remove(&l.want.name);
             }
@@ -207,7 +266,7 @@ impl State {
                 rect: w.rect.filter(|_| !hide),
                 ..w
             };
-            match self.live.iter_mut().find(|l| l.want.key == w.key) {
+            match self.live.iter_mut().find(|l| l.want.id() == w.id()) {
                 Some(l) => {
                     if l.want.url != w.url {
                         l.view.navigate(Nav::Load(w.url.clone()));
@@ -240,8 +299,8 @@ impl State {
             }
         }
         let inbox = std::mem::take(&mut *self.inbox.borrow_mut());
-        for (key, msg) in inbox {
-            let Some(l) = self.live.iter().find(|l| l.want.key == key) else {
+        for (id, msg) in inbox {
+            let Some(l) = self.live.iter().find(|l| l.want.id() == id) else {
                 continue;
             };
             match parse(&msg) {
@@ -464,6 +523,16 @@ mod native {
 
     struct Wry(wry::WebView);
 
+    #[cfg(windows)]
+    fn reparent(v: &wry::WebView, hwnd: isize) -> bool {
+        use wry::WebViewExtWindows;
+        v.reparent(hwnd).is_ok()
+    }
+    #[cfg(not(windows))]
+    fn reparent(_: &wry::WebView, _: isize) -> bool {
+        false
+    }
+
     fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
         wry::Rect {
             position: wry::dpi::PhysicalPosition::new(x, y).into(),
@@ -495,7 +564,8 @@ mod native {
         }
     }
 
-    /// A child webview of the main window; `None` when the window has no
+    /// A child webview of `parent`, moved into window `into` when given
+    /// (Windows); `None` when the window has no
     /// native handle (the UI tests) or the engine is missing (no WebView2
     /// runtime).
     pub fn create(
@@ -504,8 +574,9 @@ mod native {
         w: &Want,
         inbox: Inbox,
         ctx: egui::Context,
+        into: Option<isize>,
     ) -> Option<Box<dyn View>> {
-        let key = w.key;
+        let key = w.id();
         wry::WebViewBuilder::new_with_web_context(wc)
             .with_url(&w.url)
             .with_initialization_script_for_main_only(bridge(w.flags), true)
@@ -518,7 +589,54 @@ mod native {
             .with_visible(w.rect.is_some())
             .build_as_child(parent)
             .ok()
+            .filter(|v| into.is_none_or(|h| reparent(v, h)))
             .map(|v| Box::new(Wry(v)) as Box<dyn View>)
+    }
+}
+
+/// Windows: the native handle of one of BaseCraft's other OS windows,
+/// which egui does not give. Found by title among this process's
+/// top-level windows; `None` when no window or several have it.
+///
+/// A webview moved into the window ([`sync`]) is destroyed with it by
+/// Windows; BaseCraft drops it first anyway: a window not drawn in a
+/// frame, or asked to close in it, has no web viewers wanted
+/// (`objects::web_viewer`), so [`sync`], at the end of the frame, drops
+/// their webviews before eframe closes the window after the frame.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod os_window {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+
+    pub fn find(title: &str) -> Option<isize> {
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let (mut after, mut found) = (std::ptr::null_mut(), None);
+        loop {
+            // SAFETY: `title` is NUL-terminated and outlives the call;
+            // null parent and class are allowed (top-level, any class).
+            let h = unsafe {
+                FindWindowExW(
+                    std::ptr::null_mut(),
+                    after,
+                    std::ptr::null(),
+                    title.as_ptr(),
+                )
+            };
+            if h.is_null() {
+                return found;
+            }
+            let mut pid = 0;
+            // SAFETY: `pid` is a valid out pointer; a stale `h` only makes
+            // the call fail.
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            if pid == std::process::id() {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(h as isize);
+            }
+            after = h;
+        }
     }
 }
 
@@ -652,7 +770,7 @@ mod iframe {
             listener: None,
         };
         doc.body()?.append_child(&iframe).ok()?;
-        let key = w.key;
+        let key = w.id();
         let l = Listener::new(move |ev: web_sys::MessageEvent| {
             let mine = match (iframe.content_window(), ev.source()) {
                 (Some(cw), Some(src)) => JsValue::from(cw) == JsValue::from(src),
@@ -688,6 +806,7 @@ mod tests {
     fn w(key: i64, url: &str, flags: u64, rect: Option<[i32; 4]>) -> Want {
         Want {
             key: (1, 5, key),
+            viewport: egui::ViewportId::ROOT,
             name: "web".into(),
             url: url.into(),
             flags,
@@ -797,9 +916,10 @@ mod tests {
                 parameters: vec!["1".into()],
             },
         ));
-        s.inbox
-            .borrow_mut()
-            .extend([((1, 5, 0), "s|0|Go|p".into()), ((1, 5, 0), "c|u|h".into())]);
+        s.inbox.borrow_mut().extend([
+            ((egui::ViewportId::ROOT, (1, 5, 0)), "s|0|Go|p".into()),
+            ((egui::ViewportId::ROOT, (1, 5, 0)), "c|u|h".into()),
+        ]);
         s.update(false, &mut make);
         assert_eq!(s.calls.pop_front(), Some(("Go".into(), "p".into())));
         assert_eq!(pages_of(&s), Some(("u".into(), "h".into())));
@@ -808,7 +928,9 @@ mod tests {
         assert!(s.live.is_empty() && s.pages.is_empty());
         // Scripts not allowed: the call is dropped.
         s.wants.push(w(0, "about:blank", 0, r));
-        s.inbox.borrow_mut().push(((1, 5, 0), "s|0|Go|p".into()));
+        s.inbox
+            .borrow_mut()
+            .push(((egui::ViewportId::ROOT, (1, 5, 0)), "s|0|Go|p".into()));
         s.update(false, &mut make);
         assert!(s.calls.is_empty());
         assert_eq!(
