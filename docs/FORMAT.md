@@ -747,9 +747,34 @@ file, then bytes overwritten in a copy and read back the same way):
   `DOS`, `Macintosh`, `Unicode`, `UTF-8`).
 * Import, root key 240: `00 | u16 n | n × (len 01 field, u8)`, the
   target fields of the mapping with their `FieldOptions` (1, 2 seen; not
-  used). 🔸 "Don't import first record (contains field names)" was not
-  found in either key (its clipboard name is unknown): BaseCraft imports
-  every row.
+  used).
+* Import, root keys 134 and 135: the source's format profile (clipboard
+  `<Profile DataType FieldDelimiter IsPredefined FieldNameRow>`). Key 134
+  = the 4-character `DataType` (`TABS` tab-separated text; `XLS `/`XLSX`
+  show "Source / Feuille de calcul", `DBF `, `HTML`, `ODBC` are accepted;
+  `SYLK`, `DIF `, `WKS `, `BASC` make the step `#[OBSOLETE]`; `CSV `,
+  `TEXT`, `COMA`, `MERG`, `FMP7`, `JSON` and numbers show "<Type non pris en
+  charge>"), `00`, then 1 when the first row is data (0 when it holds the
+  field names). Key 135 = i16 `FieldNameRow`, then `FF FF FF FF 01 53`
+  (not decoded). `FieldNameRow` is the 0-based source row holding field
+  names, -1 none: FileMaker 26's mapping dialog has no "Don't import first
+  record (contains field names)" checkbox any more but a per-row choice
+  (the "Données sources" menu: "Utiliser comme noms de rubriques",
+  "Données", "Exclu"); the rows before the names row are "Exclu" and none
+  of them is imported. Decoded Nov 2026: steps pasted with
+  `<Profile DataType="TABS" FieldNameRow="n">` and read in the mapping
+  dialog (-1 Données, 0 the first row names, 1 the first Exclu), one
+  step's first row set to "Utiliser comme noms de rubriques" in that
+  dialog (key 134 `TABS 00 01` → `TABS 00 00`, key 135 `FFFF…` →
+  `0000…`), and the steps run in FileMaker on a 3-row tab file (row 0 names
+  → 2 records, row 1 → 1 record). Copying a step gives `FieldNameRow` but
+  not `FirstRowIsData` (the paste ignores that attribute, the dialog
+  sets key 134's byte); a step whose type FileMaker does not support is
+  copied without `<Profile>`. A step pasted without `<Profile>` has no
+  keys 134/135, and its mapping dialog fails ("Impossible de convertir le
+  fichier au format sélectionné"). BaseCraft skips the rows up to and
+  including `FieldNameRow` (`script::io::ImportSpec::field_name_row`); it
+  writes no import step options, so a saved step keeps FileMaker's keys.
 * Export, root key 133: `u16 n | n × (len TO, len 01 field, u16 1,
   len 01 id, len 01 summary field, u16 1) | u16 g | g × (len TO, len 01
   field, u16 1, u8 selected) | formatting | charset | 01`. The TO is the
@@ -1019,7 +1044,8 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   (pop-up menus and drop-down lists; FileMaker 26 does not offer it for
   checkbox sets): toggled in FileMaker 26's Inspector on Contacts' Title
   (pop-up `0xA0421` → `0xA0420` / `0xA0429`, checkbox set `0x20020` →
-  `0x20021`). Other bits (`0xE0`, `0x20000`, `0x100000`, `0x14` on
+  `0x20021`), and on a radio button set BaseCraft's designer put in a new
+  file (`0x1200E0` → `0x1200E1`, the only bit that changed, Nov 2026). Other bits (`0xE0`, `0x20000`, `0x100000`, `0x14` on
   containers) are not decoded. BaseCraft removes 8.1 when every option of
   an existing field object is cleared (it kept the old value before:
   FileMaker Server's XML still showed it). The XML's `<Options>` is not
@@ -2041,6 +2067,19 @@ box-sizing: border-box` (button: `width` too), and so does the plain
 theme since this was found (`.self` font-family, line-height and
 text-align alone did not help; checked in Browse and Layout modes with
 `BASECRAFT_BLANK_DEMO=<out> cargo test -p basecraft blank_demo_file`).
+
+A number and a date field placed with the designer's field tool in such
+a file (`BASECRAFT_FIELDS_DEMO=<file> cargo test -p basecraft
+fields_demo_file` on a `basecraft-cli new-file` file with fields Amount
+number, Born date, Choice text and a value list, then a record from
+`basecraft-cli new … Amount=1234,5 Born=15/03/2024`) show `1234,5` and
+`15/03/2024` in FileMaker Pro 26's Browse mode (the file's French formats,
+read through UI Automation; no `?`, no alert; Nov 2026). 🔸 A radio button
+set placed the same way (control style 4, style type 65, value list
+"Cities") is recognised by FileMaker's Inspector (Jeu de cercles d'option,
+Valeurs de : Cities) but draws nothing, neither in Browse nor in Layout
+mode: the plain theme probably lacks the radio set's element rules (as
+text needed its `.text` height above); not fixed.
 
 ### Occurrences, relationships and value lists
 

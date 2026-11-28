@@ -136,7 +136,8 @@ pub mod field_flags {
     /// Checkbox set, radio button set, pop-up menu, drop-down list: "Allow
     /// entry of other values" (the "Other…" item). FileMaker 26 on a copy of
     /// Contacts' Title: pop-up `0xA0421` → `0xA0420` cleared, checkbox set
-    /// `0x20020` → `0x20021` set.
+    /// `0x20020` → `0x20021` set; a radio button set `0x1200E0` →
+    /// `0x1200E1` set.
     pub const OTHER: u64 = 0x1;
     /// Pop-up menu, drop-down list: "Allow editing of value list" (Title
     /// `0xA0421` → `0xA0429`). FileMaker 26's Inspector does not offer it

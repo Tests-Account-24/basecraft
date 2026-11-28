@@ -554,7 +554,10 @@ fn web_calls_run_in_their_window() {
     let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second.as_str()));
     assert_eq!(a.window_at(root, root, true), Some(a.front_name()));
     assert_eq!(a.window_at(vp, root, false), Some(second.clone()));
-    assert_eq!(a.window_at(egui::ViewportId::from_hash_of("x"), root, false), None);
+    assert_eq!(
+        a.window_at(egui::ViewportId::from_hash_of("x"), root, false),
+        None
+    );
     crate::webview::put_back((vp, "Trigger 90".into(), String::new()));
     a.web_calls(false);
     h.run_steps(4);

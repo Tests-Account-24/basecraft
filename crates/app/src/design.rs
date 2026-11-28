@@ -4482,6 +4482,67 @@ mod tests {
         std::fs::write(out, bytes).unwrap();
     }
 
+    /// Puts every field of the first layout's table on that layout with the
+    /// field tool, in place: `BASECRAFT_FIELDS_DEMO=<file.fmp12>`. A field
+    /// named `Choice` becomes a radio button set on the first value list.
+    /// What FileMaker was asked to draw (number and date formatting, the
+    /// radio set's "Other…" item, FORMAT.md §10).
+    #[test]
+    fn fields_demo_file() {
+        let Some(path) = std::env::var_os("BASECRAFT_FIELDS_DEMO") else {
+            return;
+        };
+        let file = fmp12::File::open(&path).unwrap();
+        let db = engine::Database::load(&file).unwrap();
+        let layouts = db.layouts.clone();
+        let mut d = Doc {
+            name: "Fields".into(),
+            db,
+            layouts,
+            file,
+            path: None,
+            triggers: Default::default(),
+            related_cache: Default::default(),
+        };
+        let mut ds = Designer::new(&d, 0);
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let y = ds
+            .layout
+            .parts
+            .iter()
+            .find(|p| p.kind == part::BODY)
+            .unwrap()
+            .top;
+        let fields: Vec<(u32, String)> =
+            d.db.table_of(to)
+                .unwrap()
+                .fields
+                .iter()
+                .map(|f| (f.id, f.name.clone()))
+                .collect();
+        let vl = d.db.value_lists.first().map(|v| v.id);
+        for (i, (f, name)) in fields.iter().enumerate() {
+            let top = y + 10.0 + 40.0 * i as f64;
+            let b = Bounds {
+                top,
+                left: 130.0,
+                bottom: top + if name == "Choice" { 70.0 } else { 24.0 },
+                right: 330.0,
+            };
+            ds.insert_field(&d, b, to, *f, true);
+            if name == "Choice" {
+                let id = *ds.sel.iter().max().unwrap();
+                let o = ds.object_mut(id).unwrap();
+                o.display = 4;
+                o.style_raw = theme::with_object_type(&o.style_raw, 65);
+                o.value_list = vl;
+            }
+        }
+        ds.apply(&mut d);
+        let bytes = fmp12::save::save_layouts(&d.file, &d.db.layouts).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
     /// Layout mode shows stored merge references by name; editing such a
     /// text stores them by reference again and replaces the `.[1]` node.
     #[test]

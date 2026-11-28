@@ -654,6 +654,7 @@ fn stored_import_and_export() {
     assert_eq!(h.h.names(), ["Eve", "Fay"]);
     assert_eq!(h.h.db.tables[0].records.len(), 6);
     // A missing file: 100, nothing imported.
+    let mut named = imp.clone();
     imp.raw_params
         .kv
         .insert((vec![128], 130), encode_path_list(&["file:none.csv"]));
@@ -683,4 +684,13 @@ fn stored_import_and_export() {
     ef.raw[18..20].copy_from_slice(&[0, 1]);
     assert_eq!(run(&mut e, &mut h, ef), 0);
     assert_eq!(std::fs::read(dir.join("sub/n.txt")).unwrap(), b"Eve");
+    // Field names in row 1 (key 135 = 0001…): rows 0 and 1 are skipped.
+    std::fs::write(dir.join("in.csv"), "x,1\r\nName,Age\r\nGil,70\r\n").unwrap();
+    named
+        .raw_params
+        .kv
+        .insert((vec![], 135), vec![0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0x53]);
+    assert_eq!(run(&mut e, &mut h, named), 0);
+    assert_eq!(h.h.names(), ["Gil"]);
+    assert_eq!(h.h.db.tables[0].records.len(), 7);
 }

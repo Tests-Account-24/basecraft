@@ -6,7 +6,9 @@
 //!   step root key 132 = `len TO | action | options | charset | u16 n |
 //!   n × (len 01 field, kind)`, one entry per source column, kind 0
 //!   import, 1 skip, 2 match; root key 240 = `00 | u16 n | n × (len 01
-//!   field, u8)` (a per-field option, not used).
+//!   field, u8)` (a per-field option, not used); root key 134 = the
+//!   source type (`TABS`…) and whether the first row is data, root key
+//!   135 bytes 0–1 = the field names row (i16, -1 none).
 //! * Export Records: root key 133 = `u16 n | n × (len TO, len 01 field,
 //!   u16, len 01 id, len 01 summary field, u16) | u16 g | g × (len TO,
 //!   len 01 field, u16, u8 selected) | formatting | charset | 01`.
@@ -50,6 +52,11 @@ pub struct ImportSpec {
     pub charset: u8,
     /// Per source column: the target field and 0 import, 1 skip, 2 match.
     pub map: Vec<(u32, u8)>,
+    /// The source row (0-based) holding field names, root key 135 bytes
+    /// 0–1 (clipboard `<Profile FieldNameRow>`, -1 or no key: none). It
+    /// and the rows before it are not imported: row 0 is the old "Don't
+    /// import first record (contains field names)".
+    pub field_name_row: Option<u16>,
 }
 
 /// Export Records' stored order.
@@ -102,6 +109,9 @@ pub fn import_spec(p: &RawParams) -> Option<ImportSpec> {
         options: r.u8()?,
         charset: r.u8()?,
         map: Vec::new(),
+        field_name_row: p
+            .get(&[], 135)
+            .and_then(|b| u16::try_from(i16::from_be_bytes([*b.first()?, *b.get(1)?])).ok()),
     };
     for _ in 0..r.u16()? {
         s.map.push((r.field()?, r.u8()?));
@@ -195,10 +205,7 @@ impl Engine {
             };
             let opts = engine::import::Options {
                 format,
-                // ponytail: where FileMaker keeps "Don't import first
-                // record (contains field names)" is not decoded; every row
-                // is imported.
-                first_row_names: false,
+                first_row_names: spec.field_name_row.is_some(),
                 mapping: engine::import::Mapping::ByOrder(names),
                 mode,
                 auto_enter: spec.options & import_opt::AUTO_ENTER != 0 && self.auto_enter(),
@@ -207,7 +214,10 @@ impl Engine {
                 split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
                 container_files: None,
             };
-            let rows = engine::import::read_source(&opts, &bytes).map_err(|_| 100u32)?;
+            let mut rows = engine::import::read_source(&opts, &bytes).map_err(|_| 100u32)?;
+            // Rows before the field names row are excluded too.
+            let before = spec.field_name_row.unwrap_or(0) as usize;
+            rows.drain(..before.min(rows.len()));
             let (table, _, _) = Self::context(host);
             let found = if tid == table {
                 host.window().found.clone()
@@ -389,6 +399,20 @@ mod tests {
         assert_eq!(s.map, vec![(1, 2)]);
         let s = import_spec(&raw(132, "0403d00002020403000102010100")).unwrap();
         assert_eq!((s.action, s.options), (2, import_opt::MATCH_NAMES));
+        assert_eq!(s.field_name_row, None);
+        // Key 135 as FileMaker 26 wrote it: no names row, row 0, row 1.
+        let mut p = raw(132, "0403d0000100020500020201060002010700");
+        for (k135, row) in [
+            ("ffffffffffff0153", None),
+            ("0000ffffffff0153", Some(0)),
+            ("0001ffffffff0153", Some(1)),
+        ] {
+            p.kv.insert(
+                (vec![], 135),
+                raw(135, k135).kv.into_values().next().unwrap(),
+            );
+            assert_eq!(import_spec(&p).unwrap().field_name_row, row);
+        }
     }
 
     /// Export Records [file:o.htm; DOS; Task; grouped by Status, Category]
