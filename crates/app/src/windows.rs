@@ -387,6 +387,27 @@ impl App {
         egui::vec2(w as f32, h as f32) + chrome
     }
 
+    /// The window shown in OS window `vp`, the file's first OS window
+    /// being `root` (when windows are embedded in it, the front window).
+    pub fn window_at(
+        &self,
+        vp: egui::ViewportId,
+        root: egui::ViewportId,
+        embedded: bool,
+    ) -> Option<String> {
+        if vp == root {
+            let w = if embedded {
+                self.front_name()
+            } else {
+                self.wins.root.clone()
+            };
+            return Some(w).filter(|w| !w.is_empty());
+        }
+        self.window_names()
+            .into_iter()
+            .find(|n| self.viewport_of(n, root) == vp)
+    }
+
     fn viewport_of(&self, name: &str, root: egui::ViewportId) -> egui::ViewportId {
         if name == self.wins.root {
             root

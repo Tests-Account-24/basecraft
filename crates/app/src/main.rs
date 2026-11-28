@@ -860,18 +860,40 @@ impl App {
     }
 
     /// Runs the next `FileMaker.PerformScript` call of a web viewer's page
-    /// when nothing runs. 🔸 PerformScriptWithOption's option is not used:
-    /// every call waits for the running script (option 0).
-    fn web_calls(&mut self) {
-        if self.active.is_some() {
-            return;
-        }
-        let Some((name, parameter)) = webview::take_call() else {
+    /// in the file and window of its web viewer (the front window when
+    /// windows are embedded). 🔸 PerformScriptWithOption's option is not
+    /// used: every call waits for its file's running script (option 0).
+    fn web_calls(&mut self, embedded: bool) {
+        let Some((vp, name, parameter)) = webview::take_call() else {
             return;
         };
-        if let Some(id) = self.engine.as_ref().and_then(|e| e.script_named(&name)) {
+        let file_root = |a: &App| egui::ViewportId::from_hash_of(("bc_file", a.wins.file));
+        let found = match self.window_at(vp, egui::ViewportId::ROOT, embedded) {
+            Some(w) => Some((None, w)),
+            None => self
+                .others
+                .iter()
+                .enumerate()
+                .find_map(|(i, a)| Some((Some(i), a.window_at(vp, file_root(a), embedded)?))),
+        };
+        let Some((i, window)) = found else { return };
+        let app = match i {
+            None => self,
+            Some(i) => match self.others.get_mut(i) {
+                Some(a) => a,
+                None => return,
+            },
+        };
+        if app.active.is_some() {
+            webview::put_back((vp, name, parameter));
+            return;
+        }
+        if window != app.front_name() {
+            app.select_window(&window);
+        }
+        if let Some(id) = app.engine.as_ref().and_then(|e| e.script_named(&name)) {
             let p = calc::Value::text(parameter);
-            self.start_run(false, |e, h| e.start(h, id, Some(p)));
+            app.start_run(false, |e, h| e.start(h, id, Some(p)));
         }
     }
 
@@ -2771,7 +2793,7 @@ impl eframe::App for App {
         self.file_frame(ui);
         // Web viewers live in the main window, the first file's.
         webview::sync(ui.ctx(), frame);
-        self.web_calls();
+        self.web_calls(ui.ctx().embed_viewports());
     }
 }
 

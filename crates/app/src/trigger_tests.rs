@@ -533,3 +533,31 @@ fn record_modification_count() {
     assert!(app.commit_record());
     assert_eq!(count(&app, r), 0);
 }
+
+/// A web viewer page's `FileMaker.PerformScript` runs in its own window:
+/// the OS window of the call picks the file's window, brought forward.
+#[test]
+fn web_calls_run_in_their_window() {
+    let mut app = shop_app();
+    script(&mut app, 90, "mark", "Get ( WindowName )", None);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h.get_by_label(tr("Window")).click();
+    h.run_steps(2);
+    h.get_by_label(tr("New Window")).click();
+    h.run_steps(4);
+    let a = h.state_mut();
+    let names = a.window_names();
+    let root = egui::ViewportId::ROOT;
+    let first = a.window_at(root, root, false).unwrap();
+    let second = names.into_iter().find(|n| *n != first).unwrap();
+    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second.as_str()));
+    assert_eq!(a.window_at(root, root, true), Some(a.front_name()));
+    assert_eq!(a.window_at(vp, root, false), Some(second.clone()));
+    assert_eq!(a.window_at(egui::ViewportId::from_hash_of("x"), root, false), None);
+    crate::webview::put_back((vp, "Trigger 90".into(), String::new()));
+    a.web_calls(false);
+    h.run_steps(4);
+    assert_eq!(h.state().front_name(), second);
+    assert_eq!(global(&h, "$$mark"), second);
+}

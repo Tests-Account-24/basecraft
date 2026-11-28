@@ -107,7 +107,7 @@ struct State {
     commands: Vec<(u32, String, WebAction)>,
     live: Vec<Live>,
     inbox: Inbox,
-    calls: std::collections::VecDeque<(String, String)>,
+    calls: std::collections::VecDeque<Call>,
     pages: BTreeMap<String, (String, String)>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     context: Option<wry::WebContext>,
@@ -151,9 +151,18 @@ pub fn command(layout: u32, name: &str, a: WebAction) -> u32 {
     0
 }
 
-/// The next `FileMaker.PerformScript` call: (script name, parameter).
-pub fn take_call() -> Option<(String, String)> {
+/// A `FileMaker.PerformScript` call: the OS window of its web viewer,
+/// the script name, the parameter.
+pub type Call = (egui::ViewportId, String, String);
+
+/// The next `FileMaker.PerformScript` call.
+pub fn take_call() -> Option<Call> {
     STATE.with_borrow_mut(|s| s.calls.pop_front())
+}
+
+/// A call taken too early (its file runs a script): first again.
+pub fn put_back(c: Call) {
+    STATE.with_borrow_mut(|s| s.calls.push_front(c));
 }
 
 /// The pages shown, by web viewer name: (address, HTML source).
@@ -307,7 +316,7 @@ impl State {
                 Some(Message::Script {
                     name, parameter, ..
                 }) if l.want.flags & web::JAVASCRIPT != 0 => {
-                    self.calls.push_back((name, parameter));
+                    self.calls.push_back((id.0, name, parameter));
                 }
                 Some(Message::Page { url, html }) if !l.want.name.is_empty() => {
                     self.pages.insert(l.want.name.clone(), (url, html));
@@ -921,7 +930,10 @@ mod tests {
             ((egui::ViewportId::ROOT, (1, 5, 0)), "c|u|h".into()),
         ]);
         s.update(false, &mut make);
-        assert_eq!(s.calls.pop_front(), Some(("Go".into(), "p".into())));
+        assert_eq!(
+            s.calls.pop_front(),
+            Some((egui::ViewportId::ROOT, "Go".into(), "p".into()))
+        );
         assert_eq!(pages_of(&s), Some(("u".into(), "h".into())));
         // Gone from the layout: destroyed, its page forgotten.
         s.update(false, &mut make);
