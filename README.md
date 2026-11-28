@@ -77,11 +77,11 @@ updated as milestones move; details live in [PROGRESS.md](PROGRESS.md).
 | M1 Read `.fmp12` | 15 | 98 % |
 | M2 Calculation engine | 12 | 97 % |
 | M3 Data engine | 12 | 94 % |
-| M4 GUI (browse/find/views) | 15 | 96 % |
+| M4 GUI (browse/find/views) | 15 | 97 % |
 | M5 Script engine | 12 | 97 % |
 | M6 Layout mode | 10 | 95 % |
-| M7 Write `.fmp12` | 10 | 95 % |
-| M8 Import/export, print, security… | 12 | 91 % |
+| M7 Write `.fmp12` | 10 | 96 % |
+| M8 Import/export, print, security… | 12 | 93 % |
 
 ## ODBC import
 
