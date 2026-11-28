@@ -72,8 +72,28 @@ fn pt(id: u64, v: f64) -> Vec<u8> {
 
 /// One rule (element, :normal) with `props`.
 fn rule(element: u64, props: &[Vec<u8>]) -> Vec<u8> {
+    rule_in(element, 1, props)
+}
+
+/// Id of a property `{1: id, …}` (a one- or two-byte varint).
+fn prop_id(p: &[u8]) -> u64 {
+    match p {
+        [8, a, b, ..] if a & 0x80 != 0 => u64::from(a & 0x7F) | u64::from(*b) << 7,
+        [8, a, ..] => u64::from(*a),
+        _ => 0,
+    }
+}
+
+/// One rule (element, state) with `props`, in property id order (as
+/// FileMaker writes them).
+fn rule_in(element: u64, state: u64, props: &[Vec<u8>]) -> Vec<u8> {
+    let mut props = props.to_vec();
+    props.sort_by_key(|p| prop_id(p));
     let body: Vec<u8> = props.iter().flat_map(|p| msg(1, p)).collect();
-    msg(1, &[uint(1, element), uint(2, 1), msg(3, &body)].concat())
+    msg(
+        1,
+        &[uint(1, element), uint(2, state), msg(3, &body)].concat(),
+    )
 }
 
 /// Default style of `object_type`: one rule (.self, :normal) with `props`.
@@ -93,6 +113,12 @@ fn len(id: u64, v: f64, unit: u64) -> Vec<u8> {
         msg(6, &[f64f(1, v), uint(2, unit), uint(3, 0)].concat()),
     ]
     .concat()
+}
+
+/// Property {1: id, 13: pair of lengths} (corner radius).
+fn pair(id: u64, v: f64, unit: u64) -> Vec<u8> {
+    let l = [f64f(1, v), uint(2, unit), uint(3, 0)].concat();
+    [uint(1, id), msg(13, &[msg(1, &l), msg(2, &l)].concat())].concat()
 }
 
 /// Compiled styles of the plain theme.
@@ -115,6 +141,7 @@ fn plain_styles() -> Vec<u8> {
     // `.text` box: full height (width too for buttons), border-box.
     let text_box = rule(3, &[len(110, 100.0, 1), enumv(123, 1)]);
     let button_box = rule(3, &[len(109, 100.0, 1), len(110, 100.0, 1), enumv(123, 1)]);
+    let edit = [vec![colour(7, w, w, w)], border, text.clone()].concat();
     let button = [
         vec![colour(7, l, l, l)],
         text.clone(),
@@ -127,20 +154,75 @@ fn plain_styles() -> Vec<u8> {
         style(32, &[colour(7, l, l, l)]),
         style(38, &[colour(7, l, l, l)]),
         style(40, &[colour(7, l, l, l)]),
-        styled(
-            61,
-            &[
-                rule(
-                    1,
-                    &[vec![colour(7, w, w, w)], border, text.clone()].concat(),
-                ),
-                text_box.clone(),
-            ],
-        ),
+        styled(61, &[rule(1, &edit), text_box.clone()]),
         styled(70, &[rule(1, &text), text_box]),
+        // Drop-down list, pop-up menu, drop-down calendar: an edit box
+        // with an arrow (calendar) icon on the right, 17 pt wide.
+        menu(62, &edit, 2),
+        menu(63, &edit, 2),
+        menu(66, &edit, 3),
+        // Checkbox and radio button sets: a 1em box left of each item's
+        // text, a mark (`-fm-icon`) when checked.
+        set(64, &text, 0.0, 6),
+        set(65, &text, 50.0, 5),
         styled(80, &[rule(1, &button), button_box]),
     ]
     .concat()
+}
+
+/// `top`, `right`, `bottom` (`pt`), position absolute, border-box.
+fn absolute(right: f64) -> Vec<Vec<u8>> {
+    vec![
+        pt(117, 0.0),
+        pt(118, right),
+        pt(119, 0.0),
+        enumv(121, 3),
+        enumv(123, 1),
+    ]
+}
+
+/// A field control with an icon on the right (`-fm-icon` `icon`).
+fn menu(ty: u64, edit: &[Vec<u8>], icon: u64) -> Vec<u8> {
+    let text_box = [absolute(17.0), vec![pt(120, 0.0)]].concat();
+    let icon_box = [
+        absolute(0.0),
+        vec![pt(109, 17.0), enumv(513, icon), colour(514, 0.0, 0.0, 0.0)],
+    ]
+    .concat();
+    styled(ty, &[rule(1, edit), rule(3, &text_box), rule(4, &icon_box)])
+}
+
+/// A checkbox (`radius` 0, `icon` 6) or radio button (50 %, 5) set.
+fn set(ty: u64, text: &[Vec<u8>], radius: f64, icon: u64) -> Vec<u8> {
+    let g = 0.6;
+    let text_box = [absolute(0.0), vec![len(108, 0.33, 7), len(120, 1.0, 7)]].concat();
+    let mut icon_box: Vec<Vec<u8>> = vec![colour(7, 1.0, 1.0, 1.0)];
+    icon_box.extend((20..24).map(|i| colour(i, g, g, g)));
+    icon_box.extend((24..28).map(|i| enumv(i, 5)));
+    icon_box.extend((28..32).map(|i| pt(i, 1.0)));
+    if radius > 0.0 {
+        icon_box.extend((32..36).map(|i| pair(i, radius, 1)));
+    }
+    icon_box.extend((101..105).map(|i| len(i, 0.17, 7)));
+    icon_box.extend([
+        len(109, 1.0, 7),
+        len(110, 1.0, 7),
+        len(117, 0.1, 7),
+        pt(119, 0.0),
+        pt(120, 0.0),
+        enumv(121, 3),
+        enumv(123, 1),
+    ]);
+    let checked = [enumv(513, icon), colour(514, 0.0, 0.0, 0.0)];
+    styled(
+        ty,
+        &[
+            rule(1, text),
+            rule(3, &text_box),
+            rule(4, &icon_box),
+            rule_in(4, 7, &checked),
+        ],
+    )
 }
 
 /// The theme node `[6].[5].[1]` and its catalog entry, replaced.
@@ -163,7 +245,30 @@ fn replace_theme(es: &mut Vec<Entry>) {
     es.push(kv(10, fmp12::save::encode_text("BaseCraft")));
     es.push(kv(13, fmp12::save::encode_text("BaseCraft")));
     es.push(kv(16, fmp12::save::encode_text(id)));
-    es.push(kv(22, plain_styles()));
+    // Compiled styles: inline up to 1000 bytes, else a long value (§6):
+    // `[22]` key 0 = length (u32 BE), keys 1… = 1000-byte chunks.
+    let styles = plain_styles();
+    if styles.len() <= 1000 {
+        es.push(kv(22, styles));
+    } else {
+        let mut sub = theme.clone();
+        sub.push(vec![22]);
+        let at = |key, data: &[u8]| Entry {
+            path: sub.clone(),
+            item: fmp12::write::encode(&Item::Kv {
+                key,
+                data: data.to_vec(),
+            }),
+        };
+        es.push(Entry {
+            path: sub.clone(),
+            item: vec![0x80],
+        });
+        es.push(at(0, &(styles.len() as u32).to_be_bytes()));
+        for (i, c) in styles.chunks(1000).enumerate() {
+            es.push(at(i as u32 + 1, c));
+        }
+    }
     // Theme catalog: index of theme ids.
     if let Some(key) = fmp12::collate::name_key(id) {
         es.push(Entry {

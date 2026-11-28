@@ -2074,12 +2074,33 @@ fields_demo_file` on a `basecraft-cli new-file` file with fields Amount
 number, Born date, Choice text and a value list, then a record from
 `basecraft-cli new … Amount=1234,5 Born=15/03/2024`) show `1234,5` and
 `15/03/2024` in FileMaker Pro 26's Browse mode (the file's French formats,
-read through UI Automation; no `?`, no alert; Nov 2026). 🔸 A radio button
-set placed the same way (control style 4, style type 65, value list
-"Cities") is recognised by FileMaker's Inspector (Jeu de cercles d'option,
-Valeurs de : Cities) but draws nothing, neither in Browse nor in Layout
-mode: the plain theme probably lacks the radio set's element rules (as
-text needed its `.text` height above); not fixed.
+read through UI Automation; no `?`, no alert; Nov 2026).
+
+Field controls need their type's default style in the theme: FileMaker
+Pro 26 draws **nothing** for a drop-down list (style type 62), pop-up
+menu (63), checkbox set (64), radio button set (65) or drop-down calendar
+(66) when the theme has no style for that type, although its Inspector
+shows the control and its value list. Diffed one rule at a time on a file
+holding all five, placed by the designer's field tool on a value list
+(`fields_demo_file` with fields Pick, Menu, Tick, Choice, Day), Browse and
+Layout modes:
+
+| Theme style of the type | FileMaker draws |
+|---|---|
+| none (the plain theme before) | nothing |
+| `.self` only (edit box's border, background, font) | the box of 62/63/66, no text; nothing of 64/65 |
+| + `.text` `{position: absolute; top, right, bottom: 0; box-sizing: border-box}` (64/65: `left: 1em; margin-left: 0.33em`; 62/63/66: `left: 0; right: 17pt`) | the values; of 64/65 only the first item, no box |
+| + `.icon` `{position: absolute; top, bottom: 0; box-sizing: border-box}` (64/65: `width, height: 1em; top: 0.1em; left: 0`, border, padding 0.17em, 65: radius 50%; 62/63/66: `width: 17pt; right: 0; -fm-icon: down-arrow` (calendar 3)) and `:checked .icon {-fm-icon: modern-check (6) / radio (5); -fm-icon-color}` | every item with its box, the checked mark, the pop-up arrow |
+
+The plain theme now has these five styles (`examples/mkblank.rs`, the
+rules of the Claris themes' `checkbox_set`, `radio_set`, `drop_down`,
+`pop_up`, `calendar` reduced to geometry), properties in id order as
+FileMaker writes them. Its compiled styles grew past 1000 bytes and are
+stored as a long value (§6): `[6].[5].[1].[22]` key 0 = length (u32 BE),
+keys 1… = 1000-byte chunks; written inline, FileMaker ignored the whole
+theme (every layout grey). A drop-down list or calendar placed by the
+field tool shows no arrow or calendar icon: that is the object's icon
+option (§10), off by default as in FileMaker.
 
 ### Occurrences, relationships and value lists
 
