@@ -138,7 +138,24 @@ computer's local time (Windows' `ActiveTimeBias`, `date +%z` elsewhere, the Java
 Revert Transaction's custom message, else the failing script, step and line of a
 transaction that fails or reverts; Claris's other cases (ODBC, SSL, cURL, plug-ins, locked
 records) do not arise in BaseCraft. RecordAccess and LayoutAccess come from the privilege
-set; EncryptionState is 0 (also for files opened with encryption at rest).
+set. EncryptionState follows Claris' help page ("0 if the database is not encrypted", "1
+and the shared ID as a return delimited list if the database is encrypted"): 0 for a plain
+file, `1¶<shared id>` for a file opened with encryption at rest (not checked against
+FileMaker itself).
+
+Encryption at rest: File › Save an Encrypted Copy… asks for what Developer Utilities' "Enable
+Database Encryption" asks (shared ID of 1 to 32 characters, encryption password, hint, Keep
+Open Storage) and writes the copy with `fmp12::ear` (AES-256, as FMDeveloperTool
+`--enableEncryption`). FileMaker Pro has no such Save a Copy As type (Claris: encryption is
+done in Tools › Developer Utilities); BaseCraft has no Developer Utilities, so the File menu
+holds it. Not done: carrying containers over as FileMaker does (re-keying secure storage of a
+plain file, moving open storage into secure storage): the copy is refused when that would be
+needed (secure storage in a plain file; open storage without Keep Open Storage).
+**AES-128** is not done: header byte 48 (cipher) is `2` = AES-256 in every file seen;
+FileMaker's code names a value `1` = AES-128, but no FileMaker tool writes it (FMDeveloperTool
+`--enableEncryption` has no cipher option, Claris' help names no key size) and the AES-128
+page layout (key bytes taken from the PBKDF2 output, IV and MAC) is not known; without a file
+to check against, BaseCraft refuses cipher 1 with "unsupported encryption" rather than guess.
 
 RecordOpenState and RecordOpenCount see a record a script opened, and the app's record
 being edited when a script starts (an OnRecordCommit script sees it open: 1 new, 2

@@ -2392,7 +2392,10 @@ the cipher, key-derivation byte, hint and shared id (`Encryption::new`
 builds the same bytes FileMaker's `--enableEncryption` writes: checked on
 `blank_abc`). Every edit that replaces the file (`File::replaced`: schema,
 security, layouts, custom functions, File › Save) keeps the encryption.
-File › Save a Copy Without Encryption writes a decrypted copy.
+File › Save a Copy Without Encryption writes a decrypted copy, File › Save
+an Encrypted Copy… an encrypted one with a new `Encryption::new` header
+(the open file keeps its own state). `Get ( EncryptionState )` gives 0 for
+a plain file and `1¶<shared id>` for an encrypted one (Claris' help page).
 FileMaker's own IVs are not fully random: bytes 0–3 are the sector id (u32
 LE), bytes 8–11 a small counter (`0A`/`0B 00 00 00`), the rest random;
 FileMaker accepts fully random ones. Checked on FileMaker Server 26:

@@ -36,6 +36,27 @@ pub fn t(key: &'static str) -> &'static str {
         "Hint:" => "Indice :",
         "The encryption password is incorrect." => "Le mot de passe de chiffrement est incorrect.",
         "Save a Copy Without Encryption…" => "Enregistrer une copie non chiffrée…",
+        "Save an Encrypted Copy…" => "Enregistrer une copie chiffrée…",
+        "Encrypted Copy" => "Copie chiffrée",
+        "Shared ID:" => "ID partagé :",
+        "Confirm password:" => "Confirmer le mot de passe :",
+        "Password hint:" => "Indice de mot de passe :",
+        "Keep Open Storage" => "Conserver le stockage ouvert",
+        "Save" => "Enregistrer",
+        "The shared ID must have 1 to 32 characters." => {
+            "L'ID partagé doit comporter de 1 à 32 caractères."
+        }
+        "Type an encryption password." => "Saisissez un mot de passe de chiffrement.",
+        "The passwords do not match." => "Les mots de passe ne correspondent pas.",
+        "Encryption passwords cannot be recovered." => {
+            "Les mots de passe de chiffrement ne peuvent pas être récupérés."
+        }
+        "Containers in secure storage cannot be carried over to an encrypted copy yet." => {
+            "Les conteneurs en stockage sécurisé ne peuvent pas encore être repris dans une copie chiffrée."
+        }
+        "Containers in open storage need Keep Open Storage." => {
+            "Les conteneurs en stockage ouvert nécessitent « Conserver le stockage ouvert »."
+        }
         "Accounts" => "Comptes",
         "Privilege Sets" => "Jeux de privilèges",
         "New" => "Nouveau",
@@ -168,11 +189,71 @@ pub struct EarPrompt {
     pub error: Option<String>,
 }
 
+/// Save an Encrypted Copy: the options of FileMaker's Developer
+/// Utilities "Enable Database Encryption" (shared ID, encryption password
+/// and hint, Keep Open Storage). The password is never stored or logged.
+#[derive(Default)]
+pub struct EncryptCopy {
+    pub shared_id: String,
+    pub password: String,
+    pub confirm: String,
+    pub hint: String,
+    pub keep_open: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct State {
     pub login: Option<Login>,
     pub ear: Option<EarPrompt>,
+    pub encrypt: Option<EncryptCopy>,
     manage: Option<Manage>,
+}
+
+/// Whether the file keeps container data in (open, secure) external
+/// storage.
+fn external_storage(db: &Database) -> (bool, bool) {
+    use fmp12::containers::Storage;
+    let kinds = db
+        .tables
+        .iter()
+        .flat_map(|t| t.containers.values())
+        .filter_map(|s| s.external().map(|x| x.storage));
+    kinds.fold((false, false), |(o, s), k| {
+        (o || k == Storage::Open, s || k != Storage::Open)
+    })
+}
+
+/// The [`fmp12::ear::Encryption`] of the encrypted copy dialog, or why not.
+/// Claris: the shared ID has 1 to 32 characters. `storage`: the file's
+/// external (open, secure) containers, and whether it is encrypted.
+pub(crate) fn encrypt_options(
+    p: &EncryptCopy,
+    ((open, secure), encrypted): ((bool, bool), bool),
+) -> Result<fmp12::ear::Encryption, String> {
+    let n = p.shared_id.chars().count();
+    if !(1..=32).contains(&n) {
+        return Err(t("The shared ID must have 1 to 32 characters.").into());
+    }
+    if p.password.is_empty() {
+        return Err(t("Type an encryption password.").into());
+    }
+    if p.password != p.confirm {
+        return Err(t("The passwords do not match.").into());
+    }
+    // ponytail: FileMaker re-keys secure containers (REMO flag 1 → 2) and
+    // moves open storage into secure storage; BaseCraft writes them as
+    // they are, so it refuses the cases that would need that.
+    if secure && !encrypted {
+        return Err(t(
+            "Containers in secure storage cannot be carried over to an encrypted copy yet.",
+        )
+        .into());
+    }
+    if open && !p.keep_open {
+        return Err(t("Containers in open storage need Keep Open Storage.").into());
+    }
+    fmp12::ear::Encryption::new(&p.password, &p.hint, &p.shared_id).map_err(|e| e.to_string())
 }
 
 fn access_label(v: u8, script: bool) -> &'static str {
@@ -306,6 +387,67 @@ impl App {
         }
     }
 
+    /// File › Save an Encrypted Copy…: asks for the encryption options.
+    pub(crate) fn open_encrypt_copy(&mut self) {
+        self.security.encrypt = Some(EncryptCopy::default());
+    }
+
+    fn encrypt_copy_ui(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.security.encrypt.as_mut() else {
+            return;
+        };
+        let (mut submit, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::NULL.with("encrypt_copy")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(t("Encrypted Copy"));
+            egui::Grid::new("encrypt_copy_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    let row = |ui: &mut egui::Ui, label, text: &mut String, secret| {
+                        let lab = ui.label(t(label));
+                        ui.add(egui::TextEdit::singleline(text).password(secret))
+                            .labelled_by(lab.id);
+                        ui.end_row();
+                    };
+                    row(ui, "Shared ID:", &mut p.shared_id, false);
+                    row(ui, "Encryption password:", &mut p.password, true);
+                    row(ui, "Confirm password:", &mut p.confirm, true);
+                    row(ui, "Password hint:", &mut p.hint, false);
+                });
+            ui.checkbox(&mut p.keep_open, t("Keep Open Storage"));
+            ui.label(t("Encryption passwords cannot be recovered."));
+            if let Some(e) = &p.error {
+                ui.colored_label(egui::Color32::RED, e);
+            }
+            ui.horizontal(|ui| {
+                cancel = ui.button(t("Cancel")).clicked();
+                submit = ui.button(t("Save")).clicked();
+            });
+        });
+        if cancel {
+            self.security.encrypt = None;
+            return;
+        }
+        if !submit {
+            return;
+        }
+        let storage = self
+            .doc
+            .as_ref()
+            .map(|d| (external_storage(&d.db), d.file.is_encrypted()))
+            .unwrap_or_default();
+        let Some(p) = self.security.encrypt.as_mut() else {
+            return;
+        };
+        match encrypt_options(p, storage) {
+            Ok(enc) => {
+                self.security.encrypt = None;
+                self.save_copy_encrypted(ctx, Some(enc), None);
+            }
+            Err(e) => p.error = Some(e),
+        }
+    }
+
     /// The login dialog ("Open <file>"): FileMaker's account name and
     /// password check; the file opens only with a matching pair.
     fn login_ui(&mut self, ctx: &egui::Context) {
@@ -436,6 +578,7 @@ impl App {
     /// privileges refused (once per refusal).
     pub(crate) fn security_dialogs(&mut self, ctx: &egui::Context) {
         self.ear_ui(ctx);
+        self.encrypt_copy_ui(ctx);
         self.login_ui(ctx);
         if let Some(d) = self.doc.as_mut()
             && d.db.last_denied().is_some()
