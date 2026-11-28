@@ -452,6 +452,23 @@ impl App {
         self.save_to(ctx, as_copy, None, false);
     }
 
+    /// Save a Copy as with `enc` as the copy's encryption (`None`: plain);
+    /// the open file keeps its own.
+    pub(crate) fn save_copy_encrypted(
+        &mut self,
+        ctx: &egui::Context,
+        enc: Option<fmp12::ear::Encryption>,
+        target: Option<std::path::PathBuf>,
+    ) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let own = d.file.encryption().cloned();
+        d.file.set_encryption(enc);
+        self.save_to(ctx, true, target, false);
+        if let Some(d) = self.doc.as_mut() {
+            d.file.set_encryption(own);
+        }
+    }
+
     /// [`Self::save`]; a copy goes to `target` when given (Save a Copy as
     /// with a stored path) and `clone` leaves the records out.
     pub(crate) fn save_to(
@@ -1287,15 +1304,19 @@ impl App {
                         .clicked()
                 {
                     ui.close();
-                    let enc = self.doc.as_mut().and_then(|d| {
-                        let e = d.file.encryption().cloned();
-                        d.file.set_encryption(None);
-                        e
-                    });
-                    self.save(&ui.ctx().clone(), true);
-                    if let Some(d) = self.doc.as_mut() {
-                        d.file.set_encryption(enc);
-                    }
+                    self.save_copy_encrypted(&ui.ctx().clone(), None, None);
+                }
+                // FileMaker's Developer Utilities "Enable Database
+                // Encryption": an encrypted copy (security_ui.rs).
+                if ui
+                    .add_enabled(
+                        self.doc.as_ref().is_some_and(|d| d.db.full_access()),
+                        egui::Button::new(security_ui::t("Save an Encrypted Copy…")),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.open_encrypt_copy();
                 }
                 let can = self.doc.as_ref().is_some_and(|d| d.db.can_print())
                     && matches!(self.mode(), Mode::Browse | Mode::Preview);
@@ -2806,6 +2827,13 @@ impl App {
         if let Some((name, bytes)) = picked {
             self.open_more(name, bytes);
         }
+        // Get ( EncryptionState ) of this file, for every calculation.
+        calc::functions::set_encryption_state(
+            self.doc
+                .as_ref()
+                .and_then(|d| d.file.encryption())
+                .map(|e| e.shared_id()),
+        );
         // Drag and drop (Preferences › Allow drag and drop): read
         // synchronously on desktop, asynchronously in the browser.
         let drops = ctx.input(|i| i.raw.dropped_files.clone());

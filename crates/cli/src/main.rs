@@ -82,6 +82,7 @@ impl Doc {
             fmp12::File::from_bytes(bytes)
         }
         .map_err(|e| format!("{path}: {e}"))?;
+        calc::functions::set_encryption_state(file.encryption().map(|e| e.shared_id()));
         let db = match login {
             Some(l) => Database::load_as(&file, &l.account, &l.password),
             None => Database::load(&file),

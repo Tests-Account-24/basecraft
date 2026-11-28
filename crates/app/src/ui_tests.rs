@@ -1629,3 +1629,97 @@ fn encryption_password_dialog() {
             .any(|t| t.name == "Added")
     );
 }
+
+/// File › Save an Encrypted Copy: the dialog checks its options; the copy
+/// opens with its passphrase only and has the same records; the open file
+/// stays plain. Get ( EncryptionState ) follows the file shown.
+#[test]
+fn encrypted_copy() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fmp12/tests/fixtures/charts.fmp12"
+    ))
+    .unwrap();
+    let mut app = App::default();
+    app.open("charts".into(), bytes);
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    assert_eq!(
+        calc::functions::builtin_get("EncryptionState").map(|v| v.to_text()),
+        Some("0".into())
+    );
+    h.state_mut().open_encrypt_copy();
+    h.run_steps(2);
+    for (label, text) in [
+        ("Shared ID:", "sid42"),
+        ("Encryption password:", "test123"),
+        ("Confirm password:", "test12"),
+        ("Password hint:", "the usual"),
+    ] {
+        h.get_by_label(security_ui::t(label)).focus();
+        h.get_by_label(security_ui::t(label)).type_text(text);
+        h.run_steps(1);
+    }
+    h.get_by_label(security_ui::t("Save")).click();
+    h.run_steps(2);
+    h.get_by_label(security_ui::t("The passwords do not match."));
+    shot(&mut h, "ours_encrypted_copy_dialog");
+    // The options as typed then fixed; the copy written as Save would
+    // (Save itself opens the system's file dialog).
+    let opts = {
+        let p = h.state_mut().security.encrypt.as_mut().unwrap();
+        p.confirm = "test123".into();
+        security_ui::encrypt_options(p, ((false, false), false)).unwrap()
+    };
+    let out = std::env::temp_dir().join("basecraft_ui_encrypted_copy.fmp12");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .save_copy_encrypted(&ctx, Some(opts), Some(out.clone()));
+    let app = h.state();
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let d = app.doc.as_ref().unwrap();
+    assert!(!d.file.is_encrypted(), "the open file stays plain");
+    let disk = std::fs::read(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    assert!(fmp12::ear::is_encrypted(&disk));
+    assert_eq!(fmp12::ear::hint(&disk).as_deref(), Some("the usual"));
+    assert!(matches!(
+        fmp12::File::from_encrypted_bytes(disk.clone(), "test12"),
+        Err(fmp12::Error::EncryptionPassword)
+    ));
+    let back = fmp12::File::from_encrypted_bytes(disk, "test123").unwrap();
+    assert_eq!(back.encryption().unwrap().shared_id(), "sid42");
+    let db = engine::Database::load(&back).unwrap();
+    let records = |db: &engine::Database| {
+        db.tables
+            .iter()
+            .map(|t| format!("{}{:?}", t.name, t.records))
+            .collect::<Vec<_>>()
+    };
+    assert!(d.db.tables.iter().any(|t| !t.records.is_empty()));
+    assert_eq!(records(&db), records(&d.db));
+    // Options FileMaker would carry over differently are refused.
+    let p = security_ui::EncryptCopy {
+        shared_id: "x".repeat(33),
+        ..Default::default()
+    };
+    assert!(security_ui::encrypt_options(&p, Default::default()).is_err());
+    let p = security_ui::EncryptCopy {
+        shared_id: "s".into(),
+        password: "p".into(),
+        confirm: "p".into(),
+        ..Default::default()
+    };
+    assert!(security_ui::encrypt_options(&p, ((true, false), false)).is_err());
+    assert!(security_ui::encrypt_options(&p, ((false, true), false)).is_err());
+    assert!(security_ui::encrypt_options(&p, ((false, true), true)).is_ok());
+    // The copy, shown: Get ( EncryptionState ) is 1 and its shared ID.
+    let mut app = App::default();
+    app.open_file("copy".into(), back);
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    assert_eq!(
+        calc::functions::builtin_get("EncryptionState").map(|v| v.to_text()),
+        Some("1\rsid42".into())
+    );
+}

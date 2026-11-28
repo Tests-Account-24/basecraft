@@ -36,6 +36,17 @@ pub fn set_page(number: usize, count: Option<usize>) {
     PAGE.with(|p| p.set((number, count)));
 }
 
+thread_local! {
+    /// The open file's encryption at rest: its shared id when encrypted.
+    static ENCRYPTION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `Get ( EncryptionState )` of the file the host shows: `Some(shared id)`
+/// when it was opened with encryption at rest, `None` when plain.
+pub fn set_encryption_state(shared_id: Option<String>) {
+    ENCRYPTION.with(|e| *e.borrow_mut() = shared_id);
+}
+
 pub(super) fn system_get(flag: &str) -> Option<Value> {
     let path = |p: Option<PathBuf>| Value::text(p.map(|p| fm_folder(&p)).unwrap_or_default());
     Some(match flag {
@@ -57,8 +68,12 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
         "UserCount" => Value::int(1),
         "NetworkProtocol" => Value::text("TCP/IP"),
         "InstalledFMPlugins" => Value::text(""),
-        // BaseCraft does not open encrypted (EAR) files.
-        "EncryptionState" => Value::int(0),
+        // Claris: "0 if the database is not encrypted", "1 and the shared
+        // ID as a return delimited list if the database is encrypted".
+        "EncryptionState" => ENCRYPTION.with(|e| match &*e.borrow() {
+            Some(id) => Value::text(format!("1\r{id}")),
+            None => Value::int(0),
+        }),
         "UUIDNumber" => Value::Number(uuid_number()),
         "DesktopPath" => path(home().map(|h| h.join("Desktop"))),
         "DocumentsPath" => path(home().map(|h| h.join("Documents"))),
@@ -422,6 +437,10 @@ mod tests {
         set_application_language("French");
         assert_eq!(t("ApplicationLanguage"), "French");
         set_application_language("English");
+        assert_eq!(t("EncryptionState"), "0");
+        set_encryption_state(Some("31725".into()));
+        assert_eq!(t("EncryptionState"), "1\r31725");
+        set_encryption_state(None);
         assert_eq!(t("UserCount"), "1");
         assert_eq!(t("MultiUserState"), "0");
         let n = t("UUIDNumber");
