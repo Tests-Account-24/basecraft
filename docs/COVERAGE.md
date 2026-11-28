@@ -57,8 +57,8 @@ decompiled.
    system tables; still no correlated subqueries or EXISTS, ModCount is NULL, no
    FileMaker_ValueLists, and nothing was checked against FileMaker's own output.
 2. **Checkbox sets and radio button sets**: their columns are not checked against
-   FileMaker's (PROGRESS.md M4), and the "Other…" flag of radio button sets is assumed
-   to be the checkbox sets' (`0x1`).
+   FileMaker's (PROGRESS.md M4); a radio button set the designer puts in a new file
+   (BaseCraft's plain theme) draws nothing in FileMaker 26 (FORMAT.md §14, New files).
 3. **`Get()` flags a local solution still misses**: SystemLocaleElements / FileLocaleElements, CustomMenuSetName
    (custom menu sets are not decoded), WindowStyle, WindowUUID, PersistentID (error 1225
    where FileMaker answers). The active-field flags see only fields a script entered, and
@@ -189,8 +189,9 @@ LastStepTokensUsed, GuidedAccessState, AccountPasswordDaysRemaining, WindowUUID.
 
 Partial (28): 18 Check Selection, 19 Check Record, 20 Check Found Set (no spelling check);
 35 Import Records (with no dialog and a stored file, the stored mapping, action, auto-enter
-and character set are used; "Don't import first record" is not decoded, so every row is
-imported; folder and XML sources open the dialog), 36 Export Records (with no dialog and a
+and character set are used, and the source rows up to the stored field names row
+(FileMaker 26's "Utiliser comme noms de rubriques", the old "Don't import first record")
+are skipped; folder and XML sources open the dialog), 36 Export Records (with no dialog and a
 stored file, the stored fields, group-by fields, formatting and character set are used;
 the type comes from the extension; Windows, DOS and Mac are written as Latin-1); 37 Save a
 Copy as (the stored path in the file's folder is used; a clone has no records; compacted
@@ -268,7 +269,7 @@ as references resolve in Browse, Preview and PDF; Layout mode shows the raw refe
 Partial control styles (2): Checkbox Set, Radio Button Set (one checkbox or radio button per
 value-list value, in columns, in Browse and Find modes; "Other…" comes last in Browse mode
 when "Allow entry of other values" is set and opens a dialog for the values outside the
-list; the radio set's flag is assumed to be the checkbox set's). Pop-up menus and drop-down
+list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus and drop-down
 lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". Drop-down Calendar (a month popup, the picked day written in the file's date
 format) and Concealed Edit Box (bullets) are implemented.
 

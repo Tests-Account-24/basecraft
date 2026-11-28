@@ -94,6 +94,13 @@ from files we authored ourselves.
 * `BASECRAFT_BLANK_DEMO=<out.fmp12> cargo test -p basecraft blank_demo_file`: a new
   file with a field, a text and a button drawn with the theme's default styles
   (open it with `Test-FmLayout <out> -Layouts "Contacts:1"`).
+* `BASECRAFT_FIELDS_DEMO=<file.fmp12> cargo test -p basecraft fields_demo_file`: puts every
+  field of the first layout's table on it with the designer's field tool, in place (`Choice`
+  becomes a radio button set); `cargo run -p fmp12 --example stepdump -- <file>` prints every
+  script step's record and parameter keys in hex (Import Records' keys 132–135 were diffed
+  with it). FileMaker's Script Workspace is WPF: PrintWindow draws it blank, read it through
+  UI Automation; a double click on an Import Records step with a stored file opens its
+  "Définir l'ordre d'importation" dialog (a top-level window found with `EnumWindows`).
 * `calc_oracle.ps1` + `calc_snippet.py`: calculation oracle. `Invoke-FmCalcs exprs.txt out.tsv`
   (or `Invoke-FmCalcBatches` for long files, 150 lines per script) pastes a script that
   `Evaluate`s each line and stores `index TAB result TAB EvaluationError` in
