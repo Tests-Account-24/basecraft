@@ -11,7 +11,7 @@ use script::{Adjust, Answer, UiRequest};
 
 use crate::{App, i18n, tr};
 
-fn t(key: &'static str) -> &'static str {
+pub fn t(key: &'static str) -> &'static str {
     if !i18n::french() {
         return tr(key);
     }

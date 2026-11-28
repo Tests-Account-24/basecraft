@@ -11,7 +11,7 @@ pub(crate) fn concealed(o: &fmp12::layouts::LayoutObject) -> bool {
     o.display == 0 && o.field_flags & fmp12::layouts::field_flags::CONCEALED != 0
 }
 
-fn t(key: &'static str) -> &'static str {
+pub fn t(key: &'static str) -> &'static str {
     if !crate::i18n::french() {
         return key;
     }
@@ -220,7 +220,7 @@ pub(crate) fn calendar(
                     if ui.small_button("<").clicked() {
                         (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
                     }
-                    ui.label(format!("{} {y}", MONTHS[(m - 1) as usize]));
+                    ui.label(format!("{} {y}", crate::tr(MONTHS[(m - 1) as usize])));
                     if ui.small_button(">").clicked() {
                         (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
                     }
