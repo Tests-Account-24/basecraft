@@ -111,10 +111,6 @@ struct State {
     pages: BTreeMap<String, (String, String)>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     context: Option<wry::WebContext>,
-    /// Windows: when each other OS window with web viewers was first
-    /// drawn (`SETTLE`).
-    #[cfg(windows)]
-    born: std::collections::HashMap<egui::ViewportId, std::time::Instant>,
     /// Linux: whether GTK started (asked once).
     #[cfg(target_os = "linux")]
     gtk: Option<bool>,
@@ -188,8 +184,6 @@ pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
             let mut wc = s.context.take().unwrap_or_else(|| {
                 wry::WebContext::new(crate::prefs::dir().map(|d| d.join("WebView")))
             });
-            #[cfg(windows)]
-            let born = s.born(std::time::Instant::now());
             s.update(hide, &mut |w| {
                 // Another OS window: made in the main one, then moved
                 // into it by its handle (wry's safe `reparent`).
@@ -198,10 +192,6 @@ pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
                 } else {
                     #[cfg(windows)]
                     {
-                        if born.get(&w.viewport).is_none_or(|t| t.elapsed() < SETTLE) {
-                            ctx.request_repaint_after(SETTLE);
-                            return None;
-                        }
                         let title = ctx.input_for(w.viewport, |i| i.viewport().title.clone())?;
                         Some(os_window::find(&title)?)
                     }
@@ -237,28 +227,7 @@ pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
     });
 }
 
-/// Windows: how long a new OS window shows before webviews are made for
-/// it. ponytail: made sooner, wry's webview never finishes starting (its
-/// wait for WebView2 spins); the cause was not found, 0.5 s was enough.
-#[cfg(windows)]
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
-
 impl State {
-    /// When each OS window drawing web viewers this frame was first drawn.
-    #[cfg(windows)]
-    fn born(
-        &mut self,
-        now: std::time::Instant,
-    ) -> std::collections::HashMap<egui::ViewportId, std::time::Instant> {
-        let wants = &self.wants;
-        self.born
-            .retain(|v, _| wants.iter().any(|w| w.viewport == *v));
-        for w in wants {
-            self.born.entry(w.viewport).or_insert(now);
-        }
-        self.born.clone()
-    }
-
     fn update(&mut self, hide: bool, make: &mut dyn FnMut(&Want) -> Option<Box<dyn View>>) {
         let wants = std::mem::take(&mut self.wants);
         // Not drawn this frame (another layout or mode, hidden, closed): gone.
@@ -542,6 +511,16 @@ mod native {
         false
     }
 
+    /// Windows: where a hidden webview goes, out of its window (which
+    /// clips it). Never made invisible: WebView2 never finishes making a
+    /// webview (wry's wait spins or sleeps forever) while another one is
+    /// being made visible again, for ~0.1 s after `set_visible(true)`:
+    /// the menu that hid it closes on Window › New Window or File › Open
+    /// Recent just as the new window's webviews are made. Moving it has
+    /// no such effect. ponytail: a moved-away page still renders, while a
+    /// menu or dialog is open only.
+    const AWAY: [i32; 4] = [-30000, -30000, 1, 1];
+
     fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
         wry::Rect {
             position: wry::dpi::PhysicalPosition::new(x, y).into(),
@@ -551,6 +530,10 @@ mod native {
 
     impl View for Wry {
         fn place(&mut self, rect: Option<[i32; 4]>) {
+            if cfg!(windows) {
+                let _ = self.0.set_bounds(bounds(rect.unwrap_or(AWAY)));
+                return;
+            }
             if let Some(r) = rect {
                 let _ = self.0.set_bounds(bounds(r));
             }
@@ -594,8 +577,8 @@ mod native {
                 ctx.request_repaint();
             })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .with_bounds(bounds(w.rect.unwrap_or([0, 0, 1, 1])))
-            .with_visible(w.rect.is_some())
+            .with_bounds(bounds(w.rect.unwrap_or(AWAY)))
+            .with_visible(cfg!(windows) || w.rect.is_some())
             .build_as_child(parent)
             .ok()
             .filter(|v| into.is_none_or(|h| reparent(v, h)))
