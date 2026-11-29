@@ -47,8 +47,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-03 Evaluation and dependencies | v1.0 (stored / unstored recalculation, globals, cycles, context) | accepted | — | — |
 | STO-01 File header | v1.1: 36 altered-file openings, 7 before/after experiments | accepted | `crates/fmstore`: 74 vectors pass, 2 skipped (need FileMaker itself) | not yet |
 | STO-02 Pages and chaining | v1.0 (page header, single doubly linked chain, no free pages, what is checked at open) | accepted | `crates/fmstore`: 39 vectors pass, 3 skipped (need STO-03) | not yet |
-| STO-03a Page instruction stream | v1.1 (one length table, 1000-byte slices; 7279 of 7279 pages decode exactly) | accepted | `crates/fmstore`: 49 vector checks + round-trip properties pass | not yet |
-| STO-03b Key order, page 1 index, lookup | v1.0 (byte-order full keys, index levels, sentinels, descent; 9163 of 9163 index keys checked) | accepted | in progress (`crates/fmstore`) | — |
+| STO-03a Page instruction stream | v1.1 (one length table, 1000-byte slices; 7279 of 7279 pages decode exactly) | accepted | `crates/fmstore`: 37 vectors, byte-identical re-encoding | not yet |
+| STO-03b Key order, page 1 index, lookup | v1.0 (byte-order full keys, index levels, sentinels, descent; 9163 of 9163 index keys checked) | accepted | `crates/fmstore`: 23 vectors + multi-level build/lookup property tests | not yet |
 | STO-03c Changes on add/delete | in progress | — | — | — |
 
 Next, in order: STO-04, SCH-01, SCH-02, REC-01, REC-03, then
