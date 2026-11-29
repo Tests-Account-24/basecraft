@@ -43,7 +43,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | `crates/locale` (fmlocale): all vectors pass; cal15 text forms now driven by locale elements | partly (cal15 only) |
 | CAL-02 Types and conversions | v1.1, about 600 vectors | accepted | `crates/cal02`: 591 cells pass, 0 fail (2 cells sent back to the analyst) | not yet |
 | CAL-01 Formula syntax | v1.0, 208 expressions × 2 locales + 56 entry/display tests | accepted | `crates/cal01` (parser + clean core evaluator): all 472 vectors pass | not yet |
-| CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in progress (in `crates/cal01`) | — |
+| CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in `crates/cal01`: 127 vectors pass, 3 skipped (need find / layouts) | not yet |
 | CAL-03 Evaluation and dependencies | in progress | — | — | — |
 
 Next, in order: STO-01…04, SCH-01, SCH-02, REC-01, REC-03, then
