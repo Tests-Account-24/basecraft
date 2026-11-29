@@ -3,7 +3,7 @@
 //! `06` arity is unknown, and the Let names `06` replaces by slots.
 
 use crate::Error;
-use crate::codes::{self, Arity};
+use crate::codes::{self, Code, Shape};
 use crate::token::{Form, Tok, decode, encode};
 use std::collections::BTreeMap;
 
@@ -39,14 +39,37 @@ impl Node {
     }
 }
 
-/// The number of stored operands after a counted code (§2.5): `Let` its
-/// bindings + the body; `Case` 2 per pair (🔸 the default is a pair whose
-/// test is the constant 1); `List` and unknown codes the count itself.
-fn counted_args(code: u8, n: usize) -> usize {
-    match code {
-        codes::LET => n + 1,
-        codes::CASE => 2 * n,
-        _ => n,
+/// The number of stored operands of a function token (CAL-42b §2.1).
+/// With a count: `Let` its bindings + the body; `Case` 2 per pair (the
+/// default is a pair whose test is the constant 1); `Choose` and
+/// `GetField` the index + the count; `Evaluate` its [`Tok::Word`] + the
+/// count; every other code the count itself.
+fn function_args(
+    code: Code,
+    count: Option<u16>,
+    hints: &BTreeMap<u8, usize>,
+) -> Result<usize, Error> {
+    let f = codes::function(code);
+    if code == Code::Byte(codes::WHILE) {
+        return Err(Error::Unsupported("While (layout uncertain, CAL-42b §2.1)"));
+    }
+    if let Some(n) = count {
+        let n = usize::from(n);
+        return Ok(match code {
+            Code::Byte(codes::LET | codes::CHOOSE | codes::GET_FIELD | codes::EVALUATE) => n + 1,
+            Code::Byte(codes::CASE) => 2 * n,
+            _ => n,
+        });
+    }
+    if let Some(n) = code.fixed_arity() {
+        return Ok(n);
+    }
+    match (code, f) {
+        // `If` always stores its else, `00` when absent.
+        (Code::Byte(codes::IF), _) => Ok(3),
+        (_, Some(f)) if f.shape == Shape::A => Ok(f.arity),
+        (Code::Byte(b), None) => hints.get(&b).copied().ok_or(Error::UnknownFunction(code)),
+        _ => Err(Error::Malformed("missing count")),
     }
 }
 
@@ -73,18 +96,12 @@ fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Res
         | Tok::Slot(_)
         | Tok::Get(_)
         | Tok::Const(_)
-        | Tok::Local(_) => 0,
+        | Tok::Local(_)
+        | Tok::Missing
+        | Tok::Word(_) => 0,
         Tok::Op(c) if *c == codes::NEG || *c == codes::NOT => 1,
         Tok::Op(_) => 2,
-        Tok::Function {
-            code,
-            count: Some(n),
-        } => counted_args(*code, usize::from(*n)),
-        Tok::Function { code, count: None } => match codes::function(*code) {
-            Some((_, Arity::Fixed(n))) => n,
-            Some((_, Arity::Counted)) => return Err(Error::Malformed("missing count")),
-            None => *hints.get(code).ok_or(Error::UnknownFunction(*code))?,
-        },
+        Tok::Function { code, count } => function_args(*code, *count, hints)?,
         _ => return Err(Error::Malformed("source-only token in 06")),
     };
     let args = (0..n).map(|_| build(it, hints)).collect::<Result<_, _>>()?;
@@ -107,7 +124,8 @@ pub fn arity_hints(source: &[Tok]) -> BTreeMap<u8, usize> {
         let Tok::Function { code, .. } = t else {
             continue;
         };
-        if codes::function(*code).is_some() {
+        let Code::Byte(code) = code else { continue };
+        if codes::function(Code::Byte(*code)).is_some() {
             continue;
         }
         let Some(open) = next_sig(source, i + 1).filter(|&j| source[j] == Tok::LParen) else {
@@ -151,7 +169,8 @@ pub fn let_names(source: &[Tok]) -> Vec<String> {
     for t in source.iter().filter(|t| !t.is_trivia()) {
         match t {
             Tok::Function {
-                code: codes::LET, ..
+                code: Code::Byte(codes::LET),
+                ..
             } => {
                 let_next = true;
                 def_pos = false;

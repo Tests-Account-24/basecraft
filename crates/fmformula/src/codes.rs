@@ -1,4 +1,5 @@
-//! The codes CAL-42a gives (§2.3–§2.5). The rest is CAL-42b.
+//! The codes of CAL-42a (§2.3–§2.4) and CAL-42b (§4, transcribed by
+//! `gen/gen_codes.py` into [`crate::codes_table`]).
 
 /// Operators (§2.4), with their display. `26` is binary minus in `06`
 /// and any minus in `05`; `2C` is unary minus (`06`).
@@ -31,39 +32,104 @@ pub const PILCROW: u8 = 0x24;
 pub const TRUE: u8 = 0x22;
 pub const PI: u8 = 0x97;
 
-/// How many operands a function takes in `06`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Arity {
-    Fixed(usize),
-    /// A 2-byte count follows the code.
-    Counted,
+/// A function's code (CAL-42b §2.1). In `06`, shapes B, D and E add a
+/// 2-byte count ([`crate::Tok::Function`]); 🔸 `05` holds the code alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Code {
+    /// Shapes A and B: one byte.
+    Byte(u8),
+    /// Shape C: `FA`–`FE` (0 to 4 arguments), then a rank.
+    Fixed { prefix: u8, rank: u8 },
+    /// Shape D: `F9`, then a rank.
+    Var(u8),
+    /// Shape E: `1D` (count) `15`, a 4-letter module, `00`, a number.
+    Module { module: [u8; 4], number: u8 },
 }
 
-/// The functions of §2.5, by code, with their canonical (English) name.
-pub const FUNCTIONS: &[(u8, &str, Arity)] = &[
-    (0x2D, "Abs", Arity::Fixed(1)),
-    (0x57, "Left", Arity::Fixed(2)),
-    (0x4B, "If", Arity::Fixed(3)),
-    (0x4C, "Case", Arity::Counted),
-    (0x87, "List", Arity::Counted),
-    (0xDF, "Let", Arity::Counted),
-    (0x9B, "Get", Arity::Fixed(0)),
-    (0x89, "GetRepetition", Arity::Fixed(2)),
-    (0x70, "Date", Arity::Fixed(3)),
-    (0x7D, "Time", Arity::Fixed(3)),
-    (0x7E, "Timestamp", Arity::Fixed(2)),
-    (0x3D, "SetPrecision", Arity::Fixed(2)),
-];
+impl Code {
+    /// The number of arguments a shape C prefix fixes.
+    pub fn fixed_arity(self) -> Option<usize> {
+        match self {
+            Code::Fixed { prefix, .. } => Some(usize::from(prefix - FIXED0)),
+            _ => None,
+        }
+    }
+}
 
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Code::Byte(b) => write!(f, "{b:02X}"),
+            Code::Fixed { prefix, rank } => write!(f, "{prefix:02X} {rank:02X}"),
+            Code::Var(r) => write!(f, "F9 {r:02X}"),
+            Code::Module { module, number } => {
+                write!(f, "1D {} {number:02X}", String::from_utf8_lossy(module))
+            }
+        }
+    }
+}
+
+/// The five shapes of CAL-42b §2.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// One byte, a fixed number of arguments.
+    A,
+    /// One byte and a 2-byte count.
+    B,
+    /// `FA`–`FE` + rank, 0 to 4 arguments.
+    C,
+    /// `F9` + rank + count.
+    D,
+    /// External module.
+    E,
+}
+
+/// One function of the CAL-42b table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Func {
+    /// The canonical (English) name, as cal01 holds it.
+    pub name: &'static str,
+    pub category: &'static str,
+    pub code: Code,
+    pub shape: Shape,
+    /// Arguments of the smallest accepted call (CAL-42b §3): exact for
+    /// shapes A and C (except `If`: 2 or 3), a minimum otherwise.
+    pub arity: usize,
+    /// `06` holds the arguments last first.
+    pub reversed: bool,
+    /// Bit *i*: argument *i* is a reference to the whole field (`17`);
+    /// `0xFF`: every argument.
+    pub whole: u8,
+}
+
+impl Func {
+    pub fn whole_arg(&self, i: usize) -> bool {
+        self.whole == 0xFF || (i < 8 && self.whole & (1 << i) != 0)
+    }
+}
+
+pub use crate::codes_table::{FUNCS, GET_PARAMS};
+
+pub const FIXED0: u8 = 0xFA;
+pub const VAR: u8 = 0xF9;
+pub const MODULE: u8 = 0x1D;
+
+pub const IF: u8 = 0x4B;
 pub const CASE: u8 = 0x4C;
+pub const CHOOSE: u8 = 0x4D;
 pub const LIST: u8 = 0x87;
 pub const LET: u8 = 0xDF;
+/// `Get`: not one of the 230 (§2.2); `9B` + parameter in `06`.
 pub const GET: u8 = 0x9B;
 pub const GET_REPETITION: u8 = 0x89;
 pub const SET_PRECISION: u8 = 0x3D;
-
-/// `Get` parameters (§2.5).
-pub const GET_PARAMS: &[(u8, &str)] = &[(0x25, "RecordID"), (0x65, "UUID")];
+/// `Evaluate`: the count, then a second 2-byte word (🔸 `0000` observed),
+/// kept as [`crate::Tok::Word`].
+pub const EVALUATE: u8 = 0xDC;
+/// `GetField`: 🔸 its count is the arguments after the first, as `Choose`.
+pub const GET_FIELD: u8 = 0xDD;
+/// `While`: 🔸 layout uncertain (§2.1); kept as tokens, not as a tree.
+pub const WHILE: u8 = 0xF8;
 
 pub fn op(c: u8) -> Option<&'static str> {
     OPS.iter().find(|o| o.0 == c).map(|o| o.1)
@@ -73,16 +139,27 @@ pub fn constant(c: u8) -> Option<&'static str> {
     CONSTS.iter().find(|o| o.0 == c).map(|o| o.1)
 }
 
-pub fn function(c: u8) -> Option<(&'static str, Arity)> {
-    FUNCTIONS.iter().find(|f| f.0 == c).map(|f| (f.1, f.2))
+/// A function by code. `Get` (`9B`) is not in the table: see [`GET`].
+pub fn function(c: Code) -> Option<&'static Func> {
+    FUNCS.iter().find(|f| f.code == c)
 }
 
-/// A function's code by name, case-insensitive.
-pub fn function_code(name: &str) -> Option<(u8, &'static str)> {
-    FUNCTIONS
-        .iter()
-        .find(|f| f.1.eq_ignore_ascii_case(name))
-        .map(|f| (f.0, f.1))
+/// A function by name, case-insensitive.
+pub fn function_named(name: &str) -> Option<&'static Func> {
+    FUNCS.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+}
+
+/// The name shown for a function code (`Get` included).
+pub fn function_name(c: Code) -> Option<&'static str> {
+    match c {
+        Code::Byte(GET) => Some("Get"),
+        _ => function(c).map(|f| f.name),
+    }
+}
+
+/// Shape B codes, followed by a count in `06`.
+pub fn counted(b: u8) -> bool {
+    function(Code::Byte(b)).is_some_and(|f| f.shape == Shape::B)
 }
 
 pub fn get_param(c: u8) -> Option<&'static str> {

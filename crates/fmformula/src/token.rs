@@ -1,11 +1,14 @@
-//! CAL-42a §2.3–§2.4: the tokens of both stored forms, as a flat list.
+//! CAL-42a §2.3–§2.4 and CAL-42b §2: the tokens of both stored forms, as
+//! a flat list.
 //!
 //! [`decode`] and [`encode`] are exact inverses on everything [`decode`]
 //! accepts: every token keeps the bytes that matter, and a byte that is no
-//! known token is a [`Tok::Function`] (CAL-42b codes), never dropped.
+//! known token is a [`Tok::Function`] with an unknown [`Code`], never
+//! dropped.
 
 use crate::Error;
-use fmstore::tables::{id_value, key_number, parse_key_number};
+use crate::codes::{self, Code};
+use fmstore::tables::{id_value, key_number, parse_id_value, parse_key_number};
 use fmstore::text::{char_count, decode_text, encode_text};
 
 /// Which stored form: `05` (source) or `06` (executable).
@@ -18,9 +21,9 @@ pub enum Form {
 /// A field, by identifiers (§2.6: names are looked up on display).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FieldRef {
-    /// The table occurrence id (1 065 089 = `D00001`).
+    /// The table occurrence id (1 065 089 = `D00001`), always stored.
     pub occurrence: u32,
-    /// The field id (7 = `fN`).
+    /// The field id within that occurrence's table (CAL-42b §2.3).
     pub field: u32,
 }
 
@@ -32,6 +35,9 @@ pub struct Str {
     text: String,
     stored: Vec<u8>,
 }
+
+/// The largest character count (CAL-42b §2.4: `8000 | n`).
+const MAX_COUNT: usize = 0x7FFF;
 
 impl Str {
     pub fn new(text: &str) -> Self {
@@ -46,31 +52,46 @@ impl Str {
     pub fn stored(&self) -> &[u8] {
         &self.stored
     }
-    /// The 1-byte character count (UTF-16 units, STO-04 §2.4).
-    fn count(&self) -> Result<u8, Error> {
-        u8::try_from(char_count(&self.text)).map_err(|_| Error::Unsupported("text over 255 units"))
+    /// The character count (UTF-16 units, STO-04 §2.4): 1 byte below 128,
+    /// else `8000 | n` (CAL-42b §2.4).
+    fn put_count(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+        match char_count(&self.text) {
+            n @ 0..=127 => out.push(n as u8),
+            n @ 128..=MAX_COUNT => out.extend_from_slice(&(0x8000 | n as u16).to_be_bytes()),
+            _ => return Err(Error::Unsupported("text over 32 767 units")),
+        }
+        Ok(())
     }
 }
 
-/// A number constant (§2.3): base-10⁹ integer limbs, most significant
-/// first, and 2 fraction limbs (18 decimals).
+/// A number constant (CAL-42a §2.3, CAL-42b §2.5): base-10⁹ integer limbs,
+/// most significant first, and ⌈scale / 9⌉ fraction limbs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Num {
     pub int: Vec<u32>,
-    pub frac: [u32; 2],
+    pub frac: Vec<u32>,
+    /// The `0010` field: the literal's decimals, at least 16.
+    pub scale: u16,
     /// `05` only: written with an exponent (suffix `00 40`, else `00 20`).
     pub exponent: bool,
 }
 
 const LIMB: u32 = 1_000_000_000;
+/// The smallest scale (CAL-02's D).
+const MIN_SCALE: usize = 16;
+
+fn frac_limbs(scale: u16) -> usize {
+    usize::from(scale).div_ceil(9)
+}
 
 impl Num {
     /// From decimal digits: `int` (leading zeros allowed) and `frac`
-    /// (trailing zeros allowed). `None` past 18 significant decimals.
+    /// (trailing zeros allowed). 🔸 The scale counts the decimals without
+    /// trailing zeros. `None` on a non-digit or past 65 535 decimals.
     pub fn from_digits(int: &str, frac: &str, exponent: bool) -> Option<Num> {
         let int = int.trim_start_matches('0');
         let frac = frac.trim_end_matches('0');
-        if frac.len() > 18 || !(int.bytes().chain(frac.bytes())).all(|b| b.is_ascii_digit()) {
+        if !(int.bytes().chain(frac.bytes())).all(|b| b.is_ascii_digit()) {
             return None;
         }
         let mut limbs = Vec::new();
@@ -84,10 +105,16 @@ impl Num {
             limbs.push(0);
         }
         limbs.reverse();
-        let f = format!("{frac:0<18}");
+        let scale = u16::try_from(frac.len().max(MIN_SCALE)).ok()?;
+        let n = frac_limbs(scale);
+        let f = format!("{frac:0<w$}", w = 9 * n);
+        let frac = (0..n)
+            .map(|i| f[9 * i..9 * i + 9].parse().ok())
+            .collect::<Option<_>>()?;
         Some(Num {
             int: limbs,
-            frac: [f[..9].parse().ok()?, f[9..].parse().ok()?],
+            frac,
+            scale,
             exponent,
         })
     }
@@ -109,11 +136,14 @@ impl Num {
         s.trim_start_matches('0').to_string()
     }
 
+    /// The decimals as stored, every fraction limb (trailing zeros kept).
+    pub fn all_frac_digits(&self) -> String {
+        self.frac.iter().map(|l| format!("{l:09}")).collect()
+    }
+
     /// The decimals, no trailing zero.
     pub fn frac_digits(&self) -> String {
-        format!("{:09}{:09}", self.frac[0], self.frac[1])
-            .trim_end_matches('0')
-            .to_string()
+        self.all_frac_digits().trim_end_matches('0').to_string()
     }
 
     /// The canonical display (§2.1) with decimal separator `dec`: `,1`,
@@ -151,10 +181,12 @@ pub enum Tok {
     Num(Num),
     /// `13` count, text, `00`.
     Text(Str),
-    /// `16 0004` occurrence `02 01` field repetition; `17` (`whole`) for a
-    /// repeating field as a whole.
+    /// `16`, a flag (`04` when written qualified, CAL-42b §2.3), the
+    /// length of the occurrence part, the occurrence, `02 01` field, the
+    /// repetition; `17` (`whole`) for a repeating field as a whole.
     Field {
         whole: bool,
+        qualified: bool,
         r: FieldRef,
         rep: u16,
     },
@@ -172,13 +204,17 @@ pub enum Tok {
     Get(u8),
     /// `05`: the parameter of `Get`, `9C` + code.
     GetParam(u8),
-    /// A function, and in `06` its 2-byte count when it has one (`Case`,
-    /// `List`, `Let`, and any unknown code followed by `00`). In `05`,
-    /// `Get` is `Function { code: 9B, count: None }`.
+    /// A function. In `06`, shapes B, D and E carry their 2-byte count, as
+    /// does an unknown 1-byte code followed by `00`. In `05`, `Get` is
+    /// `Function { code: Byte(9B), count: None }`.
     Function {
-        code: u8,
+        code: Code,
         count: Option<u16>,
     },
+    /// `06`: `00`, an absent argument (`If` without else, CAL-42b §2.1).
+    Missing,
+    /// `06`: the 2-byte word after the count of `Evaluate`.
+    Word(u16),
     LParen,
     RParen,
     LBracket,
@@ -198,10 +234,11 @@ impl Tok {
     pub fn is_trivia(&self) -> bool {
         matches!(self, Tok::Space(_) | Tok::Block(_) | Tok::Line(_))
     }
+    /// A function token without count.
+    pub fn func(code: Code) -> Tok {
+        Tok::Function { code, count: None }
+    }
 }
-
-/// Codes always followed by a count in `06` (§2.5).
-const COUNTED: [u8; 3] = [0x4C, 0x87, 0xDF];
 
 struct Reader<'a> {
     b: &'a [u8],
@@ -231,17 +268,21 @@ impl Reader<'_> {
             false => Err(Error::Malformed(what)),
         }
     }
-    /// A length byte and a key number (`03 D00001`).
-    fn id(&mut self) -> Result<u32, Error> {
-        let n = usize::from(self.u8()?);
-        let k = self.take(n)?;
-        parse_key_number(k).ok_or(Error::Malformed("key number"))
+    /// A character count: 1 byte, or `8000 | n` (CAL-42b §2.4).
+    fn count(&mut self) -> Result<usize, Error> {
+        let b = self.u8()?;
+        Ok(match b & 0x80 {
+            0 => usize::from(b),
+            _ => usize::from(b & 0x7F) << 8 | usize::from(self.u8()?),
+        })
     }
-    /// A count byte, then the shortest stored text with that many UTF-16
-    /// units (and, if `terminated`, followed by `00`). Masked `Z` is `00`,
-    /// so the terminator cannot be searched for.
+    /// A count, then the shortest stored text with that many UTF-16 units
+    /// (and, if `terminated`, followed by `00`). Masked `Z` is `00`, so the
+    /// terminator cannot be searched for.
     fn text(&mut self, terminated: bool) -> Result<Str, Error> {
-        let count = usize::from(self.u8()?);
+        let start = self.i;
+        let count = self.count()?;
+        let long = self.i - start == 2;
         let rest = &self.b[self.i..];
         for len in 0..=rest.len() {
             if terminated && rest.get(len) != Some(&0) {
@@ -250,6 +291,10 @@ impl Reader<'_> {
             if let Ok(t) = decode_text(&rest[..len])
                 && char_count(&t) == count
             {
+                // The short form whenever it fits, so encode is exact.
+                if long != (count >= 128) {
+                    return Err(Error::Malformed("text count form"));
+                }
                 let s = Str {
                     text: t,
                     stored: rest[..len].to_vec(),
@@ -265,10 +310,18 @@ impl Reader<'_> {
         self.expect(&[0x13], "text token")?;
         self.text(true)
     }
+    /// The count of shapes B, D and E, in `06` only.
+    fn count16(&mut self, form: Form) -> Result<Option<u16>, Error> {
+        match form {
+            Form::Exec => Ok(Some(self.u16()?)),
+            Form::Source => Ok(None),
+        }
+    }
 
     fn tok(&mut self, form: Form) -> Result<Tok, Error> {
         let b = self.u8()?;
         Ok(match b {
+            0x00 if form == Form::Exec => Tok::Missing,
             0x03 => Tok::Semi,
             0x04 => Tok::LParen,
             0x05 => Tok::RParen,
@@ -285,12 +338,14 @@ impl Reader<'_> {
             0x10 => {
                 self.expect(&[0x02], "number kind")?;
                 let n = usize::from(self.u16()?);
-                self.expect(&[0x00, 0x10], "number 0010")?;
+                let scale = self.u16()?;
                 let mut int = Vec::with_capacity(n);
                 for _ in 0..n {
                     int.push(self.u32()?);
                 }
-                let frac = [self.u32()?, self.u32()?];
+                let frac = (0..frac_limbs(scale))
+                    .map(|_| self.u32())
+                    .collect::<Result<Vec<_>, _>>()?;
                 if int.iter().chain(&frac).any(|&l| l >= LIMB) {
                     return Err(Error::Malformed("number limb"));
                 }
@@ -305,19 +360,27 @@ impl Reader<'_> {
                 Tok::Num(Num {
                     int,
                     frac,
+                    scale,
                     exponent,
                 })
             }
             0x13 => Tok::Text(self.text(true)?),
             0x16 | 0x17 => {
-                self.expect(&[0x00, 0x04], "field reference 0004")?;
-                let occurrence = self.id()?;
+                let qualified = match self.u8()? {
+                    0x00 => false,
+                    0x04 => true,
+                    _ => return Err(Error::Malformed("field reference flag")),
+                };
+                let n = usize::from(self.u8()?);
+                let occurrence =
+                    parse_id_value(self.take(n)?).ok_or(Error::Malformed("occurrence"))?;
                 let n = usize::from(self.u8()?);
                 self.expect(&[0x01], "field part 01")?;
                 let k = self.take(n.checked_sub(1).ok_or(Error::Malformed("field part"))?)?;
                 let field = parse_key_number(k).ok_or(Error::Malformed("field key"))?;
                 Tok::Field {
                     whole: b == 0x17,
+                    qualified,
                     r: FieldRef { occurrence, field },
                     rep: self.u16()?,
                 }
@@ -327,18 +390,41 @@ impl Reader<'_> {
                 Tok::Slot(self.u8()?)
             }
             0x1A => Tok::Var(self.text(false)?),
-            0x9B if form == Form::Exec => Tok::Get(self.u8()?),
+            codes::MODULE => {
+                let count = self.count16(form)?;
+                self.expect(&[0x15], "module 15")?;
+                let m = self.take(4)?;
+                let module = [m[0], m[1], m[2], m[3]];
+                self.expect(&[0x00], "module 00")?;
+                let number = self.u8()?;
+                Tok::Function {
+                    code: Code::Module { module, number },
+                    count,
+                }
+            }
+            codes::VAR => {
+                let rank = self.u8()?;
+                Tok::Function {
+                    code: Code::Var(rank),
+                    count: self.count16(form)?,
+                }
+            }
+            0xFA..=0xFE => Tok::func(Code::Fixed {
+                prefix: b,
+                rank: self.u8()?,
+            }),
+            codes::GET if form == Form::Exec => Tok::Get(self.u8()?),
             0x9C => Tok::GetParam(self.u8()?),
-            _ if crate::codes::op(b).is_some() => Tok::Op(b),
-            _ if crate::codes::constant(b).is_some() => Tok::Const(b),
+            _ if codes::op(b).is_some() => Tok::Op(b),
+            _ if codes::constant(b).is_some() => Tok::Const(b),
             _ => {
                 // 🔸 An unknown code followed by `00` is taken as counted:
-                // no token starts with `00`.
+                // no other token starts with `00`.
+                let known = codes::function(Code::Byte(b)).is_some();
                 let counted = form == Form::Exec
-                    && (COUNTED.contains(&b)
-                        || (crate::codes::function(b).is_none() && self.b.get(self.i) == Some(&0)));
+                    && (codes::counted(b) || (!known && self.b.get(self.i) == Some(&0)));
                 Tok::Function {
-                    code: b,
+                    code: Code::Byte(b),
                     count: if counted { Some(self.u16()?) } else { None },
                 }
             }
@@ -351,22 +437,28 @@ pub fn decode(bytes: &[u8], form: Form) -> Result<Vec<Tok>, Error> {
     let mut r = Reader { b: bytes, i: 0 };
     let mut out = Vec::new();
     while r.i < bytes.len() {
-        out.push(r.tok(form)?);
+        let t = r.tok(form)?;
+        let word = matches!(
+            t,
+            Tok::Function {
+                code: Code::Byte(codes::EVALUATE),
+                count: Some(_)
+            }
+        );
+        out.push(t);
+        if word {
+            out.push(Tok::Word(r.u16()?));
+        }
     }
     Ok(out)
 }
 
 fn put_text(out: &mut Vec<u8>, s: &Str, terminated: bool) -> Result<(), Error> {
-    out.push(s.count()?);
+    s.put_count(out)?;
     out.extend_from_slice(&s.stored);
     if terminated {
         out.push(0);
     }
-    Ok(())
-}
-
-fn put_id(out: &mut Vec<u8>, n: u32) -> Result<(), Error> {
-    out.extend(id_value(n).ok_or(Error::Unsupported("id beyond 3-byte keys"))?);
     Ok(())
 }
 
@@ -395,10 +487,13 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 put_text(&mut out, s, true)?;
             }
             Tok::Num(n) => {
+                if n.frac.len() != frac_limbs(n.scale) {
+                    return Err(Error::Malformed("fraction limbs and scale"));
+                }
                 out.extend_from_slice(&[0x10, 0x02]);
                 let len = u16::try_from(n.int.len()).map_err(|_| Error::Unsupported("number"))?;
                 out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(&[0x00, 0x10]);
+                out.extend_from_slice(&n.scale.to_be_bytes());
                 for l in n.int.iter().chain(&n.frac) {
                     out.extend_from_slice(&l.to_be_bytes());
                 }
@@ -410,9 +505,17 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 out.push(0x13);
                 put_text(&mut out, s, true)?;
             }
-            Tok::Field { whole, r, rep } => {
-                out.extend_from_slice(&[if *whole { 0x17 } else { 0x16 }, 0x00, 0x04]);
-                put_id(&mut out, r.occurrence)?;
+            Tok::Field {
+                whole,
+                qualified,
+                r,
+                rep,
+            } => {
+                let occ = id_value(r.occurrence).ok_or(Error::Unsupported("occurrence id"))?;
+                out.push(if *whole { 0x17 } else { 0x16 });
+                out.push(if *qualified { 0x04 } else { 0x00 });
+                out.push(occ.len() as u8);
+                out.extend(occ);
                 let k = key_number(r.field).ok_or(Error::Unsupported("field id"))?;
                 out.push(k.len() as u8 + 1);
                 out.push(0x01);
@@ -424,13 +527,34 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 out.push(0x1A);
                 put_text(&mut out, s, false)?;
             }
-            Tok::Get(c) => out.extend_from_slice(&[0x9B, *c]),
+            Tok::Get(c) => out.extend_from_slice(&[codes::GET, *c]),
             Tok::GetParam(c) => out.extend_from_slice(&[0x9C, *c]),
             Tok::Op(c) | Tok::Const(c) => out.push(*c),
+            Tok::Missing => out.push(0x00),
+            Tok::Word(w) => out.extend_from_slice(&w.to_be_bytes()),
             Tok::Function { code, count } => {
-                out.push(*code);
-                if let Some(n) = count {
-                    out.extend_from_slice(&n.to_be_bytes());
+                let count = |out: &mut Vec<u8>| {
+                    if let Some(n) = count {
+                        out.extend_from_slice(&n.to_be_bytes());
+                    }
+                };
+                match code {
+                    Code::Byte(b) => {
+                        out.push(*b);
+                        count(&mut out);
+                    }
+                    Code::Fixed { prefix, rank } => out.extend_from_slice(&[*prefix, *rank]),
+                    Code::Var(rank) => {
+                        out.extend_from_slice(&[codes::VAR, *rank]);
+                        count(&mut out);
+                    }
+                    Code::Module { module, number } => {
+                        out.push(codes::MODULE);
+                        count(&mut out);
+                        out.push(0x15);
+                        out.extend_from_slice(module);
+                        out.extend_from_slice(&[0x00, *number]);
+                    }
                 }
             }
         }

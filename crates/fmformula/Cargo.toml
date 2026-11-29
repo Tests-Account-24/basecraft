@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Clean-room CAL-42a: the stored forms of formulas (source 05, executable 06), conversion to and from cal01's AST, and the formula node t/03/05/f/05"
+description = "Clean-room CAL-42a/b: the stored forms of formulas (source 05, executable 06), conversion to and from cal01's AST, and the formula node t/03/05/f/05"
 publish = false
 
 [dependencies]
