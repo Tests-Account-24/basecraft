@@ -15,15 +15,21 @@
 //!   (an index is updated exactly or dropped);
 //! - [`tables`]: SCH-01, the table catalog and create / rename / delete;
 //! - [`fields`]: SCH-02, the field catalog, types and repetitions;
-//! - [`options`]: SCH-03, field options (auto-enter, validation, storage).
+//! - [`options`]: SCH-03, field options (auto-enter, validation, storage);
+//! - [`occurrences`]: SCH-04 §2.2, §2.5, table occurrences and external
+//!   data sources;
+//! - [`relations`]: SCH-04 §2.2–2.4, relationships, the derived route /
+//!   `FB` / `0E` structures, and related-record resolution.
 
 pub mod fields;
 pub mod header;
 pub mod index;
+pub mod occurrences;
 pub mod options;
 pub mod pages;
 pub mod record;
 pub mod records;
+pub mod relations;
 pub mod stream;
 pub mod tables;
 pub mod text;

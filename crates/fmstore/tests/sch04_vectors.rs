@@ -1,0 +1,1080 @@
+//! SCH-04 v1.0 vectors (§2.1–§2.6, §3 T01–T14, R01–R12), the graph
+//! property test and the resolution property test. Synthetic buffers only.
+//! Run with `--nocapture` for the summary.
+#![allow(clippy::panic)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cal02::Locale;
+use common::{Rng, Tally};
+use fmstore::fields::{DataType, NewField, create_field};
+use fmstore::header::Header;
+use fmstore::occurrences::{
+    GRAPH_ADDED, GraphError, OccDef, SourcePath, add_source, create_occurrence, delete_occurrence,
+    lp, read_occurrences, read_sources, rename_occurrence,
+};
+use fmstore::pages::check_links;
+use fmstore::record::Record;
+use fmstore::records::{FieldInfo, create_record, record_ids};
+use fmstore::relations::{
+    CREATE_1, CREATE_2, Criterion, DELETE_1, DELETE_2, Op, RelDef, SORT_1, SORT_2, SortEntry,
+    TableData, cascade, create_relationship, delete_record_cascade, delete_relationship,
+    read_relationships, related, resolve, table_data, update_relationship,
+};
+use fmstore::stream::FullKey;
+use fmstore::tables::{Author, OCCURRENCES, create_table, id_value, key_number, read_catalog};
+use fmstore::text::{decode_text, encode_text};
+use fmstore::tree::{ItemKey, ItemKind, build_items, scan_items};
+use fmstore::update::{Layout, check_layout};
+
+const WHO: Author<'static> = Author {
+    user: "user1ab",
+    account: "Admin",
+};
+const D1: u32 = 1_065_089;
+const D2: u32 = 1_065_090;
+const D3: u32 = 1_065_091;
+const L: Locale = Locale::FR_FR;
+
+fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("unexpected error: {e:?}"),
+    }
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    s.split_whitespace()
+        .flat_map(|w| {
+            (0..w.len())
+                .step_by(2)
+                .map(move |i| ok(u8::from_str_radix(&w[i..i + 2], 16)))
+        })
+        .collect()
+}
+
+fn p(s: &str) -> FullKey {
+    s.split('/').map(hex).collect()
+}
+
+fn items(f: &[u8]) -> BTreeMap<ItemKey, Vec<u8>> {
+    ok(scan_items(f)).into_iter().collect()
+}
+
+fn val(f: &[u8], s: &str) -> Option<Vec<u8>> {
+    items(f).get(&ItemKey::value(p(s))).cloned()
+}
+
+fn has_marker(f: &[u8], s: &str) -> bool {
+    items(f).contains_key(&ItemKey::marker(p(s)))
+}
+
+fn under(f: &[u8], s: &str) -> usize {
+    let pre = p(s);
+    items(f).keys().filter(|k| k.full.starts_with(&pre)).count()
+}
+
+fn empty() -> Vec<u8> {
+    ok(build_items(Header::new(0x1000), &[], Layout::default()))
+}
+
+fn clean(f: &[u8]) -> Result<(), String> {
+    Header::open(f).map_err(|e| format!("open: {e:?}"))?;
+    check_links(f).map_err(|e| format!("links: {e:?}"))?;
+    match check_layout(f) {
+        Ok(v) if v.is_empty() => Ok(()),
+        r => Err(format!("layout: {r:?}")),
+    }
+}
+
+fn num_field(f: &mut Vec<u8>, table: u32, name: &str, lay: Layout) -> u32 {
+    ok(create_field(
+        f,
+        table,
+        name,
+        &NewField::standard(DataType::Number),
+        WHO,
+        lay,
+    ))
+    .0
+}
+
+fn rec(vals: &[(u16, &str)]) -> Record {
+    let mut r = Record::default();
+    for &(f, v) in vals {
+        r.fields.entry(f).or_default().insert(1, v.into());
+    }
+    r
+}
+
+/// The §3 base: `cal03_test` (8001, D1) with `a` = 6, `b` = 7 and `rel`
+/// (8002, D2) with `k` = 6, `v` = 7, all Number; relationship 1 `a = k`.
+fn base() -> Vec<u8> {
+    let lay = Layout::default();
+    let mut f = empty();
+    ok(create_table(&mut f, "cal03_test", WHO, lay));
+    ok(create_table(&mut f, "rel", WHO, lay));
+    assert_eq!(num_field(&mut f, 129, "a", lay), 6);
+    assert_eq!(num_field(&mut f, 129, "b", lay), 7);
+    assert_eq!(num_field(&mut f, 130, "k", lay), 6);
+    assert_eq!(num_field(&mut f, 130, "v", lay), 7);
+    ok(create_relationship(&mut f, &eq_ak(), WHO, lay));
+    f
+}
+
+fn crit(op: Op, f1: u32, f2: u32) -> Criterion {
+    Criterion {
+        op,
+        field1: f1,
+        field2: f2,
+    }
+}
+
+fn eq_ak() -> RelDef {
+    RelDef::new(D1, D2, vec![crit(Op::Eq, 6, 6)])
+}
+
+/// Items without metadata (`FC…`) and the relationship header `00`.
+fn structure(f: &[u8]) -> BTreeMap<ItemKey, Vec<u8>> {
+    items(f)
+        .into_iter()
+        .filter(|(k, _)| !k.full.iter().any(|s| s.first() == Some(&0xFC)))
+        .filter(|(k, _)| k.full != p("03/FB/01/00"))
+        .collect()
+}
+
+#[test]
+fn sch04_vectors() {
+    let mut t = Tally::default();
+    let lay = Layout::default();
+
+    // §2.1 notation.
+    t.check(
+        "§2.1 length-prefixed",
+        lp(D2) == Some(hex("0403D00002"))
+            && lp(130) == Some(hex("03028002"))
+            && lp(7) == Some(hex("020107"))
+            && id_value(2) == Some(hex("0102")),
+        || format!("{:02X?}", lp(D2)),
+    );
+
+    // §2.2 definition decoding.
+    let t11 = hex("02 0100 03028002 437A0000 42940000 43030000 42DE0000 0000005000000000 787878FF");
+    let d = OccDef::parse(&t11);
+    t.check(
+        "§2.2 definition decode",
+        d.is_some_and(|d| {
+            d.source == 0
+                && d.table == 130
+                && d.frame == [250.0, 74.0, 131.0, 111.0]
+                && d.unknown == GRAPH_ADDED
+                && d.color == [0x78, 0x78, 0x78, 0xFF]
+                && d.encode() == Some(t11.clone())
+        }),
+        || format!("{d:?}"),
+    );
+    let f0 = base();
+    t.check(
+        "§2.2 table occurrence (20, 20, 131, 111)",
+        val(&f0, "03/11/05/D00001/02")
+            == Some(hex(
+                "02 0100 03028001 41A00000 41A00000 43030000 42DE0000 0000000000000000 787878FF",
+            )),
+        || format!("{:02X?}", val(&f0, "03/11/05/D00001/02")),
+    );
+    let oc = ok(read_catalog(&f0, &OCCURRENCES));
+    t.check(
+        "§2.2 header, newest first",
+        oc.last_id == Some(D2)
+            && oc.count == 2
+            && oc.order == BTreeMap::from([(1, D2), (2, D1)])
+            && val(&f0, "03/11/01/00") == Some(hex("03D00002")),
+        || format!("{:?}", oc.order),
+    );
+
+    // T01.
+    t.check(
+        "T01",
+        val(&f0, "03/FB/05/01/02") == Some(hex("0403D00001 0403D00002 00000000 00000000 00000000"))
+            && val(&f0, "03/FB/05/01/03/01") == Some(hex("00 020106 020106"))
+            && val(&f0, "03/FB/01/00") == Some(hex("0101"))
+            && val(&f0, "03/FB/01/04") == Some(hex("00000001")),
+        || format!("{:02X?}", val(&f0, "03/FB/05/01/02")),
+    );
+    t.check(
+        "T01 derived",
+        val(&f0, "03/11/05/D00001/FB/D00002") == Some(hex("0101"))
+            && val(&f0, "03/11/05/D00002/FB/D00001") == Some(hex("0101"))
+            && val(&f0, "03/11/01/08/D00001/D00002") == Some(hex("0101"))
+            && val(&f0, "03/11/01/08/D00002/D00001") == Some(hex("0101"))
+            && val(&f0, "03/11/01/0E/8001/06/00") == Some(hex("0321020106"))
+            && val(&f0, "03/11/01/0E/8002/06/00") == Some(hex("0321020106"))
+            && has_marker(&f0, "03/11/01/0E/8001/00/06/D00001/D00002")
+            && has_marker(&f0, "03/11/01/0E/8002/00/06/D00002/D00001"),
+        String::new,
+    );
+
+    // T02–T05 options.
+    for (id, flag, want) in [
+        ("T02", CREATE_2, "00000010"),
+        ("T03", CREATE_1, "00000020"),
+        ("T04", DELETE_2, "00000001"),
+        ("T05", DELETE_1, "00000002"),
+    ] {
+        let mut f = f0.clone();
+        let def = RelDef {
+            flags: flag,
+            ..eq_ak()
+        };
+        ok(update_relationship(&mut f, 1, &def, WHO, lay));
+        let v = val(&f, "03/FB/05/01/02").unwrap_or_default();
+        t.check(id, v.len() == 22 && v.ends_with(&hex(want)), || {
+            format!("{v:02X?}")
+        });
+    }
+
+    // T06 operators: only the first byte changes.
+    for (op, code) in [
+        (Op::Ne, 1u8),
+        (Op::Lt, 2),
+        (Op::Le, 3),
+        (Op::Gt, 4),
+        (Op::Ge, 5),
+        (Op::All, 6),
+    ] {
+        let mut f = f0.clone();
+        let before = structure(&f);
+        ok(update_relationship(
+            &mut f,
+            1,
+            &RelDef::new(D1, D2, vec![crit(op, 6, 6)]),
+            WHO,
+            lay,
+        ));
+        let after = structure(&f);
+        let changed: Vec<&ItemKey> = after
+            .iter()
+            .filter(|(k, v)| before.get(*k) != Some(v))
+            .map(|(k, _)| k)
+            .collect();
+        t.check(
+            &format!("T06 {op:?}"),
+            val(&f, "03/FB/05/01/03/01") == Some([vec![code], hex("020106 020106")].concat())
+                && changed == [&ItemKey::value(p("03/FB/05/01/03/01"))]
+                && Op::from_code(code) == op
+                && op.code() == code,
+            || format!("{changed:?}"),
+        );
+    }
+
+    // T07–T09 sorts.
+    let mut f = f0.clone();
+    let def = RelDef {
+        sort2: vec![SortEntry::new(D2, 7, false)],
+        flags: SORT_2,
+        ..eq_ak()
+    };
+    ok(update_relationship(&mut f, 1, &def, WHO, lay));
+    t.check(
+        "T07",
+        val(&f, "03/FB/05/01/02")
+            == Some(hex(
+                "0403D00001 0403D00002 00000001 0403D00002 020107 0001 020100 020100 0001 0000 00000000 00000000 00000040",
+            ))
+            && has_marker(&f, "03/11/01/0E/8002/00/07/D00002/D00001")
+            && val(&f, "03/11/01/0E/8002/07/00") == Some(hex("0321020107")),
+        || format!("{:02X?}", val(&f, "03/FB/05/01/02")),
+    );
+    let def = RelDef {
+        sort2: vec![SortEntry::new(D2, 7, false), SortEntry::new(D2, 6, true)],
+        flags: SORT_2,
+        ..eq_ak()
+    };
+    ok(update_relationship(&mut f, 1, &def, WHO, lay));
+    let v = val(&f, "03/FB/05/01/02").unwrap_or_default();
+    t.check(
+        "T08",
+        v.len() == 70
+            && v[10..14] == hex("00000002")
+            && v[38..62] == hex("0403D00002 020106 0001 020100 020100 0001 0001 00000000")
+            && ok(read_relationships(&f)).rels[&1].def == def,
+        || format!("{v:02X?}"),
+    );
+    let mut f = f0.clone();
+    let def = RelDef {
+        sort1: vec![SortEntry::new(D1, 1, false)],
+        flags: SORT_1,
+        ..eq_ak()
+    };
+    ok(update_relationship(&mut f, 1, &def, WHO, lay));
+    let v = val(&f, "03/FB/05/01/02").unwrap_or_default();
+    t.check(
+        "T09",
+        v[10..26] == hex("00000000 00000001 0403D00001 020101")
+            && v.ends_with(&hex("00000080"))
+            && v.len() == 46,
+        || format!("{v:02X?}"),
+    );
+
+    // T10 a second criterion.
+    let mut f = f0.clone();
+    ok(update_relationship(
+        &mut f,
+        1,
+        &RelDef::new(D1, D2, vec![crit(Op::Eq, 6, 6), crit(Op::Lt, 7, 7)]),
+        WHO,
+        lay,
+    ));
+    t.check(
+        "T10",
+        val(&f, "03/FB/05/01/03/02") == Some(hex("02 020107 020107"))
+            && val(&f, "03/11/01/0E/8001/07/00") == Some(hex("0321020107"))
+            && has_marker(&f, "03/11/01/0E/8001/00/07/D00001/D00002"),
+        String::new,
+    );
+
+    // T11 add occurrence `rel 2`.
+    let mut f = f0.clone();
+    let def = OccDef {
+        frame: [250.0, 74.0, 131.0, 111.0],
+        unknown: GRAPH_ADDED,
+        ..OccDef::new(0, 130)
+    };
+    let d3 = ok(create_occurrence(&mut f, "rel 2", &def, WHO, lay));
+    let oc = ok(read_catalog(&f, &OCCURRENCES));
+    t.check(
+        "T11",
+        d3 == D3
+            && val(&f, "03/11/05/D00003/02") == Some(t11.clone())
+            && val(&f, "03/11/01/00") == Some(hex("03D00003"))
+            && oc.count == 3
+            && oc.order == BTreeMap::from([(1, D3), (2, D2), (3, D1)])
+            && oc.names.values().filter(|&&i| i == D3).count() == 1
+            && decode_text(&val(&f, "03/11/05/D00003/10").unwrap_or_default()).ok()
+                == Some("rel 2".into()),
+        || format!("{:?}", oc.order),
+    );
+    let pre12 = f.clone();
+
+    // T12 relationship 2 `cal03_test::a = rel 2::k`.
+    let r2 = ok(create_relationship(
+        &mut f,
+        &RelDef::new(D1, D3, vec![crit(Op::Eq, 6, 6)]),
+        WHO,
+        lay,
+    ));
+    let route = |f: &[u8], a: &str, b: &str| val(f, &format!("03/11/01/08/{a}/{b}"));
+    let table = [
+        ("D00001", "D00002", "0101"),
+        ("D00001", "D00003", "0102"),
+        ("D00002", "D00001", "0101"),
+        ("D00002", "D00003", "0101"),
+        ("D00003", "D00001", "0102"),
+        ("D00003", "D00002", "0102"),
+    ];
+    t.check(
+        "T12",
+        r2 == 2
+            && table
+                .iter()
+                .all(|(a, b, v)| route(&f, a, b) == Some(hex(v)))
+            && under(&f, "03/11/01/08") == 3 + 1 + 6
+            && val(&f, "03/11/05/D00001/FB/D00003") == Some(hex("0102"))
+            && val(&f, "03/11/05/D00003/FB/D00001") == Some(hex("0102"))
+            && val(&f, "03/FB/01/00") == Some(hex("0102"))
+            && val(&f, "03/FB/01/04") == Some(hex("00000002"))
+            && has_marker(&f, "03/11/01/0E/8001/00/06/D00001/D00003")
+            && has_marker(&f, "03/11/01/0E/8002/00/06/D00003/D00001"),
+        || format!("{:?}", under(&f, "03/11/01/08")),
+    );
+
+    // T13 delete it: the inverse.
+    ok(delete_relationship(&mut f, 2, WHO, lay));
+    t.check(
+        "T13",
+        structure(&f) == structure(&pre12)
+            && val(&f, "03/FB/01/00") == Some(hex("0102"))
+            && val(&f, "03/FB/01/04") == Some(hex("00000001")),
+        String::new,
+    );
+    let r3 = ok(create_relationship(
+        &mut f,
+        &RelDef::new(D3, D1, vec![crit(Op::Eq, 6, 6)]),
+        WHO,
+        lay,
+    ));
+    t.check("T13 id not reused", r3 == 3, || format!("{r3}"));
+
+    // T14 external occurrence.
+    let mut f = f0.clone();
+    let s = ok(add_source(
+        &mut f,
+        "s4_extsrc",
+        &[SourcePath::file("s4_extsrc")],
+        WHO,
+        lay,
+    ));
+    let x = ok(create_occurrence(
+        &mut f,
+        "ext",
+        &OccDef::new(s, 129),
+        WHO,
+        lay,
+    ));
+    let paths = [
+        hex("00000001 04"),
+        encode_text("file"),
+        hex("00 09"),
+        encode_text("s4_extsrc"),
+    ]
+    .concat();
+    let srcs = ok(read_sources(&f));
+    t.check(
+        "T14",
+        s == 1
+            && val(&f, "03/11/05/D00003/02")
+                .is_some_and(|v| v.starts_with(&hex("02 0101 03028001")))
+            && x == D3
+            && val(&f, "20/05/01/10") == Some(encode_text("s4_extsrc"))
+            && val(&f, "20/05/01/82") == Some(paths)
+            && val(&f, "20/01/00") == Some(hex("0101"))
+            && val(&f, "20/01/04") == Some(hex("00000001"))
+            && srcs[&1].paths[0].display() == "file:s4_extsrc",
+        || format!("{:02X?}", val(&f, "20/05/01/82")),
+    );
+    t.check(
+        "T14 relationship to external",
+        create_relationship(
+            &mut f,
+            &RelDef::new(D1, D3, vec![crit(Op::Eq, 6, 6)]),
+            WHO,
+            lay,
+        ) == Ok(2)
+            && val(&f, "03/11/01/08/D00001/D00003") == Some(hex("0102"))
+            && under(&f, "03/11/01/0E/8001/00/06") == 1 + 1 + 2,
+        String::new,
+    );
+    t.check(
+        "errors",
+        create_occurrence(&mut f, "x", &OccDef::new(5, 129), WHO, lay)
+            == Err(GraphError::NoSource(5))
+            && create_occurrence(&mut f, "x", &OccDef::new(0, 140), WHO, lay)
+                == Err(GraphError::NoTable(140))
+            && create_relationship(
+                &mut f,
+                &RelDef::new(D2, D3, vec![crit(Op::Eq, 6, 6)]),
+                WHO,
+                lay,
+            ) == Err(GraphError::Cycle(D2, D3))
+            && create_relationship(
+                &mut f,
+                &RelDef::new(D2, D2, vec![crit(Op::Eq, 6, 6)]),
+                WHO,
+                lay,
+            ) == Err(GraphError::SameOccurrence)
+            && create_relationship(&mut f, &RelDef::new(D1, 9, vec![]), WHO, lay)
+                == Err(GraphError::NoOccurrence(9)),
+        String::new,
+    );
+
+    // R01–R10, on the §3 data.
+    let src = TableData {
+        numbers: [6, 7].into(),
+        records: (1..=3).map(|i| (i, rec(&[(6, "100")]))).collect(),
+    };
+    let dst = TableData {
+        numbers: [6, 7].into(),
+        records: vec![
+            (1, rec(&[(6, "7"), (7, "20")])),
+            (2, rec(&[(6, "7"), (7, "5")])),
+            (3, rec(&[(6, "100"), (7, "1")])),
+        ],
+    };
+    let data = BTreeMap::from([(D1, &src), (D2, &dst)]);
+    let kv = |ids: &[u32], f: u16| -> Vec<String> {
+        ids.iter()
+            .map(|i| dst.records[*i as usize - 1].1.fields[&f][&1].clone())
+            .collect()
+    };
+    let r = |def: &RelDef| related(def, D1, &src.records[0].1, &data, &L).unwrap_or_default();
+    let one = |op| RelDef::new(D1, D2, vec![crit(op, 6, 6)]);
+    let sorted = |op, e: SortEntry| RelDef {
+        sort2: vec![e],
+        flags: SORT_2,
+        ..one(op)
+    };
+    for (id, def, first, vs) in [
+        ("R01", one(Op::Eq), "100:1", vec!["1"]),
+        ("R02", one(Op::Ne), "7:20", vec!["20", "5"]),
+        ("R03", one(Op::All), "7:20", vec!["20", "5", "1"]),
+        ("R04", one(Op::Le), "100:1", vec!["1"]),
+        ("R05", one(Op::Gt), "7:20", vec!["20", "5"]),
+        ("R06", one(Op::Ge), "7:20", vec!["20", "5", "1"]),
+        (
+            "R07",
+            RelDef::new(D1, D2, vec![crit(Op::Eq, 6, 6), crit(Op::Lt, 7, 7)]),
+            "",
+            vec![],
+        ),
+        (
+            "R08",
+            sorted(Op::Ne, SortEntry::new(D2, 7, false)),
+            "7:5",
+            vec!["5", "20"],
+        ),
+        (
+            "R09",
+            sorted(Op::Ne, SortEntry::new(D2, 7, true)),
+            "7:20",
+            vec!["20", "5"],
+        ),
+        (
+            "R10",
+            sorted(Op::All, SortEntry::new(D2, 6, true)),
+            "100:1",
+            vec!["1", "20", "5"],
+        ),
+    ] {
+        let ids = r(&def);
+        let got_first = ids
+            .first()
+            .map(|&i| format!("{}:{}", kv(&[i], 6)[0], kv(&[i], 7)[0]))
+            .unwrap_or_default();
+        t.check(
+            id,
+            got_first == first && kv(&ids, 7) == vs && ids.len() == vs.len(),
+            || format!("{got_first} {:?}", kv(&ids, 7)),
+        );
+    }
+    t.check(
+        "R10 k order",
+        kv(&r(&sorted(Op::All, SortEntry::new(D2, 6, true))), 6) == ["100", "7", "7"],
+        String::new,
+    );
+    t.check(
+        "reverse side (CAL-03 §2.6)",
+        related(&eq_ak(), D2, &dst.records[2].1, &data, &L) == Some(vec![1, 2, 3])
+            && related(&eq_ak(), D2, &dst.records[0].1, &data, &L) == Some(vec![])
+            && related(&one(Op::Gt), D2, &dst.records[0].1, &data, &L) == Some(vec![1, 2, 3]),
+        String::new,
+    );
+    t.check(
+        "resolve one hop",
+        resolve(&[&eq_ak()], D1, &src.records[0].1, &data, &L) == Some(vec![3]),
+        String::new,
+    );
+    let hop2 = RelDef::new(D1, D3, vec![crit(Op::Eq, 6, 6)]);
+    let data3 = BTreeMap::from([(D1, &src), (D2, &dst), (D3, &dst)]);
+    t.check(
+        "resolve two hops (🔸)",
+        resolve(&[&eq_ak(), &hop2], D2, &dst.records[2].1, &data3, &L) == Some(vec![3])
+            && resolve(&[&eq_ak(), &hop2], D2, &dst.records[0].1, &data3, &L) == Some(vec![])
+            && resolve(&[&hop2], D2, &dst.records[0].1, &data3, &L).is_none(),
+        String::new,
+    );
+
+    // R11 / R12 cascade.
+    let del = RelDef {
+        flags: DELETE_2,
+        ..eq_ak()
+    };
+    t.check(
+        "R11 pure",
+        cascade(&del, D1, &src.records[0].1, &data, &L) == [3]
+            && cascade(&eq_ak(), D1, &src.records[0].1, &data, &L).is_empty()
+            && cascade(&del, D2, &dst.records[2].1, &data, &L).is_empty(),
+        String::new,
+    );
+    for (id, flags, want) in [("R11", DELETE_2, vec![1u32, 2]), ("R12", 0, vec![1, 2, 3])] {
+        let mut f = f0.clone();
+        ok(update_relationship(
+            &mut f,
+            1,
+            &RelDef { flags, ..eq_ak() },
+            WHO,
+            lay,
+        ));
+        for _ in 0..3 {
+            ok(create_record(
+                &mut f,
+                129,
+                &rec(&[(6, "100")]),
+                &FieldInfo::default(),
+                lay,
+            ));
+        }
+        for (k, v) in [("7", "20"), ("7", "5"), ("100", "1")] {
+            ok(create_record(
+                &mut f,
+                130,
+                &rec(&[(6, k), (7, v)]),
+                &FieldInfo::default(),
+                lay,
+            ));
+        }
+        let td = ok(table_data(&f, 130));
+        let done = ok(delete_record_cascade(&mut f, D1, 1, &L, lay));
+        t.check(
+            id,
+            ok(record_ids(&f, 130)) == want
+                && ok(record_ids(&f, 129)) == [2, 3]
+                && td.numbers == BTreeSet::from([6, 7])
+                && done.len() == 1 + 3 - want.len()
+                && clean(&f).is_ok(),
+            || format!("{:?} {done:?}", ok(record_ids(&f, 130))),
+        );
+    }
+
+    // Occurrence rename and delete.
+    let mut f = pre12.clone();
+    ok(create_relationship(
+        &mut f,
+        &RelDef::new(D1, D3, vec![crit(Op::Eq, 6, 6)]),
+        WHO,
+        lay,
+    ));
+    ok(rename_occurrence(&mut f, D3, "rel bis", WHO, lay));
+    let renamed = ok(read_occurrences(&f))[&D3].name == "rel bis";
+    ok(delete_occurrence(&mut f, D3, WHO, lay));
+    let oc = ok(read_catalog(&f, &OCCURRENCES));
+    t.check(
+        "occurrence rename / delete",
+        renamed
+            && rename_occurrence(&mut f.clone(), D2, "CAL03_TEST", WHO, lay).is_err()
+            && structure(&f)
+                .keys()
+                .all(|k| !k.full.contains(&hex("D00003")))
+            && oc.order == BTreeMap::from([(1, D2), (2, D1)])
+            && oc.count == 2
+            && oc.last_id == Some(D3)
+            && ok(read_relationships(&f)).rels.len() == 1
+            && clean(&f).is_ok(),
+        || format!("{:?}", oc.order),
+    );
+
+    t.report("SCH-04 v1.0");
+}
+
+/// Reference graph state.
+#[derive(Default)]
+struct Model {
+    /// occurrence → (name, table)
+    occs: BTreeMap<u32, (String, u32)>,
+    rels: BTreeMap<u32, RelDef>,
+}
+
+impl Model {
+    fn connected(&self, a: u32, b: u32, except: Option<u32>) -> bool {
+        let mut seen = BTreeSet::from([a]);
+        let mut stack = vec![a];
+        while let Some(o) = stack.pop() {
+            for (id, r) in &self.rels {
+                if Some(*id) == except {
+                    continue;
+                }
+                if let Some(n) = r.other(o)
+                    && seen.insert(n)
+                {
+                    stack.push(n);
+                }
+            }
+        }
+        seen.contains(&b)
+    }
+
+    /// The first relationship on the unique path a → b, by depth-first
+    /// search.
+    fn first(&self, a: u32, b: u32) -> Option<u32> {
+        fn walk(m: &Model, at: u32, b: u32, from: Option<u32>) -> bool {
+            at == b
+                || m.rels
+                    .iter()
+                    .filter(|(id, _)| Some(**id) != from)
+                    .any(|(id, r)| r.other(at).is_some_and(|n| walk(m, n, b, Some(*id))))
+        }
+        self.rels
+            .iter()
+            .find(|(id, r)| r.other(a).is_some_and(|n| walk(self, n, b, Some(**id))))
+            .map(|(id, _)| *id)
+    }
+}
+
+fn key(n: u32) -> Vec<u8> {
+    key_number(n).unwrap_or_default()
+}
+
+fn check_model(f: &[u8], m: &Model, ever_o: &BTreeSet<u32>, ever_r: &BTreeSet<u32>, step: usize) {
+    if let Err(e) = clean(f) {
+        panic!("step {step}: {e}");
+    }
+    let it = items(f);
+    let occs = ok(read_occurrences(f));
+    let got: BTreeMap<u32, (String, u32)> = occs
+        .values()
+        .map(|o| (o.id, (o.name.clone(), o.def.map_or(0, |d| d.table))))
+        .collect();
+    assert_eq!(got, m.occs, "step {step}");
+    let oc = ok(read_catalog(f, &OCCURRENCES));
+    assert_eq!(oc.count as usize, m.occs.len(), "step {step}");
+    assert_eq!(oc.last_id, ever_o.last().copied(), "step {step}");
+    let order: Vec<u32> = oc.order.values().copied().collect();
+    let mut want_order: Vec<u32> = m.occs.keys().copied().collect();
+    want_order.reverse();
+    assert_eq!(order, want_order, "step {step}: newest first");
+    assert_eq!(
+        oc.order.keys().copied().collect::<Vec<_>>(),
+        (1..=m.occs.len() as u32).collect::<Vec<_>>()
+    );
+    let rc = ok(read_relationships(f));
+    let got: BTreeMap<u32, RelDef> = rc.rels.iter().map(|(&i, r)| (i, r.def.clone())).collect();
+    assert_eq!(got, m.rels, "step {step}");
+    assert_eq!(rc.count as usize, m.rels.len(), "step {step}");
+    assert_eq!(rc.last_id, ever_r.last().copied(), "step {step}");
+
+    // Route table.
+    let r08 = p("03/11/01/08");
+    let got: BTreeMap<(u32, u32), Vec<u8>> = it
+        .iter()
+        .filter(|(k, _)| k.kind == ItemKind::Value && k.full.starts_with(&r08))
+        .map(|(k, v)| {
+            assert_eq!(k.full.len(), 6, "step {step}");
+            let n = |s: &[u8]| fmstore::tables::parse_key_number(s).unwrap_or(0);
+            ((n(&k.full[4]), n(&k.full[5])), v.clone())
+        })
+        .collect();
+    let mut want = BTreeMap::new();
+    for &a in m.occs.keys() {
+        for &b in m.occs.keys() {
+            if let (true, Some(r)) = (a != b, m.first(a, b)) {
+                want.insert((a, b), id_value(r).unwrap_or_default());
+            }
+        }
+    }
+    assert_eq!(got, want, "step {step}: routes");
+    assert_eq!(
+        it.contains_key(&ItemKey::marker(r08)),
+        !want.is_empty(),
+        "step {step}"
+    );
+
+    // FB.
+    for &o in m.occs.keys() {
+        let fb: FullKey = [p("03/11/05"), vec![key(o)], vec![vec![0xFB]]].concat();
+        let got: BTreeMap<Vec<u8>, Vec<u8>> = it
+            .iter()
+            .filter(|(k, _)| k.kind == ItemKind::Value && k.full.starts_with(&fb))
+            .map(|(k, v)| (k.full[fb.len()].clone(), v.clone()))
+            .collect();
+        let want: BTreeMap<Vec<u8>, Vec<u8>> = m
+            .rels
+            .iter()
+            .filter_map(|(&id, r)| Some((key(r.other(o)?), id_value(id).unwrap_or_default())))
+            .collect();
+        assert_eq!(got, want, "step {step}: FB of {o}");
+    }
+
+    // 0E use nodes.
+    let mut want = BTreeSet::new();
+    for r in m.rels.values() {
+        for (o, x, fs) in [
+            (
+                r.occ1,
+                r.occ2,
+                r.criteria
+                    .iter()
+                    .map(|c| c.field1)
+                    .chain(r.sort1.iter().map(|s| s.field))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                r.occ2,
+                r.occ1,
+                r.criteria
+                    .iter()
+                    .map(|c| c.field2)
+                    .chain(r.sort2.iter().map(|s| s.field))
+                    .collect(),
+            ),
+        ] {
+            for f in fs {
+                want.insert((m.occs[&o].1, f, o, x));
+            }
+        }
+    }
+    let base = p("03/11/01/0E");
+    let n = |s: &[u8]| fmstore::tables::parse_key_number(s).unwrap_or(0);
+    let got: BTreeSet<(u32, u32, u32, u32)> = it
+        .keys()
+        .filter(|k| k.kind == ItemKind::Marker && k.full.starts_with(&base) && k.full.len() == 9)
+        .map(|k| (n(&k.full[4]), n(&k.full[6]), n(&k.full[7]), n(&k.full[8])))
+        .collect();
+    assert_eq!(got, want, "step {step}: 0E uses");
+    let got: BTreeSet<(u32, u32)> = it
+        .iter()
+        .filter(|(k, _)| {
+            k.kind == ItemKind::Value && k.full.starts_with(&base) && k.full.len() == 7
+        })
+        .map(|(k, v)| {
+            assert_eq!(
+                *v,
+                [vec![3, 0x21], lp(n(&k.full[5])).unwrap_or_default()].concat()
+            );
+            (n(&k.full[4]), n(&k.full[5]))
+        })
+        .collect();
+    let want: BTreeSet<(u32, u32)> = want.iter().map(|u| (u.0, u.1)).collect();
+    assert_eq!(got, want, "step {step}: 0E fields");
+    // No empty use node left behind.
+    for k in it.keys().filter(|k| {
+        k.kind == ItemKind::Marker
+            && k.full.starts_with(&base)
+            && k.full.len() > 5
+            && k.full.len() < 9
+    }) {
+        assert!(
+            it.keys()
+                .any(|o| o.full.len() > k.full.len() && o.full.starts_with(&k.full)),
+            "step {step}: empty {k:?}"
+        );
+    }
+}
+
+#[test]
+fn graph_property() {
+    let mut rng = Rng(0x5C04_0001);
+    let lay = Layout {
+        leaf: 300,
+        index: 300,
+    };
+    let mut f = empty();
+    let mut m = Model::default();
+    let tables = [129u32, 130, 131];
+    for (i, &tb) in tables.iter().enumerate() {
+        let c = ok(create_table(&mut f, &format!("t{i}"), WHO, lay));
+        assert_eq!(c.id, tb);
+        m.occs.insert(c.occurrence, (format!("t{i}"), tb));
+        for j in 0..3 {
+            num_field(&mut f, tb, &format!("f{j}"), lay);
+        }
+    }
+    let mut ever_o: BTreeSet<u32> = m.occs.keys().copied().collect();
+    let mut ever_r: BTreeSet<u32> = BTreeSet::new();
+    let random_def = |rng: &mut Rng, a: u32, b: u32| {
+        let crits = (0..1 + rng.below(2))
+            .map(|_| {
+                crit(
+                    Op::from_code(rng.below(7) as u8),
+                    6 + rng.below(3) as u32,
+                    6 + rng.below(3) as u32,
+                )
+            })
+            .collect();
+        let sort = |rng: &mut Rng, o| {
+            (0..rng.below(2))
+                .map(|_| SortEntry::new(o, 1 + rng.below(8) as u32, rng.below(2) == 1))
+                .collect()
+        };
+        RelDef {
+            sort2: sort(rng, b),
+            sort1: sort(rng, a),
+            flags: [0, DELETE_1, DELETE_2 | CREATE_1, SORT_1 | SORT_2][rng.below(4)],
+            ..RelDef::new(a, b, crits)
+        }
+    };
+    for step in 0..90 {
+        let occs: Vec<u32> = m.occs.keys().copied().collect();
+        let rels: Vec<u32> = m.rels.keys().copied().collect();
+        match rng.below(7) {
+            0 => {
+                let tb = tables[rng.below(3)];
+                let name = format!("o{step}");
+                let id = ok(create_occurrence(
+                    &mut f,
+                    &name,
+                    &OccDef::new(0, tb),
+                    WHO,
+                    lay,
+                ));
+                assert!(ever_o.iter().all(|&e| e < id), "step {step}: reused {id}");
+                ever_o.insert(id);
+                m.occs.insert(id, (name, tb));
+            }
+            1 if !occs.is_empty() => {
+                let o = occs[rng.below(occs.len())];
+                let name = format!("r{step}");
+                ok(rename_occurrence(&mut f, o, &name, WHO, lay));
+                if let Some(e) = m.occs.get_mut(&o) {
+                    e.0 = name;
+                }
+            }
+            2 if occs.len() > 2 && rng.below(2) == 0 => {
+                let o = occs[rng.below(occs.len())];
+                ok(delete_occurrence(&mut f, o, WHO, lay));
+                m.occs.remove(&o);
+                m.rels.retain(|_, r| r.occ1 != o && r.occ2 != o);
+            }
+            3 | 4 if occs.len() > 1 => {
+                let a = occs[rng.below(occs.len())];
+                let b = occs[rng.below(occs.len())];
+                let def = random_def(&mut rng, a, b);
+                let got = create_relationship(&mut f, &def, WHO, lay);
+                if a == b {
+                    assert_eq!(got, Err(GraphError::SameOccurrence), "step {step}");
+                } else if m.connected(a, b, None) {
+                    assert_eq!(got, Err(GraphError::Cycle(a, b)), "step {step}");
+                } else {
+                    let id = ok(got);
+                    assert!(ever_r.iter().all(|&e| e < id), "step {step}: reused {id}");
+                    ever_r.insert(id);
+                    m.rels.insert(id, def);
+                }
+            }
+            5 if !rels.is_empty() => {
+                let id = rels[rng.below(rels.len())];
+                let (a, b) = (m.rels[&id].occ1, m.rels[&id].occ2);
+                let (a, b) = if rng.below(4) == 0 { (b, a) } else { (a, b) };
+                let def = random_def(&mut rng, a, b);
+                ok(update_relationship(&mut f, id, &def, WHO, lay));
+                m.rels.insert(id, def);
+            }
+            6 if !rels.is_empty() => {
+                let id = rels[rng.below(rels.len())];
+                ok(delete_relationship(&mut f, id, WHO, lay));
+                m.rels.remove(&id);
+            }
+            _ => continue,
+        }
+        check_model(&f, &m, &ever_o, &ever_r, step);
+    }
+    assert!(ever_r.len() > 8, "too few relationships: {}", ever_r.len());
+    assert!(fmstore::pages::page_count(&f) > 4, "pages not split");
+}
+
+/// Reference resolution: integers or empty, compared as numbers or as
+/// ASCII text, filtered then insertion-sorted (stable by construction).
+fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<u32> {
+    let get = |r: &Record, f: u32| r.fields.get(&(f as u16)).and_then(|x| x.get(&1)).cloned();
+    let cmp = |a: &str, b: &str, num: bool| {
+        if num {
+            a.parse::<i64>()
+                .unwrap_or(0)
+                .cmp(&b.parse::<i64>().unwrap_or(0))
+        } else {
+            a.cmp(b)
+        }
+    };
+    let mut out: Vec<&(u32, Record)> = Vec::new();
+    for d in &dst.records {
+        let mut all = true;
+        for c in &def.criteria {
+            if c.op == Op::All {
+                continue;
+            }
+            let num = src.numbers.contains(&(c.field1 as u16))
+                && dst.numbers.contains(&(c.field2 as u16));
+            all &= match (get(s, c.field1), get(&d.1, c.field2)) {
+                (Some(a), Some(b)) => {
+                    let o = cmp(&a, &b, num);
+                    match c.op {
+                        Op::Eq => o.is_eq(),
+                        Op::Ne => o.is_ne(),
+                        Op::Lt => o.is_lt(),
+                        Op::Le => o.is_le(),
+                        Op::Gt => o.is_gt(),
+                        Op::Ge => o.is_ge(),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+        }
+        if !all {
+            continue;
+        }
+        if def.flags & SORT_2 == 0 {
+            out.push(d);
+            continue;
+        }
+        let before = |x: &Record, y: &Record| {
+            for e in &def.sort2 {
+                let num = dst.numbers.contains(&(e.field as u16));
+                let o = match (get(x, e.field), get(y, e.field)) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, _) => std::cmp::Ordering::Less,
+                    (_, None) => std::cmp::Ordering::Greater,
+                    (Some(a), Some(b)) => cmp(&a, &b, num),
+                };
+                let o = if e.direction == 1 { o.reverse() } else { o };
+                if o.is_ne() {
+                    return o.is_lt();
+                }
+            }
+            false
+        };
+        let at = out
+            .iter()
+            .position(|o| before(&d.1, &o.1))
+            .unwrap_or(out.len());
+        out.insert(at, d);
+    }
+    out.into_iter().map(|r| r.0).collect()
+}
+
+#[test]
+fn resolution_property() {
+    let mut rng = Rng(0x5C04_00F1);
+    let mut cases = 0;
+    for _ in 0..400 {
+        let table = |rng: &mut Rng, n: usize| TableData {
+            numbers: (6..9).filter(|_| rng.below(3) > 0).collect(),
+            records: (1..=n as u32)
+                .map(|i| {
+                    let mut r = Record::default();
+                    for f in 6..9u16 {
+                        if rng.below(5) > 0 {
+                            r.fields
+                                .entry(f)
+                                .or_default()
+                                .insert(1, (rng.below(25)).to_string());
+                        }
+                    }
+                    (i * 2, r)
+                })
+                .collect(),
+        };
+        let src = table(&mut rng, 1);
+        let n = 1 + rng.below(12);
+        let dst = table(&mut rng, n);
+        let crits = (0..1 + rng.below(3))
+            .map(|_| {
+                crit(
+                    Op::from_code(rng.below(7) as u8),
+                    6 + rng.below(3) as u32,
+                    6 + rng.below(3) as u32,
+                )
+            })
+            .collect();
+        let def = RelDef {
+            sort2: (0..rng.below(3))
+                .map(|_| SortEntry::new(D2, 6 + rng.below(3) as u32, rng.below(2) == 1))
+                .collect(),
+            flags: if rng.below(2) == 0 { SORT_2 } else { 0 },
+            ..RelDef::new(D1, D2, crits)
+        };
+        let data = BTreeMap::from([(D1, &src), (D2, &dst)]);
+        let s = &src.records[0].1;
+        let got = related(&def, D1, s, &data, &L);
+        let want = reference(&def, &src, s, &dst);
+        assert_eq!(got.as_ref(), Some(&want), "{def:?}\n{src:?}\n{dst:?}");
+        // Cascade deletes exactly the related set when flagged.
+        let del = RelDef {
+            flags: def.flags | DELETE_2,
+            ..def.clone()
+        };
+        assert_eq!(cascade(&del, D1, s, &data, &L), want);
+        cases += usize::from(!want.is_empty());
+    }
+    assert!(cases > 100, "too few non-empty cases: {cases}");
+}
