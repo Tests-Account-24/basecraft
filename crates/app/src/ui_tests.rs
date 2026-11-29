@@ -1105,6 +1105,89 @@ fn script_steps_done_by_the_app() {
     assert_eq!(h.state().view, View::List);
 }
 
+/// Embedded windows (the browser): Move/Resize Window and Adjust Window
+/// [Resize to Fit, Maximize, Restore] move and resize the `egui::Window`
+/// a New Window is drawn in, and the main window keeps its size.
+#[test]
+fn embedded_window_geometry() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    assert!(h.ctx.embed_viewports());
+    let page = h.ctx.content_rect();
+    let app = h.state_mut();
+    let d = app.doc.as_ref().unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let calc = |s: &str| names.compile(s).unwrap().0;
+    let mut resize = Step::new(119);
+    for (p, v) in [(1, "300"), (2, "500"), (3, "40"), (4, "60")] {
+        resize.raw_params.kv.insert((vec![128 + p, 5], 5), calc(v));
+    }
+    let mut small = resize.clone();
+    small.raw_params.kv.insert((vec![130, 5], 5), calc("420"));
+    let (fit, mut max, mut restore) = (Step::new(31), Step::new(31), Step::new(31));
+    (max.arg, restore.arg) = (2, 4);
+    let run = |h: &mut Harness<'_, App>, id: u32, steps: Vec<Step>| {
+        h.state_mut()
+            .engine
+            .as_mut()
+            .unwrap()
+            .scripts
+            .push(fmp12::scripts::Script {
+                id,
+                name: format!("Geometry {id}"),
+                options: 8,
+                steps,
+            });
+        h.state_mut().pending_script = Some(id);
+        h.run_steps(4);
+    };
+    let rect = |h: &Harness<'_, App>| {
+        let w: Vec<_> = h
+            .get_all_by_role(egui::accesskit::Role::Window)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(w.len(), 1, "one embedded window");
+        w[0]
+    };
+    // The window, then the content, plus the chrome (menu bar, margins,
+    // title bar).
+    let near = |r: egui::Rect, w: f32, hgt: f32| {
+        assert!((w..w + 60.0).contains(&r.width()), "{r:?}");
+        assert!((hgt..hgt + 120.0).contains(&r.height()), "{r:?}");
+    };
+    run(&mut h, 951, vec![Step::new(id::NEW_WINDOW), resize.clone()]);
+    assert_eq!(h.state().window_names().len(), 2);
+    let r = rect(&h);
+    near(r, 500.0, 300.0);
+    assert_eq!(h.state().win.width, 500.0);
+    // Moved once shown: top 40, left 60.
+    assert_eq!(r.min, page.min + egui::vec2(60.0, 40.0));
+    // A second Move/Resize on the shown window.
+    run(&mut h, 952, vec![small]);
+    near(rect(&h), 420.0, 300.0);
+    // Resize to Fit: the layout's size.
+    run(&mut h, 953, vec![fit]);
+    let (w, hgt) = (h.state().win.width as f32, h.state().win.height as f32);
+    assert!(w > 0.0 && (w, hgt) != (420.0, 300.0));
+    let fitted = rect(&h);
+    near(
+        fitted,
+        w.min(page.width() - 60.0),
+        hgt.min(page.height() - 120.0),
+    );
+    // Maximize fills the page; Restore gives the size back.
+    run(&mut h, 954, vec![max]);
+    let r = rect(&h);
+    assert!(r.width() >= page.width() - 2.0 && r.height() >= page.height() - 2.0);
+    run(&mut h, 955, vec![restore]);
+    assert_eq!(rect(&h), fitted);
+    // The page itself was never resized.
+    assert_eq!(h.ctx.content_rect(), page);
+}
+
 /// Print without dialog goes to the default printer, with dialog to the
 /// system viewer (neither reaches the OS in tests); Open Settings, Open
 /// Find/Replace and Open Script Workspace open BaseCraft's dialogs, the

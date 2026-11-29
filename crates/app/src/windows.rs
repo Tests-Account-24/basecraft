@@ -57,6 +57,17 @@ pub struct State {
     /// What a window draws around the layout (menu bar, toolbar, margins),
     /// as last measured.
     pub chrome: Option<egui::Vec2>,
+    /// Embedded windows: the geometry last applied, by window name.
+    placed: BTreeMap<String, Placed>,
+    /// Adjust Window asked by a script for an embedded window.
+    pub adjust: Option<(String, script::Adjust)>,
+}
+
+/// An embedded window's geometry (top, left, width, height) as last
+/// applied, and its rectangle before Maximize.
+struct Placed {
+    geo: Option<[f64; 4]>,
+    restore: Option<egui::Rect>,
 }
 
 impl State {
@@ -313,7 +324,8 @@ impl App {
             let first = self.wins.root_size.is_none();
             let default = script::Window::default();
             let changed = self.wins.root_size.replace(size) != Some(size);
-            if changed && (!first || size != (default.width, default.height)) {
+            // In the browser the page stays as it is.
+            if !embedded && changed && (!first || size != (default.width, default.height)) {
                 let inner = self.inner_size(size);
                 ctx.send_viewport_cmd_to(root_vp, egui::ViewportCommand::InnerSize(inner));
             }
@@ -334,10 +346,17 @@ impl App {
             let size = self
                 .content_of(name)
                 .map_or(egui::vec2(1000.0, 760.0), |s| self.inner_size(s));
-            let b = egui::ViewportBuilder::default()
+            let mut b = egui::ViewportBuilder::default()
                 .with_title(self.title_of(name))
                 .with_inner_size(size)
                 .with_app_id("basecraft");
+            if embedded && let Some(r) = self.place(&ctx, name, vp) {
+                // An egui::Window takes its size only at creation: held at
+                // the new size for this frame, resizable by hand after.
+                b = b
+                    .with_min_inner_size(r.size())
+                    .with_max_inner_size(r.size());
+            }
             let keys = !embedded || *name == front;
             ctx.show_viewport_immediate(vp, b, |ui, _| {
                 let (close, focused) = ui.input(|i| {
@@ -358,6 +377,15 @@ impl App {
                 self.draw_window(ui, name, keys);
             });
         }
+        if self
+            .wins
+            .adjust
+            .as_ref()
+            .is_some_and(|(n, _)| *n == root || !names.contains(n))
+        {
+            self.wins.adjust = None;
+        }
+        self.wins.placed.retain(|n, _| names.contains(n));
         if let Some(n) = self.wins.close.take() {
             self.close_named(&n);
         }
@@ -370,14 +398,70 @@ impl App {
         }
     }
 
+    /// A window's state as scripts see it.
+    fn win_of(&self, name: &str) -> Option<&script::Window> {
+        if name == self.front_name() {
+            Some(&self.win)
+        } else {
+            self.engine.as_ref()?.windows.get(self.bg_index(name)?)
+        }
+    }
+
     /// Content size (width, height) a window's script state asks for.
     fn content_of(&self, name: &str) -> Option<(f64, f64)> {
-        let w = if name == self.front_name() {
-            &self.win
-        } else {
-            self.engine.as_ref()?.windows.get(self.bg_index(name)?)?
-        };
+        let w = self.win_of(name)?;
         (w.width > 0.0 && w.height > 0.0).then_some((w.width, w.height))
+    }
+
+    /// Embedded window `name` (the `egui::Window` of viewport `vp`): moved
+    /// and resized when its script geometry changed or Adjust Window asked
+    /// for it since the last frame. Gives the rectangle it now takes.
+    fn place(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        vp: egui::ViewportId,
+    ) -> Option<egui::Rect> {
+        // The id egui::Window::from_viewport gives the window's area.
+        let id = egui::Id::unique(vp);
+        let geo = self
+            .win_of(name)
+            .map(|w| [w.top, w.left, w.width, w.height]);
+        let page = ctx.content_rect();
+        let asked = geo.map(|[t, l, w, h]| {
+            let at = page.min + egui::vec2(l as f32, t as f32);
+            egui::Rect::from_min_size(at, self.inner_size((w, h)))
+        });
+        // A new window: egui places it, at the size it asks for.
+        let p = self.wins.placed.entry(name.to_string()).or_insert(Placed {
+            geo: geo.map(|[_, _, w, h]| [0.0, 0.0, w, h]),
+            restore: None,
+        });
+        let mut state = egui::AreaState::load(ctx, id)?;
+        let mut to = None;
+        match self.wins.adjust.take_if(|(n, _)| n == name).map(|a| a.1) {
+            Some(script::Adjust::Maximize) => {
+                p.restore.get_or_insert(state.rect());
+                to = Some(page);
+            }
+            Some(script::Adjust::Restore) => to = p.restore.take(),
+            Some(script::Adjust::ResizeToFit) => {
+                p.restore = None;
+                p.geo = None;
+            }
+            _ => {}
+        }
+        if to.is_none() && p.geo != geo {
+            p.geo = geo;
+            to = asked;
+        }
+        let to = to?;
+        // The new size too, or the old one pushes it back inside the page.
+        state.size = Some(to.size());
+        state.set_left_top_pos(to.min);
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        ctx.memory_mut(|m| m.areas_mut().set_state(layer, state));
+        Some(to)
     }
 
     /// The OS window size showing `content`: the content plus the chrome.

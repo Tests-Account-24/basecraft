@@ -178,6 +178,11 @@ impl App {
                 self.write_output(ctx, path.as_deref(), true, "pdf", data.clone());
                 Some(Answer::Continue)
             }
+            UiRequest::Adjust(a) if ctx.embed_viewports() => {
+                // The page stays as it is; a window drawn in it follows.
+                self.wins.adjust = Some((self.front_name(), *a));
+                Some(Answer::Continue)
+            }
             UiRequest::Adjust(a) => {
                 let cmd = match a {
                     Adjust::Maximize => egui::ViewportCommand::Maximized(true),
