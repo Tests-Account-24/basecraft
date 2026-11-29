@@ -15,9 +15,9 @@
 //!
 //! What belongs to later milestones is written minimally, each choice
 //! marked "chosen":
-//! - the occurrence (SCH-04): an entry in `03/11` like a table's, with the
-//!   link value `02` = `02 01 00 03` + the table's [`id_value`], zero-padded
-//!   to 35 bytes (🔸 only that prefix is known), and the empty node
+//! - the occurrence: SCH-04's ([`crate::occurrences`]), its definition
+//!   `02` [`crate::occurrences::OccDef::new`] (this file, the table, the
+//!   default box), newest first in the order index, and the empty node
 //!   `03/11/01/0E/<table>`;
 //! - the table subtree: its node marker and the 5 default fields of
 //!   SCH-02 §2.6 ([`crate::fields::write_defaults`]);
@@ -59,7 +59,6 @@ pub(crate) const FB: u8 = 0xFB;
 const FC: u8 = 0xFC;
 const LINK: u8 = 0x02;
 const BASE_NODES: u8 = 0x0E;
-const LINK_LEN: usize = 35;
 
 /// The key number of `n` (STO-04 v1.1 §2.5): 0–127 one byte; up to
 /// 16 511 two bytes `8000 + (n − 128)`; up to 16 512 + 3F FFFF three bytes
@@ -246,7 +245,7 @@ pub struct Entry {
     pub uid: Option<Vec<u8>>,
     /// `FB`, 4 bytes, opaque.
     pub fb: Option<Vec<u8>>,
-    /// `02`, occurrences only: the link to the base table (SCH-04, opaque).
+    /// `02`, occurrences only, raw: [`crate::occurrences::OccDef`].
     pub link: Option<Vec<u8>>,
     pub meta: Meta,
 }
@@ -652,18 +651,12 @@ pub fn create_table(
         })
         .find(|n| !taken(n))
         .unwrap_or_default();
-    let (occurrence, e) = add_entry(
-        &mut m,
-        &base(&OCCURRENCES),
-        FIRST_OCCURRENCE_ID,
-        &occ_name,
-        Some(&[0; 4]),
-        who,
-    )?;
-    let idv = id_value(id).ok_or(TableError::NoId)?;
-    let mut link = [&[0x02, 0x01, 0x00, 0x03][..], &idv].concat();
-    link.resize(LINK_LEN, 0);
-    m.insert(ItemKey::value(join(&e, &[&[LINK]])), link);
+    let def = crate::occurrences::OccDef::new(0, id);
+    let occurrence =
+        crate::occurrences::add_occurrence(&mut m, &occ_name, &def, who).map_err(|e| match e {
+            crate::occurrences::GraphError::Table(e) => e,
+            _ => TableError::NoId,
+        })?;
     let key = key_number(id).ok_or(TableError::NoId)?;
     marker(
         &mut m,

@@ -1767,6 +1767,9 @@ dependencies = [
 [[package]]
 name = "fmstore"
 version = "0.1.0"
+dependencies = [
+ "cal02",
+]
 
 [[package]]
 name = "foldhash"
