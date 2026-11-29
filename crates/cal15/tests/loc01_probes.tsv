@@ -1,0 +1,261 @@
+id	expression	file	expected
+LC03	Get(UseSystemFormatsState)	fr-FR	1
+LC03	Get(UseSystemFormatsState)	en-US	1
+LC03	Get(UseSystemFormatsState)	de-DE	1
+LC03	Get(UseSystemFormatsState)	ja-JP	1
+LC03	Get(UseSystemFormatsState)	fr-custom	1
+LC04	GetAsText(Date(1;2;2019))	fr-FR	02/01/2019
+LC04	GetAsText(Date(1;2;2019))	en-US	1/2/2019
+LC04	GetAsText(Date(1;2;2019))	de-DE	02.01.2019
+LC04	GetAsText(Date(1;2;2019))	ja-JP	2019/01/02
+LC04	GetAsText(Date(1;2;2019))	fr-custom	2019-01-02
+LC05	GetAsText(Time(13;4;5))	fr-FR	13:04:05
+LC05	GetAsText(Time(13;4;5))	en-US	13:04:05
+LC05	GetAsText(Time(13;4;5))	de-DE	13:04:05
+LC05	GetAsText(Time(13;4;5))	ja-JP	13:04:05
+LC05	GetAsText(Time(13;4;5))	fr-custom	13.04.05
+LC06	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;5)))	fr-FR	02/01/2019 13:04:05
+LC06	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;5)))	en-US	1/2/2019 1:04:05 PM
+LC06	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;5)))	de-DE	02.01.2019 13:04:05
+LC06	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;5)))	ja-JP	2019/01/02 13:04:05
+LC06	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;5)))	fr-custom	2019-01-02 13.04.05
+LC07	GetAsText(12345678/100)	fr-FR	123456,78
+LC07	GetAsText(12345678/100)	en-US	123456.78
+LC07	GetAsText(12345678/100)	de-DE	123456,78
+LC07	GetAsText(12345678/100)	ja-JP	123456.78
+LC07	GetAsText(12345678/100)	fr-custom	123456.78
+LC08	DayName(Date(1;6;2019))	fr-FR	dimanche
+LC08	DayName(Date(1;6;2019))	en-US	Sunday
+LC08	DayName(Date(1;6;2019))	de-DE	Sonntag
+LC08	DayName(Date(1;6;2019))	ja-JP	日曜日
+LC08	DayName(Date(1;6;2019))	fr-custom	dimanche
+LC09	MonthName(Date(2;1;2019))	fr-FR	février
+LC09	MonthName(Date(2;1;2019))	en-US	February
+LC09	MonthName(Date(2;1;2019))	de-DE	Februar
+LC09	MonthName(Date(2;1;2019))	ja-JP	2月
+LC09	MonthName(Date(2;1;2019))	fr-custom	février
+LC10	GetAsDate("2019-01-02")	fr-FR	error 500
+LC10	GetAsDate("2019-01-02")	en-US	error 500
+LC10	GetAsDate("2019-01-02")	de-DE	error 500
+LC10	GetAsDate("2019-01-02")	ja-JP	2019-01-02 [737061]
+LC10	GetAsDate("2019-01-02")	fr-custom	2019-01-02 [737061]
+LC11	GetAsDate("02.01.2019")	fr-FR	02.01.2019 [737061]
+LC11	GetAsDate("02.01.2019")	en-US	2.1.2019 [737091]
+LC11	GetAsDate("02.01.2019")	de-DE	02.01.2019 [737061]
+LC11	GetAsDate("02.01.2019")	ja-JP	error 500
+LC11	GetAsDate("02.01.2019")	fr-custom	error 500
+LC12	GetAsDate("1/2/2019")	fr-FR	01/02/2019 [737091]
+LC12	GetAsDate("1/2/2019")	en-US	1/2/2019 [737061]
+LC12	GetAsDate("1/2/2019")	de-DE	01/02/2019 [737091]
+LC12	GetAsDate("1/2/2019")	ja-JP	error 500
+LC12	GetAsDate("1/2/2019")	fr-custom	error 500
+LC13	GetAsDate("2019/01/02")	fr-FR	error 500
+LC13	GetAsDate("2019/01/02")	en-US	error 500
+LC13	GetAsDate("2019/01/02")	de-DE	error 500
+LC13	GetAsDate("2019/01/02")	ja-JP	2019/01/02 [737061]
+LC13	GetAsDate("2019/01/02")	fr-custom	2019/01/02 [737061]
+LC14	GetAsNumber("1.234,5")	fr-FR	1234,5
+LC14	GetAsNumber("1.234,5")	en-US	1.2345
+LC14	GetAsNumber("1.234,5")	de-DE	1234,5
+LC14	GetAsNumber("1.234,5")	ja-JP	1.2345
+LC14	GetAsNumber("1.234,5")	fr-custom	1.2345
+LC15	GetAsNumber("1,234.5")	fr-FR	1,2345
+LC15	GetAsNumber("1,234.5")	en-US	1234.5
+LC15	GetAsNumber("1,234.5")	de-DE	1,2345
+LC15	GetAsNumber("1,234.5")	ja-JP	1234.5
+LC15	GetAsNumber("1,234.5")	fr-custom	1234.5
+LC16	GetAsTime("13.04.05")	fr-FR	error 501
+LC16	GetAsTime("13.04.05")	en-US	error 501
+LC16	GetAsTime("13.04.05")	de-DE	error 501
+LC16	GetAsTime("13.04.05")	ja-JP	error 501
+LC16	GetAsTime("13.04.05")	fr-custom	error 501
+LC17	GetAsTime("1:04 PM")	fr-FR	error 501
+LC17	GetAsTime("1:04 PM")	en-US	1:04 PM
+LC17	GetAsTime("1:04 PM")	de-DE	error 501
+LC17	GetAsTime("1:04 PM")	ja-JP	error 501
+LC17	GetAsTime("1:04 PM")	fr-custom	error 501
+LC18	WeekOfYear(Date(1;6;2019))	fr-FR	2
+LC18	WeekOfYear(Date(1;6;2019))	en-US	2
+LC18	WeekOfYear(Date(1;6;2019))	de-DE	2
+LC18	WeekOfYear(Date(1;6;2019))	ja-JP	2
+LC18	WeekOfYear(Date(1;6;2019))	fr-custom	2
+LC19	GetAsText(Time(0;0;1/2))	fr-FR	00:00:00,5
+LC19	GetAsText(Time(0;0;1/2))	en-US	0:00:00.5
+LC19	GetAsText(Time(0;0;1/2))	de-DE	00:00:00,5
+LC19	GetAsText(Time(0;0;1/2))	ja-JP	0:00:00.5
+LC19	GetAsText(Time(0;0;1/2))	fr-custom	00.00.00.5
+LC20	Get(SystemLanguage)	fr-FR	French
+LC20	Get(SystemLanguage)	en-US	French
+LC20	Get(SystemLanguage)	de-DE	German
+LC20	Get(SystemLanguage)	ja-JP	Japanese
+LC20	Get(SystemLanguage)	fr-custom	French
+LC21	Get(ApplicationLanguage)	fr-FR	French
+LC21	Get(ApplicationLanguage)	en-US	French
+LC21	Get(ApplicationLanguage)	de-DE	French
+LC21	Get(ApplicationLanguage)	ja-JP	French
+LC21	Get(ApplicationLanguage)	fr-custom	French
+LC22	DayOfWeek(Date(1;6;2019))	fr-FR	1
+LC22	DayOfWeek(Date(1;6;2019))	en-US	1
+LC22	DayOfWeek(Date(1;6;2019))	de-DE	1
+LC22	DayOfWeek(Date(1;6;2019))	ja-JP	1
+LC22	DayOfWeek(Date(1;6;2019))	fr-custom	1
+LC23	GetAsNumber("1'234.5")	fr-FR	12345
+LC23	GetAsNumber("1'234.5")	en-US	1234.5
+LC23	GetAsNumber("1'234.5")	de-DE	12345
+LC23	GetAsNumber("1'234.5")	ja-JP	1234.5
+LC23	GetAsNumber("1'234.5")	fr-custom	1234.5
+LC24	GetAsDate("2019.01.02")	fr-FR	error 500
+LC24	GetAsDate("2019.01.02")	en-US	error 500
+LC24	GetAsDate("2019.01.02")	de-DE	error 500
+LC24	GetAsDate("2019.01.02")	ja-JP	2019.01.02 [737061]
+LC24	GetAsDate("2019.01.02")	fr-custom	error 500
+F01	GetAsText(Time(1;4;5))	fr-FR	01:04:05
+F01	GetAsText(Time(1;4;5))	en-US	1:04:05
+F01	GetAsText(Time(1;4;5))	de-DE	01:04:05
+F01	GetAsText(Time(1;4;5))	ja-JP	1:04:05
+F01	GetAsText(Time(1;4;5))	fr-custom	01.04.05
+F02	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))	fr-FR	02/01/2019 01:04:05
+F02	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))	en-US	1/2/2019 1:04:05 AM
+F02	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))	de-DE	02.01.2019 01:04:05
+F02	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))	ja-JP	2019/01/02 1:04:05
+F02	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))	fr-custom	2019-01-02 01.04.05
+F03	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;0)))	fr-FR	02/01/2019 13:04
+F03	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;0)))	en-US	1/2/2019 1:04 PM
+F03	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;0)))	de-DE	02.01.2019 13:04
+F03	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;0)))	ja-JP	2019/01/02 13:04
+F03	GetAsText(Timestamp(Date(1;2;2019);Time(13;4;0)))	fr-custom	2019-01-02 13.04
+F04	GetAsText(Date(11;12;2019))	fr-FR	12/11/2019
+F04	GetAsText(Date(11;12;2019))	en-US	11/12/2019
+F04	GetAsText(Date(11;12;2019))	de-DE	12.11.2019
+F04	GetAsText(Date(11;12;2019))	ja-JP	2019/11/12
+F04	GetAsText(Date(11;12;2019))	fr-custom	2019-11-12
+F05	GetAsText(Time(-1;0;0))	fr-FR	-01:00:00
+F05	GetAsText(Time(-1;0;0))	en-US	-1:00:00
+F05	GetAsText(Time(-1;0;0))	de-DE	-01:00:00
+F05	GetAsText(Time(-1;0;0))	ja-JP	-1:00:00
+F05	GetAsText(Time(-1;0;0))	fr-custom	-01.00.00
+F06	GetAsText(Timestamp(Date(1;2;2019);Time(0;0;0)))	fr-FR	02/01/2019 00:00
+F06	GetAsText(Timestamp(Date(1;2;2019);Time(0;0;0)))	en-US	1/2/2019 12:00 AM
+F06	GetAsText(Timestamp(Date(1;2;2019);Time(0;0;0)))	de-DE	02.01.2019 00:00
+F06	GetAsText(Timestamp(Date(1;2;2019);Time(0;0;0)))	ja-JP	2019/01/02 0:00
+F06	GetAsText(Timestamp(Date(1;2;2019);Time(0;0;0)))	fr-custom	2019-01-02 00.00
+F07	GetAsText(Timestamp(Date(1;2;2019);Time(12;30;0)))	fr-FR	02/01/2019 12:30
+F07	GetAsText(Timestamp(Date(1;2;2019);Time(12;30;0)))	en-US	1/2/2019 12:30 PM
+F07	GetAsText(Timestamp(Date(1;2;2019);Time(12;30;0)))	de-DE	02.01.2019 12:30
+F07	GetAsText(Timestamp(Date(1;2;2019);Time(12;30;0)))	ja-JP	2019/01/02 12:30
+F07	GetAsText(Timestamp(Date(1;2;2019);Time(12;30;0)))	fr-custom	2019-01-02 12.30
+F08	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;11/2)))	fr-FR	02/01/2019 01:04:05,5
+F08	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;11/2)))	en-US	1/2/2019 1:04:05.5 AM
+F08	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;11/2)))	de-DE	02.01.2019 01:04:05,5
+F08	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;11/2)))	ja-JP	2019/01/02 1:04:05.5
+F08	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;11/2)))	fr-custom	2019-01-02 01.04.05.5
+F09	GetAsText(Time(25;0;0))	fr-FR	25:00:00
+F09	GetAsText(Time(25;0;0))	en-US	25:00:00
+F09	GetAsText(Time(25;0;0))	de-DE	25:00:00
+F09	GetAsText(Time(25;0;0))	ja-JP	25:00:00
+F09	GetAsText(Time(25;0;0))	fr-custom	25.00.00
+F10	GetAsText(-1/2)	fr-FR	-,5
+F10	GetAsText(-1/2)	en-US	-.5
+F10	GetAsText(-1/2)	de-DE	-,5
+F10	GetAsText(-1/2)	ja-JP	-.5
+F10	GetAsText(-1/2)	fr-custom	-.5
+F11	GetAsText(1234567/10)	fr-FR	123456,7
+F11	GetAsText(1234567/10)	en-US	123456.7
+F11	GetAsText(1234567/10)	de-DE	123456,7
+F11	GetAsText(1234567/10)	ja-JP	123456.7
+F11	GetAsText(1234567/10)	fr-custom	123456.7
+F12	GetAsDate("2/1/19")	fr-FR	02/01/2019 [737061]
+F12	GetAsDate("2/1/19")	en-US	2/1/2019 [737091]
+F12	GetAsDate("2/1/19")	de-DE	02/01/2019 [737061]
+F12	GetAsDate("2/1/19")	ja-JP	2002/01/19 [730869]
+F12	GetAsDate("2/1/19")	fr-custom	2002/01/19 [730869]
+F13	GetAsDate("2 1 2019")	fr-FR	error 500
+F13	GetAsDate("2 1 2019")	en-US	error 500
+F13	GetAsDate("2 1 2019")	de-DE	error 500
+F13	GetAsDate("2 1 2019")	ja-JP	error 500
+F13	GetAsDate("2 1 2019")	fr-custom	error 500
+F14	GetAsTime("1:04 午後")	fr-FR	error 501
+F14	GetAsTime("1:04 午後")	en-US	error 501
+F14	GetAsTime("1:04 午後")	de-DE	error 501
+F14	GetAsTime("1:04 午後")	ja-JP	13:04 [47040]
+F14	GetAsTime("1:04 午後")	fr-custom	error 501
+F15	GetAsTime("午後1:04")	fr-FR	error 501
+F15	GetAsTime("午後1:04")	en-US	error 501
+F15	GetAsTime("午後1:04")	de-DE	error 501
+F15	GetAsTime("午後1:04")	ja-JP	error 501
+F15	GetAsTime("午後1:04")	fr-custom	error 501
+F16	GetAsNumber("1 234,5")	fr-FR	1234,5 [1234,5]
+F16	GetAsNumber("1 234,5")	en-US	12345 [12345]
+F16	GetAsNumber("1 234,5")	de-DE	1234,5 [1234,5]
+F16	GetAsNumber("1 234,5")	ja-JP	12345 [12345]
+F16	GetAsNumber("1 234,5")	fr-custom	12345 [12345]
+F17	GetAsNumber("1" & Char(8239) & "234,5")	fr-FR	1234,5 [1234,5]
+F17	GetAsNumber("1" & Char(8239) & "234,5")	en-US	12345 [12345]
+F17	GetAsNumber("1" & Char(8239) & "234,5")	de-DE	1234,5 [1234,5]
+F17	GetAsNumber("1" & Char(8239) & "234,5")	ja-JP	12345 [12345]
+F17	GetAsNumber("1" & Char(8239) & "234,5")	fr-custom	12345 [12345]
+F18	GetAsNumber("1.234.567,8")	fr-FR	1234567,8 [1234567,8]
+F18	GetAsNumber("1.234.567,8")	en-US	1.2345678 [1.2345678]
+F18	GetAsNumber("1.234.567,8")	de-DE	1234567,8 [1234567,8]
+F18	GetAsNumber("1.234.567,8")	ja-JP	1.2345678 [1.2345678]
+F18	GetAsNumber("1.234.567,8")	fr-custom	1.2345678 [1.2345678]
+F19	GetAsNumber(GetAsTimestamp(GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))))	fr-FR	63681987845 [63681987845]
+F19	GetAsNumber(GetAsTimestamp(GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))))	en-US	63681987845 [63681987845]
+F19	GetAsNumber(GetAsTimestamp(GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))))	de-DE	63681987845 [63681987845]
+F19	GetAsNumber(GetAsTimestamp(GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))))	ja-JP	63681987845 [63681987845]
+F19	GetAsNumber(GetAsTimestamp(GetAsText(Timestamp(Date(1;2;2019);Time(1;4;5)))))	fr-custom	error 500
+F20	GetAsNumber(GetAsTime(GetAsText(Time(1;4;5))))	fr-FR	3845 [3845]
+F20	GetAsNumber(GetAsTime(GetAsText(Time(1;4;5))))	en-US	3845 [3845]
+F20	GetAsNumber(GetAsTime(GetAsText(Time(1;4;5))))	de-DE	3845 [3845]
+F20	GetAsNumber(GetAsTime(GetAsText(Time(1;4;5))))	ja-JP	3845 [3845]
+F20	GetAsNumber(GetAsTime(GetAsText(Time(1;4;5))))	fr-custom	error 501
+F21	GetAsNumber(GetAsDate(GetAsText(Date(11;12;2019))))	fr-FR	737375 [737375]
+F21	GetAsNumber(GetAsDate(GetAsText(Date(11;12;2019))))	en-US	737375 [737375]
+F21	GetAsNumber(GetAsDate(GetAsText(Date(11;12;2019))))	de-DE	737375 [737375]
+F21	GetAsNumber(GetAsDate(GetAsText(Date(11;12;2019))))	ja-JP	737375 [737375]
+F21	GetAsNumber(GetAsDate(GetAsText(Date(11;12;2019))))	fr-custom	737375 [737375]
+F22	GetAsDate("2019-1-2")	fr-FR	error 500
+F22	GetAsDate("2019-1-2")	en-US	error 500
+F22	GetAsDate("2019-1-2")	de-DE	error 500
+F22	GetAsDate("2019-1-2")	ja-JP	2019-01-02 [737061]
+F22	GetAsDate("2019-1-2")	fr-custom	2019-01-02 [737061]
+F23	Date(1,2,2019)	fr-FR	error 1212
+F23	Date(1,2,2019)	en-US	1/2/2019 [737061]
+F23	Date(1,2,2019)	de-DE	error 1212
+F23	Date(1,2,2019)	ja-JP	2019/01/02 [737061]
+F23	Date(1,2,2019)	fr-custom	2019-01-02 [737061]
+F24	GetAsTime("1:04 AM")	fr-FR	error 501
+F24	GetAsTime("1:04 AM")	en-US	1:04 AM [3840]
+F24	GetAsTime("1:04 AM")	de-DE	error 501
+F24	GetAsTime("1:04 AM")	ja-JP	error 501
+F24	GetAsTime("1:04 AM")	fr-custom	error 501
+F25	GetAsTime("01.04.05")	fr-FR	error 501
+F25	GetAsTime("01.04.05")	en-US	error 501
+F25	GetAsTime("01.04.05")	de-DE	error 501
+F25	GetAsTime("01.04.05")	ja-JP	error 501
+F25	GetAsTime("01.04.05")	fr-custom	error 501
+F26	GetAsNumber("1,234,567.8")	fr-FR	1,2345678 [1,2345678]
+F26	GetAsNumber("1,234,567.8")	en-US	1234567.8 [1234567.8]
+F26	GetAsNumber("1,234,567.8")	de-DE	1,2345678 [1,2345678]
+F26	GetAsNumber("1,234,567.8")	ja-JP	1234567.8 [1234567.8]
+F26	GetAsNumber("1,234,567.8")	fr-custom	1234567.8 [1234567.8]
+F27	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;0)))	fr-FR	02/01/2019 01:04
+F27	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;0)))	en-US	1/2/2019 1:04 AM
+F27	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;0)))	de-DE	02.01.2019 01:04
+F27	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;0)))	ja-JP	2019/01/02 1:04
+F27	GetAsText(Timestamp(Date(1;2;2019);Time(1;4;0)))	fr-custom	2019-01-02 01.04
+F28	GetAsTime("13:04")	fr-FR	13:04:00 [47040]
+F28	GetAsTime("13:04")	en-US	13:04:00 [47040]
+F28	GetAsTime("13:04")	de-DE	13:04:00 [47040]
+F28	GetAsTime("13:04")	ja-JP	13:04:00 [47040]
+F28	GetAsTime("13:04")	fr-custom	error 501
+F29	GetAsDate("02-01-2019")	fr-FR	02-01-2019 [737061]
+F29	GetAsDate("02-01-2019")	en-US	2-1-2019 [737091]
+F29	GetAsDate("02-01-2019")	de-DE	02-01-2019 [737061]
+F29	GetAsDate("02-01-2019")	ja-JP	error 500
+F29	GetAsDate("02-01-2019")	fr-custom	error 500
+F30	GetAsDate("2019.1.2")	fr-FR	error 500
+F30	GetAsDate("2019.1.2")	en-US	error 500
+F30	GetAsDate("2019.1.2")	de-DE	error 500
+F30	GetAsDate("2019.1.2")	ja-JP	2019.01.02 [737061]
+F30	GetAsDate("2019.1.2")	fr-custom	error 500

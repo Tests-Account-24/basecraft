@@ -746,6 +746,9 @@ version = "0.1.0"
 [[package]]
 name = "cal15"
 version = "0.1.0"
+dependencies = [
+ "fmlocale",
+]
 
 [[package]]
 name = "calc"
@@ -1732,6 +1735,10 @@ version = "0.1.0"
 dependencies = [
  "fmp12",
 ]
+
+[[package]]
+name = "fmlocale"
+version = "0.1.0"
 
 [[package]]
 name = "fmp12"

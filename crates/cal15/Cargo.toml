@@ -6,5 +6,8 @@ license.workspace = true
 description = "Clean-room implementation of the CAL-15 date/time calculation functions"
 publish = false
 
+[dependencies]
+fmlocale = { path = "../locale" }
+
 [lints]
 workspace = true
