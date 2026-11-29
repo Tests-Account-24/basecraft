@@ -1,7 +1,8 @@
 //! CAL-02 — types and conversions of the calculation engine.
 //!
-//! - [`Number`]: exact decimal arithmetic, the inexact-operation model and
-//!   `SetPrecision` ([`Context`]), number → text and text → number;
+//! - [`Number`]: exact decimal arithmetic, the D/S precision model of
+//!   inexact operations and `SetPrecision` ([`Context`]), the decimal and
+//!   double transcendental families, number → text and text → number;
 //! - [`Value`]: the value types, their conversions (§2.10), boolean
 //!   conversion (§2.8), comparisons (§2.9) and the operators' implicit
 //!   conversions (§2.5).
@@ -131,11 +132,10 @@ impl Value {
         })
     }
 
-    /// Boolean conversion (§2.8): true when the value converts to a non-zero number.
+    /// Boolean conversion (§2.8): true when the value converts to a non-zero
+    /// number. The stored value is tested, before any rounding to D (§2.2).
     pub fn to_boolean(&self, locale: &Locale) -> Result<bool, CalcError> {
-        Ok(self
-            .to_number(locale)?
-            .is_some_and(|n| !n.visible().is_zero()))
+        Ok(self.to_number(locale)?.is_some_and(|n| !n.is_zero()))
     }
 }
 
@@ -182,7 +182,9 @@ pub enum ArithOp {
 }
 
 /// A binary arithmetic operator with the implicit conversions of §2.5: each
-/// operand becomes a number, empty counts as 0, all empty gives empty.
+/// operand becomes a number, one that converts to empty counts as 0, and the
+/// result is empty only when every operand is empty (`"" + ""`; but
+/// `"abc" * "abc"` = 0).
 ///
 /// Stand-in: date, time and timestamp operands are taken as their numbers
 /// and the result is a number (the typed rules are CAL-15 §2.4).
@@ -194,7 +196,7 @@ pub fn arithmetic(
     locale: &Locale,
 ) -> Result<Value, CalcError> {
     let (x, y) = (a.to_number(locale)?, b.to_number(locale)?);
-    if x.is_none() && y.is_none() {
+    if a.is_empty() && b.is_empty() {
         return Ok(Value::Number(None));
     }
     let (x, y) = (
@@ -211,9 +213,14 @@ pub fn arithmetic(
     Ok(Value::number(r))
 }
 
-/// Unary minus (§2.5).
+/// Unary minus (§2.5): empty stays empty, any other operand that converts to
+/// empty counts as 0 (`-"abc"` = 0).
 pub fn negate(a: &Value, locale: &Locale) -> Result<Value, CalcError> {
-    Ok(Value::Number(a.to_number(locale)?.map(|n| n.neg())))
+    if a.is_empty() {
+        return Ok(Value::Number(None));
+    }
+    let n = a.to_number(locale)?.unwrap_or_else(Number::zero);
+    Ok(Value::number(n.neg()))
 }
 
 /// `&` (§2.5): both operands as text.

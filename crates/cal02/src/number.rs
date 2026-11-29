@@ -5,23 +5,38 @@ use crate::decimal::{self, Decimal};
 use crate::{CalcError, Locale};
 use std::cmp::Ordering;
 
-/// Largest and smallest magnitudes: a non-zero value must satisfy
-/// `10^-1000 <= |x| < 10^1000` (`10^1000` gives error 14, §2.1). The lower
-/// bound is a choice: the spec observed no limit there.
-const MAX_MAGNITUDE: i64 = 1000;
-const MIN_MAGNITUDE: i64 = -999;
+/// `^` gives error 14 for a result of 10^405 or more: a magnitude above 405
+/// (§2.1).
+const POW_MAX_MAGNITUDE: i64 = 405;
+/// An integer power below 10^-400 underflows to 0 (§2.1: `0.1^-403` is a
+/// division by an underflowed power). 🔸 The threshold is a choice between
+/// the observed `0.1^403` (underflows) and the `10^-400` precision ceiling.
+const POW_MIN_MAGNITUDE: i64 = -399;
+/// Text values at or above 10^700 (or below 10^-700) give `?` (§2.1: the
+/// limit lies between 1e600 and 1e806; 🔸 700 and the lower bound are choices).
+const TEXT_MAX_MAGNITUDE: i64 = 700;
+const TEXT_MIN_MAGNITUDE: i64 = -699;
+/// Factorial: same ceiling as `^` (🔸 not in the spec).
+const FACT_MAX_MAGNITUDE: i64 = POW_MAX_MAGNITUDE;
 
-/// Precision of inexact operations (§2.2).
+/// Decimals kept beyond D by each transcendental function (§2.2): `Exp(1)`
+/// kept 20 decimals, `Log(3)` 21, `Ln(2)` 19 (QC07); the others D + 2.
+const EXP_EXTRA: u32 = 4;
+const LN_EXTRA: u32 = 3;
+const LOG_EXTRA: u32 = 5;
+const EXTRA: u32 = 2;
+
+/// The evaluation context: the minimum display precision D of every literal
+/// and operation (16, or `max(16, n)` inside `SetPrecision(…; n)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
-    /// Decimals kept by an inexact operation.
+    /// `text_decimals + 2`. Kept for compatibility; not read.
     pub op_decimals: u32,
-    /// Decimals of the text form and of comparisons of the results.
+    /// The minimum display precision D.
     pub text_decimals: u32,
 }
 
 impl Default for Context {
-    /// 18 stored decimals, text and comparisons at 16.
     fn default() -> Self {
         Context {
             op_decimals: 18,
@@ -31,116 +46,218 @@ impl Default for Context {
 }
 
 impl Context {
-    /// The context of `SetPrecision(expression; n)`: `n` decimals for both,
-    /// with no guard digits, `n` clamped to 16 … 400.
+    /// The context of `SetPrecision(expression; n)`: minimum D `max(16, n)`,
+    /// n above 400 behaving as 400.
     pub fn set_precision(n: i64) -> Self {
         let n = n.clamp(16, 400) as u32;
         Context {
-            op_decimals: n,
+            op_decimals: n + 2,
             text_decimals: n,
         }
     }
+
+    fn min_d(&self) -> u32 {
+        self.text_decimals.max(16)
+    }
 }
 
-/// A calculation number: an exact decimal plus, for an inexact value, the
-/// number of decimals its text form and comparisons use.
+/// A calculation number (§2.2): a decimal value, its display precision D and,
+/// for an inexact number, its stored scale S.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Number {
     value: Decimal,
-    inexact: Option<u32>,
+    d: u32,
+    s: Option<u32>,
 }
 
-fn checked(value: Decimal, inexact: Option<u32>) -> Result<Number, CalcError> {
-    let m = value.magnitude();
-    if !value.is_zero() && !(MIN_MAGNITUDE..=MAX_MAGNITUDE).contains(&m) {
-        return Err(CalcError::OutOfRange);
+fn dec_count(v: &Decimal) -> u32 {
+    let e = v.digits().1;
+    if e < 0 {
+        (-e).min(u32::MAX as i64) as u32
+    } else {
+        0
     }
-    Ok(Number { value, inexact })
+}
+
+fn exact_d(v: &Decimal) -> u32 {
+    dec_count(v).max(16)
+}
+
+/// Parses `±d.ddd…e±n` from Rust's float formatting.
+fn sci_to_decimal(s: &str) -> Decimal {
+    let (mant, e) = s.split_once('e').unwrap_or((s, "0"));
+    let neg = mant.starts_with('-');
+    let digits: String = mant.chars().filter(char::is_ascii_digit).collect();
+    let frac = mant.split_once('.').map_or(0, |(_, f)| f.len() as i64);
+    Decimal::from_digits(neg, &digits, e.parse::<i64>().unwrap_or(0) - frac)
 }
 
 impl Number {
-    /// An exact number.
+    /// An exact number; D is `max(16, its decimals)`. Never fails (no range
+    /// limit applies to numbers as such, §2.1); kept as a `Result` for API
+    /// compatibility.
     pub fn exact(value: Decimal) -> Result<Self, CalcError> {
-        checked(value, None)
+        Ok(Self::exact_value(value))
+    }
+
+    fn exact_value(value: Decimal) -> Self {
+        Number {
+            d: exact_d(&value),
+            value,
+            s: None,
+        }
+    }
+
+    fn inexact(value: Decimal, d: u32, s: u32) -> Self {
+        Number {
+            value,
+            d,
+            s: Some(s),
+        }
     }
 
     pub fn from_i64(v: i64) -> Self {
-        Number {
-            value: Decimal::from_i64(v),
-            inexact: None,
-        }
+        Self::exact_value(Decimal::from_i64(v))
     }
 
     pub fn zero() -> Self {
         Self::from_i64(0)
     }
 
-    /// The stored value (for an inexact value, with its 18 stored decimals).
+    /// The stored value (for an inexact value, with its S decimals).
     pub fn value(&self) -> &Decimal {
         &self.value
     }
 
-    /// `None` for an exact value, else the decimals of its text form.
+    /// `None` for an exact value, else its display precision D.
     pub fn inexact_decimals(&self) -> Option<u32> {
-        self.inexact
+        self.s.map(|_| self.d)
+    }
+
+    /// The display precision D (§2.2).
+    pub fn display_decimals(&self) -> u32 {
+        self.d
+    }
+
+    /// `None` for an exact value, else its stored scale S (§2.2).
+    pub fn stored_scale(&self) -> Option<u32> {
+        self.s
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.s.is_none()
     }
 
     pub fn is_zero(&self) -> bool {
         self.value.is_zero()
     }
 
-    fn joined(&self, o: &Self) -> Option<u32> {
-        self.inexact.max(o.inexact)
+    /// The integer part of the stored value, if it fits in an `i64`.
+    pub fn to_i64(&self) -> Option<i64> {
+        decimal_to_text(&self.value.trunc(0), '.').parse().ok()
     }
 
-    fn inexact_result(&self, o: Option<&Self>, ctx: &Context) -> Option<u32> {
-        Some(ctx.text_decimals)
-            .max(self.inexact)
-            .max(o.and_then(|o| o.inexact))
+    /// The stored value as the nearest double.
+    pub fn to_f64(&self) -> f64 {
+        let (digits, e) = self.value.digits();
+        let sign = if self.value.is_negative() { "-" } else { "" };
+        format!("{sign}{digits}e{e}").parse().unwrap_or(f64::NAN)
     }
 
+    fn d_with(&self, o: &Self) -> u32 {
+        self.d.max(o.d)
+    }
+
+    fn s_max(&self, o: &Self) -> Option<u32> {
+        self.s.max(o.s)
+    }
+
+    /// `+`: exact if both are exact, else the exact sum rounded to D (§2.2).
     pub fn add(&self, o: &Self) -> Result<Self, CalcError> {
-        checked(self.value.add(&o.value), self.joined(o))
+        let sum = self.value.add(&o.value);
+        let d = self.d_with(o);
+        Ok(match self.s_max(o) {
+            None => Number {
+                value: sum,
+                d,
+                s: None,
+            },
+            Some(_) => Self::inexact(sum.round(i64::from(d)), d, d),
+        })
     }
 
     pub fn sub(&self, o: &Self) -> Result<Self, CalcError> {
-        checked(self.value.sub(&o.value), self.joined(o))
+        self.add(&o.neg())
     }
 
+    /// `×`: exact if both are exact, else the exact product rounded to the S
+    /// of the inexact operand (the larger S if both are). 🔸 The spec's table
+    /// says `min(D, S)`; vector PQ22 (`1/3*3*10^20` = 99999999999999999900)
+    /// requires S, and every other vector agrees with both.
     pub fn mul(&self, o: &Self) -> Result<Self, CalcError> {
-        checked(self.value.mul(&o.value), self.joined(o))
+        let p = self.value.mul(&o.value);
+        let d = self.d_with(o);
+        Ok(match self.s_max(o) {
+            None => Number {
+                value: p,
+                d,
+                s: None,
+            },
+            Some(s) => Self::inexact(p.round(i64::from(s)), d, s),
+        })
     }
 
     pub fn neg(&self) -> Self {
         Number {
             value: self.value.neg(),
-            inexact: self.inexact,
+            ..self.clone()
         }
     }
 
     pub fn abs(&self) -> Self {
         Number {
             value: self.value.abs(),
-            inexact: self.inexact,
+            ..self.clone()
         }
     }
 
-    /// `/`: inexact, error 15 for a zero divisor.
+    /// D and S of an inexact operation result: D the larger of the context
+    /// and the operands, S `D + extra`, or more if an operand stored more.
+    fn ds(&self, o: Option<&Self>, ctx: &Context, extra: u32) -> (u32, u32) {
+        let mut d = ctx.min_d().max(self.d);
+        let mut s = self.s.unwrap_or(0);
+        if let Some(o) = o {
+            d = d.max(o.d);
+            s = s.max(o.s.unwrap_or(0));
+        }
+        (d, (d + extra).max(s))
+    }
+
+    /// `/`: inexact, the quotient rounded to S = `D + 2` decimals. 🔸 S is
+    /// raised to an operand's S when larger (QC27: `Exp(100) / 10^43`).
     pub fn div(&self, o: &Self, ctx: &Context) -> Result<Self, CalcError> {
         if o.is_zero() {
             return Err(CalcError::DivisionByZero);
         }
-        let q = self.value.div(&o.value, i64::from(ctx.op_decimals), true);
-        checked(q, self.inexact_result(Some(o), ctx))
+        let (d, s) = self.ds(Some(o), ctx, EXTRA);
+        Ok(Self::inexact(
+            self.value.div(&o.value, i64::from(s), true),
+            d,
+            s,
+        ))
     }
 
     /// `Div(x; y)`: the quotient truncated toward zero (CAL-12 detail; only
-    /// the zero divisor, error 15, is specified here).
+    /// the zero divisor, error 15, is specified here). Inexact if an operand is.
     pub fn div_int(&self, o: &Self) -> Result<Self, CalcError> {
         if o.is_zero() {
             return Err(CalcError::DivisionByZero);
         }
-        checked(self.value.div(&o.value, 0, false), self.joined(o))
+        Ok(Number {
+            value: self.value.div(&o.value, 0, false),
+            d: self.d_with(o),
+            s: self.s_max(o),
+        })
     }
 
     /// `Mod(x; y)` = `x − y·Div(x; y)`; `Mod(x; 0)` = `x`.
@@ -151,122 +268,293 @@ impl Number {
         self.sub(&o.mul(&self.div_int(o)?)?)
     }
 
-    /// `^`. A non-negative integer exponent is exact; any other is inexact.
+    /// `^` (§2.1, §2.2). A non-negative integer power of an exact base is
+    /// exact; a negative integer power, or a power of an inexact base, is
+    /// inexact with S = `D + 2`; a non-integer exponent is decimal-family
+    /// transcendental. A result of 10^405 or more gives error 14.
     pub fn pow(&self, o: &Self, ctx: &Context) -> Result<Self, CalcError> {
         let (x, y) = (&self.value, &o.value);
-        if y.is_zero() {
-            return Ok(Number {
-                value: Decimal::from_i64(1),
-                inexact: self.joined(o),
-            });
+        let (d, s) = self.ds(Some(o), ctx, EXTRA);
+        let inexact = |v: Decimal| Ok(Self::inexact(v, d, s));
+        let too_big = |v: &Decimal| !v.is_zero() && v.magnitude() > POW_MAX_MAGNITUDE;
+        // log10 |x^y|, for the range checks.
+        let est = y.to_f64() * x.log10_approx();
+        if !y.is_integer() {
+            if x.is_negative() {
+                return Err(CalcError::OutOfRange);
+            }
+            if x.is_zero() {
+                return if y.is_negative() {
+                    Err(CalcError::DivisionByZero)
+                } else {
+                    inexact(Decimal::zero())
+                };
+            }
+            if est > (POW_MAX_MAGNITUDE + 1) as f64 {
+                return Err(CalcError::OutOfRange);
+            }
+            if est < -f64::from(s + 3) {
+                return inexact(Decimal::zero());
+            }
+            let w = i64::from(s) + est.max(0.0).ceil() as i64 + y.magnitude().max(1) + 12;
+            let z = y.mul(&decimal::ln(x, w));
+            let r = decimal::exp(&z, i64::from(s)).ok_or(CalcError::OutOfRange)?;
+            if too_big(&r) {
+                return Err(CalcError::OutOfRange);
+            }
+            return inexact(r);
         }
-        let d = i64::from(ctx.op_decimals);
-        let inexact = self.inexact_result(Some(o), ctx);
+        let exact = self.s.is_none() && o.s.is_none() && !y.is_negative();
+        let result = |v: Decimal| {
+            if exact {
+                Ok(Number {
+                    value: v,
+                    d: self.d_with(o),
+                    s: None,
+                })
+            } else {
+                inexact(v.round(i64::from(s)))
+            }
+        };
+        if y.is_zero() {
+            return result(Decimal::from_i64(1));
+        }
         if x.is_zero() {
             return if y.is_negative() {
                 Err(CalcError::DivisionByZero)
             } else {
-                Ok(self.clone())
+                result(Decimal::zero())
             };
         }
-        // log10 of the result, for the range checks.
-        let est = y.to_f64() * x.log10_approx();
-        if y.is_integer() {
-            if x.abs() == Decimal::from_i64(1) {
-                let neg = x.is_negative() && y.is_odd_integer();
-                let value = Decimal::from_i64(if neg { -1 } else { 1 });
-                let inexact = if y.is_negative() {
-                    inexact
-                } else {
-                    self.joined(o)
-                };
-                return Ok(Number { value, inexact });
-            }
-            if est > (MAX_MAGNITUDE + 1) as f64 {
-                return Err(CalcError::OutOfRange);
-            }
-            if !y.is_negative() {
-                if est < (MIN_MAGNITUDE - 2) as f64 {
-                    return Err(CalcError::OutOfRange);
-                }
-                let n = y.to_u64().ok_or(CalcError::OutOfRange)?;
-                // ponytail: exact powers with more than ~10^6 digits are refused
-                // as out of range rather than computed; no vector comes close.
-                if (x.digits().0.len() as u64).saturating_mul(n) > 1_000_000 {
-                    return Err(CalcError::OutOfRange);
-                }
-                return checked(x.powi(n), self.joined(o));
-            }
-            if est < -(d + 3) as f64 {
-                return checked(Decimal::zero(), inexact);
-            }
-            let n = y.neg().to_u64().ok_or(CalcError::OutOfRange)?;
+        if x.abs() == Decimal::from_i64(1) {
+            let neg = x.is_negative() && y.is_odd_integer();
+            return result(Decimal::from_i64(if neg { -1 } else { 1 }));
+        }
+        // ponytail: exact powers with more than ~10^6 digits are refused as out
+        // of range rather than computed; no vector comes close.
+        let power = |n: u64| {
             if (x.digits().0.len() as u64).saturating_mul(n) > 1_000_000 {
                 return Err(CalcError::OutOfRange);
             }
-            let q = Decimal::from_i64(1).div(&x.powi(n), d, true);
-            return checked(q, inexact);
+            Ok(x.powi(n))
+        };
+        if !y.is_negative() {
+            if est > (POW_MAX_MAGNITUDE + 1) as f64 {
+                return Err(CalcError::OutOfRange);
+            }
+            if est < (POW_MIN_MAGNITUDE - 3) as f64 {
+                return result(Decimal::zero());
+            }
+            let p = power(y.to_u64().ok_or(CalcError::OutOfRange)?)?;
+            if too_big(&p) {
+                return Err(CalcError::OutOfRange);
+            }
+            if p.magnitude() < POW_MIN_MAGNITUDE {
+                return result(Decimal::zero());
+            }
+            return result(p);
         }
-        // Non-integer exponent: e^(y · ln x), x > 0.
-        if x.is_negative() {
-            // ponytail: undefined in the reals; reported as "?" (error 0), unobserved.
-            return Err(CalcError::Undefined);
+        // Negative exponent: 1 / x^|y|. A huge power gives 0; an underflowed
+        // one is a division by zero (§2.1).
+        if est < -f64::from(s + 1) {
+            return inexact(Decimal::zero());
         }
-        if est > (MAX_MAGNITUDE + 1) as f64 {
-            return Err(CalcError::OutOfRange);
+        if est > -(POW_MIN_MAGNITUDE - 3) as f64 {
+            return Err(CalcError::DivisionByZero);
         }
-        if est < -(d + 3) as f64 {
-            return checked(Decimal::zero(), inexact);
+        let p = power(y.neg().to_u64().ok_or(CalcError::OutOfRange)?)?;
+        if p.magnitude() < POW_MIN_MAGNITUDE {
+            return Err(CalcError::DivisionByZero);
         }
-        let y_digits = y.magnitude().max(1);
-        let w = d + est.max(0.0).ceil() as i64 + y_digits + 12;
-        let z = y.mul(&decimal::ln(x, w));
-        let r = decimal::exp(&z, d).ok_or(CalcError::OutOfRange)?;
-        checked(r, inexact)
+        inexact(Decimal::from_i64(1).div(&p, i64::from(s), true))
     }
 
-    /// `Sqrt`: inexact. A negative argument gives "?" (error 0), unobserved.
+    /// `Sqrt` (decimal family, S = D + 2). Negative: error 14.
     pub fn sqrt(&self, ctx: &Context) -> Result<Self, CalcError> {
+        if self.value.is_negative() {
+            return Err(CalcError::OutOfRange);
+        }
+        let (d, s) = self.ds(None, ctx, EXTRA);
+        Ok(Self::inexact(
+            decimal::sqrt(&self.value, i64::from(s)),
+            d,
+            s,
+        ))
+    }
+
+    /// `Exp` (decimal family, S = D + 4). Error 14 at or above 10^1000.
+    pub fn exp(&self, ctx: &Context) -> Result<Self, CalcError> {
+        let (d, s) = self.ds(None, ctx, EXP_EXTRA);
+        let r = decimal::exp(&self.value, i64::from(s)).ok_or(CalcError::OutOfRange)?;
+        Ok(Self::inexact(r, d, s))
+    }
+
+    /// `Ln` (decimal family, S = D + 3). Zero or negative: error 14.
+    pub fn ln(&self, ctx: &Context) -> Result<Self, CalcError> {
+        if self.value.is_negative() || self.value.is_zero() {
+            return Err(CalcError::OutOfRange);
+        }
+        let (d, s) = self.ds(None, ctx, LN_EXTRA);
+        Ok(Self::inexact(decimal::ln(&self.value, i64::from(s)), d, s))
+    }
+
+    /// `Log` (base 10; decimal family, S = D + 5). Zero or negative: error 14.
+    pub fn log10(&self, ctx: &Context) -> Result<Self, CalcError> {
+        if self.value.is_negative() || self.value.is_zero() {
+            return Err(CalcError::OutOfRange);
+        }
+        let (d, s) = self.ds(None, ctx, LOG_EXTRA);
+        let w = i64::from(s) + 12;
+        let ln10 = decimal::ln(&Decimal::from_i64(10), w + 4);
+        let r = decimal::ln(&self.value, w).div(&ln10, i64::from(s), true);
+        Ok(Self::inexact(r, d, s))
+    }
+
+    /// `Pi` (decimal family, S = D + 2).
+    pub fn pi(ctx: &Context) -> Self {
+        let d = ctx.min_d();
+        Self::inexact(decimal::pi(i64::from(d + EXTRA)), d, d + EXTRA)
+    }
+
+    /// The binary double family (§2.2): the double result, written with 20
+    /// significant digits, then cut to S = D + 2 decimals. A NaN result is
+    /// `nan_error`; an infinite one error 14.
+    fn double(
+        &self,
+        ctx: &Context,
+        f: fn(f64) -> f64,
+        nan_error: CalcError,
+    ) -> Result<Self, CalcError> {
+        let r = f(self.to_f64());
+        if r.is_nan() {
+            return Err(nan_error);
+        }
+        if r.is_infinite() {
+            return Err(CalcError::OutOfRange);
+        }
+        let (d, s) = self.ds(None, ctx, EXTRA);
+        let v = sci_to_decimal(&format!("{r:.19e}")).trunc(i64::from(s));
+        Ok(Self::inexact(v, d, s))
+    }
+
+    pub fn sin(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::sin, CalcError::OutOfRange)
+    }
+
+    pub fn cos(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::cos, CalcError::OutOfRange)
+    }
+
+    pub fn tan(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::tan, CalcError::OutOfRange)
+    }
+
+    /// Outside −1 … 1: error 1218 (`Asin(2)`, §2.2).
+    pub fn asin(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::asin, CalcError::Code(1218))
+    }
+
+    /// Outside −1 … 1: error 1218, as `Asin`.
+    pub fn acos(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::acos, CalcError::Code(1218))
+    }
+
+    pub fn atan(&self, ctx: &Context) -> Result<Self, CalcError> {
+        self.double(ctx, f64::atan, CalcError::OutOfRange)
+    }
+
+    fn with_value(&self, value: Decimal) -> Self {
+        let d = if self.s.is_none() {
+            self.d.max(exact_d(&value))
+        } else {
+            self.d
+        };
+        Number {
+            value,
+            d,
+            s: self.s,
+        }
+    }
+
+    /// `Round(x; places)`, half away from zero, on the stored value; an
+    /// inexact value stays inexact (§2.2). Negative places round to tens etc.
+    pub fn round(&self, places: i64) -> Self {
+        self.with_value(self.value.round(places))
+    }
+
+    /// `Truncate(x; places)`, toward zero, on the stored value.
+    pub fn truncate(&self, places: i64) -> Self {
+        self.with_value(self.value.trunc(places))
+    }
+
+    /// `Floor`: the largest integer not above the stored value.
+    pub fn floor(&self) -> Self {
+        let t = self.value.trunc(0);
+        let v = if self.value.is_negative() && t != self.value {
+            t.sub(&Decimal::from_i64(1))
+        } else {
+            t
+        };
+        self.with_value(v)
+    }
+
+    /// `Ceiling`: the smallest integer not below the stored value.
+    pub fn ceiling(&self) -> Self {
+        self.neg().floor().neg()
+    }
+
+    /// `Factorial(n)` of the integer part of the stored value: exact. A
+    /// negative argument is `?`; a result of 10^405 or more error 14.
+    pub fn factorial(&self) -> Result<Self, CalcError> {
         if self.value.is_negative() {
             return Err(CalcError::Undefined);
         }
-        let r = decimal::sqrt(&self.value, i64::from(ctx.op_decimals));
-        checked(r, self.inexact_result(None, ctx))
-    }
-
-    /// `Exp`: inexact.
-    pub fn exp(&self, ctx: &Context) -> Result<Self, CalcError> {
-        let r =
-            decimal::exp(&self.value, i64::from(ctx.op_decimals)).ok_or(CalcError::OutOfRange)?;
-        checked(r, self.inexact_result(None, ctx))
-    }
-
-    /// `Pi`: inexact.
-    pub fn pi(ctx: &Context) -> Self {
-        Number {
-            value: decimal::pi(i64::from(ctx.op_decimals)),
-            inexact: Some(ctx.text_decimals),
+        let n = self
+            .to_i64()
+            .filter(|n| *n <= 1000)
+            .ok_or(CalcError::OutOfRange)?;
+        let mut acc = Decimal::from_i64(1);
+        for k in 2..=n {
+            acc = acc.mul(&Decimal::from_i64(k));
+            if acc.magnitude() > FACT_MAX_MAGNITUDE {
+                return Err(CalcError::OutOfRange);
+            }
         }
+        Ok(Self::exact_value(acc))
     }
 
-    /// The value as shown and compared: inexact values rounded to their decimals.
+    /// The result of `SetPrecision(expr; n)` (§2.2): rounded to `max(16, n)`
+    /// decimals (n above 400 as 400), inexact with D = S = that number.
+    /// Evaluate `expr` with [`Context::set_precision`] first.
+    pub fn set_precision(&self, n: i64) -> Self {
+        let p = n.clamp(16, 400) as u32;
+        Self::inexact(self.value.round(i64::from(p)), p, p)
+    }
+
+    /// The value as shown: an inexact value rounded to D (§2.3 step 1).
     pub fn visible(&self) -> Decimal {
-        match self.inexact {
-            Some(p) => self.value.round(i64::from(p)),
+        match self.s {
+            Some(_) => self.value.round(i64::from(self.d)),
             None => self.value.clone(),
         }
     }
 
-    /// Numeric comparison (§2.9). If either side is inexact, both are rounded
-    /// to the larger text precision first (§2.2, 🔸).
+    /// Numeric comparison (§2.2, §2.9). Exact against exact: exactly. An
+    /// inexact `a` against an exact `b`: `a` rounded to
+    /// `min(max(16, decimals of b), S of a)`. 🔸 Two inexact values (not
+    /// probed): both rounded to `min(larger D, smaller S)`.
     pub fn compare(&self, o: &Self) -> Ordering {
-        match self.joined(o) {
-            Some(p) => self
-                .value
-                .round(i64::from(p))
-                .cmp(&o.value.round(i64::from(p))),
-            None => self.value.cmp(&o.value),
-        }
+        let k = match (self.s, o.s) {
+            (None, None) => return self.value.cmp(&o.value),
+            (Some(s), None) => s.min(o.d.max(exact_d(&o.value))),
+            (None, Some(s)) => s.min(self.d.max(exact_d(&self.value))),
+            (Some(a), Some(b)) => a.min(b).min(self.d_with(o)),
+        };
+        let r = |n: &Self| match n.s {
+            Some(_) => n.value.round(i64::from(k)),
+            None => n.value.clone(),
+        };
+        r(self).cmp(&r(o))
     }
 
     /// Number → text (§2.3).
@@ -322,22 +610,31 @@ fn digit_value(c: char) -> Option<u8> {
     }
 }
 
-/// Text → number (§2.4). `Ok(None)` is empty (no digit at all); an
-/// out-of-range value is `Err(CalcError::Undefined)` ("?" with error 0).
+/// Text → number (§2.4). `Ok(None)` is empty (no digit at all); a value out
+/// of the text range is `Err(CalcError::Undefined)` ("?" with error 0). The
+/// result is exact, with D = `max(16, decimals written)`.
 pub fn text_to_number(text: &str, locale: &Locale) -> Result<Option<Number>, CalcError> {
-    let value = match scientific(text.trim()) {
-        Some(v) => Some(v),
+    let parsed = match scientific(text.trim(), locale.decimal) {
+        Some(v) => Some((v, 0)),
         None => scan(text, locale.decimal),
     };
-    match value {
-        None => Ok(None),
-        Some(v) => Number::exact(v).map(Some).map_err(|_| CalcError::Undefined),
+    let Some((v, written)) = parsed else {
+        return Ok(None);
+    };
+    if !v.is_zero() && !(TEXT_MIN_MAGNITUDE..TEXT_MAX_MAGNITUDE + 1).contains(&v.magnitude()) {
+        return Err(CalcError::Undefined);
     }
+    let d = exact_d(&v).max(written);
+    Ok(Some(Number {
+        value: v,
+        d,
+        s: None,
+    }))
 }
 
-/// §2.4 rule 1. Both `.` and `,` are accepted as the mantissa's decimal point
-/// in either locale (vectors TS03 and TS12 in en-US, and §4).
-fn scientific(t: &str) -> Option<Decimal> {
+/// §2.4 rule 1: `[sign] mantissa (e|E) [sign] digits`, the mantissa being
+/// digits, digits DEC digits, DEC digits, or DEC alone (= 0).
+fn scientific(t: &str, dec: char) -> Option<Decimal> {
     let b = t.as_bytes();
     let mut i = 0;
     let sign = |i: &mut usize| match b.get(*i) {
@@ -361,11 +658,16 @@ fn scientific(t: &str) -> Option<Decimal> {
     let neg = sign(&mut i);
     let int = digits(&mut i);
     let mut frac = "";
-    if matches!(b.get(i), Some(b'.' | b',')) {
+    if dec.is_ascii() && b.get(i) == Some(&(dec as u8)) {
         i += 1;
         frac = digits(&mut i);
+        if frac.is_empty() && !int.is_empty() {
+            return None; // `5.e1`: not a mantissa form (🔸)
+        }
+    } else if int.is_empty() {
+        return None;
     }
-    if (int.is_empty() && frac.is_empty()) || !matches!(b.get(i), Some(b'e' | b'E')) {
+    if !matches!(b.get(i), Some(b'e' | b'E')) {
         return None;
     }
     i += 1;
@@ -375,57 +677,52 @@ fn scientific(t: &str) -> Option<Decimal> {
         return None;
     }
     // Saturate huge exponents: they are out of range anyway.
-    let mut e: i64 =
-        ed.trim_start_matches('0')
-            .parse()
-            .unwrap_or(if ed.trim_start_matches('0').is_empty() {
-                0
-            } else {
-                1 << 40
-            });
+    let ed = ed.trim_start_matches('0');
+    let mut e: i64 = if ed.is_empty() {
+        0
+    } else {
+        ed.parse().unwrap_or(1 << 40)
+    };
     if eneg {
         e = -e;
     }
     Some(Decimal::from_digits(
         neg,
-        &format!("{int}{frac}"),
+        &format!("0{int}{frac}"),
         e - frac.len() as i64,
     ))
 }
 
-/// §2.4 rule 2: the character scan.
-fn scan(t: &str, dec: char) -> Option<Decimal> {
+/// §2.4 rule 2: the character scan. Returns the value and the number of
+/// decimals written.
+fn scan(t: &str, dec: char) -> Option<(Decimal, u32)> {
     let mut digits = String::new();
-    let mut frac_len: i64 = 0;
+    let mut frac_len: u32 = 0;
     let mut seen_dec = false;
     let mut sign: Option<bool> = None; // first + or - before the first digit
-    let mut open_before = false;
-    let mut last_digit = None;
-    let mut last_close = None;
-    for (idx, c) in t.chars().enumerate() {
+    let mut open = false; // a `(` before the first digit
+    let mut closed = false; // a `)` after that `(`
+    for c in t.chars() {
         if let Some(d) = digit_value(c) {
             digits.push(char::from(b'0' + d));
             if seen_dec {
                 frac_len += 1;
             }
-            last_digit = Some(idx);
         } else if c == dec {
             seen_dec = true;
         } else if digits.is_empty() && (c == '+' || c == '-') {
             sign.get_or_insert(c == '-');
         } else if digits.is_empty() && c == '(' {
-            open_before = true;
-        } else if c == ')' {
-            last_close = Some(idx);
+            open = true;
+        } else if c == ')' && open {
+            closed = true;
         }
     }
-    last_digit?;
-    let parens = open_before && last_close > last_digit;
-    Some(Decimal::from_digits(
-        sign == Some(true) || parens,
-        &digits,
-        -frac_len,
-    ))
+    if digits.is_empty() {
+        return None;
+    }
+    let v = Decimal::from_digits(sign == Some(true) || closed, &digits, -i64::from(frac_len));
+    Some((v, frac_len))
 }
 
 #[cfg(test)]
@@ -443,5 +740,27 @@ mod tests {
         assert_eq!(t("0.000000001"), Ok(Some(".000000001".into())));
         assert_eq!(t("-1e-10"), Ok(Some("-1.0E-10".into())));
         assert_eq!(t("1e999999"), Err(CalcError::Undefined));
+        assert_eq!(t(".e3"), Ok(Some("0".into())));
+        assert_eq!(t("(1)2"), Ok(Some("-12".into())));
+    }
+
+    #[test]
+    fn added_functions() {
+        let ctx = Context::default();
+        let en = Locale::EN_US;
+        let n = |v: i64| Number::from_i64(v);
+        let third = n(1).div(&n(3), &ctx).unwrap();
+        assert_eq!(third.round(20).to_text(&en), ".3333333333333333");
+        assert_eq!(third.truncate(2).to_text(&en), ".33");
+        assert_eq!(third.neg().floor().to_text(&en), "-1");
+        assert_eq!(third.ceiling().to_text(&en), "1");
+        assert_eq!(n(-3).ceiling().to_text(&en), "-3");
+        assert_eq!(n(10).factorial().unwrap().to_text(&en), "3628800");
+        assert_eq!(n(300).factorial(), Err(CalcError::OutOfRange));
+        assert_eq!(n(1).atan(&ctx).unwrap().to_text(&en), ".7853981633974483");
+        assert_eq!(n(2).acos(&ctx), Err(CalcError::Code(1218)));
+        assert_eq!(n(0).ln(&ctx), Err(CalcError::OutOfRange));
+        assert_eq!(n(1000).log10(&ctx).unwrap().to_text(&en), "3");
+        assert_eq!(n(-5).to_i64(), Some(-5));
     }
 }

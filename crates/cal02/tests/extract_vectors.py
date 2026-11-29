@@ -1,9 +1,16 @@
 """Transcribe the CAL-02 section 3 test vectors into vectors.tsv.
 
 Usage: py -3 -I extract_vectors.py <path to CAL-02.md> <output vectors.tsv>
-Columns: section, id, expression (fr-FR form), fr-FR text, en-US text.
+Columns: section, id, expression (fr-FR form), fr-FR text, en-US text,
+en-US expression (empty: the fr-FR form with `,` -> `.` outside quotes).
+
+Table shapes (spec v1.2):
+- ID | Expression | fr-FR | en-US | en-US expression | Source  (3.1-3.8)
+- ID | Expression | fr-FR | en-US | Source                     (3.9, 3.10)
+  In 3.10 the en-US run swaps the separator inside quotes too (QA17).
+- ID | Expression | Result | Source  (3.10 range probes: PW in en-US, the
+  others in fr-FR)
 """
-import re
 import sys
 
 src, out = sys.argv[1], sys.argv[2]
@@ -16,24 +23,36 @@ for line in open(src, encoding="utf-8"):
         in_vectors = True
     elif line.startswith("## ") and in_vectors:
         break
-    m = re.match(r"### (3\.\d+) ", line)
-    if m:
-        section = m.group(1)
+    if line.startswith("### 3."):
+        section = line.split()[1]
         continue
     if not in_vectors or section is None or not line.startswith("| "):
         continue
-    cells = [c.strip() for c in line.strip("|").split(" | ")]
-    if len(cells) != 5 or cells[0] in ("ID",) or set(cells[0]) <= set("-"):
+    cells = [c.strip() for c in line.strip().strip("|").split("|")]
+    if cells[0] == "ID" or set(cells[0]) <= set("-"):
         continue
-    vid, expr, fr, en, _source = cells
-    assert expr.startswith("`") and expr.endswith("`"), line
-    expr = expr[1:-1]
-    for cell in (expr, fr, en):
+    if len(cells) == 6:
+        vid, expr, fr, en, en_expr, _source = cells
+    elif len(cells) == 5:
+        vid, expr, fr, en, _source = cells
+        en_expr = expr.replace(",", ".") if section == "3.10" else ""
+    elif len(cells) == 4:
+        vid, expr, result, _source = cells
+        if vid.startswith("PW"):
+            fr, en, en_expr = "not run", result, expr
+        else:
+            fr, en, en_expr = result, "not run", ""
+    else:
+        raise AssertionError(line)
+    for e in (expr, en_expr):
+        assert e == "" or (e.startswith("`") and e.endswith("`")), line
+    expr, en_expr = expr[1:-1], en_expr[1:-1]
+    for cell in (expr, fr, en, en_expr):
         assert "\t" not in cell
-    rows.append((section, vid, expr, fr, en))
+    rows.append((section, vid, expr, fr, en, en_expr))
 
 with open(out, "w", encoding="utf-8", newline="\n") as f:
-    f.write("section\tid\texpr_fr\tfr_FR\ten_US\n")
+    f.write("section\tid\texpr_fr\tfr_FR\ten_US\texpr_en\n")
     for r in rows:
         f.write("\t".join(r) + "\n")
 print(len(rows), "vectors")

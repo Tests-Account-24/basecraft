@@ -4,12 +4,17 @@
 //!
 //! Method (§3, CAL-15 §3): the expected cell is `GetAsText(Evaluate(E))`,
 //! or `error n` when `EvaluationError` is n ≠ 0, `?` for error 0. The en-US
-//! form of an expression swaps `,` for `.` in numeric literals, i.e. outside
-//! quotes.
+//! form of an expression is its own column when given, else the fr-FR form
+//! with `,` swapped for `.` in numeric literals, i.e. outside quotes.
+//!
+//! Decimal-family transcendental results (§2.2: `Exp`, `Ln`, `Log`, `Sqrt`,
+//! non-integer `^`, `Pi`) are compared to 28 significant digits when the
+//! expected text has more; shortened range results (`… (n digits)`) by their
+//! prefix and digit count.
 
 use cal02::{
-    ArithOp, CalcError, Context, Locale, Number, Value, arithmetic, compare, concat, negate,
-    standin, text_to_number,
+    ArithOp, CalcError, Context, Decimal, Locale, Number, Value, arithmetic, compare, concat,
+    negate, standin, text_to_number,
 };
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -347,7 +352,24 @@ fn call(name: &str, args: &[Expr], ctx: &Context, loc: &Locale) -> Result<Value,
         "getastimestamp" => standin::get_as_timestamp(&arg(0)?, loc),
         "sqrt" => unary_num(&|n| n.sqrt(ctx)),
         "exp" => unary_num(&|n| n.exp(ctx)),
+        "ln" => unary_num(&|n| n.ln(ctx)),
+        "log" => unary_num(&|n| n.log10(ctx)),
+        "sin" => unary_num(&|n| n.sin(ctx)),
+        "cos" => unary_num(&|n| n.cos(ctx)),
+        "asin" => unary_num(&|n| n.asin(ctx)),
+        "atan" => unary_num(&|n| n.atan(ctx)),
         "abs" => unary_num(&|n| Ok(n.abs())),
+        "round" | "truncate" => {
+            arity(2)?;
+            let places = num0(1)?.to_i64().unwrap_or(0);
+            Ok(Value::Number(num(0)?.map(|n| {
+                if name == "round" {
+                    n.round(places)
+                } else {
+                    n.truncate(places)
+                }
+            })))
+        }
         "div" => {
             arity(2)?;
             Ok(Value::number(num0(0)?.div_int(&num0(1)?)?))
@@ -358,11 +380,16 @@ fn call(name: &str, args: &[Expr], ctx: &Context, loc: &Locale) -> Result<Value,
         }
         "setprecision" => {
             arity(2)?;
-            let n = num0(1)?.value().trunc(0);
-            let n = cal02::decimal_to_text(&n, '.')
-                .parse::<i64>()
-                .unwrap_or(400);
-            eval(&args[0], &Context::set_precision(n), loc)
+            let n = num0(1)?.to_i64().unwrap_or(400);
+            Ok(match eval(&args[0], &Context::set_precision(n), loc)? {
+                Value::Number(Some(v)) => Value::number(v.set_precision(n)),
+                v => v,
+            })
+        }
+        "evaluationerror" => {
+            arity(1)?;
+            let code = arg(0).err().map_or(0, CalcError::code);
+            Ok(Value::number(Number::from_i64(i64::from(code))))
         }
         "isempty" => {
             arity(1)?;
@@ -431,49 +458,95 @@ fn en_us_form(fr: &str) -> String {
         .collect()
 }
 
-/// Cells skipped, with the reason.
-const SKIPS: &[(&str, &str, &str)] = &[
-    (
-        "TS24",
-        "en-US",
-        "contradicts §2.4 and TN04 (\"1,5\" → 15 in en-US): by §2.4 \"0,10\" gives 10; the cell looks run with \"0.10\"",
-    ),
-    (
-        "TS25",
-        "en-US",
-        "contradicts §2.4 and TN04: by §2.4 \"1,50000\" gives 150000 in en-US; the cell looks run with \"1.50000\"",
-    ),
-];
+fn decimal_family(expr: &str) -> bool {
+    let e = expr.to_ascii_lowercase().replace(' ', "");
+    ["exp", "ln(", "log", "sqrt", "pi", "^0", "^(1/"]
+        .iter()
+        .any(|f| e.contains(f))
+}
+
+/// The significant digits of a number's text (mantissa only).
+fn sig_digits(t: &str) -> String {
+    let m = t.split(['E', 'e']).next().unwrap_or("");
+    let d: String = m.chars().filter(char::is_ascii_digit).collect();
+    d.trim_start_matches('0').to_string()
+}
+
+fn parse_number(t: &str, loc: &Locale) -> Option<Decimal> {
+    Some(text_to_number(t, loc).ok()??.value().clone())
+}
+
+/// `got` within one unit of the 28th significant digit of `expected`.
+fn close_28(expected: &str, got: &str, loc: &Locale) -> bool {
+    let (Some(a), Some(b)) = (parse_number(expected, loc), parse_number(got, loc)) else {
+        return false;
+    };
+    let (digits, e) = a.digits();
+    let unit = digits.len() as i64 + e - 28;
+    let Some(bound) = parse_number(&format!("1e{unit}"), loc) else {
+        return false;
+    };
+    a.sub(&b).abs() <= bound
+}
+
+fn matches(expr: &str, expected: &str, got: &str, loc: &Locale) -> bool {
+    if expected == got {
+        return true;
+    }
+    let dec = decimal_family(expr);
+    if let Some((prefix, rest)) = expected.split_once('…') {
+        let (p, g) = (sig_digits(prefix), sig_digits(got));
+        if dec {
+            return g.len() >= 28 && p[..28] == g[..28];
+        }
+        let n: usize = rest
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(" digits)")
+            .parse()
+            .unwrap_or(0);
+        let all = got.chars().filter(char::is_ascii_digit).count();
+        return g.starts_with(&p) && all == n;
+    }
+    dec && sig_digits(expected).len() > 28 && close_28(expected, got, loc)
+}
 
 #[test]
 fn spec_vectors() {
     let tsv = include_str!("vectors.tsv");
-    let mut summary: BTreeMap<String, [usize; 4]> = BTreeMap::new(); // pass, fail, skipped, not run
+    let mut summary: BTreeMap<String, [usize; 4]> = BTreeMap::new(); // pass, fail, of which by 28 digits or prefix, not run
     let mut failures = Vec::new();
     for line in tsv.lines().skip(1) {
         let cols: Vec<&str> = line.split('\t').collect();
-        let [section, id, expr, fr, en] = cols[..] else {
+        let [section, id, expr, fr, en, en_expr] = cols[..] else {
             failures.push(format!("malformed line: {line}"));
             continue;
         };
         let counts = summary.entry(section.to_string()).or_default();
         for (loc, expr, expected) in [
             (Locale::FR_FR, expr.to_string(), fr),
-            (Locale::EN_US, en_us_form(expr), en),
+            (
+                Locale::EN_US,
+                if en_expr.is_empty() {
+                    en_us_form(expr)
+                } else {
+                    en_expr.to_string()
+                },
+                en,
+            ),
         ] {
             let l = if loc.month_first { "en-US" } else { "fr-FR" };
             if expected == "not run" {
                 counts[3] += 1;
                 continue;
             }
-            if let Some((_, _, why)) = SKIPS.iter().find(|(v, sl, _)| *v == id && *sl == l) {
-                counts[2] += 1;
-                println!("SKIP {id} [{l}] {expr}: {why} (got {:?})", run(&expr, &loc));
-                continue;
-            }
             let expected = if expected == "(empty)" { "" } else { expected };
             let got = run(&expr, &loc);
-            if got == expected {
+            if matches(&expr, expected, &got, &loc) {
+                if got != expected {
+                    counts[2] += 1;
+                    println!("APPROX {id} [{l}] {expr}: expected {expected:?}, got {got:?}");
+                }
                 counts[0] += 1;
             } else {
                 counts[1] += 1;
@@ -483,7 +556,7 @@ fn spec_vectors() {
             }
         }
     }
-    println!("section  pass  fail  skip  not-run");
+    println!("section  pass  fail  approx  not-run");
     let mut total = [0; 4];
     for (s, c) in &summary {
         println!("§{s:<7} {:>4}  {:>4}  {:>4}  {:>7}", c[0], c[1], c[2], c[3]);
