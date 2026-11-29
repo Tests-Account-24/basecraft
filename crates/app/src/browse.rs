@@ -51,6 +51,7 @@ pub fn t(key: &'static str) -> &'static str {
         "View as Table" => "Afficher sous forme de tableau",
         "Zoom In" => "Zoom avant",
         "Zoom Out" => "Zoom arrière",
+        "Fit Width" => "Ajuster à la largeur",
         "Status Toolbar" => "Barre d'outils d'état",
         k => tr(k),
     }
@@ -211,6 +212,7 @@ impl App {
             .clicked()
         {
             self.win.zoom = zoom_step(self.win.zoom, true);
+            self.fit_width = false;
             ui.close();
         }
         if ui
@@ -218,6 +220,15 @@ impl App {
             .clicked()
         {
             self.win.zoom = zoom_step(self.win.zoom, false);
+            self.fit_width = false;
+            ui.close();
+        }
+        if self.phone
+            && ui
+                .add(egui::Button::selectable(self.fit_width, t("Fit Width")))
+                .clicked()
+        {
+            self.fit_width = !self.fit_width;
             ui.close();
         }
     }
@@ -268,9 +279,12 @@ impl App {
         // Zoom (Set Zoom Level, View › Zoom).
         // ponytail: the whole UI zooms, menus included; zooming only the
         // layout needs a scaled painter in the drawing code.
-        if self.m5.zoom != self.win.zoom {
-            self.m5.zoom = self.win.zoom;
-            ctx.set_zoom_factor(self.win.zoom.clamp(25, 400) as f32 / 100.0);
+        // Phone mode scales the layout alone (`phone.rs`).
+        self.phone_frame(ctx);
+        let zoom = if self.phone { 100 } else { self.win.zoom };
+        if self.m5.zoom != zoom {
+            self.m5.zoom = zoom;
+            ctx.set_zoom_factor(zoom.clamp(25, 400) as f32 / 100.0);
         }
         self.sort_ui(ctx);
         self.goto_ui(ctx);

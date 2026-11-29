@@ -34,6 +34,7 @@ mod look;
 #[cfg(test)]
 mod m4_tests;
 mod objects;
+mod phone;
 mod prefs;
 mod preview;
 mod records;
@@ -230,6 +231,10 @@ struct App {
     seen: script::HostInfo,
     /// Content size of each window last frame (OnLayoutSizeChange).
     sizes: BTreeMap<String, egui::Vec2>,
+    /// Phone mode (`phone.rs`): narrow or touch-first web page.
+    phone: bool,
+    /// View › Fit Width: the zoom follows the screen width (phone mode).
+    fit_width: bool,
 }
 
 /// The bytes File › Save writes for `d`: records, globals and containers
@@ -1270,7 +1275,9 @@ impl App {
 
     /// View › Layout Mode: edits a copy of the current layout.
     fn enter_layout(&mut self) {
-        if self.mode() == Mode::Layout
+        // Phone mode: no Layout mode (no room for the inspector).
+        if self.phone
+            || self.mode() == Mode::Layout
             || self.remote_refuses(tr("Layout Mode"))
             || !self.commit()
             || !self.mode_exit()
@@ -1320,292 +1327,308 @@ impl App {
         }
     }
 
+    /// The menu bar; in phone mode one ☰ button with the menus inside.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(tr("File"), |ui| {
-                if ui
-                    .add(egui::Button::new(tr("Open…")).shortcut_text("Ctrl+O"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.open_dialog(&ui.ctx().clone());
+            if self.phone {
+                // ☰, drawn: egui's web fonts lack U+2630.
+                let r = ui.menu_button("     ", |ui| self.menus(ui)).response;
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
+                let stroke = ui.style().interact(&r).fg_stroke;
+                let c = r.rect.center();
+                for dy in [-5.0, 0.0, 5.0] {
+                    ui.painter().hline(c.x - 8.0..=c.x + 8.0, c.y + dy, stroke);
                 }
-                self.recent_menu(ui);
-                let lc =
-                    egui::Button::new(launch::t("Launch Center")).shortcut_text("Ctrl+Shift+O");
-                if ui.add(lc).clicked() {
-                    ui.close();
-                    self.launch.open = self.doc.is_some();
-                }
-                self.remote_menu(ui);
-                // FileMaker saves by itself and has no Save (Ctrl+S sorts).
-                if ui
-                    .add_enabled(self.doc.is_some(), egui::Button::new(tr("Save")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.save(&ui.ctx().clone(), false);
-                }
-                if ui.button(tr("Save a Copy As…")).clicked() {
-                    ui.close();
-                    self.save(&ui.ctx().clone(), true);
-                }
-                // FileMaker's Developer Utilities "Remove encryption": a
-                // decrypted copy; the open file stays encrypted.
-                if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted())
-                    && ui
-                        .button(security_ui::t("Save a Copy Without Encryption…"))
-                        .clicked()
-                {
-                    ui.close();
-                    self.save_copy_encrypted(&ui.ctx().clone(), None, true, None);
-                }
-                // FileMaker's Developer Utilities "Enable Database
-                // Encryption": an encrypted copy (security_ui.rs).
-                if ui
-                    .add_enabled(
-                        self.doc.as_ref().is_some_and(|d| d.db.full_access()),
-                        egui::Button::new(security_ui::t("Save an Encrypted Copy…")),
-                    )
-                    .clicked()
-                {
-                    ui.close();
-                    self.open_encrypt_copy();
-                }
-                let can = self.doc.as_ref().is_some_and(|d| d.db.can_print())
-                    && matches!(self.mode(), Mode::Browse | Mode::Preview);
-                if ui
-                    .add_enabled(can, egui::Button::new(tr("Print…")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.print(&ui.ctx().clone(), true);
-                }
-                ui.separator();
-                self.file_menu_items(ui);
-                ui.menu_button(security_ui::t("Manage"), |ui| {
-                    let on = self.doc.as_ref().is_some_and(|d| d.db.full_access());
-                    if ui
-                        .add_enabled(on, egui::Button::new(security_ui::t("Security…")))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.open_security();
-                    }
-                    if ui
-                        .add_enabled(
-                            on,
-                            egui::Button::new(custom_functions::t("Custom Functions…")),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.open_custom_functions(ui.ctx());
-                    }
-                });
-                ui.separator();
-                let close = egui::Button::new(tr("Close")).shortcut_text("Ctrl+W");
-                if ui.add_enabled(self.doc.is_some(), close).clicked() {
-                    ui.close();
-                    self.close_window();
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new(tr("Exit")).shortcut_text("Ctrl+Q"))
-                        .clicked()
-                    {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
-            });
-            ui.menu_button(tr("Edit"), |ui| {
-                let Some(ds) = self.designer.as_mut() else {
-                    self.edit_menu(ui);
-                    return;
-                };
-                let undo = egui::Button::new(tr("Undo")).shortcut_text("Ctrl+Z");
-                if ui.add_enabled(ds.can_undo(), undo).clicked() {
-                    ds.undo();
-                    ui.close();
-                }
-                let redo = egui::Button::new(tr("Redo")).shortcut_text("Ctrl+Y");
-                if ui.add_enabled(ds.can_redo(), redo).clicked() {
-                    ds.redo();
-                    ui.close();
-                }
-                ui.separator();
-                let any = ds.has_selection();
-                if ui
-                    .add_enabled(any, egui::Button::new(tr("Cut")).shortcut_text("Ctrl+X"))
-                    .clicked()
-                {
-                    ds.copy();
-                    ds.delete_selection();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(any, egui::Button::new(tr("Copy")).shortcut_text("Ctrl+C"))
-                    .clicked()
-                {
-                    ds.copy();
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new(tr("Paste")).shortcut_text("Ctrl+V"))
-                    .clicked()
-                {
-                    ds.paste();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        any,
-                        egui::Button::new(tr("Duplicate")).shortcut_text("Ctrl+D"),
-                    )
-                    .clicked()
-                {
-                    ds.duplicate();
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new(tr("Delete")).shortcut_text("Del"))
-                    .clicked()
-                {
-                    ds.delete_selection();
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new(tr("Select All")).shortcut_text("Ctrl+A"))
-                    .clicked()
-                {
-                    ds.select_all();
-                    ui.close();
-                }
-            });
-            ui.menu_button(tr("View"), |ui| {
-                let on = self.doc.is_some();
-                let browse = egui::Button::new(tr("Browse Mode")).shortcut_text("Ctrl+B");
-                if ui.add_enabled(on, browse).clicked() {
-                    self.browse_mode();
-                    ui.close();
-                }
-                let find = egui::Button::new(tr("Find Mode")).shortcut_text("Ctrl+F");
-                if ui
-                    .add_enabled(on && self.mode() != Mode::Layout, find)
-                    .clicked()
-                {
-                    if self.mode() != Mode::Find {
-                        self.enter_find();
-                    }
-                    ui.close();
-                }
-                let layout = egui::Button::new(tr("Layout Mode")).shortcut_text("Ctrl+L");
-                if ui.add_enabled(on, layout).clicked() {
-                    self.enter_layout();
-                    ui.close();
-                }
-                let preview = egui::Button::new(tr("Preview Mode")).shortcut_text("Ctrl+U");
-                if ui
-                    .add_enabled(on && self.mode() != Mode::Layout, preview)
-                    .clicked()
-                {
-                    if self.mode() != Mode::Preview {
-                        self.toggle_preview();
-                    }
-                    ui.close();
-                }
-                self.view_menu_more(ui);
-            });
-            ui.menu_button(tr("Insert"), |ui| {
-                if let Some(ds) = self.designer.as_mut() {
-                    ds.insert_menu(ui);
-                    return;
-                }
-                // Into the container field last clicked (Browse mode).
-                let target = container::active(ui.ctx()).filter(|_| self.mode() == Mode::Browse);
-                let pick = egui::Button::new(tr("Picture or File…"));
-                if ui.add_enabled(target.is_some(), pick).clicked() {
-                    if let (Some(tg), Some(d)) = (target, self.doc.as_mut())
-                        && container::perform(&mut d.db, container::Action::Insert, tg)
-                    {
-                        self.dirty = true;
-                    }
-                    ui.close();
-                }
-                self.insert_menu_items(ui);
-            });
-            ui.menu_button(tr("Format"), |ui| {
-                match (self.designer.as_mut(), self.doc.as_ref()) {
-                    (Some(ds), Some(d)) => ds.format_menu(ui, d),
-                    _ => {
-                        ui.label(tr("Not implemented yet"));
-                    }
-                }
-            });
-            // Layout mode adds the Layouts and Arrange menus.
-            if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
-                ui.menu_button(tr("Layouts"), |ui| ds.layouts_menu(ui, d));
-                ui.menu_button(tr("Arrange"), |ui| ds.arrange_menu(ui));
-            }
-            if self.mode() == Mode::Find {
-                ui.menu_button(toolbar::tx("Requests"), |ui| self.requests_menu(ui));
             } else {
-                ui.menu_button(tr("Records"), |ui| self.records_menu(ui));
+                self.menus(ui);
             }
-            ui.menu_button(tr("Scripts"), |ui| {
-                let ws = egui::Button::new(tr("Script Workspace…")).shortcut_text("Ctrl+Shift+S");
-                if ui.add_enabled(self.engine.is_some(), ws).clicked() {
-                    self.open_workspace();
-                    focus_tool_window(ui.ctx(), workspace::KEY);
-                    ui.close();
-                }
-                ui.separator();
-                let list: Vec<(u32, String)> = self
-                    .engine
-                    .as_ref()
-                    .map(|e| {
-                        e.scripts
-                            .iter()
-                            .filter(|s| !s.is_folder() && !s.steps.is_empty())
-                            .filter(|s| {
-                                self.doc.as_ref().is_none_or(|d| {
-                                    d.db.script_access(s.id) != fmp12::security::NO_ACCESS
-                                })
-                            })
-                            .map(|s| (s.id, s.name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if list.is_empty() {
-                    ui.label(tr("No scripts"));
-                }
-                for (id, name) in list {
-                    if ui.button(name).clicked() {
-                        self.pending_script = Some(id);
-                        ui.close();
-                    }
-                }
-            });
-            ui.menu_button(tr("Tools"), |ui| {
-                if ui.button(tr("Data Viewer")).clicked() {
-                    self.data_viewer = true;
-                    focus_tool_window(ui.ctx(), DATA_VIEWER);
-                    ui.close();
-                }
+        });
+    }
+
+    /// The 11 menus, for the menu bar or the ☰ button.
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(tr("File"), |ui| {
+            if ui
+                .add(egui::Button::new(tr("Open…")).shortcut_text("Ctrl+O"))
+                .clicked()
+            {
+                ui.close();
+                self.open_dialog(&ui.ctx().clone());
+            }
+            self.recent_menu(ui);
+            let lc = egui::Button::new(launch::t("Launch Center")).shortcut_text("Ctrl+Shift+O");
+            if ui.add(lc).clicked() {
+                ui.close();
+                self.launch.open = self.doc.is_some();
+            }
+            self.remote_menu(ui);
+            // FileMaker saves by itself and has no Save (Ctrl+S sorts).
+            if ui
+                .add_enabled(self.doc.is_some(), egui::Button::new(tr("Save")))
+                .clicked()
+            {
+                ui.close();
+                self.save(&ui.ctx().clone(), false);
+            }
+            if ui.button(tr("Save a Copy As…")).clicked() {
+                ui.close();
+                self.save(&ui.ctx().clone(), true);
+            }
+            // FileMaker's Developer Utilities "Remove encryption": a
+            // decrypted copy; the open file stays encrypted.
+            if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted())
+                && ui
+                    .button(security_ui::t("Save a Copy Without Encryption…"))
+                    .clicked()
+            {
+                ui.close();
+                self.save_copy_encrypted(&ui.ctx().clone(), None, true, None);
+            }
+            // FileMaker's Developer Utilities "Enable Database
+            // Encryption": an encrypted copy (security_ui.rs).
+            if ui
+                .add_enabled(
+                    self.doc.as_ref().is_some_and(|d| d.db.full_access()),
+                    egui::Button::new(security_ui::t("Save an Encrypted Copy…")),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.open_encrypt_copy();
+            }
+            let can = self.doc.as_ref().is_some_and(|d| d.db.can_print())
+                && matches!(self.mode(), Mode::Browse | Mode::Preview);
+            if ui
+                .add_enabled(can, egui::Button::new(tr("Print…")))
+                .clicked()
+            {
+                ui.close();
+                self.print(&ui.ctx().clone(), true);
+            }
+            ui.separator();
+            self.file_menu_items(ui);
+            ui.menu_button(security_ui::t("Manage"), |ui| {
+                let on = self.doc.as_ref().is_some_and(|d| d.db.full_access());
                 if ui
-                    .checkbox(&mut self.debugger.open, tr("Script Debugger"))
+                    .add_enabled(on, egui::Button::new(security_ui::t("Security…")))
                     .clicked()
                 {
-                    focus_tool_window(ui.ctx(), debugger::KEY);
                     ui.close();
+                    self.open_security();
+                }
+                if ui
+                    .add_enabled(
+                        on,
+                        egui::Button::new(custom_functions::t("Custom Functions…")),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.open_custom_functions(ui.ctx());
                 }
             });
-            ui.menu_button(tr("Window"), |ui| self.window_menu(ui));
-            ui.menu_button(tr("Help"), |ui| {
-                ui.label(tr("Not implemented yet"));
-            });
+            ui.separator();
+            let close = egui::Button::new(tr("Close")).shortcut_text("Ctrl+W");
+            if ui.add_enabled(self.doc.is_some(), close).clicked() {
+                ui.close();
+                self.close_window();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                ui.separator();
+                if ui
+                    .add(egui::Button::new(tr("Exit")).shortcut_text("Ctrl+Q"))
+                    .clicked()
+                {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        });
+        ui.menu_button(tr("Edit"), |ui| {
+            let Some(ds) = self.designer.as_mut() else {
+                self.edit_menu(ui);
+                return;
+            };
+            let undo = egui::Button::new(tr("Undo")).shortcut_text("Ctrl+Z");
+            if ui.add_enabled(ds.can_undo(), undo).clicked() {
+                ds.undo();
+                ui.close();
+            }
+            let redo = egui::Button::new(tr("Redo")).shortcut_text("Ctrl+Y");
+            if ui.add_enabled(ds.can_redo(), redo).clicked() {
+                ds.redo();
+                ui.close();
+            }
+            ui.separator();
+            let any = ds.has_selection();
+            if ui
+                .add_enabled(any, egui::Button::new(tr("Cut")).shortcut_text("Ctrl+X"))
+                .clicked()
+            {
+                ds.copy();
+                ds.delete_selection();
+                ui.close();
+            }
+            if ui
+                .add_enabled(any, egui::Button::new(tr("Copy")).shortcut_text("Ctrl+C"))
+                .clicked()
+            {
+                ds.copy();
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new(tr("Paste")).shortcut_text("Ctrl+V"))
+                .clicked()
+            {
+                ds.paste();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    any,
+                    egui::Button::new(tr("Duplicate")).shortcut_text("Ctrl+D"),
+                )
+                .clicked()
+            {
+                ds.duplicate();
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new(tr("Delete")).shortcut_text("Del"))
+                .clicked()
+            {
+                ds.delete_selection();
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new(tr("Select All")).shortcut_text("Ctrl+A"))
+                .clicked()
+            {
+                ds.select_all();
+                ui.close();
+            }
+        });
+        ui.menu_button(tr("View"), |ui| {
+            let on = self.doc.is_some();
+            let browse = egui::Button::new(tr("Browse Mode")).shortcut_text("Ctrl+B");
+            if ui.add_enabled(on, browse).clicked() {
+                self.browse_mode();
+                ui.close();
+            }
+            let find = egui::Button::new(tr("Find Mode")).shortcut_text("Ctrl+F");
+            if ui
+                .add_enabled(on && self.mode() != Mode::Layout, find)
+                .clicked()
+            {
+                if self.mode() != Mode::Find {
+                    self.enter_find();
+                }
+                ui.close();
+            }
+            let layout = egui::Button::new(tr("Layout Mode")).shortcut_text("Ctrl+L");
+            if ui.add_enabled(on && !self.phone, layout).clicked() {
+                self.enter_layout();
+                ui.close();
+            }
+            let preview = egui::Button::new(tr("Preview Mode")).shortcut_text("Ctrl+U");
+            if ui
+                .add_enabled(on && self.mode() != Mode::Layout, preview)
+                .clicked()
+            {
+                if self.mode() != Mode::Preview {
+                    self.toggle_preview();
+                }
+                ui.close();
+            }
+            self.view_menu_more(ui);
+        });
+        ui.menu_button(tr("Insert"), |ui| {
+            if let Some(ds) = self.designer.as_mut() {
+                ds.insert_menu(ui);
+                return;
+            }
+            // Into the container field last clicked (Browse mode).
+            let target = container::active(ui.ctx()).filter(|_| self.mode() == Mode::Browse);
+            let pick = egui::Button::new(tr("Picture or File…"));
+            if ui.add_enabled(target.is_some(), pick).clicked() {
+                if let (Some(tg), Some(d)) = (target, self.doc.as_mut())
+                    && container::perform(&mut d.db, container::Action::Insert, tg)
+                {
+                    self.dirty = true;
+                }
+                ui.close();
+            }
+            self.insert_menu_items(ui);
+        });
+        ui.menu_button(tr("Format"), |ui| {
+            match (self.designer.as_mut(), self.doc.as_ref()) {
+                (Some(ds), Some(d)) => ds.format_menu(ui, d),
+                _ => {
+                    ui.label(tr("Not implemented yet"));
+                }
+            }
+        });
+        // Layout mode adds the Layouts and Arrange menus.
+        if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
+            ui.menu_button(tr("Layouts"), |ui| ds.layouts_menu(ui, d));
+            ui.menu_button(tr("Arrange"), |ui| ds.arrange_menu(ui));
+        }
+        if self.mode() == Mode::Find {
+            ui.menu_button(toolbar::tx("Requests"), |ui| self.requests_menu(ui));
+        } else {
+            ui.menu_button(tr("Records"), |ui| self.records_menu(ui));
+        }
+        ui.menu_button(tr("Scripts"), |ui| {
+            let ws = egui::Button::new(tr("Script Workspace…")).shortcut_text("Ctrl+Shift+S");
+            if ui.add_enabled(self.engine.is_some(), ws).clicked() {
+                self.open_workspace();
+                focus_tool_window(ui.ctx(), workspace::KEY);
+                ui.close();
+            }
+            ui.separator();
+            let list: Vec<(u32, String)> = self
+                .engine
+                .as_ref()
+                .map(|e| {
+                    e.scripts
+                        .iter()
+                        .filter(|s| !s.is_folder() && !s.steps.is_empty())
+                        .filter(|s| {
+                            self.doc.as_ref().is_none_or(|d| {
+                                d.db.script_access(s.id) != fmp12::security::NO_ACCESS
+                            })
+                        })
+                        .map(|s| (s.id, s.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if list.is_empty() {
+                ui.label(tr("No scripts"));
+            }
+            for (id, name) in list {
+                if ui.button(name).clicked() {
+                    self.pending_script = Some(id);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button(tr("Tools"), |ui| {
+            if ui.button(tr("Data Viewer")).clicked() {
+                self.data_viewer = true;
+                focus_tool_window(ui.ctx(), DATA_VIEWER);
+                ui.close();
+            }
+            if ui
+                .checkbox(&mut self.debugger.open, tr("Script Debugger"))
+                .clicked()
+            {
+                focus_tool_window(ui.ctx(), debugger::KEY);
+                ui.close();
+            }
+        });
+        ui.menu_button(tr("Window"), |ui| self.window_menu(ui));
+        ui.menu_button(tr("Help"), |ui| {
+            ui.label(tr("Not implemented yet"));
         });
     }
 
@@ -1749,10 +1772,11 @@ impl App {
                     Color32::from_gray(40),
                 );
             }
-            if let Some(p) =
+            if let Some(g) =
                 ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+                && ui.ctx().layer_id_at(g) == Some(ui.layer_id())
+                && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
-                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
             {
                 let i = ((p.y - origin.y) as f64 - btop) / bh;
                 if i >= 0.0 && (i as usize) < rows.len() {
@@ -2797,7 +2821,7 @@ fn draw_field(
                             // ponytail: picked with the mouse only, no arrow keys.
                             let shown = egui::Area::new(list_id)
                                 .order(egui::Order::Foreground)
-                                .fixed_pos(inner.left_bottom())
+                                .fixed_pos(phone::to_global(ui) * inner.left_bottom())
                                 .show(ui.ctx(), |ui| {
                                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.set_min_width(inner.width());
@@ -3105,8 +3129,16 @@ impl App {
         self.remote_frame(ui);
         if self.doc.is_some() && self.win.toolbar {
             egui::Panel::top("status").show(ui, |ui| {
-                self.status_toolbar(ui);
-                self.layout_bar(ui);
+                if self.phone {
+                    // Wider than a phone: scrolled sideways.
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        self.status_toolbar(ui);
+                        self.layout_bar(ui);
+                    });
+                } else {
+                    self.status_toolbar(ui);
+                    self.layout_bar(ui);
+                }
             });
         }
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
@@ -3165,7 +3197,13 @@ impl App {
             }
             let was_dirty = self.dirty;
             self.dirty = false;
-            egui::ScrollArea::both().show(ui, |ui| self.content(ui));
+            egui::ScrollArea::both().show(ui, |ui| {
+                if self.phone {
+                    self.zoomed_content(ui);
+                } else {
+                    self.content(ui);
+                }
+            });
             if self.dirty
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())
