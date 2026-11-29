@@ -1,0 +1,1067 @@
+locale	id	expression	text	number	err	flags
+fr-FR	DT01	Date(10;10;2019)	10/10/2019	737342	0	s3.1
+fr-FR	DT02	Date(13;1;2019)	01/01/2020	737425	0	s3.1
+fr-FR	DT03	Date(6;0;2019)	31/05/2019	737210	0	s3.1
+fr-FR	DT04	Date(6;-2;2019)	29/05/2019	737208	0	s3.1
+fr-FR	DT05	Date(2;29;2024)	29/02/2024	738945	0	s3.1
+fr-FR	DT06	Date(2;29;2023)	01/03/2023	738580	0	s3.1
+fr-FR	DT07	Date(1;1;1)	01/01/0001	1	0	s3.1
+fr-FR	DT08	Date(12;31;4000)	31/12/4000	1460970	0	s3.1
+fr-FR	DT09	Date(1;1;4001)	?	?	500	s3.1
+fr-FR	DT10	Date(1;1;0)	?	?	500	s3.1
+fr-FR	DT11	Date(12;31;0)	?	?	500	s3.1
+fr-FR	DT12	Date(0;0;0)	?	?	500	s3.1
+fr-FR	DT13	Date(1;1;-1)	?	?	500	s3.1
+fr-FR	DT14	Date(1.9;1.9;2019.9)	?	?	102	s3.1
+fr-FR	DT15	Date(-1;1;2020)	01/11/2019	737364	0	s3.1
+fr-FR	DT16	Date(1;366;2020)	31/12/2020	737790	0	s3.1
+fr-FR	DT17	Date(1;1;20)	01/01/0020	6940	0	s3.1
+fr-FR	DT18	Date(1;1;99)	01/01/0099	35795	0	s3.1
+fr-FR	DT19	Date(2;29;1900)	01/03/1900	693655	0	s3.1
+fr-FR	DT20	Date(2;29;2000)	29/02/2000	730179	0	s3.1
+fr-FR	DT21	Date(10;15;1582) - Date(10;4;1582)	11	11	0	s3.1
+fr-FR	DT22	Date(1;1;"2000")	01/01/2000	730120	0	s3.1
+fr-FR	DT23	Date("a";1;2000)	01/12/1999	730089	0	s3.1
+fr-FR	DT24	Date(1;1;1) - 1	0	0	0	s3.1
+fr-FR	DT25	Date(12;31;4000) + 1	?	?	500	s3.1
+fr-FR	DT26	Date(-1.5;1;2020)	?	?	102	s3.1
+fr-FR	DT27	Date(1;-0.5;2020)	?	?	102	s3.1
+fr-FR	DT28	Date(1;1;4000.99)	?	?	102	s3.1
+fr-FR	DT29	Date(12;31;2019) - Date(1;1;2019)	364	364	0	s3.1
+fr-FR	DT30	Date(1;1;"")	?	?	500	s3.1
+fr-FR	DT14c	Date(1,9;1,9;2019,9)	01/01/2019	737060	0	s3.1
+fr-FR	DT26c	Date(-1,5;1;2020)	01/11/2019	737364	0	s3.1
+fr-FR	DT27c	Date(1;-0,5;2020)	31/12/2019	737424	0	s3.1
+fr-FR	DT28c	Date(1;1;4000,99)	01/01/4000	1460605	0	s3.1
+fr-FR	XR01	Date(13;1;0)	?	?	500	s3.1
+fr-FR	XR02	Date(0;1;1)	?	?	500	s3.1
+fr-FR	XR03	Date(1;0;1)	?	?	500	s3.1
+fr-FR	XR04	Date(13;1;4000)	?	?	500	s3.1
+fr-FR	XR05	Date(12;32;4000)	?	?	500	s3.1
+fr-FR	XR06	Date(0;31;1)	?	?	500	s3.1
+fr-FR	XR07	Date(25;1;-1)	?	1	0	s3.1,nr
+fr-FR	XR08	Date(2;29;2100)	01/03/2100	766704	0	s3.1
+fr-FR	XR09	Date(2;29;2400)	29/02/2400	876276	0	s3.1
+fr-FR	XR10	Date(48;1;2019)	01/12/2022	738490	0	s3.1
+fr-FR	DY01	Day(Date(10;10;2019))	10	10	0	s3.2
+fr-FR	DY02	Day("15/05/2019")	15	15	0	s3.2
+fr-FR	DY03	Day(Date(2;29;2024))	29	29	0	s3.2
+fr-FR	DY04	Day(Date(3;0;2023))	28	28	0	s3.2
+fr-FR	DY05	Day(1)	1	1	0	s3.2
+fr-FR	DY06	Day(737342)	10	10	0	s3.2
+fr-FR	DY07	Day("")	(empty)	(empty)	0	s3.2
+fr-FR	DY08	Day("abc")	?	?	500	s3.2
+fr-FR	DY09	Day(Date(12;31;4000))	31	31	0	s3.2
+fr-FR	DY10	Day(-5)	?	?	500	s3.2
+fr-FR	DY11	Day(GetAsTimestamp("31/12/2020 23:59:59"))	31	31	0	s3.2
+fr-FR	DY12	Day("2020-12-31")	?	?	500	s3.2
+fr-FR	DY13	Day(0)	?	?	500	s3.2
+fr-FR	DY14	Day(1.9)	?	?	102	s3.2
+fr-FR	DY15	Day(1460971)	?	?	500	s3.2
+fr-FR	DY14c	Day(1,9)	1	1	0	s3.2
+fr-FR	XR28	Day(Time(25;0;0))	(empty)	(empty)	0	s3.2
+fr-FR	DN01	DayName(Date(10;7;2019))	lundi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN02	DayName(Date(1;1;1))	lundi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN03	DayName(Date(12;31;4000))	dimanche	out of scope (CAL-02)	0	s3.3
+fr-FR	DN04	DayName(1)	lundi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN05	DayName("")	(empty)	out of scope (CAL-02)	0	s3.3
+fr-FR	DN06	DayName("07/10/2019")	lundi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN07	DayName(Date(10;4;1582))	lundi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN08	DayName(Date(10;15;1582))	vendredi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN09	DayName(0)	?	?	500	s3.3
+fr-FR	DN10	DayName(Date(2;29;2024))	jeudi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN11	DayName(-1)	?	?	500	s3.3
+fr-FR	DN12	DayName("x")	?	?	500	s3.3
+fr-FR	DN13	DayName(Date(10;12;2019))	samedi	out of scope (CAL-02)	0	s3.3
+fr-FR	DN14	DayName(Date(10;13;2019))	dimanche	out of scope (CAL-02)	0	s3.3
+fr-FR	XR14	DayName(GetAsDate("31.12.2019"))	mardi	out of scope (CAL-02)	0	s3.3
+fr-FR	DW01	DayOfWeek(Date(10;8;2019))	3	3	0	s3.4
+fr-FR	DW02	DayOfWeek(Date(1;1;1))	2	2	0	s3.4
+fr-FR	DW03	DayOfWeek(Date(12;31;4000))	1	1	0	s3.4
+fr-FR	DW04	DayOfWeek(1)	2	2	0	s3.4
+fr-FR	DW05	DayOfWeek(7)	1	1	0	s3.4
+fr-FR	DW06	DayOfWeek(0)	?	?	500	s3.4
+fr-FR	DW07	DayOfWeek(-1)	?	?	500	s3.4
+fr-FR	DW08	DayOfWeek("")	(empty)	(empty)	0	s3.4
+fr-FR	DW09	DayOfWeek("08/10/2019")	3	3	0	s3.4
+fr-FR	DW10	DayOfWeek(Date(1;1;2000))	7	7	0	s3.4
+fr-FR	DW11	DayOfWeek(Date(10;15;1582))	6	6	0	s3.4
+fr-FR	DW12	DayOfWeek(GetAsTimestamp("13/10/2019 23:59:59"))	1	1	0	s3.4
+fr-FR	DW13	DayOfWeek(Date(10;12;2019))	7	7	0	s3.4
+fr-FR	DW14	DayOfWeek(Date(10;13;2019))	1	1	0	s3.4
+fr-FR	DD01	DayOfYear(Date(2;1;2019))	32	32	0	s3.5
+fr-FR	DD02	DayOfYear(Date(12;31;2020))	366	366	0	s3.5
+fr-FR	DD03	DayOfYear(Date(12;31;2019))	365	365	0	s3.5
+fr-FR	DD04	DayOfYear(Date(3;1;2024))	61	61	0	s3.5
+fr-FR	DD05	DayOfYear(Date(3;1;2023))	60	60	0	s3.5
+fr-FR	DD06	DayOfYear(Date(1;1;1))	1	1	0	s3.5
+fr-FR	DD07	DayOfYear(Date(12;31;4000))	366	366	0	s3.5
+fr-FR	DD08	DayOfYear(Date(12;31;1900))	365	365	0	s3.5
+fr-FR	DD09	DayOfYear(Date(12;31;2000))	366	366	0	s3.5
+fr-FR	DD10	DayOfYear("")	(empty)	(empty)	0	s3.5
+fr-FR	DD11	DayOfYear(0)	?	?	500	s3.5
+fr-FR	DD12	DayOfYear(GetAsTimestamp("31/12/2024 12:00:00"))	366	366	0	s3.5
+fr-FR	DD13	DayOfYear(Date(12;31;1))	365	365	0	s3.5
+fr-FR	DD14	DayOfYear("abc")	?	?	500	s3.5
+fr-FR	MO01	Month("19/03/2019")	3	3	0	s3.6
+fr-FR	MO02	Month(Date(13;1;2019))	1	1	0	s3.6
+fr-FR	MO03	Month(Date(0;1;2019))	12	12	0	s3.6
+fr-FR	MO04	Month(1)	1	1	0	s3.6
+fr-FR	MO05	Month(Date(12;31;4000))	12	12	0	s3.6
+fr-FR	MO06	Month("")	(empty)	(empty)	0	s3.6
+fr-FR	MO07	Month("x")	?	?	500	s3.6
+fr-FR	MO08	Month(Date(2;29;2023))	3	3	0	s3.6
+fr-FR	MO09	Month(GetAsTimestamp("30/11/2026 08:00:00"))	11	11	0	s3.6
+fr-FR	MO10	Month(0)	?	?	500	s3.6
+fr-FR	MO11	Month(-1)	?	?	500	s3.6
+fr-FR	MO12	Month(Date(1;1;1))	1	1	0	s3.6
+fr-FR	MN01	MonthName(Date(1;15;2020))	janvier	out of scope (CAL-02)	0	s3.7
+fr-FR	MN02	MonthName(Date(2;15;2020))	février	out of scope (CAL-02)	0	s3.7
+fr-FR	MN03	MonthName(Date(3;15;2020))	mars	out of scope (CAL-02)	0	s3.7
+fr-FR	MN04	MonthName(Date(4;15;2020))	avril	out of scope (CAL-02)	0	s3.7
+fr-FR	MN05	MonthName(Date(5;15;2020))	mai	out of scope (CAL-02)	0	s3.7
+fr-FR	MN06	MonthName(Date(6;15;2020))	juin	out of scope (CAL-02)	0	s3.7
+fr-FR	MN07	MonthName(Date(7;15;2020))	juillet	out of scope (CAL-02)	0	s3.7
+fr-FR	MN08	MonthName(Date(8;15;2020))	août	out of scope (CAL-02)	0	s3.7
+fr-FR	MN09	MonthName(Date(9;15;2020))	septembre	out of scope (CAL-02)	0	s3.7
+fr-FR	MN10	MonthName(Date(10;15;2020))	octobre	out of scope (CAL-02)	0	s3.7
+fr-FR	MN11	MonthName(Date(11;15;2020))	novembre	out of scope (CAL-02)	0	s3.7
+fr-FR	MN12	MonthName(Date(12;15;2020))	décembre	out of scope (CAL-02)	0	s3.7
+fr-FR	MN13	MonthName("")	(empty)	out of scope (CAL-02)	0	s3.7
+fr-FR	MN14	MonthName(0)	?	?	500	s3.7
+fr-FR	MN15	MonthName("06/06/2019")	juin	out of scope (CAL-02)	0	s3.7
+fr-FR	MN16	MonthName(1)	janvier	out of scope (CAL-02)	0	s3.7
+fr-FR	WY01	WeekOfYear(Date(1;1;2019))	1	1	0	s3.8
+fr-FR	WY02	WeekOfYear(Date(2;2;2019))	5	5	0	s3.8
+fr-FR	WY03	WeekOfYear(Date(1;1;2022))	1	1	0	s3.8
+fr-FR	WY04	WeekOfYear(Date(1;2;2022))	2	2	0	s3.8
+fr-FR	WY05	WeekOfYear(Date(1;3;2022))	2	2	0	s3.8
+fr-FR	WY06	WeekOfYear(Date(12;31;2022))	53	53	0	s3.8
+fr-FR	WY07	WeekOfYear(Date(12;31;2023))	53	53	0	s3.8
+fr-FR	WY08	WeekOfYear(Date(12;31;2028))	54	54	0	s3.8
+fr-FR	WY09	WeekOfYear(Date(12;30;2028))	53	53	0	s3.8
+fr-FR	WY10	WeekOfYear(Date(12;31;2000))	54	54	0	s3.8
+fr-FR	WY11	WeekOfYear(Date(1;1;1))	1	1	0	s3.8
+fr-FR	WY12	WeekOfYear(Date(12;31;4000))	54	54	0	s3.8
+fr-FR	WY13	WeekOfYear("")	(empty)	(empty)	0	s3.8
+fr-FR	WY14	WeekOfYear(0)	?	?	500	s3.8
+fr-FR	WY15	WeekOfYear(Date(1;7;2023))	1	1	0	s3.8
+fr-FR	WY16	WeekOfYear(Date(1;8;2023))	2	2	0	s3.8
+fr-FR	WY17	WeekOfYear(Date(1;9;2023))	2	2	0	s3.8
+fr-FR	WY18	WeekOfYear(Date(12;31;2033))	53	53	0	s3.8
+fr-FR	XR40	WeekOfYear(Date(1;1;2000))	1	1	0	s3.8
+fr-FR	XR41	WeekOfYear(Date(1;2;2000))	2	2	0	s3.8
+fr-FR	WF01	WeekOfYearFiscal(Date(1;7;2008);1)	2	2	0	s3.9
+fr-FR	WF02	WeekOfYearFiscal(Date(1;1;2009);5)	1	1	0	s3.9
+fr-FR	WF03	WeekOfYearFiscal(Date(1;2;2009);1)	53	53	0	s3.9
+fr-FR	WF04	WeekOfYearFiscal(Date(1;4;2009);1)	1	1	0	s3.9
+fr-FR	WF05	WeekOfYearFiscal(Date(12;31;2024);2)	1	1	0	s3.9
+fr-FR	WF06	WeekOfYearFiscal(Date(12;28;2020);2)	53	53	0	s3.9
+fr-FR	WF07	WeekOfYearFiscal(Date(1;1;2021);2)	53	53	0	s3.9
+fr-FR	WF08	WeekOfYearFiscal(Date(1;1;2021);0)	53	53	0	s3.9
+fr-FR	WF09	WeekOfYearFiscal(Date(1;1;2021);8)	52	52	0	s3.9
+fr-FR	WF10	WeekOfYearFiscal(Date(1;1;2021);-1)	53	53	0	s3.9
+fr-FR	WF11	WeekOfYearFiscal(Date(1;1;2021);2.9)	?	?	102	s3.9
+fr-FR	WF12	WeekOfYearFiscal(Date(1;1;2021);"")	53	53	0	s3.9
+fr-FR	WF13	WeekOfYearFiscal(Date(1;1;1);2)	1	1	0	s3.9
+fr-FR	WF14	WeekOfYearFiscal(Date(12;31;4000);2)	52	52	0	s3.9
+fr-FR	WF15	WeekOfYearFiscal(Date(6;15;2020);7)	24	24	0	s3.9
+fr-FR	WF16	WeekOfYearFiscal("";2)	(empty)	(empty)	0	s3.9
+fr-FR	WF17	WeekOfYearFiscal(Date(12;29;2025);2)	1	1	0	s3.9
+fr-FR	WF18	WeekOfYearFiscal(Date(1;1;2027);2)	53	53	0	s3.9
+fr-FR	WF19	WeekOfYearFiscal(Date(1;1;2021);9)	52	52	0	s3.9
+fr-FR	WF11c	WeekOfYearFiscal(Date(1;1;2021);2,9)	53	53	0	s3.9
+fr-FR	WFA01	WeekOfYearFiscal(Date(1;3;2021);-1)	1	1	0	s3.9
+fr-FR	WFA02	WeekOfYearFiscal(Date(1;3;2021);0)	1	1	0	s3.9
+fr-FR	WFA03	WeekOfYearFiscal(Date(1;3;2021);1)	1	1	0	s3.9
+fr-FR	WFA04	WeekOfYearFiscal(Date(1;3;2021);2)	53	53	0	s3.9
+fr-FR	WFA05	WeekOfYearFiscal(Date(1;3;2021);3)	1	1	0	s3.9
+fr-FR	WFA06	WeekOfYearFiscal(Date(1;3;2021);4)	1	1	0	s3.9
+fr-FR	WFA07	WeekOfYearFiscal(Date(1;3;2021);5)	1	1	0	s3.9
+fr-FR	WFA08	WeekOfYearFiscal(Date(1;3;2021);6)	1	1	0	s3.9
+fr-FR	WFA09	WeekOfYearFiscal(Date(1;3;2021);7)	1	1	0	s3.9
+fr-FR	WFA10	WeekOfYearFiscal(Date(1;3;2021);8)	1	1	0	s3.9
+fr-FR	WFA11	WeekOfYearFiscal(Date(1;3;2021);9)	1	1	0	s3.9
+fr-FR	WFA12	WeekOfYearFiscal(Date(1;3;2021);"")	1	1	0	s3.9
+fr-FR	WFB13	WeekOfYearFiscal(Date(1;2;2021);-1)	53	53	0	s3.9
+fr-FR	WFB14	WeekOfYearFiscal(Date(1;2;2021);0)	53	53	0	s3.9
+fr-FR	WFB15	WeekOfYearFiscal(Date(1;2;2021);1)	53	53	0	s3.9
+fr-FR	WFB16	WeekOfYearFiscal(Date(1;2;2021);2)	53	53	0	s3.9
+fr-FR	WFB17	WeekOfYearFiscal(Date(1;2;2021);7)	1	1	0	s3.9
+fr-FR	WFB18	WeekOfYearFiscal(Date(1;2;2021);8)	1	1	0	s3.9
+fr-FR	WFB19	WeekOfYearFiscal(Date(1;2;2021);9)	1	1	0	s3.9
+fr-FR	WFB20	WeekOfYearFiscal(Date(1;2;2021);"")	53	53	0	s3.9
+fr-FR	YR01	Year("05/05/2019")	2019	2019	0	s3.10
+fr-FR	YR02	Year(Date(1;1;1))	1	1	0	s3.10
+fr-FR	YR03	Year(Date(12;31;4000))	4000	4000	0	s3.10
+fr-FR	YR04	Year(Date(1;1;4001))	?	?	500	s3.10
+fr-FR	YR05	Year(Date(1;1;0))	?	?	500	s3.10
+fr-FR	YR06	Year(1)	1	1	0	s3.10
+fr-FR	YR07	Year(1460970)	4000	4000	0	s3.10
+fr-FR	YR08	Year(1460971)	?	?	500	s3.10
+fr-FR	YR09	Year(0)	?	?	500	s3.10
+fr-FR	YR10	Year(-1)	?	?	500	s3.10
+fr-FR	YR11	Year("")	(empty)	(empty)	0	s3.10
+fr-FR	YR12	Year("01/01/19")	2019	2019	0	s3.10
+fr-FR	YR13	Year("01/01/0019")	19	19	0	s3.10
+fr-FR	YR14	Year(GetAsDate("31/12/99"))	1999	1999	0	s3.10
+fr-FR	YR15	Year(Date(1;1;2000) + 0.999)	?	?	102	s3.10
+fr-FR	YR15c	Year(Date(1;1;2000) + 0,999)	2000	2000	0	s3.10
+fr-FR	XR29	Year(Timestamp(Date(12;31;1999);Time(24;0;0)))	2000	2000	0	s3.10
+fr-FR	HR01	Hour("12:15:23")	12	12	0	s3.11
+fr-FR	HR02	Hour(Time(25;0;0))	25	25	0	s3.11
+fr-FR	HR03	Hour(Time(-1;0;0))	-1	-1	0	s3.11
+fr-FR	HR04	Hour(Time(0;0;-1))	0	0	0	s3.11
+fr-FR	HR05	Hour(360000)	100	100	0	s3.11
+fr-FR	HR06	Hour(-3600)	-1	-1	0	s3.11
+fr-FR	HR07	Hour("")	(empty)	(empty)	0	s3.11
+fr-FR	HR08	Hour(Time(23;59;59.999))	?	?	102	s3.11
+fr-FR	HR09	Hour("16:00")	16	16	0	s3.11
+fr-FR	HR10	Hour("4 PM")	?	?	501	s3.11
+fr-FR	HR11	Hour(GetAsTimestamp("01/01/2020 13:14:15"))	13	13	0	s3.11
+fr-FR	HR12	Hour(5400)	1	1	0	s3.11
+fr-FR	HR13	Hour(86400)	24	24	0	s3.11
+fr-FR	HR14	Hour(-1)	0	0	0	s3.11
+fr-FR	HR15	Hour("abc")	?	?	501	s3.11
+fr-FR	HR08c	Hour(Time(23;59;59,999))	23	23	0	s3.11
+fr-FR	XR27	Hour(Date(1;1;2000))	17522856	17522856	0	s3.11
+fr-FR	MI01	Minute("12:15:23")	15	15	0	s3.12
+fr-FR	MI02	Minute(Time(0;75;0))	15	15	0	s3.12
+fr-FR	MI03	Minute(Time(0;-1;0))	-1	-1	0	s3.12
+fr-FR	MI04	Minute(-60)	-1	-1	0	s3.12
+fr-FR	MI05	Minute("")	(empty)	(empty)	0	s3.12
+fr-FR	MI06	Minute(Time(1;0;59.9))	?	?	102	s3.12
+fr-FR	MI07	Minute(3599)	59	59	0	s3.12
+fr-FR	MI08	Minute(3600)	0	0	0	s3.12
+fr-FR	MI09	Minute(-1)	0	0	0	s3.12
+fr-FR	MI10	Minute(90.5)	?	?	102	s3.12
+fr-FR	MI11	Minute("4 PM")	?	?	501	s3.12
+fr-FR	MI12	Minute(GetAsTimestamp("01/01/2020 13:14:15"))	14	14	0	s3.12
+fr-FR	MI13	Minute(Time(100;59;0))	59	59	0	s3.12
+fr-FR	MI06c	Minute(Time(1;0;59,9))	0	0	0	s3.12
+fr-FR	MI10c	Minute(90,5)	1	1	0	s3.12
+fr-FR	SE01	Seconds("12:15:23")	23	23	0	s3.13
+fr-FR	SE02	Seconds(Time(0;0;70))	10	10	0	s3.13
+fr-FR	SE03	Seconds(Time(0;0;59.5))	?	?	102	s3.13
+fr-FR	SE04	Seconds(59.999)	?	?	102	s3.13
+fr-FR	SE05	Seconds(-1)	-1	-1	0	s3.13
+fr-FR	SE06	Seconds(-0.5)	?	?	102	s3.13
+fr-FR	SE07	Seconds("")	(empty)	(empty)	0	s3.13
+fr-FR	SE08	Seconds(86399.123456)	?	?	102	s3.13
+fr-FR	SE09	Seconds(0.000001)	?	?	102	s3.13
+fr-FR	SE10	Seconds(Time(0;0;-70))	-10	-10	0	s3.13
+fr-FR	SE11	Seconds("12:15:23,5")	23,5	23,5	0	s3.13
+fr-FR	SE12	Seconds("12:15:23.5")	?	?	501	s3.13
+fr-FR	SE13	Seconds(GetAsTimestamp("01/01/2020 13:14:15"))	15	15	0	s3.13
+fr-FR	SE14	Seconds(0.0000004)	?	?	102	s3.13
+fr-FR	SE03c	Seconds(Time(0;0;59,5))	59,5	59,5	0	s3.13
+fr-FR	SE04c	Seconds(59,999)	59,999	59,999	0	s3.13
+fr-FR	SE06c	Seconds(-0,5)	-,5	-,5	0	s3.13
+fr-FR	SE08c	Seconds(86399,123456)	59,123456	59,123456	0	s3.13
+fr-FR	SE09c	Seconds(0,000001)	,000001	,000001	0	s3.13
+fr-FR	SE14c	Seconds(0,0000004)	0	0	0	s3.13
+fr-FR	XR39	Seconds(Time(0;0;-0,0000005))	0	0	0	s3.13
+fr-FR	TI01	Time(4;14;32)	04:14:32	15272	0	s3.14
+fr-FR	TI02	Time(4.5;10;30)	?	?	102	s3.14
+fr-FR	TI03	Time(4;15;70)	04:16:10	15370	0	s3.14
+fr-FR	TI04	Time(24;0;0)	24:00:00	86400	0	s3.14
+fr-FR	TI05	Time(25;0;0)	25:00:00	90000	0	s3.14
+fr-FR	TI06	Time(-1;0;0)	-01:00:00	-3600	0	s3.14
+fr-FR	TI07	Time(0;0;-1)	-00:00:01	-1	0	s3.14
+fr-FR	TI08	Time(0;0;0.5)	?	?	102	s3.14
+fr-FR	TI09	Time(0;0;0.0000005)	?	?	102	s3.14
+fr-FR	TI10	Time(1000000;0;0)	1000000:00:00	3600000000	0	s3.14
+fr-FR	TI11	Time("a";0;0)	00:00:00	0	0	s3.14
+fr-FR	TI12	Time(0;0;0)	00:00:00	0	0	s3.14
+fr-FR	TI13	Time(1;-30;0)	00:30:00	1800	0	s3.14
+fr-FR	TI14	Time(0;0;86400.25)	?	?	102	s3.14
+fr-FR	TI15	Time(0;0.5;0)	?	?	102	s3.14
+fr-FR	TI16	Time(0;0;0.1234567)	?	?	102	s3.14
+fr-FR	TI17	Time(1;"";"")	01:00:00	3600	0	s3.14
+fr-FR	TI02c	Time(4,5;10;30)	04:40:30	16830	0	s3.14
+fr-FR	TI08c	Time(0;0;0,5)	00:00:00,5	,5	0	s3.14
+fr-FR	TI09c	Time(0;0;0,0000005)	00:00:00	0	0	s3.14
+fr-FR	TI14c	Time(0;0;86400,25)	24:00:00,25	86400,25	0	s3.14
+fr-FR	TI15c	Time(0;0,5;0)	00:00:30	30	0	s3.14
+fr-FR	TI16c	Time(0;0;0,1234567)	00:00:00,123456	,123456	0	s3.14
+fr-FR	TS01	Timestamp(Date(10;21;2019);Time(9;10;30))	21/10/2019 09:10:30	63707245830	0	s3.15
+fr-FR	TS02	Timestamp(Date(10;21;2019);Time(13;10;30))	21/10/2019 13:10:30	63707260230	0	s3.15
+fr-FR	TS03	Timestamp(Date(10;21;2019);Time(10;65;5))	21/10/2019 11:05:05	63707252705	0	s3.15
+fr-FR	TS04	Timestamp(Date(10;35;2019);Time(4;5;6))	04/11/2019 04:05:06	63708437106	0	s3.15
+fr-FR	TS05	Timestamp(Date(10;21;2019);Time(24;0;0))	22/10/2019 00:00	63707299200	0	s3.15
+fr-FR	TS06	Timestamp(Date(10;21;2019);Time(-1;0;0))	20/10/2019 23:00	63707209200	0	s3.15
+fr-FR	TS07	Timestamp(Date(10;21;2019);Time(48;0;0.5))	formula rejected	—	—	s3.15,rejected
+fr-FR	TS08	Timestamp(Date(12;31;4000);Time(23;59;59.999999))	formula rejected	—	—	s3.15,rejected
+fr-FR	TS09	Timestamp(Date(12;31;4000);Time(24;0;0))	?	?	500	s3.15
+fr-FR	TS10	Timestamp(Date(1;1;1);Time(0;0;0))	01/01/0001 00:00	0	0	s3.15
+fr-FR	TS11	Timestamp(Date(1;1;1);Time(-1;0;0))	?	?	500	s3.15
+fr-FR	TS12	Timestamp(1;0)	01/01/0001 00:00	0	0	s3.15
+fr-FR	TS13	Timestamp("";"")	(empty)	(empty)	0	s3.15
+fr-FR	TS14	Timestamp(Date(2;29;2024);Time(12;0;0))	29/02/2024 12:00	63844804800	0	s3.15
+fr-FR	TS15	Timestamp(737342;3600)	10/10/2019 01:00	63706266000	0	s3.15
+fr-FR	TS16	Timestamp(Date(10;21;2019);"")	(empty)	(empty)	0	s3.15
+fr-FR	TS07c	Timestamp(Date(10;21;2019);Time(48;0;0,5))	23/10/2019 00:00:00,5	63707385600,5	0	s3.15
+fr-FR	TS08c	Timestamp(Date(12;31;4000);Time(23;59;59,999999))	31/12/4000 23:59:59,999999	126227807999,999999	0	s3.15
+fr-FR	XR23	Timestamp(Date(1;1;2000);-1)	31/12/1999 23:59:59	63082281599	0	s3.15
+fr-FR	XR24	Timestamp(Date(1;1;2000);90000)	02/01/2000 01:00	63082371600	0	s3.15
+fr-FR	GD01	GetAsDate("03/03/2019")	03/03/2019	737121	0	s3.16
+fr-FR	GD02	GetAsDate(737342)	10/10/2019	737342	0	s3.16
+fr-FR	GD03	GetAsDate(1)	01/01/0001	1	0	s3.16
+fr-FR	GD04	GetAsDate(0)	?	?	500	s3.16
+fr-FR	GD05	GetAsDate(1460970)	31/12/4000	1460970	0	s3.16
+fr-FR	GD06	GetAsDate(1460971)	?	?	500	s3.16
+fr-FR	GD07	GetAsDate(-1)	?	?	500	s3.16
+fr-FR	GD08	GetAsDate("29/02/2023")	?	?	500	s3.16
+fr-FR	GD09	GetAsDate("29/02/2024")	29/02/2024	738945	0	s3.16
+fr-FR	GD10	GetAsDate("31/12/99")	31/12/1999	730119	0	s3.16
+fr-FR	GD11	GetAsDate("01/01/50")	01/01/2050	748383	0	s3.16
+fr-FR	GD12	GetAsDate("01/01/76")	01/01/1976	721354	0	s3.16
+fr-FR	GD13	GetAsDate("2019-03-03")	?	?	500	s3.16
+fr-FR	GD14	GetAsDate("3/3")	03/03/2026	739678	0	s3.16
+fr-FR	GD15	GetAsDate("abc")	?	?	500	s3.16
+fr-FR	GD16	GetAsDate("")	(empty)	(empty)	0	s3.16
+fr-FR	GD17	GetAsDate(GetAsTimestamp("31/12/2020 23:59:59"))	31/12/2020	737790	0	s3.16
+fr-FR	GD18	GetAsDate(1.7)	?	?	102	s3.16
+fr-FR	GD19	GetAsDate("31.12.2019")	31.12.2019	737424	0	s3.16
+fr-FR	GD20	GetAsDate("31-12-2019")	31-12-2019	737424	0	s3.16
+fr-FR	GD21	GetAsDate("12/31/2019")	?	?	500	s3.16
+fr-FR	GD22	GetAsDate("01/01/0001")	01/01/0001	1	0	s3.16
+fr-FR	GD23	GetAsDate("01/01/4001")	?	?	500	s3.16
+fr-FR	GD24	GetAsDate("1/2/3")	01/02/2003	731247	0	s3.16
+fr-FR	GD25	GetAsDate("01/01/56")	01/01/2056	750574	0	s3.16
+fr-FR	GD26	GetAsDate("01/01/57")	01/01/1957	714415	0	s3.16
+fr-FR	GD18c	GetAsDate(1,7)	01/01/0001	1	0	s3.16
+fr-FR	XR11	GetAsDate("31.12.2019") + 0	31/12/2019	737424	0	s3.16
+fr-FR	XR12	GetAsText(GetAsDate("31.12.2019"))	31.12.2019	out of scope (CAL-02)	0	s3.16
+fr-FR	XR13	GetAsDate("31.12.2019") + 1	01/01/2020	737425	0	s3.16
+fr-FR	XR15	GetAsDate("31-12-19")	31-12-2019	737424	0	s3.16
+fr-FR	XR16	GetAsDate("31 12 2019")	?	?	500	s3.16
+fr-FR	XR17	GetAsDate("31/12/2019 10:00:00")	31/12/2019	737424	0	s3.16
+fr-FR	XR18	GetAsDate("31/12")	31/12/2026	739981	0	s3.16
+fr-FR	XR19	GetAsDate("1/1/0")	01/01/2000	730120	0	s3.16
+fr-FR	XR26	GetAsDate(Time(25;0;0))	?	?	500	s3.16
+fr-FR	GT01	GetAsTime("02:47:35")	02:47:35	10055	0	s3.17
+fr-FR	GT02	GetAsTime("14:00")	14:00:00	50400	0	s3.17
+fr-FR	GT03	GetAsTime("5")	05:00:00	18000	0	s3.17
+fr-FR	GT04	GetAsTime("2:30 PM")	?	?	501	s3.17
+fr-FR	GT05	GetAsTime("-08:40:00")	-08:40:00	-31200	0	s3.17
+fr-FR	GT06	GetAsTime("25:00:00")	25:00:00	90000	0	s3.17
+fr-FR	GT07	GetAsTime("12:20:45,89")	12:20:45,89	44445,89	0	s3.17
+fr-FR	GT08	GetAsTime("12:20:45.89")	?	?	501	s3.17
+fr-FR	GT09	GetAsTime(3600)	01:00:00	3600	0	s3.17
+fr-FR	GT10	GetAsTime(-1)	-00:00:01	-1	0	s3.17
+fr-FR	GT11	GetAsTime(90000)	25:00:00	90000	0	s3.17
+fr-FR	GT12	GetAsTime("")	(empty)	(empty)	0	s3.17
+fr-FR	GT13	GetAsTime("abc")	?	?	501	s3.17
+fr-FR	GT14	GetAsTime("12:60:00")	13:00:00	46800	0	s3.17
+fr-FR	GT15	GetAsTime(GetAsTimestamp("31/12/2020 23:59:59"))	23:59:59	86399	0	s3.17
+fr-FR	GT16	GetAsTime("1:2:3")	01:02:03	3723	0	s3.17
+fr-FR	GT17	GetAsTime("12:15 AM")	?	?	501	s3.17
+fr-FR	GT18	GetAsTime(1.5)	?	?	102	s3.17
+fr-FR	GT18c	GetAsTime(1,5)	00:00:01,5	1,5	0	s3.17
+fr-FR	XR25	GetAsTime(Date(1;1;2000))	17522856:00:00	63082281600	0	s3.17
+fr-FR	XR30	GetAsTime("10:00:00 2019")	?	?	501	s3.17
+fr-FR	GS01	GetAsTimestamp("05/04/2019 04:05:06")	05/04/2019 04:05:06	63690033906	0	s3.18
+fr-FR	GS02	GetAsTimestamp(50000)	01/01/0001 13:53:20	50000	0	s3.18
+fr-FR	GS03	GetAsTimestamp(0)	01/01/0001 00:00	0	0	s3.18
+fr-FR	GS04	GetAsTimestamp(-1)	?	?	500	s3.18
+fr-FR	GS05	GetAsTimestamp(86400)	02/01/0001 00:00	86400	0	s3.18
+fr-FR	GS06	GetAsTimestamp(126227807999)	31/12/4000 23:59:59	126227807999	0	s3.18
+fr-FR	GS07	GetAsTimestamp(126227808000)	?	?	500	s3.18
+fr-FR	GS08	GetAsTimestamp("05/04/2019")	05/04/2019 00:00	63690019200	0	s3.18
+fr-FR	GS09	GetAsTimestamp("04:05:06")	01/01/0001 04:05:06	14706	0	s3.18
+fr-FR	GS10	GetAsTimestamp("")	(empty)	(empty)	0	s3.18
+fr-FR	GS11	GetAsTimestamp("abc")	?	?	500	s3.18
+fr-FR	GS12	GetAsTimestamp(Date(1;1;2000))	01/01/2000 00:00	63082281600	0	s3.18
+fr-FR	GS13	GetAsTimestamp(Time(1;0;0))	01/01/0001 01:00	3600	0	s3.18
+fr-FR	GS14	GetAsTimestamp("29/02/2023 10:00:00")	?	?	500	s3.18
+fr-FR	GS15	GetAsTimestamp("31/12/4000 23:59:59,999999")	31/12/4000 23:59:59,999999	126227807999,999999	0	s3.18
+fr-FR	GS16	GetAsTimestamp(1.5)	?	?	102	s3.18
+fr-FR	GS17	GetAsTimestamp("05/04/2019 4:05 PM")	?	?	500	s3.18
+fr-FR	GS16c	GetAsTimestamp(1,5)	01/01/0001 00:00:01,5	1,5	0	s3.18
+fr-FR	XR31	GetAsTimestamp("31/12/2019 25:00:00")	?	?	500	s3.18
+fr-FR	XR32	GetAsTimestamp("31/12/2019")+1	31/12/2019 00:00:01	63713347201	0	s3.18
+fr-FR	CR01	Date(1;1;2000) + 1	02/01/2000	730121	0	s3.19
+fr-FR	CR02	Date(1;1;2000) - 1	31/12/1999	730119	0	s3.19
+fr-FR	CR03	Date(3;1;2024) - Date(2;1;2024)	29	29	0	s3.19
+fr-FR	CR04	Date(1;1;2000) + 0.7	?	?	102	s3.19
+fr-FR	CR05	Date(1;1;2000) - 0.7	?	?	102	s3.19
+fr-FR	CR06	Time(23;0;0) + Time(2;0;0)	25:00:00	90000	0	s3.19
+fr-FR	CR07	Time(1;0;0) - Time(2;0;0)	-01:00:00	-3600	0	s3.19
+fr-FR	CR08	Time(1;0;0) * 2	7200	7200	0	s3.19
+fr-FR	CR09	Time(1;0;0) / 2	1800	1800	0	s3.19
+fr-FR	CR10	Timestamp(Date(1;1;2000);Time(0;0;0)) + 1	01/01/2000 00:00:01	63082281601	0	s3.19
+fr-FR	CR11	Timestamp(Date(1;2;2000);Time(0;0;0)) - Timestamp(Date(1;1;2000);Time(0;0;0))	24:00:00	86400	0	s3.19
+fr-FR	CR12	Date(1;1;2000) + Time(12;0;0)	01/01/2000 12:00	63082324800	0	s3.19
+fr-FR	CR13	Timestamp(Date(1;2;2000);Time(6;0;0)) - Date(1;1;2000)	30:00:00	108000	0	s3.19
+fr-FR	CR14	Date(1;1;2000) * 2	1460240	1460240	0	s3.19
+fr-FR	CR15	Date(1;1;2000) = GetAsDate("01/01/2000")	1	1	0	s3.19
+fr-FR	CR16	Date(1;1;2000) < Date(1;2;2000)	1	1	0	s3.19
+fr-FR	CR17	GetAsText(Date(1;1;2000))	01/01/2000	out of scope (CAL-02)	0	s3.19
+fr-FR	CR18	GetAsNumber(Time(0;0;1.5))	formula rejected	—	—	s3.19,rejected
+fr-FR	CR19	GetAsText(Time(0;0;0.123456789))	formula rejected	—	—	s3.19,rejected
+fr-FR	CR20	Time(0;0;0.1) + Time(0;0;0.2)	formula rejected	—	—	s3.19,rejected
+fr-FR	CR21	"x" & Date(1;1;2000)	x01/01/2000	out of scope (CAL-02)	0	s3.19
+fr-FR	CR22	"x" & Time(1;2;3)	x01:02:03	out of scope (CAL-02)	0	s3.19
+fr-FR	CR23	"x" & Timestamp(Date(1;1;2000);Time(1;2;3))	x01/01/2000 01:02:03	out of scope (CAL-02)	0	s3.19
+fr-FR	CR24	GetAsNumber(Date(1;1;2000))	730120	730120	0	s3.19
+fr-FR	CR25	GetAsNumber(Timestamp(Date(1;1;2000);Time(1;2;3)))	63082285323	63082285323	0	s3.19
+fr-FR	CR26	Date(1;1;2000) + Date(1;1;2000)	1460240	1460240	0	s3.19
+fr-FR	CR27	Time(0;0;-0.5)	formula rejected	—	—	s3.19,rejected
+fr-FR	CR28	-Date(1;1;2000)	-730120	-730120	0	s3.19
+fr-FR	CR29	Timestamp(Date(1;1;2000);Time(0;0;0)) + Time(1;0;0)	01/01/2000 01:00	63082285200	0	s3.19
+fr-FR	CR30	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0.5)))	formula rejected	—	—	s3.19,rejected
+fr-FR	CR31	Date(1;1;2000) + "1"	02/01/2000	730121	0	s3.19
+fr-FR	CR32	Time(12;0;0) + 86400	36:00:00	129600	0	s3.19
+fr-FR	CR33	GetAsText(Time(0;0;-0.5))	formula rejected	—	—	s3.19,rejected
+fr-FR	CR34	Date(1;1;2000) > 730000	1	1	0	s3.19
+fr-FR	CR35	GetAsText(Date(1;1;1))	01/01/0001	out of scope (CAL-02)	0	s3.19
+fr-FR	CR04c	Date(1;1;2000) + 0,7	01/01/2000	730120	0	s3.19
+fr-FR	CR05c	Date(1;1;2000) - 0,7	31/12/1999	730119	0	s3.19
+fr-FR	CR18c	GetAsNumber(Time(0;0;1,5))	1,5	1,5	0	s3.19
+fr-FR	CR19c	GetAsText(Time(0;0;0,123456789))	00:00:00,123456	out of scope (CAL-02)	0	s3.19
+fr-FR	CR20c	Time(0;0;0,1) + Time(0;0;0,2)	00:00:00,3	,3	0	s3.19
+fr-FR	CR27c	Time(0;0;-0,5)	-00:00:00,5	-,5	0	s3.19
+fr-FR	CR30c	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0,5)))	01/01/2000 00:00:00,5	out of scope (CAL-02)	0	s3.19
+fr-FR	CR33c	GetAsText(Time(0;0;-0,5))	-00:00:00,5	out of scope (CAL-02)	0	s3.19
+fr-FR	XR20	GetAsText(Time(1;2;0))	01:02:00	out of scope (CAL-02)	0	s3.19
+fr-FR	XR21	GetAsText(Timestamp(Date(1;1;2000);Time(1;2;0)))	01/01/2000 01:02	out of scope (CAL-02)	0	s3.19
+fr-FR	XR22	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0,0000005)))	01/01/2000 00:00	out of scope (CAL-02)	0	s3.19
+fr-FR	XR33	GetAsTimestamp(Date(1;1;2000)) - GetAsTimestamp(Date(12;31;1999))	24:00:00	86400	0	s3.19
+fr-FR	XR34	Time(0;0;0,5) * 2	1	1	0	s3.19
+fr-FR	XR35	Time(1;0;0) + Date(1;1;2000)	01/01/2000 01:00	63082285200	0	s3.19
+fr-FR	XR36	Date(1;1;2000) - Time(1;0;0)	31/12/1999 23:00	63082278000	0	s3.19
+fr-FR	XR37	GetAsTime("") + 1	1	1	0	s3.19
+fr-FR	XR38	Date(1;1;2000) + ""	01/01/2000	730120	0	s3.19
+en-US	DT02	Date(13;1;2019)	1/1/2020	737425	0	s3.20
+en-US	DT03	Date(6;0;2019)	5/31/2019	737210	0	s3.20
+en-US	DT04	Date(6;-2;2019)	5/29/2019	737208	0	s3.20
+en-US	DT05	Date(2;29;2024)	2/29/2024	738945	0	s3.20
+en-US	DT06	Date(2;29;2023)	3/1/2023	738580	0	s3.20
+en-US	DT07	Date(1;1;1)	1/1/0001	1	0	s3.20
+en-US	DT08	Date(12;31;4000)	12/31/4000	1460970	0	s3.20
+en-US	DT14	Date(1.9;1.9;2019.9)	1/1/2019	737060	0	s3.20
+en-US	DT15	Date(-1;1;2020)	11/1/2019	737364	0	s3.20
+en-US	DT16	Date(1;366;2020)	12/31/2020	737790	0	s3.20
+en-US	DT17	Date(1;1;20)	1/1/0020	6940	0	s3.20
+en-US	DT18	Date(1;1;99)	1/1/0099	35795	0	s3.20
+en-US	DT19	Date(2;29;1900)	3/1/1900	693655	0	s3.20
+en-US	DT20	Date(2;29;2000)	2/29/2000	730179	0	s3.20
+en-US	DT22	Date(1;1;"2000")	1/1/2000	730120	0	s3.20
+en-US	DT23	Date("a";1;2000)	12/1/1999	730089	0	s3.20
+en-US	DT26	Date(-1.5;1;2020)	11/1/2019	737364	0	s3.20
+en-US	DT27	Date(1;-0.5;2020)	12/31/2019	737424	0	s3.20
+en-US	DT28	Date(1;1;4000.99)	1/1/4000	1460605	0	s3.20
+en-US	DY02	Day("15/05/2019")	?	?	500	s3.20
+en-US	DY11	Day(GetAsTimestamp("31/12/2020 23:59:59"))	?	?	500	s3.20
+en-US	DY14	Day(1.9)	1	1	0	s3.20
+en-US	DN01	DayName(Date(10;7;2019))	Monday	out of scope (CAL-02)	0	s3.20
+en-US	DN02	DayName(Date(1;1;1))	Monday	out of scope (CAL-02)	0	s3.20
+en-US	DN03	DayName(Date(12;31;4000))	Sunday	out of scope (CAL-02)	0	s3.20
+en-US	DN04	DayName(1)	Monday	out of scope (CAL-02)	0	s3.20
+en-US	DN06	DayName("07/10/2019")	Wednesday	out of scope (CAL-02)	0	s3.20
+en-US	DN07	DayName(Date(10;4;1582))	Monday	out of scope (CAL-02)	0	s3.20
+en-US	DN08	DayName(Date(10;15;1582))	Friday	out of scope (CAL-02)	0	s3.20
+en-US	DN10	DayName(Date(2;29;2024))	Thursday	out of scope (CAL-02)	0	s3.20
+en-US	DN13	DayName(Date(10;12;2019))	Saturday	out of scope (CAL-02)	0	s3.20
+en-US	DN14	DayName(Date(10;13;2019))	Sunday	out of scope (CAL-02)	0	s3.20
+en-US	DW09	DayOfWeek("08/10/2019")	7	7	0	s3.20
+en-US	DW12	DayOfWeek(GetAsTimestamp("13/10/2019 23:59:59"))	?	?	500	s3.20
+en-US	DD12	DayOfYear(GetAsTimestamp("31/12/2024 12:00:00"))	?	?	500	s3.20
+en-US	MO01	Month("19/03/2019")	?	?	500	s3.20
+en-US	MO09	Month(GetAsTimestamp("30/11/2026 08:00:00"))	?	?	500	s3.20
+en-US	MN01	MonthName(Date(1;15;2020))	January	out of scope (CAL-02)	0	s3.20
+en-US	MN02	MonthName(Date(2;15;2020))	February	out of scope (CAL-02)	0	s3.20
+en-US	MN03	MonthName(Date(3;15;2020))	March	out of scope (CAL-02)	0	s3.20
+en-US	MN04	MonthName(Date(4;15;2020))	April	out of scope (CAL-02)	0	s3.20
+en-US	MN05	MonthName(Date(5;15;2020))	May	out of scope (CAL-02)	0	s3.20
+en-US	MN06	MonthName(Date(6;15;2020))	June	out of scope (CAL-02)	0	s3.20
+en-US	MN07	MonthName(Date(7;15;2020))	July	out of scope (CAL-02)	0	s3.20
+en-US	MN08	MonthName(Date(8;15;2020))	August	out of scope (CAL-02)	0	s3.20
+en-US	MN09	MonthName(Date(9;15;2020))	September	out of scope (CAL-02)	0	s3.20
+en-US	MN10	MonthName(Date(10;15;2020))	October	out of scope (CAL-02)	0	s3.20
+en-US	MN11	MonthName(Date(11;15;2020))	November	out of scope (CAL-02)	0	s3.20
+en-US	MN12	MonthName(Date(12;15;2020))	December	out of scope (CAL-02)	0	s3.20
+en-US	MN15	MonthName("06/06/2019")	June	out of scope (CAL-02)	0	s3.20
+en-US	MN16	MonthName(1)	January	out of scope (CAL-02)	0	s3.20
+en-US	WF11	WeekOfYearFiscal(Date(1;1;2021);2.9)	53	53	0	s3.20
+en-US	YR14	Year(GetAsDate("31/12/99"))	?	?	500	s3.20
+en-US	YR15	Year(Date(1;1;2000) + 0.999)	2000	2000	0	s3.20
+en-US	HR08	Hour(Time(23;59;59.999))	23	23	0	s3.20
+en-US	HR10	Hour("4 PM")	16	16	0	s3.20
+en-US	MI06	Minute(Time(1;0;59.9))	0	0	0	s3.20
+en-US	MI10	Minute(90.5)	1	1	0	s3.20
+en-US	MI11	Minute("4 PM")	0	0	0	s3.20
+en-US	SE03	Seconds(Time(0;0;59.5))	59.5	59.5	0	s3.20
+en-US	SE04	Seconds(59.999)	59.999	59.999	0	s3.20
+en-US	SE06	Seconds(-0.5)	-.5	-.5	0	s3.20
+en-US	SE08	Seconds(86399.123456)	59.123456	59.123456	0	s3.20
+en-US	SE09	Seconds(0.000001)	.000001	.000001	0	s3.20
+en-US	SE11	Seconds("12:15:23,5")	?	?	501	s3.20
+en-US	SE12	Seconds("12:15:23.5")	23.5	23.5	0	s3.20
+en-US	SE14	Seconds(0.0000004)	0	0	0	s3.20
+en-US	TI01	Time(4;14;32)	4:14:32	15272	0	s3.20
+en-US	TI02	Time(4.5;10;30)	4:40:30	16830	0	s3.20
+en-US	TI03	Time(4;15;70)	4:16:10	15370	0	s3.20
+en-US	TI06	Time(-1;0;0)	-1:00:00	-3600	0	s3.20
+en-US	TI07	Time(0;0;-1)	-0:00:01	-1	0	s3.20
+en-US	TI08	Time(0;0;0.5)	0:00:00.5	.5	0	s3.20
+en-US	TI09	Time(0;0;0.0000005)	0:00:00	0	0	s3.20
+en-US	TI11	Time("a";0;0)	0:00:00	0	0	s3.20
+en-US	TI12	Time(0;0;0)	0:00:00	0	0	s3.20
+en-US	TI13	Time(1;-30;0)	0:30:00	1800	0	s3.20
+en-US	TI14	Time(0;0;86400.25)	24:00:00.25	86400.25	0	s3.20
+en-US	TI15	Time(0;0.5;0)	0:00:30	30	0	s3.20
+en-US	TI16	Time(0;0;0.1234567)	0:00:00.123456	.123456	0	s3.20
+en-US	TI17	Time(1;"";"")	1:00:00	3600	0	s3.20
+en-US	TS01	Timestamp(Date(10;21;2019);Time(9;10;30))	10/21/2019 9:10:30 AM	63707245830	0	s3.20
+en-US	TS02	Timestamp(Date(10;21;2019);Time(13;10;30))	10/21/2019 1:10:30 PM	63707260230	0	s3.20
+en-US	TS03	Timestamp(Date(10;21;2019);Time(10;65;5))	10/21/2019 11:05:05 AM	63707252705	0	s3.20
+en-US	TS04	Timestamp(Date(10;35;2019);Time(4;5;6))	11/4/2019 4:05:06 AM	63708437106	0	s3.20
+en-US	TS05	Timestamp(Date(10;21;2019);Time(24;0;0))	10/22/2019 12:00 AM	63707299200	0	s3.20
+en-US	TS06	Timestamp(Date(10;21;2019);Time(-1;0;0))	10/20/2019 11:00 PM	63707209200	0	s3.20
+en-US	TS07	Timestamp(Date(10;21;2019);Time(48;0;0.5))	10/23/2019 12:00:00.5 AM	63707385600.5	0	s3.20
+en-US	TS08	Timestamp(Date(12;31;4000);Time(23;59;59.999999))	12/31/4000 11:59:59.999999 PM	126227807999.999999	0	s3.20
+en-US	TS10	Timestamp(Date(1;1;1);Time(0;0;0))	1/1/0001 12:00 AM	0	0	s3.20
+en-US	TS12	Timestamp(1;0)	1/1/0001 12:00 AM	0	0	s3.20
+en-US	TS14	Timestamp(Date(2;29;2024);Time(12;0;0))	2/29/2024 12:00 PM	63844804800	0	s3.20
+en-US	TS15	Timestamp(737342;3600)	10/10/2019 1:00 AM	63706266000	0	s3.20
+en-US	GD01	GetAsDate("03/03/2019")	3/3/2019	737121	0	s3.20
+en-US	GD03	GetAsDate(1)	1/1/0001	1	0	s3.20
+en-US	GD05	GetAsDate(1460970)	12/31/4000	1460970	0	s3.20
+en-US	GD09	GetAsDate("29/02/2024")	?	?	500	s3.20
+en-US	GD10	GetAsDate("31/12/99")	?	?	500	s3.20
+en-US	GD11	GetAsDate("01/01/50")	1/1/2050	748383	0	s3.20
+en-US	GD12	GetAsDate("01/01/76")	1/1/1976	721354	0	s3.20
+en-US	GD14	GetAsDate("3/3")	3/3/2026	739678	0	s3.20
+en-US	GD17	GetAsDate(GetAsTimestamp("31/12/2020 23:59:59"))	?	?	500	s3.20
+en-US	GD18	GetAsDate(1.7)	1/1/0001	1	0	s3.20
+en-US	GD19	GetAsDate("31.12.2019")	?	?	500	s3.20
+en-US	GD20	GetAsDate("31-12-2019")	?	?	500	s3.20
+en-US	GD21	GetAsDate("12/31/2019")	12/31/2019	737424	0	s3.20
+en-US	GD22	GetAsDate("01/01/0001")	1/1/0001	1	0	s3.20
+en-US	GD24	GetAsDate("1/2/3")	1/2/2003	731217	0	s3.20
+en-US	GD25	GetAsDate("01/01/56")	1/1/2056	750574	0	s3.20
+en-US	GD26	GetAsDate("01/01/57")	1/1/1957	714415	0	s3.20
+en-US	GT01	GetAsTime("02:47:35")	2:47:35	10055	0	s3.20
+en-US	GT03	GetAsTime("5")	5:00:00	18000	0	s3.20
+en-US	GT04	GetAsTime("2:30 PM")	2:30 PM	52200	0	s3.20
+en-US	GT05	GetAsTime("-08:40:00")	-8:40:00	-31200	0	s3.20
+en-US	GT07	GetAsTime("12:20:45,89")	?	?	501	s3.20
+en-US	GT08	GetAsTime("12:20:45.89")	12:20:45.89	44445.89	0	s3.20
+en-US	GT09	GetAsTime(3600)	1:00:00	3600	0	s3.20
+en-US	GT10	GetAsTime(-1)	-0:00:01	-1	0	s3.20
+en-US	GT15	GetAsTime(GetAsTimestamp("31/12/2020 23:59:59"))	?	?	500	s3.20
+en-US	GT16	GetAsTime("1:2:3")	1:02:03	3723	0	s3.20
+en-US	GT17	GetAsTime("12:15 AM")	12:15 AM	900	0	s3.20
+en-US	GT18	GetAsTime(1.5)	0:00:01.5	1.5	0	s3.20
+en-US	GS01	GetAsTimestamp("05/04/2019 04:05:06")	5/4/2019 4:05:06 AM	63692539506	0	s3.20
+en-US	GS02	GetAsTimestamp(50000)	1/1/0001 1:53:20 PM	50000	0	s3.20
+en-US	GS03	GetAsTimestamp(0)	1/1/0001 12:00 AM	0	0	s3.20
+en-US	GS05	GetAsTimestamp(86400)	1/2/0001 12:00 AM	86400	0	s3.20
+en-US	GS06	GetAsTimestamp(126227807999)	12/31/4000 11:59:59 PM	126227807999	0	s3.20
+en-US	GS08	GetAsTimestamp("05/04/2019")	5/4/2019 12:00 AM	63692524800	0	s3.20
+en-US	GS09	GetAsTimestamp("04:05:06")	1/1/0001 4:05:06 AM	14706	0	s3.20
+en-US	GS12	GetAsTimestamp(Date(1;1;2000))	1/1/2000 12:00 AM	63082281600	0	s3.20
+en-US	GS13	GetAsTimestamp(Time(1;0;0))	1/1/0001 1:00 AM	3600	0	s3.20
+en-US	GS15	GetAsTimestamp("31/12/4000 23:59:59,999999")	?	?	500	s3.20
+en-US	GS16	GetAsTimestamp(1.5)	1/1/0001 12:00:01.5 AM	1.5	0	s3.20
+en-US	GS17	GetAsTimestamp("05/04/2019 4:05 PM")	5/4/2019 4:05 PM	63692582700	0	s3.20
+en-US	CR01	Date(1;1;2000) + 1	1/2/2000	730121	0	s3.20
+en-US	CR02	Date(1;1;2000) - 1	12/31/1999	730119	0	s3.20
+en-US	CR04	Date(1;1;2000) + 0.7	1/1/2000	730120	0	s3.20
+en-US	CR05	Date(1;1;2000) - 0.7	12/31/1999	730119	0	s3.20
+en-US	CR07	Time(1;0;0) - Time(2;0;0)	-1:00:00	-3600	0	s3.20
+en-US	CR10	Timestamp(Date(1;1;2000);Time(0;0;0)) + 1	1/1/2000 12:00:01 AM	63082281601	0	s3.20
+en-US	CR12	Date(1;1;2000) + Time(12;0;0)	1/1/2000 12:00 PM	63082324800	0	s3.20
+en-US	CR17	GetAsText(Date(1;1;2000))	1/1/2000	out of scope (CAL-02)	0	s3.20
+en-US	CR18	GetAsNumber(Time(0;0;1.5))	1.5	1.5	0	s3.20
+en-US	CR19	GetAsText(Time(0;0;0.123456789))	0:00:00.123456	out of scope (CAL-02)	0	s3.20
+en-US	CR20	Time(0;0;0.1) + Time(0;0;0.2)	0:00:00.3	.3	0	s3.20
+en-US	CR21	"x" & Date(1;1;2000)	x1/1/2000	out of scope (CAL-02)	0	s3.20
+en-US	CR22	"x" & Time(1;2;3)	x1:02:03	out of scope (CAL-02)	0	s3.20
+en-US	CR23	"x" & Timestamp(Date(1;1;2000);Time(1;2;3))	x1/1/2000 1:02:03 AM	out of scope (CAL-02)	0	s3.20
+en-US	CR27	Time(0;0;-0.5)	-0:00:00.5	-.5	0	s3.20
+en-US	CR29	Timestamp(Date(1;1;2000);Time(0;0;0)) + Time(1;0;0)	1/1/2000 1:00 AM	63082285200	0	s3.20
+en-US	CR30	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0.5)))	1/1/2000 12:00:00.5 AM	out of scope (CAL-02)	0	s3.20
+en-US	CR31	Date(1;1;2000) + "1"	1/2/2000	730121	0	s3.20
+en-US	CR33	GetAsText(Time(0;0;-0.5))	-0:00:00.5	out of scope (CAL-02)	0	s3.20
+en-US	CR35	GetAsText(Date(1;1;1))	1/1/0001	out of scope (CAL-02)	0	s3.20
+en-US	DT14c	Date(1,9;1,9;2019,9)	?	?	1202	s3.20
+en-US	DT26c	Date(-1,5;1;2020)	?	?	1202	s3.20
+en-US	DT27c	Date(1;-0,5;2020)	?	?	1202	s3.20
+en-US	DT28c	Date(1;1;4000,99)	?	?	1202	s3.20
+en-US	DY14c	Day(1,9)	?	?	1202	s3.20
+en-US	WF11c	WeekOfYearFiscal(Date(1;1;2021);2,9)	?	?	1202	s3.20
+en-US	YR15c	Year(Date(1;1;2000) + 0,999)	?	?	1202	s3.20
+en-US	HR08c	Hour(Time(23;59;59,999))	?	?	1202	s3.20
+en-US	MI06c	Minute(Time(1;0;59,9))	?	?	1202	s3.20
+en-US	MI10c	Minute(90,5)	?	?	1202	s3.20
+en-US	SE03c	Seconds(Time(0;0;59,5))	?	?	1202	s3.20
+en-US	SE04c	Seconds(59,999)	?	?	1202	s3.20
+en-US	SE06c	Seconds(-0,5)	?	?	1202	s3.20
+en-US	SE08c	Seconds(86399,123456)	?	?	1202	s3.20
+en-US	SE09c	Seconds(0,000001)	?	?	1202	s3.20
+en-US	SE14c	Seconds(0,0000004)	?	?	1202	s3.20
+en-US	TI02c	Time(4,5;10;30)	?	?	1202	s3.20
+en-US	TI08c	Time(0;0;0,5)	?	?	1202	s3.20
+en-US	TI09c	Time(0;0;0,0000005)	?	?	1202	s3.20
+en-US	TI14c	Time(0;0;86400,25)	?	?	1202	s3.20
+en-US	TI15c	Time(0;0,5;0)	?	?	1202	s3.20
+en-US	TI16c	Time(0;0;0,1234567)	?	?	1202	s3.20
+en-US	TS07c	Timestamp(Date(10;21;2019);Time(48;0;0,5))	?	?	1202	s3.20
+en-US	TS08c	Timestamp(Date(12;31;4000);Time(23;59;59,999999))	?	?	1202	s3.20
+en-US	GD18c	GetAsDate(1,7)	?	?	1202	s3.20
+en-US	GT18c	GetAsTime(1,5)	?	?	1202	s3.20
+en-US	GS16c	GetAsTimestamp(1,5)	?	?	1202	s3.20
+en-US	CR04c	Date(1;1;2000) + 0,7	?	?	1212	s3.20
+en-US	CR05c	Date(1;1;2000) - 0,7	?	?	1212	s3.20
+en-US	CR18c	GetAsNumber(Time(0;0;1,5))	?	?	1202	s3.20
+en-US	CR19c	GetAsText(Time(0;0;0,123456789))	?	?	1202	s3.20
+en-US	CR20c	Time(0;0;0,1) + Time(0;0;0,2)	?	?	1202	s3.20
+en-US	CR27c	Time(0;0;-0,5)	?	?	1202	s3.20
+en-US	CR30c	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0,5)))	?	?	1202	s3.20
+en-US	CR33c	GetAsText(Time(0;0;-0,5))	?	?	1202	s3.20
+en-US	XR08	Date(2;29;2100)	3/1/2100	766704	0	s3.20
+en-US	XR09	Date(2;29;2400)	2/29/2400	876276	0	s3.20
+en-US	XR10	Date(48;1;2019)	12/1/2022	738490	0	s3.20
+en-US	XR11	GetAsDate("31.12.2019") + 0	?	?	500	s3.20
+en-US	XR12	GetAsText(GetAsDate("31.12.2019"))	?	?	500	s3.20
+en-US	XR13	GetAsDate("31.12.2019") + 1	?	?	500	s3.20
+en-US	XR14	DayName(GetAsDate("31.12.2019"))	?	?	500	s3.20
+en-US	XR15	GetAsDate("31-12-19")	?	?	500	s3.20
+en-US	XR17	GetAsDate("31/12/2019 10:00:00")	?	?	500	s3.20
+en-US	XR18	GetAsDate("31/12")	?	?	500	s3.20
+en-US	XR19	GetAsDate("1/1/0")	1/1/2000	730120	0	s3.20
+en-US	XR20	GetAsText(Time(1;2;0))	1:02:00	out of scope (CAL-02)	0	s3.20
+en-US	XR21	GetAsText(Timestamp(Date(1;1;2000);Time(1;2;0)))	1/1/2000 1:02 AM	out of scope (CAL-02)	0	s3.20
+en-US	XR22	GetAsText(Timestamp(Date(1;1;2000);Time(0;0;0,0000005)))	?	?	1202	s3.20
+en-US	XR23	Timestamp(Date(1;1;2000);-1)	12/31/1999 11:59:59 PM	63082281599	0	s3.20
+en-US	XR24	Timestamp(Date(1;1;2000);90000)	1/2/2000 1:00 AM	63082371600	0	s3.20
+en-US	XR32	GetAsTimestamp("31/12/2019")+1	?	?	500	s3.20
+en-US	XR34	Time(0;0;0,5) * 2	?	?	1202	s3.20
+en-US	XR35	Time(1;0;0) + Date(1;1;2000)	1/1/2000 1:00 AM	63082285200	0	s3.20
+en-US	XR36	Date(1;1;2000) - Time(1;0;0)	12/31/1999 11:00 PM	63082278000	0	s3.20
+en-US	XR38	Date(1;1;2000) + ""	1/1/2000	730120	0	s3.20
+en-US	XR39	Seconds(Time(0;0;-0,0000005))	?	?	1202	s3.20
+en-US	US01	GetAsDate("10/12/2019")	10/12/2019	737344	0	s3.20
+en-US	US02	GetAsDate("12/10/2019")	12/10/2019	737403	0	s3.20
+en-US	US03	GetAsDate("13/1/2019")	?	?	500	s3.20
+en-US	US04	GetAsDate("2019-10-12")	?	?	500	s3.20
+en-US	US05	GetAsDate("10/12/19")	10/12/2019	737344	0	s3.20
+en-US	US06	GetAsDate("10.12.2019")	10.12.2019	737344	0	s3.20
+en-US	US07	GetAsDate("10-12-2019")	10-12-2019	737344	0	s3.20
+en-US	US08	GetAsDate("Oct 12, 2019")	?	?	500	s3.20
+en-US	US09	GetAsTime("2:30 PM")	2:30 PM	52200	0	s3.20
+en-US	US10	GetAsTime("14:30")	14:30:00	52200	0	s3.20
+en-US	US11	GetAsTime("2:30:15.5 PM")	2:30:15.5 PM	52215.5	0	s3.20
+en-US	US12	GetAsTime("12:00 AM")	12:00 AM	0	0	s3.20
+en-US	US13	GetAsTime("12:00 PM")	12:00 PM	43200	0	s3.20
+en-US	US14	GetAsTime("14:30:00,5")	?	?	501	s3.20
+en-US	US15	GetAsTime("14:30:00.5")	14:30:00.5	52200.5	0	s3.20
+en-US	US16	GetAsTimestamp("10/12/2019 2:30 PM")	10/12/2019 2:30 PM	63706487400	0	s3.20
+en-US	US17	GetAsTimestamp("10/12/2019 14:30:15")	10/12/2019 2:30:15 PM	63706487415	0	s3.20
+en-US	US18	GetAsText(Time(14;5;0))	14:05:00	out of scope (CAL-02)	0	s3.20
+en-US	US19	GetAsText(Time(-1;0;0))	-1:00:00	out of scope (CAL-02)	0	s3.20
+en-US	US20	GetAsText(Time(25;0;0))	25:00:00	out of scope (CAL-02)	0	s3.20
+en-US	US21	GetAsText(Time(0;0;1.25))	0:00:01.25	out of scope (CAL-02)	0	s3.20
+en-US	US22	Timestamp(Date(10;21;2019);Time(9;10;30))	10/21/2019 9:10:30 AM	63707245830	0	s3.20
+en-US	US23	Timestamp(Date(10;21;2019);Time(0;0;0))	10/21/2019 12:00 AM	63707212800	0	s3.20
+en-US	US24	Timestamp(Date(10;21;2019);Time(13;0;0))	10/21/2019 1:00 PM	63707259600	0	s3.20
+en-US	US25	DayName(Date(10;7;2019))	Monday	out of scope (CAL-02)	0	s3.20
+en-US	US26	MonthName(Date(1;1;2019))	January	out of scope (CAL-02)	0	s3.20
+en-US	US27	GetAsNumber("1,5")	15	15	0	s3.20
+en-US	US28	GetAsNumber("1.5")	1.5	1.5	0	s3.20
+en-US	US29	Seconds(0.5)	.5	.5	0	s3.20
+en-US	US30	Time(0;0;1.5)	0:00:01.5	1.5	0	s3.20
+en-US	US31	Date(10;10;2019) & ""	10/10/2019	out of scope (CAL-02)	0	s3.20
+en-US	US32	GetAsDate("1/2/0019")	1/2/0019	6576	0	s3.20
+en-US	US33	GetAsDate(" 3/4/2019 ")	3/4/2019	737122	0	s3.20
+en-US	LP01	DayName(Date(10;7;2019))	Monday	out of scope (CAL-02)	0	s3.20
+en-US	LP02	MonthName(Date(2;1;2019))	February	out of scope (CAL-02)	0	s3.20
+en-US	LP03	GetAsText(Date(1;2;2019))	1/2/2019	out of scope (CAL-02)	0	s3.20
+en-US	LP04	GetAsText(Timestamp(Date(1;2;2019);Time(13;0;0)))	1/2/2019 1:00 PM	out of scope (CAL-02)	0	s3.20
+en-US	LP05	GetAsDate("1/2/2019")	1/2/2019	737061	0	s3.20
+en-US	LP06	GetAsText(Time(0;0;1/2))	0:00:00.5	out of scope (CAL-02)	0	s3.20
+en-US	LP01	DayName(Date(10;7;2019))	Monday	out of scope (CAL-02)	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP01	DayName(Date(10;7;2019))	lundi	out of scope (CAL-02)	0	s3.21,cfg=fr-file/en-sys
+en-US	LP01	DayName(Date(10;7;2019))	Monday	out of scope (CAL-02)	0	s3.21,cfg=en-file/fr-sys
+en-US	LP02	MonthName(Date(2;1;2019))	February	out of scope (CAL-02)	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP02	MonthName(Date(2;1;2019))	février	out of scope (CAL-02)	0	s3.21,cfg=fr-file/en-sys
+en-US	LP02	MonthName(Date(2;1;2019))	February	out of scope (CAL-02)	0	s3.21,cfg=en-file/fr-sys
+en-US	LP03	GetAsText(Date(1;2;2019))	1/2/2019	out of scope (CAL-02)	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP03	GetAsText(Date(1;2;2019))	02/01/2019	out of scope (CAL-02)	0	s3.21,cfg=fr-file/en-sys
+en-US	LP03	GetAsText(Date(1;2;2019))	1/2/2019	out of scope (CAL-02)	0	s3.21,cfg=en-file/fr-sys
+en-US	LP04	GetAsText(Timestamp(Date(1;2;2019);Time(13;0;0)))	1/2/2019 1:00 PM	out of scope (CAL-02)	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP04	GetAsText(Timestamp(Date(1;2;2019);Time(13;0;0)))	02/01/2019 13:00	out of scope (CAL-02)	0	s3.21,cfg=fr-file/en-sys
+en-US	LP04	GetAsText(Timestamp(Date(1;2;2019);Time(13;0;0)))	1/2/2019 1:00 PM	out of scope (CAL-02)	0	s3.21,cfg=en-file/fr-sys
+en-US	LP05	GetAsDate("1/2/2019")	1/2/2019	737061	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP05	GetAsDate("1/2/2019")	01/02/2019	737091	0	s3.21,cfg=fr-file/en-sys
+en-US	LP05	GetAsDate("1/2/2019")	1/2/2019	737061	0	s3.21,cfg=en-file/fr-sys
+en-US	LP06	GetAsText(Time(0;0;1/2))	0:00:00.5	out of scope (CAL-02)	0	s3.21,cfg=en-file/en-sys
+fr-FR	LP06	GetAsText(Time(0;0;1/2))	00:00:00,5	out of scope (CAL-02)	0	s3.21,cfg=fr-file/en-sys
+en-US	LP06	GetAsText(Time(0;0;1/2))	0:00:00.5	out of scope (CAL-02)	0	s3.21,cfg=en-file/fr-sys
+fr-FR	YN01	Date(25;1;-1)	?	1	0	s3.22,nr
+fr-FR	YN02	Date(13;1;0)	?	?	500	s3.22
+fr-FR	YN03	Date(24;1;-1)	?	?	500	s3.22
+fr-FR	YN04	Date(26;1;-1)	?	32	0	s3.22,nr
+fr-FR	YN05	Date(1;1;-1)	?	?	500	s3.22
+fr-FR	YN06	Date(12;1;-1)	?	?	500	s3.22
+fr-FR	YN07	Date(13;1;-1)	?	?	500	s3.22
+fr-FR	YN08	Date(36;1;-1)	?	335	0	s3.22,nr
+fr-FR	YN09	Date(37;1;-1)	?	366	0	s3.22,nr
+fr-FR	YN10	Date(25;2;-1)	?	2	0	s3.22,nr
+fr-FR	YN11	Date(25;1;-2)	?	?	500	s3.22
+fr-FR	YN12	Date(37;1;-2)	?	1	0	s3.22,nr
+fr-FR	YN13	Date(49;1;-2)	?	366	0	s3.22,nr
+fr-FR	YN14	Date(14;1;0)	?	?	500	s3.22
+fr-FR	YN15	Date(25;1;0)	?	?	500	s3.22
+fr-FR	YN16	Date(1;1;0)	?	?	500	s3.22
+fr-FR	YN17	Date(-11;1;1)	?	?	500	s3.22
+fr-FR	YN18	Date(-12;1;2)	?	?	500	s3.22
+fr-FR	YN19	Date(1;0;1)	?	?	500	s3.22
+fr-FR	YN20	Date(1;-1;1)	?	?	500	s3.22
+fr-FR	YN21	Date(25;0;-1)	?	?	500	s3.22
+fr-FR	YN22	Date(25;-1;-1)	?	?	500	s3.22
+fr-FR	YN23	Date(26;1;-2)	?	?	500	s3.22
+fr-FR	YN24	Date(25;1;-1) + 1	02/01/0001	2	0	s3.22,nr
+fr-FR	LB01	Date(1;1;1) - 1	0	0	0	s3.22
+fr-FR	LB02	Date(1;1;1) - 2	-1	-1	0	s3.22
+fr-FR	LB03	GetAsDate(1) - 1	0	0	0	s3.22
+fr-FR	LB04	GetAsDate(1) - 2	-1	-1	0	s3.22
+fr-FR	LB05	Date(1;1;1) + (-1)	0	0	0	s3.22
+fr-FR	LB06	Date(1;2;1) - 32	-30	-30	0	s3.22
+fr-FR	LB07	Date(1;1;1) - 1 + 1	1	1	0	s3.22
+fr-FR	LB08	GetAsDate(0)	?	?	500	s3.22
+fr-FR	LB09	Day(Date(1;1;1) - 1)	?	?	500	s3.22
+fr-FR	LB10	Date(1;1;1) - 0,5	?	?	500	s3.22
+fr-FR	LB11	Date(12;31;4000) + 1	?	?	500	s3.22
+fr-FR	LB12	Date(1;1;1) - 1 - 1	-1	-1	0	s3.22
+fr-FR	LB13	(Date(1;1;1) - 1) - 1	-1	-1	0	s3.22
+fr-FR	LB14	Date(1;1;1) - 365	-364	-364	0	s3.22
+fr-FR	LB15	Date(1;1;2) - 731	-365	-365	0	s3.22
+fr-FR	HT01	GetAsTime("100:00:00")	100:00:00	360000	0	s3.22
+fr-FR	HT02	GetAsTime("1000000:00:00")	1000000:00:00	3600000000	0	s3.22
+fr-FR	HT03	GetAsTime("123")	123:00:00	442800	0	s3.22
+fr-FR	HT04	GetAsTime("1:123:00")	03:03:00	10980	0	s3.22
+fr-FR	HT05	GetAsTime("1:2:345")	01:07:45	4065	0	s3.22
+fr-FR	HT06	GetAsTime("001:002:003")	01:02:03	3723	0	s3.22
+fr-FR	HT07	GetAsTime("12345678:00:00")	12345678:00:00	44444440800	0	s3.22
+fr-FR	HT08	GetAsTime("0:0:0")	00:00:00	0	0	s3.22
+fr-FR	HT09	GetAsTime("1:2:3:4")	?	?	501	s3.22
+fr-FR	HT10	GetAsTime("1:02:03,1234567")	01:02:03,123456	3723,123456	0	s3.22
+fr-FR	HT11	GetAsTime(":30")	?	?	501	s3.22
+fr-FR	HT12	GetAsTime("1::3")	?	?	501	s3.22
+fr-FR	WS01	GetAsDate(" 31/12/2019")	31/12/2019	737424	0	s3.22
+fr-FR	WS02	GetAsDate("31/12/2019 ")	31/12/2019	737424	0	s3.22
+fr-FR	WS03	GetAsTime(" 12:00")	12:00:00	43200	0	s3.22
+fr-FR	WS04	GetAsTime("12:00 ")	12:00:00	43200	0	s3.22
+fr-FR	WS05	GetAsTimestamp("31/12/2019  10:00")	31/12/2019 10:00	63713383200	0	s3.22
+fr-FR	WS06	GetAsTimestamp("31/12/2019¶10:00")	31/12/2019 10:00	63713383200	0	s3.22
+fr-FR	WS07	GetAsTimestamp("31/12/2019" & Char(9) & "10:00")	31/12/2019 10:00	63713383200	0	s3.22
+fr-FR	WS08	GetAsDate("31 / 12 / 2019")	?	?	500	s3.22
+fr-FR	WS09	GetAsTime("12 : 00")	?	?	501	s3.22
+fr-FR	WS10	GetAsDate("31/12/2019" & Char(9))	31/12/2019	737424	0	s3.22
+fr-FR	WS11	GetAsTimestamp(" 31/12/2019 10:00 ")	31/12/2019 10:00	63713383200	0	s3.22
+fr-FR	WS12	GetAsDate("31/12/2019¶")	31/12/2019	737424	0	s3.22
+fr-FR	WS13	GetAsTime("12:00¶")	12:00:00	43200	0	s3.22
+fr-FR	WS14	GetAsDate("  31/12/2019  ")	31/12/2019	737424	0	s3.22
+fr-FR	WS15	GetAsTime("- 1:00:00")	-01:00:00	-3600	0	s3.22
+fr-FR	WS16	GetAsDate("31 /12/2019")	?	?	500	s3.22
+fr-FR	NT01	GetAsTimestamp(Time(-1;0;0))	?	?	500	s3.22
+fr-FR	NT02	GetAsTimestamp(-0,5)	?	?	500	s3.22
+fr-FR	NT03	GetAsTimestamp(-1)	?	?	500	s3.22
+fr-FR	NT04	GetAsTimestamp(Time(0;0;-0,000001))	?	?	500	s3.22
+fr-FR	NT05	GetAsTimestamp("-01:00:00")	01/01/0001 00:00	?	0	s3.22,nr
+fr-FR	NT06	GetAsTimestamp(126227808000)	?	?	500	s3.22
+fr-FR	CM01	Date(1;1;2000) = Timestamp(Date(1;1;2000);0)	1	1	0	s3.22
+fr-FR	CM02	Date(1;1;2000) < Time(1;0;0)	0	0	0	s3.22
+fr-FR	CM03	Time(24;0;0) = 86400	1	1	0	s3.22
+fr-FR	CM04	GetAsTimestamp("01/01/2000") = Date(1;1;2000)	1	1	0	s3.22
+fr-FR	CM05	Date(1;1;2000) = 730120	1	1	0	s3.22
+fr-FR	CM06	Timestamp(Date(1;1;2000);0) = 63082281600	1	1	0	s3.22
+fr-FR	CM07	Date(1;1;2000) > Time(1;0;0)	1	1	0	s3.22
+fr-FR	CM08	Date(1;2;2000) > Date(1;1;2000)	1	1	0	s3.22
+fr-FR	CM09	Time(1;0;0) = "01:00:00"	1	1	0	s3.22
+fr-FR	CM10	Date(1;1;2000) = "01/01/2000"	1	1	0	s3.22
+fr-FR	CM11	Timestamp(Date(1;1;2000);0) > Date(1;1;2000)	0	0	0	s3.22
+fr-FR	CM12	Time(0;0;0) = ""	0	0	0	s3.22
+fr-FR	YN25	Day(Date(25;1;-1))	1	1	0	s3.22,nr
+fr-FR	YN26	Year(Date(25;1;-1))	1	1	0	s3.22,nr
+fr-FR	YN27	DayName(Date(25;1;-1))	lundi	out of scope (CAL-02)	0	s3.22,nr
+fr-FR	YN28	Date(25;1;-1) = Date(1;1;1)	1	1	0	s3.22,nr
+fr-FR	YN29	GetAsDate(Date(25;1;-1))	?	?	500	s3.22
+fr-FR	YN30	Date(25;1;-1) - 0	01/01/0001	1	0	s3.22,nr
+fr-FR	YN31	Date(37;1;-1) + 0	01/01/0002	366	0	s3.22,nr
+fr-FR	YN32	Timestamp(Date(25;1;-1);0)	01/01/0001 00:00	0	0	s3.22,nr
+fr-FR	YN33	Date(1;1;-1000)	?	?	500	s3.22
+fr-FR	YN34	Date(12013;1;-1000)	?	1	0	s3.22,nr
+fr-FR	LB16	Date(1;1;1) - 1,5	-,5	-,5	0	s3.22
+fr-FR	LB17	Date(1;1;2) - 1,5	30/12/0001	364	0	s3.22
+fr-FR	LB18	Date(1;1;2) - 0,5	31/12/0001	365	0	s3.22
+fr-FR	LB19	GetAsDate(1) + (-0,5)	?	?	500	s3.22
+fr-FR	LB20	Date(1;1;1) - 1 & ""	0	out of scope (CAL-02)	0	s3.22
+fr-FR	LB21	Date(1;1;1) - 1 = 0	1	1	0	s3.22
+fr-FR	LB22	GetAsDate(Date(1;1;1) - 1)	?	?	500	s3.22
+fr-FR	LB23	Date(1;1;1) - 2,5	-1,5	-1,5	0	s3.22
+fr-FR	LB24	Date(1;1;1) - Date(1;2;1)	-1	-1	0	s3.22
+fr-FR	LB25	GetAsTimestamp(Date(1;1;1) - 1)	01/01/0001 00:00	0	0	s3.22
+fr-FR	NT07	GetAsNumber(GetAsTimestamp("-01:00:00"))	?	?	0	s3.22,nr
+fr-FR	NT08	GetAsTimestamp("-01:00:00") + 0	?	?	500	s3.22
+fr-FR	NT09	GetAsTimestamp("-00:00:01")	01/01/0001 00:00:00	?	0	s3.22,nr
+fr-FR	NT10	GetAsTimestamp("31/12/2019 -01:00:00")	?	?	500	s3.22
+fr-FR	NT11	Hour(GetAsTimestamp("-01:00:00"))	-1	-1	0	s3.22,nr
+fr-FR	NT12	GetAsTimestamp("-1")	01/01/0001 00:00	?	0	s3.22,nr
+fr-FR	CM13	Timestamp(Date(1;1;2000);Time(12;0;0)) = Date(1;1;2000)	0	0	0	s3.22
+fr-FR	CM14	Timestamp(Date(1;1;2000);Time(12;0;0)) > Date(1;1;2000)	1	1	0	s3.22
+fr-FR	CM15	Timestamp(Date(1;1;2000);Time(12;0;0)) < Date(1;2;2000)	1	1	0	s3.22
+fr-FR	CM16	Time(1;0;0) = "1:00"	0	0	0	s3.22
+fr-FR	CM17	Time(1;0;0) = "01:00:00 "	0	0	0	s3.22
+fr-FR	CM18	Date(1;1;2000) = "1/1/2000"	0	0	0	s3.22
+fr-FR	CM19	Date(1;1;2000) = "01/01/00"	0	0	0	s3.22
+fr-FR	CM20	Time(1;0;0) = 3600	1	1	0	s3.22
+fr-FR	CM21	Date(1;1;2000) = Timestamp(Date(1;1;2000);1)	0	0	0	s3.22
+fr-FR	CM22	Timestamp(Date(1;1;2000);0) = 730120	0	0	0	s3.22
+fr-FR	CM23	Time(0;0;0) = 0	1	1	0	s3.22
+fr-FR	CM24	Date(1;1;2000) ≠ Timestamp(Date(1;1;2000);0)	0	0	0	s3.22
+fr-FR	CM25	Time(1;0;0) < "02:00:00"	1	1	0	s3.22
+fr-FR	CM26	Time(10;0;0) < "9:00:00"	1	1	0	s3.22
+fr-FR	SF01	cD	31.12.2019	737424	0	s3.22
+fr-FR	SF02	cT	31.12.2019	out of scope (CAL-02)	0	s3.22
+fr-FR	SF03	cD + 0	31/12/2019	737424	0	s3.22
+fr-FR	SF04	GetAsDate(cT)	31.12.2019	737424	0	s3.22
+fr-FR	SF05	cY	?	0	0	s3.22,nr
+fr-FR	SF06	cY + 1	01/01/0001	1	0	s3.22,nr
+fr-FR	CM27	Date(3;1;1) = Time(0;1;0)	0	0	0	s3.22
+fr-FR	CM28	Date(1;1;1) = Time(0;0;0)	1	1	0	s3.22
+fr-FR	CM29	Date(1;2;1) > Time(0;0;33)	1	1	0	s3.22
+en-US	SF08	cTm	2:30 PM	52200	0	s3.23
+en-US	SF09	cTx	2:30 PM	out of scope (CAL-02)	0	s3.23
+en-US	SF10	cTm + 0	14:30:00	52200	0	s3.23
+en-US	SF11	GetAsTime("2:30:00 PM")	2:30 PM	52200	0	s3.23
+en-US	SF12	GetAsTime("2:30:00 PM") + 0	14:30:00	52200	0	s3.23
+en-US	SF13	GetAsTime("02:30 pm")	2:30 PM	52200	0	s3.23
+en-US	SF14	GetAsTime("14:30") + 0	14:30:00	52200	0	s3.23
+en-US	DT01	Date(10;10;2019)	10/10/2019	737342	0	s3.1,inherited
+en-US	DT09	Date(1;1;4001)	?	?	500	s3.1,inherited
+en-US	DT10	Date(1;1;0)	?	?	500	s3.1,inherited
+en-US	DT11	Date(12;31;0)	?	?	500	s3.1,inherited
+en-US	DT12	Date(0;0;0)	?	?	500	s3.1,inherited
+en-US	DT13	Date(1;1;-1)	?	?	500	s3.1,inherited
+en-US	DT21	Date(10;15;1582) - Date(10;4;1582)	11	11	0	s3.1,inherited
+en-US	DT24	Date(1;1;1) - 1	0	0	0	s3.1,inherited
+en-US	DT25	Date(12;31;4000) + 1	?	?	500	s3.1,inherited
+en-US	DT29	Date(12;31;2019) - Date(1;1;2019)	364	364	0	s3.1,inherited
+en-US	DT30	Date(1;1;"")	?	?	500	s3.1,inherited
+en-US	XR01	Date(13;1;0)	?	?	500	s3.1,inherited
+en-US	XR02	Date(0;1;1)	?	?	500	s3.1,inherited
+en-US	XR03	Date(1;0;1)	?	?	500	s3.1,inherited
+en-US	XR04	Date(13;1;4000)	?	?	500	s3.1,inherited
+en-US	XR05	Date(12;32;4000)	?	?	500	s3.1,inherited
+en-US	XR06	Date(0;31;1)	?	?	500	s3.1,inherited
+en-US	XR07	Date(25;1;-1)	?	1	0	s3.1,nr,inherited
+en-US	DY01	Day(Date(10;10;2019))	10	10	0	s3.2,inherited
+en-US	DY03	Day(Date(2;29;2024))	29	29	0	s3.2,inherited
+en-US	DY04	Day(Date(3;0;2023))	28	28	0	s3.2,inherited
+en-US	DY05	Day(1)	1	1	0	s3.2,inherited
+en-US	DY06	Day(737342)	10	10	0	s3.2,inherited
+en-US	DY07	Day("")	(empty)	(empty)	0	s3.2,inherited
+en-US	DY08	Day("abc")	?	?	500	s3.2,inherited
+en-US	DY09	Day(Date(12;31;4000))	31	31	0	s3.2,inherited
+en-US	DY10	Day(-5)	?	?	500	s3.2,inherited
+en-US	DY12	Day("2020-12-31")	?	?	500	s3.2,inherited
+en-US	DY13	Day(0)	?	?	500	s3.2,inherited
+en-US	DY15	Day(1460971)	?	?	500	s3.2,inherited
+en-US	XR28	Day(Time(25;0;0))	(empty)	(empty)	0	s3.2,inherited
+en-US	DN05	DayName("")	(empty)	out of scope (CAL-02)	0	s3.3,inherited
+en-US	DN09	DayName(0)	?	?	500	s3.3,inherited
+en-US	DN11	DayName(-1)	?	?	500	s3.3,inherited
+en-US	DN12	DayName("x")	?	?	500	s3.3,inherited
+en-US	DW01	DayOfWeek(Date(10;8;2019))	3	3	0	s3.4,inherited
+en-US	DW02	DayOfWeek(Date(1;1;1))	2	2	0	s3.4,inherited
+en-US	DW03	DayOfWeek(Date(12;31;4000))	1	1	0	s3.4,inherited
+en-US	DW04	DayOfWeek(1)	2	2	0	s3.4,inherited
+en-US	DW05	DayOfWeek(7)	1	1	0	s3.4,inherited
+en-US	DW06	DayOfWeek(0)	?	?	500	s3.4,inherited
+en-US	DW07	DayOfWeek(-1)	?	?	500	s3.4,inherited
+en-US	DW08	DayOfWeek("")	(empty)	(empty)	0	s3.4,inherited
+en-US	DW10	DayOfWeek(Date(1;1;2000))	7	7	0	s3.4,inherited
+en-US	DW11	DayOfWeek(Date(10;15;1582))	6	6	0	s3.4,inherited
+en-US	DW13	DayOfWeek(Date(10;12;2019))	7	7	0	s3.4,inherited
+en-US	DW14	DayOfWeek(Date(10;13;2019))	1	1	0	s3.4,inherited
+en-US	DD01	DayOfYear(Date(2;1;2019))	32	32	0	s3.5,inherited
+en-US	DD02	DayOfYear(Date(12;31;2020))	366	366	0	s3.5,inherited
+en-US	DD03	DayOfYear(Date(12;31;2019))	365	365	0	s3.5,inherited
+en-US	DD04	DayOfYear(Date(3;1;2024))	61	61	0	s3.5,inherited
+en-US	DD05	DayOfYear(Date(3;1;2023))	60	60	0	s3.5,inherited
+en-US	DD06	DayOfYear(Date(1;1;1))	1	1	0	s3.5,inherited
+en-US	DD07	DayOfYear(Date(12;31;4000))	366	366	0	s3.5,inherited
+en-US	DD08	DayOfYear(Date(12;31;1900))	365	365	0	s3.5,inherited
+en-US	DD09	DayOfYear(Date(12;31;2000))	366	366	0	s3.5,inherited
+en-US	DD10	DayOfYear("")	(empty)	(empty)	0	s3.5,inherited
+en-US	DD11	DayOfYear(0)	?	?	500	s3.5,inherited
+en-US	DD13	DayOfYear(Date(12;31;1))	365	365	0	s3.5,inherited
+en-US	DD14	DayOfYear("abc")	?	?	500	s3.5,inherited
+en-US	MO02	Month(Date(13;1;2019))	1	1	0	s3.6,inherited
+en-US	MO03	Month(Date(0;1;2019))	12	12	0	s3.6,inherited
+en-US	MO04	Month(1)	1	1	0	s3.6,inherited
+en-US	MO05	Month(Date(12;31;4000))	12	12	0	s3.6,inherited
+en-US	MO06	Month("")	(empty)	(empty)	0	s3.6,inherited
+en-US	MO07	Month("x")	?	?	500	s3.6,inherited
+en-US	MO08	Month(Date(2;29;2023))	3	3	0	s3.6,inherited
+en-US	MO10	Month(0)	?	?	500	s3.6,inherited
+en-US	MO11	Month(-1)	?	?	500	s3.6,inherited
+en-US	MO12	Month(Date(1;1;1))	1	1	0	s3.6,inherited
+en-US	MN13	MonthName("")	(empty)	out of scope (CAL-02)	0	s3.7,inherited
+en-US	MN14	MonthName(0)	?	?	500	s3.7,inherited
+en-US	WY01	WeekOfYear(Date(1;1;2019))	1	1	0	s3.8,inherited
+en-US	WY02	WeekOfYear(Date(2;2;2019))	5	5	0	s3.8,inherited
+en-US	WY03	WeekOfYear(Date(1;1;2022))	1	1	0	s3.8,inherited
+en-US	WY04	WeekOfYear(Date(1;2;2022))	2	2	0	s3.8,inherited
+en-US	WY05	WeekOfYear(Date(1;3;2022))	2	2	0	s3.8,inherited
+en-US	WY06	WeekOfYear(Date(12;31;2022))	53	53	0	s3.8,inherited
+en-US	WY07	WeekOfYear(Date(12;31;2023))	53	53	0	s3.8,inherited
+en-US	WY08	WeekOfYear(Date(12;31;2028))	54	54	0	s3.8,inherited
+en-US	WY09	WeekOfYear(Date(12;30;2028))	53	53	0	s3.8,inherited
+en-US	WY10	WeekOfYear(Date(12;31;2000))	54	54	0	s3.8,inherited
+en-US	WY11	WeekOfYear(Date(1;1;1))	1	1	0	s3.8,inherited
+en-US	WY12	WeekOfYear(Date(12;31;4000))	54	54	0	s3.8,inherited
+en-US	WY13	WeekOfYear("")	(empty)	(empty)	0	s3.8,inherited
+en-US	WY14	WeekOfYear(0)	?	?	500	s3.8,inherited
+en-US	WY15	WeekOfYear(Date(1;7;2023))	1	1	0	s3.8,inherited
+en-US	WY16	WeekOfYear(Date(1;8;2023))	2	2	0	s3.8,inherited
+en-US	WY17	WeekOfYear(Date(1;9;2023))	2	2	0	s3.8,inherited
+en-US	WY18	WeekOfYear(Date(12;31;2033))	53	53	0	s3.8,inherited
+en-US	XR40	WeekOfYear(Date(1;1;2000))	1	1	0	s3.8,inherited
+en-US	XR41	WeekOfYear(Date(1;2;2000))	2	2	0	s3.8,inherited
+en-US	WF01	WeekOfYearFiscal(Date(1;7;2008);1)	2	2	0	s3.9,inherited
+en-US	WF02	WeekOfYearFiscal(Date(1;1;2009);5)	1	1	0	s3.9,inherited
+en-US	WF03	WeekOfYearFiscal(Date(1;2;2009);1)	53	53	0	s3.9,inherited
+en-US	WF04	WeekOfYearFiscal(Date(1;4;2009);1)	1	1	0	s3.9,inherited
+en-US	WF05	WeekOfYearFiscal(Date(12;31;2024);2)	1	1	0	s3.9,inherited
+en-US	WF06	WeekOfYearFiscal(Date(12;28;2020);2)	53	53	0	s3.9,inherited
+en-US	WF07	WeekOfYearFiscal(Date(1;1;2021);2)	53	53	0	s3.9,inherited
+en-US	WF08	WeekOfYearFiscal(Date(1;1;2021);0)	53	53	0	s3.9,inherited
+en-US	WF09	WeekOfYearFiscal(Date(1;1;2021);8)	52	52	0	s3.9,inherited
+en-US	WF10	WeekOfYearFiscal(Date(1;1;2021);-1)	53	53	0	s3.9,inherited
+en-US	WF12	WeekOfYearFiscal(Date(1;1;2021);"")	53	53	0	s3.9,inherited
+en-US	WF13	WeekOfYearFiscal(Date(1;1;1);2)	1	1	0	s3.9,inherited
+en-US	WF14	WeekOfYearFiscal(Date(12;31;4000);2)	52	52	0	s3.9,inherited
+en-US	WF15	WeekOfYearFiscal(Date(6;15;2020);7)	24	24	0	s3.9,inherited
+en-US	WF16	WeekOfYearFiscal("";2)	(empty)	(empty)	0	s3.9,inherited
+en-US	WF17	WeekOfYearFiscal(Date(12;29;2025);2)	1	1	0	s3.9,inherited
+en-US	WF18	WeekOfYearFiscal(Date(1;1;2027);2)	53	53	0	s3.9,inherited
+en-US	WF19	WeekOfYearFiscal(Date(1;1;2021);9)	52	52	0	s3.9,inherited
+en-US	WFA01	WeekOfYearFiscal(Date(1;3;2021);-1)	1	1	0	s3.9,inherited
+en-US	WFA02	WeekOfYearFiscal(Date(1;3;2021);0)	1	1	0	s3.9,inherited
+en-US	WFA03	WeekOfYearFiscal(Date(1;3;2021);1)	1	1	0	s3.9,inherited
+en-US	WFA04	WeekOfYearFiscal(Date(1;3;2021);2)	53	53	0	s3.9,inherited
+en-US	WFA05	WeekOfYearFiscal(Date(1;3;2021);3)	1	1	0	s3.9,inherited
+en-US	WFA06	WeekOfYearFiscal(Date(1;3;2021);4)	1	1	0	s3.9,inherited
+en-US	WFA07	WeekOfYearFiscal(Date(1;3;2021);5)	1	1	0	s3.9,inherited
+en-US	WFA08	WeekOfYearFiscal(Date(1;3;2021);6)	1	1	0	s3.9,inherited
+en-US	WFA09	WeekOfYearFiscal(Date(1;3;2021);7)	1	1	0	s3.9,inherited
+en-US	WFA10	WeekOfYearFiscal(Date(1;3;2021);8)	1	1	0	s3.9,inherited
+en-US	WFA11	WeekOfYearFiscal(Date(1;3;2021);9)	1	1	0	s3.9,inherited
+en-US	WFA12	WeekOfYearFiscal(Date(1;3;2021);"")	1	1	0	s3.9,inherited
+en-US	WFB13	WeekOfYearFiscal(Date(1;2;2021);-1)	53	53	0	s3.9,inherited
+en-US	WFB14	WeekOfYearFiscal(Date(1;2;2021);0)	53	53	0	s3.9,inherited
+en-US	WFB15	WeekOfYearFiscal(Date(1;2;2021);1)	53	53	0	s3.9,inherited
+en-US	WFB16	WeekOfYearFiscal(Date(1;2;2021);2)	53	53	0	s3.9,inherited
+en-US	WFB17	WeekOfYearFiscal(Date(1;2;2021);7)	1	1	0	s3.9,inherited
+en-US	WFB18	WeekOfYearFiscal(Date(1;2;2021);8)	1	1	0	s3.9,inherited
+en-US	WFB19	WeekOfYearFiscal(Date(1;2;2021);9)	1	1	0	s3.9,inherited
+en-US	WFB20	WeekOfYearFiscal(Date(1;2;2021);"")	53	53	0	s3.9,inherited
+en-US	YR01	Year("05/05/2019")	2019	2019	0	s3.10,inherited
+en-US	YR02	Year(Date(1;1;1))	1	1	0	s3.10,inherited
+en-US	YR03	Year(Date(12;31;4000))	4000	4000	0	s3.10,inherited
+en-US	YR04	Year(Date(1;1;4001))	?	?	500	s3.10,inherited
+en-US	YR05	Year(Date(1;1;0))	?	?	500	s3.10,inherited
+en-US	YR06	Year(1)	1	1	0	s3.10,inherited
+en-US	YR07	Year(1460970)	4000	4000	0	s3.10,inherited
+en-US	YR08	Year(1460971)	?	?	500	s3.10,inherited
+en-US	YR09	Year(0)	?	?	500	s3.10,inherited
+en-US	YR10	Year(-1)	?	?	500	s3.10,inherited
+en-US	YR11	Year("")	(empty)	(empty)	0	s3.10,inherited
+en-US	YR12	Year("01/01/19")	2019	2019	0	s3.10,inherited
+en-US	YR13	Year("01/01/0019")	19	19	0	s3.10,inherited
+en-US	XR29	Year(Timestamp(Date(12;31;1999);Time(24;0;0)))	2000	2000	0	s3.10,inherited
+en-US	HR01	Hour("12:15:23")	12	12	0	s3.11,inherited
+en-US	HR02	Hour(Time(25;0;0))	25	25	0	s3.11,inherited
+en-US	HR03	Hour(Time(-1;0;0))	-1	-1	0	s3.11,inherited
+en-US	HR04	Hour(Time(0;0;-1))	0	0	0	s3.11,inherited
+en-US	HR05	Hour(360000)	100	100	0	s3.11,inherited
+en-US	HR06	Hour(-3600)	-1	-1	0	s3.11,inherited
+en-US	HR07	Hour("")	(empty)	(empty)	0	s3.11,inherited
+en-US	HR09	Hour("16:00")	16	16	0	s3.11,inherited
+en-US	HR11	Hour(GetAsTimestamp("01/01/2020 13:14:15"))	13	13	0	s3.11,inherited
+en-US	HR12	Hour(5400)	1	1	0	s3.11,inherited
+en-US	HR13	Hour(86400)	24	24	0	s3.11,inherited
+en-US	HR14	Hour(-1)	0	0	0	s3.11,inherited
+en-US	HR15	Hour("abc")	?	?	501	s3.11,inherited
+en-US	XR27	Hour(Date(1;1;2000))	17522856	17522856	0	s3.11,inherited
+en-US	MI01	Minute("12:15:23")	15	15	0	s3.12,inherited
+en-US	MI02	Minute(Time(0;75;0))	15	15	0	s3.12,inherited
+en-US	MI03	Minute(Time(0;-1;0))	-1	-1	0	s3.12,inherited
+en-US	MI04	Minute(-60)	-1	-1	0	s3.12,inherited
+en-US	MI05	Minute("")	(empty)	(empty)	0	s3.12,inherited
+en-US	MI07	Minute(3599)	59	59	0	s3.12,inherited
+en-US	MI08	Minute(3600)	0	0	0	s3.12,inherited
+en-US	MI09	Minute(-1)	0	0	0	s3.12,inherited
+en-US	MI12	Minute(GetAsTimestamp("01/01/2020 13:14:15"))	14	14	0	s3.12,inherited
+en-US	MI13	Minute(Time(100;59;0))	59	59	0	s3.12,inherited
+en-US	SE01	Seconds("12:15:23")	23	23	0	s3.13,inherited
+en-US	SE02	Seconds(Time(0;0;70))	10	10	0	s3.13,inherited
+en-US	SE05	Seconds(-1)	-1	-1	0	s3.13,inherited
+en-US	SE07	Seconds("")	(empty)	(empty)	0	s3.13,inherited
+en-US	SE10	Seconds(Time(0;0;-70))	-10	-10	0	s3.13,inherited
+en-US	SE13	Seconds(GetAsTimestamp("01/01/2020 13:14:15"))	15	15	0	s3.13,inherited
+en-US	TI04	Time(24;0;0)	24:00:00	86400	0	s3.14,inherited
+en-US	TI05	Time(25;0;0)	25:00:00	90000	0	s3.14,inherited
+en-US	TI10	Time(1000000;0;0)	1000000:00:00	3600000000	0	s3.14,inherited
+en-US	TS09	Timestamp(Date(12;31;4000);Time(24;0;0))	?	?	500	s3.15,inherited
+en-US	TS11	Timestamp(Date(1;1;1);Time(-1;0;0))	?	?	500	s3.15,inherited
+en-US	TS13	Timestamp("";"")	(empty)	(empty)	0	s3.15,inherited
+en-US	TS16	Timestamp(Date(10;21;2019);"")	(empty)	(empty)	0	s3.15,inherited
+en-US	GD02	GetAsDate(737342)	10/10/2019	737342	0	s3.16,inherited
+en-US	GD04	GetAsDate(0)	?	?	500	s3.16,inherited
+en-US	GD06	GetAsDate(1460971)	?	?	500	s3.16,inherited
+en-US	GD07	GetAsDate(-1)	?	?	500	s3.16,inherited
+en-US	GD08	GetAsDate("29/02/2023")	?	?	500	s3.16,inherited
+en-US	GD13	GetAsDate("2019-03-03")	?	?	500	s3.16,inherited
+en-US	GD15	GetAsDate("abc")	?	?	500	s3.16,inherited
+en-US	GD16	GetAsDate("")	(empty)	(empty)	0	s3.16,inherited
+en-US	GD23	GetAsDate("01/01/4001")	?	?	500	s3.16,inherited
+en-US	XR16	GetAsDate("31 12 2019")	?	?	500	s3.16,inherited
+en-US	XR26	GetAsDate(Time(25;0;0))	?	?	500	s3.16,inherited
+en-US	GT02	GetAsTime("14:00")	14:00:00	50400	0	s3.17,inherited
+en-US	GT06	GetAsTime("25:00:00")	25:00:00	90000	0	s3.17,inherited
+en-US	GT11	GetAsTime(90000)	25:00:00	90000	0	s3.17,inherited
+en-US	GT12	GetAsTime("")	(empty)	(empty)	0	s3.17,inherited
+en-US	GT13	GetAsTime("abc")	?	?	501	s3.17,inherited
+en-US	GT14	GetAsTime("12:60:00")	13:00:00	46800	0	s3.17,inherited
+en-US	XR25	GetAsTime(Date(1;1;2000))	17522856:00:00	63082281600	0	s3.17,inherited
+en-US	XR30	GetAsTime("10:00:00 2019")	?	?	501	s3.17,inherited
+en-US	GS04	GetAsTimestamp(-1)	?	?	500	s3.18,inherited
+en-US	GS07	GetAsTimestamp(126227808000)	?	?	500	s3.18,inherited
+en-US	GS10	GetAsTimestamp("")	(empty)	(empty)	0	s3.18,inherited
+en-US	GS11	GetAsTimestamp("abc")	?	?	500	s3.18,inherited
+en-US	GS14	GetAsTimestamp("29/02/2023 10:00:00")	?	?	500	s3.18,inherited
+en-US	XR31	GetAsTimestamp("31/12/2019 25:00:00")	?	?	500	s3.18,inherited
+en-US	CR03	Date(3;1;2024) - Date(2;1;2024)	29	29	0	s3.19,inherited
+en-US	CR06	Time(23;0;0) + Time(2;0;0)	25:00:00	90000	0	s3.19,inherited
+en-US	CR08	Time(1;0;0) * 2	7200	7200	0	s3.19,inherited
+en-US	CR09	Time(1;0;0) / 2	1800	1800	0	s3.19,inherited
+en-US	CR11	Timestamp(Date(1;2;2000);Time(0;0;0)) - Timestamp(Date(1;1;2000);Time(0;0;0))	24:00:00	86400	0	s3.19,inherited
+en-US	CR13	Timestamp(Date(1;2;2000);Time(6;0;0)) - Date(1;1;2000)	30:00:00	108000	0	s3.19,inherited
+en-US	CR14	Date(1;1;2000) * 2	1460240	1460240	0	s3.19,inherited
+en-US	CR15	Date(1;1;2000) = GetAsDate("01/01/2000")	1	1	0	s3.19,inherited
+en-US	CR16	Date(1;1;2000) < Date(1;2;2000)	1	1	0	s3.19,inherited
+en-US	CR24	GetAsNumber(Date(1;1;2000))	730120	730120	0	s3.19,inherited
+en-US	CR25	GetAsNumber(Timestamp(Date(1;1;2000);Time(1;2;3)))	63082285323	63082285323	0	s3.19,inherited
+en-US	CR26	Date(1;1;2000) + Date(1;1;2000)	1460240	1460240	0	s3.19,inherited
+en-US	CR28	-Date(1;1;2000)	-730120	-730120	0	s3.19,inherited
+en-US	CR32	Time(12;0;0) + 86400	36:00:00	129600	0	s3.19,inherited
+en-US	CR34	Date(1;1;2000) > 730000	1	1	0	s3.19,inherited
+en-US	XR33	GetAsTimestamp(Date(1;1;2000)) - GetAsTimestamp(Date(12;31;1999))	24:00:00	86400	0	s3.19,inherited
+en-US	XR37	GetAsTime("") + 1	1	1	0	s3.19,inherited
