@@ -81,28 +81,33 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Asin", 1, 1),
     ("Atan", 1, 1),
     ("Case", 2, MANY),
+    ("Ceiling", 1, 1),
     ("Char", 1, 1),
     ("Choose", 2, MANY),
     ("Code", 1, 1),
+    ("Combination", 2, 2),
     ("Div", 2, 2),
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
     ("Exact", 2, 2),
     ("Exp", 1, 1),
-    ("Factorial", 1, 1),
+    ("Factorial", 1, 2),
     ("Filter", 2, 2),
     ("FilterValues", 2, 2),
+    ("Floor", 1, 1),
     ("GetAsNumber", 1, 1),
     ("GetAsText", 1, 1),
     ("GetAsURLEncoded", 1, 1),
     ("GetValue", 2, 2),
     ("If", 2, 3),
+    ("Int", 1, 1),
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
     ("Left", 2, 2),
     ("LeftValues", 2, 2),
     ("LeftWords", 2, 2),
     ("Length", 1, 1),
+    ("Lg", 1, 1),
     ("List", 1, MANY),
     ("Ln", 1, 1),
     ("Log", 1, 1),
@@ -123,12 +128,15 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("RightWords", 2, 2),
     ("Round", 2, 2),
     ("SerialIncrement", 2, 2),
+    ("SetPrecision", 2, 2),
+    ("Sign", 1, 1),
     ("SortValues", 1, 3),
     ("Sqrt", 1, 1),
     ("Substitute", 2, MANY),
     ("Sum", 1, MANY),
     ("Trim", 1, 1),
     ("TrimAll", 3, 3),
+    ("Truncate", 2, 2),
     ("UniqueValues", 1, 3),
     ("Upper", 1, 1),
     ("ValueCount", 1, 1),
@@ -377,6 +385,10 @@ impl Parser<'_> {
         if lw == "pi" {
             // A constant without parentheses: `Pi()` is 1212.
             return Ok(Expr::Lit(Value::number(Number::pi(&Precision::default()))));
+        }
+        if lw == "random" {
+            // Also without parentheses (CAL-12 §2.7): `Random(1)` is 1212.
+            return Ok(Expr::Call("Random", Vec::new()));
         }
         if self.peek() != &Tok::LParen {
             return self.field(w, i); // `Abs` alone is a field name

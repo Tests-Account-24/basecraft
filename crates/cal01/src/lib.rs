@@ -82,6 +82,33 @@ pub trait Context {
     fn get(&self, param: &str) -> Value;
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
+    /// 64 uniform random bits, for `Random` (CAL-12 §2.7).
+    fn random(&mut self) -> u64 {
+        system_random()
+    }
+}
+
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// One splitmix64 step.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(GOLDEN);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Random bits seeded from the clock and a process-wide counter.
+// ponytail: splitmix64, not cryptographic; fine for `Random`.
+pub fn system_random() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut s = t ^ splitmix(&mut COUNTER.fetch_add(1, Ordering::Relaxed));
+    splitmix(&mut s)
 }
 
 /// A simple in-memory [`Context`].
@@ -95,6 +122,8 @@ pub struct MemoryContext {
     pub gets: Vec<(String, Value)>,
     pub vars: HashMap<(String, i64), Value>,
     pub current_year: i32,
+    /// A fixed `Random` seed (the state advances); `None` uses the clock.
+    pub seed: Option<u64>,
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -133,6 +162,12 @@ impl Context for MemoryContext {
     }
     fn current_year(&self) -> i32 {
         self.current_year
+    }
+    fn random(&mut self) -> u64 {
+        match &mut self.seed {
+            Some(s) => splitmix(s),
+            None => system_random(),
+        }
     }
 }
 

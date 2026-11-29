@@ -1,0 +1,315 @@
+group	id	locale	expression	text	error
+Abs	AB01	fr	Abs(-5)	5	0
+Abs	AB01	en	Abs(-5)	5	0
+Abs	AB02	fr	Abs(5)	5	0
+Abs	AB02	en	Abs(5)	5	0
+Abs	AB03	fr	Abs(-0,5)	,5	0
+Abs	AB03	en	Abs(-0.5)	.5	0
+Abs	AB04	fr	Abs("")		0
+Abs	AB04	en	Abs("")		0
+Abs	AB05	fr	Abs("abc")	0	0
+Abs	AB05	en	Abs("abc")	0	0
+Abs	AB06	fr	Abs("-3x")	3	0
+Abs	AB06	en	Abs("-3x")	3	0
+Abs	AB07	fr	Abs(Date(1;2;2020))	737426	0
+Abs	AB07	en	Abs(Date(1;2;2020))	737426	0
+Abs	AB08	fr	Abs(Time(-1;0;0))	01:00:00	0
+Abs	AB08	en	Abs(Time(-1;0;0))	1:00:00	0
+Abs	AB09	fr	Abs(-1/3)	,3333333333333333	0
+Abs	AB09	en	Abs(-1/3)	.3333333333333333	0
+Abs	AB10	fr	Abs(1/0)	?	15
+Abs	AB10	en	Abs(1/0)	?	15
+Abs	AB11	fr	Abs(-0)	0	0
+Abs	AB11	en	Abs(-0)	0	0
+Abs	AB12	fr	Abs(Timestamp(Date(1;2;2020);Time(1;0;0)))	02/01/2020 01:00	0
+Abs	AB12	en	Abs(Timestamp(Date(1;2;2020);Time(1;0;0)))	1/2/2020 1:00 AM	0
+Abs	AB13	fr	Abs()	?	1204
+Abs	AB13	en	Abs()	?	1204
+Abs	AB14	fr	Abs(-12345678901234567890123)	12345678901234567890123	0
+Abs	AB14	en	Abs(-12345678901234567890123)	12345678901234567890123	0
+Round	RD01	fr	Round(2,5;0)	3	0
+Round	RD01	en	Round(2.5;0)	3	0
+Round	RD02	fr	Round(-2,5;0)	-3	0
+Round	RD02	en	Round(-2.5;0)	-3	0
+Round	RD03	fr	Round(1,234;2)	1,23	0
+Round	RD03	en	Round(1.234;2)	1.23	0
+Round	RD04	fr	Round(1234,5;-2)	1200	0
+Round	RD04	en	Round(1234.5;-2)	1200	0
+Round	RD05	fr	Round(1250;-2)	1300	0
+Round	RD05	en	Round(1250;-2)	1300	0
+Round	RD06	fr	Round(-1250;-2)	-1300	0
+Round	RD06	en	Round(-1250;-2)	-1300	0
+Round	RD07	fr	Round(1,5;"")	2	0
+Round	RD07	en	Round(1.5;"")	2	0
+Round	RD08	fr	Round(1,25;1,9)	1,3	0
+Round	RD08	en	Round(1.25;1.9)	1.3	0
+Round	RD09	fr	Round(1,25;-0,5)	1	0
+Round	RD09	en	Round(1.25;-0.5)	1	0
+Round	RD10	fr	Round(1,5)	?	1201
+Round	RD10	en	Round(1.5)	?	1201
+Round	RD11	fr	Round(123;-5)	0	0
+Round	RD11	en	Round(123;-5)	0	0
+Round	RD12	fr	Round(5;-1)	10	0
+Round	RD12	en	Round(5;-1)	10	0
+Round	RD13	fr	Round(1,23456789;20)	1,23456789	0
+Round	RD13	en	Round(1.23456789;20)	1.23456789	0
+Round	RD14	fr	Round(0,5;0)	1	0
+Round	RD14	en	Round(0.5;0)	1	0
+Round	RD15	fr	Round(-0,5;0)	-1	0
+Round	RD15	en	Round(-0.5;0)	-1	0
+Round	RD16	fr	Round(-0,4;0)	0	0
+Round	RD16	en	Round(-0.4;0)	0	0
+Round	RD17	fr	Round(1,005;2)	1,01	0
+Round	RD17	en	Round(1.005;2)	1.01	0
+Round	RD18	fr	Round(Date(1;2;2020);0)	737426	0
+Round	RD18	en	Round(Date(1;2;2020);0)	737426	0
+Round	RD19	fr	Round(Time(1;2;3,6);0)	3724	0
+Round	RD19	en	Round(Time(1;2;3.6);0)	3724	0
+Round	RD20	fr	Round(1,5;"abc")	2	0
+Round	RD20	en	Round(1.5;"abc")	2	0
+Round	RD21	fr	Round("2,5";0)	3	0
+Round	RD21	en	Round("2.5";0)	3	0
+Round	RD22	fr	Round(1,25;1,1)	1,3	0
+Round	RD22	en	Round(1.25;1.1)	1.3	0
+Round	RD23	fr	Round(15;-1,5)	20	0
+Round	RD23	en	Round(15;-1.5)	20	0
+Round	RD24	fr	Round(99999,5;0)	100000	0
+Round	RD24	en	Round(99999.5;0)	100000	0
+Round	RD25	fr	Round(1,45;1)	1,5	0
+Round	RD25	en	Round(1.45;1)	1.5	0
+Round	RD26	fr	Round(-1,45;1)	-1,5	0
+Round	RD26	en	Round(-1.45;1)	-1.5	0
+Round	RD27	fr	Round(123456789012345678901234567890,5;0)	123456789012345678901234567891	0
+Round	RD27	en	Round(123456789012345678901234567890.5;0)	123456789012345678901234567891	0
+Round	RD28	fr	Round(1,5;401)	1,5	0
+Round	RD28	en	Round(1.5;401)	1.5	0
+Round	RD29	fr	Round(1,5;-401)	0	0
+Round	RD29	en	Round(1.5;-401)	0	0
+Round	RD30	fr	Round(1,23;1000)	1,23	0
+Round	RD30	en	Round(1.23;1000)	1.23	0
+Truncate	TR01	fr	Truncate(2,789;2)	2,78	0
+Truncate	TR01	en	Truncate(2.789;2)	2.78	0
+Truncate	TR02	fr	Truncate(-2,789;2)	-2,78	0
+Truncate	TR02	en	Truncate(-2.789;2)	-2.78	0
+Truncate	TR03	fr	Truncate(1789;-2)	1700	0
+Truncate	TR03	en	Truncate(1789;-2)	1700	0
+Truncate	TR04	fr	Truncate(-1789;-2)	-1700	0
+Truncate	TR04	en	Truncate(-1789;-2)	-1700	0
+Truncate	TR05	fr	Truncate(2,789;1,9)	2,7	0
+Truncate	TR05	en	Truncate(2.789;1.9)	2.7	0
+Truncate	TR06	fr	Truncate(2,789;"")	2	0
+Truncate	TR06	en	Truncate(2.789;"")	2	0
+Truncate	TR07	fr	Truncate(2,789;-0,5)	2	0
+Truncate	TR07	en	Truncate(2.789;-0.5)	2	0
+Truncate	TR08	fr	Truncate(-2,5;0)	-2	0
+Truncate	TR08	en	Truncate(-2.5;0)	-2	0
+Truncate	TR09	fr	Truncate(Date(1;2;2020);0)	737426	0
+Truncate	TR09	en	Truncate(Date(1;2;2020);0)	737426	0
+Truncate	TR10	fr	Truncate(123;-5)	0	0
+Truncate	TR10	en	Truncate(123;-5)	0	0
+Truncate	TR11	fr	Truncate(Time(1;2;3,6);0)	3723	0
+Truncate	TR11	en	Truncate(Time(1;2;3.6);0)	3723	0
+Truncate	TR12	fr	Truncate(2,789)	?	1201
+Truncate	TR12	en	Truncate(2.789)	?	1201
+Int	IN01	fr	Int(2,7)	2	0
+Int	IN01	en	Int(2.7)	2	0
+Int	IN02	fr	Int(-2,7)	-2	0
+Int	IN02	en	Int(-2.7)	-2	0
+Int	IN03	fr	Int("3,9")	3	0
+Int	IN03	en	Int("3.9")	3	0
+Int	IN04	fr	Int("")		0
+Int	IN04	en	Int("")		0
+Int	IN05	fr	Int(-0,5)	0	0
+Int	IN05	en	Int(-0.5)	0	0
+Int	IN06	fr	Int(Date(1;2;2020))	737426	0
+Int	IN06	en	Int(Date(1;2;2020))	737426	0
+Int	IN07	fr	Int(Time(1;2;3,6))	3723	0
+Int	IN07	en	Int(Time(1;2;3.6))	3723	0
+Int	IN08	fr	Int(123456789012345678901234,9)	123456789012345678901234	0
+Int	IN08	en	Int(123456789012345678901234.9)	123456789012345678901234	0
+Int	IN09	fr	Int("abc")	0	0
+Int	IN09	en	Int("abc")	0	0
+Int	IN10	fr	Int(1;2)	?	1202
+Int	IN10	en	Int(1;2)	?	1202
+Floor	FL01	fr	Floor(-2,1)	-3	0
+Floor	FL01	en	Floor(-2.1)	-3	0
+Floor	FL02	fr	Floor(2,9)	2	0
+Floor	FL02	en	Floor(2.9)	2	0
+Floor	FL03	fr	Floor(-2)	-2	0
+Floor	FL03	en	Floor(-2)	-2	0
+Floor	FL04	fr	Floor("")		0
+Floor	FL04	en	Floor("")		0
+Floor	FL05	fr	Floor(-0,5)	-1	0
+Floor	FL05	en	Floor(-0.5)	-1	0
+Floor	FL06	fr	Floor(Time(1;2;3,6))	3723	0
+Floor	FL06	en	Floor(Time(1;2;3.6))	3723	0
+Floor	FL07	fr	Floor("x-1,5")	-2	0
+Floor	FL07	en	Floor("x-1.5")	-2	0
+Ceiling	CE01	fr	Ceiling(-2,1)	-2	0
+Ceiling	CE01	en	Ceiling(-2.1)	-2	0
+Ceiling	CE02	fr	Ceiling(2,1)	3	0
+Ceiling	CE02	en	Ceiling(2.1)	3	0
+Ceiling	CE03	fr	Ceiling(-0,5)	0	0
+Ceiling	CE03	en	Ceiling(-0.5)	0	0
+Ceiling	CE04	fr	Ceiling("")		0
+Ceiling	CE04	en	Ceiling("")		0
+Ceiling	CE05	fr	Ceiling(2)	2	0
+Ceiling	CE05	en	Ceiling(2)	2	0
+Ceiling	CE06	fr	Ceiling(Date(1;2;2020))	737426	0
+Ceiling	CE06	en	Ceiling(Date(1;2;2020))	737426	0
+Ceiling	CE07	fr	Ceiling(0,0000000000000000001)	1	0
+Ceiling	CE07	en	Ceiling(0.0000000000000000001)	1	0
+Sign	SG01	fr	Sign(-3)	-1	0
+Sign	SG01	en	Sign(-3)	-1	0
+Sign	SG02	fr	Sign(0)	0	0
+Sign	SG02	en	Sign(0)	0	0
+Sign	SG03	fr	Sign(2,5)	1	0
+Sign	SG03	en	Sign(2.5)	1	0
+Sign	SG04	fr	Sign("")		0
+Sign	SG04	en	Sign("")		0
+Sign	SG05	fr	Sign("abc")	0	0
+Sign	SG05	en	Sign("abc")	0	0
+Sign	SG06	fr	Sign(-0,0000000000000000001)	-1	0
+Sign	SG06	en	Sign(-0.0000000000000000001)	-1	0
+Sign	SG07	fr	Sign(1/3*3-1)	0	0
+Sign	SG07	en	Sign(1/3*3-1)	0	0
+Sign	SG08	fr	Sign(Date(1;1;1))	1	0
+Sign	SG08	en	Sign(Date(1;1;1))	1	0
+Sign	SG09	fr	Sign(Time(-1;0;0))	-1	0
+Sign	SG09	en	Sign(Time(-1;0;0))	-1	0
+Sign	SG10	fr	Sign(1/0)	?	15
+Sign	SG10	en	Sign(1/0)	?	15
+Sign	SG11	fr	Sign("-")	0	0
+Sign	SG11	en	Sign("-")	0	0
+Sqrt	SQ01	fr	Sqrt(2)	1,414213562373095	0
+Sqrt	SQ01	en	Sqrt(2)	1.414213562373095	0
+Sqrt	SQ02	fr	Sqrt(0)	0	0
+Sqrt	SQ02	en	Sqrt(0)	0	0
+Sqrt	SQ03	fr	Sqrt("")		0
+Sqrt	SQ03	en	Sqrt("")		0
+Sqrt	SQ04	fr	Sqrt(16)	4	0
+Sqrt	SQ04	en	Sqrt(16)	4	0
+Sqrt	SQ05	fr	Sqrt("abc")	0	0
+Sqrt	SQ05	en	Sqrt("abc")	0	0
+Sqrt	SQ06	fr	Sqrt(0,25)	,5	0
+Sqrt	SQ06	en	Sqrt(0.25)	.5	0
+Sqrt	SQ07	fr	Sqrt(Time(4;0;0))	120	0
+Sqrt	SQ07	en	Sqrt(Time(4;0;0))	120	0
+Sqrt	SQ08	fr	Sqrt(-0)	0	0
+Sqrt	SQ08	en	Sqrt(-0)	0	0
+Exp	EP01	fr	Exp(0)	1	0
+Exp	EP01	en	Exp(0)	1	0
+Exp	EP02	fr	Exp(1)	2,7182818284590452	0
+Exp	EP02	en	Exp(1)	2.7182818284590452	0
+Exp	EP03	fr	Exp(-1)	,3678794411714423	0
+Exp	EP03	en	Exp(-1)	.3678794411714423	0
+Exp	EP04	fr	Exp("")		0
+Exp	EP04	en	Exp("")		0
+Exp	EP05	fr	Exp(2)	7,3890560989306502	0
+Exp	EP05	en	Exp(2)	7.3890560989306502	0
+Exp	EP06	fr	Exp(-1000)	0	0
+Exp	EP06	en	Exp(-1000)	0	0
+Exp	EP07	fr	Exp(-10000)	0	0
+Exp	EP07	en	Exp(-10000)	0	0
+Ln	LN01	fr	Ln(1)	0	0
+Ln	LN01	en	Ln(1)	0	0
+Ln	LN02	fr	Ln(Exp(2))	2	0
+Ln	LN02	en	Ln(Exp(2))	2	0
+Ln	LN03	fr	Ln("")		0
+Ln	LN03	en	Ln("")		0
+Ln	LN04	fr	Ln(10)	2,3025850929940457	0
+Ln	LN04	en	Ln(10)	2.3025850929940457	0
+Ln	LN05	fr	Ln(0,5)	-,6931471805599453	0
+Ln	LN05	en	Ln(0.5)	-.6931471805599453	0
+Log	LG01	fr	Log(100)	2	0
+Log	LG01	en	Log(100)	2	0
+Log	LG02	fr	Log(0,001)	-3	0
+Log	LG02	en	Log(0.001)	-3	0
+Log	LG03	fr	Log("")		0
+Log	LG03	en	Log("")		0
+Log	LG04	fr	Log(-1)	?	14
+Log	LG04	en	Log(-1)	?	14
+Log	LG05	fr	Log(2)	,3010299956639812	0
+Log	LG05	en	Log(2)	.3010299956639812	0
+Log	LG06	fr	Log(1)	0	0
+Log	LG06	en	Log(1)	0	0
+Combination	CB01	fr	Combination(5;2)	10	0
+Combination	CB01	en	Combination(5;2)	10	0
+Combination	CB02	fr	Combination(5;0)	1	0
+Combination	CB02	en	Combination(5;0)	1	0
+Combination	CB03	fr	Combination(5;5)	1	0
+Combination	CB03	en	Combination(5;5)	1	0
+Combination	CB04	fr	Combination(5;6)	?	14
+Combination	CB04	en	Combination(5;6)	?	14
+Combination	CB05	fr	Combination(5;-1)	?	14
+Combination	CB05	en	Combination(5;-1)	?	14
+Combination	CB06	fr	Combination(2,5;1)	?	14
+Combination	CB06	en	Combination(2.5;1)	?	14
+Combination	CB07	fr	Combination(0;0)	1	0
+Combination	CB07	en	Combination(0;0)	1	0
+Combination	CB08	fr	Combination(52;5)	2598960	0
+Combination	CB08	en	Combination(52;5)	2598960	0
+Combination	CB09	fr	Combination(100;50)	100891344545564193334812497256	0
+Combination	CB09	en	Combination(100;50)	100891344545564193334812497256	0
+Combination	CB10	fr	Combination("5";"2")	10	0
+Combination	CB10	en	Combination("5";"2")	10	0
+Combination	CB11	fr	Combination(5;"")		0
+Combination	CB11	en	Combination(5;"")		0
+Combination	CB12	fr	Combination(-5;2)	?	14
+Combination	CB12	en	Combination(-5;2)	?	14
+Combination	CB13	fr	Combination(5;2,5)	?	14
+Combination	CB13	en	Combination(5;2.5)	?	14
+Combination	CB14	fr	Combination(1/3*3;1)	?	14
+Combination	CB14	en	Combination(1/3*3;1)	?	14
+Combination	CB15	fr	Combination(5,0;2)	10	0
+Combination	CB15	en	Combination(5.0;2)	10	0
+Combination	CB16	fr	Combination("";"")		0
+Combination	CB16	en	Combination("";"")		0
+Combination	CB17	fr	Combination(5)	?	1201
+Combination	CB17	en	Combination(5)	?	1201
+Combination	CB18	fr	Combination(1000;3)	166167000	0
+Combination	CB18	en	Combination(1000;3)	166167000	0
+SetPrecision	SP01	fr	SetPrecision(1/3;5)	,3333333333333333	0
+SetPrecision	SP01	en	SetPrecision(1/3;5)	.3333333333333333	0
+SetPrecision	SP02	fr	SetPrecision(1/3;20)	,33333333333333333333	0
+SetPrecision	SP02	en	SetPrecision(1/3;20)	.33333333333333333333	0
+SetPrecision	SP03	fr	SetPrecision(1/3;400)	,3333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333	0
+SetPrecision	SP03	en	SetPrecision(1/3;400)	.3333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333	0
+SetPrecision	SP04	fr	Length(GetAsText(SetPrecision(1/3;401)))	401	0
+SetPrecision	SP04	en	Length(GetAsText(SetPrecision(1/3;401)))	401	0
+SetPrecision	SP05	fr	SetPrecision(1/3;-5)	,3333333333333333	0
+SetPrecision	SP05	en	SetPrecision(1/3;-5)	.3333333333333333	0
+SetPrecision	SP06	fr	SetPrecision(1/3;"")	,3333333333333333	0
+SetPrecision	SP06	en	SetPrecision(1/3;"")	.3333333333333333	0
+SetPrecision	SP07	fr	SetPrecision(1/3;20,7)	,33333333333333333333	0
+SetPrecision	SP07	en	SetPrecision(1/3;20.7)	.33333333333333333333	0
+SetPrecision	SP08	fr	SetPrecision("abc";20)	abc	0
+SetPrecision	SP08	en	SetPrecision("abc";20)	abc	0
+SetPrecision	SP09	fr	SetPrecision(2;20)	2	0
+SetPrecision	SP09	en	SetPrecision(2;20)	2	0
+SetPrecision	SP10	fr	Length(GetAsText(SetPrecision(1/3;400)))	401	0
+SetPrecision	SP10	en	Length(GetAsText(SetPrecision(1/3;400)))	401	0
+SetPrecision	SP11	fr	SetPrecision(1/3)	?	1201
+SetPrecision	SP11	en	SetPrecision(1/3)	?	1201
+SetPrecision	SP12	fr	SetPrecision(1/3;"20")	,33333333333333333333	0
+SetPrecision	SP12	en	SetPrecision(1/3;"20")	.33333333333333333333	0
+SetPrecision	SP13	fr	SetPrecision(Date(1;2;2020);20)	02/01/2020	0
+SetPrecision	SP13	en	SetPrecision(Date(1;2;2020);20)	1/2/2020	0
+SetPrecision	SP14	fr	SetPrecision(1/3;17)	,33333333333333333	0
+SetPrecision	SP14	en	SetPrecision(1/3;17)	.33333333333333333	0
+Random	RN01	fr	Let([r = Random]; r >= 0 and r < 1)	1	0
+Random	RN01	en	Let([r = Random]; r >= 0 and r < 1)	1	0
+Random	RN02	fr	Random = Random	0	0
+Random	RN02	en	Random = Random	0	0
+Random	RN03	fr	Random(1)	?	1212
+Random	RN03	en	Random(1)	?	1212
+Random	RN04	fr	Let([n = 0; mn = 1; mx = 0; ml = 0]; While([i = 0; mn = 1; mx = 0; ml = 0; bad = 0]; i < 2000; [r = Random; mn = Min(mn; r); mx = Max(mx; r); ml = Max(ml; Length(GetAsText(r))); bad = bad + (r < 0 or r >= 1); i = i + 1]; "min=" & mn & " max=" & mx & " maxlen=" & ml & " bad=" & bad))	min=,00090218187549873096742 max=,99989273911263243377 maxlen=24 bad=0	0
+Random	RN04	en	Let([n = 0; mn = 1; mx = 0; ml = 0]; While([i = 0; mn = 1; mx = 0; ml = 0; bad = 0]; i < 2000; [r = Random; mn = Min(mn; r); mx = Max(mx; r); ml = Max(ml; Length(GetAsText(r))); bad = bad + (r < 0 or r >= 1); i = i + 1]; "min=" & mn & " max=" & mx & " maxlen=" & ml & " bad=" & bad))	min=.00022347667836164486488 max=.99970271365855745138 maxlen=24 bad=0	0
+Random	RN05	fr	While([i = 0; s = 0]; i < 2000; [s = s + Random; i = i + 1]; Round(s / 2000; 2))	,5	0
+Random	RN05	en	While([i = 0; s = 0]; i < 2000; [s = s + Random; i = i + 1]; Round(s / 2000; 2))	.49	0
+Random	RN06	fr	While([i = 0; d = 0]; i < 500; [r = Random; d = d + (Length(GetAsText(r)) < 17); i = i + 1]; d)	0	0
+Random	RN06	en	While([i = 0; d = 0]; i < 500; [r = Random; d = d + (Length(GetAsText(r)) < 17); i = i + 1]; d)	0	0
+Random	RN07	fr	Let([r = Random]; Length(GetAsText(r * 10^20)))	20	0
+Random	RN07	en	Let([r = Random]; Length(GetAsText(r * 10^20)))	21	0
+Random	RN08	fr	While([i = 0; z = 0]; i < 2000; [z = z + (Random = 0); i = i + 1]; z)	0	0
+Random	RN08	en	While([i = 0; z = 0]; i < 2000; [z = z + (Random = 0); i = i + 1]; z)	0	0
