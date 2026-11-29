@@ -1,31 +1,50 @@
-//! REC-01 v1.0: record identifiers, the existence bitmap, creation order,
-//! `FC`, create / duplicate / delete, and global values.
+//! REC-01 v1.1: record identifiers, the existence bitmap, creation order,
+//! `FC`, create / duplicate / delete, and global values; and keeping the
+//! field indexes (REC-03a, [`crate::index`]) in step.
 //!
 //! - A record is the node `t/05/r`, *r* = `Get ( RecordID )` as a key
 //!   number ([`record_path`]). `t` key `00` holds the last id assigned
 //!   ([`last_record_id`]); ids are never reused.
-//! - `t/0D` key `00`: a 4-byte big-endian bitmap, bit *n* set when record
-//!   *n* exists ([`record_bitmap`]). 🔸 Ids of 32 and above were not
-//!   observed (§2.3, §4): [`create_record`] / [`duplicate_record`] refuse
-//!   them with [`RecordError::BeyondBitmap`] rather than guess further keys.
+//! - `t/0D` key `00`: one value of 4-byte big-endian words, word *j*
+//!   bit *i* set when record 32 *j* + *i* exists ([`record_bitmap`]); it
+//!   grows by a word when an id enters a new one. 🔸 Whether trailing zero
+//!   words are dropped after deletions was not observed; chosen: the value
+//!   never shrinks.
 //! - [`record_ids`]: the nodes of `t/05` in id order, which is the creation
 //!   order and the unsorted order.
 //! - `FC` = `01` + `Get ( RecordModificationCount )` (1 byte, SCH-01 §2.4),
-//!   absent at 0. [`update_record`] adds 1 when the stored contents change;
-//!   [`crate::record::write_record`] stays a raw writer.
+//!   absent at 0. [`update_record`] is a commit and always adds 1, even
+//!   for identical values (v1.1); entering and leaving a field without
+//!   typing is no commit, so the caller just does not call it.
+//!   [`duplicate_record`] copies `FC` (v1.1). [`crate::record::write_record`]
+//!   stays a raw writer.
 //! - Global values: `t/08`, field key → text ([`read_global`] /
 //!   [`write_global`]). The global flag sits in definition bytes 2–23,
 //!   which are SCH-03 (not specified), so the set of global fields is a
-//!   caller decision: [`create_record`] and [`update_record`] take it and
-//!   refuse a value for one of them ([`RecordError::GlobalValue`]).
+//!   caller decision ([`FieldInfo`]): [`create_record`] and
+//!   [`update_record`] refuse a value for one of them
+//!   ([`RecordError::GlobalValue`]).
+//! - Indexes (REC-03a §2.6, provisional writer advice). The index
+//!   language is SCH-03 too, so [`FieldInfo::langs`] gives it.
+//!   - [`create_record`] / [`update_record`]: an index that exists on disk
+//!     and whose language is [`Lang::Unicode`] gets the record's new keys
+//!     (every repetition). 🔸 A weighted-language index is left untouched
+//!     until REC-03b says whether FileMaker Pro rebuilds a stale index:
+//!     see [`crate::index::unmaintained_indexes`].
+//!   - [`delete_record`] / [`duplicate_record`] need no key: the record id
+//!     is removed from, or the copy added next to its source in, every
+//!     index of the table, whatever its language (chosen: exact without
+//!     weights).
 //!
-//! Index entries (REC-03) and the re-evaluation of stored calculations
-//! (CAL) are not written.
+//! The re-evaluation of stored calculations (CAL) is not done.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::record::{MOD_COUNT_KEY, Record, field_key, read_record, write_record};
+use crate::index::{
+    IndexError, Lang, exists, field_node, index_of, indexed_fields, read_from, write_to,
+};
+use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
     TABLES, commit, get, get_text, id_value, items, join, key_number, marker, parse_id_value,
@@ -42,8 +61,16 @@ pub const GLOBALS: u8 = 0x08;
 pub const BITMAP: u8 = 0x0D;
 /// Key `00`: the counter under `t`, the bitmap under `t/0D`.
 pub const KEY_00: u8 = 0x00;
-/// The highest id the specified bitmap (one 4-byte key) can hold.
-pub const MAX_BITMAP_ID: u32 = 31;
+
+/// What the caller knows of a table's fields that SCH-03 (not specified)
+/// stores: the global fields and the index languages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FieldInfo {
+    /// Fields with global storage: records never hold their value.
+    pub globals: BTreeSet<u16>,
+    /// Index language per indexed field.
+    pub langs: BTreeMap<u16, Lang>,
+}
 
 /// Why a record operation failed. The file is unchanged, except after an
 /// [`RecordError::Update`] (🔸 STO-05).
@@ -53,9 +80,8 @@ pub enum RecordError {
     NoTable(u32),
     /// No record with this id.
     NotFound(u32),
-    /// 🔸 The next id is above [`MAX_BITMAP_ID`]: the bitmap layout beyond
-    /// it is not specified.
-    BeyondBitmap(u32),
+    /// The next id has no key number (🔸 SCH-01 §2.6).
+    IdOverflow(u32),
     /// The caller marked this field global: records never hold its value.
     GlobalValue(u16),
     /// `FC` would pass 255 (1 byte, SCH-01 §2.4).
@@ -65,6 +91,9 @@ pub enum RecordError {
     File(FileError),
     Encode(EncodeError),
     Update(UpdateError),
+    /// A value has no index key ([`crate::index::KeyError`]), or an index
+    /// entry is not REC-03a's.
+    Index(IndexError),
 }
 
 impl fmt::Display for RecordError {
@@ -72,13 +101,14 @@ impl fmt::Display for RecordError {
         match self {
             Self::NoTable(t) => write!(f, "no table {t}"),
             Self::NotFound(r) => write!(f, "no record {r}"),
-            Self::BeyondBitmap(r) => write!(f, "record id {r} is beyond the specified bitmap"),
+            Self::IdOverflow(r) => write!(f, "record id {r} has no key number"),
             Self::GlobalValue(g) => write!(f, "field {g} is global"),
             Self::ModCountOverflow => f.write_str("modification count above 255"),
             Self::BadValue(k) => write!(f, "unexpected value at {k:02X?}"),
             Self::File(e) => e.fmt(f),
             Self::Encode(e) => e.fmt(f),
             Self::Update(e) => e.fmt(f),
+            Self::Index(e) => e.fmt(f),
         }
     }
 }
@@ -94,6 +124,12 @@ impl From<FileError> for RecordError {
 impl From<EncodeError> for RecordError {
     fn from(e: EncodeError) -> Self {
         Self::Encode(e)
+    }
+}
+
+impl From<IndexError> for RecordError {
+    fn from(e: IndexError) -> Self {
+        Self::Index(e)
     }
 }
 
@@ -126,22 +162,33 @@ fn counter(m: &Items, t: &Key) -> Result<u32, RecordError> {
     }
 }
 
-fn bitmap(m: &Items, t: &Key) -> Result<u32, RecordError> {
+fn bitmap(m: &Items, t: &Key) -> Result<Vec<u8>, RecordError> {
     let k = join(std::slice::from_ref(t), &[&[BITMAP], &[KEY_00]]);
-    match get(m, k.clone()).map(Vec::as_slice) {
-        None => Ok(0),
-        Some(&[a, b, c, d]) => Ok(u32::from_be_bytes([a, b, c, d])),
+    match get(m, k.clone()) {
+        None => Ok(Vec::new()),
+        Some(v) if v.len().is_multiple_of(4) => Ok(v.clone()),
         Some(_) => Err(RecordError::BadValue(k)),
     }
 }
 
-fn set_bitmap(m: &mut Items, t: &Key, bits: u32) {
+/// Sets (`on`) or clears the bit of `id` in `t/0D`, adding words as
+/// needed; the value never shrinks (🔸 module doc).
+fn set_bit(m: &mut Items, t: &Key, id: u32, on: bool) -> Result<(), RecordError> {
+    let mut bits = bitmap(m, t)?;
+    let at = (id / 32 * 4 + 3 - id % 32 / 8) as usize;
+    if at >= bits.len() {
+        bits.resize(id as usize / 32 * 4 + 4, 0);
+    }
+    let mask = 1u8 << (id % 8);
+    bits[at] = if on {
+        bits[at] | mask
+    } else {
+        bits[at] & !mask
+    };
     let node = join(std::slice::from_ref(t), &[&[BITMAP]]);
     marker(m, &node);
-    m.insert(
-        ItemKey::value(join(&node, &[&[KEY_00]])),
-        bits.to_be_bytes().to_vec(),
-    );
+    m.insert(ItemKey::value(join(&node, &[&[KEY_00]])), bits);
+    Ok(())
 }
 
 fn ids(m: &Items, t: &Key) -> Vec<u32> {
@@ -160,10 +207,16 @@ pub fn last_record_id(file: &[u8], table: u32) -> Result<u32, RecordError> {
     counter(&items(file)?, &t)
 }
 
-/// The existence bitmap (`t/0D` key `00`), 0 when absent.
-pub fn record_bitmap(file: &[u8], table: u32) -> Result<u32, RecordError> {
+/// The existence bitmap (`t/0D` key `00`) as its 32-bit words, empty when
+/// absent. [`crate::index::bitmap_ids`] gives the ids.
+pub fn record_bitmap(file: &[u8], table: u32) -> Result<Vec<u32>, RecordError> {
     let t = table_key(file, table)?;
-    bitmap(&items(file)?, &t)
+    Ok(bitmap(&items(file)?, &t)?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_be_bytes(*w))
+        .collect())
 }
 
 /// The ids of the existing records, from the nodes of `t/05`, in id order
@@ -182,8 +235,8 @@ pub fn mod_count(rec: &Record) -> Result<u8, RecordError> {
     }
 }
 
-fn no_globals(rec: &Record, globals: &BTreeSet<u16>) -> Result<(), RecordError> {
-    match rec.fields.keys().find(|f| globals.contains(f)) {
+fn no_globals(rec: &Record, info: &FieldInfo) -> Result<(), RecordError> {
+    match rec.fields.keys().find(|f| info.globals.contains(f)) {
         Some(&g) => Err(RecordError::GlobalValue(g)),
         None => Ok(()),
     }
@@ -193,48 +246,95 @@ fn no_globals(rec: &Record, globals: &BTreeSet<u16>) -> Result<(), RecordError> 
 /// the node marker of `t/05/new` (and of `t/05`). Returns the id and path.
 fn next_id(m: &mut Items, t: &Key) -> Result<(u32, FullKey), RecordError> {
     let id = counter(m, t)? + 1;
-    if id > MAX_BITMAP_ID {
-        return Err(RecordError::BeyondBitmap(id));
-    }
-    let bits = bitmap(m, t)?;
     let tp = std::slice::from_ref(t);
-    let idv = id_value(id).ok_or(RecordError::BeyondBitmap(id))?;
+    let idv = id_value(id).ok_or(RecordError::IdOverflow(id))?;
     m.insert(ItemKey::value(join(tp, &[&[KEY_00]])), idv);
-    set_bitmap(m, t, bits | 1 << id);
+    set_bit(m, t, id, true)?;
     let recs = join(tp, &[&[RECORDS]]);
     marker(m, &recs);
-    let key = key_number(id).ok_or(RecordError::BeyondBitmap(id))?;
+    let key = key_number(id).ok_or(RecordError::IdOverflow(id))?;
     let path = join(&recs, &[&key]);
     marker(m, &path);
     Ok((id, path))
 }
 
+/// Lists record `id` with values `rec` in the [`Lang::Unicode`] indexes of
+/// `info` that exist in `m`, its old keys removed.
+fn reindex(
+    m: &mut Items,
+    t: &Key,
+    id: u32,
+    rec: &Record,
+    info: &FieldInfo,
+) -> Result<(), RecordError> {
+    for (&f, _) in info.langs.iter().filter(|(_, l)| **l == Lang::Unicode) {
+        let node = field_node(t, f)?;
+        if !exists(m, &node) {
+            continue;
+        }
+        let mut idx = read_from(m, &node)?;
+        idx.values_mut().for_each(|s| {
+            s.remove(&id);
+        });
+        let texts = rec.fields.get(&f).into_iter().flat_map(|r| r.values());
+        for (k, ids) in index_of(texts.map(|s| (id, s.as_str())), Lang::Unicode)? {
+            idx.entry(k).or_default().extend(ids);
+        }
+        write_to(m, &node, &idx);
+    }
+    Ok(())
+}
+
+/// In every index of table `t`: removes `id` (`copy` = `None`), or adds
+/// `copy` to every set that holds `id`.
+fn reindex_all(m: &mut Items, t: &Key, id: u32, copy: Option<u32>) -> Result<(), RecordError> {
+    for f in indexed_fields(m, t) {
+        let node = field_node(t, f)?;
+        let mut idx = read_from(m, &node)?;
+        for s in idx.values_mut() {
+            match copy {
+                None => {
+                    s.remove(&id);
+                }
+                Some(c) if s.contains(&id) => {
+                    s.insert(c);
+                }
+                Some(_) => {}
+            }
+        }
+        write_to(m, &node, &idx);
+    }
+    Ok(())
+}
+
 /// Creates a record in `table` (§2.6, §2.7): id = counter + 1, the counter
 /// and the bit updated, the node written with `rec`'s values. `FC` in
-/// `rec` is dropped: a new record has none (V05). A value for a field in
-/// `globals` is refused. Returns the new id.
+/// `rec` is dropped: a new record has none (V05). A value for a global
+/// field is refused; the Unicode indexes are updated (module doc).
+/// Returns the new id.
 pub fn create_record(
     file: &mut Vec<u8>,
     table: u32,
     rec: &Record,
-    globals: &BTreeSet<u16>,
+    info: &FieldInfo,
     layout: Layout,
 ) -> Result<u32, RecordError> {
-    no_globals(rec, globals)?;
+    no_globals(rec, info)?;
     let t = table_key(file, table)?;
     let before = items(file)?;
     let mut m = before.clone();
     let (id, path) = next_id(&mut m, &t)?;
     let mut rec = rec.clone();
     rec.other.remove(&vec![vec![MOD_COUNT_KEY]]);
+    reindex(&mut m, &t, id, &rec, info)?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &rec, layout)?;
     Ok(id)
 }
 
 /// Duplicates record `src` (§2.6): a new id as [`create_record`], and a
-/// copy of every item under `t/05/src`, `FC` included (🔸 V06 shows `0101`
-/// on the copy as on its source; copied, not set to 1). Stored
+/// copy of every item under `t/05/src`, `FC` included (v1.1), and the
+/// copy listed next to its source in every index. Stored
 /// calculations keep their stored text: re-evaluating them (V06: `rid`
 /// becomes 15) is CAL, not done here. Returns the new id.
 pub fn duplicate_record(
@@ -256,6 +356,7 @@ pub fn duplicate_record(
     }
     let mut m = before.clone();
     let (id, path) = next_id(&mut m, &t)?;
+    reindex_all(&mut m, &t, src, Some(id))?;
     for (k, v) in copy {
         let full = path.iter().chain(&k.full[from.len()..]).cloned().collect();
         m.insert(ItemKey { full, kind: k.kind }, v);
@@ -264,8 +365,8 @@ pub fn duplicate_record(
     Ok(id)
 }
 
-/// Deletes record `id` (§2.6): the node and everything under it, and its
-/// bit. The counter is unchanged.
+/// Deletes record `id` (§2.6): the node and everything under it, its bit,
+/// and its entries in every index. The counter is unchanged.
 pub fn delete_record(
     file: &mut Vec<u8>,
     table: u32,
@@ -280,46 +381,43 @@ pub fn delete_record(
     }
     let mut m = before.clone();
     remove_under(&mut m, &path);
-    let bits = bitmap(&m, &t)?;
-    let bit = 1u32.checked_shl(id).unwrap_or(0);
-    set_bitmap(&mut m, &t, bits & !bit);
+    set_bit(&mut m, &t, id, false)?;
+    reindex_all(&mut m, &t, id, None)?;
     commit(file, &before, &m, layout)?;
     Ok(())
 }
 
-/// Writes `rec` over record `id` through [`write_record`]. When anything
-/// but `FC` differs from what is stored, `FC` = stored count + 1 (absent
-/// counts as 0); otherwise nothing is written. `rec`'s own `FC` is
-/// ignored. A value for a field in `globals` is refused.
+/// Commits `rec` over record `id` through [`write_record`]: `FC` = stored
+/// count + 1 (absent counts as 0), even when the values are the same
+/// (v1.1: replacing a text with the same text and committing counts).
+/// `rec`'s own `FC` is ignored. A value for a global field is refused; the
+/// Unicode indexes are updated (module doc).
 pub fn update_record(
     file: &mut Vec<u8>,
     table: u32,
     id: u32,
     rec: &Record,
-    globals: &BTreeSet<u16>,
+    info: &FieldInfo,
     layout: Layout,
 ) -> Result<(), RecordError> {
-    no_globals(rec, globals)?;
-    table_key(file, table)?;
+    no_globals(rec, info)?;
+    let t = table_key(file, table)?;
     let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
-    if !record_ids(file, table)?.contains(&id) {
+    let before = items(file)?;
+    if !ids(&before, &t).contains(&id) {
         return Err(RecordError::NotFound(id));
     }
-    let fc = vec![vec![MOD_COUNT_KEY]];
-    let mut cur = read_record(file, &path)?;
-    let count = mod_count(&cur)?;
-    cur.other.remove(&fc);
+    let count = mod_count(&record_of(&before, &path))?;
     let mut new = rec.clone();
-    new.other.remove(&fc);
     new.fields.retain(|_, reps| {
         reps.retain(|_, t| !t.is_empty());
         !reps.is_empty()
     });
-    if new == cur {
-        return Ok(());
-    }
     let next = count.checked_add(1).ok_or(RecordError::ModCountOverflow)?;
-    new.other.insert(fc, vec![1, next]);
+    new.other.insert(vec![vec![MOD_COUNT_KEY]], vec![1, next]);
+    let mut m = before.clone();
+    reindex(&mut m, &t, id, &new, info)?;
+    commit(file, &before, &m, layout)?;
     write_record(file, &path, &new, layout)?;
     Ok(())
 }

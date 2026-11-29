@@ -64,11 +64,16 @@ pub fn parse_field_key(k: &[u8]) -> Option<(u16, u16)> {
 ///
 /// ponytail: scans the whole file; a range lookup when records are many.
 pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::FileError> {
-    let raw: View = scan_items(file)?
-        .into_iter()
+    Ok(record_of(&crate::tables::items(file)?, path))
+}
+
+/// [`read_record`] over items already scanned.
+pub(crate) fn record_of(m: &crate::tables::Items, path: &[Key]) -> Record {
+    let raw: View = m
+        .iter()
         .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() > path.len())
         .filter(|(k, _)| k.full.starts_with(path))
-        .map(|(k, v)| (k.full[path.len()..].to_vec(), v))
+        .map(|(k, v)| (k.full[path.len()..].to_vec(), v.clone()))
         .collect();
     let mut joined = raw.clone();
     let heads: BTreeSet<FullKey> = join_slices(&mut joined).into_iter().collect();
@@ -101,7 +106,7 @@ pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::F
         }
     }
     rec.other = raw.into_iter().filter(|(k, _)| !used.contains(k)).collect();
-    Ok(rec)
+    rec
 }
 
 /// Writes `rec` as the record at `path`: each non-empty text in its

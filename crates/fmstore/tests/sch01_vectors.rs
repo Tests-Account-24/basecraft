@@ -130,8 +130,11 @@ fn sch01_vectors() {
     );
     t.check(
         "key unknown (🔸)",
-        !ck("rel").1 && ck("REL").0 == ck("rel").0 && ck("rel").0.len() == 9,
-        || format!("{:02X?}", ck("rel")),
+        !ck("rʃ").1
+            && ck("RƩ").0 == ck("rʃ").0
+            && ck("rʃ").0 == hex("13DA 0283 000000")
+            && ck("REL") == (hex("13DA 126B 1330 000000"), true),
+        || format!("{:02X?}", ck("rʃ")),
     );
 
     // §3.2 names.

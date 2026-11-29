@@ -8,8 +8,8 @@
 //!   `03/11`, same structure): header, name index, order index, entries.
 //! - [`check_name`]: the §2.3 rules, with FileMaker Pro's messages; the
 //!   formula warning is a [`Name::warning`], not an error.
-//! - [`collation_key`]: the name index key (🔸 REC-03: only the weights
-//!   SCH-01 shows are known).
+//! - [`collation_key`]: the name index key, with the REC-03a weights (🔸
+//!   unknown characters keep a fallback key).
 //! - [`create_table`] / [`rename_table`] / [`delete_table`]: the §2.5
 //!   changes, as far as SCH-01 gives their bytes.
 //!
@@ -100,44 +100,32 @@ pub fn parse_id_value(v: &[u8]) -> Option<u32> {
     }
 }
 
-/// The weights SCH-01 §2.3 shows (lower case; upper case has the same).
-const WEIGHTS: &[(char, u16)] = &[
-    ('0', 0x1205),
-    ('2', 0x1207),
-    ('3', 0x1208),
-    ('_', 0x021D),
-    ('a', 0x120F),
-    ('c', 0x123D),
-    ('e', 0x126B),
-    ('f', 0x12A3), // SCH-02 §3.2 F2
-    ('l', 0x1330),
-    ('s', 0x1410),
-    ('t', 0x1433),
-    ('x', 0x1497),
-];
-
-/// The name index key (§2.3): a 2-byte weight per character, then
-/// `00 00 00`, case-insensitive, and whether every weight is known.
+/// The name index key (§2.3): the *Français* primary weights of REC-03a
+/// §4 (§2.5 there: the same weights), then `00 00 00`, case- and
+/// accent-insensitive, and whether every weight is known.
 ///
-/// 🔸 The weight table is REC-03's; only the characters of SCH-01's
-/// examples are known. Chosen for the others: each UTF-16 unit of the
-/// lower-case character as its own weight. Such keys stay case-insensitive
-/// and distinct per name, but FileMaker Pro will not find them by name.
+/// 🔸 For a character outside the observed table (REC-03b), chosen: each
+/// UTF-16 unit of the lower-case character as its own weight. Such keys
+/// stay case-insensitive and distinct per name, but FileMaker Pro will not
+/// find them by name.
 pub fn collation_key(name: &str) -> (Key, bool) {
-    let mut out = Vec::with_capacity(2 * name.len() + 3);
-    let mut exact = true;
-    for c in name.chars().flat_map(char::to_lowercase) {
-        match WEIGHTS.iter().find(|(w, _)| *w == c) {
-            Some((_, w)) => out.extend_from_slice(&w.to_be_bytes()),
-            None => {
-                exact = false;
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    out.extend_from_slice(&u.to_be_bytes());
+    use crate::index::{Lang, weight_bytes};
+    let (mut out, exact) = match weight_bytes(name, Lang::French) {
+        Ok(k) => (k, true),
+        Err(_) => {
+            let mut out = Vec::with_capacity(2 * name.len() + 3);
+            for c in name.chars() {
+                match weight_bytes(c.encode_utf8(&mut [0; 4]), Lang::French) {
+                    Ok(k) => out.extend(k),
+                    Err(_) => c
+                        .to_lowercase()
+                        .flat_map(|l| l.encode_utf16(&mut [0; 2]).to_vec())
+                        .for_each(|u| out.extend_from_slice(&u.to_be_bytes())),
                 }
             }
+            (out, false)
         }
-    }
+    };
     out.extend_from_slice(&[0, 0, 0]);
     (out, exact)
 }
