@@ -1,0 +1,488 @@
+//! Parser (CAL-01 §2.1–§2.4): precedence, names, parameters, `Let`, `Get`.
+//!
+//! Names are resolved while parsing, left to right, as soon as they are
+//! met: Let names in scope, then `Pi`, then functions (a name followed by
+//! `(`), then fields through the [`Context`]. An unknown name therefore
+//! wins over a following syntax error (`1 != 2` → 102).
+
+use crate::lex::{Cmp, Tok, Token, is_keyword, lex};
+use crate::{Context, SyntaxError, Value};
+use cal02::{Context as Precision, Number, text_to_number};
+use fmlocale::LocaleElements;
+
+/// A parsed formula.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Lit(Value),
+    Field {
+        table: Option<String>,
+        name: String,
+    },
+    /// A Let name (lower-cased).
+    LetRef(String),
+    /// `$name` / `$$name`, with an optional repetition.
+    Var {
+        name: String,
+        rep: Option<Box<Expr>>,
+    },
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// A function, by its canonical (English) name.
+    Call(&'static str, Vec<Expr>),
+    Let(Vec<(Target, Expr)>, Box<Expr>),
+    /// `Get(parameter)`, by its canonical name.
+    Get(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Pos,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Or,
+    Xor,
+    And,
+    Cmp(Cmp),
+    Concat,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Pow,
+}
+
+/// What a Let definition assigns.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// A Let name (lower-cased), visible in the later definitions and the result.
+    Local(String),
+    /// A `$` / `$$` variable, with an optional repetition.
+    Var(String, Option<Box<Expr>>),
+}
+
+const MANY: usize = usize::MAX;
+
+/// Functions implemented here (name, min, max parameters). The date/time
+/// functions of [`CAL15`] take their arity from `cal15::arity`.
+const FUNCS: &[(&str, usize, usize)] = &[
+    ("Abs", 1, 1),
+    ("Case", 2, MANY),
+    ("Choose", 2, MANY),
+    ("Code", 1, 1),
+    ("Evaluate", 1, 2),
+    ("EvaluationError", 1, 1),
+    ("GetAsNumber", 1, 1),
+    ("GetAsText", 1, 1),
+    ("If", 2, 3),
+    ("Length", 1, 1),
+    ("Middle", 3, 3),
+    ("Upper", 1, 1),
+];
+
+const CAL15: &[&str] = &[
+    "Date",
+    "Time",
+    "Timestamp",
+    "Day",
+    "DayName",
+    "DayOfWeek",
+    "DayOfYear",
+    "Month",
+    "MonthName",
+    "WeekOfYear",
+    "WeekOfYearFiscal",
+    "Year",
+    "Hour",
+    "Minute",
+    "Seconds",
+    "GetAsDate",
+    "GetAsTime",
+    "GetAsTimestamp",
+    "Char",
+];
+
+/// Names of the French application (§2.1 *Functions*): only those CAL-01 gives.
+const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
+
+/// `Get` parameters (§2.1): only those the vectors use.
+const GET_PARAMS: &[&str] = &["FoundCount"];
+
+/// The canonical name and parameter range of a function, case-insensitive.
+fn function(name: &str) -> Option<(&'static str, usize, usize)> {
+    let name = FRENCH
+        .iter()
+        .find(|(fr, _)| fr.eq_ignore_ascii_case(name))
+        .map_or(name, |(_, en)| *en);
+    if let Some(&(f, lo, hi)) = FUNCS.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)) {
+        return Some((f, lo, hi));
+    }
+    let f = *CAL15.iter().find(|f| f.eq_ignore_ascii_case(name))?;
+    let n = cal15::arity(f)?;
+    Some((f, n, n))
+}
+
+fn binop(t: &Tok) -> Option<(BinOp, u8)> {
+    Some(match t {
+        Tok::Word(w) => match w.to_lowercase().as_str() {
+            "or" => (BinOp::Or, 1),
+            "xor" => (BinOp::Xor, 1),
+            "and" => (BinOp::And, 2),
+            _ => return None,
+        },
+        Tok::Cmp(c) => (BinOp::Cmp(*c), 3),
+        Tok::Amp => (BinOp::Concat, 4),
+        Tok::Plus => (BinOp::Add, 5),
+        Tok::Minus => (BinOp::Sub, 5),
+        Tok::Star => (BinOp::Mul, 6),
+        Tok::Slash => (BinOp::Div, 6),
+        Tok::Caret => (BinOp::Pow, 7),
+        _ => return None,
+    })
+}
+
+type P<T> = Result<T, SyntaxError>;
+
+struct Parser<'a> {
+    toks: Vec<Token>,
+    pos: usize,
+    loc: &'static LocaleElements,
+    ctx: &'a dyn Context,
+    /// Let names in scope, innermost last.
+    scope: Vec<String>,
+}
+
+/// Parses a formula in the file's locale (`Num.Decimal`, `Text.Sep`),
+/// resolving field names through `ctx`.
+pub fn parse(src: &str, loc: &'static LocaleElements, ctx: &dyn Context) -> P<Expr> {
+    let mut p = Parser {
+        toks: lex(src, loc.decimal_sep),
+        pos: 0,
+        loc,
+        ctx,
+        scope: Vec::new(),
+    };
+    // A formula made only of comments (or nothing) is empty.
+    if p.peek() == &Tok::Eof {
+        return Ok(Expr::Lit(Value::empty()));
+    }
+    let e = p.expr(0)?;
+    match p.peek() {
+        Tok::Eof => Ok(e),
+        _ => p.operator_expected(),
+    }
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.pos].tok
+    }
+    fn bump(&mut self) -> usize {
+        let i = self.pos;
+        if i + 1 < self.toks.len() {
+            self.pos += 1;
+        }
+        i
+    }
+    fn err<T>(&self, code: u32, i: usize) -> P<T> {
+        Err(SyntaxError {
+            code,
+            span: self.toks[i].span.clone(),
+        })
+    }
+    fn is_sep(&self) -> bool {
+        match self.peek() {
+            Tok::Semi => true,
+            Tok::Comma => self.loc.list_sep == ',',
+            _ => false,
+        }
+    }
+    fn in_scope(&self, lw: &str) -> bool {
+        self.scope.iter().any(|n| n == lw)
+    }
+
+    fn expr(&mut self, min: u8) -> P<Expr> {
+        let mut lhs = self.unary()?;
+        while let Some((op, lvl)) = binop(self.peek()) {
+            if lvl < min {
+                break;
+            }
+            self.bump();
+            // Every level is left-associative, `^` included (§2.2).
+            let rhs = self.expr(lvl + 1)?;
+            lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> P<Expr> {
+        let op = match self.peek() {
+            Tok::Minus => UnOp::Neg,
+            Tok::Plus => UnOp::Pos,
+            Tok::Word(w) if w.eq_ignore_ascii_case("not") && !self.in_scope("not") => UnOp::Not,
+            _ => return self.primary(),
+        };
+        self.bump();
+        if op == UnOp::Not && self.peek() == &Tok::Eof {
+            return self.err(1203, self.pos);
+        }
+        Ok(Expr::Unary(op, Box::new(self.unary()?)))
+    }
+
+    fn primary(&mut self) -> P<Expr> {
+        let i = self.bump();
+        match self.toks[i].tok.clone() {
+            Tok::Num(t) => {
+                let l = crate::eval::c02_locale(self.loc);
+                Ok(Expr::Lit(Value::Number(
+                    text_to_number(&t, &l).ok().flatten(),
+                )))
+            }
+            Tok::Str(s) => Ok(Expr::Lit(Value::Text(s))),
+            Tok::LParen => {
+                let e = self.expr(0)?;
+                self.close(&Tok::RParen)?;
+                Ok(e)
+            }
+            Tok::Word(w) => self.word(&w, i),
+            Tok::Glued(w) => self.field(&w, i),
+            Tok::Quoted(n) => self.field(&format!("${{{n}}}"), i),
+            Tok::Var(name) => Ok(Expr::Var {
+                name,
+                rep: self.repetition()?,
+            }),
+            Tok::Err(c) => self.err(c, i),
+            _ => self.err(1204, i),
+        }
+    }
+
+    /// After an operand, where only an operator or a closer may follow.
+    fn operator_expected<T>(&self) -> P<T> {
+        let i = self.pos;
+        match &self.toks[i].tok {
+            Tok::Err(c) => self.err(*c, i),
+            Tok::Word(w) if !is_keyword(w) => {
+                self.check_name(w, i)?;
+                self.err(1212, i)
+            }
+            Tok::Glued(w) => {
+                self.check_name(w, i)?;
+                self.err(1212, i)
+            }
+            _ => self.err(1212, i),
+        }
+    }
+
+    /// Expects `closer` (`)` or `]`).
+    fn close(&mut self, closer: &Tok) -> P<()> {
+        if self.peek() == closer {
+            self.bump();
+            return Ok(());
+        }
+        if self.peek() == &Tok::Eof || self.is_sep() {
+            // `(1+2`, `(1;2)`
+            return self.err(1207, self.pos);
+        }
+        self.operator_expected()
+    }
+
+    fn repetition(&mut self) -> P<Option<Box<Expr>>> {
+        if self.peek() != &Tok::LBracket {
+            return Ok(None);
+        }
+        self.bump();
+        let e = self.expr(0)?;
+        self.close(&Tok::RBracket)?;
+        Ok(Some(Box::new(e)))
+    }
+
+    /// Resolves a name without consuming it (for the error it would give).
+    fn check_name(&self, w: &str, i: usize) -> P<()> {
+        let lw = w.to_lowercase();
+        if self.in_scope(&lw) || lw == "pi" {
+            return Ok(());
+        }
+        if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
+            return match function(&lw) {
+                Some(_) => Ok(()),
+                None if lw == "let" || lw == "get" => Ok(()),
+                None => self.err(1208, i),
+            };
+        }
+        self.field(w, i).map(|_| ())
+    }
+
+    fn word(&mut self, w: &str, i: usize) -> P<Expr> {
+        let lw = w.to_lowercase();
+        if self.in_scope(&lw) {
+            return Ok(Expr::LetRef(lw));
+        }
+        if is_keyword(&lw) {
+            return self.err(1204, i); // `AND` alone
+        }
+        if lw == "pi" {
+            // A constant without parentheses: `Pi()` is 1212.
+            return Ok(Expr::Lit(Value::number(Number::pi(&Precision::default()))));
+        }
+        if self.peek() != &Tok::LParen {
+            return self.field(w, i); // `Abs` alone is a field name
+        }
+        match lw.as_str() {
+            "let" => {
+                self.bump();
+                self.let_()
+            }
+            "get" => {
+                self.bump();
+                self.get()
+            }
+            _ => {
+                let Some((f, min, max)) = function(&lw) else {
+                    return self.err(1208, i);
+                };
+                self.bump();
+                self.call(f, min, max)
+            }
+        }
+    }
+
+    /// A field reference: `Field`, `Table::Field` (no space around `::`),
+    /// either part possibly quoted `${…}`.
+    fn field(&self, w: &str, i: usize) -> P<Expr> {
+        let (table, name) = match w.split_once("::") {
+            Some((t, f)) if !t.is_empty() && !t.ends_with(' ') && !f.starts_with(' ') => {
+                (Some(unquote(t)), unquote(f))
+            }
+            _ => (None, unquote(w)),
+        };
+        if let Err(code) = self.ctx.field(table.as_deref(), &name) {
+            return self.err(code, i);
+        }
+        Ok(Expr::Field { table, name })
+    }
+
+    fn call(&mut self, f: &'static str, min: usize, max: usize) -> P<Expr> {
+        let mut args = Vec::new();
+        if self.peek() == &Tok::RParen && min > 0 {
+            return self.err(1204, self.pos); // `Abs()`, `Case()`
+        }
+        if self.peek() != &Tok::RParen {
+            loop {
+                // An empty parameter fails here with 1204 (`Abs(;1)`).
+                args.push(self.expr(0)?);
+                let i = self.pos;
+                if self.is_sep() {
+                    if args.len() == max {
+                        return self.err(1202, i); // the extra separator
+                    }
+                    self.bump();
+                    continue;
+                }
+                match self.peek() {
+                    Tok::RParen => break,
+                    Tok::Eof => return self.err(1207, i),
+                    _ => return self.operator_expected(),
+                }
+            }
+        }
+        let i = self.bump();
+        if args.len() < min {
+            return self.err(1201, i);
+        }
+        Ok(Expr::Call(f, args))
+    }
+
+    fn get(&mut self) -> P<Expr> {
+        let i = self.bump();
+        let p = match &self.toks[i].tok {
+            Tok::Word(w) => match GET_PARAMS.iter().find(|p| p.eq_ignore_ascii_case(w)) {
+                Some(p) => *p,
+                None => return self.err(1215, i),
+            },
+            Tok::Err(c) => return self.err(*c, i),
+            _ => return self.err(1204, i),
+        };
+        self.close(&Tok::RParen)?;
+        Ok(Expr::Get(p))
+    }
+
+    fn let_(&mut self) -> P<Expr> {
+        let mark = self.scope.len();
+        let mut defs = Vec::new();
+        if self.peek() == &Tok::LBracket {
+            self.bump();
+            loop {
+                defs.push(self.definition()?);
+                let i = self.pos;
+                if self.is_sep() {
+                    self.bump();
+                    if self.peek() == &Tok::RBracket {
+                        return self.err(1211, i); // `Let([a=1;];a)`
+                    }
+                    continue;
+                }
+                match self.peek() {
+                    Tok::RBracket => {
+                        self.bump();
+                        break;
+                    }
+                    Tok::Eof => return self.err(1207, i),
+                    _ => return self.operator_expected(),
+                }
+            }
+        } else {
+            defs.push(self.definition()?);
+        }
+        let i = self.pos;
+        match self.peek() {
+            _ if self.is_sep() => {
+                self.bump();
+            }
+            Tok::RParen => return self.err(1201, i),
+            Tok::Eof => return self.err(1207, i),
+            _ => return self.operator_expected(),
+        }
+        let body = self.expr(0)?;
+        let i = self.pos;
+        if self.is_sep() {
+            return self.err(1202, i);
+        }
+        self.close(&Tok::RParen)?;
+        self.scope.truncate(mark);
+        Ok(Expr::Let(defs, Box::new(body)))
+    }
+
+    /// `name = expression`; the name may be a keyword, contain spaces or
+    /// start with `~`, but not with a digit (§2.1 *Let names*).
+    fn definition(&mut self) -> P<(Target, Expr)> {
+        let i = self.bump();
+        let target = match self.toks[i].tok.clone() {
+            Tok::Word(w) => Target::Local(w.to_lowercase()),
+            Tok::Var(v) => Target::Var(v, self.repetition()?),
+            Tok::Err(c) => return self.err(c, i),
+            _ => return self.err(1204, i), // `Let(1=1;1)`, `Let(1a=1;1)`
+        };
+        match self.peek() {
+            Tok::Cmp(Cmp::Eq) => {
+                self.bump();
+            }
+            Tok::Err(c) => return self.err(*c, self.pos),
+            _ => return self.err(1204, self.pos), // `Let(a;a)`
+        }
+        let value = self.expr(0)?;
+        if let Target::Local(n) = &target {
+            self.scope.push(n.clone());
+        }
+        Ok((target, value))
+    }
+}
+
+fn unquote(s: &str) -> String {
+    s.strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(s)
+        .to_string()
+}
