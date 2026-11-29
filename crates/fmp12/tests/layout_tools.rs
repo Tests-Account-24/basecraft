@@ -110,15 +110,35 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
             ..Default::default()
         },
     );
+    // A popover button with the same icon (field 17.4–6).
+    l.objects.insert(
+        0,
+        LayoutObject {
+            id: 3,
+            kind: kind::POPOVER_BUTTON,
+            options: 0x3000_0008,
+            bounds: b(top + 300.0, 20.0, top + 330.0, 140.0),
+            style_raw: style(80),
+            text: Some("Pop".into()),
+            icon: Some(Icon {
+                position: icon_position::ICON_ONLY,
+                ..icon
+            }),
+            ..Default::default()
+        },
+    );
     let out = fmp12::save::save_layouts(&f, &layouts).unwrap();
     let mut pictures = std::collections::BTreeMap::new();
     pictures.insert(
         1,
         fmp12::containers::Stored::new_icon("plus.svg", SVG.as_bytes()),
     );
-    let out =
-        fmp12::containers::save_layout_pictures(&fmp12::File::from_bytes(out).unwrap(), &pictures)
-            .unwrap();
+    let out = fmp12::containers::save_layout_pictures(
+        &fmp12::File::from_bytes(out).unwrap(),
+        &f,
+        &pictures,
+    )
+    .unwrap();
     if let Ok(p) = std::env::var("BASECRAFT_TOOLS_DEMO") {
         std::fs::write(p, &out).unwrap();
     }
@@ -133,7 +153,9 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
     assert_eq!(o.triggers, triggers);
     let pics = fmp12::containers::layout_pictures(&g).unwrap();
     assert_eq!(pics[&1].streams[b"SVG "], SVG.as_bytes());
-    assert_eq!((pics[&1].uses, pics[&1].name.as_str()), (1, "plus.svg"));
+    assert_eq!((pics[&1].uses, pics[&1].name.as_str()), (2, "plus.svg"));
+    let pop = back[0].objects.iter().find(|o| o.id == 3).unwrap();
+    assert_eq!(pop.icon.map(|i| (i.picture, i.position)), Some((1, 1)));
     let t = fmp12::triggers::triggers(&g).unwrap();
     assert_eq!(t.objects[&(back[0].id, 2)], triggers);
     // A second save with the triggers removed and the icon cleared.
@@ -142,6 +164,12 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
     o.triggers.clear();
     o.icon = None;
     let h = fmp12::File::from_bytes(fmp12::save::save_layouts(&g, &again).unwrap()).unwrap();
+    // One use left: the stored count follows.
+    let h = fmp12::File::from_bytes(
+        fmp12::containers::save_layout_pictures(&h, &g, &pictures).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fmp12::containers::layout_pictures(&h).unwrap()[&1].uses, 1);
     let back = fmp12::layouts::layouts(&h).unwrap();
     let o = back[0].objects.iter().find(|o| o.id == 2).unwrap();
     assert!(o.triggers.is_empty() && o.icon.is_none());

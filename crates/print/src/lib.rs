@@ -18,6 +18,7 @@ pub mod merge;
 pub mod objects;
 pub mod pdf;
 pub mod picture;
+pub mod svg;
 
 use std::ops::Range;
 
@@ -730,6 +731,28 @@ fn draw(
         // Web viewers print their address (no browser engine here).
         let url = ctx.db.eval_tokens(u, t, layout_to(ctx.layout), record);
         paint_text(out, lk, r, &url.to_text());
+        return;
+    }
+    if matches!(o.kind, 10 | 14)
+        && let Some((i, data)) = svg::button_icon(o, &[&ctx.db.pictures])
+    {
+        let label = match &o.label {
+            Some(l) => ctx
+                .db
+                .eval_tokens(l, t, layout_to(ctx.layout), record)
+                .to_text(),
+            None => o.text.clone().unwrap_or_default(),
+        };
+        let f = |v: f64| v as f32;
+        let (ir, lr) = svg::layout((f(r.0), f(r.1), f(r.2), f(r.3)), i.size as f32, i.position);
+        let c = lk.icon_color.unwrap_or(lk.color);
+        for s in svg::shapes(data, (ir[0], ir[1], ir[2], ir[3])).unwrap_or_default() {
+            out.path(&s.rings, s.even_odd, c);
+        }
+        if i.position != fmp12::layouts::icon_position::ICON_ONLY {
+            let d = |v: f32| v as f64;
+            paint_text(out, lk, (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3])), &label);
+        }
         return;
     }
     let text = if o.field.is_some() {

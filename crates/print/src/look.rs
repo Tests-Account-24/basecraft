@@ -28,6 +28,9 @@ pub struct Look {
     pub valign: u8,
     /// Padding: top, right, bottom, left.
     pub padding: [f32; 4],
+    /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
+    /// the text colour.
+    pub icon_color: Option<Color>,
 }
 
 impl Default for Look {
@@ -44,6 +47,7 @@ impl Default for Look {
             align: 0,
             valign: 1,
             padding: [2.0; 4],
+            icon_color: None,
         }
     }
 }
@@ -60,7 +64,13 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     let p = th.resolve(style, SELF, NORMAL);
     let inner = th.resolve(style, INNER_BORDER, NORMAL);
     let text = th.resolve(style, TEXT, NORMAL);
-    let mut l = Look::default();
+    let mut l = Look {
+        icon_color: th
+            .resolve(style, fmp12::theme::ICON, NORMAL)
+            .color(prop::ICON_COLOR)
+            .map(color),
+        ..Look::default()
+    };
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
     l.background = p

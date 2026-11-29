@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
 use fmp12::charts::{Chart, Kind, Series, Source};
 use fmp12::formats::{Format, num, time};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
-use fmp12::theme::{self, NORMAL, SELF};
+use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
 
 use super::{Designer, new_style, rgba};
 use crate::Doc;
@@ -95,6 +95,14 @@ fn chart_kind_tr(n: &'static str) -> &'static str {
 
 /// An icon to pick: its store id if stored, its name, its SVG.
 type IconChoice = (Option<u32>, String, Vec<u8>);
+
+/// Slide control options (Inspector › Position), each on when its bit
+/// ([`ly::slide`]) is clear.
+const SLIDE_OPTIONS: [(u64, &str); 3] = [
+    (ly::slide::NO_DOTS, "Show navigation dots"),
+    (ly::slide::NO_SWIPE, "Enable swipe gestures"),
+    (ly::slide::NO_ANIMATION, "Animate panel changes"),
+];
 
 /// Label positions of a button icon (Button Setup).
 const ICON_POSITIONS: [(u32, &str); 6] = [
@@ -255,11 +263,11 @@ fn names(doc: &Doc) -> script::text::Names<'_> {
 }
 
 /// Calculation text of a token stream (context 0: `TO::Field`).
-pub(super) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
+pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
     fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default()
 }
 
-fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
     names(doc)
         .compile(src)
         .map(|c| c.0)
@@ -1071,6 +1079,129 @@ impl Designer {
                 }
             }
         }
+        if let [id] = ids {
+            self.control_options(ui, doc, *id);
+        }
+    }
+
+    /// Inspector › Position of a slide control (navigation dots, their
+    /// size, swipe gestures, animations, panel names) or of a popover or
+    /// its button (the popover's title bar and title calculation).
+    fn control_options(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+        let Some(o) = self.object(id).cloned() else {
+            return;
+        };
+        match o.kind {
+            kind::SLIDE_CONTROL => {
+                ui.separator();
+                ui.strong(tr("Slide Control"));
+                let mut flags = o.flags;
+                for (bit, name) in SLIDE_OPTIONS {
+                    let mut on = flags & bit == 0;
+                    if ui.checkbox(&mut on, tr(name)).changed() {
+                        flags ^= bit;
+                    }
+                }
+                if flags != o.flags {
+                    self.touch("slide_options");
+                    if let Some(x) = self.object_mut(id) {
+                        x.flags = flags;
+                    }
+                }
+                let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+                let mut size = crate::look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).dot;
+                let before = size;
+                ui.add_enabled_ui(flags & ly::slide::NO_DOTS == 0, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Navigation dot size"));
+                        ui.add(
+                            egui::DragValue::new(&mut size)
+                                .range(2.0..=40.0)
+                                .suffix(" pt"),
+                        );
+                    });
+                });
+                if size != before {
+                    // `.dot` width and height, as the theme sets them.
+                    let v = super::pt(size.round() as f64);
+                    self.set_styles(&[id], "dot_size", |s| {
+                        let s = theme::with_local_prop(
+                            s,
+                            theme::DOT,
+                            NORMAL,
+                            theme::prop::WIDTH,
+                            Some(&v),
+                        );
+                        theme::with_local_prop(
+                            &s,
+                            theme::DOT,
+                            NORMAL,
+                            theme::prop::HEIGHT,
+                            Some(&v),
+                        )
+                    });
+                }
+                ui.label(tr("Panel names"));
+                let panels: Vec<(u64, String)> = self
+                    .layout
+                    .objects
+                    .iter()
+                    .filter(|x| x.parent == Some(id) && x.kind == kind::SLIDE_PANEL)
+                    .map(|x| (x.id, x.name.clone()))
+                    .collect();
+                for (i, (pid, name)) in panels.into_iter().enumerate() {
+                    let mut n = name.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} {}", tr("Panel"), i + 1));
+                        ui.add(egui::TextEdit::singleline(&mut n).desired_width(140.0));
+                    });
+                    if n != name {
+                        self.touch("panel_name");
+                        if let Some(x) = self.object_mut(pid) {
+                            x.name = n;
+                        }
+                    }
+                }
+            }
+            kind::POPOVER | kind::POPOVER_BUTTON => {
+                let Some(pop) = (if o.kind == kind::POPOVER {
+                    Some(o.id)
+                } else {
+                    o.popover
+                }) else {
+                    return;
+                };
+                let Some(p) = self.object(pop).cloned() else {
+                    return;
+                };
+                ui.separator();
+                ui.strong(tr("Popover"));
+                let mut shown = p.label.is_some();
+                if ui.checkbox(&mut shown, tr("Show title bar")).changed() {
+                    self.touch("popover_title");
+                    self.extra.calcs.remove(&(pop, "label"));
+                    if let Some(x) = self.object_mut(pop) {
+                        x.label = shown.then(|| fmp12::save::text_literal_tokens(tr("Popover")));
+                    }
+                }
+                if shown {
+                    ui.label(tr("Title"));
+                    self.calc_field(
+                        ui,
+                        doc,
+                        pop,
+                        "label",
+                        |o| o.label.as_ref(),
+                        |o, t| {
+                            // An empty title keeps the bar (an empty text).
+                            o.label =
+                                Some(t.unwrap_or_else(|| fmp12::save::text_literal_tokens("")));
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Inspector › Data additions: placeholder, "hide object when", and the
@@ -1174,7 +1305,7 @@ impl Designer {
         id
     }
 
-    fn set_icon(&mut self, id: u64, icon: Option<ly::Icon>) {
+    pub(super) fn set_icon(&mut self, id: u64, icon: Option<ly::Icon>) {
         if self.object(id).map(|o| o.icon) == Some(icon) {
             return;
         }
@@ -1191,7 +1322,7 @@ impl Designer {
         let Some(o) = self.object(id).cloned() else {
             return;
         };
-        if o.kind != kind::BUTTON {
+        if !matches!(o.kind, kind::BUTTON | kind::POPOVER_BUTTON) {
             return;
         }
         ui.separator();
@@ -1927,6 +2058,7 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
 pub(super) fn paint(
     painter: &egui::Painter,
     doc: &Doc,
+    pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
     o: &LayoutObject,
     lk: &Look,
@@ -1943,7 +2075,8 @@ pub(super) fn paint(
         kind::POPOVER_BUTTON => {
             lk.paint_box(painter, r);
             painter.rect_stroke(r, 4.0, thin, StrokeKind::Inside);
-            lk.paint_text(painter, r, &label(o));
+            let ctx = painter.ctx().clone();
+            crate::svg::paint_button(&ctx, painter, lk, o, pictures, r, 1.0, &label(o));
         }
         kind::POPOVER => {
             lk.paint_box(painter, r);
@@ -1978,15 +2111,7 @@ pub(super) fn paint(
             painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
             let n = l.objects.iter().filter(|x| x.parent == Some(o.id)).count();
             if o.flags & ly::slide::NO_DOTS == 0 {
-                let x0 = r.center().x - 7.0 * (n as f32 - 1.0);
-                for i in 0..n {
-                    let c = egui::pos2(x0 + 14.0 * i as f32, r.bottom() - 10.0);
-                    painter.circle_filled(
-                        c,
-                        4.0,
-                        Color32::from_gray(if i == 0 { 60 } else { 190 }),
-                    );
-                }
+                crate::objects::dots(painter, lk, r, n, 0);
             }
         }
         kind::BUTTON_BAR => {
@@ -2728,7 +2853,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let p = ui.ctx().layer_painter(egui::LayerId::background());
-            assert!(paint(&p, &d, l, &o, &Look::default(), r, 0, 0));
+            assert!(paint(&p, &d, &[], l, &o, &Look::default(), r, 0, 0));
         });
         out.textures_delta.clear();
         let text = out
@@ -2844,6 +2969,34 @@ pub(crate) mod tests {
             ..left
         };
         ds.set_icon(button, Some(only));
+        // A popover button with the icon on top of its label, its popover
+        // without a title bar.
+        ds.insert_popover_button(b(y + 400.0, 20.0, y + 440.0, 120.0));
+        let pb = last(&ds);
+        let pop = ds.object(pb).unwrap().popover.unwrap();
+        let top = ly::Icon {
+            position: ly::icon_position::TOP,
+            ..left
+        };
+        ds.set_icon(pb, Some(top));
+        ds.object_mut(pop).unwrap().label = None;
+        // A slide control: no dots, no swipe, 14 pt dots, a named panel.
+        ds.insert_slide_control(b(y + 400.0, 400.0, y + 520.0, 600.0));
+        let sc = last(&ds);
+        let panel = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.parent == Some(sc))
+            .unwrap()
+            .id;
+        ds.object_mut(sc).unwrap().flags = ly::slide::NO_DOTS | ly::slide::NO_SWIPE;
+        ds.object_mut(panel).unwrap().name = "First".into();
+        let v = super::super::pt(14.0);
+        ds.set_styles(&[sc], "dot_size", |s| {
+            let s = theme::with_local_prop(s, theme::DOT, NORMAL, theme::prop::WIDTH, Some(&v));
+            theme::with_local_prop(&s, theme::DOT, NORMAL, theme::prop::HEIGHT, Some(&v))
+        });
         ds.apply(&mut d);
         assert!(d.db.pictures.contains_key(&pic));
         assert_eq!(d.triggers.objects[&(lid, field)], triggers);
@@ -2860,7 +3013,14 @@ pub(crate) mod tests {
         assert_eq!((get(seg).icon, get(button).icon), (Some(left), Some(only)));
         let pics = fmp12::containers::layout_pictures(&g).unwrap();
         assert_eq!(pics[&pic].streams[b"SVG "], svg);
-        assert_eq!(pics[&pic].uses, 2);
+        assert_eq!(pics[&pic].uses, 3);
+        assert_eq!(get(pb).icon, Some(top));
+        assert!(get(pop).label.is_none());
+        assert_eq!(get(sc).flags, ly::slide::NO_DOTS | ly::slide::NO_SWIPE);
+        assert_eq!(get(panel).name, "First");
+        let th = d.db.themes.iter().find(|t| t.number == l.theme);
+        let dot = crate::look::resolve(th, &ObjectStyle::parse(&get(sc).style_raw)).dot;
+        assert_eq!(dot, 14.0);
     }
 
     /// The Inspector's choice tables have French names (the source scan
@@ -2874,6 +3034,7 @@ pub(crate) mod tests {
             .chain(WEB_OPTIONS.iter().map(|x| x.1))
             .chain(OPS.iter().map(|x| x.1))
             .chain(ICON_POSITIONS.iter().map(|x| x.1))
+            .chain(SLIDE_OPTIONS.iter().map(|x| x.1))
             .chain(NUMBER_FORMATS)
             .chain(DATE_ELEMENTS)
             .chain(PADS);

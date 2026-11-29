@@ -266,8 +266,11 @@ GIF, SVG or PDF pictures; no Insert › Picture in Layout mode), Rounded Rectang
 (drawn as read; no tool makes one), Web Viewer (its page in a native webview on Windows,
 macOS and Linux under X11, a sandboxed iframe in the web version, a placeholder box with its address elsewhere; Layout mode edits its address and options), Chart (drawn; Chart Setup edits existing charts,
 series added and removed; the Chart tool and Insert › Chart… make new ones).
-Buttons and button bar segments show their SVG icons (BaseCraft's rasterizer: filled shapes
-only) in Browse and Layout mode, not in Preview or PDF.
+Buttons, button bar segments and popover buttons show their SVG icons in Browse, Layout and
+Preview mode and in PDF (`print::svg`: filled and stroked shapes, transforms, `<g>` and
+`style` declarations; no gradients, `<use>`, clip paths or dashes), in the icon colour.
+Slide controls and popovers: Layout mode edits the dots, their size, swipe, animation and
+panel names, and the popover's title bar (the option bits' meaning is assumed, FORMAT.md §10).
 
 Text is drawn in the font the file asks for (theme and local font-family, font-weight,
 font-style; the font of each style run, FORMAT.md §10), looked up among the installed fonts

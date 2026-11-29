@@ -3603,7 +3603,7 @@ fn paint_object(
     table: u32,
     layout_to: u32,
 ) {
-    if objects::paint(painter, doc, l, o, lk, r, table, layout_to) {
+    if objects::paint(painter, doc, pictures, l, o, lk, r, table, layout_to) {
         return;
     }
     let thin = Stroke::new(0.5, Color32::from_gray(150));
@@ -3766,6 +3766,10 @@ pub fn reload_layouts(d: &mut Doc) {
 pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let bytes = fmp12::save::save_layouts(&d.file, &d.db.layouts).map_err(|x| e(&x))?;
+    // Icons and their use counts go with the layouts that use them.
+    let written = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
+    let bytes = fmp12::containers::save_layout_pictures(&written, &d.file, &d.db.pictures)
+        .map_err(|x| e(&x))?;
     d.file = d.file.replaced(bytes).map_err(|x| e(&x))?;
     let cur = d.layouts.get(current).cloned().ok_or("no layout")?;
     let name = |base: &str, d: &Doc| {
@@ -3806,7 +3810,7 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A FileMaker starter template from a local install, if any.

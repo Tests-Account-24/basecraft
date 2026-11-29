@@ -320,6 +320,28 @@ impl Pdf {
         s.extend_from_slice(cmd.as_bytes());
     }
 
+    /// A filled path of several closed outlines (points from the page's
+    /// top-left corner), by the nonzero or the even-odd rule.
+    pub fn path(&mut self, rings: &[Vec<(f32, f32)>], even_odd: bool, c: Color) {
+        let (s, ph) = self.out();
+        let mut cmd = Self::rgb(c, "rg");
+        for r in rings.iter().filter(|r| r.len() > 2) {
+            for (i, (x, y)) in r.iter().enumerate() {
+                let op = if i == 0 { "m" } else { "l" };
+                cmd.push_str(&format!(" {} {} {op}", num(*x as f64), num(ph - *y as f64)));
+            }
+            cmd.push_str(" h");
+        }
+        cmd.push_str(if even_odd {
+            " f*
+"
+        } else {
+            " f
+"
+        });
+        s.extend_from_slice(cmd.as_bytes());
+    }
+
     /// Text with its baseline at `y`, clipped to the rectangle `clip`
     /// (x, y, w, h).
     #[allow(clippy::too_many_arguments)]

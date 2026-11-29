@@ -133,12 +133,16 @@ pub mod icon_position {
     pub const RIGHT: u32 = 5;
 }
 
-/// Slide control option bits (object field 19.1).
+/// Slide control option bits (object field 19.1, FileMaker Server's XML
+/// `<SlideControl><Options>`). ponytail: assumed, not yet matched with
+/// FileMaker Pro's Inspector (FORMAT.md §10 🔸).
 pub mod slide {
     /// Swipe gestures off.
     pub const NO_SWIPE: u64 = 0x1;
     /// Navigation dots hidden.
     pub const NO_DOTS: u64 = 0x2;
+    /// Panel changes not animated.
+    pub const NO_ANIMATION: u64 = 0x4;
 }
 
 /// Field object option bits (object field 8.1, the clipboard XML's
@@ -908,7 +912,8 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
             .find_map(|f| m.msg(*f).and_then(|x| x.uint(1)))
             .unwrap_or(0),
         selected: m.msg(21).and_then(|x| x.uint(2)),
-        icon: m.msg(16).and_then(|b| {
+        // Buttons: field 16; popover buttons: field 17, the same numbers.
+        icon: m.msg(16).or_else(|| m.msg(17)).and_then(|b| {
             Some(Icon {
                 picture: b.uint(4)? as u32,
                 size: b.uint(5).unwrap_or(16) as u32,
@@ -1352,10 +1357,15 @@ pub fn patch_object(
         }
         changed = true;
     }
-    if new.icon != old.icon && m.get(16).is_some() {
-        let mut b = m.msg(16);
+    let icon_field = if new.kind == kind::POPOVER_BUTTON {
+        17
+    } else {
+        16
+    };
+    if new.icon != old.icon && m.get(icon_field).is_some() {
+        let mut b = m.msg(icon_field);
         icon_fields(&mut b, new.icon.as_ref());
-        m.set_msg(16, &b);
+        m.set_msg(icon_field, &b);
         changed = true;
     }
     if new.kind == 2 && new.text != old.text {
@@ -1364,7 +1374,9 @@ pub fn patch_object(
     if changed { m.encode() } else { raw.to_vec() }
 }
 
-/// Button fields 16.4–6 ([`Icon`]): picture, size and label position; a
+/// Button fields 16.4–6 (popover buttons: 17.4–6, FileMaker Server's XML
+/// prints 17.6 as the popover button's `IconData type`) ([`Icon`]):
+/// picture, size and label position; a
 /// button without an icon keeps its size and gets position 0. Fields stay
 /// in ascending order, as FileMaker writes them.
 fn icon_fields(b: &mut MsgBuf, icon: Option<&Icon>) {
@@ -1444,6 +1456,7 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
                 ]);
             }
             x.set(3, Field::Varint(o.popover.unwrap_or(0)));
+            icon_fields(&mut x, o.icon.as_ref());
             m.set_msg(17, &x);
         }
         kind::POPOVER => {

@@ -146,6 +146,8 @@ pub struct Setup {
     pub tab: Tab,
     /// Event selected in the Script Triggers list.
     event: u16,
+    /// Parameter calculations being typed, per event.
+    params: std::collections::BTreeMap<u16, String>,
 }
 
 impl Setup {
@@ -154,6 +156,7 @@ impl Setup {
             layout: l.clone(),
             tab: Tab::General,
             event: EVENTS[0],
+            params: Default::default(),
         }
     }
 
@@ -183,7 +186,7 @@ impl Setup {
                 Tab::General => self.general(ui, doc),
                 Tab::Views => self.views(ui),
                 Tab::Printing => self.printing(ui),
-                Tab::Triggers => self.triggers(ui, scripts),
+                Tab::Triggers => self.triggers(ui, doc, scripts),
             }
             ui.separator();
             let ok = !self.layout.name.trim().is_empty() && self.layout.views().contains(&true);
@@ -392,7 +395,7 @@ impl Setup {
         });
     }
 
-    fn triggers(&mut self, ui: &mut egui::Ui, scripts: &[(u32, String)]) {
+    fn triggers(&mut self, ui: &mut egui::Ui, doc: &Doc, scripts: &[(u32, String)]) {
         let script_name = |id: u32| {
             scripts
                 .iter()
@@ -425,6 +428,7 @@ impl Setup {
                                         }),
                                         (false, Some(i)) => {
                                             ts.remove(i);
+                                            self.params.remove(&e);
                                         }
                                         _ => {}
                                     }
@@ -477,6 +481,31 @@ impl Setup {
                 set32(&mut tr.modes, mode::PREVIEW, on);
             });
         });
+        // The optional script parameter (a calculation), compiled as typed.
+        ui.label(t("Parameter:"));
+        let buf = self.params.entry(e).or_insert_with(|| {
+            tr.parameter
+                .as_ref()
+                .map(|p| crate::design::objects::calc_text(doc, &p.0))
+                .unwrap_or_default()
+        });
+        let resp = ui.add(
+            egui::TextEdit::singleline(buf)
+                .id_salt(("setup_trigger_param", e))
+                .desired_width(f32::INFINITY),
+        );
+        let result = if buf.trim().is_empty() {
+            Ok(None)
+        } else {
+            crate::design::objects::compile(doc, buf).map(Some)
+        };
+        match result {
+            Err(err) => {
+                ui.colored_label(egui::Color32::from_rgb(190, 40, 40), err);
+            }
+            Ok(p) if resp.changed() => tr.parameter = p.map(fmp12::scripts::Calc),
+            Ok(_) => {}
+        }
     }
 }
 
@@ -698,6 +727,42 @@ mod tests {
         let back = fmp12::layouts::layouts(&fmp12::File::from_bytes(bytes).unwrap()).unwrap();
         let l = back.iter().find(|l| l.name == "Contact Details").unwrap();
         assert_eq!(l.options & want, want);
+    }
+
+    /// Script Triggers: the selected trigger's parameter box compiles what
+    /// is typed into the trigger's parameter (written by the layout writer).
+    #[test]
+    fn trigger_parameter_box() {
+        let Some(d) = crate::design::tests::template("Contacts") else {
+            return;
+        };
+        let mut s = Setup::new(&d.layouts[0]);
+        s.tab = Tab::Triggers;
+        s.event = ev::LAYOUT_ENTER;
+        s.layout.triggers = vec![Trigger {
+            event: ev::LAYOUT_ENTER,
+            script: 1,
+            modes: mode::BROWSE,
+            parameter: None,
+        }];
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([600.0, 700.0])
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, st: &mut (Setup, Doc)| {
+                    st.0.show(ui.ctx(), &st.1, &[(1, "Hello".into())]);
+                },
+                (s, d),
+            );
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run_steps(1);
+        h.get_by_role(egui::accesskit::Role::TextInput)
+            .type_text("\"hi\" & 1");
+        h.run_steps(2);
+        let st = h.state();
+        let p = st.0.layout.triggers[0].parameter.as_ref().unwrap();
+        assert_eq!(crate::design::objects::calc_text(&st.1, &p.0), "\"hi\" & 1");
     }
 
     #[test]

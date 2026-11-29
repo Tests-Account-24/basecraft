@@ -363,6 +363,85 @@ fn fms_corpus() {
         write(&dir, case, &mut a, &intent);
     }
 
+    // Icons: a template button's icon removed (its picture, used twice
+    // with a stored count of 1, keeps 1 for the use left), a new popover button showing a stored icon
+    // (2 → 3 uses) whose popover has no title bar, a slide control with
+    // options, 14 pt dots and a named panel; a Layout Setup trigger with
+    // a parameter.
+    if want("icons") {
+        let mut a = app("Contacts");
+        designer(&mut a, "Contact Details");
+        let removed = ds(&mut a)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.icon.is_some_and(|i| i.picture == 4))
+            .map(|o| o.id)
+            .unwrap();
+        ds(&mut a).set_icon(removed, None);
+        ds(&mut a).insert_popover_button(rect(10.0, 600.0, 30.0, 100.0));
+        let pb = ds(&mut a)
+            .layout
+            .objects
+            .iter()
+            .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON)
+            .map(|o| o.id)
+            .max()
+            .unwrap();
+        let pop = ds(&mut a).object(pb).unwrap().popover.unwrap();
+        ds(&mut a).set_icon(
+            pb,
+            Some(fmp12::layouts::Icon {
+                picture: 2,
+                size: 18,
+                position: fmp12::layouts::icon_position::LEFT,
+            }),
+        );
+        ds(&mut a).object_mut(pop).unwrap().label = None;
+        ds(&mut a).insert_slide_control(rect(60.0, 600.0, 120.0, 200.0));
+        let sc = ds(&mut a)
+            .layout
+            .objects
+            .iter()
+            .filter(|o| o.kind == fmp12::layouts::kind::SLIDE_CONTROL)
+            .map(|o| o.id)
+            .max()
+            .unwrap();
+        let panel = ds(&mut a)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.parent == Some(sc))
+            .unwrap()
+            .id;
+        ds(&mut a).object_mut(sc).unwrap().flags =
+            fmp12::layouts::slide::NO_DOTS | fmp12::layouts::slide::NO_SWIPE;
+        ds(&mut a).object_mut(panel).unwrap().name = "BC Panel".into();
+        let v = super::pt(14.0);
+        ds(&mut a).set_styles(&[sc], "dot", |s| {
+            use fmp12::theme::{DOT, NORMAL, prop, with_local_prop};
+            let s = with_local_prop(s, DOT, NORMAL, prop::WIDTH, Some(&v));
+            with_local_prop(&s, DOT, NORMAL, prop::HEIGHT, Some(&v))
+        });
+        let script = a.engine.as_ref().unwrap().scripts[0].id;
+        ds(&mut a)
+            .layout
+            .triggers
+            .retain(|t| t.event != event::LAYOUT_ENTER);
+        ds(&mut a).layout.triggers.push(Trigger {
+            event: event::LAYOUT_ENTER,
+            script,
+            modes: mode::BROWSE,
+            parameter: Some(fmp12::scripts::Calc(fmp12::save::text_literal_tokens(
+                "from setup",
+            ))),
+        });
+        let intent = format!(
+            "Contact Details: object {removed} icon removed (picture 4: one of its two uses left, stored count stays 1); popover button {pb} icon 2 left (picture 2 uses 2 -> 3), popover {pop} no title; slide control {sc} options 3, .dot 14pt, panel {panel} named BC Panel; OnLayoutEnter script {script} parameter \"from setup\""
+        );
+        write(&dir, "icons", &mut a, &intent);
+    }
+
     // Container data: a picture put in a record's container field, a
     // larger file in another record.
     if want("containers") {

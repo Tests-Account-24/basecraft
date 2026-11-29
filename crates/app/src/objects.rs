@@ -172,7 +172,11 @@ pub fn popover_button(
     c: print::objects::Context,
 ) {
     lk.paint_box(painter, r);
-    lk.paint_text(painter, r, &label(doc, o, c));
+    let ctx = ui.ctx().clone();
+    let w = (o.bounds.right - o.bounds.left) as f32;
+    let scale = if w > 0.0 { r.width() / w } else { 1.0 };
+    let text = label(doc, o, c);
+    crate::svg::paint_button(&ctx, painter, lk, o, &[&doc.db.pictures], r, scale, &text);
     let resp = ui
         .interact(
             r,
@@ -294,13 +298,8 @@ pub fn slide_control(
         }
     }
     if o.flags & slide::NO_DOTS == 0 && ps.len() > 1 {
-        let gap = 14.0;
-        let x0 = r.center().x - gap * (ps.len() as f32 - 1.0) / 2.0;
-        for (i, p) in ps.iter().enumerate() {
-            let c = egui::pos2(x0 + gap * i as f32, r.bottom() - 10.0);
-            let on = i == at;
-            painter.circle_filled(c, 4.0, Color32::from_gray(if on { 60 } else { 190 }));
-            let hit = Rect::from_center_size(c, Vec2::splat(12.0));
+        for (c, p) in dots(painter, lk, r, ps.len(), at).into_iter().zip(&ps) {
+            let hit = Rect::from_center_size(c, Vec2::splat(lk.dot.max(12.0)));
             if ui
                 .interact(hit, ui.scope_id().with(("dot", o.id, *p)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -310,6 +309,23 @@ pub fn slide_control(
             }
         }
     }
+}
+
+/// Draws a slide control's `n` navigation dots along the bottom of `r`
+/// (the theme's or the Inspector's dot size, `.dot` width), `at` the
+/// current one; returns their centres.
+pub fn dots(painter: &egui::Painter, lk: &Look, r: Rect, n: usize, at: usize) -> Vec<egui::Pos2> {
+    let size = lk.dot.clamp(2.0, 40.0);
+    let gap = size * 1.6;
+    let x0 = r.center().x - gap * (n as f32 - 1.0) / 2.0;
+    (0..n)
+        .map(|i| {
+            let c = egui::pos2(x0 + gap * i as f32, r.bottom() - size.max(8.0));
+            let grey = if i == at { 60 } else { 190 };
+            painter.circle_filled(c, size / 2.0, Color32::from_gray(grey));
+            c
+        })
+        .collect()
 }
 
 /// A web viewer: a placeholder box with its address and an "open in the
