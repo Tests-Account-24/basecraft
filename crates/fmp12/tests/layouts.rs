@@ -253,6 +253,44 @@ fn graphic_objects_resolve_to_pictures() {
     assert!(seen > 0);
 }
 
+/// Icon use counts (key 18) follow the layouts' changes only: an
+/// unchanged template keeps its bytes (also Contacts' `a69_url.svg`, used
+/// twice with a stored count of 1), a removed icon takes one use off (but
+/// a picture in use keeps at least 1).
+#[test]
+fn picture_use_counts_follow_icon_changes() {
+    let Some(dir) = template_dir() else { return };
+    let path = dir.join("Contacts").join("en.fmp12");
+    let Ok(file) = fmp12::File::open(&path) else {
+        return;
+    };
+    let pictures = fmp12::containers::layout_pictures(&file).unwrap();
+    let same = fmp12::containers::save_layout_pictures(&file, &file, &pictures).unwrap();
+    assert_eq!(same, file.bytes());
+    let uses_after = |n: usize, id: u32| {
+        let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+        for o in layouts
+            .iter_mut()
+            .flat_map(|l| l.objects.iter_mut())
+            .filter(|o| o.icon.is_some_and(|i| i.picture == id))
+            .take(n)
+        {
+            o.icon = None;
+        }
+        let g =
+            fmp12::File::from_bytes(fmp12::save::save_layouts(&file, &layouts).unwrap()).unwrap();
+        let h = fmp12::containers::save_layout_pictures(&g, &file, &pictures).unwrap();
+        fmp12::containers::layout_pictures(&fmp12::File::from_bytes(h).unwrap()).unwrap()
+    };
+    assert_eq!(pictures[&4].uses, 1);
+    assert_eq!(uses_after(1, 4)[&4].uses, 1);
+    assert_eq!(uses_after(2, 4)[&4].uses, 0);
+    // `a91_image.svg`: 2 uses stored, one removed.
+    let after = uses_after(1, 2);
+    assert_eq!((pictures[&2].uses, after[&2].uses), (2, 1));
+    assert_eq!(after[&4].uses, 1);
+}
+
 /// Key `key` of `path` as stored (layout settings live in two places).
 fn kv_at(f: &fmp12::File, path: &[u32], key: u32) -> Option<Vec<u8>> {
     let mut out = None;

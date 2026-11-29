@@ -15,6 +15,8 @@ pub const SELF: u32 = 1;
 pub const INNER_BORDER: u32 = 2;
 pub const TEXT: u32 = 3;
 pub const ICON: u32 = 4;
+/// `.dot`: a slide control's navigation dots.
+pub const DOT: u32 = 26;
 
 /// State `:normal`.
 pub const NORMAL: u32 = 1;
@@ -58,6 +60,11 @@ pub mod prop {
     /// `-fm-underline`, `Enum`: 0 none, 1 underline, 2 word-underline,
     /// 3 double-underline.
     pub const UNDERLINE: u32 = 505;
+    /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
+    pub const ICON_COLOR: u32 = 514;
+    /// `width` and `height` (a slide control's dot size, on `.dot`).
+    pub const WIDTH: u32 = 109;
+    pub const HEIGHT: u32 = 110;
 }
 
 /// CSS name of a property id, as found in FileMaker's theme files.

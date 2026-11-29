@@ -35,6 +35,11 @@ pub struct Look {
     pub family: Option<String>,
     /// The file's font catalog, for the fonts of styled-text runs.
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
+    /// the text colour.
+    pub icon_color: Option<Color32>,
+    /// Navigation dot size of a slide control (`.dot` width, points).
+    pub dot: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +132,8 @@ impl Default for Look {
             italic: false,
             family: None,
             fonts: Default::default(),
+            icon_color: None,
+            dot: 9.0,
         }
     }
 }
@@ -143,7 +150,19 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     };
     let p = th.resolve(style, SELF, NORMAL);
     let inner = th.resolve(style, INNER_BORDER, NORMAL);
-    let mut l = Look::default();
+    let mut l = Look {
+        icon_color: th
+            .resolve(style, fmp12::theme::ICON, NORMAL)
+            .color(prop::ICON_COLOR)
+            .map(color),
+        ..Look::default()
+    };
+    if let Some(d) = th
+        .resolve(style, fmp12::theme::DOT, NORMAL)
+        .length(prop::WIDTH)
+    {
+        l.dot = d.pt(12.0, 0.0) as f32;
+    }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
     l.background = p

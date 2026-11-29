@@ -1189,14 +1189,29 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
     reference. 🔸 Retexting a styled object drops its runs (offsets
     would no longer match); the other paragraph-style bytes, the last
     character-style byte and face 2048 are not decoded.
-* Popover button (field 17): `{1: 0, 2: 2, 3 popover id, 5 icon size 12,
-  6: 0}`; its popover (field 18): `{1 options, 3 position, 4 popover
-  button id}`. The popover is a top-level object that lists its objects
-  in field 6; it is not in the tab order. Slide control (field 19) `{1
-  options}`, slide panel (field 20) `{1: 0}`, the panels are the
-  control's children (field 6) and the front one is the first.
-  🔸 slide options bits are not decoded (`slideFlagSet` of the clipboard
-  XML; BaseCraft assumes 1 = no swipe, 2 = no dots). Button bar (field
+* Popover button (field 17): `{1 options, 2: 2, 3 popover id, 4 icon,
+  5 icon size 12, 6 label position}`; its popover (field 18): `{1
+  options, 3 position, 4 popover button id}`. The popover is a top-level
+  object that lists its objects in field 6; it is not in the tab order.
+  Slide control (field 19) `{1 options}`, slide panel (field 20) `{1:
+  0}`, the panels are the control's children (field 6) and the front one
+  is the first. Mapped by writing values into copies (BaseCraft's writer)
+  and reading FileMaker Server 26's Save as XML: 17.1 = `<PopoverButton>
+  <Options>`; 17.4–6 = the popover button's icon, as buttons' 16.4–6
+  (17.6 = `IconData type`, 17.4 its `LibraryReference`); 17.2 = 2 for a
+  text label (5 printed the label as an empty `<Calculation>`); 18.1 and
+  18.3 = the `PopoverPanel` attributes `Options` (as a signed 16-bit
+  number: `0xFFFF` printed −1) and `position`; 19.1 = `<SlideControl>
+  <Options>`. FileMaker Server prints these numbers only, so their bits
+  are not decoded: 🔸 BaseCraft assumes slide control 1 = no swipe, 2 = no
+  dots, 4 = no animation (`slideFlagSet` of the clipboard XML), to be
+  matched with FileMaker Pro's Inspector. The popover's title is its
+  label calculation (node `.[2]`, XML `<Title>`, printed empty without
+  one); BaseCraft's "Show title bar" removes it. The navigation dot size
+  is the object's local style for `.dot` (element 26): `width` and
+  `height` in points, as the themes set them (9 pt); FileMaker Server's
+  `<LocalCSS>` prints `self:normal .dot {width: 14pt; height: 14pt}`.
+  Panel names are the panels' object names (XML `name`). Button bar (field
   21): `{1 options, 2 active segment id}`. Web viewer (field 11): `{1:
   0x57454256 'WEBV', 2: 0, 3 options}`; a new one has options 32781
   (`0x800D`), the Contacts template's map `0x8003`. Web Viewer Setup's
@@ -1286,6 +1301,11 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   `containers::save_layout_pictures` on `blank.fmp12` (no store before)
   and on a new file: FileMaker Server's check passes and its XML shows
   the button's `IconData` with a `LibraryReference` to the stored SVG.
+  Key 18 is the number of layout objects using the picture (graphics,
+  buttons, popover buttons) in 77 of the 78 template entries (Contacts'
+  `a69_url.svg` is used by two buttons of one group and counts 1); the
+  writer changes it by the change in uses since the file was opened (at
+  least 1 while one object uses it, 0 when none does: the entry stays).
 * `[4].[5].[L].[13]` holds a second copy of parts, objects and indexes
   (meaning not settled; left as is).
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose

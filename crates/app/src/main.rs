@@ -241,7 +241,11 @@ pub(crate) fn saved_bytes(
     let b = d.db.save(&d.file)?;
     let b = fmp12::save::save_layouts(&fmp12::File::from_bytes(b)?, &d.db.layouts)?;
     // Button icons added in Layout mode.
-    let b = fmp12::containers::save_layout_pictures(&fmp12::File::from_bytes(b)?, &d.db.pictures)?;
+    let b = fmp12::containers::save_layout_pictures(
+        &fmp12::File::from_bytes(b)?,
+        &d.file,
+        &d.db.pictures,
+    )?;
     match scripts {
         Some(list) => fmp12::scripts_save::save_scripts(&fmp12::File::from_bytes(b)?, list),
         None => Ok(b),

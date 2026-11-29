@@ -259,6 +259,44 @@ fn pdf_pictures_and_line_breaks() {
     assert!(bytes.windows(green.len()).any(|w| w == green));
 }
 
+/// A button's icon prints as vector outlines in the icon colour (the
+/// text colour without one), its label beside it; an icon-only popover
+/// button prints no label.
+#[test]
+fn pdf_button_icons() {
+    use fmp12::layouts::{Icon, icon_position};
+    let mut db = db(&PEOPLE);
+    let svg = crate::svg::icon_svg(crate::svg::ICONS[1].1).into_bytes();
+    db.pictures
+        .insert(5, fmp12::containers::Stored::new_icon("minus.svg", &svg));
+    let l = &mut db.layouts[0];
+    let mut b = obj(20, 2.0, 300.0, None, Some("Go"));
+    b.kind = 10;
+    b.icon = Some(Icon {
+        picture: 5,
+        size: 12,
+        position: icon_position::LEFT,
+    });
+    l.objects.push(b);
+    let mut p = obj(21, 2.0, 440.0, None, Some("Hidden"));
+    p.kind = 14;
+    p.icon = Some(Icon {
+        picture: 5,
+        size: 12,
+        position: icon_position::ICON_ONLY,
+    });
+    l.objects.push(p);
+    let (bytes, _) = pdf(&db, 1, &sorted(&db), &[], &Paper::letter()).unwrap();
+    // Black (the text colour), the minus bar's outline, even-odd.
+    assert!(has(&bytes, "0 0 0 rg "));
+    assert!(has(
+        &bytes, " h f*
+"
+    ));
+    assert!(has(&bytes, "(Go) Tj"));
+    assert!(!has(&bytes, "(Hidden) Tj"));
+}
+
 /// Style runs of a text object (FORMAT.md §10): "Big" 24 pt bold red,
 /// " ital" italic; a centred second paragraph.
 #[test]

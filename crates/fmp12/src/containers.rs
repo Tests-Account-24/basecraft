@@ -820,30 +820,42 @@ impl Stored {
 /// graphic's picture, a button's icon): their nodes `[31].[5].[id]` with
 /// the use count (key 18), the ids in the header's sets `[31].[1].[6]` and
 /// `.[7]` (both list every id in FileMaker's files), the last id (key 0)
-/// and the count (key 4). Pictures already stored keep their bytes.
-/// ponytail: use counts of stored pictures are not recounted when objects
-/// change icons; FileMaker Server's check does not report them.
+/// and the count (key 4). Pictures already stored keep their bytes, but
+/// their use count follows the layouts: it changes by as many uses as the
+/// layouts of `file` have more or fewer than those of `original` (the file
+/// as opened), so that a count FileMaker wrote stays as it was when no
+/// object changed (77 of the 78 template counts are the layouts' uses;
+/// Contacts' `a69_url.svg`, used twice, has 1), but never below 1 while
+/// an object uses the picture. A count that falls to 0 stays 0: the
+/// picture is kept. ponytail: FileMaker may drop unused
+/// pictures; dropping one could lose a picture something else refers to.
 pub fn save_layout_pictures(
     file: &File,
+    original: &File,
     pictures: &BTreeMap<u32, Stored>,
 ) -> Result<Vec<u8>, Error> {
     use crate::save::{item_raw_key, kv_raw, len_int, path_elem};
     use crate::write::{self, Entry};
     let old = layout_pictures(file)?;
-    let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
-    for l in crate::layouts::layouts(file)? {
-        for o in &l.objects {
-            for id in o.picture.into_iter().chain(o.icon.map(|i| i.picture)) {
-                *uses.entry(id).or_default() += 1;
-            }
-        }
-    }
+    let uses = layout_uses(file)?;
+    let before = layout_uses(original)?;
     let new: Vec<(u32, &Stored)> = pictures
         .iter()
         .filter(|(id, _)| !old.contains_key(id) && uses.contains_key(id))
         .map(|(id, s)| (*id, s))
         .collect();
-    if new.is_empty() {
+    let count = |id: &u32| uses.get(id).copied().unwrap_or(0);
+    let recount: Vec<(u32, u32)> = old
+        .iter()
+        .map(|(id, s)| {
+            let was = before.get(id).copied().unwrap_or(0);
+            let n = (s.uses + count(id)).saturating_sub(was);
+            // A picture still in use never counts 0.
+            (*id, if count(id) > 0 { n.max(1) } else { n })
+        })
+        .filter(|(id, n)| old.get(id).is_some_and(|s| s.uses != *n))
+        .collect();
+    if new.is_empty() && recount.is_empty() {
         return Ok(file.bytes().to_vec());
     }
     let mut entries = write::entries(file)?;
@@ -852,6 +864,17 @@ pub fn save_layout_pictures(
             .chain(rest.iter().map(|x| path_elem(*x)))
             .collect()
     };
+    for (id, n) in &recount {
+        let node = at(&[5, *id]);
+        for e in entries.iter_mut().filter(|e| e.path == node) {
+            if item_raw_key(&e.item).and_then(path_int) == Some(18) {
+                e.item = kv_raw(&[18], &n.to_be_bytes());
+            }
+        }
+    }
+    if new.is_empty() {
+        return Ok(write::build(&file.bytes()[..crate::SECTOR], &entries));
+    }
     let (mut last, mut counter, mut uuid) = (0, 0, None);
     entries.retain(|e| {
         if e.path != at(&[1]) {
@@ -891,13 +914,27 @@ pub fn save_layout_pictures(
             add(at(&[1, set]), empty_item(&path_elem(id)));
         }
         let node = at(&[5, id]);
-        add(node.clone(), kv_raw(&[18], &uses[&id].to_be_bytes()));
+        add(node.clone(), kv_raw(&[18], &count(&id).to_be_bytes()));
         for e in item_entries(&node, id, s) {
             add(e.path, e.item);
         }
     }
     write::sort(&mut entries);
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+}
+
+/// Uses of each layout picture: graphics' pictures, buttons' and popover
+/// buttons' icons.
+fn layout_uses(file: &File) -> Result<BTreeMap<u32, u32>, Error> {
+    let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
+    for l in crate::layouts::layouts(file)? {
+        for o in &l.objects {
+            for id in o.picture.into_iter().chain(o.icon.map(|i| i.picture)) {
+                *uses.entry(id).or_default() += 1;
+            }
+        }
+    }
+    Ok(uses)
 }
 
 /// `file` with its container fields of external storage `from` set to

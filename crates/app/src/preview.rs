@@ -163,6 +163,31 @@ pub fn draw(
                 l2.paint_text(&painter, r, &s);
                 continue;
             }
+            // Buttons and popover buttons with an icon: the icon in the
+            // icon colour, the label beside it (as printed, `print::svg`).
+            if matches!(o.kind, 10 | 14)
+                && crate::svg::button_icon(o, &[&doc.db.pictures]).is_some()
+            {
+                let label = match &o.label {
+                    Some(l) => doc
+                        .db
+                        .eval_tokens(l, table, layout_to, band.record)
+                        .to_text(),
+                    None => o.text.clone().unwrap_or_default(),
+                };
+                let ctx = ui.ctx().clone();
+                crate::svg::paint_button(
+                    &ctx,
+                    &painter,
+                    lk,
+                    o,
+                    &[&doc.db.pictures],
+                    r,
+                    1.0,
+                    &label,
+                );
+                continue;
+            }
             let text = if let Some((to, field, _)) = o.field {
                 let to = (to & 0xFFF) as u32;
                 let rec = band.record;
@@ -251,5 +276,64 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Pg 1/."), "{texts:?}");
         let flag = d.db.eval_source("Get ( PageNumber )", 0, 0, None);
         assert_eq!(flag.to_text(), "0");
+    }
+
+    /// A button and a popover button with icons: Preview draws both icons
+    /// (textures) and the button's label beside its icon.
+    #[test]
+    fn button_icons_in_preview() {
+        use fmp12::layouts::{Bounds, Icon, LayoutObject, icon_position};
+        let mut app = crate::ui_tests::shop_app();
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let svg = crate::svg::icon_svg(crate::svg::ICONS[0].1).into_bytes();
+        d.db.pictures
+            .insert(77, fmp12::containers::Stored::new_icon("plus.svg", &svg));
+        let mut l = d.layouts[i].clone();
+        let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 40.0;
+        for (id, kind, left, position) in [
+            (901, 10, 10.0, icon_position::LEFT),
+            (902, 14, 220.0, icon_position::ICON_ONLY),
+        ] {
+            l.objects.push(LayoutObject {
+                id,
+                kind,
+                bounds: Bounds {
+                    top,
+                    left,
+                    bottom: top + 30.0,
+                    right: left + 120.0,
+                },
+                text: Some(format!("Label {id}")),
+                icon: Some(Icon {
+                    picture: 77,
+                    size: 16,
+                    position,
+                }),
+                ..Default::default()
+            });
+        }
+        let d = app.doc.as_ref().unwrap();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::draw(ui, d, &l, &[0], &[], 0);
+        });
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let images = out
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()))
+            .count();
+        out.textures_delta.clear();
+        assert!(texts.iter().any(|t| t == "Label 901"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Label 902"), "{texts:?}");
+        assert_eq!(images, 2);
     }
 }
