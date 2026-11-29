@@ -97,8 +97,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
-| LOC-01 File locale | ✅ v1.1 | ✅ `locale`: all vectors | 🚧 |
-| CAL-02 Numbers and conversions | ✅ v1.2 | ✅ `cal02`: 923 cells | 🚧 |
+| LOC-01 File locale | ✅ v1.1 | ✅ `locale`: all vectors | ✅ |
+| CAL-02 Numbers and conversions | ✅ v1.2 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | — | — |
