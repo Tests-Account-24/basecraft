@@ -1,5 +1,6 @@
-//! REC-01 v1.0 vectors (§3 V01–V08) and the create / duplicate / delete /
-//! edit property test. Synthetic buffers only; names "user1ab" / "Admin".
+//! REC-01 v1.1 vectors (§3 V01–V08, the bitmap beyond 31, `FC` on a
+//! same-value commit and on duplication) and the create / duplicate /
+//! delete / edit property test. Synthetic buffers only; names "user1ab" / "Admin".
 //! Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -9,11 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{Rng, Tally};
 use fmstore::header::Header;
+use fmstore::index::bitmap_ids;
 use fmstore::pages::check_links;
 use fmstore::record::{Record, read_record};
 use fmstore::records::{
-    RecordError, create_record, delete_record, duplicate_record, last_record_id, mod_count,
-    read_global, record_bitmap, record_ids, record_path, update_record, write_global,
+    FieldInfo, RecordError, create_record, delete_record, duplicate_record, last_record_id,
+    mod_count, read_global, record_bitmap, record_ids, record_path, update_record, write_global,
 };
 use fmstore::stream::FullKey;
 use fmstore::tables::{Author, create_table};
@@ -90,8 +92,15 @@ fn rec(vals: &[(u16, &str)]) -> Record {
     r
 }
 
-fn none() -> BTreeSet<u16> {
-    BTreeSet::new()
+fn none() -> FieldInfo {
+    FieldInfo::default()
+}
+
+fn globals(g: &[u16]) -> FieldInfo {
+    FieldInfo {
+        globals: g.iter().copied().collect(),
+        ..FieldInfo::default()
+    }
 }
 
 fn fields_of(f: &[u8], table: u32, id: u32) -> Record {
@@ -141,7 +150,7 @@ fn rec01_vectors() {
     let in_rec = items(&f)
         .keys()
         .any(|k| k.full.len() == 4 && k.full.starts_with(&p("8001/05")) && k.full[3] == [0x0C]);
-    let globals: BTreeSet<u16> = [12].into();
+    let globals = globals(&[12]);
     let refused = create_record(&mut f.clone(), T, &rec(&[(12, "x")]), &globals, lay)
         == Err(RecordError::GlobalValue(12))
         && update_record(&mut f.clone(), T, 1, &rec(&[(12, "x")]), &globals, lay)
@@ -213,7 +222,7 @@ fn rec01_vectors() {
         "V07",
         c == Some(hex("010F"))
             && b == Some(hex("0000DFDE"))
-            && ok(record_bitmap(&f, T)) == 0xDFDE
+            && ok(record_bitmap(&f, T)) == [0xDFDE]
             && !has_node(&f, "8001/05/05")
             && !has_node(&f, "8001/05/0D"),
         || format!("{c:02X?} {b:02X?}"),
@@ -237,30 +246,82 @@ fn rec01_vectors() {
         || format!("{:02X?}", val(&f4, "8001/05/01/FC")),
     );
 
-    // Extra: an unchanged edit writes nothing; id 32 is refused (🔸 §2.3).
-    let before = f4.clone();
+    // v1.1 §4: committing the same text counts: FC +1, values unchanged.
     let cur = fields_of(&f4, T, 1);
     ok(update_record(&mut f4, T, 1, &cur, &none(), lay));
-    t.check("unchanged edit", f4 == before, String::new);
-    let mut g = file_with_tables(1);
-    for _ in 0..31 {
-        ok(create_record(&mut g, T, &Record::default(), &none(), lay));
-    }
-    let r32 = create_record(&mut g.clone(), T, &Record::default(), &none(), lay);
-    let d32 = duplicate_record(&mut g.clone(), T, 1, lay);
+    let same = fields_of(&f4, T, 1);
     t.check(
-        "id 32 refused",
-        r32 == Err(RecordError::BeyondBitmap(32))
-            && d32 == Err(RecordError::BeyondBitmap(32))
-            && val(&g, "8001/0D/00") == Some(hex("FFFFFFFE"))
-            && val(&g, "8001/00") == Some(hex("011F")),
-        || format!("{r32:?} {d32:?}"),
+        "same-value commit",
+        val(&f4, "8001/05/01/FC") == Some(hex("0116")) && same.fields == cur.fields,
+        || format!("{:02X?}", val(&f4, "8001/05/01/FC")),
+    );
+
+    // v1.1 §2.6: duplicating a record with FC 0103 gives 0103.
+    let mut d = file_with_tables(1);
+    ok(create_record(&mut d, T, &rec(&[(RID, "1")]), &none(), lay));
+    for _ in 0..3 {
+        ok(update_record(
+            &mut d,
+            T,
+            1,
+            &rec(&[(RID, "1")]),
+            &none(),
+            lay,
+        ));
+    }
+    let dup = ok(duplicate_record(&mut d, T, 1, lay));
+    t.check(
+        "duplicate FC 0103",
+        val(&d, "8001/05/01/FC") == Some(hex("0103"))
+            && val(&d, "8001/05/02/FC") == Some(hex("0103"))
+            && dup == 2,
+        || format!("{:02X?}", val(&d, "8001/05/02/FC")),
+    );
+
+    // v1.1 §2.3 / REC-03a K13: 607 records → 76 bytes, FFFFFFFE then
+    // 18 × FFFFFFFF; ids 32 and above get their own words.
+    let mut g = file_with_tables(1);
+    let mut last_words = Vec::new();
+    for i in 1..=607u32 {
+        ok(create_record(&mut g, T, &Record::default(), &none(), lay));
+        if i == 31 || i == 32 || i == 33 {
+            last_words.push(val(&g, "8001/0D/00").unwrap_or_default().len());
+        }
+    }
+    let b607 = val(&g, "8001/0D/00").unwrap_or_default();
+    let want = hex(&format!("FFFFFFFE{}", "FFFFFFFF".repeat(18)));
+    let ids607 = bitmap_ids(0, &b607).unwrap_or_default();
+    t.check(
+        "607 records: 76-byte bitmap",
+        b607.len() == 76
+            && b607 == want
+            && ids607 == (1..=607).collect::<Vec<_>>()
+            && last_words == [4, 8, 8]
+            && val(&g, "8001/00") == Some(hex("0281DF"))
+            && ok(record_bitmap(&g, T)).len() == 19,
+        || format!("{} {:02X?} {last_words:?}", b607.len(), val(&g, "8001/00")),
+    );
+    // Delete 32, 100 and 607: bits cleared, the value keeps its 19 words.
+    for id in [32, 100, 607] {
+        ok(delete_record(&mut g, T, id, lay));
+    }
+    let words = ok(record_bitmap(&g, T));
+    t.check(
+        "607 then deletions",
+        words.len() == 19
+            && words[1] == 0xFFFF_FFFE
+            && words[3] == !(1 << 4)
+            && words[18] == 0x7FFF_FFFF
+            && ok(create_record(&mut g, T, &Record::default(), &none(), lay)) == 608
+            && ok(record_bitmap(&g, T)).len() == 20,
+        || format!("{words:08X?}"),
     );
 
     for (id, file) in [
         ("clean V01–V07", &f),
         ("clean V04/V08", &f4),
-        ("clean 31", &g),
+        ("clean 607", &g),
+        ("clean duplicate", &d),
     ] {
         let r = clean(file);
         t.check(id, r.is_ok(), || format!("{r:?}"));
@@ -308,10 +369,14 @@ fn verify(f: &[u8], table: u32, m: &Model) -> Result<(), String> {
     if !ids.windows(2).all(|w| w[0] < w[1]) {
         return Err("order".into());
     }
-    let bits = m.recs.keys().fold(0u32, |b, &i| b | 1 << i);
     let got = record_bitmap(f, table).map_err(|e| format!("{e:?}"))?;
+    let words = m.ever.iter().max().map_or(0, |&i| i as usize / 32 + 1);
+    let mut bits = vec![0u32; words];
+    m.recs
+        .keys()
+        .for_each(|&i| bits[i as usize / 32] |= 1 << (i % 32));
     if got != bits {
-        return Err(format!("bitmap {got:08X} != {bits:08X}"));
+        return Err(format!("bitmap {got:08X?} != {bits:08X?}"));
     }
     let c = last_record_id(f, table).map_err(|e| format!("{e:?}"))?;
     if c != m.counter || m.ever.iter().max().copied().unwrap_or(0) != c {
@@ -336,13 +401,13 @@ fn verify(f: &[u8], table: u32, m: &Model) -> Result<(), String> {
 #[test]
 fn record_property() {
     let lay = Layout::default();
-    let globals: BTreeSet<u16> = [12].into();
-    let mut hit_limit = false;
+    let globals = globals(&[12]);
+    let mut beyond = false;
     for seed in 1..=3u64 {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ seed);
         let mut f = file_with_tables(2);
         let mut models = [Model::default(), Model::default()];
-        for step in 0..120 {
+        for step in 0..250 {
             let ti = rng.below(2);
             let table = T + ti as u32;
             let m = &mut models[ti];
@@ -361,10 +426,7 @@ fn record_property() {
                             m.counter = id;
                             m.ever.insert(id);
                             m.recs.insert(id, (fields, 0));
-                        }
-                        Err(RecordError::BeyondBitmap(32)) => {
-                            assert_eq!(m.counter, 31);
-                            hit_limit = true;
+                            beyond |= id >= 32;
                         }
                         Err(e) => panic!("seed {seed} step {step} create: {e:?}"),
                     }
@@ -378,10 +440,6 @@ fn record_property() {
                             m.ever.insert(id);
                             let copy = m.recs[&src].clone();
                             m.recs.insert(id, copy);
-                        }
-                        Err(RecordError::BeyondBitmap(32)) => {
-                            assert_eq!(m.counter, 31);
-                            hit_limit = true;
                         }
                         Err(e) => panic!("seed {seed} step {step} duplicate: {e:?}"),
                     }
@@ -405,10 +463,8 @@ fn record_property() {
                     }
                     ok(update_record(&mut f, table, id, &r, &globals, lay));
                     let entry = m.recs.entry(id).or_default();
-                    if entry.0 != r.fields {
-                        entry.0 = r.fields;
-                        entry.1 += 1;
-                    }
+                    entry.0 = r.fields;
+                    entry.1 += 1;
                 }
                 _ => {
                     let g = random_text(&mut rng);
@@ -423,5 +479,5 @@ fn record_property() {
             }
         }
     }
-    assert!(hit_limit, "the 31-record limit was never reached");
+    assert!(beyond, "no id of 32 or above was created");
 }
