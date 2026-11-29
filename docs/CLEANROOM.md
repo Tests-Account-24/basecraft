@@ -50,7 +50,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | STO-03a Page instruction stream | v1.1 (one length table, 1000-byte slices; 7279 of 7279 pages decode exactly) | accepted | `crates/fmstore`: 37 vectors, byte-identical re-encoding | not yet |
 | STO-03b Key order, page 1 index, lookup | v1.0 (byte-order full keys, index levels, sentinels, descent; 9163 of 9163 index keys checked) | accepted | `crates/fmstore`: 23 vectors + multi-level build/lookup property tests | not yet |
 | STO-03c What FileMaker accepts and writes | v1.0 (5 writer rules; 40+ openings of files rebuilt by our own encoder, pixel-identical display) | accepted | `crates/fmstore`: 42 vectors + 1000-step random update test (insert/replace/delete, compaction) | not yet |
-| STO-04 Value encodings | in progress | — | — | — |
+| STO-04 Value encodings | v1.0 (every field value stored as text; SCSU + XOR; direct value vs node; record structure) | accepted | in progress (`crates/fmstore`) | — |
+| SCH-01 Tables | in progress | — | — | — |
 
 Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
