@@ -226,7 +226,14 @@ pub fn chain(file: &[u8], level: u16) -> Chain<'_> {
 /// Walks the leaf chain in ascending key order: page 2, then the previous
 /// links (STO-03b §2.2). Stops as [`chain`] does.
 pub fn ascending(file: &[u8]) -> Chain<'_> {
-    Chain::new(file, 2, KIND_LEAF, false)
+    ascending_from(file, 2, KIND_LEAF)
+}
+
+/// Walks level `level`'s chain in ascending key order from page `start`
+/// along the previous links. Any page may hold the lowest keys (STO-03c
+/// §2.3, M6); [`crate::tree::scan`] finds it through the index.
+pub fn ascending_from(file: &[u8], start: u32, level: u16) -> Chain<'_> {
+    Chain::new(file, start, level, false)
 }
 
 /// Iterator returned by [`chain`] and [`ascending`].

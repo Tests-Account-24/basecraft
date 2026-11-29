@@ -122,7 +122,12 @@ impl Header {
     /// 4. missing content → *access permissions*: every child page named
     ///    by the index must be a full page of the file (STO-02 §2.5,
     ///    STO-03b §2.7 answer 5, [`crate::tree::referenced_pages`]). An
-    ///    index page below page 1 that cannot be decoded → *needs recovery*.
+    ///    index page below page 1 that cannot be decoded → *needs recovery*;
+    ///    an index page that pops with `40` → *access permissions* (STO-03c
+    ///    rule 4, T1; page 1 included, in step 3).
+    ///
+    /// The other rules of STO-03c (1, 2, 3, 5) read the leaves and every
+    /// index page; [`crate::update::check_layout`] checks them.
     ///
     /// Chain links and page 1's last-page field are not used: a link beyond
     /// the file (K04) and a last-page field of N + 5 (M10) both open.

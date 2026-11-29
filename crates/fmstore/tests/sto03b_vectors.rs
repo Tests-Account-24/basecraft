@@ -1,4 +1,4 @@
-//! STO-03b v1.0 test vectors (§3), on synthetic buffers.
+//! STO-03b v1.1 test vectors (§3), on synthetic buffers.
 //!
 //! The byte strings of §2.3 and §3 are transcribed by `tests/gen_sto03b.py`
 //! into `tests/sto03b/tables.rs`; the rest of each row is prose and is
@@ -19,11 +19,12 @@ use common::{PAGE, Rng, Tally, base, rank_key};
 use fmstore::header::{Damage, Header, HeaderError};
 use fmstore::pages::{Page, ascending, chain, check_links, page_count};
 use fmstore::stream::{
-    EncodeError, Event, FileError, FullKey, Key, decode_index, encode, slice_value,
+    EncodeError, Event, FileError, FullKey, Key, SliceHeader, decode_index, encode, slice_value,
 };
 use fmstore::tree::{
     IndexEntry, Start, build, encode_index_page, index_entries, leaf_entries, lookup,
 };
+use fmstore::update::check_layout;
 
 const RECOVER: HeaderError = HeaderError::Damaged(Damage::NeedsRecovery);
 
@@ -299,7 +300,7 @@ fn sto03b_vectors() {
         ("O12", 200_001usize, 201usize, vec![0x80, 0x49]),
         ("O13", 2_000_001, 2001, vec![0x87, 0x51]),
     ] {
-        let ev = ok(slice_value(&vec![7; len]));
+        let ev = ok(slice_value(&vec![7; len], SliceHeader::Text));
         let keys: Vec<(Key, usize)> = ev
             .iter()
             .filter_map(|e| match e {
@@ -408,6 +409,53 @@ fn sto03b_vectors() {
         t.check("Z3", e == Some(RECOVER), || format!("{e:?}"));
     }
 
+    // v1.1 §2.6 writer (STO-03c rule 4): an index that pops with `40` is
+    // refused with *access permissions*; this replaces v1.0's "accept
+    // both". Page 1 of the base file rewritten with `40` pops instead of
+    // flags (T1).
+    {
+        let mut f = base();
+        let mut d = vec![0x1B, 0, 1, 0, 0, 0, 2];
+        let leaves: Vec<u32> = ascending(&f).map(|p| p.number()).collect();
+        for (r, p) in leaves.iter().enumerate().skip(1) {
+            d.extend_from_slice(&[0x28, (r >> 8) as u8, r as u8, 0x03, 0x01]);
+            d.extend_from_slice(&p.to_be_bytes());
+            d.push(0x40);
+        }
+        set_data(&mut f, 1, &d);
+        let e = Header::open(&f).err();
+        let entries = index_entries(&page(&f, 1)).err();
+        let found = lookup(&f, &[rank_key(3).to_vec()], &[1]).err();
+        t.check(
+            "§2.6/40 refused",
+            e == Some(HeaderError::Damaged(Damage::AccessPermissions))
+                && matches!(
+                    entries,
+                    Some(FileError::IndexPop {
+                        page: 1,
+                        offset: 16
+                    })
+                )
+                && matches!(found, Some(FileError::IndexPop { .. })),
+            || format!("{e:?} {entries:?}"),
+        );
+    }
+
+    // v1.1 §2.6 writer: flags only, and each index page but the lowest of
+    // its level starts with its first child's real separator (STO-03c
+    // rules 3 and 4), checked on a three-level file.
+    {
+        let mut rng = Rng(0x0BAD_5EED);
+        let entries = generate(&mut rng, 6000, true);
+        let f = ok(build(Header::new(1), &entries));
+        let v = ok(check_layout(&f));
+        t.check(
+            "§2.6/writer",
+            page(&f, 1).kind() >= 3 && v.is_empty(),
+            || format!("{v:?}"),
+        );
+    }
+
     // §2.3 levels: a child must have its parent's kind minus 1.
     {
         let mut f = base();
@@ -508,6 +556,7 @@ fn multi_level_property() {
             assert!(chain(&f, l).count() > 0);
         }
         assert_eq!(index_matches(&f), Ok(()));
+        assert_eq!(check_layout(&f), Ok(vec![]));
         for (full, value) in &entries {
             let (key, path) = match full.split_last() {
                 Some(s) => s,

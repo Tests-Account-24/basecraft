@@ -1,4 +1,4 @@
-//! STO-03a v1.1: the instruction stream of a page's data area.
+//! STO-03a v1.2: the instruction stream of a page's data area.
 //!
 //! - [`decode`] (leaf pages) / [`decode_index`] (index pages, which add the
 //!   7-byte sentinel): bytes → [`Instr`]s (event, byte offset and the path).
@@ -6,9 +6,10 @@
 //!   instruction.
 //! - [`encode`] / [`encode_pages`]: events → bytes, always in the shortest
 //!   form (STO-03b §2.7 answer 1), each page restating its path (§2.5).
-//! - [`slice_value`] / [`reassemble`]: large values as a 12-byte header
-//!   under key `00` and 1000-byte slices under keys 1, 2, … (STO-03b §2.7
-//!   answer 4).
+//! - [`slice_value`] / [`reassemble`]: large values as a header under key
+//!   `00` (12 bytes for text, 4 bytes elsewhere, STO-03c §2.4) and
+//!   1000-byte slices under keys 1, 2, …, with no empty last slice
+//!   (STO-03b §2.7 answer 4, STO-03c X9).
 //!
 //! Flags are implicit pops (STO-03b §2.3); the decoder applies them in
 //! every page. Values are raw bytes: text is not de-obfuscated (STO-04).
@@ -39,7 +40,8 @@ pub enum Event {
     Push { key: Key, flags: u8 },
     /// `40`: remove the last key; a no-op on an empty path (§2.5).
     Pop,
-    /// `80`: no effect (🔸 meaning unknown).
+    /// `80`: node marker. Declares a node at the current path, even an
+    /// empty one, without changing the path (v1.2, STO-03c §2.1).
     Marker,
     /// Store `value` under `key` inside the current path. With flags, the
     /// path is then popped (STO-03b §2.3).
@@ -135,6 +137,27 @@ impl PathState {
     fn keys(&self) -> Vec<Key> {
         self.0.iter().map(|(k, _)| k.clone()).collect()
     }
+}
+
+/// The path after the whole of `instrs`, replayed with §2.2 and the
+/// implicit pops of STO-03b §2.3.
+pub fn end_path(instrs: &[Instr]) -> Vec<Key> {
+    let mut path = PathState::default();
+    for i in instrs {
+        path.apply(&i.event);
+    }
+    path.keys()
+}
+
+/// The path a page restates: the keys of its leading pushes (§2.5).
+pub fn restated_path(instrs: &[Instr]) -> Vec<Key> {
+    instrs
+        .iter()
+        .map_while(|i| match &i.event {
+            Event::Push { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 struct Reader<'a> {
@@ -265,6 +288,10 @@ pub enum EncodeError {
     /// [`crate::tree::build`]: a page would start with an entry whose own
     /// key is empty; its index entry `1B 00 …` would read as a sentinel.
     EmptyIndexKey,
+    /// A leaf value with an empty key and 4 bytes: it would be written
+    /// `1B 00 …`, the sentinel form, which never occurs in a leaf (STO-03c
+    /// rule 5).
+    SentinelInLeaf,
 }
 
 impl fmt::Display for EncodeError {
@@ -411,24 +438,45 @@ pub fn slice_key(n: usize) -> Result<Key, EncodeError> {
     }
 }
 
-/// The 12-byte header of a sliced value: the total length twice, then
-/// `00 00 00 04` (🔸 the meaning of the last two fields).
-fn slice_header(len: u32) -> Vec<u8> {
-    let mut h = len.to_be_bytes().repeat(2);
-    h.extend_from_slice(&[0, 0, 0, 4]);
-    h
+/// The header form of a sliced value (STO-03c §2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceHeader {
+    /// 12 bytes: the total length twice, then `00 00 00 04`, as observed
+    /// for text values (🔸 the meaning of the last two fields).
+    Text,
+    /// 4 bytes: the total length alone, as observed under other paths (🔸
+    /// which paths use it is not related to a field type yet, STO-04).
+    Length,
+}
+
+fn slice_header(len: u32, form: SliceHeader) -> Vec<u8> {
+    match form {
+        SliceHeader::Text => {
+            let mut h = len.to_be_bytes().repeat(2);
+            h.extend_from_slice(&[0, 0, 0, 4]);
+            h
+        }
+        SliceHeader::Length => len.to_be_bytes().to_vec(),
+    }
+}
+
+/// The total length a slice header gives, if `v` has one of the two forms.
+fn header_len(v: &[u8]) -> Option<usize> {
+    let ok = v.len() == 4 || (v.len() == 12 && v[..4] == v[4..8] && v[8..] == [0, 0, 0, 4]);
+    ok.then(|| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize)
 }
 
 /// Splits a large value into value events, all in the same path: the
 /// header under key `00`, then [`SLICE_LEN`]-byte slices under keys 1, 2,
-/// … (the last one holds the remainder). Spec silent, chosen: a length
-/// that is a multiple of 1000 gets no empty last slice; an empty value is
-/// the header alone. Which values FileMaker slices is left to the caller.
-pub fn slice_value(value: &[u8]) -> Result<Vec<Event>, EncodeError> {
+/// …, the last one holding the remainder. A length that is a multiple of
+/// 1000 gets no empty last slice (STO-03c X9). Spec silent, chosen: an
+/// empty value is the header alone. Which values FileMaker slices, and
+/// with which header, is left to the caller.
+pub fn slice_value(value: &[u8], header: SliceHeader) -> Result<Vec<Event>, EncodeError> {
     let len = u32::try_from(value.len()).map_err(|_| EncodeError::ValueTooLong(value.len()))?;
     let mut out = vec![Event::Value {
         key: vec![0],
-        value: slice_header(len),
+        value: slice_header(len, header),
         flags: 0,
     }];
     for (i, chunk) in value.chunks(SLICE_LEN).enumerate() {
@@ -462,6 +510,16 @@ pub enum FileError {
         page: u32,
         offset: usize,
     },
+    /// An index page that pops with `40` (STO-03c rule 4, test T1): refused
+    /// with the *access permissions* message.
+    IndexPop {
+        page: u32,
+        offset: usize,
+    },
+    /// A page named by two index entries ([`crate::update`] needs a tree).
+    Shared {
+        page: u32,
+    },
 }
 
 impl fmt::Display for FileError {
@@ -477,6 +535,10 @@ impl fmt::Display for FileError {
             Self::Entry { page, offset } => {
                 write!(f, "page {page}: no child entry at byte {offset}")
             }
+            Self::IndexPop { page, offset } => {
+                write!(f, "index page {page}: pop `40` at byte {offset}")
+            }
+            Self::Shared { page } => write!(f, "page {page} is named twice by the index"),
         }
     }
 }
@@ -493,39 +555,42 @@ impl From<PageError> for FileError {
 pub type View = BTreeMap<FullKey, Vec<u8>>;
 
 /// Every entry of the leaf pages, in ascending order ([`crate::tree::scan`]),
-/// with sliced values joined: a 12-byte header under key `00` whose slices
-/// 1, 2, … in the same path add up to exactly its length is replaced by
-/// the joined value (still under key `00`), and the slices are dropped.
-/// Spec silent, chosen: anything else, including a header whose slices do
-/// not add up, is kept as stored; a full key seen twice keeps the last.
+/// with sliced values joined: a header under key `00` (either
+/// [`SliceHeader`] form) followed in the same path by slices 1 … n, each of
+/// [`SLICE_LEN`] bytes except the last (1 … 1000 bytes: no empty last
+/// slice), with no slice n + 1, adding up to exactly its length, is
+/// replaced by the joined value (still under key `00`), and the slices are
+/// dropped. Spec silent, chosen: anything else, including a zero total or
+/// a header whose slices do not add up, is kept as stored; a full key seen
+/// twice keeps the last.
 pub fn reassemble(file: &[u8]) -> Result<View, FileError> {
     let mut view: View = crate::tree::scan(file)?.into_iter().collect();
-    let heads: Vec<FullKey> = view
+    let heads: Vec<(FullKey, usize)> = view
         .iter()
-        .filter(|(k, v)| {
-            k.last() == Some(&vec![0])
-                && v.len() == 12
-                && v[..4] == v[4..8]
-                && v[8..] == [0, 0, 0, 4]
-        })
-        .map(|(k, _)| k.clone())
+        .filter(|(k, _)| k.last() == Some(&vec![0]))
+        .filter_map(|(k, v)| Some((k.clone(), header_len(v)?)))
+        .filter(|(_, total)| *total > 0)
         .collect();
-    for head in heads {
-        let total = view
-            .get(&head)
-            .map_or(0, |v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize);
+    for (head, total) in heads {
+        let at = |n| -> Option<FullKey> {
+            let mut full = head[..head.len() - 1].to_vec();
+            full.push(slice_key(n).ok()?);
+            Some(full)
+        };
         let (mut joined, mut slices) = (Vec::new(), Vec::new());
         let mut n = 1;
         while joined.len() < total {
-            let Ok(key) = slice_key(n) else { break };
-            let mut full = head[..head.len() - 1].to_vec();
-            full.push(key);
+            let Some(full) = at(n) else { break };
             let Some(v) = view.get(&full) else { break };
+            if v.is_empty() || v.len() > SLICE_LEN || joined.len() % SLICE_LEN != 0 {
+                break;
+            }
             joined.extend_from_slice(v);
             slices.push(full);
             n += 1;
         }
-        if joined.len() == total {
+        let more = at(n).is_some_and(|k| view.contains_key(&k));
+        if joined.len() == total && !more {
             for k in &slices {
                 view.remove(k);
             }
