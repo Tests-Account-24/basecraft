@@ -609,7 +609,7 @@ impl<'c> Eval<'c> {
                 unary(&|n| Number::exact(n.visible().round(d)).map_err(code))
             }
             "Mod" => two(Number::modulo),
-            "Div" => two(Number::div_int),
+            "Div" => two(|a, b| a.div_int(b, &Precision::default())),
             _ => {
                 let args = v
                     .iter()

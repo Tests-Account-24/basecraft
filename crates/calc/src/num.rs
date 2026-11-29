@@ -85,6 +85,12 @@ pub fn floor_div(a: &Num, b: &Num, p: &Precision) -> Result<Num, EvalError> {
     a.div_int(b, p).map_err(err)
 }
 
+/// The floor of the exact stored value, if it fits: no rounding to D, so a
+/// time just below midnight stays on its day.
+pub fn floor_stored(n: &Num) -> Option<i64> {
+    Num::exact(n.value().floor()).ok()?.to_i64()
+}
+
 /// The shown value truncated to a whole number, if it fits.
 pub fn to_i64(n: &Num) -> Option<i64> {
     shown(n).to_i64()
@@ -150,6 +156,12 @@ mod tests {
         assert_eq!(format(&floor_div(&n("-7"), &n("3"), &p).unwrap()), "-3");
         assert_eq!(format(&floor_div(&n("7"), &n("-2"), &p).unwrap()), "-4");
         assert!(floor_div(&n("7"), &int(0), &p).is_err());
+        // 1e-18 s before midnight: shown as 86400, still the first day.
+        let t = Num::new_inexact(n("86399.999999999999999999").value().clone(), 16, 18);
+        assert_eq!(format(&t), "86400");
+        assert_eq!(floor_stored(&t), Some(86399));
+        assert_eq!(crate::value::ts_date(&t), 1);
+        assert_eq!(floor_stored(&n("-0.5")), Some(-1));
         assert_eq!(format(&from_f64(0.1).unwrap()), ".1");
     }
 }
