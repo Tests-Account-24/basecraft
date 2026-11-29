@@ -92,7 +92,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 21 of 130 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+**Specified: 22 of 131 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -117,7 +117,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | — |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | 🚧 `fmstore` | — |
-| CAL-10 Text functions | 🚧 | — | — |
+| CAL-10a Text functions (core) | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-10b Values, words, filters | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
