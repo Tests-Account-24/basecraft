@@ -41,7 +41,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 |---|---|---|---|---|
 | CAL-15 Date and time functions | v1.3, about 1150 vectors (fr-FR, en-US) | accepted | `crates/cal15`: all vectors pass | yes. `calc` uses cal15 for all date/time behaviour, with the file locale (fr-FR / en-US) |
 | LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | `crates/locale` (fmlocale): all vectors pass; cal15 text forms now driven by locale elements | yes: number and date text follow the file locale; `Get(FileLocaleElements)` and related functions work (the locale is chosen from the file language until STO specs cover where it is stored) |
-| CAL-02 Types and conversions | v1.3 (precision model observed, transcendental functions, range, Div/Mod/Floor) | accepted | `crates/cal02`: 923 cells pass | yes. `calc` uses cal02 v1.3 for all numbers: every FileMaker oracle row on numbers matches again (0 CAL-02 known differences) |
+| CAL-02 Types and conversions | v1.4 (precision model observed, transcendental functions, range, Div/Mod/Floor) | accepted | `crates/cal02`: 923 cells pass | yes. `calc` uses cal02 v1.3 for all numbers: every FileMaker oracle row on numbers matches again (0 CAL-02 known differences) |
 | CAL-01 Formula syntax | v1.1, 208 expressions × 2 locales + 56 entry/display tests | accepted | `crates/cal01` (parser + clean core evaluator): all 472 vectors pass | not yet |
 | CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in `crates/cal01`: 127 vectors pass, 3 skipped (need find / layouts) | not yet |
 | CAL-03 Evaluation and dependencies | v1.0 (stored / unstored recalculation, globals, cycles, context) | accepted | — | — |
@@ -61,7 +61,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-42b Stored formulas: function and Get codes | v1.0 (all 230 functions, 138 Get parameters, five code forms, qualified references, long texts, number scale) | accepted | `crates/fmformula`: all 230 functions and 138 Get codes round-trip in both forms | not yet |
 | SCH-04 Table occurrences and relationships | v1.0 (occurrence record, relationship graph and route table, criteria and operators, related-record order, cascade delete) | accepted | `crates/fmstore`: 44 checks + graph and resolution property tests | not yet |
 | CAL-10a Text functions (core) | v1.0 (20 functions, 446 vectors × 2 locales; text elements, case rules, Char/Code UTF-16 groups) | accepted | `crates/cal01`: all 892 vector rows pass (both locales) | not yet |
-| CAL-10b Values, words, filters | in progress | — | — | — |
+| CAL-10b Values, words, filters | v1.0 (14 functions, 275 vectors × 2 locales; value separators, three distinct equality rules, word joiners per locale, Quote) | accepted | in progress (`crates/cal01`) | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
