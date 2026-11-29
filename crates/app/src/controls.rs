@@ -213,7 +213,7 @@ pub(crate) fn calendar(
     let mut picked = None;
     let area = egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .fixed_pos(field.left_bottom())
+        .fixed_pos(crate::phone::to_global(ui) * field.left_bottom())
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {

@@ -1772,10 +1772,11 @@ impl App {
                     Color32::from_gray(40),
                 );
             }
-            if let Some(p) =
+            if let Some(g) =
                 ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+                && ui.ctx().layer_id_at(g) == Some(ui.layer_id())
+                && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
-                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
             {
                 let i = ((p.y - origin.y) as f64 - btop) / bh;
                 if i >= 0.0 && (i as usize) < rows.len() {
@@ -2820,7 +2821,7 @@ fn draw_field(
                             // ponytail: picked with the mouse only, no arrow keys.
                             let shown = egui::Area::new(list_id)
                                 .order(egui::Order::Foreground)
-                                .fixed_pos(inner.left_bottom())
+                                .fixed_pos(phone::to_global(ui) * inner.left_bottom())
                                 .show(ui.ctx(), |ui| {
                                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.set_min_width(inner.width());
@@ -3196,7 +3197,13 @@ impl App {
             }
             let was_dirty = self.dirty;
             self.dirty = false;
-            egui::ScrollArea::both().show(ui, |ui| self.content(ui));
+            egui::ScrollArea::both().show(ui, |ui| {
+                if self.phone {
+                    self.zoomed_content(ui);
+                } else {
+                    self.content(ui);
+                }
+            });
             if self.dirty
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())

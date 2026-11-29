@@ -1908,6 +1908,42 @@ fn phone_mode_at_narrow_width() {
     let w = h.state().doc.as_ref().unwrap().layouts[h.state().layout].width;
     let z = h.state().win.zoom;
     assert_eq!(z, ((366.0 / w as f32 * 100.0) as u32).clamp(25, 400));
+    assert!(z < 100, "the test layout is wider than a phone");
+    // Only the layout is scaled: the menu button keeps its touch size…
+    h.key_press(egui::Key::Escape);
+    web_steps(&mut h, phone, 2);
+    assert_eq!(h.ctx.zoom_factor(), 1.0);
+    assert!(h.get_by_label("Menu").rect().height() >= 30.0);
+    // …and the fields are drawn and clicked scaled. Their accessibility
+    // bounds are in the zoomed layer's own coordinates (egui's).
+    let mut local: Vec<egui::Rect> = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(below_toolbar)
+        .map(|n| n.rect())
+        .collect();
+    local.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    let layers: Vec<egui::LayerId> = h.ctx.memory(|m| m.layer_ids().collect());
+    let t = layers
+        .into_iter()
+        .find_map(|l| h.ctx.layer_transform_to_global(l))
+        .expect("the zoomed layer");
+    let at = t * local[0];
+    assert!((at.width() - local[0].width() * z as f32 / 100.0).abs() < 0.5);
+    assert!(h.ctx.memory(|m| m.focused()).is_none());
+    h.hover_at(at.center());
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    web_steps(&mut h, phone, 3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    shot(&mut h, "phone_field");
+    h.key_press(egui::Key::Escape);
+    web_steps(&mut h, phone, 2);
     h.state_mut().enter_layout();
     assert!(h.state().designer.is_none());
     // Wide again: the menu bar is back.

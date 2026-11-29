@@ -279,10 +279,12 @@ impl App {
         // Zoom (Set Zoom Level, View › Zoom).
         // ponytail: the whole UI zooms, menus included; zooming only the
         // layout needs a scaled painter in the drawing code.
+        // Phone mode scales the layout alone (`phone.rs`).
         self.phone_frame(ctx);
-        if self.m5.zoom != self.win.zoom {
-            self.m5.zoom = self.win.zoom;
-            ctx.set_zoom_factor(self.win.zoom.clamp(25, 400) as f32 / 100.0);
+        let zoom = if self.phone { 100 } else { self.win.zoom };
+        if self.m5.zoom != zoom {
+            self.m5.zoom = zoom;
+            ctx.set_zoom_factor(zoom.clamp(25, 400) as f32 / 100.0);
         }
         self.sort_ui(ctx);
         self.goto_ui(ctx);

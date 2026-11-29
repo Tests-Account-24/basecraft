@@ -252,6 +252,7 @@ pub fn close_popover_on_click(ui: &egui::Ui, st: &mut State) {
         st.popover_rects.clear();
         return;
     };
+    let pos = crate::phone::to_global(ui).inverse() * pos;
     if st.popover.is_some() && !st.popover_rects.iter().any(|r| r.contains(pos)) {
         st.popover = None;
     }
@@ -366,7 +367,7 @@ pub fn web_viewer(
         || cfg!(windows) && !ui.input(|i| i.viewport().close_requested());
     if let Some(key) = live.filter(|_| shown) {
         let ppp = ui.ctx().pixels_per_point();
-        let vis = r.intersect(painter.clip_rect());
+        let vis = crate::phone::to_global(ui) * r.intersect(painter.clip_rect());
         let rect = vis.is_positive().then(|| {
             [vis.left(), vis.top(), vis.width(), vis.height()].map(|v| (v * ppp).round() as i32)
         });
