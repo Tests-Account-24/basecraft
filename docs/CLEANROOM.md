@@ -49,9 +49,10 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | STO-02 Pages and chaining | v1.0 (page header, single doubly linked chain, no free pages, what is checked at open) | accepted | `crates/fmstore`: 39 vectors pass, 3 skipped (need STO-03) | not yet |
 | STO-03a Page instruction stream | v1.1 (one length table, 1000-byte slices; 7279 of 7279 pages decode exactly) | accepted | `crates/fmstore`: 37 vectors, byte-identical re-encoding | not yet |
 | STO-03b Key order, page 1 index, lookup | v1.0 (byte-order full keys, index levels, sentinels, descent; 9163 of 9163 index keys checked) | accepted | `crates/fmstore`: 23 vectors + multi-level build/lookup property tests | not yet |
-| STO-03c Changes on add/delete | in progress | — | — | — |
+| STO-03c What FileMaker accepts and writes | v1.0 (5 writer rules; 40+ openings of files rebuilt by our own encoder, pixel-identical display) | accepted | in progress (`crates/fmstore`) | — |
+| STO-04 Value encodings | in progress | — | — | — |
 
-Next, in order: STO-04, SCH-01, SCH-02, REC-01, REC-03, then
+Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
 
 Coverage of the public-item ledger: 18 of 905 items specified (the CAL-15
