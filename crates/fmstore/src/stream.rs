@@ -6,8 +6,8 @@
 //!   instruction.
 //! - [`encode`] / [`encode_pages`]: events → bytes, always in the shortest
 //!   form (STO-03b §2.7 answer 1), each page restating its path (§2.5).
-//! - [`slice_value`] / [`reassemble`]: large values as a header under key
-//!   `00` (12 bytes for text, 4 bytes elsewhere, STO-03c §2.4) and
+//! - [`slice_value`] / [`reassemble`]: values stored as a node, a header
+//!   under key `00` (12 or 8 bytes for text, 4 for binary, STO-04 §2.4) and
 //!   1000-byte slices under keys 1, 2, …, with no empty last slice
 //!   (STO-03b §2.7 answer 4, STO-03c X9).
 //!
@@ -438,32 +438,46 @@ pub fn slice_key(n: usize) -> Result<Key, EncodeError> {
     }
 }
 
-/// The header form of a sliced value (STO-03c §2.4).
+/// The header form of a value stored as a node (STO-03c §2.4, STO-04
+/// §2.4). Integers are big-endian; the header is not XORed (STO-03b §2.7
+/// observed it raw).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliceHeader {
-    /// 12 bytes: the total length twice, then `00 00 00 04`, as observed
-    /// for text values (🔸 the meaning of the last two fields).
-    Text,
-    /// 4 bytes: the total length alone, as observed under other paths (🔸
-    /// which paths use it is not related to a field type yet, STO-04).
+    /// 12 bytes: the byte length, the character count (UTF-16 units),
+    /// then `00 00 00 04`: long texts (STO-04 §2.4).
+    Text { chars: u32 },
+    /// 8 bytes: the byte length and the character count: texts of at most
+    /// 1 000 bytes whose byte length is not their character count.
+    ShortText { chars: u32 },
+    /// 4 bytes: the byte length alone: binary values (STO-04 §2.4).
     Length,
 }
 
 fn slice_header(len: u32, form: SliceHeader) -> Vec<u8> {
+    let mut h = len.to_be_bytes().to_vec();
     match form {
-        SliceHeader::Text => {
-            let mut h = len.to_be_bytes().repeat(2);
+        SliceHeader::Text { chars } => {
+            h.extend_from_slice(&chars.to_be_bytes());
             h.extend_from_slice(&[0, 0, 0, 4]);
-            h
         }
-        SliceHeader::Length => len.to_be_bytes().to_vec(),
+        SliceHeader::ShortText { chars } => h.extend_from_slice(&chars.to_be_bytes()),
+        SliceHeader::Length => {}
     }
+    h
 }
 
-/// The total length a slice header gives, if `v` has one of the two forms.
-fn header_len(v: &[u8]) -> Option<usize> {
-    let ok = v.len() == 4 || (v.len() == 12 && v[..4] == v[4..8] && v[8..] == [0, 0, 0, 4]);
-    ok.then(|| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize)
+/// The header `v` as (byte length, header form), if it has one of the
+/// three forms. A reader accepts either text form for any length (STO-04
+/// §2.4: `ÿĀ`, 3 bytes, had the 12-byte form).
+pub fn parse_header(v: &[u8]) -> Option<(usize, SliceHeader)> {
+    let be = |i: usize| u32::from_be_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+    let form = match v.len() {
+        4 => SliceHeader::Length,
+        8 => SliceHeader::ShortText { chars: be(4) },
+        12 if v[8..] == [0, 0, 0, 4] => SliceHeader::Text { chars: be(4) },
+        _ => return None,
+    };
+    Some((be(0) as usize, form))
 }
 
 /// Splits a large value into value events, all in the same path: the
@@ -555,22 +569,29 @@ impl From<PageError> for FileError {
 pub type View = BTreeMap<FullKey, Vec<u8>>;
 
 /// Every entry of the leaf pages, in ascending order ([`crate::tree::scan`]),
-/// with sliced values joined: a header under key `00` (either
-/// [`SliceHeader`] form) followed in the same path by slices 1 … n, each of
-/// [`SLICE_LEN`] bytes except the last (1 … 1000 bytes: no empty last
-/// slice), with no slice n + 1, adding up to exactly its length, is
-/// replaced by the joined value (still under key `00`), and the slices are
-/// dropped. Spec silent, chosen: anything else, including a zero total or
-/// a header whose slices do not add up, is kept as stored; a full key seen
-/// twice keeps the last.
+/// with sliced values joined by [`join_slices`].
 pub fn reassemble(file: &[u8]) -> Result<View, FileError> {
     let mut view: View = crate::tree::scan(file)?.into_iter().collect();
+    join_slices(&mut view);
+    Ok(view)
+}
+
+/// Joins sliced values in `view`: a header under key `00` (any
+/// [`SliceHeader`] form) followed in the same path by slices 1 … n, each of
+/// [`SLICE_LEN`] bytes except the last (1 … 1000 bytes: no empty last
+/// slice), with no slice n + 1, adding up to exactly its byte length, is
+/// replaced by the joined value (still under key `00`), and the slices are
+/// dropped. Returns the full keys of the joined headers. Spec silent,
+/// chosen: anything else, including a zero total or a header whose slices
+/// do not add up, is kept as stored; a full key seen twice keeps the last.
+pub fn join_slices(view: &mut View) -> Vec<FullKey> {
     let heads: Vec<(FullKey, usize)> = view
         .iter()
         .filter(|(k, _)| k.last() == Some(&vec![0]))
-        .filter_map(|(k, v)| Some((k.clone(), header_len(v)?)))
+        .filter_map(|(k, v)| Some((k.clone(), parse_header(v)?.0)))
         .filter(|(_, total)| *total > 0)
         .collect();
+    let mut done = Vec::new();
     for (head, total) in heads {
         let at = |n| -> Option<FullKey> {
             let mut full = head[..head.len() - 1].to_vec();
@@ -594,8 +615,9 @@ pub fn reassemble(file: &[u8]) -> Result<View, FileError> {
             for k in &slices {
                 view.remove(k);
             }
-            view.insert(head, joined);
+            view.insert(head.clone(), joined);
+            done.push(head);
         }
     }
-    Ok(view)
+    done
 }

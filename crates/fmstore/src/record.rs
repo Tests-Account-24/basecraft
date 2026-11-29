@@ -1,0 +1,172 @@
+//! STO-04 v1.0 §2.1: a record's field values.
+//!
+//! A record is a node; each field value is stored under its field number
+//! (key-number form of §2.5), repetition n ≥ 2 under the 2-byte key
+//! (field, n), as text ([`crate::text`]). An empty field has no value.
+//! Values stay text: numbers, dates and times are interpreted by the calc
+//! and locale layers (§2.2), not here.
+//!
+//! - [`read_record`] / [`write_record`]: field → repetition → text, over
+//!   [`crate::tree::scan_items`] and [`crate::update`].
+//! - Everything under the record that is not a readable field value,
+//!   including key `FC` (`01` + modification count 🔸), is kept opaque in
+//!   [`Record::other`] and written back unchanged.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::stream::{EncodeError, FullKey, Key, View, join_slices, slice_key};
+use crate::text::{TextValue, decode_text, load_text, store_text};
+use crate::tree::{ItemKey, ItemKind, scan_items};
+use crate::update::{Layout, UpdateError, delete, put};
+
+/// Record key `FC`: `01` then the modification count (🔸 §2.1).
+pub const MOD_COUNT_KEY: u8 = 0xFC;
+
+/// A record's contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    /// Field number → repetition (1-based) → text, never empty.
+    pub fields: BTreeMap<u16, BTreeMap<u16, String>>,
+    /// The other entries under the record, raw: full key relative to the
+    /// record → stored bytes. `FC` is here, as `[[0xFC]]`.
+    pub other: BTreeMap<FullKey, Vec<u8>>,
+}
+
+/// The key of (field, repetition): repetition 1 under the field number
+/// (1 byte up to 127, `8000 + (n − 128)` above); repetition n ≥ 2 under
+/// (field, n), only for fields 1–127 and n ≤ 255 (🔸 larger ones were not
+/// observed). Anything else is [`EncodeError::KeyOverflow`].
+pub fn field_key(field: u16, rep: u16) -> Result<Key, EncodeError> {
+    match (field, rep) {
+        (1.., 1) => slice_key(usize::from(field)),
+        (1..=127, 2..=255) => Ok(vec![field as u8, rep as u8]),
+        _ => Err(EncodeError::KeyOverflow),
+    }
+}
+
+/// The (field, repetition) of a key, if it is a [`field_key`].
+pub fn parse_field_key(k: &[u8]) -> Option<(u16, u16)> {
+    match *k {
+        [f @ 1..=0x7F] => Some((u16::from(f), 1)),
+        [hi @ 0x80..=0xFF, lo] => Some((128 + (u16::from(hi & 0x7F) << 8 | u16::from(lo)), 1)),
+        [f @ 1..=0x7F, n @ 2..=0xFF] => Some((u16::from(f), u16::from(n))),
+        _ => None,
+    }
+}
+
+/// Reads the record at `path`: every value under it, a direct value or a
+/// joined node under a field key decoded as text. A value that does not
+/// decode (a container, REC-08, or damage), an empty one, and every other
+/// entry go to [`Record::other`] raw.
+///
+/// ponytail: scans the whole file; a range lookup when records are many.
+pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::FileError> {
+    let raw: View = scan_items(file)?
+        .into_iter()
+        .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() > path.len())
+        .filter(|(k, _)| k.full.starts_with(path))
+        .map(|(k, v)| (k.full[path.len()..].to_vec(), v))
+        .collect();
+    let mut joined = raw.clone();
+    let heads: BTreeSet<FullKey> = join_slices(&mut joined).into_iter().collect();
+    let mut rec = Record::default();
+    let mut used: BTreeSet<FullKey> = BTreeSet::new();
+    for (k, v) in &joined {
+        let Some((f, r)) = parse_field_key(&k[0]) else {
+            continue;
+        };
+        let text = match k.len() {
+            1 => decode_text(v),
+            2 if heads.contains(k) => load_text(raw.get(k).map(Vec::as_slice), v),
+            _ => continue,
+        };
+        let Ok(text) = text else { continue };
+        if text.is_empty() {
+            continue;
+        }
+        rec.fields.entry(f).or_default().insert(r, text);
+        if k.len() == 1 {
+            used.insert(k.clone());
+        } else {
+            // The header and the slices that were joined into it.
+            used.extend(
+                raw.keys()
+                    .filter(|r| r.len() == 2 && r[0] == k[0])
+                    .filter(|r| r == &k || !joined.contains_key(*r))
+                    .cloned(),
+            );
+        }
+    }
+    rec.other = raw.into_iter().filter(|(k, _)| !used.contains(k)).collect();
+    Ok(rec)
+}
+
+/// Writes `rec` as the record at `path`: each non-empty text in its
+/// [`store_text`] form, then [`Record::other`] except entries under a
+/// field key that `rec.fields` writes. Values under `path` that are not
+/// wanted are deleted, as are node markers strictly under `path` that no
+/// longer have a value below them; the marker of the record itself is
+/// left alone. Unchanged items are not rewritten.
+///
+/// ponytail: one [`put`] / [`delete`] per changed item; a batch writer
+/// when whole records are rewritten often.
+pub fn write_record(
+    file: &mut Vec<u8>,
+    path: &[Key],
+    rec: &Record,
+    layout: Layout,
+) -> Result<(), UpdateError> {
+    let abs = |rel: &[Key]| -> FullKey { path.iter().chain(rel).cloned().collect() };
+    let mut want: BTreeMap<FullKey, Vec<u8>> = BTreeMap::new();
+    let mut written: BTreeSet<Key> = BTreeSet::new();
+    for (&f, reps) in &rec.fields {
+        for (&r, text) in reps.iter().filter(|(_, t)| !t.is_empty()) {
+            let key = field_key(f, r)?;
+            match store_text(text)? {
+                TextValue::Direct(b) => {
+                    want.insert(abs(std::slice::from_ref(&key)), b);
+                }
+                TextValue::Node(children) => {
+                    for (ck, v) in children {
+                        want.insert(abs(&[key.clone(), ck]), v);
+                    }
+                }
+            }
+            written.insert(key);
+        }
+    }
+    for (k, v) in &rec.other {
+        let Some(first) = k.first() else {
+            return Err(EncodeError::BadEntry(0).into());
+        };
+        if !written.contains(first) {
+            want.insert(abs(k), v.clone());
+        }
+    }
+    let current: Vec<(ItemKey, Vec<u8>)> = scan_items(file)?
+        .into_iter()
+        .filter(|(k, _)| k.full.len() > path.len() && k.full.starts_with(path))
+        .collect();
+    for (k, _) in &current {
+        let stale = match k.kind {
+            ItemKind::Value => !want.contains_key(&k.full),
+            ItemKind::Marker => !want
+                .keys()
+                .any(|w| w.len() > k.full.len() && w.starts_with(&k.full)),
+        };
+        if stale {
+            delete(file, k, layout)?;
+        }
+    }
+    let have: BTreeMap<FullKey, Vec<u8>> = current
+        .into_iter()
+        .filter(|(k, _)| k.kind == ItemKind::Value)
+        .map(|(k, v)| (k.full, v))
+        .collect();
+    for (k, v) in want {
+        if have.get(&k) != Some(&v) {
+            put(file, ItemKey::value(k), v, layout)?;
+        }
+    }
+    Ok(())
+}

@@ -551,7 +551,7 @@ fn reassembly() {
     let image = filler(5500);
     let png: Vec<Key> = vec![vec![6], vec![5], vec![1], vec![0x0E], b"PNGf".to_vec()];
     let mut ev: Vec<Event> = png.iter().map(|k| push(k)).collect();
-    ev.extend(ok(slice_value(&image, SliceHeader::Text)));
+    ev.extend(ok(slice_value(&image, SliceHeader::Text { chars: 5500 })));
     ev.push(val(&[0x10], &[9]));
     ev.push(Event::Pop);
     ev.push(val(&[3], &filler(SLICE_LEN)));
@@ -572,7 +572,10 @@ fn reassembly() {
     assert_eq!(view.len(), 4);
 
     // A header whose slices do not add up is kept as stored.
-    let mut ev = ok(slice_value(&filler(2500), SliceHeader::Text));
+    let mut ev = ok(slice_value(
+        &filler(2500),
+        SliceHeader::Text { chars: 2500 },
+    ));
     ev.pop();
     let (f, _) = file_with(&ev);
     let view = ok(reassemble(&f));
@@ -580,7 +583,10 @@ fn reassembly() {
     assert_eq!(view.get(&vec![vec![0]]).map(Vec::len), Some(12));
 
     // Slices are L2 instructions `07 kk 03 E8` after the L1 header.
-    let s = ok(encode(&ok(slice_value(&filler(1500), SliceHeader::Text))));
+    let s = ok(encode(&ok(slice_value(
+        &filler(1500),
+        SliceHeader::Text { chars: 1500 },
+    ))));
     assert_eq!(&s[..3], &[0x06, 0x00, 0x0C]);
     assert_eq!(&s[15..19], &[0x07, 0x01, 0x03, 0xE8]);
     assert_eq!(slice_key(127), Ok(vec![0x7F]));
