@@ -45,8 +45,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-01 Formula syntax | v1.1, 208 expressions × 2 locales + 56 entry/display tests | accepted | `crates/cal01` (parser + clean core evaluator): all 472 vectors pass | not yet |
 | CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in `crates/cal01`: 127 vectors pass, 3 skipped (need find / layouts) | not yet |
 | CAL-03 Evaluation and dependencies | v1.0 (stored / unstored recalculation, globals, cycles, context) | accepted | — | — |
-| STO-01 File header | v1.1: 36 altered-file openings, 7 before/after experiments | accepted | `crates/fmstore`: 56 vectors pass, 2 skipped (need FileMaker itself) | not yet |
-| STO-02 Pages and chaining | v1.0 (page header, single doubly linked chain, no free pages, what is checked at open) | accepted | in progress (`crates/fmstore`) | — |
+| STO-01 File header | v1.1: 36 altered-file openings, 7 before/after experiments | accepted | `crates/fmstore`: 74 vectors pass, 2 skipped (need FileMaker itself) | not yet |
+| STO-02 Pages and chaining | v1.0 (page header, single doubly linked chain, no free pages, what is checked at open) | accepted | `crates/fmstore`: 39 vectors pass, 3 skipped (need STO-03) | not yet |
 | STO-03 Block tree and key/value paths | in progress | — | — | — |
 
 Next, in order: STO-04, SCH-01, SCH-02, REC-01, REC-03, then
