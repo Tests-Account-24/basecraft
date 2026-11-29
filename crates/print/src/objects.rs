@@ -59,7 +59,7 @@ fn operand(s: &str) -> Value {
 fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a.to_num(), b.to_num()) {
         (Some(x), Some(y)) if !matches!(a, Value::Text(_)) || !matches!(b, Value::Text(_)) => {
-            x.cmp(&y)
+            calc::num::cmp(&x, &y)
         }
         _ => a.to_text().to_lowercase().cmp(&b.to_text().to_lowercase()),
     }
@@ -108,10 +108,7 @@ pub fn compares(k: &Condition, value: &Value) -> bool {
             let (Some(d), Some(today)) = (value.to_date(), today()) else {
                 return false;
             };
-            let n = a.to_num().map_or(0, |x| {
-                use bigdecimal::ToPrimitive;
-                x.to_i64().unwrap_or(0)
-            });
+            let n = a.to_num().map_or(0, |x| calc::num::to_i64(&x).unwrap_or(0));
             match k.op {
                 op::BEFORE_TODAY => d < today,
                 op::TODAY => d == today,

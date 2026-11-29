@@ -14,7 +14,7 @@ test until this page and the test are updated together.
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 234 | 200 | 34 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
-| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 97 | 8 | 34 | `cargo test -p script get_coverage -- --nocapture` |
+| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 100 | 8 | 31 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 131 | 28 | 0 (+63 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
@@ -59,7 +59,7 @@ decompiled.
 2. **Checkbox sets and radio button sets**: their columns are not checked against
    FileMaker's (PROGRESS.md M4). In a new file (BaseCraft's plain theme) FileMaker 26
    draws the five field controls the designer places (FORMAT.md §14, New files).
-3. **`Get()` flags a local solution still misses**: SystemLocaleElements / FileLocaleElements, CustomMenuSetName
+3. **`Get()` flags a local solution still misses**: CustomMenuSetName
    (custom menu sets are not decoded), WindowStyle, WindowUUID, PersistentID (error 1225
    where FileMaker answers). The active-field flags see only fields a script entered, and
    RecordModificationCount is written back on save (a record changed without a commit counts one). The
@@ -186,14 +186,19 @@ Claris documents it: "the total page count in the current print job while it's
 printing"; not checked against FileMaker). Both reach calculations (a footer field
 `"Page " & Get ( PageNumber )`) and the `{{Symbol}}` text of layouts (below).
 
-Missing (34): PrinterName, ScreenDepth, HighContrastState, SystemAppearance,
+FileLocaleElements and SystemLocaleElements give the LOC-01 elements of the preset nearest
+the file's language (French, German, Japanese, else en-US; the file's own elements are not
+read yet), the system locale being the file's; UseSystemFormatsState is 1 until Set Use
+System Formats turns it off.
+
+Missing (31): PrinterName, ScreenDepth, HighContrastState, SystemAppearance,
 SystemIPAddress, SystemNICAddress, WindowDesktopHeight, WindowDesktopWidth, HostIPAddress,
-AllowFormattingBarState, CustomMenuSetName, UseSystemFormatsState, HostApplicationVersion,
+AllowFormattingBarState, CustomMenuSetName, HostApplicationVersion,
 DocumentsPathListing, WindowStyle, PersistentID, TriggerGestureInfo, WindowOrientation,
 NetworkType, ConnectionAttributes, TouchKeyboardState, RegionMonitorEvents,
-OpenDataFileInfo, InstalledFMPluginsAsJSON, SessionIdentifier, SystemLocaleElements,
-FileLocaleElements, CacheFileName, CacheFilePath, SystemStorageAvailable,
-LastStepTokensUsed, GuidedAccessState, AccountPasswordDaysRemaining, WindowUUID.
+OpenDataFileInfo, InstalledFMPluginsAsJSON, SessionIdentifier, CacheFileName,
+CacheFilePath, SystemStorageAvailable, LastStepTokensUsed, GuidedAccessState,
+AccountPasswordDaysRemaining, WindowUUID.
 
 ## Script steps
 
@@ -212,8 +217,9 @@ picker; "store only a reference" keeps the path and the data; Insert File's stor
 compression dialog options are not applied); 132 Export Field Contents (a stored file is
 written with no dialog, a container's file or the text; "automatically open" and "create
 email" ignored);
-63 Send Mail (`mailto:` only, no SMTP); 81 Scroll Window, 84 Set Multi-User, 94 Set Use
-System Formats, 120 Arrange All Windows (do nothing); 128 Perform Find/Replace (a
+63 Send Mail (`mailto:` only, no SMTP); 81 Scroll Window, 84 Set Multi-User, 120 Arrange
+All Windows (do nothing); 94 Set Use System Formats (only the state Get reports; the file
+locale stays in use); 128 Perform Find/Replace (a
 script's "current field" searches every field); 138 Re-Login ("with dialog" shows none);
 175 Perform JavaScript in Web Viewer (error 3 where there are no webviews); 169 Close Popover (does nothing); 209 Set
 Dictionary (no dictionaries); 237 Flush Web Viewer

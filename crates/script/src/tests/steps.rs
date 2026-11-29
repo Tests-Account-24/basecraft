@@ -224,7 +224,7 @@ fn get_coverage() {
     assert_eq!(flags.len(), 139);
     assert_eq!(
         (answered.len(), PARTIAL_GET.len(), missing.len()),
-        (97, 8, 34)
+        (100, 8, 31)
     );
 }
 

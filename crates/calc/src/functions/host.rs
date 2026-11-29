@@ -155,7 +155,7 @@ pub fn cosine_similarity(_: &mut Evaluator, a: &[Value]) -> R {
     if d == 0.0 {
         return Err(EvalError::generic("zero vector"));
     }
-    num::from_f64(dot / d, 15)
+    num::rounded_f64(dot / d, 15)
         .map(Value::num)
         .ok_or_else(|| EvalError::generic("invalid similarity"))
 }

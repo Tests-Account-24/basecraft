@@ -38,7 +38,7 @@ fn ident_char(c: char) -> bool {
 /// decimal separator (when a digit follows) and a number written with `.`
 /// (`1.9`) is a reference to a missing field, error 102 (CAL-15 §2.2.3).
 pub fn lex(src: &str, loc: Locale) -> Result<Vec<Token>, ParseError> {
-    let dec = loc.decimal_sep();
+    let dec = loc.decimal_sep;
     let s: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -116,7 +116,11 @@ pub fn lex(src: &str, loc: Locale) -> Result<Vec<Token>, ParseError> {
             while digit(i) {
                 i += 1;
             }
-            if s.get(i) == Some(&dec) && (dec == '.' || digit(i + 1)) {
+            if s.get(i) == Some(&dec) {
+                // CAL-02 §2.6: a literal cannot end with its decimal separator.
+                if !digit(i + 1) {
+                    return err(start, code::CANNOT_EVALUATE_NUMBER, "digit expected");
+                }
                 i += 1;
                 while digit(i) {
                     i += 1;

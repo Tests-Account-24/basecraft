@@ -12,10 +12,10 @@ cal15 = { path = "../cal15" }
 # `std::time::SystemTime::now` panics in the browser; web-time reads the
 # JavaScript clock there and is std on native (already in the tree via eframe).
 web-time = "1.1.0"
-# FileMaker numbers are decimals with up to 400 significant digits; f64 cannot
-# represent them. bigdecimal (and the num-bigint it re-exports) gives exact
-# + - * and the integer arithmetic we build division and rounding on.
-bigdecimal = "0.4.11"
+# Number model and conversions (CAL-02).
+cal02 = { path = "../cal02" }
+# File and system locale elements (LOC-01).
+fmlocale = { path = "../locale" }
 # JSON functions. arbitrary_precision keeps number literals as text so we can
 # re-format them with FileMaker's decimal rules instead of going through f64.
 serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }

@@ -143,9 +143,12 @@ fn logic_functions() {
             "SetPrecision ( 5 / 9 ; 30 )",
             ".555555555555555555555555555556",
         ),
+        // CAL-02 spec: SetPrecision sets the precision of inexact
+        // operations; an exact literal keeps its digits (Claris documents
+        // 1.3213213213213213 here).
         (
             "SetPrecision ( 1.321321321321321321321321321 ; 0 )",
-            "1.3213213213213213",
+            "1.321321321321321321321321321",
         ),
         ("SetPrecision ( 22 / 7 ; 20 )", "3.14285714285714285714"),
         (
@@ -728,7 +731,8 @@ fn errors_never_panic() {
     assert_eq!(eval(&too_deep), "?");
     assert_eq!(eval(&"-".repeat(5000)), "?");
     // Literals beyond FileMaker's range and infinite JSON numbers.
-    assert_eq!(eval(&format!(".{}1", "0".repeat(900))), "?");
+    // CAL-02 spec: the smallest non-zero magnitude is 10^-999.
+    assert_eq!(eval(&format!(".{}1", "0".repeat(1000))), "?");
     let _ = evaluate("JSONFormatElements ( \"[1e999]\" )", &mut ctx());
     assert_eq!(
         eval("Let ( $x = \"Evaluate ( $x )\" ; Evaluate ( $x ) )"),
@@ -868,7 +872,8 @@ fn custom_functions_match_filemaker() {
         ("Let ( n = 3 ; Fact ( n ) + n )", "9"),
         ("Fact ( Fact ( 3 ) )", "720"),
         ("Fact ( -1 )", "1"),
-        ("Sq ( \"abc\" )", "0"),
+        // CAL-02 spec: both operands without a number give empty (§2.5).
+        ("Sq ( \"abc\" )", ""),
         ("If ( 1 ; 2 ; Tail ( 49999 ; 0 ) )", "2"),
         ("Evaluate ( \"Fact ( 4 )\" )", "24"),
     ];
@@ -904,4 +909,29 @@ fn custom_function_call_limit() {
         "60000"
     );
     assert_eq!(r("EvaluationError ( Deep ( 20000 ) )"), "0");
+}
+
+#[test]
+fn locale_elements() {
+    let mut fr = MemoryContext {
+        locale: fmlocale::fr_fr(),
+        ..Default::default()
+    };
+    let mut get = |src: &str| eval_text(src, &mut fr);
+    assert_eq!(get("Get ( UseSystemFormatsState )"), "1");
+    assert_eq!(
+        get("Get ( FileLocaleElements )"),
+        fmlocale::fr_fr().to_json(false)
+    );
+    assert_eq!(
+        get("Get ( SystemLocaleElements )"),
+        fmlocale::fr_fr().to_json(true)
+    );
+    // Numbers follow the file locale's Num.Decimal both ways.
+    assert_eq!(get("1/4 & \"\""), ",25");
+    assert_eq!(get("\"1,5\" + 1"), "2,5");
+    crate::functions::set_use_system_formats(false);
+    assert_eq!(get("Get ( UseSystemFormatsState )"), "0");
+    crate::functions::set_use_system_formats(true);
+    assert_eq!(crate::value::preset(25).decimal_sep, ',');
 }

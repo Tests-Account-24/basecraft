@@ -1981,8 +1981,7 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
         }
     };
     let time = |t: &calc::num::Num| {
-        use bigdecimal::ToPrimitive;
-        let secs = t.to_f64().unwrap_or(0.0).round() as i64;
+        let secs = calc::num::to_f64(t).round() as i64;
         let (h, mi, se) = (secs / 3600, secs / 60 % 60, secs % 60);
         let sep = loc.time_separator;
         if loc.am.is_empty() {
@@ -2320,14 +2319,10 @@ impl RecordContext<'_, '_> {
 }
 
 impl calc::Context for RecordContext<'_, '_> {
-    /// French files (language 24) compute dates and times as in France;
-    /// every other file as en-US, the only other locale CAL-15 defines.
+    /// The LOC-01 preset nearest the file's language (French, German,
+    /// Japanese, else en-US).
     fn locale(&self) -> calc::Locale {
-        if self.db.locale.language == 24 {
-            calc::Locale::FrFr
-        } else {
-            calc::Locale::EnUs
-        }
+        calc::value::preset(self.db.locale.language)
     }
 
     fn custom_function(&self, name: &str) -> Option<std::sync::Arc<calc::CustomFunction>> {
@@ -2520,7 +2515,8 @@ fn four_digit_date(text: &str, typed: &Value) -> bool {
 
 /// A time of day, 0:00:00 to 23:59:59 ("Strict data type: time of day").
 fn time_of_day(secs: &calc::num::Num) -> bool {
-    *secs >= calc::num::int(0) && *secs < calc::num::int(86_400)
+    let n = |i| calc::num::cmp(secs, &calc::num::int(i));
+    n(0).is_ge() && n(86_400).is_lt()
 }
 
 /// A failed validation rule.
