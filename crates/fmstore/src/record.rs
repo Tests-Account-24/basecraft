@@ -1,4 +1,4 @@
-//! STO-04 v1.0 §2.1: a record's field values.
+//! STO-04 v1.1 §2.1: a record's field values.
 //!
 //! A record is a node; each field value is stored under its field number
 //! (key-number form of §2.5), repetition n ≥ 2 under the 2-byte key
@@ -9,17 +9,20 @@
 //! - [`read_record`] / [`write_record`]: field → repetition → text, over
 //!   [`crate::tree::scan_items`] and [`crate::update`].
 //! - Everything under the record that is not a readable field value,
-//!   including key `FC` (`01` + modification count 🔸), is kept opaque in
-//!   [`Record::other`] and written back unchanged.
+//!   including key `FC` (`01` + `Get ( RecordModificationCount )`, SCH-01
+//!   §2.4), is kept opaque in [`Record::other`] and written back unchanged.
+//! - A field value stored as a node is written with its node marker `80`
+//!   (v1.1, [`crate::text::text_items`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::stream::{EncodeError, FullKey, Key, View, join_slices, slice_key};
-use crate::text::{TextValue, decode_text, load_text, store_text};
+use crate::text::{decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items};
 use crate::update::{Layout, UpdateError, delete, put};
 
-/// Record key `FC`: `01` then the modification count (🔸 §2.1).
+/// Record key `FC`: `01` then the modification count (§2.1, checked in
+/// SCH-01).
 pub const MOD_COUNT_KEY: u8 = 0xFC;
 
 /// A record's contents.
@@ -102,11 +105,12 @@ pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::F
 }
 
 /// Writes `rec` as the record at `path`: each non-empty text in its
-/// [`store_text`] form, then [`Record::other`] except entries under a
-/// field key that `rec.fields` writes. Values under `path` that are not
-/// wanted are deleted, as are node markers strictly under `path` that no
-/// longer have a value below them; the marker of the record itself is
-/// left alone. Unchanged items are not rewritten.
+/// [`text_items`] form (a node with its `80` marker), then
+/// [`Record::other`] except entries under a field key that `rec.fields`
+/// writes. Values under `path` that are not wanted are deleted, as are
+/// node markers strictly under `path` that are neither wanted nor have a
+/// value below them; the marker of the record itself is left alone.
+/// Unchanged items are not rewritten.
 ///
 /// ponytail: one [`put`] / [`delete`] per changed item; a batch writer
 /// when whole records are rewritten often.
@@ -117,21 +121,12 @@ pub fn write_record(
     layout: Layout,
 ) -> Result<(), UpdateError> {
     let abs = |rel: &[Key]| -> FullKey { path.iter().chain(rel).cloned().collect() };
-    let mut want: BTreeMap<FullKey, Vec<u8>> = BTreeMap::new();
+    let mut want: BTreeMap<ItemKey, Vec<u8>> = BTreeMap::new();
     let mut written: BTreeSet<Key> = BTreeSet::new();
     for (&f, reps) in &rec.fields {
         for (&r, text) in reps.iter().filter(|(_, t)| !t.is_empty()) {
             let key = field_key(f, r)?;
-            match store_text(text)? {
-                TextValue::Direct(b) => {
-                    want.insert(abs(std::slice::from_ref(&key)), b);
-                }
-                TextValue::Node(children) => {
-                    for (ck, v) in children {
-                        want.insert(abs(&[key.clone(), ck]), v);
-                    }
-                }
-            }
+            want.extend(text_items(&abs(std::slice::from_ref(&key)), text)?);
             written.insert(key);
         }
     }
@@ -140,7 +135,7 @@ pub fn write_record(
             return Err(EncodeError::BadEntry(0).into());
         };
         if !written.contains(first) {
-            want.insert(abs(k), v.clone());
+            want.insert(ItemKey::value(abs(k)), v.clone());
         }
     }
     let current: Vec<(ItemKey, Vec<u8>)> = scan_items(file)?
@@ -149,23 +144,24 @@ pub fn write_record(
         .collect();
     for (k, _) in &current {
         let stale = match k.kind {
-            ItemKind::Value => !want.contains_key(&k.full),
-            ItemKind::Marker => !want
-                .keys()
-                .any(|w| w.len() > k.full.len() && w.starts_with(&k.full)),
+            ItemKind::Value => !want.contains_key(k),
+            ItemKind::Marker => {
+                !want.contains_key(k)
+                    && !want.keys().any(|w| {
+                        w.kind == ItemKind::Value
+                            && w.full.len() > k.full.len()
+                            && w.full.starts_with(&k.full)
+                    })
+            }
         };
         if stale {
             delete(file, k, layout)?;
         }
     }
-    let have: BTreeMap<FullKey, Vec<u8>> = current
-        .into_iter()
-        .filter(|(k, _)| k.kind == ItemKind::Value)
-        .map(|(k, v)| (k.full, v))
-        .collect();
+    let have: BTreeMap<ItemKey, Vec<u8>> = current.into_iter().collect();
     for (k, v) in want {
         if have.get(&k) != Some(&v) {
-            put(file, ItemKey::value(k), v, layout)?;
+            put(file, k, v, layout)?;
         }
     }
     Ok(())
