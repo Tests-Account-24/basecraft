@@ -1,9 +1,10 @@
-//! STO-03a v1.1 test vectors (§3) and §2.4 table, on synthetic buffers.
+//! STO-03a v1.2 test vectors (§3) and §2.4 table, on synthetic buffers.
 //!
 //! The vector bytes and the length table are transcribed by
 //! `tests/gen_sto03a.py` into `tests/sto03a/tables.rs`; the expected
 //! decodings below are written from the "Decoding" column, read with the
-//! v1.1 table (see V04 and V11). Run with `--nocapture` to see the summary.
+//! v1.1 table, which v1.2 now also writes for V04 and V11. Run with
+//! `--nocapture` to see the summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -16,8 +17,8 @@ use common::{PAGE, Rng, Tally, build};
 use fmstore::header::Header;
 use fmstore::pages::{DATA_LEN, Writer};
 use fmstore::stream::{
-    EncodeError, Event, FileError, Instr, Key, SLICE_LEN, StreamErrorKind, decode, decode_index,
-    encode, encode_pages, reassemble, slice_key, slice_value,
+    EncodeError, Event, FileError, Instr, Key, SLICE_LEN, SliceHeader, StreamErrorKind, decode,
+    decode_index, encode, encode_pages, reassemble, slice_key, slice_value,
 };
 
 /// A §2.4 cell as the spec writes it.
@@ -98,9 +99,7 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
         ),
         "V02" => (vec![val(&[3], &f(1000))], None),
         "V03" => (vec![val(&[0xFC, 2], &[0x1B, 0x3E, 0x37, 0x33, 0x34])], None),
-        // `0D` is the 8-byte form (STO-03b §2.7 answer 1): the "7 bytes"
-        // of the decoding column were the v1.0 L1 reading of the same
-        // bytes; the value is `07` followed by them.
+        // v1.2: `0D` is the 8-byte form, `07 9F AA DD 80 04 34 81`.
         "V04" => (
             vec![
                 val(
@@ -127,8 +126,7 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
             ],
             None,
         ),
-        // `12` is the 2-byte form under a 3-byte key (v1.1 table): the
-        // "1 byte `01`" of the column was the v1.0 L1 reading of `01 01`.
+        // v1.2: node marker, then `12`, the 2-byte form under a 3-byte key.
         "V11" => (
             vec![
                 push(&[0xD0, 0, 2]),
@@ -234,6 +232,20 @@ fn sto03a_vectors() {
         "V13 implicit pop",
         d[1].path == vec![vec![9]] && d[2].path.is_empty(),
         || format!("{d:?}"),
+    );
+    // v1.2: `80` declares a node at the current path without changing it
+    // (STO-03c §2.1): V11 declares (D00002, FB), and `… 20 08 80 40 …`
+    // declares (04, 05, 01, 08), which holds nothing.
+    let node = |i: &Instr| matches!(i.event, Event::Marker).then(|| i.path.clone());
+    let v11_node: Vec<_> = v11.iter().filter_map(node).collect();
+    let d = ok(decode(&[0x20, 4, 0x20, 5, 0x20, 1, 0x20, 8, 0x80, 0x40]));
+    let empty: Vec<_> = d.iter().filter_map(node).collect();
+    t.check(
+        "v1.2/80 node",
+        v11_node == [vec![vec![0xD0, 0, 2], vec![0xFB]]]
+            && empty == [vec![vec![4], vec![5], vec![1], vec![8]]]
+            && d.last().is_some_and(|i| i.path.len() == 3),
+        || format!("{v11_node:?} {empty:?}"),
     );
     t.report("STO-03a");
 }
@@ -539,7 +551,7 @@ fn reassembly() {
     let image = filler(5500);
     let png: Vec<Key> = vec![vec![6], vec![5], vec![1], vec![0x0E], b"PNGf".to_vec()];
     let mut ev: Vec<Event> = png.iter().map(|k| push(k)).collect();
-    ev.extend(ok(slice_value(&image)));
+    ev.extend(ok(slice_value(&image, SliceHeader::Text)));
     ev.push(val(&[0x10], &[9]));
     ev.push(Event::Pop);
     ev.push(val(&[3], &filler(SLICE_LEN)));
@@ -560,7 +572,7 @@ fn reassembly() {
     assert_eq!(view.len(), 4);
 
     // A header whose slices do not add up is kept as stored.
-    let mut ev = ok(slice_value(&filler(2500)));
+    let mut ev = ok(slice_value(&filler(2500), SliceHeader::Text));
     ev.pop();
     let (f, _) = file_with(&ev);
     let view = ok(reassemble(&f));
@@ -568,7 +580,7 @@ fn reassembly() {
     assert_eq!(view.get(&vec![vec![0]]).map(Vec::len), Some(12));
 
     // Slices are L2 instructions `07 kk 03 E8` after the L1 header.
-    let s = ok(encode(&ok(slice_value(&filler(1500)))));
+    let s = ok(encode(&ok(slice_value(&filler(1500), SliceHeader::Text))));
     assert_eq!(&s[..3], &[0x06, 0x00, 0x0C]);
     assert_eq!(&s[15..19], &[0x07, 0x01, 0x03, 0xE8]);
     assert_eq!(slice_key(127), Ok(vec![0x7F]));
