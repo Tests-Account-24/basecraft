@@ -121,6 +121,8 @@ impl Header {
     ///    `referenced` must be a full page of the file (STO-02 §2.5).
     ///
     /// `referenced` is the set of pages the block tree refers to (STO-03).
+    /// STO-03a does not say which values hold page numbers (page 1 as an
+    /// index is STO-03b), so the caller still supplies it.
     /// Chain links and page 1's last-page field are not used for it: a
     /// link beyond the file (K04) and a last-page field of N + 5 (M10)
     /// both open. Trailing bytes after the last full page are ignored (M07).
