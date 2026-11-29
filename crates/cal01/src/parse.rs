@@ -95,14 +95,19 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Filter", 2, 2),
     ("FilterValues", 2, 2),
     ("Floor", 1, 1),
+    ("GetAsBoolean", 1, 1),
     ("GetAsNumber", 1, 1),
     ("GetAsText", 1, 1),
     ("GetAsURLEncoded", 1, 1),
+    ("GetField", 1, 1),
+    ("GetNthRecord", 2, 2),
+    // 🔸 GetSummary is unspecified (CAL-17 §4): left unknown (1208).
     ("GetValue", 2, 2),
     ("If", 2, 3),
     ("Int", 1, 1),
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
+    ("IsValidExpression", 1, 1),
     ("Left", 2, 2),
     ("LeftValues", 2, 2),
     ("LeftWords", 2, 2),
@@ -111,6 +116,8 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("List", 1, MANY),
     ("Ln", 1, 1),
     ("Log", 1, 1),
+    ("Lookup", 1, 2),
+    ("LookupNext", 2, 2),
     ("Lower", 1, 1),
     ("Max", 1, MANY),
     ("Middle", 3, 3),
@@ -129,6 +136,7 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Round", 2, 2),
     ("SerialIncrement", 2, 2),
     ("SetPrecision", 2, 2),
+    ("SetRecursion", 2, 2),
     ("Sign", 1, 1),
     ("SortValues", 1, 3),
     ("Sqrt", 1, 1),
@@ -170,11 +178,12 @@ const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 /// `Get` parameters (§2.1): only those the vectors use.
 const GET_PARAMS: &[&str] = &["FoundCount", "LastError"];
 
-/// The canonical name and parameter range of a function, case-insensitive.
-fn function(name: &str) -> Option<(&'static str, usize, usize)> {
+/// The canonical name and parameter range of a function, case-insensitive;
+/// French names too unless `english` (`Evaluate`, CAL-17 §2.1).
+fn function(name: &str, english: bool) -> Option<(&'static str, usize, usize)> {
     let name = FRENCH
         .iter()
-        .find(|(fr, _)| fr.eq_ignore_ascii_case(name))
+        .find(|(fr, _)| !english && fr.eq_ignore_ascii_case(name))
         .map_or(name, |(_, en)| *en);
     if let Some(&(f, lo, hi)) = FUNCS.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)) {
         return Some((f, lo, hi));
@@ -212,17 +221,30 @@ struct Parser<'a> {
     ctx: &'a dyn Context,
     /// Let names in scope, innermost last.
     scope: Vec<String>,
+    /// English function names only.
+    english: bool,
 }
 
 /// Parses a formula in the file's locale (`Num.Decimal`, `Text.Sep`),
 /// resolving field names through `ctx`.
 pub fn parse(src: &str, loc: &'static LocaleElements, ctx: &dyn Context) -> P<Expr> {
+    parse_in(src, loc, ctx, false)
+}
+
+/// [`parse`], with English function names only when `english`.
+pub(crate) fn parse_in(
+    src: &str,
+    loc: &'static LocaleElements,
+    ctx: &dyn Context,
+    english: bool,
+) -> P<Expr> {
     let mut p = Parser {
         toks: lex(src, loc.decimal_sep),
         pos: 0,
         loc,
         ctx,
         scope: Vec::new(),
+        english,
     };
     // A formula made only of comments (or nothing) is empty.
     if p.peek() == &Tok::Eof {
@@ -365,7 +387,7 @@ impl Parser<'_> {
             return Ok(());
         }
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
-            return match function(&lw) {
+            return match function(&lw, self.english) {
                 Some(_) => Ok(()),
                 None if matches!(lw.as_str(), "let" | "get" | "while") => Ok(()),
                 None => self.err(1208, i),
@@ -390,6 +412,9 @@ impl Parser<'_> {
             // Also without parentheses (CAL-12 §2.7): `Random(1)` is 1212.
             return Ok(Expr::Call("Random", Vec::new()));
         }
+        if lw == "self" && self.peek() != &Tok::LParen {
+            return Ok(Expr::Call("Self", Vec::new())); // CAL-17 §2.6
+        }
         if self.peek() != &Tok::LParen {
             return self.field(w, i); // `Abs` alone is a field name
         }
@@ -407,7 +432,7 @@ impl Parser<'_> {
                 self.while_()
             }
             _ => {
-                let Some((f, min, max)) = function(&lw) else {
+                let Some((f, min, max)) = function(&lw, self.english) else {
                     return self.err(1208, i);
                 };
                 self.bump();
@@ -441,9 +466,33 @@ impl Parser<'_> {
         let pairs = f == "Substitute";
         let max = if pairs { 3 } else { max };
         let mut bracketed = false;
+        let mut starts = Vec::new();
         if self.peek() != &Tok::RParen {
             loop {
-                if pairs && !args.is_empty() && self.peek() == &Tok::LBracket {
+                starts.push(self.pos);
+                if f == "Evaluate" && !args.is_empty() && self.peek() == &Tok::LBracket {
+                    // `[field1; field2…]` (CAL-17 §2.1).
+                    self.bump();
+                    bracketed = true;
+                    starts.pop();
+                    loop {
+                        starts.push(self.pos);
+                        args.push(self.trigger_field()?);
+                        if self.is_sep() {
+                            self.bump();
+                            continue;
+                        }
+                        self.close(&Tok::RBracket)?;
+                        break;
+                    }
+                } else if f == "LookupNext" && args.len() == 1 && self.lower_higher() {
+                    let i = self.bump();
+                    let w = match &self.toks[i].tok {
+                        Tok::Word(w) => w.to_lowercase(),
+                        _ => String::new(),
+                    };
+                    args.push(Expr::Lit(Value::Text(w)));
+                } else if pairs && !args.is_empty() && self.peek() == &Tok::LBracket {
                     self.bump();
                     bracketed = true;
                     args.push(self.expr(0)?);
@@ -473,7 +522,44 @@ impl Parser<'_> {
         if args.len() < min || (pairs && args.len() % 2 == 0) {
             return self.err(1201, i);
         }
+        self.check_args(f, &args, &starts)?;
         Ok(Expr::Call(f, args))
+    }
+
+    /// The field parameters of CAL-17 (§2.1, §2.8, §2.9).
+    fn check_args(&self, f: &str, args: &[Expr], starts: &[usize]) -> P<()> {
+        let field = |e: &Expr| matches!(e, Expr::Field { .. });
+        match f {
+            "Evaluate" => match args[1..].iter().position(|a| !field(a)) {
+                Some(k) => self.err(1204, starts[k + 1]),
+                None => Ok(()),
+            },
+            "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
+            "Lookup" | "LookupNext" => match &args[0] {
+                Expr::Field { table: Some(t), .. } if self.ctx.is_related(t) => Ok(()),
+                Expr::Field { .. } => self.err(crate::UNRELATED_TABLE, starts[0]),
+                _ => self.err(106, starts[0]),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// One `Evaluate` trigger field: anything but a field name is 1204.
+    fn trigger_field(&mut self) -> P<Expr> {
+        let i = self.pos;
+        let name = matches!(self.peek(), Tok::Word(_) | Tok::Glued(_) | Tok::Quoted(_));
+        let call = self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen);
+        if !name || call {
+            return self.err(1204, i);
+        }
+        self.expr(0)
+    }
+
+    /// `Lower` / `Higher` as a `LookupNext` keyword.
+    fn lower_higher(&self) -> bool {
+        let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+        let kw = |w: &str| w.eq_ignore_ascii_case("lower") || w.eq_ignore_ascii_case("higher");
+        matches!(self.peek(), Tok::Word(w) if kw(w)) && next != Some(&Tok::LParen)
     }
 
     fn get(&mut self) -> P<Expr> {
@@ -492,7 +578,7 @@ impl Parser<'_> {
 
     fn let_(&mut self) -> P<Expr> {
         let mark = self.scope.len();
-        let defs = self.definitions()?;
+        let defs = self.definitions(false)?;
         self.param_sep()?;
         let body = self.expr(0)?;
         let i = self.pos;
@@ -508,11 +594,11 @@ impl Parser<'_> {
     /// `Let`'s, their names in scope up to the closing `)`.
     fn while_(&mut self) -> P<Expr> {
         let mark = self.scope.len();
-        let init = self.definitions()?;
+        let init = self.definitions(true)?;
         self.param_sep()?;
         let cond = Box::new(self.expr(0)?);
         self.param_sep()?;
-        let logic = self.definitions()?;
+        let logic = self.definitions(true)?;
         self.param_sep()?;
         let result = Box::new(self.expr(0)?);
         let i = self.pos;
@@ -543,11 +629,16 @@ impl Parser<'_> {
         }
     }
 
-    /// One definition, or a `[…]` list of them.
-    fn definitions(&mut self) -> P<Vec<(Target, Expr)>> {
+    /// One definition, or a `[…]` list of them; `[]` when `empty` (`While`,
+    /// CAL-17 §2.4).
+    fn definitions(&mut self, empty: bool) -> P<Vec<(Target, Expr)>> {
         let mut defs = Vec::new();
         if self.peek() == &Tok::LBracket {
             self.bump();
+            if empty && self.peek() == &Tok::RBracket {
+                self.bump();
+                return Ok(defs);
+            }
             loop {
                 defs.push(self.definition()?);
                 let i = self.pos;

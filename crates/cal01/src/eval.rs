@@ -1,6 +1,6 @@
 //! Core evaluator (CAL-01 §2.4, CAL-04): lazy `If`/`Case`/`Choose`/`and`/
 //! `or`, `Let` and `While` scoping, error values and recorded codes,
-//! `Evaluate`, `EvaluationError` and `IsValid`.
+//! `Evaluate`, `EvaluationError` and `IsValid`; the CAL-17 logical functions.
 //! Numbers, text and booleans delegate to cal02; dates and times to cal15.
 //!
 //! An error value is an `Err(code)`. It propagates through numbers; the
@@ -9,10 +9,10 @@
 
 use crate::collate::{self, Collation};
 use crate::lex::Cmp;
-use crate::parse::{BinOp, Expr, Target, UnOp, parse};
+use crate::parse::{BinOp, Expr, Target, UnOp, parse_in};
 use crate::text;
 use crate::values;
-use crate::{Context, UNCATCHABLE, Value};
+use crate::{Context, MISSING_FIELD, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmlocale::LocaleElements;
 use std::cmp::Ordering;
@@ -98,8 +98,9 @@ impl Value {
     }
 }
 
-/// `While` runs at most this many iterations (CAL-04 §2.4).
-const MAX_ITERATIONS: u32 = 50_000;
+/// `While` runs at most this many iterations (CAL-04 §2.4), unless
+/// `SetRecursion` says otherwise (CAL-17 §2.5).
+const MAX_ITERATIONS: i64 = 50_000;
 /// Nested `Evaluate` calls allowed (CAL-04 §2.4): the 282 recursions of
 /// the §3.2 construction are 283 nested `Evaluate`s.
 const MAX_EVALUATE_DEPTH: u32 = 283;
@@ -108,16 +109,26 @@ const MAX_EVALUATE_DEPTH: u32 = 283;
 /// met (the order between two codes is unobserved, CAL-04 §4).
 pub(crate) fn code_of(r: &R, recorded: Option<u32>) -> u32 {
     match r {
-        Err(UNCATCHABLE) => UNCATCHABLE,
         Err(c) if *c != 0 => *c,
         _ => recorded.unwrap_or(0),
     }
 }
 
-/// Stops on the uncatchable failure; any other error value stays a value.
+/// A failure of the whole expression (CAL-04 §2.4, CAL-17 §2.7).
+fn fatal(c: u32) -> bool {
+    c == UNCATCHABLE || c == MISSING_FIELD
+}
+
+/// `Self` outside a definition (CAL-17 §2.6): its error is the result
+/// even through `IsEmpty` and `&`. 🔸 Through `IsValid` and
+/// `EvaluationError` too (unobserved).
+const NOT_SUPPORTED: u32 = 1225;
+
+/// Stops on the uncatchable failures (and `Self`'s error); any other error
+/// value stays a value.
 fn catchable(r: R) -> Result<R, u32> {
     match r {
-        Err(UNCATCHABLE) => Err(UNCATCHABLE),
+        Err(c) if fatal(c) || c == NOT_SUPPORTED => Err(c),
         r => Ok(r),
     }
 }
@@ -197,6 +208,8 @@ pub(crate) struct Eval<'c> {
     pub recorded: Option<u32>,
     /// Nested `Evaluate` calls.
     depth: u32,
+    /// The `While` iteration limit (`SetRecursion`).
+    max_iterations: i64,
     /// The minimum D, raised inside `SetPrecision` (CAL-02 §2.2).
     prec: Precision,
 }
@@ -209,6 +222,7 @@ impl<'c> Eval<'c> {
             lets: Vec::new(),
             recorded: None,
             depth: 0,
+            max_iterations: MAX_ITERATIONS,
             prec: Precision::default(),
         }
     }
@@ -293,21 +307,12 @@ impl<'c> Eval<'c> {
         r.as_ref().ok().and_then(|v| self.int(v).ok()).unwrap_or(0)
     }
 
-    /// An index: an error value counts as 1 (CAL-04 §2.2, 🔸).
-    fn int_r(&self, r: &R) -> Result<i64, u32> {
-        match r {
-            Ok(v) => self.int(v),
-            Err(UNCATCHABLE) => Err(UNCATCHABLE),
-            Err(_) => Ok(1),
-        }
-    }
-
     /// Evaluates `e`, recording the code of an error value.
     pub fn eval(&mut self, e: &Expr) -> R {
         let r = self.node(e);
         if let Err(c) = r
             && c != 0
-            && c != UNCATCHABLE
+            && !fatal(c)
         {
             self.recorded.get_or_insert(c);
         }
@@ -424,7 +429,7 @@ impl<'c> Eval<'c> {
             .map_err(|_| UNCATCHABLE)?
         {
             n += 1;
-            if n > MAX_ITERATIONS {
+            if n > self.max_iterations {
                 return Err(UNCATCHABLE);
             }
             self.assign(logic, mark)?;
@@ -514,9 +519,10 @@ impl<'c> Eval<'c> {
                 }
                 args.get(i).map_or(Ok(Value::empty()), |e| self.eval(e))
             }
+            // An index error is the result (CAL-04 §2.2, CAL-17 §2.10).
             "Choose" => {
-                let v = self.eval(&args[0]);
-                let i = self.int_r(&v)?;
+                let v = self.eval(&args[0])?;
+                let i = self.int(&v)?;
                 match usize::try_from(i).ok().and_then(|i| args.get(i + 1)) {
                     Some(e) => self.eval(e),
                     None => Ok(Value::empty()),
@@ -530,11 +536,69 @@ impl<'c> Eval<'c> {
                 if self.depth == MAX_EVALUATE_DEPTH {
                     return Err(UNCATCHABLE);
                 }
-                let e = parse(&src, self.loc, &*self.ctx).map_err(|e| e.code)?;
+                let e = parse_in(&src, self.loc, &*self.ctx, true).map_err(|e| e.code)?;
                 self.depth += 1;
                 let r = self.eval(&e);
                 self.depth -= 1;
                 r
+            }
+            // Parses without evaluating (CAL-17 §2.2).
+            "IsValidExpression" => {
+                let src = self.eval(&args[0])?.to_text(self.loc);
+                let ok = parse_in(&src, self.loc, &*self.ctx, true).is_ok();
+                Ok(Value::boolean(ok))
+            }
+            "Self" => Err(NOT_SUPPORTED),
+            // The limit, truncated, replaces 50 000 for every loop inside
+            // (CAL-17 §2.5); 0, negative or empty fail any loop.
+            "SetRecursion" => {
+                let n = catchable(self.eval(&args[1]))??;
+                let n = self.int(&n)?;
+                let saved = std::mem::replace(&mut self.max_iterations, n);
+                let r = self.eval(&args[0]);
+                self.max_iterations = saved;
+                r
+            }
+            "GetField" => {
+                let name = self.eval(&args[0])?.to_text(self.loc);
+                self.get_field(&name)
+            }
+            "GetNthRecord" => {
+                let Expr::Field { table, name } = &args[0] else {
+                    return Err(1214);
+                };
+                let n = self.eval(&args[1])?;
+                let n = self.int(&n)?;
+                let count = self.ctx.record_count(table.as_deref())?;
+                match usize::try_from(n) {
+                    Ok(n) if (1..=count).contains(&n) => {
+                        self.ctx.record_field(table.as_deref(), name, n, 1)
+                    }
+                    _ => Err(14),
+                }
+            }
+            // The fallback is always evaluated, its errors recorded (§2.9).
+            "Lookup" | "LookupNext" => {
+                let Expr::Field {
+                    table: Some(table),
+                    name,
+                } = &args[0]
+                else {
+                    return Err(106);
+                };
+                let second = args.get(1).map(|e| self.eval(e));
+                if self.ctx.record_count(Some(table))? > 0 {
+                    return self.ctx.record_field(Some(table), name, 1, 1);
+                }
+                match second {
+                    None => Ok(Value::empty()),
+                    Some(r) if f == "Lookup" => r,
+                    // 🔸 Any text but `Higher` is read as `Lower` (§2.9).
+                    Some(r) => {
+                        let higher = matches!(&r, Ok(v) if v.to_text(self.loc).eq_ignore_ascii_case("higher"));
+                        self.ctx.lookup_next(table, name, higher)
+                    }
+                }
             }
             "Random" => Ok(Value::number(self.random())),
             // CAL-12 §2.6: `expr` is evaluated with the raised precision;
@@ -571,6 +635,30 @@ impl<'c> Eval<'c> {
                 self.function(f, vals)
             }
         }
+    }
+
+    /// `GetField(name)` (CAL-17 §2.7): `Table::Field` or a field of the
+    /// context, case-insensitive, spaces around ignored, `[n]` a repetition.
+    /// An unknown name fails the whole expression.
+    fn get_field(&self, name: &str) -> R {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(Value::empty());
+        }
+        let (name, rep) = match name.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
+            Some((n, r)) => {
+                let r = self.number(&Value::Text(r.into())).ok().flatten();
+                (n.trim_end(), r.map_or(1, |r| to_i64(&r)))
+            }
+            None => (name, 1),
+        };
+        let (table, field) = match name.split_once("::") {
+            Some((t, f)) => (Some(t), f),
+            None => (None, name),
+        };
+        self.ctx
+            .field_rep(table, field, rep)
+            .map_err(|_| MISSING_FIELD)
     }
 
     /// The fr-FR word rules (CAL-10b §2.5). 🔸 Other locales are taken as
@@ -708,6 +796,12 @@ impl<'c> Eval<'c> {
                     self.unique_values(vals, kind, coll)
                 })
             }
+            // CAL-02 §2.8; an error value is true (CAL-17 §2.3).
+            "GetAsBoolean" => Value::boolean(match &v[0] {
+                // The invalid number `?` is true too.
+                Ok(x) => self.truth(x).unwrap_or(true),
+                Err(_) => true,
+            }),
             "WordCount" => Value::number(Number::from_i64(
                 values::words(&text(0), self.fr()).len() as i64,
             )),
@@ -868,7 +962,11 @@ impl<'c> Eval<'c> {
                 unary(&|n| Ok(n.truncate(d)))
             }
             "GetAsText" => Ok(Value::Text(v[0].to_text(self.loc))),
-            "GetAsNumber" => Ok(Value::Number(self.number(&v[0])?)),
+            // The invalid number read from text is a valid `?` (CAL-17 §2.3).
+            "GetAsNumber" => match self.number(&v[0]) {
+                Err(0) if matches!(v[0], Value::Text(_)) => Ok(Value::Invalid { temporal: false }),
+                n => Ok(Value::Number(n?)),
+            },
             "Sqrt" => unary(&|n| n.sqrt(p)),
             "Exp" => unary(&|n| n.exp(p)),
             "Ln" => unary(&|n| n.ln(p)),
