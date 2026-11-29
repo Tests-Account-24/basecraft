@@ -3,6 +3,7 @@
 use crate::ast::{BinOp, Expr, PREFIX_LEVEL, UnOp};
 use crate::error::{ParseError, code};
 use crate::lexer::{Tok, Token, lex};
+use crate::value::Locale;
 
 /// Functions written without parentheses.
 pub fn is_bare_function(name: &str) -> bool {
@@ -18,7 +19,12 @@ pub fn parse(src: &str) -> Result<Expr, ParseError> {
 /// [`parse`] where `custom(name)` tells the names of the file's custom
 /// functions, which are called like built-in ones.
 pub fn parse_with(src: &str, custom: &dyn Fn(&str) -> bool) -> Result<Expr, ParseError> {
-    let toks = lex(src)?;
+    parse_in(src, custom, Locale::EnUs)
+}
+
+/// [`parse_with`] for a formula written in locale `loc` ([`lex`]).
+pub fn parse_in(src: &str, custom: &dyn Fn(&str) -> bool, loc: Locale) -> Result<Expr, ParseError> {
+    let toks = lex(src, loc)?;
     let mut p = Parser {
         toks,
         i: 0,

@@ -1213,8 +1213,8 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
                 "MONTH" => int(m),
                 "DAY" => int(dd),
                 "DAYOFWEEK" => int(dow),
-                "DAYNAME" => t(super::datetime::DAYS[(dow - 1) as usize].into()),
-                _ => t(super::datetime::MONTHS[(m - 1) as usize].into()),
+                "DAYNAME" => t(cal15::DAYS_EN[(dow - 1) as usize].into()),
+                _ => t(cal15::MONTHS_EN[(m - 1) as usize].into()),
             }
         }
         "HOUR" | "MINUTE" | "SECOND" => {

@@ -19,12 +19,18 @@ pub mod value;
 pub use ast::Expr;
 pub use error::{EvalError, ParseError};
 pub use eval::{Context, CustomFunction, Evaluator, MemoryContext};
-pub use parser::{parse, parse_with};
+pub use parser::{parse, parse_in, parse_with};
+pub use value::Locale;
 pub use value::Value;
 
 /// Parses and evaluates `src`.
+/// The formula is read in the context's [`Context::formula_locale`].
 pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
-    let e = parse_with(src, &|n| ctx.custom_function(n).is_some())?;
+    let e = parse_in(
+        src,
+        &|n| ctx.custom_function(n).is_some(),
+        ctx.formula_locale(),
+    )?;
     Evaluator::new(ctx).eval(&e)
 }
 
@@ -32,7 +38,11 @@ pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
 /// result (0, or an error a function absorbed: `Count ( 1 ; 1/0 )` is 1
 /// with error 15).
 pub fn evaluate_with_code(src: &str, ctx: &mut dyn Context) -> Result<(Value, u32), EvalError> {
-    let e = parse_with(src, &|n| ctx.custom_function(n).is_some())?;
+    let e = parse_in(
+        src,
+        &|n| ctx.custom_function(n).is_some(),
+        ctx.formula_locale(),
+    )?;
     let mut ev = Evaluator::new(ctx);
     let v = ev.eval(&e)?;
     Ok((v, ev.sticky.map_or(0, |e| e.code)))

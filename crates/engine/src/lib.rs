@@ -2320,6 +2320,16 @@ impl RecordContext<'_, '_> {
 }
 
 impl calc::Context for RecordContext<'_, '_> {
+    /// French files (language 24) compute dates and times as in France;
+    /// every other file as en-US, the only other locale CAL-15 defines.
+    fn locale(&self) -> calc::Locale {
+        if self.db.locale.language == 24 {
+            calc::Locale::FrFr
+        } else {
+            calc::Locale::EnUs
+        }
+    }
+
     fn custom_function(&self, name: &str) -> Option<std::sync::Arc<calc::CustomFunction>> {
         self.db
             .custom_functions

@@ -25,9 +25,10 @@ pub const ERR_UNSPECIFIED: u32 = u32::MAX;
 const SEC: i128 = 1_000_000;
 
 /// The locale saved in the file (§2.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Locale {
     FrFr,
+    #[default]
     EnUs,
 }
 
@@ -144,7 +145,7 @@ fn first_error(args: &[&Value]) -> Option<Value> {
 // ------------------------------------------------------------- coercion
 
 /// Where a date is expected (§2.3): `Ok(None)` = empty result.
-fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
+pub fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
     match v {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
@@ -167,7 +168,7 @@ fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
 }
 
 /// Where a time is expected (§2.3), in microseconds: `Ok(None)` = empty.
-fn as_time(v: &Value, ctx: &Ctx) -> Result<Option<i128>, u32> {
+pub fn as_time(v: &Value, ctx: &Ctx) -> Result<Option<i128>, u32> {
     match v {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
@@ -212,10 +213,10 @@ pub fn arity(name: &str) -> Option<usize> {
     })
 }
 
-const DAYS_FR: [&str; 7] = [
+pub const DAYS_FR: [&str; 7] = [
     "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
 ];
-const DAYS_EN: [&str; 7] = [
+pub const DAYS_EN: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -224,7 +225,7 @@ const DAYS_EN: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
-const MONTHS_FR: [&str; 12] = [
+pub const MONTHS_FR: [&str; 12] = [
     "janvier",
     "février",
     "mars",
@@ -238,7 +239,7 @@ const MONTHS_FR: [&str; 12] = [
     "novembre",
     "décembre",
 ];
-const MONTHS_EN: [&str; 12] = [
+pub const MONTHS_EN: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -493,18 +494,7 @@ pub fn binary(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
 
 /// Comparisons (§2.4 *Comparisons*); result 1 or 0.
 fn compare(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
-    use Value::{Date, Text, Time, Timestamp as Ts};
-    let secs = |v: &Value| match v {
-        Date { serial, .. } => Num::from_micros(midnight(*serial)),
-        v => v.number_or_zero(loc),
-    };
-    let ord = match (a, b) {
-        (Text(_), _) | (_, Text(_)) => a.to_text(loc).cmp(&b.to_text(loc)),
-        (Date { .. }, Time { .. } | Ts(_)) | (Time { .. } | Ts(_), Date { .. }) => {
-            secs(a).cmp(&secs(b))
-        }
-        _ => a.number_or_zero(loc).cmp(&b.number_or_zero(loc)),
-    };
+    let ord = ordering(a, b, loc);
     let r = match op {
         Op::Eq => ord == Ordering::Equal,
         Op::Ne => ord != Ordering::Equal,
@@ -514,6 +504,22 @@ fn compare(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
         _ => ord != Ordering::Less,
     };
     Value::num(i128::from(r))
+}
+
+/// The order of two non-error values that comparisons use (§2.4).
+pub fn ordering(a: &Value, b: &Value, loc: Locale) -> Ordering {
+    use Value::{Date, Text, Time, Timestamp as Ts};
+    let secs = |v: &Value| match v {
+        Date { serial, .. } => Num::from_micros(midnight(*serial)),
+        v => v.number_or_zero(loc),
+    };
+    match (a, b) {
+        (Text(_), _) | (_, Text(_)) => a.to_text(loc).cmp(&b.to_text(loc)),
+        (Date { .. }, Time { .. } | Ts(_)) | (Time { .. } | Ts(_), Date { .. }) => {
+            secs(a).cmp(&secs(b))
+        }
+        _ => a.number_or_zero(loc).cmp(&b.number_or_zero(loc)),
+    }
 }
 
 /// Unary minus: the negated number (`-Date(…)` is a number, §2.4).
