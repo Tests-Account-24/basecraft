@@ -54,7 +54,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCH-01 Tables | v1.0 (catalogue, ids tied to BaseTableIDs/TableIDs, name rules, create/rename/delete on disk) | accepted | `crates/fmstore`: 69 vectors + random catalogue operations | not yet |
 | SCH-02 Fields: types and repetitions | v1.0 (field catalogue, 26-byte definition: kind/type/repetitions, ids tied to FieldType, name rules, rename/retype/delete on disk) | accepted | `crates/fmstore`: 65 vectors + random field operations with records | not yet |
 | REC-01 Record storage | v1.0 (record id = Get(RecordID), never reused; existence bitmap; global values; create/duplicate/delete on disk) | accepted | `crates/fmstore`: 13 vectors + random record operations (up to 31 records, the specified bitmap) | not yet |
-| REC-03 Text index keys and collation | in progress | — | — | — |
+| REC-03a Index structure and keys | v1.0 (whole-value and word indexes, keys per index language, observed weights for 480 characters, compared with UCA) | accepted | in progress (`crates/fmstore`) | — |
+| SCH-03 Field options | in progress | — | — | — |
 
 Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
