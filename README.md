@@ -114,7 +114,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | — |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
 | REC-03b Index upkeep | ✅ v1.0 | 🚧 `fmstore` | — |
-| CAL-42a Stored formulas: structure | ✅ v1.0 | 🚧 `fmformula` | — |
+| CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
 | CAL-42b Stored formulas: codes | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
