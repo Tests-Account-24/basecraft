@@ -119,7 +119,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | — |
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | — |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | — |
-| CAL-12 Number functions | ✅ v1.0 | queued | — |
+| CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
