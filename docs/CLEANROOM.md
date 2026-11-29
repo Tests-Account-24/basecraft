@@ -57,7 +57,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | REC-03a Index structure and keys | v1.0 (whole-value and word indexes, keys per index language, observed weights for 480 characters, compared with UCA) | accepted | `crates/fmstore`: 29 vectors + 420-step index property test (Unicode indexes kept in sync) | not yet |
 | SCH-03 Field options | v1.0 (definition as 13 words: auto-enter, validation, storage, global flag, index language) | accepted | `crates/fmstore`: 237 checks (36 single-option fields + 5 defaults), auto-enter without calculation | not yet |
 | REC-03b Index upkeep | v1.0 (FileMaker never checks an index against the data; a writer either updates it exactly or drops it and clears the flags, and FileMaker rebuilds on demand) | accepted | in progress (`crates/fmstore`) | — |
-| CAL-42 Stored formulas | in progress | — | — | — |
+| CAL-42a Stored formulas: structure and tokens | v1.0 (source form 05 for display, prefix form 06 for evaluation, never cross-checked; names follow ids) | accepted | in progress (`crates/fmformula`) | — |
+| CAL-42b Stored formulas: function and Get codes | in progress | — | — | — |
 
 Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
