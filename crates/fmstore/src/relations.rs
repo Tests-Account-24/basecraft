@@ -1,4 +1,4 @@
-//! SCH-04 v1.0 §2.2–§2.4, §2.6: the relationship graph and related
+//! SCH-04 v1.1 §2.2–§2.4, §2.6: the relationship graph and related
 //! records.
 //!
 //! - [`RelDef`]: entry `03/FB/05/<n>`: the definition `02` (occurrences,
@@ -24,15 +24,21 @@
 //!     two shapes.
 //! - Related records ([`related`], [`resolve`], [`cascade`]) are pure
 //!   functions over [`TableData`]; [`delete_record_cascade`] applies the
-//!   cascade to a file.
+//!   cascade to a file, chaining across relationships (V09).
+//! - A cycle is refused with FileMaker's message; [`link_via_new_occurrence`]
+//!   is the dialog's *OK* (a new occurrence named by
+//!   [`proposed_occurrence_name`]).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use cal02::{Locale, compare_text, text_to_number};
+use cal02::{Locale, Number, compare_text, text_to_number};
 
 use crate::fields::{DataType, read_fc};
-use crate::occurrences::{GraphError, ROUTES, USES, lp, occ_entry, occ_header, occs_of, take_lp};
+use crate::occurrences::{
+    GraphError, OccDef, ROUTES, USES, create_occurrence, lp, occ_entry, occ_header, occs_of,
+    take_lp,
+};
 use crate::record::{Record, record_of};
 use crate::records::{delete_record, record_ids, record_path};
 use crate::stream::{FileError, FullKey, Key};
@@ -64,6 +70,9 @@ pub const SORT_MID: [u8; 10] = [0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 
 pub const ASCENDING: u16 = 0;
 /// Sort direction `0001`.
 pub const DESCENDING: u16 = 1;
+/// Sort direction `0002`, « Tri selon liste de valeurs » (🔸 deduced from
+/// the dialog order). Sorted ascending until value lists exist.
+pub const VALUE_LIST: u16 = 2;
 
 const DEF: u8 = 0x02;
 const CRITERIA: u8 = 0x03;
@@ -111,8 +120,8 @@ impl Op {
             .unwrap_or(Self::Other(c))
     }
 
-    /// The operator read from the other side: `a < k` ⇔ `k > a` (🔸 not
-    /// observed).
+    /// The operator read from the other side, the fields kept in place:
+    /// `a > k` read from k's side is `k < a` (V03).
     pub fn reversed(self) -> Self {
         match self {
             Self::Lt => Self::Gt,
@@ -170,8 +179,8 @@ pub struct SortEntry {
     /// The sorted side.
     pub occ: u32,
     pub field: u32,
-    /// [`ASCENDING`], [`DESCENDING`]; 🔸 `0002` probably a value list,
-    /// sorted ascending here.
+    /// [`ASCENDING`], [`DESCENDING`], [`VALUE_LIST`] (🔸 sorted
+    /// ascending).
     pub direction: u16,
     /// 🔸 Kept as stored; [`SORT_MID`] when new.
     pub mid: [u8; 10],
@@ -517,6 +526,57 @@ pub fn delete_relationship(
     Ok(())
 }
 
+/// The name the « Ajouter un lien » dialog proposes for a new occurrence
+/// of `occ` (§2.4, V08): its name, a space and the first free number from
+/// 2 (`Cc` → `Cc 2`). 🔸 Only `2` was observed; names compare ignoring case.
+pub fn proposed_occurrence_name(file: &[u8], occ: u32) -> Result<String, GraphError> {
+    let occs = occs_of(&items(file)?);
+    let base = &occs.get(&occ).ok_or(GraphError::NoOccurrence(occ))?.name;
+    let taken = |n: &str| {
+        occs.values()
+            .any(|o| o.name.to_lowercase() == n.to_lowercase())
+    };
+    Ok((2u32..)
+        .map(|i| format!("{base} {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or_default())
+}
+
+/// The dialog's *OK* after [`GraphError::Cycle`]: adds an occurrence of
+/// `def.occ2`'s table named by [`proposed_occurrence_name`] and creates
+/// the relationship to it instead (sort 2 moved to it). Returns (new
+/// occurrence, relationship); the file is unchanged on error. 🔸 The new
+/// box gets the default place.
+pub fn link_via_new_occurrence(
+    file: &mut Vec<u8>,
+    def: &RelDef,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(u32, u32), GraphError> {
+    let occs = occs_of(&items(file)?);
+    let od = occs
+        .get(&def.occ2)
+        .and_then(|o| o.def)
+        .ok_or(GraphError::NoOccurrence(def.occ2))?;
+    let name = proposed_occurrence_name(file, def.occ2)?;
+    let mut work = file.clone();
+    let occ = create_occurrence(
+        &mut work,
+        &name,
+        &OccDef::new(od.source, od.table),
+        who,
+        layout,
+    )?;
+    let mut d = def.clone();
+    d.occ2 = occ;
+    for s in &mut d.sort2 {
+        s.occ = occ;
+    }
+    let id = create_relationship(&mut work, &d, who, layout)?;
+    *file = work;
+    Ok((occ, id))
+}
+
 type Adjacency = BTreeMap<u32, Vec<(u32, u32)>>;
 
 fn adjacency<'a>(rels: impl Iterator<Item = &'a Relationship>) -> Adjacency {
@@ -717,12 +777,13 @@ pub fn sync(m: &mut Items, who: Author<'_>) -> Result<(), GraphError> {
     Ok(())
 }
 
-/// What resolution needs of an occurrence's base table: its Number fields
+/// What resolution needs of an occurrence's base table: its field types
 /// and its records in creation order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableData {
-    /// Fields of type Number (a calculation by its result type).
-    pub numbers: BTreeSet<u16>,
+    /// Field types (a calculation by its result type); a field absent here
+    /// compares as text.
+    pub types: BTreeMap<u16, DataType>,
     /// Record id and contents, in creation (id) order.
     pub records: Vec<(u32, Record)>,
 }
@@ -732,21 +793,20 @@ pub fn table_data(file: &[u8], table: u32) -> Result<TableData, GraphError> {
     let ids = record_ids(file, table)?;
     let m = items(file)?;
     let key = key_number(table).ok_or(GraphError::NoTable(table))?;
-    let numbers = read_fc(&m, &key)
+    let types = read_fc(&m, &key)
         .fields
         .iter()
-        .filter(|(_, f)| f.definition.and_then(|d| d.data_type()) == Some(DataType::Number))
-        .filter_map(|(&id, _)| u16::try_from(id).ok())
+        .filter_map(|(&id, f)| Some((u16::try_from(id).ok()?, f.definition?.data_type()?)))
         .collect();
     let records = ids
         .into_iter()
         .filter_map(|id| Some((id, record_of(&m, &record_path(table, id)?))))
         .collect();
-    Ok(TableData { numbers, records })
+    Ok(TableData { types, records })
 }
 
-/// Repetition 1 of field `f`, `None` when empty (🔸 other repetitions and
-/// multi-line keys are not match values here).
+/// Repetition 1 of field `f`, `None` when empty (🔸 other repetitions
+/// are not match values here).
 fn value(r: &Record, f: u32) -> Option<&str> {
     let f = u16::try_from(f).ok()?;
     r.fields
@@ -756,16 +816,83 @@ fn value(r: &Record, f: u32) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Compares `a` and `b`: as numbers when both fields are Number (CAL-02
-/// text → number), else as text ([`compare_text`]; 🔸 dates and times are
-/// not observed and compare as text). `None` when a number has no value.
-fn compare(a: &str, b: &str, numeric: bool, locale: &Locale) -> Option<Ordering> {
-    if numeric {
-        let n = |s: &str| text_to_number(s, locale).ok().flatten();
-        Some(n(a)?.compare(&n(b)?))
-    } else {
-        Some(compare_text(a, b))
+/// The match keys of field `f`: each non-empty line, cut at the CAL-10b
+/// §2.1 separators (CR, LF, U+2028, U+2029); §2.4 v1.1.
+fn lines(r: &Record, f: u32) -> Vec<&str> {
+    value(r, f).map_or_else(Vec::new, |v| {
+        v.split(['\r', '\n', '\u{2028}', '\u{2029}'])
+            .filter(|l| !l.is_empty())
+            .collect()
+    })
+}
+
+/// The type two fields compare as: theirs when they agree, else text
+/// (chosen; §2.4 only observed pairs of one type).
+fn common(t1: Option<&DataType>, t2: Option<&DataType>) -> DataType {
+    match (t1, t2) {
+        (Some(a), Some(b)) if a == b => *a,
+        _ => DataType::Text,
     }
+}
+
+fn type_of(t: &TableData, f: u32) -> Option<&DataType> {
+    t.types.get(&u16::try_from(f).ok()?)
+}
+
+/// A value read as its field's type.
+enum Typed<'a> {
+    Num(Number),
+    /// Date serial, or time / timestamp microseconds (CAL-15).
+    Int(i128),
+    Text(&'a str),
+}
+
+/// The current calendar year, for two-digit years in dates (CAL-15).
+fn current_year() -> i32 {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400);
+    let serial = cal15::cal::serial(1970, 1, 1) + i64::try_from(days).unwrap_or(0);
+    i32::try_from(cal15::cal::ymd(serial).0).unwrap_or(2026)
+}
+
+/// `s` as type `ty` in the file's locale: Number by CAL-02, Date, Time and
+/// Timestamp by CAL-15 (🔸 Time and Timestamp follow the Date rule, not
+/// observed), the others as text. `None` when it does not convert.
+fn typed<'a>(s: &'a str, ty: DataType, l: &Locale) -> Option<Typed<'a>> {
+    let ctx = cal15::Ctx {
+        locale: if l.month_first {
+            cal15::Locale::EnUs
+        } else {
+            cal15::Locale::FrFr
+        },
+        current_year: current_year(),
+    };
+    Some(match ty {
+        DataType::Number => Typed::Num(text_to_number(s, l).ok().flatten()?),
+        DataType::Date => Typed::Int(cal15::text::parse_date(s, &ctx)?.0.into()),
+        DataType::Time => Typed::Int(cal15::text::parse_time(s, &ctx)?.0),
+        DataType::Timestamp => Typed::Int(cal15::text::parse_timestamp(s, &ctx)?),
+        _ => Typed::Text(s),
+    })
+}
+
+fn compare_typed(a: &Typed<'_>, b: &Typed<'_>) -> Ordering {
+    match (a, b) {
+        (Typed::Num(x), Typed::Num(y)) => x.compare(y),
+        (Typed::Int(x), Typed::Int(y)) => x.cmp(y),
+        (Typed::Text(x), Typed::Text(y)) => compare_text(x, y),
+        _ => Ordering::Equal,
+    }
+}
+
+/// Compares `a` and `b` as type `ty` (§2.4: by type, dates as dates, V01);
+/// text by [`compare_text`]. `None` when one does not convert.
+fn compare(a: &str, b: &str, ty: DataType, locale: &Locale) -> Option<Ordering> {
+    Some(compare_typed(
+        &typed(a, ty, locale)?,
+        &typed(b, ty, locale)?,
+    ))
 }
 
 /// One criterion seen from the source side.
@@ -775,43 +902,44 @@ struct Oriented {
     dst: u32,
 }
 
+/// Every criterion holds (AND). Multi-line keys: a criterion holds when
+/// any line of one side and any line of the other satisfy it (V04, V05;
+/// 🔸 with the order operators).
 fn matches(
     cs: &[Oriented],
     s: &Record,
-    s_num: &BTreeSet<u16>,
+    s_t: &TableData,
     d: &Record,
-    d_num: &BTreeSet<u16>,
+    d_t: &TableData,
     locale: &Locale,
 ) -> bool {
-    let num = |set: &BTreeSet<u16>, f: u32| u16::try_from(f).is_ok_and(|f| set.contains(&f));
     cs.iter().all(|c| {
         if c.op == Op::All {
             return true;
         }
-        let (Some(a), Some(b)) = (value(s, c.src), value(d, c.dst)) else {
-            return false;
-        };
-        let numeric = num(s_num, c.src) && num(d_num, c.dst);
-        compare(a, b, numeric, locale).is_some_and(|o| c.op.holds(o))
+        let ty = common(type_of(s_t, c.src), type_of(d_t, c.dst));
+        let theirs = lines(d, c.dst);
+        lines(s, c.src).iter().any(|a| {
+            theirs
+                .iter()
+                .any(|b| compare(a, b, ty, locale).is_some_and(|o| c.op.holds(o)))
+        })
     })
 }
 
-/// Sorts `recs` (stable) by `sort`; empty values first ascending (🔸).
-fn sort_records(recs: &mut [&(u32, Record)], sort: &[SortEntry], num: &BTreeSet<u16>, l: &Locale) {
+/// Sorts `recs` (stable) by `sort`, each value as its field's type. An
+/// empty value comes first ascending, last descending (V06); 🔸 a value
+/// that does not convert sorts as empty.
+fn sort_records(recs: &mut [&(u32, Record)], sort: &[SortEntry], t: &TableData, l: &Locale) {
     recs.sort_by(|x, y| {
         for s in sort {
-            let numeric = u16::try_from(s.field).is_ok_and(|f| num.contains(&f));
-            fn key<'r>(r: &'r Record, f: u32, numeric: bool, l: &Locale) -> Option<&'r str> {
-                value(r, f).filter(|v| !numeric || text_to_number(v, l).ok().flatten().is_some())
-            }
-            let o = match (
-                key(&x.1, s.field, numeric, l),
-                key(&y.1, s.field, numeric, l),
-            ) {
+            let ty = type_of(t, s.field).copied().unwrap_or(DataType::Text);
+            let key = |r| value(r, s.field).and_then(|v| typed(v, ty, l));
+            let o = match (key(&x.1), key(&y.1)) {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
-                (Some(a), Some(b)) => compare(a, b, numeric, l).unwrap_or(Ordering::Equal),
+                (Some(a), Some(b)) => compare_typed(&a, &b),
             };
             let o = if s.direction == DESCENDING {
                 o.reverse()
@@ -828,8 +956,11 @@ fn sort_records(recs: &mut [&(u32, Record)], sort: &[SortEntry], num: &BTreeSet<
 
 /// The records of `rel`'s other end related to any of `sources` (records
 /// of `from`), §2.4: every criterion holds (AND), an empty match field
-/// matches nothing, `×` matches every record, numbers compare as numbers;
-/// in creation order, then the side's sort when its flag is set (stable).
+/// matches nothing, `×` matches every record, values compare by type
+/// (numbers, dates, times), multi-line keys line by line; in creation
+/// order, then the side's sort when its flag is set (stable). The result is
+/// the union over `sources`, in the order of the other end, each record
+/// once (V07).
 /// `None` when `from` is not an end of `rel` or `data` lacks an end.
 pub fn related_to_any(
     rel: &RelDef,
@@ -860,18 +991,14 @@ pub fn related_to_any(
     let mut out: Vec<&(u32, Record)> = dst
         .records
         .iter()
-        .filter(|(_, d)| {
-            sources
-                .iter()
-                .any(|s| matches(&cs, s, &src.numbers, d, &dst.numbers, locale))
-        })
+        .filter(|(_, d)| sources.iter().any(|s| matches(&cs, s, src, d, dst, locale)))
         .collect();
     let (flag, sort) = match forward {
         true => (SORT_2, &rel.sort2),
         false => (SORT_1, &rel.sort1),
     };
     if rel.flags & flag != 0 {
-        sort_records(&mut out, sort, &dst.numbers, locale);
+        sort_records(&mut out, sort, dst, locale);
     }
     Some(out.into_iter().map(|r| r.0).collect())
 }
@@ -889,8 +1016,9 @@ pub fn related(
 }
 
 /// Follows `path` from `source` (a record of `from`): each hop takes the
-/// records related to any record of the previous hop, in the hop's order.
-/// 🔸 Multi-hop sets and orders were not observed. `None` when the path is
+/// union of the records related to every record of the previous hop, in
+/// the order of the hop's end (its creation order or sort), each once
+/// (§2.4 A → B → C, V07). 🔸 A sorted end and duplicates were not observed. `None` when the path is
 /// not connected or `data` lacks an occurrence.
 pub fn resolve(
     path: &[&RelDef],
@@ -936,7 +1064,9 @@ pub fn cascade(
 
 /// Deletes record `id` of occurrence `occ`'s base table and, through
 /// [`cascade`], the related records of every relationship with the delete
-/// option, then theirs (chosen: the cascade continues, each record once).
+/// option, then theirs: cascades chain (V09), each record visited once.
+/// 🔸 A deleted record follows the relationships of the occurrence it was
+/// reached through, not those of its table's other occurrences.
 /// Returns the (table, record) pairs deleted, in order. External
 /// occurrences are not followed.
 pub fn delete_record_cascade(
