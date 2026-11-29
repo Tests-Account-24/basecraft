@@ -60,6 +60,21 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-42a Stored formulas: structure and tokens | v1.0 (source form 05 for display, prefix form 06 for evaluation, never cross-checked; names follow ids) | accepted | in progress (`crates/fmformula`) | — |
 | CAL-42b Stored formulas: function and Get codes | in progress | — | — | — |
 
+### FileMaker Server (second analyst, started 2026-11-29)
+
+A second analyst covers FileMaker Server, starting with the hosting protocol.
+It runs in the test VM; FileMaker Pro is shared between the two analysts
+through a lock file. Its phase 0 map, which is accepted, has 10 domains, 5 of them
+out of scope, and 34 milestones. It also lists 20 Data API endpoints, 177 Admin API
+endpoints, 26 fmsadmin commands and 17 FMDeveloperTool commands. Priority 1 is
+a complete client session: transport, handshake, authentication, opening a
+file, reading the schema and a record, editing it, and closing.
+
+| Milestone | Spec | Review | Clean implementation | Integrated |
+|---|---|---|---|---|
+| SRV phase 0 Map of FileMaker Server | done | accepted | — | — |
+| NET-01 Transport and framing | in progress | — | — | — |
+
 Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
 
