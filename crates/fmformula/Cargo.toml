@@ -1,0 +1,17 @@
+[package]
+name = "fmformula"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean-room CAL-42a: the stored forms of formulas (source 05, executable 06), conversion to and from cal01's AST, and the formula node t/03/05/f/05"
+publish = false
+
+[dependencies]
+cal01 = { path = "../cal01" }
+cal02 = { path = "../cal02" }
+fmlocale = { path = "../locale" }
+fmstore = { path = "../fmstore" }
+
+[lints]
+workspace = true
