@@ -58,7 +58,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCH-03 Field options | v1.0 (definition as 13 words: auto-enter, validation, storage, global flag, index language) | accepted | `crates/fmstore`: 237 checks (36 single-option fields + 5 defaults), auto-enter without calculation | not yet |
 | REC-03b Index upkeep | v1.0 (FileMaker never checks an index against the data; a writer either updates it exactly or drops it and clears the flags, and FileMaker rebuilds on demand) | accepted | `crates/fmstore`: 15 checks + 300-step property test (every index exact, or dropped with its flags cleared; never stale) | not yet |
 | CAL-42a Stored formulas: structure and tokens | v1.0 (source form 05 for display, prefix form 06 for evaluation, never cross-checked; names follow ids) | accepted | `crates/fmformula`: all vectors, 2000-expression round-trip, read/write of the formula node | not yet |
-| CAL-42b Stored formulas: function and Get codes | v1.0 (all 230 functions, 138 Get parameters, five code forms, qualified references, long texts, number scale) | accepted | in progress (`crates/fmformula`) | — |
+| CAL-42b Stored formulas: function and Get codes | v1.0 (all 230 functions, 138 Get parameters, five code forms, qualified references, long texts, number scale) | accepted | `crates/fmformula`: all 230 functions and 138 Get codes round-trip in both forms | not yet |
 | SCH-04 Table occurrences and relationships | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
