@@ -61,7 +61,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-42b Stored formulas: function and Get codes | v1.0 (all 230 functions, 138 Get parameters, five code forms, qualified references, long texts, number scale) | accepted | `crates/fmformula`: all 230 functions and 138 Get codes round-trip in both forms | not yet |
 | SCH-04 Table occurrences and relationships | v1.0 (occurrence record, relationship graph and route table, criteria and operators, related-record order, cascade delete) | accepted | `crates/fmstore`: 44 checks + graph and resolution property tests | not yet |
 | CAL-10a Text functions (core) | v1.0 (20 functions, 446 vectors × 2 locales; text elements, case rules, Char/Code UTF-16 groups) | accepted | `crates/cal01`: all 892 vector rows pass (both locales) | not yet |
-| CAL-10b Values, words, filters | v1.0 (14 functions, 275 vectors × 2 locales; value separators, three distinct equality rules, word joiners per locale, Quote) | accepted | in progress (`crates/cal01`) | — |
+| CAL-10b Values, words, filters | v1.0 (14 functions, 275 vectors × 2 locales; value separators, three distinct equality rules, word joiners per locale, Quote) | accepted | `crates/cal01`: all 550 vector rows pass (both locales) | not yet |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
