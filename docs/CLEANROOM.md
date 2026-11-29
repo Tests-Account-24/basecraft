@@ -40,7 +40,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | Milestone | Spec | Review | Clean implementation | Integrated |
 |---|---|---|---|---|
 | CAL-15 Date and time functions | v1.3, about 1150 vectors (fr-FR, en-US) | accepted | `crates/cal15`: all vectors pass | yes. `calc` uses cal15 for all date/time behaviour, with the file locale (fr-FR / en-US) |
-| LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | in progress (`crates/locale`) | — |
+| LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | `crates/locale` (fmlocale): all vectors pass; cal15 text forms now driven by locale elements | partly (cal15 only) |
 | CAL-02 Types and conversions | v1.0, about 600 vectors | accepted | `crates/cal02`: 591 cells pass, 0 fail (2 cells sent back to the analyst) | not yet |
 | CAL-01 Formula syntax | in progress | — | — | — |
 
