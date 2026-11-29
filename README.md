@@ -112,8 +112,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | — |
 | REC-01 Record storage | ✅ v1.1 | ✅ `fmstore`: 16 vectors | — |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | — |
-| SCH-03 Field options | ✅ v1.0 | 🚧 `fmstore` | — |
-| REC-03b Index upkeep | ✅ v1.0 | queued | — |
+| SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
+| REC-03b Index upkeep | ✅ v1.0 | 🚧 `fmstore` | — |
 | CAL-42 Stored formulas | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
