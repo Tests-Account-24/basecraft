@@ -3,7 +3,7 @@
 //! ponytail: 12 fixed decimals covers every CAL-15 vector (inputs have at
 //! most 9 decimals, results 6); general number semantics belong to CAL-02.
 
-use crate::Locale;
+use crate::AsLocale;
 use std::fmt::Write as _;
 
 /// Number of units per 1.
@@ -56,7 +56,7 @@ impl Num {
 
     /// Renders the number as in the *Number* column: locale decimal
     /// separator, no leading zero (`,5`), trailing zeros removed.
-    pub fn render(self, loc: Locale) -> String {
+    pub fn render(self, loc: impl AsLocale) -> String {
         let mut s = String::new();
         if self.0 < 0 {
             s.push('-');
@@ -107,7 +107,7 @@ impl Num {
     /// digits are kept, the first locale decimal separator starts the
     /// fraction, a `-` before the first digit makes it negative, every
     /// other character is ignored. `None` when there is no digit.
-    pub fn from_text(s: &str, loc: Locale) -> Option<Num> {
+    pub fn from_text(s: &str, loc: impl AsLocale) -> Option<Num> {
         let (mut int, mut frac, mut neg, mut in_frac, mut any) =
             (String::new(), String::new(), false, false, false);
         for c in s.chars() {

@@ -8,11 +8,12 @@
 //! - unary `-`, `* /`, then `+ - &`, then `= ≠ < > ≤ ≥` (`<> <= >=` too),
 //!   all left-associative, and parentheses.
 //!
-//! Locale rules: in fr-FR a literal written with `.` (`1.9`) evaluates to
-//! error 102; in en-US `,` is a parameter separator, so a call with too
-//! many parameters is error 1202 and a `,` left over at top level is 1212.
+//! Locale rules (LOC-01 §2.6): literals use `Num.Decimal`; when it is not
+//! `.`, a literal written with `.` (`1.9`) evaluates to error 102. When
+//! `Text.Sep` is `,`, `,` also separates parameters, so a call with too
+//! many parameters is error 1202; any other `,` left over is 1212.
 
-use crate::{Ctx, Locale, Num, Op, Value, arity, binary, call, negate};
+use crate::{AsLocale, Ctx, LocaleElements, Num, Op, Value, arity, binary, call, negate};
 
 /// Why an expression cannot be evaluated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +38,7 @@ enum Tok {
     Op(Op),
 }
 
-fn lex(src: &str, loc: Locale) -> Result<Vec<Tok>, FormulaError> {
+fn lex(src: &str, loc: impl AsLocale) -> Result<Vec<Tok>, FormulaError> {
     let cs: Vec<char> = src.chars().collect();
     let mut i = 0;
     let mut out = Vec::new();
@@ -74,7 +75,7 @@ fn lex(src: &str, loc: Locale) -> Result<Vec<Tok>, FormulaError> {
                     while digit(i) {
                         i += 1;
                     }
-                } else if loc == Locale::FrFr && cs.get(i) == Some(&'.') && digit(i + 1) {
+                } else if loc.decimal_sep() != '.' && cs.get(i) == Some(&'.') && digit(i + 1) {
                     bad = true;
                     i += 1;
                     while digit(i) {
@@ -146,7 +147,7 @@ enum Expr {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
-    loc: Locale,
+    loc: &'static LocaleElements,
 }
 
 impl Parser {
@@ -218,7 +219,9 @@ impl Parser {
                 loop {
                     match self.bump() {
                         Some(Tok::Semi) => {}
-                        Some(Tok::Comma) if self.loc == Locale::EnUs => {}
+                        Some(Tok::Comma) if self.loc.elements().list_sep == ',' => {}
+                        // LOC-01 F23: `Date(1,2,2019)` in fr-FR.
+                        Some(Tok::Comma) => return Err(FormulaError::Code(1212)),
                         Some(Tok::RParen) => break,
                         _ => {
                             self.pos -= 1;
@@ -248,11 +251,11 @@ impl Parser {
 }
 
 /// Parses an expression in the given locale.
-fn parse(src: &str, loc: Locale) -> Result<Expr, FormulaError> {
+fn parse(src: &str, loc: impl AsLocale) -> Result<Expr, FormulaError> {
     let mut p = Parser {
         toks: lex(src, loc)?,
         pos: 0,
-        loc,
+        loc: loc.elements(),
     };
     let e = p.expr()?;
     match p.peek() {
@@ -262,7 +265,7 @@ fn parse(src: &str, loc: Locale) -> Result<Expr, FormulaError> {
     }
 }
 
-fn run(e: &Expr, ctx: &Ctx, fields: &dyn Fn(&str) -> Option<Value>) -> Value {
+fn run(e: &Expr, ctx: &Ctx<impl AsLocale>, fields: &dyn Fn(&str) -> Option<Value>) -> Value {
     match e {
         Expr::Lit(v) => v.clone(),
         // Error 102 "Field is missing".
@@ -281,7 +284,7 @@ fn run(e: &Expr, ctx: &Ctx, fields: &dyn Fn(&str) -> Option<Value>) -> Value {
 /// is returned as `Err`.
 pub fn evaluate(
     src: &str,
-    ctx: &Ctx,
+    ctx: &Ctx<impl AsLocale>,
     fields: &dyn Fn(&str) -> Option<Value>,
 ) -> Result<Value, FormulaError> {
     match parse(src, ctx.locale) {

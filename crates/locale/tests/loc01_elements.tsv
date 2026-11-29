@@ -1,0 +1,47 @@
+path	fr-FR	en-US	de-DE	ja-JP	fr-custom
+APIVers	1	1	1	1	1
+Currency.Leading	false	true	false	true	false
+Currency.Symbol	"€"	"$"	"€"	"¥"	"€"
+Date.DMQ.1stDayOfWeek	2	1	2	1	2
+Date.DMQ.DaysOfWeek.AbbrvList	["dim.","lun.","mar.","mer.","jeu.","ven.","sam."]	["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]	["So","Mo","Di","Mi","Do","Fr","Sa"]	["日","月","火","水","木","金","土"]	["dim.","lun.","mar.","mer.","jeu.","ven.","sam."]
+Date.DMQ.DaysOfWeek.NameList	["dimanche","lundi","mardi","mercredi","jeudi","vendredi","samedi"]	["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]	["Sonntag","Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag"]	["日曜日","月曜日","火曜日","水曜日","木曜日","金曜日","土曜日"]	["dimanche","lundi","mardi","mercredi","jeudi","vendredi","samedi"]
+Date.DMQ.Months.AbbrvList	["janv.","févr.","mars","avr.","mai","juin","juil.","août","sept.","oct.","nov.","déc."]	["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]	["Jan","Feb","Mrz","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"]	["1","2","3","4","5","6","7","8","9","10","11","12"]	["janv.","févr.","mars","avr.","mai","juin","juil.","août","sept.","oct.","nov.","déc."]
+Date.DMQ.Months.NameList	["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"]	["January","February","March","April","May","June","July","August","September","October","November","December"]	["Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"]	["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"]	["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"]
+Date.DMQ.Quarters.AbbrvList	["T1","T2","T3","T4"]	["Q1","Q2","Q3","Q4"]	["Q1","Q2","Q3","Q4"]	["Q1","Q2","Q3","Q4"]	["T1","T2","T3","T4"]
+Date.DMQ.Quarters.NameList	["1er trimestre","2ème trimestre","3ème trimestre","4ème trimestre"]	["1st Quarter","2nd Quarter","3rd Quarter","4th Quarter"]	["1. Quartal","2. Quartal","3. Quartal","4. Quartal"]	["1st Quarter","2nd Quarter","3rd Quarter","4th Quarter"]	["1er trimestre","2ème trimestre","3ème trimestre","4ème trimestre"]
+Date.DMY.ElementArray.NameList	["D#","M$","YYYY#","D$"]	—	["D#","M$","YYYY#","D$"]	—	—
+Date.DMY.ElementArray.SepList	[" "," "," ",""]	—	[", ",". "," ",""]	—	—
+Date.DMY.MustUseLocalesSep	false	—	false	—	—
+Date.DateNums.0d	true	false	true	true	true
+Date.DateNums.0m	true	false	true	true	true
+Date.DateNums.YYyy	true	true	true	true	true
+Date.DateOrderID	1	0	1	2	2
+Date.DateOrderName	"DMY"	"MDY"	"DMY"	"YMD"	"YMD"
+Date.MDY.ElementArray.NameList	—	["M$","D#","YYYY#","D$"]	—	—	—
+Date.MDY.ElementArray.SepList	—	[", "," ",", ",""]	—	—	—
+Date.MDY.MustUseLocalesSep	—	false	—	—	—
+Date.Sep	"/"	"/"	"."	"/"	"-"
+Date.YMD.ElementArray.NameList	—	—	—	["M#","D#"]	["D#","M$","YYYY#","D$"]
+Date.YMD.ElementArray.SepList	—	—	—	["年","月"]	[" "," "," ",""]
+Date.YMD.MustUseLocalesSep	—	—	—	false	false
+LocaleID.IDNum	24	21	25	31	24
+LocaleID.IDStr	"French"	"English"	"German"	"Japanese"	"French"
+LocaleID.ISOLangCode	"fr"	"en"	"de"	"ja"	"fr"
+LocaleID.LID	"French"	"English"	"German"	"Japanese"	"French"
+LocaleID.Name	"Français"	"Anglais"	"Allemand"	"Japonais"	"Français"
+Misc.Active	false	false	false	false	false
+Misc.Metric	true	false	true	true	true
+Num.1000s	" "	","	"."	","	"'"
+Num.Decimal	","	"."	","	"."	"."
+Num.Lead0	true	true	true	true	true
+Text.SQuotLead	"“"	"“"	"“"	"“"	"“"
+Text.SQuotTrail	"”"	"”"	"”"	"”"	"”"
+Text.Sep	";"	","	";"	","	","
+Time.12h	false	true	false	false	false
+Time.HMS.0h	true	false	true	false	true
+Time.HMS.24h	""	""	""	""	""
+Time.HMS.Seconds	false	false	false	false	false
+Time.NightDay.12hSuffix	true	true	true	true	true
+Time.NightDay.amStr	""	" AM"	""	" 午前"	""
+Time.NightDay.pmStr	""	" PM"	""	" 午後"	""
+Time.Sep	":"	":"	":"	":"	"."

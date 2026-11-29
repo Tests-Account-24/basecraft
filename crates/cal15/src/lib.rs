@@ -11,6 +11,7 @@ pub mod num;
 pub mod text;
 
 use cal::{DAY_MICROS, MAX_TS_MICROS};
+pub use fmlocale::LocaleElements;
 pub use num::Num;
 use std::cmp::Ordering;
 use text::TimeArg;
@@ -25,7 +26,9 @@ pub const ERR_UNSPECIFIED: u32 = u32::MAX;
 
 const SEC: i128 = 1_000_000;
 
-/// The locale saved in the file (§2.2.1).
+/// The two locales of CAL-15 (§2.2.1). This enum stays closed so that
+/// existing exhaustive matches keep compiling; any other locale is a
+/// `&'static LocaleElements` (see [`AsLocale`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Locale {
     FrFr,
@@ -34,19 +37,47 @@ pub enum Locale {
 }
 
 impl Locale {
-    pub fn decimal_sep(self) -> char {
+    /// The LOC-01 elements of this file (the fr-FR / en-US presets).
+    pub fn elements(self) -> &'static LocaleElements {
         match self {
-            Locale::FrFr => ',',
-            Locale::EnUs => '.',
+            Locale::FrFr => fmlocale::fr_fr(),
+            Locale::EnUs => fmlocale::en_us(),
         }
+    }
+    pub fn decimal_sep(self) -> char {
+        self.elements().decimal_sep
+    }
+}
+
+/// A file locale: anything that yields LOC-01 elements, which drive every
+/// text form (LOC-01 §2.6). Implemented by [`Locale`] and by
+/// `&'static LocaleElements` (a preset, or the result of
+/// [`fmlocale::from_windows`] leaked with `Box::leak`).
+pub trait AsLocale: Copy {
+    fn elements(self) -> &'static LocaleElements;
+    fn decimal_sep(self) -> char {
+        self.elements().decimal_sep
+    }
+}
+
+impl AsLocale for Locale {
+    fn elements(self) -> &'static LocaleElements {
+        Locale::elements(self)
+    }
+}
+
+impl AsLocale for &'static LocaleElements {
+    fn elements(self) -> &'static LocaleElements {
+        self
     }
 }
 
 /// Evaluation context: file locale and current calendar year (for
-/// two-digit and missing years).
+/// two-digit and missing years). `L` defaults to [`Locale`]; use
+/// `Ctx<&'static LocaleElements>` for any other locale.
 #[derive(Debug, Clone, Copy)]
-pub struct Ctx {
-    pub locale: Locale,
+pub struct Ctx<L = Locale> {
+    pub locale: L,
     pub current_year: i32,
 }
 
@@ -56,7 +87,8 @@ pub struct Ctx {
 pub enum Value {
     Text(String),
     Number(Num),
-    /// Day serial plus the separator kept from parsed text (`None` = `/`).
+    /// Day serial plus the separator kept from parsed text (`None` = the
+    /// locale's `Date.Sep`).
     Date {
         serial: i64,
         sep: Option<char>,
@@ -72,7 +104,8 @@ pub enum Value {
         hour_only: bool,
     },
     /// Microseconds since 0001-01-01 00:00:00, plus the date separator
-    /// kept from parsed text (`None` = `/`, §2.2.3 *Text → timestamp*).
+    /// kept from parsed text (`None` = the locale's `Date.Sep`, §2.2.3
+    /// *Text → timestamp*).
     Timestamp(i128, Option<char>),
     Error(u32),
 }
@@ -111,7 +144,7 @@ impl Value {
 
     /// Text form in the file's locale (§2.2). Errors have no text form;
     /// callers handle them first (shown as `?`).
-    pub fn to_text(&self, loc: Locale) -> String {
+    pub fn to_text(&self, loc: impl AsLocale) -> String {
         match self {
             Value::Text(t) => t.clone(),
             Value::Number(n) => n.render(loc),
@@ -128,7 +161,7 @@ impl Value {
 
     /// Numeric value: day serial, seconds, or text → number (CAL-02,
     /// see [`Num::from_text`]); `None` for a non-numeric text.
-    fn number(&self, loc: Locale) -> Option<Num> {
+    fn number(&self, loc: impl AsLocale) -> Option<Num> {
         match self {
             Value::Number(n) => Some(*n),
             Value::Date { serial, .. } => Some(Num::from_int(i128::from(*serial))),
@@ -140,7 +173,7 @@ impl Value {
         }
     }
     /// As [`Value::number`], with non-numeric text and `""` as 0.
-    fn number_or_zero(&self, loc: Locale) -> Num {
+    fn number_or_zero(&self, loc: impl AsLocale) -> Num {
         self.number(loc).unwrap_or(Num::ZERO)
     }
 }
@@ -154,7 +187,7 @@ fn first_error(args: &[&Value]) -> Option<Value> {
 // ------------------------------------------------------------- coercion
 
 /// Where a date is expected (§2.3): `Ok(None)` = empty result.
-pub fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
+pub fn as_date(v: &Value, ctx: &Ctx<impl AsLocale>) -> Result<Option<i64>, u32> {
     match v {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
@@ -177,7 +210,7 @@ pub fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
 }
 
 /// Where a time is expected (§2.3), in microseconds: `Ok(None)` = empty.
-pub fn as_time(v: &Value, ctx: &Ctx) -> Result<Option<i128>, u32> {
+pub fn as_time(v: &Value, ctx: &Ctx<impl AsLocale>) -> Result<Option<i128>, u32> {
     match v {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
@@ -268,7 +301,7 @@ pub const MONTHS_EN: [&str; 12] = [
 
 /// Calls one function with already-evaluated arguments. The caller has
 /// checked the name and the arity with [`arity`].
-pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
+pub fn call(name: &str, args: &[Value], ctx: &Ctx<impl AsLocale>) -> Value {
     if arity(name) != Some(args.len()) {
         return Value::Error(ERR_UNSPECIFIED);
     }
@@ -287,26 +320,10 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
         "DayOfYear" => date(&|s| i128::from(cal::day_of_year(s))),
         "WeekOfYear" => date(&|s| i128::from(cal::week_of_year(s))),
         "DayName" => date_result(as_date(&a0, ctx), |s| {
-            let i = (cal::day_of_week(s) - 1) as usize;
-            Value::Text(
-                if loc == Locale::FrFr {
-                    DAYS_FR[i]
-                } else {
-                    DAYS_EN[i]
-                }
-                .to_string(),
-            )
+            Value::Text(loc.elements().day_names[(cal::day_of_week(s) - 1) as usize].clone())
         }),
         "MonthName" => date_result(as_date(&a0, ctx), |s| {
-            let i = (cal::ymd(s).1 - 1) as usize;
-            Value::Text(
-                if loc == Locale::FrFr {
-                    MONTHS_FR[i]
-                } else {
-                    MONTHS_EN[i]
-                }
-                .to_string(),
-            )
+            Value::Text(loc.elements().month_names[(cal::ymd(s).1 - 1) as usize].clone())
         }),
         "WeekOfYearFiscal" => {
             let a1 = args.get(1).cloned().unwrap_or_else(Value::empty);
@@ -327,7 +344,7 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
             Value::Text(t) if !t.is_empty() => match text::parse_date(t, ctx) {
                 Some((serial, sep)) => Value::Date {
                     serial,
-                    sep: (sep != '/').then_some(sep),
+                    sep: (sep != loc.elements().date_sep).then_some(sep),
                 },
                 None => Value::Error(ERR_DATE),
             },
@@ -362,7 +379,7 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
             Value::Text(t) if t.is_empty() => Value::empty(),
             Value::Text(t) => text::parse_timestamp_sep(t, ctx)
                 .map_or(Value::Error(ERR_DATE), |(us, sep)| {
-                    Value::Timestamp(us, (sep != '/').then_some(sep))
+                    Value::Timestamp(us, (sep != loc.elements().date_sep).then_some(sep))
                 }),
             Value::Timestamp(..) => a0.clone(),
             Value::Date { serial, .. } => Value::timestamp(i128::from(*serial - 1) * DAY_MICROS),
@@ -386,7 +403,7 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
     }
 }
 
-fn fn_date(args: &[Value], loc: Locale) -> Value {
+fn fn_date(args: &[Value], loc: impl AsLocale) -> Value {
     let refs: Vec<&Value> = args.iter().collect();
     if let Some(e) = first_error(&refs) {
         return e;
@@ -415,7 +432,7 @@ fn fn_date(args: &[Value], loc: Locale) -> Value {
     }
 }
 
-fn fn_time(args: &[Value], loc: Locale) -> Value {
+fn fn_time(args: &[Value], loc: impl AsLocale) -> Value {
     let refs: Vec<&Value> = args.iter().collect();
     if let Some(e) = first_error(&refs) {
         return e;
@@ -428,7 +445,7 @@ fn fn_time(args: &[Value], loc: Locale) -> Value {
     Value::time(t.to_micros())
 }
 
-fn fn_timestamp(args: &[Value], ctx: &Ctx) -> Value {
+fn fn_timestamp(args: &[Value], ctx: &Ctx<impl AsLocale>) -> Value {
     if let Some(e) = first_error(&[&args[0], &args[1]]) {
         return e;
     }
@@ -482,7 +499,7 @@ fn midnight(serial: i64) -> i128 {
 }
 
 /// Applies a binary operator (§2.4). Errors propagate, left first.
-pub fn binary(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
+pub fn binary(op: Op, a: &Value, b: &Value, loc: impl AsLocale) -> Value {
     if let Some(e) = first_error(&[a, b]) {
         return e;
     }
@@ -530,7 +547,7 @@ pub fn binary(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
 }
 
 /// Comparisons (§2.4 *Comparisons*); result 1 or 0.
-fn compare(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
+fn compare(op: Op, a: &Value, b: &Value, loc: impl AsLocale) -> Value {
     let ord = ordering(a, b, loc);
     let r = match op {
         Op::Eq => ord == Ordering::Equal,
@@ -544,7 +561,7 @@ fn compare(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
 }
 
 /// The order of two non-error values that comparisons use (§2.4).
-pub fn ordering(a: &Value, b: &Value, loc: Locale) -> Ordering {
+pub fn ordering(a: &Value, b: &Value, loc: impl AsLocale) -> Ordering {
     use Value::{Date, Text, Time, Timestamp as Ts};
     let secs = |v: &Value| match v {
         Date { serial, .. } => Num::from_micros(midnight(*serial)),
@@ -560,7 +577,7 @@ pub fn ordering(a: &Value, b: &Value, loc: Locale) -> Ordering {
 }
 
 /// Unary minus: the negated number (`-Date(…)` is a number, §2.4).
-pub fn negate(v: &Value, loc: Locale) -> Value {
+pub fn negate(v: &Value, loc: impl AsLocale) -> Value {
     match v {
         Value::Error(_) => v.clone(),
         v => Value::Number(v.number_or_zero(loc).negated()),

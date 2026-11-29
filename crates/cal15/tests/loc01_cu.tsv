@@ -1,0 +1,11 @@
+id	expression	text	number	err
+CU01	Time(0;0;0.5)	00.00.00.5	.5	0
+CU02	Time(0;0;0,5)	?	?	1202
+CU03	1.5 + 1	2.5	2.5	0
+CU04	GetAsDate("2019-1-2")	2019-01-02	737061	0
+CU05	GetAsDate("02/01/2019")	?	?	500
+CU06	GetAsTime("13:04:05")	?	?	501
+CU07	GetAsTimestamp("2019-01-02 13.04.05")	?	?	500
+CU08	GetAsTimestamp("2019-01-02 13:04:05")	?	?	500
+CU09	Date(1,2,2019)	2019-01-02	737061	0
+CU10	GetAsDate("19-01-02")	2019-01-02	737061	0
