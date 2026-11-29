@@ -681,6 +681,12 @@ fn digit_value(c: char) -> Option<u8> {
 /// of the text range is `Err(CalcError::Undefined)` ("?" with error 0). The
 /// result is exact, with D = `max(16, decimals written)`.
 pub fn text_to_number(text: &str, locale: &Locale) -> Result<Option<Number>, CalcError> {
+    // v1.4: the text `?` alone is the invalid number, with error 0.
+    if text == "?" {
+        return Err(CalcError::Undefined);
+    }
+    // v1.4: the minus sign U+2212 counts as `-`.
+    let text = &text.replace('\u{2212}', "-");
     let parsed = match scientific(text.trim(), locale.decimal) {
         Some(v) => Some((v, 0)),
         None => scan(text, locale.decimal),
@@ -700,8 +706,17 @@ pub fn text_to_number(text: &str, locale: &Locale) -> Result<Option<Number>, Cal
 }
 
 /// §2.4 rule 1: `[sign] mantissa (e|E) [sign] digits`, the mantissa being
-/// digits, digits DEC digits, DEC digits, or DEC alone (= 0).
+/// digits, digits DEC digits, DEC digits, or DEC alone (= 0). In en-US a `,`
+/// inside the mantissa is skipped (v1.4: `"1,5e2"` = 1500).
 fn scientific(t: &str, dec: char) -> Option<Decimal> {
+    let skipped;
+    let t = match t.find(['e', 'E']) {
+        Some(e) if dec == '.' && t[..e].contains(',') => {
+            skipped = t[..e].replace(',', "") + &t[e..];
+            skipped.as_str()
+        }
+        _ => t,
+    };
     let b = t.as_bytes();
     let mut i = 0;
     let sign = |i: &mut usize| match b.get(*i) {
@@ -809,6 +824,9 @@ mod tests {
         assert_eq!(t("1e999999"), Err(CalcError::Undefined));
         assert_eq!(t(".e3"), Ok(Some("0".into())));
         assert_eq!(t("(1)2"), Ok(Some("-12".into())));
+        assert_eq!(t("?"), Err(CalcError::Undefined));
+        assert_eq!(t("1,5e2"), Ok(Some("1500".into())));
+        assert_eq!(t("\u{2212}5"), Ok(Some("-5".into())));
     }
 
     #[test]

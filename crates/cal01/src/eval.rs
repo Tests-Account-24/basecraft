@@ -142,24 +142,6 @@ fn to_i64(n: &Number) -> i64 {
     })
 }
 
-/// `t` without the `,` of its mantissa, when that makes it a complete
-/// scientific form `[sign] mantissa (e|E) [sign] digits` (en-US).
-fn en_scientific(t: &str) -> Option<String> {
-    let t = t.trim();
-    let k = t.find(['e', 'E'])?;
-    let (m, rest) = t.split_at(k);
-    if !m.contains(',') {
-        return None;
-    }
-    let m = m.replace(',', "");
-    let body = m.strip_prefix(['+', '-']).unwrap_or(&m);
-    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    let exp = rest[1..].strip_prefix(['+', '-']).unwrap_or(&rest[1..]);
-    (!body.is_empty() && digits(int) && digits(frac) && !exp.is_empty() && digits(exp))
-        .then(|| m.clone() + rest)
-}
-
 /// A real function through `f64`; `None` is outside its domain (error `dom`).
 // ponytail: about 15 significant digits; move to cal02 (its decimal `ln`
 // kernel is crate-private) for full precision.
@@ -207,30 +189,8 @@ impl<'c> Eval<'c> {
         match v {
             Value::Invalid { temporal: true } => Ok(Some(Number::zero())),
             Value::Invalid { .. } => Err(0),
-            Value::Text(t) => self.text_number(t),
             v => v.to_c02().to_number(&self.l02()).map_err(code),
         }
-    }
-
-    /// Text → number (CAL-02 §2.4), with what CAL-10a observed beyond
-    /// cal02 (§2.12, GN10, GN11, GN40):
-    /// - the text `?` alone is the invalid number `?`, error 0;
-    /// - U+2212 `−` is a minus sign (`"−5"` → −5);
-    /// - en-US: a `,` inside the mantissa of a scientific form is skipped
-    ///   (`"1,5e2"` → 1500).
-    // ponytail: cal01-side patches of cal02's text_to_number; move them
-    // there with the next cal02 update.
-    fn text_number(&self, t: &str) -> Result<Option<Number>, u32> {
-        if t == "?" {
-            return Err(0);
-        }
-        let mut s = t.replace('\u{2212}', "-");
-        if self.loc.decimal_sep == '.'
-            && let Some(x) = en_scientific(&s)
-        {
-            s = x;
-        }
-        cal02::text_to_number(&s, &self.l02()).map_err(code)
     }
 
     /// A stored `?` as its number; other values as they are.

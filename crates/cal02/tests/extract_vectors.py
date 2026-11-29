@@ -4,9 +4,11 @@ Usage: py -3 -I extract_vectors.py <path to CAL-02.md> <output vectors.tsv>
 Columns: section, id, expression (fr-FR form), fr-FR text, en-US text,
 en-US expression (empty: the fr-FR form with `,` -> `.` outside quotes).
 
-Table shapes (spec v1.3):
+Table shapes (spec v1.4):
 - ID | Expression | fr-FR | en-US | en-US expression | Source  (3.1-3.8)
-- ID | Expression | fr-FR | en-US | Source                     (3.9, 3.10)
+- ID | Expression | fr-FR | en-US | Source                     (3.9, 3.10, 3.12)
+  In 3.12 an expression may carry a note after its closing backtick
+  (`(U+2212)`), and `? (err 0)` is the `?` cell.
   In 3.10 the en-US run swaps the separator inside quotes too (QA17).
 - ID | Expression | Result | Source  (3.10 range probes: PW in en-US, the
   others in fr-FR)
@@ -46,6 +48,9 @@ for line in open(src, encoding="utf-8"):
             fr, en, en_expr = result, "not run", ""
     else:
         raise AssertionError(line)
+    if section == "3.12":
+        expr = expr[: expr.rindex("`") + 1]
+        fr, en = (c.removesuffix(" (err 0)") for c in (fr, en))
     for e in (expr, en_expr):
         assert e == "" or (e.startswith("`") and e.endswith("`")), line
     expr, en_expr = expr[1:-1], en_expr[1:-1]
