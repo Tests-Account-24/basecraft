@@ -1,0 +1,304 @@
+group	id	locale	expression	text	error
+Evaluate	EV01	fr	Evaluate("1+1")	2	0
+Evaluate	EV01	en	Evaluate("1+1")	2	0
+Evaluate	EV02	fr	Evaluate("")		0
+Evaluate	EV02	en	Evaluate("")		0
+Evaluate	EV03	fr	Evaluate(" ")		0
+Evaluate	EV03	en	Evaluate(" ")		0
+Evaluate	EV04	fr	Evaluate("1,5+1")	2,5	0
+Evaluate	EV04	en	Evaluate("1.5+1")	2.5	0
+Evaluate	EV05	fr	Evaluate("Left(\"abc\";2)")	ab	0
+Evaluate	EV05	en	Evaluate("Left(\"abc\";2)")	ab	0
+Evaluate	EV06	fr	Evaluate("Gauche(\"abc\";2)")	?	1208
+Evaluate	EV06	en	Evaluate("Gauche(\"abc\";2)")	?	1208
+Evaluate	EV07	fr	Evaluate(12)	12	0
+Evaluate	EV07	en	Evaluate(12)	12	0
+Evaluate	EV08	fr	Evaluate("\"a\" & \"b\"")	ab	0
+Evaluate	EV08	en	Evaluate("\"a\" & \"b\"")	ab	0
+Evaluate	EV09	fr	Evaluate("1+")	?	1204
+Evaluate	EV09	en	Evaluate("1+")	?	1204
+Evaluate	EV10	fr	Evaluate("nope")	?	102
+Evaluate	EV10	en	Evaluate("nope")	?	102
+Evaluate	EV11	fr	Evaluate("Evaluate(\"2*3\")")	6	0
+Evaluate	EV11	en	Evaluate("Evaluate(\"2*3\")")	6	0
+Evaluate	EV12	fr	Let($ev = 7; Evaluate("$ev + 1"))	8	0
+Evaluate	EV12	en	Let($ev = 7; Evaluate("$ev + 1"))	8	0
+Evaluate	EV13	fr	Let(x = 7; Evaluate("x + 1"))	?	102
+Evaluate	EV13	en	Let(x = 7; Evaluate("x + 1"))	?	102
+Evaluate	EV14	fr	Evaluate("1+1"; [Get(CurrentDate)])	?	1204
+Evaluate	EV14	en	Evaluate("1+1"; [Get(CurrentDate)])	?	1204
+Evaluate	EV15	fr	Evaluate("1+1"; 5)	?	1204
+Evaluate	EV15	en	Evaluate("1+1"; 5)	?	1204
+Evaluate	EV16	fr	Evaluate("/* c */ 4")	4	0
+Evaluate	EV16	en	Evaluate("/* c */ 4")	4	0
+Evaluate	EV17	fr	Evaluate("¶1¶+¶2¶")	3	0
+Evaluate	EV17	en	Evaluate("¶1¶+¶2¶")	3	0
+Evaluate	EV18	fr	Evaluate("Let(a=2;a*a)")	4	0
+Evaluate	EV18	en	Evaluate("Let(a=2;a*a)")	4	0
+Evaluate	EV19	fr	Evaluate("1/0")	?	15
+Evaluate	EV19	en	Evaluate("1/0")	?	15
+Evaluate	EV20	fr	Evaluate("Date(2;1;2020)")	01/02/2020	0
+Evaluate	EV20	en	Evaluate("Date(2;1;2020)")	2/1/2020	0
+Evaluate	EV21	fr	GetAsText(Evaluate("Date(2;1;2020)"))	01/02/2020	0
+Evaluate	EV21	en	GetAsText(Evaluate("Date(2;1;2020)"))	2/1/2020	0
+Evaluate	EV22	fr	Evaluate("10000000000000000000000*10")	1,0E+23	0
+Evaluate	EV22	en	Evaluate("10000000000000000000000*10")	1.0E+23	0
+Evaluate	EV23	fr	Evaluate(Quote("x"))	x	0
+Evaluate	EV23	en	Evaluate(Quote("x"))	x	0
+Evaluate	EV24	fr	Evaluate("1;2")	?	1212
+Evaluate	EV24	en	Evaluate("1;2")	?	1212
+Evaluate	EV25	fr	Evaluate("If(1;\"y\";\"n\")")	y	0
+Evaluate	EV25	en	Evaluate("If(1;\"y\";\"n\")")	y	0
+Evaluate	EV26	fr	Evaluate("1,5" & "+1")	2,5	0
+Evaluate	EV26	en	Evaluate("1,5" & "+1")	?	1212
+IsValidExpression	IX01	fr	IsValidExpression("1+1")	1	0
+IsValidExpression	IX01	en	IsValidExpression("1+1")	1	0
+IsValidExpression	IX02	fr	IsValidExpression("1+")	0	0
+IsValidExpression	IX02	en	IsValidExpression("1+")	0	0
+IsValidExpression	IX03	fr	IsValidExpression("Abs(1")	0	0
+IsValidExpression	IX03	en	IsValidExpression("Abs(1")	0	0
+IsValidExpression	IX04	fr	IsValidExpression("nope")	0	0
+IsValidExpression	IX04	en	IsValidExpression("nope")	0	0
+IsValidExpression	IX05	fr	IsValidExpression("1/0")	1	0
+IsValidExpression	IX05	en	IsValidExpression("1/0")	1	0
+IsValidExpression	IX06	fr	IsValidExpression("")	1	0
+IsValidExpression	IX06	en	IsValidExpression("")	1	0
+IsValidExpression	IX07	fr	IsValidExpression("$$x")	1	0
+IsValidExpression	IX07	en	IsValidExpression("$$x")	1	0
+IsValidExpression	IX08	fr	IsValidExpression("Left(\"a\")")	0	0
+IsValidExpression	IX08	en	IsValidExpression("Left(\"a\")")	0	0
+IsValidExpression	IX09	fr	IsValidExpression("Left(\"a\";1;2)")	0	0
+IsValidExpression	IX09	en	IsValidExpression("Left(\"a\";1;2)")	0	0
+IsValidExpression	IX10	fr	IsValidExpression("Gauche(\"a\";1)")	0	0
+IsValidExpression	IX10	en	IsValidExpression("Gauche(\"a\";1)")	0	0
+IsValidExpression	IX11	fr	IsValidExpression("nope::x")	0	0
+IsValidExpression	IX11	en	IsValidExpression("nope::x")	0	0
+IsValidExpression	IX12	fr	IsValidExpression("cal15_test::nope")	0	0
+IsValidExpression	IX12	en	IsValidExpression("cal15_test::nope")	0	0
+IsValidExpression	IX13	fr	IsValidExpression(" ")	1	0
+IsValidExpression	IX13	en	IsValidExpression(" ")	1	0
+IsValidExpression	IX14	fr	IsValidExpression("1,5")	1	0
+IsValidExpression	IX14	en	IsValidExpression("1.5")	1	0
+IsValidExpression	IX15	fr	IsValidExpression("Let(a;1)")	0	0
+IsValidExpression	IX15	en	IsValidExpression("Let(a;1)")	0	0
+IsValidExpression	IX16	fr	IsValidExpression("Date(1;1;0)")	1	0
+IsValidExpression	IX16	en	IsValidExpression("Date(1;1;0)")	1	0
+IsValidExpression	IX17	fr	IsValidExpression(12)	1	0
+IsValidExpression	IX17	en	IsValidExpression(12)	1	0
+IsValidExpression	IX18	fr	IsValidExpression("Random(1)")	0	0
+IsValidExpression	IX18	en	IsValidExpression("Random(1)")	0	0
+IsValidExpression	IX19	fr	IsValidExpression("/* x */")	1	0
+IsValidExpression	IX19	en	IsValidExpression("/* x */")	1	0
+IsValidExpression	IX20	fr	IsValidExpression("1 2")	0	0
+IsValidExpression	IX20	en	IsValidExpression("1 2")	0	0
+GetAsBoolean	GB01	fr	GetAsBoolean("")	0	0
+GetAsBoolean	GB01	en	GetAsBoolean("")	0	0
+GetAsBoolean	GB02	fr	GetAsBoolean("0")	0	0
+GetAsBoolean	GB02	en	GetAsBoolean("0")	0	0
+GetAsBoolean	GB03	fr	GetAsBoolean("abc")	0	0
+GetAsBoolean	GB03	en	GetAsBoolean("abc")	0	0
+GetAsBoolean	GB04	fr	GetAsBoolean("1abc")	1	0
+GetAsBoolean	GB04	en	GetAsBoolean("1abc")	1	0
+GetAsBoolean	GB05	fr	GetAsBoolean(" ")	0	0
+GetAsBoolean	GB05	en	GetAsBoolean(" ")	0	0
+GetAsBoolean	GB06	fr	GetAsBoolean(Date(1;2;2020))	1	0
+GetAsBoolean	GB06	en	GetAsBoolean(Date(1;2;2020))	1	0
+GetAsBoolean	GB07	fr	GetAsBoolean(Time(0;0;0))	0	0
+GetAsBoolean	GB07	en	GetAsBoolean(Time(0;0;0))	0	0
+GetAsBoolean	GB08	fr	GetAsBoolean("0,0")	0	0
+GetAsBoolean	GB08	en	GetAsBoolean("0.0")	0	0
+GetAsBoolean	GB09	fr	GetAsBoolean("-1")	1	0
+GetAsBoolean	GB09	en	GetAsBoolean("-1")	1	0
+GetAsBoolean	GB10	fr	GetAsBoolean(0,0000001)	1	0
+GetAsBoolean	GB10	en	GetAsBoolean(0.0000001)	1	0
+GetAsBoolean	GB11	fr	GetAsBoolean("a0")	0	0
+GetAsBoolean	GB11	en	GetAsBoolean("a0")	0	0
+GetAsBoolean	GB12	fr	GetAsBoolean("0a1")	1	0
+GetAsBoolean	GB12	en	GetAsBoolean("0a1")	1	0
+GetAsBoolean	GB13	fr	GetAsBoolean(1/0)	1	15
+GetAsBoolean	GB13	en	GetAsBoolean(1/0)	1	15
+GetAsBoolean	GB14	fr	GetAsBoolean("?")	1	0
+GetAsBoolean	GB14	en	GetAsBoolean("?")	1	0
+GetAsBoolean	GB15	fr	GetAsBoolean(-0)	0	0
+GetAsBoolean	GB15	en	GetAsBoolean(-0)	0	0
+GetAsBoolean	GB16	fr	GetAsBoolean("e")	0	0
+GetAsBoolean	GB16	en	GetAsBoolean("e")	0	0
+GetAsBoolean	GB17	fr	GetAsBoolean("1e-500")	1	0
+GetAsBoolean	GB17	en	GetAsBoolean("1e-500")	1	0
+GetAsBoolean	GB18	fr	GetAsBoolean(¶ & "1")	1	0
+GetAsBoolean	GB18	en	GetAsBoolean(¶ & "1")	1	0
+IsEmpty	IE01	fr	IsEmpty("")	1	0
+IsEmpty	IE01	en	IsEmpty("")	1	0
+IsEmpty	IE02	fr	IsEmpty(" ")	0	0
+IsEmpty	IE02	en	IsEmpty(" ")	0	0
+IsEmpty	IE03	fr	IsEmpty(0)	0	0
+IsEmpty	IE03	en	IsEmpty(0)	0	0
+IsEmpty	IE04	fr	IsEmpty(¶)	0	0
+IsEmpty	IE04	en	IsEmpty(¶)	0	0
+IsEmpty	IE05	fr	IsEmpty(Date(1;2;2020))	0	0
+IsEmpty	IE05	en	IsEmpty(Date(1;2;2020))	0	0
+IsEmpty	IE06	fr	IsEmpty(GetAsNumber("abc"))	1	0
+IsEmpty	IE06	en	IsEmpty(GetAsNumber("abc"))	1	0
+IsEmpty	IE07	fr	IsEmpty($nothing)	1	0
+IsEmpty	IE07	en	IsEmpty($nothing)	1	0
+IsEmpty	IE08	fr	IsEmpty(Left("abc";0))	1	0
+IsEmpty	IE08	en	IsEmpty(Left("abc";0))	1	0
+IsEmpty	IE09	fr	IsEmpty(Date(1;1;0))	0	500
+IsEmpty	IE09	en	IsEmpty(Date(1;1;0))	0	500
+IsEmpty	IE10	fr	IsEmpty(Char(0))	1	0
+IsEmpty	IE10	en	IsEmpty(Char(0))	1	0
+IsEmpty	IE11	fr	IsEmpty(List(""; ""))	1	0
+IsEmpty	IE11	en	IsEmpty(List(""; ""))	1	0
+IsEmpty	IE12	fr	IsEmpty(Char(9))	0	0
+IsEmpty	IE12	en	IsEmpty(Char(9))	0	0
+IsEmpty	IE13	fr	IsEmpty(1/0)	0	15
+IsEmpty	IE13	en	IsEmpty(1/0)	0	15
+IsEmpty	IE14	fr	IsEmpty(Evaluate(""))	1	0
+IsEmpty	IE14	en	IsEmpty(Evaluate(""))	1	0
+IsValid	IV01	fr	IsValid("abc")	1	0
+IsValid	IV01	en	IsValid("abc")	1	0
+IsValid	IV02	fr	IsValid(Time(25;0;0))	1	0
+IsValid	IV02	en	IsValid(Time(25;0;0))	1	0
+IsValid	IV03	fr	IsValid(GetAsTime("x"))	0	0
+IsValid	IV03	en	IsValid(GetAsTime("x"))	0	0
+IsValid	IV04	fr	IsValid("")	1	0
+IsValid	IV04	en	IsValid("")	1	0
+IsValid	IV05	fr	IsValid(GetAsTimestamp("x"))	0	0
+IsValid	IV05	en	IsValid(GetAsTimestamp("x"))	0	0
+IsValid	IV06	fr	IsValid(Date(1;2;2020))	1	0
+IsValid	IV06	en	IsValid(Date(1;2;2020))	1	0
+IsValid	IV07	fr	IsValid(10^400)	1	0
+IsValid	IV07	en	IsValid(10^400)	1	0
+IsValid	IV08	fr	IsValid(GetAsNumber("1e5000"))	1	0
+IsValid	IV08	en	IsValid(GetAsNumber("1e5000"))	1	0
+IsValid	IV09	fr	IsValid(Evaluate("nope"))	0	0
+IsValid	IV09	en	IsValid(Evaluate("nope"))	0	0
+IsValid	IV10	fr	IsValid(Sqrt(-1))	0	0
+IsValid	IV10	en	IsValid(Sqrt(-1))	0	0
+While	WH01	fr	While([i = 0]; i < 0; [i = i + 1]; i)	0	0
+While	WH01	en	While([i = 0]; i < 0; [i = i + 1]; i)	0	0
+While	WH02	fr	While([i = 0; s = ""]; i < 3; [i = i + 1; s = s & i]; s)	123	0
+While	WH02	en	While([i = 0; s = ""]; i < 3; [i = i + 1; s = s & i]; s)	123	0
+While	WH03	fr	While(i = 0; i < 3; i = i + 1; i)	3	0
+While	WH03	en	While(i = 0; i < 3; i = i + 1; i)	3	0
+While	WH04	fr	While([i = 0]; i < 3; [i = i + 1]; i) & "|" & i	?	102
+While	WH04	en	While([i = 0]; i < 3; [i = i + 1]; i) & "|" & i	?	102
+While	WH05	fr	While([$w = 0]; $w < 3; [$w = $w + 1]; $w) & "|" & $w	3|3	0
+While	WH05	en	While([$w = 0]; $w < 3; [$w = $w + 1]; $w) & "|" & $w	3|3	0
+While	WH06	fr	While([i = 0; j = 10]; i < 3; [i = i + 1; j = j - i]; i & "," & j)	3,4	0
+While	WH06	en	While([i = 0; j = 10]; i < 3; [i = i + 1; j = j - i]; i & "," & j)	3,4	0
+While	WH07	fr	Let(i = 5; While([i = 0]; i < 2; [i = i + 1]; i) & "|" & i)	2|5	0
+While	WH07	en	Let(i = 5; While([i = 0]; i < 2; [i = i + 1]; i) & "|" & i)	2|5	0
+While	WH08	fr	While([i = 0]; i < 3; [i = i + 1; k = i * 2]; k)	6	0
+While	WH08	en	While([i = 0]; i < 3; [i = i + 1; k = i * 2]; k)	6	0
+While	WH09	fr	While([i = 0]; "1"; [i = i + 1]; i)	?	fail
+While	WH09	en	While([i = 0]; "1"; [i = i + 1]; i)	?	fail
+While	WH10	fr	While([i = 0]; i < 3 and i <> 2; [i = i + 1]; i)	2	0
+While	WH10	en	While([i = 0]; i < 3 and i <> 2; [i = i + 1]; i)	2	0
+While	WH11	fr	While([i = 0]; i < 3; []; i)	?	fail
+While	WH11	en	While([i = 0]; i < 3; []; i)	?	fail
+While	WH12	fr	While([]; 0; []; 7)	7	0
+While	WH12	en	While([]; 0; []; 7)	7	0
+While	WH13	fr	While([i = 0]; ""; [i = i + 1]; i)	0	0
+While	WH13	en	While([i = 0]; ""; [i = i + 1]; i)	0	0
+While	WH14	fr	While([i = 0]; i < 3; [i = i + 1]; )	?	1204
+While	WH14	en	While([i = 0]; i < 3; [i = i + 1]; )	?	1204
+While	WH15	fr	While([i = 1/0]; 0; [i = 1]; 5)	5	15
+While	WH15	en	While([i = 1/0]; 0; [i = 1]; 5)	5	15
+While	WH16	fr	While([i = 0]; i < 3; [i = i + 1; i = i + 1]; i)	4	0
+While	WH16	en	While([i = 0]; i < 3; [i = i + 1; i = i + 1]; i)	4	0
+SetRecursion	SR01	fr	SetRecursion(While([i = 0]; i < 60000; [i = i + 1]; i); 100000)	60000	0
+SetRecursion	SR01	en	SetRecursion(While([i = 0]; i < 60000; [i = i + 1]; i); 100000)	60000	0
+SetRecursion	SR02	fr	SetRecursion(While([i = 0]; i < 100; [i = i + 1]; i); 50)	?	fail
+SetRecursion	SR02	en	SetRecursion(While([i = 0]; i < 100; [i = i + 1]; i); 50)	?	fail
+SetRecursion	SR03	fr	SetRecursion(While([i = 0]; i < 50; [i = i + 1]; i); 50)	50	0
+SetRecursion	SR03	en	SetRecursion(While([i = 0]; i < 50; [i = i + 1]; i); 50)	50	0
+SetRecursion	SR04	fr	SetRecursion(While([i = 0]; i < 49; [i = i + 1]; i); 50)	49	0
+SetRecursion	SR04	en	SetRecursion(While([i = 0]; i < 49; [i = i + 1]; i); 50)	49	0
+SetRecursion	SR05	fr	SetRecursion(7; 10)	7	0
+SetRecursion	SR05	en	SetRecursion(7; 10)	7	0
+SetRecursion	SR06	fr	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 0)	?	fail
+SetRecursion	SR06	en	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 0)	?	fail
+SetRecursion	SR07	fr	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); -5)	?	fail
+SetRecursion	SR07	en	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); -5)	?	fail
+SetRecursion	SR08	fr	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); "")	?	fail
+SetRecursion	SR08	en	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); "")	?	fail
+SetRecursion	SR09	fr	SetRecursion(While([i = 0]; i < 200000; [i = i + 1]; i); 300000)	200000	0
+SetRecursion	SR09	en	SetRecursion(While([i = 0]; i < 200000; [i = i + 1]; i); 300000)	200000	0
+SetRecursion	SR10	fr	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 10)	10	0
+SetRecursion	SR10	en	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 10)	10	0
+SetRecursion	SR11	fr	SetRecursion(While([i = 0]; i < 9; [i = i + 1]; i); 10)	9	0
+SetRecursion	SR11	en	SetRecursion(While([i = 0]; i < 9; [i = i + 1]; i); 10)	9	0
+SetRecursion	SR12	fr	SetRecursion(Let([$n=0;$f="If($n<300;Let($n=$n+1;Evaluate($f));$n)"];Evaluate($f)); 100000)	?	fail
+SetRecursion	SR12	en	SetRecursion(Let([$n=0;$f="If($n<300;Let($n=$n+1;Evaluate($f));$n)"];Evaluate($f)); 100000)	?	fail
+SetRecursion	SR13	fr	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 10,9)	10	0
+SetRecursion	SR13	en	SetRecursion(While([i = 0]; i < 10; [i = i + 1]; i); 10.9)	10	0
+SetRecursion	SR14	fr	SetRecursion(While([i = 0]; i < 3; [i = i + 1]; While([j = 0]; j < 3; [j = j + 1]; j)); 3)	3	0
+SetRecursion	SR14	en	SetRecursion(While([i = 0]; i < 3; [i = i + 1]; While([j = 0]; j < 3; [j = j + 1]; j)); 3)	3	0
+Self	SF01	fr	Self	?	1225
+Self	SF01	en	Self	?	1225
+Self	SF02	fr	Self & "x"	?	1225
+Self	SF02	en	Self & "x"	?	1225
+Self	SF03	fr	IsEmpty(Self)	?	1225
+Self	SF03	en	IsEmpty(Self)	?	1225
+If, Case, Choose complements	CC01	fr	Case("0"; 1; 2)	2	0
+If, Case, Choose complements	CC01	en	Case("0"; 1; 2)	2	0
+If, Case, Choose complements	CC02	fr	Case("abc"; 1; 2)	2	0
+If, Case, Choose complements	CC02	en	Case("abc"; 1; 2)	2	0
+If, Case, Choose complements	CC03	fr	Case(""; 1)		0
+If, Case, Choose complements	CC03	en	Case(""; 1)		0
+If, Case, Choose complements	CC04	fr	Case(0; 1; 0; 2)		0
+If, Case, Choose complements	CC04	en	Case(0; 1; 0; 2)		0
+If, Case, Choose complements	CC05	fr	Choose("1"; "a"; "b")	b	0
+If, Case, Choose complements	CC05	en	Choose("1"; "a"; "b")	b	0
+If, Case, Choose complements	CC06	fr	Choose(-0,5; "a"; "b")	a	0
+If, Case, Choose complements	CC06	en	Choose(-0.5; "a"; "b")	a	0
+If, Case, Choose complements	CC07	fr	Choose(2; "a")		0
+If, Case, Choose complements	CC07	en	Choose(2; "a")		0
+If, Case, Choose complements	CC08	fr	If("1abc"; "t"; "f")	t	0
+If, Case, Choose complements	CC08	en	If("1abc"; "t"; "f")	t	0
+If, Case, Choose complements	CC09	fr	If(Date(1;1;1); "t"; "f")	t	0
+If, Case, Choose complements	CC09	en	If(Date(1;1;1); "t"; "f")	t	0
+If, Case, Choose complements	CC10	fr	If(" 0 "; "t"; "f")	f	0
+If, Case, Choose complements	CC10	en	If(" 0 "; "t"; "f")	f	0
+If, Case, Choose complements	CC11	fr	Choose(1/0; "a"; "b")	?	15
+If, Case, Choose complements	CC11	en	Choose(1/0; "a"; "b")	?	15
+If, Case, Choose complements	CC12	fr	Case(1; "a"; 1/0)	a	0
+If, Case, Choose complements	CC12	en	Case(1; "a"; 1/0)	a	0
+Lookup	LK01	s17	ExecuteSQL("SELECT id1,kx,cL,cL0,cLlo,cLhi,cN2,cGF,cSelf,cLs,cLx FROM cal03_test";",";"/")	1,100,1,1,1,1,,1,,5,20/2,50,none,,20,1,,,,5,20/3,500,none,,1,,,,,5,20	0
+Lookup	LK02	s17	Lookup(rel::v)	1	0
+Lookup	LK03	s17	Lookup(1)	<Table manquante>	fail
+Lookup	LK04	s17	LookupNext(rel::v; 3)	1	0
+Lookup	LK05	s17	Lookup(Rs::v)	5	0
+Lookup	LK06	s17	Lookup(cal03_test::a)	<Table non liée>	fail
+Lookup	LK07	s17	LookupNext(rel::v; "Lower")	1	0
+Lookup	LK08	s17	Lookup(Rl::v; 1/0)	1	15
+GetField	GF01	s17	GetField("cal03_test::a")	100	0
+GetField	GF02	s17	GetField("a")	100	0
+GetField	GF03	s17	GetField("nope")	<Rubrique manquante>	fail
+GetField	GF04	s17	GetField("cal03_test::r[2]")	5	0
+GetField	GF05	s17	GetField("rel::v")	1	0
+GetField	GF06	s17	GetField("")		0
+GetField	GF07	s17	GetField("Rl::v")	1	0
+GetField	GF08	s17	GetField(" a ")	100	0
+GetField	GF09	s17	GetField("CAL03_TEST::A")	100	0
+GetField	GF10	s17	Let($gx = "id1"; GetField($gx))	1	0
+GetField	GF11	s17	GetField("Get(RecordID)")	<Rubrique manquante>	fail
+GetField	GF12	s17	GetField("cal03_test::r")	4	0
+GetField	GF13	s17	GetField("$gx")	<Rubrique manquante>	fail
+GetField	GF14	s17	GetField("nope::a")	<Rubrique manquante>	fail
+GetField	GF15	s17	GetField("Bx::id2")	1	0
+GetNthRecord	NR01	s17	GetNthRecord(cal03_test::id1; 2)	2	0
+GetNthRecord	NR02	s17	GetNthRecord(cal03_test::id1; 4)	?	14
+GetNthRecord	NR03	s17	GetNthRecord(cal03_test::id1; 0)	?	14
+GetNthRecord	NR04	s17	GetNthRecord(rel::v; 1)	1	0
+GetNthRecord	NR05	s17	GetNthRecord(Bx::id2; 2)	2	0
+GetNthRecord	NR06	s17	GetNthRecord(Bx::id2; 3)	?	14
+GetNthRecord	NR07	s17	GetNthRecord(cal03_test::id1; -1)	?	14
+GetNthRecord	NR08	s17	GetNthRecord(cal03_test::id1; 1,9)	1	0
+GetNthRecord	NR09	s17	GetNthRecord(Rs::id2; 1)	2	0
+GetNthRecord	NR10	s17	GetNthRecord(cal03_test::r; 2)		0
+GetNthRecord	NR11	s17	GetNthRecord(cal03_test::id1; "2")	2	0
+GetNthRecord	NR12	s17	GetNthRecord(Cx::id1; 2)	3	0
+GetNthRecord	NR13	s17	GetNthRecord(1; 2)	?	1214
+GetNthRecord	NR14	s17	GetNthRecord(Rd::id2; 2)	2	0

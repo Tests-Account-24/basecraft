@@ -48,6 +48,12 @@ pub enum Value {
 /// The code of a failure that makes the whole expression `?` (CAL-04 §2.4):
 /// `EvaluationError` and `IsValid` cannot catch it.
 pub const UNCATCHABLE: u32 = u32::MAX;
+/// A whole-expression failure shown as `<Rubrique manquante>`: `GetField`
+/// with an unknown name (CAL-17 §2.7). Not a FileMaker code.
+pub const MISSING_FIELD: u32 = u32::MAX - 1;
+/// The entry refusal « Table non liée » (`Lookup` of an occurrence that is
+/// not related, CAL-17 §2.9). Not a FileMaker code: 🔸 unobserved.
+pub const UNRELATED_TABLE: u32 = u32::MAX - 2;
 
 impl Value {
     pub fn empty() -> Self {
@@ -85,6 +91,44 @@ pub trait Context {
     /// 64 uniform random bits, for `Random` (CAL-12 §2.7).
     fn random(&mut self) -> u64 {
         system_random()
+    }
+    /// A field at repetition `rep` (from 1), in the current record or, for
+    /// a related occurrence, the first related record (empty if none).
+    fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<Value, u32> {
+        let v = self.field(table, name)?;
+        Ok(if rep == 1 { v } else { Value::empty() })
+    }
+    /// Whether `table` is an occurrence related to the context one (not the
+    /// context occurrence itself).
+    fn is_related(&self, _table: &str) -> bool {
+        false
+    }
+    /// The size of a field's record set: the found set for the context
+    /// occurrence (`None` or its own name), the related set otherwise
+    /// (SCH-04 §2.4). `Err(106)` for an unknown occurrence.
+    fn record_count(&self, _table: Option<&str>) -> Result<usize, u32> {
+        Ok(1)
+    }
+    /// A field in record `n` (from 1) of that set, at repetition `rep`.
+    fn record_field(
+        &self,
+        table: Option<&str>,
+        name: &str,
+        n: usize,
+        rep: i64,
+    ) -> Result<Value, u32> {
+        if n == 1 {
+            self.field_rep(table, name, rep)
+        } else {
+            Ok(Value::empty())
+        }
+    }
+    /// `LookupNext` with no related record (CAL-17 §2.9): `name` in the
+    /// first record, in creation order, of the related table's records
+    /// whose match key is the nearest below (`higher` false) or above the
+    /// current value; empty when there is none.
+    fn lookup_next(&self, _table: &str, _name: &str, _higher: bool) -> Result<Value, u32> {
+        Ok(Value::empty())
     }
 }
 
@@ -163,6 +207,18 @@ impl Context for MemoryContext {
     fn current_year(&self) -> i32 {
         self.current_year
     }
+    /// One record per table; every other table counts as related.
+    fn is_related(&self, table: &str) -> bool {
+        !same(table, &self.table) && self.fields.iter().any(|(t, ..)| same(t, table))
+    }
+    fn record_count(&self, table: Option<&str>) -> Result<usize, u32> {
+        let t = table.unwrap_or(&self.table);
+        if same(t, &self.table) || self.fields.iter().any(|(ft, ..)| same(ft, t)) {
+            Ok(1)
+        } else {
+            Err(106)
+        }
+    }
     fn random(&mut self) -> u64 {
         match &mut self.seed {
             Some(s) => splitmix(s),
@@ -200,6 +256,7 @@ impl SyntaxError {
             1212 => "Entrez ici un opérateur (+, -, *, …).",
             1215 => "Ce paramètre est incorrect pour la fonction OBTENIR.",
             1218 => "Impossible d'évaluer ce nombre.",
+            UNRELATED_TABLE => "Table non liée",
             _ => return None,
         })
     }
@@ -246,6 +303,7 @@ pub fn evaluate(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) 
 
 pub const FIELD_MISSING: &str = "<Rubrique manquante>";
 pub const TABLE_MISSING: &str = "<Table manquante>";
+pub const TABLE_UNRELATED: &str = "<Table non liée>";
 
 /// What the Data Viewer shows for a watch expression (§2.6), French
 /// application:
@@ -259,12 +317,14 @@ pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Contex
     let expr = match parse(src, loc, &*ctx) {
         Ok(e) => e,
         Err(e) if e.entry_code() == 106 => return TABLE_MISSING.into(),
+        Err(e) if e.code == UNRELATED_TABLE => return TABLE_UNRELATED.into(),
         Err(_) => return String::new(),
     };
     let out = eval(&expr, loc, ctx);
     match out.error {
         102 => FIELD_MISSING.into(),
         106 => TABLE_MISSING.into(),
+        MISSING_FIELD => FIELD_MISSING.into(),
         _ => out.text(loc),
     }
 }
