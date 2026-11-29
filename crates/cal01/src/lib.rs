@@ -1,0 +1,212 @@
+//! CAL-01: formula syntax, parsing and a core evaluator.
+//!
+//! Clean-room implementation of specification CAL-01 v1.0.
+//!
+//! Two kinds of failure (§2.5):
+//! - [`SyntaxError`]: found by [`parse`], with its code and the highlighted
+//!   span. At entry the code is [`SyntaxError::entry_code`] and the alert
+//!   text [`SyntaxError::message`]; through `Evaluate` it is
+//!   [`SyntaxError::code`].
+//! - evaluation errors: the `Err(code)` of [`Outcome::result`] and the
+//!   code of [`Outcome::error`] (`EvaluationError`), such as 15 for `1/0`.
+
+mod eval;
+mod lex;
+mod parse;
+
+pub use fmlocale::LocaleElements;
+pub use lex::Cmp;
+pub use parse::{BinOp, Expr, Target, UnOp, parse};
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// A calculation value. Numbers and text are cal02's, dates, times and
+/// timestamps cal15's (`Temporal` only holds those three variants).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Text(String),
+    /// `None` is the empty result of a numeric operation.
+    Number(Option<cal02::Number>),
+    Temporal(cal15::Value),
+}
+
+impl Value {
+    pub fn empty() -> Self {
+        Value::Text(String::new())
+    }
+    pub fn number(n: cal02::Number) -> Self {
+        Value::Number(Some(n))
+    }
+    pub fn boolean(b: bool) -> Self {
+        Value::number(cal02::Number::from_i64(i64::from(b)))
+    }
+    /// `GetAsText`, in the file's locale.
+    pub fn to_text(&self, loc: &'static LocaleElements) -> String {
+        match self {
+            Value::Temporal(v) => v.to_text(loc),
+            v => v.to_c02().to_text(&eval::c02_locale(loc)),
+        }
+    }
+}
+
+/// Fields, variables and `Get` values. Names arrive as written; matching
+/// them case-insensitively (§2.1) is the implementation's job.
+pub trait Context {
+    /// A field value; `Err(102)` for an unknown field, `Err(106)` for an
+    /// unknown table occurrence. Also called while parsing, to resolve names.
+    fn field(&self, table: Option<&str>, name: &str) -> Result<Value, u32>;
+    /// A `$` / `$$` variable (name with its `$`); empty when undefined.
+    fn variable(&self, name: &str, rep: i64) -> Value;
+    fn set_variable(&mut self, name: &str, rep: i64, value: Value);
+    /// `Get(parameter)`, by canonical parameter name.
+    fn get(&self, param: &str) -> Value;
+    /// For cal15's two-digit years.
+    fn current_year(&self) -> i32;
+}
+
+/// A simple in-memory [`Context`].
+#[derive(Clone, Debug, Default)]
+pub struct MemoryContext {
+    /// The current table occurrence, for unqualified field names.
+    pub table: String,
+    /// `(table, field, value)`.
+    pub fields: Vec<(String, String, Value)>,
+    /// `(parameter, value)` for `Get`.
+    pub gets: Vec<(String, Value)>,
+    pub vars: HashMap<(String, i64), Value>,
+    pub current_year: i32,
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+impl Context for MemoryContext {
+    fn field(&self, table: Option<&str>, name: &str) -> Result<Value, u32> {
+        let t = table.unwrap_or(&self.table);
+        if table.is_some() && !self.fields.iter().any(|(ft, ..)| same(ft, t)) {
+            return Err(106);
+        }
+        self.fields
+            .iter()
+            .find(|(ft, f, _)| same(ft, t) && same(f, name))
+            .map(|(.., v)| v.clone())
+            .ok_or(102)
+    }
+    fn variable(&self, name: &str, rep: i64) -> Value {
+        self.vars
+            .get(&(name.to_lowercase(), rep))
+            .cloned()
+            .unwrap_or_else(Value::empty)
+    }
+    fn set_variable(&mut self, name: &str, rep: i64, value: Value) {
+        self.vars.insert((name.to_lowercase(), rep), value);
+    }
+    fn get(&self, param: &str) -> Value {
+        self.gets
+            .iter()
+            .find(|(p, _)| same(p, param))
+            .map_or_else(Value::empty, |(_, v)| v.clone())
+    }
+    fn current_year(&self) -> i32 {
+        self.current_year
+    }
+}
+
+/// A formula refused by the parser (§2.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// The code `Evaluate` reports (`EvaluationError`).
+    pub code: u32,
+    /// Byte range of the highlighted part; empty at the end of the formula.
+    pub span: Range<usize>,
+}
+
+impl SyntaxError {
+    /// The code at entry: an unknown name is reported as a missing table.
+    pub fn entry_code(&self) -> u32 {
+        if self.code == 102 { 106 } else { self.code }
+    }
+    /// The alert text at entry (French application, §3.3).
+    pub fn message(&self) -> Option<&'static str> {
+        Some(match self.entry_code() {
+            106 => "La table indiquée est introuvable.",
+            1201 => "Il manque des paramètres dans cette fonction.",
+            1202 => "Il y a trop de paramètres dans cette fonction.",
+            1203 => "Fin de calcul non conforme.",
+            1204 => "Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.",
+            1205 => "La fin de ce commentaire est incorrecte.",
+            1206 => "Cette constante de texte ne se termine pas par un guillemet.",
+            1207 => "Il y a plus de “)” que de “(” ou plus de “(” que de “)”.",
+            1208 => "Cette fonction n'existe pas.",
+            1212 => "Entrez ici un opérateur (+, -, *, …).",
+            1215 => "Ce paramètre est incorrect pour la fonction OBTENIR.",
+            1218 => "Impossible d'évaluer ce nombre.",
+            _ => return None,
+        })
+    }
+}
+
+/// The result of an evaluation: the value (`Err(code)` shows `?`) and what
+/// `EvaluationError` returns, which also covers errors recorded by `Let`
+/// definitions (`Let(a=1/0;1)` is 1 with error 15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub result: Result<Value, u32>,
+    pub error: u32,
+}
+
+impl Outcome {
+    /// `GetAsText` of the result; `?` for an error.
+    pub fn text(&self, loc: &'static LocaleElements) -> String {
+        self.result
+            .as_ref()
+            .map_or_else(|_| "?".into(), |v| v.to_text(loc))
+    }
+}
+
+/// Evaluates a parsed formula.
+pub fn eval(expr: &Expr, loc: &'static LocaleElements, ctx: &mut dyn Context) -> Outcome {
+    let mut ev = eval::Eval::new(ctx, loc);
+    let result = ev.eval(expr);
+    let error = result.as_ref().err().copied().or(ev.recorded).unwrap_or(0);
+    Outcome { result, error }
+}
+
+/// `Evaluate(src)` with its `EvaluationError`: a syntax error gives `?`
+/// with its code.
+pub fn evaluate(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) -> Outcome {
+    match parse(src, loc, &*ctx) {
+        Ok(e) => eval(&e, loc, ctx),
+        Err(e) => Outcome {
+            result: Err(e.code),
+            error: e.code,
+        },
+    }
+}
+
+pub const FIELD_MISSING: &str = "<Rubrique manquante>";
+pub const TABLE_MISSING: &str = "<Table manquante>";
+
+/// What the Data Viewer shows for a watch expression (§2.6), French
+/// application:
+/// - an unknown name in the expression itself: `<Table manquante>`;
+/// - any other refused formula: blank (§2.5);
+/// - a result with error 102 (or 106): `<Rubrique manquante>`
+///   (`<Table manquante>`) for the whole expression;
+/// - another error: `?` in place of the failing operand of `&`, or of the
+///   whole expression.
+pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) -> String {
+    let expr = match parse(src, loc, &*ctx) {
+        Ok(e) => e,
+        Err(e) if e.entry_code() == 106 => return TABLE_MISSING.into(),
+        Err(_) => return String::new(),
+    };
+    // ponytail: re-evaluates the operands of a failing `&`; fine for a
+    // display model, side effects ($ variables) run twice.
+    match eval::Eval::new(ctx, loc).render(&expr) {
+        Ok(s) => s,
+        Err(m) => m.into(),
+    }
+}

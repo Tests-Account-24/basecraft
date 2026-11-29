@@ -740,6 +740,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cal01"
+version = "0.1.0"
+dependencies = [
+ "cal02",
+ "cal15",
+ "fmlocale",
+]
+
+[[package]]
 name = "cal02"
 version = "0.1.0"
 

@@ -1,0 +1,473 @@
+section	id	file	expression	expected	selected
+3.1	SX01	fr	Length("a\"b")	3	
+3.1	SX01	en	Length("a\"b")	3	
+3.1	SX02	fr	Code(Middle("a\"b";2;1))	34	
+3.1	SX02	en	Code(Middle("a\"b";2;1))	34	
+3.1	SX03	fr	Length("a\\b")	3	
+3.1	SX03	en	Length("a\\b")	3	
+3.1	SX04	fr	Code(Middle("a\\b";2;1))	92	
+3.1	SX04	en	Code(Middle("a\\b";2;1))	92	
+3.1	SX05	fr	Code(Middle("a\¶b";2;1))	182	
+3.1	SX05	en	Code(Middle("a\¶b";2;1))	182	
+3.1	SX06	fr	Code(Middle("a¶b";2;1))	13	
+3.1	SX06	en	Code(Middle("a¶b";2;1))	13	
+3.1	SX07	fr	Length("a\tb")	4	
+3.1	SX07	en	Length("a\tb")	4	
+3.1	SX08	fr	Code(Middle("a\tb";2;1))	92	
+3.1	SX08	en	Code(Middle("a\tb";2;1))	92	
+3.1	SX09	fr	Length("a\nb")	4	
+3.1	SX09	en	Length("a\nb")	4	
+3.1	SX10	fr	Code(Middle("a\nb";2;1))	92	
+3.1	SX10	en	Code(Middle("a\nb";2;1))	92	
+3.1	SX11	fr	Length("")	0	
+3.1	SX11	en	Length("")	0	
+3.1	SX12	fr	Code("a" & ¶ & "b")	980001300097	
+3.1	SX12	en	Code("a" & ¶ & "b")	980001300097	
+3.1	SX13	fr	Length("a" & ¶ & "b")	3	
+3.1	SX13	en	Length("a" & ¶ & "b")	3	
+3.1	SX14	fr	"a""b"	a"b	
+3.1	SX14	en	"a""b"	a"b	
+3.1	SX15	fr	Length("a\b")	3	
+3.1	SX15	en	Length("a\b")	3	
+3.1	SX16	fr	"a\b"	a\b	
+3.1	SX16	en	"a\b"	a\b	
+3.1	SX17	fr	"abc	error 1206	
+3.1	SX17	en	"abc	error 1206	
+3.1	SX18	fr	Code(Middle("a\rb";2;1))	92	
+3.1	SX18	en	Code(Middle("a\rb";2;1))	92	
+3.1	SX19	fr	"a\	error 1206	
+3.1	SX19	en	"a\	error 1206	
+3.1	SX20	fr	Length("\")	error 1206	
+3.1	SX20	en	Length("\")	error 1206	
+3.1	CM01	fr	1 + /* c */ 2	3	
+3.1	CM01	en	1 + /* c */ 2	3	
+3.1	CM02	fr	1 + 2 // c	3	
+3.1	CM02	en	1 + 2 // c	3	
+3.1	CM03	fr	1 + /* a /* b */ 2	error 1205	
+3.1	CM03	en	1 + /* a /* b */ 2	error 1205	
+3.1	CM04	fr	1 + /* a /* b */ */ 2	3	
+3.1	CM04	en	1 + /* a /* b */ */ 2	3	
+3.1	CM05	fr	1 + /* unterminated	error 1205	
+3.1	CM05	en	1 + /* unterminated	error 1205	
+3.1	CM06	fr	"a//b"	a//b	
+3.1	CM06	en	"a//b"	a//b	
+3.1	CM07	fr	"a/*b*/c"	a/*b*/c	
+3.1	CM07	en	"a/*b*/c"	a/*b*/c	
+3.1	CM08	fr	1 // c ¶ + 2	1	
+3.1	CM08	en	1 // c ¶ + 2	1	
+3.1	CM09	fr	/* only */	(empty)	
+3.1	CM09	en	/* only */	(empty)	
+3.1	CM10	fr	// only	(empty)	
+3.1	CM10	en	// only	(empty)	
+3.1	CM11	fr	1 +/**/2	3	
+3.1	CM11	en	1 +/**/2	3	
+3.1	CM12	fr	1 + 2 /* c */	3	
+3.1	CM12	en	1 + 2 /* c */	3	
+3.1	FD01	fr	cD	31.12.2019	
+3.1	FD01	en	cD	error 102	
+3.1	FD02	fr	cal15_test::cD	31.12.2019	
+3.1	FD02	en	cal15_test::cD	error 106	
+3.1	FD03	fr	nope	error 102	
+3.1	FD03	en	nope	error 102	
+3.1	FD04	fr	cal15_test::nope	error 102	
+3.1	FD04	en	cal15_test::nope	error 106	
+3.1	FD05	fr	nope::cD	error 106	
+3.1	FD05	en	nope::cD	error 106	
+3.1	FD06	fr	Clé primaire	AA266BF6-9253-444F-90E0-43C8DEA465CE	
+3.1	FD06	en	Clé primaire	C1E09707-572D-A74F-BB63-8F2FEAD71C02	
+3.1	FD07	fr	cal15_test::Clé primaire	AA266BF6-9253-444F-90E0-43C8DEA465CE	
+3.1	FD07	en	cal15_test::Clé primaire	error 106	
+3.1	FD08	fr	CD	31.12.2019	
+3.1	FD08	en	CD	error 102	
+3.1	FD09	fr	cal15_test :: cD	error 102	
+3.1	FD09	en	cal15_test :: cD	error 102	
+3.1	FD10	fr	${cD}	31.12.2019	
+3.1	FD10	en	${cD}	error 102	
+3.1	FD11	fr	cal15_test::${Clé primaire}	AA266BF6-9253-444F-90E0-43C8DEA465CE	
+3.1	FD11	en	cal15_test::${Clé primaire}	error 106	
+3.1	FD12	fr	Get(FoundCount)	1	
+3.1	FD12	en	Get(FoundCount)	1	
+3.1	VR01	fr	Let([$a=1];$a)	1	
+3.1	VR01	en	Let([$a=1];$a)	1	
+3.1	VR02	fr	Let($a=1;$a) + $a	2	
+3.1	VR02	en	Let($a=1;$a) + $a	2	
+3.1	VR03	fr	$undefined	(empty)	
+3.1	VR03	en	$undefined	(empty)	
+3.1	VR04	fr	Let($$g=5;$$g)	5	
+3.1	VR04	en	Let($$g=5;$$g)	5	
+3.1	VR05	fr	Let(~x=3;~x)	3	
+3.1	VR05	en	Let(~x=3;~x)	3	
+3.1	VR06	fr	Let(a=1;a)	1	
+3.1	VR06	en	Let(a=1;a)	1	
+3.1	VR07	fr	Let([a=1;b=a+1];b)	2	
+3.1	VR07	en	Let([a=1;b=a+1];b)	2	
+3.1	VR08	fr	Let(a=1;Let(a=2;a))	2	
+3.1	VR08	en	Let(a=1;Let(a=2;a))	2	
+3.1	VR09	fr	Let([a=1;a=2];a)	2	
+3.1	VR09	en	Let([a=1;a=2];a)	2	
+3.1	VR10	fr	Let(cD=7;cD)	7	
+3.1	VR10	en	Let(cD=7;cD)	7	
+3.1	VR11	fr	Let([a=1;];a)	error 1211	
+3.1	VR11	en	Let([a=1;];a)	error 1211	
+3.1	VR12	fr	Let(1=1;1)	error 1204	
+3.1	VR12	en	Let(1=1;1)	error 1204	
+3.1	VR13	fr	Let(a;a)	error 1204	
+3.1	VR13	en	Let(a;a)	error 1204	
+3.1	VR14	fr	Let([a=1];[a])	error 1204	
+3.1	VR14	en	Let([a=1];[a])	error 1204	
+3.1	VR15	fr	Let(A=1;a)	1	
+3.1	VR15	en	Let(A=1;a)	1	
+3.1	VR16	fr	Let(é=1;é)	1	
+3.1	VR16	en	Let(é=1;é)	1	
+3.1	VR17	fr	Let(a b=1;1)	1	
+3.1	VR17	en	Let(a b=1;1)	1	
+3.1	VR18	fr	Let(and=1;and)	1	
+3.1	VR18	en	Let(and=1;and)	1	
+3.1	VR19	fr	Let(a1=1;a1)	1	
+3.1	VR19	en	Let(a1=1;a1)	1	
+3.1	VR20	fr	Let(1a=1;1)	error 1204	
+3.1	VR20	en	Let(1a=1;1)	error 1204	
+3.1	VR21	fr	Let(_a=1;_a)	1	
+3.1	VR21	en	Let(_a=1;_a)	1	
+3.1	VR22	fr	Let($a[2]=5;$a[2])	5	
+3.1	VR22	en	Let($a[2]=5;$a[2])	5	
+3.1	VR23	fr	Let([$x=1;$x=$x+1];$x)	2	
+3.1	VR23	en	Let([$x=1;$x=$x+1];$x)	2	
+3.1	VR24	fr	Let(a=1;b)	error 102	
+3.1	VR24	en	Let(a=1;b)	error 102	
+3.1	FN01	fr	date(1;1;2000)	01/01/2000	
+3.1	FN01	en	date(1;1;2000)	1/1/2000	
+3.1	FN02	fr	DATE(1;1;2000)	01/01/2000	
+3.1	FN02	en	DATE(1;1;2000)	1/1/2000	
+3.1	FN03	fr	Date (1;1;2000)	01/01/2000	
+3.1	FN03	en	Date (1;1;2000)	1/1/2000	
+3.1	FN04	fr	Date(¶1;1;2000)	error 1212	
+3.1	FN04	en	Date(¶1;1;2000)	error 1212	
+3.1	FN05	fr	Year(Date(1;1;2000))	2000	
+3.1	FN05	en	Year(Date(1;1;2000))	2000	
+3.1	FN06	fr	Annee(Date(1;1;2000))	2000	
+3.1	FN06	en	Annee(Date(1;1;2000))	2000	
+3.1	FN07	fr	Foo(1)	error 1208	
+3.1	FN07	en	Foo(1)	error 1208	
+3.1	FN08	fr	Abs()	error 1204	
+3.1	FN08	en	Abs()	error 1204	
+3.1	FN09	fr	Abs(1;)	error 1202	
+3.1	FN09	en	Abs(1;)	error 1202	
+3.1	FN10	fr	Abs(;1)	error 1204	
+3.1	FN10	en	Abs(;1)	error 1204	
+3.1	FN11	fr	Date(1;1)	error 1201	
+3.1	FN11	en	Date(1;1)	error 1201	
+3.1	FN12	fr	Abs(1;2)	error 1202	
+3.1	FN12	en	Abs(1;2)	error 1202	
+3.1	FN13	fr	Abs	error 102	
+3.1	FN13	en	Abs	error 102	
+3.1	FN14	fr	Pi()	error 1212	
+3.1	FN14	en	Pi()	error 1212	
+3.1	FN15	fr	Pi	3,1415926535897932	
+3.1	FN15	en	Pi	3.1415926535897932	
+3.1	FN16	fr	Abs ( -3 )	3	
+3.1	FN16	en	Abs ( -3 )	3	
+3.1	FN17	fr	Upper("a")	A	
+3.1	FN17	en	Upper("a")	A	
+3.1	FN18	fr	upper("a")	A	
+3.1	FN18	en	upper("a")	A	
+3.1	FN19	fr	Get ( FoundCount )	1	
+3.1	FN19	en	Get ( FoundCount )	1	
+3.1	FN20	fr	Get(foundcount)	1	
+3.1	FN20	en	Get(foundcount)	1	
+3.1	FN21	fr	Get(Nope)	error 1215	
+3.1	FN21	en	Get(Nope)	error 1215	
+3.1	FN22	fr	Abs(-3) Abs(-2)	error 1212	
+3.1	FN22	en	Abs(-3) Abs(-2)	error 1212	
+3.2	OP01	fr	-2^2	4	
+3.2	OP01	en	-2^2	4	
+3.2	OP02	fr	2^3^2	64	
+3.2	OP02	en	2^3^2	64	
+3.2	OP03	fr	-2*3	-6	
+3.2	OP03	en	-2*3	-6	
+3.2	OP04	fr	2+3*4	14	
+3.2	OP04	en	2+3*4	14	
+3.2	OP05	fr	2*3^2	18	
+3.2	OP05	en	2*3^2	18	
+3.2	OP06	fr	10-3-2	5	
+3.2	OP06	en	10-3-2	5	
+3.2	OP07	fr	12/3/2	2	
+3.2	OP07	en	12/3/2	2	
+3.2	OP08	fr	"a" & 1+2	a3	
+3.2	OP08	en	"a" & 1+2	a3	
+3.2	OP09	fr	1+2 & 3	33	
+3.2	OP09	en	1+2 & 3	33	
+3.2	OP10	fr	1 < 2 = 1	1	
+3.2	OP10	en	1 < 2 = 1	1	
+3.2	OP11	fr	3 > 2 > 1	0	
+3.2	OP11	en	3 > 2 > 1	0	
+3.2	OP12	fr	1 = 1 = 1	1	
+3.2	OP12	en	1 = 1 = 1	1	
+3.2	OP13	fr	not 0 and 0	0	
+3.2	OP13	en	not 0 and 0	0	
+3.2	OP14	fr	1 or 0 and 0	1	
+3.2	OP14	en	1 or 0 and 0	1	
+3.2	OP15	fr	1 xor 1 or 1	1	
+3.2	OP15	en	1 xor 1 or 1	1	
+3.2	OP16	fr	1 and 1 xor 1	0	
+3.2	OP16	en	1 and 1 xor 1	0	
+3.2	OP17	fr	1 < 2 and 2 < 3	1	
+3.2	OP17	en	1 < 2 and 2 < 3	1	
+3.2	OP18	fr	"a" & "b" = "ab"	1	
+3.2	OP18	en	"a" & "b" = "ab"	1	
+3.2	OP19	fr	--5	5	
+3.2	OP19	en	--5	5	
+3.2	OP20	fr	- -5	5	
+3.2	OP20	en	- -5	5	
+3.2	OP21	fr	not not 1	1	
+3.2	OP21	en	not not 1	1	
+3.2	OP22	fr	5 * -2	-10	
+3.2	OP22	en	5 * -2	-10	
+3.2	OP23	fr	2^-1	,5	
+3.2	OP23	en	2^-1	.5	
+3.2	OP24	fr	1 ≠ 2	1	
+3.2	OP24	en	1 ≠ 2	1	
+3.2	OP25	fr	1 <> 2	1	
+3.2	OP25	en	1 <> 2	1	
+3.2	OP26	fr	1 ≤ 2	1	
+3.2	OP26	en	1 ≤ 2	1	
+3.2	OP27	fr	1 <= 2	1	
+3.2	OP27	en	1 <= 2	1	
+3.2	OP28	fr	2 ≥ 1	1	
+3.2	OP28	en	2 ≥ 1	1	
+3.2	OP29	fr	2 >= 1	1	
+3.2	OP29	en	2 >= 1	1	
+3.2	OP30	fr	1 == 1	error 1204	
+3.2	OP30	en	1 == 1	error 1204	
+3.2	OP31	fr	1 != 2	error 102	
+3.2	OP31	en	1 != 2	error 102	
+3.2	OP32	fr	+5	5	
+3.2	OP32	en	+5	5	
+3.2	OP33	fr	1 + +5	6	
+3.2	OP33	en	1 + +5	6	
+3.2	OP34	fr	2 * 3 & 4	64	
+3.2	OP34	en	2 * 3 & 4	64	
+3.2	OP35	fr	"1" + "2" & "3"	33	
+3.2	OP35	en	"1" + "2" & "3"	33	
+3.2	OP36	fr	1 & 2 + 3	15	
+3.2	OP36	en	1 & 2 + 3	15	
+3.2	OP37	fr	(1 + 2) * 3	9	
+3.2	OP37	en	(1 + 2) * 3	9	
+3.2	OP38	fr	2^(1+1)	4	
+3.2	OP38	en	2^(1+1)	4	
+3.2	OP39	fr	-(2^2)	-4	
+3.2	OP39	en	-(2^2)	-4	
+3.2	OP40	fr	1 < 2 < 3	1	
+3.2	OP40	en	1 < 2 < 3	1	
+3.2	OP41	fr	0 and 1 or 1	1	
+3.2	OP41	en	0 and 1 or 1	1	
+3.2	OP42	fr	1 or 1 and 0	1	
+3.2	OP42	en	1 or 1 and 0	1	
+3.2	OP43	fr	not 1 = 0	1	
+3.2	OP43	en	not 1 = 0	1	
+3.2	OP44	fr	not (1 = 0)	1	
+3.2	OP44	en	not (1 = 0)	1	
+3.2	OP45	fr	1 + 2 = 3 and 4 > 5 or 1	1	
+3.2	OP45	en	1 + 2 = 3 and 4 > 5 or 1	1	
+3.2	OP46	fr	1 = 1 xor 0	1	
+3.2	OP46	en	1 = 1 xor 0	1	
+3.2	OP47	fr	AND	error 1204	
+3.2	OP47	en	AND	error 1204	
+3.2	OP48	fr	1 AND 1	1	
+3.2	OP48	en	1 AND 1	1	
+3.2	OP49	fr	1 And 0	0	
+3.2	OP49	en	1 And 0	0	
+3.2	OP50	fr	1 XOR 0	1	
+3.2	OP50	en	1 XOR 0	1	
+3.2	OP51	fr	NOT 0	1	
+3.2	OP51	en	NOT 0	1	
+3.2	OP52	fr	1 * 2 ^ 3 ^ 2	64	
+3.2	OP52	en	1 * 2 ^ 3 ^ 2	64	
+3.2	OP53	fr	2 ^ - 2	,25	
+3.2	OP53	en	2 ^ - 2	.25	
+3.2	OP54	fr	- 2 ^ - 2	,25	
+3.2	OP54	en	- 2 ^ - 2	.25	
+3.2	OP55	fr	"x" & - 1	x-1	
+3.2	OP55	en	"x" & - 1	x-1	
+3.2	OP56	fr	1 + "x" & "y"	1y	
+3.2	OP56	en	1 + "x" & "y"	1y	
+3.2	OP57	fr	-"a"	0	
+3.2	OP57	en	-"a"	0	
+3.2	OP58	fr	2 ^ 0,5 ^ 2	2	
+3.2	OP58	en	2 ^ 0.5 ^ 2	2	
+3.2	OP59	fr	1 - - 1	2	
+3.2	OP59	en	1 - - 1	2	
+3.2	OP60	fr	1 >< 2	error 1204	
+3.2	OP60	en	1 >< 2	error 1204	
+3.2	PS01	fr	Date(1;1;2000)	01/01/2000	
+3.2	PS01	en	Date(1;1;2000)	1/1/2000	
+3.2	PS02	fr	Date(1,1,2000)	error 1212	
+3.2	PS02	en	Date(1,1,2000)	1/1/2000	
+3.2	PS03	fr	Let([a=1,b=2];a+b)	error 1218	
+3.2	PS03	en	Let([a=1,b=2];a+b)	3	
+3.2	PS04	fr	Case(0;"a";"b")	b	
+3.2	PS04	en	Case(0;"a";"b")	b	
+3.2	PS05	fr	Case(0;"a")	(empty)	
+3.2	PS05	en	Case(0;"a")	(empty)	
+3.2	PS06	fr	Case(1;"a";1;"b")	a	
+3.2	PS06	en	Case(1;"a";1;"b")	a	
+3.2	PS07	fr	Case()	error 1204	
+3.2	PS07	en	Case()	error 1204	
+3.2	PS08	fr	If(1)	error 1201	
+3.2	PS08	en	If(1)	error 1201	
+3.2	PS09	fr	If(1;2;3;4)	error 1202	
+3.2	PS09	en	If(1;2;3;4)	error 1202	
+3.2	PS10	fr	If(1;2)	2	
+3.2	PS10	en	If(1;2)	2	
+3.2	PS11	fr	If(0;2)	(empty)	
+3.2	PS11	en	If(0;2)	(empty)	
+3.2	PS12	fr	Choose(1;"a";"b")	b	
+3.2	PS12	en	Choose(1;"a";"b")	b	
+3.2	PS13	fr	Choose(5;"a")	(empty)	
+3.2	PS13	en	Choose(5;"a")	(empty)	
+3.2	PS14	fr	Choose(-1;"a";"b")	(empty)	
+3.2	PS14	en	Choose(-1;"a";"b")	(empty)	
+3.2	PS15	fr	Choose(1,9;"a";"b")	b	
+3.2	PS15	en	Choose(1.9;"a";"b")	b	
+3.2	PS16	fr	Case(0;1;0;2;3)	3	
+3.2	PS16	en	Case(0;1;0;2;3)	3	
+3.2	PS17	fr	Case("x";1;2)	2	
+3.2	PS17	en	Case("x";1;2)	2	
+3.2	PS18	fr	If("";1;2)	2	
+3.2	PS18	en	If("";1;2)	2	
+3.2	PS19	fr	Choose("";"a";"b")	a	
+3.2	PS19	en	Choose("";"a";"b")	a	
+3.2	PS20	fr	Date(1;1;2000;)	error 1202	
+3.2	PS20	en	Date(1;1;2000;)	error 1202	
+3.2	PS21	fr	Date(1;;2000)	error 1204	
+3.2	PS21	en	Date(1;;2000)	error 1204	
+3.2	PS22	fr	Case(1;1/0;2)	error 15	
+3.2	PS22	en	Case(1;1/0;2)	error 15	
+3.2	PS23	fr	Case(0;1/0;2)	2	
+3.2	PS23	en	Case(0;1/0;2)	2	
+3.2	PS24	fr	If(1;2;1/0)	2	
+3.2	PS24	en	If(1;2;1/0)	2	
+3.2	PS25	fr	Choose(0;"a";1/0)	a	
+3.2	PS25	en	Choose(0;"a";1/0)	a	
+3.2	PS26	fr	Let(a=1/0;1)	error 15	
+3.2	PS26	en	Let(a=1/0;1)	error 15	
+3.2	PS27	fr	1 or 1/0	1	
+3.2	PS27	en	1 or 1/0	1	
+3.2	PS28	fr	0 and 1/0	0	
+3.2	PS28	en	0 and 1/0	0	
+3.2	ER01	fr	1 +	error 1204	
+3.2	ER01	en	1 +	error 1204	
+3.2	ER02	fr	(1+2	error 1207	
+3.2	ER02	en	(1+2	error 1207	
+3.2	ER03	fr	1+2)	error 1212	
+3.2	ER03	en	1+2)	error 1212	
+3.2	ER04	fr	1 2	error 1212	
+3.2	ER04	en	1 2	error 1212	
+3.2	ER05	fr	1 + * 2	error 1204	
+3.2	ER05	en	1 + * 2	error 1204	
+3.2	ER06	fr	)	error 1204	
+3.2	ER06	en	)	error 1204	
+3.2	ER07	fr		(empty)	
+3.2	ER07	en		(empty)	
+3.2	ER08	fr	[1]	error 1204	
+3.2	ER08	en	[1]	error 1204	
+3.2	ER09	fr	{1}	error 102	
+3.2	ER09	en	{1}	error 102	
+3.2	ER10	fr	1 000	error 1212	
+3.2	ER10	en	1 000	error 1212	
+3.2	ER11	fr	1_000	error 102	
+3.2	ER11	en	1_000	error 102	
+3.2	ER12	fr	5,	error 1218	
+3.2	ER12	en	5.	error 1218	
+3.2	ER13	fr	1e	error 1218	
+3.2	ER13	en	1e	error 1218	
+3.2	ER14	fr	0x10	error 102	
+3.2	ER14	en	0x10	error 102	
+3.2	ER15	fr	@	error 102	
+3.2	ER15	en	@	error 102	
+3.2	ER16	fr	1 + #	error 102	
+3.2	ER16	en	1 + #	error 102	
+3.2	ER17	fr	a b	error 102	
+3.2	ER17	en	a b	error 102	
+3.2	ER18	fr	1 ++ 2	3	
+3.2	ER18	en	1 ++ 2	3	
+3.2	ER19	fr	"a" "b"	error 1212	
+3.2	ER19	en	"a" "b"	error 1212	
+3.2	ER20	fr	Abs(1)(2)	error 1212	
+3.2	ER20	en	Abs(1)(2)	error 1212	
+3.2	ER21	fr	()	error 1204	
+3.2	ER21	en	()	error 1204	
+3.2	ER22	fr	1;2	error 1212	
+3.2	ER22	en	1;2	error 1212	
+3.2	ER23	fr	1,2	1,2	
+3.2	ER23	en	1,2	error 1212	
+3.2	ER24	fr	;	error 1204	
+3.2	ER24	en	;	error 1204	
+3.2	ER25	fr	(1;2)	error 1207	
+3.2	ER25	en	(1;2)	error 1207	
+3.2	ER26	fr	1 =	error 1204	
+3.2	ER26	en	1 =	error 1204	
+3.2	ER27	fr	not	error 1203	
+3.2	ER27	en	not	error 1203	
+3.2	ER28	fr	1 and	error 1204	
+3.2	ER28	en	1 and	error 1204	
+3.2	ER29	fr	Date(	error 1204	
+3.2	ER29	en	Date(	error 1204	
+3.2	ER30	fr	Date(1;1;2000))	error 1212	
+3.2	ER30	en	Date(1;1;2000))	error 1212	
+3.3	EN01	en	1 +	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	
+3.3	EN02	en	(1+2	Il y a plus de “)” que de “(” ou plus de “(” que de “)”.	
+3.3	EN03	en	1+2)	Entrez ici un opérateur (+, -, *, …).	)
+3.3	EN04	en	1 2	Entrez ici un opérateur (+, -, *, …).	2
+3.3	EN05	en	1 + * 2	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	*
+3.3	EN06	en	)	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	)
+3.3	EN07	en	[1]	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	[
+3.3	EN08	en	1 000	Entrez ici un opérateur (+, -, *, …).	000
+3.3	EN09	en	5.	La table indiquée est introuvable.	.
+3.3	EN10	en	Foo(1)	Cette fonction n'existe pas.	Foo
+3.3	EN11	en	Abs()	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	)
+3.3	EN12	en	Abs(1;2)	Il y a trop de paramètres dans cette fonction.	;
+3.3	EN13	en	Date(1;1)	Il manque des paramètres dans cette fonction.	)
+3.3	EN14	en	"abc	Cette constante de texte ne se termine pas par un guillemet.	"abc
+3.3	EN15	en	1 + /* x	La fin de ce commentaire est incorrecte.	/* x
+3.3	EN16	en	nope	La table indiquée est introuvable.	nope
+3.3	EN17	en	Let(1=1;1)	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	1
+3.3	EN18	en	a b	La table indiquée est introuvable.	a b
+3.3	EN19	en	1 == 1	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	=
+3.3	EN20	en	Let(a;a)	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	;
+3.3	EN21	en	1 >< 2	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	<
+3.3	EN22	en	@	La table indiquée est introuvable.	@
+3.3	EN23	en	Abs(1;)	Il y a trop de paramètres dans cette fonction.	;
+3.3	EN24	en	Date(	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	
+3.3	EN25	en	1 = 	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	 
+3.3	EN26	en	not	Fin de calcul non conforme.	
+3.3	EN27	en	If(1)	Il manque des paramètres dans cette fonction.	)
+3.3	EN28	en	Case()	Entrez ici un nombre, une constante de texte, un nom de rubrique ou “(”.	)
+3.3	EN29	en	Get(Nope)	Ce paramètre est incorrect pour la fonction OBTENIR.	Nope
+3.3	EN30	en	Annee(Date(1;1;2000))	accepted (no alert)	—
+3.3	EN31	en	1,2	accepted (no alert)	—
+3.3	EN32	fr	5,	Impossible d'évaluer ce nombre.	5,
+3.3	EN33	fr	1 000	Entrez ici un opérateur (+, -, *, …).	000
+3.3	EN34	fr	Time(0;0;0.5)	La table indiquée est introuvable.	.5
+3.3	EN35	fr	0.5	La table indiquée est introuvable.	.5
+3.3	EN36	fr	1.2.3	La table indiquée est introuvable.	.2.3
+3.3	EN37	fr	Date(1,1,2000)	Entrez ici un opérateur (+, -, *, …).	,2000
+3.3	EN38	fr	Abs(1,5;2)	Il y a trop de paramètres dans cette fonction.	;
+3.3	EN39	fr	$w	accepted (no alert)	—
+3.3	EN40	fr	1,2	accepted (no alert)	—
+3.4	DV01	fr	Let(r = Evaluate("Time(0;0;0.5)"); GetAsText(r))	<Rubrique manquante>	
+3.4	DV02	fr	Let(r = Evaluate("Date(1.9;1;2000)"); GetAsText(r))	<Rubrique manquante>	
+3.4	DV03	fr	GetAsText(Evaluate("Time(0;0;0.5)"))	<Rubrique manquante>	
+3.4	DV04	fr	Evaluate("Time(0;0;0.5)")	<Rubrique manquante>	
+3.4	DV05	fr	Evaluate("Date(1.9;1;2000)")	<Rubrique manquante>	
+3.4	DV06	fr	"x" & Evaluate("Date(1.9;1;2000)")	<Rubrique manquante>	
+3.4	DV07	fr	"x" & Evaluate("Time(0;0;0.5)")	<Rubrique manquante>	
+3.4	DV08	fr	Evaluate("0.5")	<Rubrique manquante>	
+3.4	DV09	fr	Evaluate("nope")	<Rubrique manquante>	
+3.4	DV10	fr	Evaluate("1/0")	?	
+3.4	DV11	fr	"x" & Evaluate("1/0")	x?	
+3.4	DV12	fr	Evaluate("1 +")	?	
+3.4	DV13	fr	Evaluate("Foo(1)")	?	
+3.4	DV14	fr	nope2	<Table manquante>	
+3.4	DV15	fr	"TS07" & Char(9) & Let(r = Evaluate("Timestamp(Date(10;21;2019);Time(48;0;0.5))"); GetAsText(r) & Char(9) & GetAsNumber(r)) & Char(9) & EvaluationError(Evaluate("Timestamp(Date(10;21;2019);Time(48;0;0.5))"))	<Rubrique manquante>	
+3.4	DV16	fr	EvaluationError(Evaluate("Time(0;0;0.5)")) & "|" & EvaluationError(Evaluate("Date(1.9;1;2000)")) & "|" & EvaluationError(Evaluate("0.5")) & "|" & EvaluationError(Evaluate("Time(0;0;0.5)+1"))	102|102|102|102	
