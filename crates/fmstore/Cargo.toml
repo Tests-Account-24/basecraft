@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Clean-room .fmp12 storage layer (STO-01: file header, STO-02: pages and chains, STO-03a: page data stream, STO-03b: index and lookup, STO-03c: layout rules and in-place changes, STO-04: value encodings; SCH-01: tables; SCH-02: fields)"
+description = "Clean-room .fmp12 storage layer (STO-01: file header, STO-02: pages and chains, STO-03a: page data stream, STO-03b: index and lookup, STO-03c: layout rules and in-place changes, STO-04: value encodings; SCH-01: tables; SCH-02: fields; REC-01: records)"
 
 [lints]
 workspace = true
