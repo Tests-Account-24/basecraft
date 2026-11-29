@@ -1,0 +1,893 @@
+group	id	locale	expression	text	error
+Left	LF01	fr	Left("Bonjour";3)	Bon	0
+Left	LF01	en	Left("Bonjour";3)	Bon	0
+Left	LF02	fr	Left("Bonjour";0)		0
+Left	LF02	en	Left("Bonjour";0)		0
+Left	LF03	fr	Left("Bonjour";-1)		0
+Left	LF03	en	Left("Bonjour";-1)		0
+Left	LF04	fr	Left("Bonjour";10)	Bonjour	0
+Left	LF04	en	Left("Bonjour";10)	Bonjour	0
+Left	LF05	fr	Left("Bonjour";2,7)	Bo	0
+Left	LF05	en	Left("Bonjour";2.7)	Bo	0
+Left	LF06	fr	Left("Bonjour";2,5)	Bo	0
+Left	LF06	en	Left("Bonjour";2.5)	Bo	0
+Left	LF07	fr	Left("Bonjour";-0,5)		0
+Left	LF07	en	Left("Bonjour";-0.5)		0
+Left	LF08	fr	Left("Bonjour";"3")	Bon	0
+Left	LF08	en	Left("Bonjour";"3")	Bon	0
+Left	LF09	fr	Left("Bonjour";"")		0
+Left	LF09	en	Left("Bonjour";"")		0
+Left	LF10	fr	Left("";3)		0
+Left	LF10	en	Left("";3)		0
+Left	LF11	fr	Left(12345;2)	12	0
+Left	LF11	en	Left(12345;2)	12	0
+Left	LF12	fr	Left(1,5;2)	1,	0
+Left	LF12	en	Left(1.5;2)	1.	0
+Left	LF13	fr	Left(Date(1;2;2020);4)	02/0	0
+Left	LF13	en	Left(Date(1;2;2020);4)	1/2/	0
+Left	LF14	fr	Left("Bonjour";"a3b")	Bon	0
+Left	LF14	en	Left("Bonjour";"a3b")	Bon	0
+Left	LF15	fr	Left("Bonjour";1/0)		15
+Left	LF15	en	Left("Bonjour";1/0)		15
+Left	LF16	fr	Left("e" & Char(769) & "x";1)	é	0
+Left	LF16	en	Left("e" & Char(769) & "x";1)	é	0
+Left	LF17	fr	Left("😀ab";1)	😀	0
+Left	LF17	en	Left("😀ab";1)	😀	0
+Left	LF18	fr	Left("a¶b";2)	a⏎	0
+Left	LF18	en	Left("a¶b";2)	a⏎	0
+Left	LF19	fr	Left("Bonjour")	?	1201
+Left	LF19	en	Left("Bonjour")	?	1201
+Left	LF20	fr	Left(-12;2)	-1	0
+Left	LF20	en	Left(-12;2)	-1	0
+Left	LF21	fr	Left("Bonjour";"?")		0
+Left	LF21	en	Left("Bonjour";"?")		0
+Left	LF22	fr	Left("Bonjour";1e9)	Bonjour	0
+Left	LF22	en	Left("Bonjour";1e9)	Bonjour	0
+Left	LF23	fr	Left("abc";Length("ab"))	ab	0
+Left	LF23	en	Left("abc";Length("ab"))	ab	0
+Left	LF24	fr	Left(1/0;2)	?	15
+Left	LF24	en	Left(1/0;2)	?	15
+Left	LF25	fr	Left("ab";2;3)	?	1202
+Left	LF25	en	Left("ab";2;3)	?	1202
+Right	RT01	fr	Right("Bonjour";3)	our	0
+Right	RT01	en	Right("Bonjour";3)	our	0
+Right	RT02	fr	Right("Bonjour";0)		0
+Right	RT02	en	Right("Bonjour";0)		0
+Right	RT03	fr	Right("Bonjour";-1)		0
+Right	RT03	en	Right("Bonjour";-1)		0
+Right	RT04	fr	Right("Bonjour";10)	Bonjour	0
+Right	RT04	en	Right("Bonjour";10)	Bonjour	0
+Right	RT05	fr	Right("Bonjour";2,7)	ur	0
+Right	RT05	en	Right("Bonjour";2.7)	ur	0
+Right	RT06	fr	Right(12345;2)	45	0
+Right	RT06	en	Right(12345;2)	45	0
+Right	RT07	fr	Right("ab😀";1)	😀	0
+Right	RT07	en	Right("ab😀";1)	😀	0
+Right	RT08	fr	Right("";2)		0
+Right	RT08	en	Right("";2)		0
+Middle	MD01	fr	Middle("Bonjour";2;3)	onj	0
+Middle	MD01	en	Middle("Bonjour";2;3)	onj	0
+Middle	MD02	fr	Middle("Bonjour";0;3)	Bon	0
+Middle	MD02	en	Middle("Bonjour";0;3)	Bon	0
+Middle	MD03	fr	Middle("Bonjour";-1;3)	Bon	0
+Middle	MD03	en	Middle("Bonjour";-1;3)	Bon	0
+Middle	MD04	fr	Middle("Bonjour";2;0)		0
+Middle	MD04	en	Middle("Bonjour";2;0)		0
+Middle	MD05	fr	Middle("Bonjour";2;-1)		0
+Middle	MD05	en	Middle("Bonjour";2;-1)		0
+Middle	MD06	fr	Middle("Bonjour";8;2)		0
+Middle	MD06	en	Middle("Bonjour";8;2)		0
+Middle	MD07	fr	Middle("Bonjour";7;10)	r	0
+Middle	MD07	en	Middle("Bonjour";7;10)	r	0
+Middle	MD08	fr	Middle("Bonjour";2,5;2,5)	on	0
+Middle	MD08	en	Middle("Bonjour";2.5;2.5)	on	0
+Middle	MD09	fr	Middle("";1;1)		0
+Middle	MD09	en	Middle("";1;1)		0
+Middle	MD10	fr	Middle(123456;2;3)	234	0
+Middle	MD10	en	Middle(123456;2;3)	234	0
+Middle	MD11	fr	Middle("Bonjour";1;100)	Bonjour	0
+Middle	MD11	en	Middle("Bonjour";1;100)	Bonjour	0
+Middle	MD12	fr	Middle("a😀b";2;1)	😀	0
+Middle	MD12	en	Middle("a😀b";2;1)	😀	0
+Length and text elements	LN01	fr	Length("abc")	3	0
+Length and text elements	LN01	en	Length("abc")	3	0
+Length and text elements	LN02	fr	Length("")	0	0
+Length and text elements	LN02	en	Length("")	0	0
+Length and text elements	LN03	fr	Length(123)	3	0
+Length and text elements	LN03	en	Length(123)	3	0
+Length and text elements	LN04	fr	Length(1,50)	3	0
+Length and text elements	LN04	en	Length(1.50)	3	0
+Length and text elements	LN05	fr	Length(-0)	1	0
+Length and text elements	LN05	en	Length(-0)	1	0
+Length and text elements	LN06	fr	Length("😀")	1	0
+Length and text elements	LN06	en	Length("😀")	1	0
+Length and text elements	LN07	fr	Length("e" & Char(769))	1	0
+Length and text elements	LN07	en	Length("e" & Char(769))	1	0
+Length and text elements	LN08	fr	Length("a¶b")	3	0
+Length and text elements	LN08	en	Length("a¶b")	3	0
+Length and text elements	LN09	fr	Length(Date(1;2;2020))	10	0
+Length and text elements	LN09	en	Length(Date(1;2;2020))	8	0
+Length and text elements	LN10	fr	Length(Time(1;2;3))	8	0
+Length and text elements	LN10	en	Length(Time(1;2;3))	7	0
+Length and text elements	LN11	fr	Length("  ")	2	0
+Length and text elements	LN11	en	Length("  ")	2	0
+Length and text elements	LN12	fr	Length(1/3)	17	0
+Length and text elements	LN12	en	Length(1/3)	17	0
+Length and text elements	LN13	fr	Length(1/0)	1	15
+Length and text elements	LN13	en	Length(1/0)	1	15
+Length and text elements	LN14	fr	Length("🇫🇷")	2	0
+Length and text elements	LN14	en	Length("🇫🇷")	2	0
+Length and text elements	LN15	fr	Length("👨‍👩‍👧")	5	0
+Length and text elements	LN15	en	Length("👨‍👩‍👧")	5	0
+Length and text elements	LN16	fr	Length(Char(13) & Char(10))	1	0
+Length and text elements	LN16	en	Length(Char(13) & Char(10))	1	0
+Length and text elements	LN17	fr	Length("a" & Char(769) & Char(769))	1	0
+Length and text elements	LN17	en	Length("a" & Char(769) & Char(769))	1	0
+Length and text elements	LN18	fr	Length(Char(4352) & Char(4449) & Char(4520))	1	0
+Length and text elements	LN18	en	Length(Char(4352) & Char(4449) & Char(4520))	1	0
+Length and text elements	LN19	fr	Code(Left("e" & Char(769) & "x";1))	76900101	0
+Length and text elements	LN19	en	Code(Left("e" & Char(769) & "x";1))	76900101	0
+Length and text elements	LN20	fr	Length("👍🏽")	2	0
+Length and text elements	LN20	en	Length("👍🏽")	2	0
+Length and text elements	LN21	fr	Middle("a🇫🇷b";2;1)	🇫	0
+Length and text elements	LN21	en	Middle("a🇫🇷b";2;1)	🇫	0
+Length and text elements	LN22	fr	Position("ae" & Char(769) & "b";"e";1;1)	2	0
+Length and text elements	LN22	en	Position("ae" & Char(769) & "b";"e";1;1)	2	0
+Length and text elements	LN23	fr	PatternCount("e" & Char(769);"e")	1	0
+Length and text elements	LN23	en	PatternCount("e" & Char(769);"e")	1	0
+Length and text elements	LN24	fr	Substitute("e" & Char(769);"e";"x")	x́	0
+Length and text elements	LN24	en	Substitute("e" & Char(769);"e";"x")	x́	0
+Length and text elements	LN25	fr	Length(Char(5683255357))	1	0
+Length and text elements	LN25	en	Length(Char(5683255357))	1	0
+Length and text elements	LN26	fr	Right("ab" & Char(13) & Char(10);1)	⏎␊	0
+Length and text elements	LN26	en	Right("ab" & Char(13) & Char(10);1)	⏎␊	0
+Length and text elements	LN27	fr	Length("a" & Char(8205) & "b")	3	0
+Length and text elements	LN27	en	Length("a" & Char(8205) & "b")	3	0
+Length and text elements	LN28	fr	Length(Char(2325) & Char(2381) & Char(2359))	1	0
+Length and text elements	LN28	en	Length(Char(2325) & Char(2381) & Char(2359))	1	0
+Upper	UP01	fr	Upper("élève à l'école")	ÉLÈVE À L'ÉCOLE	0
+Upper	UP01	en	Upper("élève à l'école")	ÉLÈVE À L'ÉCOLE	0
+Upper	UP02	fr	Upper("straße")	STRAßE	0
+Upper	UP02	en	Upper("straße")	STRAßE	0
+Upper	UP03	fr	Upper("ǆ")	Ǆ	0
+Upper	UP03	en	Upper("ǆ")	Ǆ	0
+Upper	UP04	fr	Upper("ﬁn")	ﬁN	0
+Upper	UP04	en	Upper("ﬁn")	ﬁN	0
+Upper	UP05	fr	Upper(12,5)	12,5	0
+Upper	UP05	en	Upper(12.5)	12.5	0
+Upper	UP06	fr	Upper("i")	I	0
+Upper	UP06	en	Upper("i")	I	0
+Upper	UP07	fr	Upper("ÿ")	Ÿ	0
+Upper	UP07	en	Upper("ÿ")	Ÿ	0
+Upper	UP08	fr	Upper("αβγ ς")	ΑΒΓ Σ	0
+Upper	UP08	en	Upper("αβγ ς")	ΑΒΓ Σ	0
+Upper	UP09	fr	Upper("")		0
+Upper	UP09	en	Upper("")		0
+Upper	UP10	fr	Upper("ǅ")	Ǆ	0
+Upper	UP10	en	Upper("ǅ")	Ǆ	0
+Upper	UP11	fr	Upper("ŉ")	ŉ	0
+Upper	UP11	en	Upper("ŉ")	ŉ	0
+Upper	UP12	fr	Lower("ǅ")	ǆ	0
+Upper	UP12	en	Lower("ǅ")	ǆ	0
+Lower	LO01	fr	Lower("ÉCOLE ÀÉÎÕÜ")	école àéîõü	0
+Lower	LO01	en	Lower("ÉCOLE ÀÉÎÕÜ")	école àéîõü	0
+Lower	LO02	fr	Lower("İ")	i	0
+Lower	LO02	en	Lower("İ")	i	0
+Lower	LO03	fr	Lower("ΣΑΣ")	σας	0
+Lower	LO03	en	Lower("ΣΑΣ")	σας	0
+Lower	LO04	fr	Lower("Ǆ")	ǆ	0
+Lower	LO04	en	Lower("Ǆ")	ǆ	0
+Lower	LO05	fr	Lower("ẞ")	ß	0
+Lower	LO05	en	Lower("ẞ")	ß	0
+Lower	LO06	fr	Lower(12)	12	0
+Lower	LO06	en	Lower(12)	12	0
+Proper	PR01	fr	Proper("jean-pierre o'neil")	Jean-Pierre O'Neil	0
+Proper	PR01	en	Proper("jean-pierre o'neil")	Jean-Pierre O'neil	0
+Proper	PR02	fr	Proper("HELLO WORLD")	Hello World	0
+Proper	PR02	en	Proper("HELLO WORLD")	Hello World	0
+Proper	PR03	fr	Proper("élève à l'école")	Élève À L'École	0
+Proper	PR03	en	Proper("élève à l'école")	Élève À L'école	0
+Proper	PR04	fr	Proper("mcDonald")	Mcdonald	0
+Proper	PR04	en	Proper("mcDonald")	Mcdonald	0
+Proper	PR05	fr	Proper("a1b c2d")	A1b C2d	0
+Proper	PR05	en	Proper("a1b c2d")	A1b C2d	0
+Proper	PR06	fr	Proper("foo_bar")	Foo_Bar	0
+Proper	PR06	en	Proper("foo_bar")	Foo_Bar	0
+Proper	PR07	fr	Proper("x.y,z;w")	X.y,Z;W	0
+Proper	PR07	en	Proper("x.y,z;w")	X.y,Z;W	0
+Proper	PR08	fr	Proper("über straße")	Über Straße	0
+Proper	PR08	en	Proper("über straße")	Über Straße	0
+Proper	PR09	fr	Proper("  deux   espaces")	  Deux   Espaces	0
+Proper	PR09	en	Proper("  deux   espaces")	  Deux   Espaces	0
+Proper	PR10	fr	Proper("a¶b⇥c")	A⏎B⇥C	0
+Proper	PR10	en	Proper("a¶b⇥c")	A⏎B⇥C	0
+Proper	PR11	fr	Proper("l'été")	L'Été	0
+Proper	PR11	en	Proper("l'été")	L'été	0
+Proper	PR12	fr	Proper("ǆemal")	Ǆemal	0
+Proper	PR12	en	Proper("ǆemal")	Ǆemal	0
+Proper	PR13	fr	Proper("(abc)def")	(Abc)Def	0
+Proper	PR13	en	Proper("(abc)def")	(Abc)Def	0
+Proper	PR14	fr	Proper("abc/def\ghi")	Abc/Def\Ghi	0
+Proper	PR14	en	Proper("abc/def\ghi")	Abc/Def\Ghi	0
+Proper	PR15	fr	Proper("3d model")	3d Model	0
+Proper	PR15	en	Proper("3d model")	3d Model	0
+Proper	PR16	fr	Proper("o'neil")	O'Neil	0
+Proper	PR16	en	Proper("o'neil")	O'neil	0
+Proper	PR17	fr	Proper("aujourd'hui")	Aujourd'Hui	0
+Proper	PR17	en	Proper("aujourd'hui")	Aujourd'hui	0
+Proper	PR18	fr	Proper("rock'n'roll")	Rock'N'Roll	0
+Proper	PR18	en	Proper("rock'n'roll")	Rock'n'roll	0
+Proper	PR19	fr	Proper("x.Y")	X.y	0
+Proper	PR19	en	Proper("x.Y")	X.y	0
+Proper	PR20	fr	Proper("3.5x")	3.5x	0
+Proper	PR20	en	Proper("3.5x")	3.5x	0
+Proper	PR21	fr	Proper("ab12cd ef")	Ab12cd Ef	0
+Proper	PR21	en	Proper("ab12cd ef")	Ab12cd Ef	0
+Proper	PR22	fr	Proper("l’été")	L’Été	0
+Proper	PR22	en	Proper("l’été")	L’été	0
+Proper	PR23	fr	Proper("ÉLÈVE")	Élève	0
+Proper	PR23	en	Proper("ÉLÈVE")	Élève	0
+Proper	PR24	fr	Proper("a:b")	A:B	0
+Proper	PR24	en	Proper("a:b")	A:B	0
+Proper	PR25	fr	Proper("qu'il d'accord")	Qu'Il D'Accord	0
+Proper	PR25	en	Proper("qu'il d'accord")	Qu'il D'accord	0
+Proper	PR26	fr	Proper("x'y")	X'Y	0
+Proper	PR26	en	Proper("x'y")	X'y	0
+Proper	PR27	fr	Proper("日本abc")	日本Abc	0
+Proper	PR27	en	Proper("日本abc")	日本Abc	0
+Proper	PR28	fr	Proper("a" & Char(8217) & "b")	A’B	0
+Proper	PR28	en	Proper("a" & Char(8217) & "b")	A’b	0
+Exact	EX01	fr	Exact("a";"A")	0	0
+Exact	EX01	en	Exact("a";"A")	0	0
+Exact	EX02	fr	Exact("a";"a")	1	0
+Exact	EX02	en	Exact("a";"a")	1	0
+Exact	EX03	fr	Exact(1;"1")	1	0
+Exact	EX03	en	Exact(1;"1")	1	0
+Exact	EX04	fr	Exact(1;1,0)	1	0
+Exact	EX04	en	Exact(1;1.0)	1	0
+Exact	EX05	fr	Exact("1,0";1)	0	0
+Exact	EX05	en	Exact("1.0";1)	0	0
+Exact	EX06	fr	Exact("";"")	1	0
+Exact	EX06	en	Exact("";"")	1	0
+Exact	EX07	fr	Exact("é";"e" & Char(769))	0	0
+Exact	EX07	en	Exact("é";"e" & Char(769))	0	0
+Exact	EX08	fr	Exact(Date(1;2;2020);"01/02/2020")	0	0
+Exact	EX08	en	Exact(Date(1;2;2020);"01/02/2020")	0	0
+Exact	EX09	fr	Exact(" a";"a")	0	0
+Exact	EX09	en	Exact(" a";"a")	0	0
+Exact	EX10	fr	Exact(1,50;"1,5")	1	0
+Exact	EX10	en	Exact(1.50;"1.5")	1	0
+Exact	EX11	fr	Exact(1,5;"1.5")	0	0
+Exact	EX11	en	Exact(1.5;"1.5")	1	0
+Exact	EX12	fr	Exact(1,5;"1,5")	1	0
+Exact	EX12	en	Exact(1.5;"1,5")	0	0
+Exact	EX13	fr	Exact("ǅ";"ǅ")	1	0
+Exact	EX13	en	Exact("ǅ";"ǅ")	1	0
+Exact	EX14	fr	Exact(1/0;"?")	1	15
+Exact	EX14	en	Exact(1/0;"?")	1	15
+Position	PS01	fr	Position("Mississippi";"ss";1;1)	3	0
+Position	PS01	en	Position("Mississippi";"ss";1;1)	3	0
+Position	PS02	fr	Position("Mississippi";"ss";1;2)	6	0
+Position	PS02	en	Position("Mississippi";"ss";1;2)	6	0
+Position	PS03	fr	Position("Mississippi";"ss";1;3)	0	0
+Position	PS03	en	Position("Mississippi";"ss";1;3)	0	0
+Position	PS04	fr	Position("Mississippi";"ss";11;-1)	6	0
+Position	PS04	en	Position("Mississippi";"ss";11;-1)	6	0
+Position	PS05	fr	Position("Mississippi";"ss";0;1)	3	0
+Position	PS05	en	Position("Mississippi";"ss";0;1)	3	0
+Position	PS06	fr	Position("Mississippi";"SS";1;1)	3	0
+Position	PS06	en	Position("Mississippi";"SS";1;1)	3	0
+Position	PS07	fr	Position("Mississippi";"";1;1)	0	0
+Position	PS07	en	Position("Mississippi";"";1;1)	0	0
+Position	PS08	fr	Position("";"a";1;1)	0	0
+Position	PS08	en	Position("";"a";1;1)	0	0
+Position	PS09	fr	Position("abc";"b";5;-1)	2	0
+Position	PS09	en	Position("abc";"b";5;-1)	2	0
+Position	PS10	fr	Position("abc";"b";-1;1)	2	0
+Position	PS10	en	Position("abc";"b";-1;1)	2	0
+Position	PS11	fr	Position("aaaa";"aa";1;2)	3	0
+Position	PS11	en	Position("aaaa";"aa";1;2)	3	0
+Position	PS12	fr	Position("Mississippi";"i";1;0)	0	0
+Position	PS12	en	Position("Mississippi";"i";1;0)	0	0
+Position	PS13	fr	Position("Mississippi";"i";1;-1)	0	0
+Position	PS13	en	Position("Mississippi";"i";1;-1)	0	0
+Position	PS14	fr	Position("Mississippi";"i";20;-1)	11	0
+Position	PS14	en	Position("Mississippi";"i";20;-1)	11	0
+Position	PS15	fr	Position("ÉCOLE";"é";1;1)	1	0
+Position	PS15	en	Position("ÉCOLE";"é";1;1)	1	0
+Position	PS16	fr	Position("Mississippi";"i";3;1)	5	0
+Position	PS16	en	Position("Mississippi";"i";3;1)	5	0
+Position	PS17	fr	Position("Mississippi";"i";5;-2)	2	0
+Position	PS17	en	Position("Mississippi";"i";5;-2)	2	0
+Position	PS18	fr	Position("Mississippi";"ss";4;1)	6	0
+Position	PS18	en	Position("Mississippi";"ss";4;1)	6	0
+Position	PS19	fr	Position("Mississippi";"i";2,7;1)	2	0
+Position	PS19	en	Position("Mississippi";"i";2.7;1)	2	0
+Position	PS20	fr	Position("Mississippi";"i";1;1,9)	2	0
+Position	PS20	en	Position("Mississippi";"i";1;1.9)	2	0
+Position	PS21	fr	Position("Mississippi";"ss";5;-1)	3	0
+Position	PS21	en	Position("Mississippi";"ss";5;-1)	3	0
+Position	PS22	fr	Position("Mississippi";"ss";6;-1)	6	0
+Position	PS22	en	Position("Mississippi";"ss";6;-1)	6	0
+Position	PS23	fr	Position("straße";"SS";1;1)	0	0
+Position	PS23	en	Position("straße";"SS";1;1)	0	0
+Position	PS24	fr	Position("Mississippi";"i";0;-1)	0	0
+Position	PS24	en	Position("Mississippi";"i";0;-1)	0	0
+Position	PS25	fr	Position("abcabc";"abc";4;-1)	4	0
+Position	PS25	en	Position("abcabc";"abc";4;-1)	4	0
+Position	PS26	fr	Position("Ǆ";"ǆ";1;1)	1	0
+Position	PS26	en	Position("Ǆ";"ǆ";1;1)	1	0
+Position	PS27	fr	Position("ß";"ẞ";1;1)	1	0
+Position	PS27	en	Position("ß";"ẞ";1;1)	1	0
+Position	PS28	fr	Position("I";"ı";1;1)	0	0
+Position	PS28	en	Position("I";"ı";1;1)	0	0
+Position	PS29	fr	Position("İ";"i";1;1)	1	0
+Position	PS29	en	Position("İ";"i";1;1)	1	0
+Position	PS30	fr	Position("aaa";"aa";3;-1)	2	0
+Position	PS30	en	Position("aaa";"aa";3;-1)	2	0
+Position	PS31	fr	Position("aaaa";"aa";4;-1)	3	0
+Position	PS31	en	Position("aaaa";"aa";4;-1)	3	0
+Position	PS32	fr	Position("aaaa";"aa";4;-2)	1	0
+Position	PS32	en	Position("aaaa";"aa";4;-2)	1	0
+Position	PS33	fr	Position("aaaa";"aa";1;3)	0	0
+Position	PS33	en	Position("aaaa";"aa";1;3)	0	0
+Position	PS34	fr	Position("Σ";"ς";1;1)	0	0
+Position	PS34	en	Position("Σ";"ς";1;1)	0	0
+Position	PS35	fr	Position("abc";"bc";3;-1)	2	0
+Position	PS35	en	Position("abc";"bc";3;-1)	2	0
+Position	PS36	fr	Position("a😀b";"b";1;1)	3	0
+Position	PS36	en	Position("a😀b";"b";1;1)	3	0
+Position	PS37	fr	Position("a🇫🇷b";"b";1;1)	4	0
+Position	PS37	en	Position("a🇫🇷b";"b";1;1)	4	0
+Position	PS38	fr	Position("e" & Char(769) & "e";"e";2;1)	2	0
+Position	PS38	en	Position("e" & Char(769) & "e";"e";2;1)	2	0
+PatternCount	PC01	fr	PatternCount("Mississippi";"ss")	2	0
+PatternCount	PC01	en	PatternCount("Mississippi";"ss")	2	0
+PatternCount	PC02	fr	PatternCount("aaaa";"aa")	2	0
+PatternCount	PC02	en	PatternCount("aaaa";"aa")	2	0
+PatternCount	PC03	fr	PatternCount("abc";"")	0	0
+PatternCount	PC03	en	PatternCount("abc";"")	0	0
+PatternCount	PC04	fr	PatternCount("AbA";"a")	2	0
+PatternCount	PC04	en	PatternCount("AbA";"a")	2	0
+PatternCount	PC05	fr	PatternCount("";"a")	0	0
+PatternCount	PC05	en	PatternCount("";"a")	0	0
+PatternCount	PC06	fr	PatternCount(1212;12)	2	0
+PatternCount	PC06	en	PatternCount(1212;12)	2	0
+PatternCount	PC07	fr	PatternCount("Élève";"e")	1	0
+PatternCount	PC07	en	PatternCount("Élève";"e")	1	0
+PatternCount	PC08	fr	PatternCount("a¶b¶";¶)	2	0
+PatternCount	PC08	en	PatternCount("a¶b¶";¶)	2	0
+PatternCount	PC09	fr	PatternCount("ÉCOLE";"é")	1	0
+PatternCount	PC09	en	PatternCount("ÉCOLE";"é")	1	0
+PatternCount	PC10	fr	PatternCount("aaaa";"a")	4	0
+PatternCount	PC10	en	PatternCount("aaaa";"a")	4	0
+PatternCount	PC11	fr	PatternCount("Straße";"SS")	0	0
+PatternCount	PC11	en	PatternCount("Straße";"SS")	0	0
+Replace	RP01	fr	Replace("Bonjour";2;3;"XY")	BXYour	0
+Replace	RP01	en	Replace("Bonjour";2;3;"XY")	BXYour	0
+Replace	RP02	fr	Replace("Bonjour";0;2;"X")	Xnjour	0
+Replace	RP02	en	Replace("Bonjour";0;2;"X")	Xnjour	0
+Replace	RP03	fr	Replace("Bonjour";-1;2;"X")	Xnjour	0
+Replace	RP03	en	Replace("Bonjour";-1;2;"X")	Xnjour	0
+Replace	RP04	fr	Replace("Bonjour";2;0;"X")	BXonjour	0
+Replace	RP04	en	Replace("Bonjour";2;0;"X")	BXonjour	0
+Replace	RP05	fr	Replace("Bonjour";2;-1;"X")	BXonjour	0
+Replace	RP05	en	Replace("Bonjour";2;-1;"X")	BXonjour	0
+Replace	RP06	fr	Replace("Bonjour";10;2;"X")	BonjourX	0
+Replace	RP06	en	Replace("Bonjour";10;2;"X")	BonjourX	0
+Replace	RP07	fr	Replace("Bonjour";8;0;"X")	BonjourX	0
+Replace	RP07	en	Replace("Bonjour";8;0;"X")	BonjourX	0
+Replace	RP08	fr	Replace("Bonjour";2;100;"")	B	0
+Replace	RP08	en	Replace("Bonjour";2;100;"")	B	0
+Replace	RP09	fr	Replace("Bonjour";2,5;1,5;"X")	BXnjour	0
+Replace	RP09	en	Replace("Bonjour";2.5;1.5;"X")	BXnjour	0
+Replace	RP10	fr	Replace("";1;1;"X")	X	0
+Replace	RP10	en	Replace("";1;1;"X")	X	0
+Replace	RP11	fr	Replace(12345;2;2;9)	1945	0
+Replace	RP11	en	Replace(12345;2;2;9)	1945	0
+Replace	RP12	fr	Replace("Bonjour";7;5;"X")	BonjouX	0
+Replace	RP12	en	Replace("Bonjour";7;5;"X")	BonjouX	0
+Replace	RP13	fr	Replace("a😀b";2;1;"x")	axb	0
+Replace	RP13	en	Replace("a😀b";2;1;"x")	axb	0
+Replace	RP14	fr	Replace("Bonjour";"2";"3";"X")	BXour	0
+Replace	RP14	en	Replace("Bonjour";"2";"3";"X")	BXour	0
+Substitute	SB01	fr	Substitute("aaa";"a";"b")	bbb	0
+Substitute	SB01	en	Substitute("aaa";"a";"b")	bbb	0
+Substitute	SB02	fr	Substitute("aaa";"aa";"b")	ba	0
+Substitute	SB02	en	Substitute("aaa";"aa";"b")	ba	0
+Substitute	SB03	fr	Substitute("Abc";"a";"x")	Abc	0
+Substitute	SB03	en	Substitute("Abc";"a";"x")	Abc	0
+Substitute	SB04	fr	Substitute("abc";"";"x")	abc	0
+Substitute	SB04	en	Substitute("abc";"";"x")	abc	0
+Substitute	SB05	fr	Substitute("abc";["a";"b"];["b";"c"])	ccc	0
+Substitute	SB05	en	Substitute("abc";["a";"b"];["b";"c"])	ccc	0
+Substitute	SB06	fr	Substitute("a¶b";¶;", ")	a, b	0
+Substitute	SB06	en	Substitute("a¶b";¶;", ")	a, b	0
+Substitute	SB07	fr	Substitute(123;2;9)	193	0
+Substitute	SB07	en	Substitute(123;2;9)	193	0
+Substitute	SB08	fr	Substitute("abc";"b";"")	ac	0
+Substitute	SB08	en	Substitute("abc";"b";"")	ac	0
+Substitute	SB09	fr	Substitute("abab";"ab";"ba")	baba	0
+Substitute	SB09	en	Substitute("abab";"ab";"ba")	baba	0
+Substitute	SB10	fr	Substitute("abc";["a";"x"];["x";"y"])	ybc	0
+Substitute	SB10	en	Substitute("abc";["a";"x"];["x";"y"])	ybc	0
+Substitute	SB11	fr	Substitute("é";"e";"x")	é	0
+Substitute	SB11	en	Substitute("é";"e";"x")	é	0
+Substitute	SB12	fr	Substitute("e" & Char(769);"é";"x")	é	0
+Substitute	SB12	en	Substitute("e" & Char(769);"é";"x")	é	0
+Substitute	SB13	fr	Substitute("abc";["b";"x"])	axc	0
+Substitute	SB13	en	Substitute("abc";["b";"x"])	axc	0
+Substitute	SB14	fr	Substitute("";"a";"b")		0
+Substitute	SB14	en	Substitute("";"a";"b")		0
+Substitute	SB15	fr	Substitute("aXa";"x";"y")	aXa	0
+Substitute	SB15	en	Substitute("aXa";"x";"y")	aXa	0
+Substitute	SB16	fr	Substitute("aaa";["a";"aa"];["aa";"b"])	bbb	0
+Substitute	SB16	en	Substitute("aaa";["a";"aa"];["aa";"b"])	bbb	0
+Substitute	SB17	fr	Substitute("abc";"abc";"")		0
+Substitute	SB17	en	Substitute("abc";"abc";"")		0
+Substitute	SB18	fr	Substitute("a";"a";1,5)	1,5	0
+Substitute	SB18	en	Substitute("a";"a";1.5)	1.5	0
+Substitute	SB19	fr	Substitute("ÉCOLE";"É";"e")	eCOLE	0
+Substitute	SB19	en	Substitute("ÉCOLE";"É";"e")	eCOLE	0
+Substitute	SB20	fr	Substitute("abc";"B";"x")	abc	0
+Substitute	SB20	en	Substitute("abc";"B";"x")	abc	0
+Substitute	SB21	fr	Substitute("a😀b";"😀";"x")	axb	0
+Substitute	SB21	en	Substitute("a😀b";"😀";"x")	axb	0
+Substitute	SB22	fr	Substitute("abc";["a";"b"];["c";"d"];["d";"e"])	bbe	0
+Substitute	SB22	en	Substitute("abc";["a";"b"];["c";"d"];["d";"e"])	bbe	0
+Trim	TR01	fr	Trim("  a b  ")	a b	0
+Trim	TR01	en	Trim("  a b  ")	a b	0
+Trim	TR02	fr	Trim(Char(9) & "a" & Char(9))	⇥a⇥	0
+Trim	TR02	en	Trim(Char(9) & "a" & Char(9))	⇥a⇥	0
+Trim	TR03	fr	Trim(¶ & "a" & ¶)	⏎a⏎	0
+Trim	TR03	en	Trim(¶ & "a" & ¶)	⏎a⏎	0
+Trim	TR04	fr	Trim(Char(160) & "a" & Char(160))	a	0
+Trim	TR04	en	Trim(Char(160) & "a" & Char(160))	a	0
+Trim	TR05	fr	Trim("")		0
+Trim	TR05	en	Trim("")		0
+Trim	TR06	fr	Trim("   ")		0
+Trim	TR06	en	Trim("   ")		0
+Trim	TR07	fr	Trim(Char(12288) & "a")	a	0
+Trim	TR07	en	Trim(Char(12288) & "a")	a	0
+Trim	TR08	fr	Trim("a  b")	a  b	0
+Trim	TR08	en	Trim("a  b")	a  b	0
+Trim	TR09	fr	Trim(12)	12	0
+Trim	TR09	en	Trim(12)	12	0
+Trim	TR10	fr	Trim(Char(10) & "a")	␊a	0
+Trim	TR10	en	Trim(Char(10) & "a")	␊a	0
+TrimAll	TA01	fr	TrimAll("  a   b  ";0;0)	a b	0
+TrimAll	TA01	en	TrimAll("  a   b  ";0;0)	a b	0
+TrimAll	TA02	fr	TrimAll("  a   b  ";0;1)	a b	0
+TrimAll	TA02	en	TrimAll("  a   b  ";0;1)	a b	0
+TrimAll	TA03	fr	TrimAll("  a   b  ";0;2)	a b	0
+TrimAll	TA03	en	TrimAll("  a   b  ";0;2)	a b	0
+TrimAll	TA04	fr	TrimAll("  a   b  ";0;3)	ab	0
+TrimAll	TA04	en	TrimAll("  a   b  ";0;3)	ab	0
+TrimAll	TA05	fr	TrimAll("  a   b  ";1;0)	a b	0
+TrimAll	TA05	en	TrimAll("  a   b  ";1;0)	a b	0
+TrimAll	TA06	fr	TrimAll("  a   b  ";1;1)	a b	0
+TrimAll	TA06	en	TrimAll("  a   b  ";1;1)	a b	0
+TrimAll	TA07	fr	TrimAll("  a   b  ";1;2)	a b	0
+TrimAll	TA07	en	TrimAll("  a   b  ";1;2)	a b	0
+TrimAll	TA08	fr	TrimAll("  a   b  ";1;3)	ab	0
+TrimAll	TA08	en	TrimAll("  a   b  ";1;3)	ab	0
+TrimAll	TA09	fr	TrimAll("ab 日本 cd";0;0)	ab日本cd	0
+TrimAll	TA09	en	TrimAll("ab 日本 cd";0;0)	ab日本cd	0
+TrimAll	TA10	fr	TrimAll("ab 日本 cd";0;1)	ab 日本 cd	0
+TrimAll	TA10	en	TrimAll("ab 日本 cd";0;1)	ab 日本 cd	0
+TrimAll	TA11	fr	TrimAll("ab 日本 cd";0;2)	ab 日本 cd	0
+TrimAll	TA11	en	TrimAll("ab 日本 cd";0;2)	ab 日本 cd	0
+TrimAll	TA12	fr	TrimAll("ab 日本 cd";0;3)	ab日本cd	0
+TrimAll	TA12	en	TrimAll("ab 日本 cd";0;3)	ab日本cd	0
+TrimAll	TA13	fr	TrimAll("ab" & Char(12288) & Char(12288) & "cd";0;0)	ab　　cd	0
+TrimAll	TA13	en	TrimAll("ab" & Char(12288) & Char(12288) & "cd";0;0)	ab　　cd	0
+TrimAll	TA14	fr	TrimAll("ab" & Char(12288) & Char(12288) & "cd";1;0)	ab cd	0
+TrimAll	TA14	en	TrimAll("ab" & Char(12288) & Char(12288) & "cd";1;0)	ab cd	0
+TrimAll	TA15	fr	TrimAll("a" & Char(9) & Char(9) & "b";0;0)	a⇥⇥b	0
+TrimAll	TA15	en	TrimAll("a" & Char(9) & Char(9) & "b";0;0)	a⇥⇥b	0
+TrimAll	TA16	fr	TrimAll("a¶¶b";0;0)	a⏎⏎b	0
+TrimAll	TA16	en	TrimAll("a¶¶b";0;0)	a⏎⏎b	0
+TrimAll	TA17	fr	TrimAll("  a   b  ";0;4)	a b	0
+TrimAll	TA17	en	TrimAll("  a   b  ";0;4)	a b	0
+TrimAll	TA18	fr	TrimAll("  a   b  ";2;0)	a b	0
+TrimAll	TA18	en	TrimAll("  a   b  ";2;0)	a b	0
+TrimAll	TA19	fr	TrimAll("日 本";0;0)	日本	0
+TrimAll	TA19	en	TrimAll("日 本";0;0)	日本	0
+TrimAll	TA20	fr	TrimAll("日 本";0;1)	日本	0
+TrimAll	TA20	en	TrimAll("日 本";0;1)	日本	0
+TrimAll	TA21	fr	TrimAll("日 本";0;2)	日本	0
+TrimAll	TA21	en	TrimAll("日 本";0;2)	日本	0
+TrimAll	TA22	fr	TrimAll("ab ｱｲ cd";0;0)	abｱｲcd	0
+TrimAll	TA22	en	TrimAll("ab ｱｲ cd";0;0)	abｱｲcd	0
+TrimAll	TA23	fr	TrimAll("ab日本cd";0;0)	ab日本cd	0
+TrimAll	TA23	en	TrimAll("ab日本cd";0;0)	ab日本cd	0
+TrimAll	TA24	fr	TrimAll("ab日本cd";0;1)	ab 日本 cd	0
+TrimAll	TA24	en	TrimAll("ab日本cd";0;1)	ab 日本 cd	0
+TrimAll	TA25	fr	TrimAll("ab日本cd";0;2)	ab日本cd	0
+TrimAll	TA25	en	TrimAll("ab日本cd";0;2)	ab日本cd	0
+TrimAll	TA26	fr	TrimAll("ab日本cd";0;3)	ab日本cd	0
+TrimAll	TA26	en	TrimAll("ab日本cd";0;3)	ab日本cd	0
+TrimAll	TA27	fr	TrimAll("ab  日本  cd";0;1)	ab 日本 cd	0
+TrimAll	TA27	en	TrimAll("ab  日本  cd";0;1)	ab 日本 cd	0
+TrimAll	TA28	fr	TrimAll("ab  日本  cd";0;2)	ab 日本 cd	0
+TrimAll	TA28	en	TrimAll("ab  日本  cd";0;2)	ab 日本 cd	0
+TrimAll	TA29	fr	TrimAll("日本  語";0;1)	日本語	0
+TrimAll	TA29	en	TrimAll("日本  語";0;1)	日本語	0
+TrimAll	TA30	fr	TrimAll("a" & Char(12288) & "b";0;0)	a　b	0
+TrimAll	TA30	en	TrimAll("a" & Char(12288) & "b";0;0)	a　b	0
+TrimAll	TA31	fr	TrimAll("a" & Char(12288) & "b";1;0)	a b	0
+TrimAll	TA31	en	TrimAll("a" & Char(12288) & "b";1;0)	a b	0
+TrimAll	TA32	fr	TrimAll("a" & Char(12288) & "b";1;3)	ab	0
+TrimAll	TA32	en	TrimAll("a" & Char(12288) & "b";1;3)	ab	0
+TrimAll	TA33	fr	TrimAll("ab日本cd";0;4)	ab日本cd	0
+TrimAll	TA33	en	TrimAll("ab日本cd";0;4)	ab日本cd	0
+TrimAll	TA34	fr	TrimAll("ab 日本 cd";0;-1)	ab日本cd	0
+TrimAll	TA34	en	TrimAll("ab 日本 cd";0;-1)	ab日本cd	0
+TrimAll	TA35	fr	TrimAll("12 日本";0;0)	12日本	0
+TrimAll	TA35	en	TrimAll("12 日本";0;0)	12日本	0
+TrimAll	TA36	fr	TrimAll("ab日本cd";0;1,5)	ab 日本 cd	0
+TrimAll	TA36	en	TrimAll("ab日本cd";0;1.5)	ab 日本 cd	0
+TrimAll	TA37	fr	TrimAll("ab" & Char(160) & Char(160) & "cd";0;0)	ab  cd	0
+TrimAll	TA37	en	TrimAll("ab" & Char(160) & Char(160) & "cd";0;0)	ab  cd	0
+TrimAll	TA38	fr	TrimAll("ab" & Char(160) & "日本";0;0)	ab 日本	0
+TrimAll	TA38	en	TrimAll("ab" & Char(160) & "日本";0;0)	ab 日本	0
+Char	CH01	fr	Char(65)	A	0
+Char	CH01	en	Char(65)	A	0
+Char	CH02	fr	Char(233)	é	0
+Char	CH02	en	Char(233)	é	0
+Char	CH03	fr	Char(128512)	潠	0
+Char	CH03	en	Char(128512)	潠	0
+Char	CH04	fr	Char(6566)	ᦦ	0
+Char	CH04	en	Char(6566)	ᦦ	0
+Char	CH05	fr	Char(0)		0
+Char	CH05	en	Char(0)		0
+Char	CH06	fr	Char(-1)		0
+Char	CH06	en	Char(-1)		0
+Char	CH07	fr	Char("")		0
+Char	CH07	en	Char("")		0
+Char	CH08	fr	Char(13)	⏎	0
+Char	CH08	en	Char(13)	⏎	0
+Char	CH09	fr	Char(1114112)	㜠	0
+Char	CH09	en	Char(1114112)	㜠	0
+Char	CH10	fr	Char(55357)	�	0
+Char	CH10	en	Char(55357)	�	0
+Char	CH11	fr	Char(65,7)	A	0
+Char	CH11	en	Char(65.7)	A	0
+Char	CH12	fr	Char(6600065)	AB	0
+Char	CH12	en	Char(6600065)	AB	0
+Char	CH13	fr	Char(9800097)	ab	0
+Char	CH13	en	Char(9800097)	ab	0
+Char	CH14	fr	Char(100065)	A	0
+Char	CH14	en	Char(100065)	A	0
+Char	CH15	fr	Char(10)	␊	0
+Char	CH15	en	Char(10)	␊	0
+Char	CH16	fr	Char("65")	A	0
+Char	CH16	en	Char("65")	A	0
+Char	CH17	fr	Char(1114111)	㜟	0
+Char	CH17	en	Char(1114111)	㜟	0
+Char	CH18	fr	Char(5683255357)	😀	0
+Char	CH18	en	Char(5683255357)	😀	0
+Char	CH19	fr	Length(Char(55357) & Char(56832))	1	0
+Char	CH19	en	Length(Char(55357) & Char(56832))	1	0
+Char	CH20	fr	Char(1000000000065)	Ad	0
+Char	CH20	en	Char(1000000000065)	Ad	0
+Char	CH21	fr	Code(Char(6500000065))	6500000065	0
+Char	CH21	en	Code(Char(6500000065))	6500000065	0
+Char	CH22	fr	Code(Char(100065))	100065	0
+Char	CH22	en	Code(Char(100065))	100065	0
+Char	CH23	fr	Char(10^20)		0
+Char	CH23	en	Char(10^20)		0
+Char	CH24	fr	Code(Char(65536))		0
+Char	CH24	en	Code(Char(65536))		0
+Char	CH25	fr	Code(Char(99999))	34463	0
+Char	CH25	en	Code(Char(99999))	34463	0
+Char	CH26	fr	Char(65;66)	?	1202
+Char	CH26	en	Char(65;66)	?	1202
+Char	CH27	fr	Char("abc")		0
+Char	CH27	en	Char("abc")		0
+Char	CH28	fr	Char(-65)		0
+Char	CH28	en	Char(-65)		0
+Char	CH29	fr	Code(Char(0065))	65	0
+Char	CH29	en	Code(Char(0065))	65	0
+Code	CO01	fr	Code("A")	65	0
+Code	CO01	en	Code("A")	65	0
+Code	CO02	fr	Code("AB")	6600065	0
+Code	CO02	en	Code("AB")	6600065	0
+Code	CO03	fr	Code("")		0
+Code	CO03	en	Code("")		0
+Code	CO04	fr	Code("😀")	5683255357	0
+Code	CO04	en	Code("😀")	5683255357	0
+Code	CO05	fr	Code(12)	5000049	0
+Code	CO05	en	Code(12)	5000049	0
+Code	CO06	fr	Code("é")	233	0
+Code	CO06	en	Code("é")	233	0
+Code	CO07	fr	Code("ABC")	670006600065	0
+Code	CO07	en	Code("ABC")	670006600065	0
+Code	CO08	fr	Code(¶)	13	0
+Code	CO08	en	Code(¶)	13	0
+Code	CO09	fr	Code("e" & Char(769))	76900101	0
+Code	CO09	en	Code("e" & Char(769))	76900101	0
+Code	CO10	fr	Code("😀a")	975683255357	0
+Code	CO10	en	Code("😀a")	975683255357	0
+Code	CO11	fr	Code("a" & Char(0) & "b")	9800097	0
+Code	CO11	en	Code("a" & Char(0) & "b")	9800097	0
+Code	CO12	fr	Code(-1)	4900045	0
+Code	CO12	en	Code(-1)	4900045	0
+Code	CO13	fr	Code(1,5)	530004400049	0
+Code	CO13	en	Code(1.5)	530004600049	0
+SerialIncrement	SI01	fr	SerialIncrement("abc10";1)	abc11	0
+SerialIncrement	SI01	en	SerialIncrement("abc10";1)	abc11	0
+SerialIncrement	SI02	fr	SerialIncrement("abc99";1)	abc100	0
+SerialIncrement	SI02	en	SerialIncrement("abc99";1)	abc100	0
+SerialIncrement	SI03	fr	SerialIncrement("abc09";1)	abc10	0
+SerialIncrement	SI03	en	SerialIncrement("abc09";1)	abc10	0
+SerialIncrement	SI04	fr	SerialIncrement("abc";1)	abc1	0
+SerialIncrement	SI04	en	SerialIncrement("abc";1)	abc1	0
+SerialIncrement	SI05	fr	SerialIncrement("a1b2";1)	a1b3	0
+SerialIncrement	SI05	en	SerialIncrement("a1b2";1)	a1b3	0
+SerialIncrement	SI06	fr	SerialIncrement("abc10";-20)	abc-10	0
+SerialIncrement	SI06	en	SerialIncrement("abc10";-20)	abc-10	0
+SerialIncrement	SI07	fr	SerialIncrement("x-5";1)	x-6	0
+SerialIncrement	SI07	en	SerialIncrement("x-5";1)	x-6	0
+SerialIncrement	SI08	fr	SerialIncrement("abc10";2,7)	abc12	0
+SerialIncrement	SI08	en	SerialIncrement("abc10";2.7)	abc12	0
+SerialIncrement	SI09	fr	SerialIncrement("abc0010";1)	abc0011	0
+SerialIncrement	SI09	en	SerialIncrement("abc0010";1)	abc0011	0
+SerialIncrement	SI10	fr	SerialIncrement("10";5)	15	0
+SerialIncrement	SI10	en	SerialIncrement("10";5)	15	0
+SerialIncrement	SI11	fr	SerialIncrement("abc10";0)	abc10	0
+SerialIncrement	SI11	en	SerialIncrement("abc10";0)	abc10	0
+SerialIncrement	SI12	fr	SerialIncrement("abc10x";1)	abc11x	0
+SerialIncrement	SI12	en	SerialIncrement("abc10x";1)	abc11x	0
+SerialIncrement	SI13	fr	SerialIncrement("abc10";-10)	abc00	0
+SerialIncrement	SI13	en	SerialIncrement("abc10";-10)	abc00	0
+SerialIncrement	SI14	fr	SerialIncrement("abc10";-11)	abc-1	0
+SerialIncrement	SI14	en	SerialIncrement("abc10";-11)	abc-1	0
+SerialIncrement	SI15	fr	SerialIncrement("";1)	1	0
+SerialIncrement	SI15	en	SerialIncrement("";1)	1	0
+SerialIncrement	SI16	fr	SerialIncrement(9;1)	10	0
+SerialIncrement	SI16	en	SerialIncrement(9;1)	10	0
+SerialIncrement	SI17	fr	SerialIncrement("a9.9";1)	a9.10	0
+SerialIncrement	SI17	en	SerialIncrement("a9.9";1)	a9.10	0
+SerialIncrement	SI18	fr	SerialIncrement("abc10";"2")	abc12	0
+SerialIncrement	SI18	en	SerialIncrement("abc10";"2")	abc12	0
+SerialIncrement	SI19	fr	SerialIncrement("abc999999999999999999999";1)	abc1000000000000000000000	0
+SerialIncrement	SI19	en	SerialIncrement("abc999999999999999999999";1)	abc1000000000000000000000	0
+SerialIncrement	SI20	fr	SerialIncrement("abc10";-2,7)	abc08	0
+SerialIncrement	SI20	en	SerialIncrement("abc10";-2.7)	abc08	0
+SerialIncrement	SI21	fr	SerialIncrement("abc10";10^20)	abc100000000000000000010	0
+SerialIncrement	SI21	en	SerialIncrement("abc10";10^20)	abc100000000000000000010	0
+SerialIncrement	SI22	fr	SerialIncrement("a1e5";1)	a1e6	0
+SerialIncrement	SI22	en	SerialIncrement("a1e5";1)	a1e6	0
+SerialIncrement	SI23	fr	SerialIncrement("abc 10 ";1)	abc 11 	0
+SerialIncrement	SI23	en	SerialIncrement("abc 10 ";1)	abc 11 	0
+SerialIncrement	SI24	fr	SerialIncrement("abc１０";1)	abc１１	0
+SerialIncrement	SI24	en	SerialIncrement("abc１０";1)	abc１１	0
+SerialIncrement	SI25	fr	SerialIncrement("a-10";20)	a-30	0
+SerialIncrement	SI25	en	SerialIncrement("a-10";20)	a-30	0
+SerialIncrement	SI26	fr	SerialIncrement("a10,5";1)	a10,6	0
+SerialIncrement	SI26	en	SerialIncrement("a10,5";1)	a10,6	0
+SerialIncrement	SI27	fr	SerialIncrement("10";-10)	00	0
+SerialIncrement	SI27	en	SerialIncrement("10";-10)	00	0
+SerialIncrement	SI28	fr	SerialIncrement("abc010";-11)	abc0-1	0
+SerialIncrement	SI28	en	SerialIncrement("abc010";-11)	abc0-1	0
+GetAsText	GT01	fr	GetAsText(1,50)	1,5	0
+GetAsText	GT01	en	GetAsText(1.50)	1.5	0
+GetAsText	GT02	fr	GetAsText(1/3)	,3333333333333333	0
+GetAsText	GT02	en	GetAsText(1/3)	.3333333333333333	0
+GetAsText	GT03	fr	GetAsText(Date(1;2;2020))	02/01/2020	0
+GetAsText	GT03	en	GetAsText(Date(1;2;2020))	1/2/2020	0
+GetAsText	GT04	fr	GetAsText("")		0
+GetAsText	GT04	en	GetAsText("")		0
+GetAsText	GT05	fr	GetAsText(10^20)	1,0E+20	0
+GetAsText	GT05	en	GetAsText(10^20)	1.0E+20	0
+GetAsText	GT06	fr	GetAsText(-0,5)	-,5	0
+GetAsText	GT06	en	GetAsText(-0.5)	-.5	0
+GetAsText	GT07	fr	GetAsText(Time(25;0;0))	25:00:00	0
+GetAsText	GT07	en	GetAsText(Time(25;0;0))	25:00:00	0
+GetAsText	GT08	fr	GetAsText(Timestamp(Date(1;2;2020);Time(3;4;5)))	02/01/2020 03:04:05	0
+GetAsText	GT08	en	GetAsText(Timestamp(Date(1;2;2020);Time(3;4;5)))	1/2/2020 3:04:05 AM	0
+GetAsText	GT09	fr	GetAsText(2^70)	1180591620717411303424	0
+GetAsText	GT09	en	GetAsText(2^70)	1180591620717411303424	0
+GetAsText	GT10	fr	GetAsText(1/0)	?	15
+GetAsText	GT10	en	GetAsText(1/0)	?	15
+GetAsText	GT11	fr	GetAsText(10^-20)	0	0
+GetAsText	GT11	en	GetAsText(10^-20)	0	0
+GetAsText	GT12	fr	GetAsText(123456789012345678901234567890)	123456789012345678901234567890	0
+GetAsText	GT12	en	GetAsText(123456789012345678901234567890)	123456789012345678901234567890	0
+GetAsText	GT13	fr	GetAsText(0,1+0,2)	,3	0
+GetAsText	GT13	en	GetAsText(0.1+0.2)	.3	0
+GetAsText	GT14	fr	GetAsText(-0)	0	0
+GetAsText	GT14	en	GetAsText(-0)	0	0
+GetAsText	GT15	fr	GetAsText(1/7*7)	1	0
+GetAsText	GT15	en	GetAsText(1/7*7)	1	0
+GetAsNumber	GN01	fr	GetAsNumber("abc12,5def")	12,5	0
+GetAsNumber	GN01	en	GetAsNumber("abc12,5def")	125	0
+GetAsNumber	GN02	fr	GetAsNumber("1.5")	15	0
+GetAsNumber	GN02	en	GetAsNumber("1.5")	1.5	0
+GetAsNumber	GN03	fr	GetAsNumber("-1")	-1	0
+GetAsNumber	GN03	en	GetAsNumber("-1")	-1	0
+GetAsNumber	GN04	fr	GetAsNumber("1-2")	12	0
+GetAsNumber	GN04	en	GetAsNumber("1-2")	12	0
+GetAsNumber	GN05	fr	GetAsNumber("1e3")	1000	0
+GetAsNumber	GN05	en	GetAsNumber("1e3")	1000	0
+GetAsNumber	GN06	fr	GetAsNumber("")		0
+GetAsNumber	GN06	en	GetAsNumber("")		0
+GetAsNumber	GN07	fr	GetAsNumber("a")		0
+GetAsNumber	GN07	en	GetAsNumber("a")		0
+GetAsNumber	GN08	fr	GetAsNumber("12,34,56")	12,3456	0
+GetAsNumber	GN08	en	GetAsNumber("12,34,56")	123456	0
+GetAsNumber	GN09	fr	GetAsNumber("1 000")	1000	0
+GetAsNumber	GN09	en	GetAsNumber("1 000")	1000	0
+GetAsNumber	GN10	fr	GetAsNumber("−5")	-5	0
+GetAsNumber	GN10	en	GetAsNumber("−5")	-5	0
+GetAsNumber	GN11	fr	GetAsNumber("1,5e2")	150	0
+GetAsNumber	GN11	en	GetAsNumber("1,5e2")	1500	0
+GetAsNumber	GN12	fr	GetAsNumber(" 3 ")	3	0
+GetAsNumber	GN12	en	GetAsNumber(" 3 ")	3	0
+GetAsNumber	GN13	fr	GetAsNumber("0x10")	10	0
+GetAsNumber	GN13	en	GetAsNumber("0x10")	10	0
+GetAsNumber	GN14	fr	GetAsNumber("--5")	-5	0
+GetAsNumber	GN14	en	GetAsNumber("--5")	-5	0
+GetAsNumber	GN15	fr	GetAsNumber("5-")	5	0
+GetAsNumber	GN15	en	GetAsNumber("5-")	5	0
+GetAsNumber	GN16	fr	GetAsNumber("a-b5")	-5	0
+GetAsNumber	GN16	en	GetAsNumber("a-b5")	-5	0
+GetAsNumber	GN17	fr	GetAsNumber("1.234,5")	1234,5	0
+GetAsNumber	GN17	en	GetAsNumber("1.234,5")	1.2345	0
+GetAsNumber	GN18	fr	GetAsNumber("12.34.56")	123456	0
+GetAsNumber	GN18	en	GetAsNumber("12.34.56")	12.3456	0
+GetAsNumber	GN19	fr	GetAsNumber("(5)")	-5	0
+GetAsNumber	GN19	en	GetAsNumber("(5)")	-5	0
+GetAsNumber	GN20	fr	GetAsNumber(",5")	,5	0
+GetAsNumber	GN20	en	GetAsNumber(",5")	5	0
+GetAsNumber	GN21	fr	GetAsNumber(".5")	5	0
+GetAsNumber	GN21	en	GetAsNumber(".5")	.5	0
+GetAsNumber	GN22	fr	GetAsNumber("5%")	5	0
+GetAsNumber	GN22	en	GetAsNumber("5%")	5	0
+GetAsNumber	GN23	fr	GetAsNumber("€ 12,30")	12,3	0
+GetAsNumber	GN23	en	GetAsNumber("€ 12,30")	1230	0
+GetAsNumber	GN24	fr	GetAsNumber("1E3")	1000	0
+GetAsNumber	GN24	en	GetAsNumber("1E3")	1000	0
+GetAsNumber	GN25	fr	GetAsNumber("2e")	2	0
+GetAsNumber	GN25	en	GetAsNumber("2e")	2	0
+GetAsNumber	GN26	fr	GetAsNumber("e5")	5	0
+GetAsNumber	GN26	en	GetAsNumber("e5")	5	0
+GetAsNumber	GN27	fr	GetAsNumber("1e-2")	,01	0
+GetAsNumber	GN27	en	GetAsNumber("1e-2")	.01	0
+GetAsNumber	GN28	fr	GetAsNumber("1e+2")	100	0
+GetAsNumber	GN28	en	GetAsNumber("1e+2")	100	0
+GetAsNumber	GN29	fr	GetAsNumber("١٢٣")		0
+GetAsNumber	GN29	en	GetAsNumber("١٢٣")		0
+GetAsNumber	GN30	fr	GetAsNumber("１２３")	123	0
+GetAsNumber	GN30	en	GetAsNumber("１２３")	123	0
+GetAsNumber	GN31	fr	GetAsNumber("true")		0
+GetAsNumber	GN31	en	GetAsNumber("true")		0
+GetAsNumber	GN32	fr	GetAsNumber(Date(1;2;2020))	737426	0
+GetAsNumber	GN32	en	GetAsNumber(Date(1;2;2020))	737426	0
+GetAsNumber	GN33	fr	GetAsNumber("a¶5")	5	0
+GetAsNumber	GN33	en	GetAsNumber("a¶5")	5	0
+GetAsNumber	GN34	fr	GetAsNumber("- 5")	-5	0
+GetAsNumber	GN34	en	GetAsNumber("- 5")	-5	0
+GetAsNumber	GN35	fr	GetAsNumber("5 - 3")	53	0
+GetAsNumber	GN35	en	GetAsNumber("5 - 3")	53	0
+GetAsNumber	GN36	fr	GetAsNumber("1,2.3")	1,23	0
+GetAsNumber	GN36	en	GetAsNumber("1,2.3")	12.3	0
+GetAsNumber	GN37	fr	GetAsNumber("1.2,3")	12,3	0
+GetAsNumber	GN37	en	GetAsNumber("1.2,3")	1.23	0
+GetAsNumber	GN38	fr	GetAsNumber("01/02/2020")	1022020	0
+GetAsNumber	GN38	en	GetAsNumber("01/02/2020")	1022020	0
+GetAsNumber	GN39	fr	GetAsNumber("12:30")	1230	0
+GetAsNumber	GN39	en	GetAsNumber("12:30")	1230	0
+GetAsNumber	GN40	fr	GetAsNumber("?")	?	0
+GetAsNumber	GN40	en	GetAsNumber("?")	?	0
+GetAsNumber	GN41	fr	GetAsNumber("1x2")	12	0
+GetAsNumber	GN41	en	GetAsNumber("1x2")	12	0
+GetAsNumber	GN42	fr	GetAsNumber("1e2e3")	123	0
+GetAsNumber	GN42	en	GetAsNumber("1e2e3")	123	0
+GetAsNumber	GN43	fr	GetAsNumber("1e2,5")	12,5	0
+GetAsNumber	GN43	en	GetAsNumber("1e2,5")	125	0
+GetAsNumber	GN44	fr	GetAsNumber("abc1def2")	12	0
+GetAsNumber	GN44	en	GetAsNumber("abc1def2")	12	0
+GetAsNumber	GN45	fr	GetAsNumber("1de2")	12	0
+GetAsNumber	GN45	en	GetAsNumber("1de2")	12	0
+GetAsNumber	GN46	fr	GetAsNumber("12e")	12	0
+GetAsNumber	GN46	en	GetAsNumber("12e")	12	0
+GetAsNumber	GN47	fr	GetAsNumber("1 e 2")	12	0
+GetAsNumber	GN47	en	GetAsNumber("1 e 2")	12	0
+GetAsNumber	GN48	fr	GetAsNumber("1e 2")	12	0
+GetAsNumber	GN48	en	GetAsNumber("1e 2")	12	0
+GetAsNumber	GN49	fr	GetAsNumber("-")		0
+GetAsNumber	GN49	en	GetAsNumber("-")		0
+GetAsNumber	GN50	fr	GetAsNumber("+5")	5	0
+GetAsNumber	GN50	en	GetAsNumber("+5")	5	0
+GetAsNumber	GN51	fr	GetAsNumber("5+3")	53	0
+GetAsNumber	GN51	en	GetAsNumber("5+3")	53	0
+GetAsNumber	GN52	fr	GetAsNumber("1e400")	1,0E+400	0
+GetAsNumber	GN52	en	GetAsNumber("1e400")	1.0E+400	0
+GetAsNumber	GN53	fr	GetAsNumber("1e-400")	1,0E-400	0
+GetAsNumber	GN53	en	GetAsNumber("1e-400")	1.0E-400	0
+GetAsNumber	GN54	fr	GetAsNumber("123456789012345678901234567890,123")	123456789012345678901234567890,123	0
+GetAsNumber	GN54	en	GetAsNumber("123456789012345678901234567890,123")	123456789012345678901234567890123	0
+GetAsNumber	GN55	fr	GetAsNumber("((5))")	-5	0
+GetAsNumber	GN55	en	GetAsNumber("((5))")	-5	0
+GetAsNumber	GN56	fr	GetAsNumber("(-5)")	-5	0
+GetAsNumber	GN56	en	GetAsNumber("(-5)")	-5	0
+GetAsNumber	GN57	fr	GetAsNumber("5)")	5	0
+GetAsNumber	GN57	en	GetAsNumber("5)")	5	0
+GetAsNumber	GN58	fr	GetAsNumber("(5")	5	0
+GetAsNumber	GN58	en	GetAsNumber("(5")	5	0
+GetAsNumber	GN59	fr	GetAsNumber("1E-2")	,01	0
+GetAsNumber	GN59	en	GetAsNumber("1E-2")	.01	0
+GetAsNumber	GN60	fr	GetAsNumber("--")		0
+GetAsNumber	GN60	en	GetAsNumber("--")		0
+GetAsNumber	GN61	fr	GetAsNumber("e")		0
+GetAsNumber	GN61	en	GetAsNumber("e")		0
+GetAsNumber	GN62	fr	GetAsNumber("1.5")	15	0
+GetAsNumber	GN62	en	GetAsNumber("1.5")	1.5	0
+GetAsNumber	GN63	fr	GetAsNumber("ab-")		0
+GetAsNumber	GN63	en	GetAsNumber("ab-")		0
+GetAsNumber	GN64	fr	GetAsNumber("5-a-3")	53	0
+GetAsNumber	GN64	en	GetAsNumber("5-a-3")	53	0
+GetAsNumber	GN65	fr	GetAsNumber("1e2-")	12	0
+GetAsNumber	GN65	en	GetAsNumber("1e2-")	12	0
+GetAsNumber	GN66	fr	GetAsNumber("1e-")	1	0
+GetAsNumber	GN66	en	GetAsNumber("1e-")	1	0
+GetAsNumber	GN67	fr	GetAsNumber("?5")	5	0
+GetAsNumber	GN67	en	GetAsNumber("?5")	5	0
+GetAsNumber	GN68	fr	GetAsNumber("5?")	5	0
+GetAsNumber	GN68	en	GetAsNumber("5?")	5	0
+GetAsNumber	GN69	fr	GetAsNumber("a?")		0
+GetAsNumber	GN69	en	GetAsNumber("a?")		0
+GetAsNumber	GN70	fr	GetAsNumber("1e2.5")	125	0
+GetAsNumber	GN70	en	GetAsNumber("1e2.5")	12.5	0
+GetAsNumber	GN71	fr	GetAsNumber("1" & Char(160) & "000")	1000	0
+GetAsNumber	GN71	en	GetAsNumber("1" & Char(160) & "000")	1000	0
+GetAsNumber	GN72	fr	GetAsNumber("0000012")	12	0
+GetAsNumber	GN72	en	GetAsNumber("0000012")	12	0
+GetAsNumber	GN73	fr	GetAsNumber("-0")	0	0
+GetAsNumber	GN73	en	GetAsNumber("-0")	0	0
+GetAsNumber	GN74	fr	GetAsNumber("1,")	1	0
+GetAsNumber	GN74	en	GetAsNumber("1,")	1	0
+GetAsNumber	GN75	fr	GetAsNumber(",")		0
+GetAsNumber	GN75	en	GetAsNumber(",")		0
+GetAsNumber	GN76	fr	GetAsNumber("1.")	1	0
+GetAsNumber	GN76	en	GetAsNumber("1.")	1	0
+GetAsNumber	GN77	fr	GetAsNumber(".")		0
+GetAsNumber	GN77	en	GetAsNumber(".")		0
+GetAsNumber	GN78	fr	GetAsNumber("1e5000")	?	0
+GetAsNumber	GN78	en	GetAsNumber("1e5000")	?	0
+GetAsNumber	GN79	fr	GetAsNumber("1e-5000")	?	0
+GetAsNumber	GN79	en	GetAsNumber("1e-5000")	?	0
+GetAsNumber	GN80	fr	GetAsNumber("9e99999")	?	0
+GetAsNumber	GN80	en	GetAsNumber("9e99999")	?	0
+GetAsURLEncoded	UE01	fr	GetAsURLEncoded("a b")	a%20b	0
+GetAsURLEncoded	UE01	en	GetAsURLEncoded("a b")	a%20b	0
+GetAsURLEncoded	UE02	fr	GetAsURLEncoded("é")	%C3%A9	0
+GetAsURLEncoded	UE02	en	GetAsURLEncoded("é")	%C3%A9	0
+GetAsURLEncoded	UE03	fr	GetAsURLEncoded("a/b?c=d&e")	a%2Fb%3Fc%3Dd%26e	0
+GetAsURLEncoded	UE03	en	GetAsURLEncoded("a/b?c=d&e")	a%2Fb%3Fc%3Dd%26e	0
+GetAsURLEncoded	UE05	fr	GetAsURLEncoded(¶)	%0D	0
+GetAsURLEncoded	UE05	en	GetAsURLEncoded(¶)	%0D	0
+GetAsURLEncoded	UE06	fr	GetAsURLEncoded("😀")	%F0%9F%98%80	0
+GetAsURLEncoded	UE06	en	GetAsURLEncoded("😀")	%F0%9F%98%80	0
+GetAsURLEncoded	UE07	fr	GetAsURLEncoded("")		0
+GetAsURLEncoded	UE07	en	GetAsURLEncoded("")		0
+GetAsURLEncoded	UE08	fr	GetAsURLEncoded(1,5)	1%2C5	0
+GetAsURLEncoded	UE08	en	GetAsURLEncoded(1.5)	1.5	0
+GetAsURLEncoded	UE09	fr	GetAsURLEncoded("+%#")	%2B%25%23	0
+GetAsURLEncoded	UE09	en	GetAsURLEncoded("+%#")	%2B%25%23	0
+GetAsURLEncoded	UE10	fr	GetAsURLEncoded("AZaz09")	AZaz09	0
+GetAsURLEncoded	UE10	en	GetAsURLEncoded("AZaz09")	AZaz09	0
+GetAsURLEncoded	UE11	fr	GetAsURLEncoded(Char(9) & Char(10))	%09%0A	0
+GetAsURLEncoded	UE11	en	GetAsURLEncoded(Char(9) & Char(10))	%09%0A	0
+GetAsURLEncoded	UE12	fr	GetAsURLEncoded(":;,@$[]{}|^`<>" & Char(34))	:%3B%2C%40%24%5B%5D%7B%7D%7C%5E%60%3C%3E%22	0
+GetAsURLEncoded	UE12	en	GetAsURLEncoded(":;,@$[]{}|^`<>" & Char(34))	:%3B%2C%40%24%5B%5D%7B%7D%7C%5E%60%3C%3E%22	0
+GetAsURLEncoded	UE13	fr	GetAsURLEncoded(Char(126))	~	0
+GetAsURLEncoded	UE13	en	GetAsURLEncoded(Char(126))	~	0
+GetAsURLEncoded	UE14	fr	GetAsURLEncoded("a" & Char(126) & "b")	a~b	0
+GetAsURLEncoded	UE14	en	GetAsURLEncoded("a" & Char(126) & "b")	a~b	0
+GetAsURLEncoded	UE15	fr	GetAsURLEncoded(Char(1))	%01	0
+GetAsURLEncoded	UE15	en	GetAsURLEncoded(Char(1))	%01	0
+GetAsURLEncoded	UE16	fr	GetAsURLEncoded(Char(127))	%7F	0
+GetAsURLEncoded	UE16	en	GetAsURLEncoded(Char(127))	%7F	0

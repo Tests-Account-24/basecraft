@@ -17,6 +17,7 @@
 mod eval;
 mod lex;
 mod parse;
+mod text;
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;

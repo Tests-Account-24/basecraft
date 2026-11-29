@@ -9,6 +9,7 @@
 
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse};
+use crate::text;
 use crate::{Context, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmlocale::LocaleElements;
@@ -141,6 +142,24 @@ fn to_i64(n: &Number) -> i64 {
     })
 }
 
+/// `t` without the `,` of its mantissa, when that makes it a complete
+/// scientific form `[sign] mantissa (e|E) [sign] digits` (en-US).
+fn en_scientific(t: &str) -> Option<String> {
+    let t = t.trim();
+    let k = t.find(['e', 'E'])?;
+    let (m, rest) = t.split_at(k);
+    if !m.contains(',') {
+        return None;
+    }
+    let m = m.replace(',', "");
+    let body = m.strip_prefix(['+', '-']).unwrap_or(&m);
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let exp = rest[1..].strip_prefix(['+', '-']).unwrap_or(&rest[1..]);
+    (!body.is_empty() && digits(int) && digits(frac) && !exp.is_empty() && digits(exp))
+        .then(|| m.clone() + rest)
+}
+
 /// A real function through `f64`; `None` is outside its domain (error `dom`).
 // ponytail: about 15 significant digits; move to cal02 (its decimal `ln`
 // kernel is crate-private) for full precision.
@@ -188,8 +207,30 @@ impl<'c> Eval<'c> {
         match v {
             Value::Invalid { temporal: true } => Ok(Some(Number::zero())),
             Value::Invalid { .. } => Err(0),
+            Value::Text(t) => self.text_number(t),
             v => v.to_c02().to_number(&self.l02()).map_err(code),
         }
+    }
+
+    /// Text → number (CAL-02 §2.4), with what CAL-10a observed beyond
+    /// cal02 (§2.12, GN10, GN11, GN40):
+    /// - the text `?` alone is the invalid number `?`, error 0;
+    /// - U+2212 `−` is a minus sign (`"−5"` → −5);
+    /// - en-US: a `,` inside the mantissa of a scientific form is skipped
+    ///   (`"1,5e2"` → 1500).
+    // ponytail: cal01-side patches of cal02's text_to_number; move them
+    // there with the next cal02 update.
+    fn text_number(&self, t: &str) -> Result<Option<Number>, u32> {
+        if t == "?" {
+            return Err(0);
+        }
+        let mut s = t.replace('\u{2212}', "-");
+        if self.loc.decimal_sep == '.'
+            && let Some(x) = en_scientific(&s)
+        {
+            s = x;
+        }
+        cal02::text_to_number(&s, &self.l02()).map_err(code)
     }
 
     /// A stored `?` as its number; other values as they are.
@@ -221,6 +262,12 @@ impl<'c> Eval<'c> {
     /// Truncated integer, empty as 0.
     fn int(&self, v: &Value) -> Result<i64, u32> {
         Ok(self.number(v)?.map_or(0, |n| to_i64(&n)))
+    }
+
+    /// A CAL-10a count or position: truncated, an error value or a
+    /// non-number as 0.
+    fn count(&self, r: &R) -> i64 {
+        r.as_ref().ok().and_then(|v| self.int(v).ok()).unwrap_or(0)
     }
 
     /// An index: an error value counts as 1 (CAL-04 §2.2, 🔸).
@@ -397,9 +444,10 @@ impl<'c> Eval<'c> {
                 if b.is_err() && empty(&a) {
                     return b;
                 }
-                Ok(Value::Text(
-                    into_text(or_q(a), self.loc) + &into_text(or_q(b), self.loc),
-                ))
+                Ok(Value::Text(text::join(
+                    into_text(or_q(a), self.loc),
+                    &into_text(or_q(b), self.loc),
+                )))
             }
             BinOp::Xor => Ok(Value::boolean(self.truth_r(a)? != self.truth_r(b)?)),
             BinOp::Cmp(c) => {
@@ -496,35 +544,73 @@ impl<'c> Eval<'c> {
             Err(_) => "?".to_string(),
         };
         Ok(match f {
-            "Length" => Value::number(Number::from_i64(text(0).chars().count() as i64)),
-            "Upper" => Value::Text(text(0).to_uppercase()),
+            // CAL-10a. A number parameter in error counts as 0
+            // (`Left("Bonjour";1/0)` is empty, `Middle("abc";1/0;1)` is `a`).
+            "Length" => Value::number(Number::from_i64(text::length(&text(0)) as i64)),
+            "Upper" => Value::Text(text::upper(&text(0))),
+            "Lower" => Value::Text(text::lower(&text(0))),
+            // 🔸 the apostrophe joins words in en-US, splits them in fr-FR;
+            // other locales unobserved, taken as en-US.
+            "Proper" => Value::Text(text::proper(&text(0), self.loc.iso_lang_code != "fr")),
+            "Left" => Value::Text(text::left(&text(0), self.count(&v[1])).into()),
+            "Right" => Value::Text(text::right(&text(0), self.count(&v[1])).into()),
             "Middle" => {
-                let (start, n) = (self.int_r(&v[1])?, self.int_r(&v[2])?);
-                let skip = usize::try_from(start - 1).unwrap_or(0);
-                let take = usize::try_from(n).unwrap_or(0);
-                Value::Text(text(0).chars().skip(skip).take(take).collect())
+                Value::Text(text::middle(&text(0), self.count(&v[1]), self.count(&v[2])).into())
             }
-            "Left" => {
-                let take = usize::try_from(self.int_r(&v[1])?).unwrap_or(0);
-                Value::Text(text(0).chars().take(take).collect())
+            "Exact" => Value::boolean(text(0) == text(1)),
+            "Position" => {
+                let p = text::position(&text(0), &text(1), self.count(&v[2]), self.count(&v[3]));
+                Value::number(Number::from_i64(p))
             }
-            "Code" => {
-                // Character codes from the last character, 5 digits each
-                // after the first: `Code("a¶b")` = 980001300097.
-                let cs: Vec<u32> = text(0).chars().map(u32::from).collect();
-                let Some((last, rest)) = cs.split_last() else {
-                    return Ok(Value::Number(None));
-                };
-                let mut s = last.to_string();
-                for c in rest.iter().rev() {
-                    s += &format!("{c:05}");
+            "PatternCount" => {
+                Value::number(Number::from_i64(text::pattern_count(&text(0), &text(1))))
+            }
+            "Replace" => {
+                let (st, n) = (self.count(&v[1]), self.count(&v[2]));
+                Value::Text(text::replace(&text(0), st, n, &text(3)))
+            }
+            // Each pair in turn, on the result of the previous one.
+            "Substitute" => {
+                let mut t = text(0);
+                for i in (1..v.len()).step_by(2) {
+                    let s = text(i);
+                    if !s.is_empty() {
+                        t = t.replace(&s, &text(i + 1));
+                    }
                 }
-                Value::Number(
-                    cal02::text_to_number(&s, &cal02::Locale::EN_US)
-                        .ok()
-                        .flatten(),
-                )
+                Value::Text(t)
             }
+            "Trim" => Value::Text(text::trim(&text(0)).into()),
+            "TrimAll" => {
+                let (fw, k) = (self.count(&v[1]), self.count(&v[2]));
+                Value::Text(text::trim_all(&text(0), fw, k))
+            }
+            "Char" => {
+                let n = v[0]
+                    .as_ref()
+                    .ok()
+                    .and_then(|x| self.number(x).ok().flatten());
+                Value::Text(match n.map(|n| n.visible().trunc(0)) {
+                    Some(d) if !d.is_zero() && !d.is_negative() => {
+                        text::char_of(&text::int_digits(&d))
+                    }
+                    _ => String::new(),
+                })
+            }
+            "Code" => Value::Number(text::code(&text(0)).and_then(|s| {
+                cal02::text_to_number(&s, &cal02::Locale::EN_US)
+                    .ok()
+                    .flatten()
+            })),
+            "SerialIncrement" => {
+                let inc = v[1]
+                    .as_ref()
+                    .ok()
+                    .and_then(|x| self.number(x).ok().flatten());
+                let inc = inc.map_or_else(cal02::Decimal::zero, |n| n.visible().trunc(0));
+                Value::Text(text::serial_increment(&text(0), &inc))
+            }
+            "GetAsURLEncoded" => Value::Text(text::url_encoded(&text(0))),
             // An error value is not empty; its code stays recorded.
             "IsEmpty" => Value::boolean(matches!(&v[0], Ok(x) if x.to_c02().is_empty())),
             "List" => {
