@@ -325,7 +325,10 @@ fn with_nodes(mut it: Items) -> Items {
 fn add_record(f: &mut Vec<u8>, items: &mut Items, len: usize, layout: Layout) -> Vec<Key> {
     let path = segs(&[&[5], &[1], &[0xFF, 0x00], &[1]]);
     let mut new = vec![(m(&[&[5], &[1], &[0xFF, 0x00]]), vec![])];
-    for e in ok(slice_value(&vec![0x41; len], SliceHeader::Text)) {
+    for e in ok(slice_value(
+        &vec![0x41; len],
+        SliceHeader::Text { chars: len as u32 },
+    )) {
         if let Event::Value { key, value, .. } = e {
             let mut full = path.clone();
             full.push(key);
@@ -575,14 +578,17 @@ fn sto03c_vectors() {
         );
         // X9: 3 000 bytes are 3 slices of 1 000, no empty slice; X7: 5 000.
         let lens = |n| -> Vec<usize> {
-            ok(slice_value(&vec![1; n], SliceHeader::Text))
-                .iter()
-                .skip(1)
-                .map(|e| match e {
-                    Event::Value { value, .. } => value.len(),
-                    _ => 0,
-                })
-                .collect()
+            ok(slice_value(
+                &vec![1; n],
+                SliceHeader::Text { chars: n as u32 },
+            ))
+            .iter()
+            .skip(1)
+            .map(|e| match e {
+                Event::Value { value, .. } => value.len(),
+                _ => 0,
+            })
+            .collect()
         };
         t.check(
             "X9",
@@ -592,7 +598,10 @@ fn sto03c_vectors() {
         // §2.4 slice headers: 12 bytes for text, 4 bytes elsewhere (🔸),
         // both joined back.
         let mut it = Items::new();
-        for (path, form) in [(1u8, SliceHeader::Text), (2, SliceHeader::Length)] {
+        for (path, form) in [
+            (1u8, SliceHeader::Text { chars: 2500 }),
+            (2, SliceHeader::Length),
+        ] {
             for e in ok(slice_value(&vec![path; 2500], form)) {
                 if let Event::Value { key, value, .. } = e {
                     it.insert(ItemKey::value(vec![vec![path], key]), value);

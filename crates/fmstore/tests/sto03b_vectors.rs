@@ -300,7 +300,10 @@ fn sto03b_vectors() {
         ("O12", 200_001usize, 201usize, vec![0x80, 0x49]),
         ("O13", 2_000_001, 2001, vec![0x87, 0x51]),
     ] {
-        let ev = ok(slice_value(&vec![7; len], SliceHeader::Text));
+        let ev = ok(slice_value(
+            &vec![7; len],
+            SliceHeader::Text { chars: len as u32 },
+        ));
         let keys: Vec<(Key, usize)> = ev
             .iter()
             .filter_map(|e| match e {
