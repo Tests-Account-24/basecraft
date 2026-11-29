@@ -1,0 +1,61 @@
+# Clean-room rework
+
+BaseCraft is being re-derived from clean specifications, milestone by milestone.
+The aim is that every behaviour in the code can be traced to a written
+specification produced by black-box observation of FileMaker Pro, not to the
+original binaries.
+
+## Process
+
+| Role | Who | Sees the binaries? | Produces |
+|---|---|---|---|
+| Analyst | a separate Claude session | yes: licensed install, observation, and disassembly only where black box is not enough | one functional spec per milestone, in English, with observed test vectors |
+| Reviewer | the BaseCraft session and the maintainer | no | review notes: contamination, clarity, consistency, coverage |
+| Implementer | a fresh agent per milestone | no, and it does not read the existing code of that domain | a clean crate that passes the spec's vectors |
+| Integrator | a fresh agent | no | replaces the old code with the clean crate; old tests that disagree are reported, not silently adapted |
+
+Rules for the specs:
+- no decompiled code or pseudo-code;
+- no internal names, addresses or offsets;
+- no strings from the binaries other than text the user can see;
+- no Claris files.
+
+Every test vector records its source: black box or deduced. Each open point is
+marked with how to resolve it.
+
+The cycle:
+1. The analyst specifies one milestone.
+2. The review sends remarks or accepts it.
+3. Once accepted, a clean implementation is written, then integrated.
+
+The specs themselves are not yet published in this repository. Their vectors
+are, as test data: `crates/*/tests/vectors.tsv`.
+
+## Progress
+
+Started 2026-11-28. The phase 0 map has 124 milestones in 18 domains, plus a
+ledger of 905 public items (calculation functions, script steps, error codes,
+`Get` functions).
+
+| Milestone | Spec | Review | Clean implementation | Integrated |
+|---|---|---|---|---|
+| CAL-15 Date and time functions | v1.3, about 1150 vectors (fr-FR, en-US) | accepted | `crates/cal15`: all vectors pass | yes. `calc` uses cal15 for all date/time behaviour, with the file locale (fr-FR / en-US) |
+| LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | in progress (`crates/locale`) | — |
+| CAL-02 Types and conversions | v1.0, about 600 vectors | accepted | in progress (`crates/cal02`) | — |
+| CAL-01 Formula syntax | in progress | — | — | — |
+
+Next, in order: CAL-04, CAL-03, STO-01…04, SCH-01, SCH-02, REC-01, REC-03, then
+the P2 milestones.
+
+Coverage of the public-item ledger: 18 of 905 items specified (the CAL-15
+functions).
+
+### What the pilot showed
+
+- From the spec alone, a fresh agent passed every checkable vector. It listed 29
+  points where it had to choose a reading, and none of them contradicted an
+  observation.
+- The spec found 3 bugs in the previous date code.
+- Integration showed 10 cases the spec had missed. They were real FileMaker
+  results from our earlier oracle. The analyst observed them independently,
+  without being told the expected results. They are now in the spec and pass.

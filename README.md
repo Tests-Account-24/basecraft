@@ -376,6 +376,7 @@ location. Without them, those tests are skipped, as on CI.
 
 * [docs/FORMAT.md](docs/FORMAT.md): our specification of the `.fmp12` format.
 * [docs/reference/](docs/reference): lists of calculation and `Get()` functions, used to measure coverage.
+* [docs/CLEANROOM.md](docs/CLEANROOM.md): the clean-room rework, milestone by milestone, and its progress.
 
 ## Credits
 
