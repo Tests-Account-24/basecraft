@@ -549,3 +549,63 @@ Quote	QU23	fr	Code(Quote(Char(8233)))	340823300034	0
 Quote	QU23	en	Code(Quote(Char(8233)))	340823300034	0
 Quote	QU24	fr	Code(Quote(Char(13) & Char(10)))	34000100018200034	0
 Quote	QU24	en	Code(Quote(Char(13) & Char(10)))	34000100018200034	0
+Quote	QB01	fr	Code(Quote(Char(92) & "n"))	34001100009200034	0
+Quote	QB01	en	Code(Quote(Char(92) & "n"))	34001100009200034	0
+Quote	QB02	fr	Code(Quote(Char(92) & Char(92)))	340009200092000920009200034	0
+Quote	QB02	en	Code(Quote(Char(92) & Char(92)))	340009200092000920009200034	0
+Quote	QB03	fr	Code(Quote(Char(92) & Char(182)))	340018200092000920009200034	0
+Quote	QB03	en	Code(Quote(Char(92) & Char(182)))	340018200092000920009200034	0
+Quote	QB04	fr	Code(Quote(Char(92) & Char(13)))	3400182000920009200034	0
+Quote	QB04	en	Code(Quote(Char(92) & Char(13)))	3400182000920009200034	0
+Quote	QB05	fr	Code(Quote(Char(92) & "b"))	34000980009200034	0
+Quote	QB05	en	Code(Quote(Char(92) & "b"))	34000980009200034	0
+Quote	QB06	fr	Quote(Char(92) & "n")	"\n"	0
+Quote	QB06	en	Quote(Char(92) & "n")	"\n"	0
+Quote	QB07	fr	Evaluate(Quote(Char(92) & "n")) = Char(92) & "n"	1	0
+Quote	QB07	en	Evaluate(Quote(Char(92) & "n")) = Char(92) & "n"	1	0
+Quote	QB08	fr	Evaluate(Quote(Char(92) & Char(92))) = Char(92) & Char(92)	1	0
+Quote	QB08	en	Evaluate(Quote(Char(92) & Char(92))) = Char(92) & Char(92)	1	0
+Quote	QB09	fr	Evaluate(Quote(Char(92) & Char(182))) = Char(92) & Char(182)	1	0
+Quote	QB09	en	Evaluate(Quote(Char(92) & Char(182))) = Char(92) & Char(182)	1	0
+Quote	QB10	fr	Evaluate(Quote("a" & Char(92) & "b")) = "a" & Char(92) & "b"	1	0
+Quote	QB10	en	Evaluate(Quote("a" & Char(92) & "b")) = "a" & Char(92) & "b"	1	0
+Quote	QB11	fr	Quote(Char(92))	"\\"	0
+Quote	QB11	en	Quote(Char(92))	"\\"	0
+Quote	QB12	fr	Code(Quote(Char(92)))	34000920009200034	0
+Quote	QB12	en	Code(Quote(Char(92)))	34000920009200034	0
+Quote	QB13	fr	Code(Quote(Char(92) & Char(34)))	340003400092000920009200034	0
+Quote	QB13	en	Code(Quote(Char(92) & Char(34)))	340003400092000920009200034	0
+Quote	QB14	fr	Code(Quote("a" & Char(92) & "b"))	3400098000920009700034	0
+Quote	QB14	en	Code(Quote("a" & Char(92) & "b"))	3400098000920009700034	0
+Quote	QB15	fr	Code(Quote(Char(92) & Char(10)))	34000100009200034	0
+Quote	QB15	en	Code(Quote(Char(92) & Char(10)))	34000100009200034	0
+Quote	QB16	fr	Evaluate(Quote(Char(92) & Char(10))) = Char(92) & Char(10)	1	0
+Quote	QB16	en	Evaluate(Quote(Char(92) & Char(10))) = Char(92) & Char(10)	1	0
+Quote	QB17	fr	Code(Quote(Char(92) & "¶"))	3400182000920009200034	0
+Quote	QB17	en	Code(Quote(Char(92) & "¶"))	3400182000920009200034	0
+Quote	QB18	fr	Evaluate(Quote(Char(92) & "t")) = Char(92) & "t"	1	0
+Quote	QB18	en	Evaluate(Quote(Char(92) & "t")) = Char(92) & "t"	1	0
+SortValues	SX01	fr	SortValues("b¶a";1;"Spanish")	a⏎b⏎	0
+SortValues	SX01	en	SortValues("b¶a";1;"Spanish")	a⏎b⏎	0
+SortValues	SX02	fr	SortValues("b¶a";1;"Japanese")	a⏎b⏎	0
+SortValues	SX02	en	SortValues("b¶a";1;"Japanese")	a⏎b⏎	0
+SortValues	SX03	fr	SortValues("b¶a";1;"english")	a⏎b⏎	0
+SortValues	SX03	en	SortValues("b¶a";1;"english")	a⏎b⏎	0
+SortValues	SX04	fr	SortValues("2¶¶1";2)	⏎1⏎2⏎	0
+SortValues	SX04	en	SortValues("2¶¶1";2)	⏎1⏎2⏎	0
+SortValues	SX05	fr	SortValues("2¶¶1";-2)	2⏎1⏎⏎	0
+SortValues	SX05	en	SortValues("2¶¶1";-2)	2⏎1⏎⏎	0
+SortValues	SX06	fr	SortValues("15/01/2020¶¶01/01/2020";3)	⏎01/01/2020⏎15/01/2020⏎	0
+SortValues	SX06	en	SortValues("15/01/2020¶¶01/01/2020";3)	⏎01/01/2020⏎15/01/2020⏎	0
+SortValues	SX07	fr	SortValues("12:00¶¶9:00";4)	⏎9:00⏎12:00⏎	0
+SortValues	SX07	en	SortValues("12:00¶¶9:00";4)	⏎9:00⏎12:00⏎	0
+SortValues	SX08	fr	SortValues("2¶x¶¶1";2)	⏎1⏎2⏎x⏎	0
+SortValues	SX08	en	SortValues("2¶x¶¶1";2)	⏎1⏎2⏎x⏎	0
+SortValues	SX09	fr	SortValues("b¶¶a";-1)	b⏎a⏎⏎	0
+SortValues	SX09	en	SortValues("b¶¶a";-1)	b⏎a⏎⏎	0
+UniqueValues	SX10	fr	UniqueValues("b¶a";1;"Spanish")	b⏎a⏎	0
+UniqueValues	SX10	en	UniqueValues("b¶a";1;"Spanish")	b⏎a⏎	0
+SortValues	SX11	fr	SortValues("2¶¶1";-1)	2⏎1⏎⏎	0
+SortValues	SX11	en	SortValues("2¶¶1";-1)	2⏎1⏎⏎	0
+SortValues	SX12	fr	SortValues("01/01/2020 10:00:00¶¶01/01/2020 09:00:00";5)	⏎01/01/2020 09:00:00⏎01/01/2020 10:00:00⏎	0
+SortValues	SX12	en	SortValues("01/01/2020 10:00:00¶¶01/01/2020 09:00:00";5)	⏎01/01/2020 09:00:00⏎01/01/2020 10:00:00⏎	0

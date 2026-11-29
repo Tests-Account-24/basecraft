@@ -539,15 +539,23 @@ impl<'c> Eval<'c> {
             let keys: Vec<_> = vals.iter().map(|v| collate::key(v, coll)).collect();
             idx.sort_by(|&a, &b| ord(keys[a].cmp(&keys[b])));
         } else {
+            // v1.0.1: the empty value is the smallest (first ascending, last
+            // descending); values that do not convert follow the converted
+            // ones. 🔸 Descending puts them before the empties.
+            let (empty, rest): (Vec<usize>, Vec<usize>) =
+                idx.into_iter().partition(|&i| vals[i].is_empty());
             let nums: Vec<Option<Number>> = vals.iter().map(|v| self.typed(v, t)).collect();
             let (mut ok, bad): (Vec<usize>, Vec<usize>) =
-                idx.into_iter().partition(|&i| nums[i].is_some());
+                rest.into_iter().partition(|&i| nums[i].is_some());
             ok.sort_by(|&a, &b| match (&nums[a], &nums[b]) {
                 (Some(x), Some(y)) => ord(x.compare(y)),
                 _ => Ordering::Equal,
             });
-            ok.extend(bad);
-            idx = ok;
+            idx = if desc {
+                [ok, bad, empty].concat()
+            } else {
+                [empty, ok, bad].concat()
+            };
         }
         values::join(idx.into_iter().map(|i| vals[i]))
     }

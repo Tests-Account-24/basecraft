@@ -22,19 +22,73 @@ pub enum Collation {
 }
 
 impl Collation {
-    /// A `locale` parameter (CAL-10b §2.3); `None` for an unknown name.
-    /// 🔸 Names are matched ignoring case, the empty name is the default;
-    /// the other indexing languages (SCH-03) are unobserved, so unknown.
+    /// A `locale` parameter (CAL-10b v1.0.1 §2.3); `None` for an unknown
+    /// name. Names are matched ignoring case; the empty name is the
+    /// default. Real language names are accepted: those REC-03a gives no
+    /// weights for ([`OTHER_LANGUAGES`]) use the default weights (🔸).
     pub fn named(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_lowercase().as_str() {
+        let n = name.to_ascii_lowercase();
+        Some(match n.as_str() {
             "" | "english" | "french" | "unicode_standard" => Collation::Default,
             "german" => Collation::German,
             "swedish" => Collation::Swedish,
             "unicode_raw" => Collation::Raw,
+            _ if OTHER_LANGUAGES.contains(&n.as_str()) => Collation::Default,
             _ => return None,
         })
     }
 }
+
+/// 🔸 Indexing languages accepted as `locale` names without observed
+/// weights, lowercase. CAL-10b names only `Spanish` and `Japanese`; the rest
+/// is a list of real language names (SCH-03: about 60 languages), so a
+/// real name missing here still gives `?`.
+pub const OTHER_LANGUAGES: &[&str] = &[
+    "arabic",
+    "bengali",
+    "bulgarian",
+    "catalan",
+    "chinese",
+    "croatian",
+    "czech",
+    "danish",
+    "dutch",
+    "estonian",
+    "finnish",
+    "greek",
+    "gujarati",
+    "hebrew",
+    "hindi",
+    "hungarian",
+    "icelandic",
+    "indonesian",
+    "italian",
+    "japanese",
+    "kannada",
+    "korean",
+    "latvian",
+    "lithuanian",
+    "malayalam",
+    "marathi",
+    "norwegian",
+    "persian",
+    "polish",
+    "portuguese",
+    "punjabi",
+    "romanian",
+    "russian",
+    "serbian",
+    "slovak",
+    "slovenian",
+    "spanish",
+    "tamil",
+    "telugu",
+    "thai",
+    "turkish",
+    "ukrainian",
+    "urdu",
+    "vietnamese",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
