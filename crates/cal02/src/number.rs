@@ -24,6 +24,8 @@ const FACT_MAX_MAGNITUDE: i64 = POW_MAX_MAGNITUDE;
 const EXP_EXTRA: u32 = 4;
 const LN_EXTRA: u32 = 3;
 const LOG_EXTRA: u32 = 5;
+/// `Lg(3)` is stored with 20 decimals (§2.2).
+const LG_EXTRA: u32 = 4;
 const EXTRA: u32 = 2;
 
 /// The evaluation context: the minimum display precision D of every literal
@@ -116,6 +118,12 @@ impl Number {
         }
     }
 
+    /// An inexact number with display precision `d` and stored scale `s`
+    /// (§2.2); the value is rounded to `s` decimals.
+    pub fn new_inexact(value: Decimal, d: u32, s: u32) -> Self {
+        Self::inexact(value.round(i64::from(s)), d, s)
+    }
+
     pub fn from_i64(v: i64) -> Self {
         Self::exact_value(Decimal::from_i64(v))
     }
@@ -172,17 +180,36 @@ impl Number {
         self.s.max(o.s)
     }
 
-    /// `+`: exact if both are exact, else the exact sum rounded to D (§2.2).
+    /// S of an inexact sum (§2.2): the larger of the S of the inexact
+    /// operands and the D of the exact ones. `None` if both are exact.
+    fn sum_scale(&self, o: &Self) -> Option<u32> {
+        self.s_max(o)?;
+        let own = |n: &Self| n.s.unwrap_or(n.d);
+        Some(own(self).max(own(o)))
+    }
+
+    /// The zero snap (§2.2): an inexact result that is 0 at D decimals is 0.
+    fn snapped(value: Decimal, d: u32, s: u32) -> Self {
+        let value = if value.round(i64::from(d)).is_zero() {
+            Decimal::zero()
+        } else {
+            value
+        };
+        Self::inexact(value, d, s)
+    }
+
+    /// `+`: exact if both are exact, else the exact sum of the stored values,
+    /// not rounded, with the zero snap (§2.2).
     pub fn add(&self, o: &Self) -> Result<Self, CalcError> {
         let sum = self.value.add(&o.value);
         let d = self.d_with(o);
-        Ok(match self.s_max(o) {
+        Ok(match self.sum_scale(o) {
             None => Number {
                 value: sum,
                 d,
                 s: None,
             },
-            Some(_) => Self::inexact(sum.round(i64::from(d)), d, d),
+            Some(s) => Self::snapped(sum, d, s),
         })
     }
 
@@ -190,10 +217,8 @@ impl Number {
         self.add(&o.neg())
     }
 
-    /// `×`: exact if both are exact, else the exact product rounded to the S
-    /// of the inexact operand (the larger S if both are). 🔸 The spec's table
-    /// says `min(D, S)`; vector PQ22 (`1/3*3*10^20` = 99999999999999999900)
-    /// requires S, and every other vector agrees with both.
+    /// `×`: exact if both are exact, else the exact product truncated toward
+    /// zero to the S of the inexact operand (the larger S if both are, §2.2).
     pub fn mul(&self, o: &Self) -> Result<Self, CalcError> {
         let p = self.value.mul(&o.value);
         let d = self.d_with(o);
@@ -203,7 +228,7 @@ impl Number {
                 d,
                 s: None,
             },
-            Some(s) => Self::inexact(p.round(i64::from(s)), d, s),
+            Some(s) => Self::inexact(p.trunc(i64::from(s)), d, s),
         })
     }
 
@@ -247,25 +272,30 @@ impl Number {
         ))
     }
 
-    /// `Div(x; y)`: the quotient truncated toward zero (CAL-12 detail; only
-    /// the zero divisor, error 15, is specified here). Inexact if an operand is.
-    pub fn div_int(&self, o: &Self) -> Result<Self, CalcError> {
-        if o.is_zero() {
-            return Err(CalcError::DivisionByZero);
-        }
-        Ok(Number {
-            value: self.value.div(&o.value, 0, false),
-            d: self.d_with(o),
-            s: self.s_max(o),
-        })
+    /// `Div(x; y)` = `Floor(x / y)` (§2.2): the quotient follows the division
+    /// rule, then the `Floor` rule. A zero divisor is error 15.
+    pub fn div_int(&self, o: &Self, ctx: &Context) -> Result<Self, CalcError> {
+        Ok(self.div(o, ctx)?.floor())
     }
 
-    /// `Mod(x; y)` = `x − y·Div(x; y)`; `Mod(x; 0)` = `x`.
+    /// `Mod(x; y)` = `x − y·⌊x/y⌋` on the stored values, the floor taken on
+    /// the exact quotient (§2.2): the sign of `y`, or 0. Inexact if an operand
+    /// is, with the S of a sum and the zero snap. `Mod(x; 0)` = `x`.
     pub fn modulo(&self, o: &Self) -> Result<Self, CalcError> {
         if o.is_zero() {
             return Ok(self.clone());
         }
-        self.sub(&o.mul(&self.div_int(o)?)?)
+        let (x, y) = (&self.value, &o.value);
+        let mut q = x.div(y, 0, false);
+        if q.mul(y) != *x && x.is_negative() != y.is_negative() {
+            q = q.sub(&Decimal::from_i64(1));
+        }
+        let r = x.sub(&y.mul(&q));
+        let d = self.d_with(o);
+        Ok(match self.sum_scale(o) {
+            None => Self::exact_value(r),
+            Some(s) => Self::snapped(r, d, s),
+        })
     }
 
     /// `^` (§2.1, §2.2). A non-negative integer power of an exact base is
@@ -410,6 +440,18 @@ impl Number {
         Ok(Self::inexact(r, d, s))
     }
 
+    /// `Lg` (base 2; decimal family, S = D + 4). Zero or negative: error 14.
+    pub fn log2(&self, ctx: &Context) -> Result<Self, CalcError> {
+        if self.value.is_negative() || self.value.is_zero() {
+            return Err(CalcError::OutOfRange);
+        }
+        let (d, s) = self.ds(None, ctx, LG_EXTRA);
+        let w = i64::from(s) + 12;
+        let ln2 = decimal::ln(&Decimal::from_i64(2), w + 4);
+        let r = decimal::ln(&self.value, w).div(&ln2, i64::from(s), true);
+        Ok(Self::inexact(r, d, s))
+    }
+
     /// `Pi` (decimal family, S = D + 2).
     pub fn pi(ctx: &Context) -> Self {
         let d = ctx.min_d();
@@ -482,40 +524,59 @@ impl Number {
         self.with_value(self.value.round(places))
     }
 
-    /// `Truncate(x; places)`, toward zero, on the stored value.
+    /// `Truncate(x; places)`, toward zero, on the value rounded to D (§2.2).
     pub fn truncate(&self, places: i64) -> Self {
-        self.with_value(self.value.trunc(places))
+        self.with_value(self.visible().trunc(places))
     }
 
-    /// `Floor`: the largest integer not above the stored value.
+    /// `Int`: `Truncate(x; 0)`.
+    pub fn int(&self) -> Self {
+        self.truncate(0)
+    }
+
+    /// `Floor`: the largest integer not above the value rounded to D (§2.2).
     pub fn floor(&self) -> Self {
-        let t = self.value.trunc(0);
-        let v = if self.value.is_negative() && t != self.value {
-            t.sub(&Decimal::from_i64(1))
-        } else {
-            t
-        };
-        self.with_value(v)
+        self.with_value(self.visible().floor())
     }
 
-    /// `Ceiling`: the smallest integer not below the stored value.
+    /// `Ceiling`: the smallest integer not below the value rounded to D.
     pub fn ceiling(&self) -> Self {
         self.neg().floor().neg()
     }
 
-    /// `Factorial(n)` of the integer part of the stored value: exact. A
-    /// negative argument is `?`; a result of 10^405 or more error 14.
+    /// `Factorial(n)` = n! (§2.2): exact. Error 14 for a negative or
+    /// non-integer stored value, or a result of 10^405 or more (🔸).
     pub fn factorial(&self) -> Result<Self, CalcError> {
-        if self.value.is_negative() {
-            return Err(CalcError::Undefined);
+        let n = self.factorial_arg()?;
+        Self::falling(n, n)
+    }
+
+    /// `Factorial(n; k)` = n!/(n−k)!, the product of the k integers from n
+    /// downward (§2.2). Error 14 for n or k negative or non-integer (stored
+    /// value), or k greater than n.
+    pub fn factorial_k(&self, k: &Self) -> Result<Self, CalcError> {
+        let n = self.factorial_arg()?;
+        let k = k.factorial_arg()?;
+        if k > n {
+            return Err(CalcError::OutOfRange);
         }
-        let n = self
-            .to_i64()
+        Self::falling(n, k)
+    }
+
+    fn factorial_arg(&self) -> Result<i64, CalcError> {
+        if self.value.is_negative() || !self.value.is_integer() {
+            return Err(CalcError::OutOfRange);
+        }
+        // 🔸 Beyond 1000 the result is out of range anyway.
+        self.to_i64()
             .filter(|n| *n <= 1000)
-            .ok_or(CalcError::OutOfRange)?;
+            .ok_or(CalcError::OutOfRange)
+    }
+
+    fn falling(n: i64, k: i64) -> Result<Self, CalcError> {
         let mut acc = Decimal::from_i64(1);
-        for k in 2..=n {
-            acc = acc.mul(&Decimal::from_i64(k));
+        for i in n - k + 1..=n {
+            acc = acc.mul(&Decimal::from_i64(i));
             if acc.magnitude() > FACT_MAX_MAGNITUDE {
                 return Err(CalcError::OutOfRange);
             }
@@ -523,12 +584,18 @@ impl Number {
         Ok(Self::exact_value(acc))
     }
 
-    /// The result of `SetPrecision(expr; n)` (§2.2): rounded to `max(16, n)`
-    /// decimals (n above 400 as 400), inexact with D = S = that number.
-    /// Evaluate `expr` with [`Context::set_precision`] first.
+    /// The result of `SetPrecision(expr; n)` (§2.2), with p = `max(16, n)`
+    /// (n above 400 as 400). An inexact value is rounded to p decimals and has
+    /// D = S = p; evaluate `expr` with [`Context::set_precision`] first. An
+    /// exact value stays exact, rounded to p decimals, with D = `max(16, its
+    /// decimals)`: the precision does not carry over.
     pub fn set_precision(&self, n: i64) -> Self {
         let p = n.clamp(16, 400) as u32;
-        Self::inexact(self.value.round(i64::from(p)), p, p)
+        let v = self.value.round(i64::from(p));
+        match self.s {
+            Some(_) => Self::inexact(v, p, p),
+            None => Self::exact_value(v),
+        }
     }
 
     /// The value as shown: an inexact value rounded to D (§2.3 step 1).
@@ -757,6 +824,12 @@ mod tests {
         assert_eq!(n(-3).ceiling().to_text(&en), "-3");
         assert_eq!(n(10).factorial().unwrap().to_text(&en), "3628800");
         assert_eq!(n(300).factorial(), Err(CalcError::OutOfRange));
+        assert_eq!(n(10).factorial_k(&n(3)).unwrap().to_text(&en), "720");
+        assert_eq!(n(5).factorial_k(&n(6)), Err(CalcError::OutOfRange));
+        assert_eq!(n(-1).factorial(), Err(CalcError::OutOfRange));
+        assert_eq!(n(-7).div_int(&n(2), &ctx).unwrap().to_text(&en), "-4");
+        assert_eq!(n(-7).modulo(&n(3)).unwrap().to_text(&en), "2");
+        assert_eq!(n(8).log2(&ctx).unwrap().to_text(&en), "3");
         assert_eq!(n(1).atan(&ctx).unwrap().to_text(&en), ".7853981633974483");
         assert_eq!(n(2).acos(&ctx), Err(CalcError::Code(1218)));
         assert_eq!(n(0).ln(&ctx), Err(CalcError::OutOfRange));

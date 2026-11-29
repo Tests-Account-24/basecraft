@@ -7,7 +7,7 @@
 //! form of an expression is its own column when given, else the fr-FR form
 //! with `,` swapped for `.` in numeric literals, i.e. outside quotes.
 //!
-//! Decimal-family transcendental results (§2.2: `Exp`, `Ln`, `Log`, `Sqrt`,
+//! Decimal-family transcendental results (§2.2: `Exp`, `Ln`, `Log`, `Lg`, `Sqrt`,
 //! non-integer `^`, `Pi`) are compared to 28 significant digits when the
 //! expected text has more; shortened range results (`… (n digits)`) by their
 //! prefix and digit count.
@@ -359,6 +359,15 @@ fn call(name: &str, args: &[Expr], ctx: &Context, loc: &Locale) -> Result<Value,
         "asin" => unary_num(&|n| n.asin(ctx)),
         "atan" => unary_num(&|n| n.atan(ctx)),
         "abs" => unary_num(&|n| Ok(n.abs())),
+        "floor" => unary_num(&|n| Ok(n.floor())),
+        "ceiling" => unary_num(&|n| Ok(n.ceiling())),
+        "int" => unary_num(&|n| Ok(n.int())),
+        "lg" => unary_num(&|n| n.log2(ctx)),
+        "factorial" => match args.len() {
+            1 => Ok(Value::number(num0(0)?.factorial()?)),
+            2 => Ok(Value::number(num0(0)?.factorial_k(&num0(1)?)?)),
+            _ => Err(CalcError::Code(1202)),
+        },
         "round" | "truncate" => {
             arity(2)?;
             let places = num0(1)?.to_i64().unwrap_or(0);
@@ -372,7 +381,7 @@ fn call(name: &str, args: &[Expr], ctx: &Context, loc: &Locale) -> Result<Value,
         }
         "div" => {
             arity(2)?;
-            Ok(Value::number(num0(0)?.div_int(&num0(1)?)?))
+            Ok(Value::number(num0(0)?.div_int(&num0(1)?, ctx)?))
         }
         "mod" => {
             arity(2)?;
@@ -460,7 +469,7 @@ fn en_us_form(fr: &str) -> String {
 
 fn decimal_family(expr: &str) -> bool {
     let e = expr.to_ascii_lowercase().replace(' ', "");
-    ["exp", "ln(", "log", "sqrt", "pi", "^0", "^(1/"]
+    ["exp", "ln(", "log", "lg(", "sqrt", "pi", "^0", "^(1/"]
         .iter()
         .any(|f| e.contains(f))
 }

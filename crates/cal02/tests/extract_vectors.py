@@ -4,12 +4,14 @@ Usage: py -3 -I extract_vectors.py <path to CAL-02.md> <output vectors.tsv>
 Columns: section, id, expression (fr-FR form), fr-FR text, en-US text,
 en-US expression (empty: the fr-FR form with `,` -> `.` outside quotes).
 
-Table shapes (spec v1.2):
+Table shapes (spec v1.3):
 - ID | Expression | fr-FR | en-US | en-US expression | Source  (3.1-3.8)
 - ID | Expression | fr-FR | en-US | Source                     (3.9, 3.10)
   In 3.10 the en-US run swaps the separator inside quotes too (QA17).
 - ID | Expression | Result | Source  (3.10 range probes: PW in en-US, the
   others in fr-FR)
+- ID | Expression | Result | Kind    (3.11: fr-FR only, the text form of
+  Evaluate(expression), the same cell as GetAsText)
 """
 import sys
 
