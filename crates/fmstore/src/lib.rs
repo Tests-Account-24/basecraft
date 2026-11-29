@@ -8,6 +8,8 @@
 //! - [`update`]: STO-03c, the layout rules and in-place changes;
 //! - [`text`]: STO-04 v1.1 §2.3–2.4, SCSU text and its storage forms;
 //! - [`record`]: STO-04 §2.1, a record's field values;
+//! - [`records`]: REC-01, record ids, the existence bitmap, create /
+//!   duplicate / delete, `FC` and global values;
 //! - [`tables`]: SCH-01, the table catalog and create / rename / delete;
 //! - [`fields`]: SCH-02, the field catalog, types and repetitions.
 
@@ -15,6 +17,7 @@ pub mod fields;
 pub mod header;
 pub mod pages;
 pub mod record;
+pub mod records;
 pub mod stream;
 pub mod tables;
 pub mod text;
