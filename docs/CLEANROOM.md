@@ -41,10 +41,11 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 |---|---|---|---|---|
 | CAL-15 Date and time functions | v1.3, about 1150 vectors (fr-FR, en-US) | accepted | `crates/cal15`: all vectors pass | yes. `calc` uses cal15 for all date/time behaviour, with the file locale (fr-FR / en-US) |
 | LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | `crates/locale` (fmlocale): all vectors pass; cal15 text forms now driven by locale elements | partly (cal15 only) |
-| CAL-02 Types and conversions | v1.0, about 600 vectors | accepted | `crates/cal02`: 591 cells pass, 0 fail (2 cells sent back to the analyst) | not yet |
-| CAL-01 Formula syntax | in progress | — | — | — |
+| CAL-02 Types and conversions | v1.1, about 600 vectors | accepted | `crates/cal02`: 591 cells pass, 0 fail (2 cells sent back to the analyst) | not yet |
+| CAL-01 Formula syntax | v1.0, 208 expressions × 2 locales + 56 entry/display tests | accepted | in progress (`crates/cal01`) | — |
+| CAL-04 Calculation errors | in progress | — | — | — |
 
-Next, in order: CAL-04, CAL-03, STO-01…04, SCH-01, SCH-02, REC-01, REC-03, then
+Next, in order: CAL-03, STO-01…04, SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
 
 Coverage of the public-item ledger: 18 of 905 items specified (the CAL-15
