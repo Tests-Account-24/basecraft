@@ -28,7 +28,8 @@
 //!   kept and skipped by [`read_index`]. `ﬁ` gave no entry in any
 //!   language: it is [`KeyError::NotIndexed`] (unhandled).
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
-//!   The index language is SCH-03 (not specified): the caller gives it.
+//!   The index language is the caller's, or W3 of the definition
+//!   (SCH-03, [`crate::records::FieldInfo::from_catalog`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

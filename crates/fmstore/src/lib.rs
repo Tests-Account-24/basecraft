@@ -12,11 +12,13 @@
 //! - [`records`]: REC-01 v1.1, record ids, the existence bitmap, create /
 //!   duplicate / delete, `FC` and global values;
 //! - [`tables`]: SCH-01, the table catalog and create / rename / delete;
-//! - [`fields`]: SCH-02, the field catalog, types and repetitions.
+//! - [`fields`]: SCH-02, the field catalog, types and repetitions;
+//! - [`options`]: SCH-03, field options (auto-enter, validation, storage).
 
 pub mod fields;
 pub mod header;
 pub mod index;
+pub mod options;
 pub mod pages;
 pub mod record;
 pub mod records;
