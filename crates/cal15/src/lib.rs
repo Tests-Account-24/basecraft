@@ -1,6 +1,6 @@
 //! CAL-15: FileMaker-compatible date and time calculation functions.
 //!
-//! Clean-room implementation of specification CAL-15 v1.2. Value model
+//! Clean-room implementation of specification CAL-15 v1.3. Value model
 //! (§2.1), text forms (§2.2), coercion (§2.3), arithmetic and comparisons
 //! (§2.4), errors (§2.5) and the 18 functions (§2.6). [`eval`] is a minimal
 //! expression evaluator used to run the spec's test vectors.
@@ -13,6 +13,7 @@ pub mod text;
 use cal::{DAY_MICROS, MAX_TS_MICROS};
 pub use num::Num;
 use std::cmp::Ordering;
+use text::TimeArg;
 
 /// Error 500: invalid date or timestamp.
 pub const ERR_DATE: u32 = 500;
@@ -60,7 +61,10 @@ pub enum Value {
         serial: i64,
         sep: Option<char>,
     },
-    /// Signed microseconds plus the 12-hour display flag.
+    /// Signed microseconds plus the display flag: `twelve_hour` is set by
+    /// an AM/PM text (12-hour flag) and by a time taken from a timestamp
+    /// (timestamp-time flag); both are written as the time part of a
+    /// timestamp (§2.1, §2.2.2 *Time of a timestamp*).
     Time {
         micros: i128,
         twelve_hour: bool,
@@ -175,9 +179,12 @@ pub fn as_time(v: &Value, ctx: &Ctx) -> Result<Option<i128>, u32> {
         Value::Time { micros, .. } => Ok(Some(*micros)),
         Value::Timestamp(us) => Ok(Some(us.rem_euclid(DAY_MICROS))),
         Value::Number(n) => Ok(Some(n.to_micros())),
-        Value::Text(t) => text::parse_time(t, ctx)
-            .map(|(us, _)| Some(us))
-            .ok_or(ERR_TIME),
+        Value::Text(t) => match text::parse_time_arg(t, ctx) {
+            Some(TimeArg::Time(us, ..) | TimeArg::OfTimestamp(us)) => Ok(Some(us)),
+            // 🔸 §2.2.2 text → time rule 6: observed for `Hour` only.
+            Some(TimeArg::DateOnly) => Ok(Some(0)),
+            None => Err(ERR_TIME),
+        },
         // 🔸 §2.3: the seconds of its midnight timestamp.
         Value::Date { serial, .. } => Ok(Some(i128::from(*serial - 1) * DAY_MICROS)),
     }
@@ -321,14 +328,24 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
             },
             _ => date_result(as_date(&a0, ctx), Value::date),
         },
+        // The timestamp-time attribute (§2.1) shares the `twelve_hour` flag:
+        // both are written as the time part of a timestamp.
         "GetAsTime" => match &a0 {
             Value::Time { .. } => a0.clone(), // keeps its flag (§4, unobserved)
-            Value::Text(t) if !t.is_empty() => match text::parse_time(t, ctx) {
-                Some((micros, twelve_hour)) => Value::Time {
+            Value::Timestamp(us) => Value::Time {
+                micros: us.rem_euclid(DAY_MICROS),
+                twelve_hour: true,
+            },
+            Value::Text(t) if !t.is_empty() => match text::parse_time_arg(t, ctx) {
+                Some(TimeArg::Time(micros, twelve_hour, _)) => Value::Time {
                     micros,
                     twelve_hour,
                 },
-                None => Value::Error(ERR_TIME),
+                Some(TimeArg::OfTimestamp(micros)) => Value::Time {
+                    micros,
+                    twelve_hour: true,
+                },
+                Some(TimeArg::DateOnly) | None => Value::Error(ERR_TIME),
             },
             _ => time_result(as_time(&a0, ctx), Value::time),
         },
@@ -365,6 +382,13 @@ fn fn_date(args: &[Value], loc: Locale) -> Value {
     if let Some(e) = first_error(&refs) {
         return e;
     }
+    // An empty or blank text argument is error 500 (rule 1).
+    if args
+        .iter()
+        .any(|a| matches!(a, Value::Text(t) if text::is_blank(t)))
+    {
+        return Value::Error(ERR_DATE);
+    }
     let n: Vec<i128> = args.iter().map(|a| a.number_or_zero(loc).trunc()).collect();
     let (month, day, year) = (n[0], n[1], n[2]);
     if year < 1 {
@@ -399,8 +423,12 @@ fn fn_timestamp(args: &[Value], ctx: &Ctx) -> Value {
     if let Some(e) = first_error(&[&args[0], &args[1]]) {
         return e;
     }
-    if args[0].is_empty() || args[1].is_empty() {
+    // Rule 5: an empty time gives empty; an empty date then gives 500.
+    if args[1].is_empty() {
         return Value::empty();
+    }
+    if args[0].is_empty() {
+        return Value::Error(ERR_DATE);
     }
     match (as_date(&args[0], ctx), as_time(&args[1], ctx)) {
         (Err(e), _) | (_, Err(e)) => Value::Error(e),
