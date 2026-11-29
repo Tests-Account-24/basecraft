@@ -107,7 +107,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | — |
 | STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | — |
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | — |
-| STO-04 Value encodings | ✅ v1.0 | 🚧 `fmstore` | — |
+| STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
 | SCH-01 Tables | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
