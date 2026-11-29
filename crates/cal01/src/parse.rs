@@ -81,15 +81,18 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Asin", 1, 1),
     ("Atan", 1, 1),
     ("Case", 2, MANY),
+    ("Char", 1, 1),
     ("Choose", 2, MANY),
     ("Code", 1, 1),
     ("Div", 2, 2),
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
+    ("Exact", 2, 2),
     ("Exp", 1, 1),
     ("Factorial", 1, 1),
     ("GetAsNumber", 1, 1),
     ("GetAsText", 1, 1),
+    ("GetAsURLEncoded", 1, 1),
     ("If", 2, 3),
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
@@ -98,13 +101,23 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("List", 1, MANY),
     ("Ln", 1, 1),
     ("Log", 1, 1),
+    ("Lower", 1, 1),
     ("Max", 1, MANY),
     ("Middle", 3, 3),
     ("Min", 1, MANY),
     ("Mod", 2, 2),
+    ("PatternCount", 2, 2),
+    ("Position", 4, 4),
+    ("Proper", 1, 1),
+    ("Replace", 4, 4),
+    ("Right", 2, 2),
     ("Round", 2, 2),
+    ("SerialIncrement", 2, 2),
     ("Sqrt", 1, 1),
+    ("Substitute", 2, MANY),
     ("Sum", 1, MANY),
+    ("Trim", 1, 1),
+    ("TrimAll", 3, 3),
     ("Upper", 1, 1),
 ];
 
@@ -127,7 +140,6 @@ const CAL15: &[&str] = &[
     "GetAsDate",
     "GetAsTime",
     "GetAsTimestamp",
-    "Char",
 ];
 
 /// Names of the French application (§2.1 *Functions*): only those CAL-01 gives.
@@ -398,13 +410,27 @@ impl Parser<'_> {
         if self.peek() == &Tok::RParen && min > 0 {
             return self.err(1204, self.pos); // `Abs()`, `Case()`
         }
+        // `Substitute`: 3 plain parameters, or `[search; replace]` pairs
+        // (CAL-10a §2.9), flattened after the text.
+        let pairs = f == "Substitute";
+        let max = if pairs { 3 } else { max };
+        let mut bracketed = false;
         if self.peek() != &Tok::RParen {
             loop {
-                // An empty parameter fails here with 1204 (`Abs(;1)`).
-                args.push(self.expr(0)?);
+                if pairs && !args.is_empty() && self.peek() == &Tok::LBracket {
+                    self.bump();
+                    bracketed = true;
+                    args.push(self.expr(0)?);
+                    self.param_sep()?;
+                    args.push(self.expr(0)?);
+                    self.close(&Tok::RBracket)?;
+                } else {
+                    // An empty parameter fails here with 1204 (`Abs(;1)`).
+                    args.push(self.expr(0)?);
+                }
                 let i = self.pos;
                 if self.is_sep() {
-                    if args.len() == max {
+                    if args.len() >= max && !bracketed {
                         return self.err(1202, i); // the extra separator
                     }
                     self.bump();
@@ -418,7 +444,7 @@ impl Parser<'_> {
             }
         }
         let i = self.bump();
-        if args.len() < min {
+        if args.len() < min || (pairs && args.len() % 2 == 0) {
             return self.err(1201, i);
         }
         Ok(Expr::Call(f, args))
