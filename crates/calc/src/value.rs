@@ -394,7 +394,7 @@ pub fn day_of_week(day: i64) -> i64 {
 }
 
 pub fn ts_date(t: &Num) -> i64 {
-    num::floor_div(t, &num::int(DAY))
+    num::floor_div(t, &num::int(DAY), &num::Precision::default())
         .ok()
         .and_then(|d| num::to_i64(&d))
         .unwrap_or(0)
