@@ -35,6 +35,7 @@
 <p align="center">
   <a href="#status">Status</a> ·
   <a href="#progress-to-10">Progress to 1.0</a> ·
+  <a href="#clean-room-rework">Clean room</a> ·
   <a href="#command-line-for-scripts-and-ai-agents">Command line</a> ·
   <a href="#web-version">Web version</a> ·
   <a href="#try-it">Try it</a> ·
@@ -82,6 +83,31 @@ updated as milestones move; details live in [PROGRESS.md](PROGRESS.md).
 | M6 Layout mode | 10 | 95 % |
 | M7 Write `.fmp12` | 10 | 96 % |
 | M8 Import/export, print, security… | 12 | 93 % |
+
+## Clean-room rework
+
+BaseCraft is being re-derived, milestone by milestone, from specifications
+written only from black-box observation of FileMaker Pro. A separate analyst
+writes each spec. It is reviewed, then implemented by a fresh agent that sees
+only the spec, and finally integrated into the engine. Details and rules:
+[docs/CLEANROOM.md](docs/CLEANROOM.md).
+
+**Specified: 7 of 124 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+
+| Milestone | Spec | Clean crate | Integrated |
+|-----------|------|-------------|:----------:|
+| CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
+| LOC-01 File locale | ✅ v1.1 | ✅ `locale`: all vectors | 🚧 |
+| CAL-02 Numbers and conversions | ✅ v1.2 | ✅ `cal02`: 923 cells | 🚧 |
+| CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
+| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
+| CAL-03 Evaluation and dependencies | ✅ v1.0 | — | — |
+| STO-01 File header | 🚧 | — | — |
+
+The specs found 3 bugs in the old date code, and integration found cases the
+specs had missed. These were sent back to the analyst, without the expected
+results, and observed again. Next: the `.fmp12` format (STO-01 to 04), then
+schema and records.
 
 ## ODBC import
 
