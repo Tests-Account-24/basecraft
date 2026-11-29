@@ -27,6 +27,8 @@
 //!   as stored and not updated; the node `t/01/f/00/01` (key `8020`) is
 //!   kept and skipped by [`read_index`]. `ﬁ` gave no entry in any
 //!   language: it is [`KeyError::NotIndexed`] (unhandled).
+//! - [`verify_index`]: a stored index against a rebuild (diagnostic only,
+//!   never called on open: REC-03b §2.1).
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
 //!   The index language is the caller's, or W3 of the definition
 //!   (SCH-03, [`crate::records::FieldInfo::from_catalog`]).
@@ -533,10 +535,29 @@ pub fn read_index(file: &[u8], table: u32, field: u16) -> Result<Index, IndexErr
     read_from(&items(file)?, &field_node(&t, field)?)
 }
 
+/// The index of `field` rebuilt from the records' values in `m` (every
+/// repetition), in `lang`.
+pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Index, IndexError> {
+    let recs = join(std::slice::from_ref(t), &[&[RECORDS]]);
+    let ids: BTreeSet<u32> = m
+        .keys()
+        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
+        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
+        .collect();
+    let mut texts: Vec<(u32, String)> = Vec::new();
+    for id in ids {
+        let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
+        if let Some(reps) = record_of(m, &path).fields.remove(&field) {
+            texts.extend(reps.into_values().map(|s| (id, s)));
+        }
+    }
+    index_of(texts.iter().map(|(i, s)| (*i, s.as_str())), lang)
+}
+
 /// Rebuilds the index of `field` in `table` from the records' values (every
 /// repetition), in `lang`. A value without a key ([`KeyError`]) is
 /// refused and nothing is written. The headers `10` / `11` are not
-/// updated (🔸).
+/// updated (🔸), nor W4 (the caller's [`crate::fields::set_options`]).
 pub fn build_index(
     file: &mut Vec<u8>,
     table: u32,
@@ -547,30 +568,78 @@ pub fn build_index(
     let t = table_key(file, table)?;
     let node = field_node(&t, field)?;
     let before = items(file)?;
-    let recs = join(std::slice::from_ref(&t), &[&[RECORDS]]);
-    let ids: BTreeSet<u32> = before
-        .keys()
-        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
-        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
-        .collect();
-    let mut texts: Vec<(u32, String)> = Vec::new();
-    for id in ids {
-        let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
-        if let Some(reps) = record_of(&before, &path).fields.remove(&field) {
-            texts.extend(reps.into_values().map(|s| (id, s)));
-        }
-    }
-    let idx = index_of(texts.iter().map(|(i, s)| (*i, s.as_str())), lang)?;
+    let idx = rebuild(&before, &t, field, lang)?;
     let mut m = before.clone();
     write_to(&mut m, &node, &idx);
     commit(file, &before, &m, layout)?;
     Ok(())
 }
 
-/// The fields of `table` that have an index on disk the record writer
-/// does not keep in sync: every language but [`Lang::Unicode`] (🔸
-/// REC-03b: whether FileMaker Pro rebuilds a stale index), and fields
-/// whose language `langs` does not give.
+/// What [`verify_index`] found, as (sub-index, key) → record ids.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexDiff {
+    /// In a rebuild, not stored: a whole missing key (absent from the
+    /// stored index), or the ids missing under a stored key.
+    pub missing: Index,
+    /// Stored, not in a rebuild: a whole extra key, or extra ids.
+    pub extra: Index,
+}
+
+impl IndexDiff {
+    pub fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.extra.is_empty()
+    }
+}
+
+/// Keeps only the sub-indexes `subs` of `idx` (W4 flags them: a word-only
+/// index, as FileMaker Pro rebuilds in REC-03b I3, gets no `00`); all of
+/// them when `subs` is empty (an index on disk with no flag).
+pub(crate) fn keep_subs(idx: &mut Index, subs: &[Sub]) {
+    if !subs.is_empty() {
+        idx.retain(|(s, _), _| subs.contains(s));
+    }
+}
+
+/// `a` − `b`, key by key; keys left with no id are dropped.
+fn minus(a: &Index, b: &Index) -> Index {
+    a.iter()
+        .map(|(k, ids)| (k.clone(), b.get(k).map_or_else(|| ids.clone(), |o| ids - o)))
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
+}
+
+/// Diagnostic for tests and tools only: the stored index of `field`
+/// against a rebuild in `lang`. REC-03b §2.1: FileMaker Pro never checks
+/// an index against the data, and neither does the reader: nothing calls
+/// this on open. A field without an index on disk reads as empty, so
+/// every rebuilt key is missing. A value without a key is
+/// [`IndexError::Key`].
+pub fn verify_index(
+    file: &[u8],
+    table: u32,
+    field: u16,
+    lang: Lang,
+) -> Result<IndexDiff, IndexError> {
+    let t = table_key(file, table)?;
+    let m = items(file)?;
+    let stored = read_from(&m, &field_node(&t, field)?)?;
+    let mut built = rebuild(&m, &t, field, lang)?;
+    keep_subs(
+        &mut built,
+        &crate::fields::flagged_subs(&m, &t, u32::from(field)),
+    );
+    Ok(IndexDiff {
+        missing: minus(&built, &stored),
+        extra: minus(&stored, &built),
+    })
+}
+
+/// The fields of `table` that have an index on disk whose language
+/// `langs` does not give (an [`crate::options::IndexLang::Other`] code, or
+/// a field the caller left out). The record writer drops such an index
+/// when it changes one of the field's values (REC-03b §2.2,
+/// [`crate::records`]); every given language is maintained, exactly or
+/// by dropping.
 pub fn unmaintained_indexes(
     file: &[u8],
     table: u32,
@@ -579,7 +648,7 @@ pub fn unmaintained_indexes(
     let t = table_key(file, table)?;
     Ok(indexed_fields(&items(file)?, &t)
         .into_iter()
-        .filter(|f| langs.get(f) != Some(&Lang::Unicode))
+        .filter(|f| !langs.contains_key(f))
         .collect())
 }
 

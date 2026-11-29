@@ -499,14 +499,14 @@ fn rec03a_file_vectors() {
         String::new,
     );
 
-    // Writer policy: 7 (Unicode) follows; 6 (French) is left as it was on
-    // create / update; delete and duplicate touch every index.
+    // Writer policy (REC-03b): 7 (Unicode) and 6 (French, every weight
+    // known) follow exactly; delete and duplicate touch every index.
     let info = FieldInfo {
         langs: [(6, Lang::French), (7, Lang::Unicode)].into(),
         ..FieldInfo::default()
     };
     let unm = ok(unmaintained_indexes(&f, T, &info.langs));
-    let fr0 = ok(read_index(&f, T, 6));
+    let fr0 = ok(read_index(&f, T, 6)).len();
     let id = ok(create_record(
         &mut f,
         T,
@@ -527,7 +527,7 @@ fn rec03a_file_vectors() {
     ok(build_index(&mut rebuilt, T, 7, Lang::Unicode, lay));
     t.check(
         "writer: Unicode in sync",
-        unm == [6, 8]
+        unm == [8]
             && uni == ok(read_index(&rebuilt, T, 7))
             && uni[&(Sub::Words, hex("01 0062"))] == set(&[id])
             && uni[&(Sub::Whole, hex("01 007A"))] == set(&[1])
@@ -535,8 +535,8 @@ fn rec03a_file_vectors() {
         || format!("{unm:?}"),
     );
     t.check(
-        "writer: French untouched",
-        ok(read_index(&f, T, 6)) == fr0,
+        "writer: French exact",
+        ok(fmstore::index::verify_index(&f, T, 6, Lang::French)).is_empty() && fr0 > 0,
         String::new,
     );
     let dup = ok(duplicate_record(&mut f, T, 5, lay));
@@ -549,8 +549,9 @@ fn rec03a_file_vectors() {
         "writer: delete / duplicate",
         uni == ok(read_index(&rebuilt, T, 7))
             && fr1[&(Sub::Words, hex("01 12D3 126B 1330 1330 138E"))] == set(&[5, dup])
-            && fr1[&(Sub::Whole, hex("01 120F"))] == set(&[1, 3, 4, 7])
-            && ok(read_index(&f, T, 8))[&(Sub::Whole, hex("01 120F"))] == set(&[1, 3, 4]),
+            && fr1[&(Sub::Whole, hex("01 120F"))] == set(&[3, 4, 7])
+            // 8 has no language in `info`: dropped when record 1 lost its value.
+            && ok(read_index(&f, T, 8)).is_empty(),
         || format!("{fr1:02X?}"),
     );
     // A Unicode value with no key is refused and nothing is written.
@@ -659,7 +660,8 @@ fn index_property() {
             let listed: BTreeSet<u32> = got.values().flatten().copied().collect();
             assert!(listed.is_subset(&live), "step {step}: stale id in {field}");
         }
-        // The French index only loses deleted records (🔸 not maintained).
+        // The French index never lists a deleted record (REC-03b: exact or
+        // dropped, checked in rec03b_vectors).
         let fr: BTreeSet<u32> = ok(read_index(&f, T, 8))
             .values()
             .flatten()

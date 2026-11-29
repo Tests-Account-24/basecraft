@@ -893,6 +893,7 @@ fn sch03_vectors() {
     let how = WriteWith {
         info: None,
         auto: Some(&CTX),
+        drop_weighted: false,
     };
     let field = |n: &str| entry(&c, n).id as u16;
     let mut r = Record::default();
@@ -947,6 +948,7 @@ fn sch03_vectors() {
     let how2 = WriteWith {
         info: None,
         auto: Some(&later),
+        drop_weighted: false,
     };
     ok(update_record_with(
         &mut f,
@@ -1218,6 +1220,7 @@ fn serial_property() {
     let how = WriteWith {
         info: None,
         auto: Some(&CTX),
+        drop_weighted: false,
     };
     let (mut na, mut nb) = (start, start);
     let mut model: BTreeMap<u32, (String, String)> = BTreeMap::new();

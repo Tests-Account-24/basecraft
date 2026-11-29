@@ -9,8 +9,10 @@
 //! - [`text`]: STO-04 v1.1 §2.3–2.4, SCSU text and its storage forms;
 //! - [`record`]: STO-04 §2.1, a record's field values;
 //! - [`index`]: REC-03a, text index keys, languages and a field's index;
+//!   REC-03b, [`index::verify_index`] (diagnostic only);
 //! - [`records`]: REC-01 v1.1, record ids, the existence bitmap, create /
-//!   duplicate / delete, `FC` and global values;
+//!   duplicate / delete, `FC` and global values, and REC-03b's writer rule
+//!   (an index is updated exactly or dropped);
 //! - [`tables`]: SCH-01, the table catalog and create / rename / delete;
 //! - [`fields`]: SCH-02, the field catalog, types and repetitions;
 //! - [`options`]: SCH-03, field options (auto-enter, validation, storage).
