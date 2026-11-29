@@ -1,10 +1,15 @@
-//! Core evaluator (CAL-01 §2.4): lazy `If`/`Case`/`Choose`/`and`/`or`,
-//! `Let` scoping, recorded errors, `Evaluate` and `EvaluationError`.
+//! Core evaluator (CAL-01 §2.4, CAL-04): lazy `If`/`Case`/`Choose`/`and`/
+//! `or`, `Let` and `While` scoping, error values and recorded codes,
+//! `Evaluate`, `EvaluationError` and `IsValid`.
 //! Numbers, text and booleans delegate to cal02; dates and times to cal15.
+//!
+//! An error value is an `Err(code)`. It propagates through numbers; the
+//! places that read it as text (`?`), as a test (true) or as an index (1)
+//! say so. Every code met is recorded, the first one kept (CAL-04 §2.2).
 
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse};
-use crate::{Context, Value};
+use crate::{Context, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmlocale::LocaleElements;
 use std::cmp::Ordering;
@@ -44,6 +49,7 @@ impl Value {
     pub(crate) fn to_c02(&self) -> cal02::Value {
         match self {
             Value::Text(t) => cal02::Value::Text(t.clone()),
+            Value::Invalid { .. } => cal02::Value::Text("?".into()),
             Value::Number(n) => cal02::Value::Number(n.clone()),
             Value::Temporal(v) => {
                 let num = match v {
@@ -61,6 +67,7 @@ impl Value {
     pub(crate) fn to_c15(&self) -> cal15::Value {
         match self {
             Value::Text(t) => cal15::Value::Text(t.clone()),
+            Value::Invalid { .. } => cal15::Value::Text("?".into()),
             Value::Number(None) => cal15::Value::empty(),
             Value::Number(Some(n)) => cal15::Value::Number(n02_to_15(n)),
             Value::Temporal(v) => v.clone(),
@@ -88,12 +95,76 @@ impl Value {
     }
 }
 
+/// `While` runs at most this many iterations (CAL-04 §2.4).
+const MAX_ITERATIONS: u32 = 50_000;
+/// Nested `Evaluate` calls allowed (CAL-04 §2.4): the 282 recursions of
+/// the §3.2 construction are 283 nested `Evaluate`s.
+const MAX_EVALUATE_DEPTH: u32 = 283;
+
+/// What `EvaluationError` reports: the result's code, else the first code
+/// met (the order between two codes is unobserved, CAL-04 §4).
+pub(crate) fn code_of(r: &R, recorded: Option<u32>) -> u32 {
+    match r {
+        Err(UNCATCHABLE) => UNCATCHABLE,
+        Err(c) if *c != 0 => *c,
+        _ => recorded.unwrap_or(0),
+    }
+}
+
+/// Stops on the uncatchable failure; any other error value stays a value.
+fn catchable(r: R) -> Result<R, u32> {
+    match r {
+        Err(UNCATCHABLE) => Err(UNCATCHABLE),
+        r => Ok(r),
+    }
+}
+
+/// An error value read as text: `?` (CAL-04 §2.2).
+fn or_q(r: R) -> Value {
+    r.unwrap_or_else(|_| Value::Text("?".into()))
+}
+
+fn into_text(v: Value, loc: &'static LocaleElements) -> String {
+    match v {
+        Value::Text(t) => t,
+        v => v.to_text(loc),
+    }
+}
+
+/// Truncated integer, saturating.
+fn to_i64(n: &Number) -> i64 {
+    let s = decimal_to_text(&n.visible().trunc(0), '.');
+    s.parse().unwrap_or(if s.starts_with('-') {
+        i64::MIN
+    } else {
+        i64::MAX
+    })
+}
+
+/// A real function through `f64`; `None` is outside its domain (error `dom`).
+// ponytail: about 15 significant digits; move to cal02 (its decimal `ln`
+// kernel is crate-private) for full precision.
+fn via_f64(n: &Number, dom: u32, f: impl Fn(f64) -> Option<f64>) -> Result<Number, u32> {
+    let x: f64 = decimal_to_text(&n.visible(), '.')
+        .parse()
+        .map_err(|_| 14u32)?;
+    let y = f(x).ok_or(dom)?;
+    if !y.is_finite() {
+        return Err(14);
+    }
+    cal02::text_to_number(&format!("{y:e}"), &cal02::Locale::EN_US)
+        .map_err(code)?
+        .ok_or(14)
+}
+
 pub(crate) struct Eval<'c> {
     pub ctx: &'c mut dyn Context,
     pub loc: &'static LocaleElements,
     lets: Vec<(String, R)>,
-    /// The error recorded by a Let definition (§2.4), shown by `EvaluationError`.
+    /// The first error code met, shown by `EvaluationError` (CAL-04 §2.2).
     pub recorded: Option<u32>,
+    /// Nested `Evaluate` calls.
+    depth: u32,
 }
 
 impl<'c> Eval<'c> {
@@ -103,6 +174,7 @@ impl<'c> Eval<'c> {
             loc,
             lets: Vec::new(),
             recorded: None,
+            depth: 0,
         }
     }
 
@@ -110,29 +182,69 @@ impl<'c> Eval<'c> {
         c02_locale(self.loc)
     }
 
+    /// A value as a number. A stored `?` (CAL-04 §2.5) is `?` without a
+    /// code, or 0 for a temporal field.
     fn number(&self, v: &Value) -> Result<Option<Number>, u32> {
-        v.to_c02().to_number(&self.l02()).map_err(code)
+        match v {
+            Value::Invalid { temporal: true } => Ok(Some(Number::zero())),
+            Value::Invalid { .. } => Err(0),
+            v => v.to_c02().to_number(&self.l02()).map_err(code),
+        }
     }
 
+    /// A stored `?` as its number; other values as they are.
+    fn plain(&self, v: &Value) -> R {
+        match v {
+            Value::Invalid { .. } => Ok(Value::Number(self.number(v)?)),
+            v => Ok(v.clone()),
+        }
+    }
+
+    /// Boolean conversion (CAL-02 §2.8).
     fn truth(&self, v: &Value) -> Result<bool, u32> {
-        v.to_c02().to_boolean(&self.l02()).map_err(code)
+        Ok(self.number(v)?.is_some_and(|n| !n.visible().is_zero()))
+    }
+
+    /// A test: an error value is true (CAL-04 §2.2).
+    fn truth_r(&self, r: R) -> Result<bool, u32> {
+        match catchable(r)? {
+            Ok(v) => self.truth(&v),
+            Err(_) => Ok(true),
+        }
     }
 
     fn test(&mut self, e: &Expr) -> Result<bool, u32> {
-        let v = self.eval(e)?;
-        self.truth(&v)
+        let r = self.eval(e);
+        self.truth_r(r)
     }
 
     /// Truncated integer, empty as 0.
     fn int(&self, v: &Value) -> Result<i64, u32> {
-        Ok(self.number(v)?.map_or(0, |n| {
-            decimal_to_text(&n.visible().trunc(0), '.')
-                .parse()
-                .unwrap_or(0)
-        }))
+        Ok(self.number(v)?.map_or(0, |n| to_i64(&n)))
     }
 
+    /// An index: an error value counts as 1 (CAL-04 §2.2, 🔸).
+    fn int_r(&self, r: &R) -> Result<i64, u32> {
+        match r {
+            Ok(v) => self.int(v),
+            Err(UNCATCHABLE) => Err(UNCATCHABLE),
+            Err(_) => Ok(1),
+        }
+    }
+
+    /// Evaluates `e`, recording the code of an error value.
     pub fn eval(&mut self, e: &Expr) -> R {
+        let r = self.node(e);
+        if let Err(c) = r
+            && c != 0
+            && c != UNCATCHABLE
+        {
+            self.recorded.get_or_insert(c);
+        }
+        r
+    }
+
+    fn node(&mut self, e: &Expr) -> R {
         match e {
             Expr::Lit(v) => Ok(v.clone()),
             Expr::Field { table, name } => self.ctx.field(table.as_deref(), name),
@@ -148,12 +260,13 @@ impl<'c> Eval<'c> {
             }
             Expr::Get(p) => Ok(self.ctx.get(p)),
             Expr::Unary(op, x) => {
-                let v = self.eval(x)?;
+                let v = self.eval(x);
+                let zero = Value::number(Number::zero());
                 match op {
                     // `-"a"` is 0 (§2.2): one operand, so as `0 - x`.
-                    UnOp::Neg => self.arith(&Value::number(Number::zero()), BinOp::Sub, &v),
-                    UnOp::Pos => self.arith(&Value::number(Number::zero()), BinOp::Add, &v),
-                    UnOp::Not => Ok(Value::boolean(!self.truth(&v)?)),
+                    UnOp::Neg => self.arith(&zero, BinOp::Sub, &v?),
+                    UnOp::Pos => self.arith(&zero, BinOp::Add, &v?),
+                    UnOp::Not => Ok(Value::boolean(!self.truth_r(v)?)),
                 }
             }
             // Short-circuit (§2.4).
@@ -166,14 +279,25 @@ impl<'c> Eval<'c> {
                 Ok(Value::boolean(r))
             }
             Expr::Binary(op, a, b) => {
-                let a = self.eval(a)?;
-                let b = self.eval(b)?;
-                self.binary(*op, &a, &b)
+                let a = self.eval(a);
+                let b = self.eval(b);
+                self.binary(*op, a, b)
             }
             Expr::Call(f, args) => self.call(f, args),
             Expr::Let(defs, body) => {
                 let mark = self.lets.len();
-                let r = self.let_(defs, body);
+                let r = self.assign(defs, mark).and_then(|()| self.eval(body));
+                self.lets.truncate(mark);
+                r
+            }
+            Expr::While {
+                init,
+                cond,
+                logic,
+                result,
+            } => {
+                let mark = self.lets.len();
+                let r = self.while_(mark, init, cond, logic, result);
                 self.lets.truncate(mark);
                 r
             }
@@ -190,15 +314,17 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn let_(&mut self, defs: &[(Target, Expr)], body: &Expr) -> R {
+    /// Evaluates definitions in order, each one seen by the next. A name
+    /// already bound above `from` is updated (`While` logic, a name defined
+    /// twice in `Let`). An error value is bound like any value.
+    fn assign(&mut self, defs: &[(Target, Expr)], from: usize) -> Result<(), u32> {
         for (target, e) in defs {
-            // Evaluated even when unused; an error is recorded (§2.4).
-            let v = self.eval(e);
-            if let Err(c) = v {
-                self.recorded.get_or_insert(c);
-            }
+            let v = catchable(self.eval(e))?;
             match target {
-                Target::Local(n) => self.lets.push((n.clone(), v)),
+                Target::Local(n) => match self.lets[from..].iter().rposition(|(k, _)| k == n) {
+                    Some(i) => self.lets[from + i].1 = v,
+                    None => self.lets.push((n.clone(), v)),
+                },
                 Target::Var(n, rep) => {
                     let r = self.rep(rep)?;
                     if let Ok(v) = v {
@@ -207,10 +333,37 @@ impl<'c> Eval<'c> {
                 }
             }
         }
-        self.eval(body)
+        Ok(())
+    }
+
+    /// `While` (CAL-04 §2.4): more than 50 000 iterations, or an error value
+    /// as the condition, fail the whole expression.
+    fn while_(
+        &mut self,
+        mark: usize,
+        init: &[(Target, Expr)],
+        cond: &Expr,
+        logic: &[(Target, Expr)],
+        result: &Expr,
+    ) -> R {
+        self.assign(init, mark)?;
+        let mut n = 0;
+        while self
+            .eval(cond)
+            .and_then(|v| self.truth(&v))
+            .map_err(|_| UNCATCHABLE)?
+        {
+            n += 1;
+            if n > MAX_ITERATIONS {
+                return Err(UNCATCHABLE);
+            }
+            self.assign(logic, mark)?;
+        }
+        self.eval(result)
     }
 
     fn arith(&self, a: &Value, op: BinOp, b: &Value) -> R {
+        let (a, b) = (&self.plain(a)?, &self.plain(b)?);
         if matches!(op, BinOp::Add | BinOp::Sub) && (a.is_temporal() || b.is_temporal()) {
             let op = if op == BinOp::Add {
                 cal15::Op::Add
@@ -232,11 +385,26 @@ impl<'c> Eval<'c> {
             .map_err(code)
     }
 
-    fn binary(&self, op: BinOp, a: &Value, b: &Value) -> R {
+    fn binary(&self, op: BinOp, a: R, b: R) -> R {
         match op {
-            BinOp::Concat => Ok(Value::Text(a.to_text(self.loc) + &b.to_text(self.loc))),
-            BinOp::Xor => Ok(Value::boolean(self.truth(a)? != self.truth(b)?)),
+            BinOp::Concat => {
+                let (a, b) = (catchable(a)?, catchable(b)?);
+                let empty = |r: &R| matches!(r, Ok(v) if v.to_text(self.loc).is_empty());
+                // An error value with "" stays an error (`1/0 & ""`, CAL-04 §2.2).
+                if a.is_err() && empty(&b) {
+                    return a;
+                }
+                if b.is_err() && empty(&a) {
+                    return b;
+                }
+                Ok(Value::Text(
+                    into_text(or_q(a), self.loc) + &into_text(or_q(b), self.loc),
+                ))
+            }
+            BinOp::Xor => Ok(Value::boolean(self.truth_r(a)? != self.truth_r(b)?)),
             BinOp::Cmp(c) => {
+                // An error value compares as the text `?` (`1/0 = 1/0` is 1).
+                let (a, b) = (or_q(catchable(a)?), or_q(catchable(b)?));
                 let ord = if a.is_temporal() || b.is_temporal() {
                     cal15::ordering(&a.to_c15(), &b.to_c15(), self.loc)
                 } else {
@@ -251,7 +419,7 @@ impl<'c> Eval<'c> {
                     Cmp::Ge => ord != Ordering::Less,
                 }))
             }
-            _ => self.arith(a, op, b),
+            _ => self.arith(&a?, op, &b?),
         }
     }
 
@@ -259,8 +427,7 @@ impl<'c> Eval<'c> {
         match f {
             // Only the chosen branch is evaluated (§2.4).
             "If" => {
-                let t = self.eval(&args[0])?;
-                if self.truth(&t)? {
+                if self.test(&args[0])? {
                     self.eval(&args[1])
                 } else {
                     args.get(2).map_or(Ok(Value::empty()), |e| self.eval(e))
@@ -269,8 +436,7 @@ impl<'c> Eval<'c> {
             "Case" => {
                 let mut i = 0;
                 while i + 1 < args.len() {
-                    let t = self.eval(&args[i])?;
-                    if self.truth(&t)? {
+                    if self.test(&args[i])? {
                         return self.eval(&args[i + 1]);
                     }
                     i += 2;
@@ -278,8 +444,8 @@ impl<'c> Eval<'c> {
                 args.get(i).map_or(Ok(Value::empty()), |e| self.eval(e))
             }
             "Choose" => {
-                let v = self.eval(&args[0])?;
-                let i = self.int(&v)?;
+                let v = self.eval(&args[0]);
+                let i = self.int_r(&v)?;
                 match usize::try_from(i).ok().and_then(|i| args.get(i + 1)) {
                     Some(e) => self.eval(e),
                     None => Ok(Value::empty()),
@@ -290,40 +456,57 @@ impl<'c> Eval<'c> {
                 for a in &args[1..] {
                     self.eval(a)?; // ponytail: trigger fields are a CAL-03 concern
                 }
+                if self.depth == MAX_EVALUATE_DEPTH {
+                    return Err(UNCATCHABLE);
+                }
                 let e = parse(&src, self.loc, &*self.ctx).map_err(|e| e.code)?;
-                self.eval(&e)
+                self.depth += 1;
+                let r = self.eval(&e);
+                self.depth -= 1;
+                r
             }
-            "EvaluationError" => {
+            // Both clear the error they catch (CAL-04 §2.3).
+            "EvaluationError" | "IsValid" => {
                 let saved = self.recorded.take();
-                let r = self.eval(&args[0]);
-                let c = r.err().or(self.recorded).unwrap_or(0);
+                let r = catchable(self.eval(&args[0]))?;
+                let c = code_of(&r, self.recorded);
                 self.recorded = saved;
-                Ok(Value::number(Number::from_i64(i64::from(c))))
+                let n = if f == "IsValid" {
+                    i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true })))
+                } else {
+                    i64::from(c)
+                };
+                Ok(Value::number(Number::from_i64(n)))
             }
             _ => {
-                let vals = args
-                    .iter()
-                    .map(|a| self.eval(a))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.function(f, &vals)
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(catchable(self.eval(a))?);
+                }
+                self.function(f, vals)
             }
         }
     }
 
-    /// Functions with eagerly evaluated parameters.
-    fn function(&self, f: &str, v: &[Value]) -> R {
-        let text = |i: usize| v[i].to_text(self.loc);
+    /// Functions with eagerly evaluated parameters, which may be error values.
+    fn function(&self, f: &str, v: Vec<R>) -> R {
+        // Text parameters read an error value as `?` (CAL-04 §2.2).
+        let text = |i: usize| match &v[i] {
+            Ok(x) => x.to_text(self.loc),
+            Err(_) => "?".to_string(),
+        };
         Ok(match f {
-            "Abs" => Value::Number(self.number(&v[0])?.map(|n| n.abs())),
             "Length" => Value::number(Number::from_i64(text(0).chars().count() as i64)),
             "Upper" => Value::Text(text(0).to_uppercase()),
-            "GetAsText" => Value::Text(text(0)),
-            "GetAsNumber" => Value::Number(self.number(&v[0])?),
             "Middle" => {
-                let (start, n) = (self.int(&v[1])?, self.int(&v[2])?);
+                let (start, n) = (self.int_r(&v[1])?, self.int_r(&v[2])?);
                 let skip = usize::try_from(start - 1).unwrap_or(0);
                 let take = usize::try_from(n).unwrap_or(0);
                 Value::Text(text(0).chars().skip(skip).take(take).collect())
+            }
+            "Left" => {
+                let take = usize::try_from(self.int_r(&v[1])?).unwrap_or(0);
+                Value::Text(text(0).chars().take(take).collect())
             }
             "Code" => {
                 // Character codes from the last character, 5 digits each
@@ -342,28 +525,102 @@ impl<'c> Eval<'c> {
                         .flatten(),
                 )
             }
+            // An error value is not empty; its code stays recorded.
+            "IsEmpty" => Value::boolean(matches!(&v[0], Ok(x) if x.to_c02().is_empty())),
+            "List" => {
+                let items: Vec<String> = (0..v.len()).map(text).filter(|t| !t.is_empty()).collect();
+                Value::Text(items.join("\r"))
+            }
+            // Aggregates skip error values (CAL-04 §2.2) and empty values.
+            "Sum" | "Max" | "Min" => {
+                let mut acc: Option<Number> = None;
+                for x in v.iter().flatten() {
+                    let Some(n) = self.number(x)? else { continue };
+                    acc = Some(match acc {
+                        None => n,
+                        Some(a) => match f {
+                            "Sum" => a.add(&n).map_err(code)?,
+                            "Max" if n.compare(&a) == Ordering::Greater => n,
+                            "Min" if n.compare(&a) == Ordering::Less => n,
+                            _ => a,
+                        },
+                    });
+                }
+                Value::Number(if f == "Sum" {
+                    Some(acc.unwrap_or_else(Number::zero))
+                } else {
+                    acc
+                })
+            }
+            // Everything else propagates an error value.
+            _ => return self.strict(f, &v.into_iter().collect::<Result<Vec<_>, _>>()?),
+        })
+    }
+
+    /// Functions whose parameters are plain values.
+    fn strict(&self, f: &str, v: &[Value]) -> R {
+        let p = Precision::default();
+        let unary = |g: &dyn Fn(Number) -> Result<Number, u32>| -> R {
+            Ok(Value::Number(self.number(&v[0])?.map(g).transpose()?))
+        };
+        // Two numbers, empty as 0; empty when both are.
+        let two = |g: fn(&Number, &Number) -> Result<Number, CalcError>| -> R {
+            let (x, y) = (self.number(&v[0])?, self.number(&v[1])?);
+            if x.is_none() && y.is_none() {
+                return Ok(Value::Number(None));
+            }
+            let z = Number::zero;
+            let r = g(&x.unwrap_or_else(z), &y.unwrap_or_else(z)).map_err(code)?;
+            Ok(Value::number(r))
+        };
+        match f {
+            "Abs" => unary(&|n| Ok(n.abs())),
+            "GetAsText" => Ok(Value::Text(v[0].to_text(self.loc))),
+            "GetAsNumber" => Ok(Value::Number(self.number(&v[0])?)),
+            "Sqrt" => unary(&|n| {
+                // ponytail: move to cal02, whose Sqrt gives error 0 here (CAL-04: 14).
+                if n.value().is_negative() {
+                    Err(14)
+                } else {
+                    n.sqrt(&p).map_err(code)
+                }
+            }),
+            "Exp" => unary(&|n| n.exp(&p).map_err(code)),
+            "Ln" => unary(&|n| via_f64(&n, 14, |x| (x > 0.0).then(|| x.ln()))),
+            "Log" => unary(&|n| via_f64(&n, 14, |x| (x > 0.0).then(|| x.log10()))),
+            "Asin" => unary(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.asin()))),
+            "Acos" => unary(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.acos()))),
+            "Atan" => unary(&|n| via_f64(&n, 1218, |x| Some(x.atan()))),
+            // ponytail: move to cal02 with Ln, Log, Asin, Acos and Atan.
+            "Factorial" => unary(&|n| {
+                let k = to_i64(&n);
+                if k < 0 {
+                    return Err(14);
+                }
+                // Stops at the range limit (about 450!), so a huge k is cheap.
+                let mut r = Number::from_i64(1);
+                for i in 2..=k {
+                    r = r.mul(&Number::from_i64(i)).map_err(code)?;
+                }
+                Ok(r)
+            }),
+            "Round" => {
+                let d = self.int(&v[1])?;
+                unary(&|n| Number::exact(n.visible().round(d)).map_err(code))
+            }
+            "Mod" => two(Number::modulo),
+            "Div" => two(Number::div_int),
             _ => {
-                let args: Vec<cal15::Value> = v.iter().map(Value::to_c15).collect();
+                let args = v
+                    .iter()
+                    .map(|x| self.plain(x).map(|x| x.to_c15()))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let ctx = cal15::Ctx {
                     locale: self.loc,
                     current_year: self.ctx.current_year(),
                 };
-                return Value::from_c15(cal15::call(f, &args, &ctx));
+                Value::from_c15(cal15::call(f, &args, &ctx))
             }
-        })
-    }
-
-    /// §2.6: the Data Viewer's text for an expression. `Err` carries a
-    /// marker that replaces the whole result.
-    pub fn render(&mut self, e: &Expr) -> Result<String, &'static str> {
-        match self.eval(e) {
-            Ok(v) => Ok(v.to_text(self.loc)),
-            Err(102) => Err(crate::FIELD_MISSING),
-            Err(106) => Err(crate::TABLE_MISSING),
-            Err(_) => match e {
-                Expr::Binary(BinOp::Concat, a, b) => Ok(self.render(a)? + &self.render(b)?),
-                _ => Ok("?".into()),
-            },
         }
     }
 }

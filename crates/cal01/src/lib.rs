@@ -9,6 +9,10 @@
 //!   [`SyntaxError::code`].
 //! - evaluation errors: the `Err(code)` of [`Outcome::result`] and the
 //!   code of [`Outcome::error`] (`EvaluationError`), such as 15 for `1/0`.
+//!
+//! CAL-04: an error value propagates through numbers, reads as `?` in text
+//! and as true in a test, and its code stays recorded once met. The
+//! failures no expression can catch (§2.4) carry [`UNCATCHABLE`].
 
 mod eval;
 mod lex;
@@ -29,7 +33,17 @@ pub enum Value {
     /// `None` is the empty result of a numeric operation.
     Number(Option<cal02::Number>),
     Temporal(cal15::Value),
+    /// The `?` a stored calculation field holds when its formula failed
+    /// (CAL-04 §2.5): text `?`, no error code. As a number it is `?`
+    /// (error 0), or 0 for a date, time or timestamp result (`temporal`).
+    Invalid {
+        temporal: bool,
+    },
 }
+
+/// The code of a failure that makes the whole expression `?` (CAL-04 §2.4):
+/// `EvaluationError` and `IsValid` cannot catch it.
+pub const UNCATCHABLE: u32 = u32::MAX;
 
 impl Value {
     pub fn empty() -> Self {
@@ -45,6 +59,7 @@ impl Value {
     pub fn to_text(&self, loc: &'static LocaleElements) -> String {
         match self {
             Value::Temporal(v) => v.to_text(loc),
+            Value::Invalid { .. } => "?".into(),
             v => v.to_c02().to_text(&eval::c02_locale(loc)),
         }
     }
@@ -103,11 +118,14 @@ impl Context for MemoryContext {
     fn set_variable(&mut self, name: &str, rep: i64, value: Value) {
         self.vars.insert((name.to_lowercase(), rep), value);
     }
+    /// Unset parameters are empty, except `LastError`: 0, as no script
+    /// step ran (CAL-04 §2.3; calculations never change it).
     fn get(&self, param: &str) -> Value {
-        self.gets
-            .iter()
-            .find(|(p, _)| same(p, param))
-            .map_or_else(Value::empty, |(_, v)| v.clone())
+        match self.gets.iter().find(|(p, _)| same(p, param)) {
+            Some((_, v)) => v.clone(),
+            None if same(param, "LastError") => Value::number(cal02::Number::zero()),
+            None => Value::empty(),
+        }
     }
     fn current_year(&self) -> i32 {
         self.current_year
@@ -149,8 +167,9 @@ impl SyntaxError {
 }
 
 /// The result of an evaluation: the value (`Err(code)` shows `?`) and what
-/// `EvaluationError` returns, which also covers errors recorded by `Let`
-/// definitions (`Let(a=1/0;1)` is 1 with error 15).
+/// `EvaluationError` returns, which also covers errors met on the way
+/// (`Let(a=1/0;1)` is 1 with error 15). [`UNCATCHABLE`] in both for a
+/// failure of the whole expression.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub result: Result<Value, u32>,
@@ -170,7 +189,7 @@ impl Outcome {
 pub fn eval(expr: &Expr, loc: &'static LocaleElements, ctx: &mut dyn Context) -> Outcome {
     let mut ev = eval::Eval::new(ctx, loc);
     let result = ev.eval(expr);
-    let error = result.as_ref().err().copied().or(ev.recorded).unwrap_or(0);
+    let error = eval::code_of(&result, ev.recorded);
     Outcome { result, error }
 }
 
@@ -193,20 +212,20 @@ pub const TABLE_MISSING: &str = "<Table manquante>";
 /// application:
 /// - an unknown name in the expression itself: `<Table manquante>`;
 /// - any other refused formula: blank (§2.5);
-/// - a result with error 102 (or 106): `<Rubrique manquante>`
+/// - a result with error 102 (or 106) recorded: `<Rubrique manquante>`
 ///   (`<Table manquante>`) for the whole expression;
-/// - another error: `?` in place of the failing operand of `&`, or of the
-///   whole expression.
+/// - otherwise the result, `?` for an error value (an error inside `&`
+///   already reads as `?`: `"x" & 1/0` is `x?`).
 pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) -> String {
     let expr = match parse(src, loc, &*ctx) {
         Ok(e) => e,
         Err(e) if e.entry_code() == 106 => return TABLE_MISSING.into(),
         Err(_) => return String::new(),
     };
-    // ponytail: re-evaluates the operands of a failing `&`; fine for a
-    // display model, side effects ($ variables) run twice.
-    match eval::Eval::new(ctx, loc).render(&expr) {
-        Ok(s) => s,
-        Err(m) => m.into(),
+    let out = eval(&expr, loc, ctx);
+    match out.error {
+        102 => FIELD_MISSING.into(),
+        106 => TABLE_MISSING.into(),
+        _ => out.text(loc),
     }
 }
