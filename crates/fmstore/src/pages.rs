@@ -1,10 +1,13 @@
-//! STO-02 v1.0: page headers, page 1 and the page chain.
+//! STO-02 v1.1: page headers, page 1 and the page chains (one per tree
+//! level, STO-03b §2.5).
 //!
 //! - [`Page`]: a read-only view of one page (1 … N−1) and its 20-byte
 //!   header. [`Page::at`] never checks anything; [`Page::read`] is the
 //!   "when used" check of §2.5.
-//! - [`chain`]: walks the chain from its first page; [`check_links`] is the
-//!   separate, optional link validation. Neither runs at opening (§2.5).
+//! - [`chain`]: walks one level's chain from its first page (descending
+//!   keys); [`ascending`] walks the leaf chain from page 2 along the
+//!   previous links (STO-03b §2.2); [`check_links`] is the separate,
+//!   optional link validation. None of them runs at opening (§2.5).
 //! - [`Writer`]: appends, rewrites and removes pages, keeping the links,
 //!   page 1's last-page field and the stamps consistent with the STO-01
 //!   counter. There is no free list: removing a page shrinks the file
@@ -24,10 +27,9 @@ pub const PAGE_HEADER_LEN: usize = 0x14;
 pub const DATA_LEN: usize = PAGE_SIZE - PAGE_HEADER_LEN;
 /// The root page (§2.2).
 pub const ROOT_PAGE: u32 = 1;
-/// Page kind of page 1.
-pub const KIND_ROOT: u16 = 1;
-/// Page kind of every other page.
-pub const KIND_CHAIN: u16 = 0;
+/// Page kind of a leaf page; the kind of an index page is its tree level
+/// (1 or more), and page 1 is always an index page (STO-03b §2.3).
+pub const KIND_LEAF: u16 = 0;
 
 const RESERVED: usize = 0x00;
 const NEXT: usize = 0x04;
@@ -75,19 +77,20 @@ impl<'a> Page<'a> {
     }
 
     /// Page `number` checked as it is about to be used (§2.5): it must be
-    /// present, have the kind of its position, and have a free-byte count
+    /// present, have a kind that fits its position (page 1: 1 or more; any
+    /// other page: below page 1's kind), and have a free-byte count
     /// whose tail is all zeros (§2.1 data length). Spec silent on the exact
     /// test FileMaker runs (it depends on decoding the data, STO-03); this
     /// catches K05 when the shifted end held data. The reserved field and
     /// the stamp are not checked (K06, K07).
     pub fn read(file: &'a [u8], number: u32) -> Result<Self, PageError> {
         let p = Self::at(file, number).ok_or(PageError::Missing(number))?;
-        let want = if number == ROOT_PAGE {
-            KIND_ROOT
+        let fits = if number == ROOT_PAGE {
+            p.kind() != KIND_LEAF
         } else {
-            KIND_CHAIN
+            Self::at(file, ROOT_PAGE).is_none_or(|r| p.kind() < r.kind())
         };
-        if p.kind() != want {
+        if !fits {
             return Err(PageError::Kind {
                 page: number,
                 kind: p.kind(),
@@ -132,7 +135,7 @@ impl<'a> Page<'a> {
     pub fn last_page(&self) -> u32 {
         self.previous()
     }
-    /// 1 for page 1, 0 for every other page.
+    /// The tree level: 0 for a leaf, 1 or more for an index page.
     pub fn kind(&self) -> u16 {
         u16::from_be_bytes([self.bytes[KIND], self.bytes[KIND + 1]])
     }
@@ -197,30 +200,54 @@ impl fmt::Display for PageError {
 
 impl std::error::Error for PageError {}
 
-/// The first page of the chain: the lowest page 2 … N−1 whose previous
-/// field is 0. Spec silent on a broken chain with several such pages; the
-/// lowest is taken.
-pub fn first_chain_page(file: &[u8]) -> Option<u32> {
-    (2..page_count(file) as u32).find(|&p| Page::at(file, p).is_some_and(|p| p.previous() == 0))
+/// The first page of level `level`'s chain (the highest keys): the lowest
+/// page 2 … N−1 of that kind whose previous field is 0. Spec silent on a
+/// broken chain with several such pages; the lowest is taken.
+pub fn first_chain_page(file: &[u8], level: u16) -> Option<u32> {
+    (2..page_count(file) as u32)
+        .find(|&p| Page::at(file, p).is_some_and(|p| p.kind() == level && p.previous() == 0))
 }
 
-/// Walks the chain from [`first_chain_page`] along the next links (§2.3).
-/// Links are not validated (see [`check_links`]); the walk simply stops at
-/// next = 0, at a link outside 2 … N−1, or at a page already visited, so a
-/// damaged chain (K03, K04, K15) always terminates.
-pub fn chain(file: &[u8]) -> Chain<'_> {
-    Chain {
+/// Walks level `level`'s chain from [`first_chain_page`] along the next
+/// links, in descending key order (§2.3, STO-03b §2.5). Links are not
+/// validated (see [`check_links`]); the walk simply stops at a 0 link, a
+/// link outside 2 … N−1, a page already visited, or (spec silent, chosen)
+/// a page of another kind, so a damaged chain (K03, K04, K15) always
+/// terminates.
+pub fn chain(file: &[u8], level: u16) -> Chain<'_> {
+    Chain::new(
         file,
-        next: first_chain_page(file).unwrap_or(0),
-        seen: vec![false; page_count(file)],
-    }
+        first_chain_page(file, level).unwrap_or(0),
+        level,
+        true,
+    )
 }
 
-/// Iterator returned by [`chain`].
+/// Walks the leaf chain in ascending key order: page 2, then the previous
+/// links (STO-03b §2.2). Stops as [`chain`] does.
+pub fn ascending(file: &[u8]) -> Chain<'_> {
+    Chain::new(file, 2, KIND_LEAF, false)
+}
+
+/// Iterator returned by [`chain`] and [`ascending`].
 pub struct Chain<'a> {
     file: &'a [u8],
     next: u32,
+    level: u16,
+    forward: bool,
     seen: Vec<bool>,
+}
+
+impl<'a> Chain<'a> {
+    fn new(file: &'a [u8], next: u32, level: u16, forward: bool) -> Self {
+        Self {
+            file,
+            next,
+            level,
+            forward,
+            seen: vec![false; page_count(file)],
+        }
+    }
 }
 
 impl<'a> Iterator for Chain<'a> {
@@ -230,12 +257,16 @@ impl<'a> Iterator for Chain<'a> {
         if self.next < 2 {
             return None;
         }
-        let page = Page::at(self.file, self.next)?;
+        let page = Page::at(self.file, self.next).filter(|p| p.kind() == self.level)?;
         let seen = self.seen.get_mut(self.next as usize)?;
         if std::mem::replace(seen, true) {
             return None;
         }
-        self.next = page.next();
+        self.next = if self.forward {
+            page.next()
+        } else {
+            page.previous()
+        };
         Some(page)
     }
 }
@@ -246,10 +277,12 @@ pub enum ChainError {
     /// Page 1 is missing, or its next is not 0, or its last-page field is
     /// not N − 1 (§2.2; K08, M10).
     Root { next: u32, last: u32, expected: u32 },
-    /// Not exactly one page with previous = 0 (§2.3).
-    Starts(usize),
+    /// Not exactly one page of this level with previous = 0 (§2.3).
+    Starts { level: u16, count: usize },
     /// `page` links forward to `next`, outside 2 … N−1 (K04).
     OutOfRange { page: u32, next: u32 },
+    /// `page`, reached along level `level`'s chain, has another kind.
+    Kind { page: u32, kind: u16, level: u16 },
     /// `page`'s previous field is not the page that leads to it (K01, K02,
     /// K10, K12, K14).
     BackLink {
@@ -259,8 +292,12 @@ pub enum ChainError {
     },
     /// The walk came back to `page` (K15).
     Loop { page: u32 },
-    /// The chain does not cover every page 2 … N−1 (K03).
-    Uncovered { visited: usize, expected: usize },
+    /// The chain does not cover every page of its level (K03).
+    Uncovered {
+        level: u16,
+        visited: usize,
+        expected: usize,
+    },
 }
 
 impl fmt::Display for ChainError {
@@ -271,11 +308,11 @@ impl fmt::Display for ChainError {
 
 impl std::error::Error for ChainError {}
 
-/// The optional link check: page 1's fields and one doubly linked chain
-/// covering pages 2 … N−1 exactly once (§2.2, §2.3). FileMaker does not
-/// run it at opening (§2.5), so a reader must not refuse a file on it.
-/// The last page being page 2 is only an observation (§2.3) and is not
-/// checked (spec silent on whether it is a rule).
+/// The optional link check: page 1's fields, and for each kind found in
+/// pages 2 … N−1 one doubly linked chain covering exactly the pages of
+/// that kind (§2.2, §2.3, STO-03b §2.5). FileMaker does not run it at
+/// opening (§2.5), so a reader must not refuse a file on it. The leaf
+/// chain ending at page 2 is only an observation and is not checked.
 pub fn check_links(file: &[u8]) -> Result<(), ChainError> {
     let n = page_count(file);
     let expected = (n as u32).saturating_sub(1);
@@ -288,48 +325,64 @@ pub fn check_links(file: &[u8]) -> Result<(), ChainError> {
             expected,
         });
     }
-    if n <= 2 {
-        return Ok(());
+    let mut levels = std::collections::BTreeMap::<u16, usize>::new();
+    for p in 2..n as u32 {
+        if let Some(p) = Page::at(file, p) {
+            *levels.entry(p.kind()).or_default() += 1;
+        }
     }
-    let starts: Vec<u32> = (2..n as u32)
-        .filter(|&p| Page::at(file, p).is_some_and(|p| p.previous() == 0))
-        .collect();
-    let &[start] = starts.as_slice() else {
-        return Err(ChainError::Starts(starts.len()));
-    };
     let mut seen = vec![false; n];
-    let (mut prev, mut p, mut visited) = (0u32, start, 0usize);
-    loop {
-        let page = match Page::at(file, p) {
-            Some(page) if p >= 2 => page,
-            _ => {
-                return Err(ChainError::OutOfRange {
-                    page: prev,
-                    next: p,
+    for (&level, &count) in &levels {
+        let starts: Vec<u32> = (2..n as u32)
+            .filter(|&p| Page::at(file, p).is_some_and(|p| p.kind() == level && p.previous() == 0))
+            .collect();
+        let &[start] = starts.as_slice() else {
+            return Err(ChainError::Starts {
+                level,
+                count: starts.len(),
+            });
+        };
+        let (mut prev, mut p, mut visited) = (0u32, start, 0usize);
+        loop {
+            let page = match Page::at(file, p) {
+                Some(page) if p >= 2 => page,
+                _ => {
+                    return Err(ChainError::OutOfRange {
+                        page: prev,
+                        next: p,
+                    });
+                }
+            };
+            if page.kind() != level {
+                return Err(ChainError::Kind {
+                    page: p,
+                    kind: page.kind(),
+                    level,
                 });
             }
-        };
-        if std::mem::replace(&mut seen[p as usize], true) {
-            return Err(ChainError::Loop { page: p });
+            if std::mem::replace(&mut seen[p as usize], true) {
+                return Err(ChainError::Loop { page: p });
+            }
+            if page.previous() != prev {
+                return Err(ChainError::BackLink {
+                    page: p,
+                    previous: page.previous(),
+                    expected: prev,
+                });
+            }
+            visited += 1;
+            (prev, p) = (p, page.next());
+            if p == 0 {
+                break;
+            }
         }
-        if page.previous() != prev {
-            return Err(ChainError::BackLink {
-                page: p,
-                previous: page.previous(),
-                expected: prev,
+        if visited != count {
+            return Err(ChainError::Uncovered {
+                level,
+                visited,
+                expected: count,
             });
         }
-        visited += 1;
-        (prev, p) = (p, page.next());
-        if p == 0 {
-            break;
-        }
-    }
-    if visited != n - 2 {
-        return Err(ChainError::Uncovered {
-            visited,
-            expected: n - 2,
-        });
     }
     Ok(())
 }
@@ -407,23 +460,28 @@ impl<'a> Writer<'a> {
         self.stamp(number)
     }
 
-    /// Appends page N with `data` and links it into the chain right after
-    /// chain page `after`, or at the head of the chain when `after` is 0.
+    /// Appends page N of kind `level` with `data` and links it into that
+    /// level's chain right after page `after` (which must have that kind),
+    /// or at the head of the chain when `after` is 0 (STO-03b §2.5).
     /// Page 1's last-page field becomes the new N − 1. Returns the new
-    /// page's number. Where FileMaker inserts a page is STO-03's business;
-    /// the caller chooses.
-    pub fn append_page(&mut self, after: u32, data: &[u8]) -> Result<u32, WriteError> {
+    /// page's number. Where FileMaker inserts a page is STO-03c's
+    /// business; the caller chooses.
+    pub fn append_page(&mut self, level: u16, after: u32, data: &[u8]) -> Result<u32, WriteError> {
         if data.len() > DATA_LEN {
             return Err(WriteError::DataTooLong(data.len()));
         }
         let new = self.page_count() as u32;
         let next = if after == 0 {
-            first_chain_page(self.file).unwrap_or(0)
+            first_chain_page(self.file, level).unwrap_or(0)
         } else {
             self.chain_page(after)?;
+            if Page::at(self.file, after).map(|p| p.kind()) != Some(level) {
+                return Err(WriteError::NoSuchPage(after));
+            }
             self.get(after, NEXT)
         };
         self.file.resize(self.file.len() + PAGE_SIZE, 0);
+        self.page_mut(new)?[KIND..KIND + 2].copy_from_slice(&level.to_be_bytes());
         self.set(new, PREVIOUS, after)?;
         self.set(new, NEXT, next)?;
         self.write_page(new, data)?;
@@ -433,7 +491,7 @@ impl<'a> Writer<'a> {
         Ok(new)
     }
 
-    /// Removes chain page `number`: unlinks it, moves the last page into
+    /// Removes chain page `number`: unlinks it from its level's chain, moves the last page into
     /// its slot (relinking that page's neighbours), truncates the file and
     /// sets page 1's last-page field to the new N − 1. No free page is
     /// left (§2.4). Returns `Some((from, to))` when page `from` was moved

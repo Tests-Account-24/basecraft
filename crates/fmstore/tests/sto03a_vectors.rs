@@ -1,9 +1,9 @@
-//! STO-03a v1.0 test vectors (§3) and §2.4 table, on synthetic buffers.
+//! STO-03a v1.1 test vectors (§3) and §2.4 table, on synthetic buffers.
 //!
 //! The vector bytes and the length table are transcribed by
 //! `tests/gen_sto03a.py` into `tests/sto03a/tables.rs`; the expected
-//! decodings below are written from the "Decoding" column. Run with
-//! `--nocapture` to see the summary.
+//! decodings below are written from the "Decoding" column, read with the
+//! v1.1 table (see V04 and V11). Run with `--nocapture` to see the summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -12,12 +12,12 @@ mod tables {
     include!("sto03a/tables.rs");
 }
 
-use common::{PAGE, Tally, build};
+use common::{PAGE, Rng, Tally, build};
 use fmstore::header::Header;
 use fmstore::pages::{DATA_LEN, Writer};
 use fmstore::stream::{
-    EncodeError, Event, Instr, Key, ROOT_PREFIX, SLICE_LEN, StreamErrorKind, decode, decode_page,
-    encode, encode_pages, reassemble, slice_value, uncertain,
+    EncodeError, Event, FileError, Instr, Key, SLICE_LEN, StreamErrorKind, decode, decode_index,
+    encode, encode_pages, reassemble, slice_key, slice_value,
 };
 
 /// A §2.4 cell as the spec writes it.
@@ -26,8 +26,6 @@ pub enum Cell {
     Fixed(usize),
     L1,
     L2,
-    /// `1B`: 0 or 4 bytes.
-    OneOf(usize, usize),
 }
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
@@ -65,8 +63,9 @@ fn filler(n: usize) -> Vec<u8> {
     (0..n).map(|i| (i * 7 + 3) as u8).collect()
 }
 
-/// V14 is cut at `…`; completed with a 6-byte key and a 1-byte L1 value.
-const V14_TAIL: [u8; 8] = [0x00, 0x72, 0x00, 0x8A, 0x00, 0x01, 0x01, 0xAB];
+/// V14 is cut at `…`; completed with a 6-byte key and a 3-byte L1 value
+/// (3 is not a fixed length, so L1 is the shortest form).
+const V14_TAIL: [u8; 10] = [0x00, 0x72, 0x00, 0x8A, 0x00, 0x01, 0x03, 0xAB, 0xCD, 0xEF];
 
 fn vector_bytes(bytes: &[u8], fill: usize, cut: bool) -> Vec<u8> {
     let mut b = bytes.to_vec();
@@ -99,9 +98,15 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
         ),
         "V02" => (vec![val(&[3], &f(1000))], None),
         "V03" => (vec![val(&[0xFC, 2], &[0x1B, 0x3E, 0x37, 0x33, 0x34])], None),
+        // `0D` is the 8-byte form (STO-03b §2.7 answer 1): the "7 bytes"
+        // of the decoding column were the v1.0 L1 reading of the same
+        // bytes; the value is `07` followed by them.
         "V04" => (
             vec![
-                val(&[0xFC, 3], &[0x9F, 0xAA, 0xDD, 0x80, 0x04, 0x34, 0x81]),
+                val(
+                    &[0xFC, 3],
+                    &[0x07, 0x9F, 0xAA, 0xDD, 0x80, 0x04, 0x34, 0x81],
+                ),
                 Event::Pop,
             ],
             None,
@@ -122,12 +127,14 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
             ],
             None,
         ),
+        // `12` is the 2-byte form under a 3-byte key (v1.1 table): the
+        // "1 byte `01`" of the column was the v1.0 L1 reading of `01 01`.
         "V11" => (
             vec![
                 push(&[0xD0, 0, 2]),
                 push(&[0xFB]),
                 Event::Marker,
-                val(&[0xD0, 0, 1], &[1]),
+                val(&[0xD0, 0, 1], &[1, 1]),
                 Event::Pop,
             ],
             None,
@@ -135,7 +142,11 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
         "V12" => (vec![val(&[3], &68u32.to_be_bytes())], None),
         "V13" => (vec![flagged(0xC0, &[4], &67u32.to_be_bytes())], None),
         "V14" => (
-            vec![push(&[0x0A]), Event::Marker, val(&V14_TAIL[..6], &[0xAB])],
+            vec![
+                push(&[0x0A]),
+                Event::Marker,
+                val(&V14_TAIL[..6], &V14_TAIL[7..]),
+            ],
             None,
         ),
         "V15" => (
@@ -147,37 +158,26 @@ fn expected(id: &str) -> (Vec<Event>, Option<Vec<Key>>) {
             ],
             None,
         ),
+        "V16" => (
+            vec![Event::Sentinel {
+                mode: 1,
+                page: 2,
+                flags: 0,
+            }],
+            None,
+        ),
         _ => (vec![], None),
     }
 }
 
-/// Vectors whose canonical re-encoding is byte-identical. V03 (`0E`, the
-/// writer picks `0D`), V09 (`1B` 🔸, the writer picks `1E`) and the completed
-/// V14 (an L1 of 1 byte, the writer picks the fixed `19`) are not.
-const SAME_BYTES: &[&str] = &[
-    "V01", "V02", "V04", "V05", "V06", "V07", "V08", "V10", "V11", "V12", "V13", "V15",
-];
-
 #[test]
 fn sto03a_vectors() {
     let mut t = Tally::default();
-    for &(id, bytes, fill, cut, text) in tables::VECTORS {
+    for &(id, bytes, fill, cut, page1, text) in tables::VECTORS {
         let b = vector_bytes(bytes, fill, cut);
-        if id == "V16" {
-            let d = decode_page(&b, true);
-            t.check(id, d.as_ref().is_ok_and(Vec::is_empty), || format!("{d:?}"));
-            let mut tail = b.clone();
-            tail.extend_from_slice(&[0x20, 0x01]);
-            let d = ok(decode_page(&tail, true));
-            t.check(
-                "V16 stream after prefix",
-                d.len() == 1 && d[0].offset == 7,
-                || format!("{d:?}"),
-            );
-            continue;
-        }
         let (want, path) = expected(id);
-        let got = match decode(&b) {
+        let dec = if page1 { decode_index } else { decode };
+        let got = match dec(&b) {
             Ok(i) => i,
             Err(e) => {
                 t.check(id, false, || format!("{text}: {e}"));
@@ -185,30 +185,41 @@ fn sto03a_vectors() {
             }
         };
         let path_ok = path.is_none_or(|p| got.last().is_some_and(|i| i.path == p));
-        t.check(id, events(&got) == want && path_ok, || {
-            format!("{text}: got {:?}", events(&got))
-        });
+        t.check(
+            id,
+            !want.is_empty() && events(&got) == want && path_ok,
+            || format!("{text}: got {:?}", events(&got)),
+        );
+        // v1.1: the writer's shortest form gives back every vector exactly.
         let re = ok(encode(&want));
-        let same = re == b;
-        t.check(
-            &format!("{id} re-encode"),
-            same == SAME_BYTES.contains(&id),
-            || format!("byte-identical = {same}"),
-        );
-        t.check(
-            &format!("{id} round trip"),
-            events(&ok(decode(&re))) == want,
-            || "events differ".into(),
-        );
+        t.check(&format!("{id} re-encode"), re == b, || {
+            format!("{re:02X?} vs {b:02X?}")
+        });
     }
-    // V09's 🔸 flag and the alternative 0-byte reading of `1B`.
-    let v09 = ok(decode(&[
-        0x1B, 4, b'S', b'I', b'Z', b'E', 2, 0xE0, 2, 0x64, 0x40,
-    ]));
+    // V09: `1B` is a length-prefixed key with a 4-byte value (§2.4 v1.1),
+    // and `DB 04 'GLPH' 00000003` points to page 3.
+    let v = ok(decode(&[0xDB, 4, b'G', b'L', b'P', b'H', 0, 0, 0, 3]));
     t.check(
-        "V09 uncertain",
-        v09[0].uncertain() && !v09[1].uncertain(),
-        || format!("{v09:?}"),
+        "§2.4/1B",
+        events(&v) == [flagged(0xC0, b"GLPH", &[0, 0, 0, 3])],
+        || format!("{v:?}"),
+    );
+    // V16: the sentinel is an index-page form; in a leaf the same bytes
+    // read as an empty key with 4 bytes, leaving `02`, a cut value.
+    let leaf = decode(&[0x1B, 0, 1, 0, 0, 0, 2]).err();
+    let six = decode(&[0x1B, 0, 1, 0, 0, 0]).map(|d| events(&d));
+    t.check(
+        "V16 leaf reading",
+        leaf.is_some_and(|e| e.offset == 6 && e.kind == StreamErrorKind::Truncated)
+            && six == Ok(vec![val(&[], &[1, 0, 0, 0])]),
+        || format!("{leaf:?} {six:?}"),
+    );
+    // V16 then the rest of page 1: the stream continues after 7 bytes.
+    let d = ok(decode_index(&[0x1B, 0, 1, 0, 0, 0, 2, 0x20, 0x01]));
+    t.check(
+        "V16 stream after sentinel",
+        d.len() == 2 && d[1].offset == 7,
+        || format!("{d:?}"),
     );
     // V11's path reconstruction: the value sits inside [D00002, FB].
     let v11 = ok(decode(&vector_bytes(tables::VECTORS[10].1, 0, false)));
@@ -217,52 +228,69 @@ fn sto03a_vectors() {
         v11[3].path == vec![vec![0xD0, 0, 2], vec![0xFB]] && v11[4].path == vec![vec![0xD0, 0, 2]],
         || format!("{v11:?}"),
     );
+    // V13's flags: an implicit pop in page 1 (STO-03b §2.3).
+    let d = ok(decode_index(&[0x20, 9, 0xC3, 4, 0, 0, 0, 0x43, 0x01, 7, 1]));
+    t.check(
+        "V13 implicit pop",
+        d[1].path == vec![vec![9]] && d[2].path.is_empty(),
+        || format!("{d:?}"),
+    );
     t.report("STO-03a");
 }
 
-/// §2.4: every value base, with every flag combination that is not `40`
-/// or `80` alone, reads exactly the tabled length and carries the 🔸 mark.
+/// §2.4: every value base of every key form, with every flag combination
+/// that is not `40` or `80` alone, reads exactly the tabled length.
 #[test]
 fn length_table() {
-    assert_eq!(tables::LENGTHS.len(), 32);
-    for &(base, cell, unsure) in tables::LENGTHS {
-        let key: &[u8] = match base >> 3 {
+    assert_eq!(tables::LENGTHS.len(), 8);
+    for form in 0..4u8 {
+        let key: &[u8] = match form {
             0 => &[0xA1],
             1 => &[0xA1, 0xA2],
             2 => &[0xA1, 0xA2, 0xA3],
-            _ => &[0x03, 0xA1, 0xA2, 0xA3],
+            _ => &[0x04, 0xA1, 0xA2, 0xA3, 0xA4],
         };
-        let (n, prefix): (usize, Vec<u8>) = match cell {
-            Cell::Fixed(n) => (n, vec![]),
-            Cell::L1 => (200, vec![200]),
-            Cell::L2 => (300, 300u16.to_be_bytes().to_vec()),
-            Cell::OneOf(_, chosen) => (chosen, vec![]),
-        };
-        for flags in [0x00u8, 0x40, 0x80, 0xC0] {
-            let op = base | flags;
-            if op == 0x40 || op == 0x80 {
-                continue;
-            }
-            let mut b = vec![op];
-            b.extend_from_slice(key);
-            b.extend_from_slice(&prefix);
-            b.extend(filler(n));
-            b.push(0x40);
-            let d = ok(decode(&b));
-            assert_eq!(d.len(), 2, "op {op:02X}");
-            let Event::Value {
-                value, flags: f, ..
-            } = &d[0].event
-            else {
-                panic!("op {op:02X}: {:?}", d[0]);
+        for &(low, cell) in tables::LENGTHS {
+            let base = (form << 3) | low;
+            let (n, prefix): (usize, Vec<u8>) = match cell {
+                Cell::Fixed(n) => (n, vec![]),
+                Cell::L1 => (200, vec![200]),
+                Cell::L2 => (300, 300u16.to_be_bytes().to_vec()),
             };
-            assert_eq!((value.len(), *f), (n, flags), "op {op:02X}");
-            assert_eq!(d[0].uncertain(), unsure, "op {op:02X}");
-            assert_eq!(uncertain(op), unsure, "op {op:02X}");
-            assert_eq!(d[1].event, Event::Pop);
+            for flags in [0x00u8, 0x40, 0x80, 0xC0] {
+                let op = base | flags;
+                if op == 0x40 || op == 0x80 {
+                    continue;
+                }
+                let mut b = vec![op];
+                b.extend_from_slice(key);
+                b.extend_from_slice(&prefix);
+                b.extend(filler(n));
+                b.push(0x40);
+                for d in [ok(decode(&b)), ok(decode_index(&b))] {
+                    assert_eq!(d.len(), 2, "op {op:02X}");
+                    let Event::Value {
+                        value, flags: f, ..
+                    } = &d[0].event
+                    else {
+                        panic!("op {op:02X}: {:?}", d[0]);
+                    };
+                    assert_eq!((value.len(), *f), (n, flags), "op {op:02X}");
+                    assert_eq!(d[1].event, Event::Pop);
+                }
+                // Re-encoding is byte-identical where the cell is the
+                // shortest form for that length (all but L1 of ≤ 8 bytes,
+                // which these lengths never are), and flags are allowed.
+                if base != 0 || flags == 0 {
+                    assert_eq!(
+                        ok(encode(&[ok(decode(&b))[0].event.clone()]))[..],
+                        b[..b.len() - 1]
+                    );
+                }
+            }
         }
     }
-    // Push forms and their flags: no 🔸, path grows.
+    // Push forms and their flags: path grows.
     for op in [0x20u8, 0x28, 0x30, 0x38, 0x60, 0xA8, 0xF0] {
         let mut b = vec![op];
         b.extend_from_slice(match (op >> 3) & 3 {
@@ -272,7 +300,7 @@ fn length_table() {
             _ => &[0],
         });
         let d = ok(decode(&b));
-        assert!(!d[0].uncertain() && d[0].path.len() == 1, "op {op:02X}");
+        assert!(d[0].path.len() == 1, "op {op:02X}");
     }
 }
 
@@ -295,12 +323,14 @@ fn errors_and_edges() {
         err(&[0x40, 0x21, 1]),
         Some((1, StreamErrorKind::UnknownOp(0x21)))
     );
-    // Page 1 without its prefix; offsets in page 1 count the prefix.
-    let e = decode_page(&[0x20, 1], true).err().map(|e| e.kind);
-    assert_eq!(e, Some(StreamErrorKind::RootPrefix));
-    let mut p1 = ROOT_PREFIX.to_vec();
-    p1.extend_from_slice(&[0x20, 1, 0x29]);
-    let e = decode_page(&p1, true).err().map(|e| (e.offset, e.kind));
+    // A truncated sentinel, and offsets after a sentinel.
+    let e = decode_index(&[0x1B, 0, 1, 0, 0])
+        .err()
+        .map(|e| (e.offset, e.kind));
+    assert_eq!(e, Some((0, StreamErrorKind::Truncated)));
+    let e = decode_index(&[0x1B, 0, 1, 0, 0, 0, 2, 0x20, 1, 0x29])
+        .err()
+        .map(|e| (e.offset, e.kind));
     assert_eq!(e, Some((9, StreamErrorKind::UnknownOp(0x29))));
     // Pop below the path: no error, the path stays empty (§2.5).
     let d = ok(decode(&[0x40, 0x40, 0x20, 7, 0x40, 0x40, 0x01, 9, 1]));
@@ -312,60 +342,50 @@ fn errors_and_edges() {
         let n = rng.below(64);
         let b: Vec<u8> = (0..n).map(|_| rng.byte()).collect();
         if let Ok(d) = decode(&b) {
-            assert_eq!(ok(encode(&events(&d))).is_empty(), d.is_empty());
+            // The reader accepts flags on base 00, the writer refuses them.
+            match encode(&events(&d)) {
+                Ok(e) => assert_eq!(e.is_empty(), d.is_empty()),
+                Err(e) => assert!(matches!(e, EncodeError::BadFlags(_)), "{e:?}"),
+            }
         }
-        let _ = decode_page(&b, true);
+        let _ = decode_index(&b);
     }
 }
 
-/// Small std-only generator (xorshift).
-struct Rng(u64);
+/// Short keys only when `big`, so deep restated paths still fit a page.
+fn key(rng: &mut Rng, big: bool) -> Vec<u8> {
+    let n = [0, 1, 1, 2, 2, 3, 3, 4, 6, 255][rng.below(if big { 9 } else { 10 })];
+    rng.bytes(n)
+}
 
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn byte(&mut self) -> u8 {
-        self.next() as u8
-    }
-    fn bytes(&mut self, n: usize) -> Vec<u8> {
-        (0..n).map(|_| self.byte()).collect()
-    }
-    fn flags(&mut self) -> u8 {
-        [0x00, 0x40, 0x80, 0xC0][self.below(4)]
-    }
-    /// Short keys only when `big`, so deep restated paths still fit a page.
-    fn key(&mut self, big: bool) -> Vec<u8> {
-        let n = [0, 1, 1, 2, 2, 3, 3, 4, 6, 255][self.below(if big { 9 } else { 10 })];
-        self.bytes(n)
-    }
-    fn event(&mut self, big: bool) -> Event {
-        match self.below(10) {
-            0..=2 => Event::Push {
-                key: self.key(big),
-                flags: self.flags(),
-            },
-            3 | 4 => Event::Pop,
-            5 => Event::Marker,
-            _ => {
-                let n = match self.below(4) {
-                    0 => [0, 1, 2, 3, 4, 5, 6, 8, 16][self.below(9)],
-                    1 => self.below(256),
-                    2 => self.below(if big { 2000 } else { 300 }),
-                    _ => [255, 256, SLICE_LEN, 65_535][self.below(4)],
-                };
-                Event::Value {
-                    key: self.key(big),
-                    value: self.bytes(if big { n.min(2000) } else { n }),
-                    flags: self.flags(),
-                }
-            }
+fn flags(rng: &mut Rng) -> u8 {
+    [0x00, 0x40, 0x80, 0xC0][rng.below(4)]
+}
+
+fn event(rng: &mut Rng, big: bool) -> Event {
+    match rng.below(10) {
+        0..=2 => Event::Push {
+            key: key(rng, big),
+            flags: flags(rng),
+        },
+        3 | 4 => Event::Pop,
+        5 => Event::Marker,
+        _ => {
+            let n = match rng.below(4) {
+                0 => [0, 1, 2, 3, 4, 5, 6, 8, 16][rng.below(9)],
+                1 => rng.below(256),
+                2 => rng.below(if big { 2000 } else { 300 }),
+                _ => [255, 256, SLICE_LEN, 65_535][rng.below(4)],
+            };
+            let key = key(rng, big);
+            let value = rng.bytes(if big { n.min(2000) } else { n });
+            // Never flags on base 00 (STO-03b §2.7 answer 2).
+            let flags = if key.len() == 1 && value.is_empty() {
+                0
+            } else {
+                flags(rng)
+            };
+            Event::Value { key, value, flags }
         }
     }
 }
@@ -384,18 +404,17 @@ fn triples(i: &[Instr]) -> Vec<Triple> {
         .collect()
 }
 
-/// decode(encode(events)) == events, using only confirmed forms.
+/// decode(encode(events)) == events, and the shortest form makes
+/// encode(decode(bytes)) == bytes.
 #[test]
 fn round_trip_property() {
     let mut rng = Rng(0x0123_4567_89AB_CDEF);
     for _ in 0..500 {
         let n = rng.below(40);
-        let ev: Vec<Event> = (0..n).map(|_| rng.event(false)).collect();
+        let ev: Vec<Event> = (0..n).map(|_| event(&mut rng, false)).collect();
         let bytes = ok(encode(&ev));
         let d = ok(decode(&bytes));
         assert_eq!(events(&d), ev);
-        assert!(d.iter().all(|i| !i.uncertain()), "writer used a 🔸 form");
-        // And re-encoding the decoding gives the same bytes.
         assert_eq!(ok(encode(&events(&d))), bytes);
     }
     // Refused events.
@@ -409,11 +428,52 @@ fn round_trip_property() {
         encode(&[flagged(0x41, &[1], &[])]),
         Err(EncodeError::BadFlags(0x41))
     );
-    // Base 00 with flag 40 or 80 alone would be pop or marker.
-    for f in [0x40, 0x80] {
-        let e = [flagged(f, &[1], &[])];
-        assert_eq!(events(&ok(decode(&ok(encode(&e))))), e);
+    // No flags on base 00 (STO-03b §2.7 answer 2).
+    for f in [0x40, 0x80, 0xC0] {
+        assert_eq!(
+            encode(&[flagged(f, &[1], &[])]),
+            Err(EncodeError::BadFlags(f))
+        );
     }
+    // Shortest form (STO-03b §2.7 answer 1): fixed, then L1, then L2.
+    for (len, op) in [
+        (0usize, 0x00u8),
+        (1, 0x01),
+        (2, 0x02),
+        (3, 0x06),
+        (4, 0x03),
+        (5, 0x06),
+        (6, 0x04),
+        (7, 0x06),
+        (8, 0x05),
+        (9, 0x06),
+        (255, 0x06),
+        (256, 0x07),
+    ] {
+        assert_eq!(ok(encode(&[val(&[1], &vec![0; len])]))[0], op, "{len}");
+    }
+}
+
+/// The path after a page, replayed from §2.2 and STO-03b §2.3.
+fn path_after(d: &[Instr]) -> Vec<Key> {
+    let mut path: Vec<(Key, u8)> = Vec::new();
+    for i in d {
+        match &i.event {
+            Event::Push { key, flags } => path.push((key.clone(), *flags)),
+            Event::Pop => {
+                path.pop();
+            }
+            Event::Value { flags, .. } | Event::Sentinel { flags, .. } if *flags != 0 => {
+                while let Some((_, f)) = path.pop() {
+                    if f == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    path.into_iter().map(|(k, _)| k).collect()
 }
 
 /// Pages restate their path; the values seen are those of one stream.
@@ -422,13 +482,13 @@ fn pages_property() {
     let mut rng = Rng(42);
     for _ in 0..100 {
         let n = rng.below(400);
-        let ev: Vec<Event> = (0..n).map(|_| rng.event(true)).collect();
+        let ev: Vec<Event> = (0..n).map(|_| event(&mut rng, true)).collect();
         let pages = ok(encode_pages(&ev, DATA_LEN));
         let mut all = Vec::new();
         let mut path_before: Vec<Key> = Vec::new();
         for (i, p) in pages.iter().enumerate() {
             assert!(p.len() <= DATA_LEN);
-            let d = ok(decode_page(p, false));
+            let d = ok(decode(p));
             // The page opens with pushes that rebuild the path in effect.
             let restated: Vec<Key> = d
                 .iter()
@@ -441,7 +501,7 @@ fn pages_property() {
             if i > 0 {
                 assert_eq!(restated, path_before);
             }
-            path_before = d.last().map_or(vec![], |i| i.path.clone());
+            path_before = path_after(&d);
             all.extend(triples(&d));
         }
         assert_eq!(all, triples(&ok(decode(&ok(encode(&ev))))));
@@ -451,8 +511,9 @@ fn pages_property() {
     assert_eq!(encode_pages(&e, DATA_LEN), Err(EncodeError::DoesNotFit));
 }
 
-/// A file whose chain order is not the page order: chain pages are filled
-/// with `encode_pages`, page 1 with the prefix only.
+/// A file whose leaves are filled with `encode_pages`, the first stream
+/// page in page 2 (lowest keys, STO-03b §2.2) and the others along the
+/// previous links; page 1 holds only the sentinel.
 fn file_with(ev: &[Event]) -> (Vec<u8>, usize) {
     let pages = ok(encode_pages(ev, DATA_LEN));
     let n = pages.len() as u32 + 2;
@@ -462,8 +523,8 @@ fn file_with(ev: &[Event]) -> (Vec<u8>, usize) {
         Ok(w) => w,
         Err(e) => panic!("{e:?}"),
     };
-    ok(w.write_page(1, &ROOT_PREFIX));
-    for (p, data) in order.iter().zip(&pages) {
+    ok(w.write_page(1, &[0x1B, 0, 1, 0, 0, 0, 2]));
+    for (p, data) in order.iter().rev().zip(&pages) {
         ok(w.write_page(*p, data));
     }
     let _: Header = w.finish();
@@ -473,12 +534,12 @@ fn file_with(ev: &[Event]) -> (Vec<u8>, usize) {
 
 #[test]
 fn reassembly() {
-    // §2.5: an image of 5 500 bytes as 1000-byte slices with increasing
-    // keys, then other values in the same and in another path.
+    // A 5 500-byte image sliced as STO-03b §2.7 answer 4 says, then other
+    // values in the same and in another path.
     let image = filler(5500);
     let png: Vec<Key> = vec![vec![6], vec![5], vec![1], vec![0x0E], b"PNGf".to_vec()];
     let mut ev: Vec<Event> = png.iter().map(|k| push(k)).collect();
-    ev.extend(ok(slice_value(&[3], &image)));
+    ev.extend(ok(slice_value(&image)));
     ev.push(val(&[0x10], &[9]));
     ev.push(Event::Pop);
     ev.push(val(&[3], &filler(SLICE_LEN)));
@@ -491,21 +552,29 @@ fn reassembly() {
         k.push(vec![key]);
         view.get(&k).cloned()
     };
-    assert_eq!(at(&png, 3), Some(image));
-    assert_eq!(at(&png, 4), None, "slices are joined under the first key");
+    assert_eq!(at(&png, 0), Some(image));
+    assert_eq!(at(&png, 1), None, "slices are joined under key 00");
     assert_eq!(at(&png, 0x10), Some(vec![9]));
-    // A lone 1000-byte value followed by a smaller key is not joined.
     assert_eq!(at(&png[..4], 3), Some(filler(SLICE_LEN)));
     assert_eq!(at(&png[..4], 2), Some(vec![7]));
     assert_eq!(view.len(), 4);
 
-    // Slices are split into L2 instructions `07 kk 03 E8` (§2.5).
-    let s = ok(encode(&ok(slice_value(&[3], &filler(1500)))));
-    assert_eq!(&s[..4], &[0x07, 0x03, 0x03, 0xE8]);
-    assert_eq!(
-        slice_value(&[0xFF], &[0; 1001]),
-        Err(EncodeError::KeyOverflow)
-    );
+    // A header whose slices do not add up is kept as stored.
+    let mut ev = ok(slice_value(&filler(2500)));
+    ev.pop();
+    let (f, _) = file_with(&ev);
+    let view = ok(reassemble(&f));
+    assert_eq!(view.len(), 3);
+    assert_eq!(view.get(&vec![vec![0]]).map(Vec::len), Some(12));
+
+    // Slices are L2 instructions `07 kk 03 E8` after the L1 header.
+    let s = ok(encode(&ok(slice_value(&filler(1500)))));
+    assert_eq!(&s[..3], &[0x06, 0x00, 0x0C]);
+    assert_eq!(&s[15..19], &[0x07, 0x01, 0x03, 0xE8]);
+    assert_eq!(slice_key(127), Ok(vec![0x7F]));
+    assert_eq!(slice_key(128), Ok(vec![0x80, 0x00]));
+    assert_eq!(slice_key(128 + 0x7FFF), Ok(vec![0xFF, 0xFF]));
+    assert_eq!(slice_key(128 + 0x8000), Err(EncodeError::KeyOverflow));
 
     // A damaged stream is reported with its page.
     let (mut f, _) = file_with(&[push(&[1]), val(&[1], &[1])]);
@@ -513,7 +582,7 @@ fn reassembly() {
     f[data] = 0x21;
     let e = reassemble(&f).err();
     assert!(
-        matches!(e, Some(fmstore::stream::FileError::Stream { page: 2, error }) if error.offset == 0),
+        matches!(e, Some(FileError::Stream { page: 2, error }) if error.offset == 0),
         "{e:?}"
     );
 }

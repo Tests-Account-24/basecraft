@@ -2,8 +2,8 @@
 //!
 //! Reading: [`Header::open`] runs every opening check in the observed order
 //! (signature, page size, page 1, missing content) and decodes page 0;
-//! [`Header::parse`] is the same without the missing-content step, which
-//! needs the pages the block tree refers to (STO-03). Writing: a [`Header`]
+//! [`Header::parse`] is the same without the page-1 index check and the
+//! missing-content step, which read the index (STO-03b). Writing: a [`Header`]
 //! is either a copy of an existing page 0 or a fresh one from
 //! [`Header::new`]; the consistency flag is maintained by
 //! [`Header::begin_write`] and [`Header::close`], the counter by
@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use crate::pages::{KIND_ROOT, Page, ROOT_PAGE, page_count};
+use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, page_count};
 
 /// Size of every page, and of the header page (STO-01 §2.1).
 pub const PAGE_SIZE: usize = 4096;
@@ -117,22 +117,25 @@ impl Header {
     /// 1. structure bytes → *not a FileMaker file*;
     /// 2. version bytes, or no page after page 0 → *unsupported version*;
     /// 3. page size, then page 1 (STO-02 §2.2) → *needs recovery*;
-    /// 4. missing content → *access permissions*: every page in
-    ///    `referenced` must be a full page of the file (STO-02 §2.5).
+    ///    The page-1 index check of STO-03b §2.7 answer 6 follows
+    ///    ([`crate::tree::check_root`]: sentinel present and right, Z1, Z3);
+    /// 4. missing content → *access permissions*: every child page named
+    ///    by the index must be a full page of the file (STO-02 §2.5,
+    ///    STO-03b §2.7 answer 5, [`crate::tree::referenced_pages`]). An
+    ///    index page below page 1 that cannot be decoded → *needs recovery*.
     ///
-    /// `referenced` is the set of pages the block tree refers to (STO-03).
-    /// STO-03a does not say which values hold page numbers (page 1 as an
-    /// index is STO-03b), so the caller still supplies it.
-    /// Chain links and page 1's last-page field are not used for it: a
-    /// link beyond the file (K04) and a last-page field of N + 5 (M10)
-    /// both open. Trailing bytes after the last full page are ignored (M07).
-    pub fn open(
-        file: &[u8],
-        referenced: impl IntoIterator<Item = u32>,
-    ) -> Result<Self, HeaderError> {
+    /// Chain links and page 1's last-page field are not used: a link beyond
+    /// the file (K04) and a last-page field of N + 5 (M10) both open.
+    /// Leaf pages are not read. Trailing bytes after the last full page are
+    /// ignored (M07).
+    pub fn open(file: &[u8]) -> Result<Self, HeaderError> {
         let h = Self::parse(file)?;
+        crate::tree::check_root(file)?;
         let n = page_count(file);
-        if referenced.into_iter().any(|p| p as usize >= n) {
+        if crate::tree::referenced_pages(file)?
+            .iter()
+            .any(|&p| p as usize >= n)
+        {
             return Err(HeaderError::Damaged(Damage::AccessPermissions));
         }
         Ok(h)
@@ -162,10 +165,10 @@ impl Header {
         if read_u32(file, PAGE_SIZE_OFFSET) != Some(PAGE_SIZE as u32) {
             return Err(HeaderError::Damaged(Damage::NeedsRecovery));
         }
-        // Page 1 must have kind 1 (C16 all zeros, K09). Its data is not
+        // Page 1 must be an index page, kind 1 or more (C16 all zeros, K09). Its data is not
         // checked (K18), nor its other header fields (spec silent; K08, M10
         // show the last-page field is not).
-        if root.kind() != KIND_ROOT {
+        if root.kind() == KIND_LEAF {
             return Err(HeaderError::Damaged(Damage::NeedsRecovery));
         }
         let mut page = Box::new([0u8; PAGE_SIZE]);

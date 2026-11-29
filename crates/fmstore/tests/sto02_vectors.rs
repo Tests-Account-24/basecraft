@@ -1,17 +1,19 @@
-//! STO-02 v1.0 §3 test vectors, on synthetic buffers built from the spec.
+//! STO-02 v1.1 §3 test vectors, on synthetic buffers built from the spec.
 //!
 //! Base: a 54-page `loc_de.fmp12`-like file whose page 10 has next 9 and
-//! previous 11 (§3 method). "Opens" means `Header::open` accepts it with
-//! pages 1 … 53 as the block tree's references; "when used" means
+//! previous 11 (§3 method), with a real page-1 index (`common::build`).
+//! "Opens" means `Header::open` accepts it, finding the referenced pages
+//! through that index; "when used" means
 //! `Page::read`. Link damage is reported only by the optional
 //! `check_links`. Run with `--nocapture` to see the summary.
 #![allow(clippy::panic)]
 
 mod common;
 
-use common::{FREE, PAGE, Tally, base, build, get_u32, loc_de_order, referenced, set_u16, set_u32};
+use common::{FREE, PAGE, Tally, base, build, get_u32, loc_de_order, set_u16, set_u32};
 use fmstore::header::{Damage, Header, HeaderError, max_page_stamp};
-use fmstore::pages::{Page, Writer, chain, check_links, first_chain_page, page_count};
+use fmstore::pages::{ChainError, Page, Writer, chain, check_links, first_chain_page, page_count};
+use fmstore::tree::build as build_tree;
 
 const N: u32 = 54;
 
@@ -194,7 +196,7 @@ fn changed_pages(a: &[u8], b: &[u8], upto: usize) -> Vec<usize> {
 }
 
 fn chain_ends_at_2(f: &[u8]) -> bool {
-    chain(f).last().map(|p| p.number()) == Some(2)
+    chain(f, 0).last().map(|p| p.number()) == Some(2)
 }
 
 #[test]
@@ -205,7 +207,7 @@ fn sto02_vectors() {
     for r in vectors() {
         let mut f = base();
         (r.alter)(&mut f);
-        let got = match Header::open(&f, referenced(N)) {
+        let got = match Header::open(&f) {
             Ok(_) => Opens,
             Err(e) => Refused(e),
         };
@@ -225,7 +227,7 @@ fn sto02_vectors() {
             detail += &format!("; used {used:?}");
         }
         // Every walk terminates, however damaged the links.
-        ok &= chain(&f).count() <= page_count(&f);
+        ok &= chain(&f, 0).count() <= page_count(&f);
         t.check(r.id, ok, || detail);
     }
     t.skip("K05/K10 « Récupérer » while in use: FileMaker detects it by decoding the data area (STO-03, not specified); here K05 is caught by the zero-tail rule and K10 by the optional link check, not by Page::read");
@@ -234,10 +236,10 @@ fn sto02_vectors() {
     // Chain walk on the base: one chain, 3 → … → 2, every page 2 … N−1.
     {
         let f = base();
-        let walk: Vec<u32> = chain(&f).map(|p| p.number()).collect();
+        let walk: Vec<u32> = chain(&f, 0).map(|p| p.number()).collect();
         t.check(
             "§2.3/walk",
-            walk == loc_de_order(N) && first_chain_page(&f) == Some(3),
+            walk == loc_de_order(N) && first_chain_page(&f, 0) == Some(3),
             || format!("{walk:?}"),
         );
     }
@@ -249,7 +251,7 @@ fn sto02_vectors() {
     ] {
         let mut f = base();
         set_u32(&mut f, page, at, v);
-        let n = chain(&f).count();
+        let n = chain(&f, 0).count();
         t.check(id, n == len, || format!("walked {n}"));
     }
 
@@ -290,7 +292,7 @@ fn sto02_vectors() {
         let mut w = begin(&mut f);
         let mut after = 10;
         for i in 0..202u32 {
-            after = ok(w.append_page(after, &[(i % 251) as u8 + 1; 3000]));
+            after = ok(w.append_page(0, after, &[(i % 251) as u8 + 1; 3000]));
         }
         let flag_during = w.header().flag();
         w.finish();
@@ -301,15 +303,14 @@ fn sto02_vectors() {
             page_count(&f) == 271
                 && Page::at(&f, 1).map(|p| p.last_page()) == Some(270)
                 && check_links(&f).is_ok()
-                && chain(&f).count() == 269
+                && chain(&f, 0).count() == 269
                 && chain_ends_at_2(&f)
                 && new_ok
                 && changed.contains(&1)
                 && changed.len() <= 8
                 && flag_during == 0x00
                 && f[0x800] == 0xAC
-                && ok(Header::open(&f, referenced(271))).counter()
-                    == u128::from(max_page_stamp(&f)),
+                && ok(Header::open(&f)).counter() == u128::from(max_page_stamp(&f)),
             || format!("N {}, changed {changed:?}", page_count(&f)),
         );
     }
@@ -322,7 +323,7 @@ fn sto02_vectors() {
             ok(w.remove_page(69));
         }
         w.finish();
-        let walk: Vec<u32> = chain(&f).map(|p| p.number()).collect();
+        let walk: Vec<u32> = chain(&f, 0).map(|p| p.number()).collect();
         t.check(
             "X2b",
             page_count(&f) == 69
@@ -330,7 +331,7 @@ fn sto02_vectors() {
                 && Page::at(&f, 1).map(|p| p.last_page()) == Some(68)
                 && check_links(&f).is_ok()
                 && walk == loc_de_order(69)
-                && ok(Header::open(&f, referenced(69))).counter() == u128::from(max_page_stamp(&f)),
+                && ok(Header::open(&f)).counter() == u128::from(max_page_stamp(&f)),
             || format!("N {}, walk {walk:?}", page_count(&f)),
         );
     }
@@ -347,13 +348,13 @@ fn sto02_vectors() {
         let moved_a = ok(w.remove_page(62));
         let moved_b = ok(w.remove_page(30));
         w.finish();
-        let first = first_chain_page(&f);
+        let first = first_chain_page(&f, 0);
         t.check(
             "X3",
             page_count(&f) == 67
                 && Page::at(&f, 1).map(|p| p.last_page()) == Some(66)
                 && check_links(&f).is_ok()
-                && chain(&f).count() == 65
+                && chain(&f, 0).count() == 65
                 && chain_ends_at_2(&f)
                 && first.is_some_and(|p| p != 62)
                 && moved_a == Some((68, 62))
@@ -388,7 +389,7 @@ fn sto02_vectors() {
                 && f[0x805..0x80A] == [1, 0, 0, 0, 0x36]
                 && get_u32(&f, 10, 0x10) == 0x08C4 - (N - 1 - 10)
                 && h.counter() as u32 == stamps[2]
-                && Header::open(&f, referenced(N)).is_ok(),
+                && Header::open(&f).is_ok(),
             || format!("{stamps:X?} {:02X?}", &f[0x801..0x80A]),
         );
     }
@@ -401,7 +402,7 @@ fn sto02_vectors() {
         let mut w = begin(&mut f);
         ok(w.write_page(10, b"hello"));
         let too_long = w.write_page(10, &[1; 4077]).is_err();
-        let bad = w.remove_page(1).is_err() && w.append_page(N + 3, b"").is_err();
+        let bad = w.remove_page(1).is_err() && w.append_page(0, N + 3, b"").is_err();
         let c = w.header().counter();
         w.finish();
         let p = Page::read(&f, 10);
@@ -421,10 +422,10 @@ fn sto02_vectors() {
         // pages.
         let mut f = build(2, &[], 5, None);
         let mut w = begin(&mut f);
-        let p2 = ok(w.append_page(0, b"x"));
-        let p3 = ok(w.append_page(0, b"y"));
+        let p2 = ok(w.append_page(0, 0, b"x"));
+        let p3 = ok(w.append_page(0, 0, b"y"));
         w.finish();
-        let walk: Vec<u32> = chain(&f).map(|p| p.number()).collect();
+        let walk: Vec<u32> = chain(&f, 0).map(|p| p.number()).collect();
         let grown = (p2, p3, walk.clone(), check_links(&f).is_ok());
         let mut w = begin(&mut f);
         ok(w.remove_page(3));
@@ -437,6 +438,63 @@ fn sto02_vectors() {
                 && Page::at(&f, 1).map(|p| p.last_page()) == Some(1)
                 && check_links(&f).is_ok(),
             || format!("{grown:?}"),
+        );
+    }
+
+    // v1.1 §2.3 amendment (STO-03b §2.5, O07): one chain per level. A
+    // two-level file from the tree builder: 600 leaves, two level-1 index
+    // pages, page 1 of kind 2.
+    {
+        let entries: Vec<_> = (0..600u16)
+            .map(|i| (vec![vec![1], i.to_be_bytes().to_vec()], vec![0x55; 3000]))
+            .collect();
+        let mut f = ok(build_tree(Header::new(0x10), &entries));
+        let n = page_count(&f) as u32;
+        let leaves: Vec<u32> = chain(&f, 0).map(|p| p.number()).collect();
+        let index: Vec<u32> = chain(&f, 1).map(|p| p.number()).collect();
+        let root_kind = Page::at(&f, 1).map(|p| p.kind());
+        t.check(
+            "v1.1/levels",
+            root_kind == Some(2)
+                && check_links(&f).is_ok()
+                && leaves.len() == 600
+                && leaves.last() == Some(&2)
+                && index == [n - 1, n - 2]
+                && (2..n).all(|p| Page::read(&f, p).is_ok())
+                && Header::open(&f).is_ok(),
+            || format!("root kind {root_kind:?}, index chain {index:?}"),
+        );
+        // A broken index-level link is reported for that level only.
+        let mut g = f.clone();
+        set_u32(&mut g, n - 2, 8, 5);
+        let e = check_links(&g);
+        t.check(
+            "v1.1/level-link",
+            matches!(e, Err(ChainError::BackLink { page, .. }) if page == n - 2),
+            || format!("{e:?}"),
+        );
+        // Writer: a page appended at the head of the index chain.
+        let mut w = begin(&mut f);
+        let p = ok(w.append_page(1, 0, b"x"));
+        let wrong = w.append_page(1, 2, b"y");
+        w.finish();
+        let index: Vec<u32> = chain(&f, 1).map(|p| p.number()).collect();
+        t.check(
+            "v1.1/append-level",
+            index == [p, n - 1, n - 2]
+                && check_links(&f).is_ok()
+                && Page::at(&f, p).map(|p| p.kind()) == Some(1)
+                && wrong.is_err(),
+            || format!("{index:?}"),
+        );
+        // The last index page missing: access permissions (K13 on an index).
+        let mut g = ok(build_tree(Header::new(0x10), &entries));
+        g.truncate(g.len() - PAGE);
+        let e = Header::open(&g).err();
+        t.check(
+            "v1.1/missing-index-page",
+            e == Some(HeaderError::Damaged(Damage::AccessPermissions)),
+            || format!("{e:?}"),
         );
     }
 
