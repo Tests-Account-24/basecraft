@@ -45,9 +45,10 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-01 Formula syntax | v1.1, 208 expressions × 2 locales + 56 entry/display tests | accepted | `crates/cal01` (parser + clean core evaluator): all 472 vectors pass | not yet |
 | CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in `crates/cal01`: 127 vectors pass, 3 skipped (need find / layouts) | not yet |
 | CAL-03 Evaluation and dependencies | v1.0 (stored / unstored recalculation, globals, cycles, context) | accepted | — | — |
-| STO-01 File header | in progress | — | — | — |
+| STO-01 File header | v1.0: 36 altered-file openings, 7 before/after experiments | accepted | in progress (`crates/fmstore`) | — |
+| STO-02 Pages and chaining | in progress | — | — | — |
 
-Next, in order: STO-02…04, SCH-01, SCH-02, REC-01, REC-03, then
+Next, in order: STO-03, STO-04, SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
 
 Coverage of the public-item ledger: 18 of 905 items specified (the CAL-15

@@ -102,7 +102,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | — | — |
-| STO-01 File header | 🚧 | — | — |
+| STO-01 File header | ✅ v1.0 | 🚧 `fmstore` | — |
+| STO-02 Pages and chaining | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
