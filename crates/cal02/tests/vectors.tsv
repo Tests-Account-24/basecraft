@@ -693,3 +693,11 @@ section	id	expr_fr	fr_FR	en_US	expr_en
 3.11	RZ13	(1/7 * 7 - 1) * 10^20	0	not run	
 3.11	RZ14	(2/3 - 1/3 - 0,3) * 10^20	3333333333333333400	not run	
 3.11	RZ15	(1/3 * 3 - 1 + 0,0000000000000001) * 10^20	10000	not run	
+3.12	QM01	GetAsNumber("?")	?	?	
+3.12	QM02	GetAsNumber("?5")	5	5	
+3.12	QM03	GetAsNumber("5?")	5	5	
+3.12	QM04	GetAsNumber("a?")	(empty)	(empty)	
+3.12	GS01	GetAsNumber("1,5e2")	150	1500	
+3.12	GS02	GetAsNumber("1e2,5")	12,5	125	
+3.12	GS03	GetAsNumber("1e2.5")	125	12.5	
+3.12	QM05	GetAsNumber("−5")	-5	-5	
