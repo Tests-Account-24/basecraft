@@ -120,7 +120,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | — |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | — |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
-| CAL-17 Logical functions | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
 | REC-03c Full weight table | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
