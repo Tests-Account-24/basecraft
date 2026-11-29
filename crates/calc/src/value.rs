@@ -118,12 +118,12 @@ impl Value {
         self.to_num().unwrap_or_else(|| num::int(0))
     }
 
-    /// Boolean conversion (CAL-02 §2.8): a number that is not zero as
-    /// shown; a container when it holds something.
+    /// Boolean conversion (CAL-02 §2.8): a stored number that is not zero
+    /// (1/10^17 is true); a container when it holds something.
     pub fn truth(&self) -> bool {
         match self {
             Value::Container(c) => !c.data.is_empty() || !c.name.is_empty() || !c.path.is_empty(),
-            _ => self.to_num().is_some_and(|n| !n.visible().is_zero()),
+            _ => self.to_num().is_some_and(|n| !n.is_zero()),
         }
     }
 

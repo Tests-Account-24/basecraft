@@ -41,7 +41,7 @@ impl Seen<'_> {
                 let n = |i: usize| {
                     a.get(i)
                         .and_then(Value::to_num)
-                        .map_or(0, |n| calc::num::to_f64(&n).max(0.0) as usize)
+                        .map_or(0, |n| n.to_f64().max(0.0) as usize)
                 };
                 Some(self.attribute(&text(0), &text(1), n(2), n(3)))
             }
@@ -79,7 +79,9 @@ impl Seen<'_> {
             None => (w.left, w.top),
         };
         let pt = |x: f64| {
-            calc::num::rounded_f64(x, 2).map_or_else(String::new, |n| calc::num::format(&n))
+            calc::num::from_f64(x)
+                .map(|n| n.round(2))
+                .map_or_else(String::new, |n| calc::num::format(&n))
         };
         let (left, top, right, bottom) = (b.left + dx, b.top + dy, b.right + dx, b.bottom + dy);
         let bool = |b: bool| Value::int(b as i64);

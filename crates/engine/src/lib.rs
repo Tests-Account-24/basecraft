@@ -1981,7 +1981,7 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
         }
     };
     let time = |t: &calc::num::Num| {
-        let secs = calc::num::to_f64(t).round() as i64;
+        let secs = t.to_f64().round() as i64;
         let (h, mi, se) = (secs / 3600, secs / 60 % 60, secs % 60);
         let sep = loc.time_separator;
         if loc.am.is_empty() {

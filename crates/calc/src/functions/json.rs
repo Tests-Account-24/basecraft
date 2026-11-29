@@ -361,7 +361,7 @@ fn json_number(n: &num::Num) -> J {
     let text = if n.value().is_integer() && num::plain(n.value()).parse::<i64>().is_ok() {
         num::plain(n.value())
     } else {
-        g15(num::to_f64(&n))
+        g15(n.to_f64())
     };
     Number::from_str(&text).map(J::Number).unwrap_or(J::Null)
 }

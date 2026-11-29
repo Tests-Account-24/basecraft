@@ -681,12 +681,23 @@ fn fields_exist(ev: &mut Evaluator, e: &Expr, locals: &mut Vec<String>) -> bool 
     }
 }
 
+/// The expression at `Precision::set_precision(n)`, a number result then
+/// rounded by CAL-02's `set_precision` (SetPrecision ( 1/3 ; 5 ) * 3 =
+/// .9999999999999999).
 fn set_precision(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let p = Precision::set_precision(to_index(&ev.eval(&a[1])?)?);
-    let saved = std::mem::replace(&mut ev.prec, p);
+    let n = to_index(&ev.eval(&a[1])?)?;
+    let saved = std::mem::replace(&mut ev.prec, Precision::set_precision(n));
     let r = ev.eval(&a[0]);
     ev.prec = saved;
-    r
+    match r? {
+        // An exact number with no more decimals than that stays as it is
+        // (SetPrecision ( 1 ; 20 ) / 3 = .3333333333333333).
+        Value::Number(v) if v.is_exact() && v.value().round(n.max(16)) == *v.value() => {
+            Ok(Value::Number(v))
+        }
+        Value::Number(v) => Ok(Value::Number(v.set_precision(n))),
+        v => Ok(v),
+    }
 }
 
 fn set_recursion(ev: &mut Evaluator, a: &[Expr]) -> R {
@@ -927,14 +938,13 @@ fn var(ev: &mut Evaluator, a: &[Expr], sample: bool) -> Result<Option<Num>, Eval
     if count <= 0 {
         return Ok(Some(num::int(0)));
     }
-    let w = num::wider(&ev.prec, 10);
+    let w = ev.prec;
     let mean = num::div(&num::sum(&n)?, &num::int(n.len() as i64), &w)?;
     let squares = n
         .iter()
         .map(|x| num::sub(x, &mean).and_then(|d| num::mul(&d, &d)))
         .collect::<Result<Vec<_>, _>>()?;
-    let v = num::div(&num::sum(&squares)?, &num::int(count), &w)?;
-    Ok(Some(num::round(&v, i64::from(w.op_decimals))))
+    Ok(Some(num::div(&num::sum(&squares)?, &num::int(count), &w)?))
 }
 
 fn variance_like(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> R {
@@ -942,7 +952,7 @@ fn variance_like(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> R 
     match var(ev, a, sample)? {
         None => Ok(Value::empty()),
         Some(v) if root => v.sqrt(&p).map(Value::Number).map_err(num::err),
-        Some(v) => Ok(Value::Number(num::round(&v, i64::from(p.text_decimals)))),
+        Some(v) => Ok(Value::Number(v)),
     }
 }
 
@@ -978,7 +988,7 @@ fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
     field_alone(&a[..1])?;
     let payments = expand(ev, &a[0])?;
     let rate = ev.eval(&a[1])?.num_or_zero();
-    let w = num::wider(&ev.prec, 10);
+    let w = ev.prec;
     let base = num::add(&num::int(1), &rate)?;
     let mut total = num::int(0);
     let mut factor = num::int(1);
@@ -987,10 +997,7 @@ fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
         let term = num::div(&p, &factor, &w).map_err(|_| EvalError::generic("division by zero"))?;
         total = num::add(&total, &term)?;
     }
-    Ok(Value::Number(num::round(
-        &total,
-        i64::from(ev.prec.text_decimals),
-    )))
+    Ok(Value::Number(total))
 }
 
 // ---- conversion ----------------------------------------------------------------

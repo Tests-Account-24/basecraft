@@ -933,7 +933,7 @@ fn resolve(ev: &mut Evaluator, e: &Ex) -> Result<Ex, EvalError> {
                 "CURRENT_DATE" | "CURDATE" | "TODAY" => get("CurrentDate"),
                 "CURRENT_TIME" | "CURTIME" => get("CurrentTime"),
                 "CURRENT_TIMESTAMP" | "CURTIMESTAMP" => get("CurrentTimestamp"),
-                "PI" => Value::Number(num::round(&num::Num::pi(&num::Precision::default()), 15)),
+                "PI" => Value::Number(num::Num::pi(&num::Precision::default()).round(15)),
                 _ => get("AccountName"),
             }))
         }
@@ -1073,7 +1073,7 @@ fn cast(v: &Value, ty: &str) -> Option<Value> {
             Value::Text(sql_text(v))
         }
         "INT" | "INTEGER" | "SMALLINT" | "BIGINT" | "TINYINT" => {
-            Value::Number(num::trunc(&number(v)?, 0))
+            Value::Number(num::shown(&number(v)?).truncate(0))
         }
         "NUMERIC" | "DECIMAL" | "DOUBLE" | "FLOAT" | "REAL" | "NUMBER" => Value::Number(number(v)?),
         "DATE" => Value::Date(date_of(v)?),
@@ -1191,22 +1191,15 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
         "CAST" => cast(&arg(0), &text(1)),
         "ROUND" => {
             let places = if v.len() > 1 { count(1)? } else { 0 };
-            on_num(&|x| Some(num::round(&x, places)))
+            on_num(&|x| Some(x.round(places)))
         }
         "ABS" => on_num(&|x| Some(x.abs())),
         "SIGN" => on_num(&|x| Some(num::int(num::cmp(&x, &num::int(0)) as i64))),
-        "INT" => on_num(&|x| Some(num::trunc(&x, 0))),
-        "FLOOR" => on_num(&|x| Some(num::floor(&x))),
-        "CEIL" | "CEILING" => on_num(&|x| Some(num::ceil(&x))),
-        "SQRT" => on_num(&|x| {
-            let r = x.sqrt(&num::Precision::default()).ok()?;
-            Some(num::round(&r, 15))
-        }),
-        "MOD" => {
-            let (x, y) = (n(0)?, n(1)?);
-            let q = x.div_int(&y).ok()?;
-            Some(Value::Number(num::sub(&x, &num::mul(&q, &y).ok()?).ok()?))
-        }
+        "INT" => on_num(&|x| Some(x.truncate(0))),
+        "FLOOR" => on_num(&|x| Some(x.floor())),
+        "CEIL" | "CEILING" => on_num(&|x| Some(x.ceiling())),
+        "SQRT" => on_num(&|x| Some(x.sqrt(&num::Precision::default()).ok()?.round(15))),
+        "MOD" => Some(Value::Number(n(0)?.modulo(&n(1)?).ok()?)),
         "CHR" => t(char::from_u32(u32::try_from(count(0)?).ok()?)?.to_string()),
         "SPACE" => t(" ".repeat(count(0)?.clamp(0, 1_000_000) as usize)),
         "STRVAL" => t(text(0)),
@@ -1227,7 +1220,7 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
             }
         }
         "HOUR" | "MINUTE" | "SECOND" => {
-            let secs = num::to_i64(&num::floor(&time_of(&arg(0))?))?;
+            let secs = time_of(&arg(0))?.floor().to_i64()?;
             int(match name {
                 "HOUR" => secs / 3600,
                 "MINUTE" => secs / 60 % 60,

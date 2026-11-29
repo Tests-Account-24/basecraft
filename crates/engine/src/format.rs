@@ -11,13 +11,13 @@ use fmp12::schema::{DateOrder, Locale};
 /// number format asks for it. `None`: the value shows as stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
     match v {
-        Value::Number(n) => number(f, calc::num::to_f64(n), loc),
+        Value::Number(n) => number(f, n.to_f64(), loc),
         Value::Date(d) => date(f, *d, loc).map(|s| (s, None)),
-        Value::Time(t) => clock(f, calc::num::to_f64(t), loc).map(|s| (s, None)),
+        Value::Time(t) => clock(f, t.to_f64(), loc).map(|s| (s, None)),
         Value::Timestamp(ts) => {
             // Formatted only with a custom time format (FileMaker shows the
             // stored text otherwise, whatever the date format).
-            let t = clock(f, calc::num::to_f64(&calc::value::ts_time(ts)), loc)?;
+            let t = clock(f, calc::value::ts_time(ts).to_f64(), loc)?;
             let day = calc::value::ts_date(ts);
             let d = date(f, day, loc).unwrap_or_else(|| crate::stored_text(&Value::Date(day), loc));
             Some((format!("{d} {t}"), None))

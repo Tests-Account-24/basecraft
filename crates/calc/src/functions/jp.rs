@@ -155,7 +155,7 @@ pub fn num_to_j_text(_: &mut Evaluator, a: &[Value]) -> R {
         Ok(if (0..=3).contains(&v) { v } else { 0 })
     };
     let (sep, ty) = (opt(1)?, opt(2)?);
-    let whole = num::trunc(&n, 0).abs();
+    let whole = n.truncate(0).abs();
     let digits = num::plain(if sep <= 1 { n.abs() } else { whole.clone() }.value());
     let traditional = ['〇', '壱', '弐', '参', '四', '伍', '六', '七', '八', '九'];
     let d = |c: char| -> char {

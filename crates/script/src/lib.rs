@@ -1522,7 +1522,7 @@ impl Engine {
             (
                 "screenscalefactor",
                 h.scale
-                    .and_then(|s| calc::num::rounded_f64(s, 2))
+                    .and_then(|s| calc::num::from_f64(s).map(|n| n.round(2)))
                     .map(Value::Number),
             ),
             (

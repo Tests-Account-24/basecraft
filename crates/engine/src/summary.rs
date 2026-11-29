@@ -182,7 +182,7 @@ fn plain(
             if div < 1 || n.len() < 2 {
                 return Value::Number(num::int(0));
             }
-            let w = num::wider(&p, p.op_decimals);
+            let w = p;
             let len = num::int(n.len() as i64);
             let mean = num::div(&sum(&n), &len, &w).unwrap_or_else(|_| num::int(0));
             let squares: Vec<Num> = n
@@ -193,11 +193,7 @@ fn plain(
                 })
                 .collect();
             num::div(&sum(&squares), &num::int(div), &w)
-                .and_then(|var| {
-                    num::round(&var, i64::from(w.op_decimals))
-                        .sqrt(&p)
-                        .map_err(num::err)
-                })
+                .and_then(|var| var.sqrt(&p).map_err(num::err))
                 .map_or_else(|_| Value::empty(), Value::Number)
         }
         SummaryOp::FractionOfTotal => {
@@ -432,7 +428,7 @@ mod tests {
         let frac_sub = option_summary(&mut db, "FracSub", 7, amount, 0x01, region);
         let sd = option_summary(&mut db, "SD", 6, amount, 0, 0);
         let sdp = option_summary(&mut db, "SDP", 6, amount, 0x01, 0);
-        let num = |v: Value| v.to_num().map(|n| num::to_f64(&n));
+        let num = |v: Value| v.to_num().map(|n| n.to_f64());
         let check = |got: Value, want: Option<f64>, what: &str| match (num(got.clone()), want) {
             (Some(g), Some(w)) => assert!((g - w).abs() < 1e-7, "{what}: {g} ≠ {w}"),
             (None, None) => {}

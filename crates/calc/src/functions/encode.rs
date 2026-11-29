@@ -19,7 +19,7 @@ pub(crate) fn bytes(v: &Value) -> Vec<u8> {
 /// first unit in the lowest digits (an emoji takes two).
 // ponytail: a lone surrogate becomes U+FFFD; FileMaker keeps it.
 pub fn char(_: &mut Evaluator, a: &[Value]) -> R {
-    let n = num::trunc(&a[0].num_or_zero(), 0);
+    let n = num::shown(&a[0].num_or_zero()).truncate(0);
     if n.value().is_negative() {
         return Ok(Value::empty());
     }

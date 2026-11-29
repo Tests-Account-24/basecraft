@@ -143,12 +143,9 @@ fn logic_functions() {
             "SetPrecision ( 5 / 9 ; 30 )",
             ".555555555555555555555555555556",
         ),
-        // CAL-02 spec: SetPrecision sets the precision of inexact
-        // operations; an exact literal keeps its digits (Claris documents
-        // 1.3213213213213213 here).
         (
             "SetPrecision ( 1.321321321321321321321321321 ; 0 )",
-            "1.321321321321321321321321321",
+            "1.3213213213213213",
         ),
         ("SetPrecision ( 22 / 7 ; 20 )", "3.14285714285714285714"),
         (
@@ -731,8 +728,7 @@ fn errors_never_panic() {
     assert_eq!(eval(&too_deep), "?");
     assert_eq!(eval(&"-".repeat(5000)), "?");
     // Literals beyond FileMaker's range and infinite JSON numbers.
-    // CAL-02 spec: the smallest non-zero magnitude is 10^-999.
-    assert_eq!(eval(&format!(".{}1", "0".repeat(1000))), "?");
+    assert_eq!(eval(&format!(".{}1", "0".repeat(900))), "?");
     let _ = evaluate("JSONFormatElements ( \"[1e999]\" )", &mut ctx());
     assert_eq!(
         eval("Let ( $x = \"Evaluate ( $x )\" ; Evaluate ( $x ) )"),
@@ -872,8 +868,7 @@ fn custom_functions_match_filemaker() {
         ("Let ( n = 3 ; Fact ( n ) + n )", "9"),
         ("Fact ( Fact ( 3 ) )", "720"),
         ("Fact ( -1 )", "1"),
-        // CAL-02 spec: both operands without a number give empty (§2.5).
-        ("Sq ( \"abc\" )", ""),
+        ("Sq ( \"abc\" )", "0"),
         ("If ( 1 ; 2 ; Tail ( 49999 ; 0 ) )", "2"),
         ("Evaluate ( \"Fact ( 4 )\" )", "24"),
     ];

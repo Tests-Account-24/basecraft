@@ -30,7 +30,7 @@ pub struct Data {
 
 fn number(v: &calc::Value) -> f64 {
     v.to_num()
-        .map(|n| calc::num::to_f64(&n))
+        .map(|n| n.to_f64())
         .filter(|f| f.is_finite())
         .unwrap_or(0.0)
 }

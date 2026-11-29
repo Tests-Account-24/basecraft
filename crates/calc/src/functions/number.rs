@@ -1,6 +1,6 @@
-//! Number functions. Arithmetic, Sqrt, Exp, Pi, `^` and the precision
-//! model are CAL-02's ([`cal02::Number`]); the other functions are built
-//! on its operations.
+//! Number functions. Arithmetic, the transcendental functions, rounding,
+//! Factorial and the precision model are CAL-02's ([`cal02::Number`]); the
+//! other functions are built on its operations.
 
 use super::{int, number};
 use crate::error::{EvalError, code};
@@ -50,34 +50,29 @@ pub fn sign(_: &mut Evaluator, a: &[Value]) -> R {
 }
 
 pub fn int_(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::trunc(&n, 0)), "Int")
+    on_num(a, |n| Some(num::shown(&n).truncate(0)), "Int")
 }
 
+/// Int, Floor, Ceiling and Truncate work on the shown value, as FileMaker
+/// does (Floor ( 1/3 * 3 ) = 1); CAL-02's work on the stored one.
 pub fn floor(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::floor(&n)), "Floor")
+    on_num(a, |n| Some(num::shown(&n).floor()), "Floor")
 }
 
 pub fn ceiling(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::ceil(&n)), "Ceiling")
+    on_num(a, |n| Some(num::shown(&n).ceiling()), "Ceiling")
 }
 
 /// An inexact number stays inexact: Round ( 1/3 ; 17 ) * 3 = 1.
 pub fn round(_: &mut Evaluator, a: &[Value]) -> R {
     let p = int(a, 1)?.clamp(-400, 400);
-    on_num(
-        a,
-        |n| match n.inexact_decimals() {
-            Some(t) => num::inexact(n.value().round(p), t),
-            None => Some(num::round(&n, p)),
-        },
-        "Round",
-    )
+    on_num(a, |n| Some(n.round(p)), "Round")
 }
 
-/// Works on the shown value: Truncate ( 1/3 ; 20 ) = .3333333333333333.
+/// Truncate ( 1/3 ; 20 ) * 3 = .9999999999999999.
 pub fn truncate(_: &mut Evaluator, a: &[Value]) -> R {
     let p = int(a, 1)?.clamp(-400, 400);
-    on_num(a, |n| Some(num::trunc(&n, p)), "Truncate")
+    on_num(a, |n| Some(num::shown(&n).truncate(p)), "Truncate")
 }
 
 fn divide_by_zero() -> EvalError {
@@ -111,78 +106,63 @@ pub fn exp(ev: &mut Evaluator, a: &[Value]) -> R {
 }
 
 pub fn ln(ev: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| num::ln(&n, &ev.prec), "Ln")
+    let p = ev.prec;
+    on_num02(a, |n| n.ln(&p))
 }
 
 pub fn log(ev: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| num::log(&n, 10, &ev.prec), "Log")
+    let p = ev.prec;
+    on_num02(a, |n| n.log10(&p))
 }
 
+/// Log ( x ) / Log ( 2 ): CAL-02 has no base-2 logarithm.
 pub fn lg(ev: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| num::log(&n, 2, &ev.prec), "Lg")
-}
-
-/// Trigonometry runs on f64, as in FileMaker (Sin ( Pi ) = 1.0E-16).
-/// Outside the domain (Asin ( 2 )) the number cannot be evaluated: 1218.
-fn trig(ev: &Evaluator, a: &[Value], f: fn(f64) -> f64, what: &str) -> R {
-    if a[0].is_empty() {
-        return Ok(Value::empty());
-    }
-    num::from_f64(f(num::to_f64(&a[0].num_or_zero())), &ev.prec)
-        .map(Value::Number)
-        .ok_or_else(|| {
-            EvalError::new(
-                code::CANNOT_EVALUATE_NUMBER,
-                format!("{what}: out of range"),
-            )
-        })
+    let p = ev.prec;
+    on_num02(a, |n| n.log10(&p)?.div(&num::int(2).log10(&p)?, &p))
 }
 
 pub fn sin(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::sin, "Sin")
+    let p = ev.prec;
+    on_num02(a, |n| n.sin(&p))
 }
 
 pub fn cos(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::cos, "Cos")
+    let p = ev.prec;
+    on_num02(a, |n| n.cos(&p))
 }
 
 pub fn tan(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::tan, "Tan")
+    let p = ev.prec;
+    on_num02(a, |n| n.tan(&p))
 }
 
 pub fn asin(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::asin, "Asin")
+    let p = ev.prec;
+    on_num02(a, |n| n.asin(&p))
 }
 
 pub fn acos(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::acos, "Acos")
+    let p = ev.prec;
+    on_num02(a, |n| n.acos(&p))
 }
 
 pub fn atan(ev: &mut Evaluator, a: &[Value]) -> R {
-    trig(ev, a, f64::atan, "Atan")
+    let p = ev.prec;
+    on_num02(a, |n| n.atan(&p))
 }
 
 pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
     Ok(Value::Number(Num::pi(&ev.prec)))
 }
 
-/// `n * by / per`, computed 5 decimals wider and finished at `p`.
-fn scaled(n: &Num, by: &Num, per: &Num, p: &Precision) -> Option<Num> {
-    let w = num::wider(p, 5);
-    let q = n.mul(by).ok()?.div(per, &w).ok()?;
-    num::finish(q.value(), p)
-}
-
 pub fn degrees(ev: &mut Evaluator, a: &[Value]) -> R {
     let p = ev.prec;
-    let pi = Num::pi(&num::wider(&p, 5));
-    on_num(a, |n| scaled(&n, &num::int(180), &pi, &p), "Degrees")
+    on_num02(a, |n| n.mul(&num::int(180))?.div(&Num::pi(&p), &p))
 }
 
 pub fn radians(ev: &mut Evaluator, a: &[Value]) -> R {
     let p = ev.prec;
-    let pi = Num::pi(&num::wider(&p, 5));
-    on_num(a, |n| scaled(&n, &pi, &num::int(180), &p), "Radians")
+    on_num02(a, |n| n.mul(&Num::pi(&p))?.div(&num::int(180), &p))
 }
 
 /// A random u64 from std's per-process random hasher keys.
@@ -199,7 +179,7 @@ pub fn random_u64() -> u64 {
 pub fn random(_: &mut Evaluator, _: &[Value]) -> R {
     let f = (random_u64() >> 11) as f64 / (1u64 << 53) as f64;
     Ok(Value::Number(
-        num::rounded_f64(f, 20).unwrap_or_else(|| num::int(0)),
+        num::from_f64(f).unwrap_or_else(|| num::int(0)),
     ))
 }
 
@@ -217,6 +197,9 @@ pub fn factorial(_: &mut Evaluator, a: &[Value]) -> R {
     };
     if k > n {
         return Err(bad("Factorial"));
+    }
+    if k == n {
+        return number(a, 0).factorial().map(Value::num).map_err(num::err);
     }
     // n * (n-1) * ... (k factors)
     let mut acc = num::int(1);
@@ -242,52 +225,57 @@ pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
     Ok(Value::num(acc))
 }
 
-/// (1 + rate)^periods, exact (rounded to 30 extra decimals for a negative
-/// or fractional number of periods).
+/// (1 + rate)^periods.
 fn growth(rate: &Num, periods: &Num, p: &Precision) -> Result<Num, EvalError> {
-    let w = num::wider(p, 30);
-    let base = num::add(&num::int(1), rate)?;
-    let g = if periods.value().is_integer() && periods.value().is_negative() {
-        let up = base.pow(&periods.neg(), &w).map_err(num::err)?;
-        num::div(&num::int(1), &up, &w)?
-    } else {
-        base.pow(periods, &w).map_err(num::err)?
-    };
-    Ok(num::round(&g, i64::from(w.op_decimals)))
+    num::add(&num::int(1), rate)?
+        .pow(periods, p)
+        .map_err(num::err)
+}
+
+/// An argument's stored value as an exact number, so that `1 + rate` keeps
+/// every stored decimal (PMT ( 10000 ; 0.05/12 ; 36 )).
+fn stored(a: &[Value], i: usize) -> Num {
+    let n = number(a, i);
+    Num::exact(n.value().clone()).unwrap_or(n)
+}
+
+/// FV, PV and PMT: `f` at 30 extra decimals, finished at the precision.
+fn finance(ev: &Evaluator, f: impl FnOnce(&Precision) -> Result<Num, EvalError>) -> R {
+    let w = Precision::set_precision(i64::from(ev.prec.text_decimals) + 30);
+    Ok(Value::Number(num::finish(&f(&w)?, &ev.prec)?))
 }
 
 pub fn fv(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (number(a, 0), number(a, 1), number(a, 2));
+    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
     if r.is_zero() {
         return Ok(Value::num(num::mul(&p, &n)?));
     }
-    let g = growth(&r, &n, &ev.prec)?;
-    let top = num::mul(&p, &num::sub(&g, &num::int(1))?)?;
-    Ok(Value::Number(num::div(&top, &r, &ev.prec)?))
+    finance(ev, |w| {
+        let g = growth(&r, &n, w)?;
+        num::div(&num::mul(&p, &num::sub(&g, &num::int(1))?)?, &r, w)
+    })
 }
 
 pub fn pv(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (number(a, 0), number(a, 1), number(a, 2));
+    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
     if r.is_zero() {
         return Ok(Value::num(num::mul(&p, &n)?));
     }
-    let g = growth(&r, &n.neg(), &ev.prec)?;
-    let top = num::mul(&p, &num::sub(&num::int(1), &g)?)?;
-    Ok(Value::Number(num::div(&top, &r, &ev.prec)?))
+    finance(ev, |w| {
+        let g = growth(&r, &n.neg(), w)?;
+        num::div(&num::mul(&p, &num::sub(&num::int(1), &g)?)?, &r, w)
+    })
 }
 
 pub fn pmt(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (number(a, 0), number(a, 1), number(a, 2));
+    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
     if r.is_zero() {
         return Ok(Value::Number(num::div(&p, &n, &ev.prec)?));
     }
-    let g = growth(&r, &n.neg(), &ev.prec)?;
-    let bottom = num::sub(&num::int(1), &g)?;
-    Ok(Value::Number(num::div(
-        &num::mul(&p, &r)?,
-        &bottom,
-        &ev.prec,
-    )?))
+    finance(ev, |w| {
+        let g = growth(&r, &n.neg(), w)?;
+        num::div(&num::mul(&p, &r)?, &num::sub(&num::int(1), &g)?, w)
+    })
 }
 
 /// red * 65536 + green * 256 + blue, unclamped (RGB ( 300 ; 0 ; 0 ) = 19660800).

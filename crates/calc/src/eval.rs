@@ -500,10 +500,10 @@ impl<'a> Evaluator<'a> {
                 Ok(match (op, v) {
                     (UnOp::Not, v) => Value::bool(!v.truth()),
                     // -Date ( … ) and -Time ( … ) are numbers (CAL-15 §2.4);
-                    // a text without a number gives empty (CAL-02 §2.5).
-                    (UnOp::Neg, v) => v
-                        .try_num()?
-                        .map_or_else(Value::empty, |n| Value::num(n.neg())),
+                    // empty stays empty, a text without a number is 0
+                    // (CAL-02 §2.5: -"abc" = 0).
+                    (UnOp::Neg, v) if v.is_empty() => v,
+                    (UnOp::Neg, v) => Value::num(v.try_num()?.unwrap_or_else(|| num::int(0)).neg()),
                     (UnOp::Plus, v @ (Value::Date(_) | Value::Time(_) | Value::Timestamp(_))) => v,
                     (UnOp::Plus, v) => Value::num(v.num_or_zero()),
                 })
@@ -698,14 +698,16 @@ pub fn binary(op: BinOp, l: Value, r: Value, p: &Precision, loc: Locale) -> R {
         Ge => return cmp(Ordering::is_ge),
         _ => {}
     }
-    // CAL-02 §2.5: empty counts as 0; with both empty the result is empty.
-    let (a, b) = match (l.try_num()?, r.try_num()?) {
-        (None, None) => return Ok(Value::empty()),
-        (a, b) => (
-            a.unwrap_or_else(|| num::int(0)),
-            b.unwrap_or_else(|| num::int(0)),
-        ),
-    };
+    // CAL-02 §2.5: no number counts as 0; with both empty the result is
+    // empty ("abc" * "abc" = 0).
+    let (a, b) = (l.try_num()?, r.try_num()?);
+    if l.is_empty() && r.is_empty() {
+        return Ok(Value::empty());
+    }
+    let (a, b) = (
+        a.unwrap_or_else(|| num::int(0)),
+        b.unwrap_or_else(|| num::int(0)),
+    );
     let r = match op {
         Add => a.add(&b),
         Sub => a.sub(&b),

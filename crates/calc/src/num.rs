@@ -2,8 +2,7 @@
 //! inexact-operation model, `SetPrecision` ([`Precision`]), the text forms
 //! and the range and division errors. This module is the glue calc needs
 //! around it: constructors (plain text, machine numbers), error codes, and
-//! the functions CAL-02 does not specify (Ln, rounding, Floor, Div's
-//! floor), built on CAL-02's public operations.
+//! FileMaker's floored Div and Mod, built on CAL-02's public operations.
 
 use crate::error::{EvalError, code};
 pub use cal02::{CalcError, Context as Precision, Decimal, Number as Num};
@@ -23,11 +22,6 @@ pub fn int(i: i64) -> Num {
     Num::from_i64(i)
 }
 
-/// An exact number; `None` out of range.
-fn exact(d: Decimal) -> Option<Num> {
-    Num::exact(d).ok()
-}
-
 /// Plain en-US number text (`-12.5`, `.5`, `1e-3`) as an exact number;
 /// `None` for any other text or out of range.
 pub fn parse(s: &str) -> Option<Num> {
@@ -42,31 +36,6 @@ pub fn parse(s: &str) -> Option<Num> {
     cal02::text_to_number(s, &cal02::Locale::EN_US)
         .ok()
         .flatten()
-}
-
-/// `d` as the result of an inexact operation: shown and compared with
-/// `text_decimals` decimals (CAL-02 §2.2).
-pub fn inexact(d: Decimal, text_decimals: u32) -> Option<Num> {
-    let places = (-d.digits().1).max(0) as u32;
-    let keep = Precision {
-        op_decimals: places,
-        text_decimals,
-    };
-    exact(d)?.div(&int(1), &keep).ok()
-}
-
-/// The result of an inexact function computed exactly enough: rounded to
-/// the precision's decimals, inexact.
-pub fn finish(d: &Decimal, p: &Precision) -> Option<Num> {
-    inexact(d.round(i64::from(p.op_decimals)), p.text_decimals)
-}
-
-/// A wider precision for intermediate results.
-pub fn wider(p: &Precision, extra: u32) -> Precision {
-    Precision {
-        op_decimals: p.op_decimals + extra,
-        text_decimals: p.text_decimals + extra,
-    }
 }
 
 pub fn add(a: &Num, b: &Num) -> Result<Num, EvalError> {
@@ -99,141 +68,40 @@ pub fn shown(n: &Num) -> Num {
     Num::exact(n.visible()).unwrap_or_else(|_| n.clone())
 }
 
-/// Rounded half away from zero to `places` decimals, exact.
-pub fn round(n: &Num, places: i64) -> Num {
-    exact(n.value().round(places)).unwrap_or_else(|| n.clone())
+/// A result computed at a wider precision, back at `p`: rounded to
+/// S = D + 2 decimals, shown with D (an exact integer divided by 10^S at
+/// `p`, since CAL-02 has no inexact constructor).
+pub fn finish(n: &Num, p: &Precision) -> Result<Num, EvalError> {
+    let s = i64::from(p.text_decimals.max(16) + 2);
+    let k = int(10).pow(&int(s), p).map_err(err)?;
+    let v = Num::exact(n.value().round(s).mul(k.value())).map_err(err)?;
+    div(&v, &k, p)
 }
 
-/// The shown value truncated toward zero to `places` decimals, exact.
-pub fn trunc(n: &Num, places: i64) -> Num {
-    exact(n.visible().trunc(places)).unwrap_or_else(|| n.clone())
-}
-
-fn floor_dec(d: &Decimal) -> Decimal {
-    let t = d.trunc(0);
-    if d.is_negative() && t != *d {
-        t.sub(&Decimal::from_i64(1))
-    } else {
-        t
-    }
-}
-
-/// Floor of the shown value.
-pub fn floor(n: &Num) -> Num {
-    exact(floor_dec(&n.visible())).unwrap_or_else(|| n.clone())
-}
-
-/// Ceiling of the shown value.
-pub fn ceil(n: &Num) -> Num {
-    exact(floor_dec(&n.visible().neg()).neg()).unwrap_or_else(|| n.clone())
-}
-
-/// floor(a / b) of the shown values, exact; error 15 for a zero divisor.
-pub fn floor_div(a: &Num, b: &Num) -> Result<Num, EvalError> {
-    let (a, b) = (shown(a), shown(b));
-    let q = a.div_int(&b).map_err(err)?;
-    let r = sub(&a, &mul(&b, &q)?)?;
-    if !r.is_zero() && r.value().is_negative() != b.value().is_negative() {
-        sub(&q, &int(1))
-    } else {
-        Ok(q)
-    }
-}
-
-/// FileMaker Mod: the result has the sign of the divisor; `Mod(x; 0)` is x.
+/// FileMaker Mod: the sign of the divisor (CAL-02's
+/// Mod truncates: Mod ( -7 ; 3 ) is 2 in FileMaker); `Mod ( x ; 0 )` is x.
 pub fn modulo(a: &Num, b: &Num) -> Result<Num, EvalError> {
-    if b.is_zero() {
-        return Ok(a.clone());
+    let r = a.modulo(b).map_err(err)?;
+    if !r.is_zero() && r.value().is_negative() != b.value().is_negative() {
+        return add(&r, b);
     }
-    sub(a, &mul(b, &floor_div(a, b)?)?)
+    Ok(r)
+}
+
+/// FileMaker Div: floor(a / b), Div ( -7 ; 2 ) = -4;
+/// error 15 for a zero divisor.
+pub fn floor_div(a: &Num, b: &Num) -> Result<Num, EvalError> {
+    sub(a, &modulo(a, b)?)?.div_int(b).map_err(err)
 }
 
 /// The shown value truncated to a whole number, if it fits.
 pub fn to_i64(n: &Num) -> Option<i64> {
-    plain(&n.visible().trunc(0)).parse().ok()
+    shown(n).to_i64()
 }
 
-/// The nearest f64.
-// ponytail: FileMaker's trigonometry differs from this conversion plus the
-// platform libm in the last digit for about 1 argument in 5 (oracle:
-// Sin ( Pi / 6 ) = .4999999999999999 where we get .5); no simple decimal
-// -> double rule reproduces all of them.
-pub fn to_f64(n: &Num) -> f64 {
-    plain(n.value()).parse().unwrap_or(f64::NAN)
-}
-
-/// The exact binary value of `f` to 20 significant digits.
-fn f64_decimal(f: f64) -> Option<Decimal> {
-    f.is_finite()
-        .then(|| parse(&format!("{f:.19e}")))
-        .flatten()
-        .map(|n| n.value().clone())
-}
-
-/// A double result (trigonometry) as an inexact number: at the default
-/// precision its 20 significant digits cut to the stored decimals
-/// (Sin ( 1 ) is .841470984807896504 in FileMaker), else rounded.
-pub fn from_f64(f: f64, p: &Precision) -> Option<Num> {
-    let d = f64_decimal(f)?;
-    let places = i64::from(p.op_decimals);
-    let d = if *p == Precision::default() {
-        d.trunc(places)
-    } else {
-        d.round(places)
-    };
-    inexact(d, p.text_decimals)
-}
-
-/// `f` rounded to `places` decimals, exact.
-pub fn rounded_f64(f: f64, places: i64) -> Option<Num> {
-    exact(f64_decimal(f)?.round(places))
-}
-
-/// ln(x) for x > 0 to `w` decimals (not CAL-02): x = m · 10^k with m in
-/// [1, 10), ln m by Newton's method on CAL-02's Exp.
-fn ln_dec(x: &Decimal, w: u32) -> Option<Decimal> {
-    let near = |m: &Decimal| -> Option<Decimal> {
-        let ctx = Precision {
-            op_decimals: w,
-            text_decimals: w,
-        };
-        let one = Decimal::from_i64(1);
-        let mut y = f64_decimal(to_f64(&exact(m.clone())?).ln())?.round(17);
-        for _ in 0..40 {
-            let e = exact(y.neg())?.exp(&ctx).ok()?;
-            let delta = m.mul(e.value()).sub(&one).round(i64::from(w));
-            y = y.add(&delta);
-            let (d, e) = delta.digits();
-            if delta.is_zero() || d.len() as i64 + e < 3 - i64::from(w) {
-                return Some(y);
-            }
-        }
-        Some(y)
-    };
-    if x.is_negative() || x.is_zero() {
-        return None;
-    }
-    let (digits, e) = x.digits();
-    let k = digits.len() as i64 - 1 + e;
-    let m = parse(&format!("{digits}e-{}", digits.len() - 1))?;
-    let r = near(m.value())?;
-    if k == 0 {
-        return Some(r);
-    }
-    Some(r.add(&near(&Decimal::from_i64(10))?.mul(&Decimal::from_i64(k))))
-}
-
-/// Ln: inexact; `None` for x <= 0.
-pub fn ln(x: &Num, p: &Precision) -> Option<Num> {
-    finish(&ln_dec(x.value(), p.op_decimals + 10)?, p)
-}
-
-/// log_base(x): inexact; `None` for x <= 0.
-pub fn log(x: &Num, base: i64, p: &Precision) -> Option<Num> {
-    let w = p.op_decimals + 10;
-    let l = exact(ln_dec(x.value(), w)?)?;
-    let b = exact(ln_dec(&Decimal::from_i64(base), w)?)?;
-    l.div(&b, p).ok()
+/// The decimal nearest `f` (shortest round-trip digits).
+pub fn from_f64(f: f64) -> Option<Num> {
+    f.is_finite().then(|| parse(&f.to_string())).flatten()
 }
 
 /// Plain decimal text: no exponent, leading 0 before the decimal point.
@@ -279,7 +147,6 @@ mod tests {
 
     #[test]
     fn glue() {
-        let p = Precision::default();
         assert_eq!(parse("1.2.3"), None);
         assert_eq!(parse("abc"), None);
         assert_eq!(format(&n("-0.05")), "-.05");
@@ -289,18 +156,8 @@ mod tests {
         assert_eq!(format(&modulo(&n("7"), &n("-3")).unwrap()), "-2");
         assert_eq!(format(&modulo(&n("5.5"), &n("2")).unwrap()), "1.5");
         assert_eq!(format(&floor_div(&n("-7"), &n("3")).unwrap()), "-3");
-        assert_eq!(format(&floor(&n("-1.5"))), "-2");
-        assert_eq!(format(&ceil(&n("-1.5"))), "-1");
-        assert_eq!(format(&ceil(&n("1.2"))), "2");
-        assert_eq!(format(&ln(&n("1"), &p).unwrap()), "0");
-        assert_eq!(format(&ln(&n("10"), &p).unwrap()), "2.3025850929940457");
-        assert_eq!(format(&log(&n("1000"), 10, &p).unwrap()), "3");
-        let third = inexact(n("0.333333333333333333").value().clone(), 16).unwrap();
-        assert_eq!(format(&third), ".3333333333333333");
-        assert_eq!(format(&mul(&third, &int(3)).unwrap()), "1");
-        assert_eq!(
-            format(&from_f64(1f64.sin(), &p).unwrap()),
-            ".8414709848078965"
-        );
+        assert_eq!(format(&floor_div(&n("7"), &n("-2")).unwrap()), "-4");
+        assert!(floor_div(&n("7"), &int(0)).is_err());
+        assert_eq!(format(&from_f64(0.1).unwrap()), ".1");
     }
 }
