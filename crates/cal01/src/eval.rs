@@ -160,6 +160,35 @@ fn via_f64(n: &Number, dom: u32, f: impl Fn(f64) -> Option<f64>) -> Result<Numbe
         .ok_or(14)
 }
 
+/// `Combination(n; k)` (CAL-12 §2.5), exact: `c ← c·(n−i)/(i+1)`, each
+/// step an integer. Error 14 when n or k (stored values) is negative or not
+/// an integer, or k > n. 🔸 Error 14 too from 10^405 up, as `Factorial`.
+fn combination(n: &Number, k: &Number, p: &Precision) -> Result<Number, u32> {
+    let int = |x: &Number| {
+        (x.value().is_integer() && !x.value().is_negative())
+            .then(|| x.to_i64())
+            .flatten()
+            .ok_or(14u32)
+    };
+    let (n, k) = (int(n)?, int(k)?);
+    if k > n {
+        return Err(14);
+    }
+    let mut c = Number::from_i64(1);
+    for i in 0..k.min(n - k) {
+        let q = c
+            .mul(&Number::from_i64(n - i))
+            .and_then(|x| x.div(&Number::from_i64(i + 1), p))
+            .map_err(code)?;
+        c = Number::exact(q.value().clone()).map_err(code)?;
+        let (digits, e) = c.value().digits();
+        if digits.len() as i64 + e > 405 {
+            return Err(14);
+        }
+    }
+    Ok(c)
+}
+
 pub(crate) struct Eval<'c> {
     pub ctx: &'c mut dyn Context,
     pub loc: &'static LocaleElements,
@@ -168,6 +197,8 @@ pub(crate) struct Eval<'c> {
     pub recorded: Option<u32>,
     /// Nested `Evaluate` calls.
     depth: u32,
+    /// The minimum D, raised inside `SetPrecision` (CAL-02 §2.2).
+    prec: Precision,
 }
 
 impl<'c> Eval<'c> {
@@ -178,7 +209,37 @@ impl<'c> Eval<'c> {
             lets: Vec::new(),
             recorded: None,
             depth: 0,
+            prec: Precision::default(),
         }
+    }
+
+    /// A CAL-12 number argument (§2.1): empty stays empty, a text without a
+    /// digit is 0.
+    fn num_arg(&self, v: &Value) -> Result<Option<Number>, u32> {
+        if v.to_c02().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.number(v)?.unwrap_or_else(Number::zero)))
+    }
+
+    /// `Random` (CAL-12 §2.7): uniform in [0, 1), 20 significant digits.
+    /// 128 random bits `v` give `v / 2^128 = v · 5^128 / 10^128` exactly,
+    /// cut to its first 20 significant digits (so it stays below 1).
+    fn random(&mut self) -> Number {
+        let v = (u128::from(self.ctx.random()) << 64) | u128::from(self.ctx.random());
+        let five = (0..128).fold(cal02::Decimal::from_i64(1), |a, _| {
+            a.mul(&cal02::Decimal::from_i64(5))
+        });
+        let (digits, e) = cal02::Decimal::from_digits(false, &v.to_string(), 0)
+            .mul(&five)
+            .digits();
+        let keep = digits.len().min(20);
+        let cut = (digits.len() - keep) as i64;
+        let r = cal02::Decimal::from_digits(false, &digits[..keep], e - 128 + cut);
+        // 🔸 D is its decimals (at least the context's): the text shows them all.
+        let decimals = u32::try_from(-r.digits().1).unwrap_or(0);
+        let d = decimals.max(self.prec.text_decimals).max(16);
+        Number::new_inexact(r, d, d)
     }
 
     fn l02(&self) -> cal02::Locale {
@@ -389,7 +450,7 @@ impl<'c> Eval<'c> {
             _ => ArithOp::Pow,
         };
         let l = self.l02();
-        cal02::arithmetic(&a.to_c02(), op, &b.to_c02(), &Precision::default(), &l)
+        cal02::arithmetic(&a.to_c02(), op, &b.to_c02(), &self.prec, &l)
             .map(|v| Value::from_c02(v, &l))
             .map_err(code)
     }
@@ -474,6 +535,20 @@ impl<'c> Eval<'c> {
                 let r = self.eval(&e);
                 self.depth -= 1;
                 r
+            }
+            "Random" => Ok(Value::number(self.random())),
+            // CAL-12 §2.6: `expr` is evaluated with the raised precision;
+            // a date, time, timestamp or text keeps its value and type.
+            "SetPrecision" => {
+                let n = catchable(self.eval(&args[1]))??;
+                let n = self.int(&n)?;
+                let saved = std::mem::replace(&mut self.prec, Precision::set_precision(n));
+                let r = self.eval(&args[0]);
+                self.prec = saved;
+                match self.plain(&r?)? {
+                    Value::Number(Some(x)) => Ok(Value::number(x.set_precision(n))),
+                    v => Ok(v),
+                }
             }
             // Both clear the error they catch (CAL-04 §2.3).
             "EvaluationError" | "IsValid" => {
@@ -735,12 +810,21 @@ impl<'c> Eval<'c> {
 
     /// Functions whose parameters are plain values.
     fn strict(&self, f: &str, v: &[Value]) -> R {
-        let p = Precision::default();
-        let unary = |g: &dyn Fn(Number) -> Result<Number, u32>| -> R {
+        let p = &self.prec;
+        // CAL-12 §2.1: empty gives empty, a text without a digit is 0.
+        let unary = |g: &dyn Fn(Number) -> Result<Number, CalcError>| -> R {
+            Ok(Value::Number(
+                self.num_arg(&v[0])?.map(g).transpose().map_err(code)?,
+            ))
+        };
+        let trig = |g: &dyn Fn(Number) -> Result<Number, u32>| -> R {
             Ok(Value::Number(self.number(&v[0])?.map(g).transpose()?))
         };
+        // A precision (CAL-12 §2.2): truncated, empty or text as 0.
+        let places = |i: usize| self.int(&v[i]).map(|n| n.clamp(-100_000, 100_000));
+        let zero_if_empty = |x: &Value| self.number(x).map(|n| n.unwrap_or_else(Number::zero));
         // Two numbers, empty as 0; empty when both are.
-        let two = |g: fn(&Number, &Number) -> Result<Number, CalcError>| -> R {
+        let two = |g: &dyn Fn(&Number, &Number) -> Result<Number, CalcError>| -> R {
             let (x, y) = (self.number(&v[0])?, self.number(&v[1])?);
             if x.is_none() && y.is_none() {
                 return Ok(Value::Number(None));
@@ -750,42 +834,64 @@ impl<'c> Eval<'c> {
             Ok(Value::number(r))
         };
         match f {
-            "Abs" => unary(&|n| Ok(n.abs())),
+            // CAL-12 §2.1: a time or timestamp stays one; a date is a number.
+            "Abs" => match &v[0] {
+                Value::Temporal(t @ (cal15::Value::Time { .. } | cal15::Value::Timestamp(..))) => {
+                    let mut t = t.clone();
+                    if let cal15::Value::Time { micros, .. } | cal15::Value::Timestamp(micros, _) =
+                        &mut t
+                    {
+                        *micros = micros.abs();
+                    }
+                    Ok(Value::Temporal(t))
+                }
+                _ => unary(&|n| Ok(n.abs())),
+            },
+            // The stored value is tested (CAL-12 §2.3).
+            "Sign" => unary(&|n| {
+                let s = match (n.is_zero(), n.value().is_negative()) {
+                    (true, _) => 0,
+                    (_, true) => -1,
+                    _ => 1,
+                };
+                Ok(Number::from_i64(s))
+            }),
+            "Int" => unary(&|n| Ok(n.int())),
+            "Floor" => unary(&|n| Ok(n.floor())),
+            "Ceiling" => unary(&|n| Ok(n.ceiling())),
+            "Round" => {
+                let d = places(1)?;
+                unary(&|n| Ok(n.round(d)))
+            }
+            "Truncate" => {
+                let d = places(1)?;
+                unary(&|n| Ok(n.truncate(d)))
+            }
             "GetAsText" => Ok(Value::Text(v[0].to_text(self.loc))),
             "GetAsNumber" => Ok(Value::Number(self.number(&v[0])?)),
-            "Sqrt" => unary(&|n| {
-                // ponytail: move to cal02, whose Sqrt gives error 0 here (CAL-04: 14).
-                if n.value().is_negative() {
-                    Err(14)
-                } else {
-                    n.sqrt(&p).map_err(code)
-                }
-            }),
-            "Exp" => unary(&|n| n.exp(&p).map_err(code)),
-            "Ln" => unary(&|n| via_f64(&n, 14, |x| (x > 0.0).then(|| x.ln()))),
-            "Log" => unary(&|n| via_f64(&n, 14, |x| (x > 0.0).then(|| x.log10()))),
-            "Asin" => unary(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.asin()))),
-            "Acos" => unary(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.acos()))),
-            "Atan" => unary(&|n| via_f64(&n, 1218, |x| Some(x.atan()))),
-            // ponytail: move to cal02 with Ln, Log, Asin, Acos and Atan.
-            "Factorial" => unary(&|n| {
-                let k = to_i64(&n);
-                if k < 0 {
-                    return Err(14);
-                }
-                // Stops at the range limit (about 450!), so a huge k is cheap.
-                let mut r = Number::from_i64(1);
-                for i in 2..=k {
-                    r = r.mul(&Number::from_i64(i)).map_err(code)?;
-                }
-                Ok(r)
-            }),
-            "Round" => {
-                let d = self.int(&v[1])?;
-                unary(&|n| Number::exact(n.visible().round(d)).map_err(code))
+            "Sqrt" => unary(&|n| n.sqrt(p)),
+            "Exp" => unary(&|n| n.exp(p)),
+            "Ln" => unary(&|n| n.ln(p)),
+            "Log" => unary(&|n| n.log10(p)),
+            "Lg" => unary(&|n| n.log2(p)),
+            "Asin" => trig(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.asin()))),
+            "Acos" => trig(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.acos()))),
+            "Atan" => trig(&|n| via_f64(&n, 1218, |x| Some(x.atan()))),
+            // `Factorial("")` = 1 (CAL-02 §2.2): empty counts as 0.
+            "Factorial" => {
+                let n = zero_if_empty(&v[0])?;
+                let r = match v.get(1) {
+                    None => n.factorial(),
+                    Some(k) => n.factorial_k(&zero_if_empty(k)?),
+                };
+                Ok(Value::number(r.map_err(code)?))
             }
-            "Mod" => two(Number::modulo),
-            "Div" => two(|a, b| a.div_int(b, &Precision::default())),
+            "Combination" => match (self.num_arg(&v[0])?, self.num_arg(&v[1])?) {
+                (Some(n), Some(k)) => Ok(Value::number(combination(&n, &k, p)?)),
+                _ => Ok(Value::Number(None)),
+            },
+            "Mod" => two(&Number::modulo),
+            "Div" => two(&|a, b| a.div_int(b, p)),
             _ => {
                 let args = v
                     .iter()
