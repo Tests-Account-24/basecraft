@@ -1,6 +1,6 @@
-"""Transcribes the STO-03a §2.4 length table and §3 vector bytes into Rust.
+"""Transcribes the STO-03a v1.1 §2.4 length table and §3 vector bytes into Rust.
 
-Usage: python gen_sto03a.py path/to/STO-03a.md > common/sto03a_tables.rs
+Usage: python gen_sto03a.py path/to/STO-03a.md > sto03a/tables.rs
 """
 
 import re
@@ -15,34 +15,26 @@ out = [
     "",
 ]
 
+# §2.4: one row "| Low bits | 0 | … | 7 |", one row "| Value | 0 bytes | … |".
 sec = spec.split("### 2.4")[1].split("###")[0]
-cells = {}
+rows = {}
 for line in sec.splitlines():
-    if not re.match(r"\|\s*\d\s*\|", line):
-        continue
     parts = [p.strip() for p in line.strip().strip("|").split("|")]
-    low = int(parts[0])
-    for form, c in enumerate(parts[1:5]):
-        unsure = "🔸" in c
-        c = c.replace("🔸", "").strip()
-        if c in ("L1", "L2"):
-            cell = f"Cell::{c}"
-        elif c == "0 or 4":
-            cell = "Cell::OneOf(0, 4)"
-        else:
-            cell = f"Cell::Fixed({int(c)})"
-        cells[form * 8 + low] = (cell, unsure)
-out.append("/// (value base, length cell, marked 🔸) for bases 00–1F.")
-out.append("pub const LENGTHS: &[(u8, Cell, bool)] = &[")
-for op in range(32):
-    cell, unsure = cells[op]
-    out.append(f"    (0x{op:02X}, {cell}, {str(unsure).lower()}),")
+    if parts[0] in ("Low bits", "Value"):
+        rows[parts[0]] = parts[1:]
+out.append("/// (low bits, value length) for every key form (§2.4 v1.1).")
+out.append("pub const LENGTHS: &[(u8, Cell)] = &[")
+for low, c in zip(rows["Low bits"], rows["Value"]):
+    c = c.replace("bytes", "").strip()
+    cell = f"Cell::{c}" if c in ("L1", "L2") else f"Cell::Fixed({int(c)})"
+    out.append(f"    ({int(low)}, {cell}),")
 out.append("];")
 out.append("")
 
 sec = spec.split("## 3.")[1].split("## 4.")[0]
-out.append("/// (id, bytes, filler bytes to append, ends with …, decoding).")
-out.append("pub const VECTORS: &[(&str, &[u8], usize, bool, &str)] = &[")
+out.append("/// (id, bytes, filler bytes to append, ends with …, page 1, decoding).")
+out.append("pub type Vector = (&'static str, &'static [u8], usize, bool, bool, &'static str);")
+out.append("pub const VECTORS: &[Vector] = &[")
 for line in sec.splitlines():
     m = re.match(r"\|\s*(V\d+)\s*\|(.*?)\|(.*)\|\s*$", line)
     if not m:
@@ -53,9 +45,12 @@ for line in sec.splitlines():
     fill = re.search(r"\+\s*([\d ]+?)\s*bytes", raw)
     fill = int(fill.group(1).replace(" ", "")) if fill else 0
     trunc = "…" in raw
+    page1 = "page 1" in raw
     arr = ", ".join(f"0x{x:02X}" for x in bs)
     dec = dec.replace("\\", "\\\\").replace('"', '\\"')
-    out.append(f'    ("{vid}", &[{arr}], {fill}, {str(trunc).lower()}, "{dec}"),')
+    out.append(
+        f'    ("{vid}", &[{arr}], {fill}, {str(trunc).lower()}, {str(page1).lower()}, "{dec}"),'
+    )
 out.append("];")
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 print("\n".join(out))

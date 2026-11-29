@@ -1,43 +1,53 @@
-//! STO-03a v1.0: the instruction stream of a page's data area.
+//! STO-03a v1.1: the instruction stream of a page's data area.
 //!
-//! - [`decode`] / [`decode_page`]: bytes → [`Instr`]s (event, byte offset
-//!   and the full path after the instruction). Never panics; bad input
-//!   gives a [`StreamError`] with the offset of the instruction.
-//! - [`encode`] / [`encode_pages`]: events → bytes, with the confirmed
-//!   forms of §2.4 only, each page restating its path (§2.5, §2.7).
-//! - [`reassemble`]: the whole-file walk along the STO-02 chain, joining
-//!   1000-byte slices (§2.5) into a path → value view.
+//! - [`decode`] (leaf pages) / [`decode_index`] (index pages, which add the
+//!   7-byte sentinel): bytes → [`Instr`]s (event, byte offset and the path).
+//!   Never panics; bad input gives a [`StreamError`] with the offset of the
+//!   instruction.
+//! - [`encode`] / [`encode_pages`]: events → bytes, always in the shortest
+//!   form (STO-03b §2.7 answer 1), each page restating its path (§2.5).
+//! - [`slice_value`] / [`reassemble`]: large values as a 12-byte header
+//!   under key `00` and 1000-byte slices under keys 1, 2, … (STO-03b §2.7
+//!   answer 4).
 //!
-//! Values are raw bytes: text is not de-obfuscated (STO-04). Choices where
-//! the spec is silent are marked "spec silent".
+//! Flags are implicit pops (STO-03b §2.3); the decoder applies them in
+//! every page. Values are raw bytes: text is not de-obfuscated (STO-04).
+//! Choices where the spec is silent are marked "spec silent".
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::pages::{Page, PageError, chain};
+use crate::pages::PageError;
 
 /// A key: 1, 2 or 3 bytes, or any length 0 … 255 in the length-prefixed
 /// form (§2.3). Compared as bytes.
 pub type Key = Vec<u8>;
 
-/// The 7 bytes page 1's data area starts with (§2.5, V16).
-pub const ROOT_PREFIX: [u8; 7] = [0x1B, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02];
+/// A full key (STO-03b §2.1): the path followed by the value's own key.
+/// `Vec<Key>`'s `Ord` is exactly the §2.1 rule: segment by segment,
+/// unsigned bytes, a prefix before what it prefixes.
+pub type FullKey = Vec<Key>;
 
-/// Size of one slice of a large value (§2.5).
+/// Size of one slice of a large value (STO-03b §2.7 answer 4).
 pub const SLICE_LEN: usize = 1000;
 
-/// One instruction's effect (§2.2). `flags` is `op AND C0`; its meaning
-/// belongs to STO-03b (🔸).
+/// One instruction's effect (§2.2). `flags` is `op AND C0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Append `key` to the path.
+    /// Append `key` to the path. With flags, the key is the last child of
+    /// its parent (STO-03b §2.3).
     Push { key: Key, flags: u8 },
     /// `40`: remove the last key; a no-op on an empty path (§2.5).
     Pop,
     /// `80`: no effect (🔸 meaning unknown).
     Marker,
-    /// Store `value` under `key` inside the current path.
+    /// Store `value` under `key` inside the current path. With flags, the
+    /// path is then popped (STO-03b §2.3).
     Value { key: Key, value: Vec<u8>, flags: u8 },
+    /// Index pages only: `1B 00 mode PPPPPPPP` (STO-03b §2.3), child page
+    /// `page`; mode `01` = from the start of the current path, `FF` 🔸 =
+    /// after its end. Flags pop as for a value.
+    Sentinel { mode: u8, page: u32, flags: u8 },
 }
 
 /// A decoded instruction.
@@ -48,16 +58,10 @@ pub struct Instr {
     /// The op byte as read.
     pub op: u8,
     pub event: Event,
-    /// The current path after this instruction: for a value, the path it
-    /// is stored inside; for a push, the full path including the new key.
+    /// For a value or sentinel, the path it is stored inside (before any
+    /// implicit pop); for a push, the path including the new key; for a
+    /// pop or marker, the path after it.
     pub path: Vec<Key>,
-}
-
-impl Instr {
-    /// True when the op is a 🔸 form of §2.4 (rare, length not confirmed).
-    pub fn uncertain(&self) -> bool {
-        uncertain(self.op)
-    }
 }
 
 /// Value length of a §2.4 cell.
@@ -69,58 +73,17 @@ enum Len {
 }
 use Len::{Fixed, L1, L2};
 
-/// §2.4, indexed `[key form][low bits]`, with the 🔸 mark.
-const LENGTHS: [[(Len, bool); 8]; 4] = [
-    [
-        (Fixed(0), false),
-        (Fixed(1), false),
-        (Fixed(2), false),
-        (Fixed(4), false),
-        (Fixed(6), false),
-        (Fixed(8), false),
-        (L1, false),
-        (L2, false),
-    ],
-    [
-        (Fixed(0), false),
-        (Fixed(1), false),
-        (Fixed(16), true),
-        (Fixed(4), false),
-        (Fixed(6), false),
-        (L1, false),
-        (L1, false),
-        (Fixed(6), true),
-    ],
-    [
-        (Fixed(16), true),
-        (Fixed(3), true),
-        (L1, false),
-        (Fixed(2), true),
-        (Fixed(2), true),
-        (Fixed(0), true),
-        (L1, true),
-        (L2, true),
-    ],
-    [
-        (Fixed(0), true),
-        (Fixed(1), false),
-        (Fixed(2), false),
-        // `1B`: 0 or 4 bytes; 4 is chosen, it fits V09 (§2.4).
-        (Fixed(4), true),
-        (Fixed(6), true),
-        (Fixed(8), true),
-        (L1, false),
-        (L2, false),
-    ],
+/// §2.4 v1.1: one table for all four key forms, indexed by the low bits.
+const LENGTHS: [Len; 8] = [
+    Fixed(0),
+    Fixed(1),
+    Fixed(2),
+    Fixed(4),
+    Fixed(6),
+    Fixed(8),
+    L1,
+    L2,
 ];
-
-/// True when `op` is a value instruction whose §2.4 cell is 🔸.
-pub fn uncertain(op: u8) -> bool {
-    let b = op & 0x3F;
-    !matches!(op, 0x40 | 0x80)
-        && b & 0x20 == 0
-        && LENGTHS[usize::from(b >> 3)][usize::from(b & 7)].1
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamErrorKind {
@@ -128,15 +91,12 @@ pub enum StreamErrorKind {
     UnknownOp(u8),
     /// The key or value runs past the end of the data (§2.7 step 5).
     Truncated,
-    /// Page 1's data does not start with [`ROOT_PREFIX`]. Spec silent on
-    /// this case (seen in all 73 files); treated as damage.
-    RootPrefix,
 }
 
 /// *Damaged, needs recovery* (§2.7 step 5, STO-02 §2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamError {
-    /// Offset of the instruction's op byte (0 for [`StreamErrorKind::RootPrefix`]).
+    /// Offset of the instruction's op byte.
     pub offset: usize,
     pub kind: StreamErrorKind,
 }
@@ -148,6 +108,34 @@ impl fmt::Display for StreamError {
 }
 
 impl std::error::Error for StreamError {}
+
+/// The current path, with each key's push flag (STO-03b §2.3).
+#[derive(Debug, Clone, Default)]
+struct PathState(Vec<(Key, u8)>);
+
+impl PathState {
+    fn apply(&mut self, e: &Event) {
+        match e {
+            Event::Push { key, flags } => self.0.push((key.clone(), *flags)),
+            Event::Pop => {
+                self.0.pop();
+            }
+            Event::Value { flags, .. } | Event::Sentinel { flags, .. } if *flags != 0 => {
+                // Pop one key, and keep popping while the popped key was
+                // pushed with flags.
+                while let Some((_, f)) = self.0.pop() {
+                    if f == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn keys(&self) -> Vec<Key> {
+        self.0.iter().map(|(k, _)| k.clone()).collect()
+    }
+}
 
 struct Reader<'a> {
     buf: &'a [u8],
@@ -182,69 +170,77 @@ impl Reader<'_> {
     }
 }
 
-/// Decodes a stream that starts with an empty path (§2.7 reader). Offsets
-/// are relative to `stream`.
+/// Decodes a leaf page's stream (kind 0), starting with an empty path
+/// (§2.7 reader). `1B 00 …` reads as an empty key with a 4-byte value.
 pub fn decode(stream: &[u8]) -> Result<Vec<Instr>, StreamError> {
-    decode_from(stream, 0)
+    decode_with(stream, false)
 }
 
-/// Decodes a page's data (STO-02 `Page::data`): for page 1 (`root`), the
-/// 7-byte prefix is checked and skipped first (§2.5). Offsets are relative
-/// to the start of the data area.
-pub fn decode_page(data: &[u8], root: bool) -> Result<Vec<Instr>, StreamError> {
-    if !root {
-        return decode(data);
-    }
-    match data.strip_prefix(&ROOT_PREFIX[..]) {
-        Some(rest) => decode_from(rest, ROOT_PREFIX.len()),
-        None => Err(StreamError {
-            offset: 0,
-            kind: StreamErrorKind::RootPrefix,
-        }),
-    }
+/// Decodes an index page's stream (kind ≥ 1, page 1 included): as
+/// [`decode`], plus the 7-byte sentinel `1B 00 xx PPPPPPPP` (§2.4), which
+/// is an ordinary instruction (§2.5, V16).
+pub fn decode_index(stream: &[u8]) -> Result<Vec<Instr>, StreamError> {
+    decode_with(stream, true)
 }
 
-fn decode_from(stream: &[u8], base: usize) -> Result<Vec<Instr>, StreamError> {
+fn decode_with(stream: &[u8], index: bool) -> Result<Vec<Instr>, StreamError> {
     let mut r = Reader {
         buf: stream,
         pos: 0,
     };
-    let mut path: Vec<Key> = Vec::new();
+    let mut path = PathState::default();
     let mut out = Vec::new();
     while r.pos < stream.len() {
-        let offset = base + r.pos;
+        let offset = r.pos;
         let err = |kind| StreamError { offset, kind };
         let op = stream[r.pos];
         r.pos += 1;
         let (b, flags) = (op & 0x3F, op & 0xC0);
         let form = (b >> 3) & 3;
         let event = match op {
-            0x40 => {
-                path.pop();
-                Event::Pop
-            }
+            0x40 => Event::Pop,
             0x80 => Event::Marker,
             _ if b & 0x20 != 0 => {
                 if b & 7 != 0 {
                     return Err(err(StreamErrorKind::UnknownOp(op)));
                 }
                 let key = r.key(form).ok_or(err(StreamErrorKind::Truncated))?;
-                path.push(key.clone());
                 Event::Push { key, flags }
             }
+            _ if index && b == 0x1B && stream.get(r.pos) == Some(&0) => {
+                let s = r.take(6).ok_or(err(StreamErrorKind::Truncated))?;
+                Event::Sentinel {
+                    mode: s[1],
+                    page: u32::from_be_bytes([s[2], s[3], s[4], s[5]]),
+                    flags,
+                }
+            }
             _ => {
-                let len = LENGTHS[usize::from(form)][usize::from(b & 7)].0;
                 let key = r.key(form).ok_or(err(StreamErrorKind::Truncated))?;
-                let value = r.value(len).ok_or(err(StreamErrorKind::Truncated))?;
+                let value = r
+                    .value(LENGTHS[usize::from(b & 7)])
+                    .ok_or(err(StreamErrorKind::Truncated))?;
                 Event::Value { key, value, flags }
             }
         };
-        out.push(Instr {
-            offset,
-            op,
-            event,
-            path: path.clone(),
-        });
+        let stored = matches!(event, Event::Value { .. } | Event::Sentinel { .. });
+        if stored {
+            out.push(Instr {
+                offset,
+                op,
+                event: event.clone(),
+                path: path.keys(),
+            });
+        }
+        path.apply(&event);
+        if !stored {
+            out.push(Instr {
+                offset,
+                op,
+                event,
+                path: path.keys(),
+            });
+        }
     }
     Ok(out)
 }
@@ -256,12 +252,19 @@ pub enum EncodeError {
     KeyTooLong(usize),
     /// A value longer than 65 535 bytes (use [`slice_value`]).
     ValueTooLong(usize),
-    /// Flags other than `00`, `40`, `80`, `C0`.
+    /// Flags other than `00`, `40`, `80`, `C0`, or flags on a base-`00`
+    /// value (STO-03b §2.7 answer 2: it would read as pop or marker).
     BadFlags(u8),
     /// One instruction, with the restated path, does not fit in a page.
     DoesNotFit,
-    /// [`slice_value`]: the key cannot be incremented any further.
+    /// [`slice_value`]: more slices than the 2-byte slice keys can number.
     KeyOverflow,
+    /// [`crate::tree::build`]: entry `i` has an empty full key or is not
+    /// strictly above entry `i − 1` (STO-03b §2.6 writer).
+    BadEntry(usize),
+    /// [`crate::tree::build`]: a page would start with an entry whose own
+    /// key is empty; its index entry `1B 00 …` would read as a sentinel.
+    EmptyIndexKey,
 }
 
 impl fmt::Display for EncodeError {
@@ -272,8 +275,7 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
-/// Key form for the writer: the fixed form for 1–3 bytes, else
-/// length-prefixed.
+/// Key form: the fixed form for 1–3 bytes, else length-prefixed.
 fn key_form(key: &[u8]) -> Result<u8, EncodeError> {
     match key.len() {
         1 => Ok(0),
@@ -291,31 +293,23 @@ fn put_key(out: &mut Vec<u8>, form: u8, key: &[u8]) {
     out.extend_from_slice(key);
 }
 
-/// The confirmed cell for a value: an exact fixed length, else L1, else L2
-/// (lowest low bits first; spec silent on which FileMaker picks when
-/// several fit, e.g. `0D`/`0E`). Returns `None` when the key form has no
-/// confirmed cell for this length.
-fn confirmed_cell(form: u8, len: usize, flags: u8) -> Option<u8> {
-    let cells = &LENGTHS[usize::from(form)];
-    let fits = |c: Len| match c {
-        Fixed(n) => usize::from(n) == len,
-        L1 => len <= 0xFF,
-        L2 => len <= 0xFFFF,
-    };
-    // Base 00 with flag 40 or 80 alone would read as pop or marker.
-    let clash = |low: u8| form == 0 && low == 0 && matches!(flags, 0x40 | 0x80);
-    let pick = |want: fn(Len) -> bool| {
-        (0..8u8).find(|&low| {
-            let (c, unsure) = cells[usize::from(low)];
-            !unsure && want(c) && fits(c) && !clash(low)
-        })
-    };
-    pick(|c| matches!(c, Fixed(_)))
-        .or_else(|| pick(|c| c == L1))
-        .or_else(|| pick(|c| c == L2))
+/// The shortest form (STO-03b §2.7 answer 1): fixed for 0, 1, 2, 4, 6, 8
+/// bytes, L1 up to 255, L2 beyond.
+fn low_bits(len: usize) -> Result<u8, EncodeError> {
+    Ok(match len {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        4 => 3,
+        6 => 4,
+        8 => 5,
+        3 | 5 | 7 | 9..=0xFF => 6,
+        0x100..=0xFFFF => 7,
+        n => return Err(EncodeError::ValueTooLong(n)),
+    })
 }
 
-fn encode_event(out: &mut Vec<u8>, e: &Event) -> Result<(), EncodeError> {
+pub(crate) fn encode_event(out: &mut Vec<u8>, e: &Event) -> Result<(), EncodeError> {
     match e {
         Event::Pop => out.push(0x40),
         Event::Marker => out.push(0x80),
@@ -325,25 +319,22 @@ fn encode_event(out: &mut Vec<u8>, e: &Event) -> Result<(), EncodeError> {
             out.push(flags | 0x20 | (form << 3));
             put_key(out, form, key);
         }
+        Event::Sentinel { mode, page, flags } => {
+            check_flags(*flags)?;
+            out.extend_from_slice(&[flags | 0x1B, 0, *mode]);
+            out.extend_from_slice(&page.to_be_bytes());
+        }
         Event::Value { key, value, flags } => {
             check_flags(*flags)?;
-            if value.len() > 0xFFFF {
-                return Err(EncodeError::ValueTooLong(value.len()));
+            let form = key_form(key)?;
+            let low = low_bits(value.len())?;
+            let base = (form << 3) | low;
+            if base == 0 && *flags != 0 {
+                return Err(EncodeError::BadFlags(*flags));
             }
-            let mut form = key_form(key)?;
-            // 2- and 3-byte keys have no confirmed L2 cell: those values
-            // fall back to the length-prefixed key form (spec silent).
-            let low = match confirmed_cell(form, value.len(), *flags) {
-                Some(low) => low,
-                None => {
-                    form = 3;
-                    confirmed_cell(3, value.len(), *flags)
-                        .ok_or(EncodeError::ValueTooLong(value.len()))?
-                }
-            };
-            out.push(flags | (form << 3) | low);
+            out.push(flags | base);
             put_key(out, form, key);
-            match LENGTHS[usize::from(form)][usize::from(low)].0 {
+            match LENGTHS[usize::from(low)] {
                 Fixed(_) => {}
                 L1 => out.push(value.len() as u8),
                 L2 => out.extend_from_slice(&(value.len() as u16).to_be_bytes()),
@@ -362,8 +353,9 @@ fn check_flags(flags: u8) -> Result<(), EncodeError> {
     }
 }
 
-/// Encodes events as one stream, using only confirmed forms (§2.4 writer
-/// rule). `decode(&encode(e)?)` gives back the same events.
+/// Encodes events as one stream in the shortest forms. `decode(&encode(e)?)`
+/// gives back the same events, except that a value with an empty key and
+/// 4 bytes reads as a sentinel under [`decode_index`].
 pub fn encode(events: &[Event]) -> Result<Vec<u8>, EncodeError> {
     let mut out = Vec::new();
     for e in events {
@@ -373,26 +365,25 @@ pub fn encode(events: &[Event]) -> Result<Vec<u8>, EncodeError> {
 }
 
 /// Splits events into page data of at most `capacity` bytes each (4076
-/// for a chain page, STO-02). Every page after the first starts with
-/// pushes restating the path in effect (§2.5, §2.7 writer); no instruction
-/// crosses a page. The first page starts with an empty path; prepend
-/// [`ROOT_PREFIX`] yourself for page 1. Pages do not pop back to an empty
-/// path at their end (spec silent; the next page starts empty anyway).
+/// for a page, STO-02). Every page after the first starts with pushes
+/// restating the path in effect, each key with its original flags (§2.5);
+/// no instruction crosses a page. Pages do not pop back to an empty path
+/// at their end (STO-03b §2.7 answer 3).
 pub fn encode_pages(events: &[Event], capacity: usize) -> Result<Vec<Vec<u8>>, EncodeError> {
     let mut pages = vec![Vec::new()];
-    let mut path: Vec<Key> = Vec::new();
+    let mut path = PathState::default();
     for e in events {
         let mut instr = Vec::new();
         encode_event(&mut instr, e)?;
         let last = pages.len() - 1;
         if pages[last].len() + instr.len() > capacity {
             let mut page = Vec::new();
-            for key in &path {
+            for (key, flags) in &path.0 {
                 encode_event(
                     &mut page,
                     &Event::Push {
                         key: key.clone(),
-                        flags: 0,
+                        flags: *flags,
                     },
                 )?;
             }
@@ -403,30 +394,46 @@ pub fn encode_pages(events: &[Event], capacity: usize) -> Result<Vec<Vec<u8>>, E
         }
         let last = pages.len() - 1;
         pages[last].extend_from_slice(&instr);
-        match e {
-            Event::Push { key, .. } => path.push(key.clone()),
-            Event::Pop => {
-                path.pop();
-            }
-            _ => {}
-        }
+        path.apply(e);
     }
     Ok(pages)
 }
 
-/// Splits a large value into [`SLICE_LEN`]-byte value events with keys
-/// `first`, `first + 1`, … (big-endian, same length), as §2.5 describes.
-/// Spec silent on the first key and the step; +1 is the simplest
-/// increasing choice.
-pub fn slice_value(first: &[u8], value: &[u8]) -> Result<Vec<Event>, EncodeError> {
-    let mut key = first.to_vec();
-    let mut out = Vec::new();
+/// The key of slice `n` (STO-03b §2.7 answer 4): `00` is the header, 1 …
+/// 127 one byte, 128 and above `8000 + (n − 128)` on two bytes.
+pub fn slice_key(n: usize) -> Result<Key, EncodeError> {
+    match n {
+        0..=127 => Ok(vec![n as u8]),
+        _ => match u16::try_from(n - 128) {
+            Ok(v) if v <= 0x7FFF => Ok((0x8000 | v).to_be_bytes().to_vec()),
+            _ => Err(EncodeError::KeyOverflow),
+        },
+    }
+}
+
+/// The 12-byte header of a sliced value: the total length twice, then
+/// `00 00 00 04` (🔸 the meaning of the last two fields).
+fn slice_header(len: u32) -> Vec<u8> {
+    let mut h = len.to_be_bytes().repeat(2);
+    h.extend_from_slice(&[0, 0, 0, 4]);
+    h
+}
+
+/// Splits a large value into value events, all in the same path: the
+/// header under key `00`, then [`SLICE_LEN`]-byte slices under keys 1, 2,
+/// … (the last one holds the remainder). Spec silent, chosen: a length
+/// that is a multiple of 1000 gets no empty last slice; an empty value is
+/// the header alone. Which values FileMaker slices is left to the caller.
+pub fn slice_value(value: &[u8]) -> Result<Vec<Event>, EncodeError> {
+    let len = u32::try_from(value.len()).map_err(|_| EncodeError::ValueTooLong(value.len()))?;
+    let mut out = vec![Event::Value {
+        key: vec![0],
+        value: slice_header(len),
+        flags: 0,
+    }];
     for (i, chunk) in value.chunks(SLICE_LEN).enumerate() {
-        if i > 0 {
-            increment(&mut key).ok_or(EncodeError::KeyOverflow)?;
-        }
         out.push(Event::Value {
-            key: key.clone(),
+            key: slice_key(i + 1)?,
             value: chunk.to_vec(),
             flags: 0,
         });
@@ -434,22 +441,27 @@ pub fn slice_value(first: &[u8], value: &[u8]) -> Result<Vec<Event>, EncodeError
     Ok(out)
 }
 
-fn increment(key: &mut [u8]) -> Option<()> {
-    for b in key.iter_mut().rev() {
-        let (v, carry) = b.overflowing_add(1);
-        *b = v;
-        if !carry {
-            return Some(());
-        }
-    }
-    None
-}
-
-/// A page that could not be read during [`reassemble`].
+/// A page that could not be read by a file-level walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileError {
     Page(PageError),
-    Stream { page: u32, error: StreamError },
+    Stream {
+        page: u32,
+        error: StreamError,
+    },
+    /// An index page's child whose kind is not the parent's minus 1
+    /// (STO-03b §2.3).
+    Level {
+        page: u32,
+        kind: u16,
+        expected: u16,
+    },
+    /// An index page instruction at `offset` that is not a child entry: a
+    /// value that is not 4 bytes, or a sentinel mode other than `01`/`FF`.
+    Entry {
+        page: u32,
+        offset: usize,
+    },
 }
 
 impl fmt::Display for FileError {
@@ -457,53 +469,67 @@ impl fmt::Display for FileError {
         match self {
             Self::Page(e) => e.fmt(f),
             Self::Stream { page, error } => write!(f, "page {page}: {error}"),
+            Self::Level {
+                page,
+                kind,
+                expected,
+            } => write!(f, "page {page} has kind {kind}, expected {expected}"),
+            Self::Entry { page, offset } => {
+                write!(f, "page {page}: no child entry at byte {offset}")
+            }
         }
     }
 }
 
 impl std::error::Error for FileError {}
 
-/// Path → value view: the map key is the value's path followed by its key.
-pub type View = BTreeMap<Vec<Key>, Vec<u8>>;
+impl From<PageError> for FileError {
+    fn from(e: PageError) -> Self {
+        Self::Page(e)
+    }
+}
 
-/// Walks the STO-02 chain, decodes each page (checked with `Page::read`)
-/// and joins slices (§2.5): a value of exactly [`SLICE_LEN`] bytes is
-/// continued by the next value instruction in chain order when that one
-/// has the same path and a greater key (byte order); the joined value is
-/// stored under the first slice's key.
-///
-/// Spec silent, chosen: page 1 is not included (it is the STO-03b index;
-/// decode it with [`decode_page`]); a (path, key) seen twice keeps the last
-/// value; a lone value of exactly 1000 bytes is kept as is.
+/// Full key → value view.
+pub type View = BTreeMap<FullKey, Vec<u8>>;
+
+/// Every entry of the leaf pages, in ascending order ([`crate::tree::scan`]),
+/// with sliced values joined: a 12-byte header under key `00` whose slices
+/// 1, 2, … in the same path add up to exactly its length is replaced by
+/// the joined value (still under key `00`), and the slices are dropped.
+/// Spec silent, chosen: anything else, including a header whose slices do
+/// not add up, is kept as stored; a full key seen twice keeps the last.
 pub fn reassemble(file: &[u8]) -> Result<View, FileError> {
-    let mut view = View::new();
-    // The entry being joined: its full map key, and the last slice's key
-    // and length.
-    let mut open: Option<(Vec<Key>, Key, usize)> = None;
-    for page in chain(file) {
-        let page = Page::read(file, page.number()).map_err(FileError::Page)?;
-        let instrs = decode_page(page.data(), false).map_err(|error| FileError::Stream {
-            page: page.number(),
-            error,
-        })?;
-        for i in instrs {
-            let Event::Value { key, value, .. } = i.event else {
-                continue;
-            };
-            if let Some((full, last, len)) = &mut open {
-                let same_path = full.len() == i.path.len() + 1 && full[..i.path.len()] == i.path;
-                if *len == SLICE_LEN && same_path && key > *last {
-                    if let Some(v) = view.get_mut(full) {
-                        v.extend_from_slice(&value);
-                    }
-                    (*last, *len) = (key, value.len());
-                    continue;
-                }
+    let mut view: View = crate::tree::scan(file)?.into_iter().collect();
+    let heads: Vec<FullKey> = view
+        .iter()
+        .filter(|(k, v)| {
+            k.last() == Some(&vec![0])
+                && v.len() == 12
+                && v[..4] == v[4..8]
+                && v[8..] == [0, 0, 0, 4]
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    for head in heads {
+        let total = view
+            .get(&head)
+            .map_or(0, |v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize);
+        let (mut joined, mut slices) = (Vec::new(), Vec::new());
+        let mut n = 1;
+        while joined.len() < total {
+            let Ok(key) = slice_key(n) else { break };
+            let mut full = head[..head.len() - 1].to_vec();
+            full.push(key);
+            let Some(v) = view.get(&full) else { break };
+            joined.extend_from_slice(v);
+            slices.push(full);
+            n += 1;
+        }
+        if joined.len() == total {
+            for k in &slices {
+                view.remove(k);
             }
-            let mut full = i.path;
-            full.push(key.clone());
-            open = Some((full.clone(), key, value.len()));
-            view.insert(full, value);
+            view.insert(head, joined);
         }
     }
     Ok(view)

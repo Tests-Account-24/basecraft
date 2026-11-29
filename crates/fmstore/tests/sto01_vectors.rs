@@ -2,14 +2,14 @@
 //!
 //! The §3.1 table was transcribed by hand: its "alteration" column is prose
 //! (byte offsets, "+1", ranges), so each row becomes one closure below.
-//! Opening uses `Header::open` with every page 1 … 53 of the original file
-//! as the block tree's references (see `common::referenced`).
+//! Opening uses `Header::open`, which finds the referenced pages through
+//! the page-1 index that `common::build` writes (STO-03b).
 //! Run with `--nocapture` to see the summary; any mismatch fails the test.
 #![allow(clippy::panic)]
 
 mod common;
 
-use common::{PAGE, Tally, base, build, loc_de_order, referenced};
+use common::{PAGE, Tally, base, build, loc_de_order};
 use fmstore::header::{Damage, Header, HeaderError, max_page_stamp};
 
 fn file(pages: u32, counter: u32, eafi: Option<&[u8]>) -> Vec<u8> {
@@ -175,7 +175,7 @@ fn sto01_vectors() {
     for (id, alter, want) in opening_vectors() {
         let mut f = base();
         alter(&mut f);
-        let got = match Header::open(&f, referenced(54)) {
+        let got = match Header::open(&f) {
             Ok(_) => Opens,
             Err(e) => Refused(e),
         };
@@ -372,19 +372,16 @@ fn sto01_vectors() {
         // EAFI is optional for a reader: accepted with or without.
         t.check(
             "S/eafi-optional",
-            Header::open(&file(54, 0x900, Some(b"tpl")), referenced(54)).is_ok()
-                && Header::open(&base(), referenced(54)).is_ok(),
+            Header::open(&file(54, 0x900, Some(b"tpl"))).is_ok() && Header::open(&base()).is_ok(),
             || "EAFI presence changed acceptance".into(),
         );
         // A trailing partial page is ignored, as long as nothing referenced
         // falls into it (M07 vs C09).
         let mut f = base();
         f.extend_from_slice(&[0xEE; 100]);
-        t.check(
-            "S/trailing-bytes",
-            Header::open(&f, referenced(54)).is_ok(),
-            || "trailing bytes refused".into(),
-        );
+        t.check("S/trailing-bytes", Header::open(&f).is_ok(), || {
+            "trailing bytes refused".into()
+        });
     }
 
     t.report("STO-01");
