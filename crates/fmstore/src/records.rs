@@ -19,13 +19,16 @@
 //!   [`duplicate_record`] copies `FC` (v1.1). [`crate::record::write_record`]
 //!   stays a raw writer.
 //! - Global values: `t/08`, field key → text ([`read_global`] /
-//!   [`write_global`]). The global flag sits in definition bytes 2–23,
-//!   which are SCH-03 (not specified), so the set of global fields is a
-//!   caller decision ([`FieldInfo`]): [`create_record`] and
-//!   [`update_record`] refuse a value for one of them
-//!   ([`RecordError::GlobalValue`]).
-//! - Indexes (REC-03a §2.6, provisional writer advice). The index
-//!   language is SCH-03 too, so [`FieldInfo::langs`] gives it.
+//!   [`write_global`]). [`create_record`] and [`update_record`] refuse a
+//!   value for a global field ([`RecordError::GlobalValue`]). The global
+//!   flag (W4 `0001`) and the index language (W3) are SCH-03:
+//!   [`FieldInfo::from_catalog`] reads them; [`create_record_with`] /
+//!   [`update_record_with`] do so themselves, the explicit
+//!   [`FieldInfo`] forms stay for tests.
+//! - Auto-enter (SCH-03 §2.1–2.3): [`apply_auto_enter`], opted into
+//!   through [`create_record_with`] / [`update_record_with`].
+//! - Indexes (REC-03a §2.6, provisional writer advice), by
+//!   [`FieldInfo::langs`].
 //!   - [`create_record`] / [`update_record`]: an index that exists on disk
 //!     and whose language is [`Lang::Unicode`] gets the record's new keys
 //!     (every repetition). 🔸 A weighted-language index is left untouched
@@ -41,9 +44,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::fields::{FieldCatalog, Kind, SideKeys, read_fc, read_fields, set_next_serial};
 use crate::index::{
     IndexError, Lang, exists, field_node, index_of, indexed_fields, read_from, write_to,
 };
+use crate::options::{AutoValue, Options, next_serial};
 use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -62,14 +67,197 @@ pub const BITMAP: u8 = 0x0D;
 /// Key `00`: the counter under `t`, the bitmap under `t/0D`.
 pub const KEY_00: u8 = 0x00;
 
-/// What the caller knows of a table's fields that SCH-03 (not specified)
-/// stores: the global fields and the index languages.
+/// What the record writer needs of a table's field options (SCH-03): the
+/// global fields and the index languages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FieldInfo {
     /// Fields with global storage: records never hold their value.
     pub globals: BTreeSet<u16>,
     /// Index language per indexed field.
     pub langs: BTreeMap<u16, Lang>,
+}
+
+impl FieldInfo {
+    /// From the definitions of table `table`: globals = W4 & `0001`;
+    /// `langs` = W3 of the fields with an index ([`Options::indexed`]). 🔸 A language code
+    /// SCH-03 does not name ([`crate::options::IndexLang::Other`]) is left
+    /// out: its index is not maintained.
+    pub fn from_catalog(file: &[u8], table: u32) -> Result<Self, FileError> {
+        Ok(Self::from_fields(&read_fields(file, table)?))
+    }
+
+    pub fn from_fields(fc: &FieldCatalog) -> Self {
+        let mut info = Self::default();
+        for (id, o) in fc.fields.iter().filter_map(|(&id, f)| {
+            let o = f.definition?.options();
+            Some((u16::try_from(id).ok()?, o))
+        }) {
+            if o.global() {
+                info.globals.insert(id);
+            }
+            if let (true, Some(l)) = (o.indexed(), o.index_lang().lang()) {
+                info.langs.insert(id, l);
+            }
+        }
+        info
+    }
+}
+
+/// When auto-enter runs (the lists `FF00` / `FF02`, SCH-03 §2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// A new record: creation and modification values, serial on
+    /// creation, data.
+    Create,
+    /// A commit: modification values, serial on commit.
+    Commit,
+}
+
+/// What auto-enter takes from the caller. Dates and times are given as
+/// text in the file's locale (LOC): nothing is formatted here.
+#[derive(Debug, Clone, Copy)]
+pub struct AutoContext<'a> {
+    /// *Nom*: the user name.
+    pub user: &'a str,
+    pub account: &'a str,
+    pub date: &'a str,
+    pub time: &'a str,
+    pub timestamp: &'a str,
+}
+
+/// One field's auto-enter options, as [`apply_auto_enter`] reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoField {
+    pub id: u16,
+    pub options: Options,
+    /// `0C` is advanced in place when a serial is assigned.
+    pub side: SideKeys,
+}
+
+impl AutoField {
+    /// The standard, non-global fields of `fc` with an auto-enter option.
+    pub fn of(fc: &FieldCatalog) -> Vec<Self> {
+        fc.fields
+            .values()
+            .filter_map(|f| {
+                let d = f.definition?;
+                let o = d.options();
+                (d.kind() == Some(Kind::Standard) && o.has_auto_enter() && !o.global()).then_some(
+                    Self {
+                        id: u16::try_from(f.id).ok()?,
+                        options: o,
+                        side: f.side.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// Applies the auto-enter options of `fields` to `rec` (repetition 1,
+/// chosen) at `when`, as far as no calculation is needed:
+/// - creation / modification value (W1): date, time, timestamp from
+///   `ctx`, *Nom* = [`AutoContext::user`], account. A modification value
+///   is set at both [`When::Create`] and [`When::Commit`] (`FF00` and
+///   `FF02`, O06–O08), and always replaces the value;
+/// - serial number (W5 `0002` at creation, `0200` at commit): `0C` is the
+///   value, then `0C` advances by W9 ([`next_serial`]). 🔸 At commit, only
+///   an empty field gets one (chosen: FileMaker Pro numbers a new record
+///   at its first commit, never renumbers);
+/// - data (W5 `0004`): `0D`.
+///
+/// At creation a value given by the caller is kept (as if typed after
+/// the auto-enter), unless *non modifiables* (W5 `0100`) is set. Not done:
+/// the calculated value (W5 `0008`, CAL-42), the last visited value (W5
+/// `0010`, needs the browsing state: out of scope), and validation (W7,
+/// CAL): the options are exposed, not evaluated.
+pub fn apply_auto_enter(
+    rec: &mut Record,
+    fields: &mut [AutoField],
+    when: When,
+    ctx: &AutoContext<'_>,
+) {
+    for f in fields {
+        let o = f.options;
+        let has = rec
+            .fields
+            .get(&f.id)
+            .and_then(|r| r.get(&1))
+            .is_some_and(|t| !t.is_empty());
+        let fill = !has || o.prohibit_modification();
+        let mut value = None;
+        if let Some(v) = o.auto_value()
+            && (v.on_modification() || (when == When::Create && fill))
+        {
+            value = Some(
+                match v {
+                    AutoValue::CreationDate | AutoValue::ModificationDate => ctx.date,
+                    AutoValue::CreationTime | AutoValue::ModificationTime => ctx.time,
+                    AutoValue::CreationTimestamp | AutoValue::ModificationTimestamp => {
+                        ctx.timestamp
+                    }
+                    AutoValue::CreationName | AutoValue::ModificationName => ctx.user,
+                    AutoValue::CreationAccount | AutoValue::ModificationAccount => ctx.account,
+                }
+                .to_string(),
+            );
+        }
+        let serial = match when {
+            When::Create => o.serial_on_create() && fill,
+            When::Commit => o.serial_on_commit() && !has,
+        };
+        if let (true, None, Some(s)) = (serial, &value, f.side.next_serial.clone()) {
+            f.side.next_serial = Some(next_serial(&s, o.serial_increment()));
+            value = Some(s);
+        }
+        if when == When::Create && o.auto_data() && fill && value.is_none() {
+            value = f.side.data.clone();
+        }
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            rec.fields.entry(f.id).or_default().insert(1, v);
+        }
+    }
+}
+
+/// How [`create_record_with`] / [`update_record_with`] write.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WriteWith<'a> {
+    /// `None`: [`FieldInfo::from_fields`] of the table's catalog.
+    pub info: Option<&'a FieldInfo>,
+    /// `Some`: apply auto-enter ([`apply_auto_enter`]) and store the
+    /// advanced serials (`0C`).
+    pub auto: Option<&'a AutoContext<'a>>,
+}
+
+/// The field info and, if asked, auto-enter applied to `rec` with the new
+/// serials written into `m`.
+fn prepare(
+    m: &mut Items,
+    t: &Key,
+    rec: &mut Record,
+    how: WriteWith<'_>,
+    whens: &[When],
+) -> Result<FieldInfo, RecordError> {
+    let fc = read_fc(m, t);
+    let info = how
+        .info
+        .cloned()
+        .unwrap_or_else(|| FieldInfo::from_fields(&fc));
+    no_globals(rec, &info)?;
+    if let Some(ctx) = how.auto {
+        let mut fields = AutoField::of(&fc);
+        fields.retain(|f| !info.globals.contains(&f.id));
+        let before = fields.clone();
+        for &w in whens {
+            apply_auto_enter(rec, &mut fields, w, ctx);
+        }
+        for (f, b) in fields.iter().zip(&before) {
+            if let (Some(s), true) = (&f.side.next_serial, f.side != b.side) {
+                set_next_serial(m, t, u32::from(f.id), s)?;
+            }
+        }
+    }
+    Ok(info)
 }
 
 /// Why a record operation failed. The file is unchanged, except after an
@@ -311,7 +499,7 @@ fn reindex_all(m: &mut Items, t: &Key, id: u32, copy: Option<u32>) -> Result<(),
 /// and the bit updated, the node written with `rec`'s values. `FC` in
 /// `rec` is dropped: a new record has none (V05). A value for a global
 /// field is refused; the Unicode indexes are updated (module doc).
-/// Returns the new id.
+/// Returns the new id. The explicit form of [`create_record_with`].
 pub fn create_record(
     file: &mut Vec<u8>,
     table: u32,
@@ -319,14 +507,31 @@ pub fn create_record(
     info: &FieldInfo,
     layout: Layout,
 ) -> Result<u32, RecordError> {
-    no_globals(rec, info)?;
+    let how = WriteWith {
+        info: Some(info),
+        auto: None,
+    };
+    create_record_with(file, table, rec, how, layout)
+}
+
+/// [`create_record`], with the field info from the catalog unless
+/// `how.info` gives it, and auto-enter at [`When::Create`] then
+/// [`When::Commit`] when `how.auto` is set.
+pub fn create_record_with(
+    file: &mut Vec<u8>,
+    table: u32,
+    rec: &Record,
+    how: WriteWith<'_>,
+    layout: Layout,
+) -> Result<u32, RecordError> {
     let t = table_key(file, table)?;
     let before = items(file)?;
     let mut m = before.clone();
-    let (id, path) = next_id(&mut m, &t)?;
     let mut rec = rec.clone();
+    let info = prepare(&mut m, &t, &mut rec, how, &[When::Create, When::Commit])?;
+    let (id, path) = next_id(&mut m, &t)?;
     rec.other.remove(&vec![vec![MOD_COUNT_KEY]]);
-    reindex(&mut m, &t, id, &rec, info)?;
+    reindex(&mut m, &t, id, &rec, &info)?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &rec, layout)?;
     Ok(id)
@@ -391,7 +596,8 @@ pub fn delete_record(
 /// count + 1 (absent counts as 0), even when the values are the same
 /// (v1.1: replacing a text with the same text and committing counts).
 /// `rec`'s own `FC` is ignored. A value for a global field is refused; the
-/// Unicode indexes are updated (module doc).
+/// Unicode indexes are updated (module doc). The explicit form of
+/// [`update_record_with`].
 pub fn update_record(
     file: &mut Vec<u8>,
     table: u32,
@@ -400,23 +606,41 @@ pub fn update_record(
     info: &FieldInfo,
     layout: Layout,
 ) -> Result<(), RecordError> {
-    no_globals(rec, info)?;
+    let how = WriteWith {
+        info: Some(info),
+        auto: None,
+    };
+    update_record_with(file, table, id, rec, how, layout)
+}
+
+/// [`update_record`], with the field info from the catalog unless
+/// `how.info` gives it, and auto-enter at [`When::Commit`] when
+/// `how.auto` is set.
+pub fn update_record_with(
+    file: &mut Vec<u8>,
+    table: u32,
+    id: u32,
+    rec: &Record,
+    how: WriteWith<'_>,
+    layout: Layout,
+) -> Result<(), RecordError> {
     let t = table_key(file, table)?;
     let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
     let before = items(file)?;
     if !ids(&before, &t).contains(&id) {
         return Err(RecordError::NotFound(id));
     }
-    let count = mod_count(&record_of(&before, &path))?;
+    let mut m = before.clone();
     let mut new = rec.clone();
+    let info = prepare(&mut m, &t, &mut new, how, &[When::Commit])?;
+    let count = mod_count(&record_of(&before, &path))?;
     new.fields.retain(|_, reps| {
         reps.retain(|_, t| !t.is_empty());
         !reps.is_empty()
     });
     let next = count.checked_add(1).ok_or(RecordError::ModCountOverflow)?;
     new.other.insert(vec![vec![MOD_COUNT_KEY]], vec![1, next]);
-    let mut m = before.clone();
-    reindex(&mut m, &t, id, &new, info)?;
+    reindex(&mut m, &t, id, &new, &info)?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &new, layout)?;
     Ok(())

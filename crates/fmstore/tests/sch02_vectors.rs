@@ -181,13 +181,13 @@ fn sch02_vectors() {
     );
     t.check(
         "G03 Clé primaire",
-        def_of(&c, 1).field_type(true).as_deref() == Some("Standard Text Indexed 1"),
-        || format!("{:?}", def_of(&c, 1).field_type(true)),
+        def_of(&c, 1).field_type().as_deref() == Some("Standard Text Indexed 1"),
+        || format!("{:?}", def_of(&c, 1).field_type()),
     );
     t.check(
         "default Timestamp",
-        def_of(&c, 2).field_type(false).as_deref() == Some("Standard Timestamp Unindexed 1"),
-        || format!("{:?}", def_of(&c, 2).field_type(false)),
+        def_of(&c, 2).field_type().as_deref() == Some("Standard Timestamp Unindexed 1"),
+        || format!("{:?}", def_of(&c, 2).field_type()),
     );
     t.check(
         "default header",
@@ -272,8 +272,8 @@ fn sch02_vectors() {
         let d = def_of(&c, id);
         t.check(
             &format!("def {name}"),
-            d.0[..2] == hex(d01)[..] && d.field_type(false).as_deref() == Some(*ft),
-            || format!("{:02X?} {:?}", d.0, d.field_type(false)),
+            d.0[..2] == hex(d01)[..] && d.field_type().as_deref() == Some(*ft),
+            || format!("{:02X?} {:?}", d.0, d.field_type()),
         );
     }
     t.check(

@@ -9,10 +9,17 @@
 //! - [`create_field`] / [`rename_field`] / [`set_type`] / [`delete_field`]:
 //!   the §2.5 changes; [`write_defaults`]: the 5 default fields of §2.6.
 //!
+//! SCH-03 v1.1 (options, [`crate::options`]):
+//! - [`Definition::options`]: bytes 2–23 as typed [`Options`];
+//!   [`Field`] reads the side keys `0C`, `0D`, `21`, `22` (text), `26`
+//!   (🔸 opaque) and the per-field lists `t/03/01/0E/FFF0/f`;
+//! - [`create_field`] / [`set_options`] write the words, the side keys
+//!   ([`SideKeys`]) and keep the lists in step ([`sync_lists`]);
+//! - the 5 default fields get their §2.5 options ([`default_options`]).
+//!   🔸 The primary key's auto-enter formula (`05`) is CAL-42: not
+//!   written (chosen), so the field has W5 `0008` and no formula yet.
+//!
 //! What belongs to later milestones, each choice marked "chosen":
-//! - definition bytes 2–23 (SCH-03): [`PLAIN_OPTIONS`] for a new field,
-//!   zero for the default fields (their auto-enter options are SCH-03);
-//!   the header nodes `0E/FFF0/f` are not written;
 //! - a calculation's formula `05` is caller-supplied raw items; stored
 //!   results are not written into the records (CAL);
 //! - the layout (LAY): a new field is not placed on `04/05`, a deleted one
@@ -23,6 +30,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::index::Lang;
+use crate::options::{AutoValue, IndexLang, Options};
 use crate::record::{MOD_COUNT_KEY, parse_field_key};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -50,6 +59,20 @@ pub const PLAIN_OPTIONS: [u8; 22] = {
 };
 
 const DEFINITION: u8 = 0x02;
+/// SCH-03 §2.2 side keys of the field entry.
+const NEXT_SERIAL: u8 = 0x0C;
+const AUTO_DATA: u8 = 0x0D;
+const RANGE_LOW: u8 = 0x21;
+const RANGE_HIGH: u8 = 0x22;
+const KEY_26: u8 = 0x26;
+/// SCH-03 §2.3: `t/03/01/0E/FFF0/f`.
+const LISTS: [&[u8]; 2] = [&[0x0E], &[0xFF, 0xF0]];
+/// `FF00`: a value at creation (SCH-03 §2.3).
+pub const AT_CREATE: [u8; 2] = [0xFF, 0x00];
+/// `FF01`: 🔸 `00` on calculations.
+pub const FF01: [u8; 2] = [0xFF, 0x01];
+/// `FF02`: a value at modification or commit.
+pub const AT_COMMIT: [u8; 2] = [0xFF, 0x02];
 const COMMENT: u8 = 0x03;
 const FORMULA: u8 = 0x05;
 const TYPE_INDEX: u8 = 0x06;
@@ -151,25 +174,37 @@ impl Definition {
         DataType::from_byte(self.0[1])
     }
 
-    /// Bytes 2–23, opaque (SCH-03).
-    pub fn options(&self) -> &[u8] {
-        &self.0[2..24]
+    /// Bytes 2–23 as SCH-03 words W1–W11.
+    pub fn options(&self) -> Options {
+        let mut b = [0; 22];
+        b.copy_from_slice(&self.0[2..24]);
+        Options::from_bytes(&b)
     }
 
-    /// Bytes 24–25, big-endian.
+    /// This definition with bytes 2–23 = `o`.
+    pub fn with_options(mut self, o: Options) -> Self {
+        self.0[2..24].copy_from_slice(&o.bytes());
+        self
+    }
+
+    /// Bytes 24–25, big-endian: SCH-03's W12, the same bytes.
     pub fn repetitions(&self) -> u16 {
         u16::from_be_bytes([self.0[24], self.0[25]])
     }
 
     /// `FieldType`'s words (§2.1): kind, type, index state, repetitions,
-    /// for example `Standard Text Unindexed 1`. The index state lives in
-    /// the options (SCH-03, not known), so the caller gives it.
-    pub fn field_type(&self, indexed: bool) -> Option<String> {
+    /// for example `Standard Text Unindexed 1`; indexed:
+    /// [`Options::indexed`].
+    pub fn field_type(&self) -> Option<String> {
         Some(format!(
             "{} {} {} {}",
             self.kind()?.word(),
             self.data_type()?.word(),
-            if indexed { "Indexed" } else { "Unindexed" },
+            if self.options().indexed() {
+                "Indexed"
+            } else {
+                "Unindexed"
+            },
             self.repetitions()
         ))
     }
@@ -199,7 +234,43 @@ pub struct Field {
     pub da: Option<Vec<u8>>,
     /// `FB`, raw (🔸).
     pub fb: Option<Vec<u8>>,
+    /// SCH-03 §2.2 keys `0C`, `0D`, `21`, `22`.
+    pub side: SideKeys,
+    /// `26`, raw (🔸 SCH-03 §2.2).
+    pub key26: Option<Vec<u8>>,
+    /// The values under `t/03/01/0E/FFF0/f` (SCH-03 §2.3), raw.
+    pub lists: BTreeMap<Key, Vec<u8>>,
     pub meta: Meta,
+}
+
+impl Field {
+    /// `FF00` = `01`.
+    pub fn at_create(&self) -> bool {
+        self.lists.get(&AT_CREATE[..]).is_some_and(|v| v == &[1])
+    }
+
+    /// `FF02` = `01`.
+    pub fn at_commit(&self) -> bool {
+        self.lists.get(&AT_COMMIT[..]).is_some_and(|v| v == &[1])
+    }
+
+    /// The definition's options, [`Options::default`] without one.
+    pub fn options(&self) -> Options {
+        self.definition.map(|d| d.options()).unwrap_or_default()
+    }
+}
+
+/// The text side keys of a field entry (SCH-03 §2.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SideKeys {
+    /// `0C`: the next serial value.
+    pub next_serial: Option<String>,
+    /// `0D`: the auto-enter data.
+    pub data: Option<String>,
+    /// `21`: the range's low bound.
+    pub range_low: Option<String>,
+    /// `22`: the range's high bound.
+    pub range_high: Option<String>,
 }
 
 /// A table's field catalog `t/03`.
@@ -243,11 +314,18 @@ impl FieldCatalog {
     }
 }
 
-fn base(table: &Key) -> Vec<Key> {
+pub(crate) fn base(table: &Key) -> Vec<Key> {
     vec![table.clone(), vec![FIELDS]]
 }
 
-fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
+fn lists_node(table: &Key, id: u32) -> Option<FullKey> {
+    Some(join(
+        &base(table),
+        &[&[HEADER], LISTS[0], LISTS[1], &key_number(id)?],
+    ))
+}
+
+pub(crate) fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
     let b = base(table);
     let c = read_cat(m, &b);
     let h = join(&b, &[&[HEADER], &[TYPE_INDEX]]);
@@ -274,7 +352,25 @@ fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
                     (rel, v.clone())
                 })
                 .collect();
+            let lists = lists_node(table, e.id)
+                .map(|n| {
+                    m.iter()
+                        .filter(|(k, _)| k.kind == ItemKind::Value)
+                        .filter(|(k, _)| k.full.len() == n.len() + 1 && k.full.starts_with(&n))
+                        .map(|(k, v)| (k.full[n.len()].clone(), v.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let text = |k: u8| get_text(m, &join(&at, &[&[k]]));
             let field = Field {
+                side: SideKeys {
+                    next_serial: text(NEXT_SERIAL),
+                    data: text(AUTO_DATA),
+                    range_low: text(RANGE_LOW),
+                    range_high: text(RANGE_HIGH),
+                },
+                key26: get(m, join(&at, &[&[KEY_26]])).cloned(),
+                lists,
                 id: e.id,
                 name: e.name,
                 definition: get(m, join(&at, &[&[DEFINITION]])).and_then(|v| Definition::parse(v)),
@@ -396,7 +492,10 @@ pub struct NewField {
     pub data_type: DataType,
     pub repetitions: u16,
     /// Definition bytes 2–23 (SCH-03).
-    pub options: [u8; 22],
+    pub options: Options,
+    /// SCH-03 §2.2 side keys; `0C` = `1` is added when an auto-enter
+    /// option is set and none is given.
+    pub side: SideKeys,
     pub comment: Option<String>,
     /// Items under `05`, keys relative to it (CAL; opaque).
     pub formula: BTreeMap<ItemKey, Vec<u8>>,
@@ -409,7 +508,8 @@ impl NewField {
             kind: Kind::Standard,
             data_type: ty,
             repetitions: 1,
-            options: PLAIN_OPTIONS,
+            options: Options::PLAIN,
+            side: SideKeys::default(),
             comment: None,
             formula: BTreeMap::new(),
         }
@@ -428,6 +528,7 @@ fn add_field(
     def: Definition,
     comment: Option<&str>,
     da: Option<&str>,
+    side: &SideKeys,
     formula: &BTreeMap<ItemKey, Vec<u8>>,
     who: Author<'_>,
 ) -> Result<u32, TableError> {
@@ -441,6 +542,8 @@ fn add_field(
     if let Some(d) = da {
         set_text(m, &join(&e, &[&[DA]]), d)?;
     }
+    write_side(m, &e, def, side)?;
+    sync_lists(m, table, id, def)?;
     if !formula.is_empty() {
         let f = join(&e, &[&[FORMULA]]);
         marker(m, &f);
@@ -498,16 +601,40 @@ pub const DEFAULT_FIELDS: [(u32, &str, DataType, &str, &str); 5] = [
     ),
 ];
 
+/// The options of default field `id` (1–5), SCH-03 §2.5: W1, W3, W4, W5,
+/// W7 as decoded; W9 = 1 (chosen, as every auto-enter field of §3).
+pub fn default_options(id: u32) -> Options {
+    let base = Options::PLAIN
+        .with_prohibit_modification(true)
+        .with_not_empty(true)
+        .with_no_override(true);
+    let value = |v| base.with_auto_value(Some(v));
+    match id {
+        1 => base
+            .with_auto_calc(true)
+            .with_calc_replaces(true)
+            .with_index_lang(IndexLang::Known(Lang::Unicode))
+            .with_value_index(true)
+            .with_unique(true),
+        2 => value(AutoValue::CreationTimestamp).with_four_digit_year(true),
+        3 => value(AutoValue::CreationAccount),
+        4 => value(AutoValue::ModificationTimestamp).with_four_digit_year(true),
+        5 => value(AutoValue::ModificationAccount),
+        _ => Options::PLAIN,
+    }
+}
+
 /// Writes the 5 default fields into the empty catalog of `table` (called
-/// by [`tables::create_table`]). Definition bytes 2–23 are zero: their
-/// auto-enter and indexing options are SCH-03 (chosen).
+/// by [`tables::create_table`]), with [`default_options`], `0C` = `1` and
+/// the `0E/FFF0` lists. 🔸 The primary key's formula `05` (CAL-42) is not
+/// written.
 pub(crate) fn write_defaults(
     m: &mut Items,
     table: &Key,
     who: Author<'_>,
 ) -> Result<(), TableError> {
     for (id, name, ty, comment, da) in DEFAULT_FIELDS {
-        let def = Definition::new(Kind::Standard, ty, 1, [0; 22]);
+        let def = Definition::new(Kind::Standard, ty, 1, default_options(id).bytes());
         let got = add_field(
             m,
             table,
@@ -516,6 +643,7 @@ pub(crate) fn write_defaults(
             def,
             Some(comment),
             Some(da),
+            &SideKeys::default(),
             &BTreeMap::new(),
             who,
         )?;
@@ -524,7 +652,115 @@ pub(crate) fn write_defaults(
     Ok(())
 }
 
-fn table_key(m: &Items, table: u32) -> Result<Key, FieldError> {
+/// Writes keys `0C`, `0D`, `21`, `22` of entry `e` from `side` (absent →
+/// removed); `0C` = `1` when a standard field has an auto-enter option and
+/// `side` gives none (§2.2). `26` is not touched.
+fn write_side(
+    m: &mut Items,
+    e: &[Key],
+    def: Definition,
+    side: &SideKeys,
+) -> Result<(), EncodeError> {
+    let auto = def.kind() == Some(Kind::Standard) && def.options().has_auto_enter();
+    let serial = side
+        .next_serial
+        .clone()
+        .or_else(|| auto.then(|| "1".to_string()));
+    for (k, v) in [
+        (NEXT_SERIAL, serial.as_deref()),
+        (AUTO_DATA, side.data.as_deref()),
+        (RANGE_LOW, side.range_low.as_deref()),
+        (RANGE_HIGH, side.range_high.as_deref()),
+    ] {
+        set_text(m, &join(e, &[&[k]]), v.unwrap_or(""))?;
+    }
+    Ok(())
+}
+
+/// Keeps `t/03/01/0E/FFF0/<id>` in step with `def` (SCH-03 §2.3): a
+/// standard field gets `FF00` = `01` ([`Options::at_create`]) and `FF02` =
+/// `01` ([`Options::at_commit`]), each absent otherwise; a calculation
+/// `FF00` = `FF01` = `00`; a summary neither. Other keys under the node
+/// (🔸 `07`, a standard field's `FF01`) are kept. The node and its parents
+/// get their markers; an empty node loses its marker (chosen: `0E` and
+/// `FFF0` stay).
+pub(crate) fn sync_lists(
+    m: &mut Items,
+    table: &Key,
+    id: u32,
+    def: Definition,
+) -> Result<(), TableError> {
+    let node = lists_node(table, id).ok_or(TableError::NoId)?;
+    let o = def.options();
+    let std = def.kind() == Some(Kind::Standard);
+    let calc = def.kind() == Some(Kind::Calculation);
+    for (k, v) in [
+        (
+            AT_CREATE,
+            if calc {
+                Some(0)
+            } else {
+                (std && o.at_create()).then_some(1)
+            },
+        ),
+        (FF01, calc.then_some(0)),
+        (AT_COMMIT, (std && o.at_commit()).then_some(1)),
+    ] {
+        let key = ItemKey::value(join(&node, &[&k]));
+        match v {
+            Some(v) => {
+                m.insert(key, vec![v]);
+            }
+            None if k == FF01 && std => {}
+            None => {
+                m.remove(&key);
+            }
+        }
+    }
+    if m.keys()
+        .any(|k| k.full.len() > node.len() && k.full.starts_with(&node))
+    {
+        for n in node.len() - 3..node.len() {
+            marker(m, &node[..=n]);
+        }
+    } else {
+        m.remove(&ItemKey::marker(node));
+    }
+    Ok(())
+}
+
+/// Sets the options of field `id` (SCH-03 §2.6 writer): definition bytes
+/// 2–23 (kind, type and repetitions kept), the side keys as [`create_field`]
+/// writes them, and the `0E/FFF0` lists; the entry's metadata is touched
+/// (chosen, as a rename). `26`, the formula and every other key are kept.
+pub fn set_options(
+    file: &mut Vec<u8>,
+    table: u32,
+    id: u32,
+    options: Options,
+    side: &SideKeys,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), FieldError> {
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let t = table_key(&m, table)?;
+    let fc = read_fc(&m, &t);
+    let (_, def) = field(&fc, id)?;
+    let new = def.with_options(options);
+    let e = join(
+        &base(&t),
+        &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
+    );
+    m.insert(ItemKey::value(join(&e, &[&[DEFINITION]])), new.0.to_vec());
+    write_side(&mut m, &e, new, side)?;
+    sync_lists(&mut m, &t, id, new)?;
+    touch(&mut m, &e, who)?;
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
+pub(crate) fn table_key(m: &Items, table: u32) -> Result<Key, FieldError> {
     let c = read_cat(m, &[vec![TABLES[0]], vec![TABLES[1]]]);
     match (c.entries.contains_key(&table), key_number(table)) {
         (true, Some(k)) => Ok(k),
@@ -551,7 +787,12 @@ pub fn create_field(
     let mut m = before.clone();
     let t = table_key(&m, table)?;
     let name = check_field_name(&read_fc(&m, &t), name, 0)?;
-    let def = Definition::new(spec.kind, spec.data_type, spec.repetitions, spec.options);
+    let def = Definition::new(
+        spec.kind,
+        spec.data_type,
+        spec.repetitions,
+        spec.options.bytes(),
+    );
     let id = add_field(
         &mut m,
         &t,
@@ -560,11 +801,26 @@ pub fn create_field(
         def,
         spec.comment.as_deref(),
         None,
+        &spec.side,
         &spec.formula,
         who,
     )?;
     commit(file, &before, &m, layout)?;
     Ok((id, name))
+}
+
+/// Writes `0C` (the next serial value) of field `id`.
+pub(crate) fn set_next_serial(
+    m: &mut Items,
+    table: &Key,
+    id: u32,
+    next: &str,
+) -> Result<(), EncodeError> {
+    let e = join(
+        &base(table),
+        &[&[ENTRIES], &key_number(id).ok_or(EncodeError::KeyOverflow)?],
+    );
+    set_text(m, &join(&e, &[&[NEXT_SERIAL]]), next)
 }
 
 fn field(fc: &FieldCatalog, id: u32) -> Result<(&Field, Definition), FieldError> {
@@ -715,6 +971,9 @@ pub fn delete_field(
         }
     }
     remove_under(&mut m, &join(&b, &[&[ENTRIES], &key]));
+    if let Some(n) = lists_node(&t, id) {
+        remove_under(&mut m, &n);
+    }
     m.insert(
         ItemKey::value(join(&h, &[&[COUNT]])),
         fc.count.saturating_sub(1).to_be_bytes().to_vec(),
