@@ -30,6 +30,13 @@ pub enum Expr {
     /// A function, by its canonical (English) name.
     Call(&'static str, Vec<Expr>),
     Let(Vec<(Target, Expr)>, Box<Expr>),
+    /// `While(initial; condition; logic; result)`.
+    While {
+        init: Vec<(Target, Expr)>,
+        cond: Box<Expr>,
+        logic: Vec<(Target, Expr)>,
+        result: Box<Expr>,
+    },
     /// `Get(parameter)`, by its canonical name.
     Get(&'static str),
 }
@@ -70,16 +77,34 @@ const MANY: usize = usize::MAX;
 /// functions of [`CAL15`] take their arity from `cal15::arity`.
 const FUNCS: &[(&str, usize, usize)] = &[
     ("Abs", 1, 1),
+    ("Acos", 1, 1),
+    ("Asin", 1, 1),
+    ("Atan", 1, 1),
     ("Case", 2, MANY),
     ("Choose", 2, MANY),
     ("Code", 1, 1),
+    ("Div", 2, 2),
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
+    ("Exp", 1, 1),
+    ("Factorial", 1, 1),
     ("GetAsNumber", 1, 1),
     ("GetAsText", 1, 1),
     ("If", 2, 3),
+    ("IsEmpty", 1, 1),
+    ("IsValid", 1, 1),
+    ("Left", 2, 2),
     ("Length", 1, 1),
+    ("List", 1, MANY),
+    ("Ln", 1, 1),
+    ("Log", 1, 1),
+    ("Max", 1, MANY),
     ("Middle", 3, 3),
+    ("Min", 1, MANY),
+    ("Mod", 2, 2),
+    ("Round", 2, 2),
+    ("Sqrt", 1, 1),
+    ("Sum", 1, MANY),
     ("Upper", 1, 1),
 ];
 
@@ -109,7 +134,7 @@ const CAL15: &[&str] = &[
 const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 
 /// `Get` parameters (§2.1): only those the vectors use.
-const GET_PARAMS: &[&str] = &["FoundCount"];
+const GET_PARAMS: &[&str] = &["FoundCount", "LastError"];
 
 /// The canonical name and parameter range of a function, case-insensitive.
 fn function(name: &str) -> Option<(&'static str, usize, usize)> {
@@ -308,7 +333,7 @@ impl Parser<'_> {
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
             return match function(&lw) {
                 Some(_) => Ok(()),
-                None if lw == "let" || lw == "get" => Ok(()),
+                None if matches!(lw.as_str(), "let" | "get" | "while") => Ok(()),
                 None => self.err(1208, i),
             };
         }
@@ -338,6 +363,10 @@ impl Parser<'_> {
             "get" => {
                 self.bump();
                 self.get()
+            }
+            "while" => {
+                self.bump();
+                self.while_()
             }
             _ => {
                 let Some((f, min, max)) = function(&lw) else {
@@ -411,6 +440,59 @@ impl Parser<'_> {
 
     fn let_(&mut self) -> P<Expr> {
         let mark = self.scope.len();
+        let defs = self.definitions()?;
+        self.param_sep()?;
+        let body = self.expr(0)?;
+        let i = self.pos;
+        if self.is_sep() {
+            return self.err(1202, i);
+        }
+        self.close(&Tok::RParen)?;
+        self.scope.truncate(mark);
+        Ok(Expr::Let(defs, Box::new(body)))
+    }
+
+    /// `While(` after the name: initial and logic definitions are parsed as
+    /// `Let`'s, their names in scope up to the closing `)`.
+    fn while_(&mut self) -> P<Expr> {
+        let mark = self.scope.len();
+        let init = self.definitions()?;
+        self.param_sep()?;
+        let cond = Box::new(self.expr(0)?);
+        self.param_sep()?;
+        let logic = self.definitions()?;
+        self.param_sep()?;
+        let result = Box::new(self.expr(0)?);
+        let i = self.pos;
+        if self.is_sep() {
+            return self.err(1202, i);
+        }
+        self.close(&Tok::RParen)?;
+        self.scope.truncate(mark);
+        Ok(Expr::While {
+            init,
+            cond,
+            logic,
+            result,
+        })
+    }
+
+    /// The separator between two required parameters.
+    fn param_sep(&mut self) -> P<()> {
+        let i = self.pos;
+        match self.peek() {
+            _ if self.is_sep() => {
+                self.bump();
+                Ok(())
+            }
+            Tok::RParen => self.err(1201, i),
+            Tok::Eof => self.err(1207, i),
+            _ => self.operator_expected(),
+        }
+    }
+
+    /// One definition, or a `[…]` list of them.
+    fn definitions(&mut self) -> P<Vec<(Target, Expr)>> {
         let mut defs = Vec::new();
         if self.peek() == &Tok::LBracket {
             self.bump();
@@ -436,23 +518,7 @@ impl Parser<'_> {
         } else {
             defs.push(self.definition()?);
         }
-        let i = self.pos;
-        match self.peek() {
-            _ if self.is_sep() => {
-                self.bump();
-            }
-            Tok::RParen => return self.err(1201, i),
-            Tok::Eof => return self.err(1207, i),
-            _ => return self.operator_expected(),
-        }
-        let body = self.expr(0)?;
-        let i = self.pos;
-        if self.is_sep() {
-            return self.err(1202, i);
-        }
-        self.close(&Tok::RParen)?;
-        self.scope.truncate(mark);
-        Ok(Expr::Let(defs, Box::new(body)))
+        Ok(defs)
     }
 
     /// `name = expression`; the name may be a keyword, contain spaces or
