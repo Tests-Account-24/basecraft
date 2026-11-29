@@ -1878,3 +1878,49 @@ fn encrypted_copy_carries_external_storage() {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
+
+/// Steps `h` as a web page `size` points wide and high before zoom: the
+/// browser gives egui the canvas size divided by the zoom.
+fn web_steps(h: &mut Harness<'_, App>, size: egui::Vec2, n: usize) {
+    for _ in 0..n {
+        let z = h.ctx.zoom_factor();
+        h.set_size(size / z);
+        h.step();
+    }
+}
+
+/// A phone-sized web page: phone mode, one ☰ (Menu) button for the 11
+/// menus, the layout zoomed to the screen width, no Layout mode.
+#[test]
+fn phone_mode_at_narrow_width() {
+    let phone = egui::vec2(390.0, 800.0);
+    let mut h = harness_for(shop_app());
+    web_steps(&mut h, phone, 4);
+    assert!(h.state().phone);
+    assert!(h.state().fit_width);
+    assert!(h.query_by_label(tr("File")).is_none());
+    h.get_by_label("Menu").click();
+    web_steps(&mut h, phone, 2);
+    h.get_by_label(tr("File")).hover();
+    web_steps(&mut h, phone, 2);
+    shot(&mut h, "phone_menu");
+    // Fit Width: the layout's width fills the screen but the margins.
+    let w = h.state().doc.as_ref().unwrap().layouts[h.state().layout].width;
+    let z = h.state().win.zoom;
+    assert_eq!(z, ((366.0 / w as f32 * 100.0) as u32).clamp(25, 400));
+    h.state_mut().enter_layout();
+    assert!(h.state().designer.is_none());
+    // Wide again: the menu bar is back.
+    h.key_press(egui::Key::Escape);
+    web_steps(&mut h, egui::vec2(1060.0, 900.0), 3);
+    assert!(!h.state().phone);
+    assert!(h.query_by_label("Menu").is_none());
+    assert!(h.query_by_label(tr("File")).is_some());
+    // No file open: the Launch Center in one column.
+    let mut h = harness_for(App::default());
+    web_steps(&mut h, phone, 3);
+    h.state_mut().launch.tab = Some(launch::Tab::Create);
+    web_steps(&mut h, phone, 2);
+    shot(&mut h, "phone_launch");
+    assert!(h.state().phone);
+}

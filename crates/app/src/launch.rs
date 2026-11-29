@@ -185,17 +185,31 @@ impl App {
         });
         let painter = ui.painter_at(full);
         painter.rect_filled(full, 0.0, Color32::WHITE);
-        let side = Rect::from_min_size(full.min, vec2(SIDE_W, full.height()));
+        // Phone mode: one column, the tabs in a row above the body.
+        let phone = self.phone;
+        let side = if phone {
+            Rect::from_min_size(full.min, vec2(full.width(), TAB_H))
+        } else {
+            Rect::from_min_size(full.min, vec2(SIDE_W, full.height()))
+        };
         painter.rect_filled(side, 0.0, SIDE_BG);
-        painter.vline(side.right(), side.y_range(), Stroke::new(1.0, LINE));
+        if phone {
+            painter.hline(side.x_range(), side.bottom(), Stroke::new(1.0, LINE));
+        } else {
+            painter.vline(side.right(), side.y_range(), Stroke::new(1.0, LINE));
+        }
         let tabs = [
             (Tab::Favorites, "Favorites"),
             (Tab::Recent, "Recent"),
             (Tab::Create, "Create"),
         ];
         for (i, (tb, label)) in tabs.into_iter().enumerate() {
-            let r =
-                Rect::from_min_size(side.min + vec2(0.0, i as f32 * TAB_H), vec2(SIDE_W, TAB_H));
+            let r = if phone {
+                let w = side.width() / 3.0;
+                Rect::from_min_size(side.min + vec2(i as f32 * w, 0.0), vec2(w, TAB_H))
+            } else {
+                Rect::from_min_size(side.min + vec2(0.0, i as f32 * TAB_H), vec2(SIDE_W, TAB_H))
+            };
             let resp = ui.interact(r, egui::Id::NULL.with(("launch_tab", i)), Sense::click());
             let sel = tab == tb;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, t(label)));
@@ -210,7 +224,9 @@ impl App {
                 SIDE_BG
             };
             painter.rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, fill);
-            painter.hline(side.x_range(), r.bottom(), Stroke::new(1.0, LINE));
+            if !phone {
+                painter.hline(side.x_range(), r.bottom(), Stroke::new(1.0, LINE));
+            }
             let c = pos2(r.center().x, r.top() + 31.0);
             match tb {
                 Tab::Favorites => star_icon(&painter, c),
@@ -225,7 +241,11 @@ impl App {
                 INK,
             );
         }
-        let body = Rect::from_min_max(pos2(side.right() + 1.0, full.top()), full.max);
+        let body = if phone {
+            Rect::from_min_max(pos2(full.left(), side.bottom() + 1.0), full.max)
+        } else {
+            Rect::from_min_max(pos2(side.right() + 1.0, full.top()), full.max)
+        };
         let mut act = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match tab {
             Tab::Recent => self.recent_tab(ui, &p.recent, &mut act),
@@ -304,10 +324,15 @@ impl App {
     /// Recent: one row per recent file, name and location; a double click opens.
     fn recent_tab(&mut self, ui: &mut egui::Ui, recent: &[String], act: &mut Option<Act>) {
         let r = ui.max_rect();
-        let name_w = 300.0;
+        let name_w = if self.phone { r.width() } else { 300.0 };
         let head = Rect::from_min_size(r.min, vec2(r.width(), 20.0));
         let painter = ui.painter();
-        for (x, s) in [(0.0, t("Name")), (name_w, t("Location"))] {
+        let cols: &[_] = if self.phone {
+            &[(0.0, t("Name"))]
+        } else {
+            &[(0.0, t("Name")), (name_w, t("Location"))]
+        };
+        for &(x, s) in cols {
             painter.text(
                 pos2(head.left() + x + 4.0, head.center().y),
                 Align2::LEFT_CENTER,
@@ -357,7 +382,9 @@ impl App {
                         painter.galley(pos2(row.left() + x, y), g, color);
                     };
                     text(&name, 66.0, name_w - 70.0, LINK);
-                    text(path, name_w + 6.0, row.width() - name_w - 12.0, LINK);
+                    if !self.phone {
+                        text(path, name_w + 6.0, row.width() - name_w - 12.0, LINK);
+                    }
                 }
             });
         });
@@ -366,7 +393,11 @@ impl App {
     /// Create: Blank and Convert, with the chosen one described on the right.
     fn create_tab(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         let r = ui.max_rect();
-        let right = Rect::from_min_max(pos2(r.right() - RIGHT_W, r.top()), r.max);
+        let right = if self.phone {
+            Rect::from_min_max(pos2(r.left(), r.top() + 182.0), r.max)
+        } else {
+            Rect::from_min_max(pos2(r.right() - RIGHT_W, r.top()), r.max)
+        };
         let painter = ui.painter().clone();
         let tiles = [(false, "Blank"), (true, "Convert")];
         for (i, (convert, label)) in tiles.into_iter().enumerate() {
@@ -417,8 +448,10 @@ impl App {
         // The details panel.
         painter.rect_filled(right, 0.0, Color32::from_rgb(230, 230, 230));
         painter.vline(right.left(), right.y_range(), Stroke::new(1.0, LINE));
-        let preview =
-            Rect::from_min_size(right.min + vec2(10.0, 16.0), vec2(RIGHT_W - 20.0, 200.0));
+        let preview = Rect::from_min_size(
+            right.min + vec2(10.0, 16.0),
+            vec2(right.width() - 20.0, 200.0),
+        );
         painter.rect_filled(preview, 0.0, Color32::from_rgb(224, 224, 224));
         painter.rect_stroke(
             preview,
