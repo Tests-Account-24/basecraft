@@ -1,4 +1,4 @@
-//! SCH-04 v1.0 vectors (§2.1–§2.6, §3 T01–T14, R01–R12), the graph
+//! SCH-04 v1.1 vectors (§2.1–§2.6, §3 T01–T14, R01–R12, §3.1 V01–V09), the graph
 //! property test and the resolution property test. Synthetic buffers only.
 //! Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
@@ -12,16 +12,17 @@ use common::{Rng, Tally};
 use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
 use fmstore::occurrences::{
-    GRAPH_ADDED, GraphError, OccDef, SourcePath, add_source, create_occurrence, delete_occurrence,
-    lp, read_occurrences, read_sources, rename_occurrence,
+    CYCLE_MESSAGE, GRAPH_ADDED, GraphError, OccDef, SourcePath, add_source, create_occurrence,
+    delete_occurrence, lp, read_occurrences, read_sources, rename_occurrence,
 };
 use fmstore::pages::check_links;
 use fmstore::record::Record;
 use fmstore::records::{FieldInfo, create_record, record_ids};
 use fmstore::relations::{
     CREATE_1, CREATE_2, Criterion, DELETE_1, DELETE_2, Op, RelDef, SORT_1, SORT_2, SortEntry,
-    TableData, cascade, create_relationship, delete_record_cascade, delete_relationship,
-    read_relationships, related, resolve, table_data, update_relationship,
+    TableData, VALUE_LIST, cascade, create_relationship, delete_record_cascade,
+    delete_relationship, link_via_new_occurrence, proposed_occurrence_name, read_relationships,
+    related, resolve, table_data, update_relationship,
 };
 use fmstore::stream::FullKey;
 use fmstore::tables::{Author, OCCURRENCES, create_table, id_value, key_number, read_catalog};
@@ -481,11 +482,11 @@ fn sch04_vectors() {
 
     // R01–R10, on the §3 data.
     let src = TableData {
-        numbers: [6, 7].into(),
+        types: typed(&[(6, DataType::Number), (7, DataType::Number)]),
         records: (1..=3).map(|i| (i, rec(&[(6, "100")]))).collect(),
     };
     let dst = TableData {
-        numbers: [6, 7].into(),
+        types: typed(&[(6, DataType::Number), (7, DataType::Number)]),
         records: vec![
             (1, rec(&[(6, "7"), (7, "20")])),
             (2, rec(&[(6, "7"), (7, "5")])),
@@ -620,7 +621,7 @@ fn sch04_vectors() {
             id,
             ok(record_ids(&f, 130)) == want
                 && ok(record_ids(&f, 129)) == [2, 3]
-                && td.numbers == BTreeSet::from([6, 7])
+                && [6, 7].map(|f| td.types.get(&f)) == [Some(&DataType::Number); 2]
                 && done.len() == 1 + 3 - want.len()
                 && clean(&f).is_ok(),
             || format!("{:?} {done:?}", ok(record_ids(&f, 130))),
@@ -655,6 +656,237 @@ fn sch04_vectors() {
     );
 
     t.report("SCH-04 v1.0");
+}
+
+fn typed(fs: &[(u16, DataType)]) -> BTreeMap<u16, DataType> {
+    fs.iter().copied().collect()
+}
+
+/// SCH-04 v1.1 §3.1 V01–V09, on the `s41` data. Fields of `cal03_test`:
+/// a 6, d1 8, m1 9, at 10, id1 11; of `rel`: k 6, d2 8, kt 9, m2 10,
+/// cmap 11, ve 12, id2 13.
+#[test]
+fn sch04_v11_vectors() {
+    use DataType::{Date, Number, Text};
+    let mut t = Tally::default();
+    let lay = Layout::default();
+    let a = TableData {
+        types: typed(&[(6, Number), (8, Date), (9, Text), (10, Text), (11, Number)]),
+        records: (1..=3)
+            .map(|i| {
+                let id = i.to_string();
+                let r = rec(&[
+                    (6, "100"),
+                    (8, "15/01/2020"),
+                    (9, "7\rx"),
+                    (10, "100"),
+                    (11, &id),
+                ]);
+                (i, r)
+            })
+            .collect(),
+    };
+    let b = TableData {
+        types: typed(&[
+            (6, Number),
+            (8, Date),
+            (9, Text),
+            (10, Text),
+            (11, Number),
+            (12, Number),
+            (13, Number),
+        ]),
+        records: [
+            ("7", "01/02/2020", "7", "100\rx", "3", "1"),
+            ("7", "20/01/2020", "7", "y\r100", "1", ""),
+            ("100", "10/01/2020", "100", "z", "2", "3"),
+        ]
+        .into_iter()
+        .zip(1u32..)
+        .map(|((k, d2, kt, m2, cmap, ve), i)| {
+            let id = i.to_string();
+            let r = rec(&[
+                (6, k),
+                (8, d2),
+                (9, kt),
+                (10, m2),
+                (11, cmap),
+                (12, ve),
+                (13, &id),
+            ]);
+            (i, r)
+        })
+        .collect(),
+    };
+    let data = BTreeMap::from([(D1, &a), (D2, &b), (D3, &a)]);
+    let s = &a.records[0].1;
+    let from_a = |def: &RelDef| related(def, D1, s, &data, &L);
+    let one = |op, f1, f2| RelDef::new(D1, D2, vec![crit(op, f1, f2)]);
+
+    t.check(
+        "V01 dates compare as dates",
+        from_a(&one(Op::Lt, 8, 8)) == Some(vec![1, 2]),
+        || format!("{:?}", from_a(&one(Op::Lt, 8, 8))),
+    );
+    let gt = one(Op::Gt, 6, 6);
+    let v03: Vec<_> = b
+        .records
+        .iter()
+        .map(|r| related(&gt, D2, &r.1, &data, &L))
+        .collect();
+    t.check(
+        "V03 from the other side",
+        v03 == [Some(vec![1, 2, 3]), Some(vec![1, 2, 3]), Some(vec![])],
+        || format!("{v03:?}"),
+    );
+    t.check(
+        "V04 multi-line left",
+        from_a(&one(Op::Eq, 9, 9)) == Some(vec![1, 2]),
+        || format!("{:?}", from_a(&one(Op::Eq, 9, 9))),
+    );
+    t.check(
+        "V05 multi-line right",
+        from_a(&one(Op::Eq, 10, 10)) == Some(vec![1, 2]),
+        || format!("{:?}", from_a(&one(Op::Eq, 10, 10))),
+    );
+    let v06 = RelDef {
+        sort2: vec![SortEntry::new(D2, 12, false)],
+        flags: SORT_2,
+        ..one(Op::All, 6, 6)
+    };
+    let desc = RelDef {
+        sort2: vec![SortEntry::new(D2, 12, true)],
+        ..v06.clone()
+    };
+    let by_list = RelDef {
+        sort2: vec![SortEntry {
+            direction: VALUE_LIST,
+            ..SortEntry::new(D2, 12, false)
+        }],
+        ..v06.clone()
+    };
+    t.check(
+        "V06 empty sorts first",
+        from_a(&v06) == Some(vec![2, 1, 3])
+            && from_a(&desc) == Some(vec![3, 1, 2])
+            && from_a(&by_list) == Some(vec![2, 1, 3]),
+        || format!("{:?} {:?}", from_a(&v06), from_a(&desc)),
+    );
+    let ab = one(Op::Ne, 6, 6);
+    let bc = RelDef::new(D2, D3, vec![crit(Op::Eq, 11, 11)]);
+    let v07 = resolve(&[&ab, &bc], D1, s, &data, &L);
+    t.check(
+        "V07 A → B → C",
+        from_a(&ab) == Some(vec![1, 2])
+            && v07 == Some(vec![1, 3])
+            && v07.as_ref().and_then(|v| v.first()) == Some(&1),
+        || format!("{v07:?}"),
+    );
+    // Through every B record, each C once, in C's sort.
+    let all_bc = RelDef {
+        sort2: vec![SortEntry::new(D3, 11, true)],
+        flags: SORT_2,
+        ..RelDef::new(D2, D3, vec![crit(Op::All, 11, 11)])
+    };
+    t.check(
+        "V07 union once, sorted (🔸)",
+        resolve(&[&one(Op::All, 6, 6), &all_bc], D1, s, &data, &L) == Some(vec![3, 2, 1]),
+        String::new,
+    );
+
+    // V08 on a file: cal03_test → rel → Cc, then cal03_test = Cc.
+    let mut f = base();
+    let cc = ok(create_occurrence(
+        &mut f,
+        "Cc",
+        &OccDef::new(0, 129),
+        WHO,
+        lay,
+    ));
+    ok(create_relationship(
+        &mut f,
+        &RelDef::new(D2, cc, vec![crit(Op::Eq, 6, 6)]),
+        WHO,
+        lay,
+    ));
+    let cyc = RelDef::new(D1, cc, vec![crit(Op::Eq, 6, 6)]);
+    let before = f.clone();
+    let err = create_relationship(&mut f, &cyc, WHO, lay);
+    let linked = link_via_new_occurrence(&mut f, &cyc, WHO, lay);
+    let occs = ok(read_occurrences(&f));
+    t.check(
+        "V08 cycle refused",
+        err == Err(GraphError::Cycle(D1, cc))
+            && err.as_ref().err().map(ToString::to_string).as_deref() == Some(CYCLE_MESSAGE)
+            && CYCLE_MESSAGE.starts_with("Il ne peut y avoir plus d'un chemin")
+            && ok(proposed_occurrence_name(&before, cc)) == "Cc 2"
+            && linked.as_ref().is_ok_and(|&(o, _)| {
+                occs[&o].name == "Cc 2" && occs[&o].def.map(|d| d.table) == Some(129)
+            })
+            && clean(&f).is_ok(),
+        || format!("{err:?} {linked:?}"),
+    );
+
+    // V09: cascades chain, cal03_test → rel (a = k) → Cy (cmap = id1).
+    let mut f = base();
+    let id1 = num_field(&mut f, 129, "id1", lay);
+    let cmap = num_field(&mut f, 130, "cmap", lay);
+    let cy = ok(create_occurrence(
+        &mut f,
+        "Cy",
+        &OccDef::new(0, 129),
+        WHO,
+        lay,
+    ));
+    ok(update_relationship(
+        &mut f,
+        1,
+        &RelDef {
+            flags: DELETE_2,
+            ..eq_ak()
+        },
+        WHO,
+        lay,
+    ));
+    ok(create_relationship(
+        &mut f,
+        &RelDef {
+            flags: DELETE_2,
+            ..RelDef::new(D2, cy, vec![crit(Op::Eq, cmap, id1)])
+        },
+        WHO,
+        lay,
+    ));
+    let (id1, cmap) = (id1 as u16, cmap as u16);
+    for i in ["1", "2", "3"] {
+        ok(create_record(
+            &mut f,
+            129,
+            &rec(&[(6, "100"), (id1, i)]),
+            &FieldInfo::default(),
+            lay,
+        ));
+    }
+    for (k, c) in [("7", "3"), ("7", "1"), ("100", "2")] {
+        ok(create_record(
+            &mut f,
+            130,
+            &rec(&[(6, k), (cmap, c)]),
+            &FieldInfo::default(),
+            lay,
+        ));
+    }
+    let done = ok(delete_record_cascade(&mut f, D1, 1, &L, lay));
+    t.check(
+        "V09 cascades chain",
+        ok(record_ids(&f, 129)) == [3]
+            && ok(record_ids(&f, 130)) == [1, 2]
+            && done == [(129, 1), (130, 3), (129, 2)]
+            && clean(&f).is_ok(),
+        || format!("{done:?}"),
+    );
+
+    t.report("SCH-04 v1.1");
 }
 
 /// Reference graph state.
@@ -952,18 +1184,31 @@ fn graph_property() {
     assert!(fmstore::pages::page_count(&f) > 4, "pages not split");
 }
 
-/// Reference resolution: integers or empty, compared as numbers or as
-/// ASCII text, filtered then insertion-sorted (stable by construction).
+/// Reference resolution (SCH-04 v1.1): integers, `DD/MM/2020` dates or
+/// digit texts, possibly several lines (field 9 only); two fields compare
+/// as their common type, else as ASCII text; a criterion holds when any
+/// line pair satisfies it; filtered then insertion-sorted (stable by
+/// construction), empty values first ascending.
 fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<u32> {
-    let get = |r: &Record, f: u32| r.fields.get(&(f as u16)).and_then(|x| x.get(&1)).cloned();
-    let cmp = |a: &str, b: &str, num: bool| {
-        if num {
-            a.parse::<i64>()
-                .unwrap_or(0)
-                .cmp(&b.parse::<i64>().unwrap_or(0))
-        } else {
-            a.cmp(b)
-        }
+    let get = |r: &Record, f: u32| {
+        r.fields
+            .get(&(f as u16))
+            .and_then(|x| x.get(&1))
+            .filter(|v| !v.is_empty())
+            .cloned()
+    };
+    let ty = |t: &TableData, f: u32| t.types.get(&(f as u16)).copied();
+    let date = |v: &str| {
+        let p: Vec<i64> = v.split('/').map(|x| x.parse().unwrap_or(0)).collect();
+        (p[2], p[1], p[0])
+    };
+    let cmp = |a: &str, b: &str, t: Option<DataType>| match t {
+        Some(DataType::Number) => a
+            .parse::<i64>()
+            .unwrap_or(0)
+            .cmp(&b.parse::<i64>().unwrap_or(0)),
+        Some(DataType::Date) => date(a).cmp(&date(b)),
+        _ => a.cmp(b),
     };
     let mut out: Vec<&(u32, Record)> = Vec::new();
     for d in &dst.records {
@@ -972,12 +1217,15 @@ fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<
             if c.op == Op::All {
                 continue;
             }
-            let num = src.numbers.contains(&(c.field1 as u16))
-                && dst.numbers.contains(&(c.field2 as u16));
-            all &= match (get(s, c.field1), get(&d.1, c.field2)) {
-                (Some(a), Some(b)) => {
-                    let o = cmp(&a, &b, num);
-                    match c.op {
+            let (t1, t2) = (ty(src, c.field1), ty(dst, c.field2));
+            let t = if t1 == t2 { t1 } else { None };
+            let (a, b) = (get(s, c.field1), get(&d.1, c.field2));
+            let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+            let mut any = false;
+            for x in a.split('\r').filter(|x| !x.is_empty()) {
+                for y in b.split('\r').filter(|y| !y.is_empty()) {
+                    let o = cmp(x, y, t);
+                    any |= match c.op {
                         Op::Eq => o.is_eq(),
                         Op::Ne => o.is_ne(),
                         Op::Lt => o.is_lt(),
@@ -985,10 +1233,10 @@ fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<
                         Op::Gt => o.is_gt(),
                         Op::Ge => o.is_ge(),
                         _ => false,
-                    }
+                    };
                 }
-                _ => false,
-            };
+            }
+            all &= any;
         }
         if !all {
             continue;
@@ -999,12 +1247,12 @@ fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<
         }
         let before = |x: &Record, y: &Record| {
             for e in &def.sort2 {
-                let num = dst.numbers.contains(&(e.field as u16));
+                let t = ty(dst, e.field);
                 let o = match (get(x, e.field), get(y, e.field)) {
                     (None, None) => std::cmp::Ordering::Equal,
                     (None, _) => std::cmp::Ordering::Less,
                     (_, None) => std::cmp::Ordering::Greater,
-                    (Some(a), Some(b)) => cmp(&a, &b, num),
+                    (Some(a), Some(b)) => cmp(&a, &b, t),
                 };
                 let o = if e.direction == 1 { o.reverse() } else { o };
                 if o.is_ne() {
@@ -1026,23 +1274,41 @@ fn reference(def: &RelDef, src: &TableData, s: &Record, dst: &TableData) -> Vec<
 fn resolution_property() {
     let mut rng = Rng(0x5C04_00F1);
     let mut cases = 0;
+    const TYPES: [DataType; 3] = [DataType::Number, DataType::Text, DataType::Date];
     for _ in 0..400 {
-        let table = |rng: &mut Rng, n: usize| TableData {
-            numbers: (6..9).filter(|_| rng.below(3) > 0).collect(),
-            records: (1..=n as u32)
+        let table = |rng: &mut Rng, n: usize| {
+            let mut types = BTreeMap::new();
+            for f in 6..10u16 {
+                if rng.below(4) > 0 {
+                    types.insert(f, TYPES[rng.below(3)]);
+                }
+            }
+            let one = |rng: &mut Rng, t: Option<&DataType>| match t {
+                Some(DataType::Date) => {
+                    format!("{:02}/{:02}/2020", 1 + rng.below(28), 1 + rng.below(12))
+                }
+                _ => rng.below(25).to_string(),
+            };
+            let records = (1..=n as u32)
                 .map(|i| {
                     let mut r = Record::default();
-                    for f in 6..9u16 {
+                    for f in 6..10u16 {
                         if rng.below(5) > 0 {
-                            r.fields
-                                .entry(f)
-                                .or_default()
-                                .insert(1, (rng.below(25)).to_string());
+                            let t = types.get(&f);
+                            let mut v = one(rng, t);
+                            // Multi-line keys in field 9 (not a sort field).
+                            if f == 9 {
+                                for _ in 0..rng.below(3) {
+                                    v = format!("{v}\r{}", one(rng, t));
+                                }
+                            }
+                            r.fields.entry(f).or_default().insert(1, v);
                         }
                     }
                     (i * 2, r)
                 })
-                .collect(),
+                .collect();
+            TableData { types, records }
         };
         let src = table(&mut rng, 1);
         let n = 1 + rng.below(12);
@@ -1051,8 +1317,8 @@ fn resolution_property() {
             .map(|_| {
                 crit(
                     Op::from_code(rng.below(7) as u8),
-                    6 + rng.below(3) as u32,
-                    6 + rng.below(3) as u32,
+                    6 + rng.below(4) as u32,
+                    6 + rng.below(4) as u32,
                 )
             })
             .collect();

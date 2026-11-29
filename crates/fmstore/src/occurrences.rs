@@ -160,6 +160,10 @@ pub struct Occurrence {
     pub meta: Meta,
 }
 
+/// The message of the « Ajouter un lien » dialog shown for a cycle
+/// (SCH-04 §2.4, V08).
+pub const CYCLE_MESSAGE: &str = "Il ne peut y avoir plus d'un chemin d'accès relationnel entre deux tables du graphique. Une autre occurrence de l'une des tables doit être ajoutée au graphique.";
+
 /// Why an occurrence or relationship operation failed. The file is then
 /// unchanged, except inside [`TableError::Update`] (🔸 STO-05).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,7 +197,7 @@ impl fmt::Display for GraphError {
             Self::NoSource(id) => write!(f, "no data source {id}"),
             Self::NoTable(id) => write!(f, "no table {id}"),
             Self::SameOccurrence => f.write_str("a relationship joins two occurrences"),
-            Self::Cycle(a, b) => write!(f, "occurrences {a} and {b} are already joined"),
+            Self::Cycle(..) => f.write_str(CYCLE_MESSAGE),
             Self::NoCriteria => f.write_str("a relationship needs a criterion"),
             Self::BadSort => f.write_str("a sort entry names the wrong occurrence"),
         }
