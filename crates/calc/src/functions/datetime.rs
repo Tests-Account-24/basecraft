@@ -1,115 +1,56 @@
-//! Date, time and timestamp functions, plus the built-in `Get()` clock flags.
+//! Date, time and timestamp functions (the `cal15` crate's), plus the
+//! built-in `Get()` clock flags.
 
-use super::{int, number};
-use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
-use crate::num::{self, Num};
-use crate::value::{self, Value, civil, day_number, day_of_week as dow, make_ts, valid_day};
+use crate::num;
+use crate::value::{self, Value, cal_ctx, day_number, from_cal, to_cal};
 
-fn bad_date(what: &str) -> EvalError {
-    EvalError::new(code::DATE_INVALID, format!("{what}: invalid date"))
+/// Calls cal15 function `name` in the calculation's file locale.
+fn cal(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
+    let loc = ev.ctx.locale();
+    let args: Vec<cal15::Value> = a.iter().map(to_cal).collect();
+    from_cal(cal15::call(name, &args, &cal_ctx(loc)), loc)
 }
 
-fn bad_time(what: &str) -> EvalError {
-    EvalError::new(code::TIME_INVALID, format!("{what}: invalid time"))
-}
-
-/// Date argument: empty (or a time, which has no date) stays empty (None),
-/// invalid is error 500.
-fn date_arg(v: &Value, what: &str) -> Result<Option<i64>, EvalError> {
-    if v.is_empty() || matches!(v.plain_ref(), Value::Time(_)) {
-        return Ok(None);
-    }
-    v.to_date()
-        .filter(|d| valid_day(*d))
-        .map(Some)
-        .ok_or_else(|| bad_date(what))
-}
-
-fn time_arg(v: &Value, what: &str) -> Result<Option<Num>, EvalError> {
-    if v.is_empty() {
-        return Ok(None);
-    }
-    v.to_time().map(Some).ok_or_else(|| bad_time(what))
-}
-
-pub(crate) fn on_date(a: &[Value], what: &str, f: impl FnOnce(i64) -> Value) -> R {
-    Ok(date_arg(&a[0], what)?.map(f).unwrap_or_else(Value::empty))
-}
-
-fn on_time(a: &[Value], what: &str, f: impl FnOnce(Num) -> Value) -> R {
-    Ok(time_arg(&a[0], what)?.map(f).unwrap_or_else(Value::empty))
-}
-
-pub fn date(_: &mut Evaluator, a: &[Value]) -> R {
-    if a[0].is_empty() || a[2].is_empty() {
-        return Err(bad_date("Date"));
-    }
-    let (y, m, d) = (int(a, 2)?, int(a, 0)?, int(a, 1)?);
-    if y.abs() > 100_000 || m.abs() > 1_000_000 || d.abs() > 100_000_000 {
-        return Err(bad_date("Date"));
-    }
-    let d = day_number(y, m, d);
-    if valid_day(d) {
-        Ok(Value::Date(d))
-    } else {
-        Err(bad_date("Date"))
-    }
-}
-
-pub fn time(_: &mut Evaluator, a: &[Value]) -> R {
-    let h = num::mul(&number(a, 0), &num::int(3600));
-    let m = num::mul(&number(a, 1), &num::int(60));
-    Ok(Value::Time(num::add(&num::add(&h, &m), &number(a, 2))))
-}
-
-pub fn timestamp(_: &mut Evaluator, a: &[Value]) -> R {
-    if a[1].is_empty() && a[0].is_empty() {
-        return Ok(Value::empty());
-    }
-    let d = date_arg(&a[0], "Timestamp")?.ok_or_else(|| bad_date("Timestamp"))?;
-    let Some(t) = time_arg(&a[1], "Timestamp")? else {
-        return Ok(Value::empty());
+macro_rules! cal15_functions {
+    ($($f:ident => $name:literal),* $(,)?) => {
+        $(pub fn $f(ev: &mut Evaluator, a: &[Value]) -> R {
+            cal(ev, $name, a)
+        })*
     };
-    let ts = make_ts(d, &t);
-    if !valid_day(value::ts_date(&ts)) {
-        return Err(bad_date("Timestamp"));
+}
+
+cal15_functions! {
+    date => "Date",
+    day => "Day",
+    day_name => "DayName",
+    day_of_week => "DayOfWeek",
+    day_of_year => "DayOfYear",
+    month => "Month",
+    month_name => "MonthName",
+    week_of_year => "WeekOfYear",
+    week_of_year_fiscal => "WeekOfYearFiscal",
+    year => "Year",
+    hour => "Hour",
+    minute => "Minute",
+    seconds => "Seconds",
+    time => "Time",
+    timestamp => "Timestamp",
+    get_as_date => "GetAsDate",
+    get_as_time => "GetAsTime",
+    get_as_timestamp => "GetAsTimestamp",
+}
+
+/// A function outside CAL-15 on the date of `a[0]`, coerced as CAL-15
+/// coerces (empty stays empty, invalid is error 500).
+pub(crate) fn on_date(ev: &mut Evaluator, a: &[Value], f: impl FnOnce(i64) -> Value) -> R {
+    let loc = ev.ctx.locale();
+    match cal15::as_date(&to_cal(&a[0]), &cal_ctx(loc)) {
+        Ok(d) => Ok(d.map(f).unwrap_or_else(Value::empty)),
+        Err(code) => from_cal(cal15::Value::Error(code), loc),
     }
-    Ok(Value::Timestamp(ts))
-}
-pub fn year(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "Year", |d| Value::int(civil(d).0))
 }
 
-pub fn month(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "Month", |d| Value::int(civil(d).1))
-}
-
-pub fn day(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "Day", |d| Value::int(civil(d).2))
-}
-
-pub fn day_of_week(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "DayOfWeek", |d| Value::int(dow(d)))
-}
-
-fn doy(d: i64) -> i64 {
-    d - day_number(civil(d).0, 1, 1) + 1
-}
-
-pub fn day_of_year(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "DayOfYear", |d| Value::int(doy(d)))
-}
-
-pub(super) const DAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
 const DAYS_J: [&str; 7] = [
     "日曜日",
     "月曜日",
@@ -119,149 +60,13 @@ const DAYS_J: [&str; 7] = [
     "金曜日",
     "土曜日",
 ];
-pub(super) const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
-pub fn day_name(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "DayName", |d| Value::text(DAYS[dow(d) as usize - 1]))
-}
-
-pub fn day_name_j(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "DayNameJ", |d| Value::text(DAYS_J[dow(d) as usize - 1]))
-}
-
-pub fn month_name(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "MonthName", |d| {
-        Value::text(MONTHS[civil(d).1 as usize - 1])
+pub fn day_name_j(ev: &mut Evaluator, a: &[Value]) -> R {
+    on_date(ev, a, |d| {
+        Value::text(DAYS_J[value::day_of_week(d) as usize - 1])
     })
 }
 
-/// Week 1 holds January 1; weeks start on Sunday.
-pub fn week_of_year(_: &mut Evaluator, a: &[Value]) -> R {
-    on_date(a, "WeekOfYear", |d| {
-        let jan1 = day_number(civil(d).0, 1, 1);
-        Value::int((doy(d) - 1 + dow(jan1) - 1) / 7 + 1)
-    })
-}
-
-/// Week 1 is the first week with at least four days in the new year; weeks
-/// start on `startingDay` (1 = Sunday; FileMaker clamps it to 1..7).
-pub fn week_of_year_fiscal(_: &mut Evaluator, a: &[Value]) -> R {
-    let start = int(a, 1)?.clamp(1, 7);
-    on_date(a, "WeekOfYearFiscal", |d| {
-        let week_start = d - (dow(d) - start).rem_euclid(7);
-        let mid = week_start + 3;
-        Value::int((mid - day_number(civil(mid).0, 1, 1)) / 7 + 1)
-    })
-}
-
-/// (hours, minutes, seconds) of a duration, each truncated toward zero
-/// (Minute ( -5400 ) = -30); seconds keep 6 decimals.
-fn hms(t: &Num) -> (Num, Num, Num) {
-    let t = num::shown(t);
-    let h = num::trunc(&num::div(&t, &num::int(3600), 30).unwrap_or_default(), 0);
-    let rest = &t - &h * num::int(3600);
-    let m = num::trunc(&num::div(&rest, &num::int(60), 30).unwrap_or_default(), 0);
-    let s = num::trunc(&(rest - &m * num::int(60)), 6);
-    (h, m, s)
-}
-
-pub fn hour(_: &mut Evaluator, a: &[Value]) -> R {
-    on_time(a, "Hour", |t| Value::num(hms(&t).0))
-}
-
-pub fn minute(_: &mut Evaluator, a: &[Value]) -> R {
-    on_time(a, "Minute", |t| Value::num(hms(&t).1))
-}
-
-pub fn seconds(_: &mut Evaluator, a: &[Value]) -> R {
-    on_time(a, "Seconds", |t| Value::num(hms(&t).2))
-}
-
-/// `v` shown as `text` ([`Value::Shown`]).
-fn shown(v: Value, text: String) -> Value {
-    Value::Shown {
-        value: Box::new(v),
-        text,
-    }
-}
-
-/// The separator of a date typed with `.` or `-` (`1.15.2024`), which
-/// FileMaker keeps when showing it.
-fn date_separator(s: &str) -> Option<char> {
-    let date = s.split_whitespace().next()?;
-    ['.', '-'].into_iter().find(|c| date.contains(*c))
-}
-
-pub fn get_as_date(_: &mut Evaluator, a: &[Value]) -> R {
-    let v = on_date(a, "GetAsDate", Value::Date)?;
-    Ok(match (&a[0], date_separator(&a[0].to_text())) {
-        (Value::Text(_), Some(sep)) => {
-            let text = v.to_text().replace('/', &sep.to_string());
-            shown(v, text)
-        }
-        _ => v,
-    })
-}
-
-/// A time read with AM/PM, or from a timestamp, shows in the 12-hour form
-/// (`1:30 PM`, `1 PM` when typed without minutes).
-pub fn get_as_time(_: &mut Evaluator, a: &[Value]) -> R {
-    let v = on_time(a, "GetAsTime", Value::Time)?;
-    let Value::Time(t) = &v else {
-        return Ok(v);
-    };
-    let from_ts = match a[0].plain_ref() {
-        Value::Timestamp(_) => true,
-        Value::Text(s) => value::parse_time(s).is_none(),
-        _ => false,
-    };
-    let s = a[0].to_text().to_ascii_uppercase();
-    let twelve = matches!(a[0], Value::Text(_)) && (s.ends_with("AM") || s.ends_with("PM"));
-    if !from_ts && !twelve {
-        return Ok(v);
-    }
-    let mut text = value::format_time12(t);
-    if twelve && !s.contains(':') {
-        // "1 PM": no minutes typed, none shown.
-        text = text.replacen(":00", "", 1);
-    }
-    Ok(shown(v, text))
-}
-
-pub fn get_as_timestamp(_: &mut Evaluator, a: &[Value]) -> R {
-    let v = a[0].plain_ref();
-    let t = match v {
-        _ if v.is_empty() => return Ok(Value::empty()),
-        Value::Timestamp(t) | Value::Number(t) | Value::Time(t) => Some(t.clone()),
-        Value::Date(d) => Some(make_ts(*d, &num::int(0))),
-        Value::Text(s) | Value::Json { text: s, .. } => value::parse_timestamp(s),
-        Value::Container(_) | Value::Shown { .. } => None,
-    };
-    let ts = t
-        .filter(|t| valid_day(value::ts_date(t)))
-        .map(Value::Timestamp)
-        .ok_or_else(|| bad_date("GetAsTimestamp"))?;
-    Ok(match (v, date_separator(&v.to_text())) {
-        (Value::Text(_), Some(sep)) => {
-            let text = ts.to_text().replacen('/', &sep.to_string(), 2);
-            shown(ts, text)
-        }
-        _ => ts,
-    })
-}
 // ---- Get() flags that need no database -----------------------------------------
 
 fn now_utc_micros() -> i128 {

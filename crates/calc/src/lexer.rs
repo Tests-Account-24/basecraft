@@ -2,6 +2,7 @@
 
 use crate::error::{ParseError, code};
 use crate::num::{self, Num};
+use crate::value::Locale;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -33,7 +34,11 @@ fn ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-pub fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
+/// Tokens of a formula written in locale `loc`: in fr-FR `,` is the
+/// decimal separator (when a digit follows) and a number written with `.`
+/// (`1.9`) is a reference to a missing field, error 102 (CAL-15 §2.2.3).
+pub fn lex(src: &str, loc: Locale) -> Result<Vec<Token>, ParseError> {
+    let dec = loc.decimal_sep();
     let s: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -106,15 +111,27 @@ pub fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
         } else if c == '¶' {
             i += 1;
             Tok::Str("\r".into())
-        } else if c.is_ascii_digit() || (c == '.' && next.is_some_and(|n| n.is_ascii_digit())) {
-            while i < s.len() && s[i].is_ascii_digit() {
+        } else if c.is_ascii_digit() || (c == dec && next.is_some_and(|n| n.is_ascii_digit())) {
+            let digit = |j: usize| s.get(j).is_some_and(char::is_ascii_digit);
+            while digit(i) {
                 i += 1;
             }
-            if s.get(i) == Some(&'.') {
+            if s.get(i) == Some(&dec) && (dec == '.' || digit(i + 1)) {
                 i += 1;
-                while i < s.len() && s[i].is_ascii_digit() {
+                while digit(i) {
                     i += 1;
                 }
+            } else if dec != '.' && s.get(i) == Some(&'.') && digit(i + 1) {
+                i += 1;
+                while digit(i) {
+                    i += 1;
+                }
+                let name = s[start..i].iter().collect();
+                out.push(Token {
+                    tok: Tok::Ident { name, quoted: true },
+                    pos: start,
+                });
+                continue;
             }
             // Exponent: 1e3, 1.5E-2, 1.0E+20.
             if matches!(s.get(i), Some('e' | 'E')) {
@@ -130,7 +147,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                     }
                 }
             }
-            let text: String = s[start..i].iter().collect();
+            let text: String = s[start..i].iter().collect::<String>().replace(dec, ".");
             // None only beyond FileMaker's range (over 800 decimal places).
             let Some(n) = num::parse(&format!("0{text}")) else {
                 return err(start, code::CANNOT_EVALUATE_NUMBER, "number out of range");

@@ -4,9 +4,9 @@
 use crate::ast::{BinOp, Expr, UnOp};
 use crate::error::{EvalError, code};
 use crate::functions;
-use crate::num::{self, Num};
+use crate::num;
 use crate::schema::{Rows, Schema};
-use crate::value::{self, Value};
+use crate::value::{Locale, Value, from_cal, to_cal};
 use bigdecimal::{ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -165,6 +165,19 @@ pub trait Context {
         let _ = (name, args);
         None
     }
+
+    /// The file's locale: text forms of dates and times both ways, and
+    /// DayName / MonthName.
+    fn locale(&self) -> Locale {
+        Locale::EnUs
+    }
+
+    /// The locale formulas are written in (decimal and parameter
+    /// separators). Formulas decompiled from a file are en-US whatever
+    /// the file's locale.
+    fn formula_locale(&self) -> Locale {
+        Locale::EnUs
+    }
 }
 
 /// FileMaker's answer on a platform without the feature.
@@ -189,6 +202,8 @@ pub struct MemoryContext {
     pub self_value: Option<Value>,
     /// Custom functions by lower-case name.
     pub custom: HashMap<String, Arc<CustomFunction>>,
+    /// File locale, also the locale formulas are typed in.
+    pub locale: Locale,
 }
 
 fn field_key(table: Option<&str>, name: &str) -> String {
@@ -206,6 +221,14 @@ impl MemoryContext {
 }
 
 impl Context for MemoryContext {
+    fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    fn formula_locale(&self) -> Locale {
+        self.locale
+    }
+
     fn custom_function(&self, name: &str) -> Option<Arc<CustomFunction>> {
         self.custom.get(&name.to_lowercase()).cloned()
     }
@@ -403,11 +426,13 @@ impl<'a> Evaluator<'a> {
         // Recursive custom functions nest 50,000 calls deep: grow the
         // stack instead of overflowing it.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, || self.eval_node(e))
-        }
+        let r = stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, || self.eval_node(e));
         #[cfg(target_arch = "wasm32")]
-        self.eval_node(e)
+        let r = self.eval_node(e);
+        // Dates and times show in the file's locale wherever they came from
+        // (fields, Get, functions).
+        let loc = self.ctx.locale();
+        r.map(|v| v.localized(loc))
     }
 
     fn eval_node(&mut self, e: &Expr) -> R {
@@ -449,7 +474,7 @@ impl<'a> Evaluator<'a> {
                 Ok(match (op, v) {
                     (UnOp::Not, v) => Value::bool(!v.truth()),
                     (UnOp::Neg, v) if v.is_empty() => Value::empty(),
-                    (UnOp::Neg, Value::Time(t)) => Value::Time(-t),
+                    // -Date ( … ) and -Time ( … ) are numbers (CAL-15 §2.4).
                     (UnOp::Neg, v) => Value::num(-v.num_or_zero()),
                     (UnOp::Plus, v @ (Value::Date(_) | Value::Time(_) | Value::Timestamp(_))) => v,
                     (UnOp::Plus, v) => Value::num(v.num_or_zero()),
@@ -461,7 +486,7 @@ impl<'a> Evaluator<'a> {
                 BinOp::Xor => Ok(Value::bool(self.eval(l)?.truth() != self.eval(r)?.truth())),
                 _ => {
                     let (l, r) = (self.eval(l)?, self.eval(r)?);
-                    binary(*op, l, r, self.scale)
+                    binary(*op, l, r, self.scale, self.ctx.locale())
                 }
             },
         }
@@ -588,58 +613,54 @@ impl<'a> Evaluator<'a> {
 }
 
 fn temporal(v: &Value) -> bool {
-    matches!(v, Value::Date(_) | Value::Time(_) | Value::Timestamp(_))
-}
-
-/// Date arithmetic: whole days; below day 1 the result is a plain number,
-/// past 12/31/4000 an error (both as FileMaker does).
-fn date(d: Num) -> R {
-    let d = num::floor(&d);
-    match d.to_i64() {
-        Some(i) if value::valid_day(i) => Ok(Value::Date(i)),
-        Some(i) if i < 1 => Ok(Value::num(d)),
-        _ => Err(EvalError::new(code::DATE_INVALID, "date out of range")),
-    }
-}
-
-fn timestamp(t: Num) -> R {
-    if value::valid_day(value::ts_date(&t)) {
-        Ok(Value::Timestamp(t))
-    } else {
-        Err(EvalError::new(code::DATE_INVALID, "timestamp out of range"))
-    }
-}
-
-/// Seconds since 1/1/0001 of a date or timestamp.
-fn ts_seconds(v: &Value) -> Num {
-    match v {
-        Value::Date(d) => value::make_ts(*d, &num::int(0)),
-        v => v.num_or_zero(),
-    }
+    matches!(
+        v.plain_ref(),
+        Value::Date(_) | Value::Time(_) | Value::Timestamp(_)
+    )
 }
 
 /// When either side is text, values compare as text, ignoring case and
-/// accents (`10 < "9"`, "é" is not after "e"); otherwise as numbers.
+/// accents (`10 < "9"`, "é" is not after "e"); otherwise as numbers, and a
+/// date against a time or timestamp as CAL-15 orders them.
 pub fn compare(l: &Value, r: &Value) -> Ordering {
     let (l, r) = (l.plain_ref(), r.plain_ref());
     let text = |v: &Value| matches!(v, Value::Text(_) | Value::Json { .. });
     if text(l) || text(r) {
         return functions::base_key(&l.to_text()).cmp(&functions::base_key(&r.to_text()));
     }
+    if temporal(l) || temporal(r) {
+        return cal15::ordering(&to_cal(l), &to_cal(r), Locale::EnUs);
+    }
     num::shown(&l.num_or_zero()).cmp(&num::shown(&r.num_or_zero()))
 }
 
-pub fn binary(op: BinOp, l: Value, r: Value, scale: i64) -> R {
+/// Applies a binary operator; date and time operands follow CAL-15 in
+/// file locale `loc`.
+pub fn binary(op: BinOp, l: Value, r: Value, scale: i64, loc: Locale) -> R {
     use BinOp::*;
     use Value::*;
     if op == Concat {
         return Ok(Text(l.to_text() + &r.to_text()));
     }
-    // Only the text of a shown date or time differs.
+    let cal_op = match op {
+        Add => Some(cal15::Op::Add),
+        Sub => Some(cal15::Op::Sub),
+        Eq => Some(cal15::Op::Eq),
+        Ne => Some(cal15::Op::Ne),
+        Lt => Some(cal15::Op::Lt),
+        Le => Some(cal15::Op::Le),
+        Gt => Some(cal15::Op::Gt),
+        Ge => Some(cal15::Op::Ge),
+        _ => None,
+    };
+    if let Some(op) = cal_op
+        && (temporal(&l) || temporal(&r))
+    {
+        return from_cal(cal15::binary(op, &to_cal(&l), &to_cal(&r), loc), loc);
+    }
     let (l, r) = (l.plain(), r.plain());
     let (a, b) = (l.num_or_zero(), r.num_or_zero());
     Ok(match op {
-        Concat => Text(l.to_text() + &r.to_text()), // handled above
         Eq => Value::bool(compare(&l, &r).is_eq()),
         Ne => Value::bool(compare(&l, &r).is_ne()),
         Lt => Value::bool(compare(&l, &r).is_lt()),
@@ -648,27 +669,8 @@ pub fn binary(op: BinOp, l: Value, r: Value, scale: i64) -> R {
         Ge => Value::bool(compare(&l, &r).is_ge()),
         // Two empty operands give an empty sum ("" + "" is empty, "" + 3 is 3).
         Add | Sub if l.is_empty() && r.is_empty() => Value::empty(),
-        Add => match (&l, &r) {
-            (Date(d), Time(t)) | (Time(t), Date(d)) => timestamp(value::make_ts(*d, t))?,
-            (Date(_), x) | (x, Date(_)) if !temporal(x) => date(num::add(&a, &b))?,
-            (Time(_), x) | (x, Time(_)) if !matches!(x, Date(_) | Timestamp(_)) => {
-                Time(num::add(&a, &b))
-            }
-            (Timestamp(_), x) | (x, Timestamp(_)) if !matches!(x, Date(_) | Timestamp(_)) => {
-                timestamp(num::add(&a, &b))?
-            }
-            _ => Value::num(num::add(&a, &b)),
-        },
-        Sub => match (&l, &r) {
-            (Date(d), Time(t)) => timestamp(value::make_ts(*d, &-t))?,
-            (Date(_), x) if !temporal(x) => date(num::sub(&a, &b))?,
-            (Time(_), x) if !matches!(x, Date(_) | Timestamp(_)) => Time(num::sub(&a, &b)),
-            (Timestamp(_), Date(_) | Timestamp(_)) => {
-                Time(num::sub(&ts_seconds(&l), &ts_seconds(&r)))
-            }
-            (Timestamp(_), _) => timestamp(num::sub(&a, &b))?,
-            _ => Value::num(num::sub(&a, &b)),
-        },
+        Add => Value::num(num::add(&a, &b)),
+        Sub => Value::num(num::sub(&a, &b)),
         Mul => Value::num(num::mul(&a, &b)),
         Div => Number(
             num::div(&a, &b, scale)
@@ -681,6 +683,6 @@ pub fn binary(op: BinOp, l: Value, r: Value, scale: i64) -> R {
                 EvalError::new(code::NUMBER_DOMAIN, "invalid power")
             }
         })?),
-        And | Or | Xor => unreachable!("logical operators short-circuit in eval"),
+        Concat | And | Or | Xor => unreachable!("handled above or short-circuited in eval"),
     })
 }

@@ -242,10 +242,10 @@ const ERAS: [(i64, i64, i64, &str, &str, &str); 5] = [
 /// (H20). The first year of an era is 元 in the kanji forms. Dates before
 /// Meiji give the Western year: 西暦1850, (西)1850, 1850 CE.
 /// (All forms checked against FileMaker; other formats act as 0.)
-pub fn year_name(_: &mut Evaluator, a: &[Value]) -> R {
+pub fn year_name(ev: &mut Evaluator, a: &[Value]) -> R {
     let format = if a[1].is_empty() { 0 } else { int(a, 1)? };
     let format = if (0..=2).contains(&format) { format } else { 0 };
-    super::datetime::on_date(a, "YearName", |d| {
+    super::datetime::on_date(ev, a, |d| {
         let y = civil(d).0;
         let era = ERAS
             .iter()
@@ -274,10 +274,8 @@ pub fn year_name(_: &mut Evaluator, a: &[Value]) -> R {
 }
 
 /// MonthNameJ: 1月 ... 12月 (half-width digits, as in FileMaker).
-pub fn month_name_j(_: &mut Evaluator, a: &[Value]) -> R {
-    super::datetime::on_date(a, "MonthNameJ", |d| {
-        Value::Text(format!("{}月", civil(d).1))
-    })
+pub fn month_name_j(ev: &mut Evaluator, a: &[Value]) -> R {
+    super::datetime::on_date(ev, a, |d| Value::Text(format!("{}月", civil(d).1)))
 }
 
 #[cfg(test)]

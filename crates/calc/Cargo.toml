@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Date and time behaviour (CAL-15): calendar, text forms, coercion, arithmetic.
+cal15 = { path = "../cal15" }
 # `std::time::SystemTime::now` panics in the browser; web-time reads the
 # JavaScript clock there and is std on native (already in the tree via eframe).
 web-time = "1.1.0"
