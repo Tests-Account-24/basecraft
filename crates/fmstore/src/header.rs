@@ -1,14 +1,19 @@
-//! STO-01 v1.0: the `.fmp12` header page (page 0).
+//! STO-01 v1.1: the `.fmp12` header page (page 0).
 //!
-//! Reading: [`Header::parse`] validates the whole file's framing (signature,
-//! page size, file size) and decodes page 0. Writing: a [`Header`] is either
-//! a copy of an existing page 0 or a fresh one from [`Header::new`]; the
-//! consistency flag and the change counter are maintained by
-//! [`Header::begin_write`] and [`Header::close`].
+//! Reading: [`Header::open`] runs every opening check in the observed order
+//! (signature, page size, page 1, missing content) and decodes page 0;
+//! [`Header::parse`] is the same without the missing-content step, which
+//! needs the pages the block tree refers to (STO-03). Writing: a [`Header`]
+//! is either a copy of an existing page 0 or a fresh one from
+//! [`Header::new`]; the consistency flag is maintained by
+//! [`Header::begin_write`] and [`Header::close`], the counter by
+//! [`Header::next_stamp`] (used by [`crate::pages::Writer`]).
 //!
 //! Choices where the spec is silent are marked "spec silent" below.
 
 use std::fmt;
+
+use crate::pages::{KIND_ROOT, Page, ROOT_PAGE, page_count};
 
 /// Size of every page, and of the header page (STO-01 §2.1).
 pub const PAGE_SIZE: usize = 4096;
@@ -20,10 +25,9 @@ pub const SIGNATURE: [u8; 20] = [
 ];
 
 /// Signature bytes whose change makes FileMaker answer "not a FileMaker
-/// document" (§2.3). Every other signature byte answers "made by another
-/// version". Spec silent on 0x0F–0x12 (`HBAM`, never changed one by one):
-/// they are treated as a structure marker, so they are listed here.
-const STRUCTURE_BYTES: [usize; 8] = [0x06, 0x07, 0x0A, 0x0B, 0x0F, 0x10, 0x11, 0x12];
+/// document" (§2.3, *structure* group). Every other signature byte,
+/// `HBAM` at 0x0F–0x12 included (V0F–V12), answers "version 1.0".
+const STRUCTURE_BYTES: [usize; 4] = [0x06, 0x07, 0x0A, 0x0B];
 
 /// Offset of the page-size field (§2.2).
 pub const PAGE_SIZE_OFFSET: usize = 0x014;
@@ -37,8 +41,12 @@ pub const FLAG_OFFSET: usize = 0x800;
 pub const FLAG_CLEAN: u8 = 0xAC;
 /// Flag value while unsaved changes are pending.
 pub const FLAG_DIRTY: u8 = 0x00;
-/// Offset of the 4-byte change counter (§2.5).
-pub const COUNTER_OFFSET: usize = 0x806;
+/// Offset of the change counter, read big-endian over 0x801–0x809 (§2.5).
+/// It is at least 5 bytes wide (F3). 🔸 Whether it starts at 0x801 or
+/// 0x802 cannot be observed; 0x801 is assumed, as the spec recommends.
+pub const COUNTER_OFFSET: usize = 0x801;
+/// Width of the counter field in bytes (0x801–0x809).
+pub const COUNTER_LEN: usize = 9;
 /// Offset of the optional `EAFI` block, which runs to the end of page 0 (§2.6).
 pub const EAFI_OFFSET: usize = 0xC00;
 /// Offset, in every non-header page, of the 4-byte page stamp (§2.5, §3.3).
@@ -47,7 +55,8 @@ pub const PAGE_STAMP_OFFSET: usize = 0x10;
 const EAFI_HEAD: &[u8] = b"EAFI:RC\rR,";
 const EAFI_TAIL: &[u8] = b"\rCR:IFAE";
 
-/// Why a file was refused, following FileMaker's three answers (§2.3).
+/// Why a file was refused: the reader's four outcomes (§2.3), the two
+/// "damaged" ones under [`HeaderError::Damaged`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
     /// « … n'est pas un document FileMaker ou ne peut être ouvert car il est
@@ -64,10 +73,12 @@ pub enum HeaderError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
     /// « … ne peut être ouvert car il est endommagé. Utilisez la commande
-    /// Récupérer … » (bad page size, page 1 all zeros).
+    /// Récupérer … » (bad page size, bad page 1, or a damaged page found
+    /// when it is used, STO-02 §2.5).
     NeedsRecovery,
     /// « Les autorisations d'accès du fichier ont été endommagées ou
-    /// altérées. … » (size not a multiple of 4096, C09).
+    /// altérées. … » (missing content: a referred page is absent, C09, K13,
+    /// M13). A size that is not a multiple of 4096 is not enough (M07).
     AccessPermissions,
 }
 
@@ -102,11 +113,30 @@ impl fmt::Debug for Header {
 }
 
 impl Header {
-    /// Validates a whole file and decodes its page 0 (§2.3 reader rules).
+    /// Every opening check (§2.3), in the observed order (M01–M13):
+    /// 1. structure bytes → *not a FileMaker file*;
+    /// 2. version bytes, or no page after page 0 → *unsupported version*;
+    /// 3. page size, then page 1 (STO-02 §2.2) → *needs recovery*;
+    /// 4. missing content → *access permissions*: every page in
+    ///    `referenced` must be a full page of the file (STO-02 §2.5).
     ///
-    /// Check order (spec silent; chosen so every §3.1 vector gets its
-    /// observed answer): structure bytes, version bytes, page size, file
-    /// size, page count, page 1 not all zeros.
+    /// `referenced` is the set of pages the block tree refers to (STO-03).
+    /// Chain links and page 1's last-page field are not used for it: a
+    /// link beyond the file (K04) and a last-page field of N + 5 (M10)
+    /// both open. Trailing bytes after the last full page are ignored (M07).
+    pub fn open(
+        file: &[u8],
+        referenced: impl IntoIterator<Item = u32>,
+    ) -> Result<Self, HeaderError> {
+        let h = Self::parse(file)?;
+        let n = page_count(file);
+        if referenced.into_iter().any(|p| p as usize >= n) {
+            return Err(HeaderError::Damaged(Damage::AccessPermissions));
+        }
+        Ok(h)
+    }
+
+    /// Steps 1–3 of [`Header::open`]: page 0 and page 1 only.
     pub fn parse(file: &[u8]) -> Result<Self, HeaderError> {
         // Too short to hold signature + page size: empty or text file (C12).
         let Some(head) = file.get(..PAGE_SIZE_OFFSET + 4) else {
@@ -119,18 +149,21 @@ impl Header {
         if (0..SIGNATURE.len()).any(|i| differs(&i)) {
             return Err(HeaderError::UnsupportedVersion);
         }
+        // Page 0 alone (C17). Spec silent on where this sits against the
+        // page size, and on a file with fewer than two *full* pages plus
+        // some trailing bytes. Chosen: before the page size (it is the
+        // *version* answer, step 2), and trailing bytes are ignored, so such
+        // a file is "page 0 alone" too.
+        let Some(root) = Page::at(file, ROOT_PAGE) else {
+            return Err(HeaderError::UnsupportedVersion);
+        };
         if read_u32(file, PAGE_SIZE_OFFSET) != Some(PAGE_SIZE as u32) {
             return Err(HeaderError::Damaged(Damage::NeedsRecovery));
         }
-        if !file.len().is_multiple_of(PAGE_SIZE) {
-            return Err(HeaderError::Damaged(Damage::AccessPermissions));
-        }
-        if file.len() == PAGE_SIZE {
-            // Page 0 alone (C17).
-            return Err(HeaderError::UnsupportedVersion);
-        }
-        // ponytail: only page 1 is probed (C16); full page checks are STO-02.
-        if file[PAGE_SIZE..2 * PAGE_SIZE].iter().all(|&b| b == 0) {
+        // Page 1 must have kind 1 (C16 all zeros, K09). Its data is not
+        // checked (K18), nor its other header fields (spec silent; K08, M10
+        // show the last-page field is not).
+        if root.kind() != KIND_ROOT {
             return Err(HeaderError::Damaged(Damage::NeedsRecovery));
         }
         let mut page = Box::new([0u8; PAGE_SIZE]);
@@ -141,7 +174,7 @@ impl Header {
     /// A fresh header for a new file (§2.3 writer rule): signature, page
     /// size, version block, flag `AC`, the given counter, zeros elsewhere.
     /// No `EAFI` block (optional, §2.6).
-    pub fn new(counter: u32) -> Self {
+    pub fn new(counter: u128) -> Self {
         let mut page = Box::new([0u8; PAGE_SIZE]);
         page[..SIGNATURE.len()].copy_from_slice(&SIGNATURE);
         page[PAGE_SIZE_OFFSET..PAGE_SIZE_OFFSET + 4]
@@ -187,9 +220,12 @@ impl Header {
         self.flag() == FLAG_CLEAN
     }
 
-    /// The 4-byte change counter at 0x806. Never a reason to refuse (C08).
-    pub fn counter(&self) -> u32 {
-        read_u32(&self.page[..], COUNTER_OFFSET).unwrap_or(0)
+    /// The change counter, unsigned big-endian over 0x801–0x809 (§2.5).
+    /// Never a reason to refuse (C08).
+    pub fn counter(&self) -> u128 {
+        self.page[COUNTER_OFFSET..COUNTER_OFFSET + COUNTER_LEN]
+            .iter()
+            .fold(0, |acc, &b| (acc << 8) | u128::from(b))
     }
 
     /// The file's creation name from the `EAFI` block, if page 0 has a
@@ -209,26 +245,36 @@ impl Header {
         self.page[FLAG_OFFSET] = FLAG_DIRTY;
     }
 
-    /// Call after a complete, consistent close (§2.4, §2.5): flag ← `AC`,
-    /// counter ← max(counter, `highest_stamp`), where `highest_stamp` is the
-    /// largest page stamp written (see [`max_page_stamp`]). A close with no
-    /// write leaves page 0 identical (E1, E5, C08).
-    pub fn close(&mut self, highest_stamp: u32) {
+    /// Call after a complete, consistent close (§2.4): flag ← `AC`. The
+    /// counter is left alone: each page write advanced it
+    /// ([`Header::next_stamp`]), so a close with no write leaves page 0
+    /// identical (E1, E5, C08).
+    pub fn close(&mut self) {
         self.page[FLAG_OFFSET] = FLAG_CLEAN;
-        let c = self.counter().max(highest_stamp);
-        self.set_counter(c);
     }
 
-    /// Sets the counter. Bytes 0x801–0x805 are left as they are (spec
-    /// silent on whether they belong to the counter; always zero).
-    pub fn set_counter(&mut self, counter: u32) {
-        self.page[COUNTER_OFFSET..COUNTER_OFFSET + 4].copy_from_slice(&counter.to_be_bytes());
+    /// Advances the counter by one and returns the stamp of the page about
+    /// to be written: the counter's low 32 bits (STO-02 §2.1). The counter
+    /// then equals the highest stamp written, modulo 2^32 (§2.5).
+    pub fn next_stamp(&mut self) -> u32 {
+        let c = self.counter() + 1;
+        self.set_counter(c);
+        c as u32
+    }
+
+    /// Sets the counter over 0x801–0x809. Bits above 72 are dropped (spec
+    /// silent; unreachable in practice).
+    pub fn set_counter(&mut self, counter: u128) {
+        let b = counter.to_be_bytes();
+        self.page[COUNTER_OFFSET..COUNTER_OFFSET + COUNTER_LEN]
+            .copy_from_slice(&b[b.len() - COUNTER_LEN..]);
     }
 }
 
 /// The largest 4-byte page stamp at offset 0x10 of pages 1…n (§2.5). The
-/// counter of a consistent file equals this value (§3.3). A trailing
-/// partial page is ignored.
+/// counter of a consistent file equals this value while it is below 2^32
+/// (§3.3); above, stamps keep only its low 32 bits (STO-02 §2.1), so this
+/// plain maximum no longer applies. A trailing partial page is ignored.
 pub fn max_page_stamp(file: &[u8]) -> u32 {
     file.as_chunks::<PAGE_SIZE>()
         .0
@@ -239,7 +285,7 @@ pub fn max_page_stamp(file: &[u8]) -> u32 {
         .unwrap_or(0)
 }
 
-fn read_u32(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn read_u32(b: &[u8], at: usize) -> Option<u32> {
     let s: [u8; 4] = b.get(at..at + 4)?.try_into().ok()?;
     Some(u32::from_be_bytes(s))
 }
