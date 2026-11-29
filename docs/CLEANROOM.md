@@ -41,13 +41,14 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 |---|---|---|---|---|
 | CAL-15 Date and time functions | v1.3, about 1150 vectors (fr-FR, en-US) | accepted | `crates/cal15`: all vectors pass | yes. `calc` uses cal15 for all date/time behaviour, with the file locale (fr-FR / en-US) |
 | LOC-01 File locale | v1.1: 5 locales (fr-FR, en-US, de-DE, ja-JP, custom) | accepted | `crates/locale` (fmlocale): all vectors pass; cal15 text forms now driven by locale elements | yes: number and date text follow the file locale; `Get(FileLocaleElements)` and related functions work (the locale is chosen from the file language until STO specs cover where it is stored) |
-| CAL-02 Types and conversions | v1.2 (precision model observed, transcendental functions, range) | accepted | `crates/cal02`: 923 cells pass | yes. `calc` uses cal02 for all numbers: 19 FileMaker oracle rows that v1.0 broke pass again; 3 sums of inexact values still differ |
+| CAL-02 Types and conversions | v1.3 (precision model observed, transcendental functions, range, Div/Mod/Floor) | accepted | `crates/cal02`: 923 cells pass | yes. `calc` uses cal02 for all numbers: 19 FileMaker oracle rows that v1.0 broke pass again; 3 sums of inexact values still differ |
 | CAL-01 Formula syntax | v1.1, 208 expressions × 2 locales + 56 entry/display tests | accepted | `crates/cal01` (parser + clean core evaluator): all 472 vectors pass | not yet |
 | CAL-04 Calculation errors | v1.0, about 100 vectors | accepted | in `crates/cal01`: 127 vectors pass, 3 skipped (need find / layouts) | not yet |
 | CAL-03 Evaluation and dependencies | v1.0 (stored / unstored recalculation, globals, cycles, context) | accepted | — | — |
 | STO-01 File header | v1.1: 36 altered-file openings, 7 before/after experiments | accepted | `crates/fmstore`: 74 vectors pass, 2 skipped (need FileMaker itself) | not yet |
 | STO-02 Pages and chaining | v1.0 (page header, single doubly linked chain, no free pages, what is checked at open) | accepted | `crates/fmstore`: 39 vectors pass, 3 skipped (need STO-03) | not yet |
-| STO-03 Block tree and key/value paths | in progress | — | — | — |
+| STO-03a Page instruction stream | v1.0 (key forms, value lengths, 1000-byte slices; 7236 of 7279 pages decode exactly) | accepted | in progress (`crates/fmstore`) | — |
+| STO-03b Key order, page 1 index, lookup | in progress | — | — | — |
 
 Next, in order: STO-04, SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
