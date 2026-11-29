@@ -1,4 +1,4 @@
-//! STO-04 v1.0 §2.3–§2.4: text values.
+//! STO-04 v1.1 §2.3–§2.4: text values.
 //!
 //! - [`scsu_decode`]: a complete SCSU decoder (Unicode Technical Standard
 //!   #6): single-byte and Unicode modes, static, dynamic and extended
@@ -7,7 +7,9 @@
 //!   choices (§2.3 table); where its heuristic is unknown (🔸), a simple
 //!   valid choice, marked "chosen".
 //! - [`encode_text`] / [`decode_text`]: SCSU, then every byte XOR `5A`.
-//! - [`store_text`] / [`load_text`]: the three storage forms of §2.4.
+//! - [`store_text`] / [`load_text`]: the three storage forms of §2.4;
+//!   [`text_items`]: the leaf items of a text at a full key, a node with its
+//!   `80` marker (v1.1). Headers are never XORed, only the text bytes.
 //!
 //! Text is stored exactly as given: FileMaker's line break is CR (`0D`,
 //! §2.3), and [`fm_line_breaks`] converts LF and CR LF to it; neither
@@ -15,7 +17,8 @@
 
 use std::fmt;
 
-use crate::stream::{EncodeError, Key, SLICE_LEN, SliceHeader, parse_header, slice_value};
+use crate::stream::{EncodeError, FullKey, Key, SLICE_LEN, SliceHeader, parse_header, slice_value};
+use crate::tree::{Item, ItemKey};
 
 /// The XOR applied to every SCSU byte (§2.3 step 2).
 pub const XOR: u8 = 0x5A;
@@ -334,7 +337,8 @@ pub enum TextValue {
     /// The value itself, under the field key.
     Direct(Vec<u8>),
     /// A node under the field key: (key, value) children, the header under
-    /// `00`, then the data under `01`, `02`, … (1 000-byte slices).
+    /// `00`, then the data under `01`, `02`, … (1 000-byte slices). Written
+    /// with the node marker `80` on its path (v1.1, [`text_items`]).
     Node(Vec<(Key, Vec<u8>)>),
 }
 
@@ -382,4 +386,20 @@ pub fn load_text(header: Option<&[u8]>, data: &[u8]) -> Result<String, TextError
         }
     }
     decode_text(data)
+}
+
+/// The leaf items of `text` stored at full key `at` (§2.4), in key order:
+/// the direct value at `at`, or the node marker `80` at path `at` (v1.1:
+/// every text node carries it) followed by the header and the slices.
+pub fn text_items(at: &[Key], text: &str) -> Result<Vec<Item>, EncodeError> {
+    Ok(match store_text(text)? {
+        TextValue::Direct(b) => vec![(ItemKey::value(at.to_vec()), b)],
+        TextValue::Node(children) => std::iter::once((ItemKey::marker(at.to_vec()), vec![]))
+            .chain(children.into_iter().map(|(k, v)| {
+                let mut full: FullKey = at.to_vec();
+                full.push(k);
+                (ItemKey::value(full), v)
+            }))
+            .collect(),
+    })
 }

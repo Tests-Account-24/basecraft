@@ -6,13 +6,15 @@
 //! - [`stream`]: STO-03a, the instruction stream of a page's data area;
 //! - [`tree`]: STO-03b, key order, index pages, lookup and tree building;
 //! - [`update`]: STO-03c, the layout rules and in-place changes;
-//! - [`text`]: STO-04 §2.3–2.4, SCSU text and its storage forms;
-//! - [`record`]: STO-04 §2.1, a record's field values.
+//! - [`text`]: STO-04 v1.1 §2.3–2.4, SCSU text and its storage forms;
+//! - [`record`]: STO-04 §2.1, a record's field values;
+//! - [`tables`]: SCH-01, the table catalog and create / rename / delete.
 
 pub mod header;
 pub mod pages;
 pub mod record;
 pub mod stream;
+pub mod tables;
 pub mod text;
 pub mod tree;
 pub mod update;
