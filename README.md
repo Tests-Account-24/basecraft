@@ -92,7 +92,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 13 of 126 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+**Specified: 14 of 126 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -109,7 +109,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | — |
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
 | SCH-01 Tables | ✅ v1.0 | 🚧 `fmstore` | — |
-| SCH-02 Fields | 🚧 | — | — |
+| SCH-02 Fields | ✅ v1.0 | queued | — |
+| REC-01 Record storage | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
