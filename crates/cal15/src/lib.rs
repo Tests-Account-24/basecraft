@@ -64,13 +64,16 @@ pub enum Value {
     /// Signed microseconds plus the display flag: `twelve_hour` is set by
     /// an AM/PM text (12-hour flag) and by a time taken from a timestamp
     /// (timestamp-time flag); both are written as the time part of a
-    /// timestamp (§2.1, §2.2.2 *Time of a timestamp*).
+    /// timestamp (§2.1, §2.2.2 *Time of a timestamp*). `hour_only` marks
+    /// an AM/PM text with no minutes (`1 PM`), written `h AM|PM`.
     Time {
         micros: i128,
         twelve_hour: bool,
+        hour_only: bool,
     },
-    /// Microseconds since 0001-01-01 00:00:00.
-    Timestamp(i128),
+    /// Microseconds since 0001-01-01 00:00:00, plus the date separator
+    /// kept from parsed text (`None` = `/`, §2.2.3 *Text → timestamp*).
+    Timestamp(i128, Option<char>),
     Error(u32),
 }
 
@@ -92,11 +95,12 @@ impl Value {
         Value::Time {
             micros,
             twelve_hour: false,
+            hour_only: false,
         }
     }
     fn timestamp(us: i128) -> Value {
         if (0..=MAX_TS_MICROS).contains(&us) {
-            Value::Timestamp(us)
+            Value::Timestamp(us, None)
         } else {
             Value::Error(ERR_DATE)
         }
@@ -115,8 +119,9 @@ impl Value {
             Value::Time {
                 micros,
                 twelve_hour,
-            } => text::format_time(*micros, *twelve_hour, loc),
-            Value::Timestamp(us) => text::format_timestamp(*us, loc),
+                hour_only,
+            } => text::format_time_form(*micros, *twelve_hour, *hour_only, loc),
+            Value::Timestamp(us, sep) => text::format_timestamp_sep(*us, *sep, loc),
             Value::Error(_) => "?".to_string(),
         }
     }
@@ -127,7 +132,7 @@ impl Value {
         match self {
             Value::Number(n) => Some(*n),
             Value::Date { serial, .. } => Some(Num::from_int(i128::from(*serial))),
-            Value::Time { micros, .. } | Value::Timestamp(micros) => {
+            Value::Time { micros, .. } | Value::Timestamp(micros, _) => {
                 Some(Num::from_micros(*micros))
             }
             Value::Text(t) => Num::from_text(t, loc),
@@ -154,7 +159,7 @@ pub fn as_date(v: &Value, ctx: &Ctx) -> Result<Option<i64>, u32> {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
         Value::Date { serial, .. } => Ok(Some(*serial)),
-        Value::Timestamp(us) => Ok(Some(us.div_euclid(DAY_MICROS) as i64 + 1)),
+        Value::Timestamp(us, _) => Ok(Some(us.div_euclid(DAY_MICROS) as i64 + 1)),
         Value::Number(n) => {
             let s = n.trunc();
             if (1..=i128::from(cal::MAX_SERIAL)).contains(&s) {
@@ -177,7 +182,7 @@ pub fn as_time(v: &Value, ctx: &Ctx) -> Result<Option<i128>, u32> {
         Value::Error(e) => Err(*e),
         Value::Text(t) if t.is_empty() => Ok(None),
         Value::Time { micros, .. } => Ok(Some(*micros)),
-        Value::Timestamp(us) => Ok(Some(us.rem_euclid(DAY_MICROS))),
+        Value::Timestamp(us, _) => Ok(Some(us.rem_euclid(DAY_MICROS))),
         Value::Number(n) => Ok(Some(n.to_micros())),
         Value::Text(t) => match text::parse_time_arg(t, ctx) {
             Some(TimeArg::Time(us, ..) | TimeArg::OfTimestamp(us)) => Ok(Some(us)),
@@ -332,18 +337,21 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
         // both are written as the time part of a timestamp.
         "GetAsTime" => match &a0 {
             Value::Time { .. } => a0.clone(), // keeps its flag (§4, unobserved)
-            Value::Timestamp(us) => Value::Time {
+            Value::Timestamp(us, _) => Value::Time {
                 micros: us.rem_euclid(DAY_MICROS),
                 twelve_hour: true,
+                hour_only: false,
             },
             Value::Text(t) if !t.is_empty() => match text::parse_time_arg(t, ctx) {
-                Some(TimeArg::Time(micros, twelve_hour, _)) => Value::Time {
+                Some(TimeArg::Time(micros, twelve_hour, hour_only)) => Value::Time {
                     micros,
                     twelve_hour,
+                    hour_only,
                 },
                 Some(TimeArg::OfTimestamp(micros)) => Value::Time {
                     micros,
                     twelve_hour: true,
+                    hour_only: false,
                 },
                 Some(TimeArg::DateOnly) | None => Value::Error(ERR_TIME),
             },
@@ -352,10 +360,11 @@ pub fn call(name: &str, args: &[Value], ctx: &Ctx) -> Value {
         "GetAsTimestamp" => match &a0 {
             Value::Error(_) => a0.clone(),
             Value::Text(t) if t.is_empty() => Value::empty(),
-            Value::Text(t) => {
-                text::parse_timestamp(t, ctx).map_or(Value::Error(ERR_DATE), Value::Timestamp)
-            }
-            Value::Timestamp(_) => a0.clone(),
+            Value::Text(t) => text::parse_timestamp_sep(t, ctx)
+                .map_or(Value::Error(ERR_DATE), |(us, sep)| {
+                    Value::Timestamp(us, (sep != '/').then_some(sep))
+                }),
+            Value::Timestamp(..) => a0.clone(),
             Value::Date { serial, .. } => Value::timestamp(i128::from(*serial - 1) * DAY_MICROS),
             Value::Time { micros, .. } => Value::timestamp(*micros),
             Value::Number(n) => Value::timestamp(n.to_micros()),
@@ -496,7 +505,7 @@ pub fn binary(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
             {
                 Value::time(t + us(x))
             }
-            (Ts(t), x) | (x, Ts(t)) if numeric(x) || matches!(x, Time { .. }) => {
+            (Ts(t, _), x) | (x, Ts(t, _)) if numeric(x) || matches!(x, Time { .. }) => {
                 Value::timestamp(t + us(x))
             }
             _ => Number(n(a).plus(n(b))),
@@ -507,9 +516,9 @@ pub fn binary(op: Op, a: &Value, b: &Value, loc: Locale) -> Value {
             (Time { micros: t, .. }, x) if numeric(x) || matches!(x, Time { .. }) => {
                 Value::time(t - us(x))
             }
-            (Ts(t), Ts(u)) => Value::time(t - u),
-            (Ts(t), Date { serial, .. }) => Value::time(t - midnight(*serial)),
-            (Ts(t), x) if numeric(x) || matches!(x, Time { .. }) => Value::timestamp(t - us(x)),
+            (Ts(t, _), Ts(u, _)) => Value::time(t - u),
+            (Ts(t, _), Date { serial, .. }) => Value::time(t - midnight(*serial)),
+            (Ts(t, _), x) if numeric(x) || matches!(x, Time { .. }) => Value::timestamp(t - us(x)),
             _ => Number(n(a).minus(n(b))),
         },
         Op::Mul => Number(n(a).times(n(b))),
@@ -543,7 +552,7 @@ pub fn ordering(a: &Value, b: &Value, loc: Locale) -> Ordering {
     };
     match (a, b) {
         (Text(_), _) | (_, Text(_)) => a.to_text(loc).cmp(&b.to_text(loc)),
-        (Date { .. }, Time { .. } | Ts(_)) | (Time { .. } | Ts(_), Date { .. }) => {
+        (Date { .. }, Time { .. } | Ts(..)) | (Time { .. } | Ts(..), Date { .. }) => {
             secs(a).cmp(&secs(b))
         }
         _ => a.number_or_zero(loc).cmp(&b.number_or_zero(loc)),

@@ -87,12 +87,29 @@ pub fn format_time(us: i128, twelve: bool, loc: Locale) -> String {
     }
 }
 
+/// As [`format_time`], plus the hour-only flag (§2.2.3): a whole hour of
+/// the day is then written `h AM|PM` (`1 PM`, `12 AM`).
+pub fn format_time_form(us: i128, twelve: bool, hour_only: bool, loc: Locale) -> String {
+    let hour = 3600 * SEC;
+    if twelve && hour_only && (0..DAY_MICROS).contains(&us) && us % hour == 0 {
+        let h = us / hour;
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        return format!("{h12} {}", if h < 12 { "AM" } else { "PM" });
+    }
+    format_time(us, twelve, loc)
+}
+
 pub fn format_timestamp(us: i128, loc: Locale) -> String {
+    format_timestamp_sep(us, None, loc)
+}
+
+/// As [`format_timestamp`], with the date separator kept from parsed text.
+pub fn format_timestamp_sep(us: i128, sep: Option<char>, loc: Locale) -> String {
     let serial = us.div_euclid(DAY_MICROS) as i64 + 1;
     let tod = us.rem_euclid(DAY_MICROS);
     format!(
         "{} {}",
-        format_date(serial, None, loc),
+        format_date(serial, sep, loc),
         time_of_day(tod, loc)
     )
 }
