@@ -117,7 +117,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | — |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | — |
-| CAL-10a Text functions (core) | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | — |
 | CAL-10b Values, words, filters | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
