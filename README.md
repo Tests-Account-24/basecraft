@@ -110,7 +110,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | — |
-| REC-01 Record storage | ✅ v1.0 | 🚧 `fmstore` | — |
+| REC-01 Record storage | ✅ v1.0 | ✅ `fmstore`: 13 vectors | — |
 | REC-03 Index keys and collation | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
