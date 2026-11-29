@@ -20,6 +20,9 @@
 //!                       [--no-auto-enter] [--charset C] [--delimiter X] [--split-repetitions]
 //!                       [--source-table T] [--find…] (-o out | --in-place)
 //!                       A folder as <source>: [--text-files] [--subfolders] [--reference]
+//!                       An XML source: [--xsl <file|url>] (a style sheet to FMPXMLRESULT)
+//! basecraft-cli import  <file> <table> --odbc-dsn DSN --odbc-sql SQL [--odbc-user U] [mapping…]
+//!                       (password from BASECRAFT_ODBC_PASSWORD or a prompt, never an argument)
 //!                       (charsets: utf-8, utf-16, windows, mac, ascii)
 //! basecraft-cli print-pdf <file> <layout> -o out.pdf [--paper letter|a4] [--landscape]
 //!                       [--margin PT] [--find…] [--omit…] [--sort…]
@@ -508,6 +511,11 @@ struct Opts {
     paper: Option<String>,
     landscape: bool,
     margin: Option<f64>,
+    // import: XML style sheet, ODBC query (the password from the environment)
+    xsl: Option<String>,
+    odbc_dsn: Option<String>,
+    odbc_user: Option<String>,
+    odbc_sql: Option<String>,
 }
 
 fn opts(args: &[String]) -> Res<Opts> {
@@ -547,6 +555,10 @@ fn opts(args: &[String]) -> Res<Opts> {
         paper: None,
         landscape: false,
         margin: None,
+        xsl: None,
+        odbc_dsn: None,
+        odbc_user: None,
+        odbc_sql: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -613,6 +625,14 @@ fn opts(args: &[String]) -> Res<Opts> {
             "--paper" => o.paper = Some(val("--paper")?.to_ascii_lowercase()),
             "--landscape" => o.landscape = true,
             "--margin" => o.margin = Some(val("--margin")?.parse().map_err(|_| "bad --margin")?),
+            "--xsl" => o.xsl = Some(val("--xsl")?),
+            "--odbc-dsn" => o.odbc_dsn = Some(val("--odbc-dsn")?),
+            "--odbc-user" => o.odbc_user = Some(val("--odbc-user")?),
+            "--odbc-sql" => o.odbc_sql = Some(val("--odbc-sql")?),
+            // Command lines end up in shell histories and process lists.
+            "--odbc-password" => {
+                return Err("--odbc-password is not accepted: set BASECRAFT_ODBC_PASSWORD (or type it at the prompt)".into());
+            }
             _ => o.rest.push(a.clone()),
         }
     }
@@ -651,7 +671,7 @@ fn run(d: &mut Doc, cmd: &str, o: &Opts) -> Res<Json> {
         ),
         "delete" => delete(d, &arg(0, "table")?, id(1)?),
         "export" => io::export(d, &arg(0, "table")?, o),
-        "import" => io::import_file(d, &arg(0, "table")?, &arg(1, "source file")?, o),
+        "import" => io::import_file(d, &arg(0, "table")?, o.rest.get(1).map(String::as_str), o),
         "print-pdf" => io::print_pdf(d, &arg(0, "layout")?, o),
         "scripts" => scripting::list(d),
         "schema" => schema::run(d, &o.rest),

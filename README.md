@@ -248,6 +248,13 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
   record *n* of the found set). Auto-enter applies unless `--no-auto-enter`;
   validation failures are reported, and records failing a field that validates
   "always" are skipped. Like `new`, it writes only with `-o` or `--in-place`.
+* `import … feed.xml --xsl transform.xsl` applies an XSL style sheet (a file or an
+  `http(s)://` URL) to an XML source first; its result must be FMPXMLRESULT.
+* `import Contacts.fmp12 Contacts --odbc-dsn Sales --odbc-user me --odbc-sql "SELECT …"`
+  imports an ODBC query's rows (column names map by name). The password comes from
+  `BASECRAFT_ODBC_PASSWORD`, else a prompt on a terminal; it is never a command-line
+  argument (`--odbc-password` is refused). Windows builds have ODBC; on Linux and
+  macOS build `basecraft-cli` with `--features odbc` (see [ODBC import](#odbc-import)).
 * `print-pdf` lays the layout out as Preview mode does (header and footer on every
   page, body per record, sub-summaries for the sorted break fields, grand summaries,
   summary fields) on `--paper letter|a4`, `--landscape`, `--margin` points.

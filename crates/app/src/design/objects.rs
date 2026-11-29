@@ -84,6 +84,15 @@ const CHART_KINDS: [(Kind, &str); 10] = [
     (Kind::Scatter, "Scatter"),
 ];
 
+/// A chart type's name: the chart context of the shared keys ("Line" is
+/// the line tool's "Trait" elsewhere, FileMaker's chart type "Courbe").
+fn chart_kind_tr(n: &'static str) -> &'static str {
+    match n {
+        "Line" if crate::i18n::french() => "Courbe",
+        _ => tr(n),
+    }
+}
+
 /// An icon to pick: its store id if stored, its name, its SVG.
 type IconChoice = (Option<u32>, String, Vec<u8>);
 
@@ -802,7 +811,7 @@ impl Designer {
                             CHART_KINDS
                                 .iter()
                                 .find(|x| x.0 == k)
-                                .map_or("", |x| tr(x.1))
+                                .map_or("", |x| chart_kind_tr(x.1))
                         };
                         egui::ComboBox::from_id_salt("chart_kind")
                             .selected_text(kind_name(e.chart.kind))
@@ -810,7 +819,7 @@ impl Designer {
                                 // A bubble chart's size series has no other use.
                                 for (k, n) in CHART_KINDS {
                                     if (k == Kind::Bubble) == bubble {
-                                        ui.selectable_value(&mut e.chart.kind, k, tr(n));
+                                        ui.selectable_value(&mut e.chart.kind, k, chart_kind_tr(n));
                                     }
                                 }
                             });
@@ -2877,7 +2886,10 @@ pub(crate) mod tests {
                 }
             }
         }
+        // The chart type and the line tool share "Line".
+        let (chart, tool) = (chart_kind_tr("Line"), tr("Line"));
         crate::i18n::set_french(None);
         assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!((chart, tool), ("Courbe", "Trait"));
     }
 }

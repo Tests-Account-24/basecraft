@@ -347,13 +347,13 @@ a FileMaker export except the HTML table:
 |---|---|---|
 | Comma-separated, tab-separated, Merge | ✅ quotes, VT for returns, GS between repetitions and related values, tabs as spaces; output character set | ✅ character set (a byte order mark wins), custom delimiter |
 | Custom-separated | — (FileMaker: import only) | ✅ any one-character delimiter, quoted values as in CSV |
-| FMPXMLRESULT XML | ✅ one `DATA` per repetition (MAXREPEAT) and per related record | ✅ METADATA names, one value per `DATA`; an XSL style sheet (a file or an HTTP URL) applied first, its result FMPXMLRESULT (desktop only; `xsl:include` / `xsl:import` not resolved); FMPDSORESULT ✅ (field names from the row elements, repetitions from `DATA`) |
+| FMPXMLRESULT XML | ✅ one `DATA` per repetition (MAXREPEAT) and per related record | ✅ METADATA names, one value per `DATA`; an XSL style sheet (a file or an HTTP URL) applied first, its result FMPXMLRESULT (desktop and CLI `--xsl`; `xsl:include` / `xsl:import` not resolved); FMPDSORESULT ✅ (field names from the row elements, repetitions from `DATA`) |
 | HTML table | ✅ (repeating fields as a nested table) | — (export only) |
 | Excel | ✅ | ✅ |
 | dBASE DBF | ✅ DBF III, Claris's limits enforced (an error when two names collide once cut) | ✅ C/N/D/L fields; memo (`.dbt`) ❌ |
 | FileMaker Pro | ✅ a new file, one table, field types and repetitions; its layout has no field objects 🔸 | ✅ one source table at a time |
 | Folder of files | — | ✅ pictures and movies (Image, File Name, File Path, Image Thumbnail), text files (Text Content, File Name, File Path), enclosed folders, references only; desktop only |
-| ODBC | — | ✅ a DSN, user name, password, SQL query; column names as the source field names, NULL as empty, ISO dates, times and timestamps converted; Windows builds (Linux / macOS with the `odbc` feature); the script step's stored DSN, account and query |
+| ODBC | — | ✅ a DSN, user name, password, SQL query; column names as the source field names, NULL as empty, ISO dates, times and timestamps converted; Windows builds (Linux / macOS with the `odbc` feature); the script step's stored DSN, account and query; the query runs off the UI thread (Cancel abandons it); CLI `import --odbc-dsn` |
 
 Character sets: UTF-8, UTF-16 (little endian with a byte order mark on export), Windows ANSI
 (code page 1252), Macintosh (Mac OS Roman), ASCII (7-bit; FileMaker's "ASCII (DOS)" is

@@ -14,5 +14,13 @@ remote = { version = "0.1.0", path = "../remote" }
 script = { version = "0.1.0", path = "../script" }
 serde_json = "1.0.154"
 
+# import --odbc-dsn: Windows always has the driver manager (odbc32);
+# elsewhere build with `--features odbc` and unixODBC installed.
+[target.'cfg(windows)'.dependencies]
+engine = { version = "0.1.0", path = "../engine", features = ["odbc"] }
+
+[features]
+odbc = ["engine/odbc"]
+
 [lints]
 workspace = true

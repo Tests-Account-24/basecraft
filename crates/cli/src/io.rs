@@ -91,16 +91,67 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
     }
 }
 
-pub fn import_file(d: &mut Doc, table: &str, source: &str, o: &Opts) -> Res<Json> {
+/// `--odbc-dsn`: the query's rows (column names first).
+fn odbc_rows(d: &Doc, dsn: &str, o: &Opts) -> Res<Vec<Vec<String>>> {
+    if !engine::odbc::AVAILABLE {
+        return Err(
+            "ODBC import is not in this build (build basecraft-cli with --features odbc)".into(),
+        );
+    }
+    let sql = o.odbc_sql.as_deref().ok_or("--odbc-dsn needs --odbc-sql")?;
+    let user = o.odbc_user.as_deref().unwrap_or("");
+    let password = odbc_password(dsn)?;
+    engine::odbc::query(dsn, user, &password, sql, &d.db.locale)
+}
+
+/// `BASECRAFT_ODBC_PASSWORD`, else a line typed at a prompt (only on a
+/// terminal: a `session` reads its commands from stdin), else none.
+/// Never printed.
+fn odbc_password(dsn: &str) -> Res<String> {
+    use std::io::IsTerminal;
+    if let Ok(pw) = std::env::var("BASECRAFT_ODBC_PASSWORD") {
+        return Ok(pw);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Ok(String::new());
+    }
+    eprint!("ODBC password for {dsn}: ");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// `import`: a file, a folder, or (`source` `None`) an ODBC query.
+pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> Res<Json> {
     let tid = d.table(table)?.id;
     let cs = charset(o)?;
-    let folder = std::path::Path::new(source).is_dir();
-    let format = if folder {
+    let (source, rows) = match (source, o.odbc_dsn.as_deref()) {
+        (None, Some(dsn)) => (dsn, Some(odbc_rows(d, dsn, o)?)),
+        (Some(s), None) => (s, None),
+        (None, None) => return Err("import: missing source file (or --odbc-dsn)".into()),
+        _ => return Err("import: give a source file or --odbc-dsn, not both".into()),
+    };
+    let odbc = rows.is_some();
+    let folder = !odbc && std::path::Path::new(source).is_dir();
+    let format = if folder || odbc {
         Format::Tab
     } else {
         format_of(o.format.as_deref(), Some(source))?
     };
-    let rows = if folder {
+    // The style sheet's text (a file or an HTTP URL).
+    let xsl = match &o.xsl {
+        Some(_) if format != Format::Xml => return Err("--xsl needs an XML source".into()),
+        Some(x) => Some(engine::charset::decode(
+            &remote::http::read(x)?,
+            Charset::Utf8,
+        )),
+        None => None,
+    };
+    let rows = if let Some(rows) = rows {
+        rows
+    } else if folder {
         let f = engine::import::Folder {
             path: source.into(),
             subfolders: o.subfolders,
@@ -124,11 +175,19 @@ pub fn import_file(d: &mut Doc, table: &str, source: &str, o: &Opts) -> Res<Json
             pick.ok_or_else(|| format!("{source}: no such source table"))?
                 .1
         } else {
-            engine::import::read_rows_in(format, &bytes, cs, o.delimiter)?
+            let read = Options {
+                format,
+                charset: cs,
+                delimiter: o.delimiter,
+                stylesheet: xsl,
+                ..Default::default()
+            };
+            engine::import::read_source(&read, &bytes)?
         }
     };
-    // FileMaker files, XML, DBF and folders name their fields in the first row.
-    let names = o.names || folder || matches!(format, Format::Fmp12 | Format::Xml | Format::Dbf);
+    // FileMaker files, XML, DBF, folders and ODBC name their fields in the first row.
+    let names =
+        o.names || folder || odbc || matches!(format, Format::Fmp12 | Format::Xml | Format::Dbf);
     let mapping = if o.by_name || (names && o.map.is_empty()) {
         Mapping::ByName
     } else {
@@ -220,6 +279,97 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
 #[cfg(test)]
 mod tests {
     use crate::{Doc, opts, run};
+
+    fn args(v: &[&str]) -> crate::Opts {
+        opts(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    /// `import --xsl`: an XML source of another grammar through a style
+    /// sheet; `--xsl` without XML and a file with `--odbc-dsn` refused.
+    #[test]
+    fn import_xml_with_style_sheet() {
+        let dir = std::env::temp_dir().join(format!("basecraft-xsl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        crate::schema::new_file(&p("db.fmp12"), "People").unwrap();
+        let mut d = Doc::open(&p("db.fmp12"), None).unwrap();
+        run(&mut d, "schema", &args(&["add-field", "People", "Name"])).unwrap();
+        run(&mut d, "schema", &args(&["add-field", "People", "City"])).unwrap();
+        std::fs::write(
+            p("in.xml"),
+            r#"<people><person city="Paris"><name>Ann</name></person><person city="Lyon"><name>Bob</name></person></people>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            p("in.xsl"),
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult">
+      <METADATA><FIELD NAME="Name"/><FIELD NAME="City"/></METADATA>
+      <RESULTSET>
+        <xsl:for-each select="people/person">
+          <ROW><COL><DATA><xsl:value-of select="name"/></DATA></COL><COL><DATA><xsl:value-of select="@city"/></DATA></COL></ROW>
+        </xsl:for-each>
+      </RESULTSET>
+    </FMPXMLRESULT>
+  </xsl:template>
+</xsl:stylesheet>"#,
+        )
+        .unwrap();
+        let r = run(
+            &mut d,
+            "import",
+            &args(&["People", &p("in.xml"), "--xsl", &p("in.xsl")]),
+        )
+        .unwrap();
+        assert_eq!(r["added"], 2, "{r}");
+        let r = run(&mut d, "records", &args(&["People", "--find", "City=Lyon"])).unwrap();
+        assert!(r.to_string().contains("Bob"), "{r}");
+        std::fs::write(p("in.csv"), "a,b\r\n").unwrap();
+        let bad = |a: &[&str]| {
+            run(
+                &mut Doc::open(&p("db.fmp12"), None).unwrap(),
+                "import",
+                &args(a),
+            )
+        };
+        assert!(bad(&["People", &p("in.csv"), "--xsl", &p("in.xsl")]).is_err());
+        assert!(bad(&["People", &p("in.csv"), "--odbc-dsn", "Invented"]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn odbc_options() {
+        let o = args(&[
+            "People",
+            "--odbc-dsn",
+            "Invented DSN",
+            "--odbc-user",
+            "someone",
+            "--odbc-sql",
+            "SELECT 1",
+        ]);
+        assert_eq!(o.rest, ["People"]);
+        assert_eq!(o.odbc_dsn.as_deref(), Some("Invented DSN"));
+        assert_eq!(o.odbc_user.as_deref(), Some("someone"));
+        assert_eq!(o.odbc_sql.as_deref(), Some("SELECT 1"));
+        let pw = ["People", "--odbc-password", "invented"].map(String::from);
+        assert!(opts(&pw).is_err());
+        // No --odbc-sql: refused before any driver is asked.
+        let mut d = {
+            let dir = std::env::temp_dir().join(format!("basecraft-odbc-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("db.fmp12").to_str().unwrap().to_string();
+            crate::schema::new_file(&f, "People").unwrap();
+            Doc::open(&f, None).unwrap()
+        };
+        let e = run(
+            &mut d,
+            "import",
+            &args(&["People", "--odbc-dsn", "Invented"]),
+        );
+        assert!(e.is_err());
+    }
 
     /// Import, export and print through the command dispatcher (skipped
     /// without the FileMaker templates).

@@ -169,6 +169,8 @@ pub fn t(key: &'static str) -> &'static str {
         "User name:" => "Nom d'utilisateur :",
         "Password:" => "Mot de passe :",
         "SQL Query:" => "Requête SQL :",
+        "Running query…" => "Exécution de la requête…",
+        "The query stopped." => "La requête s'est interrompue.",
         other => i18n::tr(other),
     }
 }
@@ -238,6 +240,37 @@ struct OdbcDialog {
     user: String,
     password: String,
     sql: String,
+    /// Execute: the query running on a worker thread.
+    running: Option<Running>,
+}
+
+type Rows = Result<Vec<Vec<String>>, String>;
+
+/// A job on a worker thread (at once in the browser, which has no
+/// threads). Dropping it abandons the result; the thread may still finish.
+struct Running(std::sync::mpsc::Receiver<Rows>);
+
+impl Running {
+    fn start(job: impl FnOnce() -> Rows + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = move || drop(tx.send(job()));
+        // A thread that cannot start drops `tx`: `poll` reports it.
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(std::thread::Builder::new().name("odbc".into()).spawn(run));
+        #[cfg(target_arch = "wasm32")]
+        run();
+        Running(rx)
+    }
+
+    /// The result once the job is done.
+    fn poll(&self) -> Option<Rows> {
+        use std::sync::mpsc::TryRecvError;
+        match self.0.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(t("The query stopped.").into())),
+        }
+    }
 }
 
 /// Folder of Files Import Options.
@@ -880,6 +913,7 @@ impl App {
                     user,
                     password,
                     sql,
+                    running: None,
                 })
             }
             Err(e) => self.error = Some(e),
@@ -962,6 +996,45 @@ impl App {
         let Some(mut od) = self.m8.odbc.take() else {
             return;
         };
+        if let Some(run) = &od.running {
+            match run.poll() {
+                Some(Ok(rows)) => {
+                    self.open_mapping(
+                        od.dsn,
+                        Format::Tab,
+                        Vec::new(),
+                        rows,
+                        true,
+                        Vec::new(),
+                        None,
+                    );
+                    return;
+                }
+                Some(Err(e)) => {
+                    self.error = Some(e);
+                    return;
+                }
+                None => {}
+            }
+            let mut cancel = false;
+            egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t("Running query…"));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    cancel = ui.button(t("Cancel")).clicked();
+                });
+            });
+            if cancel {
+                // Back to the dialog; the worker may still finish, its
+                // result is dropped with the channel.
+                od.running = None;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            self.m8.odbc = Some(od);
+            return;
+        }
         let mut done = None;
         egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
             ui.strong(t("Select ODBC Data Source"));
@@ -1009,22 +1082,15 @@ impl App {
             Some(false) => {}
             Some(true) => {
                 let Some(d) = self.doc.as_ref() else { return };
-                // ponytail: the query runs on the UI thread; a worker
-                // thread if long queries freeze the window.
-                let rows =
-                    engine::odbc::query(&od.dsn, &od.user, &od.password, &od.sql, &d.db.locale);
-                match rows {
-                    Ok(rows) => self.open_mapping(
-                        od.dsn,
-                        Format::Tab,
-                        Vec::new(),
-                        rows,
-                        true,
-                        Vec::new(),
-                        None,
-                    ),
-                    Err(e) => self.error = Some(e),
-                }
+                // The password leaves the dialog: the worker drops it
+                // once the driver has it.
+                let password = std::mem::take(&mut od.password);
+                let (dsn, user, sql) = (od.dsn.clone(), od.user.clone(), od.sql.clone());
+                let loc = d.db.locale.clone();
+                od.running = Some(Running::start(move || {
+                    engine::odbc::query(&dsn, &user, &password, &sql, &loc)
+                }));
+                self.m8.odbc = Some(od);
             }
         }
     }
@@ -2059,22 +2125,7 @@ fn source_field(ui: &mut egui::Ui, value: &mut String, id: &str) {
 /// The bytes of a file, or of an `http://` or `https://` URL (GET).
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch(src: &str) -> Result<Vec<u8>, String> {
-    let lower = src.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return std::fs::read(src).map_err(|e| format!("{src}: {e}"));
-    }
-    let r = remote::http::send(&remote::http::Request {
-        method: "GET".into(),
-        url: src.into(),
-        verify: true,
-        follow: true,
-        ..Default::default()
-    })
-    .map_err(|e| format!("{src}: {e:?}"))?;
-    if r.status >= 400 {
-        return Err(format!("{src}: HTTP {} {}", r.status, r.reason));
-    }
-    Ok(r.body)
+    remote::http::read(src)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2228,4 +2279,38 @@ pub(crate) fn save_bytes(
             let _ = h.write(&bytes).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Running;
+    use std::sync::mpsc;
+
+    /// A worker job: pending until it ends, then its result; a job that
+    /// dies reports an error; an abandoned job finishes unseen.
+    #[test]
+    fn running_job_states() {
+        let wait_for = |run: &Running| loop {
+            if let Some(r) = run.poll() {
+                break r;
+            }
+            std::thread::yield_now();
+        };
+        let (go, wait) = mpsc::channel::<()>();
+        let run = Running::start(move || {
+            wait.recv().map_err(|e| e.to_string())?;
+            Ok(vec![vec!["Name".into()], vec!["Ann".into()]])
+        });
+        assert!(run.poll().is_none());
+        go.send(()).unwrap();
+        assert_eq!(wait_for(&run).unwrap()[1], ["Ann"]);
+        let died = Running::start(|| panic!("driver crashed"));
+        assert!(wait_for(&died).is_err());
+        let (go, wait) = mpsc::channel::<()>();
+        drop(Running::start(move || {
+            wait.recv().ok();
+            Err("late".into())
+        }));
+        go.send(()).unwrap();
+    }
 }

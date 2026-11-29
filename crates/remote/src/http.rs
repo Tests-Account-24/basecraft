@@ -64,6 +64,27 @@ pub enum Failure {
     Other(String),
 }
 
+/// The bytes of a file, or of an `http://` or `https://` URL (GET,
+/// certificate checked, redirects followed).
+pub fn read(src: &str) -> Result<Vec<u8>, String> {
+    let lower = src.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return std::fs::read(src).map_err(|e| format!("{src}: {e}"));
+    }
+    let r = send(&Request {
+        method: "GET".into(),
+        url: src.into(),
+        verify: true,
+        follow: true,
+        ..Default::default()
+    })
+    .map_err(|e| format!("{src}: {e:?}"))?;
+    if r.status >= 400 {
+        return Err(format!("{src}: HTTP {} {}", r.status, r.reason));
+    }
+    Ok(r.body)
+}
+
 /// Sends `r` and reads the whole response (any status).
 pub fn send(r: &Request) -> Result<Response, Failure> {
     let tls = ureq::tls::TlsConfig::builder()
