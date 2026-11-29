@@ -27,13 +27,24 @@
 //!   [`FieldInfo`] forms stay for tests.
 //! - Auto-enter (SCH-03 §2.1–2.3): [`apply_auto_enter`], opted into
 //!   through [`create_record_with`] / [`update_record_with`].
-//! - Indexes (REC-03a §2.6, provisional writer advice), by
-//!   [`FieldInfo::langs`].
-//!   - [`create_record`] / [`update_record`]: an index that exists on disk
-//!     and whose language is [`Lang::Unicode`] gets the record's new keys
-//!     (every repetition). 🔸 A weighted-language index is left untouched
-//!     until REC-03b says whether FileMaker Pro rebuilds a stale index:
-//!     see [`crate::index::unmaintained_indexes`].
+//! - Indexes (REC-03b §2.2: FileMaker Pro trusts W4 and the stored index,
+//!   so an index is updated exactly or dropped, never left stale), by
+//!   [`FieldInfo::langs`]. Policy of [`create_record`] / [`update_record`],
+//!   for each field whose values change and that has an index on disk or
+//!   W4 `8000` / `2000`:
+//!   - [`Lang::Unicode`]: exact (every repetition); a value without a key
+//!     (`ﬁ`) is refused;
+//!   - a weighted language: exact when the index exists on disk and every
+//!     new value has keys ([`crate::index::value_keys`] succeeds);
+//!     otherwise, or always with [`WriteWith::drop_weighted`], the index
+//!     is dropped: subtree `t/01/f` removed, W4 `8000` and `2000` cleared,
+//!     every other bit kept. FileMaker Pro rebuilds it when a find needs
+//!     it (REC-03b I3) or scans (I4);
+//!   - no language (an [`crate::options::IndexLang::Other`] code, or a
+//!     field `info` leaves out): dropped.
+//!   - A flagged field with no index on disk (REC-03b I1) gets one rebuilt
+//!     from the records when the rules above allow it, else its bits are
+//!     cleared.
 //!   - [`delete_record`] / [`duplicate_record`] need no key: the record id
 //!     is removed from, or the copy added next to its source in, every
 //!     index of the table, whatever its language (chosen: exact without
@@ -44,9 +55,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::fields::{FieldCatalog, Kind, SideKeys, read_fc, read_fields, set_next_serial};
+use crate::fields::{
+    FieldCatalog, Kind, SideKeys, drop_index, flagged_subs, read_fc, read_fields, set_next_serial,
+};
 use crate::index::{
-    IndexError, Lang, exists, field_node, index_of, indexed_fields, read_from, write_to,
+    IndexError, Lang, exists, field_node, index_of, indexed_fields, keep_subs, read_from, rebuild,
+    write_to,
 };
 use crate::options::{AutoValue, Options, next_serial};
 use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
@@ -81,7 +95,7 @@ impl FieldInfo {
     /// From the definitions of table `table`: globals = W4 & `0001`;
     /// `langs` = W3 of the fields with an index ([`Options::indexed`]). 🔸 A language code
     /// SCH-03 does not name ([`crate::options::IndexLang::Other`]) is left
-    /// out: its index is not maintained.
+    /// out: the writer drops its index on a change (REC-03b).
     pub fn from_catalog(file: &[u8], table: u32) -> Result<Self, FileError> {
         Ok(Self::from_fields(&read_fields(file, table)?))
     }
@@ -227,6 +241,10 @@ pub struct WriteWith<'a> {
     /// `Some`: apply auto-enter ([`apply_auto_enter`]) and store the
     /// advanced serials (`0C`).
     pub auto: Option<&'a AutoContext<'a>>,
+    /// Drop every weighted-language index whose values change instead of
+    /// updating it, even when every key is known (REC-03b §2.2 option 2,
+    /// the safest mode). [`Lang::Unicode`] stays exact.
+    pub drop_weighted: bool,
 }
 
 /// The field info and, if asked, auto-enter applied to `rec` with the new
@@ -446,26 +464,63 @@ fn next_id(m: &mut Items, t: &Key) -> Result<(u32, FullKey), RecordError> {
     Ok((id, path))
 }
 
-/// Lists record `id` with values `rec` in the [`Lang::Unicode`] indexes of
-/// `info` that exist in `m`, its old keys removed.
+/// REC-03b §2.2 for record `id`, whose values go from `old` to `new`: for
+/// every field whose values change and that has an index on disk or W4
+/// index bits, the index is updated exactly (the record's old keys
+/// removed, its new ones added) or dropped ([`drop_index`]):
+/// - [`Lang::Unicode`]: exact; a value without a key is refused;
+/// - a weighted language: exact when every new value has keys and
+///   `drop_weighted` is off and the index exists; otherwise dropped;
+/// - no language in `info` (an `Other` code, or left out): dropped.
 fn reindex(
     m: &mut Items,
     t: &Key,
     id: u32,
-    rec: &Record,
+    old: &Record,
+    new: &Record,
     info: &FieldInfo,
+    drop_weighted: bool,
 ) -> Result<(), RecordError> {
-    for (&f, _) in info.langs.iter().filter(|(_, l)| **l == Lang::Unicode) {
+    let none = BTreeMap::new();
+    let changed: BTreeSet<u16> = old
+        .fields
+        .keys()
+        .chain(new.fields.keys())
+        .copied()
+        .filter(|f| old.fields.get(f).unwrap_or(&none) != new.fields.get(f).unwrap_or(&none))
+        .collect();
+    for f in changed {
         let node = field_node(t, f)?;
-        if !exists(m, &node) {
+        let on_disk = exists(m, &node);
+        let subs = flagged_subs(m, t, u32::from(f));
+        if !on_disk && subs.is_empty() {
             continue;
         }
-        let mut idx = read_from(m, &node)?;
+        let texts = new.fields.get(&f).into_iter().flat_map(|r| r.values());
+        let lang = info.langs.get(&f).copied();
+        let keys = match lang {
+            Some(Lang::Unicode) => Some(index_of(texts.map(|s| (id, s.as_str())), Lang::Unicode)?),
+            Some(l) if !drop_weighted => index_of(texts.map(|s| (id, s.as_str())), l).ok(),
+            _ => None,
+        };
+        // The index as it stands, or rebuilt from the other records when
+        // the definition flags one that is not on disk (REC-03b I1).
+        let base = match (keys.is_some(), on_disk, lang) {
+            (true, true, _) => Some(read_from(m, &node)?),
+            (true, false, Some(l)) => rebuild(m, t, f, l).ok(),
+            _ => None,
+        };
+        let (Some(mut keys), Some(mut idx)) = (keys, base) else {
+            drop_index(m, t, u32::from(f))?;
+            continue;
+        };
+        // Only the sub-indexes W4 flags are kept up (all if none is).
+        keep_subs(&mut keys, &subs);
+        keep_subs(&mut idx, &subs);
         idx.values_mut().for_each(|s| {
             s.remove(&id);
         });
-        let texts = rec.fields.get(&f).into_iter().flat_map(|r| r.values());
-        for (k, ids) in index_of(texts.map(|s| (id, s.as_str())), Lang::Unicode)? {
+        for (k, ids) in keys {
             idx.entry(k).or_default().extend(ids);
         }
         write_to(m, &node, &idx);
@@ -510,6 +565,7 @@ pub fn create_record(
     let how = WriteWith {
         info: Some(info),
         auto: None,
+        drop_weighted: false,
     };
     create_record_with(file, table, rec, how, layout)
 }
@@ -531,7 +587,15 @@ pub fn create_record_with(
     let info = prepare(&mut m, &t, &mut rec, how, &[When::Create, When::Commit])?;
     let (id, path) = next_id(&mut m, &t)?;
     rec.other.remove(&vec![vec![MOD_COUNT_KEY]]);
-    reindex(&mut m, &t, id, &rec, &info)?;
+    reindex(
+        &mut m,
+        &t,
+        id,
+        &Record::default(),
+        &rec,
+        &info,
+        how.drop_weighted,
+    )?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &rec, layout)?;
     Ok(id)
@@ -609,6 +673,7 @@ pub fn update_record(
     let how = WriteWith {
         info: Some(info),
         auto: None,
+        drop_weighted: false,
     };
     update_record_with(file, table, id, rec, how, layout)
 }
@@ -633,14 +698,15 @@ pub fn update_record_with(
     let mut m = before.clone();
     let mut new = rec.clone();
     let info = prepare(&mut m, &t, &mut new, how, &[When::Commit])?;
-    let count = mod_count(&record_of(&before, &path))?;
+    let old = record_of(&before, &path);
+    let count = mod_count(&old)?;
     new.fields.retain(|_, reps| {
         reps.retain(|_, t| !t.is_empty());
         !reps.is_empty()
     });
     let next = count.checked_add(1).ok_or(RecordError::ModCountOverflow)?;
     new.other.insert(vec![vec![MOD_COUNT_KEY]], vec![1, next]);
-    reindex(&mut m, &t, id, &new, &info)?;
+    reindex(&mut m, &t, id, &old, &new, &info, how.drop_weighted)?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &new, layout)?;
     Ok(())

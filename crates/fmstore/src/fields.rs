@@ -760,6 +760,42 @@ pub fn set_options(
     Ok(())
 }
 
+/// The definition item of field `id` and its value, if 26 bytes.
+fn definition_at(m: &Items, t: &Key, id: u32) -> Option<(ItemKey, Definition)> {
+    let k = key_number(id)?;
+    let at = ItemKey::value(join(&base(t), &[&[ENTRIES], &k, &[DEFINITION]]));
+    let def = Definition::parse(m.get(&at)?)?;
+    Some((at, def))
+}
+
+/// The sub-indexes field `id`'s definition says exist (SCH-03 v1.1: W4
+/// `8000` → `00`, `2000` → `01`); empty when none is flagged.
+pub(crate) fn flagged_subs(m: &Items, t: &Key, id: u32) -> Vec<crate::index::Sub> {
+    use crate::index::Sub;
+    let Some((_, d)) = definition_at(m, t, id) else {
+        return Vec::new();
+    };
+    let o = d.options();
+    [(o.value_index(), Sub::Whole), (o.word_index(), Sub::Words)]
+        .into_iter()
+        .filter_map(|(on, s)| on.then_some(s))
+        .collect()
+}
+
+/// REC-03b §2.2, option 2: removes the subtree `t/01/f` and clears W4
+/// `8000` and `2000` of the field's definition (when it has one); every
+/// other bit, `4000` included, is kept. No metadata is touched (chosen:
+/// the writer's change, not the user's).
+pub(crate) fn drop_index(m: &mut Items, t: &Key, id: u32) -> Result<(), EncodeError> {
+    let f = u16::try_from(id).map_err(|_| EncodeError::KeyOverflow)?;
+    remove_under(m, &crate::index::field_node(t, f)?);
+    if let Some((at, def)) = definition_at(m, t, id).filter(|(_, d)| d.options().indexed()) {
+        let o = def.options().with_value_index(false).with_word_index(false);
+        m.insert(at, def.with_options(o).0.to_vec());
+    }
+    Ok(())
+}
+
 pub(crate) fn table_key(m: &Items, table: u32) -> Result<Key, FieldError> {
     let c = read_cat(m, &[vec![TABLES[0]], vec![TABLES[1]]]);
     match (c.entries.contains_key(&table), key_number(table)) {
@@ -889,7 +925,9 @@ pub fn rename_field(
 /// 1, the type index key, `FB` = `0101`; record values untouched (§2.7).
 /// Only text, number, date, time and timestamp, from and to (§4 🔸:
 /// container, calculation and summary are refused). The same type changes
-/// nothing. Chosen: no metadata is touched (§2.5 lists none).
+/// nothing. Chosen: no metadata is touched (§2.5 lists none). The field's
+/// index is dropped, whatever its language ([`drop_index`]): the keys of
+/// a non-text index are REC-04, not known here.
 pub fn set_type(
     file: &mut Vec<u8>,
     table: u32,
@@ -927,6 +965,7 @@ pub fn set_type(
         type_key(new.0[0], new.0[1], &f.name),
         id,
     )?;
+    drop_index(&mut m, &t, id)?;
     commit(file, &before, &m, layout)?;
     Ok(())
 }
@@ -936,7 +975,7 @@ pub fn set_type(
 /// the header metadata touched (chosen, as SCH-01). In every record of the
 /// table, the field's values (every repetition) are removed and `FC` goes
 /// up by one (F4: on all records, holding a value or not; absent counts as
-/// 0).
+/// 0). The field's index `t/01/f` is removed with it (REC-03b).
 pub fn delete_field(
     file: &mut Vec<u8>,
     table: u32,
@@ -969,6 +1008,9 @@ pub fn delete_field(
             let v = id_value(*fid).ok_or(TableError::NoId)?;
             m.insert(ItemKey::value(join(&h, &[&[ix], k])), v);
         }
+    }
+    if let Ok(f) = u16::try_from(id) {
+        remove_under(&mut m, &crate::index::field_node(&t, f)?);
     }
     remove_under(&mut m, &join(&b, &[&[ENTRIES], &key]));
     if let Some(n) = lists_node(&t, id) {
