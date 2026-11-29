@@ -19,8 +19,8 @@
 //!   link value `02` = `02 01 00 03` + the table's [`id_value`], zero-padded
 //!   to 35 bytes (🔸 only that prefix is known), and the empty node
 //!   `03/11/01/0E/<table>`;
-//! - the table subtree (SCH-02): only its node marker; the 5 default
-//!   fields are not written (SCH-01 gives no bytes);
+//! - the table subtree: its node marker and the 5 default fields of
+//!   SCH-02 §2.6 ([`crate::fields::write_defaults`]);
 //! - the layout (LAY): not written on create (SCH-01 gives no bytes). On
 //!   rename, a layout entry `04/05/<id>` whose key `10` holds the old name
 //!   is renamed (🔸 `10` as the name key is an analogy with `03/10/05`);
@@ -47,15 +47,15 @@ pub const OCCURRENCES: [u8; 2] = [0x03, 0x11];
 /// Longest name (§2.3).
 pub const NAME_MAX: usize = 100;
 
-const HEADER: u8 = 0x01;
-const ENTRIES: u8 = 0x05;
+pub(crate) const HEADER: u8 = 0x01;
+pub(crate) const ENTRIES: u8 = 0x05;
 const LAST_ID: u8 = 0x00;
-const COUNT: u8 = 0x04;
-const NAME_INDEX: u8 = 0x01;
-const ORDER_INDEX: u8 = 0x03;
-const NAME: u8 = 0x10;
+pub(crate) const COUNT: u8 = 0x04;
+pub(crate) const NAME_INDEX: u8 = 0x01;
+pub(crate) const ORDER_INDEX: u8 = 0x03;
+pub(crate) const NAME: u8 = 0x10;
 const UID: u8 = 0xD8;
-const FB: u8 = 0xFB;
+pub(crate) const FB: u8 = 0xFB;
 const FC: u8 = 0xFC;
 const LINK: u8 = 0x02;
 const BASE_NODES: u8 = 0x0E;
@@ -109,6 +109,7 @@ const WEIGHTS: &[(char, u16)] = &[
     ('a', 0x120F),
     ('c', 0x123D),
     ('e', 0x126B),
+    ('f', 0x12A3), // SCH-02 §3.2 F2
     ('l', 0x1330),
     ('s', 0x1410),
     ('t', 0x1433),
@@ -303,26 +304,26 @@ impl Catalog {
     }
 }
 
-type Items = BTreeMap<ItemKey, Vec<u8>>;
+pub(crate) type Items = BTreeMap<ItemKey, Vec<u8>>;
 
-fn path(segs: &[&[u8]]) -> FullKey {
+pub(crate) fn path(segs: &[&[u8]]) -> FullKey {
     segs.iter().map(|s| s.to_vec()).collect()
 }
 
-fn join(base: &[Key], rest: &[&[u8]]) -> FullKey {
+pub(crate) fn join(base: &[Key], rest: &[&[u8]]) -> FullKey {
     base.iter()
         .cloned()
         .chain(rest.iter().map(|s| s.to_vec()))
         .collect()
 }
 
-fn get(m: &Items, full: FullKey) -> Option<&Vec<u8>> {
+pub(crate) fn get(m: &Items, full: FullKey) -> Option<&Vec<u8>> {
     m.get(&ItemKey::value(full))
 }
 
 /// The text at full key `at`: a direct value, or a node (header `00` and
 /// slices).
-fn get_text(m: &Items, at: &[Key]) -> Option<String> {
+pub(crate) fn get_text(m: &Items, at: &[Key]) -> Option<String> {
     if let Some(v) = get(m, at.to_vec()) {
         return decode_text(v).ok();
     }
@@ -339,11 +340,11 @@ fn get_text(m: &Items, at: &[Key]) -> Option<String> {
 }
 
 /// Removes every item at `prefix` or below it.
-fn remove_under(m: &mut Items, prefix: &[Key]) {
+pub(crate) fn remove_under(m: &mut Items, prefix: &[Key]) {
     m.retain(|k, _| !k.full.starts_with(prefix));
 }
 
-fn set_text(m: &mut Items, at: &[Key], text: &str) -> Result<(), EncodeError> {
+pub(crate) fn set_text(m: &mut Items, at: &[Key], text: &str) -> Result<(), EncodeError> {
     remove_under(m, at);
     if !text.is_empty() {
         m.extend(text_items(at, text)?);
@@ -351,11 +352,11 @@ fn set_text(m: &mut Items, at: &[Key], text: &str) -> Result<(), EncodeError> {
     Ok(())
 }
 
-fn marker(m: &mut Items, at: &[Key]) {
+pub(crate) fn marker(m: &mut Items, at: &[Key]) {
     m.insert(ItemKey::marker(at.to_vec()), vec![]);
 }
 
-fn read_meta(m: &Items, at: &[Key]) -> Meta {
+pub(crate) fn read_meta(m: &Items, at: &[Key]) -> Meta {
     Meta {
         count: get(m, join(at, &[&[FC]])).and_then(|v| match **v {
             [1, c] => Some(c),
@@ -369,15 +370,21 @@ fn read_meta(m: &Items, at: &[Key]) -> Meta {
 
 /// §2.4 on a modification: count + 1 (1 when absent), user and account
 /// written, `FC03` kept.
-fn touch(m: &mut Items, at: &[Key], who: Author<'_>) -> Result<(), EncodeError> {
+pub(crate) fn touch(m: &mut Items, at: &[Key], who: Author<'_>) -> Result<(), EncodeError> {
     let count = read_meta(m, at).count.map_or(1, |c| c.saturating_add(1));
     m.insert(ItemKey::value(join(at, &[&[FC]])), vec![1, count]);
     set_text(m, &join(at, &[&[FC, 1]]), who.user)?;
     set_text(m, &join(at, &[&[FC, 2]]), who.account)
 }
 
-fn read_cat(m: &Items, cat: &[u8; 2]) -> Catalog {
-    let h = path(&[&cat[..1], &cat[1..], &[HEADER]]);
+/// `03/10` or `03/11` as a key path.
+fn base(cat: &[u8; 2]) -> Vec<Key> {
+    vec![vec![cat[0]], vec![cat[1]]]
+}
+
+/// The catalog at `base` (`03/10`, `03/11`, or a field catalog `t/03`).
+pub(crate) fn read_cat(m: &Items, base: &[Key]) -> Catalog {
+    let h = join(base, &[&[HEADER]]);
     let index = |k: u8| -> Vec<(Key, u32)> {
         m.iter()
             .filter(|(i, _)| i.kind == ItemKind::Value && i.full.len() == h.len() + 2)
@@ -385,7 +392,7 @@ fn read_cat(m: &Items, cat: &[u8; 2]) -> Catalog {
             .filter_map(|(i, v)| Some((i.full[h.len() + 1].clone(), parse_id_value(v)?)))
             .collect()
     };
-    let e = path(&[&cat[..1], &cat[1..], &[ENTRIES]]);
+    let e = join(base, &[&[ENTRIES]]);
     let mut entries = BTreeMap::new();
     for k in m
         .keys()
@@ -426,13 +433,13 @@ fn read_cat(m: &Items, cat: &[u8; 2]) -> Catalog {
     }
 }
 
-fn items(file: &[u8]) -> Result<Items, FileError> {
+pub(crate) fn items(file: &[u8]) -> Result<Items, FileError> {
     Ok(scan_items(file)?.into_iter().collect())
 }
 
 /// Reads catalog `cat` ([`TABLES`] or [`OCCURRENCES`]).
 pub fn read_catalog(file: &[u8], cat: &[u8; 2]) -> Result<Catalog, FileError> {
-    Ok(read_cat(&items(file)?, cat))
+    Ok(read_cat(&items(file)?, &base(cat)))
 }
 
 /// Why a table operation failed. The file is then unchanged, except for
@@ -487,7 +494,7 @@ impl From<UpdateError> for TableError {
 
 /// A new 16-byte `D8` (🔸 format; chosen: random, UUID version 4 bits),
 /// from std's randomly keyed hasher.
-fn new_uid() -> Vec<u8> {
+pub(crate) fn new_uid() -> Vec<u8> {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
@@ -508,14 +515,15 @@ fn new_uid() -> Vec<u8> {
 
 /// Adds an entry named `name` to catalog `cat` (§2.7 writer): id = header
 /// `00` + 1 (or `first`), `00` and `04` updated, both index entries (the
-/// lowest free position), the entry with name, new `D8`, `FB` and
+/// lowest free position), the entry with name, new `D8`, `fb` if any and
 /// metadata, the header metadata touched. Returns the id and the entry
 /// path.
-fn add_entry(
+pub(crate) fn add_entry(
     m: &mut Items,
-    cat: &[u8; 2],
+    cat: &[Key],
     first: u32,
     name: &str,
+    fb: Option<&[u8]>,
     who: Author<'_>,
 ) -> Result<(u32, FullKey), TableError> {
     let c = read_cat(m, cat);
@@ -527,7 +535,7 @@ fn add_entry(
         .map_or(Some(first), |n| n.checked_add(1).map(|n| n.max(first)))
         .ok_or(TableError::NoId)?;
     let (key, idv) = key_number(id).zip(id_value(id)).ok_or(TableError::NoId)?;
-    let h = path(&[&cat[..1], &cat[1..], &[HEADER]]);
+    let h = join(cat, &[&[HEADER]]);
     marker(m, &h);
     for k in [NAME_INDEX, ORDER_INDEX] {
         marker(m, &join(&h, &[&[k]]));
@@ -548,27 +556,29 @@ fn add_entry(
         idv,
     );
     touch(m, &h, who)?;
-    let e = path(&[&cat[..1], &cat[1..], &[ENTRIES], &key]);
+    let e = join(cat, &[&[ENTRIES], &key]);
     marker(m, &e);
     set_text(m, &join(&e, &[&[NAME]]), name)?;
     m.insert(ItemKey::value(join(&e, &[&[UID]])), new_uid());
-    m.insert(ItemKey::value(join(&e, &[&[FB]])), vec![0; 4]);
+    if let Some(fb) = fb {
+        m.insert(ItemKey::value(join(&e, &[&[FB]])), fb.to_vec());
+    }
     touch(m, &e, who)?;
     Ok((id, e))
 }
 
 /// Renames entry `id` of `cat`: `10`, its metadata, and its name index key.
-fn rename_entry(
+pub(crate) fn rename_entry(
     m: &mut Items,
-    cat: &[u8; 2],
+    cat: &[Key],
     id: u32,
     old: &str,
     new: &str,
     who: Author<'_>,
 ) -> Result<(), TableError> {
     let key = key_number(id).ok_or(TableError::NoId)?;
-    let h = path(&[&cat[..1], &cat[1..], &[HEADER]]);
-    let e = path(&[&cat[..1], &cat[1..], &[ENTRIES], &key]);
+    let h = join(cat, &[&[HEADER]]);
+    let e = join(cat, &[&[ENTRIES], &key]);
     set_text(m, &join(&e, &[&[NAME]]), new)?;
     touch(m, &e, who)?;
     let idv = id_value(id).ok_or(TableError::NoId)?;
@@ -589,7 +599,7 @@ fn rename_entry(
 ///
 /// ponytail: one [`put`] / [`delete`] per item, each rescanning; a batch
 /// rewrite when catalogs get large.
-fn commit(
+pub(crate) fn commit(
     file: &mut Vec<u8>,
     before: &Items,
     after: &Items,
@@ -621,7 +631,7 @@ pub struct Created {
 /// a warning does not stop it, the caller has asked OK), adds the catalog
 /// entry and indexes, an occurrence of the same name (chosen: ` 2`, ` 3`, …
 /// appended if an occurrence already has it), the node
-/// `03/11/01/0E/<table>` and the table subtree's marker. See the module
+/// `03/11/01/0E/<table>` and the table subtree's marker with the 5 default fields (SCH-02). See the module
 /// notes for what is not written.
 pub fn create_table(
     file: &mut Vec<u8>,
@@ -631,10 +641,17 @@ pub fn create_table(
 ) -> Result<Created, TableError> {
     let before = items(file)?;
     let mut m = before.clone();
-    let tables = read_cat(&m, &TABLES);
+    let tables = read_cat(&m, &base(&TABLES));
     let name = check_name(name, tables.entries.values().map(|e| e.name.as_str()))?;
-    let (id, _) = add_entry(&mut m, &TABLES, FIRST_TABLE_ID, &name.name, who)?;
-    let occs = read_cat(&m, &OCCURRENCES);
+    let (id, _) = add_entry(
+        &mut m,
+        &base(&TABLES),
+        FIRST_TABLE_ID,
+        &name.name,
+        Some(&[0; 4]),
+        who,
+    )?;
+    let occs = read_cat(&m, &base(&OCCURRENCES));
     let taken = |n: &str| {
         occs.entries
             .values()
@@ -647,7 +664,14 @@ pub fn create_table(
         })
         .find(|n| !taken(n))
         .unwrap_or_default();
-    let (occurrence, e) = add_entry(&mut m, &OCCURRENCES, FIRST_OCCURRENCE_ID, &occ_name, who)?;
+    let (occurrence, e) = add_entry(
+        &mut m,
+        &base(&OCCURRENCES),
+        FIRST_OCCURRENCE_ID,
+        &occ_name,
+        Some(&[0; 4]),
+        who,
+    )?;
     let idv = id_value(id).ok_or(TableError::NoId)?;
     let mut link = [&[0x02, 0x01, 0x00, 0x03][..], &idv].concat();
     link.resize(LINK_LEN, 0);
@@ -657,7 +681,8 @@ pub fn create_table(
         &mut m,
         &path(&[&[0x03], &[0x11], &[HEADER], &[BASE_NODES], &key]),
     );
-    marker(&mut m, &[key]);
+    marker(&mut m, std::slice::from_ref(&key));
+    crate::fields::write_defaults(&mut m, &key, who)?;
     commit(file, &before, &m, layout)?;
     Ok(Created {
         id,
@@ -680,7 +705,7 @@ pub fn rename_table(
 ) -> Result<Name, TableError> {
     let before = items(file)?;
     let mut m = before.clone();
-    let tables = read_cat(&m, &TABLES);
+    let tables = read_cat(&m, &base(&TABLES));
     let old = tables
         .entries
         .get(&id)
@@ -698,14 +723,14 @@ pub fn rename_table(
     if new.name == old {
         return Ok(new);
     }
-    rename_entry(&mut m, &TABLES, id, &old, &new.name, who)?;
-    let occs = read_cat(&m, &OCCURRENCES);
+    rename_entry(&mut m, &base(&TABLES), id, &old, &new.name, who)?;
+    let occs = read_cat(&m, &base(&OCCURRENCES));
     let clash = occs
         .entries
         .values()
         .any(|e| e.name != old && e.name.to_lowercase() == new.name.to_lowercase());
     if let (Some(o), false) = (occs.named(&old), clash) {
-        rename_entry(&mut m, &OCCURRENCES, o.id, &old, &new.name, who)?;
+        rename_entry(&mut m, &base(&OCCURRENCES), o.id, &old, &new.name, who)?;
     }
     let lay = path(&[&[0x04], &[0x05]]);
     let layouts: Vec<FullKey> = m
@@ -736,7 +761,7 @@ pub fn delete_table(
 ) -> Result<(), TableError> {
     let before = items(file)?;
     let mut m = before.clone();
-    let c = read_cat(&m, &TABLES);
+    let c = read_cat(&m, &base(&TABLES));
     if !c.entries.contains_key(&id) {
         return Err(TableError::NotFound(id));
     }
