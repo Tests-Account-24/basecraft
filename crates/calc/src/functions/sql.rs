@@ -25,7 +25,6 @@ use crate::eval::{Evaluator, R};
 use crate::num;
 use crate::schema::Rows;
 use crate::value::{self, Value, civil};
-use bigdecimal::ToPrimitive;
 use std::cmp::Ordering;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -779,8 +778,10 @@ fn sql_cmp(a: &Value, b: &Value) -> Ordering {
         }
     };
     if typed(a) || typed(b) {
-        let (x, y) = (coerce(a, b), coerce(b, a));
-        return x.cmp(&y);
+        return match (coerce(a, b), coerce(b, a)) {
+            (Some(x), Some(y)) => num::cmp(&x, &y),
+            (x, y) => x.is_some().cmp(&y.is_some()),
+        };
     }
     a.to_text().cmp(&b.to_text())
 }
@@ -932,7 +933,7 @@ fn resolve(ev: &mut Evaluator, e: &Ex) -> Result<Ex, EvalError> {
                 "CURRENT_DATE" | "CURDATE" | "TODAY" => get("CurrentDate"),
                 "CURRENT_TIME" | "CURTIME" => get("CurrentTime"),
                 "CURRENT_TIMESTAMP" | "CURTIMESTAMP" => get("CurrentTimestamp"),
-                "PI" => Value::Number(num::pi(15)),
+                "PI" => Value::Number(num::Num::pi(&num::Precision::default()).round(15)),
                 _ => get("AccountName"),
             }))
         }
@@ -992,13 +993,15 @@ fn value(e: &Ex, g: &[&Row]) -> Value {
                 }
             }
             let nums = || vals.iter().filter_map(Value::to_num);
-            let sum = || nums().fold(num::int(0), |a, n| num::add(&a, &n));
+            let sum = || nums().try_fold(num::int(0), |a, n| num::add(&a, &n));
+            let p = num::Precision::default();
             match f {
                 Agg::Count => Value::int(vals.len() as i64),
                 _ if vals.is_empty() => Value::empty(),
-                Agg::Sum => Value::Number(sum()),
-                Agg::Avg => num::div(&sum(), &num::int(nums().count() as i64), num::DEFAULT_SCALE)
-                    .map_or_else(Value::empty, Value::Number),
+                Agg::Sum => sum().map_or_else(|_| Value::empty(), Value::Number),
+                Agg::Avg => sum()
+                    .and_then(|s| num::div(&s, &num::int(nums().count() as i64), &p))
+                    .map_or_else(|_| Value::empty(), Value::Number),
                 Agg::Min | Agg::Max => {
                     let pick = if *f == Agg::Min {
                         Ordering::Less
@@ -1070,7 +1073,7 @@ fn cast(v: &Value, ty: &str) -> Option<Value> {
             Value::Text(sql_text(v))
         }
         "INT" | "INTEGER" | "SMALLINT" | "BIGINT" | "TINYINT" => {
-            Value::Number(num::trunc(&number(v)?, 0))
+            Value::Number(num::shown(&number(v)?).truncate(0))
         }
         "NUMERIC" | "DECIMAL" | "DOUBLE" | "FLOAT" | "REAL" | "NUMBER" => Value::Number(number(v)?),
         "DATE" => Value::Date(date_of(v)?),
@@ -1090,9 +1093,9 @@ fn cast(v: &Value, ty: &str) -> Option<Value> {
 /// two dates differ by a number of days.
 fn arith(op: &str, a: &Value, b: &Value) -> Option<Value> {
     let text = |v: &Value| matches!(v, Value::Text(_) | Value::Json { .. });
-    let days = |v: &Value| number(v).and_then(|n| n.to_i64());
+    let days = |v: &Value| number(v).and_then(|n| num::to_i64(&n));
     if op == "NEG" {
-        return Some(Value::Number(-number(a)?));
+        return Some(Value::Number(number(a)?.neg()));
     }
     if text(a) || text(b) {
         let (l, r) = (sql_text(a), sql_text(b));
@@ -1114,12 +1117,15 @@ fn arith(op: &str, a: &Value, b: &Value) -> Option<Value> {
         _ => {}
     }
     let (x, y) = (a.to_num()?, b.to_num()?);
-    Some(Value::Number(match op {
-        "+" => num::add(&x, &y),
-        "-" => num::sub(&x, &y),
-        "*" => num::mul(&x, &y),
-        _ => num::div(&x, &y, num::DEFAULT_SCALE)?,
-    }))
+    Some(Value::Number(
+        match op {
+            "+" => num::add(&x, &y),
+            "-" => num::sub(&x, &y),
+            "*" => num::mul(&x, &y),
+            _ => num::div(&x, &y, &num::Precision::default()),
+        }
+        .ok()?,
+    ))
 }
 
 /// A scalar function of [`FUNCS`] or an operator; NULL in, NULL out
@@ -1149,7 +1155,7 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
     let text = |i: usize| sql_text(&arg(i));
     let chars = |i: usize| text(i).chars().collect::<Vec<char>>();
     let n = |i: usize| number(&arg(i));
-    let count = |i: usize| n(i).and_then(|x| num::trunc(&x, 0).to_i64());
+    let count = |i: usize| n(i).and_then(|x| num::to_i64(&x));
     let on_num = |f: &dyn Fn(num::Num) -> Option<num::Num>| n(0).and_then(f).map(Value::Number);
     let int = |x: i64| Some(Value::int(x));
     let t = |s: String| Some(Value::Text(s));
@@ -1185,19 +1191,15 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
         "CAST" => cast(&arg(0), &text(1)),
         "ROUND" => {
             let places = if v.len() > 1 { count(1)? } else { 0 };
-            on_num(&|x| Some(num::round(&x, places)))
+            on_num(&|x| Some(x.round(places)))
         }
         "ABS" => on_num(&|x| Some(x.abs())),
-        "SIGN" => on_num(&|x| Some(num::int(x.cmp(&num::int(0)) as i64))),
-        "INT" => on_num(&|x| Some(num::trunc(&x, 0))),
-        "FLOOR" => on_num(&|x| Some(num::floor(&x))),
-        "CEIL" | "CEILING" => on_num(&|x| Some(num::ceil(&x))),
-        "SQRT" => on_num(&|x| num::sqrt(&x, 15)),
-        "MOD" => {
-            let (x, y) = (n(0)?, n(1)?);
-            let q = num::trunc(&num::div(&x, &y, num::DEFAULT_SCALE)?, 0);
-            Some(Value::Number(num::sub(&x, &num::mul(&q, &y))))
-        }
+        "SIGN" => on_num(&|x| Some(num::int(num::cmp(&x, &num::int(0)) as i64))),
+        "INT" => on_num(&|x| Some(x.truncate(0))),
+        "FLOOR" => on_num(&|x| Some(x.floor())),
+        "CEIL" | "CEILING" => on_num(&|x| Some(x.ceiling())),
+        "SQRT" => on_num(&|x| Some(x.sqrt(&num::Precision::default()).ok()?.round(15))),
+        "MOD" => Some(Value::Number(n(0)?.modulo(&n(1)?).ok()?)),
         "CHR" => t(char::from_u32(u32::try_from(count(0)?).ok()?)?.to_string()),
         "SPACE" => t(" ".repeat(count(0)?.clamp(0, 1_000_000) as usize)),
         "STRVAL" => t(text(0)),
@@ -1218,7 +1220,7 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
             }
         }
         "HOUR" | "MINUTE" | "SECOND" => {
-            let secs = num::floor(&time_of(&arg(0))?).to_i64()?;
+            let secs = time_of(&arg(0))?.floor().to_i64()?;
             int(match name {
                 "HOUR" => secs / 3600,
                 "MINUTE" => secs / 60 % 60,

@@ -11,20 +11,13 @@ use fmp12::schema::{DateOrder, Locale};
 /// number format asks for it. `None`: the value shows as stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
     match v {
-        Value::Number(n) => {
-            use bigdecimal::ToPrimitive;
-            number(f, n.to_f64()?, loc)
-        }
+        Value::Number(n) => number(f, n.to_f64(), loc),
         Value::Date(d) => date(f, *d, loc).map(|s| (s, None)),
-        Value::Time(t) => {
-            use bigdecimal::ToPrimitive;
-            clock(f, t.to_f64()?, loc).map(|s| (s, None))
-        }
+        Value::Time(t) => clock(f, t.to_f64(), loc).map(|s| (s, None)),
         Value::Timestamp(ts) => {
-            use bigdecimal::ToPrimitive;
             // Formatted only with a custom time format (FileMaker shows the
             // stored text otherwise, whatever the date format).
-            let t = clock(f, calc::value::ts_time(ts).to_f64()?, loc)?;
+            let t = clock(f, calc::value::ts_time(ts).to_f64(), loc)?;
             let day = calc::value::ts_date(ts);
             let d = date(f, day, loc).unwrap_or_else(|| crate::stored_text(&Value::Date(day), loc));
             Some((format!("{d} {t}"), None))
@@ -348,7 +341,7 @@ mod tests {
     }
 
     fn n(s: &str) -> Value {
-        Value::Number(s.parse().unwrap())
+        Value::Number(calc::num::parse(s).unwrap())
     }
 
     /// FileMaker Pro 26's rendering of -1234.5678 (French file), one format
@@ -429,7 +422,7 @@ mod tests {
             f.time.flags = flags;
             f.time.hour_style = hs;
             f.time.minsec_style = ms;
-            show(&f, Value::Time("50709".parse().unwrap()))
+            show(&f, Value::Time(calc::num::parse("50709").unwrap()))
         };
         assert_eq!(t(0x8F, 0, 0), "=");
         assert_eq!(t(0x83, 0, 1), "2:05 PM");

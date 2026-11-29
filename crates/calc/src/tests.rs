@@ -905,3 +905,28 @@ fn custom_function_call_limit() {
     );
     assert_eq!(r("EvaluationError ( Deep ( 20000 ) )"), "0");
 }
+
+#[test]
+fn locale_elements() {
+    let mut fr = MemoryContext {
+        locale: fmlocale::fr_fr(),
+        ..Default::default()
+    };
+    let mut get = |src: &str| eval_text(src, &mut fr);
+    assert_eq!(get("Get ( UseSystemFormatsState )"), "1");
+    assert_eq!(
+        get("Get ( FileLocaleElements )"),
+        fmlocale::fr_fr().to_json(false)
+    );
+    assert_eq!(
+        get("Get ( SystemLocaleElements )"),
+        fmlocale::fr_fr().to_json(true)
+    );
+    // Numbers follow the file locale's Num.Decimal both ways.
+    assert_eq!(get("1/4 & \"\""), ",25");
+    assert_eq!(get("\"1,5\" + 1"), "2,5");
+    crate::functions::set_use_system_formats(false);
+    assert_eq!(get("Get ( UseSystemFormatsState )"), "0");
+    crate::functions::set_use_system_formats(true);
+    assert_eq!(crate::value::preset(25).decimal_sep, ',');
+}

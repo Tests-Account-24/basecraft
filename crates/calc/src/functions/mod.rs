@@ -16,16 +16,15 @@ mod text;
 pub use datetime::{builtin_get, set_user_name};
 pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, set_application_language, set_encryption_state,
-    set_page,
+    set_page, set_use_system_formats, use_system_formats,
 };
 pub(crate) use text::base_key;
 
 use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, to_index};
-use crate::num::{self, Num};
+use crate::num::{self, Num, Precision};
 use crate::value::Value;
-use bigdecimal::Zero;
 
 pub type EagerFn = fn(&mut Evaluator, &[Value]) -> R;
 pub type LazyFn = fn(&mut Evaluator, &[Expr]) -> R;
@@ -484,7 +483,9 @@ pub(crate) fn txt(a: &[Value], i: usize) -> String {
 }
 
 pub(crate) fn number(a: &[Value], i: usize) -> Num {
-    a.get(i).map(Value::num_or_zero).unwrap_or_default()
+    a.get(i)
+        .map(Value::num_or_zero)
+        .unwrap_or_else(|| num::int(0))
 }
 
 pub(crate) fn int(a: &[Value], i: usize) -> Result<i64, EvalError> {
@@ -680,15 +681,21 @@ fn fields_exist(ev: &mut Evaluator, e: &Expr, locals: &mut Vec<String>) -> bool 
     }
 }
 
+/// The expression at `Precision::set_precision(n)`, a number result then
+/// rounded by CAL-02's `set_precision` (SetPrecision ( 1/3 ; 5 ) * 3 =
+/// .9999999999999999).
 fn set_precision(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let p = to_index(&ev.eval(&a[1])?)?.clamp(num::DEFAULT_SCALE, 400);
-    let saved = std::mem::replace(&mut ev.scale, p);
+    let n = to_index(&ev.eval(&a[1])?)?;
+    let saved = std::mem::replace(&mut ev.prec, Precision::set_precision(n));
     let r = ev.eval(&a[0]);
-    ev.scale = saved;
-    // The documented SetPrecision ( 1.3213213213213213213... ; 0 ) returns
-    // 16 decimals: the result itself is rounded to the precision.
+    ev.prec = saved;
     match r? {
-        Value::Number(n) => Ok(Value::Number(num::round(&n, p))),
+        // An exact number with no more decimals than that stays as it is
+        // (SetPrecision ( 1 ; 20 ) / 3 = .3333333333333333).
+        Value::Number(v) if v.is_exact() && v.value().round(n.max(16)) == *v.value() => {
+            Ok(Value::Number(v))
+        }
+        Value::Number(v) => Ok(Value::Number(v.set_precision(n))),
         v => Ok(v),
     }
 }
@@ -729,6 +736,19 @@ fn get(ev: &mut Evaluator, a: &[Expr]) -> R {
     };
     if let Some(v) = ev.ctx.get(canonical) {
         return Ok(v);
+    }
+    // LOC-01 §2.8: the locales' elements, `Misc.Active` from the state.
+    let state = use_system_formats();
+    match canonical {
+        "FileLocaleElements" => {
+            return Ok(Value::text(state.file_locale_elements(ev.ctx.locale())));
+        }
+        "SystemLocaleElements" => {
+            return Ok(Value::text(
+                state.system_locale_elements(ev.ctx.system_locale()),
+            ));
+        }
+        _ => {}
     }
     datetime::builtin_get(canonical).ok_or_else(|| {
         EvalError::new(
@@ -851,7 +871,7 @@ fn numbers(ev: &mut Evaluator, a: &[Expr]) -> Result<Vec<Num>, EvalError> {
 }
 
 fn sum(ev: &mut Evaluator, a: &[Expr]) -> R {
-    Ok(Value::num(numbers(ev, a)?.iter().sum()))
+    Ok(Value::num(num::sum(&numbers(ev, a)?)?))
 }
 
 fn average(ev: &mut Evaluator, a: &[Expr]) -> R {
@@ -859,11 +879,12 @@ fn average(ev: &mut Evaluator, a: &[Expr]) -> R {
     if n.is_empty() {
         return Ok(Value::empty());
     }
-    let total: Num = n.iter().sum();
-    Ok(Value::Number(
-        num::div(&total, &num::int(n.len() as i64), ev.scale)
-            .ok_or_else(|| EvalError::new(code::DIVIDE_BY_ZERO, "division by zero"))?,
-    ))
+    let total = num::sum(&n)?;
+    Ok(Value::Number(num::div(
+        &total,
+        &num::int(n.len() as i64),
+        &ev.prec,
+    )?))
 }
 
 fn count(ev: &mut Evaluator, a: &[Expr]) -> R {
@@ -889,7 +910,7 @@ fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
             let o = if all_text {
                 text::collate(&v.to_text(), &b.to_text())
             } else {
-                num::shown(&v.num_or_zero()).cmp(&num::shown(&b.num_or_zero()))
+                num::cmp(&v.num_or_zero(), &b.num_or_zero())
             };
             o == want || o.is_eq()
         });
@@ -915,23 +936,23 @@ fn var(ev: &mut Evaluator, a: &[Expr], sample: bool) -> Result<Option<Num>, Eval
         return Ok(None);
     }
     if count <= 0 {
-        return Ok(Some(Num::zero()));
+        return Ok(Some(num::int(0)));
     }
-    let w = ev.scale + 10;
-    let mean = num::div(&n.iter().sum(), &num::int(n.len() as i64), w)
-        .ok_or_else(|| EvalError::new(code::DIVIDE_BY_ZERO, "division by zero"))?;
-    let ss: Num = n.iter().map(|x| (x - &mean) * (x - &mean)).sum();
-    Ok(num::div(&ss, &num::int(count), w))
+    let w = ev.prec;
+    let mean = num::div(&num::sum(&n)?, &num::int(n.len() as i64), &w)?;
+    let squares = n
+        .iter()
+        .map(|x| num::sub(x, &mean).and_then(|d| num::mul(&d, &d)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(num::div(&num::sum(&squares)?, &num::int(count), &w)?))
 }
 
 fn variance_like(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> R {
-    let scale = ev.scale;
+    let p = ev.prec;
     match var(ev, a, sample)? {
         None => Ok(Value::empty()),
-        Some(v) if root => num::sqrt(&v, scale)
-            .map(Value::Number)
-            .ok_or_else(|| EvalError::new(code::NUMBER_DOMAIN, "negative variance")),
-        Some(v) => Ok(Value::Number(num::round(&v, scale))),
+        Some(v) if root => v.sqrt(&p).map(Value::Number).map_err(num::err),
+        Some(v) => Ok(Value::Number(v)),
     }
 }
 
@@ -967,15 +988,16 @@ fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
     field_alone(&a[..1])?;
     let payments = expand(ev, &a[0])?;
     let rate = ev.eval(&a[1])?.num_or_zero();
-    let w = ev.scale + 10;
-    let base = num::int(1) + rate;
-    let mut total = Num::zero();
+    let w = ev.prec;
+    let base = num::add(&num::int(1), &rate)?;
+    let mut total = num::int(0);
     let mut factor = num::int(1);
     for p in payments.iter().filter_map(Value::to_num) {
-        factor = num::fix(&factor * &base);
-        total += num::div(&p, &factor, w).ok_or_else(|| EvalError::generic("division by zero"))?;
+        factor = num::mul(&factor, &base)?;
+        let term = num::div(&p, &factor, &w).map_err(|_| EvalError::generic("division by zero"))?;
+        total = num::add(&total, &term)?;
     }
-    Ok(Value::Number(num::round(&total, ev.scale)))
+    Ok(Value::Number(total))
 }
 
 // ---- conversion ----------------------------------------------------------------
@@ -985,10 +1007,7 @@ fn get_as_text(_: &mut Evaluator, a: &[Value]) -> R {
 }
 
 fn get_as_number(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(a[0]
-        .to_num()
-        .map(Value::Number)
-        .unwrap_or_else(Value::empty))
+    Ok(a[0].try_num()?.map_or_else(Value::empty, Value::Number))
 }
 
 fn get_as_boolean(_: &mut Evaluator, a: &[Value]) -> R {

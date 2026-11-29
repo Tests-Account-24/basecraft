@@ -22,7 +22,7 @@ fn excel_epoch() -> i64 {
 
 impl Cell {
     pub fn of(v: &Value) -> Cell {
-        let secs = |t: &calc::num::Num| calc::num::to_f64(t) / 86400.0;
+        let secs = |t: &calc::num::Num| t.to_f64() / 86400.0;
         match v {
             Value::Number(_) => Cell::Number(v.to_text()),
             Value::Date(d) => Cell::Serial((d - excel_epoch()) as f64, 1),

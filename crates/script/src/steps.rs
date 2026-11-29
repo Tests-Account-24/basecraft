@@ -740,14 +740,13 @@ impl Engine {
             ENABLE_TOUCH_KEYBOARD => Ok(Flow::Next),
             // No spelling dictionaries or popovers are drawn, and the
             // layout is drawn every frame: nothing to do.
-            CHECK_SELECTION
-            | CHECK_RECORD
-            | CHECK_FOUND_SET
-            | SET_DICTIONARY
-            | SET_USE_SYSTEM_FORMATS
-            | REFRESH_OBJECT
-            | CLOSE_POPOVER
-            | REFRESH_PORTAL => Ok(Flow::Next),
+            CHECK_SELECTION | CHECK_RECORD | CHECK_FOUND_SET | SET_DICTIONARY | REFRESH_OBJECT
+            | CLOSE_POPOVER | REFRESH_PORTAL => Ok(Flow::Next),
+            // Get ( UseSystemFormatsState ) and the locale elements' Active.
+            SET_USE_SYSTEM_FORMATS => {
+                calc::functions::set_use_system_formats(o & bit::ON != 0);
+                Ok(Flow::Next)
+            }
             REVERT_ON_ERROR => {
                 self.revert_on_error = o & bit::ON != 0;
                 Ok(Flow::Next)

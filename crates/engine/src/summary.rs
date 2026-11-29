@@ -127,7 +127,8 @@ fn plain(
     };
     let nums =
         |set: &[usize]| -> Vec<Num> { values(set).iter().filter_map(Value::to_num).collect() };
-    let sum = |v: &[Num]| v.iter().fold(num::int(0), |a, b| a + b);
+    let sum = |v: &[Num]| num::sum(v).unwrap_or_else(|_| num::int(0));
+    let p = num::Precision::default();
     let vals = values(group);
     match s.op {
         // Without any value the total is empty, not 0 (FileMaker 26).
@@ -136,7 +137,7 @@ fn plain(
             if n.is_empty() {
                 Value::empty()
             } else {
-                Value::Number(num::fix(sum(&n)))
+                Value::Number(sum(&n))
             }
         }
         SummaryOp::Count => Value::Number(num::int(vals.len() as i64)),
@@ -148,17 +149,20 @@ fn plain(
                     .filter_map(|&r| {
                         let x = db.value(table, r, s.field).to_num()?;
                         let w = db.value(table, r, w).to_num()?;
-                        Some((&x * &w, w))
+                        Some((num::mul(&x, &w).ok()?, w))
                     })
                     .fold((num::int(0), num::int(0)), |(a, b), (xw, w)| {
-                        (a + xw, b + w)
+                        (
+                            num::add(&a, &xw).unwrap_or(a),
+                            num::add(&b, &w).unwrap_or(b),
+                        )
                     }),
                 None => {
                     let n = nums(group);
                     (sum(&n), num::int(n.len() as i64))
                 }
             };
-            num::div(&top, &weight, num::DEFAULT_SCALE).map_or_else(Value::empty, Value::Number)
+            num::div(&top, &weight, &p).map_or_else(|_| Value::empty(), Value::Number)
         }
         SummaryOp::Minimum | SummaryOp::Maximum => {
             let pick = vals.into_iter().reduce(|a, b| {
@@ -178,13 +182,19 @@ fn plain(
             if div < 1 || n.len() < 2 {
                 return Value::Number(num::int(0));
             }
-            let scale = 2 * num::DEFAULT_SCALE;
+            let w = p;
             let len = num::int(n.len() as i64);
-            let mean = num::div(&sum(&n), &len, scale).unwrap_or_default();
-            let squares: Vec<Num> = n.iter().map(|x| (x - &mean) * (x - &mean)).collect();
-            num::div(&sum(&squares), &num::int(div), scale)
-                .and_then(|var| num::sqrt(&var, num::DEFAULT_SCALE))
-                .map_or_else(Value::empty, Value::Number)
+            let mean = num::div(&sum(&n), &len, &w).unwrap_or_else(|_| num::int(0));
+            let squares: Vec<Num> = n
+                .iter()
+                .filter_map(|x| {
+                    let d = num::sub(x, &mean).ok()?;
+                    num::mul(&d, &d).ok()
+                })
+                .collect();
+            num::div(&sum(&squares), &num::int(div), &w)
+                .and_then(|var| var.sqrt(&p).map_err(num::err))
+                .map_or_else(|_| Value::empty(), Value::Number)
         }
         SummaryOp::FractionOfTotal => {
             // Subtotaled: divided by the total of the sorted groups of
@@ -211,8 +221,8 @@ fn plain(
                 }
                 None => found.to_vec(),
             };
-            num::div(&sum(&n), &sum(&nums(&total)), num::DEFAULT_SCALE)
-                .map_or_else(Value::empty, Value::Number)
+            num::div(&sum(&n), &sum(&nums(&total)), &p)
+                .map_or_else(|_| Value::empty(), Value::Number)
         }
         SummaryOp::List => Value::text(
             vals.iter()
@@ -418,10 +428,7 @@ mod tests {
         let frac_sub = option_summary(&mut db, "FracSub", 7, amount, 0x01, region);
         let sd = option_summary(&mut db, "SD", 6, amount, 0, 0);
         let sdp = option_summary(&mut db, "SDP", 6, amount, 0x01, 0);
-        let num = |v: Value| {
-            v.to_num()
-                .map(|n| n.to_string().parse::<f64>().unwrap_or(f64::NAN))
-        };
+        let num = |v: Value| v.to_num().map(|n| n.to_f64());
         let check = |got: Value, want: Option<f64>, what: &str| match (num(got.clone()), want) {
             (Some(g), Some(w)) => assert!((g - w).abs() < 1e-7, "{what}: {g} ≠ {w}"),
             (None, None) => {}

@@ -8,21 +8,6 @@ use calc::{Context, EvalError, Locale, MemoryContext, Value};
 
 const TSV: &str = include_str!("../../cal15/tests/vectors.tsv");
 
-// CAL-15 spec: a fractional Number result shows with the fr-FR decimal
-// comma (`23,5`); calc's number text form stays en-US (`23.5`), number
-// formatting being CAL-02, outside CAL-15. Reported, not failed.
-const KNOWN: [&str; 9] = [
-    "fr-FR SE11",
-    "fr-FR SE03c",
-    "fr-FR SE04c",
-    "fr-FR SE06c",
-    "fr-FR SE08c",
-    "fr-FR SE09c",
-    "fr-FR CR18c",
-    "fr-FR LB16",
-    "fr-FR LB23",
-];
-
 /// Fields of the formulas below; a field whose calculation fails holds
 /// that error (`cY`).
 struct Fields {
@@ -71,16 +56,17 @@ fn context(locale: Locale) -> Fields {
         },
         errors: vec![],
     };
-    let fields: &[(&str, &str, bool)] = match locale {
-        Locale::FrFr => &[
+    let fields: &[(&str, &str, bool)] = if locale == fmlocale::fr_fr() {
+        &[
             ("cD", "GetAsDate(\"31.12.2019\")", false),
             ("cT", "GetAsDate(\"31.12.2019\")", true),
             ("cY", "Date(25;1;-1)", false),
-        ],
-        Locale::EnUs => &[
+        ]
+    } else {
+        &[
             ("cTm", "GetAsTime(\"2:30 PM\")", false),
             ("cTx", "GetAsTime(\"2:30 PM\")", true),
-        ],
+        ]
     };
     for (name, formula, as_text) in fields {
         let v = match calc::evaluate(formula, &mut ctx) {
@@ -104,7 +90,7 @@ fn number_ok(cell: &str, v: &Option<Value>) -> bool {
         "(empty)" => matches!(got, Some(None)),
         n => {
             let want = calc::num::parse(&n.replace(',', "."));
-            matches!((got, want), (Some(Some(g)), Some(w)) if g == w)
+            matches!((got, want), (Some(Some(g)), Some(w)) if calc::num::cmp(&g, &w).is_eq())
         }
     }
 }
@@ -112,7 +98,7 @@ fn number_ok(cell: &str, v: &Option<Value>) -> bool {
 #[test]
 fn cal15_vectors_through_calc() {
     let (mut passed, mut skipped, mut unparsed) = (0, 0, vec![]);
-    let (mut failures, mut known) = (vec![], vec![]);
+    let mut failures = vec![];
     for line in TSV.lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let (loc, id, src, flags) = (c[0], c[1], c[2], c[6]);
@@ -126,9 +112,9 @@ fn cal15_vectors_through_calc() {
             (c[3], c[4], c[5])
         };
         let locale = if loc == "fr-FR" {
-            Locale::FrFr
+            fmlocale::fr_fr()
         } else {
-            Locale::EnUs
+            fmlocale::en_us()
         };
         let mut ctx = context(locale);
         if let Err(e) = calc::parse_in(src, &|_| false, locale)
@@ -143,12 +129,7 @@ fn cal15_vectors_through_calc() {
             passed += 1;
         } else {
             let got_num = v.as_ref().map(|v| v.to_num());
-            let list = if KNOWN.contains(&format!("{loc} {id}").as_str()) {
-                &mut known
-            } else {
-                &mut failures
-            };
-            list.push(format!(
+            failures.push(format!(
                 "{loc} {id} `{src}`: got {got_text:?} err {got_err} number {got_num:?}; \
                  want {want_text:?} err {err} number {number}"
             ));
@@ -156,14 +137,10 @@ fn cal15_vectors_through_calc() {
     }
     println!(
         "calc via CAL-15 vectors: {passed} passed, {skipped} skipped (rejected), \
-         {} not parsed, {} known differences, {} failed",
+         {} not parsed, {} failed",
         unparsed.len(),
-        known.len(),
         failures.len()
     );
-    for k in &known {
-        println!("KNOWN {k}");
-    }
     for u in &unparsed {
         println!("NOT PARSED {u}");
     }

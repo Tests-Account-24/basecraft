@@ -8,7 +8,7 @@
 //! shows its dates as [`Value::Shown`].
 
 use crate::num::{self, Num};
-use bigdecimal::{Signed, ToPrimitive, Zero};
+use std::cell::Cell;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -60,7 +60,7 @@ impl Value {
     }
 
     pub fn num(n: Num) -> Value {
-        Value::Number(num::fix(n))
+        Value::Number(n)
     }
 
     pub fn bool(b: bool) -> Value {
@@ -80,9 +80,9 @@ impl Value {
     pub fn to_text(&self) -> String {
         match self {
             Value::Text(s) | Value::Json { text: s, .. } => s.clone(),
-            Value::Number(n) => num::format(n),
+            Value::Number(n) => n.to_text(&cal02_locale(current_locale())),
             Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
-                to_cal(self).to_text(Locale::EnUs)
+                to_cal(self).to_text(fmlocale::en_us())
             }
             // GetAsText: the path of a reference, else the file name.
             Value::Container(c) if !c.path.is_empty() => c.path.clone(),
@@ -91,17 +91,26 @@ impl Value {
         }
     }
 
-    /// Numeric interpretation; `None` when there is no number at all
-    /// (empty text, text without digits, containers).
-    pub fn to_num(&self) -> Option<Num> {
-        match self {
+    /// Numeric interpretation (CAL-02 §2.4, text in the locale of the
+    /// running calculation); `Ok(None)` when there is no number at all
+    /// (empty text, text without digits, containers), an error for a text
+    /// out of range.
+    pub fn try_num(&self) -> Result<Option<Num>, crate::EvalError> {
+        Ok(match self {
             Value::Number(n) => Some(n.clone()),
             Value::Date(d) => Some(num::int(*d)),
             Value::Time(t) | Value::Timestamp(t) => Some(t.clone()),
-            Value::Text(s) | Value::Json { text: s, .. } => text_to_num(s),
+            Value::Text(s) | Value::Json { text: s, .. } => {
+                cal02::text_to_number(s, &cal02_locale(current_locale())).map_err(num::err)?
+            }
             Value::Container(_) => None,
-            Value::Shown { value, .. } => value.to_num(),
-        }
+            Value::Shown { value, .. } => return value.try_num(),
+        })
+    }
+
+    /// [`Value::try_num`], a text out of range counting as no number.
+    pub fn to_num(&self) -> Option<Num> {
+        self.try_num().ok().flatten()
     }
 
     /// Numeric interpretation with empty treated as 0, as arithmetic does.
@@ -109,6 +118,8 @@ impl Value {
         self.to_num().unwrap_or_else(|| num::int(0))
     }
 
+    /// Boolean conversion (CAL-02 §2.8): a stored number that is not zero
+    /// (1/10^17 is true); a container when it holds something.
     pub fn truth(&self) -> bool {
         match self {
             Value::Container(c) => !c.data.is_empty() || !c.name.is_empty() || !c.path.is_empty(),
@@ -119,7 +130,7 @@ impl Value {
     /// Date interpretation (CAL-15 coercion, en-US text): the day number,
     /// `None` when empty or not a date.
     pub fn to_date(&self) -> Option<i64> {
-        cal15::as_date(&to_cal(self), &cal_ctx(Locale::EnUs))
+        cal15::as_date(&to_cal(self), &cal_ctx(fmlocale::en_us()))
             .ok()
             .flatten()
     }
@@ -141,76 +152,74 @@ impl Value {
     }
 }
 
-/// FileMaker's text-to-number rule: keep the digits (full-width ones too)
-/// and the first decimal point, drop everything else; a minus sign or an
-/// opening parenthesis before the first digit makes the number negative,
-/// and `e` after a digit starts an exponent. GetAsNumber("abc12d3.4") =
-/// 123.4, GetAsNumber("(5)") = -5, GetAsNumber("1e3") = 1000.
+/// Text → number in an en-US file (CAL-02 §2.4); `None` when empty, without
+/// a digit, or out of range. Calculations read text in the file locale
+/// ([`Value::to_num`]).
 pub fn text_to_num(s: &str) -> Option<Num> {
-    sci_text(s).or_else(|| gather_digits(s))
+    cal02::text_to_number(s, &cal02::Locale::EN_US)
+        .ok()
+        .flatten()
 }
 
-/// `1e3`, `-1.5E-2`, `.e3`: a number with one exponent and nothing else.
-/// Otherwise an `e` is just another non-digit ("1e3e4" -> 134).
-fn sci_text(s: &str) -> Option<Num> {
-    let s = s.trim();
-    let (m, e) = s.split_once(['e', 'E'])?;
-    let e = e.strip_prefix('+').unwrap_or(e);
-    let e_digits = e.strip_prefix('-').unwrap_or(e);
-    let m_body = m.strip_prefix(['-', '+']).unwrap_or(m);
-    let m_ok = !m_body.is_empty()
-        && m_body.chars().all(|c| c.is_ascii_digit() || c == '.')
-        && m_body.matches('.').count() <= 1;
-    if !m_ok || e_digits.is_empty() || !e_digits.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let mut mb = format!("0{m_body}");
-    if mb.ends_with('.') {
-        mb.push('0');
-    }
-    num::parse(&format!(
-        "{}{mb}e{e}",
-        if m.starts_with('-') { "-" } else { "" }
-    ))
-}
-
-fn gather_digits(s: &str) -> Option<Num> {
-    let s: Vec<char> = s
-        .chars()
-        .map(|c| match c {
-            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
-            c => c,
-        })
-        .collect();
-    let mut out = String::new();
-    let mut seen_digit = false;
-    let mut seen_point = false;
-    let mut neg = false;
-    for c in s {
-        if c.is_ascii_digit() {
-            seen_digit = true;
-            out.push(c);
-        } else if c == '.' && !seen_point {
-            seen_point = true;
-            out.push('.');
-        } else if (c == '-' || c == '(') && !seen_digit {
-            neg = true;
-        }
-    }
-    if !seen_digit {
-        return None;
-    }
-    let n = num::parse(&format!("0{out}"))?;
-    Some(if neg { -n } else { n })
-}
 // ---- dates and times: the cal15 bridge -----------------------------------
 
-pub use cal15::Locale;
+/// A file locale: its LOC-01 elements. They drive the text forms of
+/// numbers (`Num.Decimal`, CAL-02) and of dates and times (CAL-15).
+pub type Locale = &'static fmlocale::LocaleElements;
+
+/// The nearest LOC-01 preset of a file's language number (24 French, 25
+/// German, 31 Japanese, any other en-US).
+// ponytail: a file's own locale elements are stored in it too; they are
+// not read yet, the preset of its language stands in for them.
+pub fn preset(language: u32) -> Locale {
+    match language {
+        24 => fmlocale::fr_fr(),
+        25 => fmlocale::de_de(),
+        31 => fmlocale::ja_jp(),
+        _ => fmlocale::en_us(),
+    }
+}
+
+/// The parts of a locale CAL-02 reads.
+pub fn cal02_locale(loc: Locale) -> cal02::Locale {
+    cal02::Locale {
+        decimal: loc.decimal_sep,
+        month_first: loc.date_order == fmlocale::DateOrder::Mdy,
+    }
+}
+
+thread_local! {
+    /// File locale of the calculation running on this thread (`None`:
+    /// en-US): number ↔ text conversions of [`Value`] follow it.
+    static CURRENT: Cell<Option<Locale>> = const { Cell::new(None) };
+}
+
+/// The file locale of the running calculation (en-US outside one).
+pub fn current_locale() -> Locale {
+    CURRENT.with(Cell::get).unwrap_or_else(fmlocale::en_us)
+}
+
+/// While alive, [`current_locale`] is the given locale ([`crate::Evaluator`]
+/// holds one); dropping it restores the previous one.
+#[derive(Debug)]
+pub struct LocaleScope(Option<Locale>);
+
+impl LocaleScope {
+    pub fn enter(loc: Locale) -> Self {
+        LocaleScope(CURRENT.with(|c| c.replace(Some(loc))))
+    }
+}
+
+impl Drop for LocaleScope {
+    fn drop(&mut self) {
+        CURRENT.with(|c| c.set(self.0));
+    }
+}
 
 const DAY: i64 = 86400;
 
 /// CAL-15 context of a calculation in file locale `loc`.
-pub fn cal_ctx(loc: Locale) -> cal15::Ctx {
+pub fn cal_ctx(loc: Locale) -> cal15::Ctx<Locale> {
     cal15::Ctx {
         locale: loc,
         current_year: current_year(),
@@ -234,13 +243,25 @@ const CAP: i128 = 1_000_000_000_000_000;
 
 /// `n * 10^places`, truncated toward zero and capped at ±10^15 units.
 fn scaled(n: &Num, places: u32) -> i128 {
-    let (int, _) = num::shown(n)
-        .with_scale_round(i64::from(places), bigdecimal::RoundingMode::Down)
-        .into_bigint_and_exponent();
     let cap = CAP * 10i128.pow(places);
-    int.to_i128()
-        .unwrap_or(if int.is_negative() { -cap } else { cap })
-        .clamp(-cap, cap)
+    let v = n.visible().trunc(i64::from(places));
+    let (digits, e) = v.digits();
+    let shift = e + i64::from(places);
+    let units = if digits.len() as i64 + shift > 40 {
+        None
+    } else {
+        digits
+            .parse::<i128>()
+            .ok()
+            .and_then(|d| d.checked_mul(10i128.checked_pow(shift as u32)?))
+    };
+    let units = units.unwrap_or(cap);
+    (if v.is_negative() { -units } else { units }).clamp(-cap, cap)
+}
+
+/// `units * 10^-places` as an exact number.
+fn unscaled(units: i128, places: u32) -> Num {
+    num::parse(&format!("{units}e-{places}")).unwrap_or_else(|| num::int(0))
 }
 
 /// Whole microseconds of `secs` seconds (CAL-15 precision).
@@ -250,7 +271,7 @@ pub fn micros(secs: &Num) -> i128 {
 
 /// Seconds of `us` microseconds.
 pub fn seconds(us: i128) -> Num {
-    num::fix(Num::new(us.into(), 6))
+    unscaled(us, 6)
 }
 
 /// A calc value as a cal15 value.
@@ -295,7 +316,7 @@ pub fn from_cal(v: cal15::Value, loc: Locale) -> Result<Value, crate::EvalError>
     use cal15::Value as C;
     let plain = match &v {
         C::Text(s) => return Ok(Value::Text(s.clone())),
-        C::Number(n) => return Ok(Value::num(Num::new(n.0.into(), 12))),
+        C::Number(n) => return Ok(Value::num(unscaled(n.0, 12))),
         C::Error(code) => {
             let code = if *code == cal15::ERR_UNSPECIFIED {
                 crate::error::code::GENERIC
@@ -324,11 +345,32 @@ impl Value {
     /// other values are returned as they are.
     pub fn localized(self, loc: Locale) -> Value {
         match self {
-            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) if loc != Locale::EnUs => {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) if *loc != *fmlocale::en_us() => {
                 let c = to_cal(&self);
                 from_cal(c, loc).unwrap_or(self)
             }
             v => v,
+        }
+    }
+}
+
+impl Value {
+    /// A number shown as file locale `loc` writes it (`1,5` with a decimal
+    /// comma), for a result leaving the calculation; other values are
+    /// returned as they are.
+    pub fn number_shown(self, loc: Locale) -> Value {
+        match &self {
+            Value::Number(n) if loc.decimal_sep != '.' => {
+                let text = n.to_text(&cal02_locale(loc));
+                if text.contains(loc.decimal_sep) {
+                    return Value::Shown {
+                        value: Box::new(self),
+                        text,
+                    };
+                }
+                self
+            }
+            _ => self,
         }
     }
 }
@@ -353,17 +395,18 @@ pub fn day_of_week(day: i64) -> i64 {
 
 pub fn ts_date(t: &Num) -> i64 {
     num::floor_div(t, &num::int(DAY))
-        .and_then(|d| d.to_i64())
+        .ok()
+        .and_then(|d| num::to_i64(&d))
         .unwrap_or(0)
         .saturating_add(1)
 }
 
 pub fn ts_time(t: &Num) -> Num {
-    num::modulo(t, &num::int(DAY)).unwrap_or_default()
+    num::modulo(t, &num::int(DAY)).unwrap_or_else(|_| num::int(0))
 }
 
 pub fn make_ts(day: i64, time: &Num) -> Num {
-    num::fix(num::int((day - 1) * DAY) + time)
+    num::add(&num::int((day - 1) * DAY), time).unwrap_or_else(|_| time.clone())
 }
 
 /// `H:MM:SS[.ffffff]`, as an en-US file shows a time.
@@ -373,17 +416,17 @@ pub fn format_time(t: &Num) -> String {
 
 /// An en-US date text (`M/D/YYYY`).
 pub fn parse_date(s: &str) -> Option<i64> {
-    cal15::text::parse_date(s, &cal_ctx(Locale::EnUs)).map(|(d, _)| d)
+    cal15::text::parse_date(s, &cal_ctx(fmlocale::en_us())).map(|(d, _)| d)
 }
 
 /// An en-US time text, in seconds.
 pub fn parse_time(s: &str) -> Option<Num> {
-    cal15::text::parse_time(s, &cal_ctx(Locale::EnUs)).map(|(us, _)| seconds(us))
+    cal15::text::parse_time(s, &cal_ctx(fmlocale::en_us())).map(|(us, _)| seconds(us))
 }
 
 /// An en-US timestamp text, in seconds since 1/1/0001.
 pub fn parse_timestamp(s: &str) -> Option<Num> {
-    cal15::text::parse_timestamp(s, &cal_ctx(Locale::EnUs)).map(seconds)
+    cal15::text::parse_timestamp(s, &cal_ctx(fmlocale::en_us())).map(seconds)
 }
 
 #[cfg(test)]
