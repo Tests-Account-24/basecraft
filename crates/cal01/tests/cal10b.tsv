@@ -1,0 +1,551 @@
+group	id	locale	expression	text	error
+ValueCount	VC01	fr	ValueCount("a¶b¶c")	3	0
+ValueCount	VC01	en	ValueCount("a¶b¶c")	3	0
+ValueCount	VC02	fr	ValueCount("a¶b¶c¶")	3	0
+ValueCount	VC02	en	ValueCount("a¶b¶c¶")	3	0
+ValueCount	VC03	fr	ValueCount("")	0	0
+ValueCount	VC03	en	ValueCount("")	0	0
+ValueCount	VC04	fr	ValueCount("¶")	1	0
+ValueCount	VC04	en	ValueCount("¶")	1	0
+ValueCount	VC05	fr	ValueCount("¶¶")	2	0
+ValueCount	VC05	en	ValueCount("¶¶")	2	0
+ValueCount	VC06	fr	ValueCount("a¶¶b")	3	0
+ValueCount	VC06	en	ValueCount("a¶¶b")	3	0
+ValueCount	VC07	fr	ValueCount("a" & Char(10) & "b")	2	0
+ValueCount	VC07	en	ValueCount("a" & Char(10) & "b")	2	0
+ValueCount	VC08	fr	ValueCount("a" & Char(13) & Char(10) & "b")	3	0
+ValueCount	VC08	en	ValueCount("a" & Char(13) & Char(10) & "b")	3	0
+ValueCount	VC09	fr	ValueCount("a" & Char(8232) & "b")	2	0
+ValueCount	VC09	en	ValueCount("a" & Char(8232) & "b")	2	0
+ValueCount	VC10	fr	ValueCount("a" & Char(8233) & "b")	2	0
+ValueCount	VC10	en	ValueCount("a" & Char(8233) & "b")	2	0
+ValueCount	VC11	fr	ValueCount("a" & Char(11) & "b")	1	0
+ValueCount	VC11	en	ValueCount("a" & Char(11) & "b")	1	0
+ValueCount	VC12	fr	ValueCount(12)	1	0
+ValueCount	VC12	en	ValueCount(12)	1	0
+ValueCount	VC13	fr	ValueCount("¶a")	2	0
+ValueCount	VC13	en	ValueCount("¶a")	2	0
+ValueCount	VC14	fr	ValueCount(" ")	1	0
+ValueCount	VC14	en	ValueCount(" ")	1	0
+ValueCount	VC15	fr	ValueCount("a¶ ")	2	0
+ValueCount	VC15	en	ValueCount("a¶ ")	2	0
+ValueCount	VC16	fr	ValueCount("a¶b¶¶")	3	0
+ValueCount	VC16	en	ValueCount("a¶b¶¶")	3	0
+ValueCount	VC17	fr	ValueCount("a" & Char(10) & Char(10) & "b")	3	0
+ValueCount	VC17	en	ValueCount("a" & Char(10) & Char(10) & "b")	3	0
+ValueCount	VC18	fr	ValueCount(Char(10))	1	0
+ValueCount	VC18	en	ValueCount(Char(10))	1	0
+GetValue	GV01	fr	GetValue("a¶b¶c";2)	b	0
+GetValue	GV01	en	GetValue("a¶b¶c";2)	b	0
+GetValue	GV02	fr	GetValue("a¶b¶c";0)		0
+GetValue	GV02	en	GetValue("a¶b¶c";0)		0
+GetValue	GV03	fr	GetValue("a¶b¶c";4)		0
+GetValue	GV03	en	GetValue("a¶b¶c";4)		0
+GetValue	GV04	fr	GetValue("a¶b¶c";-1)		0
+GetValue	GV04	en	GetValue("a¶b¶c";-1)		0
+GetValue	GV05	fr	GetValue("a¶b¶c";1,7)	a	0
+GetValue	GV05	en	GetValue("a¶b¶c";1.7)	a	0
+GetValue	GV06	fr	GetValue("a¶¶c";2)		0
+GetValue	GV06	en	GetValue("a¶¶c";2)		0
+GetValue	GV07	fr	GetValue("a¶b¶";3)		0
+GetValue	GV07	en	GetValue("a¶b¶";3)		0
+GetValue	GV08	fr	GetValue("a" & Char(10) & "b";2)	b	0
+GetValue	GV08	en	GetValue("a" & Char(10) & "b";2)	b	0
+GetValue	GV09	fr	GetValue("a¶b";"2")	b	0
+GetValue	GV09	en	GetValue("a¶b";"2")	b	0
+GetValue	GV10	fr	GetValue(12;1)	12	0
+GetValue	GV10	en	GetValue(12;1)	12	0
+GetValue	GV11	fr	GetValue("";1)		0
+GetValue	GV11	en	GetValue("";1)		0
+GetValue	GV12	fr	GetValue("a" & Char(13) & Char(10) & "b";1)	a	0
+GetValue	GV12	en	GetValue("a" & Char(13) & Char(10) & "b";1)	a	0
+GetValue	GV13	fr	GetValue("a" & Char(13) & Char(10) & "b";2)		0
+GetValue	GV13	en	GetValue("a" & Char(13) & Char(10) & "b";2)		0
+GetValue	GV14	fr	GetValue(" a ¶b";1)	 a 	0
+GetValue	GV14	en	GetValue(" a ¶b";1)	 a 	0
+GetValue	GV15	fr	GetValue("a" & Char(8233) & "b";1)	a	0
+GetValue	GV15	en	GetValue("a" & Char(8233) & "b";1)	a	0
+LeftValues	LV01	fr	LeftValues("a¶b¶c";2)	a⏎b⏎	0
+LeftValues	LV01	en	LeftValues("a¶b¶c";2)	a⏎b⏎	0
+LeftValues	LV02	fr	LeftValues("a¶b¶c";0)		0
+LeftValues	LV02	en	LeftValues("a¶b¶c";0)		0
+LeftValues	LV03	fr	LeftValues("a¶b¶c";-1)		0
+LeftValues	LV03	en	LeftValues("a¶b¶c";-1)		0
+LeftValues	LV04	fr	LeftValues("a¶b¶c";5)	a⏎b⏎c⏎	0
+LeftValues	LV04	en	LeftValues("a¶b¶c";5)	a⏎b⏎c⏎	0
+LeftValues	LV05	fr	LeftValues("a¶b¶c¶";3)	a⏎b⏎c⏎	0
+LeftValues	LV05	en	LeftValues("a¶b¶c¶";3)	a⏎b⏎c⏎	0
+LeftValues	LV06	fr	LeftValues("a¶b";2)	a⏎b⏎	0
+LeftValues	LV06	en	LeftValues("a¶b";2)	a⏎b⏎	0
+LeftValues	LV07	fr	LeftValues("";1)		0
+LeftValues	LV07	en	LeftValues("";1)		0
+LeftValues	LV08	fr	LeftValues("a";1)	a⏎	0
+LeftValues	LV08	en	LeftValues("a";1)	a⏎	0
+LeftValues	LV09	fr	LeftValues("a¶b¶c";1,9)	a⏎	0
+LeftValues	LV09	en	LeftValues("a¶b¶c";1.9)	a⏎	0
+LeftValues	LV10	fr	LeftValues("¶¶";1)	⏎	0
+LeftValues	LV10	en	LeftValues("¶¶";1)	⏎	0
+LeftValues	LV11	fr	LeftValues("a" & Char(10) & "b";1)	a⏎	0
+LeftValues	LV11	en	LeftValues("a" & Char(10) & "b";1)	a⏎	0
+LeftValues	LV12	fr	LeftValues("a¶b¶c¶¶";5)	a⏎b⏎c⏎⏎	0
+LeftValues	LV12	en	LeftValues("a¶b¶c¶¶";5)	a⏎b⏎c⏎⏎	0
+LeftValues	LV13	fr	LeftValues("a" & Char(13) & Char(10) & "b";1)	a⏎	0
+LeftValues	LV13	en	LeftValues("a" & Char(13) & Char(10) & "b";1)	a⏎	0
+LeftValues	LV14	fr	LeftValues(12;1)	12⏎	0
+LeftValues	LV14	en	LeftValues(12;1)	12⏎	0
+RightValues	RV01	fr	RightValues("a¶b¶c";2)	b⏎c⏎	0
+RightValues	RV01	en	RightValues("a¶b¶c";2)	b⏎c⏎	0
+RightValues	RV02	fr	RightValues("a¶b¶c";0)		0
+RightValues	RV02	en	RightValues("a¶b¶c";0)		0
+RightValues	RV03	fr	RightValues("a¶b¶c";5)	a⏎b⏎c⏎	0
+RightValues	RV03	en	RightValues("a¶b¶c";5)	a⏎b⏎c⏎	0
+RightValues	RV04	fr	RightValues("a¶b¶c¶";1)	c⏎	0
+RightValues	RV04	en	RightValues("a¶b¶c¶";1)	c⏎	0
+RightValues	RV05	fr	RightValues("a¶b¶c¶¶";1)	⏎	0
+RightValues	RV05	en	RightValues("a¶b¶c¶¶";1)	⏎	0
+RightValues	RV06	fr	RightValues("a¶b¶c";-1)		0
+RightValues	RV06	en	RightValues("a¶b¶c";-1)		0
+RightValues	RV07	fr	RightValues("a" & Char(10) & "b";1)	b⏎	0
+RightValues	RV07	en	RightValues("a" & Char(10) & "b";1)	b⏎	0
+RightValues	RV08	fr	RightValues("";1)		0
+RightValues	RV08	en	RightValues("";1)		0
+MiddleValues	MV01	fr	MiddleValues("a¶b¶c¶d";2;2)	b⏎c⏎	0
+MiddleValues	MV01	en	MiddleValues("a¶b¶c¶d";2;2)	b⏎c⏎	0
+MiddleValues	MV02	fr	MiddleValues("a¶b¶c¶d";0;2)	a⏎b⏎	0
+MiddleValues	MV02	en	MiddleValues("a¶b¶c¶d";0;2)	a⏎b⏎	0
+MiddleValues	MV03	fr	MiddleValues("a¶b¶c¶d";-1;2)	a⏎b⏎	0
+MiddleValues	MV03	en	MiddleValues("a¶b¶c¶d";-1;2)	a⏎b⏎	0
+MiddleValues	MV04	fr	MiddleValues("a¶b¶c¶d";2;0)		0
+MiddleValues	MV04	en	MiddleValues("a¶b¶c¶d";2;0)		0
+MiddleValues	MV05	fr	MiddleValues("a¶b¶c¶d";5;1)		0
+MiddleValues	MV05	en	MiddleValues("a¶b¶c¶d";5;1)		0
+MiddleValues	MV06	fr	MiddleValues("a¶b¶c¶d";3;10)	c⏎d⏎	0
+MiddleValues	MV06	en	MiddleValues("a¶b¶c¶d";3;10)	c⏎d⏎	0
+MiddleValues	MV07	fr	MiddleValues("a¶b¶c¶d";2,5;1,5)	b⏎	0
+MiddleValues	MV07	en	MiddleValues("a¶b¶c¶d";2.5;1.5)	b⏎	0
+MiddleValues	MV08	fr	MiddleValues("a¶b";2;1)	b⏎	0
+MiddleValues	MV08	en	MiddleValues("a¶b";2;1)	b⏎	0
+MiddleValues	MV09	fr	MiddleValues("a¶b¶c¶d";2;-1)		0
+MiddleValues	MV09	en	MiddleValues("a¶b¶c¶d";2;-1)		0
+MiddleValues	MV10	fr	MiddleValues("a¶¶c";2;1)	⏎	0
+MiddleValues	MV10	en	MiddleValues("a¶¶c";2;1)	⏎	0
+FilterValues	FV01	fr	FilterValues("a¶b¶c";"b¶c¶d")	b⏎c⏎	0
+FilterValues	FV01	en	FilterValues("a¶b¶c";"b¶c¶d")	b⏎c⏎	0
+FilterValues	FV02	fr	FilterValues("A¶b";"a")	A⏎	0
+FilterValues	FV02	en	FilterValues("A¶b";"a")	A⏎	0
+FilterValues	FV03	fr	FilterValues("a¶b¶a";"a")	a⏎a⏎	0
+FilterValues	FV03	en	FilterValues("a¶b¶a";"a")	a⏎a⏎	0
+FilterValues	FV04	fr	FilterValues("c¶b¶a";"a¶b")	b⏎a⏎	0
+FilterValues	FV04	en	FilterValues("c¶b¶a";"a¶b")	b⏎a⏎	0
+FilterValues	FV05	fr	FilterValues("a ¶b";"a")		0
+FilterValues	FV05	en	FilterValues("a ¶b";"a")		0
+FilterValues	FV06	fr	FilterValues("a¶b";"")		0
+FilterValues	FV06	en	FilterValues("a¶b";"")		0
+FilterValues	FV07	fr	FilterValues("";"a")		0
+FilterValues	FV07	en	FilterValues("";"a")		0
+FilterValues	FV08	fr	FilterValues("é";"e" & Char(769))		0
+FilterValues	FV08	en	FilterValues("é";"e" & Char(769))		0
+FilterValues	FV09	fr	FilterValues("ß";"SS")		0
+FilterValues	FV09	en	FilterValues("ß";"SS")		0
+FilterValues	FV10	fr	FilterValues("1¶01";"1")	1⏎	0
+FilterValues	FV10	en	FilterValues("1¶01";"1")	1⏎	0
+FilterValues	FV11	fr	FilterValues(1;1)	1⏎	0
+FilterValues	FV11	en	FilterValues(1;1)	1⏎	0
+FilterValues	FV12	fr	FilterValues("a¶¶b";"¶")	⏎	0
+FilterValues	FV12	en	FilterValues("a¶¶b";"¶")	⏎	0
+FilterValues	FV13	fr	FilterValues("a¶¶b";"x¶¶y")	⏎	0
+FilterValues	FV13	en	FilterValues("a¶¶b";"x¶¶y")	⏎	0
+FilterValues	FV14	fr	FilterValues("é¶e";"E")	e⏎	0
+FilterValues	FV14	en	FilterValues("é¶e";"E")	e⏎	0
+FilterValues	FV15	fr	FilterValues("a" & Char(10) & "b";"b")	b⏎	0
+FilterValues	FV15	en	FilterValues("a" & Char(10) & "b";"b")	b⏎	0
+FilterValues	FV16	fr	FilterValues("a¶b";"b¶a¶a")	a⏎b⏎	0
+FilterValues	FV16	en	FilterValues("a¶b";"b¶a¶a")	a⏎b⏎	0
+FilterValues	FV17	fr	FilterValues("ab¶a";"a")	a⏎	0
+FilterValues	FV17	en	FilterValues("ab¶a";"a")	a⏎	0
+SortValues	SV01	fr	SortValues("c¶a¶b")	a⏎b⏎c⏎	0
+SortValues	SV01	en	SortValues("c¶a¶b")	a⏎b⏎c⏎	0
+SortValues	SV02	fr	SortValues("b¶A¶a¶B")	A⏎a⏎b⏎B⏎	0
+SortValues	SV02	en	SortValues("b¶A¶a¶B")	A⏎a⏎b⏎B⏎	0
+SortValues	SV03	fr	SortValues("10¶9¶2")	10⏎2⏎9⏎	0
+SortValues	SV03	en	SortValues("10¶9¶2")	10⏎2⏎9⏎	0
+SortValues	SV04	fr	SortValues("10¶9¶2";2)	2⏎9⏎10⏎	0
+SortValues	SV04	en	SortValues("10¶9¶2";2)	2⏎9⏎10⏎	0
+SortValues	SV05	fr	SortValues("10¶9¶2";-2)	10⏎9⏎2⏎	0
+SortValues	SV05	en	SortValues("10¶9¶2";-2)	10⏎9⏎2⏎	0
+SortValues	SV06	fr	SortValues("b¶a¶c";-1)	c⏎b⏎a⏎	0
+SortValues	SV06	en	SortValues("b¶a¶c";-1)	c⏎b⏎a⏎	0
+SortValues	SV07	fr	SortValues("é¶e¶f¶E")	e⏎E⏎é⏎f⏎	0
+SortValues	SV07	en	SortValues("é¶e¶f¶E")	e⏎E⏎é⏎f⏎	0
+SortValues	SV08	fr	SortValues("é¶e¶f";1;"Unicode_Raw")	e⏎f⏎é⏎	0
+SortValues	SV08	en	SortValues("é¶e¶f";1;"Unicode_Raw")	e⏎f⏎é⏎	0
+SortValues	SV09	fr	SortValues("B¶a¶b";1;"Unicode_Raw")	B⏎a⏎b⏎	0
+SortValues	SV09	en	SortValues("B¶a¶b";1;"Unicode_Raw")	B⏎a⏎b⏎	0
+SortValues	SV10	fr	SortValues("b¶¶a")	⏎a⏎b⏎	0
+SortValues	SV10	en	SortValues("b¶¶a")	⏎a⏎b⏎	0
+SortValues	SV11	fr	SortValues("x¶10¶abc¶2";2)	2⏎10⏎x⏎abc⏎	0
+SortValues	SV11	en	SortValues("x¶10¶abc¶2";2)	2⏎10⏎x⏎abc⏎	0
+SortValues	SV12	fr	SortValues("01/02/2020¶31/12/2019¶15/06/2020";3)	31/12/2019⏎01/02/2020⏎15/06/2020⏎	0
+SortValues	SV12	en	SortValues("01/02/2020¶31/12/2019¶15/06/2020";3)	01/02/2020⏎31/12/2019⏎15/06/2020⏎	0
+SortValues	SV13	fr	SortValues("b¶a¶")	a⏎b⏎	0
+SortValues	SV13	en	SortValues("b¶a¶")	a⏎b⏎	0
+SortValues	SV14	fr	SortValues("b¶a";0)	a⏎b⏎	0
+SortValues	SV14	en	SortValues("b¶a";0)	a⏎b⏎	0
+SortValues	SV15	fr	SortValues("b¶a";7)	a⏎b⏎	0
+SortValues	SV15	en	SortValues("b¶a";7)	a⏎b⏎	0
+SortValues	SV16	fr	SortValues("b¶a";1;"Nope")	?	0
+SortValues	SV16	en	SortValues("b¶a";1;"Nope")	?	0
+SortValues	SV17	fr	SortValues("12:00¶9:30¶23:59:59";4)	9:30⏎12:00⏎23:59:59⏎	0
+SortValues	SV17	en	SortValues("12:00¶9:30¶23:59:59";4)	9:30⏎12:00⏎23:59:59⏎	0
+SortValues	SV18	fr	SortValues("b¶a";1;"English")	a⏎b⏎	0
+SortValues	SV18	en	SortValues("b¶a";1;"English")	a⏎b⏎	0
+SortValues	SV19	fr	SortValues("ö¶o¶z";1;"Swedish")	o⏎z⏎ö⏎	0
+SortValues	SV19	en	SortValues("ö¶o¶z";1;"Swedish")	o⏎z⏎ö⏎	0
+SortValues	SV20	fr	SortValues("ö¶o¶z";1;"German")	o⏎ö⏎z⏎	0
+SortValues	SV20	en	SortValues("ö¶o¶z";1;"German")	o⏎ö⏎z⏎	0
+SortValues	SV21	fr	SortValues("a2¶a10¶a1")	a1⏎a10⏎a2⏎	0
+SortValues	SV21	en	SortValues("a2¶a10¶a1")	a1⏎a10⏎a2⏎	0
+SortValues	SV22	fr	SortValues("1,5¶1,25¶-3";2)	-3⏎1,25⏎1,5⏎	0
+SortValues	SV22	en	SortValues("1,5¶1,25¶-3";2)	-3⏎1,5⏎1,25⏎	0
+SortValues	SV23	fr	SortValues("b¶a";-3)	b⏎a⏎	0
+SortValues	SV23	en	SortValues("b¶a";-3)	b⏎a⏎	0
+SortValues	SV24	fr	SortValues("b¶a";1,5)	a⏎b⏎	0
+SortValues	SV24	en	SortValues("b¶a";1.5)	a⏎b⏎	0
+SortValues	SV25	fr	SortValues("ab¶a¶a b¶a-b")	a⏎a b⏎a-b⏎ab⏎	0
+SortValues	SV25	en	SortValues("ab¶a¶a b¶a-b")	a⏎a b⏎a-b⏎ab⏎	0
+SortValues	SV26	fr	SortValues("b¶a";"2")	b⏎a⏎	0
+SortValues	SV26	en	SortValues("b¶a";"2")	b⏎a⏎	0
+SortValues	SV27	fr	SortValues("c¶a¶b";-5)	c⏎a⏎b⏎	0
+SortValues	SV27	en	SortValues("c¶a¶b";-5)	c⏎a⏎b⏎	0
+SortValues	SV28	fr	SortValues("b" & Char(10) & "a")	a⏎b⏎	0
+SortValues	SV28	en	SortValues("b" & Char(10) & "a")	a⏎b⏎	0
+SortValues	SV29	fr	SortValues("01/02/2020 10:00:00¶01/02/2020 09:00:00";5)	01/02/2020 09:00:00⏎01/02/2020 10:00:00⏎	0
+SortValues	SV29	en	SortValues("01/02/2020 10:00:00¶01/02/2020 09:00:00";5)	01/02/2020 09:00:00⏎01/02/2020 10:00:00⏎	0
+SortValues	SV30	fr	SortValues("b¶a";1;"French")	a⏎b⏎	0
+SortValues	SV30	en	SortValues("b¶a";1;"French")	a⏎b⏎	0
+SortValues	SV31	fr	SortValues("é¶e")	e⏎é⏎	0
+SortValues	SV31	en	SortValues("é¶e")	e⏎é⏎	0
+SortValues	SV32	fr	SortValues("E¶e")	E⏎e⏎	0
+SortValues	SV32	en	SortValues("E¶e")	E⏎e⏎	0
+SortValues	SV33	fr	SortValues("e¶E")	e⏎E⏎	0
+SortValues	SV33	en	SortValues("e¶E")	e⏎E⏎	0
+SortValues	SV34	fr	SortValues("é¶E¶e¶É")	E⏎e⏎é⏎É⏎	0
+SortValues	SV34	en	SortValues("é¶E¶e¶É")	E⏎e⏎é⏎É⏎	0
+SortValues	SV35	fr	SortValues("ß¶ss¶st")	ss⏎ß⏎st⏎	0
+SortValues	SV35	en	SortValues("ß¶ss¶st")	ss⏎ß⏎st⏎	0
+SortValues	SV36	fr	SortValues("a¶á¶b";-1)	b⏎á⏎a⏎	0
+SortValues	SV36	en	SortValues("a¶á¶b";-1)	b⏎á⏎a⏎	0
+SortValues	SV37	fr	SortValues("b¶a";1;"Unicode_Standard")	a⏎b⏎	0
+SortValues	SV37	en	SortValues("b¶a";1;"Unicode_Standard")	a⏎b⏎	0
+SortValues	SV38	fr	SortValues("B¶a";1;"Unicode_Standard")	a⏎B⏎	0
+SortValues	SV38	en	SortValues("B¶a";1;"Unicode_Standard")	a⏎B⏎	0
+SortValues	SV39	fr	SortValues("2¶10¶1,5¶";2)	1,5⏎2⏎10⏎	0
+SortValues	SV39	en	SortValues("2¶10¶1,5¶";2)	2⏎10⏎1,5⏎	0
+SortValues	SV40	fr	SortValues("b¶A";1;"Unicode_Raw")	A⏎b⏎	0
+SortValues	SV40	en	SortValues("b¶A";1;"Unicode_Raw")	A⏎b⏎	0
+UniqueValues	UV01	fr	UniqueValues("a¶A¶b¶a")	a⏎b⏎	0
+UniqueValues	UV01	en	UniqueValues("a¶A¶b¶a")	a⏎b⏎	0
+UniqueValues	UV02	fr	UniqueValues("1¶01¶1,0";2)	1⏎	0
+UniqueValues	UV02	en	UniqueValues("1¶01¶1.0";2)	1⏎	0
+UniqueValues	UV03	fr	UniqueValues("a¶a¶")	a⏎	0
+UniqueValues	UV03	en	UniqueValues("a¶a¶")	a⏎	0
+UniqueValues	UV04	fr	UniqueValues("b¶a¶b")	b⏎a⏎	0
+UniqueValues	UV04	en	UniqueValues("b¶a¶b")	b⏎a⏎	0
+UniqueValues	UV05	fr	UniqueValues("a¶A";1;"Unicode_Raw")	a⏎A⏎	0
+UniqueValues	UV05	en	UniqueValues("a¶A";1;"Unicode_Raw")	a⏎A⏎	0
+UniqueValues	UV06	fr	UniqueValues("é¶e" & Char(769))	é⏎	0
+UniqueValues	UV06	en	UniqueValues("é¶e" & Char(769))	é⏎	0
+UniqueValues	UV07	fr	UniqueValues("a ¶a")	a ⏎a⏎	0
+UniqueValues	UV07	en	UniqueValues("a ¶a")	a ⏎a⏎	0
+UniqueValues	UV08	fr	UniqueValues("a¶¶b¶¶")	a⏎⏎b⏎	0
+UniqueValues	UV08	en	UniqueValues("a¶¶b¶¶")	a⏎⏎b⏎	0
+UniqueValues	UV09	fr	UniqueValues("1¶01";1)	1⏎01⏎	0
+UniqueValues	UV09	en	UniqueValues("1¶01";1)	1⏎01⏎	0
+UniqueValues	UV10	fr	UniqueValues("é¶e";1)	é⏎	0
+UniqueValues	UV10	en	UniqueValues("é¶e";1)	é⏎	0
+UniqueValues	UV11	fr	UniqueValues("A¶a")	A⏎	0
+UniqueValues	UV11	en	UniqueValues("A¶a")	A⏎	0
+UniqueValues	UV12	fr	UniqueValues("")		0
+UniqueValues	UV12	en	UniqueValues("")		0
+UniqueValues	UV13	fr	UniqueValues("e¶é")	e⏎	0
+UniqueValues	UV13	en	UniqueValues("e¶é")	e⏎	0
+UniqueValues	UV14	fr	UniqueValues("a¶á¶A¶à")	a⏎	0
+UniqueValues	UV14	en	UniqueValues("a¶á¶A¶à")	a⏎	0
+UniqueValues	UV15	fr	UniqueValues("é¶e";1;"Unicode_Raw")	é⏎e⏎	0
+UniqueValues	UV15	en	UniqueValues("é¶e";1;"Unicode_Raw")	é⏎e⏎	0
+UniqueValues	UV16	fr	UniqueValues("ö¶o";1;"Swedish")	ö⏎o⏎	0
+UniqueValues	UV16	en	UniqueValues("ö¶o";1;"Swedish")	ö⏎o⏎	0
+UniqueValues	UV17	fr	UniqueValues("a-b¶ab")	a-b⏎ab⏎	0
+UniqueValues	UV17	en	UniqueValues("a-b¶ab")	a-b⏎ab⏎	0
+UniqueValues	UV18	fr	UniqueValues("a¶b";-1)	a⏎b⏎	0
+UniqueValues	UV18	en	UniqueValues("a¶b";-1)	a⏎b⏎	0
+UniqueValues	UV19	fr	UniqueValues("b¶a¶b";0)	b⏎a⏎	0
+UniqueValues	UV19	en	UniqueValues("b¶a¶b";0)	b⏎a⏎	0
+UniqueValues	UV20	fr	UniqueValues("1¶x¶01¶x";2)	1⏎x⏎	0
+UniqueValues	UV20	en	UniqueValues("1¶x¶01¶x";2)	1⏎x⏎	0
+UniqueValues	UV21	fr	UniqueValues("ß¶ss")	ß⏎	0
+UniqueValues	UV21	en	UniqueValues("ß¶ss")	ß⏎	0
+UniqueValues	UV22	fr	UniqueValues("a¶b";1;"Nope")	?	0
+UniqueValues	UV22	en	UniqueValues("a¶b";1;"Nope")	?	0
+WordCount	WC01	fr	WordCount("Hello world")	2	0
+WordCount	WC01	en	WordCount("Hello world")	2	0
+WordCount	WC02	fr	WordCount("Hello, world!")	2	0
+WordCount	WC02	en	WordCount("Hello, world!")	2	0
+WordCount	WC03	fr	WordCount("l'été est là")	4	0
+WordCount	WC03	en	WordCount("l'été est là")	3	0
+WordCount	WC04	fr	WordCount("jean-pierre")	2	0
+WordCount	WC04	en	WordCount("jean-pierre")	2	0
+WordCount	WC05	fr	WordCount("a.b c")	2	0
+WordCount	WC05	en	WordCount("a.b c")	2	0
+WordCount	WC06	fr	WordCount("1,5 kg")	2	0
+WordCount	WC06	en	WordCount("1,5 kg")	2	0
+WordCount	WC07	fr	WordCount("3.14")	2	0
+WordCount	WC07	en	WordCount("3.14")	1	0
+WordCount	WC08	fr	WordCount("foo_bar")	2	0
+WordCount	WC08	en	WordCount("foo_bar")	2	0
+WordCount	WC09	fr	WordCount("日本語のテキスト")	3	0
+WordCount	WC09	en	WordCount("日本語のテキスト")	3	0
+WordCount	WC10	fr	WordCount("")	0	0
+WordCount	WC10	en	WordCount("")	0	0
+WordCount	WC11	fr	WordCount("   ")	0	0
+WordCount	WC11	en	WordCount("   ")	0	0
+WordCount	WC12	fr	WordCount("a¶b")	2	0
+WordCount	WC12	en	WordCount("a¶b")	2	0
+WordCount	WC13	fr	WordCount("e-mail@x.com")	3	0
+WordCount	WC13	en	WordCount("e-mail@x.com")	3	0
+WordCount	WC14	fr	WordCount("don't")	2	0
+WordCount	WC14	en	WordCount("don't")	1	0
+WordCount	WC15	fr	WordCount("x/y")	2	0
+WordCount	WC15	en	WordCount("x/y")	2	0
+WordCount	WC16	fr	WordCount("$5")	1	0
+WordCount	WC16	en	WordCount("$5")	1	0
+WordCount	WC17	fr	WordCount("50%")	1	0
+WordCount	WC17	en	WordCount("50%")	1	0
+WordCount	WC18	fr	WordCount("#tag")	1	0
+WordCount	WC18	en	WordCount("#tag")	1	0
+WordCount	WC19	fr	WordCount("a&b")	2	0
+WordCount	WC19	en	WordCount("a&b")	2	0
+WordCount	WC20	fr	WordCount("C++ code")	2	0
+WordCount	WC20	en	WordCount("C++ code")	2	0
+WordCount	WC21	fr	WordCount("12:30")	1	0
+WordCount	WC21	en	WordCount("12:30")	1	0
+WordCount	WC22	fr	WordCount("01/02/2020")	1	0
+WordCount	WC22	en	WordCount("01/02/2020")	1	0
+WordCount	WC23	fr	WordCount("1 000")	2	0
+WordCount	WC23	en	WordCount("1 000")	2	0
+WordCount	WC24	fr	WordCount("café")	1	0
+WordCount	WC24	en	WordCount("café")	1	0
+WordCount	WC25	fr	WordCount(12345)	1	0
+WordCount	WC25	en	WordCount(12345)	1	0
+WordCount	WC26	fr	WordCount("a—b")	2	0
+WordCount	WC26	en	WordCount("a—b")	2	0
+WordCount	WC27	fr	WordCount("a·b")	2	0
+WordCount	WC27	en	WordCount("a·b")	2	0
+WordCount	WC28	fr	WordCount("a:b")	2	0
+WordCount	WC28	en	WordCount("a:b")	2	0
+WordCount	WC29	fr	WordCount("a’b")	2	0
+WordCount	WC29	en	WordCount("a’b")	1	0
+WordCount	WC30	fr	WordCount("a,b")	2	0
+WordCount	WC30	en	WordCount("a,b")	2	0
+WordCount	WC31	fr	WordCount("1,5")	1	0
+WordCount	WC31	en	WordCount("1,5")	1	0
+WordCount	WC32	fr	WordCount("1.5")	2	0
+WordCount	WC32	en	WordCount("1.5")	1	0
+WordCount	WC33	fr	WordCount("a.b")	1	0
+WordCount	WC33	en	WordCount("a.b")	1	0
+WordCount	WC34	fr	WordCount("a;b")	2	0
+WordCount	WC34	en	WordCount("a;b")	2	0
+WordCount	WC35	fr	WordCount("!!!")	0	0
+WordCount	WC35	en	WordCount("!!!")	0	0
+WordCount	WC36	fr	WordCount("a_b")	2	0
+WordCount	WC36	en	WordCount("a_b")	2	0
+WordCount	WC37	fr	WordCount("😀 a")	2	0
+WordCount	WC37	en	WordCount("😀 a")	2	0
+WordCount	WC38	fr	WordCount("a" & Char(9) & "b")	2	0
+WordCount	WC38	en	WordCount("a" & Char(9) & "b")	2	0
+WordCount	WC39	fr	WordCount("ab12 cd")	2	0
+WordCount	WC39	en	WordCount("ab12 cd")	2	0
+WordCount	WC40	fr	WordCount("a'b")	2	0
+WordCount	WC40	en	WordCount("a'b")	1	0
+WordCount	WC41	fr	WordCount("a-b")	2	0
+WordCount	WC41	en	WordCount("a-b")	2	0
+WordCount	WC42	fr	WordCount("1-2")	1	0
+WordCount	WC42	en	WordCount("1-2")	1	0
+WordCount	WC43	fr	WordCount("a1-b2")	2	0
+WordCount	WC43	en	WordCount("a1-b2")	2	0
+WordCount	WC44	fr	WordCount("x.1")	2	0
+WordCount	WC44	en	WordCount("x.1")	2	0
+WordCount	WC45	fr	WordCount("1.a")	2	0
+WordCount	WC45	en	WordCount("1.a")	2	0
+WordCount	WC46	fr	WordCount("3,14")	1	0
+WordCount	WC46	en	WordCount("3,14")	1	0
+WordCount	WC47	fr	WordCount("1 234,5")	2	0
+WordCount	WC47	en	WordCount("1 234,5")	2	0
+WordCount	WC48	fr	WordCount("ひらがなカタカナ漢字")	3	0
+WordCount	WC48	en	WordCount("ひらがなカタカナ漢字")	3	0
+WordCount	WC49	fr	WordCount("abc日本")	2	0
+WordCount	WC49	en	WordCount("abc日本")	2	0
+WordCount	WC50	fr	WordCount("1:2:3")	1	0
+WordCount	WC50	en	WordCount("1:2:3")	1	0
+WordCount	WC51	fr	WordCount("a1:b2")	2	0
+WordCount	WC51	en	WordCount("a1:b2")	2	0
+WordCount	WC52	fr	WordCount("a.b.c")	1	0
+WordCount	WC52	en	WordCount("a.b.c")	1	0
+WordCount	WC53	fr	WordCount("v2.0")	2	0
+WordCount	WC53	en	WordCount("v2.0")	1	0
+WordCount	WC54	fr	WordCount("1/2/x")	2	0
+WordCount	WC54	en	WordCount("1/2/x")	2	0
+WordCount	WC55	fr	WordCount("👍👍")	1	0
+WordCount	WC55	en	WordCount("👍👍")	1	0
+WordCount	WC56	fr	WordCount("a…b")	2	0
+WordCount	WC56	en	WordCount("a…b")	2	0
+WordCount	WC58	fr	WordCount("x'")	1	0
+WordCount	WC58	en	WordCount("x'")	1	0
+WordCount	WC59	fr	WordCount("'x")	1	0
+WordCount	WC59	en	WordCount("'x")	1	0
+WordCount	WC60	fr	WordCount("1'000")	2	0
+WordCount	WC60	en	WordCount("1'000")	2	0
+LeftWords	LW01	fr	LeftWords("Hello, big world!";2)	Hello, big	0
+LeftWords	LW01	en	LeftWords("Hello, big world!";2)	Hello, big	0
+LeftWords	LW02	fr	LeftWords("Hello, big world!";0)		0
+LeftWords	LW02	en	LeftWords("Hello, big world!";0)		0
+LeftWords	LW03	fr	LeftWords("Hello, big world!";-1)		0
+LeftWords	LW03	en	LeftWords("Hello, big world!";-1)		0
+LeftWords	LW04	fr	LeftWords("Hello, big world!";10)	Hello, big world	0
+LeftWords	LW04	en	LeftWords("Hello, big world!";10)	Hello, big world	0
+LeftWords	LW05	fr	LeftWords("  lead space x";1)	lead	0
+LeftWords	LW05	en	LeftWords("  lead space x";1)	lead	0
+LeftWords	LW06	fr	LeftWords("a, b";1)	a	0
+LeftWords	LW06	en	LeftWords("a, b";1)	a	0
+LeftWords	LW07	fr	LeftWords("a. b. c";2)	a. b	0
+LeftWords	LW07	en	LeftWords("a. b. c";2)	a. b	0
+LeftWords	LW08	fr	LeftWords("(a) b";1)	a	0
+LeftWords	LW08	en	LeftWords("(a) b";1)	a	0
+LeftWords	LW09	fr	LeftWords("a¶b c";2)	a⏎b	0
+LeftWords	LW09	en	LeftWords("a¶b c";2)	a⏎b	0
+LeftWords	LW10	fr	LeftWords("l'été est";1)	l	0
+LeftWords	LW10	en	LeftWords("l'été est";1)	l'été	0
+LeftWords	LW11	fr	LeftWords("Hello, big world!";1,9)	Hello	0
+LeftWords	LW11	en	LeftWords("Hello, big world!";1.9)	Hello	0
+LeftWords	LW12	fr	LeftWords("!!! a b";1)	a	0
+LeftWords	LW12	en	LeftWords("!!! a b";1)	a	0
+LeftWords	LW13	fr	LeftWords("a -- b";2)	a -- b	0
+LeftWords	LW13	en	LeftWords("a -- b";2)	a -- b	0
+LeftWords	LW14	fr	LeftWords("don't stop";1)	don	0
+LeftWords	LW14	en	LeftWords("don't stop";1)	don't	0
+LeftWords	LW15	fr	LeftWords("3.14 pi";1)	3	0
+LeftWords	LW15	en	LeftWords("3.14 pi";1)	3.14	0
+MiddleWords	MW01	fr	MiddleWords("one two three four";2;2)	two three	0
+MiddleWords	MW01	en	MiddleWords("one two three four";2;2)	two three	0
+MiddleWords	MW02	fr	MiddleWords("one two three four";0;2)	one two	0
+MiddleWords	MW02	en	MiddleWords("one two three four";0;2)	one two	0
+MiddleWords	MW03	fr	MiddleWords("one two three four";3;5)	three four	0
+MiddleWords	MW03	en	MiddleWords("one two three four";3;5)	three four	0
+MiddleWords	MW04	fr	MiddleWords("one, two; three. four";2;2)	two; three	0
+MiddleWords	MW04	en	MiddleWords("one, two; three. four";2;2)	two; three	0
+MiddleWords	MW05	fr	MiddleWords("one two three four";5;1)		0
+MiddleWords	MW05	en	MiddleWords("one two three four";5;1)		0
+MiddleWords	MW06	fr	MiddleWords("one two three four";2;0)		0
+MiddleWords	MW06	en	MiddleWords("one two three four";2;0)		0
+MiddleWords	MW07	fr	MiddleWords("one two three four";-1;2)	one two	0
+MiddleWords	MW07	en	MiddleWords("one two three four";-1;2)	one two	0
+MiddleWords	MW08	fr	MiddleWords("(one) (two) (three)";2;1)	two	0
+MiddleWords	MW08	en	MiddleWords("(one) (two) (three)";2;1)	two	0
+MiddleWords	MW09	fr	MiddleWords("日本語のテキスト";2;1)	の	0
+MiddleWords	MW09	en	MiddleWords("日本語のテキスト";2;1)	の	0
+RightWords	RW01	fr	RightWords("Hello, big world!";1)	world	0
+RightWords	RW01	en	RightWords("Hello, big world!";1)	world	0
+RightWords	RW02	fr	RightWords("a b. ";1)	b	0
+RightWords	RW02	en	RightWords("a b. ";1)	b	0
+RightWords	RW03	fr	RightWords("Hello, big world!";2)	big world	0
+RightWords	RW03	en	RightWords("Hello, big world!";2)	big world	0
+RightWords	RW04	fr	RightWords("Hello, big world!";0)		0
+RightWords	RW04	en	RightWords("Hello, big world!";0)		0
+RightWords	RW05	fr	RightWords("Hello, big world!";9)	Hello, big world	0
+RightWords	RW05	en	RightWords("Hello, big world!";9)	Hello, big world	0
+RightWords	RW06	fr	RightWords("a (b)";1)	b	0
+RightWords	RW06	en	RightWords("a (b)";1)	b	0
+RightWords	RW07	fr	RightWords("prix 3,14";1)	3,14	0
+RightWords	RW07	en	RightWords("prix 3,14";1)	3,14	0
+Filter	FL01	fr	Filter("a1b2c3";"0123456789")	123	0
+Filter	FL01	en	Filter("a1b2c3";"0123456789")	123	0
+Filter	FL02	fr	Filter("aAbB";"ab")	ab	0
+Filter	FL02	en	Filter("aAbB";"ab")	ab	0
+Filter	FL03	fr	Filter("abc";"")		0
+Filter	FL03	en	Filter("abc";"")		0
+Filter	FL04	fr	Filter("";"a")		0
+Filter	FL04	en	Filter("";"a")		0
+Filter	FL05	fr	Filter("aaa";"a")	aaa	0
+Filter	FL05	en	Filter("aaa";"a")	aaa	0
+Filter	FL06	fr	Filter("é";"e")		0
+Filter	FL06	en	Filter("é";"e")		0
+Filter	FL07	fr	Filter("e" & Char(769);"e")		0
+Filter	FL07	en	Filter("e" & Char(769);"e")		0
+Filter	FL08	fr	Filter("😀a";"😀")	😀	0
+Filter	FL08	en	Filter("😀a";"😀")	😀	0
+Filter	FL09	fr	Filter(12,5;"0123456789")	125	0
+Filter	FL09	en	Filter(12.5;"0123456789")	125	0
+Filter	FL10	fr	Filter("abc";"cba")	abc	0
+Filter	FL10	en	Filter("abc";"cba")	abc	0
+Filter	FL11	fr	Filter("a¶b";¶)	⏎	0
+Filter	FL11	en	Filter("a¶b";¶)	⏎	0
+Filter	FL12	fr	Filter("é";"e" & Char(769))		0
+Filter	FL12	en	Filter("é";"e" & Char(769))		0
+Filter	FL13	fr	Filter("e" & Char(769);"e" & Char(769))	é	0
+Filter	FL13	en	Filter("e" & Char(769);"e" & Char(769))	é	0
+Filter	FL14	fr	Filter("a😀b";"a")	a	0
+Filter	FL14	en	Filter("a😀b";"a")	a	0
+Filter	FL15	fr	Filter(12345;123)	123	0
+Filter	FL15	en	Filter(12345;123)	123	0
+Filter	FL16	fr	Filter("AbC";"abc")	b	0
+Filter	FL16	en	Filter("AbC";"abc")	b	0
+Filter	FL17	fr	Filter("a b";" ")	 	0
+Filter	FL17	en	Filter("a b";" ")	 	0
+Quote	QU01	fr	Quote("abc")	"abc"	0
+Quote	QU01	en	Quote("abc")	"abc"	0
+Quote	QU02	fr	Quote("a\"b")	"a\"b"	0
+Quote	QU02	en	Quote("a\"b")	"a\"b"	0
+Quote	QU03	fr	Quote("a¶b")	"a¶b"	0
+Quote	QU03	en	Quote("a¶b")	"a¶b"	0
+Quote	QU04	fr	Quote("a\b")	"a\b"	0
+Quote	QU04	en	Quote("a\b")	"a\b"	0
+Quote	QU05	fr	Quote("")	""	0
+Quote	QU05	en	Quote("")	""	0
+Quote	QU06	fr	Quote(12,5)	"12,5"	0
+Quote	QU06	en	Quote(12.5)	"12.5"	0
+Quote	QU07	fr	Quote(Char(9))	"⇥"	0
+Quote	QU07	en	Quote(Char(9))	"⇥"	0
+Quote	QU08	fr	Quote("a" & Char(10))	"a␊"	0
+Quote	QU08	en	Quote("a" & Char(10))	"a␊"	0
+Quote	QU09	fr	Length(Quote("a¶b"))	5	0
+Quote	QU09	en	Length(Quote("a¶b"))	5	0
+Quote	QU10	fr	Length(Quote("a\"b"))	6	0
+Quote	QU10	en	Length(Quote("a\"b"))	6	0
+Quote	QU11	fr	Length(Quote("a\b"))	5	0
+Quote	QU11	en	Length(Quote("a\b"))	5	0
+Quote	QU12	fr	Code(Middle(Quote("a¶b");3;2))	9800182	0
+Quote	QU12	en	Code(Middle(Quote("a¶b");3;2))	9800182	0
+Quote	QU13	fr	Evaluate(Quote("x\"y¶z\\w"))	x"y⏎z\w	0
+Quote	QU13	en	Evaluate(Quote("x\"y¶z\\w"))	x"y⏎z\w	0
+Quote	QU14	fr	Quote(Date(1;2;2020))	"02/01/2020"	0
+Quote	QU14	en	Quote(Date(1;2;2020))	"1/2/2020"	0
+Quote	QU15	fr	Quote(Char(182))	"\¶"	0
+Quote	QU15	en	Quote(Char(182))	"\¶"	0
+Quote	QU16	fr	Code(Quote(Char(182)))	34001820009200034	0
+Quote	QU16	en	Code(Quote(Char(182)))	34001820009200034	0
+Quote	QU17	fr	Quote("a" & Char(92))	"a\\"	0
+Quote	QU17	en	Quote("a" & Char(92))	"a\\"	0
+Quote	QU18	fr	Length(Quote(Char(92) & Char(34)))	6	0
+Quote	QU18	en	Length(Quote(Char(92) & Char(34)))	6	0
+Quote	QU19	fr	Evaluate(Quote(Char(92) & Char(34))) = Char(92) & Char(34)	1	0
+Quote	QU19	en	Evaluate(Quote(Char(92) & Char(34))) = Char(92) & Char(34)	1	0
+Quote	QU20	fr	Evaluate(Quote(Char(182))) = Char(182)	1	0
+Quote	QU20	en	Evaluate(Quote(Char(182))) = Char(182)	1	0
+Quote	QU21	fr	Evaluate(Quote("a¶b")) = "a¶b"	1	0
+Quote	QU21	en	Evaluate(Quote("a¶b")) = "a¶b"	1	0
+Quote	QU22	fr	Code(Quote(Char(92) & Char(34)))	340003400092000920009200034	0
+Quote	QU22	en	Code(Quote(Char(92) & Char(34)))	340003400092000920009200034	0
+Quote	QU23	fr	Code(Quote(Char(8233)))	340823300034	0
+Quote	QU23	en	Code(Quote(Char(8233)))	340823300034	0
+Quote	QU24	fr	Code(Quote(Char(13) & Char(10)))	34000100018200034	0
+Quote	QU24	en	Code(Quote(Char(13) & Char(10)))	34000100018200034	0

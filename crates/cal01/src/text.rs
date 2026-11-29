@@ -105,7 +105,7 @@ const MARKS: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 
-fn is_mark(c: char) -> bool {
+pub fn is_mark(c: char) -> bool {
     let u = c as u32;
     MARKS.iter().any(|&(lo, hi)| (lo..=hi).contains(&u))
 }

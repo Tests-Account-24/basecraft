@@ -14,10 +14,13 @@
 //! and as true in a test, and its code stays recorded once met. The
 //! failures no expression can catch (§2.4) carry [`UNCATCHABLE`].
 
+mod collate;
 mod eval;
 mod lex;
 mod parse;
 mod text;
+mod values;
+mod weights;
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;

@@ -7,9 +7,11 @@
 //! places that read it as text (`?`), as a test (true) or as an index (1)
 //! say so. Every code met is recorded, the first one kept (CAL-04 §2.2).
 
+use crate::collate::{self, Collation};
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse};
 use crate::text;
+use crate::values;
 use crate::{Context, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmlocale::LocaleElements;
@@ -496,6 +498,86 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// The fr-FR word rules (CAL-10b §2.5). 🔸 Other locales are taken as
+    /// en-US, as for `Proper`.
+    fn fr(&self) -> bool {
+        self.loc.iso_lang_code == "fr"
+    }
+
+    /// A value under `SortValues` / `UniqueValues` type 2 (number), 3 (date
+    /// serial), 4 (time) or 5 (timestamp), in the file's locale; `None` when
+    /// it does not convert.
+    fn typed(&self, v: &str, kind: i64) -> Option<Number> {
+        let ctx = cal15::Ctx {
+            locale: self.loc,
+            current_year: self.ctx.current_year(),
+        };
+        let int = |x: i128| i64::try_from(x).ok().map(Number::from_i64);
+        match kind {
+            2 => self.number(&Value::Text(v.into())).ok().flatten(),
+            3 => cal15::text::parse_date(v, &ctx).and_then(|(d, _)| int(d.into())),
+            4 => cal15::text::parse_time(v, &ctx).and_then(|(t, _)| int(t)),
+            _ => cal15::text::parse_timestamp(v, &ctx).and_then(int),
+        }
+    }
+
+    /// `SortValues` (CAL-10b §2.3): stable; under types 2–5 the values that
+    /// do not convert follow, in input order. 🔸 Ties keep their input
+    /// order when descending too.
+    fn sort_values(&self, vals: Vec<&str>, kind: i64, coll: Collation) -> String {
+        let desc = (-5..=-1).contains(&kind);
+        let ord = |o: Ordering| if desc { o.reverse() } else { o };
+        let t = if (2..=5).contains(&kind.abs()) {
+            kind.abs()
+        } else {
+            1
+        };
+        let mut idx: Vec<usize> = (0..vals.len()).collect();
+        if t == 1 && coll == Collation::Raw {
+            idx.sort_by(|&a, &b| ord(vals[a].cmp(vals[b])));
+        } else if t == 1 {
+            let keys: Vec<_> = vals.iter().map(|v| collate::key(v, coll)).collect();
+            idx.sort_by(|&a, &b| ord(keys[a].cmp(&keys[b])));
+        } else {
+            let nums: Vec<Option<Number>> = vals.iter().map(|v| self.typed(v, t)).collect();
+            let (mut ok, bad): (Vec<usize>, Vec<usize>) =
+                idx.into_iter().partition(|&i| nums[i].is_some());
+            ok.sort_by(|&a, &b| match (&nums[a], &nums[b]) {
+                (Some(x), Some(y)) => ord(x.compare(y)),
+                _ => Ordering::Equal,
+            });
+            ok.extend(bad);
+            idx = ok;
+        }
+        values::join(idx.into_iter().map(|i| vals[i]))
+    }
+
+    /// `UniqueValues` (CAL-10b §2.4): the first of each group of equal
+    /// values. A negative type acts as the positive one; 🔸 types 3–5
+    /// compare their converted values, as type 2.
+    // ponytail: quadratic scan; sort the keys if long lists matter.
+    fn unique_values(&self, vals: Vec<&str>, kind: i64, coll: Collation) -> String {
+        let t = kind.abs();
+        let nums: Vec<Option<Number>> = vals
+            .iter()
+            .map(|v| (2..=5).contains(&t).then(|| self.typed(v, t)).flatten())
+            .collect();
+        let keys: Vec<_> = vals.iter().map(|v| collate::key(v, coll)).collect();
+        let eq = |a: usize, b: usize| match (&nums[a], &nums[b]) {
+            (Some(x), Some(y)) => x.compare(y) == Ordering::Equal,
+            (None, None) if coll == Collation::Raw => vals[a] == vals[b],
+            (None, None) => keys[a].same(&keys[b]),
+            _ => false,
+        };
+        let mut kept: Vec<usize> = Vec::new();
+        for i in 0..vals.len() {
+            if !kept.iter().any(|&k| eq(k, i)) {
+                kept.push(i);
+            }
+        }
+        values::join(kept.into_iter().map(|i| vals[i]))
+    }
+
     /// Functions with eagerly evaluated parameters, which may be error values.
     fn function(&self, f: &str, v: Vec<R>) -> R {
         // Text parameters read an error value as `?` (CAL-04 §2.2).
@@ -518,6 +600,46 @@ impl<'c> Eval<'c> {
                 Value::Text(text::middle(&text(0), self.count(&v[1]), self.count(&v[2])).into())
             }
             "Exact" => Value::boolean(text(0) == text(1)),
+            // CAL-10b. Counts and positions as in CAL-10a.
+            "ValueCount" => Value::number(Number::from_i64(values::split(&text(0)).len() as i64)),
+            "GetValue" => Value::Text(values::get_value(&text(0), self.count(&v[1])).into()),
+            "LeftValues" => Value::Text(values::left_values(&text(0), self.count(&v[1]))),
+            "RightValues" => Value::Text(values::right_values(&text(0), self.count(&v[1]))),
+            "MiddleValues" => Value::Text(values::middle_values(
+                &text(0),
+                self.count(&v[1]),
+                self.count(&v[2]),
+            )),
+            "FilterValues" => Value::Text(values::filter_values(&text(0), &text(1))),
+            "SortValues" | "UniqueValues" => {
+                let kind = v.get(1).map_or(1, |r| self.count(r));
+                let name = if v.len() > 2 { text(2) } else { String::new() };
+                let Some(coll) = Collation::named(&name) else {
+                    return Err(0);
+                };
+                let s = text(0);
+                let vals = values::split(&s);
+                Value::Text(if f == "SortValues" {
+                    self.sort_values(vals, kind, coll)
+                } else {
+                    self.unique_values(vals, kind, coll)
+                })
+            }
+            "WordCount" => Value::number(Number::from_i64(
+                values::words(&text(0), self.fr()).len() as i64,
+            )),
+            "LeftWords" => {
+                Value::Text(values::left_words(&text(0), self.count(&v[1]), self.fr()).into())
+            }
+            "RightWords" => {
+                Value::Text(values::right_words(&text(0), self.count(&v[1]), self.fr()).into())
+            }
+            "MiddleWords" => {
+                let (st, n) = (self.count(&v[1]), self.count(&v[2]));
+                Value::Text(values::middle_words(&text(0), st, n, self.fr()).into())
+            }
+            "Filter" => Value::Text(values::filter(&text(0), &text(1))),
+            "Quote" => Value::Text(values::quote(&text(0))),
             "Position" => {
                 let p = text::position(&text(0), &text(1), self.count(&v[2]), self.count(&v[3]));
                 Value::number(Number::from_i64(p))
