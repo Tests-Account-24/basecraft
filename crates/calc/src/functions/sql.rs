@@ -1220,7 +1220,7 @@ fn scalar(name: &str, v: &[Value], arg: &dyn Fn(usize) -> Value) -> Option<Value
             }
         }
         "HOUR" | "MINUTE" | "SECOND" => {
-            let secs = time_of(&arg(0))?.floor().to_i64()?;
+            let secs = num::floor_stored(&time_of(&arg(0))?)?;
             int(match name {
                 "HOUR" => secs / 3600,
                 "MINUTE" => secs / 60 % 60,

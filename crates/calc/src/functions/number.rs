@@ -49,18 +49,18 @@ pub fn sign(_: &mut Evaluator, a: &[Value]) -> R {
     )
 }
 
+/// Int, Floor, Ceiling and Truncate work on the shown value (CAL-02 §2.2:
+/// Floor ( 1/3 * 3 ) = 1).
 pub fn int_(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::shown(&n).truncate(0)), "Int")
+    on_num(a, |n| Some(n.int()), "Int")
 }
 
-/// Int, Floor, Ceiling and Truncate work on the shown value, as FileMaker
-/// does (Floor ( 1/3 * 3 ) = 1); CAL-02's work on the stored one.
 pub fn floor(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::shown(&n).floor()), "Floor")
+    on_num(a, |n| Some(n.floor()), "Floor")
 }
 
 pub fn ceiling(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(num::shown(&n).ceiling()), "Ceiling")
+    on_num(a, |n| Some(n.ceiling()), "Ceiling")
 }
 
 /// An inexact number stays inexact: Round ( 1/3 ; 17 ) * 3 = 1.
@@ -72,7 +72,7 @@ pub fn round(_: &mut Evaluator, a: &[Value]) -> R {
 /// Truncate ( 1/3 ; 20 ) * 3 = .9999999999999999.
 pub fn truncate(_: &mut Evaluator, a: &[Value]) -> R {
     let p = int(a, 1)?.clamp(-400, 400);
-    on_num(a, |n| Some(num::shown(&n).truncate(p)), "Truncate")
+    on_num(a, |n| Some(n.truncate(p)), "Truncate")
 }
 
 fn divide_by_zero() -> EvalError {
@@ -87,12 +87,12 @@ pub fn modulo(_: &mut Evaluator, a: &[Value]) -> R {
     Ok(Value::num(num::modulo(&number(a, 0), &number(a, 1))?))
 }
 
-pub fn div(_: &mut Evaluator, a: &[Value]) -> R {
+pub fn div(ev: &mut Evaluator, a: &[Value]) -> R {
     let d = number(a, 1);
     if a[0].is_empty() {
         return Ok(Value::empty());
     }
-    num::floor_div(&number(a, 0), &d).map(Value::num)
+    num::floor_div(&number(a, 0), &d, &ev.prec).map(Value::num)
 }
 
 pub fn sqrt(ev: &mut Evaluator, a: &[Value]) -> R {
@@ -115,10 +115,9 @@ pub fn log(ev: &mut Evaluator, a: &[Value]) -> R {
     on_num02(a, |n| n.log10(&p))
 }
 
-/// Log ( x ) / Log ( 2 ): CAL-02 has no base-2 logarithm.
 pub fn lg(ev: &mut Evaluator, a: &[Value]) -> R {
     let p = ev.prec;
-    on_num02(a, |n| n.log10(&p)?.div(&num::int(2).log10(&p)?, &p))
+    on_num02(a, |n| n.log2(&p))
 }
 
 pub fn sin(ev: &mut Evaluator, a: &[Value]) -> R {
@@ -189,24 +188,13 @@ fn whole(a: &[Value], i: usize, what: &str) -> Result<i64, EvalError> {
 }
 
 pub fn factorial(_: &mut Evaluator, a: &[Value]) -> R {
-    let n = whole(a, 0, "Factorial")?;
-    let k = if a.len() > 1 {
-        whole(a, 1, "Factorial")?
-    } else {
-        n
-    };
-    if k > n {
-        return Err(bad("Factorial"));
+    let n = number(a, 0);
+    match a.len() {
+        1 => n.factorial(),
+        _ => n.factorial_k(&number(a, 1)),
     }
-    if k == n {
-        return number(a, 0).factorial().map(Value::num).map_err(num::err);
-    }
-    // n * (n-1) * ... (k factors)
-    let mut acc = num::int(1);
-    for i in 0..k {
-        acc = num::mul(&acc, &num::int(n - i))?;
-    }
-    Ok(Value::num(acc))
+    .map(Value::num)
+    .map_err(num::err)
 }
 
 pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
@@ -214,13 +202,17 @@ pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
     if k > n {
         return Err(bad("Combination"));
     }
-    // C(n, i) = C(n, i-1) * (n-k+i) / i, each step a whole number.
+    // C(n, i) = C(n, i-1) * (n-k+i) / i, each step a whole number, so the
+    // quotient is exact.
     let k = k.min(n - k);
     let mut acc = num::int(1);
     for i in 1..=k {
-        acc = num::mul(&acc, &num::int(n - k + i))?
-            .div_int(&num::int(i))
-            .map_err(num::err)?;
+        let q = num::div(
+            &num::mul(&acc, &num::int(n - k + i))?,
+            &num::int(i),
+            &Precision::default(),
+        )?;
+        acc = num::shown(&q);
     }
     Ok(Value::num(acc))
 }
@@ -242,7 +234,7 @@ fn stored(a: &[Value], i: usize) -> Num {
 /// FV, PV and PMT: `f` at 30 extra decimals, finished at the precision.
 fn finance(ev: &Evaluator, f: impl FnOnce(&Precision) -> Result<Num, EvalError>) -> R {
     let w = Precision::set_precision(i64::from(ev.prec.text_decimals) + 30);
-    Ok(Value::Number(num::finish(&f(&w)?, &ev.prec)?))
+    Ok(Value::Number(num::finish(&f(&w)?, &ev.prec)))
 }
 
 pub fn fv(ev: &mut Evaluator, a: &[Value]) -> R {

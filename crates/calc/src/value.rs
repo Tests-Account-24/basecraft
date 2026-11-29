@@ -393,11 +393,10 @@ pub fn day_of_week(day: i64) -> i64 {
     cal15::cal::day_of_week(day)
 }
 
+/// Exact: ⌊t / DAY⌋ = ⌊⌊t⌋ / DAY⌋ for a whole DAY.
 pub fn ts_date(t: &Num) -> i64 {
-    num::floor_div(t, &num::int(DAY))
-        .ok()
-        .and_then(|d| num::to_i64(&d))
-        .unwrap_or(0)
+    num::floor_stored(t)
+        .map_or(0, |s| s.div_euclid(DAY))
         .saturating_add(1)
 }
 

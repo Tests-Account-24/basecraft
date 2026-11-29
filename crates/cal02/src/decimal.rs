@@ -38,8 +38,8 @@ impl Decimal {
         }
     }
 
-    /// `±digits × 10^exp` from ASCII digits.
-    pub(crate) fn from_digits(neg: bool, digits: &str, exp: i64) -> Self {
+    /// `±digits × 10^exp` from ASCII digits (other characters are not allowed).
+    pub fn from_digits(neg: bool, digits: &str, exp: i64) -> Self {
         Self::new(neg, BigUint::from_digits(digits), exp)
     }
 
@@ -138,6 +138,16 @@ impl Decimal {
     /// Truncates (toward zero) to `d` digits after the decimal point.
     pub fn trunc(&self, d: i64) -> Self {
         self.drop_digits(d, false)
+    }
+
+    /// The largest integer not above the value.
+    pub fn floor(&self) -> Self {
+        let t = self.trunc(0);
+        if self.neg && t != *self {
+            t.sub(&Self::from_i64(1))
+        } else {
+            t
+        }
     }
 
     fn drop_digits(&self, d: i64, round: bool) -> Self {

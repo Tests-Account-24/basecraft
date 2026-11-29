@@ -690,11 +690,6 @@ fn set_precision(ev: &mut Evaluator, a: &[Expr]) -> R {
     let r = ev.eval(&a[0]);
     ev.prec = saved;
     match r? {
-        // An exact number with no more decimals than that stays as it is
-        // (SetPrecision ( 1 ; 20 ) / 3 = .3333333333333333).
-        Value::Number(v) if v.is_exact() && v.value().round(n.max(16)) == *v.value() => {
-            Ok(Value::Number(v))
-        }
         Value::Number(v) => Ok(Value::Number(v.set_precision(n))),
         v => Ok(v),
     }

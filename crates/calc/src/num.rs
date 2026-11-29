@@ -1,8 +1,7 @@
 //! Numbers are CAL-02's ([`cal02::Number`]): exact decimals, the
 //! inexact-operation model, `SetPrecision` ([`Precision`]), the text forms
 //! and the range and division errors. This module is the glue calc needs
-//! around it: constructors (plain text, machine numbers), error codes, and
-//! FileMaker's floored Div and Mod, built on CAL-02's public operations.
+//! around it: constructors (plain text, machine numbers) and error codes.
 
 use crate::error::{EvalError, code};
 pub use cal02::{CalcError, Context as Precision, Decimal, Number as Num};
@@ -69,29 +68,27 @@ pub fn shown(n: &Num) -> Num {
 }
 
 /// A result computed at a wider precision, back at `p`: rounded to
-/// S = D + 2 decimals, shown with D (an exact integer divided by 10^S at
-/// `p`, since CAL-02 has no inexact constructor).
-pub fn finish(n: &Num, p: &Precision) -> Result<Num, EvalError> {
-    let s = i64::from(p.text_decimals.max(16) + 2);
-    let k = int(10).pow(&int(s), p).map_err(err)?;
-    let v = Num::exact(n.value().round(s).mul(k.value())).map_err(err)?;
-    div(&v, &k, p)
+/// S = D + 2 decimals, shown with D.
+pub fn finish(n: &Num, p: &Precision) -> Num {
+    let d = p.text_decimals.max(16);
+    Num::new_inexact(n.value().clone(), d, d + 2)
 }
 
-/// FileMaker Mod: the sign of the divisor (CAL-02's
-/// Mod truncates: Mod ( -7 ; 3 ) is 2 in FileMaker); `Mod ( x ; 0 )` is x.
+/// Mod: the sign of the divisor; `Mod ( x ; 0 )` is x (CAL-02 §2.2).
 pub fn modulo(a: &Num, b: &Num) -> Result<Num, EvalError> {
-    let r = a.modulo(b).map_err(err)?;
-    if !r.is_zero() && r.value().is_negative() != b.value().is_negative() {
-        return add(&r, b);
-    }
-    Ok(r)
+    a.modulo(b).map_err(err)
 }
 
-/// FileMaker Div: floor(a / b), Div ( -7 ; 2 ) = -4;
-/// error 15 for a zero divisor.
-pub fn floor_div(a: &Num, b: &Num) -> Result<Num, EvalError> {
-    sub(a, &modulo(a, b)?)?.div_int(b).map_err(err)
+/// Div: Floor ( a / b ) at `p`, Div ( -7 ; 2 ) = -4; error 15 for a zero
+/// divisor (CAL-02 §2.2).
+pub fn floor_div(a: &Num, b: &Num, p: &Precision) -> Result<Num, EvalError> {
+    a.div_int(b, p).map_err(err)
+}
+
+/// The floor of the exact stored value, if it fits: no rounding to D, so a
+/// time just below midnight stays on its day.
+pub fn floor_stored(n: &Num) -> Option<i64> {
+    Num::exact(n.value().floor()).ok()?.to_i64()
 }
 
 /// The shown value truncated to a whole number, if it fits.
@@ -155,9 +152,16 @@ mod tests {
         assert_eq!(format(&modulo(&n("-7"), &n("3")).unwrap()), "2");
         assert_eq!(format(&modulo(&n("7"), &n("-3")).unwrap()), "-2");
         assert_eq!(format(&modulo(&n("5.5"), &n("2")).unwrap()), "1.5");
-        assert_eq!(format(&floor_div(&n("-7"), &n("3")).unwrap()), "-3");
-        assert_eq!(format(&floor_div(&n("7"), &n("-2")).unwrap()), "-4");
-        assert!(floor_div(&n("7"), &int(0)).is_err());
+        let p = Precision::default();
+        assert_eq!(format(&floor_div(&n("-7"), &n("3"), &p).unwrap()), "-3");
+        assert_eq!(format(&floor_div(&n("7"), &n("-2"), &p).unwrap()), "-4");
+        assert!(floor_div(&n("7"), &int(0), &p).is_err());
+        // 1e-18 s before midnight: shown as 86400, still the first day.
+        let t = Num::new_inexact(n("86399.999999999999999999").value().clone(), 16, 18);
+        assert_eq!(format(&t), "86400");
+        assert_eq!(floor_stored(&t), Some(86399));
+        assert_eq!(crate::value::ts_date(&t), 1);
+        assert_eq!(floor_stored(&n("-0.5")), Some(-1));
         assert_eq!(format(&from_f64(0.1).unwrap()), ".1");
     }
 }
