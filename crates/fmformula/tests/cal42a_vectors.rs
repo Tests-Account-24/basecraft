@@ -302,16 +302,16 @@ fn tokens_and_functions() -> R {
 /// operand count `05` shows.
 #[test]
 fn unknown_function() -> R {
-    // `05`: F0 ( 1 ; 2 ), `06`: F0 1 2.
-    let s = h("F0 04 N1 03 N2 05", true);
-    let x = h("F0 N1 N2", false);
+    // `05`: B0 ( 1 ; 2 ), `06`: B0 1 2 (B0, B1: no CAL-42b code).
+    let s = h("B0 04 N1 03 N2 05", true);
+    let x = h("B0 N1 N2", false);
     let src = roundtrip(&s, Form::Source)?;
     roundtrip(&x, Form::Exec)?;
     let node = parse_exec(&x, &arity_hints(&src))?;
     assert_eq!(
         node.tok,
         Tok::Function {
-            code: 0xF0,
+            code: Code::Byte(0xB0),
             count: None
         }
     );
@@ -319,18 +319,18 @@ fn unknown_function() -> R {
     assert_eq!(node.encode()?, x);
     assert_eq!(
         to_expr(&node, &names(), &[]),
-        Err(Error::UnknownFunction(0xF0))
+        Err(Error::UnknownFunction(Code::Byte(0xB0)))
     );
     assert_eq!(
         parse_exec(&x, &BTreeMap::new()),
-        Err(Error::UnknownFunction(0xF0))
+        Err(Error::UnknownFunction(Code::Byte(0xB0)))
     );
     // A counted unknown code (followed by 00).
-    let x = h("F1 0002 N1 N2", false);
+    let x = h("B1 0002 N1 N2", false);
     assert_eq!(
         roundtrip(&x, Form::Exec)?[0],
         Tok::Function {
-            code: 0xF1,
+            code: Code::Byte(0xB1),
             count: Some(2)
         }
     );
@@ -414,10 +414,12 @@ impl Rng {
 }
 
 fn number(r: &mut Rng) -> Expr {
-    let t = match r.below(3) {
+    let t = match r.below(4) {
         0 => r.below(3000).to_string(),
         1 => format!("{}.{}", r.below(100), r.below(9) + 1),
-        _ => format!("{}.0{}{}", r.below(10), r.below(10), r.below(9) + 1),
+        2 => format!("{}.0{}{}", r.below(10), r.below(10), r.below(9) + 1),
+        // More than 18 decimals: scale above 16 (CAL-42b §2.5).
+        _ => format!("0.{}{}", "1234567890".repeat(2), r.below(9) + 1),
     };
     let n = cal02::text_to_number(&t, &cal02::Locale::EN_US)
         .ok()
@@ -440,7 +442,9 @@ fn leaf(r: &mut Rng, scope: &[String]) -> Expr {
             field(None, "fN"),
             field(None, "fT"),
             field(Some("T2"), "fX"),
-        ][r.below(3)]
+            // The context occurrence written out (CAL-42b §2.3).
+            field(Some("T"), "fN"),
+        ][r.below(4)]
         .clone(),
         4 => Expr::Var {
             name: ["$x", "$$y"][r.below(2)].into(),
@@ -499,13 +503,22 @@ fn random_expr(r: &mut Rng, depth: usize, scope: &mut Vec<String>) -> Expr {
             let (f, n) = [
                 ("Abs", 1),
                 ("Left", 2),
-                ("If", 3),
+                ("If", 2 + r.below(2)),
                 ("Case", 2 + r.below(4)),
                 ("List", 1 + r.below(4)),
                 ("Date", 3),
                 ("Time", 3),
                 ("Timestamp", 2),
-            ][r.below(8)];
+                // CAL-42b forms cal01 parses: counts, reversed and whole-field
+                // arguments, `FB` prefixes, Evaluate's word.
+                ("Choose", 2 + r.below(3)),
+                ("Sum", 1 + r.below(3)),
+                ("Max", 1 + r.below(3)),
+                ("Factorial", 1),
+                ("Evaluate", 1),
+                ("Char", 1),
+                ("Code", 1),
+            ][r.below(15)];
             let mut args: Vec<Expr> = (0..n).map(|_| sub(r, scope)).collect();
             // 🔸 A last Case test written as the constant 1 reads back as a
             // default: avoided.

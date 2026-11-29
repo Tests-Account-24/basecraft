@@ -1,6 +1,10 @@
 //! `06` ↔ cal01's [`Expr`], and an `Expr` as `05` tokens.
+//!
+//! Functions map to cal01 by name ([`codes::function_named`], case-
+//! insensitive): an `Expr::Call` carries the CAL-42b canonical name, which
+//! cal01 may or may not evaluate.
 
-use crate::codes::{self, Arity};
+use crate::codes::{self, Code, Func, Shape};
 use crate::token::{FieldRef, Num, Str, Tok};
 use crate::tree::Node;
 use crate::{Error, Names};
@@ -11,22 +15,19 @@ fn pi() -> Number {
     Number::pi(&cal02::Context::default())
 }
 
-fn one() -> Num {
-    Num {
-        int: vec![1],
-        frac: [0, 0],
-        exponent: false,
-    }
+fn one() -> Option<Num> {
+    Num::from_digits("1", "", false)
 }
 
 /// A number constant as cal01 holds a literal (exact, D = max(16, decimals)).
 pub fn num_value(n: &Num) -> Result<Number, Error> {
-    let digits = format!("{}{:09}{:09}", n.int_digits(), n.frac[0], n.frac[1]);
-    Number::exact(Decimal::from_digits(false, &digits, -18))
+    let digits = format!("{}{}", n.int_digits(), n.all_frac_digits());
+    let exp = -9 * n.frac.len() as i64;
+    Number::exact(Decimal::from_digits(false, &digits, exp))
         .map_err(|_| Error::Unsupported("number"))
 }
 
-/// A non-negative number as a constant; `None` past 18 decimals.
+/// A non-negative number as a constant (scale: its decimals, at least 16).
 pub fn number_num(n: &Number) -> Option<Num> {
     let v = n.value();
     if v.is_negative() {
@@ -53,16 +54,15 @@ fn field_ref(names: &dyn Names, table: Option<&str>, name: &str) -> Result<Field
     })
 }
 
-fn code_of(f: &str) -> Result<u8, Error> {
-    codes::function_code(f)
-        .map(|c| c.0)
-        .ok_or(Error::Unsupported("function code not in CAL-42a (CAL-42b)"))
+fn func_of(f: &str) -> Result<&'static Func, Error> {
+    codes::function_named(f).ok_or(Error::Unsupported("function not in CAL-42b"))
 }
 
 /// The `06` tokens of a cal01 expression, fields through `names`.
 ///
 /// 🔸 Let slots: a name's slot is its position among the Let names in
-/// scope (outer first), a name entering scope after its value.
+/// scope (outer first), a name entering scope after its value, so nested
+/// `Let`s continue the numbering (CAL-42b §2.1).
 pub fn exec_tokens(e: &Expr, names: &dyn Names) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
     exec(e, names, &mut Vec::new(), &mut out)?;
@@ -80,16 +80,18 @@ fn exec(
         Expr::Lit(Value::Text(s)) => out.push(Tok::Text(Str::new(s))),
         Expr::Lit(Value::Number(Some(n))) if *n == pi() => out.push(Tok::Const(codes::PI)),
         Expr::Lit(Value::Number(Some(n))) => {
-            // 🔸 06 has no negative constant (§4): unary minus.
+            // 06 has no negative constant (CAL-42b §2.5): unary minus.
             if n.value().is_negative() {
                 out.push(Tok::Op(codes::NEG));
             }
-            let num = number_num(&n.abs()).ok_or(Error::Unsupported("over 18 decimals"))?;
-            out.push(Tok::Num(num));
+            out.push(Tok::Num(
+                number_num(&n.abs()).ok_or(Error::Unsupported("number"))?,
+            ));
         }
         Expr::Lit(_) => return Err(Error::Unsupported("literal")),
         Expr::Field { table, name } => out.push(Tok::Field {
             whole: false,
+            qualified: table.is_some(),
             r: field_ref(names, table.as_deref(), name)?,
             rep: 1,
         }),
@@ -118,10 +120,10 @@ fn exec(
             go(b, scope, out)?;
         }
         Expr::Get(p) => out.push(Tok::Get(
-            codes::get_code(p).ok_or(Error::Unsupported("Get parameter not in CAL-42a"))?,
+            codes::get_code(p).ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
         )),
         Expr::Let(defs, body) => {
-            out.push(counted(codes::LET, defs.len())?);
+            out.push(counted(Code::Byte(codes::LET), defs.len())?);
             let mark = scope.len();
             for (t, v) in defs {
                 let Target::Local(n) = t else {
@@ -135,62 +137,72 @@ fn exec(
         }
         Expr::While { .. } => return Err(Error::Unsupported("While")),
         Expr::Call(f, args) => {
-            let code = code_of(f)?;
-            match code {
-                codes::CASE => {
-                    let pairs = args.len() / 2;
-                    let default = args.len() % 2 == 1;
-                    out.push(counted(code, pairs + usize::from(default))?);
-                    for a in &args[..2 * pairs] {
-                        go(a, scope, out)?;
-                    }
-                    if let Some(d) = args.get(2 * pairs) {
-                        out.push(Tok::Num(one()));
-                        go(d, scope, out)?;
-                    }
+            let func = func_of(f)?;
+            let (code, n) = (func.code, args.len());
+            if code == Code::Byte(codes::CASE) {
+                let pairs = n / 2;
+                let default = n % 2 == 1;
+                out.push(counted(code, pairs + usize::from(default))?);
+                for a in &args[..2 * pairs] {
+                    go(a, scope, out)?;
                 }
-                codes::LIST => {
-                    out.push(counted(code, args.len())?);
-                    for a in args.iter().rev() {
-                        go(a, scope, out)?;
-                    }
+                if let Some(d) = args.get(2 * pairs) {
+                    out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
+                    go(d, scope, out)?;
                 }
-                _ => {
-                    let Some((_, Arity::Fixed(n))) = codes::function(code) else {
-                        return Err(Error::Unsupported("function"));
+                return Ok(());
+            }
+            if code == Code::Byte(codes::WHILE) {
+                return Err(Error::Unsupported("While"));
+            }
+            match func.shape {
+                Shape::A | Shape::C => {
+                    let ok = match code {
+                        Code::Byte(codes::IF) => n == 2 || n == 3,
+                        _ => n == func.arity,
                     };
-                    if args.len() != n {
+                    if !ok {
                         return Err(Error::Unsupported("parameter count"));
                     }
-                    out.push(Tok::Function { code, count: None });
-                    match code {
-                        codes::SET_PRECISION => {
-                            go(&args[1], scope, out)?;
-                            go(&args[0], scope, out)?;
-                        }
-                        codes::GET_REPETITION => {
-                            let mut first = Vec::new();
-                            go(&args[0], scope, &mut first)?;
-                            if let [Tok::Field { whole, .. }] = first.as_mut_slice() {
-                                *whole = true;
-                            }
-                            out.extend(first);
-                            go(&args[1], scope, out)?;
-                        }
-                        _ => {
-                            for a in args {
-                                go(a, scope, out)?;
-                            }
-                        }
+                    out.push(Tok::func(code));
+                }
+                _ => {
+                    if n < func.arity {
+                        return Err(Error::Unsupported("parameter count"));
+                    }
+                    let c = match code {
+                        Code::Byte(codes::CHOOSE | codes::GET_FIELD) => n - 1,
+                        _ => n,
+                    };
+                    out.push(counted(code, c)?);
+                    if code == Code::Byte(codes::EVALUATE) {
+                        out.push(Tok::Word(0)); // 🔸 the observed `0000`
                     }
                 }
+            }
+            let mut order: Vec<usize> = (0..n).collect();
+            if func.reversed {
+                order.reverse();
+            }
+            for i in order {
+                let mut arg = Vec::new();
+                go(&args[i], scope, &mut arg)?;
+                if func.whole_arg(i)
+                    && let [Tok::Field { whole, .. }] = arg.as_mut_slice()
+                {
+                    *whole = true;
+                }
+                out.extend(arg);
+            }
+            if code == Code::Byte(codes::IF) && n == 2 {
+                out.push(Tok::Missing);
             }
         }
     }
     Ok(())
 }
 
-fn counted(code: u8, n: usize) -> Result<Tok, Error> {
+fn counted(code: Code, n: usize) -> Result<Tok, Error> {
     Ok(Tok::Function {
         code,
         count: Some(u16::try_from(n).map_err(|_| Error::Unsupported("count"))?),
@@ -218,13 +230,15 @@ struct Back<'a> {
 }
 
 impl Back<'_> {
-    fn field(&self, r: FieldRef) -> Result<Expr, Error> {
+    /// Qualified when written so (CAL-42b §2.3), or when the occurrence is
+    /// not the context.
+    fn field(&self, r: FieldRef, qualified: bool) -> Result<Expr, Error> {
         let missing =
             || Error::Unresolved(format!("field {} of occurrence {}", r.field, r.occurrence));
         let name = self.names.field_name(r).ok_or_else(missing)?;
-        let table = match r.occurrence == self.names.context() {
-            true => None,
-            false => Some(
+        let table = match qualified || r.occurrence != self.names.context() {
+            false => None,
+            true => Some(
                 self.names
                     .occurrence_name(r.occurrence)
                     .ok_or_else(missing)?,
@@ -233,22 +247,12 @@ impl Back<'_> {
         Ok(Expr::Field { table, name })
     }
 
-    /// The operands in source order, so Let definitions are named in the
-    /// order `05` holds them.
-    fn args(&mut self, n: &Node, code: u8) -> Result<Vec<Expr>, Error> {
-        let mut order: Vec<&Node> = n.args.iter().collect();
-        if code == codes::LIST || code == codes::SET_PRECISION {
-            order.reverse();
-        }
-        order.into_iter().map(|a| self.expr(a)).collect()
-    }
-
     fn expr(&mut self, n: &Node) -> Result<Expr, Error> {
         let bx = Box::new;
         Ok(match &n.tok {
             Tok::Num(v) => Expr::Lit(Value::number(num_value(v)?)),
             Tok::Text(s) => Expr::Lit(Value::Text(s.as_str().into())),
-            Tok::Field { r, .. } => self.field(*r)?,
+            Tok::Field { r, qualified, .. } => self.field(*r, *qualified)?,
             Tok::Var(s) => Expr::Var {
                 name: s.as_str().into(),
                 rep: None,
@@ -263,7 +267,7 @@ impl Back<'_> {
             Tok::Const(codes::TRUE) => Expr::Lit(Value::boolean(true)),
             Tok::Const(_) => Expr::Lit(Value::number(pi())),
             Tok::Get(c) => Expr::Get(
-                codes::get_param(*c).ok_or(Error::Unsupported("Get parameter (CAL-42b)"))?,
+                codes::get_param(*c).ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
             ),
             Tok::Op(c) if n.args.len() == 1 => {
                 let op = if *c == codes::NOT {
@@ -281,7 +285,7 @@ impl Back<'_> {
                 Expr::Binary(op, bx(self.expr(a)?), bx(self.expr(b)?))
             }
             Tok::Function {
-                code: codes::LET,
+                code: Code::Byte(codes::LET),
                 count: Some(c),
             } => {
                 let mark = self.scope.len();
@@ -302,17 +306,39 @@ impl Back<'_> {
                 Expr::Let(defs, bx(body))
             }
             Tok::Function { code, .. } => {
-                let name = codes::function(*code)
-                    .ok_or(Error::UnknownFunction(*code))?
-                    .0;
-                let mut args = self.args(n, *code)?;
-                // 🔸 Case: the inserted constant 1 marks the default.
+                let f = codes::function(*code).ok_or(Error::UnknownFunction(*code))?;
+                // Evaluate's word is no argument; If's absent else is `00`.
+                let mut order: Vec<&Node> = n
+                    .args
+                    .iter()
+                    .filter(|a| !matches!(a.tok, Tok::Word(_)))
+                    .collect();
+                if f.code == Code::Byte(codes::IF)
+                    && order.last().is_some_and(|a| a.tok == Tok::Missing)
+                {
+                    order.pop();
+                }
+                if f.reversed {
+                    order.reverse();
+                }
+                // The operands in source order, so Let definitions are
+                // named in the order `05` holds them.
+                let mut args = order
+                    .into_iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // Case: a last pair whose test is the constant 1 is the
+                // default (🔸 so an explicit last test 1 reads as one).
                 let l = n.args.len();
-                if *code == codes::CASE && l >= 4 && n.args[l - 2].tok == Tok::Num(one()) {
+                if f.code == Code::Byte(codes::CASE)
+                    && l >= 4
+                    && Some(&n.args[l - 2].tok) == one().map(Tok::Num).as_ref()
+                {
                     args.remove(l - 2);
                 }
-                Expr::Call(name, args)
+                Expr::Call(f.name, args)
             }
+            Tok::Missing => return Err(Error::Unsupported("absent argument")),
             _ => return Err(Error::Malformed("source-only token in 06")),
         })
     }
@@ -357,17 +383,6 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
         }
         Ok(())
     };
-    let call = |code: u8, args: &[&Expr], out: &mut Vec<Tok>| -> Result<(), Error> {
-        out.extend([Tok::Function { code, count: None }, Tok::LParen]);
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                out.push(Tok::Semi);
-            }
-            src(a, names, out)?;
-        }
-        out.push(Tok::RParen);
-        Ok(())
-    };
     match e {
         Expr::Lit(Value::Number(Some(n))) if *n == pi() => out.push(Tok::Const(codes::PI)),
         Expr::Lit(Value::Number(Some(n))) => {
@@ -375,7 +390,7 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
                 out.push(Tok::Op(0x26));
             }
             out.push(Tok::Num(
-                number_num(&n.abs()).ok_or(Error::Unsupported("over 18 decimals"))?,
+                number_num(&n.abs()).ok_or(Error::Unsupported("number"))?,
             ));
         }
         Expr::Unary(op, a) => {
@@ -402,25 +417,16 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
         }
         Expr::LetRef(n) => out.push(Tok::Local(Str::new(n))),
         Expr::Get(p) => {
-            let c = codes::get_code(p).ok_or(Error::Unsupported("Get parameter not in CAL-42a"))?;
+            let c = codes::get_code(p).ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?;
             out.extend([
-                Tok::Function {
-                    code: codes::GET,
-                    count: None,
-                },
+                Tok::func(Code::Byte(codes::GET)),
                 Tok::LParen,
                 Tok::GetParam(c),
                 Tok::RParen,
             ]);
         }
         Expr::Let(defs, body) => {
-            out.extend([
-                Tok::Function {
-                    code: codes::LET,
-                    count: None,
-                },
-                Tok::LParen,
-            ]);
+            out.extend([Tok::func(Code::Byte(codes::LET)), Tok::LParen]);
             let list = defs.len() > 1;
             if list {
                 out.push(Tok::LBracket);
@@ -442,7 +448,22 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
             src(body, names, out)?;
             out.push(Tok::RParen);
         }
-        Expr::Call(f, args) => call(code_of(f)?, &args.iter().collect::<Vec<_>>(), out)?,
+        Expr::Call(f, args) => {
+            let func = func_of(f)?;
+            out.push(Tok::func(func.code));
+            // A function without parameters is written without parentheses
+            // (`Random`, `Self`, CAL-42b §4.1).
+            if !(args.is_empty() && func.arity == 0) {
+                out.push(Tok::LParen);
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(Tok::Semi);
+                    }
+                    src(a, names, out)?;
+                }
+                out.push(Tok::RParen);
+            }
+        }
         // Leaves are the same tokens as in 06.
         _ => out.extend(exec_tokens(e, names)?),
     }

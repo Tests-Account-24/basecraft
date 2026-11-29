@@ -1,6 +1,6 @@
 //! Formula text ↔ the source form `05`, and [`compile`]: text → both forms.
 
-use crate::codes;
+use crate::codes::{self, Code};
 use crate::token::{Form, Num, Str, Tok, encode};
 use crate::{Error, Names};
 use cal01::{Context, LocaleElements, Value};
@@ -289,7 +289,7 @@ fn number(int: &str, frac: &str, exp: Option<i64>) -> Result<Num, Error> {
         let (a, b) = digits.split_at(point as usize);
         (a.to_string(), b.to_string())
     };
-    Num::from_digits(&i, &f, exp.is_some()).ok_or(Error::Unsupported("over 18 decimals"))
+    Num::from_digits(&i, &f, exp.is_some()).ok_or(Error::Unsupported("number"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -346,22 +346,31 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                 } else if frames.last().is_some_and(|f| f.0 == Frame::Get) {
                     Tok::GetParam(
                         codes::get_code(w)
-                            .ok_or(Error::Unsupported("Get parameter not in CAL-42a"))?,
+                            .ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
                     )
                 } else if next_paren {
-                    let code = codes::function_code(w)
-                        .ok_or(Error::Unsupported("function code not in CAL-42a"))?
-                        .0;
+                    let code = match lw.as_str() {
+                        "get" => Code::Byte(codes::GET),
+                        _ => {
+                            codes::function_named(w)
+                                .ok_or(Error::Unsupported("function not in CAL-42b"))?
+                                .code
+                        }
+                    };
+                    // 🔸 `While` names its variables as `Let` does.
                     next_frame = match code {
-                        codes::LET => Frame::Let { defs: true },
-                        codes::GET => Frame::Get,
+                        Code::Byte(codes::LET | codes::WHILE) => Frame::Let { defs: true },
+                        Code::Byte(codes::GET) => Frame::Get,
                         _ => Frame::Paren,
                     };
-                    Tok::Function { code, count: None }
+                    Tok::func(code)
                 } else if lw == "pi" {
                     Tok::Const(codes::PI)
                 } else if lw == "true" {
                     Tok::Const(codes::TRUE)
+                } else if let Some(f) = codes::function_named(w).filter(|f| f.arity == 0) {
+                    // `Random`, `Self`: written without parentheses.
+                    Tok::func(f.code)
                 } else {
                     let (table, name) = match w.split_once("::") {
                         Some((t, f)) if !t.is_empty() => (Some(unquote(t)), unquote(f)),
@@ -372,6 +381,7 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                         .ok_or_else(|| Error::Unresolved(w.clone()))?;
                     Tok::Field {
                         whole: false,
+                        qualified: table.is_some(),
                         r,
                         rep: 1,
                     }
@@ -460,11 +470,11 @@ pub fn source_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Res
                 }
                 s.push('"');
             }
-            Tok::Field { r, .. } => {
+            Tok::Field { r, qualified, .. } => {
                 let missing = || {
                     Error::Unresolved(format!("field {} of occurrence {}", r.field, r.occurrence))
                 };
-                if r.occurrence != names.context() {
+                if *qualified || r.occurrence != names.context() {
                     s += &names.occurrence_name(r.occurrence).ok_or_else(missing)?;
                     s += "::";
                 }
@@ -478,9 +488,7 @@ pub fn source_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Res
                 s += codes::get_param(*c).ok_or(Error::Unsupported("Get parameter (CAL-42b)"))?
             }
             Tok::Function { code, .. } => {
-                s += codes::function(*code)
-                    .ok_or(Error::UnknownFunction(*code))?
-                    .0
+                s += codes::function_name(*code).ok_or(Error::UnknownFunction(*code))?
             }
             Tok::LParen => s.push('('),
             Tok::RParen => s.push(')'),
@@ -489,7 +497,7 @@ pub fn source_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Res
             Tok::Semi => s.push(';'),
             Tok::Block(c) => s += &format!("/*{}*/", c.as_str()),
             Tok::Line(c) => s += &format!("//{}", c.as_str()),
-            Tok::Slot(_) | Tok::Get(_) => {
+            Tok::Slot(_) | Tok::Get(_) | Tok::Missing | Tok::Word(_) => {
                 return Err(Error::Malformed("executable-only token in 05"));
             }
         }
