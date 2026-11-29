@@ -92,7 +92,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 14 of 126 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+**Specified: 15 of 127 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -110,7 +110,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
 | SCH-02 Fields | ✅ v1.0 | 🚧 `fmstore` | — |
-| REC-01 Record storage | 🚧 | — | — |
+| REC-01 Record storage | ✅ v1.0 | queued | — |
+| REC-03 Index keys and collation | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
