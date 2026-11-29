@@ -108,8 +108,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | — |
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | — |
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
-| SCH-01 Tables | ✅ v1.0 | 🚧 `fmstore` | — |
-| SCH-02 Fields | ✅ v1.0 | queued | — |
+| SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
+| SCH-02 Fields | ✅ v1.0 | 🚧 `fmstore` | — |
 | REC-01 Record storage | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
