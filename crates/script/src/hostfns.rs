@@ -78,8 +78,9 @@ impl Seen<'_> {
             Some((_, ch)) => (w.left, w.top + (w.height - ch).max(0.0)),
             None => (w.left, w.top),
         };
-        let pt =
-            |x: f64| calc::num::from_f64(x, 2).map_or_else(String::new, |n| calc::num::format(&n));
+        let pt = |x: f64| {
+            calc::num::rounded_f64(x, 2).map_or_else(String::new, |n| calc::num::format(&n))
+        };
         let (left, top, right, bottom) = (b.left + dx, b.top + dy, b.right + dx, b.bottom + dy);
         let bool = |b: bool| Value::int(b as i64);
         Value::Text(match attr.to_ascii_lowercase().as_str() {

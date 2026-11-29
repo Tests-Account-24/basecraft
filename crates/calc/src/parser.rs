@@ -19,7 +19,7 @@ pub fn parse(src: &str) -> Result<Expr, ParseError> {
 /// [`parse`] where `custom(name)` tells the names of the file's custom
 /// functions, which are called like built-in ones.
 pub fn parse_with(src: &str, custom: &dyn Fn(&str) -> bool) -> Result<Expr, ParseError> {
-    parse_in(src, custom, Locale::EnUs)
+    parse_in(src, custom, fmlocale::en_us())
 }
 
 /// [`parse_with`] for a formula written in locale `loc` ([`lex`]).

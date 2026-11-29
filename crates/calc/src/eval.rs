@@ -4,10 +4,9 @@
 use crate::ast::{BinOp, Expr, UnOp};
 use crate::error::{EvalError, code};
 use crate::functions;
-use crate::num;
+use crate::num::{self, Precision};
 use crate::schema::{Rows, Schema};
-use crate::value::{Locale, Value, from_cal, to_cal};
-use bigdecimal::{ToPrimitive, Zero};
+use crate::value::{Locale, LocaleScope, Value, from_cal, to_cal};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -169,14 +168,21 @@ pub trait Context {
     /// The file's locale: text forms of dates and times both ways, and
     /// DayName / MonthName.
     fn locale(&self) -> Locale {
-        Locale::EnUs
+        fmlocale::en_us()
     }
 
     /// The locale formulas are written in (decimal and parameter
     /// separators). Formulas decompiled from a file are en-US whatever
     /// the file's locale.
     fn formula_locale(&self) -> Locale {
-        Locale::EnUs
+        fmlocale::en_us()
+    }
+
+    /// The system locale (`Get ( SystemLocaleElements )`).
+    // ponytail: the file's locale stands in; the computer's regional
+    // settings (fmlocale::from_windows) need a Windows API call to read.
+    fn system_locale(&self) -> Locale {
+        self.locale()
     }
 }
 
@@ -187,7 +193,7 @@ pub fn unavailable(what: &str) -> EvalError {
 
 /// In-memory context for tests and tools. Keys are lower-case
 /// `table::field` (or just `field`).
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct MemoryContext {
     pub fields: HashMap<String, Vec<Value>>,
     pub flags: HashMap<String, Value>,
@@ -204,6 +210,23 @@ pub struct MemoryContext {
     pub custom: HashMap<String, Arc<CustomFunction>>,
     /// File locale, also the locale formulas are typed in.
     pub locale: Locale,
+}
+
+impl Default for MemoryContext {
+    fn default() -> Self {
+        MemoryContext {
+            fields: HashMap::new(),
+            flags: HashMap::new(),
+            vars: HashMap::new(),
+            schema: None,
+            current_occurrence: None,
+            tables: HashMap::new(),
+            summaries: HashMap::new(),
+            self_value: None,
+            custom: HashMap::new(),
+            locale: fmlocale::en_us(),
+        }
+    }
 }
 
 fn field_key(table: Option<&str>, name: &str) -> String {
@@ -337,8 +360,8 @@ impl Context for MemoryContext {
 pub struct Evaluator<'a> {
     pub ctx: &'a mut dyn Context,
     scopes: Vec<HashMap<String, Value>>,
-    /// Decimal places for division and math functions (SetPrecision).
-    pub scale: i64,
+    /// Precision of inexact operations (SetPrecision).
+    pub prec: Precision,
     /// Iteration limit for While (SetRecursion).
     pub max_iterations: u64,
     /// Nesting of Evaluate() calls, bounded so self-evaluating text fails
@@ -351,6 +374,8 @@ pub struct Evaluator<'a> {
     /// An error a function absorbed while still returning a value
     /// (`Count ( 1 ; 1/0 )` is 1, with error 15): EvaluationError reports it.
     pub sticky: Option<EvalError>,
+    /// Number ↔ text conversions follow the file locale meanwhile.
+    _locale: LocaleScope,
 }
 
 /// Named constants usable as bare words in formulas.
@@ -402,23 +427,24 @@ fn constant(name: &str) -> Option<Value> {
 /// callers can add and subtract small offsets without overflow.
 pub fn to_index(v: &Value) -> Result<i64, EvalError> {
     const LIMIT: u64 = 1 << 53;
-    num::trunc(&v.num_or_zero(), 0)
-        .to_i64()
+    num::to_i64(&v.num_or_zero())
         .filter(|i| i.unsigned_abs() <= LIMIT)
         .ok_or_else(|| EvalError::new(code::CANNOT_EVALUATE_NUMBER, "number out of range"))
 }
 
 impl<'a> Evaluator<'a> {
     pub fn new(ctx: &'a mut dyn Context) -> Self {
+        let locale = LocaleScope::enter(ctx.locale());
         Evaluator {
             ctx,
             scopes: Vec::new(),
-            scale: num::DEFAULT_SCALE,
+            prec: Precision::default(),
             max_iterations: 50_000,
             evaluate_depth: 0,
             custom_calls: 0,
             custom_depth: 0,
             sticky: None,
+            _locale: locale,
         }
     }
 
@@ -473,9 +499,11 @@ impl<'a> Evaluator<'a> {
                 let v = self.eval(e)?.plain();
                 Ok(match (op, v) {
                     (UnOp::Not, v) => Value::bool(!v.truth()),
-                    (UnOp::Neg, v) if v.is_empty() => Value::empty(),
-                    // -Date ( … ) and -Time ( … ) are numbers (CAL-15 §2.4).
-                    (UnOp::Neg, v) => Value::num(-v.num_or_zero()),
+                    // -Date ( … ) and -Time ( … ) are numbers (CAL-15 §2.4);
+                    // a text without a number gives empty (CAL-02 §2.5).
+                    (UnOp::Neg, v) => v
+                        .try_num()?
+                        .map_or_else(Value::empty, |n| Value::num(n.neg())),
                     (UnOp::Plus, v @ (Value::Date(_) | Value::Time(_) | Value::Timestamp(_))) => v,
                     (UnOp::Plus, v) => Value::num(v.num_or_zero()),
                 })
@@ -486,7 +514,7 @@ impl<'a> Evaluator<'a> {
                 BinOp::Xor => Ok(Value::bool(self.eval(l)?.truth() != self.eval(r)?.truth())),
                 _ => {
                     let (l, r) = (self.eval(l)?, self.eval(r)?);
-                    binary(*op, l, r, self.scale, self.ctx.locale())
+                    binary(*op, l, r, &self.prec, self.ctx.locale())
                 }
             },
         }
@@ -620,8 +648,9 @@ fn temporal(v: &Value) -> bool {
 }
 
 /// When either side is text, values compare as text, ignoring case and
-/// accents (`10 < "9"`, "é" is not after "e"); otherwise as numbers, and a
-/// date against a time or timestamp as CAL-15 orders them.
+/// accents (`10 < "9"`, "é" is not after "e"); otherwise as numbers
+/// (CAL-02 §2.9), and a date against a time or timestamp as CAL-15 orders
+/// them.
 pub fn compare(l: &Value, r: &Value) -> Ordering {
     let (l, r) = (l.plain_ref(), r.plain_ref());
     let text = |v: &Value| matches!(v, Value::Text(_) | Value::Json { .. });
@@ -629,14 +658,14 @@ pub fn compare(l: &Value, r: &Value) -> Ordering {
         return functions::base_key(&l.to_text()).cmp(&functions::base_key(&r.to_text()));
     }
     if temporal(l) || temporal(r) {
-        return cal15::ordering(&to_cal(l), &to_cal(r), Locale::EnUs);
+        return cal15::ordering(&to_cal(l), &to_cal(r), fmlocale::en_us());
     }
-    num::shown(&l.num_or_zero()).cmp(&num::shown(&r.num_or_zero()))
+    num::cmp(&l.num_or_zero(), &r.num_or_zero())
 }
 
 /// Applies a binary operator; date and time operands follow CAL-15 in
-/// file locale `loc`.
-pub fn binary(op: BinOp, l: Value, r: Value, scale: i64, loc: Locale) -> R {
+/// file locale `loc`, numbers CAL-02 at precision `p`.
+pub fn binary(op: BinOp, l: Value, r: Value, p: &Precision, loc: Locale) -> R {
     use BinOp::*;
     use Value::*;
     if op == Concat {
@@ -659,30 +688,33 @@ pub fn binary(op: BinOp, l: Value, r: Value, scale: i64, loc: Locale) -> R {
         return from_cal(cal15::binary(op, &to_cal(&l), &to_cal(&r), loc), loc);
     }
     let (l, r) = (l.plain(), r.plain());
-    let (a, b) = (l.num_or_zero(), r.num_or_zero());
-    Ok(match op {
-        Eq => Value::bool(compare(&l, &r).is_eq()),
-        Ne => Value::bool(compare(&l, &r).is_ne()),
-        Lt => Value::bool(compare(&l, &r).is_lt()),
-        Le => Value::bool(compare(&l, &r).is_le()),
-        Gt => Value::bool(compare(&l, &r).is_gt()),
-        Ge => Value::bool(compare(&l, &r).is_ge()),
-        // Two empty operands give an empty sum ("" + "" is empty, "" + 3 is 3).
-        Add | Sub if l.is_empty() && r.is_empty() => Value::empty(),
-        Add => Value::num(num::add(&a, &b)),
-        Sub => Value::num(num::sub(&a, &b)),
-        Mul => Value::num(num::mul(&a, &b)),
-        Div => Number(
-            num::div(&a, &b, scale)
-                .ok_or_else(|| EvalError::new(code::DIVIDE_BY_ZERO, "division by zero"))?,
+    let cmp = |o: fn(Ordering) -> bool| Ok(Value::bool(o(compare(&l, &r))));
+    match op {
+        Eq => return cmp(Ordering::is_eq),
+        Ne => return cmp(Ordering::is_ne),
+        Lt => return cmp(Ordering::is_lt),
+        Le => return cmp(Ordering::is_le),
+        Gt => return cmp(Ordering::is_gt),
+        Ge => return cmp(Ordering::is_ge),
+        _ => {}
+    }
+    // CAL-02 §2.5: empty counts as 0; with both empty the result is empty.
+    let (a, b) = match (l.try_num()?, r.try_num()?) {
+        (None, None) => return Ok(Value::empty()),
+        (a, b) => (
+            a.unwrap_or_else(|| num::int(0)),
+            b.unwrap_or_else(|| num::int(0)),
         ),
-        Pow => Number(num::pow(&a, &b, scale).ok_or_else(|| {
-            if a.is_zero() {
-                EvalError::new(code::DIVIDE_BY_ZERO, "division by zero")
-            } else {
-                EvalError::new(code::NUMBER_DOMAIN, "invalid power")
-            }
-        })?),
-        Concat | And | Or | Xor => unreachable!("handled above or short-circuited in eval"),
-    })
+    };
+    let r = match op {
+        Add => a.add(&b),
+        Sub => a.sub(&b),
+        Mul => a.mul(&b),
+        Div => a.div(&b, p),
+        Pow => a.pow(&b, p),
+        Concat | And | Or | Xor | Eq | Ne | Lt | Le | Gt | Ge => {
+            unreachable!("handled above or short-circuited in eval")
+        }
+    };
+    r.map(Number).map_err(num::err)
 }

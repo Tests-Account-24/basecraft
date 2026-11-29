@@ -47,10 +47,29 @@ pub fn set_encryption_state(shared_id: Option<String>) {
     ENCRYPTION.with(|e| *e.borrow_mut() = shared_id);
 }
 
+thread_local! {
+    /// The Use System Formats state (LOC-01 §2.2): 1, the system's formats,
+    /// unless a script or the host turned it off.
+    static USE_SYSTEM_FORMATS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The script step `Set Use System Formats` (LOC-01 §2.3).
+// ponytail: one state per thread, not per open file; BaseCraft shows one
+// file at a time.
+pub fn set_use_system_formats(on: bool) {
+    USE_SYSTEM_FORMATS.with(|s| s.set(on));
+}
+
+/// The Use System Formats state.
+pub fn use_system_formats() -> fmlocale::UseSystemFormats {
+    fmlocale::UseSystemFormats(USE_SYSTEM_FORMATS.with(|s| s.get()))
+}
+
 pub(super) fn system_get(flag: &str) -> Option<Value> {
     let path = |p: Option<PathBuf>| Value::text(p.map(|p| fm_folder(&p)).unwrap_or_default());
     Some(match flag {
         "ApplicationVersion" => Value::text(APPLICATION_VERSION),
+        "UseSystemFormatsState" => Value::int(i64::from(use_system_formats().state())),
         "ApplicationLanguage" => Value::text(APP_LANGUAGE.with(|l| l.get())),
         "SystemLanguage" => Value::text(system_language()),
         "SystemVersion" => Value::text(system_version()),
@@ -101,8 +120,13 @@ fn uuid_number() -> crate::num::Num {
     for c in b.chunks_mut(8) {
         c.copy_from_slice(&random_u64().to_le_bytes());
     }
-    let n = bigdecimal::num_bigint::BigInt::from_bytes_be(bigdecimal::num_bigint::Sign::Plus, &b);
-    crate::num::Num::from(n)
+    let n = b.iter().try_fold(crate::num::int(0), |n, &d| {
+        crate::num::add(
+            &crate::num::mul(&n, &crate::num::int(256))?,
+            &crate::num::int(i64::from(d)),
+        )
+    });
+    n.unwrap_or_else(|_| crate::num::int(0))
 }
 
 fn env(name: &str) -> Option<String> {
@@ -419,7 +443,7 @@ mod tests {
         assert!(off % 900 == 0 && off.abs() <= 14 * 3600, "{off}");
         // Get ( CurrentTimestamp ) is local, the UTC milliseconds are not.
         let get = |f: &str| match super::super::builtin_get(f) {
-            Some(Value::Timestamp(n) | Value::Number(n)) => n.to_string().parse::<i64>().unwrap(),
+            Some(Value::Timestamp(n) | Value::Number(n)) => crate::num::to_i64(&n).unwrap(),
             v => panic!("{v:?}"),
         };
         let utc_ms = get("CurrentTimeUTCMilliseconds");

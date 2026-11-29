@@ -358,8 +358,8 @@ fn g15_c(f: f64) -> String {
 /// others through a double.
 fn json_number(n: &num::Num) -> J {
     let n = num::shown(n);
-    let text = if n.is_integer() && n.to_string().parse::<i64>().is_ok() {
-        num::plain(&n)
+    let text = if n.value().is_integer() && num::plain(n.value()).parse::<i64>().is_ok() {
+        num::plain(n.value())
     } else {
         g15(num::to_f64(&n))
     };
@@ -782,7 +782,7 @@ pub fn value_count(_: &mut Evaluator, a: &[Value]) -> R {
 
 pub fn value_exists(_: &mut Evaluator, a: &[Value]) -> R {
     Ok(match count_of(a)? {
-        Value::Number(n) => Value::bool(!bigdecimal::Zero::is_zero(&n)),
+        Value::Number(n) => Value::bool(!n.is_zero()),
         v => v,
     })
 }

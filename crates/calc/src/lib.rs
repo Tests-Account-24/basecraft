@@ -31,7 +31,8 @@ pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
         &|n| ctx.custom_function(n).is_some(),
         ctx.formula_locale(),
     )?;
-    Evaluator::new(ctx).eval(&e)
+    let loc = ctx.locale();
+    Evaluator::new(ctx).eval(&e).map(|v| v.number_shown(loc))
 }
 
 /// Like [`evaluate`], with the code EvaluationError would report for a
@@ -43,9 +44,11 @@ pub fn evaluate_with_code(src: &str, ctx: &mut dyn Context) -> Result<(Value, u3
         &|n| ctx.custom_function(n).is_some(),
         ctx.formula_locale(),
     )?;
+    let loc = ctx.locale();
     let mut ev = Evaluator::new(ctx);
     let v = ev.eval(&e)?;
-    Ok((v, ev.sticky.map_or(0, |e| e.code)))
+    let code = ev.sticky.as_ref().map_or(0, |e| e.code);
+    Ok((v.number_shown(loc), code))
 }
 
 /// The result as FileMaker displays it: text, or `?` on any error.

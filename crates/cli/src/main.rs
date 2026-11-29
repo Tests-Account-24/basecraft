@@ -252,7 +252,7 @@ fn value_json(v: &calc::Value) -> Json {
             serde_json::from_str::<Json>(&t)
                 .ok()
                 .filter(Json::is_number)
-                .unwrap_or_else(|| json!(n.to_string()))
+                .unwrap_or_else(|| json!(calc::num::plain(n.value())))
         }
         _ => json!(v.to_text()),
     }

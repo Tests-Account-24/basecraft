@@ -5,8 +5,6 @@ use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
 use crate::num;
 use crate::value::{Container, Value};
-use bigdecimal::Signed;
-use bigdecimal::num_bigint::BigInt;
 use sha2::Digest;
 
 /// Bytes of a value: container data, or the UTF-8 text.
@@ -21,11 +19,11 @@ pub(crate) fn bytes(v: &Value) -> Vec<u8> {
 /// first unit in the lowest digits (an emoji takes two).
 // ponytail: a lone surrogate becomes U+FFFD; FileMaker keeps it.
 pub fn char(_: &mut Evaluator, a: &[Value]) -> R {
-    let n = num::trunc(&num::shown(&a[0].num_or_zero()), 0);
-    if n.is_negative() {
+    let n = num::trunc(&a[0].num_or_zero(), 0);
+    if n.value().is_negative() {
         return Ok(Value::empty());
     }
-    let digits = n.with_scale(0).into_bigint_and_exponent().0.to_string();
+    let digits = num::plain(n.value());
     let mut units = Vec::new();
     let mut end = digits.len();
     while end > 0 {
@@ -47,11 +45,10 @@ pub fn code(_: &mut Evaluator, a: &[Value]) -> R {
         return Ok(Value::empty());
     }
     let units: Vec<u16> = s.encode_utf16().collect();
-    let total = units
-        .iter()
-        .rev()
-        .fold(BigInt::from(0u8), |acc, &c| acc * 100_000u32 + c as u32);
-    Ok(Value::num(num::Num::from(total)))
+    let digits: String = units.iter().rev().map(|c| format!("{c:05}")).collect();
+    num::parse(&digits)
+        .map(Value::num)
+        .ok_or_else(|| num::err(cal02::CalcError::OutOfRange))
 }
 
 /// Percent-encodes UTF-8 bytes except letters, digits and `-_.!~*'():`.
