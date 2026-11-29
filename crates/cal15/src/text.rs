@@ -13,6 +13,11 @@ fn trim(s: &str) -> &str {
     s.trim_matches(is_ws)
 }
 
+/// Empty, or only spaces, tabs and returns.
+pub fn is_blank(s: &str) -> bool {
+    trim(s).is_empty()
+}
+
 // ---------------------------------------------------------------- output
 
 pub fn format_date(serial: i64, sep: Option<char>, loc: Locale) -> String {
@@ -49,9 +54,28 @@ fn twelve_hour(us_of_day: i128, loc: Locale) -> String {
     out + " " + mark
 }
 
+/// Time of day as in a timestamp of the locale (§2.2.2, §2.2.3): fr-FR
+/// `HH:MM[:SS[,f]]`, en-US `h:MM[:SS[.f]] AM|PM`, `:SS` omitted when 0.
+fn time_of_day(tod: i128, loc: Locale) -> String {
+    match loc {
+        Locale::EnUs => twelve_hour(tod, loc),
+        Locale::FrFr => {
+            let (h, mi, s_us) = (tod / (3600 * SEC), tod / (60 * SEC) % 60, tod % (60 * SEC));
+            let mut out = format!("{h:02}:{mi:02}");
+            if s_us != 0 {
+                out += &format!(":{:02}{}", s_us / SEC, fraction(s_us % SEC, loc));
+            }
+            out
+        }
+    }
+}
+
+/// `twelve` is the time's display flag (§2.1): the 12-hour flag of an
+/// AM/PM text or the timestamp-time flag. Both are written as the time
+/// part of a timestamp of the locale; in en-US that is the 12-hour form.
 pub fn format_time(us: i128, twelve: bool, loc: Locale) -> String {
     if twelve && (0..DAY_MICROS).contains(&us) {
-        return twelve_hour(us, loc);
+        return time_of_day(us, loc);
     }
     let sign = if us < 0 { "-" } else { "" };
     let a = us.abs();
@@ -63,21 +87,31 @@ pub fn format_time(us: i128, twelve: bool, loc: Locale) -> String {
     }
 }
 
+/// As [`format_time`], plus the hour-only flag (§2.2.3): a whole hour of
+/// the day is then written `h AM|PM` (`1 PM`, `12 AM`).
+pub fn format_time_form(us: i128, twelve: bool, hour_only: bool, loc: Locale) -> String {
+    let hour = 3600 * SEC;
+    if twelve && hour_only && (0..DAY_MICROS).contains(&us) && us % hour == 0 {
+        let h = us / hour;
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        return format!("{h12} {}", if h < 12 { "AM" } else { "PM" });
+    }
+    format_time(us, twelve, loc)
+}
+
 pub fn format_timestamp(us: i128, loc: Locale) -> String {
+    format_timestamp_sep(us, None, loc)
+}
+
+/// As [`format_timestamp`], with the date separator kept from parsed text.
+pub fn format_timestamp_sep(us: i128, sep: Option<char>, loc: Locale) -> String {
     let serial = us.div_euclid(DAY_MICROS) as i64 + 1;
     let tod = us.rem_euclid(DAY_MICROS);
-    let date = format_date(serial, None, loc);
-    match loc {
-        Locale::EnUs => format!("{date} {}", twelve_hour(tod, loc)),
-        Locale::FrFr => {
-            let (h, mi, s_us) = (tod / (3600 * SEC), tod / (60 * SEC) % 60, tod % (60 * SEC));
-            let mut out = format!("{date} {h:02}:{mi:02}");
-            if s_us != 0 {
-                out += &format!(":{:02}{}", s_us / SEC, fraction(s_us % SEC, loc));
-            }
-            out
-        }
-    }
+    format!(
+        "{} {}",
+        format_date(serial, sep, loc),
+        time_of_day(tod, loc)
+    )
 }
 
 // ----------------------------------------------------------------- input
@@ -91,11 +125,14 @@ fn digits(s: &str) -> Option<i128> {
     })
 }
 
-/// Text → date. Returns (serial, separator). `None` means error 500.
-pub fn parse_date(text: &str, ctx: &Ctx) -> Option<(i64, char)> {
+/// Splits `date[WS rest]` into the date (serial, separator) and the
+/// trimmed rest, which may be empty.
+fn split_date<'a>(text: &'a str, ctx: &Ctx) -> Option<(i64, char, &'a str)> {
     let t = trim(text);
-    // Rule 6: anything after the first whitespace (a time) is ignored.
-    let t = t.split(is_ws).next().unwrap_or("");
+    let (t, rest) = match t.find(is_ws) {
+        Some(i) => (&t[..i], trim(&t[i..])),
+        None => (t, ""),
+    };
     let sep = t.chars().find(|c| !c.is_ascii_digit())?;
     if !matches!(sep, '/' | '.' | '-') {
         return None;
@@ -131,11 +168,29 @@ pub fn parse_date(text: &str, ctx: &Ctx) -> Option<(i64, char)> {
     if d < 1 || d > cal::days_in_month(y, m) {
         return None;
     }
-    Some((cal::serial(y, m, d), sep))
+    Some((cal::serial(y, m, d), sep, rest))
 }
 
-/// Text → time in microseconds, plus the 12-hour flag. `None` means 501.
-pub fn parse_time(text: &str, ctx: &Ctx) -> Option<(i128, bool)> {
+/// Text → date. Returns (serial, separator). `None` means error 500.
+pub fn parse_date(text: &str, ctx: &Ctx) -> Option<(i64, char)> {
+    let (serial, sep, rest) = split_date(text, ctx)?;
+    // Rule 6: a time after the date is ignored, anything else is an error.
+    if !rest.is_empty() && parse_time(rest, ctx).is_none() {
+        return None;
+    }
+    Some((serial, sep))
+}
+
+/// A parsed time text.
+struct TimeText {
+    micros: i128,
+    /// Had an AM/PM marker.
+    twelve_hour: bool,
+    /// Had an AM/PM marker and no minutes (`1 PM`).
+    hour_only: bool,
+}
+
+fn parse_time_text(text: &str, ctx: &Ctx) -> Option<TimeText> {
     let t = trim(text);
     let (neg, t) = match t.strip_prefix('-') {
         Some(r) => (true, r.trim_start_matches(' ')),
@@ -159,11 +214,14 @@ pub fn parse_time(text: &str, ctx: &Ctx) -> Option<(i128, bool)> {
     if parts.len() > 3 {
         return None;
     }
+    let sep = ctx.locale.decimal_sep();
+    // A lone decimal number is seconds (rule 1).
+    let lone_decimal = parts.len() == 1 && pm.is_none() && t.contains(sep);
     let mut frac_us = 0i128;
     let mut comps = [0i128; 3];
     for (i, p) in parts.iter().enumerate() {
-        let p = if i == 2 {
-            match p.split_once(ctx.locale.decimal_sep()) {
+        let p = if i == 2 || lone_decimal {
+            match p.split_once(sep) {
                 Some((s, f)) => {
                     let f6: String = f.chars().chain("000000".chars()).take(6).collect();
                     digits(f)?;
@@ -175,7 +233,7 @@ pub fn parse_time(text: &str, ctx: &Ctx) -> Option<(i128, bool)> {
         } else {
             p
         };
-        comps[i] = digits(p)?;
+        comps[if lone_decimal { 2 } else { i }] = digits(p)?;
     }
     let [mut h, m, s] = comps;
     if let Some(pm) = pm {
@@ -195,31 +253,66 @@ pub fn parse_time(text: &str, ctx: &Ctx) -> Option<(i128, bool)> {
         .checked_add(s)?
         .checked_mul(SEC)?
         .checked_add(frac_us)?;
-    Some((if neg { -total } else { total }, pm.is_some()))
+    Some(TimeText {
+        micros: if neg { -total } else { total },
+        twelve_hour: pm.is_some(),
+        hour_only: pm.is_some() && parts.len() == 1,
+    })
+}
+
+/// Text → time in microseconds, plus the 12-hour flag. `None` means 501.
+pub fn parse_time(text: &str, ctx: &Ctx) -> Option<(i128, bool)> {
+    parse_time_text(text, ctx).map(|t| (t.micros, t.twelve_hour))
+}
+
+/// A text where a time is expected (§2.2.2, text → time rules 5 and 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeArg {
+    /// A time text: microseconds, 12-hour flag, hour-only flag.
+    Time(i128, bool, bool),
+    /// A date + time text: the time of day of that timestamp.
+    OfTimestamp(i128),
+    /// A date-only text.
+    DateOnly,
+}
+
+/// Parses a text where a time is expected. `None` means error 501.
+pub fn parse_time_arg(text: &str, ctx: &Ctx) -> Option<TimeArg> {
+    if let Some(t) = parse_time_text(text, ctx) {
+        return Some(TimeArg::Time(t.micros, t.twelve_hour, t.hour_only));
+    }
+    let (_, _, rest) = split_date(text, ctx)?;
+    if rest.is_empty() {
+        return Some(TimeArg::DateOnly);
+    }
+    parse_timestamp(text, ctx).map(|us| TimeArg::OfTimestamp(us.rem_euclid(DAY_MICROS)))
 }
 
 /// Text → timestamp in microseconds. `None` means error 500.
 pub fn parse_timestamp(text: &str, ctx: &Ctx) -> Option<i128> {
-    let t = trim(text);
-    let us = if let Some((us, _)) = parse_time(t, ctx) {
+    parse_timestamp_sep(text, ctx).map(|(us, _)| us)
+}
+
+/// As [`parse_timestamp`], plus the date's separator (`/` for a time
+/// alone).
+pub fn parse_timestamp_sep(text: &str, ctx: &Ctx) -> Option<(i128, char)> {
+    // An hour-only time (`1 PM`) is not accepted in a timestamp (§2.2.3).
+    let time = |t: &str| parse_time_text(t, ctx).filter(|t| !t.hour_only);
+    let (us, sep) = if let Some(t) = time(text) {
         // A time alone: that time on 01/01/0001.
-        us
+        (t.micros, '/')
     } else {
-        let (d, rest) = match t.find(is_ws) {
-            Some(i) => (&t[..i], trim(&t[i..])),
-            None => (t, ""),
-        };
-        let (serial, _) = parse_date(d, ctx)?;
+        let (serial, sep, rest) = split_date(text, ctx)?;
         let tod = if rest.is_empty() {
             0
         } else {
-            let (us, _) = parse_time(rest, ctx)?;
+            let us = time(rest)?.micros;
             if !(0..DAY_MICROS).contains(&us) {
                 return None;
             }
             us
         };
-        i128::from(serial - 1) * DAY_MICROS + tod
+        (i128::from(serial - 1) * DAY_MICROS + tod, sep)
     };
-    (0..=MAX_TS_MICROS).contains(&us).then_some(us)
+    (0..=MAX_TS_MICROS).contains(&us).then_some((us, sep))
 }

@@ -266,8 +266,9 @@ pub fn to_cal(v: &Value) -> cal15::Value {
         Value::Time(t) => C::Time {
             micros: micros(t),
             twelve_hour: false,
+            hour_only: false,
         },
-        Value::Timestamp(t) => C::Timestamp(micros(t)),
+        Value::Timestamp(t) => C::Timestamp(micros(t), None),
         Value::Container(_) => C::Text(v.to_text()),
         // The shown form carries what cal15 keeps: a date's separator and
         // a time's 12-hour form.
@@ -282,6 +283,7 @@ pub fn to_cal(v: &Value) -> cal15::Value {
             C::Time { micros, .. } => C::Time {
                 micros,
                 twelve_hour: text.ends_with('M'),
+                hour_only: text.ends_with('M') && !text.contains(':'),
             },
             c => c,
         },
@@ -304,7 +306,7 @@ pub fn from_cal(v: cal15::Value, loc: Locale) -> Result<Value, crate::EvalError>
         }
         C::Date { serial, .. } => Value::Date(*serial),
         C::Time { micros, .. } => Value::Time(seconds(*micros)),
-        C::Timestamp(us) => Value::Timestamp(seconds(*us)),
+        C::Timestamp(us, _) => Value::Timestamp(seconds(*us)),
     };
     let text = v.to_text(loc);
     Ok(if text == plain.to_text() {

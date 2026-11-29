@@ -1985,12 +1985,6 @@ GetAsTime ( "12:30 AM" )	12:30 AM
 GetAsTime ( "1:30 PM" ) & ""	1:30 PM
 GetAsDate ( "1.15.2024" ) & ""	1.15.2024
 GetAsText ( GetAsDate ( "1.15.2024" ) )	1.15.2024
-# known differences: FileMaker's result is recorded, calc gives something else (see PROGRESS.md M2)
-# platform-dependent: SystemPlatform differs per OS; trigonometry runs on f64 and its last
-# digit follows the libm and the decimal-to-double conversion (Rust's on Windows and Linux
-# differ from FileMaker's for these arguments); paths are converted as on Windows
-# CAL-15 spec: calc now follows the cal15 crate (spec CAL-15 v1.2) for dates and times;
-# these FileMaker results disagree with it and are kept here as known differences.
 GetAsTime ( "1.30" )	0:00:01.3
 GetAsTime ( "1.25" )	0:00:01.25
 Hour ( "1/2/2003 4:05:06" )	4
@@ -1998,9 +1992,13 @@ Timestamp ( "" ; Time ( 1 ; 0 ; 0 ) )	?	500
 Date ( "" ; 2 ; 2003 )	?	500
 GetAsDate ( "1/15/2024 junk" )	?	500
 GetAsTime ( Timestamp ( Date ( 1 ; 2 ; 2003 ) ; Time ( 4 ; 5 ; 6 ) ) )	4:05:06 AM
-GetAsTime ( "1 PM" )	1 PM
 GetAsTime ( "1/2/2003 1:30" )	1:30 AM
+GetAsTime ( "1 PM" )	1 PM
 GetAsTimestamp ( "1.15.2024 1:30" )	1.15.2024 1:30 AM
+# known differences: FileMaker's result is recorded, calc gives something else (see PROGRESS.md M2)
+# platform-dependent: SystemPlatform differs per OS; trigonometry runs on f64 and its last
+# digit follows the libm and the decimal-to-double conversion (Rust's on Windows and Linux
+# differ from FileMaker's for these arguments); paths are converted as on Windows
 Get ( SystemPlatform )	-2
 Sin ( Pi / 4 )	.7071067811865476
 Sin ( 2 * Pi / 3 )	.8660254037844386
