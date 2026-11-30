@@ -68,7 +68,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | FND-01 Find requests | v1.1 (172 finds via the Find mode UI: word-start matching on index keys, operators, numbers, partial dates, time and timestamp, multiple requests, constrain/extend) | accepted | `crates/find` (fmfind): all 182 vectors pass | not yet |
 | FND-04 Record sort | v1.0 (73 vectors: ties keep creation order, blanks, language and accents, value-list sort, summary grouping, keep-sorted state, stored sort-key form) | accepted | `crates/find` (fmfind): all 73 vectors pass | not yet |
 | FND-03 Related finds | v1.0 (38 vectors: a related criterion finds the parent if one child matches, criteria on one occurrence must hold for the same child, `=` finds empty children not missing ones, unstored calcs) | accepted | `crates/find` (fmfind): all 38 vectors pass | not yet |
-| FND-05 Found sets | in progress | — | — | — |
+| FND-05 Found sets | v1.0 (34 vectors: omit, omit multiple, show omitted, show all, resulting sort state) | accepted | in progress (`crates/find`) | — |
+| SCH-06 Value lists | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
