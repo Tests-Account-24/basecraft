@@ -111,7 +111,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | — |
 | REC-01 Record storage | ✅ v1.1 | ✅ `fmstore`: 16 vectors | — |
-| REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | — |
+| REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | — |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
@@ -121,7 +121,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | — |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
-| REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | — |
+| REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
 | FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
