@@ -450,7 +450,8 @@ fn rec03b_vectors() {
     );
 
     // An unnamed language code (`Other`): dropped on write.
-    let (mut f, ids) = file_with(&[indexed(IndexLang::Other(0x0030), 0)]);
+    // (0x0030 is Hindi since REC-03c; 0x0042 is unnamed.)
+    let (mut f, ids) = file_with(&[indexed(IndexLang::Other(0x0042), 0)]);
     ok(create_record_with(
         &mut f,
         T,

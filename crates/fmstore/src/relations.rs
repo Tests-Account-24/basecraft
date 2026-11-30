@@ -1,4 +1,4 @@
-//! SCH-04 v1.1 §2.2–§2.4, §2.6: the relationship graph and related
+//! SCH-04 v1.2 §2.2–§2.4, §2.6: the relationship graph and related
 //! records.
 //!
 //! - [`RelDef`]: entry `03/FB/05/<n>`: the definition `02` (occurrences,
@@ -24,7 +24,8 @@
 //!     two shapes.
 //! - Related records ([`related`], [`resolve`], [`cascade`]) are pure
 //!   functions over [`TableData`]; [`delete_record_cascade`] applies the
-//!   cascade to a file, chaining across relationships (V09).
+//!   cascade to a file, chaining across relationships (V09) and through
+//!   every occurrence of each deleted record's table (V10).
 //! - A cycle is refused with FileMaker's message; [`link_via_new_occurrence`]
 //!   is the dialog's *OK* (a new occurrence named by
 //!   [`proposed_occurrence_name`]).
@@ -1065,8 +1066,8 @@ pub fn cascade(
 /// Deletes record `id` of occurrence `occ`'s base table and, through
 /// [`cascade`], the related records of every relationship with the delete
 /// option, then theirs: cascades chain (V09), each record visited once.
-/// 🔸 A deleted record follows the relationships of the occurrence it was
-/// reached through, not those of its table's other occurrences.
+/// A deleted record follows the relationships of **every** occurrence of
+/// its table, not only the one it was reached through (v1.2, V10).
 /// Returns the (table, record) pairs deleted, in order. External
 /// occurrences are not followed.
 pub fn delete_record_cascade(
@@ -1078,26 +1079,28 @@ pub fn delete_record_cascade(
 ) -> Result<Vec<(u32, u32)>, GraphError> {
     let occs = read_occurrences_local(file)?;
     let rels = read_relationships(file)?;
+    let t0 = *occs.get(&occ).ok_or(GraphError::NoOccurrence(occ))?;
     let mut done: Vec<(u32, u32)> = Vec::new();
-    let mut queue = VecDeque::from([(occ, id)]);
-    while let Some((o, r)) = queue.pop_front() {
-        let t = *occs.get(&o).ok_or(GraphError::NoOccurrence(o))?;
+    let mut queue = VecDeque::from([(t0, id)]);
+    while let Some((t, r)) = queue.pop_front() {
         if done.contains(&(t, r)) {
             continue;
         }
-        let data_o = table_data(file, t)?;
-        let Some((_, rec)) = data_o.records.iter().find(|x| x.0 == r) else {
+        let data_t = table_data(file, t)?;
+        let Some((_, rec)) = data_t.records.iter().find(|x| x.0 == r) else {
             continue;
         };
-        for rel in rels.rels.values().map(|x| &x.def) {
-            let Some(other) = rel.other(o) else { continue };
-            let Some(&t2) = occs.get(&other) else {
-                continue;
-            };
-            let data_x = table_data(file, t2)?;
-            let data = BTreeMap::from([(o, &data_o), (other, &data_x)]);
-            for x in cascade(rel, o, rec, &data, locale) {
-                queue.push_back((other, x));
+        for o in occs.iter().filter(|x| *x.1 == t).map(|x| *x.0) {
+            for rel in rels.rels.values().map(|x| &x.def) {
+                let Some(other) = rel.other(o) else { continue };
+                let Some(&t2) = occs.get(&other) else {
+                    continue;
+                };
+                let data_x = table_data(file, t2)?;
+                let data = BTreeMap::from([(o, &data_t), (other, &data_x)]);
+                for x in cascade(rel, o, rec, &data, locale) {
+                    queue.push_back((t2, x));
+                }
             }
         }
         delete_record(file, t, r, layout)?;

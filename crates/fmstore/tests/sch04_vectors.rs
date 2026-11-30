@@ -1,4 +1,4 @@
-//! SCH-04 v1.1 vectors (§2.1–§2.6, §3 T01–T14, R01–R12, §3.1 V01–V09), the graph
+//! SCH-04 v1.2 vectors (§2.1–§2.6, §3 T01–T14, R01–R12, §3.1 V01–V10), the graph
 //! property test and the resolution property test. Synthetic buffers only.
 //! Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
@@ -886,7 +886,62 @@ fn sch04_v11_vectors() {
         || format!("{done:?}"),
     );
 
-    t.report("SCH-04 v1.1");
+    // V10 (v1.2): the cascade follows the delete options of every
+    // occurrence of the deleted record's table. `Ad` (cal03_test) to `Rz`
+    // (rel) by `a = k`, delete on `Rz`; relationship 1 has none.
+    let mut f = base();
+    let ad = ok(create_occurrence(
+        &mut f,
+        "Ad",
+        &OccDef::new(0, 129),
+        WHO,
+        lay,
+    ));
+    let rz = ok(create_occurrence(
+        &mut f,
+        "Rz",
+        &OccDef::new(0, 130),
+        WHO,
+        lay,
+    ));
+    ok(create_relationship(
+        &mut f,
+        &RelDef {
+            flags: DELETE_2,
+            ..RelDef::new(ad, rz, vec![crit(Op::Eq, 6, 6)])
+        },
+        WHO,
+        lay,
+    ));
+    for _ in 0..3 {
+        ok(create_record(
+            &mut f,
+            129,
+            &rec(&[(6, "100")]),
+            &FieldInfo::default(),
+            lay,
+        ));
+    }
+    for k in ["7", "7", "100"] {
+        ok(create_record(
+            &mut f,
+            130,
+            &rec(&[(6, k)]),
+            &FieldInfo::default(),
+            lay,
+        ));
+    }
+    let done = ok(delete_record_cascade(&mut f, D1, 1, &L, lay));
+    t.check(
+        "V10 other occurrences",
+        ok(record_ids(&f, 129)) == [2, 3]
+            && ok(record_ids(&f, 130)) == [1, 2]
+            && done == [(129, 1), (130, 3)]
+            && clean(&f).is_ok(),
+        || format!("{done:?}"),
+    );
+
+    t.report("SCH-04 v1.2");
 }
 
 /// Reference graph state.

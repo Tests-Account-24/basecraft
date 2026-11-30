@@ -32,8 +32,7 @@
 //!   [`FieldInfo::langs`]. Policy of [`create_record`] / [`update_record`],
 //!   for each field whose values change and that has an index on disk or
 //!   W4 `8000` / `2000`:
-//!   - [`Lang::Unicode`]: exact (every repetition); a value without a key
-//!     (`ﬁ`) is refused;
+//!   - [`Lang::Unicode`]: exact (every repetition): every value has a key;
 //!   - a weighted language: exact when the index exists on disk and every
 //!     new value has keys ([`crate::index::value_keys`] succeeds);
 //!     otherwise, or always with [`WriteWith::drop_weighted`], the index

@@ -6,27 +6,26 @@
 //! - Under a key node, an entry is a record id with an empty value, or a
 //!   base (a multiple of 32) with n × 4 bytes of bitmap words, as in
 //!   `t/0D` (§2.2): [`read_set`] / [`set_entries`].
-//! - [`index_key`]: `01` + UTF-16BE for [`Lang::Unicode`]; `01` + the
-//!   §4 primary weights for the weighted languages (case- and
-//!   accent-insensitive, the German and Swedish tailorings from the
-//!   table's *Differs* column); [`Lang::Default`] adds `0000` and the
-//!   secondary bytes. A character outside the §4 table is
+//! - [`index_key`]: the keys of REC-03c, from [`fmcollate`]: `01` +
+//!   UTF-16BE for [`Lang::Unicode`]; `01` + the weights of every
+//!   character (root and the language's tailoring, ignorables skipped,
+//!   the Danish / Norwegian `aa` contraction) for the 53 weighted
+//!   languages of the W3 codes; [`Lang::Default`] adds `0000` and the
+//!   secondary bytes. A text of ignorable characters only has no key.
+//!   A character the tables do not cover (🔸 above U+FFFF) is
 //!   [`KeyError::UnknownWeight`]: no weight is invented (REC-03b).
-//! - Canonical normalization: a combining mark (the 13 accents whose
-//!   secondary the table shows) joins the preceding character. When a
-//!   table row has the base's primaries and that mark's secondary (the
-//!   precomposed letter), that row is used, so `e` + U+0301 = `é` and
-//!   `a` + U+0308 = `ä` (with its German / Swedish keys); otherwise the
-//!   mark's secondary is added to the base (🔸 no such letter in §4). 🔸
-//!   Several marks are not reordered by combining class.
+//! - Characters are keyed one by one (REC-03c §2.8): a combining mark is
+//!   ignorable, so `e` + U+0301 = `é` in the primary-only languages, but
+//!   not in *Par défaut* (`13` against `0113`), nor where `ä` is
+//!   tailored (`a` + U+0308 = `a`). 🔸 Canonical composition not
+//!   observed in those cases.
 //! - Keys hold at most [`KEY_MAX`] bytes; in the weighted languages a
 //!   record with a truncated key is also listed under [`TRUNCATED`]
 //!   (`FF80`). 🔸 [`Lang::Default`]: the whole key, secondaries included,
 //!   is cut at 219 bytes.
 //! - Opaque (🔸 §2.1, §5): the headers `t/01/f` keys `10` / `11` are kept
 //!   as stored and not updated; the node `t/01/f/00/01` (key `8020`) is
-//!   kept and skipped by [`read_index`]. `ﬁ` gave no entry in any
-//!   language: it is [`KeyError::NotIndexed`] (unhandled).
+//!   kept and skipped by [`read_index`].
 //! - [`verify_index`]: a stored index against a rebuild (diagnostic only,
 //!   never called on open: REC-03b §2.1).
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
@@ -46,78 +45,15 @@ use crate::tables::{
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
 
-mod weights;
-
-/// One row of the §4 table.
-pub(crate) struct Row {
-    c: char,
-    /// Primary weights (Français = Anglais).
-    p: &'static [u16],
-    /// *Par défaut* secondary bytes.
-    s: &'static [u8],
-    /// Allemand, when it differs.
-    de: Option<&'static [u16]>,
-    /// Suédois, when it differs.
-    sv: Option<&'static [u16]>,
-}
-
 /// The indexes' node under the table (`t/01`).
 pub const INDEXES: u8 = 0x01;
 /// Longest key, in bytes: `01` + 109 weights or code units (§2.4).
 pub const KEY_MAX: usize = 219;
 /// The extra key of the records whose key was truncated (§2.4).
 pub const TRUNCATED: [u8; 2] = [0xFF, 0x80];
-/// `ﬁ`: no index entry in any language (🔸 §2.3).
-pub const NOT_INDEXED: char = '\u{FB01}';
-/// The prefix of every key.
-const PREFIX: u8 = 0x01;
-
-/// The combining marks and their *Par défaut* secondary (§2.3, and the
-/// precomposed letters of §4: macron `Ā`, breve `Ă`, dot `Ė`, double
-/// acute `Ő`, caron `Č`, ogonek `Ą`).
-const MARKS: &[(char, [u8; 2])] = &[
-    ('\u{300}', [0x01, 0x16]),
-    ('\u{301}', [0x01, 0x13]),
-    ('\u{302}', [0x01, 0x1D]),
-    ('\u{303}', [0x01, 0x2F]),
-    ('\u{304}', [0x01, 0x3C]),
-    ('\u{306}', [0x01, 0x18]),
-    ('\u{307}', [0x01, 0x33]),
-    ('\u{308}', [0x01, 0x28]),
-    ('\u{30A}', [0x01, 0x24]),
-    ('\u{30B}', [0x01, 0x2E]),
-    ('\u{30C}', [0x01, 0x22]),
-    ('\u{327}', [0x01, 0x37]),
-    ('\u{328}', [0x01, 0x3A]),
-];
-
-/// An index language (§2.3). Français and Anglais are identical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Lang {
-    Unicode,
-    French,
-    English,
-    German,
-    Swedish,
-    /// *Par défaut*.
-    Default,
-}
-
-impl Lang {
-    pub const ALL: [Self; 6] = [
-        Self::Unicode,
-        Self::French,
-        Self::English,
-        Self::German,
-        Self::Swedish,
-        Self::Default,
-    ];
-
-    /// Every language but [`Lang::Unicode`] uses the weight table.
-    pub fn weighted(self) -> bool {
-        self != Self::Unicode
-    }
-}
+/// An index language (REC-03c §2.1): every W3 code, *Par défaut*
+/// ([`Lang::Default`]) and *Unicode* ([`Lang::Unicode`]).
+pub use fmcollate::Language as Lang;
 
 /// A sub-index (§2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -148,17 +84,14 @@ impl Sub {
 /// Why a text has no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
-    /// The character is not in the §4 table (REC-03b).
+    /// The character is not in the REC-03c tables (🔸 above U+FFFF).
     UnknownWeight(char),
-    /// 🔸 `ﬁ`: FileMaker Pro wrote no entry; not handled.
-    NotIndexed(char),
 }
 
 impl fmt::Display for KeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownWeight(c) => write!(f, "no observed weight for U+{:04X}", u32::from(*c)),
-            Self::NotIndexed(c) => write!(f, "U+{:04X} is not indexed", u32::from(*c)),
         }
     }
 }
@@ -172,80 +105,33 @@ pub struct IndexKey {
     pub truncated: bool,
 }
 
-fn row(c: char) -> Option<&'static Row> {
-    let i = weights::ROWS.binary_search_by_key(&c, |r| r.c).ok()?;
-    weights::ROWS.get(i)
-}
-
-fn mark(c: char) -> Option<&'static [u8; 2]> {
-    MARKS.iter().find(|(m, _)| *m == c).map(|(_, s)| s)
-}
-
-/// The collation elements of `text`: per character, its row and its
-/// secondary bytes, combining marks folded in (module doc).
-fn elements(text: &str) -> Result<Vec<(&'static Row, Vec<u8>)>, KeyError> {
-    let mut out: Vec<(&'static Row, Vec<u8>)> = Vec::new();
-    for c in text.chars() {
-        if c == NOT_INDEXED {
-            return Err(KeyError::NotIndexed(c));
-        }
-        if let Some(m) = mark(c) {
-            let Some((base, sec)) = out.last_mut() else {
-                return Err(KeyError::UnknownWeight(c));
-            };
-            let composed = weights::ROWS.iter().find(|r| r.p == base.p && r.s == m);
-            if let (Some(r), true) = (composed, sec.is_empty()) {
-                *base = r;
-            }
-            sec.extend_from_slice(m);
-            continue;
-        }
-        let r = row(c).ok_or(KeyError::UnknownWeight(c))?;
-        out.push((r, r.s.to_vec()));
-    }
-    Ok(out)
-}
-
-/// The weighted key of `text` without the `01` prefix and untruncated:
-/// the primaries, and for [`Lang::Default`] `0000` and the secondaries.
+/// The weighted key of `text` without the `01` prefix and untruncated
+/// (empty when the text has no key).
 pub(crate) fn weight_bytes(text: &str, lang: Lang) -> Result<Vec<u8>, KeyError> {
-    let els = elements(text)?;
-    let mut out = Vec::with_capacity(2 * els.len());
-    for (r, _) in &els {
-        let p = match lang {
-            Lang::German => r.de.unwrap_or(r.p),
-            Lang::Swedish => r.sv.unwrap_or(r.p),
-            _ => r.p,
-        };
-        p.iter()
-            .for_each(|w| out.extend_from_slice(&w.to_be_bytes()));
-    }
-    if lang == Lang::Default {
-        out.extend_from_slice(&[0, 0]);
-        els.iter().for_each(|(_, s)| out.extend_from_slice(s));
-    }
-    Ok(out)
+    Ok(key_bytes(text, lang)?
+        .map(|mut k| k.split_off(1))
+        .unwrap_or_default())
 }
 
-/// The key of one string (a whole value or one word), truncated.
-fn key_of(text: &str, lang: Lang) -> Result<IndexKey, KeyError> {
-    let mut key = vec![PREFIX];
-    if lang.weighted() {
-        key.extend(weight_bytes(text, lang)?);
-    } else {
-        if let Some(c) = text.chars().find(|&c| c == NOT_INDEXED) {
-            return Err(KeyError::NotIndexed(c));
-        }
-        text.encode_utf16()
-            .for_each(|u| key.extend_from_slice(&u.to_be_bytes()));
-    }
-    let truncated = key.len() > KEY_MAX;
-    key.truncate(KEY_MAX);
-    Ok(IndexKey { key, truncated })
+/// [`fmcollate::index_key`]: `None` when the text has no key.
+fn key_bytes(text: &str, lang: Lang) -> Result<Option<Vec<u8>>, KeyError> {
+    fmcollate::index_key(lang, text).map_err(|e| KeyError::UnknownWeight(e.0))
 }
 
+/// The key of one string (a whole value or one word), truncated; `None`
+/// when it has none (ignorable characters only, REC-03c §2.2).
+fn key_of(text: &str, lang: Lang) -> Result<Option<IndexKey>, KeyError> {
+    Ok(key_bytes(text, lang)?.map(|mut key| {
+        let truncated = key.len() > KEY_MAX;
+        key.truncate(KEY_MAX);
+        IndexKey { key, truncated }
+    }))
+}
+
+/// A letter, a digit, or a character with no weight (a combining mark),
+/// which joins its neighbours.
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || mark(c).is_some()
+    c.is_alphanumeric() || matches!(fmcollate::weights(Lang::French, c), Ok(None))
 }
 
 /// The words of `text` (§2.4).
@@ -287,11 +173,10 @@ pub fn words(text: &str, lang: Lang) -> Vec<&str> {
 /// order, repeats kept.
 pub fn index_key(text: &str, lang: Lang, sub: Sub) -> Result<Vec<IndexKey>, KeyError> {
     match sub {
-        Sub::Whole if text.is_empty() => Ok(Vec::new()),
-        Sub::Whole => Ok(vec![key_of(text, lang)?]),
+        Sub::Whole => Ok(key_of(text, lang)?.into_iter().collect()),
         Sub::Words => words(text, lang)
             .into_iter()
-            .map(|w| key_of(w, lang))
+            .filter_map(|w| key_of(w, lang).transpose())
             .collect(),
     }
 }

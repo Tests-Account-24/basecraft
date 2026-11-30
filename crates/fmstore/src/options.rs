@@ -67,33 +67,19 @@ impl AutoValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IndexLang {
     Known(Lang),
-    /// 🔸 One of the ~57 languages not observed; the raw code.
+    /// A code REC-03c does not name; the raw code.
     Other(u16),
 }
 
-const LANG_CODES: [(Lang, u16); 6] = [
-    (Lang::Unicode, 0x0002),
-    (Lang::Default, 0x0003),
-    (Lang::English, 0x0015),
-    (Lang::French, 0x0018),
-    (Lang::German, 0x0019),
-    (Lang::Swedish, 0x0029),
-];
-
 impl IndexLang {
     pub fn from_code(w3: u16) -> Self {
-        LANG_CODES
-            .iter()
-            .find(|(_, c)| *c == w3)
-            .map_or(Self::Other(w3), |(l, _)| Self::Known(*l))
+        Lang::from_w3(w3).map_or(Self::Other(w3), Self::Known)
     }
 
     pub fn code(self) -> u16 {
         match self {
-            Self::Known(l) => LANG_CODES
-                .iter()
-                .find(|(k, _)| *k == l)
-                .map_or(0, |(_, c)| *c),
+            // `Catalog` has no code.
+            Self::Known(l) => l.w3().unwrap_or(0),
             Self::Other(c) => c,
         }
     }

@@ -130,9 +130,10 @@ fn sch01_vectors() {
     );
     t.check(
         "key unknown (🔸)",
-        !ck("rʃ").1
+        // ʃ is in the REC-03c table now; unknown means above U+FFFF.
+        ck("rʃ") == (hex("13DA 1421 000000"), true)
             && ck("RƩ").0 == ck("rʃ").0
-            && ck("rʃ").0 == hex("13DA 0283 000000")
+            && ck("r😀") == (hex("13DA D83D DE00 000000"), false)
             && ck("REL") == (hex("13DA 126B 1330 000000"), true),
         || format!("{:02X?}", ck("rʃ")),
     );

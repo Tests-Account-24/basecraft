@@ -120,13 +120,18 @@ fn rec03a_key_vectors() {
         one("é", Unicode) == hex("01 00E9") && one("e\u{301}", Unicode) == hex("01 0065 0301"),
         || format!("{:02X?}", one("e\u{301}", Unicode)),
     );
-    // K04: canonical equivalence in the weighted languages.
-    let k04 = [French, English, German, Swedish, Default]
+    // K04: canonical equivalence in the primary-only languages, where the
+    // combining mark is ignorable (REC-03c §2.2). Par défaut keys the mark
+    // on its own (REC-03c §2.4, §2.8: U+0301 = `13`).
+    let k04 = [French, English, German, Swedish]
         .iter()
         .all(|&l| one("é", l) == one("e\u{301}", l) && one("É", l) == one("E\u{301}", l));
     t.check(
         "K04",
-        one("é", French) == hex("01 126B") && one("e\u{301}", French) == hex("01 126B") && k04,
+        one("é", French) == hex("01 126B")
+            && one("e\u{301}", French) == hex("01 126B")
+            && one("e\u{301}", Default) == hex("01 126B 0000 13")
+            && k04,
         String::new,
     );
     // K05 and the expansions (§2.3), the same in every weighted language.
@@ -154,10 +159,10 @@ fn rec03a_key_vectors() {
     t.check(
         "K06",
         one("ä", German) == hex("01 120F 126B")
-            && one("a\u{308}", German) == hex("01 120F 126B")
+            && one("a\u{308}", German) == hex("01 120F")
             && one("Ä", German) == hex("01 120F 126B")
             && one("ä", Swedish) == hex("01 14AF")
-            && one("A\u{308}", Swedish) == hex("01 14AF")
+            && one("A\u{308}", Swedish) == hex("01 120F")
             && one("ä", French) == hex("01 120F"),
         || format!("{:02X?}", one("a\u{308}", German)),
     );
@@ -190,8 +195,8 @@ fn rec03a_key_vectors() {
         ("ű", "149C"),
         ("y", "149C"),
         ("z", "14AD"),
-        ("a\u{30A}", "14AE"),
-        ("o\u{30B}", "14B0"),
+        ("a\u{30A}", "120F"),
+        ("o\u{30B}", "138E"),
     ];
     let bad: Vec<_> = sv
         .iter()
@@ -214,7 +219,7 @@ fn rec03a_key_vectors() {
         ("å", "120F 0000 0124"),
         ("ç", "123D 0000 0137"),
         ("Æ", "120F 126B 0000 013A 01"),
-        ("c\u{327}", "123D 0000 0137"),
+        ("c\u{327}", "123D 0000 37"),
         ("Ő", "138E 0000 012E"),
         ("č", "123D 0000 0122"),
         ("ł", "1330 0000 015E"),
@@ -353,16 +358,18 @@ fn rec03a_key_vectors() {
             && ok(index_key(&"y".repeat(110), French, Sub::Whole))[0].truncated,
         || format!("{vk:02X?}"),
     );
-    // Unknown and unhandled characters (🔸 §2.3, REC-03b).
-    let fi_all = Lang::ALL
-        .iter()
-        .all(|&l| index_key("\u{FB01}", l, Sub::Whole) == Err(KeyError::NotIndexed('\u{FB01}')));
+    // ﬁ = f i (REC-03c §2.2); ignorables only: no key; unknown: above
+    // U+FFFF only (🔸 REC-03c §5).
     t.check(
         "ﬁ / unknown",
-        fi_all
-            && index_key("a♥", French, Sub::Whole) == Err(KeyError::UnknownWeight('♥'))
-            && index_key("\u{301}", French, Sub::Whole) == Err(KeyError::UnknownWeight('\u{301}'))
+        one("\u{FB01}", French) == hex("01 12A3 12EC")
+            && one("\u{FB01}", Unicode) == hex("01 FB01")
+            && one("♥", French) == hex("01 089B")
+            && index_key("a😀", French, Sub::Whole) == Err(KeyError::UnknownWeight('😀'))
+            && index_key("\u{301}", French, Sub::Whole) == Ok(vec![])
+            && keys("a \u{301}", French, Sub::Words) == hexs(&["01 120F"])
             && one("♥", Unicode) == hex("01 2665")
+            && one("😀", Unicode) == hex("01 D83D DE00")
             && index_key("", French, Sub::Whole) == Ok(vec![]),
         String::new,
     );
@@ -554,12 +561,13 @@ fn rec03a_file_vectors() {
             && ok(read_index(&f, T, 8)).is_empty(),
         || format!("{fr1:02X?}"),
     );
-    // A Unicode value with no key is refused and nothing is written.
-    let snap = f.clone();
+    // Every Unicode value has a key now (REC-03c §2.5): ﬁ is indexed.
     let r = create_record(&mut f, T, &rec(&[(7, "\u{FB01}")]), &info, lay);
+    let mut rebuilt = f.clone();
+    ok(build_index(&mut rebuilt, T, 7, Lang::Unicode, lay));
     t.check(
-        "writer: ﬁ refused",
-        matches!(r, Err(fmstore::records::RecordError::Index(_))) && f == snap,
+        "writer: ﬁ indexed",
+        r.is_ok() && ok(read_index(&f, T, 7)) == ok(read_index(&rebuilt, T, 7)),
         || format!("{r:?}"),
     );
     let r = clean(&f);
