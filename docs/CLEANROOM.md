@@ -82,7 +82,15 @@ file, reading the schema and a record, editing it, and closing.
 | Milestone | Spec | Review | Clean implementation | Integrated |
 |---|---|---|---|---|
 | SRV phase 0 Map of FileMaker Server | done | accepted | — | — |
-| NET-01 Transport and framing | in progress | — | — | — |
+| NET-01 Transport and framing | v0.2 (GIOP over TCP on 5003, client and server sides, callback connection) | accepted | — | — |
+| NET-02 Handshake | v0.1 (partial) | accepted | — | — |
+| NET-04 Authentication | v0.1, observable behaviour only, frozen by the user's security limits | frozen | — | — |
+| HOST-01 Hosted file lifecycle | v0.2 (states, pause/close/verify/remove with event numbers; refusal rules from public docs) | accepted | — | — |
+| API-01 Data API | v0.2 (public docs + installed reference, not observed) | accepted | — | — |
+| API-03 Admin API | v0.2 (177 operations from the installed reference, not observed) | accepted | — | — |
+| ADM-01 Settings / ADM-03 Logs / ADM-04 FMDeveloperTool | v0.1 (docs, reference and --help only) | accepted | — | — |
+
+Server work is paused. The remaining milestones need observed tests with sign-ins, or resuming the protocol work. Anything touching credential protection, encryption, keys or licensing is out of scope.
 
 Next, in order: SCH-01, SCH-02, REC-01, REC-03, then
 the P2 milestones.
