@@ -325,6 +325,10 @@ impl Runtime {
     pub fn window(&self) -> &Window {
         &self.windows[self.windows.len() - 1]
     }
+    /// Every window, front last.
+    pub fn windows(&self) -> &[Window] {
+        &self.windows
+    }
     fn front(&mut self) -> &mut Window {
         let n = self.windows.len() - 1;
         &mut self.windows[n]

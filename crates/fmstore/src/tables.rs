@@ -365,7 +365,7 @@ pub(crate) fn touch(m: &mut Items, at: &[Key], who: Author<'_>) -> Result<(), En
 }
 
 /// `03/10` or `03/11` as a key path.
-fn base(cat: &[u8; 2]) -> Vec<Key> {
+pub(crate) fn base(cat: &[u8; 2]) -> Vec<Key> {
     vec![vec![cat[0]], vec![cat[1]]]
 }
 
