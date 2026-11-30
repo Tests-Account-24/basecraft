@@ -139,23 +139,30 @@ impl Value {
     }
 }
 
-/// Text comparison (§2.9): case and accents ignored, nothing else.
+/// Text comparison (§2.9): case and accents ignored, nothing else. This is
+/// the operators' own key, not the index key: no field's index language
+/// changes it.
 ///
-/// Minimal stand-in for the REC-03 collation: characters are lower-cased,
-/// Latin-1 accented letters are folded to their base letter, then the
-/// sequences are compared by code point.
+/// Each character is lower-cased and a Latin-1 accented letter folded to
+/// its base letter; the sequences are then compared by code point. v1.5:
+/// no expansion — æ, œ and ß are letters of their own, each just after
+/// every `a`, `o`, `s` + letter (`ae` < `æ` < `b`, `st` < `ß` < `t`): the
+/// key of such a letter is its base letter with a rank above any other.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
-    fn fold(c: char) -> impl Iterator<Item = char> {
+    fn fold(c: char) -> impl Iterator<Item = (char, bool)> {
         c.to_lowercase().map(|c| match c {
-            'à'..='å' => 'a',
-            'ç' => 'c',
-            'è'..='ë' => 'e',
-            'ì'..='ï' => 'i',
-            'ñ' => 'n',
-            'ò'..='ö' | 'ø' => 'o',
-            'ù'..='ü' => 'u',
-            'ý' | 'ÿ' => 'y',
-            c => c,
+            'à'..='å' => ('a', false),
+            'ç' => ('c', false),
+            'è'..='ë' => ('e', false),
+            'ì'..='ï' => ('i', false),
+            'ñ' => ('n', false),
+            'ò'..='ö' | 'ø' => ('o', false),
+            'ù'..='ü' => ('u', false),
+            'ý' | 'ÿ' => ('y', false),
+            'æ' => ('a', true),
+            'œ' => ('o', true),
+            'ß' => ('s', true),
+            c => (c, false),
         })
     }
     a.chars().flat_map(fold).cmp(b.chars().flat_map(fold))
