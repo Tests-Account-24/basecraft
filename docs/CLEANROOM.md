@@ -82,9 +82,9 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-33 / CAL-36 Get functions (records, scripts) | v1.0 (21 functions: values in and out of scripts, in find mode, stored codes) | accepted | `cal01`, `fmformula`: all vectors pass | not yet |
 | CAL-16 Aggregate and repeating functions | v1.0 (13 functions: fields vs expressions, constant-only refusal, empty and text values, sample vs population, related and found-set forms) | accepted | `cal01`: all vectors pass | not yet |
 | CAL-18 JSON functions | v1.0 (compact output with sorted keys, value writing rules, paths, reading, types, formatting, exact error texts) | accepted | `cal01`: all 12 vectors pass | not yet |
-| SCR-13 / SCR-15 Fields and found-set steps | v1.0 (codes; stored sort order and stored find requests in the step; Replace Field Contents modes; insert steps) | accepted | in progress (`fmstore`) | — |
-| LAY-01 Layouts and parts | v1.0 part 1 (catalogue like scripts, numbered-field property blocks, table occurrence, parts with types and heights, layout numbering) | accepted | — | — |
-| LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content) | accepted | — | — |
+| SCR-13 / SCR-15 Fields and found-set steps | v1.0 (codes; stored sort order and stored find requests in the step; Replace Field Contents modes; insert steps) | accepted | `fmstore`: SCR-15 29/29, SCR-13 28/28, real found sets in the runtime | not yet |
+| LAY-01 Layouts and parts | v1.0 part 1 (catalogue like scripts, numbered-field property blocks, table occurrence, parts with types and heights, layout numbering) | accepted | in progress (`fmstore`) | — |
+| LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content) | accepted | in progress (`fmstore`) | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 

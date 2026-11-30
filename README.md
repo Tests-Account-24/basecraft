@@ -139,9 +139,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-18 JSON functions | ✅ v1.0 | ✅ `cal01` | — |
-| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | 🚧 `fmstore` | — |
-| LAY-01 Layouts and parts | ✅ v1.0 (part 1) | — | — |
-| LAY-02 Layout objects | ✅ v1.0 (part 1) | — | — |
+| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
+| LAY-01 Layouts and parts | ✅ v1.1 | 🚧 `fmstore` | — |
+| LAY-02 Layout objects | ✅ v1.0 (part 1) | 🚧 `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
