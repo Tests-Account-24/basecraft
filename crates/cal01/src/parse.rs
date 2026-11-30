@@ -86,17 +86,20 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Acos", 1, 1),
     ("Asin", 1, 1),
     ("Atan", 1, 1),
+    ("Average", 1, MANY),
     ("Case", 2, MANY),
     ("Ceiling", 1, 1),
     ("Char", 1, 1),
     ("Choose", 2, MANY),
     ("Code", 1, 1),
     ("Combination", 2, 2),
+    ("Count", 1, MANY),
     ("Div", 2, 2),
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
     ("Exact", 2, 2),
     ("Exp", 1, 1),
+    ("Extend", 1, 1),
     ("Factorial", 1, 2),
     ("Filter", 2, 2),
     ("FilterValues", 2, 2),
@@ -108,6 +111,7 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("GetField", 1, 1),
     ("GetNextSerialValue", 2, 2),
     ("GetNthRecord", 2, 2),
+    ("GetRepetition", 2, 2),
     ("GetSummary", 2, 2),
     ("GetValue", 2, 2),
     ("If", 2, 3),
@@ -115,6 +119,7 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
     ("IsValidExpression", 1, 1),
+    ("Last", 1, 1),
     ("Left", 2, 2),
     ("LeftValues", 2, 2),
     ("LeftWords", 2, 2),
@@ -147,6 +152,8 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Sign", 1, 1),
     ("SortValues", 1, 3),
     ("Sqrt", 1, 1),
+    ("StDev", 1, MANY),
+    ("StDevP", 1, MANY),
     ("Substitute", 2, MANY),
     ("Sum", 1, MANY),
     ("Trim", 1, 1),
@@ -155,8 +162,35 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("UniqueValues", 1, 3),
     ("Upper", 1, 1),
     ("ValueCount", 1, 1),
+    ("Variance", 1, MANY),
+    ("VarianceP", 1, MANY),
     ("WordCount", 1, 1),
 ];
+
+/// The CAL-16 aggregates: a field argument stands for all its values.
+pub(crate) const AGGREGATES: &[&str] = &[
+    "Average",
+    "Count",
+    "List",
+    "Max",
+    "Min",
+    "StDev",
+    "StDevP",
+    "Sum",
+    "Variance",
+    "VarianceP",
+];
+
+/// An expression of literals only. 🔸 Only literal arguments were observed
+/// refused (CAL-16 §2.1); `-5` and `1+2` are taken as constants too.
+fn constant(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(_) => true,
+        Expr::Unary(_, a) => constant(a),
+        Expr::Binary(_, a, b) => constant(a) && constant(b),
+        _ => false,
+    }
+}
 
 const CAL15: &[&str] = &[
     "Date",
@@ -649,6 +683,10 @@ impl Parser<'_> {
                 None => Ok(()),
             },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
+            // CAL-16 §2.1: an aggregate of one constant (E01–E05).
+            _ if AGGREGATES.contains(&f) && args.len() == 1 && constant(&args[0]) => {
+                self.err(1214, starts[0])
+            }
             "Lookup" | "LookupNext" => match &args[0] {
                 Expr::Field { table: Some(t), .. } if self.ctx.is_related(t) => Ok(()),
                 Expr::Field { .. } => self.err(crate::UNRELATED_TABLE, starts[0]),

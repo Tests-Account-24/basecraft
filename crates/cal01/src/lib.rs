@@ -140,6 +140,11 @@ pub trait Context {
         let v = self.field(table, name)?;
         Ok(if rep == 1 { v } else { Value::empty() })
     }
+    /// A field's number of repetitions (CAL-16 §2.5): an aggregate reads
+    /// them all, `GetRepetition` beyond them is `?`.
+    fn repetitions(&self, _table: Option<&str>, _name: &str) -> usize {
+        1
+    }
     /// Whether `table` is an occurrence related to the context one (not the
     /// context occurrence itself).
     fn is_related(&self, _table: &str) -> bool {
