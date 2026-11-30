@@ -72,7 +72,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCH-06 Value lists | v1.0 (catalogue storage with 15 definitions in hex; 35 ValueListItems vectors: custom, field, second field, related, other file) | accepted | `crates/fmstore`: all 35 vectors pass, 15 definitions round-trip | not yet |
 | SCH-07 Custom functions (storage) | v1.0 (catalogue, parameters, source and executable call forms, calls by id, 11 evaluation checks) | accepted | `fmstore`, `fmformula`, `cal01`: all vectors pass | not yet |
 | REC-06 Serial numbers and UUIDs | v1.0 (22 vectors: on creation or commit, duplicate, SerialIncrement rule, next value, Get(UUID) and Get(UUIDNumber) format) | accepted | `fmstore`, `cal01`: all vectors pass | not yet |
-| REC-02 Global fields | in progress | — | — | — |
+| REC-02 Global fields | v1.0 (26 vectors: storage and repetitions, no record opening, persistence, calculations on globals forced unstored, globals in relationships, ignored in finds) | accepted | in progress (`fmstore`, `fmfind`) | — |
+| REC-07 Locking and transactions | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
