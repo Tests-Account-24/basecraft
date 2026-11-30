@@ -102,6 +102,8 @@ fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Res
         Tok::Op(c) if *c == codes::NEG || *c == codes::NOT => 1,
         Tok::Op(_) => 2,
         Tok::Function { code, count } => function_args(*code, *count, hints)?,
+        Tok::Custom { count: Some(n), .. } => usize::from(*n),
+        Tok::Custom { .. } => return Err(Error::Malformed("call without count in 06")),
         _ => return Err(Error::Malformed("source-only token in 06")),
     };
     let args = (0..n).map(|_| build(it, hints)).collect::<Result<_, _>>()?;

@@ -13,6 +13,10 @@
 //! CAL-04: an error value propagates through numbers, reads as `?` in text
 //! and as true in a test, and its code stays recorded once met. The
 //! failures no expression can catch (§2.4) carry [`UNCATCHABLE`].
+//!
+//! SCH-07 custom functions: [`Context::custom_function`] resolves a name
+//! (without case) to a [`CustomFunction`]; calls may recurse, up to
+//! [`MAX_CUSTOM_DEPTH`] nested calls.
 
 mod collate;
 mod eval;
@@ -23,7 +27,7 @@ mod values;
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;
-pub use parse::{BinOp, Expr, Target, UnOp, parse};
+pub use parse::{BinOp, Expr, Target, UnOp, parse, parse_function};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -74,6 +78,24 @@ impl Value {
     }
 }
 
+/// A custom function (SCH-07): its stored name, its parameter names in
+/// order, and its formula text, where the parameters are names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomFunction {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: String,
+}
+
+/// Nested custom function calls allowed. 🔸 Not observed (CAL-40):
+/// `cfR ( 20000 )` works (SCH-07 K07); chosen as the `While` limit. One
+/// level more fails the whole expression ([`UNCATCHABLE`], as the
+/// `Evaluate` limit of CAL-04 §2.4). Each level takes stack, so a caller
+/// that may recurse deep evaluates on a large stack: measured for
+/// `n + cfR ( n - 1 )`, about 3 KiB per level optimised and 17 KiB
+/// unoptimised (≈ 60 MiB / 350 MiB for `cfR ( 20000 )`).
+pub const MAX_CUSTOM_DEPTH: u32 = 50_000;
+
 /// Fields, variables and `Get` values. Names arrive as written; matching
 /// them case-insensitively (§2.1) is the implementation's job.
 pub trait Context {
@@ -85,6 +107,11 @@ pub trait Context {
     fn set_variable(&mut self, name: &str, rep: i64, value: Value);
     /// `Get(parameter)`, by canonical parameter name.
     fn get(&self, param: &str) -> Value;
+    /// The custom function named `name`, matched without case (SCH-07
+    /// §2.3); `None` when the file has none of that name.
+    fn custom_function(&self, _name: &str) -> Option<CustomFunction> {
+        None
+    }
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
     /// 64 uniform random bits, for `Random` (CAL-12 §2.7).

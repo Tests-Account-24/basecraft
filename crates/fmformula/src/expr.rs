@@ -65,7 +65,8 @@ fn func_of(f: &str) -> Result<&'static Func, Error> {
 /// `Let`s continue the numbering (CAL-42b §2.1).
 pub fn exec_tokens(e: &Expr, names: &dyn Names) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
-    exec(e, names, &mut Vec::new(), &mut out)?;
+    let mut scope = lower(names.parameters());
+    exec(e, names, &mut scope, &mut out)?;
     Ok(out)
 }
 
@@ -101,7 +102,7 @@ fn exec(
                 .rposition(|s| s == n)
                 .ok_or(Error::Unresolved(n.clone()))?;
             out.push(Tok::Slot(
-                u8::try_from(slot).map_err(|_| Error::Unsupported("256 Let names"))?,
+                u16::try_from(slot).map_err(|_| Error::Unsupported("65 536 Let names"))?,
             ));
         }
         Expr::Var { name, rep: None } => out.push(Tok::Var(Str::new(name))),
@@ -136,6 +137,17 @@ fn exec(
             scope.truncate(mark);
         }
         Expr::While { .. } => return Err(Error::Unsupported("While")),
+        Expr::Custom { name, args } => {
+            // 🔸 Always `1C`, the form of a call to an existing function.
+            out.push(Tok::Custom {
+                flag: codes::CALL,
+                count: Some(u16::try_from(args.len()).map_err(|_| Error::Unsupported("count"))?),
+                id: custom_id(names, name)?,
+            });
+            for a in args.iter().rev() {
+                go(a, scope, out)?;
+            }
+        }
         Expr::Call(f, args) => {
             let func = func_of(f)?;
             let (code, n) = (func.code, args.len());
@@ -202,6 +214,17 @@ fn exec(
     Ok(())
 }
 
+fn lower(v: Vec<String>) -> Vec<String> {
+    v.into_iter().map(|p| p.to_lowercase()).collect()
+}
+
+fn custom_id(names: &dyn Names, name: &str) -> Result<u32, Error> {
+    Ok(names
+        .custom_function_id(name)
+        .ok_or_else(|| Error::Unresolved(name.to_string()))?
+        .0)
+}
+
 fn counted(code: Code, n: usize) -> Result<Tok, Error> {
     Ok(Tok::Function {
         code,
@@ -217,7 +240,7 @@ pub fn to_expr(node: &Node, names: &dyn Names, let_names: &[String]) -> Result<E
         names,
         let_names,
         defs: 0,
-        scope: Vec::new(),
+        scope: lower(names.parameters()),
     };
     b.expr(node)
 }
@@ -338,6 +361,19 @@ impl Back<'_> {
                 }
                 Expr::Call(f.name, args)
             }
+            Tok::Custom { id, .. } => Expr::Custom {
+                name: self
+                    .names
+                    .custom_function_name(*id)
+                    .ok_or_else(|| Error::Unresolved(format!("custom function {id}")))?,
+                // Stored last first (SCH-07 §2.3).
+                args: n
+                    .args
+                    .iter()
+                    .rev()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<_, _>>()?,
+            },
             Tok::Missing => return Err(Error::Unsupported("absent argument")),
             _ => return Err(Error::Malformed("source-only token in 06")),
         })
@@ -447,6 +483,23 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
             out.push(Tok::Semi);
             src(body, names, out)?;
             out.push(Tok::RParen);
+        }
+        Expr::Custom { name, args } => {
+            out.push(Tok::Custom {
+                flag: codes::CALL_NEW,
+                count: None,
+                id: custom_id(names, name)?,
+            });
+            if !args.is_empty() {
+                out.push(Tok::LParen);
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(Tok::Semi);
+                    }
+                    src(a, names, out)?;
+                }
+                out.push(Tok::RParen);
+            }
         }
         Expr::Call(f, args) => {
             let func = func_of(f)?;

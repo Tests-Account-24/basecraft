@@ -33,6 +33,15 @@ impl Context for Resolve<'_> {
     fn current_year(&self) -> i32 {
         2026
     }
+    /// Only the name and parameter count matter to the parser.
+    fn custom_function(&self, name: &str) -> Option<cal01::CustomFunction> {
+        let (id, n) = self.0.custom_function_id(name)?;
+        Some(cal01::CustomFunction {
+            name: self.0.custom_function_name(id)?,
+            params: vec![String::new(); n],
+            body: String::new(),
+        })
+    }
 }
 
 /// Compiles a formula text: `06` from cal01's parse of it, `05` from
@@ -42,7 +51,8 @@ pub fn compile(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<Compiled, Error> {
-    let expr = cal01::parse(src, loc, &Resolve(names)).map_err(Error::Syntax)?;
+    let expr = cal01::parse_function(src, &names.parameters(), loc, &Resolve(names))
+        .map_err(Error::Syntax)?;
     Ok(Compiled {
         source: encode(&lex_source(src, loc, names)?, Form::Source)?,
         exec: encode(&crate::exec_tokens(&expr, names)?, Form::Exec)?,
@@ -318,7 +328,13 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
     // Each frame: its kind, the scope length and the pending Let name of
     // the enclosing frame, both restored when it closes.
     let mut frames: Vec<(Frame, usize, Option<String>)> = Vec::new();
-    let (mut scope, mut pending) = (Vec::<String>::new(), None::<String>);
+    // A custom function's parameters are Let names throughout (SCH-07 §2.2).
+    let params = names
+        .parameters()
+        .iter()
+        .map(|p| p.to_lowercase())
+        .collect();
+    let (mut scope, mut pending): (Vec<String>, _) = (params, None::<String>);
     let (mut next_frame, mut def_here) = (Frame::Paren, false);
     let mut out = Vec::new();
     for (i, r) in raw.iter().enumerate() {
@@ -348,6 +364,17 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                         codes::get_code(w)
                             .ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
                     )
+                } else if let (true, None, Some((id, _))) = (
+                    next_paren,
+                    codes::function_named(w).filter(|_| lw != "get"),
+                    names.custom_function_id(w),
+                ) {
+                    // Built-in names first, then the custom functions.
+                    Tok::Custom {
+                        flag: codes::CALL_NEW,
+                        count: None,
+                        id,
+                    }
                 } else if next_paren {
                     let code = match lw.as_str() {
                         "get" => Code::Byte(codes::GET),
@@ -371,6 +398,13 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                 } else if let Some(f) = codes::function_named(w).filter(|f| f.arity == 0) {
                     // `Random`, `Self`: written without parentheses.
                     Tok::func(f.code)
+                } else if let Some((id, _)) = names.custom_function_id(w) {
+                    // 🔸 Before a field of the same name, as cal01 does.
+                    Tok::Custom {
+                        flag: codes::CALL_NEW,
+                        count: None,
+                        id,
+                    }
                 } else {
                     let (table, name) = match w.split_once("::") {
                         Some((t, f)) if !t.is_empty() => (Some(unquote(t)), unquote(f)),
@@ -490,6 +524,11 @@ pub fn source_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Res
             Tok::Function { code, .. } => {
                 s += codes::function_name(*code).ok_or(Error::UnknownFunction(*code))?
             }
+            Tok::Custom { id, .. } => {
+                s += &names
+                    .custom_function_name(*id)
+                    .ok_or_else(|| Error::Unresolved(format!("custom function {id}")))?
+            }
             Tok::LParen => s.push('('),
             Tok::RParen => s.push(')'),
             Tok::LBracket => s.push('['),
@@ -511,5 +550,6 @@ pub fn source_expr(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<cal01::Expr, Error> {
-    cal01::parse(&source_text(toks, loc, names)?, loc, &Resolve(names)).map_err(Error::Syntax)
+    let src = source_text(toks, loc, names)?;
+    cal01::parse_function(&src, &names.parameters(), loc, &Resolve(names)).map_err(Error::Syntax)
 }

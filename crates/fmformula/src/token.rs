@@ -194,8 +194,18 @@ pub enum Tok {
     Var(Str),
     /// `05`: a Let name, `0B` count, name, `00 00`.
     Local(Str),
-    /// `06`: a Let name by slot, `18 00` slot.
-    Slot(u8),
+    /// `06`: a Let name or a custom function's parameter by position,
+    /// `18` + 2 bytes (SCH-07 §2.2: parameters first, from 0).
+    Slot(u16),
+    /// A custom function call (SCH-07 §2.3): `flag` ([`codes::CALL_NEW`]
+    /// or [`codes::CALL`]), in `06` the argument count (arguments follow
+    /// last first), then the reference `14`, its length, `01` and the
+    /// function's id as a key number.
+    Custom {
+        flag: u8,
+        count: Option<u16>,
+        id: u32,
+    },
     /// An operator of §2.4 ([`crate::codes::OPS`]).
     Op(u8),
     /// `¶` `24`, `True` `22`, `Pi` `97`.
@@ -385,9 +395,18 @@ impl Reader<'_> {
                     rep: self.u16()?,
                 }
             }
-            0x18 => {
-                self.expect(&[0x00], "slot 00")?;
-                Tok::Slot(self.u8()?)
+            0x18 => Tok::Slot(self.u16()?),
+            codes::CALL_NEW | codes::CALL => {
+                let count = self.count16(form)?;
+                self.expect(&[codes::CALL_REF], "custom function reference")?;
+                let n = usize::from(self.u8()?);
+                self.expect(&[0x01], "custom function reference 01")?;
+                let k = self.take(n.checked_sub(1).ok_or(Error::Malformed("reference"))?)?;
+                Tok::Custom {
+                    flag: b,
+                    count,
+                    id: parse_key_number(k).ok_or(Error::Malformed("custom function id"))?,
+                }
             }
             0x1A => Tok::Var(self.text(false)?),
             codes::MODULE => {
@@ -522,7 +541,19 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 out.extend(k);
                 out.extend_from_slice(&rep.to_be_bytes());
             }
-            Tok::Slot(n) => out.extend_from_slice(&[0x18, 0x00, *n]),
+            Tok::Slot(n) => {
+                out.push(0x18);
+                out.extend_from_slice(&n.to_be_bytes());
+            }
+            Tok::Custom { flag, count, id } => {
+                out.push(*flag);
+                if let Some(n) = count {
+                    out.extend_from_slice(&n.to_be_bytes());
+                }
+                let k = key_number(*id).ok_or(Error::Unsupported("custom function id"))?;
+                out.extend_from_slice(&[codes::CALL_REF, k.len() as u8 + 1, 0x01]);
+                out.extend(k);
+            }
             Tok::Var(s) => {
                 out.push(0x1A);
                 put_text(&mut out, s, false)?;

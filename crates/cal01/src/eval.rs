@@ -9,14 +9,16 @@
 
 use crate::collate;
 use crate::lex::Cmp;
-use crate::parse::{BinOp, Expr, Target, UnOp, parse_in};
+use crate::parse::{BinOp, Expr, Target, UnOp, parse_function, parse_in};
 use crate::text;
 use crate::values;
-use crate::{Context, MISSING_FIELD, UNCATCHABLE, Value};
+use crate::{Context, MAX_CUSTOM_DEPTH, MISSING_FIELD, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmcollate::Language;
 use fmlocale::LocaleElements;
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 pub(crate) type R = Result<Value, u32>;
 
@@ -205,6 +207,14 @@ pub(crate) struct Eval<'c> {
     pub ctx: &'c mut dyn Context,
     pub loc: &'static LocaleElements,
     lets: Vec<(String, R)>,
+    /// Where the running custom function's names start in `lets`: a
+    /// function sees its parameters and own Let names only.
+    frame: usize,
+    /// Nested custom function calls.
+    cf_depth: u32,
+    /// Parsed custom function formulas, by lower-cased name: the
+    /// lower-cased parameter names and the expression.
+    bodies: HashMap<String, Rc<(Vec<String>, Expr)>>,
     /// The first error code met, shown by `EvaluationError` (CAL-04 §2.2).
     pub recorded: Option<u32>,
     /// Nested `Evaluate` calls.
@@ -221,6 +231,9 @@ impl<'c> Eval<'c> {
             ctx,
             loc,
             lets: Vec::new(),
+            frame: 0,
+            cf_depth: 0,
+            bodies: HashMap::new(),
             recorded: None,
             depth: 0,
             max_iterations: MAX_ITERATIONS,
@@ -324,8 +337,7 @@ impl<'c> Eval<'c> {
         match e {
             Expr::Lit(v) => Ok(v.clone()),
             Expr::Field { table, name } => self.ctx.field(table.as_deref(), name),
-            Expr::LetRef(n) => self
-                .lets
+            Expr::LetRef(n) => self.lets[self.frame..]
                 .iter()
                 .rev()
                 .find(|(k, _)| k == n)
@@ -360,6 +372,7 @@ impl<'c> Eval<'c> {
                 self.binary(*op, a, b)
             }
             Expr::Call(f, args) => self.call(f, args),
+            Expr::Custom { name, args } => self.custom(name, args),
             Expr::Let(defs, body) => {
                 let mark = self.lets.len();
                 let r = self.assign(defs, mark).and_then(|()| self.eval(body));
@@ -378,6 +391,53 @@ impl<'c> Eval<'c> {
                 r
             }
         }
+    }
+
+    /// The parsed formula of custom function `name`. 🔸 A function the
+    /// file no longer has is error 1208; a formula that no longer parses
+    /// gives the parser's code.
+    fn body(&mut self, name: &str) -> Result<Rc<(Vec<String>, Expr)>, u32> {
+        let key = name.to_lowercase();
+        if let Some(b) = self.bodies.get(&key) {
+            return Ok(b.clone());
+        }
+        let cf = self.ctx.custom_function(name).ok_or(1208u32)?;
+        let e = parse_function(&cf.body, &cf.params, self.loc, &*self.ctx).map_err(|e| e.code)?;
+        let params = cf.params.iter().map(|p| p.to_lowercase()).collect();
+        let b = Rc::new((params, e));
+        self.bodies.insert(key, b.clone());
+        Ok(b)
+    }
+
+    /// A custom function call (SCH-07 §4): the arguments evaluated in the
+    /// caller's scope and bound to the parameters in order, then the
+    /// formula in a scope of its own. An error value is bound like any
+    /// value (as in `Let`). More than [`MAX_CUSTOM_DEPTH`] nested calls
+    /// fail the whole expression.
+    #[inline(never)]
+    fn custom(&mut self, name: &str, args: &[Expr]) -> R {
+        let body = self.body(name)?;
+        match args.len().cmp(&body.0.len()) {
+            Ordering::Less => return Err(1201),
+            Ordering::Greater => return Err(1202),
+            Ordering::Equal => {}
+        }
+        if self.cf_depth == MAX_CUSTOM_DEPTH {
+            return Err(UNCATCHABLE);
+        }
+        let mut bound = Vec::with_capacity(args.len());
+        for (p, a) in body.0.iter().zip(args) {
+            bound.push((p.clone(), catchable(self.eval(a))?));
+        }
+        let (mark, frame) = (self.lets.len(), self.frame);
+        self.lets.extend(bound);
+        self.frame = mark;
+        self.cf_depth += 1;
+        let r = self.eval(&body.1);
+        self.cf_depth -= 1;
+        self.frame = frame;
+        self.lets.truncate(mark);
+        r
     }
 
     fn rep(&mut self, rep: &Option<Box<Expr>>) -> Result<i64, u32> {

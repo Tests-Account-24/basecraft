@@ -17,6 +17,11 @@
 //!
 //! Names never appear in a stored formula (§2.6): every conversion takes a
 //! [`Names`] resolver. Choices where the spec is silent are marked 🔸.
+//!
+//! SCH-07 custom functions: a call is [`Tok::Custom`], by identifier, so
+//! renaming a function leaves its callers' bytes alone; in a function's own
+//! formula a parameter is a Let name in `05` ([`Tok::Local`]) and its
+//! position in `06` ([`Tok::Slot`]), from [`Names::parameters`].
 
 pub mod codes;
 pub mod codes_table;
@@ -82,6 +87,20 @@ pub trait Names {
     /// `table` is `None` for the context occurrence; names match
     /// case-insensitively (CAL-01 §2.1).
     fn field_id(&self, table: Option<&str>, name: &str) -> Option<FieldRef>;
+    /// The custom function named `name`, matched without case: its id
+    /// and its parameter count (SCH-07).
+    fn custom_function_id(&self, _name: &str) -> Option<(u32, usize)> {
+        None
+    }
+    /// The name of custom function `id`.
+    fn custom_function_name(&self, _id: u32) -> Option<String> {
+        None
+    }
+    /// The parameters of the custom function whose formula is converted
+    /// (SCH-07 §2.2), in order; empty for a field's formula.
+    fn parameters(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// A [`Names`] from lists, enough for tests and small callers.
@@ -91,6 +110,10 @@ pub struct NameTable {
     pub occurrences: Vec<(u32, String)>,
     /// `(occurrence, field, name)`.
     pub fields: Vec<(u32, u32, String)>,
+    /// `(id, name, parameter count)` of the custom functions.
+    pub functions: Vec<(u32, String, usize)>,
+    /// See [`Names::parameters`].
+    pub parameters: Vec<String>,
 }
 
 impl Names for NameTable {
@@ -122,5 +145,16 @@ impl Names for NameTable {
             occurrence,
             field: f.1,
         })
+    }
+    fn custom_function_id(&self, name: &str) -> Option<(u32, usize)> {
+        let name = name.to_lowercase();
+        let f = self.functions.iter().find(|f| f.1.to_lowercase() == name)?;
+        Some((f.0, f.2))
+    }
+    fn custom_function_name(&self, id: u32) -> Option<String> {
+        Some(self.functions.iter().find(|f| f.0 == id)?.1.clone())
+    }
+    fn parameters(&self) -> Vec<String> {
+        self.parameters.clone()
     }
 }

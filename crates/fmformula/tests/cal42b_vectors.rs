@@ -25,6 +25,7 @@ fn names() -> NameTable {
             (CTX, 9, "fS".into()),
             (REL, 7, "v".into()),
         ],
+        ..Default::default()
     }
 }
 
