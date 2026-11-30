@@ -101,7 +101,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
-| CAL-03 Evaluation and dependencies | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | — |
 | STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | — |
 | STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | — |
 | STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | — |
