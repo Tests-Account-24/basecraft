@@ -10,6 +10,7 @@ description = "Clean-room .fmp12 storage layer (STO-01: file header, STO-02: pag
 cal02 = { path = "../cal02" }
 cal15 = { path = "../cal15" }
 fmcollate = { path = "../collate" }
+fmfind = { path = "../find" }
 
 [lints]
 workspace = true
