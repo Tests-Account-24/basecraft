@@ -132,8 +132,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
 | REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | — |
-| SCR-02 Script execution | ✅ v1.0 (part 1) | 🚧 `fmstore` | — |
-| SCR-03 / SCR-05 Errors | ✅ v1.0 | 🚧 `fmstore` | — |
+| SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | — |
+| SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | — |
 | SCR-10 Control steps | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the

@@ -75,8 +75,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | REC-02 Global fields | v1.0 (26 vectors: storage and repetitions, no record opening, persistence, calculations on globals forced unstored, globals in relationships, ignored in finds) | accepted | `fmstore`, `fmfind`: all 26 vectors pass | not yet |
 | REC-07 Locking and transactions | v1.0 (14 vectors: Open/Commit/Revert Transaction, revert on error, editor checks, locking between windows) | accepted | `fmstore`: all 14 vectors pass | not yet |
 | SCR-01 Script storage | v1.1 (references, Perform Script, Exit, Halt, Go to Layout, error capture; catalogue, folders and separators, flags, 28-byte step records, step calculations) | accepted | `fmstore`: all 31 vectors pass, steps round-trip byte for byte | not yet |
-| SCR-02 Script execution | v1.0 part 1 (sub-scripts, parameter and result, local and global variables, Exit and Halt, 100 000 nested calls) | accepted | in progress (`fmstore::runtime`) | — |
-| SCR-03 / SCR-05 Error handling and codes | v1.0 (LastError reset rules, error capture shared by the stack, 8 observed codes and their triggers) | accepted | in progress (`fmstore::runtime`) | — |
+| SCR-02 Script execution | v1.0 part 1 (sub-scripts, parameter and result, local and global variables, Exit and Halt, 100 000 nested calls) | accepted | `fmstore::runtime`: all vectors pass | not yet |
+| SCR-03 / SCR-05 Error handling and codes | v1.0 (LastError reset rules, error capture shared by the stack, 8 observed codes and their triggers) | accepted | `fmstore::runtime`: all vectors pass | not yet |
 | SCR-10 Control steps | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
