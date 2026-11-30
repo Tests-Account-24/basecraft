@@ -24,6 +24,8 @@
 //!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
 //! - [`scripts`]: SCR-01 part 1, the script catalog `11` and stored steps;
+//! - [`layouts`]: LAY-01 v1.1, the layout catalog `04`, parts and themes;
+//!   LAY-02 part 1, layout objects;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
 //! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
@@ -35,6 +37,7 @@ pub mod fields;
 pub mod found;
 pub mod header;
 pub mod index;
+pub mod layouts;
 pub mod occurrences;
 pub mod options;
 pub mod pages;

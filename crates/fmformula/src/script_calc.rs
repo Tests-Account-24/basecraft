@@ -18,9 +18,11 @@
 //! - `Get`: script values from the runtime; `FoundCount`, `RecordNumber`,
 //!   `RecordID`, `SortState` and `WindowMode` from the front window's found
 //!   set (SCR-15); `TotalRecordCount` over the whole table.
-//!   🔸 No layout catalog is read: `LayoutName` and `LayoutTableName` are
-//!   the context occurrence's name and `LayoutNumber` 1 (a default
-//!   layout); `WindowName` is [`ScriptCalc::window_name`];
+//!   `LayoutName`, `LayoutNumber`, `LayoutTableName` and `LayoutCount`
+//!   come from the layout catalog (LAY-01) through the front window's
+//!   layout (Go to Layout); without one (no catalog `04`, or no Go to
+//!   Layout yet) they fall back to the context occurrence's name and 1
+//!   (🔸 a default layout); `WindowName` is [`ScriptCalc::window_name`];
 //!   `LastMessageChoice` 0 (no custom dialog in the runtime).
 //!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
@@ -366,8 +368,10 @@ impl Context for Live<'_> {
                     .and_then(|r| mod_count(&r).ok())
                     .unwrap_or(0),
             ),
-            "layoutname" | "layouttablename" => text(occ_name()),
-            "layoutnumber" => text(1),
+            "layoutname" => text(rt.layout_name().unwrap_or_else(occ_name)),
+            "layouttablename" => text(rt.layout_table_name().unwrap_or_else(occ_name)),
+            "layoutnumber" => text(rt.layout_number().unwrap_or(1)),
+            "layoutcount" => text(rt.layout_count()),
             "windowname" => text(self.window_name),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(0),

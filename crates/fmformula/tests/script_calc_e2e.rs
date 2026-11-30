@@ -923,3 +923,65 @@ fn related_field() {
     println!("related field: {got}");
     assert_eq!(got, "56 []");
 }
+
+/// LAY-01 Y01 through the runtime: Go to Layout, then the layout Gets.
+#[test]
+fn lay01_layout_gets() {
+    use fmstore::layouts::{NewKind, create_layout, create_layout_folder, create_layout_separator};
+    let mut tally = Tally::default();
+    let mut f = File::new(3, 3, |i| format!("nom {i}"));
+    ok(create_table(&mut f.f, "C", WHO, lay()));
+    ok(create_table(&mut f.f, "D", WHO, lay()));
+    f.reload();
+    let (fnd, c, d) = (f.occ("fnd"), f.occ("C"), f.occ("D"));
+    let mut mk = |name: &str, occ: u32, kind: NewKind, menu: bool| {
+        ok(create_layout(
+            &mut f.f,
+            name,
+            occ,
+            kind,
+            menu,
+            None,
+            WHO,
+            lay(),
+        ))
+    };
+    mk("fnd", fnd, NewKind::Form, true);
+    let l2 = mk("L2", c, NewKind::Form, false);
+    mk("L3", fnd, NewKind::List, true);
+    let l4 = mk("L4", d, NewKind::Table, true);
+    ok(create_layout_separator(&mut f.f, None, WHO, lay()));
+    ok(create_layout_folder(&mut f.f, "D1", None, WHO, lay()));
+    let l5 = ok(create_layout(
+        &mut f.f,
+        "L5",
+        fnd,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay(),
+    ));
+    let get = r#"$$L & Get ( LayoutName ) & "/" & Get ( LayoutNumber ) & "/" & Get ( LayoutTableName ) & ";""#;
+    let s = f.script(
+        "lay",
+        vec![
+            f.sv("$$L", get),
+            go_to_layout(l5),
+            f.sv("$$L", get),
+            go_to_layout(l2),
+            f.sv("$$L", get),
+            go_to_layout(l4),
+            f.sv("$$L", get),
+        ],
+    );
+    let mut rt = f.runtime();
+    run(&mut rt, s);
+    let got = var(&rt, "$$L");
+    tally.check(
+        "Y01",
+        got == "fnd/1/fnd;L5/6/fnd;L2/2/C;L4/4/D;" && rt.layout_count() == 6,
+        || got.clone(),
+    );
+    tally.report("LAY-01 Get functions");
+}
