@@ -243,6 +243,10 @@ impl<'c> Eval<'c> {
         }
     }
 
+    fn uuid(&mut self) -> [u8; 16] {
+        crate::uuid_bytes(&mut || self.ctx.random())
+    }
+
     /// A CAL-12 number argument (§2.1): empty stays empty, a text without a
     /// digit is 0.
     fn num_arg(&self, v: &Value) -> Result<Option<Number>, u32> {
@@ -347,6 +351,12 @@ impl<'c> Eval<'c> {
             Expr::Var { name, rep } => {
                 let r = self.rep(rep)?;
                 Ok(self.ctx.variable(name, r))
+            }
+            // REC-06 §2.4–§2.5: a new value on every call.
+            Expr::Get("UUID") => Ok(Value::Text(crate::uuid_text(&self.uuid()))),
+            Expr::Get("UUIDNumber") => {
+                let prefix = self.ctx.random().to_be_bytes();
+                Ok(Value::Text(crate::uuid_number(prefix, &self.uuid())))
             }
             Expr::Get(p) => Ok(self.ctx.get(p)),
             Expr::Unary(op, x) => {
@@ -593,6 +603,11 @@ impl<'c> Eval<'c> {
             "GetField" => {
                 let name = self.eval(&args[0])?.to_text(self.loc);
                 self.get_field(&name)
+            }
+            "GetNextSerialValue" => {
+                let file = self.eval(&args[0])?.to_text(self.loc);
+                let field = self.eval(&args[1])?.to_text(self.loc);
+                Ok(self.ctx.next_serial_value(&file, &field))
             }
             "GetNthRecord" => {
                 let Expr::Field { table, name } = &args[0] else {

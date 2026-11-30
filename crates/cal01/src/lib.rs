@@ -23,11 +23,14 @@ mod eval;
 mod lex;
 mod parse;
 mod text;
+mod uuid;
 mod values;
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, parse, parse_function};
+pub use text::serial_increment;
+pub use uuid::{uuid_bytes, uuid_number, uuid_text};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -110,9 +113,17 @@ pub trait Context {
     fn custom_function(&self, _name: &str) -> Option<CustomFunction> {
         None
     }
+    /// `GetNextSerialValue ( file ; field )` (REC-06 §2.3): the field's
+    /// next serial value, `field` bare or `table::field`, any occurrence,
+    /// matched without case; empty for a field without serial numbering
+    /// or an unknown one. `file` `""` is the current file.
+    fn next_serial_value(&self, _file: &str, _field: &str) -> Value {
+        Value::empty()
+    }
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
-    /// 64 uniform random bits, for `Random` (CAL-12 §2.7).
+    /// 64 uniform random bits, for `Random` (CAL-12 §2.7) and `Get ( UUID )`
+    /// (REC-06 §2.4).
     fn random(&mut self) -> u64 {
         system_random()
     }

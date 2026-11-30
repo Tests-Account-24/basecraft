@@ -984,7 +984,7 @@ fn sch03_vectors() {
             && next_serial("A09", 1) == "A10"
             && next_serial("99", 2) == "101"
             && next_serial("5", 2) == "7"
-            && next_serial("X", 1) == "X"
+            && next_serial("X", 1) == "X1"
             && next_serial("1", 0) == "2",
         String::new,
     );
