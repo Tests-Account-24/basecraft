@@ -1200,11 +1200,15 @@ impl App {
         if !self.commit() {
             return;
         }
-        if let Some(t) = self.table() {
-            self.found.remove(&t);
-            self.sorted.remove(&t);
-            self.current.insert(t, 0);
-        }
+        let Some(t) = self.table() else { return };
+        let pos = *self.current.get(&t).unwrap_or(&0);
+        let found = self.found(t).clone();
+        let Some(d) = self.doc.as_ref() else { return };
+        let (_, pos) = engine::show_all(&d.db, t, &found, pos);
+        // No entry is every record, in creation order.
+        self.found.remove(&t);
+        self.sorted.remove(&t);
+        self.current.insert(t, pos);
     }
 
     fn enter_find(&mut self) {
@@ -1247,12 +1251,9 @@ impl App {
             return;
         }
         let pos = *self.current.get(&t).unwrap_or(&0);
-        let f = self.found(t);
-        if pos < f.len() {
-            f.remove(pos);
-        }
-        let n = f.len();
-        self.current.insert(t, pos.min(n.saturating_sub(1)));
+        let mut pos = pos;
+        let _ = engine::omit(self.found(t), &mut pos, 1);
+        self.current.insert(t, pos);
     }
 
     /// Records › Show Omitted Only: swaps the found set with its complement.
@@ -1261,13 +1262,9 @@ impl App {
         if !self.commit() {
             return;
         }
-        let n = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.db.table(t))
-            .map_or(0, |x| x.records.len());
         let f = self.found(t).clone();
-        let omitted: Vec<usize> = (0..n).filter(|r| !f.contains(r)).collect();
+        let Some(d) = self.doc.as_ref() else { return };
+        let omitted = engine::show_omitted(&d.db, t, &f);
         self.found.insert(t, omitted);
         self.sorted.remove(&t);
         self.current.insert(t, 0);

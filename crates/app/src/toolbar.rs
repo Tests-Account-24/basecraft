@@ -757,20 +757,12 @@ impl App {
         let Some(l) = d.layouts.get(self.layout) else {
             return;
         };
-        let hits = engine::find_from(&d.db, (l.table_occurrence & 0xFFF) as u32, &reqs);
-        let found: Vec<usize> = match extend {
-            None => hits,
-            Some(false) => before
-                .iter()
-                .copied()
-                .filter(|r| hits.contains(r))
-                .collect(),
-            Some(true) => {
-                let mut v = before.clone();
-                v.extend(hits.iter().filter(|r| !before.contains(r)));
-                v
-            }
+        let scope = match extend {
+            None => engine::FindScope::New,
+            Some(false) => engine::FindScope::Constrain(&before),
+            Some(true) => engine::FindScope::Extend(&before),
         };
+        let found = engine::find_in(&d.db, (l.table_occurrence & 0xFFF) as u32, &reqs, scope);
         if found.is_empty() {
             self.messages.push((
                 String::new(),

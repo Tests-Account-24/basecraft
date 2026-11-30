@@ -21,7 +21,11 @@ use calc::Value;
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::schema_edit::{CustomFunctionSpec, EditError, Editor, FieldSpec, RelationshipSpec};
 
-pub use find::{Request, find, find_from, related_key};
+pub use find::Scope as FindScope;
+pub use find::{
+    Request, find, find_from, find_in, omit, related_key, show_all, show_omitted, sort, sort_by,
+};
+pub use fmfind;
 pub use fmp12::containers::Stored;
 pub use fmp12::schema::{rep_key, split_rep_key};
 pub use summary::{groups, summarize, summarize_sorted, summary_at};
@@ -2575,31 +2579,6 @@ pub struct Invalid {
 pub enum Order {
     Ascending,
     Descending,
-}
-
-/// Sorts a found set (record indexes) by fields of `table`.
-pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(u32, Order)]) {
-    found.sort_by(|&a, &b| {
-        for (f, o) in keys {
-            let (va, vb) = (db.value(table, a, *f), db.value(table, b, *f));
-            // Empty values sort first in ascending order.
-            let c = match (va.is_empty(), vb.is_empty()) {
-                (true, true) => std::cmp::Ordering::Equal,
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => calc::eval::compare(&va, &vb),
-            };
-            let c = if *o == Order::Descending {
-                c.reverse()
-            } else {
-                c
-            };
-            if c != std::cmp::Ordering::Equal {
-                return c;
-            }
-        }
-        std::cmp::Ordering::Equal
-    });
 }
 
 #[cfg(test)]
