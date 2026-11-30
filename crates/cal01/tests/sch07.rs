@@ -1,4 +1,4 @@
-//! SCH-07 v1.2 §3 evaluation vectors K01–K14 and Q01–Q20: the custom
+//! SCH-07 v1.3 §3 evaluation vectors K01–K14, Q01–Q20 and Q30: the custom
 //! functions of the test file `cf`, given as text through
 //! [`Context::custom_function`], each vector its own test, and
 //! `sch07_summary` printing them all (`--nocapture`). The fields `kA` and
@@ -39,7 +39,7 @@ impl Cf {
     fn session(n: u8) -> Self {
         let r = cf("cfR", &["n"], "If ( n <= 0 ; 0 ; n + cfR ( n - 1 ) )");
         let echo = cf("Écho", &["élément"], "élément // commentaire");
-        let mut functions = if n != 2 {
+        let mut functions = if n != 2 && n != 4 {
             vec![
                 cf("cfA", &[], "1 + 2"),
                 cf("cfB", &["x", "y"], "x & \"-\" & y"),
@@ -75,6 +75,18 @@ impl Cf {
                 cf("oGE2", &[], "1 >= 2"),
                 cf("oNE1", &[], "1 ≠ 2"),
                 cf("oNE2", &[], "1 <> 2"),
+            ]);
+        }
+        if n == 4 {
+            // The v1.3 session (Q30): session 2 plus cfU, cfV and cfW.
+            functions.extend([
+                cf(
+                    "cfU",
+                    &["n"],
+                    "Case ( n > 0 ; cfE ; n < 0 ; cfZ ; cfB ( \"a\" ; \"b\" ) )",
+                ),
+                cf("cfV", &["n"], "Choose ( n ; cfE ; cfZ )"),
+                cf("cfW", &[], "Abs ( cfZ )"),
             ]);
         }
         Cf {
@@ -179,6 +191,12 @@ const VECTORS: &[(&str, u8, &str, &str)] = &[
         3,
         "cfR ( 49998 ) & \"|\" & cfR ( 49999 ) & \"|\" & cfR ( 50000 )",
         "?",
+    ),
+    (
+        "Q30",
+        4,
+        "cfU ( 1 ) & cfU ( -1 ) & cfU ( 0 ) & \"|\" & cfV ( 0 ) & cfV ( 1 ) & \"|\" & cfW",
+        "e3a-b|e3|3",
     ),
 ];
 
@@ -300,6 +318,10 @@ fn q20() {
 #[test]
 fn q06() {
     check("Q06");
+}
+#[test]
+fn q30() {
+    check("Q30");
 }
 
 #[test]
