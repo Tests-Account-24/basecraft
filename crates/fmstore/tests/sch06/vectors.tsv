@@ -1,0 +1,36 @@
+id	section	kind	goto	file	list	expected
+V01	V lists	names	1	vls		f1¶c1¶f2¶f3¶f4¶f5¶f6¶f7¶r1¶r2¶r3¶e1
+V02	V lists	ids		vls		1¶2¶3¶4¶5¶6¶7¶8¶9¶10¶11¶12
+V03	V lists	items		vls	c1	b¶a¶-¶Élan¶b¶10
+V04	V lists	items		vls	f1	  espaces  ¶@b¶@home¶#1¶#b¶1,5¶10¶12¶123abc¶2¶a b¶a-b¶a"b¶a@b¶a@c¶a#b¶a#c¶aa¶ab¶abc123¶ac¶b¶café crème¶Dupont & fils¶Dupontel¶e-mail¶élève¶jean¶Jean Dupont¶jean-pierre Martin¶l'été¶Marie¶o'neil¶Straße¶test*¶the quick brown fox¶x¶x?y
+V05	V lists	items		vls	f2	  espaces  ¶@b¶@home¶#1¶#b¶1,5¶10¶12¶123abc¶2¶a b¶a-b¶a"b¶a@b¶a@c¶a#b¶a#c¶aa¶ab¶abc123¶ac¶b¶café crème¶Dupont & fils¶Dupontel¶e-mail¶élève¶jean¶Jean Dupont¶jean-pierre Martin¶l'été¶Marie¶o'neil¶Straße¶test*¶the quick brown fox¶x¶x?y
+V06	V lists	items		vls	f3	MARIE¶test*¶Dupont & fils¶Jean Dupont¶marié¶jean-pierre Martin¶x?y¶élève¶Eleve¶café crème¶the quick brown fox¶Straße¶strasse¶Marie¶o'neil¶12¶123abc¶@home¶#1¶e-mail¶a"b¶Dupontel¶jean¶  espaces  ¶a b¶l'été¶abc123¶x
+V07	V lists	items		vls	f4	MARIE¶test*¶Dupont & fils¶Jean Dupont¶marié¶jean-pierre Martin¶x?y¶élève¶Eleve¶café crème¶the quick brown fox¶Straße¶strasse¶Marie¶o'neil¶12¶123abc¶@home¶#1¶e-mail¶a"b¶Dupontel¶jean¶  espaces  ¶a b¶l'été¶abc123¶x
+V08	V lists	items		vls	f5	  espaces  ¶#1¶#b¶1,5¶10¶12¶123abc¶2¶@b¶@home¶Dupont & fils¶Dupontel¶Jean Dupont¶Marie¶Straße¶a b¶a"b¶a#b¶a#c¶a-b¶a@b¶a@c¶aa¶ab¶abc123¶ac¶b¶café crème¶e-mail¶jean¶jean-pierre Martin¶l'été¶o'neil¶test*¶the quick brown fox¶x¶x?y¶élève
+V09	V lists	items		vls	f6	-3¶-0,5¶0¶1¶1,5¶2¶3¶4¶5¶6¶7¶8¶9¶10¶11¶12¶12,5¶13¶14¶15¶16¶17¶18¶19¶20¶100¶1000¶?
+V10	V lists	items		vls	f7	15/05/2019¶31/12/2019¶15/01/2020¶16/01/2020¶01/02/2020¶29/02/2020¶01/03/2020¶02/03/2020¶03/03/2020¶04/03/2020¶05/03/2020¶06/03/2020¶07/03/2020¶08/03/2020¶09/03/2020¶10/03/2020¶11/03/2020¶12/03/2020¶13/03/2020¶14/03/2020¶15/03/2020¶16/03/2020¶17/03/2020¶18/03/2020¶19/03/2020¶01/01/2021¶15/01/2021¶15/06/2021¶15/01/2022¶10/10/2022¶05/05/2023¶05/03/2025¶05/03/2026¶01/05/2026¶15/11/2026
+V12	V lists	items		vls	r2	  espaces  ¶@b¶@home¶#1¶#b¶1,5¶10¶12¶123abc¶2¶a b¶a-b¶a"b¶a@b¶a@c¶a#b¶a#c¶aa¶ab¶abc123¶ac¶b¶café crème¶Dupont & fils¶Dupontel¶e-mail¶élève¶jean¶Jean Dupont¶jean-pierre Martin¶l'été¶Marie¶o'neil¶Straße¶test*¶the quick brown fox¶x¶x?y
+V14	V lists	items		vls	e1	Marie¶jean¶x¶-¶10¶zzz¶abc123
+V19	V lists	items	1	vlx	vl	Marie¶jean¶x¶-¶10¶zzz¶abc123
+V20	V lists	isempty		vls	nope	|1
+V21	V lists	items		vls	C1	b¶a¶-¶Élan¶b¶10
+V22	V lists	items			c1	b¶a¶-¶Élan¶b¶10
+V23	V lists	items		vlx	vn	10¶1,5¶-3¶abc
+V24	V lists	items	1	vls	f8	  espaces  ¶@b¶@home¶#1¶#b¶1,5¶10¶12¶123abc¶2¶a b¶a-b¶a"b¶a@b¶a@c¶a#b¶a#c¶aa¶ab¶abc123¶ac¶b¶café crème¶Dupont & fils¶Dupontel¶e-mail¶élève¶jean¶Jean Dupont¶jean-pierre Martin¶l'été¶Marie¶o'neil¶Straße¶test*¶the quick brown fox¶x¶x?y
+V25	V lists	items		vls	f9	  espaces  ¶@b¶@home¶#1¶#b¶1,5¶10¶12¶123abc¶2¶a b¶a-b¶a"b¶a@b¶a@c¶a#b¶a#c¶aa¶ab¶abc123¶ac¶b¶café crème¶Dupont & fils¶Dupontel¶e-mail¶élève¶jean¶Jean Dupont¶jean-pierre Martin¶l'été¶Marie¶o'neil¶Straße¶test*¶the quick brown fox¶x¶x?y
+V26	V lists	items		vls	e2	10¶1,5¶-3¶abc
+V27	V lists	ids_names		vls		1¶2¶3¶4¶5¶6¶7¶8¶9¶10¶11¶12¶14¶15¶16|f1¶c1¶f2¶f3¶f4¶f5¶f6¶f7¶r1¶r2¶r3¶e1¶f8¶f9¶e2
+W01	W window	window	1	vls	r1	11|1|0||
+W02	W window	window	2	vls	r1,r3	11|0||
+R01	R related	related	1	vls	r1	1|10|123abc¶a b¶café crème¶élève¶Straße¶test*¶the quick brown fox¶x?y
+R02	R related	related	1	vls	r3	1|10|test*¶x?y¶élève¶Eleve¶café crème¶the quick brown fox¶Straße¶123abc¶a b
+R03	R related	related	2	vls	r1	2|10|@home¶#1¶1,5¶10¶12¶2¶a"b¶e-mail¶o'neil¶strasse
+R04	R related	related	2	vls	r3	2|10|1,5¶2¶strasse¶10¶o'neil¶12¶@home¶#1¶e-mail¶a"b
+R05	R related	related	3	vls	r1	3|4|  espaces  ¶Dupontel¶jean¶x
+R06	R related	related	3	vls	r3	3|4|Dupontel¶jean¶  espaces  ¶x
+R07	R related	related	4	vls	r1	4|0|
+R08	R related	related	4	vls	r3	4|0|
+R09	R related	related	5	vls	r1	5|8|a@b¶a#b¶ab
+R10	R related	related	5	vls	r3	5|8|
+R11	R related	related	6	vls	r1	6|9|@b¶#b¶a b¶a-b¶a@c¶a#c¶aa¶ac¶b
+R12	R related	related	6	vls	r3	6|9|

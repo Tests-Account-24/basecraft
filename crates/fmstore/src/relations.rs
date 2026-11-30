@@ -783,7 +783,7 @@ fn type_of(t: &TableData, f: u32) -> Option<&DataType> {
 }
 
 /// A value read as its field's type.
-enum Typed<'a> {
+pub(crate) enum Typed<'a> {
     Num(Number),
     /// Date serial, or time / timestamp microseconds (CAL-15).
     Int(i128),
@@ -802,7 +802,7 @@ fn current_year() -> i32 {
 /// `s` as type `ty` in the file's locale: Number by CAL-02, Date, Time and
 /// Timestamp by CAL-15 (🔸 Time and Timestamp follow the Date rule, not
 /// observed), the others as text. `None` when it does not convert.
-fn typed<'a>(s: &'a str, ty: DataType, l: &Locale) -> Option<Typed<'a>> {
+pub(crate) fn typed<'a>(s: &'a str, ty: DataType, l: &Locale) -> Option<Typed<'a>> {
     let ctx = cal15::Ctx {
         locale: if l.month_first {
             cal15::Locale::EnUs
