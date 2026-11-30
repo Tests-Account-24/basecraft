@@ -162,6 +162,9 @@ fn fnd04_vectors() {
     for line in include_str!("fnd04.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let (id, reopen, op, state, want) = (c[0], c[1] == "1", c[2], c[3], c[4]);
+        if id.starts_with('A') {
+            continue; // v1.1, on `fnd3`: fnd04_v11_vectors
+        }
         if reopen {
             if modified {
                 saved = win.clone();
@@ -259,5 +262,50 @@ fn fnd04_vectors() {
     let total: usize = summary.iter().map(|s| s.1).sum();
     println!("total {}/{total}", total - failures.len());
     assert_eq!(total, 73);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The v1.1 vectors A18-A20 (§3), on `fnd3`: the found set of
+/// `fnd04_fnd3.tsv` (records 15 and 16 of `fnd`, and 52-68 with their `t`).
+#[test]
+fn fnd04_v11_vectors() {
+    let mut table = srt();
+    let mut found = Vec::new();
+    for line in include_str!("fnd04_fnd3.tsv").lines().skip(1) {
+        let (id, t) = line.split_once('\t').unwrap_or((line, ""));
+        let id: RecordId = id.parse().unwrap_or_else(|_| panic!("bad record"));
+        if id > 33 {
+            add(&mut table, id, &[("t", t), ("tU", t), ("tP", t)]);
+        }
+        found.push(id);
+    }
+    let mut failures = Vec::new();
+    let mut n = 0;
+    for line in include_str!("fnd04.tsv").lines().skip(1) {
+        let c: Vec<&str> = line.split('\t').collect();
+        let (id, op, want) = (c[0], c[2], c[4]);
+        if !id.starts_with('A') {
+            continue;
+        }
+        n += 1;
+        let arg = op
+            .strip_prefix("sort ")
+            .unwrap_or_else(|| panic!("bad vector"));
+        let mut win = FoundSet::new(found.clone());
+        let r = win.sort(&table, &Srt(&table), spec(arg));
+        let got: Vec<String> = win.records.iter().map(|r| r.to_string()).collect();
+        if r.is_err() || got.join(" ") != want {
+            failures.push(format!(
+                "{id} `{op}`: want {want}\n    got {}",
+                got.join(" ")
+            ));
+        }
+    }
+    println!(
+        "{:40} {:3}/{n:3}",
+        "A: punctuation inside text (v1.1)",
+        n - failures.len()
+    );
+    assert_eq!(n, 3);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

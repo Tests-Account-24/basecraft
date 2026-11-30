@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Clean-room FND-01: find requests (criteria, requests, omit, constrain, extend) over an abstract record source; FND-04: record sorts and the stored sort entry"
+description = "Clean-room FND-01: find requests (criteria, requests, omit, constrain, extend) over an abstract record source; FND-03: related fields; FND-04: record sorts and the stored sort entry"
 publish = false
 
 [dependencies]

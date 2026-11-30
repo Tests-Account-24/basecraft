@@ -1,5 +1,5 @@
-//! FND-01 v1.1: find requests over an abstract record source, and FND-04
-//! record sorts ([`sort`]).
+//! FND-01 v1.2: find requests over an abstract record source, FND-03
+//! related fields ([`FindContext`]), and FND-04 record sorts ([`sort`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
@@ -9,7 +9,11 @@
 //! - Text criteria compare **word keys** (REC-03a §2.4, REC-03c through
 //!   `fmcollate`); number, date, time and timestamp criteria compare
 //!   values (CAL-02, CAL-15).
-//! - Related fields (`table::field`) are FND-03: [`FindError::Unsupported`].
+//! - Related fields (`occurrence::field`, FND-03) go through a
+//!   [`FindContext`]: a parent is found when one of its related records
+//!   meets every criterion of the request on that occurrence.
+//! - Unstored calculations are fields whose [`Table::value`] the caller
+//!   computes on the fly (FND-03 §2.6): they find like stored ones.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -144,8 +148,6 @@ pub enum FindError {
         field: String,
     },
     UnknownField(String),
-    /// A related field (FND-03).
-    Unsupported(String),
 }
 
 impl fmt::Display for FindError {
@@ -172,18 +174,56 @@ impl fmt::Display for FindError {
                 "{field}: cette rubrique contient un critère de recherche non                  conforme. Acceptez-vous cette valeur non conforme ?"
             ),
             FindError::UnknownField(n) => write!(f, "no field {n}"),
-            FindError::Unsupported(n) => write!(f, "{n}: finds on related fields (FND-03)"),
         }
     }
 }
 
 impl std::error::Error for FindError {}
 
+/// What a find needs beyond the table: related occurrences (FND-03).
+pub trait FindContext {
+    /// The table of `occurrence` (its fields, values and every record),
+    /// `None` when there is no such occurrence.
+    fn occurrence(&self, _occurrence: &str) -> Option<&dyn Table> {
+        None
+    }
+    /// The related records of `record` through `occurrence` (SCH-04 §2.4).
+    fn related(&self, _record: RecordId, _occurrence: &str) -> Vec<RecordId> {
+        Vec::new()
+    }
+}
+
+/// No related occurrences.
+impl FindContext for () {}
+
+/// Runs `requests` (§2.6, §2.7) without related fields; see
+/// [`find_related`].
+pub fn find<T: Table + ?Sized>(
+    table: &T,
+    requests: &[Request],
+    scope: Scope<'_>,
+    today: i64,
+) -> Result<Vec<RecordId>, FindError> {
+    find_related(table, &(), requests, scope, today)
+}
+
+/// A compiled criterion: its field, type, language and test.
+type Compiled<'a> = (&'a str, FieldType, Language, Crit);
+
 /// Runs `requests` (§2.6, §2.7). `today` is the day serial of `//`
 /// (CAL-15 §2.1); its year also completes two-digit and missing years.
 /// The found set comes back in creation order.
-pub fn find<T: Table + ?Sized>(
+///
+/// A criterion on `occurrence::field` (FND-03) holds for a record when
+/// one of its related records meets it. The criteria of one request on
+/// the same occurrence must be met by **the same** related record; each
+/// occurrence is met on its own (🔸 FND-03 §2.2), and with the record's
+/// own criteria they combine with AND. A record without related records
+/// meets no related criterion, not even `=`. `!` looks for duplicates
+/// over every record of the occurrence's table.
+pub fn find_related<T: Table + ?Sized>(
     table: &T,
+    ctx: &dyn FindContext,
     requests: &[Request],
     scope: Scope<'_>,
     today: i64,
@@ -192,35 +232,56 @@ pub fn find<T: Table + ?Sized>(
     // Every criterion is checked before the find runs (alert V).
     let mut compiled = Vec::new();
     for r in requests {
-        let mut crits = Vec::new();
+        let mut own: Vec<Compiled> = Vec::new();
+        // (occurrence, its table, its criteria), in order of appearance.
+        let mut related: Vec<(&str, &dyn Table, Vec<Compiled>)> = Vec::new();
         for (field, text) in &r.criteria {
             if text.trim().is_empty() {
                 continue;
             }
-            if field.contains("::") {
-                return Err(FindError::Unsupported(field.clone()));
+            let unknown = || FindError::UnknownField(field.clone());
+            match field.split_once("::") {
+                Some((occ, f)) => {
+                    let t = ctx.occurrence(occ).ok_or_else(unknown)?;
+                    let (ty, lang) = t.field(f).ok_or_else(unknown)?;
+                    let crit = env.compile(t, f, ty, lang, text)?;
+                    match related.iter_mut().find(|g| g.0 == occ) {
+                        Some(g) => g.2.push((f, ty, lang, crit)),
+                        None => related.push((occ, t, vec![(f, ty, lang, crit)])),
+                    }
+                }
+                None => {
+                    let (ty, lang) = table.field(field).ok_or_else(unknown)?;
+                    let crit = env.compile(table, field, ty, lang, text)?;
+                    own.push((field.as_str(), ty, lang, crit));
+                }
             }
-            let (ty, lang) = table
-                .field(field)
-                .ok_or_else(|| FindError::UnknownField(field.clone()))?;
-            let crit = env.compile(table, field, ty, lang, text)?;
-            crits.push((field.as_str(), ty, lang, crit));
         }
-        if crits.is_empty() {
+        if own.is_empty() && related.is_empty() {
             return Err(FindError::EmptyRequest);
         }
-        compiled.push((r.omit, crits));
+        compiled.push((r.omit, own, related));
     }
+    let meets = |t: &dyn Table, crits: &[Compiled], id: RecordId| {
+        crits
+            .iter()
+            .all(|(f, ty, lang, c)| env.matches(c, *ty, *lang, id, &t.value(id, f)))
+    };
     let all = table.records();
     let mut found: HashSet<RecordId> = match compiled.first() {
-        Some((true, _)) => all.iter().copied().collect(),
+        Some((true, ..)) => all.iter().copied().collect(),
         _ => HashSet::new(),
     };
-    for (omit, crits) in &compiled {
+    for (omit, own, related) in &compiled {
         for &id in &all {
-            let hit = crits
+            let hit = own
                 .iter()
-                .all(|(f, ty, lang, c)| env.matches(c, *ty, *lang, id, &table.value(id, f)));
+                .all(|(f, ty, lang, c)| env.matches(c, *ty, *lang, id, &table.value(id, f)))
+                && related.iter().all(|(occ, t, crits)| {
+                    ctx.related(id, occ)
+                        .into_iter()
+                        .any(|child| meets(*t, crits, child))
+                });
             if hit && *omit {
                 found.remove(&id);
             } else if hit {
@@ -788,12 +849,14 @@ impl Env {
         }
         let sep = s.chars().find(|c| !c.is_ascii_digit());
         let parts: Vec<&str> = sep.map(|c| s.split(c).collect()).unwrap_or_default();
+        // v1.2: two parts are a month and a year when the year has four
+        // digits, else a day and a month of the current year.
         if let [a, b] = parts[..] {
             let (m, y) = match self.e().date_order {
                 DateOrder::Ymd => (b, a),
                 _ => (a, b),
             };
-            if let Ok(y) = year(y) {
+            if let (4, Ok(y)) = (y.len(), year(y)) {
                 let m: i64 = m.parse().map_err(|_| ())?;
                 if !(1..=12).contains(&m) {
                     return Err(());
@@ -981,8 +1044,9 @@ impl Env {
 
     /// A date criterion with wildcards: each part is `*` or a number
     /// (`*/1/2020` = `*/01/2020`, `*/5/*`). A part that mixes them is
-    /// alert N. Two parts are month and year when the last is a 3-4 digit
-    /// year, else day and month of the current year (`05/*`, 🔸 §2.4).
+    /// alert N. Two parts are month and year when the last has four
+    /// digits, else day and month of the current year (`05/*`, `*/05`,
+    /// v1.2 §2.4).
     fn date_parts(&self, s: &str, field: &str) -> Result<Crit, FindError> {
         let bad = || FindError::NonConforming {
             field: field.to_string(),
@@ -1024,7 +1088,7 @@ impl Env {
             },
             [a, b] => match (self.e().date_order, b) {
                 (DateOrder::Ymd, _) => [val(b), val(a), current],
-                (_, Some((3 | 4, _))) => [None, val(a), val(b)],
+                (_, Some((4, _))) => [None, val(a), val(b)],
                 _ => {
                     let [d, m] = day_month(a, b);
                     [d, m, current]
