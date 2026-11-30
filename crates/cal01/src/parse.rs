@@ -29,6 +29,12 @@ pub enum Expr {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// A function, by its canonical (English) name.
     Call(&'static str, Vec<Expr>),
+    /// A custom function (SCH-07), by the name its [`Context`] resolver
+    /// gave, with its arguments in written order.
+    Custom {
+        name: String,
+        args: Vec<Expr>,
+    },
     Let(Vec<(Target, Expr)>, Box<Expr>),
     /// `While(initial; condition; logic; result)`.
     While {
@@ -231,6 +237,17 @@ pub fn parse(src: &str, loc: &'static LocaleElements, ctx: &dyn Context) -> P<Ex
     parse_in(src, loc, ctx, false)
 }
 
+/// Parses the formula of a custom function whose parameters are
+/// `params`: each is in scope as a Let name ([`Expr::LetRef`], lower-cased).
+pub fn parse_function(
+    src: &str,
+    params: &[String],
+    loc: &'static LocaleElements,
+    ctx: &dyn Context,
+) -> P<Expr> {
+    parse_scoped(src, loc, ctx, false, params)
+}
+
 /// [`parse`], with English function names only when `english`.
 pub(crate) fn parse_in(
     src: &str,
@@ -238,12 +255,22 @@ pub(crate) fn parse_in(
     ctx: &dyn Context,
     english: bool,
 ) -> P<Expr> {
+    parse_scoped(src, loc, ctx, english, &[])
+}
+
+fn parse_scoped(
+    src: &str,
+    loc: &'static LocaleElements,
+    ctx: &dyn Context,
+    english: bool,
+    params: &[String],
+) -> P<Expr> {
     let mut p = Parser {
         toks: lex(src, loc.decimal_sep),
         pos: 0,
         loc,
         ctx,
-        scope: Vec::new(),
+        scope: params.iter().map(|n| n.to_lowercase()).collect(),
         english,
     };
     // A formula made only of comments (or nothing) is empty.
@@ -390,8 +417,12 @@ impl Parser<'_> {
             return match function(&lw, self.english) {
                 Some(_) => Ok(()),
                 None if matches!(lw.as_str(), "let" | "get" | "while") => Ok(()),
+                None if self.ctx.custom_function(w).is_some() => Ok(()),
                 None => self.err(1208, i),
             };
+        }
+        if self.ctx.custom_function(w).is_some() {
+            return Ok(());
         }
         self.field(w, i).map(|_| ())
     }
@@ -416,6 +447,17 @@ impl Parser<'_> {
             return Ok(Expr::Call("Self", Vec::new())); // CAL-17 §2.6
         }
         if self.peek() != &Tok::LParen {
+            // 🔸 A custom function's name wins over a field's. Written
+            // without `(`, it is a call without arguments (`cfA`, SCH-07).
+            if let Some(cf) = self.ctx.custom_function(w) {
+                if !cf.params.is_empty() {
+                    return self.err(1201, i);
+                }
+                return Ok(Expr::Custom {
+                    name: cf.name,
+                    args: Vec::new(),
+                });
+            }
             return self.field(w, i); // `Abs` alone is a field name
         }
         match lw.as_str() {
@@ -432,11 +474,30 @@ impl Parser<'_> {
                 self.while_()
             }
             _ => {
-                let Some((f, min, max)) = function(&lw, self.english) else {
+                if let Some((f, min, max)) = function(&lw, self.english) {
+                    self.bump();
+                    return self.call(f, min, max);
+                }
+                // Built-in names first, then the file's custom functions,
+                // matched without case (SCH-07 §2.3).
+                let Some(cf) = self.ctx.custom_function(w) else {
                     return self.err(1208, i);
                 };
                 self.bump();
-                self.call(f, min, max)
+                let n = cf.params.len();
+                // 🔸 `cfA()` (no parameter, with parentheses) is accepted.
+                let args = match n {
+                    0 if self.peek() == &Tok::RParen => {
+                        self.bump();
+                        Vec::new()
+                    }
+                    0 => return self.err(1202, self.pos),
+                    _ => self.args("", n, n)?,
+                };
+                Ok(Expr::Custom {
+                    name: cf.name,
+                    args,
+                })
             }
         }
     }
@@ -457,6 +518,11 @@ impl Parser<'_> {
     }
 
     fn call(&mut self, f: &'static str, min: usize, max: usize) -> P<Expr> {
+        Ok(Expr::Call(f, self.args(f, min, max)?))
+    }
+
+    /// The parameters of `f` after its `(`, through the `)`.
+    fn args(&mut self, f: &'static str, min: usize, max: usize) -> P<Vec<Expr>> {
         let mut args = Vec::new();
         if self.peek() == &Tok::RParen && min > 0 {
             return self.err(1204, self.pos); // `Abs()`, `Case()`
@@ -523,7 +589,7 @@ impl Parser<'_> {
             return self.err(1201, i);
         }
         self.check_args(f, &args, &starts)?;
-        Ok(Expr::Call(f, args))
+        Ok(args)
     }
 
     /// The field parameters of CAL-17 (§2.1, §2.8, §2.9).

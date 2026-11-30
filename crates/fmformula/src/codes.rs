@@ -16,6 +16,9 @@ pub const OPS: &[(u8, &str)] = &[
     (0x41, "<"),
     (0x49, ">"),
     (0x43, "≤"),
+    // SCH-07 §3: `n <= 0` typed in a custom function is `42` in `06`.
+    // 🔸 Taken as `≤` written `<=`; written back as `43`.
+    (0x42, "<="),
     (0x48, "≥"),
     (0x1F, "and"),
     (0x20, "or"),
@@ -130,6 +133,14 @@ pub const EVALUATE: u8 = 0xDC;
 pub const GET_FIELD: u8 = 0xDD;
 /// `While`: 🔸 layout uncertain (§2.1); kept as tokens, not as a tree.
 pub const WHILE: u8 = 0xF8;
+/// A custom function call (SCH-07 §2.3): the source form always, and the
+/// executable form when typed in the session that created the function.
+pub const CALL_NEW: u8 = 0x1B;
+/// A custom function call in `06` to a function that already existed.
+/// 🔸 Both evaluate alike; the difference is kept, not interpreted.
+pub const CALL: u8 = 0x1C;
+/// The function reference after [`CALL`] / [`CALL_NEW`].
+pub const CALL_REF: u8 = 0x14;
 
 pub fn op(c: u8) -> Option<&'static str> {
     OPS.iter().find(|o| o.0 == c).map(|o| o.1)
@@ -206,7 +217,7 @@ pub fn binop(c: u8) -> Option<cal01::BinOp> {
         0x46 => B::Cmp(C::Ne),
         0x41 => B::Cmp(C::Lt),
         0x49 => B::Cmp(C::Gt),
-        0x43 => B::Cmp(C::Le),
+        0x42 | 0x43 => B::Cmp(C::Le),
         0x48 => B::Cmp(C::Ge),
         0x50 => B::Concat,
         0x25 => B::Add,

@@ -21,8 +21,10 @@
 //! - [`relations`]: SCH-04 §2.2–2.4, relationships, the derived route /
 //!   `FB` / `0E` structures, and related-record resolution;
 //! - [`valuelists`]: SCH-06, the value list catalog `21` and
-//!   `ValueListItems` / `ValueListNames` / `ValueListIDs`.
+//!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
+//! - [`customfunctions`]: SCH-07, the custom function catalog `10`.
 
+pub mod customfunctions;
 pub mod fields;
 pub mod header;
 pub mod index;
