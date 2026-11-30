@@ -64,7 +64,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-10b Values, words, filters | v1.0 (14 functions, 275 vectors × 2 locales; value separators, three distinct equality rules, word joiners per locale, Quote) | accepted | `crates/cal01`: all 550 vector rows pass (both locales) | not yet |
 | CAL-12 Number functions | v1.0 (18 functions, 157 vectors × 2 locales; argument rules, Round/Truncate precision, Combination, Random) | accepted | `crates/cal01`: all 314 vector rows pass (both locales) | not yet |
 | CAL-17 Logical functions | v1.0 (170 vectors: Evaluate, IsValidExpression, While, SetRecursion, GetField, GetNthRecord, Lookup/LookupNext) | accepted | `crates/cal01`: all 303 vector rows pass | not yet |
-| REC-03c Full weight table | in progress | — | — | — |
+| REC-03c Full weight table | v1.0 (all 63 487 BMP code points × 55 index languages, read from index keys; contractions; SortValues differences) | accepted | in progress (`crates/collate`) | — |
+| FND-01 Find requests | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
