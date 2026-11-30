@@ -7,9 +7,10 @@
 //! The test [`Calc`] is a table: each formula's source text maps to a
 //! closure over the [`Runtime`]; a quoted literal or a bare number is its
 //! own value; `LOG label` appends `label=Get ( LastError );` to `$$L`.
-//! A failing find (find mode, Set Field, Perform Find) is one test step,
-//! [`FIND_NONE`], giving 401; record and window steps are test steps over
-//! the runtime's operations. Run with `--nocapture` for the summary.
+//! A failing find (find mode, Set Field, Perform Find) is one *Exécuter
+//! la recherche* step that [`Calc::step`] answers with 401; record and
+//! window steps are the runtime's own (SCR-14). Run with `--nocapture` for
+//! the summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -28,9 +29,10 @@ use fmstore::runtime::{
     Calc, NO_RECORDS, Runtime, commit_transaction, open_transaction, set_revert_on_error,
 };
 use fmstore::scripts::{
-    self, FieldRef, GoTo, ScriptDef, Step, commit_records, create_script, end_if, exit_script,
-    go_to_layout, go_to_record, halt_script, if_, link_branches, perform_script, replace_steps,
-    set_error_capture, set_field, set_next_serial, set_variable,
+    self, FieldRef, GoTo, PERFORM_FIND, ScriptDef, Step, close_window, commit_records,
+    create_script, end_if, exit_script, go_to_layout, go_to_record, halt_script, if_,
+    link_branches, new_record, new_window, open_record, perform_find, perform_script,
+    replace_steps, revert_record, set_error_capture, set_field, set_next_serial, set_variable,
 };
 use fmstore::tables::{Author, create_table};
 use fmstore::transactions::reverts_on_error;
@@ -42,14 +44,6 @@ const WHO: Author<'static> = Author {
     account: "Admin",
 };
 const T: u32 = 129;
-
-// Test-only steps, run by `Calc::step`.
-const FIND_NONE: u16 = 0x7E01;
-const NEW_RECORD: u16 = 0x7E02;
-const OPEN_RECORD: u16 = 0x7E03;
-const NEW_WINDOW: u16 = 0x7E04;
-const CLOSE_WINDOW: u16 = 0x7E05;
-const REVERT_RECORD: u16 = 0x7E06;
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
     match r {
@@ -75,14 +69,6 @@ fn sv(name: &str, src: &str) -> Step {
 
 fn log(label: &str) -> Step {
     sv("$$L", &format!("LOG {label}"))
-}
-
-fn test_step(code: u16) -> Step {
-    Step {
-        code,
-        enabled: true,
-        ..Step::default()
-    }
 }
 
 fn go(n: u32) -> Step {
@@ -191,16 +177,8 @@ impl Calc for Table {
         let s = text(v);
         !s.is_empty() && s != "0"
     }
-    fn step(&mut self, step: &Step, rt: &mut Runtime) -> Result<Option<u16>, RecordError> {
-        Ok(Some(match step.code {
-            FIND_NONE => NO_RECORDS,
-            NEW_RECORD => rt.new_record()?,
-            OPEN_RECORD => rt.open_record()?,
-            NEW_WINDOW => rt.new_window(),
-            CLOSE_WINDOW => rt.close_window(),
-            REVERT_RECORD => rt.revert_record()?,
-            _ => return Ok(None),
-        }))
+    fn step(&mut self, step: &Step, _rt: &mut Runtime) -> Result<Option<u16>, RecordError> {
+        Ok((step.code == PERFORM_FIND).then_some(NO_RECORDS))
     }
 }
 
@@ -461,7 +439,7 @@ fn scr03_errors() {
     let mut tally = Tally::default();
     let mut er = Er::new();
     let g9 = || go(9999);
-    let find = || test_step(FIND_NONE);
+    let find = perform_find;
     let ea = er.script(
         "eA",
         vec![
@@ -620,6 +598,21 @@ fn scr03_errors() {
         || format!("{got} {s6} {alerts:?}"),
     );
 
+    // v1.1: capture on in one run does not reach the next one.
+    run(&mut rt, es3);
+    let on = rt.error_capture();
+    rt.set_variable("$$s6", 1, Value::empty());
+    let (_, alerts) = vector(&mut rt, es6);
+    let s6 = var(&rt, "$$s6");
+    tally.check(
+        "G02",
+        on && s6 == "401"
+            && alerts.len() == 1
+            && alerts[0].code == 401
+            && alerts[0].text.as_deref() == Some(text),
+        || format!("{on} {s6} {alerts:?}"),
+    );
+
     tally.report("SCR-03");
 }
 
@@ -636,23 +629,23 @@ fn rec07_v11_and_scr05() {
         String::new,
     );
     let mut er = Er::new();
-    let new = || test_step(NEW_RECORD);
+    let new = new_record;
     let x16 = er.script(
         "X16",
         vec![
             set_error_capture(true),
             go(5),
-            test_step(OPEN_RECORD),
+            open_record(),
             log("open1"),
-            test_step(NEW_WINDOW),
-            test_step(OPEN_RECORD),
+            new_window(),
+            open_record(),
             log("open2"),
             open_transaction(),
             er.set("t", r#""w3""#),
             new(),
             commit_transaction(),
             log("commit"),
-            test_step(CLOSE_WINDOW),
+            close_window(),
             commit_records(false),
         ],
     );
@@ -708,7 +701,7 @@ fn rec07_v11_and_scr05() {
             log("setRange"),
             commit_records(false),
             log("commitRange"),
-            test_step(REVERT_RECORD),
+            revert_record(false),
             log("revertRec"),
             new(),
             er.set("vU", r#""dup""#),
@@ -718,7 +711,7 @@ fn rec07_v11_and_scr05() {
             er.set("vU", r#""dup""#),
             commit_records(false),
             log("commitU2"),
-            test_step(REVERT_RECORD),
+            revert_record(false),
             log("revertU2"),
             perform_script(9999, None),
             log("performMissing"),

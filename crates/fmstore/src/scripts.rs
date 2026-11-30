@@ -7,7 +7,9 @@
 //!   (§2.3) as [`Step`]; [`Step`] also carries the step's calculation
 //!   parts `05/<step>/<part>` (§2.5), read by [`read_scripts`].
 //! - [`set_field`], [`go_to_record`], [`set_variable`], … build the §2.4
-//!   steps; [`link_branches`] fills the If / Else parameters.
+//!   steps, and the control (SCR-10), record (SCR-14) and transaction
+//!   (REC-07 v1.2 §2.6) steps; [`link_branches`] fills the block steps'
+//!   jump targets.
 //! - [`create_script`], [`create_folder`], [`create_separator`],
 //!   [`add_steps`], [`replace_steps`].
 //!
@@ -89,10 +91,37 @@ pub const EXIT_SCRIPT: u16 = 103;
 pub const HALT_SCRIPT: u16 = 90;
 pub const GO_TO_LAYOUT: u16 = 6;
 pub const SET_ERROR_CAPTURE: u16 = 86;
+/// Control steps (SCR-10 §2.1).
+pub const ELSE_IF: u16 = 125;
+pub const LOOP: u16 = 71;
+pub const EXIT_LOOP_IF: u16 = 72;
+pub const END_LOOP: u16 = 73;
+pub const PAUSE: u16 = 62;
+pub const ALLOW_USER_ABORT: u16 = 85;
+pub const INSTALL_ONTIMER: u16 = 148;
+/// Record and window steps (SCR-14 §2.1).
+pub const NEW_RECORD: u16 = 7;
+pub const DUPLICATE_RECORD: u16 = 8;
+pub const DELETE_RECORD: u16 = 9;
+pub const OPEN_RECORD: u16 = 133;
+pub const REVERT_RECORD: u16 = 51;
+pub const SET_FIELD_BY_NAME: u16 = 147;
+pub const INSERT_CALC_RESULT: u16 = 77;
+pub const NEW_WINDOW: u16 = 122;
+pub const CLOSE_WINDOW: u16 = 121;
+pub const ENTER_FIND_MODE: u16 = 22;
+pub const PERFORM_FIND: u16 = 28;
+/// Transaction steps (REC-07 v1.2 §2.6).
+pub const OPEN_TRANSACTION: u16 = 205;
+pub const COMMIT_TRANSACTION: u16 = 206;
+pub const REVERT_TRANSACTION: u16 = 207;
+pub const SET_REVERT_ON_ERROR: u16 = 223;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
 pub const NO_DIALOG: u16 = 0x0080;
+/// Commit Records « Ignorer la validation lors de la saisie » (SCR-14).
+pub const SKIP_VALIDATION: u16 = 0x0100;
 
 /// Length of one step record.
 pub const STEP_LEN: usize = 28;
@@ -444,31 +473,232 @@ pub fn go_to_layout(layout: u32) -> Step {
     }
 }
 
-/// Set Error Capture [`on`] (v1.1): On = `0000 0003`; 🔸 Off not
-/// observed, chosen `0000 0000`.
-pub fn set_error_capture(on: bool) -> Step {
+/// `[Oui]` / `[Non]` in bytes 24–25: `3` / `1` (REC-07 v1.2 §2.6).
+fn on_off(code: u16, on: bool) -> Step {
     Step {
-        param2: if on { 3 } else { 0 },
-        ..step(SET_ERROR_CAPTURE, 0, 0)
+        param2: if on { 3 } else { 1 },
+        ..step(code, 0, 0)
     }
 }
 
-/// Sets each If's and Else's parameter to the 0-based position of the next
-/// Else or End If at its level (§2.4: If / Else / End If, and v1.1 If /
-/// End If = 3 in `cG`; 🔸 Else If and nesting not observed). Unclosed
-/// ones are left alone.
+/// Whether an `[Oui]` / `[Non]` step says `[Oui]`: bit 2 of bytes 24–25
+/// (`0000` read as `[Non]` too).
+pub fn is_on(s: &Step) -> bool {
+    s.param2 & 2 != 0
+}
+
+/// Set Error Capture [`on`] (v1.1): On = `0000 0003`; Off = `0000 0001`,
+/// the `[Non]` of REC-07 v1.2 §2.6.
+pub fn set_error_capture(on: bool) -> Step {
+    on_off(SET_ERROR_CAPTURE, on)
+}
+
+/// Else If [`cond`] (SCR-10); its parameter is set by [`link_branches`].
+pub fn else_if(cond: Calc) -> Step {
+    Step {
+        code: ELSE_IF,
+        ..if_(cond)
+    }
+}
+
+/// Loop (« Rafraîchir » *Toujours*: `0100`); see [`link_branches`].
+pub fn loop_() -> Step {
+    step(LOOP, 0, 0x0100)
+}
+
+/// Exit Loop If [`cond`]; see [`link_branches`].
+pub fn exit_loop_if(cond: Calc) -> Step {
+    Step {
+        code: EXIT_LOOP_IF,
+        ..if_(cond)
+    }
+}
+
+/// End Loop; see [`link_branches`].
+pub fn end_loop() -> Step {
+    step(END_LOOP, 0, 0)
+}
+
+/// Pause/Resume Script: [Duration (seconds): calc] = `0001 0000`, `4002`
+/// (🔸 the calculation filed as part `0000`); [Indefinitely] = `0002`.
+pub fn pause(duration: Option<Calc>) -> Step {
+    match duration {
+        Some(c) => Step {
+            parts: BTreeMap::from([(0, calc_part(c))]),
+            ..step(PAUSE, 1, HAS_CALC | 2)
+        },
+        None => step(PAUSE, 0, 2),
+    }
+}
+
+/// Allow User Abort [`on`]: Off = `0000 0001`; 🔸 On not observed,
+/// chosen `0000 0003` like Set Error Capture.
+pub fn allow_user_abort(on: bool) -> Step {
+    on_off(ALLOW_USER_ABORT, on)
+}
+
+/// Install OnTimer Script [`script`; `param`]: the reference as Perform
+/// Script, `4040`; nothing chosen = `0000`. 🔸 The interval option was not
+/// observed; script without parameter chosen `0040`.
+pub fn install_ontimer(script: Option<u32>, param: Option<Calc>) -> Step {
+    let flags =
+        if param.is_some() { HAS_CALC } else { 0 } | if script.is_some() { 0x40 } else { 0 };
+    Step {
+        reference: script.map(ObjRef::Object),
+        parts: param.map(|c| (0, calc_part(c))).into_iter().collect(),
+        ..step(INSTALL_ONTIMER, 0, flags)
+    }
+}
+
+/// New Record/Request.
+pub fn new_record() -> Step {
+    step(NEW_RECORD, 0, 0)
+}
+
+/// Duplicate Record/Request.
+pub fn duplicate_record() -> Step {
+    step(DUPLICATE_RECORD, 0, 0)
+}
+
+/// Delete Record/Request, with or without its dialog.
+pub fn delete_record(dialog: bool) -> Step {
+    step(DELETE_RECORD, 0, if dialog { 0 } else { NO_DIALOG })
+}
+
+/// Open Record/Request.
+pub fn open_record() -> Step {
+    step(OPEN_RECORD, 0, 0)
+}
+
+/// Revert Record/Request; 🔸 with dialog (`0000`) not observed.
+pub fn revert_record(dialog: bool) -> Step {
+    step(REVERT_RECORD, 0, if dialog { 0 } else { NO_DIALOG })
+}
+
+/// Commit Records/Requests with « Ignorer la validation lors de la
+/// saisie » (`0100`).
+pub fn commit_records_skip_validation(dialog: bool) -> Step {
+    let c = commit_records(dialog);
+    Step {
+        flags: c.flags | SKIP_VALIDATION,
+        ..c
+    }
+}
+
+/// Set Field By Name [`target`; `value`]: `0000 0800`, `4000`. 🔸 The
+/// parts are not in the spec: chosen `0000` the target name, `0001` the
+/// value.
+pub fn set_field_by_name(target: Calc, value: Calc) -> Step {
+    Step {
+        param2: 0x0800,
+        parts: BTreeMap::from([(0, calc_part(target)), (1, calc_part(value))]),
+        ..step(SET_FIELD_BY_NAME, 0, HAS_CALC)
+    }
+}
+
+/// Insert Calculated Result [`field`; `calc`], « Sélectionner tout » on:
+/// `5001`, the reference (and 🔸 repetition) as Set Field.
+pub fn insert_calculated_result(field: FieldRef, calc: Calc) -> Step {
+    Step {
+        code: INSERT_CALC_RESULT,
+        flags: 0x5001,
+        ..set_field(field, calc)
+    }
+}
+
+/// New Window (current layout, default style): `0001 0000`, `0002`.
+pub fn new_window() -> Step {
+    step(NEW_WINDOW, 1, 2)
+}
+
+/// Close Window [Current]: `0000 8000`, `0002`.
+pub fn close_window() -> Step {
+    Step {
+        param2: 0x8000,
+        ..step(CLOSE_WINDOW, 0, 2)
+    }
+}
+
+/// Enter Find Mode, no pause.
+pub fn enter_find_mode() -> Step {
+    step(ENTER_FIND_MODE, 0, 0)
+}
+
+/// Perform Find, no stored request.
+pub fn perform_find() -> Step {
+    step(PERFORM_FIND, 0, 0)
+}
+
+/// Open Transaction; its parameter is set by [`link_branches`].
+pub fn open_transaction() -> Step {
+    step(OPEN_TRANSACTION, 0, 0)
+}
+
+/// Commit Transaction; its parameter is set by [`link_branches`].
+pub fn commit_transaction() -> Step {
+    step(COMMIT_TRANSACTION, 0, 0)
+}
+
+/// Revert Transaction, no option: `0000 0000`.
+pub fn revert_transaction() -> Step {
+    step(REVERT_TRANSACTION, 0, 0)
+}
+
+/// Set Revert Transaction on Error [`on`]: `0000 0003` / `0000 0001`.
+pub fn set_revert_on_error(on: bool) -> Step {
+    on_off(SET_REVERT_ON_ERROR, on)
+}
+
+/// Fills the jump targets (positions from 0) of the block steps (SCR-10
+/// §2.2, REC-07 v1.2 §2.6); a nested block is skipped whole:
+/// - If / Else If: the next Else If, Else or End If of the same block;
+///   Else: its End If; End If: 0;
+/// - Loop: its End Loop; Exit Loop If: the End Loop of the innermost
+///   loop; End Loop: its Loop;
+/// - Open and Commit Transaction: the position of the Commit.
+///
+/// Unclosed blocks keep what they have.
 pub fn link_branches(steps: &mut [Step]) {
-    let mut open: Vec<usize> = vec![];
+    enum Open {
+        If(usize),
+        Loop(usize, Vec<usize>),
+        Tx(usize),
+    }
+    let pos = |i: usize| u16::try_from(i).unwrap_or(u16::MAX);
+    let mut stack: Vec<Open> = vec![];
     for i in 0..steps.len() {
-        match steps[i].code {
-            IF => open.push(i),
-            ELSE | END_IF => {
-                if let Some(j) = open.pop() {
-                    steps[j].param = u16::try_from(i).unwrap_or(u16::MAX);
+        match (steps[i].code, stack.last_mut()) {
+            (IF, _) => stack.push(Open::If(i)),
+            (ELSE_IF | ELSE, Some(Open::If(last))) => {
+                steps[*last].param = pos(i);
+                *last = i;
+            }
+            (END_IF, Some(Open::If(last))) => {
+                steps[*last].param = pos(i);
+                steps[i].param = 0;
+                stack.pop();
+            }
+            (LOOP, _) => stack.push(Open::Loop(i, vec![])),
+            (EXIT_LOOP_IF, _) => {
+                if let Some(Open::Loop(_, exits)) =
+                    stack.iter_mut().rev().find(|o| matches!(o, Open::Loop(..)))
+                {
+                    exits.push(i);
                 }
-                if steps[i].code == ELSE {
-                    open.push(i);
+            }
+            (END_LOOP, Some(Open::Loop(start, exits))) => {
+                let start = *start;
+                for &j in exits.iter().chain([&start]) {
+                    steps[j].param = pos(i);
                 }
+                steps[i].param = pos(start);
+                stack.pop();
+            }
+            (OPEN_TRANSACTION, _) => stack.push(Open::Tx(i)),
+            (COMMIT_TRANSACTION, Some(Open::Tx(start))) => {
+                steps[*start].param = pos(i);
+                steps[i].param = pos(i);
+                stack.pop();
             }
             _ => {}
         }

@@ -1,10 +1,12 @@
-//! SCR-02 v1.0 (part 1), SCR-03 v1.0, SCR-05 v1.0 and REC-07 v1.1: a
-//! script interpreter over the steps of SCR-01 v1.1.
+//! SCR-02 v1.0 (part 1), SCR-03 v1.1, SCR-05 v1.0, SCR-10 v1.0, SCR-14
+//! v1.0 and REC-07 v1.2: a script interpreter over the steps of SCR-01
+//! v1.1.
 //!
 //! - [`Runtime`]: one file session. It owns the file, the global `$$`
-//!   variables, `Get ( LastError )`, the error-capture flag, the windows
-//!   with their records and record locks, the alert log and the call
-//!   stack. [`Runtime::run`] performs a script.
+//!   variables, `Get ( LastError )`, the error-capture flag, the
+//!   transaction, the windows with their records and record locks, the
+//!   alert and dialog logs and the call stack. [`Runtime::run`] performs a
+//!   script.
 //! - [`Calc`]: the caller's evaluator. The runtime never evaluates a
 //!   formula; it hands [`crate::scripts::Calc`] parts to [`Calc::eval`]
 //!   with itself, so the evaluator reads `Get ( ScriptParameter )`
@@ -12,48 +14,67 @@
 //!   `Get ( ScriptName )`, `Get ( LastError )`,
 //!   `Get ( TransactionOpenState )` and the `$` / `$$` variables
 //!   ([`Runtime::variable`]). [`Calc::step`] runs the steps the runtime
-//!   does not know (record and window steps, finds) through the public
+//!   does not know (Enter Find Mode, Perform Find, …) through the public
 //!   [`Runtime`] operations.
 //!
 //! Call stack (SCR-02): an explicit frame stack, no recursion, so 100 000
 //! nested *Exécuter script* need no native stack. Each frame has its
-//! parameter, its own `$` locals, the last sub-script result and its
-//! transaction state ([`Transaction`], revert on error on at every script
-//! start, REC-07 §4). `$$` live in the session. *Fin de script* pops one
-//! frame and hands its result to the caller; *Interrompre script* clears
-//! the stack.
+//! parameter, its own `$` locals and the last sub-script result. `$$` live
+//! in the session. *Fin de script* pops one frame and hands its result to
+//! the caller; *Interrompre script* clears the stack.
+//!
+//! Control (SCR-10): the block steps jump by their stored parameters
+//! ([`crate::scripts::link_branches`]): a false If / Else If goes to the
+//! next Else If (tested in turn), Else or End If; an Else If or Else
+//! reached after a branch ran goes past the End If; a true Exit Loop If
+//! goes past its End Loop; End Loop goes back after its Loop.
+//!
+//! Transactions (REC-07 v1.2): one per session, so a sub-script sees the
+//! caller's block (§2.7). An error that reverts it in a sub-script drops
+//! the frames above the one that opened the block, which goes on after
+//! its *Valider la transaction*. A block whose script ends (*Fin de
+//! script*, *Interrompre script*, or the last step) while open is
+//! reverted. Revert on error is on at the start of every script, and the
+//! caller's setting comes back when a sub-script returns.
 //!
 //! Errors (SCR-03): every step sets `Get ( LastError )`, 0 on success,
-//! except If / Else / End If. *Exécuter script* sets 0 and the sub-script's
+//! except the control steps. *Exécuter script* sets 0 and the sub-script's
 //! steps then set it, so the caller reads the sub-script's last error. One
-//! error-capture flag for the whole stack. With capture off, an error
-//! other than 101 is logged as an [`Alert`] (answered *Continuer*).
+//! error-capture flag for the whole stack, off at every launch (v1.1). With
+//! capture off, an error other than 101 is logged as an [`Alert`]
+//! (answered *Continuer*).
 //!
 //! Choices, each 🔸 or silent in the specs:
-//! - the transaction steps have no stored code in SCR-01 v1.1:
-//!   [`OPEN_TRANSACTION`] … [`SET_REVERT_ON_ERROR`] are provisional;
-//! - If / Else / End If leave `Get ( LastError )` unchanged (only If was
-//!   observed); a disabled step is skipped and leaves it too; a step the
-//!   runtime and [`Calc::step`] do not know also leaves it;
-//! - an If whose condition fails to evaluate is false;
+//! - If / Else If / Else / End If / Loop / Exit Loop If / End Loop leave
+//!   `Get ( LastError )` unchanged (only If was observed); a disabled step
+//!   is skipped and leaves it too; a step the runtime and [`Calc::step`]
+//!   do not know also leaves it;
+//! - an If / Else If / Exit Loop If whose condition fails to evaluate is
+//!   false;
+//! - Pause/Resume Script and Install OnTimer Script do nothing (error 0);
+//!   Allow User Abort only sets [`Runtime::user_abort`] (on at launch);
 //! - a script that ends without *Fin de script* gives an empty result;
 //! - a calculation error in a step is that step's error (the step does
 //!   nothing else); *Fin de script* then returns an empty result;
-//! - a run starts with error capture off and `Get ( LastError )` 0;
-//! - the transaction is per frame: a sub-script called inside a block has
-//!   its own (closed) state, and its errors do not revert the caller's
-//!   block; a block left open by *Fin de script* or *Interrompre script*
-//!   keeps its changes (they are already written);
+//! - *Ouvrir une transaction* while a block is open (only possible across
+//!   scripts) keeps the first block;
 //! - an alert is logged for every error but 101 when capture is off; only
 //!   400 and 401 have a known text;
-//! - *Définir rubrique*: the field must belong to the current window's
-//!   table (no related records), else [`FIELD_MISSING`]; calculation and
-//!   summary fields give 201; a range validation is checked when it is
-//!   « always » without override, numerically (`,` or `.`), an empty
-//!   value passing; uniqueness likewise at *Valider enreg./requêtes*, by
-//!   exact text against the table's other records;
-//! - moving to another record (*Afficher enreg/requête/page*, *Nouvel
-//!   enreg./requête*) commits the open one first; its error is the step's;
+//! - *Définir rubrique* / *Insérer résultat du calcul*: the field must
+//!   belong to the current window's table (no related records), else
+//!   [`FIELD_MISSING`]; calculation and summary fields give 201; a range
+//!   validation is checked when it is « always » without override,
+//!   numerically (`,` or `.`), an empty value passing; uniqueness likewise
+//!   at *Valider enreg./requêtes*, by exact text against the table's other
+//!   records, whatever its « skip validation » option;
+//! - *Définir rubrique par nom*: `occurrence::field` (or a bare field of
+//!   the current table), names compared without case;
+//! - moving to another record (*Afficher enreg/requête/page*, *Nouvel*
+//!   / *Dupliquer enreg./requête*) commits the open one first; its error
+//!   is the step's;
+//! - *Supprimer enreg./requête* goes to the record at the same position,
+//!   or the new last one; its dialog, when asked, is logged in
+//!   [`Runtime::dialogs`] and answered *Supprimer*;
 //! - the windows are a stack: a new window is in front, closing the front
 //!   one drops its uncommitted values and its locks.
 
@@ -71,9 +92,15 @@ use crate::records::{
     set_next_serial_value,
 };
 use crate::scripts::{
-    self, COMMIT_RECORDS, ELSE, END_IF, EXIT_SCRIPT, GO_TO_LAYOUT, GO_TO_RECORD, HALT_SCRIPT, IF,
-    ObjRef, PERFORM_SCRIPT, SET_ERROR_CAPTURE, SET_FIELD, SET_NEXT_SERIAL, SET_VARIABLE,
-    ScriptError, Step,
+    self, ALLOW_USER_ABORT, CLOSE_WINDOW, COMMIT_RECORDS, COMMIT_TRANSACTION, DELETE_RECORD,
+    DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, EXIT_LOOP_IF, EXIT_SCRIPT, GO_TO_LAYOUT,
+    GO_TO_RECORD, HALT_SCRIPT, IF, INSERT_CALC_RESULT, INSTALL_ONTIMER, LOOP, NEW_RECORD,
+    NEW_WINDOW, NO_DIALOG, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_SCRIPT,
+    REVERT_RECORD, REVERT_TRANSACTION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
+    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_VARIABLE, ScriptError, Step, is_on,
+};
+pub use crate::scripts::{
+    commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
 };
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
@@ -94,37 +121,10 @@ pub const NOT_UNIQUE: u16 = 504;
 /// table (CAL's « field missing » code).
 pub const FIELD_MISSING: u16 = 102;
 
-/// 🔸 Provisional step codes (not in SCR-01 v1.1).
-pub const OPEN_TRANSACTION: u16 = 0x7F01;
-pub const COMMIT_TRANSACTION: u16 = 0x7F02;
-pub const REVERT_TRANSACTION: u16 = 0x7F03;
-pub const SET_REVERT_ON_ERROR: u16 = 0x7F04;
-
-fn plain(code: u16, param2: u16) -> Step {
-    Step {
-        code,
-        enabled: true,
-        param2,
-        ..Step::default()
-    }
-}
-
-/// *Ouvrir une transaction*.
-pub fn open_transaction() -> Step {
-    plain(OPEN_TRANSACTION, 0)
-}
-/// *Valider la transaction*.
-pub fn commit_transaction() -> Step {
-    plain(COMMIT_TRANSACTION, 0)
-}
-/// *Annuler la transaction*.
-pub fn revert_transaction() -> Step {
-    plain(REVERT_TRANSACTION, 0)
-}
-/// *Définir Annuler la transaction sur erreur [on]*.
-pub fn set_revert_on_error(on: bool) -> Step {
-    plain(SET_REVERT_ON_ERROR, u16::from(on))
-}
+/// The dialog of *Supprimer enreg./requête* with dialog (SCR-14 §2.2),
+/// answered *Supprimer*.
+pub const DELETE_DIALOG: &str =
+    "Souhaitez-vous supprimer définitivement la TOTALITE de cet enregistrement ?";
 
 /// The caller's evaluator (fmformula / cal01 at a higher layer).
 pub trait Calc {
@@ -182,7 +182,8 @@ struct Frame {
     param: Value,
     result: Value,
     locals: Vars,
-    tx: Transaction,
+    /// The caller's revert on error, back when this frame goes.
+    caller_revert_on_error: bool,
 }
 
 const NO_AUTO: AutoContext<'static> = AutoContext {
@@ -208,6 +209,12 @@ pub struct Runtime {
     windows: Vec<Window>,
     pub locks: Locks,
     frames: Vec<Frame>,
+    tx: Transaction,
+    /// The stack depth of the frame that opened the block.
+    tx_owner: usize,
+    user_abort: bool,
+    /// Dialogs shown so far (answered with their default), oldest first.
+    pub dialogs: Vec<String>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -247,6 +254,10 @@ impl Runtime {
             }],
             locks: Locks::default(),
             frames: vec![],
+            tx: Transaction::new(),
+            tx_owner: 0,
+            user_abort: true,
+            dialogs: vec![],
         })
     }
 
@@ -276,10 +287,14 @@ impl Runtime {
     }
     /// `Get ( TransactionOpenState )`.
     pub fn transaction_open_state(&self) -> u8 {
-        self.frames.last().map_or(0, |f| f.tx.open_state())
+        self.tx.open_state()
     }
     pub fn error_capture(&self) -> bool {
         self.capture
+    }
+    /// *Autoriser l'annulation par l'utilisateur*.
+    pub fn user_abort(&self) -> bool {
+        self.user_abort
     }
     /// The call stack depth.
     pub fn depth(&self) -> usize {
@@ -321,7 +336,9 @@ impl Runtime {
     /// Storage failures abort the run.
     pub fn run(&mut self, id: u32, param: Value, calc: &mut dyn Calc) -> Result<(), RecordError> {
         self.capture = false;
+        self.user_abort = true;
         self.last_error = 0;
+        self.tx = Transaction::new();
         if !self.push(id, param) {
             self.last_error = SCRIPT_MISSING;
             return Ok(());
@@ -329,7 +346,7 @@ impl Runtime {
         while let Some(f) = self.frames.last_mut() {
             let steps = Rc::clone(&f.steps);
             let Some(step) = steps.get(f.pc) else {
-                self.ret(Value::empty());
+                self.ret(Value::empty())?;
                 continue;
             };
             f.pc += 1;
@@ -355,16 +372,33 @@ impl Runtime {
             param,
             result: Value::empty(),
             locals: Vars::new(),
-            tx: Transaction::new(),
+            caller_revert_on_error: self.tx.revert_on_error(),
         });
+        self.tx.set_revert_on_error(true);
         true
     }
 
-    fn ret(&mut self, result: Value) {
-        self.frames.pop();
+    /// Pops frames down to `depth`; a block whose script went is reverted.
+    fn pop_to(&mut self, depth: usize) -> Result<(), RecordError> {
+        while self.frames.len() > depth {
+            if let Some(f) = self.frames.pop() {
+                self.tx.set_revert_on_error(f.caller_revert_on_error);
+            }
+        }
+        if self.tx.open_state() == 1 && self.tx_owner > depth {
+            self.release();
+            self.with_tx(|tx, f, b, l| tx.revert(f, b, l))?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    fn ret(&mut self, result: Value) -> Result<(), RecordError> {
+        self.pop_to(self.frames.len().saturating_sub(1))?;
         if let Some(caller) = self.frames.last_mut() {
             caller.result = result;
         }
+        Ok(())
     }
 
     /// After a step: `Get ( LastError )`, the alert, revert on error.
@@ -385,26 +419,26 @@ impl Runtime {
         &mut self,
         op: impl FnOnce(&mut Transaction, &mut Vec<u8>, &mut Browse, Layout) -> Result<R, RecordError>,
     ) -> Result<R, RecordError> {
-        let mut idle = Transaction::new();
-        let tx = self.frames.last_mut().map_or(&mut idle, |f| &mut f.tx);
         let n = self.windows.len() - 1;
         op(
-            tx,
+            &mut self.tx,
             &mut self.file,
             &mut self.windows[n].record,
             self.storage,
         )
     }
 
-    /// After a revert: the lock goes, records that went are left, and the
-    /// script goes on after the matching *Valider la transaction* (which
-    /// may be the failing step itself).
+    /// After a revert: the lock goes, records that went are left, the
+    /// sub-scripts above the block's script go, and that script goes on
+    /// after the matching *Valider la transaction* (which may be the
+    /// failing step itself).
     fn after(&mut self, flow: Flow) -> Result<(), RecordError> {
         if flow == Flow::Continue {
             return Ok(());
         }
         self.release();
         self.settle()?;
+        self.pop_to(self.tx_owner)?;
         if let Some(f) = self.frames.last_mut() {
             let from = f.pc.saturating_sub(1);
             f.pc = f.steps[from..]
@@ -420,32 +454,103 @@ impl Runtime {
         Some(calc.eval(f, self))
     }
 
+    /// Goes on after step `pos`.
     fn jump(&mut self, pos: u16) {
         if let Some(f) = self.frames.last_mut() {
             f.pc = usize::from(pos) + 1;
         }
     }
 
+    /// A condition in part `0000`; an error is false.
+    fn test(&mut self, step: &Step, calc: &mut dyn Calc) -> bool {
+        matches!(self.eval(step, 0, calc), Some(Ok(v)) if calc.truth(&v))
+    }
+
+    fn steps(&self) -> Rc<[Step]> {
+        self.frames
+            .last()
+            .map_or_else(|| Rc::from(vec![]), |f| Rc::clone(&f.steps))
+    }
+
+    /// A false If / Else If whose target is `pos`: the Else Ifs from `pos`
+    /// are tested in turn; the first true one runs, else the Else or End If.
+    fn branch(&mut self, mut pos: u16, calc: &mut dyn Calc) {
+        let steps = self.steps();
+        for _ in 0..steps.len() {
+            match steps.get(usize::from(pos)) {
+                Some(s) if s.code == ELSE_IF && s.enabled => {
+                    if self.test(s, calc) {
+                        break;
+                    }
+                    pos = s.param;
+                }
+                _ => break,
+            }
+        }
+        self.jump(pos);
+    }
+
+    /// A branch ran: past the End If, following the Else If / Else chain
+    /// from `pos`.
+    fn past_end_if(&mut self, mut pos: u16) {
+        let steps = self.steps();
+        for _ in 0..steps.len() {
+            match steps.get(usize::from(pos)) {
+                Some(s) if matches!(s.code, ELSE_IF | ELSE) => pos = s.param,
+                _ => break,
+            }
+        }
+        self.jump(pos);
+    }
+
     /// One step: `Some(error)`, or `None` when `Get ( LastError )` stays.
     fn exec(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<Option<u16>, RecordError> {
         let code = match step.code {
             IF => {
-                let yes = matches!(self.eval(step, 0, calc), Some(Ok(v)) if calc.truth(&v));
-                if !yes {
+                if !self.test(step, calc) {
+                    self.branch(step.param, calc);
+                }
+                return Ok(None);
+            }
+            ELSE_IF | ELSE => {
+                self.past_end_if(step.param);
+                return Ok(None);
+            }
+            EXIT_LOOP_IF => {
+                if self.test(step, calc) {
                     self.jump(step.param);
                 }
                 return Ok(None);
             }
-            ELSE => {
+            END_LOOP => {
                 self.jump(step.param);
                 return Ok(None);
             }
-            END_IF => return Ok(None),
+            END_IF | LOOP => return Ok(None),
+            PAUSE | INSTALL_ONTIMER => 0,
+            ALLOW_USER_ABORT => {
+                self.user_abort = is_on(step);
+                0
+            }
             SET_VARIABLE => self.set_var(step, calc),
             SET_FIELD => self.set_field(step, calc)?,
             SET_NEXT_SERIAL => self.set_next_serial(step, calc)?,
             GO_TO_RECORD => self.go_to_record(step, calc)?,
             COMMIT_RECORDS => self.commit_records()?,
+            NEW_RECORD => self.new_record()?,
+            DUPLICATE_RECORD => self.duplicate_record()?,
+            DELETE_RECORD => {
+                if step.flags & NO_DIALOG == 0 {
+                    self.dialogs.push(DELETE_DIALOG.into());
+                }
+                self.delete_record()?
+            }
+            OPEN_RECORD => self.open_record()?,
+            REVERT_RECORD => self.revert_record()?,
+            SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
+            INSERT_CALC_RESULT => self.set_field(step, calc)?,
+            NEW_WINDOW => self.new_window(),
+            CLOSE_WINDOW => self.close_window(),
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),
@@ -463,11 +568,11 @@ impl Runtime {
                     Some(Err(c)) => (Value::empty(), c),
                     None => (Value::empty(), 0),
                 };
-                self.ret(result);
+                self.ret(result)?;
                 code
             }
             HALT_SCRIPT => {
-                self.frames.clear();
+                self.pop_to(0)?;
                 0
             }
             GO_TO_LAYOUT => {
@@ -477,13 +582,14 @@ impl Runtime {
                 0
             }
             SET_ERROR_CAPTURE => {
-                self.capture = step.param2 != 0;
+                self.capture = is_on(step);
                 0
             }
             OPEN_TRANSACTION => {
-                if let Some(f) = self.frames.last_mut() {
-                    f.tx.open();
+                if self.tx.open_state() == 0 {
+                    self.tx_owner = self.frames.len();
                 }
+                self.tx.open();
                 0
             }
             COMMIT_TRANSACTION => match self.unique_violation()? {
@@ -500,9 +606,7 @@ impl Runtime {
                 0
             }
             SET_REVERT_ON_ERROR => {
-                if let Some(f) = self.frames.last_mut() {
-                    f.tx.set_revert_on_error(step.param2 != 0);
-                }
+                self.tx.set_revert_on_error(is_on(step));
                 0
             }
             _ => return calc.step(step, self),
@@ -554,9 +658,57 @@ impl Runtime {
         Ok(record_ids(&self.file, b.table)?.contains(&b.id))
     }
 
-    /// *Définir rubrique* (SCR-05: 201, 301, 503).
+    /// The field named `occurrence::field` (or a bare field name) in the
+    /// front window's table.
+    fn field_named(&self, name: &str) -> Result<Option<(u32, Field)>, RecordError> {
+        let table = self.window().record.table;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let field = match name.split_once("::") {
+            Some((occ, field)) => {
+                let here = read_occurrences(&self.file)?
+                    .values()
+                    .any(|o| same(&o.name, occ) && o.def.as_ref().map(|d| d.table) == Some(table));
+                if !here {
+                    return Ok(None);
+                }
+                field
+            }
+            None => name,
+        };
+        Ok(read_fields(&self.file, table)?
+            .fields
+            .into_iter()
+            .find(|(_, f)| same(&f.name, field)))
+    }
+
+    /// *Définir rubrique par nom* (SCR-14 W08): an unknown name is 102.
+    fn set_field_by_name(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let name = match self.eval(step, 0, calc) {
+            Some(Ok(v)) => calc.text(&v),
+            Some(Err(c)) => return Ok(c),
+            None => String::new(),
+        };
+        let target = self.field_named(&name)?;
+        self.set_value(target, step, 1, 1, calc)
+    }
+
+    /// *Définir rubrique* / *Insérer résultat du calcul* (SCR-05: 201,
+    /// 301, 503).
     fn set_field(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        let Some((id, field)) = self.field_of(step)? else {
+        let target = self.field_of(step)?;
+        self.set_value(target, step, 0, step.repetition.max(1), calc)
+    }
+
+    /// Sets repetition `rep` of `target` to the value of `step`'s `part`.
+    fn set_value(
+        &mut self,
+        target: Option<(u32, Field)>,
+        step: &Step,
+        part: u16,
+        rep: u16,
+        calc: &mut dyn Calc,
+    ) -> Result<u16, RecordError> {
+        let Some((id, field)) = target else {
             return Ok(FIELD_MISSING);
         };
         let Ok(fid) = u16::try_from(id) else {
@@ -565,7 +717,7 @@ impl Runtime {
         if field.definition.and_then(|d| d.kind()) != Some(FieldKind::Standard) {
             return Ok(FIELD_NOT_MODIFIABLE);
         }
-        let text = match self.eval(step, 0, calc) {
+        let text = match self.eval(step, part, calc) {
             Some(Ok(v)) => calc.text(&v),
             Some(Err(c)) => return Ok(c),
             None => String::new(),
@@ -594,7 +746,6 @@ impl Runtime {
         }
         let table = self.window().record.table;
         let info = FieldInfo::from_catalog(&self.file, table)?;
-        let rep = step.repetition.max(1);
         let n = self.windows.len() - 1;
         self.windows[n]
             .record
@@ -732,7 +883,55 @@ impl Runtime {
         if !self.has_record()? {
             return Ok(RECORD_MISSING);
         }
+        if let Err(c) = self.lock() {
+            return Ok(c);
+        }
+        self.front().record.open();
+        Ok(0)
+    }
+
+    /// *Dupliquer enreg./requête*: the open record is committed first; the
+    /// copy (serials per REC-06) is open as new in the front window.
+    pub fn duplicate_record(&mut self) -> Result<u16, RecordError> {
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        if !self.has_record()? {
+            return Ok(RECORD_MISSING);
+        }
+        let (table, src) = (self.window().record.table, self.window().record.id);
+        let how = WriteWith {
+            auto: Some(&NO_AUTO),
+            ..WriteWith::default()
+        };
+        let id = self.with_tx(|tx, f, _, l| tx.duplicate_record(f, table, src, how, l))?;
+        self.front().record = Browse::created(table, id);
         Ok(self.lock().err().unwrap_or(0))
+    }
+
+    /// *Supprimer enreg./requête*: the record goes (pending values too);
+    /// the one now at its position, or the last, is current.
+    pub fn delete_record(&mut self) -> Result<u16, RecordError> {
+        if !self.has_record()? {
+            return Ok(RECORD_MISSING);
+        }
+        if let Err(c) = self.lock() {
+            return Ok(c);
+        }
+        let (t, id) = (self.window().record.table, self.window().record.id);
+        let at = record_ids(&self.file, t)?
+            .iter()
+            .position(|&i| i == id)
+            .unwrap_or(0);
+        self.release();
+        self.front().record.revert();
+        self.with_tx(|tx, f, _, l| tx.delete_record(f, t, id, l))?;
+        let ids = record_ids(&self.file, t)?;
+        let next = ids.get(at).or(ids.last()).copied().unwrap_or(0);
+        self.front().record = Browse::go(t, next);
+        self.settle()?;
+        Ok(0)
     }
 
     /// *Rétablir enreg./requête*: the pending values go; a new record is
