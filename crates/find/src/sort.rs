@@ -1,0 +1,441 @@
+//! FND-04: sorting records.
+//!
+//! - [`sort`]: a stable sort of a found set **taken in creation order**
+//!   (§2.3) by a list of [`SortKey`]s, with value lists (§2.4), related
+//!   fields through a [`SortContext`] (§2.5), the sort language (§2.6) and
+//!   summary regroups (§2.7).
+//! - [`FoundSet`]: the window's found set and `Get ( SortState )`, kept
+//!   through edits, new records and finds (§2.8).
+//! - [`stored`]: the stored sort entry (§2.9).
+//!
+//! A repeating field sorts by repetition 1, which is what
+//! [`Table::value`] gives.
+
+use std::cmp::Ordering;
+use std::fmt;
+
+use cal02::Number;
+
+use super::{Env, FieldType, Language, RecordId, Scalar, Table, key};
+
+pub mod stored;
+
+/// The direction of a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Ascending,
+    Descending,
+    /// « Tri selon liste de valeurs »: the list's items, in order. An item
+    /// `-` is a separator, where the empty values go (🔸 §2.4).
+    ValueList(Vec<String>),
+}
+
+/// One line of *Ordre de tri*.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    /// A field of the table, or `occurrence::field` for a related field.
+    pub field: String,
+    pub order: Order,
+    /// « Ignorer la langue de la rubrique »: this language instead of the
+    /// field's index language. Text keys only; ignored otherwise.
+    pub language: Option<Language>,
+    /// « Retrier selon rubrique de type Statistique »: the summary field.
+    pub regroup: Option<String>,
+}
+
+impl SortKey {
+    pub fn new(field: &str, order: Order) -> Self {
+        SortKey {
+            field: field.to_string(),
+            order,
+            language: None,
+            regroup: None,
+        }
+    }
+}
+
+/// The *Tri* dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortSpec {
+    pub keys: Vec<SortKey>,
+    /// « Par ordre croissant, trier les enregistrements vierges en
+    /// dernier » (off by default).
+    pub blanks_last: bool,
+    /// « Conserver l'ordre de tri » (on by default).
+    pub keep_sorted: bool,
+}
+
+impl SortSpec {
+    pub fn new(keys: Vec<SortKey>) -> Self {
+        SortSpec {
+            keys,
+            blanks_last: false,
+            keep_sorted: true,
+        }
+    }
+}
+
+/// What a sort needs beyond the table: related fields and summaries.
+pub trait SortContext {
+    /// The type and index language of `occurrence::field`.
+    fn related_field(&self, _occurrence: &str, _field: &str) -> Option<(FieldType, Language)> {
+        None
+    }
+    /// `occurrence::field` for `record`: the field of the **first related
+    /// record**, in the relationship's order (SCH-04 §2.4). `None` without
+    /// related records, which sorts as empty (🔸 §2.5).
+    fn related_value(&self, _record: RecordId, _occurrence: &str, _field: &str) -> Option<String> {
+        None
+    }
+    /// The summary field `field` over `records`; `None` is empty.
+    fn summary(&self, _field: &str, _records: &[RecordId]) -> Option<Number> {
+        None
+    }
+}
+
+/// No related fields, no summaries.
+impl SortContext for () {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortError {
+    /// No such field (or related field).
+    UnknownField(String),
+}
+
+impl fmt::Display for SortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SortError::UnknownField(n) => write!(f, "no field {n}"),
+        }
+    }
+}
+
+impl std::error::Error for SortError {}
+
+/// A value as a key sees it.
+#[derive(Debug, Clone)]
+enum Val {
+    Empty,
+    /// The value, and the accent tie-break of text.
+    Value(Scalar, Vec<u8>),
+    /// Not a value of the field type (`abc` in a number field): after
+    /// every value. 🔸 Invalid values compare by their text key.
+    Invalid(Vec<u8>),
+}
+
+impl Val {
+    /// Empty first, values, then invalid values.
+    fn cmp(&self, o: &Val) -> Ordering {
+        match (self, o) {
+            (Val::Empty, Val::Empty) => Ordering::Equal,
+            (Val::Empty, _) => Ordering::Less,
+            (_, Val::Empty) => Ordering::Greater,
+            (Val::Value(a, x), Val::Value(b, y)) => a.cmp(b).then_with(|| x.cmp(y)),
+            (Val::Value(..), Val::Invalid(_)) => Ordering::Less,
+            (Val::Invalid(_), Val::Value(..)) => Ordering::Greater,
+            (Val::Invalid(a), Val::Invalid(b)) => a.cmp(b),
+        }
+    }
+
+    /// A value-list match: the same value, accents ignored (§2.4: Français
+    /// `Marie` matches `marié`).
+    fn matches(&self, o: &Val) -> bool {
+        match (self, o) {
+            (Val::Empty, Val::Empty) => true,
+            (Val::Value(a, _), Val::Value(b, _)) => a.cmp(b).is_eq(),
+            (Val::Invalid(a), Val::Invalid(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A text's sort key (REC-03c) and accent tie-break, leading spaces passed
+/// over, and `@` and `#` in the weighted languages (§2.2: `@home` sorts as
+/// `home`; 🔸 taken anywhere in the text, not only leading). A character
+/// the tables do not cover falls back to *Unicode*.
+fn text_val(lang: Language, raw: &str) -> Val {
+    let s = raw.trim_start();
+    let owned: String;
+    let s = if lang.weighted() {
+        owned = s.chars().filter(|c| !matches!(c, '@' | '#')).collect();
+        owned.as_str()
+    } else {
+        s
+    };
+    let k = fmcollate::sort_key(lang, s)
+        .or_else(|_| fmcollate::sort_key(Language::Unicode, s))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let k = k.get(1..).unwrap_or_default().to_vec();
+    Val::Value(Scalar::Key(k), fmcollate::sort_accents(lang, s))
+}
+
+fn value_of(env: &Env, ty: FieldType, lang: Language, raw: &str) -> Val {
+    if raw.is_empty() {
+        return Val::Empty;
+    }
+    match ty {
+        FieldType::Text => text_val(lang, raw),
+        _ => match env.scalar(ty, raw) {
+            Some(v) => Val::Value(v, Vec::new()),
+            None => Val::Invalid(key(lang, raw)),
+        },
+    }
+}
+
+/// One key, ready: each record's (value-list rank, value).
+struct Column {
+    vals: Vec<(usize, Val)>,
+    descending: bool,
+    value_list: bool,
+}
+
+impl Column {
+    fn cmp(&self, a: usize, b: usize, blanks_last: bool) -> Ordering {
+        let ((ra, va), (rb, vb)) = (&self.vals[a], &self.vals[b]);
+        let rank = ra.cmp(rb);
+        if rank.is_ne() || (self.value_list && *ra < usize::MAX) {
+            // Records matching the same item tie (§2.4 step 3).
+            return rank;
+        }
+        let empty_last = blanks_last || self.descending;
+        match (va, vb) {
+            (Val::Empty, Val::Empty) => Ordering::Equal,
+            (Val::Empty, _) if empty_last => Ordering::Greater,
+            (_, Val::Empty) if empty_last => Ordering::Less,
+            _ if self.descending => va.cmp(vb).reverse(),
+            _ => va.cmp(vb),
+        }
+    }
+}
+
+/// Sorts `records` by `spec` (§2.2–§2.7): a stable sort of the records in
+/// **creation order** (their order in [`Table::records`]), whatever their
+/// current order.
+pub fn sort<T: Table + ?Sized>(
+    table: &T,
+    ctx: &dyn SortContext,
+    records: &[RecordId],
+    spec: &SortSpec,
+) -> Result<Vec<RecordId>, SortError> {
+    let wanted: std::collections::HashSet<_> = records.iter().collect();
+    let recs: Vec<RecordId> = table
+        .records()
+        .into_iter()
+        .filter(|id| wanted.contains(id))
+        .collect();
+    // ponytail: no `today`; stored values carry four-digit years.
+    let env = Env::new(table, 0);
+    let mut cols = Vec::new();
+    for k in &spec.keys {
+        let related = k.field.split_once("::");
+        let (ty, index_lang) = match related {
+            Some((o, f)) => ctx.related_field(o, f),
+            None => table.field(&k.field),
+        }
+        .ok_or_else(|| SortError::UnknownField(k.field.clone()))?;
+        let lang = match ty {
+            FieldType::Text => k.language.unwrap_or(index_lang),
+            _ => index_lang,
+        };
+        let items: Option<Vec<Val>> = match &k.order {
+            Order::ValueList(items) => Some(
+                items
+                    .iter()
+                    .map(|i| match i.as_str() {
+                        "-" => Val::Empty,
+                        i => value_of(&env, ty, lang, i),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let vals = recs
+            .iter()
+            .map(|&id| {
+                let raw = match related {
+                    Some((o, f)) => ctx.related_value(id, o, f).unwrap_or_default(),
+                    None => table.value(id, &k.field),
+                };
+                let v = value_of(&env, ty, lang, &raw);
+                let rank = items
+                    .as_ref()
+                    .and_then(|items| items.iter().position(|i| i.matches(&v)))
+                    .unwrap_or(usize::MAX);
+                (rank, v)
+            })
+            .collect();
+        cols.push(Column {
+            vals,
+            descending: k.order == Order::Descending,
+            value_list: items.is_some(),
+        });
+    }
+    let blanks = spec.blanks_last;
+    let eq = |c: &Column, a: usize, b: usize| c.cmp(a, b, blanks).is_eq();
+    let mut order: Vec<usize> = (0..recs.len()).collect();
+    order.sort_by(|&a, &b| {
+        cols.iter()
+            .map(|c| c.cmp(a, b, blanks))
+            .find(|o| o.is_ne())
+            .unwrap_or(Ordering::Equal)
+    });
+    // §2.7: level by level, inside the groups of the keys before, the
+    // groups of equal key are ordered by their summary (stable).
+    for (level, k) in spec.keys.iter().enumerate() {
+        let Some(sf) = &k.regroup else { continue };
+        let col = &cols[level];
+        let mut out = Vec::with_capacity(order.len());
+        for block in order.chunk_by(|&a, &b| cols[..level].iter().all(|c| eq(c, a, b))) {
+            let mut groups: Vec<(Option<Number>, &[usize])> = block
+                .chunk_by(|&a, &b| eq(col, a, b))
+                .map(|g| {
+                    let ids: Vec<RecordId> = g.iter().map(|&i| recs[i]).collect();
+                    (ctx.summary(sf, &ids), g)
+                })
+                .collect();
+            groups.sort_by(|(x, _), (y, _)| {
+                let o = match (x, y) {
+                    (Some(x), Some(y)) => x.compare(y),
+                    (x, y) => x.is_some().cmp(&y.is_some()),
+                };
+                if col.descending { o.reverse() } else { o }
+            });
+            out.extend(groups.into_iter().flat_map(|(_, g)| g));
+        }
+        order = out;
+    }
+    Ok(order.into_iter().map(|i| recs[i]).collect())
+}
+
+/// `Get ( SortState )`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortState {
+    Unsorted = 0,
+    Sorted = 1,
+    PartlySorted = 2,
+}
+
+/// A window's found set: its order, current record and sort state
+/// (§2.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundSet {
+    pub records: Vec<RecordId>,
+    /// The current record's index in `records`.
+    pub current: usize,
+    pub state: SortState,
+    /// The last sort; the dialog opens with it.
+    pub spec: Option<SortSpec>,
+}
+
+impl FoundSet {
+    /// An unsorted found set, on its first record.
+    pub fn new(records: Vec<RecordId>) -> Self {
+        FoundSet {
+            records,
+            current: 0,
+            state: SortState::Unsorted,
+            spec: None,
+        }
+    }
+
+    pub fn current_record(&self) -> Option<RecordId> {
+        self.records.get(self.current).copied()
+    }
+
+    /// Goes to record number `n` (1-based).
+    pub fn goto(&mut self, n: usize) {
+        self.current = n.clamp(1, self.records.len().max(1)) - 1;
+    }
+
+    /// *Trier*: the current record stays the same record.
+    pub fn sort<T: Table + ?Sized>(
+        &mut self,
+        table: &T,
+        ctx: &dyn SortContext,
+        spec: SortSpec,
+    ) -> Result<(), SortError> {
+        let cur = self.current_record();
+        self.records = sort(table, ctx, &self.records, &spec)?;
+        self.follow(cur);
+        self.state = SortState::Sorted;
+        self.spec = Some(spec);
+        Ok(())
+    }
+
+    /// *Annuler tri*: creation order.
+    pub fn unsort<T: Table + ?Sized>(&mut self, table: &T) {
+        let cur = self.current_record();
+        let all = table.records();
+        let pos = |id: &RecordId| all.iter().position(|a| a == id);
+        self.records.sort_by_key(pos);
+        self.follow(cur);
+        self.state = SortState::Unsorted;
+    }
+
+    /// A find or *Afficher tous les enregistrements*: a new, unsorted
+    /// found set (the sort stays for the dialog).
+    pub fn replace(&mut self, records: Vec<RecordId>) {
+        self.records = records;
+        self.current = 0;
+        self.state = SortState::Unsorted;
+    }
+
+    /// The current record was changed and committed: re-placed when the
+    /// sort is kept, else left in place (state 2).
+    pub fn changed<T: Table + ?Sized>(
+        &mut self,
+        table: &T,
+        ctx: &dyn SortContext,
+    ) -> Result<(), SortError> {
+        match (&self.spec, self.state) {
+            (_, SortState::Unsorted) | (None, _) => Ok(()),
+            (Some(s), _) if !s.keep_sorted => {
+                self.state = SortState::PartlySorted;
+                Ok(())
+            }
+            (Some(s), _) => {
+                let s = s.clone();
+                self.sort(table, ctx, s)
+            }
+        }
+    }
+
+    /// A new record `id` was committed; it becomes the current record.
+    /// Unsorted: last. Sort kept: at its place. Otherwise right after the
+    /// current record (state 2).
+    pub fn created<T: Table + ?Sized>(
+        &mut self,
+        table: &T,
+        ctx: &dyn SortContext,
+        id: RecordId,
+    ) -> Result<(), SortError> {
+        match (&self.spec, self.state) {
+            (_, SortState::Unsorted) | (None, _) => {
+                self.records.push(id);
+                self.current = self.records.len() - 1;
+                Ok(())
+            }
+            (Some(s), _) if !s.keep_sorted => {
+                let at = (self.current + 1).min(self.records.len());
+                self.records.insert(at, id);
+                self.current = at;
+                self.state = SortState::PartlySorted;
+                Ok(())
+            }
+            (Some(s), _) => {
+                let s = s.clone();
+                self.records.push(id);
+                self.current = self.records.len() - 1;
+                self.sort(table, ctx, s)
+            }
+        }
+    }
+
+    fn follow(&mut self, cur: Option<RecordId>) {
+        self.current = cur
+            .and_then(|c| self.records.iter().position(|&r| r == c))
+            .unwrap_or(0);
+    }
+}

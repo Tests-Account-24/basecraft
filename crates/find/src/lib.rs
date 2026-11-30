@@ -1,4 +1,5 @@
-//! FND-01 v1.1: find requests over an abstract record source.
+//! FND-01 v1.1: find requests over an abstract record source, and FND-04
+//! record sorts ([`sort`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
@@ -13,6 +14,8 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+pub mod sort;
 
 use cal02::Number;
 use cal15::{Ctx, cal, text as dt};
@@ -37,7 +40,8 @@ pub trait Table {
     fn records(&self) -> Vec<RecordId>;
     /// The type and index language of a field, `None` if there is none.
     fn field(&self, name: &str) -> Option<(FieldType, Language)>;
-    /// The stored text of a field ("" when empty).
+    /// The stored text of a field ("" when empty); repetition 1 of a
+    /// repeating field.
     fn value(&self, record: RecordId, field: &str) -> String;
     /// The file locale (LOC-01).
     fn locale(&self) -> &'static LocaleElements;
@@ -61,6 +65,13 @@ impl MemTable {
 
     pub fn add_field(&mut self, name: &str, ty: FieldType, lang: Language) {
         self.fields.insert(name.to_string(), (ty, lang));
+    }
+
+    /// Sets a field of a record (a record that does not exist is ignored).
+    pub fn set(&mut self, id: RecordId, field: &str, value: &str) {
+        if let Some((_, v)) = self.rows.iter_mut().find(|(r, _)| *r == id) {
+            v.insert(field.to_string(), value.to_string());
+        }
     }
 
     /// Appends a record; fields left out are empty.
