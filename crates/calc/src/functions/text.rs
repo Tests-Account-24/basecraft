@@ -3,9 +3,10 @@
 
 use super::{int, txt};
 use crate::ast::Expr;
+use crate::collate::{Key, Language, file_language};
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, compare};
-use crate::value::Value;
+use crate::value::{Value, current_locale};
 
 fn chars(a: &[Value], i: usize) -> Vec<char> {
     txt(a, i).chars().collect()
@@ -382,38 +383,20 @@ fn typed(s: &str, datatype: i64) -> Value {
     typed_key(s, datatype).unwrap_or_else(|| Value::text(s))
 }
 
-/// Base letter of common accented Latin letters, for collation.
-fn base_letter(c: char) -> char {
-    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ";
-    const TO: &str = "aaaaaaceeeeiiiinoooooouuuuyy";
-    let l = fold(c);
-    FROM.chars()
-        .position(|x| x == l)
-        .and_then(|i| TO.chars().nth(i))
-        .unwrap_or(l)
+/// The language of `SortValues`' and `UniqueValues`' `locale` parameter
+/// (REC-03c §2.7): a public name, case-insensitively; empty or absent,
+/// the file's default. `None` for any other name (the result is `?`).
+fn locale_language(a: &[Value]) -> Option<Language> {
+    match a.get(2).map(Value::to_text).unwrap_or_default() {
+        n if n.is_empty() => Some(file_language(current_locale())),
+        n => Language::from_name(&n),
+    }
 }
 
-/// Case- and accent-insensitive key ("Straße" = "STRASSE").
-pub(crate) fn base_key(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| match base_letter(c) {
-            'ß' => vec!['s', 's'],
-            b => vec![b],
-        })
-        .collect()
-}
-
-/// Text order: case- and accent-insensitive first, then accents
-/// (e < é < f).
-pub(crate) fn collate(x: &str, y: &str) -> std::cmp::Ordering {
-    base_key(x)
-        .cmp(&base_key(y))
-        .then_with(|| x.to_lowercase().cmp(&y.to_lowercase()))
-}
-
-fn compare_keys(x: &Value, y: &Value) -> std::cmp::Ordering {
+/// Text by its `SortValues` key (CAL-10b §2.3), other types as values.
+fn compare_keys(lang: Language, x: &Value, y: &Value) -> std::cmp::Ordering {
     match (x, y) {
-        (Value::Text(a), Value::Text(b)) => collate(a, b),
+        (Value::Text(a), Value::Text(b)) => Key::new(lang, a).cmp(&Key::new(lang, b)),
         _ => compare(x, y),
     }
 }
@@ -432,12 +415,13 @@ fn datatype(a: &[Value]) -> Result<i64, EvalError> {
 /// SortValues: a negative type sorts descending. Values that are not of a
 /// number/date/time type keep their order, after the others ascending and
 /// before them descending.
-// ponytail: the locale parameter is ignored; text uses a simple Latin
-// collation (case- and accent-insensitive first).
 pub fn sort_values(_: &mut Evaluator, a: &[Value]) -> R {
     use std::cmp::Ordering::Equal;
     let s = txt(a, 0);
     let dt = datatype(a)?;
+    let Some(lang) = locale_language(a) else {
+        return Ok(Value::text("?"));
+    };
     let mut v: Vec<(&str, Option<Value>)> = split_values(&s)
         .into_iter()
         .map(|x| (x, typed_key(x, dt)))
@@ -455,25 +439,28 @@ pub fn sort_values(_: &mut Evaluator, a: &[Value]) -> R {
     };
     v.sort_by(|a, b| {
         class(a).cmp(&class(b)).then_with(|| match (&a.1, &b.1) {
-            (Some(x), Some(y)) if desc => compare_keys(y, x),
-            (Some(x), Some(y)) => compare_keys(x, y),
+            (Some(x), Some(y)) if desc => compare_keys(lang, y, x),
+            (Some(x), Some(y)) => compare_keys(lang, x, y),
             _ => Equal,
         })
     });
     join_values(v.into_iter().map(|(x, _)| x))
 }
 
-/// Text values are equal when they differ only in case or accents
-/// ("é", "e" and "E" are one value).
+/// Text values are equal when they differ only in case or accents under
+/// the locale's collation ("é", "e" and "E" are one value; CAL-10b §2.4).
 pub fn unique_values(_: &mut Evaluator, a: &[Value]) -> R {
     let s = txt(a, 0);
     let dt = datatype(a)?;
+    let Some(lang) = locale_language(a) else {
+        return Ok(Value::text("?"));
+    };
     let mut seen: Vec<Value> = vec![];
     let mut out = vec![];
     for v in split_values(&s) {
         let k = typed(v, dt);
         let dup = seen.iter().any(|x| match (x, &k) {
-            (Value::Text(p), Value::Text(q)) => base_key(p) == base_key(q),
+            (Value::Text(p), Value::Text(q)) => Key::new(lang, p).same(&Key::new(lang, q)),
             _ => compare(x, &k).is_eq(),
         });
         if !dup {

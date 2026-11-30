@@ -647,15 +647,40 @@ fn temporal(v: &Value) -> bool {
     )
 }
 
+/// Base letter of common accented Latin letters, lower case.
+fn base_letter(c: char) -> char {
+    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ";
+    const TO: &str = "aaaaaaceeeeiiiinoooooouuuuyy";
+    let l = c.to_lowercase().next().unwrap_or(c);
+    FROM.chars()
+        .position(|x| x == l)
+        .and_then(|i| TO.chars().nth(i))
+        .unwrap_or(l)
+}
+
+/// Case- and accent-insensitive key ("Straße" = "STRASSE").
+fn base_key(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| match base_letter(c) {
+            'ß' => vec!['s', 's'],
+            b => vec![b],
+        })
+        .collect()
+}
+
 /// When either side is text, values compare as text, ignoring case and
 /// accents (`10 < "9"`, "é" is not after "e"); otherwise as numbers
 /// (CAL-02 §2.9), and a date against a time or timestamp as CAL-15 orders
 /// them.
+// Not the index collation of REC-03c that CAL-02 §2.9 names: FileMaker
+// gives `"æ" = "ae"` false (oracle), where every weighted index language
+// expands `æ` to `ae`. Kept until the analyst settles which key the
+// operators use.
 pub fn compare(l: &Value, r: &Value) -> Ordering {
     let (l, r) = (l.plain_ref(), r.plain_ref());
     let text = |v: &Value| matches!(v, Value::Text(_) | Value::Json { .. });
     if text(l) || text(r) {
-        return functions::base_key(&l.to_text()).cmp(&functions::base_key(&r.to_text()));
+        return base_key(&l.to_text()).cmp(&base_key(&r.to_text()));
     }
     if temporal(l) || temporal(r) {
         return cal15::ordering(&to_cal(l), &to_cal(r), fmlocale::en_us());

@@ -23,7 +23,7 @@ use fmp12::schema_edit::{CustomFunctionSpec, EditError, Editor, FieldSpec, Relat
 
 pub use find::Scope as FindScope;
 pub use find::{
-    Request, find, find_from, find_in, omit, related_key, show_all, show_omitted, sort, sort_by,
+    Request, find, find_from, find_in, omit, related_key, show_all, show_omitted, sort, sort_from,
 };
 pub use fmfind;
 pub use fmp12::containers::Stored;
@@ -1016,6 +1016,33 @@ impl Database {
         v
     }
 
+    /// Insert › From Index: the distinct non-empty values of `field` of
+    /// `table`, in the order of the field's index (a text field's
+    /// collation key in its index language, REC-03c; other types by
+    /// value), values with equal keys in text order.
+    pub fn index_values(&self, table: u32, field: u32) -> Vec<String> {
+        let n = self.table(table).map_or(0, |t| t.records.len());
+        let lang = find::text_language(self, table, field);
+        let mut v: Vec<(Value, String)> = (0..n)
+            .map(|r| self.value(table, r, field))
+            .map(|v| {
+                let t = v.to_text();
+                (v, t)
+            })
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
+        v.sort_by(|(a, x), (b, y)| {
+            match lang {
+                Some(l) => calc::collate::primary(l, x).cmp(&calc::collate::primary(l, y)),
+                None => calc::eval::compare(a, b),
+            }
+            .then_with(|| x.cmp(y))
+        });
+        let mut out: Vec<String> = v.into_iter().map(|(_, t)| t).collect();
+        out.dedup();
+        out
+    }
+
     /// Values of value list `id`: custom values, or the distinct values of
     /// its field (the values stored, sorted by the first or the second
     /// field).
@@ -1055,25 +1082,35 @@ impl Database {
                 };
                 // ponytail: the second field is read from the same record
                 // (FileMaker allows it on a related occurrence).
-                let by = second.filter(|_| *sort_by_second).map(|(_, f)| f);
-                let mut v: Vec<(String, String)> = records
+                let by = second
+                    .filter(|_| *sort_by_second)
+                    .map_or(*field, |(_, f)| f);
+                // SCH-06 §4: grouped and ordered by the sort field's index
+                // key (a text field's collation key in its index
+                // language, case and accents ignored), the first created
+                // record of each group kept.
+                let lang = find::text_language(self, t.id, by);
+                let key = |r: usize| {
+                    let v = self.value(t.id, r, by);
+                    match lang {
+                        Some(l) => Ok(calc::collate::primary(l, &v.to_text())),
+                        None => Err(v),
+                    }
+                };
+                let order = |a: &Result<Vec<u8>, Value>, b: &Result<Vec<u8>, Value>| match (a, b) {
+                    (Ok(x), Ok(y)) => x.cmp(y),
+                    (Err(x), Err(y)) => calc::eval::compare(x, y),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Less,
+                };
+                let mut v: Vec<(Result<Vec<u8>, Value>, String)> = records
                     .iter()
-                    .map(|&r| {
-                        let first = self.value(t.id, r, *field).to_text();
-                        let key =
-                            by.map_or_else(|| first.clone(), |f| self.value(t.id, r, f).to_text());
-                        (key.to_lowercase(), first)
-                    })
+                    .map(|&r| (key(r), self.value(t.id, r, *field).to_text()))
                     .filter(|(_, s)| !s.is_empty())
                     .collect();
-                v.sort();
-                let mut out: Vec<String> = Vec::new();
-                for (_, s) in v {
-                    if !out.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
-                        out.push(s);
-                    }
-                }
-                out
+                v.sort_by(|a, b| order(&a.0, &b.0));
+                v.dedup_by(|b, a| order(&a.0, &b.0).is_eq());
+                v.into_iter().map(|(_, s)| s).collect()
             }
             Source::Unknown(_) => Vec::new(),
         }

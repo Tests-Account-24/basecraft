@@ -248,13 +248,7 @@ impl App {
         let (Some((t, _, key)), Some(d)) = (f.record, self.doc.as_ref()) else {
             return;
         };
-        let Some(tbl) = d.db.table(t) else { return };
-        let mut values: Vec<String> = (0..tbl.records.len())
-            .map(|r| value_of(&d.db, t, r, key))
-            .filter(|v| !v.is_empty())
-            .collect();
-        values.sort_by_key(|v| v.to_lowercase());
-        values.dedup();
+        let values = d.db.index_values(t, engine::split_rep_key(key).0);
         self.edits.index = Some((f, values, None));
     }
 

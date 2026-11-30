@@ -233,18 +233,50 @@ fn plain(
     }
 }
 
+/// A field value as the groups of a sorted found set compare it.
+enum GroupKey {
+    /// A text field: its sort key (FND-04 §2.7: case ignored, accents
+    /// count).
+    Text(calc::collate::Key),
+    /// Other types: by value.
+    Other(Value),
+}
+
+impl GroupKey {
+    fn same(&self, o: &GroupKey) -> bool {
+        match (self, o) {
+            (GroupKey::Text(x), GroupKey::Text(y)) => x == y,
+            (GroupKey::Other(x), GroupKey::Other(y)) => calc::eval::compare(x, y).is_eq(),
+            _ => false,
+        }
+    }
+}
+
 /// Runs of consecutive records of a sorted found set with the same values
 /// of `fields` (a break field and the sort fields before it), as index
-/// ranges into `found`.
+/// ranges into `found`. Text fields group as the sort orders them, in
+/// their index language (FND-04 §2.7, CAL-17 §2.10).
 pub fn groups(db: &Database, table: u32, found: &[usize], fields: &[u32]) -> Vec<Range<usize>> {
-    let key = |r: usize| -> Vec<Value> { fields.iter().map(|f| db.value(table, r, *f)).collect() };
-    let same = |a: &[Value], b: &[Value]| {
-        a.iter()
-            .zip(b)
-            .all(|(x, y)| calc::eval::compare(x, y) == std::cmp::Ordering::Equal)
+    let langs: Vec<_> = fields
+        .iter()
+        .map(|&f| crate::find::text_language(db, table, f))
+        .collect();
+    let key = |r: usize| -> Vec<GroupKey> {
+        fields
+            .iter()
+            .zip(&langs)
+            .map(|(&f, lang)| {
+                let v = db.value(table, r, f);
+                match lang {
+                    Some(l) => GroupKey::Text(crate::find::group_key(*l, &v.to_text())),
+                    None => GroupKey::Other(v),
+                }
+            })
+            .collect()
     };
+    let same = |a: &[GroupKey], b: &[GroupKey]| a.iter().zip(b).all(|(x, y)| x.same(y));
     let mut out: Vec<Range<usize>> = Vec::new();
-    let mut prev: Option<Vec<Value>> = None;
+    let mut prev: Option<Vec<GroupKey>> = None;
     for (i, &r) in found.iter().enumerate() {
         let k = key(r);
         match (&prev, out.last_mut()) {
@@ -294,6 +326,20 @@ mod tests {
         crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
         let g = groups(&db, T, &found, &[CITY]);
         assert_eq!(g, vec![0..1, 1..2, 2..5]);
+    }
+
+    #[test]
+    fn groups_ignore_case_not_accents() {
+        // FND-04 §2.7 (S40): `Rome` and `ROME` form one group, `Róme`
+        // another, after them.
+        let mut db = sample();
+        db.tables[0].records[4].values.insert(CITY, "ROME".into());
+        db.tables[0].records[2].values.insert(CITY, "Róme".into());
+        let mut found: Vec<usize> = (0..5).collect();
+        crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
+        assert_eq!(found, [3, 1, 0, 4, 2]);
+        let g = groups(&db, T, &found, &[CITY]);
+        assert_eq!(g, vec![0..1, 1..2, 2..4, 4..5]);
     }
 
     /// Summary field of `op` over `field` with option byte `flags` and

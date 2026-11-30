@@ -34,13 +34,17 @@ pub fn stats(p: &Postings) -> Vec<u8> {
 // FileMaker cuts keys after 109 characters and adds `FF 80` (not decoded).
 const MAX_CHARS: usize = 100;
 
+/// The key of a text in a *Français* or *Anglais* index (the same root
+/// table, REC-03c §2.2), or `None` (rebuild) when it is too long, has no
+/// key (ignorable characters only) or holds a character the tables do
+/// not cover.
 fn text_key(s: &str) -> Option<Vec<u8>> {
     if s.chars().count() > MAX_CHARS {
         return None;
     }
-    let mut k = vec![0x01];
-    k.extend(crate::collate::primary_key(s)?);
-    Some(k)
+    fmcollate::index_key(fmcollate::Language::French, s)
+        .ok()
+        .flatten()
 }
 
 /// Number key: u16 `0x8000 + number of integer digits`, then the digits
