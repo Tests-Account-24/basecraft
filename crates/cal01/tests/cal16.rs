@@ -15,7 +15,7 @@
 #![allow(clippy::panic, clippy::unwrap_used)]
 
 use cal01::recalc::{Db, Def, Relationship};
-use cal01::{LocaleElements, MemoryContext, Value};
+use cal01::{CustomFunction, LocaleElements, MemoryContext, Value};
 
 fn loc() -> &'static LocaleElements {
     fmlocale::fr_fr()
@@ -378,6 +378,51 @@ fn one_value_and_text() {
     ] {
         s.check(id, want, &f.row(rec, &items, arg));
     }
+    s.finish();
+}
+
+/// v1.2 §2.1: a lone bare name is a field name (K03–K12).
+#[test]
+fn bare_name() {
+    let mut f = File::new();
+    let mut s = Tally::new("§2.1 v1.2 a single name (K)");
+    // 🔸 K03: `r[2]` alone sums the whole field (`1, x, 3` → 4).
+    s.check("K03", "4", &f.dv(2, "Sum ( fnd::r[2] )"));
+    s.check("K04", "4", &f.dv(2, "Sum ( fnd::r[1] ; fnd::r[3] )"));
+    let mut mem = MemoryContext {
+        table: "fnd".into(),
+        ..MemoryContext::default()
+    };
+    for (id, src) in [
+        ("K05", "Let ( x = 5 ; Sum ( x ) )"),
+        ("K06", "Let ( $v = 5 ; Sum ( $v ) )"),
+    ] {
+        s.check(
+            id,
+            "<Rubrique manquante>",
+            &cal01::data_viewer(src, loc(), &mut mem),
+        );
+        let e = format!(r#"EvaluationError ( Evaluate ( "{src}" ) )"#);
+        s.check(&format!("{id}/Evaluate 🔸"), "102", &f.dv(1, &e));
+    }
+    s.check("K07", "6", &f.dv(1, "Let ( x = 5 ; Sum ( x ; 1 ) )"));
+    // Custom functions: `Sum ( p )` is accepted when saved.
+    let cf = |name: &str, body: &str| CustomFunction {
+        name: name.into(),
+        params: vec!["p".into()],
+        body: body.into(),
+    };
+    let saved = cal01::parse_function("Sum ( p )", &["p".into()], loc(), &mem).is_ok();
+    s.check("K10/saved", "true", &saved.to_string());
+    f.db.custom_functions = vec![cf("cfS", "Sum ( p )"), cf("cfS2", "Sum ( p ; 0 )")];
+    s.check("K10", "8", &f.dv(1, "cfS ( fnd::r )"));
+    let out = f.db.evaluate(f.t, 0, "cfS ( 5 )");
+    s.check(
+        "K11",
+        "102|?",
+        &format!("{}|{}", out.error, out.text(loc())),
+    );
+    s.check("K12", "5", &f.dv(1, "cfS2 ( 5 )"));
     s.finish();
 }
 

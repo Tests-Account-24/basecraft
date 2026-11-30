@@ -216,6 +216,10 @@ pub(crate) struct Eval<'c> {
     frame: usize,
     /// Nested custom function calls.
     cf_depth: u32,
+    /// 🔸 Parameters that received a bare field argument: (frame, name,
+    /// field). An aggregate whose lone argument is one reads the field
+    /// (CAL-16 v1.2 §2.1).
+    field_params: Vec<(usize, String, Expr)>,
     /// Parsed custom function formulas, by lower-cased name.
     bodies: HashMap<String, Rc<Body>>,
     /// The first error code met, shown by `EvaluationError` (CAL-04 §2.2).
@@ -236,6 +240,7 @@ impl<'c> Eval<'c> {
             lets: Vec::new(),
             frame: 0,
             cf_depth: 0,
+            field_params: Vec::new(),
             bodies: HashMap::new(),
             recorded: None,
             depth: 0,
@@ -578,7 +583,9 @@ impl<'c> Eval<'c> {
                 if self.depth == MAX_EVALUATE_DEPTH {
                     return Err(UNCATCHABLE);
                 }
-                let e = parse_in(&src, self.loc, &*self.ctx, true).map_err(|e| e.code)?;
+                // 🔸 A lone bare name refused at entry (CAL-16 v1.2) as 102.
+                let e = parse_in(&src, self.loc, &*self.ctx, true)
+                    .map_err(|e| if e.code == MISSING_FIELD { 102 } else { e.code })?;
                 self.depth += 1;
                 let r = self.eval(&e);
                 self.depth -= 1;
@@ -767,6 +774,24 @@ impl<'c> Eval<'c> {
         let mut vals: Vec<(R, bool)> = Vec::new();
         let mut related = false;
         for a in args {
+            // CAL-16 v1.2 §2.1: a lone parameter is the field it received
+            // (102 for any other value); a lone `field[n]` is the whole
+            // field (🔸 K03: `Sum ( fnd::r[2] )` = 4, the sum of `1, x, 3`).
+            let bound;
+            let a = match a {
+                Expr::LetRef(n) if args.len() == 1 => {
+                    bound = self
+                        .field_params
+                        .iter()
+                        .rev()
+                        .find(|(m, k, _)| *m == self.frame && k == n)
+                        .map(|(.., e)| e.clone())
+                        .ok_or(102u32)?;
+                    &bound
+                }
+                Expr::Call("GetRepetition", r) if args.len() == 1 => &r[0],
+                a => a,
+            };
             let Expr::Field { table, name } = a else {
                 vals.push((catchable(self.eval(a))?, false));
                 continue;
@@ -1193,8 +1218,8 @@ impl<'c> Eval<'c> {
                 let n = self.number(v)?.unwrap_or_else(Number::zero);
                 json::number_from_text(&decimal_to_text(&n.visible(), '.'))
             }
-            // 🔸 the text `true` in any case.
-            5 => Json::Bool(v.to_text(self.loc).eq_ignore_ascii_case("true") || self.truth(v)?),
+            // A non-zero number or exactly `true` (§2.7: `TRUE` is false).
+            5 => Json::Bool(v.to_text(self.loc) == "true" || self.truth(v)?),
             6 => Json::Null,
             // JSONRaw (0), JSONObject, JSONArray: parsed. 🔸 Other types too.
             _ => return Ok(json::parse_value(&v.to_text(self.loc))),
@@ -1221,16 +1246,20 @@ impl<'c> Eval<'c> {
         let path = json::path(&text(1));
         let lines = |items: Vec<String>| Value::Text(items.join("\r"));
         Ok(match f {
+            // Each (path, value, type) triplet in turn (§2.7).
             "JSONSetElement" => {
-                // An invalid raw value: its error text is the result.
-                let val = match self.to_json(&v[2], self.int(&v[3])?)? {
-                    Ok(j) => j,
-                    Err(e) => return Ok(Value::Text(e)),
-                };
-                match json::set(&mut doc, &path, val) {
-                    Ok(()) => Value::Text(json::compact(&doc)),
-                    Err(e) => Value::Text(e.into()),
+                for t in v[1..].chunks(3) {
+                    // An invalid raw value: its error text is the result.
+                    let val = match self.to_json(&t[1], self.int(&t[2])?)? {
+                        Ok(j) => j,
+                        Err(e) => return Ok(Value::Text(e)),
+                    };
+                    let path = json::path(&t[0].to_text(self.loc));
+                    if let Err(e) = json::set(&mut doc, &path, val) {
+                        return Ok(Value::Text(e.into()));
+                    }
                 }
+                Value::Text(json::compact(&doc))
             }
             "JSONDeleteElement" => {
                 json::delete(&mut doc, &path);
@@ -1251,14 +1280,14 @@ impl<'c> Eval<'c> {
                 })),
             },
             "JSONListKeys" => match json::get(&doc, &path) {
-                Some(Json::Obj(m)) => lines(m.keys().cloned().collect()),
+                Some(Json::Obj(m)) => lines(json::entries(m).iter().map(|e| e.0.clone()).collect()),
                 Some(Json::Arr(a)) => lines((0..a.len()).map(|i| i.to_string()).collect()),
                 _ => Value::empty(),
             },
             // "JSONListValues"
             _ => {
                 let items: Vec<&Json> = match json::get(&doc, &path) {
-                    Some(Json::Obj(m)) => m.values().collect(),
+                    Some(Json::Obj(m)) => json::entries(m).into_iter().map(|e| e.1).collect(),
                     Some(Json::Arr(a)) => a.iter().collect(),
                     _ => Vec::new(),
                 };

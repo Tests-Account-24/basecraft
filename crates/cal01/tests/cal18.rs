@@ -212,6 +212,104 @@ fn reading() {
     s.finish();
 }
 
+/// v1.1 §2.7: triplets, index under a non-array, `[:]` on `[]`, number
+/// thresholds, booleans from text, key order.
+#[test]
+fn more_cases() {
+    let mut s = Tally::new("§2.7 v1.1 (J02/J03 triplets, J20–J23)");
+    s.check(
+        "triplets",
+        &[
+            r#"JSONSetElement ( "{}" ; [ "b" ; 1 ; JSONNumber ] ; [ "a" ; "x" ; JSONString ] ; [ "c.d" ; 3 ; JSONNumber ] )"#,
+            r#"JSONSetElement ( "[]" ; [ "[+]" ; 1 ; JSONNumber ] ; [ "[+]" ; 2 ; JSONNumber ] ; [ "[0]" ; 9 ; JSONNumber ] )"#,
+        ],
+        " | ",
+        r#"{"a":"x","b":1,"c":{"d":3}} | [9,2]"#,
+    );
+    let not_array = "? in Json::Value::operator[](ArrayIndex): requires arrayValue";
+    s.check(
+        "index under a number",
+        &[
+            r#"JSONSetElement ( "{\"a\":1}" ; "a[0]" ; 2 ; JSONNumber )"#,
+            r#"JSONSetElement ( "{\"a\":1}" ; "a[+]" ; 2 ; JSONNumber )"#,
+        ],
+        " | ",
+        &format!("{not_array} | {not_array}"),
+    );
+    s.check(
+        "J20",
+        &[
+            r#"JSONGetElement ( "[]" ; "[:]" )"#,
+            r#"JSONSetElement ( "[]" ; "[:]" ; 1 ; JSONNumber )"#,
+            r#"JSONDeleteElement ( "[]" ; "[:]" )"#,
+        ],
+        " | ",
+        " | [] | []",
+    );
+    let num = |v: &str| format!(r#"JSONSetElement ( "[]" ; "[0]" ; {v} ; JSONNumber )"#);
+    let nums = [
+        "1e14",
+        "1e15",
+        "1e16",
+        "1e17",
+        "123456789012345",
+        "123456789012345678",
+        "1e18",
+        "1e19",
+        "1,5e20",
+        "12345678901234567890",
+        "0,0001",
+        "0,00001",
+        "0,0000001",
+        "1e-20",
+        "2/3",
+        "1/7",
+        "10/3",
+        "0,1 + 0,2",
+    ]
+    .map(num);
+    s.check(
+        "numbers",
+        &nums.each_ref().map(String::as_str),
+        " ",
+        "[100000000000000] [1000000000000000] [10000000000000000] [100000000000000000] \
+         [123456789012345] [123456789012345678] [1e+18] [1e+19] [1.5e+20] \
+         [1.23456789012346e+19] [0.0001] [0.00001] [0.0000001] [1e-20] \
+         [0.666666666666667] [0.142857142857143] [3.33333333333333] [0.3]",
+    );
+    let boolean = |v: &str| format!(r#"JSONSetElement ( "[]" ; "[0]" ; {v} ; JSONBoolean )"#);
+    let bools = [
+        r#""TRUE""#,
+        r#""True""#,
+        r#""true""#,
+        "2",
+        "-1",
+        r#""1""#,
+        r#""""#,
+        r#""false""#,
+    ]
+    .map(boolean);
+    s.check(
+        "J22",
+        &bools.each_ref().map(String::as_str),
+        " ",
+        "[false] [false] [true] [true] [true] [true] [false] [false]",
+    );
+    let keys = ["a", "B", "é", "Z", "_", "1", "aa", "e", "f", "10", "2"]
+        .map(|k| format!(r#"[ "{k}" ; 0 ; JSONNumber ]"#))
+        .join(" ; ");
+    s.check(
+        "J23",
+        &[
+            &format!(r#"JSONSetElement ( "{{}}" ; {keys} )"#),
+            &format!(r#"JSONListKeys ( JSONSetElement ( "{{}}" ; {keys} ) ; "" )"#),
+        ],
+        " | ",
+        r#"{"1":0,"10":0,"2":0,"B":0,"Z":0,"_":0,"a":0,"aa":0,"e":0,"f":0,"é":0} | 1¶10¶2¶B¶Z¶_¶a¶aa¶e¶f¶é"#,
+    );
+    s.finish();
+}
+
 #[test]
 fn errors_and_format() {
     let mut s = Tally::new("§3 errors and format (J08, J12)");

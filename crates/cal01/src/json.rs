@@ -3,8 +3,8 @@
 //! compact writer with sorted keys (§2.1), the multi-line form of
 //! `JSONFormatElements` (§2.5) and the paths (§2.3).
 //!
-//! Objects are `BTreeMap`s: keys in byte order (🔸 §5). Columns count
-//! bytes from the start of their line.
+//! Objects are `BTreeMap`s, written in UTF-16 code-unit order (§2.7, see
+//! [`entries`]). Columns count bytes from the start of their line.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +23,7 @@ pub(crate) enum Json {
 /// Writing a key under a value that is not an object (§2.6).
 pub(crate) const NOT_OBJECT: &str =
     "? in Json::Value::resolveReference(key, end): requires objectValue";
-/// 🔸 An index under a value that is not an array (unobserved text).
+/// An index (or `[+]`) under a value that is not an array (§2.7).
 pub(crate) const NOT_ARRAY: &str = "? in Json::Value::operator[](ArrayIndex): requires arrayValue";
 /// `JSONGetElementType` of a missing element (§2.6).
 pub(crate) const BAD_PATH: &str = "? Incorrect key, index, or path";
@@ -436,14 +436,23 @@ fn sig15(x: f64) -> (bool, String, i64) {
     (x.is_sign_negative(), digits.into(), e.parse().unwrap_or(0))
 }
 
-/// C's `%.15g`: `3.33333333333333`, `1e+20`, `0.1`.
+/// Below this an integer is written in full (§2.7: 1e17 in full, `1e+18`).
+const EXACT: f64 = 1e18;
+
+/// A JSON number (§2.7): an integer below 1e18 in full, else C's `%.15g`
+/// (`3.33333333333333`, `1e+20`, `0.1`) but plain down to 1e-7.
+/// 🔸 The small threshold is only known to lie between 1e-7 (plain) and
+/// 1e-20 (`1e-20`): the plain form is kept down to 1e-7.
 pub(crate) fn g15(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return "0".into();
     }
+    if x.fract() == 0.0 && x.abs() < EXACT {
+        return format!("{}", x as i64);
+    }
     let (neg, d, e) = sig15(x);
     let sign = if neg { "-" } else { "" };
-    if !(-4..15).contains(&e) {
+    if !(-7..15).contains(&e) {
         let frac = if d.len() > 1 {
             format!(".{}", &d[1..])
         } else {
@@ -521,7 +530,8 @@ fn write(j: &Json, out: &mut String) {
     match j {
         Json::Null => out.push_str("null"),
         Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Int(n) => out.push_str(&n.to_string()),
+        Json::Int(n) if (n.unsigned_abs() as f64) < EXACT => out.push_str(&n.to_string()),
+        Json::Int(n) => out.push_str(&g15(*n as f64)),
         // 🔸 An integral double is written without `.0` (`1.0` → `1`).
         Json::Real(x) => out.push_str(&g15(*x)),
         Json::Str(s) => quote(s, out),
@@ -537,7 +547,7 @@ fn write(j: &Json, out: &mut String) {
         }
         Json::Obj(m) => {
             out.push('{');
-            for (i, (k, v)) in m.iter().enumerate() {
+            for (i, (k, v)) in entries(m).into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -548,6 +558,15 @@ fn write(j: &Json, out: &mut String) {
             out.push('}');
         }
     }
+}
+
+/// An object's entries in UTF-16 code-unit order (§2.7: `1`, `10`, `2`,
+/// `B`, `Z`, `_`, `a`, `é`). It differs from the map's byte order only
+/// between U+E000–U+FFFF and the characters beyond U+FFFF.
+pub(crate) fn entries(m: &BTreeMap<String, Json>) -> Vec<(&String, &Json)> {
+    let mut v: Vec<_> = m.iter().collect();
+    v.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    v
 }
 
 /// Compact JSON: no space, keys sorted (§2.1).
@@ -584,7 +603,7 @@ impl Styled {
             Json::Obj(m) if !m.is_empty() => {
                 self.with_indent("{");
                 self.level += 1;
-                for (i, (k, v)) in m.iter().enumerate() {
+                for (i, (k, v)) in entries(m).into_iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
                     }
@@ -712,7 +731,9 @@ pub(crate) fn set(doc: &mut Json, path: &[Seg], v: Json) -> Result<(), &'static 
                     let i = match seg {
                         Seg::Index(i) => *i,
                         Seg::Append => a.len(),
-                        _ => a.len().saturating_sub(1),
+                        // `[:]` of an empty array sets nothing (§2.7).
+                        _ if a.is_empty() => return Ok(()),
+                        _ => a.len() - 1,
                     };
                     if a.len() <= i {
                         a.resize(i + 1, Json::Null);
@@ -774,7 +795,17 @@ mod tests {
         assert_eq!(g15(1e20), "1e+20");
         assert_eq!(g15(0.1), "0.1");
         assert_eq!(g15(1.5), "1.5");
-        assert_eq!(g15(1e-7), "1e-07");
+        assert_eq!(g15(1e-7), "0.0000001");
+        assert_eq!(g15(1e-20), "1e-20");
+        assert_eq!(g15(1e17), "100000000000000000");
+        assert_eq!(g15(1e18), "1e+18");
+        // Code-unit order puts U+FF5E after U+1F600 (a surrogate pair).
+        let mut m = BTreeMap::new();
+        for k in ["a", "\u{FF5E}", "\u{1F600}", "B"] {
+            m.insert(k.to_string(), Json::Null);
+        }
+        let keys: Vec<&str> = entries(&m).iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(keys, ["B", "a", "\u{1F600}", "\u{FF5E}"]);
         assert_eq!(
             parse_doc("{").unwrap_err(),
             "? * Line 1, Column 2\r  Missing '}' or object member name"
