@@ -286,13 +286,14 @@ impl Eval<'_> {
                             });
                             todo.push(Task::Eval(e));
                         }
-                        None => self.enter(body, bound, todo),
+                        None => self.enter(body, args, bound, todo),
                     }
                 }
             },
             Task::Return { mark, frame } => {
                 self.cf_depth -= 1;
                 self.frame = frame;
+                self.field_params.retain(|(m, ..)| *m < mark);
                 self.lets.truncate(mark);
             }
         }
@@ -360,7 +361,7 @@ impl Eval<'_> {
                     Ordering::Equal if self.cf_depth + 1 >= MAX_CUSTOM_DEPTH => Err(UNCATCHABLE),
                     Ordering::Equal => {
                         match args.first() {
-                            None => self.enter(body, Vec::new(), todo),
+                            None => self.enter(body, args, Vec::new(), todo),
                             Some(a) => {
                                 todo.push(Task::Arg {
                                     body,
@@ -380,8 +381,20 @@ impl Eval<'_> {
     }
 
     /// Binds the arguments and evaluates the formula in its own scope.
-    fn enter<'e>(&mut self, body: &'e Body, bound: Vec<(String, R)>, todo: &mut Vec<Task<'e>>) {
+    /// A parameter given a bare field is also bound to that field.
+    fn enter<'e>(
+        &mut self,
+        body: &'e Body,
+        args: &[Expr],
+        bound: Vec<(String, R)>,
+        todo: &mut Vec<Task<'e>>,
+    ) {
         let (mark, frame) = (self.lets.len(), self.frame);
+        for (p, a) in body.params.iter().zip(args) {
+            if matches!(a, Expr::Field { .. }) {
+                self.field_params.push((mark, p.clone(), a.clone()));
+            }
+        }
         self.lets.extend(bound);
         self.frame = mark;
         self.cf_depth += 1;

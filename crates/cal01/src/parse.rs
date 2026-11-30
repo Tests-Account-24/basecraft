@@ -300,6 +300,8 @@ struct Parser<'a> {
     scope: Vec<String>,
     /// English function names only.
     english: bool,
+    /// The first `params` names of `scope` are custom function parameters.
+    params: usize,
 }
 
 /// Parses a formula in the file's locale (`Num.Decimal`, `Text.Sep`),
@@ -343,6 +345,7 @@ fn parse_scoped(
         ctx,
         scope: params.iter().map(|n| n.to_lowercase()).collect(),
         english,
+        params: params.len(),
     };
     // A formula made only of comments (or nothing) is empty.
     if p.peek() == &Tok::Eof {
@@ -625,6 +628,8 @@ impl Parser<'_> {
         // `Substitute`: 3 plain parameters, or `[search; replace]` pairs
         // (CAL-10a §2.9), flattened after the text.
         let pairs = f == "Substitute";
+        // `JSONSetElement`: `[path; value; type]` triplets (CAL-18 §2.7).
+        let triplets = f == "JSONSetElement";
         let max = if pairs { 3 } else { max };
         let mut bracketed = false;
         let mut starts = Vec::new();
@@ -653,12 +658,14 @@ impl Parser<'_> {
                         _ => String::new(),
                     };
                     args.push(Expr::Lit(Value::Text(w)));
-                } else if pairs && !args.is_empty() && self.peek() == &Tok::LBracket {
+                } else if (pairs || triplets) && !args.is_empty() && self.peek() == &Tok::LBracket {
                     self.bump();
                     bracketed = true;
                     args.push(self.expr(0)?);
-                    self.param_sep()?;
-                    args.push(self.expr(0)?);
+                    for _ in 0..if pairs { 1 } else { 2 } {
+                        self.param_sep()?;
+                        args.push(self.expr(0)?);
+                    }
                     self.close(&Tok::RBracket)?;
                 } else {
                     // An empty parameter fails here with 1204 (`Abs(;1)`).
@@ -680,7 +687,10 @@ impl Parser<'_> {
             }
         }
         let i = self.bump();
-        if args.len() < min || (pairs && args.len() % 2 == 0) {
+        if args.len() < min
+            || (pairs && args.len() % 2 == 0)
+            || (triplets && (args.len() - 1) % 3 != 0)
+        {
             return self.err(1201, i);
         }
         self.check_args(f, &args, &starts)?;
@@ -690,6 +700,30 @@ impl Parser<'_> {
     /// The field parameters of CAL-17 (§2.1, §2.8, §2.9).
     fn check_args(&self, f: &str, args: &[Expr], starts: &[usize]) -> P<()> {
         let field = |e: &Expr| matches!(e, Expr::Field { .. });
+        // CAL-16 v1.2 §2.1: a lone bare name is read as a field name: a Let
+        // name or a variable is refused as a missing field (shown
+        // `<Rubrique manquante>`, 102 through `Evaluate`), a custom function
+        // parameter is accepted (bound to a field at run time); one
+        // repetition of a field is accepted.
+        let single = AGGREGATES.contains(&f) || matches!(f, "Last" | "Extend");
+        if single && args.len() == 1 {
+            match &args[0] {
+                Expr::LetRef(n)
+                    if self
+                        .scope
+                        .iter()
+                        .rposition(|s| s == n)
+                        .is_some_and(|i| i < self.params) =>
+                {
+                    return Ok(());
+                }
+                Expr::LetRef(_) | Expr::Var { .. } => {
+                    return self.err(crate::MISSING_FIELD, starts[0]);
+                }
+                Expr::Call("GetRepetition", a) if field(&a[0]) => return Ok(()),
+                _ => {}
+            }
+        }
         match f {
             "Evaluate" => match args[1..].iter().position(|a| !field(a)) {
                 Some(k) => self.err(1204, starts[k + 1]),
@@ -700,12 +734,7 @@ impl Parser<'_> {
             // only argument is not a field, and `GetRepetition` of anything
             // but a field (E01–E05, F01–F15).
             "GetRepetition" if !field(&args[0]) => self.err(1214, starts[0]),
-            _ if (AGGREGATES.contains(&f) || matches!(f, "Last" | "Extend"))
-                && args.len() == 1
-                && !field(&args[0]) =>
-            {
-                self.err(1214, starts[0])
-            }
+            _ if single && args.len() == 1 && !field(&args[0]) => self.err(1214, starts[0]),
             "Lookup" | "LookupNext" => match &args[0] {
                 Expr::Field { table: Some(t), .. } if self.ctx.is_related(t) => Ok(()),
                 Expr::Field { .. } => self.err(crate::UNRELATED_TABLE, starts[0]),

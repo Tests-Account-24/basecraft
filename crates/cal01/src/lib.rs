@@ -59,7 +59,9 @@ pub enum Value {
 /// `EvaluationError` and `IsValid` cannot catch it.
 pub const UNCATCHABLE: u32 = u32::MAX;
 /// A whole-expression failure shown as `<Rubrique manquante>`: `GetField`
-/// with an unknown name (CAL-17 §2.7). Not a FileMaker code.
+/// with an unknown name (CAL-17 §2.7); as a [`SyntaxError`], an aggregate
+/// whose lone argument is a Let name or a variable (CAL-16 v1.2 §2.1).
+/// Not a FileMaker code.
 pub const MISSING_FIELD: u32 = u32::MAX - 1;
 /// The entry refusal « Table non liée » (`Lookup` of an occurrence that is
 /// not related, CAL-17 §2.9). Not a FileMaker code: 🔸 unobserved.
@@ -384,6 +386,7 @@ pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Contex
         Ok(e) => e,
         Err(e) if e.entry_code() == 106 => return TABLE_MISSING.into(),
         Err(e) if e.code == UNRELATED_TABLE => return TABLE_UNRELATED.into(),
+        Err(e) if e.code == MISSING_FIELD => return FIELD_MISSING.into(),
         Err(_) => return String::new(),
     };
     let out = eval(&expr, loc, ctx);
