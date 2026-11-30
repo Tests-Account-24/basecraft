@@ -19,7 +19,9 @@
 //! - [`occurrences`]: SCH-04 §2.2, §2.5, table occurrences and external
 //!   data sources;
 //! - [`relations`]: SCH-04 §2.2–2.4, relationships, the derived route /
-//!   `FB` / `0E` structures, and related-record resolution.
+//!   `FB` / `0E` structures, and related-record resolution;
+//! - [`valuelists`]: SCH-06, the value list catalog `21` and
+//!   `ValueListItems` / `ValueListNames` / `ValueListIDs`.
 
 pub mod fields;
 pub mod header;
@@ -35,3 +37,4 @@ pub mod tables;
 pub mod text;
 pub mod tree;
 pub mod update;
+pub mod valuelists;
