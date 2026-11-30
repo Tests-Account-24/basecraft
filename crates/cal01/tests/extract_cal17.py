@@ -1,4 +1,4 @@
-"""Transcribe the CAL-17 section 3 test vectors into cal17.tsv (spec v1.1).
+"""Transcribe the CAL-17 section 3 test vectors into cal17.tsv (spec v1.2).
 
 Usage: py -3 -I extract_cal17.py <path to CAL-17.md> <output cal17.tsv>
 Columns: group, id, locale (fr / en / s17), expression, expected text,
@@ -11,6 +11,10 @@ is then what the Data Viewer shows).
 - GetSummary (v1.1, file `s17g`) gives two rows: locale `s17g` (unsorted)
   and `s17gs` (sorted by `kx`). A cell is `(empty)`, `` `?` err n ``, a
   bare value or a code span.
+- GetSummary v1.2 (section 2.10, no IDs in the spec, numbered GV here):
+  the `sAvg` / `sCount` bullets (locale `s17g`) and the sort-key table, one
+  row per cell, locale `s17g:<sort keys>` (`s17g:a,kx` = sorted by `a`,
+  then `kx`). A cell is `(empty...)`, `**n**: ...` or `n`.
 - `\\|` in a cell is a literal `|`.
 """
 import re
@@ -86,6 +90,26 @@ for line in section3.split("\n"):
     rows.append((group, vid, "en", en_expr or en_form(expr), en_text, en_err))
 
 assert sum(counts.values()) == 170 + 8, counts
+
+# GetSummary v1.2 (section 2.10).
+v12 = text.split("### 2.10", 1)[1].split("### 2.11", 1)[0]
+gv = []
+for m in re.finditer(r"^  - `(GetSummary\(\w+; \w+\))` = (\d+)", v12, re.M):
+    gv.append(("s17g", m.group(1), m.group(2)))
+lines = [l for l in v12.split("\n") if l.startswith("| ")]
+head = [code(c.strip()) for c in lines[0].strip("| ").split("|")[1:]]
+for line in lines[1:]:
+    c = [p.strip() for p in line.strip().strip("|").split("|")]
+    keys = ",".join(re.findall(r"`(\w+)`", c[0]))
+    for expr, cell in zip(head, c[1:]):
+        if cell.startswith("(empty"):
+            want = ""
+        else:
+            want = re.fullmatch(r"(?:\*\*)?(\d+)(?:\*\*:.*)?", cell).group(1)
+        gv.append((f"s17g:{keys}", expr, want))
+assert len(gv) == 2 + 12, gv
+for i, (loc, expr, want) in enumerate(gv, 1):
+    rows.append(("GetSummary v1.2", f"GV{i:02}", loc, expr, want, "0"))
 with open(out, "w", encoding="utf-8", newline="\n") as o:
     o.write("group\tid\tlocale\texpression\ttext\terror\n")
     for r in rows:

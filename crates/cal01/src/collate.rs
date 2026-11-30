@@ -2,9 +2,9 @@
 //! §2.3–2.4) over fmcollate's weights (REC-03c §2.7–2.8).
 //!
 //! A key is the primary weights ([`fmcollate::sort_key`]), then the
-//! *Par défaut* secondary (accent) bytes of each character: sorting
-//! compares both (`e` < `é` < `f`, case ignored), equality only the
-//! primary weights (case and accents ignored).
+//! accent bytes ([`fmcollate::sort_accents`], backwards in French):
+//! sorting compares both (`e` < `é` < `f`, case ignored), equality only
+//! the primary weights (case and accents ignored).
 
 use fmcollate::Language;
 
@@ -32,47 +32,30 @@ impl Key {
     }
 }
 
-/// The primary weights of a run of BMP characters, without the `01`.
-fn primary(lang: Language, s: &str) -> Vec<u8> {
-    match fmcollate::sort_key(lang, s) {
-        Ok(Some(k)) => k.get(1..).unwrap_or_default().to_vec(),
-        _ => Vec::new(),
-    }
-}
-
 /// The key of `s` in `lang`.
 pub fn key(s: &str, lang: Language) -> Key {
     // The primary part of *Par défaut* is the root's (REC-03c §2.4); its
-    // secondary bytes are added below, as for every language.
+    // accent bytes are those of every language.
     let lang = if lang == Language::Default {
         Language::English
     } else {
         lang
     };
-    let mut k = Key::default();
-    // 🔸 Characters above U+FFFF have no weights (REC-03c §5): they sort
-    // after every weight, by UTF-16 code unit; the BMP runs between them
-    // keep their contractions.
-    let mut run = String::new();
-    for c in s.chars() {
-        if u32::from(c) > 0xFFFF && lang != Language::Unicode {
-            k.primary.extend(primary(lang, &run));
-            run.clear();
-            k.primary.extend([0xFF, 0xFF]);
-            k.primary.extend(
-                c.encode_utf16(&mut [0; 2])
-                    .iter()
-                    .flat_map(|u| u.to_be_bytes()),
-            );
-        } else {
-            run.push(c);
-        }
-        if lang != Language::Unicode {
-            k.secondary.extend_from_slice(fmcollate::secondary(c));
-        }
+    let primary = match fmcollate::sort_key(lang, s) {
+        Ok(k) => k.and_then(|k| k.get(1..).map(<[u8]>::to_vec)),
+        // 🔸 A character above U+FFFF outside REC-03c §2.4b: the value
+        // sorts after every weight, by UTF-16 code unit.
+        Err(_) => Some(
+            [0xFF, 0xFF]
+                .into_iter()
+                .chain(s.encode_utf16().flat_map(u16::to_be_bytes))
+                .collect(),
+        ),
+    };
+    Key {
+        primary: primary.unwrap_or_default(),
+        secondary: fmcollate::sort_accents(lang, s),
     }
-    k.primary.extend(primary(lang, &run));
-    k
 }
 
 #[cfg(test)]
@@ -88,6 +71,11 @@ mod tests {
         assert!(d("ss") < d("ß") && d("ß") < d("st") && d("ß").same(&d("ss")));
         assert!(d("a b") < d("a-b") && d("a-b") < d("ab"));
         assert!(d("z") < d("😀") && d("a😀") < d("b"));
+        // REC-03c v1.1 §2.7.
+        assert!(d("가") < d("😀") && d("\u{FFFF}") < d("1") && d("\u{FFFD}") < d("1"));
+        assert!(d("𝐀").same(&d("a")) && d("z") < d("\u{20000}"));
+        let fr = |s| key(s, Language::French);
+        assert!(fr("côte") < fr("coté") && d("coté") < d("côte"));
         let sv = |s| key(s, Language::Swedish);
         assert!(sv("z") < sv("ö") && !sv("o").same(&sv("ö")));
         assert!(key("ö", Language::German) < key("z", Language::German));

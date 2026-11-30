@@ -12,13 +12,12 @@
 //!   the Danish / Norwegian `aa` contraction) for the 53 weighted
 //!   languages of the W3 codes; [`Lang::Default`] adds `0000` and the
 //!   secondary bytes. A text of ignorable characters only has no key.
-//!   A character the tables do not cover (🔸 above U+FFFF) is
+//!   A character the tables do not cover (🔸 above U+FFFF, other than
+//!   emoji and mathematical letters, REC-03c v1.1 §2.4b) is
 //!   [`KeyError::UnknownWeight`]: no weight is invented (REC-03b).
-//! - Characters are keyed one by one (REC-03c §2.8): a combining mark is
-//!   ignorable, so `e` + U+0301 = `é` in the primary-only languages, but
-//!   not in *Par défaut* (`13` against `0113`), nor where `ä` is
-//!   tailored (`a` + U+0308 = `a`). 🔸 Canonical composition not
-//!   observed in those cases.
+//! - The text is keyed in NFC form (REC-03c v1.1 §2.4a): `e` + U+0301 =
+//!   `é` in every language, *Par défaut* included, and `a` + U+0308 = `ä`
+//!   where `ä` is tailored.
 //! - Keys hold at most [`KEY_MAX`] bytes; in the weighted languages a
 //!   record with a truncated key is also listed under [`TRUNCATED`]
 //!   (`FF80`). 🔸 [`Lang::Default`]: the whole key, secondaries included,
@@ -84,7 +83,8 @@ impl Sub {
 /// Why a text has no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
-    /// The character is not in the REC-03c tables (🔸 above U+FFFF).
+    /// The character is not in the REC-03c tables (🔸 above U+FFFF,
+    /// outside §2.4b).
     UnknownWeight(char),
 }
 

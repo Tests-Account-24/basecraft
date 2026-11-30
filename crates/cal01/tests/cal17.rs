@@ -7,8 +7,10 @@
 //! - Series 2 (locale `s17`): the file `s17` of §3 *Method*, modelled by
 //!   [`S17`], evaluated from `cal03_test` record 1. A `fail` is checked on
 //!   the Data Viewer display.
-//! - GetSummary (locales `s17g`, `s17gs`): `s17` with the summary field
-//!   `sT` = Total of `id1`, unsorted and sorted by `kx`.
+//! - GetSummary (locales `s17g`, `s17gs`): `s17` with the summary fields
+//!   `sT` = Total, `sAvg` = Average and `sCount` = Count of `id1`,
+//!   unsorted and sorted by `kx`; v1.2 `s17g:a,kx` is sorted by `a`, then
+//!   `kx`.
 
 use cal01::{Context, LocaleElements, MemoryContext, UNCATCHABLE, Value, data_viewer, evaluate};
 use std::collections::{BTreeMap, HashMap};
@@ -76,8 +78,8 @@ fn record(fields: &[&str], row: &[&[&str]]) -> Record {
 
 impl S17 {
     fn new() -> Self {
-        // `sT` (no stored value) is the summary Total of `id1`.
-        let cal03 = ["id1", "a", "kx", "d1", "r", "sT"];
+        // The summaries of `id1` (no stored value): Total, Average, Count.
+        let cal03 = ["id1", "a", "kx", "d1", "r", "sT", "sAvg", "sCount"];
         let rel = ["id2", "k", "v", "ve", "cmap", "d2"];
         let cal03_rows: [[&[&str]; 5]; 3] = [
             [&["1"], &["100"], &["100"], &["20200115"], &["4", "5"]],
@@ -195,13 +197,18 @@ impl S17 {
         out
     }
 
-    /// `s17g` sorted by `kx`: records 2, 1, 3 (`kx` 50, 100, 500).
-    fn sorted_by_kx() -> Self {
-        S17 {
-            found: vec![1, 0, 2],
-            sort: vec!["kx"],
-            ..S17::new()
-        }
+    /// `s17g` sorted ascending by `keys` (numbers), e.g. by `kx`: records
+    /// 2, 1, 3 (`kx` 50, 100, 500).
+    fn sorted_by(keys: Vec<&'static str>) -> Self {
+        let mut s = S17::new();
+        let k = |i: usize| -> Vec<Option<f64>> {
+            keys.iter().map(|f| s.key("cal03_test", i, f)).collect()
+        };
+        let mut found = s.found.clone();
+        found.sort_by(|&a, &b| k(a).partial_cmp(&k(b)).unwrap_or(std::cmp::Ordering::Equal));
+        s.found = found;
+        s.sort = keys;
+        s
     }
 
     /// The occurrence and base of a field reference; 106 / 102 when unknown.
@@ -279,19 +286,28 @@ impl Context for S17 {
             .map_or_else(Value::empty, |&i| self.value(base, i, name, rep)))
     }
     fn is_summary(&self, table: Option<&str>, name: &str) -> bool {
-        self.resolve(table, name)
-            .is_ok_and(|(_, base)| base == "cal03_test" && same(name, "sT"))
+        self.resolve(table, name).is_ok_and(|(_, base)| {
+            base == "cal03_test" && ["sT", "sAvg", "sCount"].iter().any(|s| same(name, s))
+        })
     }
     fn sort_fields(&self) -> Vec<String> {
         self.sort.iter().map(|f| f.to_string()).collect()
     }
-    /// Total of `id1` over those found-set records.
-    fn summary(&self, _table: Option<&str>, _name: &str, records: &[usize]) -> Result<Value, u32> {
-        let total: f64 = records
+    /// Total, Average or Count of `id1` over those found-set records.
+    fn summary(&self, _table: Option<&str>, name: &str, records: &[usize]) -> Result<Value, u32> {
+        let ids: Vec<f64> = records
             .iter()
             .filter_map(|&n| self.key("cal03_test", self.found[n - 1], "id1"))
-            .sum();
-        Ok(num(&total.to_string()))
+            .collect();
+        let total: f64 = ids.iter().sum();
+        let out = if same(name, "sCount") {
+            ids.len() as f64
+        } else if same(name, "sAvg") {
+            total / ids.len() as f64
+        } else {
+            total
+        };
+        Ok(num(&out.to_string()))
     }
     fn lookup_next(&self, table: &str, name: &str, higher: bool) -> Result<Value, u32> {
         let (_, cb) = self.resolve(Some(table), name)?;
@@ -374,16 +390,16 @@ fn series1(locale: &str) -> (&'static LocaleElements, MemoryContext) {
     (loc, ctx)
 }
 
-fn check(id: &str, locale: &str, src: &str, text: &str, error: &str) -> Result<(), String> {
+fn check(id: &str, locale: &'static str, src: &str, text: &str, error: &str) -> Result<(), String> {
     if id == "LK01" {
         let got = lk01();
         return (got == text).then_some(()).ok_or(format!("got {got:?}"));
     }
     let (loc, got) = if locale.starts_with("s17g") {
-        let mut ctx = if locale == "s17gs" {
-            S17::sorted_by_kx()
-        } else {
-            S17::new()
+        let mut ctx = match locale.split_once(':') {
+            _ if locale == "s17gs" => S17::sorted_by(vec!["kx"]),
+            Some((_, keys)) => S17::sorted_by(keys.split(',').collect()),
+            None => S17::new(),
         };
         let loc = fmlocale::fr_fr();
         (loc, evaluate(src, loc, &mut ctx))
