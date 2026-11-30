@@ -25,7 +25,8 @@
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
 //! - [`scripts`]: SCR-01 part 1, the script catalog `11` and stored steps;
 //! - [`transactions`]: REC-07, transactions and record locks between
-//!   windows.
+//!   windows;
+//! - [`runtime`]: SCR-02 / SCR-03 / SCR-05, a script interpreter.
 
 pub mod customfunctions;
 pub mod fields;
@@ -37,6 +38,7 @@ pub mod pages;
 pub mod record;
 pub mod records;
 pub mod relations;
+pub mod runtime;
 pub mod scripts;
 pub mod stream;
 pub mod tables;
