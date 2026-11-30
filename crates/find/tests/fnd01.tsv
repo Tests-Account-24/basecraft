@@ -1,4 +1,4 @@
-id	section	request	found	alerts
+id	file	section	request	found	alerts
 T01	fnd	Text field `t`	t=Jean	2 3 31	
 T02	fnd	Text field `t`	t=jean	2 3 31	
 T03	fnd	Text field `t`	t=Dupont	2 7 30	
@@ -171,3 +171,13 @@ W04	fnd2	v1.1 date wildcards	d=*/5/*	10
 W05	fnd2	v1.1 date wildcards	d=*2020		NR
 W06	fnd2	v1.1 date wildcards	d=1*		NR
 W07	fnd2	v1.1 date wildcards	d=05/*		A
+J01	fnd3	v1.2 dates in two parts	d=05/*	52	
+J02	fnd3	v1.2 dates in two parts	d=5/*	52	
+J03	fnd3	v1.2 dates in two parts	d=15/*	55	
+J04	fnd3	v1.2 dates in two parts	d=*/03	52	
+J05	fnd3	v1.2 dates in two parts	d=05/03	52	
+J06	fnd3	v1.2 dates in two parts	d=*/05	56	
+J07	fnd3	v1.2 dates in two parts	d=05/*/2025	54	
+J08	fnd3	v1.2 dates in two parts	d=11/*		A
+J09	fnd3	v1.2 dates in two parts	d=1/*	56	
+J10	fnd3	v1.2 dates in two parts	d=05/2026	56	

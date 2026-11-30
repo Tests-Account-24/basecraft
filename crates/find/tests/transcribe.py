@@ -1,5 +1,6 @@
-"""Transcribes FND-01 §3 into fnd01.tsv (vectors) and fnd_data.tsv (§3.1,
-plus the records 52-58 of `fnd2`, §3.2, with only `d` typed).
+"""Transcribes FND-01 §3 into fnd01.tsv (vectors), fnd_data.tsv (§3.1,
+plus the records 52-58 of `fnd2`, §3.2, with only `d` typed) and
+fnd3_dates.tsv (the records 52-56 of `fnd3`, §3.3, with only `d`).
 
 Usage: python transcribe.py <path to FND-01.md>
 Run from anywhere; writes next to this script.
@@ -23,15 +24,17 @@ def code(cell):
     return (m.group(1) or "") + m.group(2) if m else ""
 
 
-# The v1.1 vectors (§3.2) run on `fnd2`; their section is their letter.
-V11 = {
+# The v1.1 (§3.2, `fnd2`) and v1.2 (§3.3, `fnd3`) vectors: their section
+# is their letter.
+LATER = {
     "V": "v1.1 `==` and phrases",
     "Y": "v1.1 two-digit years",
     "H": "v1.1 AM/PM",
     "P": "v1.1 `!` in a restrict",
     "W": "v1.1 date wildcards",
+    "J": "v1.2 dates in two parts",
 }
-data, vectors, section, file = [], [], "", "fnd"
+data, fnd3, vectors, section, file = [], [], [], "", "fnd"
 in_data = in_fnd2_data = False
 for line in spec.splitlines():
     if line.startswith("### 3.1 Data"):
@@ -39,6 +42,17 @@ for line in spec.splitlines():
         continue
     if line.startswith("### 3.2"):
         in_data, in_fnd2_data, file = False, True, "fnd2"
+        continue
+    if line.startswith("### 3.3"):
+        in_fnd2_data, file = False, "fnd3"
+        continue
+    if file == "fnd3" and line.startswith("**File.**"):
+        # "Records 52–56 were added with the dates a, b, c, d and e."
+        m = re.search(r"Records (\d+)–(\d+) were added with the dates ([^.]*)\.", line)
+        dates = re.findall(r"\d\d/\d\d/\d{4}", m.group(3))
+        first, last = int(m.group(1)), int(m.group(2))
+        assert len(dates) == last - first + 1, dates
+        fnd3 = [[str(first + i), d] for i, d in enumerate(dates)]
         continue
     if line.startswith("#### "):
         in_data = False
@@ -64,17 +78,22 @@ for line in spec.splitlines():
         alerts = "".join(re.findall(r"alert ([A-Z])", msg))
         found = found.replace("unchanged:", "").strip()
         found = "" if found == "—" else found
-        sec = V11[c[0][0]] if file == "fnd2" else section
+        sec = LATER[c[0][0]] if file != "fnd" else section
         vectors.append([c[0], file, sec, req, found, alerts])
 
 assert len(data) == 33 + 7, len(data)
-assert len(vectors) == 138 + 34, len(vectors)
+assert len(fnd3) == 5, fnd3
+assert len(vectors) == 138 + 34 + 10, len(vectors)
 with open(here / "fnd_data.tsv", "w", encoding="utf-8", newline="\n") as f:
     f.write("id\tt\tn\td\th\tts\n")
     for row in data:
         f.write("\t".join(row) + "\n")
+with open(here / "fnd3_dates.tsv", "w", encoding="utf-8", newline="\n") as f:
+    f.write("id\td\n")
+    for row in fnd3:
+        f.write("\t".join(row) + "\n")
 with open(here / "fnd01.tsv", "w", encoding="utf-8", newline="\n") as f:
-    f.write("id\tsection\trequest\tfound\talerts\n")
+    f.write("id\tfile\tsection\trequest\tfound\talerts\n")
     for row in vectors:
         f.write("\t".join(row) + "\n")
-print(len(data), "records,", len(vectors), "vectors")
+print(len(data), "records,", len(fnd3), "fnd3 dates,", len(vectors), "vectors")

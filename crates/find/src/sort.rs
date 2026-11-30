@@ -149,18 +149,16 @@ impl Val {
     }
 }
 
-/// A text's sort key (REC-03c) and accent tie-break, leading spaces passed
-/// over, and `@` and `#` in the weighted languages (§2.2: `@home` sorts as
-/// `home`; 🔸 taken anywhere in the text, not only leading). A character
+/// A text's sort key (REC-03c) and accent tie-break. Leading spaces are
+/// passed over, and in the weighted languages leading `@` and `#` too
+/// (§2.2: `@home` sorts as `home`); inside the text they count, in the
+/// collation's own order (space < `-` < `@` < `#` < letters). A character
 /// the tables do not cover falls back to *Unicode*.
 fn text_val(lang: Language, raw: &str) -> Val {
-    let s = raw.trim_start();
-    let owned: String;
     let s = if lang.weighted() {
-        owned = s.chars().filter(|c| !matches!(c, '@' | '#')).collect();
-        owned.as_str()
+        raw.trim_start_matches(|c: char| c.is_whitespace() || c == '@' || c == '#')
     } else {
-        s
+        raw.trim_start()
     };
     let k = fmcollate::sort_key(lang, s)
         .or_else(|_| fmcollate::sort_key(Language::Unicode, s))

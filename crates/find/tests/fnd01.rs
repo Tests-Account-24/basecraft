@@ -1,11 +1,13 @@
 //! FND-01 §3: the 138 vectors of `fnd01.tsv` on the `fnd` file of §3.1,
-//! and the 34 v1.1 vectors on `fnd2` (§3.2: `fnd` plus records 52-58),
-//! from `fnd_data.tsv`. Both files come from `transcribe.py`.
+//! the 34 v1.1 vectors on `fnd2` (§3.2: `fnd` plus records 52-58, from
+//! `fnd_data.tsv`) and the 10 v1.2 vectors on `fnd3` (§3.3: `fnd` plus
+//! records 52-56, from `fnd3_dates.tsv`). All come from `transcribe.py`.
 
 use fmfind::{FieldType, FindError, Language, MemTable, RecordId, Request, Scope, find};
 
-/// `fnd` (records 1-33), or `fnd2` (all of `fnd_data.tsv`).
-fn table(fnd2: bool) -> MemTable {
+/// `fnd` (records 1-33), `fnd2` (all of `fnd_data.tsv`) or `fnd3`.
+fn table(file: &str) -> MemTable {
+    let fnd2 = file == "fnd2";
     let mut t = MemTable::new(fmlocale::fr_fr());
     for (name, ty, lang) in [
         ("t", FieldType::Text, Language::French),
@@ -39,11 +41,13 @@ fn table(fnd2: bool) -> MemTable {
             ],
         );
     }
+    if file == "fnd3" {
+        for line in include_str!("fnd3_dates.tsv").lines().skip(1) {
+            let (id, d) = line.split_once('\t').unwrap_or_default();
+            t.add_record(id.parse().unwrap_or(0), &[("id", id), ("d", d)]);
+        }
+    }
     t
-}
-
-fn fnd() -> MemTable {
-    table(false)
 }
 
 /// `a=x and b=y ‖ omit: c=z`, optionally after `Restrict: ` / `Extend: `.
@@ -66,7 +70,7 @@ fn requests(text: &str) -> Vec<Request> {
 
 #[test]
 fn fnd01_vectors() {
-    let files = [table(false), table(true)];
+    let files = [table("fnd"), table("fnd2"), table("fnd3")];
     let today = cal15::cal::serial(2026, 11, 30);
     let mut found = Vec::new();
     let mut sections: Vec<(String, usize, usize)> = Vec::new();
@@ -74,7 +78,10 @@ fn fnd01_vectors() {
     for line in include_str!("fnd01.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let (id, file, section, req, want, alerts) = (c[0], c[1], c[2], c[3], c[4], c[5]);
-        let table = &files[usize::from(file == "fnd2")];
+        let table = &files[["fnd", "fnd2", "fnd3"]
+            .iter()
+            .position(|f| *f == file)
+            .unwrap_or(0)];
         let all = fmfind::Table::records(table);
         let (scope_kind, req) = if let Some(r) = req.strip_prefix("Restrict: ") {
             (1, r)
@@ -132,18 +139,18 @@ fn fnd01_vectors() {
     }
     let total: usize = sections.iter().map(|s| s.1).sum();
     println!("total {}/{total}", total - failures.len());
-    assert_eq!(total, 138 + 34);
+    assert_eq!(total, 138 + 34 + 10);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
-fn related_fields_are_fnd03() {
+fn related_fields_need_a_context() {
     let r = Request {
         omit: false,
         criteria: vec![("other::t".into(), "x".into())],
     };
     assert_eq!(
-        find(&fnd(), &[r], Scope::New, 1),
-        Err(FindError::Unsupported("other::t".into()))
+        find(&table("fnd"), &[r], Scope::New, 1),
+        Err(FindError::UnknownField("other::t".into()))
     );
 }
