@@ -59,8 +59,11 @@ pub fn key(s: &str, lang: Language) -> Key {
             k.primary.extend(primary(lang, &run));
             run.clear();
             k.primary.extend([0xFF, 0xFF]);
-            k.primary
-                .extend(c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| u.to_be_bytes()));
+            k.primary.extend(
+                c.encode_utf16(&mut [0; 2])
+                    .iter()
+                    .flat_map(|u| u.to_be_bytes()),
+            );
         } else {
             run.push(c);
         }

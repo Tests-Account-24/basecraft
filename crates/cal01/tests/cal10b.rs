@@ -56,8 +56,14 @@ fn v102_examples() {
         (r#"SortValues("b¶a";1;"")"#, "a⏎b⏎"),
         (r#"SortValues("b¶a";1;"unicode_raw")"#, "a⏎b⏎"),
         (r#"SortValues("i¶ch¶hz¶h";1;"Czech")"#, "h⏎hz⏎ch⏎i⏎"),
-        (r#"SortValues("d¶ch¶ci¶c";1;"Spanish_Traditional")"#, "c⏎ci⏎ch⏎d⏎"),
-        (r#"SortValues("m¶ll¶lz¶l";1;"Spanish_Traditional")"#, "l⏎lz⏎ll⏎m⏎"),
+        (
+            r#"SortValues("d¶ch¶ci¶c";1;"Spanish_Traditional")"#,
+            "c⏎ci⏎ch⏎d⏎",
+        ),
+        (
+            r#"SortValues("m¶ll¶lz¶l";1;"Spanish_Traditional")"#,
+            "l⏎lz⏎ll⏎m⏎",
+        ),
         (r#"SortValues("ch¶d";1;"Spanish")"#, "ch⏎d⏎"),
     ];
     for (src, want) in cases {

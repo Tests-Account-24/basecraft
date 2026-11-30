@@ -21,7 +21,6 @@ mod parse;
 mod text;
 mod values;
 
-
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, parse};
@@ -129,6 +128,20 @@ pub trait Context {
     /// current value; empty when there is none.
     fn lookup_next(&self, _table: &str, _name: &str, _higher: bool) -> Result<Value, u32> {
         Ok(Value::empty())
+    }
+    /// Whether a field is a summary field (CAL-17 §2.10).
+    fn is_summary(&self, _table: Option<&str>, _name: &str) -> bool {
+        false
+    }
+    /// The context occurrence's fields the found set is sorted by; empty
+    /// when unsorted.
+    fn sort_fields(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// A summary field over records `records` (from 1) of the found set.
+    /// Over the whole found set it is the field's own value.
+    fn summary(&self, table: Option<&str>, name: &str, _records: &[usize]) -> Result<Value, u32> {
+        self.field(table, name)
     }
 }
 

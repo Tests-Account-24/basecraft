@@ -8,13 +8,13 @@
 //! say so. Every code met is recorded, the first one kept (CAL-04 §2.2).
 
 use crate::collate;
-use fmcollate::Language;
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse_in};
 use crate::text;
 use crate::values;
 use crate::{Context, MISSING_FIELD, UNCATCHABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
+use fmcollate::Language;
 use fmlocale::LocaleElements;
 use std::cmp::Ordering;
 
@@ -577,6 +577,49 @@ impl<'c> Eval<'c> {
                     }
                     _ => Err(14),
                 }
+            }
+            // CAL-17 v1.1 §2.10. 🔸 Only *Total de* was observed; a group is
+            // the found-set records whose break value has the current
+            // record's text.
+            "GetSummary" => {
+                let Expr::Field { table, name } = &args[0] else {
+                    return Err(1216);
+                };
+                let table = table.as_deref();
+                if !self.ctx.is_summary(table, name) {
+                    return Err(1216);
+                }
+                let Expr::Field {
+                    table: btable,
+                    name: bname,
+                } = &args[1]
+                else {
+                    return Ok(Value::empty());
+                };
+                let btable = btable.as_deref();
+                let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+                if btable.is_some_and(|t| self.ctx.is_related(t)) {
+                    return Ok(Value::empty());
+                }
+                if same(bname, name) {
+                    return self.ctx.field(table, name);
+                }
+                if !self.ctx.sort_fields().iter().any(|f| same(f, bname)) {
+                    return Ok(Value::empty());
+                }
+                let cur = self.ctx.field(btable, bname)?.to_text(self.loc);
+                let mut group = Vec::new();
+                for n in 1..=self.ctx.record_count(None)? {
+                    if self
+                        .ctx
+                        .record_field(btable, bname, n, 1)?
+                        .to_text(self.loc)
+                        == cur
+                    {
+                        group.push(n);
+                    }
+                }
+                self.ctx.summary(table, name, &group)
             }
             // The fallback is always evaluated, its errors recorded (§2.9).
             "Lookup" | "LookupNext" => {
