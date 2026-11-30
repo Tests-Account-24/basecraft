@@ -1,0 +1,139 @@
+id	section	request	found	alerts
+T01	Text field `t`	t=Jean	2 3 31	
+T02	Text field `t`	t=jean	2 3 31	
+T03	Text field `t`	t=Dupont	2 7 30	
+T04	Text field `t`	t=pont		A
+T05	Text field `t`	t=*pont	2 7	
+T06	Text field `t`	t=Marie	4 5 6	
+T07	Text field `t`	tP=Marie	4 5 6	
+T08	Text field `t`	tU=Marie	4	
+T09	Text field `t`	t==Marie	4 5 6	
+T10	Text field `t`	t==marie	4 5 6	
+T11	Text field `t`	t="Jean Dupont"	2	
+T12	Text field `t`	t="pont"		A
+T13	Text field `t`	t=Jean Martin	3	
+T14	Text field `t`	t=Martin Jean	3	
+T15	Text field `t`	t=@	8 12 14 21 24 27 28 29 33	
+T16	Text field `t`	t=Mari@	4 5 6	
+T17	Text field `t`	t=#	24 27	
+T18	Text field `t`	t=##	23 25	
+T19	Text field `t`	t=abc###	9	
+T20	Text field `t`	t=*	2 3 4 5 6 7 8 9 10 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33	
+T21	Text field `t`	t=!	4 5 6 15 16 19 20	
+T22	Text field `t`	t=?		A
+T23	Text field `t`	t=~eleve	15 16	
+T24	Text field `t`	t=\@home	26	
+T25	Text field `t`	t=@home		A
+T26	Text field `t`	t=e-mail	28	
+T27	Text field `t`	t=mail	28	
+T28	Text field `t`	t=l'été	8	
+T29	Text field `t`	t=été	8	
+T30	Text field `t`	t=strasse	19 20	
+T31	Text field `t`	t=Straße	19 20	
+T32	Text field `t`	t=a...c	9 12 18 29	
+T33	Text field `t`	t=<b	9 10 12 22 23 24 25 27 29	
+T34	Text field `t`	t=>x	14	
+T35	Text field `t`	t=1,5	22	
+T36	Text field `t`	t=12	10 23	
+T37	Text field `t`	t=a"b	9	
+T38	Text field `t`	t=x?y	14	
+T39	Text field `t`	t=test*	13	
+T40	Text field `t`	t=test\*	13	
+T41	Text field `t`	t=//		A
+T42	Text field `t`	t=espaces	32	
+T43	Text field `t`	t=eleve	15 16	
+T44	Text field `t`	tP=eleve	15 16	
+T45	Text field `t`	tU=eleve		A
+T46	Text field `t`	tU=Ele	16	
+T47	Text field `t`	t==jean	2 3 31	
+T48	Text field `t`	t=="Jean Dupont"	2	
+T49	Text field `t`	t=*"pont"	2 7	
+T50	Text field `t`	t="jean-pierre"	3	
+T51	Text field `t`	t=Dup*l	30	
+T52	Text field `t`	t=≤b	9 10 12 22 23 24 25 27 29	
+T53	Text field `t`	t=fox	18	
+T54	Text field `t`	t=quick fox	18	
+T55	Text field `t`	t="brown quick"		A
+T56	Text field `t`	t=o'neil	21	
+T57	Text field `t`	t=neil	21	
+T58	Text field `t`	t=#1		A
+T59	Text field `t`	t=home	26	
+T60	Text field `t`	t=Jean Jean	2 3 31	
+N01	Number field `n`	n=1	2	
+N02	Number field `n`	n=1,5	5 22	
+N03	Number field `n`	n=10	4 25	
+N04	Number field `n`	n=>10	8 9 10 12 21 23 26 27 28 29 30 31 32	
+N05	Number field `n`	n=<0	6 13	
+N06	Number field `n`	n=1...10	2 3 4 5 14 15 16 17 18 19 20 22 24 25	
+N07	Number field `n`	n=?	33	
+N08	Number field `n`	n==	1 11	
+N09	Number field `n`	n=*	2 3 4 5 6 7 8 9 10 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33	
+N10	Number field `n`	n=!	3 4 5 22 24 25	
+N11	Number field `n`	n=1,50	5 22	
+N12	Number field `n`	n=-3	6	
+N13	Number field `n`	n=1*	2 4 5 8 9 10 21 22 23 25 26 27 28 29 30 31 32	
+N14	Number field `n`	n=≥12	8 9 10 12 23 26 27 28 29 30 31 32	
+N15	Number field `n`	n=10...1		A
+N16	Number field `n`	n=abc	33	
+N17	Number field `n`	n=1.5	28	
+N18	Number field `n`	n=#	2 3 7 14 15 16 17 18 19 20 24	
+N19	Number field `n`	n=>=12	8 9 10 12 23 26 27 28 29 30 31 32	
+N20	Number field `n`	n=-0,5	13	
+N21	Number field `n`	n=0	7	
+N22	Number field `n`	n=..2	2 3 5 6 7 13 22 24	
+N23	Number field `n`	n=2...	3 4 8 9 10 12 14 15 16 17 18 19 20 21 23 24 25 26 27 28 29 30 31 32	
+N24	Number field `n`	n=<=1	2 6 7 13	
+N25	Number field `n`	n=1 2		A
+D01	Date field `d`	d=15/01/2020	2	
+D02	Date field `d`	d=01/2020	2 3	
+D03	Date field `d`	d=2020	2 3 4 5 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+D04	Date field `d`	d=15/01		A
+D05	Date field `d`	d=1/2020	2 3	
+D06	Date field `d`	d=>01/03/2020	7 8 9 10 12 13 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+D07	Date field `d`	d=01/03/2020...05/03/2020	14 15 16 17 18	
+D08	Date field `d`	d=//		A
+D09	Date field `d`	d=?		A
+D10	Date field `d`	d==	1 11 33	
+D11	Date field `d`	d=*	2 3 4 5 6 7 8 9 10 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+D12	Date field `d`	d=*/01/2020	2 3	
+D13	Date field `d`	d=29/02/2020	5	
+D14	Date field `d`	d=3/2020	14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+D15	Date field `d`	d=2020...2021	2 3 4 5 7 8 12 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+D16	Date field `d`	d=15		VR
+D17	Date field `d`	d=31/02/2020		VR
+D18	Date field `d`	d=15/1/20	2	
+D19	Date field `d`	d=<2020	6	
+D20	Date field `d`	d=!		A
+H01	Time field `h`	h=08:30:00	2 8	
+H02	Time field `h`	h=8:30	2 8	
+H03	Time field `h`	h=8	2 8	
+H04	Time field `h`	h=>20:00	5 24 25 33	
+H05	Time field `h`	h=?		A
+H06	Time field `h`	h=12:00...14:00	4 7 16 17	
+H07	Time field `h`	h==	1 11 32	
+H08	Time field `h`	h=25:00:00	33	
+H09	Time field `h`	h=8:30:00 AM	2 8	
+S01	Timestamp field `ts`	ts=15/01/2020	2	
+S02	Timestamp field `ts`	ts=15/01/2020 08:30	2	
+S03	Timestamp field `ts`	ts=2020	2 3 4 5 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32	
+S04	Timestamp field `ts`	ts=>01/01/2022	9 10 13	
+S05	Timestamp field `ts`	ts=01/2020	2 3	
+S06	Timestamp field `ts`	ts=08:30		A
+I01	Number calculation `id`	id=5	5	
+I02	Number calculation `id`	id=1...5	1 2 3 4 5	
+M01	Several fields, several requests, omit	t=Jean and n=1	2	
+M02	Several fields, several requests, omit	t=Jean ‖ n=10	2 3 4 25 31	
+M03	Several fields, several requests, omit	t=Marie ‖ omit: t=marié		A
+M04	Several fields, several requests, omit	omit: n=10	1 2 3 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 26 27 28 29 30 31 32 33	
+M05	Several fields, several requests, omit	id=1...5 ‖ omit: id=3	1 2 4 5	
+M06	Several fields, several requests, omit	omit: id=3 ‖ id=1...5	1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33	
+M07	Several fields, several requests, omit	t=Jean and n=10		A
+M08	Several fields, several requests, omit	t=Jean ‖ omit: n=18 ‖ n=18	2 3 31	
+C01	Restrict and extend	t=Jean	2 3 31	
+C02	Restrict and extend	Restrict: n=<5	2 3	
+C03	Restrict and extend	t=Jean	2 3 31	
+C04	Restrict and extend	Extend: n=10	2 3 4 25 31	
+C05	Restrict and extend	t=Jean	2 3 31	
+C06	Restrict and extend	Restrict: n=1000	2 3 31	A
+E01	Invalid requests	t=		R
+E02	Invalid requests	n=x		A
