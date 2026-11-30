@@ -122,9 +122,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | — |
-| FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 172 vectors | — |
+| FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 182 vectors | — |
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | — |
-| FND-03 Related finds | ✅ v1.0 | 🚧 `fmfind` | — |
+| FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 38 vectors | — |
 | FND-05 Found sets | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
