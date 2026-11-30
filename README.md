@@ -142,7 +142,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
-| FND-06 Summary fields | ✅ v1.0 | 🚧 `fmfind` | — |
+| FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | — |
 | CAL-31 / 35 / 39 Get functions | 🚧 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 
