@@ -302,3 +302,19 @@ GetNthRecord	NR11	s17	GetNthRecord(cal03_test::id1; "2")	2	0
 GetNthRecord	NR12	s17	GetNthRecord(Cx::id1; 2)	3	0
 GetNthRecord	NR13	s17	GetNthRecord(1; 2)	?	1214
 GetNthRecord	NR14	s17	GetNthRecord(Rd::id2; 2)	2	0
+GetSummary	GS01	s17g	GetSummary(cal03_test::sT; cal03_test::sT)	6	0
+GetSummary	GS01	s17gs	GetSummary(cal03_test::sT; cal03_test::sT)	6	0
+GetSummary	GS02	s17g	GetSummary(cal03_test::sT; cal03_test::kx)		0
+GetSummary	GS02	s17gs	GetSummary(cal03_test::sT; cal03_test::kx)	1	0
+GetSummary	GS03	s17g	GetSummary(cal03_test::sT; cal03_test::a)		0
+GetSummary	GS03	s17gs	GetSummary(cal03_test::sT; cal03_test::a)		0
+GetSummary	GS04	s17g	cal03_test::sT	6	0
+GetSummary	GS04	s17gs	cal03_test::sT	6	0
+GetSummary	GS05	s17g	GetSummary(cal03_test::id1; cal03_test::kx)	?	1216
+GetSummary	GS05	s17gs	GetSummary(cal03_test::id1; cal03_test::kx)	?	1216
+GetSummary	GS06	s17g	GetSummary(cal03_test::sT; rel::k)		0
+GetSummary	GS06	s17gs	GetSummary(cal03_test::sT; rel::k)		0
+GetSummary	GS07	s17g	cal03_test::id1 & "/" & cal03_test::kx & "/" & Get(SortState)	1/100/0	0
+GetSummary	GS07	s17gs	cal03_test::id1 & "/" & cal03_test::kx & "/" & Get(SortState)	1/100/1	0
+GetSummary	GS08	s17g	GetSummary(cal03_test::sT; cal03_test::id1)		0
+GetSummary	GS08	s17gs	GetSummary(cal03_test::sT; cal03_test::id1)		0

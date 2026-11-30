@@ -40,6 +40,38 @@ fn check(locale: &str, src: &str, text: &str, error: &str) -> Result<(), String>
     }
 }
 
+/// The §2.3 examples of v1.0.2 and REC-03c's LX01–07 and §2.7
+/// contractions, which are not in the §3 tables.
+#[test]
+fn v102_examples() {
+    let cases = [
+        (r#"SortValues("2¶x¶¶1¶y";-2)"#, "x⏎y⏎2⏎1⏎⏎"),
+        (r#"SortValues("y¶x¶2¶¶1";-2)"#, "y⏎x⏎2⏎1⏎⏎"),
+        (r#"SortValues("x¶¶12:00¶9:00";-4)"#, "x⏎12:00⏎9:00⏎⏎"),
+        (r#"SortValues("a¶b";1;"Klingon")"#, "?"),
+        (r#"SortValues("a¶b";1;" English ")"#, "?"),
+        (r#"SortValues("a¶b";1;"Français")"#, "?"),
+        (r#"SortValues("a¶b";1;"Default")"#, "?"),
+        (r#"SortValues("a¶b";1;"Unicode")"#, "?"),
+        (r#"SortValues("b¶a";1;"")"#, "a⏎b⏎"),
+        (r#"SortValues("b¶a";1;"unicode_raw")"#, "a⏎b⏎"),
+        (r#"SortValues("i¶ch¶hz¶h";1;"Czech")"#, "h⏎hz⏎ch⏎i⏎"),
+        (
+            r#"SortValues("d¶ch¶ci¶c";1;"Spanish_Traditional")"#,
+            "c⏎ci⏎ch⏎d⏎",
+        ),
+        (
+            r#"SortValues("m¶ll¶lz¶l";1;"Spanish_Traditional")"#,
+            "l⏎lz⏎ll⏎m⏎",
+        ),
+        (r#"SortValues("ch¶d";1;"Spanish")"#, "ch⏎d⏎"),
+    ];
+    for (src, want) in cases {
+        // An unknown locale is `?` with error 0 (CAL-10b §2.3).
+        assert_eq!(check("fr", src, want, "0"), Ok(()), "{src}");
+    }
+}
+
 #[test]
 fn cal10b_vectors() {
     let tsv = include_str!("cal10b.tsv");

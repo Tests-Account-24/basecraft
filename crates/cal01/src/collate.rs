@@ -1,192 +1,77 @@
-//! Text collation of `SortValues` and `UniqueValues` (CAL-10b §2.3–2.4),
-//! over the weights REC-03a §4 observed ([`crate::weights`]).
+//! The comparison strengths of `SortValues` and `UniqueValues` (CAL-10b
+//! §2.3–2.4) over fmcollate's weights (REC-03c §2.7–2.8).
 //!
-//! A key is the primary weights of the text, then one secondary (accent)
-//! entry per character: sorting compares both (`e` < `é` < `f`, case
-//! ignored), equality only the primary weights (case and accents ignored).
-//! A base letter followed by a combining accent is composed with it
-//! (REC-03a §2.3: canonical), so `e` + U+0301 keys as `é`.
+//! A key is the primary weights ([`fmcollate::sort_key`]), then the
+//! *Par défaut* secondary (accent) bytes of each character: sorting
+//! compares both (`e` < `é` < `f`, case ignored), equality only the
+//! primary weights (case and accents ignored).
 
-use crate::text::{is_mark, lower_char};
-use crate::weights::{ROWS, Row};
+use fmcollate::Language;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Collation {
-    /// `English`, `French`, `Unicode_Standard`: the Français = Anglais
-    /// weights.
-    Default,
-    German,
-    Swedish,
-    /// `Unicode_Raw`: code point order, exact equality.
-    Raw,
-}
-
-impl Collation {
-    /// A `locale` parameter (CAL-10b v1.0.1 §2.3); `None` for an unknown
-    /// name. Names are matched ignoring case; the empty name is the
-    /// default. Real language names are accepted: those REC-03a gives no
-    /// weights for ([`OTHER_LANGUAGES`]) use the default weights (🔸).
-    pub fn named(name: &str) -> Option<Self> {
-        let n = name.to_ascii_lowercase();
-        Some(match n.as_str() {
-            "" | "english" | "french" | "unicode_standard" => Collation::Default,
-            "german" => Collation::German,
-            "swedish" => Collation::Swedish,
-            "unicode_raw" => Collation::Raw,
-            _ if OTHER_LANGUAGES.contains(&n.as_str()) => Collation::Default,
-            _ => return None,
-        })
+/// The language of a `locale` parameter (REC-03c §2.7); `None` gives `?`.
+/// 🔸 `""`, the file's default, is taken as `English` (the root table, as
+/// French): the file's language is not in the context.
+pub fn named(name: &str) -> Option<Language> {
+    if name.is_empty() {
+        Some(Language::English)
+    } else {
+        Language::from_name(name)
     }
 }
 
-/// 🔸 Indexing languages accepted as `locale` names without observed
-/// weights, lowercase. CAL-10b names only `Spanish` and `Japanese`; the rest
-/// is a list of real language names (SCH-03: about 60 languages), so a
-/// real name missing here still gives `?`.
-pub const OTHER_LANGUAGES: &[&str] = &[
-    "arabic",
-    "bengali",
-    "bulgarian",
-    "catalan",
-    "chinese",
-    "croatian",
-    "czech",
-    "danish",
-    "dutch",
-    "estonian",
-    "finnish",
-    "greek",
-    "gujarati",
-    "hebrew",
-    "hindi",
-    "hungarian",
-    "icelandic",
-    "indonesian",
-    "italian",
-    "japanese",
-    "kannada",
-    "korean",
-    "latvian",
-    "lithuanian",
-    "malayalam",
-    "marathi",
-    "norwegian",
-    "persian",
-    "polish",
-    "portuguese",
-    "punjabi",
-    "romanian",
-    "russian",
-    "serbian",
-    "slovak",
-    "slovenian",
-    "spanish",
-    "tamil",
-    "telugu",
-    "thai",
-    "turkish",
-    "ukrainian",
-    "urdu",
-    "vietnamese",
-];
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
-    primary: Vec<u32>,
-    secondary: Vec<Vec<u8>>,
+    primary: Vec<u8>,
+    secondary: Vec<u8>,
 }
 
 impl Key {
-    /// Equal ignoring case and accents.
+    /// Equal ignoring case and accents (exact for `Unicode_Raw`).
     pub fn same(&self, o: &Key) -> bool {
         self.primary == o.primary
     }
 }
 
-fn row(c: char) -> Option<&'static Row> {
-    ROWS.binary_search_by_key(&c, |r| r.c)
-        .ok()
-        .map(|i| &ROWS[i])
-}
-
-/// The secondary bytes of a combining accent, those of the precomposed
-/// letters of REC-03a §4.
-fn accent(c: char) -> Option<&'static [u8]> {
-    Some(match c {
-        '\u{300}' => &[0x01, 0x16],
-        '\u{301}' => &[0x01, 0x13],
-        '\u{302}' => &[0x01, 0x1D],
-        '\u{303}' => &[0x01, 0x2F],
-        '\u{304}' => &[0x01, 0x3C],
-        '\u{306}' => &[0x01, 0x18],
-        '\u{307}' => &[0x01, 0x33],
-        '\u{308}' => &[0x01, 0x28],
-        '\u{30A}' => &[0x01, 0x24],
-        '\u{30B}' => &[0x01, 0x2E],
-        '\u{30C}' => &[0x01, 0x22],
-        '\u{327}' => &[0x01, 0x37],
-        '\u{328}' => &[0x01, 0x3A],
-        _ => return None,
-    })
-}
-
-fn primary(r: &Row, coll: Collation) -> &'static [u16] {
-    match coll {
-        Collation::German => r.de.unwrap_or(r.p),
-        Collation::Swedish => r.sv.unwrap_or(r.p),
-        _ => r.p,
+/// The primary weights of a run of BMP characters, without the `01`.
+fn primary(lang: Language, s: &str) -> Vec<u8> {
+    match fmcollate::sort_key(lang, s) {
+        Ok(Some(k)) => k.get(1..).unwrap_or_default().to_vec(),
+        _ => Vec::new(),
     }
 }
 
-/// The key of `s` (not for [`Collation::Raw`], which compares the text).
-pub fn key(s: &str, coll: Collation) -> Key {
+/// The key of `s` in `lang`.
+pub fn key(s: &str, lang: Language) -> Key {
+    // The primary part of *Par défaut* is the root's (REC-03c §2.4); its
+    // secondary bytes are added below, as for every language.
+    let lang = if lang == Language::Default {
+        Language::English
+    } else {
+        lang
+    };
     let mut k = Key::default();
-    // The last base character's row and how many primary weights it gave.
-    let mut prev: Option<(&Row, usize)> = None;
+    // 🔸 Characters above U+FFFF have no weights (REC-03c §5): they sort
+    // after every weight, by UTF-16 code unit; the BMP runs between them
+    // keep their contractions.
+    let mut run = String::new();
     for c in s.chars() {
-        if is_mark(c) {
-            let acc = accent(c);
-            let composed = match (prev, acc) {
-                (Some((p, _)), Some(a)) if p.s.is_empty() => {
-                    ROWS.iter().find(|r| r.p == p.p && r.s == a)
-                }
-                _ => None,
-            };
-            if let (Some(r), Some((_, n))) = (composed, prev) {
-                k.primary.truncate(k.primary.len() - n);
-                let w = primary(r, coll);
-                k.primary.extend(w.iter().map(|&w| u32::from(w)));
-                if let Some(last) = k.secondary.last_mut() {
-                    *last = r.s.to_vec();
-                }
-                prev = Some((r, w.len()));
-                continue;
-            }
-            // 🔸 other marks: no primary weight, their code point as accent.
-            let bytes = acc.map_or_else(|| (c as u32).to_be_bytes().to_vec(), <[u8]>::to_vec);
-            match k.secondary.last_mut() {
-                Some(last) => last.extend(bytes),
-                None => k.secondary.push(bytes),
-            }
-            prev = None;
-            continue;
+        if u32::from(c) > 0xFFFF && lang != Language::Unicode {
+            k.primary.extend(primary(lang, &run));
+            run.clear();
+            k.primary.extend([0xFF, 0xFF]);
+            k.primary.extend(
+                c.encode_utf16(&mut [0; 2])
+                    .iter()
+                    .flat_map(|u| u.to_be_bytes()),
+            );
+        } else {
+            run.push(c);
         }
-        match row(c).or_else(|| row(lower_char(c))) {
-            Some(r) => {
-                let w = primary(r, coll);
-                k.primary.extend(w.iter().map(|&w| u32::from(w)));
-                k.secondary.push(r.s.to_vec());
-                prev = Some((r, w.len()));
-            }
-            None => {
-                // 🔸 characters REC-03a did not observe: after every observed
-                // weight, by lowercase code point.
-                k.primary.push(0x1_0000 + lower_char(c) as u32);
-                k.secondary.push(Vec::new());
-                prev = None;
-            }
+        if lang != Language::Unicode {
+            k.secondary.extend_from_slice(fmcollate::secondary(c));
         }
     }
+    k.primary.extend(primary(lang, &run));
     k
 }
 
@@ -196,14 +81,22 @@ mod tests {
 
     #[test]
     fn keys() {
-        let d = |s| key(s, Collation::Default);
+        let d = |s| key(s, Language::English);
         assert!(d("e") < d("é") && d("é") < d("f"));
         assert!(d("e").same(&d("E")) && d("e").same(&d("é")));
-        assert_eq!(d("e\u{301}"), d("é"));
+        assert!(d("e\u{301}").same(&d("é")));
         assert!(d("ss") < d("ß") && d("ß") < d("st") && d("ß").same(&d("ss")));
         assert!(d("a b") < d("a-b") && d("a-b") < d("ab"));
-        let sv = |s| key(s, Collation::Swedish);
-        assert!(sv("z") < sv("ö") && sv("z") < sv("o\u{308}"));
-        assert!(key("ö", Collation::German) < key("z", Collation::German));
+        assert!(d("z") < d("😀") && d("a😀") < d("b"));
+        let sv = |s| key(s, Language::Swedish);
+        assert!(sv("z") < sv("ö") && !sv("o").same(&sv("ö")));
+        assert!(key("ö", Language::German) < key("z", Language::German));
+        let cs = |s| key(s, Language::Czech);
+        assert!(cs("hz") < cs("ch") && cs("ch") < cs("i"));
+        let raw = |s| key(s, Language::Unicode);
+        assert!(raw("B") < raw("a") && !raw("a").same(&raw("A")));
+        assert_eq!(named("ENGLISH"), Some(Language::English));
+        assert_eq!(named("Français"), None);
+        assert_eq!(named(" English "), None);
     }
 }
