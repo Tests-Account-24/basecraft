@@ -174,7 +174,7 @@ fn f_vectors() -> R {
 #[test]
 fn f_outside_cal01() -> R {
     let n = names();
-    // F11: cal01 knows no `RecordID`; the Expr is built by hand.
+    // F11: decoded from the bytes alone.
     let x = h("9B25", false);
     let e = exec_expr(&x, &h("9B _ 04 _ 9C25 _ 05", true))?;
     assert_eq!(e, Expr::Get("RecordID"));

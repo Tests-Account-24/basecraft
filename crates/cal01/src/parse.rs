@@ -182,15 +182,33 @@ const CAL15: &[&str] = &[
 /// Names of the French application (§2.1 *Functions*): only those CAL-01 gives.
 const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 
-/// `Get` parameters (§2.1): only those the vectors use.
+/// `Get` parameters (§2.1): those the vectors use, and CAL-33 and CAL-36.
 const GET_PARAMS: &[&str] = &[
+    "AllowAbortState",
     "CalculationRepetitionNumber",
+    "ErrorCaptureState",
     "FoundCount",
     "LastError",
+    "LastMessageChoice",
+    "LayoutName",
+    "LayoutNumber",
+    "LayoutTableName",
+    "RecordID",
+    "RecordModificationCount",
     "RecordNumber",
+    "RecordOpenCount",
+    "RecordOpenState",
+    "ScriptAnimationState",
+    "ScriptName",
+    "ScriptParameter",
+    "ScriptResult",
     "SortState",
+    "TotalRecordCount",
+    "TransactionOpenState",
     "UUID",
     "UUIDNumber",
+    "WindowMode",
+    "WindowName",
 ];
 
 /// The canonical name and parameter range of a function, case-insensitive;

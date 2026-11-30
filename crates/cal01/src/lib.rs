@@ -20,6 +20,7 @@
 
 mod collate;
 mod eval;
+mod get;
 mod lex;
 mod parse;
 pub mod recalc;
@@ -28,6 +29,7 @@ mod uuid;
 mod values;
 
 pub use fmlocale::LocaleElements;
+pub use get::get_default;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, parse, parse_function};
 pub use text::serial_increment;
@@ -107,8 +109,12 @@ pub trait Context {
     /// A `$` / `$$` variable (name with its `$`); empty when undefined.
     fn variable(&self, name: &str, rep: i64) -> Value;
     fn set_variable(&mut self, name: &str, rep: i64, value: Value);
-    /// `Get(parameter)`, by canonical parameter name.
-    fn get(&self, param: &str) -> Value;
+    /// `Get(parameter)`, by canonical parameter name. The evaluator gives
+    /// the value its result type (CAL-33, CAL-36), so an integer may come
+    /// as text. Defaults to [`get_default`], the value outside a script.
+    fn get(&self, param: &str) -> Value {
+        get_default(param)
+    }
     /// The custom function named `name`, matched without case (SCH-07
     /// §2.3); `None` when the file has none of that name.
     fn custom_function(&self, _name: &str) -> Option<CustomFunction> {
@@ -245,13 +251,12 @@ impl Context for MemoryContext {
     fn set_variable(&mut self, name: &str, rep: i64, value: Value) {
         self.vars.insert((name.to_lowercase(), rep), value);
     }
-    /// Unset parameters are empty, except `LastError`: 0, as no script
-    /// step ran (CAL-04 §2.3; calculations never change it).
+    /// Unset parameters have their value outside a script ([`get_default`]):
+    /// `LastError` 0, as no script step ran (CAL-04 §2.3).
     fn get(&self, param: &str) -> Value {
         match self.gets.iter().find(|(p, _)| same(p, param)) {
             Some((_, v)) => v.clone(),
-            None if same(param, "LastError") => Value::number(cal02::Number::zero()),
-            None => Value::empty(),
+            None => get_default(param),
         }
     }
     fn current_year(&self) -> i32 {

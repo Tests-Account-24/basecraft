@@ -851,8 +851,7 @@ impl Context for RecordCtx<'_> {
         match param {
             "CalculationRepetitionNumber" => n(self.rep),
             "RecordNumber" => self.rec.map_or_else(Value::empty, |r| n(r as i64 + 1)),
-            "LastError" => n(0),
-            _ => Value::empty(),
+            _ => crate::get_default(param),
         }
     }
     fn custom_function(&self, name: &str) -> Option<CustomFunction> {
