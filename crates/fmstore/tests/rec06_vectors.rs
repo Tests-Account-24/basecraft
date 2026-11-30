@@ -602,3 +602,25 @@ fn duplicate_with_and_setter() {
     assert_eq!(s.value(&s.current().1, "sT"), "Z-001");
     assert_eq!(s.next("sT"), "Z-002");
 }
+
+/// v1.1 S01 (file `scr`): *Set Next Serial Value* [`sN`; `100`] moves the
+/// next value from 9 to 100; the next records get 100, then 101 (REC-07
+/// X01).
+#[test]
+fn s01() {
+    let mut s = Ser::new();
+    for _ in 0..8 {
+        s.new_record();
+        s.commit();
+    }
+    assert_eq!(s.next("sN"), "9");
+    let sn = u32::from(s.id("sN"));
+    ok(set_next_serial_value(&mut s.f, s.table, sn, "100", lay()));
+    assert_eq!(ok(next_serial_value(&s.f, s.table, "sN")), "100");
+    for want in ["100", "101"] {
+        s.new_record();
+        assert_eq!(s.value(&s.current().1, "sN"), want);
+        s.commit();
+    }
+    assert_eq!(s.next("sN"), "102");
+}

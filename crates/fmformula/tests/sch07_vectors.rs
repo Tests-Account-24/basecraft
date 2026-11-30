@@ -1,4 +1,4 @@
-//! SCH-07 v1.3: the stored formula forms of custom functions and of their
+//! SCH-07 v1.4: the stored formula forms of custom functions and of their
 //! calls (§2.2–§2.5, §3 table, G03, G05, H03–H08, K08, Q01, Q30), each vector
 //! its own test, and `sch07_summary` printing them all (`--nocapture`).
 //!
@@ -86,8 +86,8 @@ const SESSION3: &[Def] = &[
     ),
 ];
 
-/// The v1.3 session (Q30): session 2 plus cfU, cfV, cfW. 🔸 Their ids are
-/// not given.
+/// The v1.3 session (Q30): session 2 plus cfU, cfV, cfW (ids 20, 21, 22,
+/// v1.4).
 const SESSION4: &[Def] = &[
     (1, "cfZ", &[], "1 + 2"),
     (2, "cfB", &["p", "y"], "p & \"-\" & y"),
@@ -477,31 +477,20 @@ fn t_h08() -> R {
     )
 }
 
-/// v1.3 cfU: each `Case` result is `1C`, the default included. The spec
-/// gives `4C 0003` and the three calls only: checked in order, with the
-/// round trips and no `1B` call.
+/// v1.4 cfU (id 20): the full `06`. `4C 0003` counts three test–result
+/// pairs, the default being a third pair whose test is the constant 1;
+/// every result is a `1C` call.
 fn t_cfu() -> R {
-    let (name, formula) = ("cfU", def(SESSION4, "cfU")?.3);
-    let n = names(SESSION4, &["n"]);
-    let c = e(compile(formula, loc(), &n))?;
-    let s = x(&c.exec);
-    if !s.starts_with("4C0003") {
-        return Err(format!("{name} 06 {s}"));
-    }
-    let mut rest = s.as_str();
-    for f in [
-        "1C000014020107",
-        "1C000014020101",
-        "1C000214020102 13013800 13013B00",
-    ] {
-        let f = x(&h(f, false));
-        let at = rest.find(&f).ok_or(format!("{name} 06 {s}: no {f}"))?;
-        rest = &rest[at + f.len()..];
-    }
-    if s.contains("1B0000") || s.contains("1B0002") {
-        return Err(format!("{name} 06 {s}: a 1B call"));
-    }
-    forms(SESSION4, name, formula, None, &c.exec)
+    forms(
+        SESSION4,
+        "cfU",
+        "Case ( n > 0 ; cfE ; n < 0 ; cfZ ; cfB ( \"a\" ; \"b\" ) )",
+        None,
+        &h(
+            "4C 0003 49 180000 N0 1C 0000 14020107 41 180000 N0 1C 0000 14020101              N1 1C 0002 14020102 13013800 13013B00",
+            false,
+        ),
+    )
 }
 
 /// v1.3 cfV = `Choose ( n ; cfE ; cfZ )`: both results `1C`.
