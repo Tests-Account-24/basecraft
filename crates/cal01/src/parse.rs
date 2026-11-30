@@ -183,7 +183,15 @@ const CAL15: &[&str] = &[
 const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 
 /// `Get` parameters (§2.1): only those the vectors use.
-const GET_PARAMS: &[&str] = &["FoundCount", "LastError", "SortState", "UUID", "UUIDNumber"];
+const GET_PARAMS: &[&str] = &[
+    "CalculationRepetitionNumber",
+    "FoundCount",
+    "LastError",
+    "RecordNumber",
+    "SortState",
+    "UUID",
+    "UUIDNumber",
+];
 
 /// The canonical name and parameter range of a function, case-insensitive;
 /// French names too unless `english` (`Evaluate`, CAL-17 §2.1).
@@ -356,9 +364,18 @@ impl Parser<'_> {
                 self.close(&Tok::RParen)?;
                 Ok(e)
             }
-            Tok::Word(w) => self.word(&w, i),
-            Tok::Glued(w) => self.field(&w, i),
-            Tok::Quoted(n) => self.field(&format!("${{{n}}}"), i),
+            Tok::Word(w) => {
+                let e = self.word(&w, i)?;
+                self.field_repetition(e)
+            }
+            Tok::Glued(w) => {
+                let e = self.field(&w, i)?;
+                self.field_repetition(e)
+            }
+            Tok::Quoted(n) => {
+                let e = self.field(&format!("${{{n}}}"), i)?;
+                self.field_repetition(e)
+            }
             Tok::Var(name) => Ok(Expr::Var {
                 name,
                 rep: self.repetition()?,
@@ -396,6 +413,18 @@ impl Parser<'_> {
             return self.err(1207, self.pos);
         }
         self.operator_expected()
+    }
+
+    /// `field[n]`, repetition `n` of a field (CAL-03 §2.7): the same form
+    /// as `GetRepetition ( field ; n )` (CAL-42a).
+    fn field_repetition(&mut self, e: Expr) -> P<Expr> {
+        if !matches!(e, Expr::Field { .. }) {
+            return Ok(e);
+        }
+        Ok(match self.repetition()? {
+            Some(n) => Expr::Call("GetRepetition", vec![e, *n]),
+            None => e,
+        })
     }
 
     fn repetition(&mut self) -> P<Option<Box<Expr>>> {

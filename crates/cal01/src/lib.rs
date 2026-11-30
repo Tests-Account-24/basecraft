@@ -22,6 +22,7 @@ mod collate;
 mod eval;
 mod lex;
 mod parse;
+pub mod recalc;
 mod text;
 mod uuid;
 mod values;
