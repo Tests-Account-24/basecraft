@@ -141,7 +141,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-18 JSON functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
-| SCR-11 Navigation steps | ✅ v1.0 | 🚧 `fmstore` | — |
+| SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-06 Summary fields | 🚧 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 
