@@ -84,7 +84,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-18 JSON functions | v1.0 (compact output with sorted keys, value writing rules, paths, reading, types, formatting, exact error texts) | accepted | `cal01`: all 12 vectors pass | not yet |
 | SCR-13 / SCR-15 Fields and found-set steps | v1.0 (codes; stored sort order and stored find requests in the step; Replace Field Contents modes; insert steps) | accepted | in progress (`fmstore`) | — |
 | LAY-01 Layouts and parts | v1.0 part 1 (catalogue like scripts, numbered-field property blocks, table occurrence, parts with types and heights, layout numbering) | accepted | — | — |
-| LAY-02 Layout objects | in progress | — | — | — |
+| LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content) | accepted | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
