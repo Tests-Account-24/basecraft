@@ -156,11 +156,12 @@ fn reading() {
         ),
     ];
     let j07: Vec<&str> = j07.iter().map(String::as_str).collect();
+    // v1.2 corrects `1e3` → `1000` (v1.1) to `1000,0`.
     s.check(
         "J07",
         &j07,
         " | ",
-        r#"20 | x | [10,20,{"c":"x"}] |  | 7 |  | 1,0,,1,5,1000"#,
+        r#"20 | x | [10,20,{"c":"x"}] |  | 7 |  | 1,0,,1,5,1000,0"#,
     );
     s.check(
         "J09",
@@ -346,6 +347,92 @@ fn errors_and_format() {
              | ? * Line 1, Column 2¶  Missing '}}' or object member name \
              | ? * Line 1, Column 1¶  {SYNTAX}¶* Line 1, Column 1¶  {NOT_DOC}"
         ),
+    );
+    s.finish();
+}
+
+/// v1.2 §3.2 (J31–J48).
+#[test]
+fn v1_2() {
+    let mut s = Tally::new("§3.2 v1.2 (J31–J48)");
+    let get = |doc: &str| format!(r#"JSONGetElement ( "{{\"a\":{doc}}}" ; "a" )"#);
+    for (id, doc, want) in [
+        ("J31", "1e3", "1000,0"),
+        ("J32", "1.0", "1,0"),
+        ("J33", "1E-2", "0,01"),
+        ("J34", "0.1234567890123456789", "0,123456789012346"),
+        ("J35", "100000000000000000000", "1e+20"),
+        ("J36", "12345678901234567890123", "1,23456789012346e+22"),
+        ("J37", r#"\"x\ny\""#, "x¶y"),
+    ] {
+        s.check(id, &[&get(doc)], "", want);
+    }
+    s.check("J38", &[r#"JSONGetElement ( "[1,2,3]" ; 1 )"#], "", "2");
+    let path_err = r#"? * Offset 1 in "[-1]"¶  JSON path syntax error."#;
+    s.check(
+        "J39",
+        &[
+            r#"JSONGetElement ( "[-1]" ; "[-1]" )"#,
+            r#"JSONGetElement ( "[1]" ; "[-1]" )"#,
+        ],
+        " | ",
+        &format!("{path_err} | {path_err}"),
+    );
+    let dup = "? * Line 1, Column 8¶  Duplicate key: 'a'";
+    s.check(
+        "J40",
+        &[r#"JSONGetElement ( "{\"a\":1,\"a\":2}" ; "a" )"#],
+        "",
+        dup,
+    );
+    let set = |v: &str, t: &str| format!(r#"JSONSetElement ( "{{}}" ; "a" ; {v} ; {t} )"#);
+    s.check(
+        "J41",
+        &[&set(r#""bad[""#, "JSONRaw")],
+        "",
+        r#"{"a":"bad["}"#,
+    );
+    s.check("J42", &[&set(r#""[1,""#, "JSONArray")], "", r#"{"a":[]}"#);
+    s.check(
+        "J43",
+        &[&set(r#""""#, "JSONArray"), &set(r#""""#, "JSONObject")],
+        ", ",
+        r#"{"a":[]}, {"a":{}}"#,
+    );
+    s.check(
+        "J44",
+        &[&set(r#""{}""#, "JSONArray"), &set(r#""[]""#, "JSONObject")],
+        ", ",
+        r#"{"a":[]}, {"a":{}}"#,
+    );
+    s.check(
+        "J45",
+        &[r#"JSONSetElement ( "{\"a\":1,\"a\":2}" ; "c" ; 1 ; JSONNumber )"#],
+        "",
+        dup,
+    );
+    s.check(
+        "J46",
+        &[
+            r#"JSONFormatElements ( "[1]" )"#,
+            r#"JSONFormatElements ( "[{},[],1]" )"#,
+            r#"JSONFormatElements ( "[1e2]" )"#,
+        ],
+        "; ",
+        "[ 1 ]; [ {}, [], 1 ]; [ 100.0 ]",
+    );
+    s.check(
+        "J47",
+        &[r#"JSONFormatElements ( "[[1,2],[3]]" )"#],
+        "",
+        "[¶⇥[ 1, 2 ],¶⇥[ 3 ]¶]",
+    );
+    let list = r#"JSONListValues ( "[1,\"two\",{\"x\":1},null,true]" ; "" )"#;
+    s.check(
+        "J48",
+        &[list, &format!("ValueCount ( {list} )")],
+        "; ",
+        r#"1¶two¶{"x":1}¶1; 4"#,
     );
     s.finish();
 }

@@ -182,6 +182,10 @@ fn arguments() {
         ("B06", r#"Max ( "x";"y" )"#, "y"),
         ("B16", r#"Average ( "x" ; 1 ; 3 )"#, "2"),
         ("B18", "Min ( -0,5 ; 2 )", "-,5"),
+        // v1.4: a constant text without a number sorts below every number.
+        ("B40/Min a 1", r#"Min ( "a" ; 1 )"#, "a"),
+        ("B40/Max a 1", r#"Max ( "a" ; 1 )"#, "1"),
+        ("B40/Min a b", r#"Min ( "a" ; "b" )"#, "a"),
     ];
     for (id, src, want) in cases {
         s.check(id, want, &f.dv(1, src));

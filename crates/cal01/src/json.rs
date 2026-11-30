@@ -191,6 +191,12 @@ impl Reader<'_> {
                 self.recover(Kind::ObjEnd);
                 return None;
             };
+            // v1.2 §2.6: a duplicate key rejects the document.
+            if m.contains_key(&key) {
+                self.error(&format!("Duplicate key: '{key}'"), name, None);
+                self.recover(Kind::ObjEnd);
+                return None;
+            }
             let colon = self.token();
             if colon.kind != Kind::Colon {
                 self.error("Missing ':' after object member name", colon, None);
@@ -444,15 +450,29 @@ const EXACT: f64 = 1e18;
 /// 🔸 The small threshold is only known to lie between 1e-7 (plain) and
 /// 1e-20 (`1e-20`): the plain form is kept down to 1e-7.
 pub(crate) fn g15(x: f64) -> String {
-    if x == 0.0 || !x.is_finite() {
-        return "0".into();
-    }
     if x.fract() == 0.0 && x.abs() < EXACT {
         return format!("{}", x as i64);
     }
+    general(x, -7)
+}
+
+/// A double as JSONGetElement reads it (v1.2 §2.4) and JSONFormatElements
+/// writes it: C's `%.15g` with `.0` added to a plain integral value
+/// (`1000.0`, `0.01`, `1e+20`). The caller localises the point.
+pub(crate) fn real15(x: f64) -> String {
+    let s = general(x, -4);
+    if s.contains(['.', 'e']) { s } else { s + ".0" }
+}
+
+/// 15 significant digits, plain for a first digit at exponents `low..15`,
+/// else `d.ddde±XX`.
+fn general(x: f64, low: i64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
     let (neg, d, e) = sig15(x);
     let sign = if neg { "-" } else { "" };
-    if !(-7..15).contains(&e) {
+    if !(low..15).contains(&e) {
         let frac = if d.len() > 1 {
             format!(".{}", &d[1..])
         } else {
@@ -488,21 +508,6 @@ pub(crate) fn number_from_text(t: &str) -> Json {
         return Json::Int(n);
     }
     Json::Real(t.parse().unwrap_or(0.0))
-}
-
-/// A JSON number as (negative, digits, exponent of the last digit), for a
-/// FileMaker number: a double keeps 15 significant digits.
-pub(crate) fn number_digits(j: &Json) -> Option<(bool, String, i64)> {
-    match j {
-        Json::Int(n) => Some((*n < 0, n.unsigned_abs().to_string(), 0)),
-        Json::Real(x) if *x == 0.0 || !x.is_finite() => Some((false, "0".into(), 0)),
-        Json::Real(x) => {
-            let (neg, d, e) = sig15(*x);
-            let last = e - (d.len() as i64 - 1);
-            Some((neg, d, last))
-        }
-        _ => None,
-    }
 }
 
 // ---------------------------------------------------------------- writing
@@ -616,6 +621,17 @@ impl Styled {
                 self.level -= 1;
                 self.with_indent("}");
             }
+            // v1.2: scalars, `{}` and `[]` only: one line, `[ 1, {} ]`.
+            Json::Arr(a) if !a.is_empty() && a.iter().all(one_line) => {
+                self.out.push_str("[ ");
+                for (i, v) in a.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.value(v);
+                }
+                self.out.push_str(" ]");
+            }
             Json::Arr(a) if !a.is_empty() => {
                 self.with_indent("[");
                 self.level += 1;
@@ -633,8 +649,20 @@ impl Styled {
                 self.level -= 1;
                 self.with_indent("]");
             }
+            // v1.2: `[1e2]` → `[ 100.0 ]`, with a point.
+            Json::Real(x) => self.out.push_str(&real15(*x)),
             j => write(j, &mut self.out),
         }
+    }
+}
+
+/// An array element that keeps its array on one line (v1.2 §2.5).
+/// 🔸 No length limit: none was measured.
+fn one_line(j: &Json) -> bool {
+    match j {
+        Json::Arr(a) => a.is_empty(),
+        Json::Obj(m) => m.is_empty(),
+        _ => true,
     }
 }
 
@@ -660,9 +688,10 @@ pub(crate) enum Seg {
     Last,
 }
 
-/// `a.b[2]`, `[+]`, `[:]`, `['a.b']` (§2.3). 🔸 A bracket that holds
-/// anything else is read as a key.
-pub(crate) fn path(p: &str) -> Vec<Seg> {
+/// `a.b[2]`, `[+]`, `[:]`, `['a.b']` (§2.3). A negative index is an
+/// error (v1.2: `? * Offset 1 in "[-1]"¶  JSON path syntax error.`).
+/// 🔸 A bracket that holds anything else is read as a key.
+pub(crate) fn path(p: &str) -> Result<Vec<Seg>, String> {
     let mut segs = Vec::new();
     let mut rest = p;
     while !rest.is_empty() {
@@ -680,6 +709,15 @@ pub(crate) fn path(p: &str) -> Vec<Seg> {
                 continue;
             }
             let (inner, after) = r.split_once(']').unwrap_or((r, ""));
+            if let Some(d) = inner.strip_prefix('-')
+                && !d.is_empty()
+                && d.bytes().all(|c| c.is_ascii_digit())
+            {
+                let at = p.len() - r.len();
+                return Err(format!(
+                    "? * Offset {at} in \"{p}\"\r  JSON path syntax error."
+                ));
+            }
             segs.push(match inner.trim() {
                 "+" => Seg::Append,
                 ":" => Seg::Last,
@@ -692,7 +730,7 @@ pub(crate) fn path(p: &str) -> Vec<Seg> {
         segs.push(Seg::Key(rest[..end].into()));
         rest = &rest[end..];
     }
-    segs
+    Ok(segs)
 }
 
 /// The element at `path`, if any.
