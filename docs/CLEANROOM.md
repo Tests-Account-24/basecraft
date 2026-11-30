@@ -65,10 +65,10 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-12 Number functions | v1.0 (18 functions, 157 vectors × 2 locales; argument rules, Round/Truncate precision, Combination, Random) | accepted | `crates/cal01`: all 314 vector rows pass (both locales) | not yet |
 | CAL-17 Logical functions | v1.0 (170 vectors: Evaluate, IsValidExpression, While, SetRecursion, GetField, GetNthRecord, Lookup/LookupNext) | accepted | `crates/cal01`: all 303 vector rows pass | not yet |
 | REC-03c Full weight table | v1.0 (all 63 487 BMP code points × 55 index languages, read from index keys; contractions; SortValues differences) | accepted | `crates/collate` (fmcollate): all spec vectors and all data rows; the fmstore index now uses it | not yet |
-| FND-01 Find requests | v1.1 (172 finds via the Find mode UI: word-start matching on index keys, operators, numbers, partial dates, time and timestamp, multiple requests, constrain/extend) | accepted | `crates/find` (fmfind): all 182 vectors pass | not yet |
+| FND-01 Find requests | v1.1 (172 finds via the Find mode UI: word-start matching on index keys, operators, numbers, partial dates, time and timestamp, multiple requests, constrain/extend) | accepted | `crates/find` (fmfind): all 186 vectors pass | not yet |
 | FND-04 Record sort | v1.0 (73 vectors: ties keep creation order, blanks, language and accents, value-list sort, summary grouping, keep-sorted state, stored sort-key form) | accepted | `crates/find` (fmfind): all 73 vectors pass | not yet |
-| FND-03 Related finds | v1.0 (38 vectors: a related criterion finds the parent if one child matches, criteria on one occurrence must hold for the same child, `=` finds empty children not missing ones, unstored calcs) | accepted | `crates/find` (fmfind): all 38 vectors pass | not yet |
-| FND-05 Found sets | v1.0 (34 vectors: omit, omit multiple, show omitted, show all, resulting sort state) | accepted | in progress (`crates/find`) | — |
+| FND-03 Related finds | v1.0 (38 vectors: a related criterion finds the parent if one child matches, criteria on one occurrence must hold for the same child, `=` finds empty children not missing ones, unstored calcs) | accepted | `crates/find` (fmfind): all 41 vectors pass | not yet |
+| FND-05 Found sets | v1.0 (34 vectors: omit, omit multiple, show omitted, show all, resulting sort state) | accepted | `crates/find` (fmfind): all 34 vectors pass | not yet |
 | SCH-06 Value lists | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
