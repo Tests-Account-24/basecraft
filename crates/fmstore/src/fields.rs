@@ -19,6 +19,10 @@
 //!   `0002`), [`calc_options`], applied by [`create_calc_field`] /
 //!   [`set_calc_options`];
 //! - the 5 default fields get their §2.5 options ([`default_options`]).
+//!
+//! FND-06 v1.0: a summary field's options, key `09`
+//! ([`crate::options::SummaryOptions`], [`Field::summary`]);
+//! [`create_summary_field`].
 //!   🔸 The primary key's auto-enter formula (`05`) is CAL-42: not
 //!   written (chosen), so the field has W5 `0008` and no formula yet.
 //!
@@ -34,7 +38,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::index::Lang;
-use crate::options::{AutoValue, IndexLang, Options};
+use crate::options::{AutoValue, IndexLang, Options, SummaryOptions};
 use crate::record::{MOD_COUNT_KEY, parse_field_key};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -80,6 +84,8 @@ const COMMENT: u8 = 0x03;
 const FORMULA: u8 = 0x05;
 const TYPE_INDEX: u8 = 0x06;
 const DA: u8 = 0xDA;
+/// FND-06 §2.2: a summary field's options.
+const SUMMARY: u8 = 0x09;
 /// `FB` on a calculation field and after a type change (§2.2, 🔸).
 const FB_SET: [u8; 2] = [0x01, 0x01];
 
@@ -243,6 +249,9 @@ pub struct Field {
     pub key26: Option<Vec<u8>>,
     /// The values under `t/03/01/0E/FFF0/f` (SCH-03 §2.3), raw.
     pub lists: BTreeMap<Key, Vec<u8>>,
+    /// `09`, a summary field's options (FND-06); `None` when absent or not
+    /// 30 bytes of a known operation.
+    pub summary: Option<SummaryOptions>,
     pub meta: Meta,
 }
 
@@ -381,6 +390,7 @@ pub(crate) fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
                 formula,
                 uid: e.uid,
                 da: get(m, join(&at, &[&[DA]])).cloned(),
+                summary: get(m, join(&at, &[&[SUMMARY]])).and_then(|v| SummaryOptions::parse(v)),
                 fb: e.fb,
                 meta: read_meta(m, &at),
             };
@@ -902,6 +912,57 @@ pub fn create_field(
         &spec.formula,
         who,
     )?;
+    commit(file, &before, &m, layout)?;
+    Ok((id, name))
+}
+
+/// Creates a summary field (FND-06 §2.2): definition kind `03`, result
+/// type [`SummaryOp::result_type`](crate::options::SummaryOp::result_type),
+/// the plain options words, 1 repetition, and key `09` = `options`. The
+/// summarised and second fields must be fields of the table.
+pub fn create_summary_field(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    options: &SummaryOptions,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(u32, tables::Name), FieldError> {
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let t = table_key(&m, table)?;
+    let fc = read_fc(&m, &t);
+    for id in [Some(options.field), options.second].into_iter().flatten() {
+        field(&fc, id)?;
+    }
+    let name = check_field_name(&fc, name, 0)?;
+    let def = Definition::new(
+        Kind::Summary,
+        options.operation.result_type(),
+        1,
+        PLAIN_OPTIONS,
+    );
+    let id = add_field(
+        &mut m,
+        &t,
+        FIRST_FIELD_ID,
+        &name.name,
+        def,
+        None,
+        None,
+        &SideKeys::default(),
+        &BTreeMap::new(),
+        who,
+    )?;
+    let at = join(
+        &base(&t),
+        &[
+            &[ENTRIES],
+            &key_number(id).ok_or(TableError::NoId)?,
+            &[SUMMARY],
+        ],
+    );
+    m.insert(ItemKey::value(at), options.bytes().to_vec());
     commit(file, &before, &m, layout)?;
     Ok((id, name))
 }
