@@ -291,6 +291,14 @@ pub fn text(data: &[u8]) -> String {
     scsu::decode(&plain)
 }
 
+/// fmp12's id of an `fmstore` key number: the [`path_int`] of the same
+/// key (they differ for 3-byte keys, e.g. occurrences `D0 hi lo`).
+pub(crate) fn store_id(n: u32) -> u32 {
+    fmstore::tables::key_number(n)
+        .and_then(|k| path_int(&k))
+        .unwrap_or(n)
+}
+
 /// Path as integers, `None` for any non-integer element.
 pub fn int_path(path: &[&[u8]]) -> Option<Vec<u32>> {
     path.iter().map(|p| path_int(p)).collect()

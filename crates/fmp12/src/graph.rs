@@ -1,8 +1,6 @@
 //! Relationship graph: table occurrences (`[3].[17]`) and relationships (`[3].[251]`).
 
-use std::collections::BTreeMap;
-
-use crate::{Chunk, Error, File, int_path, path_int};
+use crate::{Error, File, path_int, store_id};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableOccurrence {
@@ -289,27 +287,27 @@ pub fn read_relationship(r: &mut Relationship, data: &[u8]) {
     }
 }
 
+/// The table occurrences, by id, read by `fmstore` (SCH-04 §2.2).
 pub fn table_occurrences(file: &File) -> Result<Vec<TableOccurrence>, Error> {
-    let mut out: BTreeMap<u32, TableOccurrence> = BTreeMap::new();
-    file.walk(|path, c| {
-        let Some(p) = int_path(path) else { return };
-        let ([3, 17, 5, id, rel @ ..], Chunk::Kv { key, data }) = (p.as_slice(), c) else {
-            return;
-        };
-        let to = out.entry(*id).or_insert_with(|| TableOccurrence {
-            id: *id,
-            ..Default::default()
-        });
-        if let Some((first, s)) = crate::schema::name_part(rel, c) {
-            if first {
-                to.name.clear();
+    Ok(fmstore::occurrences::read_occurrences(file.bytes())?
+        .into_values()
+        .map(|o| {
+            let mut to = TableOccurrence {
+                id: store_id(o.id),
+                name: o.name,
+                ..Default::default()
+            };
+            if let Some(d) = o.def {
+                to.base_table = store_id(d.table);
+                [to.left, to.top, to.width, to.height] = d.frame;
+                let [a, b, c, e, ..] = d.unknown;
+                to.collapsed_height = u32::from_be_bytes([a, b, c, e]);
+                to.rgba = d.color;
+                to.raw = d.encode().unwrap_or_default();
             }
-            to.name.push_str(&s);
-        } else if rel.is_empty() && *key == 2 {
-            read_occurrence(to, data);
-        }
-    })?;
-    Ok(out.into_values().collect())
+            to
+        })
+        .collect())
 }
 
 /// Fills an occurrence from its key 2: `02 01 00 | len, 02, path-int base
@@ -331,25 +329,40 @@ pub fn read_occurrence(to: &mut TableOccurrence, d: &[u8]) {
     to.raw = d.to_vec();
 }
 
+/// The relationships, by id, read by `fmstore` (SCH-04 §2.3).
 pub fn relationships(file: &File) -> Result<Vec<Relationship>, Error> {
-    let mut out: BTreeMap<u32, Relationship> = BTreeMap::new();
-    file.walk(|path, c| {
-        let Some(p) = int_path(path) else { return };
-        match (p.as_slice(), c) {
-            ([3, 251, 5, id], Chunk::Kv { key: 2, data }) => {
-                let r = out.entry(*id).or_default();
-                r.id = *id;
-                read_relationship(r, data);
-            }
-            ([3, 251, 5, id, 3], Chunk::Kv { data, .. }) => {
-                if let Some(pr) = parse_predicate(data) {
-                    out.entry(*id).or_default().predicates.push(pr);
-                }
-            }
-            _ => {}
-        }
-    })?;
-    Ok(out.into_values().collect())
+    use fmstore::relations::{DESCENDING, SortEntry, read_relationships};
+    let sort = |s: &[SortEntry]| -> Vec<SortKey> {
+        s.iter()
+            .map(|e| SortKey {
+                to: store_id(e.occ),
+                field: store_id(e.field),
+                descending: e.direction == DESCENDING,
+            })
+            .collect()
+    };
+    Ok(read_relationships(file.bytes())?
+        .rels
+        .into_values()
+        .map(|r| Relationship {
+            id: store_id(r.id),
+            left: store_id(r.def.occ1),
+            right: store_id(r.def.occ2),
+            predicates: r
+                .def
+                .criteria
+                .iter()
+                .map(|c| Predicate {
+                    op: JoinOp::from_code(c.op.code()),
+                    left_field: store_id(c.field1),
+                    right_field: store_id(c.field2),
+                })
+                .collect(),
+            left_sort: sort(&r.def.sort1),
+            right_sort: sort(&r.def.sort2),
+            raw: r.def.encode().unwrap_or_default(),
+        })
+        .collect())
 }
 
 #[cfg(test)]
