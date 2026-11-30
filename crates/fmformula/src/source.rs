@@ -223,9 +223,10 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
             '<' | '>' if matches!((c, next), ('<', Some('>' | '=')) | ('>', Some('='))) => {
                 i += 2;
                 Tok::Op(match (c, next) {
-                    ('<', Some('>')) => 0x46,
-                    ('<', _) => 0x43,
-                    _ => 0x48,
+                    // CAL-42a §2.4 v1.1: the spelling typed is kept.
+                    ('<', Some('>')) => 0x45,
+                    ('<', _) => 0x42,
+                    _ => 0x47,
                 })
             }
             '+' | '-' | '*' | '/' | '^' | '&' | '=' | '≠' | '<' | '>' | '≤' | '≥' => {

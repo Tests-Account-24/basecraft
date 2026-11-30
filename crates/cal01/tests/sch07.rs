@@ -1,11 +1,13 @@
-//! SCH-07 §3 evaluation vectors K01–K11: the custom functions of the test
-//! file `cf`, given as text through [`Context::custom_function`], each
-//! vector its own test, and `sch07_summary` printing them all
-//! (`--nocapture`). The fields `kA` and `kB` are calculation fields whose
-//! formulas call `cfA` (renamed `cfZ`) and `cfB`.
+//! SCH-07 v1.2 §3 evaluation vectors K01–K14 and Q01–Q20: the custom
+//! functions of the test file `cf`, given as text through
+//! [`Context::custom_function`], each vector its own test, and
+//! `sch07_summary` printing them all (`--nocapture`). The fields `kA` and
+//! `kB` are calculation fields whose formulas call `cfA` (renamed `cfZ`)
+//! and `cfB`.
 //!
-//! Every evaluation runs on a 1.5 GiB stack: `cfR ( 20000 )` nests 20 000
-//! calls, and the depth limit test 50 000 (about 17 KiB each unoptimised).
+//! Every evaluation runs on an ordinary thread (2 MiB of stack): calls run
+//! on a heap work stack, so `cfR ( 49998 )`, 49 999 nested calls, needs no
+//! large native stack, optimised or not.
 #![allow(clippy::panic)]
 
 use cal01::{
@@ -37,7 +39,7 @@ impl Cf {
     fn session(n: u8) -> Self {
         let r = cf("cfR", &["n"], "If ( n <= 0 ; 0 ; n + cfR ( n - 1 ) )");
         let echo = cf("Écho", &["élément"], "élément // commentaire");
-        let functions = if n == 1 {
+        let mut functions = if n != 2 {
             vec![
                 cf("cfA", &[], "1 + 2"),
                 cf("cfB", &["x", "y"], "x & \"-\" & y"),
@@ -55,6 +57,26 @@ impl Cf {
                 cf("cfE", &[], "\"e\""),
             ]
         };
+        if n == 3 {
+            // The v1.1 and v1.2 sessions (H03–H08, Q01).
+            functions.extend([
+                cf("cfH", &[], "7"),
+                cf("cfI", &[], "cfH + 2"),
+                cf("cfJ", &[], "cfB ( \"a\" ; \"b\" ) & \"!\""),
+                cf("cfK", &[], "Let ( v = 1 ; cfB ( \"a\" ; \"b\" ) )"),
+                cf(
+                    "cfT",
+                    &["n", "acc"],
+                    "If ( n ≤ 0 ; acc ; cfT ( n - 1 ; acc + n ) )",
+                ),
+                cf("oLE1", &[], "1 ≤ 2"),
+                cf("oLE2", &[], "1 <= 2"),
+                cf("oGE1", &[], "1 ≥ 2"),
+                cf("oGE2", &[], "1 >= 2"),
+                cf("oNE1", &[], "1 ≠ 2"),
+                cf("oNE2", &[], "1 <> 2"),
+            ]);
+        }
         Cf {
             mem: MemoryContext {
                 table: "fnd".into(),
@@ -105,21 +127,17 @@ impl Context for Cf {
     }
 }
 
-/// Runs `f` on a 1.5 GiB stack.
-fn big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    match std::thread::Builder::new()
-        .stack_size(3 << 29)
-        .spawn(f)
-        .map(|h| h.join())
-    {
-        Ok(Ok(v)) => v,
+/// Runs `f` on an ordinary thread (the default 2 MiB of stack).
+fn thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match std::thread::spawn(f).join() {
+        Ok(v) => v,
         _ => panic!("evaluation thread failed"),
     }
 }
 
 /// The Data Viewer text of `expr` in file state `session`.
 fn view(session: u8, expr: &'static str) -> String {
-    big_stack(move || data_viewer(expr, loc(), &mut Cf::session(session)))
+    thread(move || data_viewer(expr, loc(), &mut Cf::session(session)))
 }
 
 /// (id, session, expression, expected).
@@ -135,6 +153,33 @@ const VECTORS: &[(&str, u8, &str, &str)] = &[
     ("K09", 2, "cfZ", "3"),
     ("K10", 2, "cfD", "a-b"),
     ("K11", 2, "cfB ( 1 ; 2 )", "1-2"),
+    ("K12", 3, "cfJ", "a-b!"),
+    ("K13", 3, "cfK", "a-b"),
+    ("K14", 3, "cfI", "9"),
+    (
+        "Q01",
+        3,
+        "oLE1 & oLE2 & oGE1 & oGE2 & oNE1 & oNE2",
+        "110011",
+    ),
+    ("Q02", 3, "cfR ( 30000 )", "450015000"),
+    ("Q09", 3, "cfR ( 40000 )", "800020000"),
+    ("Q10", 3, "cfR ( 45000 )", "1012522500"),
+    ("Q11", 3, "cfR ( 49998 )", "1249925001"),
+    ("Q12", 3, "cfR ( 49999 )", "?"),
+    ("Q13", 3, "cfR ( 50000 )", "?"),
+    ("Q14", 3, "cfT ( 20000 ; 0 )", "200010000"),
+    ("Q15", 3, "cfT ( 30000 ; 0 )", "450015000"),
+    ("Q16", 3, "cfT ( 40000 ; 0 )", "800020000"),
+    ("Q19", 3, "cfT ( 49998 ; 0 )", "1249925001"),
+    ("Q17", 3, "cfT ( 49999 ; 0 )", "?"),
+    ("Q20", 3, "EvaluationError ( cfR ( 49999 ) )", "?"),
+    (
+        "Q06",
+        3,
+        "cfR ( 49998 ) & \"|\" & cfR ( 49999 ) & \"|\" & cfR ( 50000 )",
+        "?",
+    ),
 ];
 
 fn check(id: &str) {
@@ -188,6 +233,74 @@ fn k10() {
 fn k11() {
     check("K11");
 }
+#[test]
+fn k12() {
+    check("K12");
+}
+#[test]
+fn k13() {
+    check("K13");
+}
+#[test]
+fn k14() {
+    check("K14");
+}
+#[test]
+fn q01() {
+    check("Q01");
+}
+#[test]
+fn q02() {
+    check("Q02");
+}
+#[test]
+fn q09() {
+    check("Q09");
+}
+#[test]
+fn q10() {
+    check("Q10");
+}
+#[test]
+fn q11() {
+    check("Q11");
+}
+#[test]
+fn q12() {
+    check("Q12");
+}
+#[test]
+fn q13() {
+    check("Q13");
+}
+#[test]
+fn q14() {
+    check("Q14");
+}
+#[test]
+fn q15() {
+    check("Q15");
+}
+#[test]
+fn q16() {
+    check("Q16");
+}
+#[test]
+fn q19() {
+    check("Q19");
+}
+#[test]
+fn q17() {
+    check("Q17");
+}
+#[test]
+fn q20() {
+    check("Q20");
+}
+#[test]
+fn q06() {
+    check("Q06");
+}
 
 #[test]
 fn sch07_summary() {
@@ -211,18 +324,19 @@ fn sch07_summary() {
 
 // ------------------------------------------------ beyond the vectors
 
-/// One call past [`MAX_CUSTOM_DEPTH`] fails the whole expression.
+/// The [`MAX_CUSTOM_DEPTH`]th nested call fails the whole expression:
+/// `cfR ( n )` makes n + 1 calls.
 #[test]
 fn depth_limit() {
     let n = MAX_CUSTOM_DEPTH;
-    let r = big_stack(move || {
+    let r = thread(move || {
         let mut c = Cf::session(1);
         (
-            evaluate(&format!("cfR ( {} )", n - 1), loc(), &mut c).text(loc()),
-            evaluate(&format!("cfR ( {n} )"), loc(), &mut c),
+            evaluate(&format!("cfR ( {} )", n - 2), loc(), &mut c).text(loc()),
+            evaluate(&format!("cfR ( {} )", n - 1), loc(), &mut c),
         )
     });
-    let m = u64::from(n - 1);
+    let m = u64::from(n - 2);
     assert_eq!(r.0, (m * (m + 1) / 2).to_string());
     assert_eq!(r.1.result, Err(UNCATCHABLE));
     assert_eq!(r.1.error, UNCATCHABLE);
@@ -248,4 +362,58 @@ fn calls() {
     for &(e, want) in cases {
         assert_eq!(view(1, e), want, "{e}");
     }
+}
+
+/// The native stack one nested custom function level takes: the distance
+/// between a local at the top and one in `Get` at the bottom of `cfP ( N )`,
+/// over N (`--nocapture` prints it; run with `--release` for the
+/// optimised figure).
+#[test]
+fn stack_per_level() {
+    use std::cell::Cell;
+    struct Probe {
+        inner: Cf,
+        low: Cell<usize>,
+    }
+    impl Context for Probe {
+        fn field(&self, t: Option<&str>, n: &str) -> Result<Value, u32> {
+            self.inner.field(t, n)
+        }
+        fn variable(&self, n: &str, r: i64) -> Value {
+            self.inner.variable(n, r)
+        }
+        fn set_variable(&mut self, n: &str, r: i64, v: Value) {
+            self.inner.set_variable(n, r, v);
+        }
+        fn get(&self, _: &str) -> Value {
+            let here = 0u8;
+            self.low.set(std::ptr::addr_of!(here) as usize);
+            Value::Text("0".into())
+        }
+        fn current_year(&self) -> i32 {
+            2026
+        }
+        fn custom_function(&self, name: &str) -> Option<CustomFunction> {
+            name.eq_ignore_ascii_case("cfP").then(|| {
+                cf(
+                    "cfP",
+                    &["n"],
+                    "If ( n <= 0 ; Get ( FoundCount ) ; n + cfP ( n - 1 ) )",
+                )
+            })
+        }
+    }
+    const N: usize = 2000;
+    let per = thread(|| {
+        let mut p = Probe {
+            inner: Cf::session(1),
+            low: Cell::new(0),
+        };
+        let top = 0u8;
+        let top = std::ptr::addr_of!(top) as usize;
+        let r = evaluate(&format!("cfP ( {N} )"), loc(), &mut p).text(loc());
+        assert_eq!(r, (N * (N + 1) / 2).to_string());
+        top.abs_diff(p.low.get()) / N
+    });
+    println!("custom function level: {per} bytes of stack");
 }

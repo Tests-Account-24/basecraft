@@ -87,13 +87,11 @@ pub struct CustomFunction {
     pub body: String,
 }
 
-/// Nested custom function calls allowed. 🔸 Not observed (CAL-40):
-/// `cfR ( 20000 )` works (SCH-07 K07); chosen as the `While` limit. One
-/// level more fails the whole expression ([`UNCATCHABLE`], as the
-/// `Evaluate` limit of CAL-04 §2.4). Each level takes stack, so a caller
-/// that may recurse deep evaluates on a large stack: measured for
-/// `n + cfR ( n - 1 )`, about 3 KiB per level optimised and 17 KiB
-/// unoptimised (≈ 60 MiB / 350 MiB for `cfR ( 20000 )`).
+/// The nested custom function call that fails (SCH-07 §2.5): a chain may
+/// hold 49 999 calls, tail calls included, and the 50 000th makes the
+/// whole expression `?` ([`UNCATCHABLE`]: `EvaluationError` gives `?` too).
+/// Calls run on a heap work stack, so the depth needs no large native
+/// stack (none per level for operators, `If`, `Case`, `Choose` and `Let`).
 pub const MAX_CUSTOM_DEPTH: u32 = 50_000;
 
 /// Fields, variables and `Get` values. Names arrive as written; matching

@@ -1,11 +1,11 @@
-//! SCH-07 v1.0: the stored formula forms of custom functions and of their
-//! calls (§2.2–§2.4, §3 table and G03, G05, K08), each vector its own
-//! test, and `sch07_summary` printing them all (`--nocapture`).
+//! SCH-07 v1.2: the stored formula forms of custom functions and of their
+//! calls (§2.2–§2.5, §3 table, G03, G05, H03–H08, K08, Q01), each vector
+//! its own test, and `sch07_summary` printing them all (`--nocapture`).
 //!
 //! Every stored sample is decoded and re-encoded byte for byte. Where the
 //! spec gives a form typed from text, [`compile`] must give the same
-//! bytes, except the `1B` of a call typed in the session that created the
-//! function (🔸 [`compile`] always writes `1C`).
+//! bytes: `1C` for a call in final position, `1B` elsewhere, and the
+//! operator token of the spelling typed (CAL-42a §2.4 v1.1).
 #![allow(clippy::panic, clippy::type_complexity)]
 
 use cal01::{Context, CustomFunction, Expr, LocaleElements, MemoryContext, Value};
@@ -67,6 +67,23 @@ const SESSION2: &[Def] = &[
     (5, "Écho", &["élément"], "élément // commentaire"),
     (6, "cfD", &[], "cfB ( \"a\" ; \"b\" )"),
     (7, "cfE", &[], "\"e\""),
+];
+/// The v1.1 and v1.2 sessions (H03–H08). 🔸 The ids of `cfF`, `cfI`,
+/// `cfJ` and `cfK` are not given; `cfH` is 9 (H04) and `cfT` 19 (H08).
+const SESSION3: &[Def] = &[
+    (2, "cfB", &["x", "y"], "x & \"-\" & y"),
+    (3, "cfR", &["n"], "If ( n <= 0 ; 0 ; n + cfR ( n - 1 ) )"),
+    (8, "cfF", &["n"], "cfR ( n )"),
+    (9, "cfH", &[], "7"),
+    (10, "cfI", &[], "cfH + 2"),
+    (11, "cfJ", &[], "cfB ( \"a\" ; \"b\" ) & \"!\""),
+    (12, "cfK", &[], "Let ( v = 1 ; cfB ( \"a\" ; \"b\" ) )"),
+    (
+        19,
+        "cfT",
+        &["n", "acc"],
+        "If ( n ≤ 0 ; acc ; cfT ( n - 1 ; acc + n ) )",
+    ),
 ];
 
 /// The names of file `cf` in a session; `params` those of the function
@@ -137,31 +154,14 @@ fn forms(session: &[Def], name: &str, formula: &str, src: Option<&[u8]>, exec: &
             return Err(format!("05 shown as {text:?}"));
         }
     }
-    let toks = roundtrip(exec, Form::Exec)?;
-    // A `1B` call in a spec sample compiles to `1C`, and `42` to `43`
-    // (module notes).
-    let as_1c: Vec<Tok> = toks
-        .into_iter()
-        .map(|t| match t {
-            Tok::Custom {
-                count: Some(c), id, ..
-            } => Tok::Custom {
-                flag: codes::CALL,
-                count: Some(c),
-                id,
-            },
-            Tok::Op(0x42) => Tok::Op(0x43),
-            t => t,
-        })
-        .collect();
-    let want = e(encode(&as_1c, Form::Exec))?;
-    eq("06 compiled", &c.exec, &want)?;
+    roundtrip(exec, Form::Exec)?;
+    eq("06 compiled", &c.exec, exec)?;
     // 06 read back as an expression writes the same 06.
     let decoded = exec_expr(exec, &n)?;
     eq(
         "06 → expression → 06",
         &e(encode(&e(exec_tokens(&decoded, &n))?, Form::Exec))?,
-        &want,
+        exec,
     )
 }
 
@@ -403,6 +403,98 @@ fn t_evaluations() -> R {
     Ok(())
 }
 
+/// H03 cfF = `cfR ( n )`: the whole formula, `1C`.
+fn t_h03() -> R {
+    forms(
+        SESSION3,
+        "cfF",
+        "cfR ( n )",
+        None,
+        &h("1C 0001 14020103 180000", false),
+    )
+}
+
+/// H04/H05 cfI = `cfH + 2`: an operand, `1B`.
+fn t_h05() -> R {
+    forms(
+        SESSION3,
+        "cfI",
+        "cfH + 2",
+        None,
+        &h("25 1B 0000 14020109 N2", false),
+    )
+}
+
+/// H06 cfJ = `cfB ( "a" ; "b" ) & "!"`: `1B`, arguments last first.
+fn t_h06() -> R {
+    forms(
+        SESSION3,
+        "cfJ",
+        "cfB ( \"a\" ; \"b\" ) & \"!\"",
+        None,
+        &h("50 1B 0002 14020102 13013800 13013B00 13017B00", false),
+    )
+}
+
+/// H07 cfK = `Let ( v = 1 ; cfB ( "a" ; "b" ) )`: the Let result, `1C`.
+fn t_h07() -> R {
+    forms(
+        SESSION3,
+        "cfK",
+        "Let ( v = 1 ; cfB ( \"a\" ; \"b\" ) )",
+        None,
+        &h("DF 0001 N1 1C 0002 14020102 13013800 13013B00", false),
+    )
+}
+
+/// H08 cfT: a branch of `If`, `1C`; `≤` is `43`.
+fn t_h08() -> R {
+    forms(
+        SESSION3,
+        "cfT",
+        "If ( n ≤ 0 ; acc ; cfT ( n - 1 ; acc + n ) )",
+        None,
+        &h(
+            "4B 43 180000 N0 180001 1C 0002 14020113 25 180001 180000 26 180000 N1",
+            false,
+        ),
+    )
+}
+
+/// §2.5 Q01: `≤ <= ≥ >= ≠ <>` are `43 42 48 47 46 45`, typed back as
+/// written, and evaluate to `1 1 0 0 1 1`.
+fn t_q01() -> R {
+    let n = names(SESSION1, &[]);
+    let mut results = String::new();
+    for (text, op) in [
+        ("1 ≤ 2", 0x43),
+        ("1 <= 2", 0x42),
+        ("1 ≥ 2", 0x48),
+        ("1 >= 2", 0x47),
+        ("1 ≠ 2", 0x46),
+        ("1 <> 2", 0x45),
+    ] {
+        let c = e(compile(text, loc(), &n))?;
+        eq(text, &c.exec, &h(&format!("{op:02X} N1 N2"), false))?;
+        eq(text, &c.source, &h(&format!("N1 _ {op:02X} _ N2"), true))?;
+        let shown = e(source_text(&e(decode(&c.source, Form::Source))?, loc(), &n))?;
+        if shown != text {
+            return Err(format!("{text} shown {shown:?}"));
+        }
+        let expr = exec_expr(&c.exec, &n)?;
+        eq(
+            "06 → expression → 06",
+            &e(encode(&e(exec_tokens(&expr, &n))?, Form::Exec))?,
+            &c.exec,
+        )?;
+        results += &cal01::eval(&expr, loc(), &mut Cf(SESSION1)).text(loc());
+    }
+    match results.as_str() {
+        "110011" => Ok(()),
+        r => Err(format!("Q01 {r}")),
+    }
+}
+
 /// Wider identifiers (🔸 §5): a 2-byte key number in the reference.
 fn t_wide_id() -> R {
     let t = [Tok::Custom {
@@ -429,6 +521,12 @@ const ALL: &[(&str, fn() -> R)] = &[
     ("G05", t_g05),
     ("K08", t_k08),
     ("K01-K11", t_evaluations),
+    ("H03", t_h03),
+    ("H05", t_h05),
+    ("H06", t_h06),
+    ("H07", t_h07),
+    ("H08", t_h08),
+    ("Q01", t_q01),
     ("wide id", t_wide_id),
 ];
 
@@ -491,6 +589,30 @@ fn k08() {
 #[test]
 fn evaluations() {
     check("K01-K11");
+}
+#[test]
+fn h03() {
+    check("H03");
+}
+#[test]
+fn h05() {
+    check("H05");
+}
+#[test]
+fn h06() {
+    check("H06");
+}
+#[test]
+fn h07() {
+    check("H07");
+}
+#[test]
+fn h08() {
+    check("H08");
+}
+#[test]
+fn q01() {
+    check("Q01");
 }
 #[test]
 fn wide_id() {
