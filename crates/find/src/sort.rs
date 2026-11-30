@@ -183,6 +183,31 @@ fn value_of(env: &Env, ty: FieldType, lang: Language, raw: &str) -> Val {
     }
 }
 
+/// What makes a sort group (FND-06 §2.5): two values are in the same group
+/// when they are equal in the sort comparison of their field (§2.2). Text
+/// in Français and *Par défaut*: case ignored, accents counted, and no
+/// expansion (`Straße` ≠ `strasse`: [`fmcollate::sort_key`] expands `ß`
+/// and `æ`, but the accent tie-break marks the expanded letter, so the
+/// pair still differs). *Unicode*: the same code units. Numbers compare
+/// by value (`1,5` = `1,50`). Every empty value is one group.
+#[derive(Debug, Clone)]
+pub struct GroupKey(Val);
+
+impl PartialEq for GroupKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.cmp(&o.0).is_eq()
+    }
+}
+
+impl Eq for GroupKey {}
+
+/// The [`GroupKey`] of `value` in field `field` (its type and index
+/// language); `None` when the table has no such field.
+pub fn group_key<T: Table + ?Sized>(table: &T, field: &str, value: &str) -> Option<GroupKey> {
+    let (ty, lang) = table.field(field)?;
+    Some(GroupKey(value_of(&Env::new(table, 0), ty, lang, value)))
+}
+
 /// One key, ready: each record's (value-list rank, value).
 struct Column {
     vals: Vec<(usize, Val)>,

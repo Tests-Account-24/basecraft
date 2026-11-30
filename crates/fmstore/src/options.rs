@@ -300,3 +300,212 @@ pub fn serial_increment_input(typed: f64) -> Result<u16, &'static str> {
         _ => Err(INCREMENT_ALERT),
     }
 }
+
+/// Length of a summary field's options, key `09` of the field entry
+/// (FND-06 §2.2).
+pub const SUMMARY_LEN: usize = 30;
+
+/// Byte 0 of key `09`: the summary operation (FND-06 §2.1). 🔸 `08` was
+/// not met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SummaryOp {
+    Total = 1,
+    Average = 2,
+    Count = 3,
+    Minimum = 4,
+    Maximum = 5,
+    StdDev = 6,
+    /// « Part dans le total de ».
+    Fraction = 7,
+    List = 9,
+}
+
+impl SummaryOp {
+    pub const ALL: [Self; 8] = [
+        Self::Total,
+        Self::Average,
+        Self::Count,
+        Self::Minimum,
+        Self::Maximum,
+        Self::StdDev,
+        Self::Fraction,
+        Self::List,
+    ];
+
+    pub fn from_byte(b: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| *o as u8 == b)
+    }
+
+    /// The result type, definition byte 1: text for List, number otherwise.
+    pub fn result_type(self) -> crate::fields::DataType {
+        match self {
+            Self::List => crate::fields::DataType::Text,
+            _ => crate::fields::DataType::Number,
+        }
+    }
+}
+
+const RUNNING: u8 = 0x04;
+const RESTART: u8 = 0x10;
+const VARIANT: u8 = 0x01;
+const INDIVIDUAL: u8 = 0x02;
+/// `02 01 00 00`: no identifier (FND-06 §2.2).
+const NONE_SLOT: [u8; 4] = [2, 1, 0, 0];
+/// Key `09` of a new summary field: every slot empty, leftovers zero.
+const SUMMARY_TEMPLATE: [u8; SUMMARY_LEN] = [
+    0, 0, 2, 1, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 1,
+];
+
+/// The identifier of a slot: a length byte, then an [`id_value`]
+/// (`02 01 07`, `04 03 D00001`); `None` for 0 or a malformed slot.
+///
+/// [`id_value`]: crate::tables::id_value
+fn read_slot(b: &[u8]) -> Option<u32> {
+    let n = usize::from(*b.first()?);
+    crate::tables::parse_id_value(b.get(1..1 + n)?).filter(|&id| id != 0)
+}
+
+/// A field slot of 8 bytes: the length-prefixed identifier, zeros, and a
+/// last byte `01` (`02 01 07 00 00 00 00 01`). `None` for 0 or an
+/// identifier too large.
+fn field_slot(id: u32) -> Option<[u8; 8]> {
+    let v = crate::tables::id_value(id).filter(|_| id != 0)?;
+    let mut s = [0; 8];
+    s[0] = v.len() as u8;
+    s.get_mut(1..1 + v.len())?.copy_from_slice(&v);
+    s[7] = 1;
+    Some(s)
+}
+
+/// A summary field's options, key `09` (FND-06 §2.2).
+///
+/// [`SummaryOptions::bytes`] starts from [`SummaryOptions::raw`] and
+/// rewrites only the slots whose value changed, so the bytes the fields do
+/// not cover round-trip: bytes 2–7 (🔸 an unused occurrence slot), unknown
+/// option bits (🔸 `08`) and the leftover bytes after each identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryOptions {
+    pub operation: SummaryOp,
+    /// Byte 1 bit `04`: « Progressif » (Total, Count).
+    pub running: bool,
+    /// Bit `10`: restart for each sorted group of [`SummaryOptions::second`].
+    pub restart: bool,
+    /// Bit `01`: weighted average, standard deviation by population,
+    /// subtotaled fraction.
+    pub variant: bool,
+    /// Bit `02`: repetitions summarised individually.
+    pub individual: bool,
+    /// Bytes 8–15: the summarised field.
+    pub field: u32,
+    /// Bytes 16–21: the second field's occurrence (`04 03 D00001`), `None`
+    /// for `02 01 00 00`.
+    pub occurrence: Option<u32>,
+    /// Bytes 22–29: the weight or break field. It can stay stored while
+    /// the options no longer use it.
+    pub second: Option<u32>,
+    /// The bytes as read; for a new summary, empty slots and zero
+    /// leftovers.
+    pub raw: [u8; SUMMARY_LEN],
+}
+
+impl SummaryOptions {
+    /// A plain summary of field `field`, no second field.
+    pub fn new(operation: SummaryOp, field: u32) -> Self {
+        SummaryOptions {
+            field,
+            ..Self::decode(SUMMARY_TEMPLATE, operation)
+        }
+    }
+
+    fn decode(raw: [u8; SUMMARY_LEN], operation: SummaryOp) -> Self {
+        let bit = |b: u8| raw[1] & b != 0;
+        SummaryOptions {
+            operation,
+            running: bit(RUNNING),
+            restart: bit(RESTART),
+            variant: bit(VARIANT),
+            individual: bit(INDIVIDUAL),
+            field: read_slot(&raw[8..16]).unwrap_or(0),
+            occurrence: read_slot(&raw[16..22]),
+            second: read_slot(&raw[22..30]),
+            raw,
+        }
+    }
+
+    /// Key `09`; `None` when not 30 bytes or of an unknown operation.
+    pub fn parse(v: &[u8]) -> Option<Self> {
+        let raw: [u8; SUMMARY_LEN] = v.try_into().ok()?;
+        Some(Self::decode(raw, SummaryOp::from_byte(raw[0])?))
+    }
+
+    /// The 30 bytes of key `09`. An identifier too large for its slot is
+    /// written as none.
+    pub fn bytes(&self) -> [u8; SUMMARY_LEN] {
+        let mut b = self.raw;
+        b[0] = self.operation as u8;
+        let mut opts = b[1] & !(RUNNING | RESTART | VARIANT | INDIVIDUAL);
+        for (m, on) in [
+            (RUNNING, self.running),
+            (RESTART, self.restart),
+            (VARIANT, self.variant),
+            (INDIVIDUAL, self.individual),
+        ] {
+            if on {
+                opts |= m;
+            }
+        }
+        b[1] = opts;
+        let none_field = |at: usize, b: &mut [u8; SUMMARY_LEN]| {
+            b[at..at + 4].copy_from_slice(&NONE_SLOT);
+            b[at + 6..at + 8].copy_from_slice(&[0, 1]);
+        };
+        if read_slot(&b[8..16]) != Some(self.field) {
+            match field_slot(self.field) {
+                Some(s) => b[8..16].copy_from_slice(&s),
+                None => none_field(8, &mut b),
+            }
+        }
+        if read_slot(&b[16..22]) != self.occurrence {
+            match self.occurrence.and_then(crate::tables::id_value) {
+                Some(v) if v.len() < 5 => {
+                    b[16] = v.len() as u8;
+                    b[17..17 + v.len()].copy_from_slice(&v);
+                }
+                _ => b[16..20].copy_from_slice(&NONE_SLOT),
+            }
+        }
+        if read_slot(&b[22..30]) != self.second {
+            match self.second.and_then(field_slot) {
+                Some(s) => b[22..30].copy_from_slice(&s),
+                None => none_field(22, &mut b),
+            }
+        }
+        b
+    }
+
+    /// The definition for `fmfind`'s computation, field ids named from the
+    /// table's catalog `fc`; `None` when the summarised field is not in it.
+    /// The occurrence is dropped (fields of the same table, FND-06 §1).
+    pub fn to_find(&self, fc: &crate::fields::FieldCatalog) -> Option<fmfind::summary::Summary> {
+        use fmfind::summary::Operation as O;
+        let name = |id: u32| fc.fields.get(&id).map(|f| f.name.clone());
+        Some(fmfind::summary::Summary {
+            operation: match self.operation {
+                SummaryOp::Total => O::Total,
+                SummaryOp::Average => O::Average,
+                SummaryOp::Count => O::Count,
+                SummaryOp::Minimum => O::Minimum,
+                SummaryOp::Maximum => O::Maximum,
+                SummaryOp::StdDev => O::StdDev,
+                SummaryOp::Fraction => O::Fraction,
+                SummaryOp::List => O::List,
+            },
+            field: name(self.field)?,
+            running: self.running,
+            restart: self.restart,
+            variant: self.variant,
+            individual: self.individual,
+            second: self.second.and_then(name),
+        })
+    }
+}

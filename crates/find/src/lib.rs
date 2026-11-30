@@ -1,6 +1,7 @@
 //! FND-01 v1.3: find requests over an abstract record source, FND-03
 //! v1.1 related fields ([`FindContext`]), FND-04 record sorts and FND-05
-//! found sets ([`sort`], [`sort::FoundSet`]).
+//! found sets ([`sort`], [`sort::FoundSet`]), FND-06 summary fields
+//! ([`summary`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
@@ -23,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub mod sort;
+pub mod summary;
 
 use cal02::Number;
 use cal15::{Ctx, cal, text as dt};
@@ -57,6 +59,19 @@ pub trait Table {
     fn global(&self, _name: &str) -> bool {
         false
     }
+    /// The number of repetitions of a field (1 by default).
+    fn repetitions(&self, _field: &str) -> usize {
+        1
+    }
+    /// Repetition `rep` (1-based) of a field: [`Table::value`] for 1,
+    /// empty beyond by default.
+    fn repetition(&self, record: RecordId, field: &str, rep: usize) -> String {
+        if rep == 1 {
+            self.value(record, field)
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// An in-memory [`Table`].
@@ -65,6 +80,7 @@ pub struct MemTable {
     fields: HashMap<String, (FieldType, Language)>,
     rows: Vec<(RecordId, HashMap<String, String>)>,
     globals: HashSet<String>,
+    reps: HashMap<String, usize>,
 }
 
 impl MemTable {
@@ -74,6 +90,7 @@ impl MemTable {
             fields: HashMap::new(),
             rows: Vec::new(),
             globals: HashSet::new(),
+            reps: HashMap::new(),
         }
     }
 
@@ -84,6 +101,12 @@ impl MemTable {
     /// Marks field `name` global ([`Table::global`]).
     pub fn set_global(&mut self, name: &str) {
         self.globals.insert(name.to_string());
+    }
+
+    /// Gives field `name` `n` repetitions; repetition r ≥ 2 is the value
+    /// set under `name[r]`.
+    pub fn set_repetitions(&mut self, name: &str, n: usize) {
+        self.reps.insert(name.to_string(), n);
     }
 
     /// Sets a field of a record (a record that does not exist is ignored).
@@ -122,6 +145,15 @@ impl Table for MemTable {
     }
     fn global(&self, name: &str) -> bool {
         self.globals.contains(name)
+    }
+    fn repetitions(&self, field: &str) -> usize {
+        self.reps.get(field).copied().unwrap_or(1)
+    }
+    fn repetition(&self, record: RecordId, field: &str, rep: usize) -> String {
+        match rep {
+            1 => self.value(record, field),
+            r => self.value(record, &format!("{field}[{r}]")),
+        }
     }
 }
 
