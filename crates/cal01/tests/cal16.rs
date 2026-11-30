@@ -90,7 +90,11 @@ impl File {
         }
         db.set(t, 1, n, 1, txt("1"));
         db.set(t, 2, tt, 1, txt("jean-pierre Martin"));
-        for (rec, vals) in [(0, ["2", "", "6"]), (1, ["1", "x", "3"])] {
+        for (rec, vals) in [
+            (0, ["2", "", "6"]),
+            (1, ["1", "x", "3"]),
+            (4, ["1", "2", "3"]),
+        ] {
             for (i, v) in vals.iter().enumerate() {
                 db.set(t, rec, r, i + 1, txt(v));
             }
@@ -386,9 +390,23 @@ fn one_value_and_text() {
 fn bare_name() {
     let mut f = File::new();
     let mut s = Tally::new("§2.1 v1.2 a single name (K)");
-    // 🔸 K03: `r[2]` alone sums the whole field (`1, x, 3` → 4).
+    // K03: `r[2]` alone sums the whole field (`1, x, 3` → 4).
     s.check("K03", "4", &f.dv(2, "Sum ( fnd::r[2] )"));
     s.check("K04", "4", &f.dv(2, "Sum ( fnd::r[1] ; fnd::r[3] )"));
+    // v1.3 M01, record 5 `r` = 1, 2, 3: a lone `r[n]` is the whole field,
+    // with two or more arguments the index counts.
+    for (id, src, want) in [
+        ("M01/Sum r[1]", "Sum ( r[1] )", "6"),
+        ("M01/Sum r[2]", "Sum ( r[2] )", "6"),
+        ("M01/Sum r[3]", "Sum ( r[3] )", "6"),
+        ("M01/Count r[2]", "Count ( r[2] )", "3"),
+        ("M01/List r[2]", "List ( r[2] )", "1/2/3"),
+        ("M01/Max r[3]", "Max ( r[3] )", "3"),
+        ("M01/Sum r[2];0", "Sum ( r[2] ; 0 )", "2"),
+        ("M01/Sum r[2];r[3]", "Sum ( r[2] ; r[3] )", "5"),
+    ] {
+        s.check(id, want, &f.dv(5, src));
+    }
     let mut mem = MemoryContext {
         table: "fnd".into(),
         ..MemoryContext::default()
