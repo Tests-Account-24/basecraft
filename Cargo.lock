@@ -1726,6 +1726,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmcollate"
+version = "0.1.0"
+
+[[package]]
 name = "fmdump"
 version = "0.1.0"
 dependencies = [
@@ -1770,6 +1774,7 @@ version = "0.1.0"
 dependencies = [
  "cal02",
  "cal15",
+ "fmcollate",
 ]
 
 [[package]]

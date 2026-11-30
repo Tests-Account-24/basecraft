@@ -1,0 +1,56 @@
+# menu name (French application)	SortValues/UniqueValues name	W3 code	weight table	code points differing from root
+Catalan	Catalan	0010	tailoring_Catalan.tsv	2
+Danois	Danish	0013	tailoring_Danois.tsv	25
+Néerlandais	Dutch	0014	root.tsv	0
+Anglais	English	0015	root.tsv	0
+Finnois	Finnish	0016	tailoring_Finnois.tsv	19
+Finnois (v<>w)	Finnish_Custom	0017	tailoring_Finnois_v-w.tsv	15
+Français	French	0018	root.tsv	0
+Allemand	German	0019	tailoring_Allemand.tsv	6
+Allemand (ä=a)	German_Dictionary	001A	root.tsv	0
+Islandais	Icelandic	001D	tailoring_Islandais.tsv	22
+Italien	Italian	001E	root.tsv	0
+Norvégien	Norwegian	0020	tailoring_Danois.tsv	25
+Portugais	Portuguese	0022	root.tsv	0
+Espagnol	Spanish_Traditional	0028	tailoring_Espagnol.tsv	2
+Espagnol (moderne)	Spanish	0027	tailoring_Espagnol.tsv	2
+Suédois	Swedish	0029	tailoring_Finnois.tsv	19
+Suédois (v<>w)	Swedish_Custom	002A	tailoring_Finnois_v-w.tsv	15
+Japonais	Japanese	001F	tailoring_Japonais.tsv	21718
+Chinois (Pinyin)	Chinese	002D	tailoring_Chinois_Pinyin.tsv	27989
+Chinois (Stroke)	Chinese_Stroke	002E	tailoring_Chinois_Stroke.tsv	27988
+Coréen	Korean	004C	tailoring_Coreen.tsv	33530
+Tchèque	Czech	0012	tailoring_Tcheque.tsv	8
+Slovaque	Slovak	0025	tailoring_Slovaque.tsv	12
+Hongrois	Hungarian	001C	tailoring_Hongrois.tsv	8
+Polonais	Polish	0021	tailoring_Polonais.tsv	16
+Roumain	Romanian	0023	tailoring_Roumain.tsv	8
+Slovène	Slovenian	0026	tailoring_Slovene.tsv	6
+Croate	Croatian	0011	tailoring_Croate.tsv	8
+Turc	Turkish	002B	tailoring_Turc.tsv	12
+Estonien	Estonian	0032	tailoring_Estonien.tsv	16
+Lituanien	Lithuanian	0033	tailoring_Lituanien.tsv	7
+Letton	Latvian	0034	tailoring_Letton.tsv	18
+Serbe (latin)	Serbian	0035	root.tsv	0
+Bulgare	Bulgarian	0037	root.tsv	0
+Russe	Russian	0024	root.tsv	0
+Ukrainien	Ukrainian	002C	root.tsv	0
+Grec	Greek	001B	root.tsv	0
+Grec (mixte)	Greek_Mixed	003A	tailoring_Grec_mixte.tsv	106
+Arabe	Arabic	0031	tailoring_Arabe.tsv	2
+Farsi	Persian	0036	tailoring_Farsi.tsv	29
+Hébreu	Hebrew	002F	root.tsv	0
+Hindi	Hindi	0030	root.tsv	0
+Marathi	Marathi	003D	root.tsv	0
+Bengali	Bengali	003B	root.tsv	0
+Pendjabi	Panjabi	0043	root.tsv	0
+Gujarati	Gujarati	003F	root.tsv	0
+Tamoul	Tamil	003E	root.tsv	0
+Télougou	Telugu	003C	root.tsv	0
+Kannada	Kannada	0040	root.tsv	0
+Malayalam	Malayalam	0041	root.tsv	0
+Vietnamien	Vietnamese	0038	tailoring_Vietnamien.tsv	29
+Thaï	Thai	0039	tailoring_Thai.tsv	14
+Par défaut	Unicode_Standard	0003	root.tsv + par_defaut_secondary.tsv	0
+Unicode	Unicode_Raw	0002	UTF-16 code units	0
+—	Catalog	—	no index language	—

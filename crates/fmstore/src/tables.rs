@@ -8,8 +8,8 @@
 //!   `03/11`, same structure): header, name index, order index, entries.
 //! - [`check_name`]: the §2.3 rules, with FileMaker Pro's messages; the
 //!   formula warning is a [`Name::warning`], not an error.
-//! - [`collation_key`]: the name index key, with the REC-03a weights (🔸
-//!   unknown characters keep a fallback key).
+//! - [`collation_key`]: the name index key, with the REC-03c weights (🔸
+//!   characters above U+FFFF keep a fallback key).
 //! - [`create_table`] / [`rename_table`] / [`delete_table`]: the §2.5
 //!   changes, as far as SCH-01 gives their bytes.
 //!
@@ -99,11 +99,11 @@ pub fn parse_id_value(v: &[u8]) -> Option<u32> {
     }
 }
 
-/// The name index key (§2.3): the *Français* primary weights of REC-03a
-/// §4 (§2.5 there: the same weights), then `00 00 00`, case- and
+/// The name index key (§2.3): the *Français* weights of REC-03c (REC-03a
+/// §2.5: the same weights), then `00 00 00`, case- and
 /// accent-insensitive, and whether every weight is known.
 ///
-/// 🔸 For a character outside the observed table (REC-03b), chosen: each
+/// 🔸 For a character the tables do not cover (above U+FFFF), chosen: each
 /// UTF-16 unit of the lower-case character as its own weight. Such keys
 /// stay case-insensitive and distinct per name, but FileMaker Pro will not
 /// find them by name.
