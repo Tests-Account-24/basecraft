@@ -1029,6 +1029,14 @@ impl Browse {
         self.state
     }
 
+    /// *Ouvrir enreg./requête* (SCR-14 W05): a closed record opens as
+    /// existing (state 2); an open one stays as it is.
+    pub fn open(&mut self) {
+        if self.state == 0 {
+            self.state = 2;
+        }
+    }
+
     /// Whether *Rétablir l'enregistrement…* is available (G21: greyed
     /// after typing into globals only).
     pub fn can_revert(&self) -> bool {

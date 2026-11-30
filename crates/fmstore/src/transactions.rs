@@ -1,7 +1,8 @@
-//! REC-07 v1.0: transactions and record locking between windows, as the
-//! calls a script runtime makes (no interpreter here).
+//! REC-07 v1.2: transactions and record locking between windows, as the
+//! calls a script runtime makes (the interpreter is [`crate::runtime`]).
 //!
-//! - [`Transaction`]: one per running script. *Ouvrir une transaction*
+//! - [`Transaction`]: one per session (v1.2 §2.7: a sub-script sees and
+//!   reverts its caller's block). *Ouvrir une transaction*
 //!   ([`Transaction::open`]) sets `Get ( TransactionOpenState )` to 1,
 //!   *Valider la transaction* ([`Transaction::commit`]) back to 0. The
 //!   record operations of the block go through it
@@ -32,7 +33,8 @@ use std::collections::BTreeMap;
 
 use crate::record::{Record, read_record};
 use crate::records::{
-    Browse, RecordError, WriteWith, create_record_with, delete_record, record_path, restore_record,
+    Browse, RecordError, WriteWith, create_record_with, delete_record, duplicate_record_with,
+    record_path, restore_record,
 };
 use crate::update::Layout;
 
@@ -203,6 +205,22 @@ impl Transaction {
             self.keep(file, b.table, b.id)?;
         }
         b.commit(file, layout)
+    }
+
+    /// [`duplicate_record_with`], logged inside a block.
+    pub fn duplicate_record(
+        &mut self,
+        file: &mut Vec<u8>,
+        table: u32,
+        src: u32,
+        how: WriteWith<'_>,
+        layout: Layout,
+    ) -> Result<u32, RecordError> {
+        let id = duplicate_record_with(file, table, src, how, layout)?;
+        if self.open {
+            self.undo.push(Undo::Created { table, id });
+        }
+        Ok(id)
     }
 
     /// [`delete_record`], logged inside a block.
