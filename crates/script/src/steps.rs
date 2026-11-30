@@ -418,8 +418,7 @@ impl Engine {
                 if reqs.iter().all(|r| r.criteria.is_empty()) {
                     return Err(error::NO_CRITERIA);
                 }
-                let hits = engine::find_from(host.db(), to, &reqs);
-                self.combine(host, hits, s.id == EXTEND, reqs)
+                self.combine(host, to, s.id == EXTEND, reqs)
             })(),
             FIND_MATCHING => (|| {
                 self.commit(host)?;
@@ -427,7 +426,7 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::NO_MATCH)?;
-                let (table, _, _) = Self::context(host);
+                let (table, to, _) = Self::context(host);
                 if host.db().table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
@@ -441,13 +440,15 @@ impl Engine {
                     criteria: vec![(f.field, crit)],
                     omit: false,
                 }];
-                let hits = engine::find(host.db(), table, &reqs);
                 // ponytail: bytes 22–23 read as 2 constrain, 3 extend, as
                 // the other window steps number their choices.
                 match s.arg {
-                    2 => self.combine(host, hits, false, reqs),
-                    3 => self.combine(host, hits, true, reqs),
-                    _ => self.found(host, hits, reqs),
+                    2 => self.combine(host, to, false, reqs),
+                    3 => self.combine(host, to, true, reqs),
+                    _ => {
+                        let hits = engine::find(host.db(), table, &reqs);
+                        self.found(host, hits, reqs)
+                    }
                 }
             })(),
             QUICK_FIND => (|| {
@@ -1117,22 +1118,21 @@ impl Engine {
         Ok(Flow::Next)
     }
 
-    /// Constrain (found set ∩ hits) or extend (found set ∪ hits).
+    /// Constrain or extend the found set with `reqs`, from occurrence `to`.
     fn combine(
         &mut self,
         host: &mut dyn Host,
-        hits: Vec<usize>,
+        to: u32,
         extend: bool,
         reqs: Vec<Request>,
     ) -> Result<Flow, u32> {
         let found = host.window().found.clone();
-        let set: Vec<usize> = if extend {
-            let mut v = found.clone();
-            v.extend(hits.iter().filter(|r| !found.contains(r)));
-            v
+        let scope = if extend {
+            engine::FindScope::Extend(&found)
         } else {
-            found.into_iter().filter(|r| hits.contains(r)).collect()
+            engine::FindScope::Constrain(&found)
         };
+        let set = engine::find_in(host.db(), to, &reqs, scope);
         self.found(host, set, reqs)
     }
 

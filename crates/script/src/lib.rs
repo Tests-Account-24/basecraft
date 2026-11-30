@@ -18,7 +18,6 @@
 //! run to the end, answering dialogs through [`Host::dialog`] (button 1 by
 //! default) and continuing pauses: the CLI and MCP server use those.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 
 mod accounts;
@@ -2403,20 +2402,23 @@ impl Engine {
             (_, id::SHOW_ALL) => {
                 self.commit(host)?;
                 let (table, _, _) = Self::context(host);
-                let n = host.db().table(table).map_or(0, |t| t.records.len());
+                let w = host.window();
+                let (found, current) = (w.found.clone(), w.current);
+                let (all, current) = engine::show_all(host.db(), table, &found, current);
                 let w = host.window();
                 w.mode = Mode::Browse;
-                w.found = (0..n).collect();
-                w.current = 0;
+                w.found = all;
+                w.current = current;
                 w.sorted = false;
                 w.sort.clear();
             }
             (_, id::SHOW_OMITTED) => {
                 self.commit(host)?;
                 let (table, _, _) = Self::context(host);
-                let n = host.db().table(table).map_or(0, |t| t.records.len());
+                let found = host.window().found.clone();
+                let found = engine::show_omitted(host.db(), table, &found);
                 let w = host.window();
-                w.found = (0..n).filter(|r| !w.found.contains(r)).collect();
+                w.found = found;
                 w.current = 0;
                 w.sorted = false;
                 w.sort.clear();
@@ -2432,8 +2434,7 @@ impl Engine {
                     if w.current >= w.found.len() {
                         return Err(error::RECORD_MISSING);
                     }
-                    w.found.remove(w.current);
-                    w.current = w.current.min(w.found.len().saturating_sub(1));
+                    let _ = engine::omit(&mut w.found, &mut w.current, 1);
                 }
             }
             (StepParams::Records { count, .. }, id::OMIT_MULTIPLE) => {
@@ -2443,9 +2444,9 @@ impl Engine {
                     None => 1,
                 };
                 let w = host.window();
-                let end = (w.current + n).min(w.found.len());
-                w.found.drain(w.current.min(end)..end);
-                w.current = w.current.min(w.found.len().saturating_sub(1));
+                // A script omits what remains past n (no dialog to refuse it).
+                let n = n.clamp(1, w.found.len().saturating_sub(w.current).max(1));
+                let _ = engine::omit(&mut w.found, &mut w.current, n);
             }
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
@@ -2792,47 +2793,23 @@ pub fn sort_fields(db: &Database, table: u32, keys: impl Iterator<Item = FieldRe
 }
 
 /// Sorts a found set by stored sort keys of `table` (other tables' fields
-/// are ignored). Custom orders follow the value list, other values after.
+/// are ignored) through [`engine::sort_by`]. Custom orders follow the
+/// value list.
 pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(FieldRef, SortOrder)]) {
-    let keys: Vec<(u32, SortOrder, Vec<String>)> = keys
+    use engine::fmfind::sort::Order;
+    let keys: Vec<(u32, Order)> = keys
         .iter()
         .filter(|(f, _)| db.table_of(f.to).is_some_and(|t| t.id == table))
         .map(|(f, o)| {
-            let vl = match o {
-                SortOrder::Custom(v) => db.value_list_values(*v),
-                _ => Vec::new(),
+            let o = match o {
+                SortOrder::Ascending => Order::Ascending,
+                SortOrder::Descending => Order::Descending,
+                SortOrder::Custom(v) => Order::ValueList(db.value_list_values(*v)),
             };
-            (f.field, *o, vl)
+            (f.field, o)
         })
         .collect();
-    found.sort_by(|&a, &b| {
-        for (f, o, vl) in &keys {
-            let (va, vb) = (db.value(table, a, *f), db.value(table, b, *f));
-            let rank = |v: &Value| {
-                let t = v.to_text();
-                vl.iter()
-                    .position(|x| x.eq_ignore_ascii_case(&t))
-                    .unwrap_or(vl.len())
-            };
-            let c = match (va.is_empty(), vb.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Less,
-                (false, true) => Ordering::Greater,
-                _ => rank(&va)
-                    .cmp(&rank(&vb))
-                    .then_with(|| calc::eval::compare(&va, &vb)),
-            };
-            let c = if *o == SortOrder::Descending {
-                c.reverse()
-            } else {
-                c
-            };
-            if c != Ordering::Equal {
-                return c;
-            }
-        }
-        Ordering::Equal
-    });
+    engine::sort_by(db, table, found, &keys);
 }
 
 #[cfg(test)]

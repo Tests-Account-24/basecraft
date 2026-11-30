@@ -1548,6 +1548,8 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "calc",
+ "fmfind",
+ "fmlocale",
  "fmp12",
  "image",
  "miniz_oxide 0.8.9",

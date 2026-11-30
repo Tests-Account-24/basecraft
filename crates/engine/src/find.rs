@@ -1,21 +1,20 @@
-//! Find mode: FileMaker find requests and criteria syntax.
+//! Find, sort and found-set operations, on the clean-room `fmfind`
+//! (FND-01 finds, FND-03 related criteria, FND-04 sorts, FND-05 omit and
+//! show all / omitted): an adapter from the database's tables and
+//! occurrences to fmfind's [`fmfind::Table`] and [`fmfind::FindContext`].
 //!
-//! A find runs its requests in order, as FileMaker's: a find request adds
-//! its matches to the set, an omit request removes its matches from it.
-//! The set starts empty, or with every record when the first request is an
-//! omit request. Requests without criteria are skipped (all of them empty
-//! is FileMaker's error 400, for the caller). Within a request, every
-//! criterion must match (AND).
-//!
-//! A criterion on a related field ([`related_key`]) matches a record when
-//! at least one of its related records matches, as FileMaker's; each such
-//! criterion is checked on its own (two criteria of one request may match
-//! different related records).
+//! fmfind sees a record by its index in its table and a field by its id
+//! written in decimal (`"to::field"` for a related one). Values are read
+//! as [`Database::value`] gives them, in US formats (the formats criteria
+//! are typed in here), so the locale is en-US.
 
-use calc::Value;
+use std::collections::HashMap;
+
+use fmfind::sort::{FoundSet, SortKey, SortSpec};
+use fmfind::{FieldType, Language, RecordId};
 use fmp12::schema::DataType;
 
-use crate::{Database, typed};
+use crate::{Database, Order};
 
 #[derive(Debug, Clone, Default)]
 pub struct Request {
@@ -30,206 +29,280 @@ pub fn related_key(to: u32, field: u32) -> u32 {
     field | to << 16
 }
 
+/// What the requests of a find apply to (FND-01 §2.7).
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// A new find on the whole table.
+    New,
+    /// Constrain Found Set: the records of this found set that match.
+    Constrain(&'a [usize]),
+    /// Extend Found Set: this found set plus the matching records.
+    Extend(&'a [usize]),
+}
+
+/// A base table as fmfind sees it.
+struct Tbl<'a> {
+    db: &'a Database,
+    table: u32,
+}
+
+impl Tbl<'_> {
+    fn def(&self, name: &str) -> Option<&crate::Field> {
+        self.db.table(self.table)?.field(name.parse().ok()?)
+    }
+}
+
+impl fmfind::Table for Tbl<'_> {
+    fn records(&self) -> Vec<RecordId> {
+        let n = self.db.table(self.table).map_or(0, |t| t.records.len());
+        (0..n as RecordId).collect()
+    }
+    fn field(&self, name: &str) -> Option<(FieldType, Language)> {
+        let f = self.def(name)?;
+        let ty = match f.data_type {
+            DataType::Number => FieldType::Number,
+            DataType::Date => FieldType::Date,
+            DataType::Time => FieldType::Time,
+            DataType::Timestamp => FieldType::Timestamp,
+            _ => FieldType::Text,
+        };
+        // The field's index language is its W3 code; none (0) is English.
+        let lang = u16::try_from(f.def.language())
+            .ok()
+            .and_then(Language::from_w3)
+            .unwrap_or(Language::English);
+        Some((ty, lang))
+    }
+    fn value(&self, record: RecordId, field: &str) -> String {
+        field.parse().map_or_else(
+            |_| String::new(),
+            |f| self.db.value(self.table, record as usize, f).to_text(),
+        )
+    }
+    fn locale(&self) -> &'static fmlocale::LocaleElements {
+        fmlocale::en_us()
+    }
+    fn global(&self, name: &str) -> bool {
+        self.def(name).is_some_and(|f| f.def.global())
+    }
+}
+
+/// Related criteria, followed from occurrence `from` (FND-03).
+struct Related<'a> {
+    db: &'a Database,
+    from: u32,
+    /// By occurrence id in decimal.
+    occurrences: HashMap<String, Tbl<'a>>,
+}
+
+impl fmfind::FindContext for Related<'_> {
+    fn occurrence(&self, occurrence: &str) -> Option<&dyn fmfind::Table> {
+        self.occurrences
+            .get(occurrence)
+            .map(|t| t as &dyn fmfind::Table)
+    }
+    fn related(&self, record: RecordId, occurrence: &str) -> Vec<RecordId> {
+        occurrence.parse().map_or_else(
+            |_| Vec::new(),
+            |to| ids(&self.db.related(self.from, record as usize, to)),
+        )
+    }
+}
+
+fn ids(records: &[usize]) -> Vec<RecordId> {
+    records.iter().map(|&r| r as RecordId).collect()
+}
+
+fn indexes(ids: &[RecordId]) -> Vec<usize> {
+    ids.iter().map(|&r| r as usize).collect()
+}
+
 /// Runs `requests` over every record of `table`; returns the found set.
 /// Related criteria are followed from the table's first occurrence.
 pub fn find(db: &Database, table: u32, requests: &[Request]) -> Vec<usize> {
     let from = db.occurrences.iter().find(|o| o.base_table == table);
-    run(db, table, from.map_or(0, |o| o.id), requests)
+    run(db, table, from.map_or(0, |o| o.id), requests, Scope::New)
 }
 
 /// Runs `requests` over every record of the table of occurrence `from`
 /// (a layout's), related criteria followed from `from`.
 pub fn find_from(db: &Database, from: u32, requests: &[Request]) -> Vec<usize> {
+    find_in(db, from, requests, Scope::New)
+}
+
+/// [`find_from`] on the whole table, or constraining or extending a found
+/// set. The found set comes back in creation order; empty when nothing
+/// matches (the caller keeps its found set), when no request has a
+/// criterion, or when a criterion is refused (an invalid date or time).
+pub fn find_in(db: &Database, from: u32, requests: &[Request], scope: Scope<'_>) -> Vec<usize> {
     match db.table_of(from) {
-        Some(t) => run(db, t.id, from, requests),
+        Some(t) => run(db, t.id, from, requests, scope),
         None => Vec::new(),
     }
 }
 
-fn run(db: &Database, table: u32, from: u32, requests: &[Request]) -> Vec<usize> {
-    let Some(t) = db.table(table) else {
-        return Vec::new();
+fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<'_>) -> Vec<usize> {
+    let mut ctx = Related {
+        db,
+        from,
+        occurrences: HashMap::new(),
     };
-    let one = |tbl: u32, r: usize, f: u32, crit: &str| {
-        let dt = db
-            .table(tbl)
-            .and_then(|t| t.field(f))
-            .map_or(DataType::Text, |f| f.data_type);
-        matches_criterion(&db.value(tbl, r, f), crit, dt)
-    };
-    let matches = |r: usize, req: &Request| {
-        req.criteria.iter().all(|(k, crit)| {
-            let (to, f) = (k >> 16, k & 0xFFFF);
-            if to == 0 {
-                return one(table, r, f, crit);
-            }
-            let Some(rt) = db.table_of(to) else {
-                return false;
-            };
-            db.related(from, r, to)
-                .into_iter()
-                .any(|x| one(rt.id, x, f, crit))
-        })
-    };
-    let mut reqs = requests
+    // Requests without criteria are skipped (all of them empty is
+    // FileMaker's error 400, for the caller).
+    let reqs: Vec<fmfind::Request> = requests
         .iter()
-        .filter(|q| !q.criteria.is_empty())
-        .peekable();
-    let mut set = vec![reqs.peek().is_some_and(|q| q.omit); t.records.len()];
-    for q in reqs {
-        for (r, in_set) in set.iter_mut().enumerate() {
-            if *in_set == q.omit && matches(r, q) {
-                *in_set = !q.omit;
-            }
-        }
-    }
-    (0..set.len()).filter(|&r| set[r]).collect()
-}
-
-fn fold(s: &str) -> String {
-    s.to_lowercase()
-}
-
-/// Words of a value, as FileMaker indexes them.
-fn words(s: &str) -> Vec<String> {
-    s.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '.' || c == '@' || c == '_'))
-        .filter(|w| !w.is_empty())
-        .map(fold)
-        .collect()
-}
-
-/// `*` any run, `@` one character, `#` one digit.
-fn glob(pat: &[char], s: &[char]) -> bool {
-    match pat.split_first() {
-        None => s.is_empty(),
-        Some(('*', rest)) => (0..=s.len()).any(|i| glob(rest, &s[i..])),
-        Some((p, rest)) => {
-            let Some((c, srest)) = s.split_first() else {
-                return false;
-            };
-            let ok = match p {
-                '@' => true,
-                '#' => c.is_ascii_digit(),
-                _ => p.to_lowercase().eq(c.to_lowercase()),
-            };
-            ok && glob(rest, srest)
-        }
-    }
-}
-
-fn cmp_typed(v: &Value, crit: &str, dt: DataType) -> Option<std::cmp::Ordering> {
-    let c = typed(crit.trim(), dt);
-    if c.is_empty() {
-        return None;
-    }
-    Some(calc::eval::compare(v, &c))
-}
-
-pub fn matches_criterion(v: &Value, crit: &str, dt: DataType) -> bool {
-    use std::cmp::Ordering::*;
-    let crit = crit.trim();
-    let text = v.to_text();
-    if crit.is_empty() {
-        return true;
-    }
-    // Exact: "==" whole field, "=" alone = empty field, "=x" whole word.
-    if let Some(rest) = crit.strip_prefix("==") {
-        return glob(
-            &fold(rest).chars().collect::<Vec<_>>(),
-            &fold(&text).chars().collect::<Vec<_>>(),
-        );
-    }
-    if crit == "=" {
-        return text.is_empty();
-    }
-    if crit == "*" {
-        return !text.is_empty();
-    }
-    for (op, want) in [
-        ("<=", [Less, Equal]),
-        (">=", [Greater, Equal]),
-        ("≤", [Less, Equal]),
-        ("≥", [Greater, Equal]),
-    ] {
-        if let Some(rest) = crit.strip_prefix(op) {
-            return !text.is_empty() && cmp_typed(v, rest, dt).is_some_and(|o| want.contains(&o));
-        }
-    }
-    if let Some(rest) = crit.strip_prefix('<') {
-        return !text.is_empty() && cmp_typed(v, rest, dt) == Some(Less);
-    }
-    if let Some(rest) = crit.strip_prefix('>') {
-        return !text.is_empty() && cmp_typed(v, rest, dt) == Some(Greater);
-    }
-    // Range a...b (also "a..b").
-    if let Some((a, b)) = crit.split_once("...").or_else(|| crit.split_once("..")) {
-        return !text.is_empty()
-            && cmp_typed(v, a, dt).is_none_or(|o| o != Less)
-            && cmp_typed(v, b, dt).is_none_or(|o| o != Greater);
-    }
-    if let Some(rest) = crit.strip_prefix('=') {
-        return words(&text).contains(&fold(rest.trim()));
-    }
-    // Quoted phrase: substring.
-    if crit.len() >= 2 && crit.starts_with('"') && crit.ends_with('"') {
-        return fold(&text).contains(&fold(&crit[1..crit.len() - 1]));
-    }
-    match dt {
-        DataType::Number | DataType::Date | DataType::Time | DataType::Timestamp => {
-            cmp_typed(v, crit, dt) == Some(Equal)
-        }
-        _ => {
-            // Every word of the criterion (split as the value's, wildcards
-            // kept) must start a word of the value.
-            let vw = words(&text);
-            crit.split(|c: char| !(c.is_alphanumeric() || "'.@_*#".contains(c)))
-                .filter(|w| !w.is_empty())
-                .all(|cw| {
-                    let p: Vec<char> = fold(cw).chars().chain(['*']).collect();
-                    vw.iter().any(|w| glob(&p, &w.chars().collect::<Vec<_>>()))
+        .filter(|q| q.criteria.iter().any(|(_, c)| !c.trim().is_empty()))
+        .map(|q| fmfind::Request {
+            omit: q.omit,
+            criteria: q
+                .criteria
+                .iter()
+                .map(|(k, crit)| {
+                    let (to, f) = (k >> 16, k & 0xFFFF);
+                    if to == 0 {
+                        return (f.to_string(), crit.clone());
+                    }
+                    if let Some(t) = db.table_of(to) {
+                        let t = Tbl { db, table: t.id };
+                        ctx.occurrences.insert(to.to_string(), t);
+                    }
+                    (format!("{to}::{f}"), crit.clone())
                 })
+                .collect(),
+        })
+        .collect();
+    if reqs.is_empty() {
+        return Vec::new();
+    }
+    let cur;
+    let scope = match scope {
+        Scope::New => fmfind::Scope::New,
+        Scope::Constrain(f) => {
+            cur = ids(f);
+            fmfind::Scope::Constrain(&cur)
+        }
+        Scope::Extend(f) => {
+            cur = ids(f);
+            fmfind::Scope::Extend(&cur)
+        }
+    };
+    let today = match calc::functions::builtin_get("CurrentDate") {
+        Some(calc::Value::Date(d)) => d,
+        _ => 0,
+    };
+    let t = Tbl { db, table };
+    fmfind::find_related(&t, &ctx, &reqs, scope, today).map_or_else(|_| Vec::new(), |f| indexes(&f))
+}
+
+/// Sorts a found set (record indexes) by fields of `table`.
+pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(u32, Order)]) {
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|&(f, o)| {
+            let o = match o {
+                Order::Ascending => fmfind::sort::Order::Ascending,
+                Order::Descending => fmfind::sort::Order::Descending,
+            };
+            (f, o)
+        })
+        .collect();
+    sort_by(db, table, found, &keys);
+}
+
+/// Sorts a found set by fields of `table`, value-list orders included
+/// (FND-04): a stable sort of the records in creation order. Unchanged
+/// when a field is not one of the table's.
+pub fn sort_by(
+    db: &Database,
+    table: u32,
+    found: &mut [usize],
+    keys: &[(u32, fmfind::sort::Order)],
+) {
+    let spec = SortSpec::new(
+        keys.iter()
+            .map(|(f, o)| SortKey::new(&f.to_string(), o.clone()))
+            .collect(),
+    );
+    if let Ok(sorted) = fmfind::sort::sort(&Tbl { db, table }, &(), &ids(found), &spec) {
+        for (r, s) in found.iter_mut().zip(sorted) {
+            *r = s as usize;
         }
     }
+}
+
+/// Omit Multiple Records (FND-05 §2.2): omits `n` records of `found` from
+/// `current`, which is then the next remaining record, or the last one.
+/// `Err(max)`, nothing omitted, when n is 0 or more than the `max`
+/// records from `current` on.
+pub fn omit(found: &mut Vec<usize>, current: &mut usize, n: usize) -> Result<(), usize> {
+    let mut fs = FoundSet::new(ids(found));
+    fs.current = *current;
+    fs.omit_multiple(n).map_err(|e| match e {
+        fmfind::sort::OmitError::OutOfRange { max } => max,
+    })?;
+    *found = indexes(&fs.records);
+    *current = fs.current;
+    Ok(())
+}
+
+/// Show Omitted Only (FND-05 §2.3): the other records of `table`, in
+/// creation order.
+pub fn show_omitted(db: &Database, table: u32, found: &[usize]) -> Vec<usize> {
+    let mut fs = FoundSet::new(ids(found));
+    fs.show_omitted(&Tbl { db, table });
+    indexes(&fs.records)
+}
+
+/// Show All Records (FND-05 §2.4): every record of `table` in creation
+/// order, and the index in it of the current record `found[current]` (0
+/// when there was none).
+pub fn show_all(db: &Database, table: u32, found: &[usize], current: usize) -> (Vec<usize>, usize) {
+    let mut fs = FoundSet::new(ids(found));
+    fs.current = current;
+    fs.show_all(&Tbl { db, table });
+    (indexes(&fs.records), fs.current)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{AMOUNT, CITY, PETS, T, sample};
 
-    fn t(v: &str, c: &str) -> bool {
-        matches_criterion(&Value::text(v), c, DataType::Text)
+    fn crit(f: u32, c: &str) -> Vec<Request> {
+        vec![Request {
+            criteria: vec![(f, c.into())],
+            omit: false,
+        }]
     }
 
     #[test]
-    fn text_criteria() {
-        assert!(t("John Smith", "jo"));
-        assert!(t("John Smith", "smi"));
-        assert!(!t("John Smith", "ohn"));
-        assert!(t("John Smith", "john sm"));
-        assert!(t("", "="));
-        assert!(!t("x", "="));
-        assert!(t("x", "*"));
-        assert!(t("John Smith", "==john smith"));
-        assert!(!t("John Smith", "==john"));
-        assert!(t("John Smith", "=john"));
-        assert!(!t("Johnny", "=john"));
-        assert!(t("abc", "a@c"));
-        assert!(t("a1c", "a#c"));
-        assert!(t("Hello world", "\"lo wo\""));
-        assert!(t("555-0101", "555-0101"));
-        assert!(!t("555-0101", "555-02"));
+    fn finds_and_sorts_through_fmfind() {
+        let db = sample();
+        assert_eq!(find(&db, T, &crit(CITY, "rome")), [0, 2, 4]);
+        assert_eq!(find(&db, T, &crit(AMOUNT, ">25")), [2, 3]);
+        assert!(find(&db, T, &crit(CITY, "nowhere")).is_empty());
+        // Requests without criteria are skipped.
+        assert!(find(&db, T, &[Request::default()]).is_empty());
+        let dog = crit(related_key(PETS, 2), "dog");
+        assert_eq!(find_from(&db, T, &dog), [0]);
+        let rome = crit(CITY, "rome");
+        assert_eq!(find_in(&db, T, &rome, Scope::Constrain(&[0, 1, 2])), [0, 2]);
+        assert_eq!(find_in(&db, T, &rome, Scope::Extend(&[3])), [0, 2, 3, 4]);
+        let mut all: Vec<usize> = (0..5).collect();
+        sort(&db, T, &mut all, &[(CITY, Order::Ascending)]);
+        assert_eq!(all, [3, 1, 0, 2, 4]);
     }
 
     #[test]
-    fn number_criteria() {
-        let n =
-            |v: &str, c: &str| matches_criterion(&typed(v, DataType::Number), c, DataType::Number);
-        assert!(n("12", "12"));
-        assert!(!n("12", "1"));
-        assert!(n("12", ">10"));
-        assert!(n("12", "<=12"));
-        assert!(n("12", "10...20"));
-        assert!(!n("25", "10..20"));
-        assert!(!n("", "<5"));
+    fn omit_and_show() {
+        let db = sample();
+        let (mut found, mut cur) = (vec![0, 1, 2, 3], 1);
+        omit(&mut found, &mut cur, 2).unwrap();
+        assert_eq!((found.clone(), cur), (vec![0, 3], 1));
+        assert_eq!(omit(&mut found, &mut cur, 2), Err(1));
+        let n = db.table(T).unwrap().records.len();
+        let rest = show_omitted(&db, T, &found);
+        assert_eq!(rest.len() + found.len(), n);
+        assert_eq!(show_all(&db, T, &found, 1), ((0..n).collect(), 3));
     }
 }
