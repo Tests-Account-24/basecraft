@@ -23,6 +23,7 @@
 //! - [`valuelists`]: SCH-06, the value list catalog `21` and
 //!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
+//! - [`scripts`]: SCR-01 part 1, the script catalog `11` and stored steps;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows.
 
@@ -36,6 +37,7 @@ pub mod pages;
 pub mod record;
 pub mod records;
 pub mod relations;
+pub mod scripts;
 pub mod stream;
 pub mod tables;
 pub mod text;

@@ -1,0 +1,895 @@
+//! SCR-01 v1.0 (part 1): script storage, the catalog `11`.
+//!
+//! - [`read_scripts`] / [`read_script_header`] / [`read_script_tree`]: the
+//!   entries `11/05/<id>` (scripts, folders, folder ends, separators), the
+//!   header `11/01` and the display tree of `11/01/03`.
+//! - [`decode_steps`] / [`encode_step`]: the 28-byte step records of `04`
+//!   (§2.3) as [`Step`]; [`Step`] also carries the step's calculation
+//!   parts `05/<step>/<part>` (§2.5), read by [`read_scripts`].
+//! - [`set_field`], [`go_to_record`], [`set_variable`], … build the §2.4
+//!   steps; [`link_branches`] fills the If / Else parameters.
+//! - [`create_script`], [`create_folder`], [`create_separator`],
+//!   [`add_steps`], [`replace_steps`].
+//!
+//! Formula bytes are CAL-42a's source / executable forms, made and read by
+//! `fmformula` (which depends on this crate, so they are opaque here).
+//!
+//! Choices, each 🔸 or silent in the spec:
+//! - a step number above 127 is refused: byte 2 holds it, and the record
+//!   looks like the length-prefixed key `02 01 nn`, whose longer forms
+//!   would not fit;
+//! - the parameter is bytes 22–23 (`0001 0000` = 1); bytes 24–25 are kept
+//!   with the other opaque bytes 4–5 and 16–17, zero when built;
+//! - the field reference is padded with zeros to 10 bytes; one that does
+//!   not fit is refused;
+//! - script and folder names follow the table name rules (SCH-01 §2.3),
+//!   unique among scripts and folders; a separator or folder end only
+//!   takes a name index entry whose key is free;
+//! - header `20` = `04` is written on the first create; header `08` is not
+//!   written (16 bytes, unknown);
+//! - `05` (with `05/00`) is written only for a script that has steps;
+//! - [`replace_steps`] keeps the numbers given, numbers 0 get new ones;
+//!   [`add_steps`] always numbers anew.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::stream::{EncodeError, FileError, FullKey, Key};
+use crate::tables::{
+    Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, NameError, ORDER_INDEX, TableError,
+    add_entry, check_name, collation_key, commit, get, get_text, id_value, items, join, key_number,
+    marker, parse_id_value, parse_key_number, read_cat, read_meta, remove_under, set_text, touch,
+};
+use crate::tree::{ItemKey, ItemKind};
+use crate::update::{Layout, UpdateError};
+
+/// The script catalog `11`.
+pub const SCRIPTS: u8 = 0x11;
+
+const NAMES: u8 = 0x07;
+const FLAG: u8 = 0x20;
+const STEPS: u8 = 0x04;
+const CALCS: u8 = 0x05;
+const K13: u8 = 0x13;
+const F0: u8 = 0xF0;
+const F1: u8 = 0xF1;
+const PART_NAME: u8 = 0x01;
+const PART_03: u8 = 0x03;
+const FORMULA: u8 = 0x05;
+const CONTEXT: u8 = 0x04;
+const SOURCE: u8 = 0x05;
+const EXEC: u8 = 0x06;
+
+/// `F0` bit: not shown in the Scripts menu.
+pub const F0_HIDDEN: u64 = 0x08;
+/// `F0` bit: a folder.
+pub const F0_FOLDER: u64 = 0x01;
+/// `F0` bit: a folder end.
+pub const F0_END: u64 = 0x02;
+/// `F1` bit: full access privileges.
+pub const F1_FULL_ACCESS: u64 = 0x01;
+
+/// Step codes (§1).
+pub const SET_FIELD: u16 = 76;
+pub const GO_TO_RECORD: u16 = 16;
+pub const IF: u16 = 68;
+pub const ELSE: u16 = 69;
+pub const END_IF: u16 = 70;
+pub const SET_VARIABLE: u16 = 141;
+pub const COMMIT_RECORDS: u16 = 75;
+pub const SET_NEXT_SERIAL: u16 = 116;
+
+/// Flag bits of a step record (bytes 26–27).
+pub const HAS_CALC: u16 = 0x4000;
+pub const NO_DIALOG: u16 = 0x0080;
+
+/// Length of one step record.
+pub const STEP_LEN: usize = 28;
+
+/// Why a script operation failed. The file is unchanged except for
+/// [`TableError::Update`] inside [`ScriptError::Table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptError {
+    /// A step record or field reference that is not in the §2.3 form.
+    Malformed(&'static str),
+    /// The folder a new entry goes into is not a folder.
+    NotFolder(u32),
+    Table(TableError),
+}
+
+impl fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(w) => write!(f, "malformed {w}"),
+            Self::NotFolder(id) => write!(f, "{id} is not a folder"),
+            Self::Table(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ScriptError {}
+
+macro_rules! from {
+    ($($t:ty),*) => {$(
+        impl From<$t> for ScriptError {
+            fn from(e: $t) -> Self {
+                Self::Table(e.into())
+            }
+        }
+    )*};
+}
+from!(TableError, NameError, FileError, EncodeError, UpdateError);
+
+/// A field reference of a step (bytes 6–15): `04 03 D00001 7F 02 01 06`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldRef {
+    /// The table occurrence id (1 065 089 = `D00001`).
+    pub occurrence: u32,
+    /// The field id.
+    pub field: u32,
+}
+
+impl FieldRef {
+    /// The 10 bytes: the length-prefixed occurrence, `7F`, the
+    /// length-prefixed field, zeros.
+    pub fn encode(self) -> Result<[u8; 10], ScriptError> {
+        let lp = |n: u32| -> Option<Vec<u8>> {
+            let v = id_value(n)?;
+            Some([&[v.len() as u8][..], &v].concat())
+        };
+        let (o, f) = lp(self.occurrence)
+            .zip(lp(self.field))
+            .ok_or(ScriptError::Malformed("field reference"))?;
+        let b = [o, vec![0x7F], f].concat();
+        let mut out = [0; 10];
+        out.get_mut(..b.len())
+            .ok_or(ScriptError::Malformed("field reference too long"))?
+            .copy_from_slice(&b);
+        Ok(out)
+    }
+
+    /// `None` for all zeros.
+    pub fn decode(b: &[u8; 10]) -> Result<Option<Self>, ScriptError> {
+        if b.iter().all(|&x| x == 0) {
+            return Ok(None);
+        }
+        let bad = ScriptError::Malformed("field reference");
+        let lp = |at: usize| -> Option<(u32, usize)> {
+            let n = usize::from(*b.get(at)?);
+            Some((parse_id_value(b.get(at + 1..at + 1 + n)?)?, at + 1 + n))
+        };
+        let (occurrence, at) = lp(0).ok_or(bad.clone())?;
+        if b.get(at) != Some(&0x7F) {
+            return Err(bad);
+        }
+        let (field, _) = lp(at + 1).ok_or(bad.clone())?;
+        let r = Self { occurrence, field };
+        // Anything else in the slot would be lost: refuse it.
+        (r.encode()? == *b).then_some(Some(r)).ok_or(bad)
+    }
+}
+
+/// A stored calculation: CAL-42a's two forms (`05`, `06`); `04` is always
+/// `01 00` (no context).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Calc {
+    pub source: Vec<u8>,
+    pub exec: Vec<u8>,
+}
+
+/// One part `05/<step>/<part>` of a step's calculations (§2.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Part {
+    /// `01`: a name (Set Variable's variable).
+    pub name: Option<String>,
+    /// `03`, raw (Go to Record: `FFFFFFFF`).
+    pub k03: Option<Vec<u8>>,
+    /// `05`: the formula node.
+    pub calc: Option<Calc>,
+}
+
+/// One step: its 28-byte record (§2.3) and its calculation parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Step {
+    /// Byte 2, the number its calculations are filed under; 0 = not yet
+    /// numbered (assigned on write).
+    pub number: u8,
+    /// Bytes 20–21 as a positive code.
+    pub code: u16,
+    /// `false` when bytes 20–21 hold the negative code.
+    pub enabled: bool,
+    /// Bytes 22–23.
+    pub param: u16,
+    /// Bytes 6–15.
+    pub field: Option<FieldRef>,
+    /// Bytes 18–19 (🔸 probably the repetition: 1 for Set Field).
+    pub repetition: u16,
+    /// Bytes 26–27.
+    pub flags: u16,
+    /// Bytes 4–5, 16–17, 24–25, 🔸 kept as stored.
+    pub opaque: [u8; 6],
+    /// `05/<number>/<part>`, by part number.
+    pub parts: BTreeMap<u16, Part>,
+}
+
+/// One 28-byte record. The parts are not part of it.
+pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
+    if s.number > 0x7F || s.code > 0x7FFF {
+        return Err(ScriptError::Malformed("step number or code"));
+    }
+    let code = if s.enabled {
+        s.code
+    } else {
+        s.code.wrapping_neg()
+    };
+    let field = s.field.map_or(Ok([0; 10]), FieldRef::encode)?;
+    let o = s.opaque;
+    let mut r = [0; STEP_LEN];
+    r[..4].copy_from_slice(&[0x02, 0x01, s.number, 0x00]);
+    r[4..6].copy_from_slice(&o[..2]);
+    r[6..16].copy_from_slice(&field);
+    r[16..18].copy_from_slice(&o[2..4]);
+    r[18..20].copy_from_slice(&s.repetition.to_be_bytes());
+    r[20..22].copy_from_slice(&code.to_be_bytes());
+    r[22..24].copy_from_slice(&s.param.to_be_bytes());
+    r[24..26].copy_from_slice(&o[4..]);
+    r[26..].copy_from_slice(&s.flags.to_be_bytes());
+    Ok(r)
+}
+
+/// The records of `04`, in script order, with no parts.
+pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
+    let (recs, rest) = b.as_chunks::<STEP_LEN>();
+    if !rest.is_empty() {
+        return Err(ScriptError::Malformed("step list length"));
+    }
+    recs.iter()
+        .map(|r| {
+            let u = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]);
+            if r[..2] != [0x02, 0x01] || r[3] != 0 || r[2] > 0x7F {
+                return Err(ScriptError::Malformed("step record"));
+            }
+            let field: [u8; 10] = r[6..16].try_into().unwrap_or_default();
+            let code = u(20) as i16;
+            Ok(Step {
+                number: r[2],
+                code: code.unsigned_abs(),
+                enabled: code >= 0,
+                param: u(22),
+                field: FieldRef::decode(&field)?,
+                repetition: u(18),
+                flags: u(26),
+                opaque: [r[4], r[5], r[16], r[17], r[24], r[25]],
+                parts: BTreeMap::new(),
+            })
+        })
+        .collect()
+}
+
+fn step(code: u16, param: u16, flags: u16) -> Step {
+    Step {
+        code,
+        enabled: true,
+        param,
+        flags,
+        ..Step::default()
+    }
+}
+
+fn calc_part(calc: Calc) -> Part {
+    Part {
+        calc: Some(calc),
+        ..Part::default()
+    }
+}
+
+/// Set Field [`field`; `calc`] (§2.4).
+pub fn set_field(field: FieldRef, calc: Calc) -> Step {
+    Step {
+        field: Some(field),
+        repetition: 1,
+        parts: BTreeMap::from([(0, calc_part(calc))]),
+        ..step(SET_FIELD, 0, HAS_CALC | 1)
+    }
+}
+
+/// Set Next Serial Value [`field`; `calc`].
+pub fn set_next_serial(field: FieldRef, calc: Calc) -> Step {
+    Step {
+        code: SET_NEXT_SERIAL,
+        ..set_field(field, calc)
+    }
+}
+
+/// Go to Record's target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoTo {
+    First,
+    Last,
+    ByCalc(Calc),
+}
+
+/// Go to Record [`to`] (no dialog: `0082`).
+pub fn go_to_record(to: GoTo) -> Step {
+    let (param, calc) = match to {
+        GoTo::First => (1, None),
+        GoTo::Last => (2, None),
+        GoTo::ByCalc(c) => (5, Some(c)),
+    };
+    let flags = if calc.is_some() { HAS_CALC } else { 0 } | NO_DIALOG | 2;
+    let part = Part {
+        k03: Some(vec![0xFF; 4]),
+        calc,
+        ..Part::default()
+    };
+    Step {
+        parts: BTreeMap::from([(0, part)]),
+        ..step(GO_TO_RECORD, param, flags)
+    }
+}
+
+/// Set Variable [`name`; `value`; repetition `rep`].
+pub fn set_variable(name: &str, value: Calc, rep: Calc) -> Step {
+    let named = Part {
+        name: Some(name.into()),
+        ..Part::default()
+    };
+    Step {
+        parts: BTreeMap::from([(0, named), (1, calc_part(value)), (2, calc_part(rep))]),
+        ..step(SET_VARIABLE, 0, HAS_CALC | 4)
+    }
+}
+
+/// Commit Records, with or without its dialog.
+pub fn commit_records(dialog: bool) -> Step {
+    step(COMMIT_RECORDS, 0, if dialog { 0 } else { NO_DIALOG })
+}
+
+/// If [`cond`]; its parameter is set by [`link_branches`].
+pub fn if_(cond: Calc) -> Step {
+    Step {
+        parts: BTreeMap::from([(0, calc_part(cond))]),
+        ..step(IF, 0, HAS_CALC)
+    }
+}
+
+/// Else; its parameter is set by [`link_branches`].
+pub fn else_() -> Step {
+    step(ELSE, 0, 0)
+}
+
+/// End If.
+pub fn end_if() -> Step {
+    step(END_IF, 0, 0)
+}
+
+/// Sets each If's and Else's parameter to the 0-based position of the next
+/// Else or End If at its level (§2.4, 🔸 one script observed). Unclosed
+/// ones are left alone.
+pub fn link_branches(steps: &mut [Step]) {
+    let mut open: Vec<usize> = vec![];
+    for i in 0..steps.len() {
+        match steps[i].code {
+            IF => open.push(i),
+            ELSE | END_IF => {
+                if let Some(j) = open.pop() {
+                    steps[j].param = u16::try_from(i).unwrap_or(u16::MAX);
+                }
+                if steps[i].code == ELSE {
+                    open.push(i);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What an entry of `11` is (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Script,
+    Folder,
+    FolderEnd,
+    Separator,
+}
+
+/// One entry `11/05/<id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptEntry {
+    pub id: u32,
+    /// `10`.
+    pub name: String,
+    /// `F0`, 0 when absent.
+    pub f0: u64,
+    /// `F1`, 0 when absent.
+    pub f1: u64,
+    /// `13`, raw (`00000000` for a script).
+    pub k13: Option<Vec<u8>>,
+    /// `04` decoded, with each step's parts.
+    pub steps: Vec<Step>,
+    /// `05/00`: the last step number used.
+    pub last_step: Option<u32>,
+    pub uid: Option<Vec<u8>>,
+    pub meta: Meta,
+}
+
+impl ScriptEntry {
+    pub fn kind(&self) -> Kind {
+        if self.f0 & F0_FOLDER != 0 {
+            Kind::Folder
+        } else if self.f0 & F0_END != 0 {
+            Kind::FolderEnd
+        } else if self.name == "-" && self.k13.is_none() {
+            Kind::Separator
+        } else {
+            Kind::Script
+        }
+    }
+
+    pub fn in_menu(&self) -> bool {
+        self.f0 & F0_HIDDEN == 0
+    }
+
+    pub fn full_access(&self) -> bool {
+        self.f1 & F1_FULL_ACCESS != 0
+    }
+}
+
+/// The header `11/01` (§2.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptHeader {
+    /// `00`.
+    pub last_id: Option<u32>,
+    /// `04`.
+    pub count: u32,
+    /// `01`: name collation key → id.
+    pub by_name: BTreeMap<Key, u32>,
+    /// `03`: display position (from 1) → id.
+    pub order: BTreeMap<u32, u32>,
+    /// `07/<id>`: id → (name, `F0`, `F1`).
+    pub names: BTreeMap<u32, (String, u64, u64)>,
+    /// `08` (🔸 16 bytes).
+    pub k08: Option<Vec<u8>>,
+    /// `20` (🔸 `04`).
+    pub flag: Option<Vec<u8>>,
+    pub uid: Option<Vec<u8>>,
+    pub meta: Meta,
+}
+
+/// The display tree of `11/01/03` (§4 "Listing scripts").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeNode {
+    Script(u32),
+    Separator(u32),
+    Folder {
+        id: u32,
+        /// The folder end's id; `None` when the order has none.
+        end: Option<u32>,
+        children: Vec<TreeNode>,
+    },
+}
+
+fn base() -> Vec<Key> {
+    vec![vec![SCRIPTS]]
+}
+
+fn header() -> Vec<Key> {
+    join(&base(), &[&[HEADER]])
+}
+
+fn entry_path(id: u32) -> Result<FullKey, ScriptError> {
+    let key = key_number(id).ok_or(TableError::NoId)?;
+    Ok(join(&base(), &[&[ENTRIES], &key]))
+}
+
+fn flags(m: &Items, at: &[Key], k: u8) -> u64 {
+    get(m, join(at, &[&[k]]))
+        .and_then(|v| Some(u64::from_be_bytes(v.as_slice().try_into().ok()?)))
+        .unwrap_or(0)
+}
+
+fn header_of(m: &Items) -> ScriptHeader {
+    let c = read_cat(m, &base());
+    let n = join(&header(), &[&[NAMES]]);
+    let mut names = BTreeMap::new();
+    for k in m.keys() {
+        if k.full.len() == n.len() + 2 && k.full.starts_with(&n) && k.full[n.len() + 1] == [NAME] {
+            let at = &k.full[..=n.len()];
+            if let (Some(id), Some(name)) = (parse_key_number(&at[n.len()]), get_text(m, &k.full)) {
+                names.insert(id, (name, flags(m, at, F0), flags(m, at, F1)));
+            }
+        }
+    }
+    ScriptHeader {
+        last_id: c.last_id,
+        count: c.count,
+        by_name: c.names,
+        order: c.order,
+        names,
+        k08: get(m, join(&header(), &[&[0x08]])).cloned(),
+        flag: get(m, join(&header(), &[&[FLAG]])).cloned(),
+        uid: c.uid,
+        meta: c.meta,
+    }
+}
+
+/// The parts under `<entry>/05`, by step number.
+fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
+    let c = join(e, &[&[CALCS]]);
+    let mut out: BTreeMap<u32, BTreeMap<u16, Part>> = BTreeMap::new();
+    for k in m.keys().filter(|k| k.full.starts_with(&c)) {
+        let (Some(s), Some(p)) = (k.full.get(c.len()), k.full.get(c.len() + 1)) else {
+            continue;
+        };
+        let (Some(step), Ok(part)) = (parse_key_number(s), <[u8; 2]>::try_from(p.as_slice()))
+        else {
+            continue;
+        };
+        let part = u16::from_be_bytes(part);
+        let parts = out.entry(step).or_default();
+        if parts.contains_key(&part) {
+            continue;
+        }
+        let at = &k.full[..c.len() + 2];
+        let f = join(at, &[&[FORMULA]]);
+        let calc = get(m, join(&f, &[&[EXEC]])).map(|exec| Calc {
+            source: get(m, join(&f, &[&[SOURCE]])).cloned().unwrap_or_default(),
+            exec: exec.clone(),
+        });
+        parts.insert(
+            part,
+            Part {
+                name: get_text(m, &join(at, &[&[PART_NAME]])),
+                k03: get(m, join(at, &[&[PART_03]])).cloned(),
+                calc,
+            },
+        );
+    }
+    out
+}
+
+fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
+    let mut out = BTreeMap::new();
+    for e in read_cat(m, &base()).entries.into_values() {
+        let at = entry_path(e.id)?;
+        let mut parts = parts_of(m, &at);
+        let mut steps = decode_steps(get(m, join(&at, &[&[STEPS]])).map_or(&[], |v| v))?;
+        for s in &mut steps {
+            s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
+        }
+        let s = ScriptEntry {
+            id: e.id,
+            name: e.name,
+            f0: flags(m, &at, F0),
+            f1: flags(m, &at, F1),
+            k13: get(m, join(&at, &[&[K13]])).cloned(),
+            steps,
+            last_step: get(m, join(&at, &[&[CALCS], &[0]])).and_then(|v| parse_id_value(v)),
+            uid: e.uid,
+            meta: read_meta(m, &at),
+        };
+        out.insert(e.id, s);
+    }
+    Ok(out)
+}
+
+/// The header of the catalog `11`.
+pub fn read_script_header(file: &[u8]) -> Result<ScriptHeader, FileError> {
+    Ok(header_of(&items(file)?))
+}
+
+/// Every entry of `11` (scripts, folders, folder ends, separators), by id,
+/// with decoded steps and their parts.
+pub fn read_scripts(file: &[u8]) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
+    scripts_of(&items(file)?)
+}
+
+/// The display tree (§4): `11/01/03` in position order, folders opened by
+/// `F0` & 1 and closed by `F0` & 2.
+pub fn read_script_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
+    let m = items(file)?;
+    let all = scripts_of(&m)?;
+    let mut stack: Vec<(u32, Vec<TreeNode>)> = vec![(0, vec![])];
+    let close = |stack: &mut Vec<(u32, Vec<TreeNode>)>, end| {
+        if stack.len() > 1
+            && let Some((id, children)) = stack.pop()
+            && let Some(top) = stack.last_mut()
+        {
+            top.1.push(TreeNode::Folder { id, end, children });
+        }
+    };
+    for id in header_of(&m).order.into_values() {
+        let Some(e) = all.get(&id) else { continue };
+        let node = match e.kind() {
+            Kind::Folder => {
+                stack.push((id, vec![]));
+                continue;
+            }
+            Kind::FolderEnd => {
+                close(&mut stack, Some(id));
+                continue;
+            }
+            Kind::Separator => TreeNode::Separator(id),
+            Kind::Script => TreeNode::Script(id),
+        };
+        if let Some(top) = stack.last_mut() {
+            top.1.push(node);
+        }
+    }
+    while stack.len() > 1 {
+        close(&mut stack, None);
+    }
+    Ok(stack.pop().map(|s| s.1).unwrap_or_default())
+}
+
+fn put_flags(m: &mut Items, at: &[Key], k: u8, v: u64) {
+    let key = ItemKey::value(join(at, &[&[k]]));
+    if v == 0 {
+        m.remove(&key);
+    } else {
+        m.insert(key, v.to_be_bytes().to_vec());
+    }
+}
+
+/// Writes `04` and the `05` subtree of entry `e`: numbers 0 get numbers
+/// after the last one used, `05/00` is the highest number.
+fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptError> {
+    let c = join(e, &[&[CALCS]]);
+    let old = get(m, join(&c, &[&[0]])).and_then(|v| parse_id_value(v));
+    let mut last = steps
+        .iter()
+        .map(|s| u32::from(s.number))
+        .chain(old)
+        .max()
+        .unwrap_or(0);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut steps = steps.to_vec();
+    for s in &mut steps {
+        if s.number == 0 {
+            last += 1;
+            s.number = u8::try_from(last).map_err(|_| TableError::NoId)?;
+        }
+        if !seen.insert(s.number) {
+            return Err(ScriptError::Malformed("duplicate step number"));
+        }
+    }
+    let mut rec = Vec::with_capacity(steps.len() * STEP_LEN);
+    for s in &steps {
+        rec.extend(encode_step(s)?);
+    }
+    m.insert(ItemKey::value(join(e, &[&[STEPS]])), rec);
+    remove_under(m, &c);
+    if last == 0 {
+        return Ok(());
+    }
+    marker(m, &c);
+    m.insert(
+        ItemKey::value(join(&c, &[&[0]])),
+        id_value(last).ok_or(TableError::NoId)?,
+    );
+    for s in steps.iter().filter(|s| !s.parts.is_empty()) {
+        let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
+        let sp = join(&c, &[&sk]);
+        marker(m, &sp);
+        for (n, p) in &s.parts {
+            let pp = join(&sp, &[&n.to_be_bytes()]);
+            marker(m, &pp);
+            if let Some(name) = &p.name {
+                set_text(m, &join(&pp, &[&[PART_NAME]]), name)?;
+            }
+            if let Some(v) = &p.k03 {
+                m.insert(ItemKey::value(join(&pp, &[&[PART_03]])), v.clone());
+            }
+            if let Some(calc) = &p.calc {
+                let f = join(&pp, &[&[FORMULA]]);
+                marker(m, &f);
+                for (k, v) in [
+                    (CONTEXT, vec![0x01, 0x00]),
+                    (SOURCE, calc.source.clone()),
+                    (EXEC, calc.exec.clone()),
+                ] {
+                    m.insert(ItemKey::value(join(&f, &[&[k]])), v);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The display order with `new` inserted at the end of folder `parent`
+/// (before its end), or at the end of the list.
+fn place(m: &mut Items, new: &[u32], parent: Option<u32>) -> Result<(), ScriptError> {
+    let all = scripts_of(m)?;
+    let order = join(&header(), &[&[ORDER_INDEX]]);
+    let mut list: Vec<u32> = read_cat(m, &base())
+        .order
+        .into_values()
+        .filter(|id| !new.contains(id))
+        .collect();
+    let at = match parent {
+        None => list.len(),
+        Some(p) => {
+            let start = list
+                .iter()
+                .position(|&i| i == p)
+                .filter(|_| all.get(&p).map(ScriptEntry::kind) == Some(Kind::Folder))
+                .ok_or(ScriptError::NotFolder(p))?;
+            let mut depth = 0;
+            let mut end = list.len();
+            for (i, id) in list.iter().enumerate().skip(start) {
+                match all.get(id).map(ScriptEntry::kind) {
+                    Some(Kind::Folder) => depth += 1,
+                    Some(Kind::FolderEnd) => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            end
+        }
+    };
+    list.splice(at..at, new.iter().copied());
+    m.retain(|k, _| {
+        !(k.kind == ItemKind::Value
+            && k.full.len() == order.len() + 1
+            && k.full.starts_with(&order))
+    });
+    for (pos, id) in (1u32..).zip(list) {
+        m.insert(
+            ItemKey::value(join(&order, &[&pos.to_be_bytes()])),
+            id_value(id).ok_or(TableError::NoId)?,
+        );
+    }
+    Ok(())
+}
+
+/// Adds one entry: [`add_entry`], then `F0` / `F1` in the entry and in
+/// header `07/<id>`, and `20`. A name index key already taken is kept.
+fn add(m: &mut Items, name: &str, f0: u64, f1: u64, who: Author<'_>) -> Result<u32, ScriptError> {
+    let nk = ItemKey::value(join(&header(), &[&[NAME_INDEX], &collation_key(name).0]));
+    let held = m.get(&nk).cloned();
+    let (id, e) = add_entry(m, &base(), 1, name, None, who)?;
+    if let Some(v) = held {
+        m.insert(nk, v);
+    }
+    put_flags(m, &e, F0, f0);
+    put_flags(m, &e, F1, f1);
+    let key = key_number(id).ok_or(TableError::NoId)?;
+    let n = join(&header(), &[&[NAMES]]);
+    marker(m, &n);
+    let at = join(&n, &[&key]);
+    marker(m, &at);
+    set_text(m, &join(&at, &[&[NAME]]), name)?;
+    put_flags(m, &at, F0, f0);
+    put_flags(m, &at, F1, f1);
+    m.entry(ItemKey::value(join(&header(), &[&[FLAG]])))
+        .or_insert_with(|| vec![0x04]);
+    Ok(id)
+}
+
+fn checked(m: &Items, name: &str) -> Result<String, ScriptError> {
+    let all = scripts_of(m)?;
+    let taken = all
+        .values()
+        .filter(|s| matches!(s.kind(), Kind::Script | Kind::Folder));
+    Ok(check_name(name, taken.map(|s| s.name.as_str()))?.name)
+}
+
+/// What a new script is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptDef {
+    pub name: String,
+    /// Cleared: `F0` = 8.
+    pub in_menu: bool,
+    /// `F1` = 1.
+    pub full_access: bool,
+    pub steps: Vec<Step>,
+}
+
+/// Creates a script (§2.1): the entry with `10`, `13` = `00000000`, the
+/// flags, `04` and the step calculations; the header indexes, `07/<id>`,
+/// `00` and `04`. It goes at the end of folder `parent`, or of the list.
+pub fn create_script(
+    file: &mut Vec<u8>,
+    def: &ScriptDef,
+    parent: Option<u32>,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<u32, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let name = checked(&m, &def.name)?;
+    let f0 = if def.in_menu { 0 } else { F0_HIDDEN };
+    let id = add(&mut m, &name, f0, u64::from(def.full_access), who)?;
+    let e = entry_path(id)?;
+    m.insert(ItemKey::value(join(&e, &[&[K13]])), vec![0; 4]);
+    write_steps(&mut m, &e, &def.steps)?;
+    place(&mut m, &[id], parent)?;
+    commit(file, &before, &m, layout).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// Creates a folder and its end `--` (§2.2), at the end of folder `parent`
+/// or of the list. Returns (folder id, end id).
+pub fn create_folder(
+    file: &mut Vec<u8>,
+    name: &str,
+    parent: Option<u32>,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(u32, u32), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let name = checked(&m, name)?;
+    let id = add(&mut m, &name, F0_FOLDER, 0, who)?;
+    let end = add(&mut m, "--", F0_END, 0, who)?;
+    place(&mut m, &[id, end], parent)?;
+    commit(file, &before, &m, layout).map_err(TableError::from)?;
+    Ok((id, end))
+}
+
+/// Creates a separator `-` (§2.2) at the end of folder `parent` or of the
+/// list.
+pub fn create_separator(
+    file: &mut Vec<u8>,
+    parent: Option<u32>,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<u32, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let id = add(&mut m, "-", 0, 0, who)?;
+    place(&mut m, &[id], parent)?;
+    commit(file, &before, &m, layout).map_err(TableError::from)?;
+    Ok(id)
+}
+
+fn script_items(file: &[u8], id: u32) -> Result<(Items, ScriptEntry), ScriptError> {
+    let m = items(file)?;
+    let s = scripts_of(&m)?
+        .remove(&id)
+        .filter(|s| s.kind() == Kind::Script)
+        .ok_or(TableError::NotFound(id))?;
+    Ok((m, s))
+}
+
+/// Replaces the steps of script `id` with `steps`. Numbers given are kept
+/// (so unchanged steps keep their calculations' place); 0 gets a new one.
+pub fn replace_steps(
+    file: &mut Vec<u8>,
+    id: u32,
+    steps: &[Step],
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), ScriptError> {
+    let (before, _) = script_items(file, id)?;
+    let mut m = before.clone();
+    let e = entry_path(id)?;
+    write_steps(&mut m, &e, steps)?;
+    if m != before {
+        touch(&mut m, &e, who)?;
+    }
+    commit(file, &before, &m, layout).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// Appends `steps` to script `id`, each with a new number.
+pub fn add_steps(
+    file: &mut Vec<u8>,
+    id: u32,
+    steps: &[Step],
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), ScriptError> {
+    let (_, s) = script_items(file, id)?;
+    let new = steps.iter().map(|s| Step {
+        number: 0,
+        ..s.clone()
+    });
+    let all: Vec<Step> = s.steps.into_iter().chain(new).collect();
+    replace_steps(file, id, &all, who, layout)
+}
