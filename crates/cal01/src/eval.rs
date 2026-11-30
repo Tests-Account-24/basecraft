@@ -8,6 +8,7 @@
 //! say so. Every code met is recorded, the first one kept (CAL-04 §2.2).
 
 use crate::collate;
+use crate::json::{self, Json};
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse_function, parse_in};
 use crate::text;
@@ -762,7 +763,7 @@ impl<'c> Eval<'c> {
     /// expression for one value. Error values are skipped, their code
     /// recorded (CAL-04 §2.2); `List` shows them as `?`.
     fn aggregate(&mut self, f: &str, args: &[Expr]) -> R {
-        // (value, read from a related field)
+        // (value, read from a related number field)
         let mut vals: Vec<(R, bool)> = Vec::new();
         let mut related = false;
         for a in args {
@@ -773,8 +774,9 @@ impl<'c> Eval<'c> {
             let t = table.as_deref();
             if t.is_some_and(|t| self.ctx.is_related(t)) {
                 related = true;
+                let number = self.ctx.is_number_field(t, name);
                 for n in 1..=self.ctx.record_count(t)? {
-                    vals.push((catchable(self.ctx.record_field(t, name, n, 1))?, true));
+                    vals.push((catchable(self.ctx.record_field(t, name, n, 1))?, number));
                 }
             } else {
                 for r in 1..=self.ctx.repetitions(t, name) {
@@ -810,13 +812,12 @@ impl<'c> Eval<'c> {
                 .collect();
             return Ok(Value::Text(items.join("\r")));
         }
-        // Numbers; a non-empty text without a digit is `texts`, and
-        // `zeros` when read from a related field.
-        let (mut nums, mut texts, mut zeros) = (Vec::new(), Vec::new(), 0);
+        // Numbers; a non-empty text without a digit is `texts`.
+        let (mut nums, mut texts) = (Vec::new(), Vec::new());
         let mut count = 0;
-        for (v, rel) in vals
+        for (v, number_field) in vals
             .iter()
-            .filter_map(|(r, rel)| Some((r.as_ref().ok()?, *rel)))
+            .filter_map(|(r, nf)| Some((r.as_ref().ok()?, *nf)))
         {
             if !present(v) {
                 continue;
@@ -826,7 +827,10 @@ impl<'c> Eval<'c> {
             match self.number(v) {
                 Ok(Some(n)) => nums.push(n),
                 Ok(None) => {
-                    zeros += usize::from(rel);
+                    // 🔸 §2.2 v1.1: Count leaves out a text in a related
+                    // number field (`17, 18, 19, abc` → 3; 4 in an earlier
+                    // session), not among arguments or repetitions.
+                    count -= i64::from(number_field);
                     texts.push(v);
                 }
                 Err(e) if f != "Count" => return Err(e),
@@ -843,10 +847,8 @@ impl<'c> Eval<'c> {
             "Count" => Value::number(Number::from_i64(count)),
             // Text without a digit as 0, `"1,5"` converted.
             "Sum" => Value::number(sum(&nums)?),
-            // 🔸 §2.2: a text without a digit is ignored among arguments and
-            // repetitions (`1; x; 3` → 2) but counts as 0 over a related
-            // field (parent 3: 54 / 4 = 13,5). Seen once each.
-            "Average" => match nums.len() + zeros {
+            // A text without a digit is ignored, in every form (§2.2 v1.1).
+            "Average" => match nums.len() {
                 0 => Value::Number(None),
                 n => Value::number(
                     sum(&nums)?
@@ -881,7 +883,10 @@ impl<'c> Eval<'c> {
                         .unwrap_or_else(Value::empty),
                 }
             }
-            // StDev, StDevP, Variance, VarianceP: numbers only.
+            // StDev, StDevP, Variance, VarianceP: numbers only. One value
+            // (§2.1 v1.1): StDevP 0, the others `?` (🔸 VarianceP seen
+            // once; its code is unobserved, taken as 1/0's).
+            _ if nums.len() == 1 && f != "StDevP" => return Err(15),
             _ => {
                 let sample = matches!(f, "StDev" | "Variance");
                 match self.variance(&nums, sample)? {
@@ -897,8 +902,7 @@ impl<'c> Eval<'c> {
 
     /// `Σ(x − mean)²` over `n − 1` (`sample`) or `n` (CAL-16 §2.3), as
     /// `(nΣx² − (Σx)²) / (n·d)`: exact up to the one division, so the
-    /// result has cal02's 16 shown decimals. 🔸 One value in the sample
-    /// form (no observation) gives 0.
+    /// result has cal02's 16 shown decimals.
     fn variance(&self, xs: &[Number], sample: bool) -> Result<Option<Number>, u32> {
         let n = xs.len() as i64;
         let d = if sample { n - 1 } else { n };
@@ -1163,6 +1167,111 @@ impl<'c> Eval<'c> {
         })
     }
 
+    /// A JSON element as FileMaker reads it (CAL-18 §2.4): a number in the
+    /// file's form, true/false 1/0, null empty, an object or array as
+    /// compact JSON.
+    fn json_value(&self, j: &Json) -> Value {
+        if let Some((neg, d, e)) = json::number_digits(j) {
+            let n = Number::exact(cal02::Decimal::from_digits(neg, &d, e));
+            return n.map_or_else(|_| Value::empty(), Value::number);
+        }
+        match j {
+            Json::Null => Value::empty(),
+            Json::Bool(b) => Value::boolean(*b),
+            Json::Str(s) => Value::Text(s.clone()),
+            j => Value::Text(json::compact(j)),
+        }
+    }
+
+    /// A `JSONSetElement` value of type `kind` (CAL-18 §2.2); the inner
+    /// `Err` is the error result of an invalid `JSONRaw` text.
+    fn to_json(&self, v: &Value, kind: i64) -> Result<Result<Json, String>, u32> {
+        Ok(Ok(match kind {
+            1 => Json::Str(v.to_text(self.loc)),
+            // `"12abc"` is 12, empty is 0.
+            2 => {
+                let n = self.number(v)?.unwrap_or_else(Number::zero);
+                json::number_from_text(&decimal_to_text(&n.visible(), '.'))
+            }
+            // 🔸 the text `true` in any case.
+            5 => Json::Bool(v.to_text(self.loc).eq_ignore_ascii_case("true") || self.truth(v)?),
+            6 => Json::Null,
+            // JSONRaw (0), JSONObject, JSONArray: parsed. 🔸 Other types too.
+            _ => return Ok(json::parse_value(&v.to_text(self.loc))),
+        }))
+    }
+
+    /// The CAL-18 JSON functions. An invalid document gives its error text.
+    fn json(&self, f: &str, v: &[Value]) -> R {
+        let text = |i: usize| v[i].to_text(self.loc);
+        let src = text(0);
+        // An empty document is `{}` when setting (§2.1).
+        let doc = if src.is_empty() && f == "JSONSetElement" {
+            Ok(Json::Obj(Default::default()))
+        } else {
+            json::parse_doc(&src)
+        };
+        let mut doc = match doc {
+            Ok(d) => d,
+            Err(e) => return Ok(Value::Text(e)),
+        };
+        if f == "JSONFormatElements" {
+            return Ok(Value::Text(json::formatted(&doc)));
+        }
+        let path = json::path(&text(1));
+        let lines = |items: Vec<String>| Value::Text(items.join("\r"));
+        Ok(match f {
+            "JSONSetElement" => {
+                // An invalid raw value: its error text is the result.
+                let val = match self.to_json(&v[2], self.int(&v[3])?)? {
+                    Ok(j) => j,
+                    Err(e) => return Ok(Value::Text(e)),
+                };
+                match json::set(&mut doc, &path, val) {
+                    Ok(()) => Value::Text(json::compact(&doc)),
+                    Err(e) => Value::Text(e.into()),
+                }
+            }
+            "JSONDeleteElement" => {
+                json::delete(&mut doc, &path);
+                Value::Text(json::compact(&doc))
+            }
+            "JSONGetElement" => {
+                json::get(&doc, &path).map_or_else(Value::empty, |j| self.json_value(j))
+            }
+            "JSONGetElementType" => match json::get(&doc, &path) {
+                None => Value::Text(json::BAD_PATH.into()),
+                Some(j) => Value::number(Number::from_i64(match j {
+                    Json::Str(_) => 1,
+                    Json::Int(_) | Json::Real(_) => 2,
+                    Json::Obj(_) => 3,
+                    Json::Arr(_) => 4,
+                    Json::Bool(_) => 5,
+                    Json::Null => 6,
+                })),
+            },
+            "JSONListKeys" => match json::get(&doc, &path) {
+                Some(Json::Obj(m)) => lines(m.keys().cloned().collect()),
+                Some(Json::Arr(a)) => lines((0..a.len()).map(|i| i.to_string()).collect()),
+                _ => Value::empty(),
+            },
+            // "JSONListValues"
+            _ => {
+                let items: Vec<&Json> = match json::get(&doc, &path) {
+                    Some(Json::Obj(m)) => m.values().collect(),
+                    Some(Json::Arr(a)) => a.iter().collect(),
+                    _ => Vec::new(),
+                };
+                lines(
+                    items
+                        .iter()
+                        .map(|j| self.json_value(j).to_text(self.loc))
+                        .collect(),
+                )
+            }
+        })
+    }
+
     /// Functions whose parameters are plain values.
     fn strict(&self, f: &str, v: &[Value]) -> R {
         let p = &self.prec;
@@ -1251,6 +1360,7 @@ impl<'c> Eval<'c> {
             },
             "Mod" => two(&Number::modulo),
             "Div" => two(&|a, b| a.div_int(b, p)),
+            _ if f.starts_with("JSON") => self.json(f, v),
             _ => {
                 let args = v
                     .iter()

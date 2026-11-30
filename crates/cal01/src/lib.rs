@@ -21,6 +21,7 @@
 mod collate;
 mod eval;
 mod get;
+mod json;
 mod lex;
 mod parse;
 pub mod recalc;
@@ -144,6 +145,11 @@ pub trait Context {
     /// them all, `GetRepetition` beyond them is `?`.
     fn repetitions(&self, _table: Option<&str>, _name: &str) -> usize {
         1
+    }
+    /// Whether a field has the number type: over related records, `Count`
+    /// leaves out its values that are text without a digit (CAL-16 §2.2).
+    fn is_number_field(&self, _table: Option<&str>, _name: &str) -> bool {
+        false
     }
     /// Whether `table` is an occurrence related to the context one (not the
     /// context occurrence itself).

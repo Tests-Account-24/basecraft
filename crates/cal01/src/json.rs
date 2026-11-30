@@ -1,0 +1,791 @@
+//! CAL-18: the JSON documents of the JSON functions. A strict reader whose
+//! errors are FileMaker's (`* Line L, Column C¶  message`, §2.6), a
+//! compact writer with sorted keys (§2.1), the multi-line form of
+//! `JSONFormatElements` (§2.5) and the paths (§2.3).
+//!
+//! Objects are `BTreeMap`s: keys in byte order (🔸 §5). Columns count
+//! bytes from the start of their line.
+
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Json {
+    Null,
+    Bool(bool),
+    /// An integer written without `.` or exponent, within the 64-bit range.
+    Int(i128),
+    Real(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(BTreeMap<String, Json>),
+}
+
+/// Writing a key under a value that is not an object (§2.6).
+pub(crate) const NOT_OBJECT: &str =
+    "? in Json::Value::resolveReference(key, end): requires objectValue";
+/// 🔸 An index under a value that is not an array (unobserved text).
+pub(crate) const NOT_ARRAY: &str = "? in Json::Value::operator[](ArrayIndex): requires arrayValue";
+/// `JSONGetElementType` of a missing element (§2.6).
+pub(crate) const BAD_PATH: &str = "? Incorrect key, index, or path";
+
+// ---------------------------------------------------------------- reading
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Eos,
+    ObjBegin,
+    ObjEnd,
+    ArrBegin,
+    ArrEnd,
+    Str,
+    Num,
+    True,
+    False,
+    Null,
+    Comma,
+    Colon,
+    Error,
+}
+
+#[derive(Clone, Copy)]
+struct Token {
+    kind: Kind,
+    start: usize,
+    end: usize,
+}
+
+struct Reader<'a> {
+    s: &'a [u8],
+    pos: usize,
+    /// (location, message, detail location)
+    errors: Vec<(usize, String, Option<usize>)>,
+}
+
+impl Reader<'_> {
+    fn next(&mut self) -> u8 {
+        match self.s.get(self.pos) {
+            Some(&c) => {
+                self.pos += 1;
+                c
+            }
+            None => 0,
+        }
+    }
+
+    fn token(&mut self) -> Token {
+        while matches!(self.s.get(self.pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            self.pos += 1;
+        }
+        let start = self.pos;
+        let word = |r: &mut Self, w: &[u8], k: Kind| {
+            if r.s[r.pos..].starts_with(w) {
+                r.pos += w.len();
+                k
+            } else {
+                Kind::Error
+            }
+        };
+        let kind = match self.next() {
+            0 if self.pos == self.s.len() && start == self.pos => Kind::Eos,
+            b'{' => Kind::ObjBegin,
+            b'}' => Kind::ObjEnd,
+            b'[' => Kind::ArrBegin,
+            b']' => Kind::ArrEnd,
+            b',' => Kind::Comma,
+            b':' => Kind::Colon,
+            b'"' => {
+                let mut c = 0;
+                while self.pos < self.s.len() {
+                    c = self.next();
+                    if c == b'\\' {
+                        self.next();
+                    } else if c == b'"' {
+                        break;
+                    }
+                }
+                if c == b'"' { Kind::Str } else { Kind::Error }
+            }
+            b'-' | b'0'..=b'9' => {
+                self.number_chars();
+                Kind::Num
+            }
+            b't' => word(self, b"rue", Kind::True),
+            b'f' => word(self, b"alse", Kind::False),
+            b'n' => word(self, b"ull", Kind::Null),
+            _ => Kind::Error,
+        };
+        Token {
+            kind,
+            start,
+            end: self.pos,
+        }
+    }
+
+    /// The rest of a number: digits, a fraction, an exponent.
+    fn number_chars(&mut self) {
+        let digits = |r: &mut Self| {
+            while r.s.get(r.pos).is_some_and(u8::is_ascii_digit) {
+                r.pos += 1;
+            }
+        };
+        digits(self);
+        if self.s.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            digits(self);
+        }
+        if matches!(self.s.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.s.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            digits(self);
+        }
+    }
+
+    fn error(&mut self, msg: &str, t: Token, detail: Option<usize>) {
+        self.errors.push((t.start, msg.into(), detail));
+    }
+
+    /// Skips tokens up to `until` (or the end), as after an error.
+    fn recover(&mut self, until: Kind) {
+        loop {
+            let t = self.token();
+            if t.kind == until || t.kind == Kind::Eos {
+                break;
+            }
+        }
+    }
+
+    fn value(&mut self) -> Option<Json> {
+        let t = self.token();
+        match t.kind {
+            Kind::ObjBegin => self.object(),
+            Kind::ArrBegin => self.array(),
+            Kind::Num => self.number(t),
+            Kind::Str => self.string(t).map(Json::Str),
+            Kind::True => Some(Json::Bool(true)),
+            Kind::False => Some(Json::Bool(false)),
+            Kind::Null => Some(Json::Null),
+            _ => {
+                self.error("Syntax error: value, object or array expected.", t, None);
+                None
+            }
+        }
+    }
+
+    fn object(&mut self) -> Option<Json> {
+        let mut m = BTreeMap::new();
+        let mut first = true;
+        loop {
+            let name = self.token();
+            if name.kind == Kind::ObjEnd && first {
+                return Some(Json::Obj(m));
+            }
+            first = false;
+            if name.kind != Kind::Str {
+                self.error("Missing '}' or object member name", name, None);
+                self.recover(Kind::ObjEnd);
+                return None;
+            }
+            let Some(key) = self.string(name) else {
+                self.recover(Kind::ObjEnd);
+                return None;
+            };
+            let colon = self.token();
+            if colon.kind != Kind::Colon {
+                self.error("Missing ':' after object member name", colon, None);
+                self.recover(Kind::ObjEnd);
+                return None;
+            }
+            let Some(v) = self.value() else {
+                self.recover(Kind::ObjEnd);
+                return None;
+            };
+            m.insert(key, v);
+            let comma = self.token();
+            match comma.kind {
+                Kind::ObjEnd => return Some(Json::Obj(m)),
+                Kind::Comma => {}
+                _ => {
+                    self.error("Missing ',' or '}' in object declaration", comma, None);
+                    self.recover(Kind::ObjEnd);
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn array(&mut self) -> Option<Json> {
+        let mut a = Vec::new();
+        let save = self.pos;
+        if self.token().kind == Kind::ArrEnd {
+            return Some(Json::Arr(a));
+        }
+        self.pos = save;
+        loop {
+            let Some(v) = self.value() else {
+                self.recover(Kind::ArrEnd);
+                return None;
+            };
+            a.push(v);
+            let t = self.token();
+            match t.kind {
+                Kind::ArrEnd => return Some(Json::Arr(a)),
+                Kind::Comma => {}
+                _ => {
+                    self.error("Missing ',' or ']' in array declaration", t, None);
+                    self.recover(Kind::ArrEnd);
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// An integer within the 64-bit range (signed when negative, unsigned
+    /// otherwise) stays one; anything else is a double.
+    fn number(&mut self, t: Token) -> Option<Json> {
+        let text = std::str::from_utf8(&self.s[t.start..t.end]).unwrap_or("");
+        let body = text.strip_prefix('-').unwrap_or(text);
+        if body.bytes().all(|c| c.is_ascii_digit()) {
+            if let Ok(n) = text.parse::<i128>()
+                && n >= i128::from(i64::MIN)
+                && n <= i128::from(u64::MAX)
+            {
+                return Some(Json::Int(n));
+            }
+            if body.is_empty() {
+                return Some(Json::Int(0));
+            }
+        }
+        match text
+            .trim_end_matches(['.', 'e', 'E', '+', '-'])
+            .parse::<f64>()
+        {
+            Ok(x) if text.ends_with(|c: char| c.is_ascii_digit() || c == '.') => {
+                Some(Json::Real(x))
+            }
+            _ => {
+                self.error(&format!("'{text}' is not a number."), t, None);
+                None
+            }
+        }
+    }
+
+    fn string(&mut self, t: Token) -> Option<String> {
+        let (mut i, end) = (t.start + 1, t.end - 1);
+        let mut out = Vec::new();
+        while i < end {
+            let c = self.s[i];
+            i += 1;
+            if c != b'\\' {
+                out.push(c);
+                continue;
+            }
+            if i == end {
+                self.error("Empty escape sequence in string", t, Some(i));
+                return None;
+            }
+            let e = self.s[i];
+            i += 1;
+            let simple = match e {
+                b'"' => b'"',
+                b'/' => b'/',
+                b'\\' => b'\\',
+                b'b' => 8,
+                b'f' => 12,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'u' => {
+                    let mut cp = self.hex4(t, &mut i, end)?;
+                    if (0xD800..0xDC00).contains(&cp) {
+                        if end - i < 6 {
+                            let m = "additional six characters expected to parse unicode surrogate pair.";
+                            self.error(m, t, Some(i));
+                            return None;
+                        }
+                        if self.s[i] == b'\\' && self.s[i + 1] == b'u' {
+                            i += 2;
+                            let lo = self.hex4(t, &mut i, end)?;
+                            cp = 0x10000 + ((cp & 0x3FF) << 10) + (lo & 0x3FF);
+                        } else {
+                            let m = "expecting another \\u token to begin the second half of a unicode surrogate pair";
+                            self.error(m, t, Some(i));
+                            return None;
+                        }
+                    }
+                    let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+                    out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    continue;
+                }
+                _ => {
+                    self.error("Bad escape sequence in string", t, Some(i));
+                    return None;
+                }
+            };
+            out.push(simple);
+        }
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn hex4(&mut self, t: Token, i: &mut usize, end: usize) -> Option<u32> {
+        if end - *i < 4 {
+            let m = "Bad unicode escape sequence in string: four digits expected.";
+            self.error(m, t, Some(*i));
+            return None;
+        }
+        let mut v = 0;
+        for _ in 0..4 {
+            let Some(d) = char::from(self.s[*i]).to_digit(16) else {
+                let m = "Bad unicode escape sequence in string: hexadecimal digit expected.";
+                self.error(m, t, Some(*i));
+                return None;
+            };
+            v = v * 16 + d;
+            *i += 1;
+        }
+        Some(v)
+    }
+
+    /// `Line L, Column C` of a location, both from 1.
+    fn line_column(&self, at: usize) -> String {
+        let (mut line, mut start, mut i) = (1, 0, 0);
+        while i < at && i < self.s.len() {
+            let c = self.s[i];
+            i += 1;
+            if c == b'\r' && self.s.get(i) == Some(&b'\n') {
+                i += 1;
+            }
+            if c == b'\r' || c == b'\n' {
+                start = i;
+                line += 1;
+            }
+        }
+        format!("Line {line}, Column {}", at - start + 1)
+    }
+
+    /// The error result: `? * Line L, Column C¶  message`, one block each.
+    fn report(&self) -> String {
+        let mut s = String::from("? ");
+        for (at, msg, detail) in &self.errors {
+            s += &format!("* {}\r  {msg}\r", self.line_column(*at));
+            if let Some(d) = detail {
+                s += &format!("See {} for detail.\r", self.line_column(*d));
+            }
+        }
+        s.pop();
+        s
+    }
+}
+
+/// Reads a value; a document (`root`) must be an object or an array.
+/// `Err` is the error result text.
+fn read(src: &str, root: bool) -> Result<Json, String> {
+    let mut r = Reader {
+        s: src.as_bytes(),
+        pos: 0,
+        errors: Vec::new(),
+    };
+    let v = r.value();
+    let t = r.token();
+    if t.kind != Kind::Eos {
+        r.error("Extra non-whitespace after JSON value.", t, None);
+        return Err(r.report());
+    }
+    let container = match &v {
+        Some(v) => matches!(v, Json::Arr(_) | Json::Obj(_)),
+        None => src
+            .trim_start_matches([' ', '\t', '\r', '\n'])
+            .starts_with(['{', '[']),
+    };
+    if root && !container {
+        let doc = Token {
+            kind: Kind::Error,
+            start: 0,
+            end: 0,
+        };
+        let m = "A valid JSON document must be either an array or an object value.";
+        r.error(m, doc, None);
+    }
+    match v {
+        Some(v) if r.errors.is_empty() => Ok(v),
+        _ => Err(r.report()),
+    }
+}
+
+/// A JSON document: an object or an array.
+pub(crate) fn parse_doc(src: &str) -> Result<Json, String> {
+    read(src, true)
+}
+
+/// Any JSON value (`JSONRaw`).
+pub(crate) fn parse_value(src: &str) -> Result<Json, String> {
+    read(src, false)
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// A number as 15 significant digits: (negative, digits without trailing
+/// zeros, decimal exponent of the first digit).
+fn sig15(x: f64) -> (bool, String, i64) {
+    let s = format!("{x:.14e}");
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let digits: String = m.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    (x.is_sign_negative(), digits.into(), e.parse().unwrap_or(0))
+}
+
+/// C's `%.15g`: `3.33333333333333`, `1e+20`, `0.1`.
+pub(crate) fn g15(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
+    let (neg, d, e) = sig15(x);
+    let sign = if neg { "-" } else { "" };
+    if !(-4..15).contains(&e) {
+        let frac = if d.len() > 1 {
+            format!(".{}", &d[1..])
+        } else {
+            String::new()
+        };
+        let es = if e < 0 { '-' } else { '+' };
+        return format!("{sign}{}{frac}e{es}{:02}", &d[..1], e.unsigned_abs());
+    }
+    format!("{sign}{}", plain(&d, e))
+}
+
+/// Digits with the first at exponent `e`, without exponent.
+fn plain(d: &str, e: i64) -> String {
+    if e < 0 {
+        return format!("0.{}{d}", "0".repeat((-e - 1) as usize));
+    }
+    let int = e as usize + 1;
+    if d.len() <= int {
+        format!("{d}{}", "0".repeat(int - d.len()))
+    } else {
+        format!("{}.{}", &d[..int], &d[int..])
+    }
+}
+
+/// A FileMaker number written with a `.` (`3.3333333333333333`,
+/// `1.0E+20`) as a JSON number: an integer if it is one and fits.
+pub(crate) fn number_from_text(t: &str) -> Json {
+    if !t.contains(['.', 'E', 'e'])
+        && let Ok(n) = t.parse::<i128>()
+        && n >= i128::from(i64::MIN)
+        && n <= i128::from(u64::MAX)
+    {
+        return Json::Int(n);
+    }
+    Json::Real(t.parse().unwrap_or(0.0))
+}
+
+/// A JSON number as (negative, digits, exponent of the last digit), for a
+/// FileMaker number: a double keeps 15 significant digits.
+pub(crate) fn number_digits(j: &Json) -> Option<(bool, String, i64)> {
+    match j {
+        Json::Int(n) => Some((*n < 0, n.unsigned_abs().to_string(), 0)),
+        Json::Real(x) if *x == 0.0 || !x.is_finite() => Some((false, "0".into(), 0)),
+        Json::Real(x) => {
+            let (neg, d, e) = sig15(*x);
+            let last = e - (d.len() as i64 - 1);
+            Some((neg, d, last))
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- writing
+
+fn quote(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // 🔸 upper-case hex digits (only `\u0001` observed).
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write(j: &Json, out: &mut String) {
+    match j {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Int(n) => out.push_str(&n.to_string()),
+        // 🔸 An integral double is written without `.0` (`1.0` → `1`).
+        Json::Real(x) => out.push_str(&g15(*x)),
+        Json::Str(s) => quote(s, out),
+        Json::Arr(a) => {
+            out.push('[');
+            for (i, v) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write(v, out);
+            }
+            out.push(']');
+        }
+        Json::Obj(m) => {
+            out.push('{');
+            for (i, (k, v)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                quote(k, out);
+                out.push(':');
+                write(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Compact JSON: no space, keys sorted (§2.1).
+pub(crate) fn compact(j: &Json) -> String {
+    let mut s = String::new();
+    write(j, &mut s);
+    s
+}
+
+/// `JSONFormatElements` (§2.5): a tab per level, `¶` between lines, ` : `
+/// after a key; a non-empty object or array value starts a new line, an
+/// empty one stays `{}` / `[]` (🔸 `[]` unobserved).
+struct Styled {
+    out: String,
+    level: usize,
+    /// At the start of a line already (no break needed).
+    indented: bool,
+}
+
+impl Styled {
+    fn newline(&mut self) {
+        self.out.push('\r');
+        self.out.extend(std::iter::repeat_n('\t', self.level));
+    }
+    fn with_indent(&mut self, s: &str) {
+        if !self.indented {
+            self.newline();
+        }
+        self.out.push_str(s);
+        self.indented = false;
+    }
+    fn value(&mut self, j: &Json) {
+        match j {
+            Json::Obj(m) if !m.is_empty() => {
+                self.with_indent("{");
+                self.level += 1;
+                for (i, (k, v)) in m.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push(',');
+                    }
+                    let mut q = String::new();
+                    quote(k, &mut q);
+                    self.with_indent(&q);
+                    self.out.push_str(" : ");
+                    self.value(v);
+                }
+                self.level -= 1;
+                self.with_indent("}");
+            }
+            Json::Arr(a) if !a.is_empty() => {
+                self.with_indent("[");
+                self.level += 1;
+                for (i, v) in a.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push(',');
+                    }
+                    if !self.indented {
+                        self.newline();
+                    }
+                    self.indented = true;
+                    self.value(v);
+                    self.indented = false;
+                }
+                self.level -= 1;
+                self.with_indent("]");
+            }
+            j => write(j, &mut self.out),
+        }
+    }
+}
+
+pub(crate) fn formatted(j: &Json) -> String {
+    let mut s = Styled {
+        out: String::new(),
+        level: 0,
+        indented: true,
+    };
+    s.value(j);
+    s.out
+}
+
+// ---------------------------------------------------------------- paths
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Seg {
+    Key(String),
+    Index(usize),
+    /// `[+]`: after the last element.
+    Append,
+    /// `[:]`: the last element.
+    Last,
+}
+
+/// `a.b[2]`, `[+]`, `[:]`, `['a.b']` (§2.3). 🔸 A bracket that holds
+/// anything else is read as a key.
+pub(crate) fn path(p: &str) -> Vec<Seg> {
+    let mut segs = Vec::new();
+    let mut rest = p;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('.') {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('[') {
+            if let Some(q) = r.chars().next().filter(|c| *c == '\'' || *c == '"')
+                && let Some(end) = r[1..].find(q)
+            {
+                segs.push(Seg::Key(r[1..1 + end].into()));
+                let after = &r[2 + end..];
+                rest = after.strip_prefix(']').unwrap_or(after);
+                continue;
+            }
+            let (inner, after) = r.split_once(']').unwrap_or((r, ""));
+            segs.push(match inner.trim() {
+                "+" => Seg::Append,
+                ":" => Seg::Last,
+                t => t.parse().map_or_else(|_| Seg::Key(t.into()), Seg::Index),
+            });
+            rest = after;
+            continue;
+        }
+        let end = rest.find(['.', '[']).unwrap_or(rest.len());
+        segs.push(Seg::Key(rest[..end].into()));
+        rest = &rest[end..];
+    }
+    segs
+}
+
+/// The element at `path`, if any.
+pub(crate) fn get<'a>(mut j: &'a Json, path: &[Seg]) -> Option<&'a Json> {
+    for seg in path {
+        j = match (seg, j) {
+            (Seg::Key(k), Json::Obj(m)) => m.get(k)?,
+            (Seg::Index(i), Json::Arr(a)) => a.get(*i)?,
+            (Seg::Last, Json::Arr(a)) => a.last()?,
+            _ => return None,
+        };
+    }
+    Some(j)
+}
+
+/// Sets the element at `path`, creating missing objects and arrays (a
+/// `null` becomes one); an array is padded with `null`.
+// ponytail: an index is not bounded; a huge one allocates that many nulls.
+pub(crate) fn set(doc: &mut Json, path: &[Seg], v: Json) -> Result<(), &'static str> {
+    let mut j = doc;
+    for seg in path {
+        j = if let Seg::Key(k) = seg {
+            if *j == Json::Null {
+                *j = Json::Obj(BTreeMap::new());
+            }
+            match j {
+                Json::Obj(m) => m.entry(k.clone()).or_insert(Json::Null),
+                _ => return Err(NOT_OBJECT),
+            }
+        } else {
+            if *j == Json::Null {
+                *j = Json::Arr(Vec::new());
+            }
+            match j {
+                Json::Arr(a) => {
+                    let i = match seg {
+                        Seg::Index(i) => *i,
+                        Seg::Append => a.len(),
+                        _ => a.len().saturating_sub(1),
+                    };
+                    if a.len() <= i {
+                        a.resize(i + 1, Json::Null);
+                    }
+                    &mut a[i]
+                }
+                _ => return Err(NOT_ARRAY),
+            }
+        };
+    }
+    *j = v;
+    Ok(())
+}
+
+/// Removes the element at `path`; a missing one changes nothing.
+pub(crate) fn delete(doc: &mut Json, path: &[Seg]) {
+    let Some((last, parent)) = path.split_last() else {
+        return;
+    };
+    let mut j = doc;
+    for seg in parent {
+        j = match (seg, j) {
+            (Seg::Key(k), Json::Obj(m)) => match m.get_mut(k) {
+                Some(x) => x,
+                None => return,
+            },
+            (Seg::Index(i), Json::Arr(a)) => match a.get_mut(*i) {
+                Some(x) => x,
+                None => return,
+            },
+            (Seg::Last, Json::Arr(a)) => match a.last_mut() {
+                Some(x) => x,
+                None => return,
+            },
+            _ => return,
+        };
+    }
+    match (last, j) {
+        (Seg::Key(k), Json::Obj(m)) => {
+            m.remove(k);
+        }
+        (Seg::Index(i), Json::Arr(a)) if *i < a.len() => {
+            a.remove(*i);
+        }
+        (Seg::Last, Json::Arr(a)) => {
+            a.pop();
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_errors() {
+        assert_eq!(g15(10.0 / 3.0), "3.33333333333333");
+        assert_eq!(g15(1e20), "1e+20");
+        assert_eq!(g15(0.1), "0.1");
+        assert_eq!(g15(1.5), "1.5");
+        assert_eq!(g15(1e-7), "1e-07");
+        assert_eq!(
+            parse_doc("{").unwrap_err(),
+            "? * Line 1, Column 2\r  Missing '}' or object member name"
+        );
+        assert_eq!(
+            compact(&parse_doc(r#"{"z":1,"a":[1, 2.50,"é\u0001"]}"#).unwrap()),
+            "{\"a\":[1,2.5,\"é\\u0001\"],\"z\":1}"
+        );
+        assert_eq!(
+            parse_doc("{\r\"a\" 1}").unwrap_err(),
+            "? * Line 2, Column 5\r  Missing ':' after object member name"
+        );
+    }
+}
