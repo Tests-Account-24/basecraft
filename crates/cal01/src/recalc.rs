@@ -7,12 +7,15 @@
 //!   bodies included;
 //! - [`Db::stored`]: a calculation referencing a related field, a global
 //!   field or an unstored calculation is unstored, whatever its option
-//!   (§2.2, SCH-03 §2.4, REC-02 §2.4);
+//!   (§2.2, SCH-03 §2.4, REC-02 §2.4); [`Db::w4`] gives the matching
+//!   SCH-03 W4 storage flags;
 //! - [`Db::set`]: a change recomputes the stored calculations of the
 //!   record that depend on the field, in dependency order, and returns
 //!   every dependent calculation (unstored ones, for a layout to redraw);
 //! - [`Db::new_record`] evaluates every stored calculation once, and
-//!   [`Db::define`] a new or changed one in every record (§2.1);
+//!   [`Db::define`] a new or changed one in every record (§2.1); after a
+//!   creation or a change, repetitions 2… of a calculation reading a
+//!   repeating field wait for their source repetition (§2.7, v1.1);
 //! - [`Db::read`]: an unstored calculation is evaluated on each read;
 //! - cycles (§2.5): the members of a cycle are evaluated once each, in
 //!   definition order, a member not yet evaluated reading as empty.
@@ -131,8 +134,9 @@ pub struct Calc {
     pub store: bool,
     /// *Do not evaluate if all referenced fields are empty* (§2.3).
     pub skip_empty: bool,
-    /// Listed « Non mémorisé » in *Manage Database*: decided when the
-    /// formula was defined (D04, D05), unlike [`Db::stored`].
+    /// Listed « Non mémorisé » in *Manage Database*: the option, or a
+    /// direct related reference (D04). Unlike [`Db::stored`], a global
+    /// (D05) or an unstored calculation (X02) does not list it.
     pub listed_unstored: bool,
 }
 
@@ -333,9 +337,13 @@ impl Db {
             r[f] = empty.clone();
         }
         tb.globals[f] = empty;
-        let stored = self.stored((t, f));
+        let own = self.tables[t].name.clone();
         if let Some(c) = self.tables[t].fields[f].calc.as_mut() {
-            c.listed_unstored = !stored;
+            let related = c
+                .refs
+                .iter()
+                .any(|r| r.table.as_deref().is_some_and(|o| !same(o, &own)));
+            c.listed_unstored = !c.store || related;
         }
         let order = self.stored_order(t, &self.dependents((t, f)));
         for rec in 0..self.tables[t].records.len() {
@@ -465,14 +473,53 @@ impl Db {
     }
 
     /// Evaluates the stored calculations `order` in a record, in that
-    /// order. Each one still to do reads as empty (cycles, §2.5).
+    /// order. Each one still to do reads as empty (cycles, §2.5). Outside
+    /// a definition, a repetition > 1 not [`Db::rep_due`] keeps its value.
     fn recompute(&mut self, t: usize, rec: usize, order: &[usize], why: Why) {
         for (i, &f) in order.iter().enumerate() {
-            let vals: Vec<Value> = (1..=self.tables[t].fields[f].reps as i64)
-                .map(|rep| self.compute(t, rec, f, rep, &order[i..], why))
+            let pending = &order[i..];
+            let vals: Vec<Value> = (1..=self.tables[t].fields[f].reps)
+                .map(|rep| {
+                    if why == Why::Define || rep == 1 || self.rep_due(t, rec, f, rep, pending) {
+                        self.compute(t, rec, f, rep as i64, pending, why)
+                    } else {
+                        self.tables[t].records[rec][f][rep - 1].clone()
+                    }
+                })
                 .collect();
             self.tables[t].records[rec][f] = vals;
         }
+    }
+
+    /// §2.7 (v1.1): after a creation or a change, repetition `rep` > 1 of a
+    /// stored calculation is computed when it already holds a value, when
+    /// it reads no repeating field of its record, or when one of those
+    /// holds a value at `rep` (X01, X03). Otherwise it stays empty.
+    // ponytail: "computed" is judged by emptiness, no per-repetition flag;
+    // a repetition computed as empty is redone only once a source holds a
+    // value at `rep`. Add a flag if a vector needs the difference.
+    fn rep_due(&self, t: usize, rec: usize, f: usize, rep: usize, pending: &[usize]) -> bool {
+        if !is_empty(&self.tables[t].records[rec][f][rep - 1], self.loc) {
+            return true;
+        }
+        let Some(c) = self.calc((t, f)) else {
+            return false;
+        };
+        let mut ctx = self.ctx(t, Some(rec), pending);
+        ctx.rep = rep as i64;
+        let mut repeating = c
+            .refs
+            .iter()
+            .filter(|r| {
+                self.resolve(t, r)
+                    .is_some_and(|(x, g)| x == t && self.tables[x].fields[g].reps > 1)
+            })
+            .peekable();
+        repeating.peek().is_none()
+            || repeating.any(|r| {
+                ctx.field(r.table.as_deref(), &r.name)
+                    .is_ok_and(|v| !is_empty(&v, self.loc))
+            })
     }
 
     /// The stored calculations of `t` among `nodes`, in evaluation order.
@@ -509,6 +556,39 @@ impl Db {
                 let fd = &self.tables[n.0].fields[n.1];
                 !fd.global && (fd.calc.is_none() || self.stored_in(n, seen))
             }
+        })
+    }
+
+    /// The SCH-03 W4 storage flags the rules give: `0001` global; for a
+    /// calculation, `0002` not stored ([`Db::stored`], transitively, X02)
+    /// and `0008` when it reads no field of its record except calculations
+    /// that have `0008` themselves (🔸 SCH-03 §2.4: `1+1`, related counts,
+    /// calculations of those). Index bits and `0004` are not modelled.
+    pub fn w4(&self, n: Node) -> u16 {
+        let fd = &self.tables[n.0].fields[n.1];
+        let mut w = u16::from(fd.global);
+        if fd.calc.is_some() {
+            if !self.stored(n) {
+                w |= 0x0002;
+            }
+            if self.sourceless(n, &mut Vec::new()) {
+                w |= 0x0008;
+            }
+        }
+        w
+    }
+
+    fn sourceless(&self, (t, f): Node, seen: &mut Vec<Node>) -> bool {
+        let Some(c) = self.calc((t, f)) else {
+            return false;
+        };
+        if seen.contains(&(t, f)) {
+            return true;
+        }
+        seen.push((t, f));
+        c.refs.iter().all(|r| match self.resolve(t, r) {
+            Some(n) if n.0 == t => self.sourceless(n, seen),
+            _ => true,
         })
     }
 

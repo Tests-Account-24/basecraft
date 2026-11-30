@@ -47,10 +47,10 @@ fn calc_opt(
         .unwrap_or_else(|e| panic!("{name}: {e:?}"))
 }
 
-/// A vector outcome: id, expected, got, 🔸 (known unestablished in the spec).
+/// A vector outcome: id, expected, got.
 struct Tally {
     section: &'static str,
-    rows: Vec<(String, String, String, bool)>,
+    rows: Vec<(String, String, String)>,
 }
 
 impl Tally {
@@ -61,28 +61,18 @@ impl Tally {
         }
     }
     fn check(&mut self, id: &str, expected: &str, got: &str) {
-        self.rows
-            .push((id.into(), expected.into(), got.into(), false));
-    }
-    /// A row whose rule the spec marks 🔸 as not established.
-    fn unsure(&mut self, id: &str, expected: &str, got: &str) {
-        self.rows
-            .push((id.into(), expected.into(), got.into(), true));
+        self.rows.push((id.into(), expected.into(), got.into()));
     }
     fn finish(self) {
         let pass = self.rows.iter().filter(|r| r.1 == r.2).count();
-        let mut hard = 0;
-        println!("CAL-03 {}: {pass}/{} pass", self.section, self.rows.len());
-        for (id, e, g, unsure) in &self.rows {
+        let total = self.rows.len();
+        println!("CAL-03 {}: {pass}/{total} pass", self.section);
+        for (id, e, g) in &self.rows {
             if e != g {
-                println!(
-                    "  {} {id}\n    expected {e}\n    got      {g}",
-                    if *unsure { "🔸" } else { "FAIL" }
-                );
-                hard += usize::from(!unsure);
+                println!("  FAIL {id}\n    expected {e}\n    got      {g}");
             }
         }
-        assert_eq!(hard, 0, "{} failures in {}", hard, self.section);
+        assert_eq!(pass, total, "failures in {}", self.section);
     }
 }
 
@@ -374,23 +364,22 @@ fn cal03_probes() {
     );
     tally.check("S6q", "cQ=1 cR=2 errQ=0 errR=0", &x.probe_q(0));
     x.new_record();
-    // 🔸 §2.7: `cRr` with `r` empty in a record created later.
-    let u = |x: &File, t: &mut Tally, id: &str, e: &str| t.unsure(id, e, &x.probe_s());
-    u(
+    // §2.7 (v1.1): only repetition 1 of `cRr` is computed at creation.
+    s(
         &x,
         &mut tally,
         "S7",
         "rec=3 a= b= g= sCnt= eOn= eOff=x sG=0 sDep=0 cMix=1,2,3 cRr=0,, cOne=1 | $$s=14 $$e=8 $$f=10 $$d=14 | uCnt= $$u=25",
     );
     x.set("a", 1, n(100));
-    u(
+    s(
         &x,
         &mut tally,
         "S8",
         "rec=3 a=100 b= g= sCnt=100 eOn=100x eOff=100x sG=0 sDep=1000 cMix=101,2,3 cRr=0,, cOne=1 | $$s=15 $$e=9 $$f=11 $$d=15 | uCnt=100 $$u=27",
     );
     x.set("g", 1, n(9));
-    u(
+    s(
         &x,
         &mut tally,
         "S9",
@@ -715,5 +704,99 @@ fn cal03_dependencies() {
     tally.check("r[3]", "6", &e("r[3]"));
     tally.check("cOne", "1", &e("cOne"));
     tally.check("k5 = r[2]", "5", &e("k5"));
+    tally.finish();
+}
+
+/// CAL-03 v1.1 vectors X01–X03 on a model of the file `er`. 🔸 The spec
+/// does not give `er`'s data: `C` is related by `k`, record 1 has 10
+/// related `C` records (`cT` = 11), and `un = a + 1` is unstored. `Count`
+/// is not in cal01 yet: `cRel` is `Sum ( C::id )` with every `id` = 1.
+#[test]
+fn cal03_v11() {
+    let mut tally = Tally::new("v1.1 er");
+    let mut db = Db::new(loc());
+    let t = db.add_table("er");
+    let c = db.add_table("C");
+    for (f, reps) in [("a", 1), ("k", 1), ("r", 3)] {
+        data(&mut db, t, f, reps);
+    }
+    for f in ["id", "k"] {
+        data(&mut db, c, f, 1);
+    }
+    db.relationships.push(cal01::recalc::Relationship {
+        left: ("er".into(), "k".into()),
+        right: ("C".into(), "k".into()),
+    });
+    let r1 = db.new_record(t);
+    db.set(t, r1, 1, 1, n(1));
+    for _ in 0..10 {
+        let r = db.new_record(c);
+        db.set(c, r, 0, 1, n(1));
+        db.set(c, r, 1, 1, n(1));
+    }
+    let defs = [
+        ("cA1", 3, "r * 10", true, false),
+        ("cA2", 3, "r * 10", true, true),
+        ("c11", 1, "1 + 1", true, true),
+        ("cRel", 1, "Sum ( C::id )", true, true),
+        ("cT", 1, "cRel + 1", true, true),
+        ("un", 1, "a + 1", false, true),
+        ("cT2", 1, "un + 1", true, true),
+    ];
+    for (name, reps, formula, store, skip) in defs {
+        calc_opt(&mut db, t, name, reps, formula, store, skip);
+    }
+    let r2 = db.new_record(t);
+    let text = |db: &Db, rec: usize, name: &str| {
+        let f = db.field(t, name).unwrap();
+        let vals = db.read_all(t, rec, f);
+        vals.iter()
+            .map(|v| v.to_text(loc()))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let both = |db: &Db, name: &str| format!("{} / {}", text(db, r1, name), text(db, r2, name));
+    let x01 = ["cA1", "cA2", "c11", "cT"]
+        .map(|f| format!("{f}={}", both(&db, f)))
+        .join("; ");
+    tally.check(
+        "X01",
+        "cA1=0,0,0 / 0,,; cA2=,, / ,,; c11=2 / 2; cT=11 / ",
+        &x01,
+    );
+    let flags = |db: &Db, names: &[&str]| {
+        names
+            .iter()
+            .map(|f| format!("{f}={:04X}", db.w4((t, db.field(t, f).unwrap()))))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    tally.check(
+        "X02",
+        "cA1=0000 cA2=0000 c11=0008 cRel=000A cT=000A cT2=0002",
+        &flags(&db, &["cA1", "cA2", "c11", "cRel", "cT", "cT2"]),
+    );
+    let listed = ["cRel", "cT", "cT2", "un"]
+        .map(|f| {
+            let fi = db.field(t, f).unwrap();
+            let l = db.tables[t].fields[fi]
+                .calc
+                .as_ref()
+                .unwrap()
+                .listed_unstored;
+            format!("{f}:{}", if l { "Non mémorisé" } else { "stored" })
+        })
+        .join(" ");
+    tally.check(
+        "X02 listing",
+        "cRel:Non mémorisé cT:stored cT2:stored un:Non mémorisé",
+        &listed,
+    );
+    let r = db.field(t, "r").unwrap();
+    db.set(t, r2, r, 2, n(5));
+    let x03 = ["r", "cA1", "cA2"]
+        .map(|f| format!("{f}={}", text(&db, r2, f)))
+        .join(" ");
+    tally.check("X03", "r=,5, cA1=0,50, cA2=,50,", &x03);
     tally.finish();
 }
