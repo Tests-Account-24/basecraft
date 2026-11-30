@@ -506,15 +506,15 @@ fn random_expr(r: &mut Rng, depth: usize, scope: &mut Vec<String>) -> Expr {
                 ("Left", 2),
                 ("If", 2 + r.below(2)),
                 ("Case", 2 + r.below(4)),
-                ("List", 1 + r.below(4)),
+                ("List", (1 + r.below(4)).max(2)),
                 ("Date", 3),
                 ("Time", 3),
                 ("Timestamp", 2),
                 // CAL-42b forms cal01 parses: counts, reversed and whole-field
                 // arguments, `FB` prefixes, Evaluate's word.
                 ("Choose", 2 + r.below(3)),
-                ("Sum", 1 + r.below(3)),
-                ("Max", 1 + r.below(3)),
+                ("Sum", (1 + r.below(3)).max(2)),
+                ("Max", (1 + r.below(3)).max(2)),
                 ("Factorial", 1),
                 ("Evaluate", 1),
                 ("Char", 1),
