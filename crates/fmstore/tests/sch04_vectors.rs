@@ -504,10 +504,12 @@ fn sch04_vectors() {
 
     // R01–R10, on the §3 data.
     let src = TableData {
+        globals: Default::default(),
         types: typed(&[(6, DataType::Number), (7, DataType::Number)]),
         records: (1..=3).map(|i| (i, rec(&[(6, "100")]))).collect(),
     };
     let dst = TableData {
+        globals: Default::default(),
         types: typed(&[(6, DataType::Number), (7, DataType::Number)]),
         records: vec![
             (1, rec(&[(6, "7"), (7, "20")])),
@@ -693,6 +695,7 @@ fn sch04_v11_vectors() {
     let mut t = Tally::default();
     let lay = Layout::default();
     let a = TableData {
+        globals: Default::default(),
         types: typed(&[(6, Number), (8, Date), (9, Text), (10, Text), (11, Number)]),
         records: (1..=3)
             .map(|i| {
@@ -709,6 +712,7 @@ fn sch04_v11_vectors() {
             .collect(),
     };
     let b = TableData {
+        globals: Default::default(),
         types: typed(&[
             (6, Number),
             (8, Date),
@@ -1385,7 +1389,11 @@ fn resolution_property() {
                     (i * 2, r)
                 })
                 .collect();
-            TableData { types, records }
+            TableData {
+                types,
+                records,
+                globals: Default::default(),
+            }
         };
         let src = table(&mut rng, 1);
         let n = 1 + rng.below(12);

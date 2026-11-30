@@ -18,8 +18,11 @@
 //!   typing is no commit, so the caller just does not call it.
 //!   [`duplicate_record`] copies `FC` (v1.1). [`crate::record::write_record`]
 //!   stays a raw writer.
-//! - Global values: `t/08`, field key → text ([`read_global`] /
-//!   [`write_global`]). [`create_record`] and [`update_record`] refuse a
+//! - Global values (REC-02): `t/08`, field key → text, repetition n under
+//!   *f n* ([`read_global_rep`] / [`write_global_rep`] / [`clear_global`],
+//!   [`read_globals`]); an empty value has no key. [`Browse`]: typing into
+//!   a global does not open the record and is never pending.
+//!   [`create_record`] and [`update_record`] refuse a
 //!   value for a global field ([`RecordError::GlobalValue`]). The global
 //!   flag (W4 `0001`) and the index language (W3) are SCH-03:
 //!   [`FieldInfo::from_catalog`] reads them; [`create_record_with`] /
@@ -876,19 +879,52 @@ pub fn update_record_with(
 }
 
 /// The value of global field `field` (`t/08`, key = the field key), if
-/// any.
+/// any: repetition 1 of [`read_global_rep`].
 pub fn read_global(file: &[u8], table: u32, field: u16) -> Result<Option<String>, RecordError> {
+    read_global_rep(file, table, field, 1)
+}
+
+/// Repetition `rep` of global field `field` (REC-02 §2.1): `t/08` key
+/// *f* (rep 1) or *f n* (the STO-04 record keys). A missing key is empty.
+pub fn read_global_rep(
+    file: &[u8],
+    table: u32,
+    field: u16,
+    rep: u16,
+) -> Result<Option<String>, RecordError> {
     let t = table_key(file, table)?;
-    let at = vec![t, vec![GLOBALS], field_key(field, 1)?];
+    let at = vec![t, vec![GLOBALS], field_key(field, rep)?];
     Ok(get_text(&items(file)?, &at))
 }
 
-/// Sets the value of global field `field` (`t/08`); an empty text removes
-/// it. A long text is stored as a node, as in STO-04.
+/// Every global value of table `table`, read from `t/08` as a record
+/// (field → repetition → text, never empty).
+pub fn read_globals(file: &[u8], table: u32) -> Result<Record, RecordError> {
+    let t = table_key(file, table)?;
+    Ok(record_of(&items(file)?, &[t, vec![GLOBALS]]))
+}
+
+/// Sets global field `field` (repetition 1); an empty text clears it.
 pub fn write_global(
     file: &mut Vec<u8>,
     table: u32,
     field: u16,
+    text: &str,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    write_global_rep(file, table, field, 1, text, layout)
+}
+
+/// Sets repetition `rep` of global field `field` in `t/08` at once
+/// (REC-02 §4): no record is opened, locked or touched. An empty text
+/// removes that repetition's key only (§2.1: clearing repetition 2 of
+/// `gR` removed `15 02`; `15` and `15 03` stayed). A long text is stored
+/// as a node, as in STO-04; a date is its typed text, as in a record.
+pub fn write_global_rep(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u16,
+    rep: u16,
     text: &str,
     layout: Layout,
 ) -> Result<(), RecordError> {
@@ -897,7 +933,135 @@ pub fn write_global(
     let before = items(file)?;
     let mut m = before.clone();
     marker(&mut m, &node);
-    set_text(&mut m, &join(&node, &[&field_key(field, 1)?]), text)?;
+    set_text(&mut m, &join(&node, &[&field_key(field, rep)?]), text)?;
     commit(file, &before, &m, layout)?;
     Ok(())
+}
+
+/// Clears repetition `rep` of global field `field`: its key goes.
+pub fn clear_global(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u16,
+    rep: u16,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    write_global_rep(file, table, field, rep, "", layout)
+}
+
+/// A record shown in browse mode and what typing does to it (REC-02
+/// §2.2). `Get ( RecordOpenState )` is [`Browse::open_state`].
+///
+/// - Typing into a **global** writes `t/08` at once
+///   ([`write_global_rep`]): the record is not opened, every record sees
+///   the value at once, and it is never pending, so a revert leaves it.
+/// - Typing into any other field keeps the value pending and opens the
+///   record (state 2; a new record is 1 from its creation).
+/// - The file is the store: a global value is on disk as soon as it is
+///   typed, so closing and reopening a local file keeps it (§2.3).
+///   🔸 Hosted files (one value per session) are not modelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Browse {
+    pub table: u32,
+    pub id: u32,
+    /// 0 closed, 1 new, 2 modified.
+    state: u8,
+    /// Typed, uncommitted values: field → repetition → text.
+    pending: BTreeMap<u16, BTreeMap<u16, String>>,
+}
+
+impl Browse {
+    /// Goes to existing record `id`: nothing open.
+    pub fn go(table: u32, id: u32) -> Self {
+        Self {
+            table,
+            id,
+            state: 0,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    /// A record just made by [`create_record`]: open as new (state 1).
+    pub fn created(table: u32, id: u32) -> Self {
+        Self {
+            state: 1,
+            ..Self::go(table, id)
+        }
+    }
+
+    /// `Get ( RecordOpenState )`: 0 closed, 1 new, 2 modified.
+    pub fn open_state(&self) -> u8 {
+        self.state
+    }
+
+    /// Whether *Rétablir l'enregistrement…* is available (G21: greyed
+    /// after typing into globals only).
+    pub fn can_revert(&self) -> bool {
+        self.state != 0
+    }
+
+    /// Typing `text` into repetition `rep` of `field`: a global goes to
+    /// `t/08` at once ("" clears it), anything else is pending and opens
+    /// the record.
+    pub fn type_value(
+        &mut self,
+        file: &mut Vec<u8>,
+        info: &FieldInfo,
+        field: u16,
+        rep: u16,
+        text: &str,
+        layout: Layout,
+    ) -> Result<(), RecordError> {
+        if info.globals.contains(&field) {
+            return write_global_rep(file, self.table, field, rep, text, layout);
+        }
+        self.pending
+            .entry(field)
+            .or_default()
+            .insert(rep, text.to_string());
+        if self.state == 0 {
+            self.state = 2;
+        }
+        Ok(())
+    }
+
+    /// The record as it reads now: the stored values, the pending ones
+    /// over them.
+    pub fn record(&self, file: &[u8]) -> Result<Record, RecordError> {
+        let path = record_path(self.table, self.id).ok_or(RecordError::NotFound(self.id))?;
+        let mut rec = record_of(&items(file)?, &path);
+        for (&f, reps) in &self.pending {
+            let e = rec.fields.entry(f).or_default();
+            for (&r, t) in reps {
+                e.insert(r, t.clone());
+            }
+        }
+        Ok(rec)
+    }
+
+    /// Drops the pending values (never a global's) and closes the record.
+    /// 🔸 Reverting a new record deletes it in FileMaker: not modelled.
+    pub fn revert(&mut self) {
+        self.pending.clear();
+        self.state = 0;
+    }
+
+    /// Commits the pending values through [`update_record_with`] (`FC` + 1)
+    /// when there are any, then closes the record. A new record committed
+    /// with nothing pending stays as created (no `FC`, REC-01).
+    pub fn commit(&mut self, file: &mut Vec<u8>, layout: Layout) -> Result<(), RecordError> {
+        if !self.pending.is_empty() {
+            let rec = self.record(file)?;
+            update_record_with(
+                file,
+                self.table,
+                self.id,
+                &rec,
+                WriteWith::default(),
+                layout,
+            )?;
+        }
+        self.revert();
+        Ok(())
+    }
 }

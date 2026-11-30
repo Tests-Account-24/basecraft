@@ -13,6 +13,8 @@
 //! - Related fields (`occurrence::field`, FND-03) go through a
 //!   [`FindContext`]: a parent is found when one of its related records
 //!   meets every criterion of the request on that occurrence.
+//! - A criterion on a global field ([`Table::global`], REC-02 §2.6) does
+//!   not count: a request left with no other criterion is alert R.
 //! - Unstored calculations are fields whose [`Table::value`] the caller
 //!   computes on the fly (FND-03 §2.6): they find like stored ones.
 
@@ -50,6 +52,11 @@ pub trait Table {
     fn value(&self, record: RecordId, field: &str) -> String;
     /// The file locale (LOC-01).
     fn locale(&self) -> &'static LocaleElements;
+    /// Whether the field has global storage (REC-02): a criterion on it
+    /// is ignored (§2.6).
+    fn global(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// An in-memory [`Table`].
@@ -57,6 +64,7 @@ pub struct MemTable {
     locale: &'static LocaleElements,
     fields: HashMap<String, (FieldType, Language)>,
     rows: Vec<(RecordId, HashMap<String, String>)>,
+    globals: HashSet<String>,
 }
 
 impl MemTable {
@@ -65,11 +73,17 @@ impl MemTable {
             locale,
             fields: HashMap::new(),
             rows: Vec::new(),
+            globals: HashSet::new(),
         }
     }
 
     pub fn add_field(&mut self, name: &str, ty: FieldType, lang: Language) {
         self.fields.insert(name.to_string(), (ty, lang));
+    }
+
+    /// Marks field `name` global ([`Table::global`]).
+    pub fn set_global(&mut self, name: &str) {
+        self.globals.insert(name.to_string());
     }
 
     /// Sets a field of a record (a record that does not exist is ignored).
@@ -105,6 +119,9 @@ impl Table for MemTable {
     }
     fn locale(&self) -> &'static LocaleElements {
         self.locale
+    }
+    fn global(&self, name: &str) -> bool {
+        self.globals.contains(name)
     }
 }
 
@@ -245,6 +262,9 @@ pub fn find_related<T: Table + ?Sized>(
                 Some((occ, f)) => {
                     let t = ctx.occurrence(occ).ok_or_else(unknown)?;
                     let (ty, lang) = t.field(f).ok_or_else(unknown)?;
+                    if t.global(f) {
+                        continue;
+                    }
                     let crit = env.compile(t, f, ty, lang, text)?;
                     match related.iter_mut().find(|g| g.0 == occ) {
                         Some(g) => g.2.push((f, ty, lang, crit)),
@@ -253,6 +273,9 @@ pub fn find_related<T: Table + ?Sized>(
                 }
                 None => {
                     let (ty, lang) = table.field(field).ok_or_else(unknown)?;
+                    if table.global(field) {
+                        continue;
+                    }
                     let crit = env.compile(table, field, ty, lang, text)?;
                     own.push((field.as_str(), ty, lang, crit));
                 }

@@ -26,6 +26,9 @@
 //!   functions over [`TableData`]; [`delete_record_cascade`] applies the
 //!   cascade to a file, chaining across relationships (V09) and through
 //!   every occurrence of each deleted record's table (V10).
+//! - REC-02 §2.5 globals ([`TableData::globals`]): on the source side the
+//!   key is the global's value for every record (empty: no related
+//!   record); on the target side the criterion holds for every record.
 //! - A cycle is refused with FileMaker's message; [`link_via_new_occurrence`]
 //!   is the dialog's *OK* (a new occurrence named by
 //!   [`proposed_occurrence_name`]).
@@ -41,7 +44,7 @@ use crate::occurrences::{
     take_lp,
 };
 use crate::record::{Record, record_of};
-use crate::records::{delete_record, record_ids, record_path};
+use crate::records::{GLOBALS, delete_record, record_ids, record_path};
 use crate::stream::{FileError, FullKey, Key};
 use crate::tables::{
     Author, COUNT, ENTRIES, FB, HEADER, Items, Meta, TABLES, TableError, commit, get, id_value,
@@ -729,6 +732,9 @@ pub struct TableData {
     pub types: BTreeMap<u16, DataType>,
     /// Record id and contents, in creation (id) order.
     pub records: Vec<(u32, Record)>,
+    /// The global fields (REC-02) and their repetition 1 (`""` when
+    /// empty): the same value for every record.
+    pub globals: BTreeMap<u16, String>,
 }
 
 /// [`TableData`] of local table `table`, read from `file`.
@@ -736,33 +742,54 @@ pub fn table_data(file: &[u8], table: u32) -> Result<TableData, GraphError> {
     let ids = record_ids(file, table)?;
     let m = items(file)?;
     let key = key_number(table).ok_or(GraphError::NoTable(table))?;
-    let types = read_fc(&m, &key)
-        .fields
-        .iter()
-        .filter_map(|(&id, f)| Some((u16::try_from(id).ok()?, f.definition?.data_type()?)))
+    let fc = read_fc(&m, &key);
+    let defs = || {
+        fc.fields
+            .iter()
+            .filter_map(|(&id, f)| Some((u16::try_from(id).ok()?, f.definition?)))
+    };
+    let types = defs()
+        .filter_map(|(id, d)| Some((id, d.data_type()?)))
+        .collect();
+    let stored = record_of(&m, &[key, vec![GLOBALS]]);
+    let globals = defs()
+        .filter(|(_, d)| d.options().global())
+        .map(|(id, _)| {
+            let v = stored.fields.get(&id).and_then(|r| r.get(&1));
+            (id, v.cloned().unwrap_or_default())
+        })
         .collect();
     let records = ids
         .into_iter()
         .filter_map(|id| Some((id, record_of(&m, &record_path(table, id)?))))
         .collect();
-    Ok(TableData { types, records })
+    Ok(TableData {
+        types,
+        records,
+        globals,
+    })
+}
+
+fn is_global(t: &TableData, f: u32) -> bool {
+    u16::try_from(f).is_ok_and(|f| t.globals.contains_key(&f))
 }
 
 /// Repetition 1 of field `f`, `None` when empty (🔸 other repetitions
-/// are not match values here).
-fn value(r: &Record, f: u32) -> Option<&str> {
+/// are not match values here); a global's from [`TableData::globals`],
+/// whatever the record (REC-02 §2.5).
+fn value<'a>(t: &'a TableData, r: &'a Record, f: u32) -> Option<&'a str> {
     let f = u16::try_from(f).ok()?;
-    r.fields
-        .get(&f)?
-        .get(&1)
-        .map(String::as_str)
-        .filter(|s| !s.is_empty())
+    let v = match t.globals.get(&f) {
+        Some(g) => g,
+        None => r.fields.get(&f)?.get(&1)?,
+    };
+    Some(v.as_str()).filter(|s| !s.is_empty())
 }
 
 /// The match keys of field `f`: each non-empty line, cut at the CAL-10b
 /// §2.1 separators (CR, LF, U+2028, U+2029); §2.4 v1.1.
-fn lines(r: &Record, f: u32) -> Vec<&str> {
-    value(r, f).map_or_else(Vec::new, |v| {
+fn lines<'a>(t: &'a TableData, r: &'a Record, f: u32) -> Vec<&'a str> {
+    value(t, r, f).map_or_else(Vec::new, |v| {
         v.split(['\r', '\n', '\u{2028}', '\u{2029}'])
             .filter(|l| !l.is_empty())
             .collect()
@@ -857,12 +884,14 @@ fn matches(
     locale: &Locale,
 ) -> bool {
     cs.iter().all(|c| {
-        if c.op == Op::All {
+        // REC-02 §2.5: a global on the target side matches every target
+        // record, whatever its value (🔸 chosen for every operator).
+        if c.op == Op::All || is_global(d_t, c.dst) {
             return true;
         }
         let ty = common(type_of(s_t, c.src), type_of(d_t, c.dst));
-        let theirs = lines(d, c.dst);
-        lines(s, c.src).iter().any(|a| {
+        let theirs = lines(d_t, d, c.dst);
+        lines(s_t, s, c.src).iter().any(|a| {
             theirs
                 .iter()
                 .any(|b| compare(a, b, ty, locale).is_some_and(|o| c.op.holds(o)))
@@ -877,7 +906,7 @@ fn sort_records(recs: &mut [&(u32, Record)], sort: &[SortEntry], t: &TableData, 
     recs.sort_by(|x, y| {
         for s in sort {
             let ty = type_of(t, s.field).copied().unwrap_or(DataType::Text);
-            let key = |r| value(r, s.field).and_then(|v| typed(v, ty, l));
+            let key = |r| value(t, r, s.field).and_then(|v| typed(v, ty, l));
             let o = match (key(&x.1), key(&y.1)) {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,

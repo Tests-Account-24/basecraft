@@ -1788,6 +1788,7 @@ dependencies = [
  "cal15",
  "fmcollate",
  "fmfind",
+ "fmlocale",
 ]
 
 [[package]]
