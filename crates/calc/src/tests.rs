@@ -203,6 +203,21 @@ fn fields_and_variables() {
         ("StDevP ( 2 ; 4 ; 4 ; 4 ; 5 ; 5 ; 7 ; 9 )", "2"),
         ("Variance ( 1 ; 2 ; 3 ; 4 )", "1.6666666666666667"),
         ("VarianceP ( 1 ; 2 ; 3 ; 4 )", "1.25"),
+        // CAL-16 v1.3 §2.1: a lone `field[n]` is the whole field; with
+        // another argument the index counts.
+        ("Sum ( Amount[3] )", "60"),
+        ("Count ( Amount[2] )", "3"),
+        ("Sum ( Amount[3] ; 0 )", "20"),
+        // §2.2: beside numbers, a field's text without a number is ignored.
+        ("Min ( Lines::Price )", "1.5"),
+        ("Max ( Lines::Price ; 1 )", "2"),
+        // §2.1 v1.1: one value: StDevP 0, the others `?`.
+        ("StDevP ( 3 ; \"\" )", "0"),
+        ("StDev ( 3 ; \"\" )", "?"),
+        ("Variance ( 3 ; \"\" )", "?"),
+        ("VarianceP ( 3 ; \"\" )", "?"),
+        // §2.5: repetition 0 is `?`.
+        ("GetRepetition ( Amount ; 0 )", "?"),
         ("Let ( Amount = 5 ; Sum ( Amount ) )", "5"),
         ("GetField ( \"Name\" )", "William Smith"),
         ("GetField ( \"Lines::Price\" )", "1.5"),
@@ -720,6 +735,10 @@ fn errors_never_panic() {
     }
     assert_eq!(eval("ExecuteSQL ( \"x\" ; \"\" ; \"\" )"), "?");
     assert_eq!(error_code("Self"), code::UNAVAILABLE);
+    // CAL-16 §2.1 v1.1: one argument that is not a field.
+    for src in ["Last ( 5 )", "Extend ( 5 )", "GetRepetition ( 5 ; 1 )"] {
+        assert_eq!(error_code(src), code::FIELD_ALONE_NEEDED, "{src}");
+    }
     assert_eq!(eval("FieldNames ( \"\" ; \"\" )"), "");
     // Deep nesting and self-evaluating text fail cleanly.
     let deep = format!("{}1{}", "(".repeat(150), ")".repeat(150));
