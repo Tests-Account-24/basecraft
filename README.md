@@ -103,9 +103,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | — |
 | STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | — |
-| STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | — |
-| STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | — |
-| STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | — |
+| STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | ✅ `fmp12` reading |
+| STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | 🟡 `fmp12` reading |
+| STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | 🟡 `fmp12` reading |
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | — |
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
@@ -116,7 +116,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | — |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | — |
-| SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | — |
+| SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | — |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | — |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
@@ -127,7 +127,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
-| SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | — |
+| SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
 | REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
 | REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
