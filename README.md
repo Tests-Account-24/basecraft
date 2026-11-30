@@ -138,7 +138,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-18 JSON functions | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-18 JSON functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-13 / SCR-15 Fields and found-set steps | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
