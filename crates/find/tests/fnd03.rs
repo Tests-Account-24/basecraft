@@ -4,6 +4,10 @@
 //! by `id = C::g`, and the unstored calculations `u` = `t`, `un` =
 //! `n * 2`, `uR` = `Count ( C::id )` and `uS` = `Sum ( C::n )`, with
 //! « Ne pas évaluer si toutes les rubriques référencées sont vides ».
+//!
+//! The v1.1 vectors X01-X03 run on `fnd5`: `fnd3` plus records 52-68
+//! (children of 5 and 6; `t` from `fnd04_fnd3.tsv`, `d` from
+//! `fnd3_dates.tsv`) and a second occurrence `D` related like `C`.
 
 #![allow(clippy::panic)]
 
@@ -20,7 +24,8 @@ struct Fnd3 {
 }
 
 impl Fnd3 {
-    fn new() -> Self {
+    /// `fnd3`, or `fnd5` with records 52-68.
+    fn new(fnd5: bool) -> Self {
         let mut base = MemTable::new(fmlocale::fr_fr());
         for (name, ty) in [
             ("t", FieldType::Text),
@@ -52,6 +57,22 @@ impl Fnd3 {
                     ("ts", c[5]),
                 ],
             );
+        }
+        if fnd5 {
+            let dates = include_str!("fnd3_dates.tsv");
+            for line in include_str!("fnd04_fnd3.tsv").lines().skip(1) {
+                let (id, t) = line.split_once('\t').unwrap_or((line, ""));
+                let n: RecordId = id.parse().unwrap_or_else(|_| panic!("bad record"));
+                if n < 52 {
+                    continue;
+                }
+                let d = dates
+                    .lines()
+                    .find_map(|l| l.strip_prefix(&format!("{id}\t")))
+                    .unwrap_or("");
+                let g = (n / 10).to_string();
+                base.add_record(n, &[("id", id), ("g", &g), ("t", t), ("d", d)]);
+            }
         }
         Fnd3 {
             base,
@@ -127,17 +148,17 @@ impl Table for Fnd3 {
 
 impl FindContext for Fnd3 {
     fn occurrence(&self, occurrence: &str) -> Option<&dyn Table> {
-        (occurrence == "C").then_some(&self.base as &dyn Table)
+        matches!(occurrence, "C" | "D").then_some(&self.base as &dyn Table)
     }
     fn related(&self, record: RecordId, occurrence: &str) -> Vec<RecordId> {
         match occurrence {
-            "C" => self.children(record),
+            "C" | "D" => self.children(record),
             _ => Vec::new(),
         }
     }
 }
 
-/// `Ct=a && Cn=b ‖ omit: t=c`; `Ct` is `C::t`.
+/// `Ct=a && Dn=b ‖ omit: t=c`; `Ct` is `C::t`, `Dn` is `D::n`.
 fn requests(text: &str) -> Vec<Request> {
     text.split(" ‖ ")
         .map(|r| {
@@ -149,9 +170,9 @@ fn requests(text: &str) -> Vec<Request> {
                 .split(" && ")
                 .map(|c| {
                     let (f, v) = c.split_once('=').unwrap_or_else(|| panic!("bad vector"));
-                    let f = match f.strip_prefix('C') {
-                        Some(f) => format!("C::{f}"),
-                        None => f.to_string(),
+                    let f = match f.split_at_checked(1) {
+                        Some((o @ ("C" | "D"), f)) => format!("{o}::{f}"),
+                        _ => f.to_string(),
                     };
                     (f, v.to_string())
                 })
@@ -163,21 +184,21 @@ fn requests(text: &str) -> Vec<Request> {
 
 #[test]
 fn fnd03_vectors() {
-    let fnd3 = Fnd3::new();
+    let files = [Fnd3::new(false), Fnd3::new(true)];
     let today = cal15::cal::serial(2026, 11, 30);
-    let all = fnd3.records();
-    let mut found = all.clone();
+    let mut found = files[0].records();
     let mut sections: Vec<(String, usize, usize)> = Vec::new();
     let mut failures = Vec::new();
     for line in include_str!("fnd03.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let (id, section, req, want, alerts) = (c[0], c[1], c[2], c[3], c[4]);
+        let fnd3 = &files[usize::from(id.starts_with('X'))];
         let prev = found.clone();
         let (scope, req) = match req.strip_prefix("Restrict: ") {
             Some(r) => (Scope::Constrain(&prev), r),
             None => (Scope::New, req),
         };
-        let got = find_related(&fnd3, &fnd3, &requests(req), scope, today);
+        let got = find_related(fnd3, fnd3, &requests(req), scope, today);
         let ok = match &got {
             Ok(ids) => {
                 found = ids.clone();
@@ -204,41 +225,19 @@ fn fnd03_vectors() {
     }
     let total: usize = sections.iter().map(|s| s.1).sum();
     println!("total {}/{total}", total - failures.len());
-    assert_eq!(total, 38);
+    assert_eq!(total, 38 + 3);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// 🔸 §2.2: criteria on two different occurrences in one request are each
-/// met by a related record of their own occurrence. `C` and `D` are both
-/// the children; `C::t = café` (child 17, n = 6) and `D::n = 7` (child 18)
-/// find parent 1, where one occurrence `C` with both finds nothing (L06).
 #[test]
-fn two_occurrences_are_met_separately() {
-    struct Two(Fnd3);
-    impl FindContext for Two {
-        fn occurrence(&self, o: &str) -> Option<&dyn Table> {
-            matches!(o, "C" | "D").then_some(&self.0.base as &dyn Table)
-        }
-        fn related(&self, record: RecordId, _: &str) -> Vec<RecordId> {
-            self.0.children(record)
-        }
-    }
-    let two = Two(Fnd3::new());
-    let r = |c: &[(&str, &str)]| Request {
+fn unknown_occurrence() {
+    let r = Request {
         omit: false,
-        criteria: c
-            .iter()
-            .map(|(f, v)| (f.to_string(), v.to_string()))
-            .collect(),
+        criteria: vec![("X::t".into(), "café".into())],
     };
-    let found = |req| find_related(&two.0, &two, &[req], Scope::New, 0);
-    assert_eq!(found(r(&[("C::t", "café"), ("D::n", "7")])), Ok(vec![1]));
+    let fnd3 = Fnd3::new(false);
     assert_eq!(
-        found(r(&[("C::t", "café"), ("C::n", "7")])),
-        Err(FindError::NoRecords)
-    );
-    assert_eq!(
-        found(r(&[("X::t", "café")])),
+        find_related(&fnd3, &fnd3, &[r], Scope::New, 0),
         Err(FindError::UnknownField("X::t".into()))
     );
 }

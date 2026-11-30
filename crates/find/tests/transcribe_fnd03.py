@@ -1,4 +1,5 @@
-"""Transcribes the 38 vectors of FND-03 §3 into fnd03.tsv.
+"""Transcribes the 38 vectors of FND-03 §3, and the 3 v1.1 vectors of
+§3.1 (X01-X03, on `fnd5`), into fnd03.tsv.
 
 Usage: python transcribe_fnd03.py <path to FND-03.md>
 Writes next to this script. Columns: id, section (the first §2.x that
@@ -25,10 +26,14 @@ for line in spec.splitlines():
         section = f"§{m.group(1)} {m.group(2)}"
         continue
     if section:
-        for v in re.findall(r"\b[LU]\d\d\b", line):
+        for v in re.findall(r"\b[LUX]\d\d\b", line):
             cited.setdefault(v, section)
 # Uncited L vectors (L02, L05, L15, L17) are single related criteria.
-FALLBACK = {"L": "§2.1 One related criterion", "U": "§2.6 Unstored calculations"}
+FALLBACK = {
+    "L": "§2.1 One related criterion",
+    "U": "§2.6 Unstored calculations",
+    "X": "§2.2 Several related criteria in one request",
+}
 
 
 def found(cell):
@@ -50,7 +55,7 @@ for line in spec.splitlines():
     if line.startswith("## 4."):
         break
     c = [x.strip() for x in line.strip().strip("|").split("|")]
-    if len(c) != 4 or not re.fullmatch(r"[LU]\d\d", c[0]):
+    if len(c) != 4 or not re.fullmatch(r"[LUX]\d\d", c[0]):
         continue
     req = c[1]
     prefix = ""
@@ -66,7 +71,7 @@ for line in spec.splitlines():
     sec = cited.get(c[0], FALLBACK[c[0][0]])
     vectors.append([c[0], sec, prefix + " ‖ ".join(reqs), found(c[2]), alerts])
 
-assert len(vectors) == 38, len(vectors)
+assert len(vectors) == 38 + 3, len(vectors)
 with open(here / "fnd03.tsv", "w", encoding="utf-8", newline="\n") as f:
     f.write("id\tsection\trequest\tfound\talerts\n")
     for row in vectors:

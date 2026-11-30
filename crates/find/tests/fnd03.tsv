@@ -37,3 +37,6 @@ U15	§2.6 Unstored calculations	uR=>0	1 2 3
 U16	§2.6 Unstored calculations	uS==	4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33	
 U17	§2.6 Unstored calculations	u==	1 11	
 U18	§2.6 Unstored calculations	u=eleve	15 16	
+X01	§2.2 Several related criteria in one request	Ct=café && Dn=7	1	
+X02	§2.2 Several related criteria in one request	Ct=café && Dn=99		A
+X03	§2.2 Several related criteria in one request	Ct=café && Cn=7		A
