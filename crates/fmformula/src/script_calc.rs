@@ -15,13 +15,13 @@
 //!   🔸 The stored forms hold neither `Let ( $x = … )` nor `$v[n]`
 //!   (« unsupported » in [`crate::exec_tokens`]), so no step formula
 //!   reaches that path yet.
-//! - `Get`: script values from the runtime; record values from the front
-//!   window over the whole table (the runtime keeps no found set).
+//! - `Get`: script values from the runtime; `FoundCount`, `RecordNumber`,
+//!   `RecordID`, `SortState` and `WindowMode` from the front window's found
+//!   set (SCR-15); `TotalRecordCount` over the whole table.
 //!   🔸 No layout catalog is read: `LayoutName` and `LayoutTableName` are
 //!   the context occurrence's name and `LayoutNumber` 1 (a default
-//!   layout); `WindowName` is [`ScriptCalc::window_name`]; `WindowMode` 0
-//!   and `LastMessageChoice` 0 (no find mode or custom dialog in the
-//!   runtime).
+//!   layout); `WindowName` is [`ScriptCalc::window_name`];
+//!   `LastMessageChoice` 0 (no custom dialog in the runtime).
 //!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
@@ -348,12 +348,11 @@ impl Context for Live<'_> {
             "transactionopenstate" => text(rt.transaction_open_state()),
             "errorcapturestate" => text(u8::from(rt.error_capture())),
             "allowabortstate" => text(u8::from(rt.user_abort())),
-            "recordnumber" => ids()
-                .iter()
-                .position(|&i| i == b.id)
-                .map_or_else(Value::empty, |p| text(p + 1)),
-            "recordid" => text(b.id),
-            "foundcount" | "totalrecordcount" => text(ids().len()),
+            "recordnumber" => text(rt.record_number()),
+            "recordid" => text(rt.record_id()),
+            "foundcount" => text(rt.found_count()),
+            "totalrecordcount" => text(ids().len()),
+            "sortstate" => text(rt.sort_state()),
             "recordopenstate" => text(b.open_state()),
             "recordopencount" => text(
                 rt.windows()
@@ -370,7 +369,8 @@ impl Context for Live<'_> {
             "layoutname" | "layouttablename" => text(occ_name()),
             "layoutnumber" => text(1),
             "windowname" => text(self.window_name),
-            "windowmode" | "lastmessagechoice" => text(0),
+            "windowmode" => text(rt.window_mode()),
+            "lastmessagechoice" => text(0),
             _ => cal01::get_default(param),
         }
     }
