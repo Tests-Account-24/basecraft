@@ -358,7 +358,7 @@ impl<'c> Eval<'c> {
                 let prefix = self.ctx.random().to_be_bytes();
                 Ok(Value::Text(crate::uuid_number(prefix, &self.uuid())))
             }
-            Expr::Get(p) => Ok(self.ctx.get(p)),
+            Expr::Get(p) => Ok(crate::get::typed(p, self.ctx.get(p))),
             Expr::Unary(op, x) => {
                 let v = self.eval(x);
                 let zero = Value::number(Number::zero());
