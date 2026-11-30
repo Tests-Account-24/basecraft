@@ -80,7 +80,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCR-10 Control steps | v1.0 (codes, branch positions in nested blocks, Else If, loops, Pause, Allow User Abort, OnTimer) | accepted | `fmstore`: all 10 vectors pass | not yet |
 | SCR-14 Records steps | v1.0 (New, Duplicate, Delete, Open, Revert, Commit options, Set Field By Name, windows, find steps) | accepted | `fmstore`: all 11 vectors pass | not yet |
 | CAL-33 / CAL-36 Get functions (records, scripts) | v1.0 (21 functions: values in and out of scripts, in find mode, stored codes) | accepted | `cal01`, `fmformula`: all vectors pass | not yet |
-| CAL-16 Aggregate and repeating functions | v1.0 (13 functions: fields vs expressions, constant-only refusal, empty and text values, sample vs population, related and found-set forms) | accepted | in progress (`cal01`) | — |
+| CAL-16 Aggregate and repeating functions | v1.0 (13 functions: fields vs expressions, constant-only refusal, empty and text values, sample vs population, related and found-set forms) | accepted | `cal01`: all vectors pass | not yet |
 | CAL-18 JSON functions | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
