@@ -775,8 +775,8 @@ impl<'c> Eval<'c> {
         let mut related = false;
         for a in args {
             // CAL-16 v1.2 §2.1: a lone parameter is the field it received
-            // (102 for any other value); a lone `field[n]` is the whole
-            // field (🔸 K03: `Sum ( fnd::r[2] )` = 4, the sum of `1, x, 3`).
+            // (102 for any other value); v1.3: a lone `field[n]` is the
+            // whole field, its index ignored (K03, M01).
             let bound;
             let a = match a {
                 Expr::LetRef(n) if args.len() == 1 => {
