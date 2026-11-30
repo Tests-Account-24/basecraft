@@ -1,0 +1,1496 @@
+//! LAY-01 v1.1 (layouts, parts, themes) and LAY-02 v1.0 part 1 (layout
+//! objects): the catalog `04` and the theme catalog `06`.
+//!
+//! - [`Block`]: the tagged-field blocks (tag byte = number × 8 + kind;
+//!   varint, 8-byte LE float, length + bytes), exact both ways.
+//! - [`read_layouts`] / [`read_layout_header`] / [`read_layout_tree`] /
+//!   [`read_layout_list`] / [`layout_number`]: entries, header, display
+//!   tree, and the `LayoutNames` / `LayoutIDs` / `Get ( LayoutNumber )`
+//!   list (separators counted, folders not).
+//! - [`create_layout`] (form / list / table default parts),
+//!   [`create_layout_separator`], [`create_layout_folder`], [`set_parts`].
+//! - [`read_objects`]: LAY-02's object block `07`, part lists, `05`
+//!   texts, the field index `01` and tab order `15`, as [`Object`]s whose
+//!   record [`Block`] keeps every unknown field; [`add_object`] with the
+//!   record builders [`field_record`], [`text_record`], [`shape_record`],
+//!   [`button_record`], [`portal_record`].
+//! - [`read_themes`]: `06/05/<id>` names (read only).
+//!
+//! Choices, each 🔸 or silent in the spec:
+//! - the tag is one byte (spec: « a tag byte »), so field numbers stop at
+//!   31; a varint that is not in its shortest form is refused (it would
+//!   not re-encode identically);
+//! - kinds: a layout entry has a parts node `03`, a separator is `-`
+//!   without one;
+//! - layout names are not checked for uniqueness (a taken name index key
+//!   is kept, as for scripts); an empty name is refused;
+//! - new property block: `10 <occurrence> 18 00` (fields 2 and 3); a
+//!   separator or folder carries the occurrence of the newest layout;
+//!   header `07/<id>/30` = `00000000`, entry `0B` = `01 01`; `F1` not
+//!   written;
+//! - default parts: form body height 658 (L5's body, the « 110–658 » of
+//!   §2.3 read as a height); table: navigation 110, header 22, body 48,
+//!   footer 22, bottom navigation 22 (heights not observed); a new part
+//!   block holds fields 1–5 only;
+//! - the sub-summary sort field (part field 6) is `08 <n>` then
+//!   `00 <occurrence> <field>` (SCR-15's criterion form), as in the
+//!   sample;
+//! - the object block is stored whole up to 1 000 bytes, else as STO-04
+//!   slices (`07/00` = 4-byte length, 1 000-byte pieces); the spec's
+//!   2 379-byte sample had 9 pieces, so FileMaker's piece size differs;
+//! - a new object: its id is one above `05/00` and every record; its
+//!   stacking entry goes after the last field-1 entry and its record at
+//!   the end; it joins the part given, or ([`Place::Auto`]) the part
+//!   whose span holds its top (the last part otherwise), unless it is
+//!   inside a portal (§2.7's portal, top 949, was in the body 264–922, so
+//!   FileMaker does not go by the top alone); a field object joins the tab
+//!   order (2-byte position from 1, value `00 02 01 <id> 00000000 01`) and
+//!   the field index; a portal its `01/<occ>/00` entry (`09`); the
+//!   record's style subfields other than 5.3 and the spatial index `0A`
+//!   are not written;
+//! - a button's 16.3 is read as a step: 16.3.1 code, 16.3.2 parameter
+//!   (🔸 « a small number »: Go to Record [First] had 1), 16.3.3 flags,
+//!   16.3.4 = the reference (record bytes 6–15) + 4 zeros; any other form
+//!   leaves [`Object::step`] empty (the record keeps it);
+//! - the button's calculation is the SCR-01 part form
+//!   `11/0000/05/{04,05,06}` (O07's path); the portal filter is
+//!   `25/{04,05,06}` directly (§2.6's wording);
+//! - v1.2: a new layout gets theme 1 (`0B` = `01 01`) and width 1024.0
+//!   (property field 8, also on separators and folders); the theme catalog
+//!   `06` is not written; [`set_layout_width`] changes the entry's
+//!   property block only, not header `07/<id>/02` (🔸).
+
+use std::collections::BTreeMap;
+
+use crate::scripts::{
+    self, Calc, F0_END, F0_FOLDER, F0_HIDDEN, FieldRef, ScriptError, SortEntry, Step, add_to,
+    flags, place_in, sort_of,
+};
+use crate::stream::{FullKey, Key, SLICE_LEN};
+use crate::tables::{
+    Author, ENTRIES, HEADER, Items, Meta, NAME, TableError, commit, get, get_text, id_value, items,
+    join, key_number, marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta,
+    remove_under, set_text, touch,
+};
+use crate::tree::{ItemKey, ItemKind};
+use crate::update::Layout as Storage;
+
+/// The layout catalog `04`.
+pub const LAYOUTS: u8 = 0x04;
+/// The theme catalog `06`.
+pub const THEMES: u8 = 0x06;
+
+const PROPS: u8 = 0x02;
+const PARTS: u8 = 0x03;
+const OBJECTS: u8 = 0x07;
+const PER_OBJECT: u8 = 0x05;
+const FIELD_INDEX: u8 = 0x01;
+const TAB_ORDER: u8 = 0x15;
+const NAMES: u8 = 0x07;
+const UID: u8 = 0xD8;
+const TEXT: u8 = 0x01;
+const THEME: u8 = 0x0B;
+const SORT: u8 = 0x0A;
+const FILTER: u8 = 0x25;
+const STEP_CALC: u8 = 0x11;
+
+/// Part types (LAY-01 §2.3, field 1).
+pub const PART_TITLE_HEADER: u64 = 0;
+pub const PART_HEADER: u64 = 1;
+pub const PART_LEADING_SUMMARY: u64 = 2;
+pub const PART_BODY: u64 = 4;
+pub const PART_SUB_SUMMARY_BELOW: u64 = 5;
+pub const PART_FOOTER: u64 = 7;
+pub const PART_TITLE_FOOTER: u64 = 8;
+pub const PART_TOP_NAVIGATION: u64 = 12;
+pub const PART_BOTTOM_NAVIGATION: u64 = 13;
+
+/// Object kinds (LAY-02 §2.2, field 1).
+pub const OBJ_FIELD: u64 = 1;
+pub const OBJ_TEXT: u64 = 2;
+pub const OBJ_LINE: u64 = 4;
+pub const OBJ_RECTANGLE: u64 = 5;
+pub const OBJ_PORTAL: u64 = 9;
+pub const OBJ_BUTTON: u64 = 10;
+/// Field 3 of an object on the layout.
+pub const OBJ_FLAGS: u64 = 0x3040_0000;
+/// Field 3's extra bit for an object inside a portal.
+pub const IN_PORTAL: u64 = 0x0002_0000;
+/// Control styles (8.5, LAY-02 v1.1). 5 is 🔸 (greyed edit box).
+pub const DISPLAY_EDIT: u64 = 0;
+pub const DISPLAY_DROPDOWN: u64 = 1;
+pub const DISPLAY_POPUP: u64 = 2;
+pub const DISPLAY_CHECKBOX: u64 = 3;
+pub const DISPLAY_RADIO: u64 = 4;
+pub const DISPLAY_CALENDAR: u64 = 6;
+/// 15.3: « Filtrer les enregistrements de la table externe » is on.
+pub const PORTAL_FILTER_ON: u64 = 0x80;
+/// Layout width of a new layout (v1.2, property field 8).
+pub const DEFAULT_WIDTH: f64 = 1024.0;
+
+// ---------------------------------------------------------------- blocks
+
+/// One field value of a [`Block`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    /// Kind 0.
+    Int(u64),
+    /// Kind 1 (bit-exact through `from_le_bytes` / `to_le_bytes`).
+    Float(f64),
+    /// Kind 2: text, raw bytes or a nested block ([`Block::block`]).
+    Bytes(Vec<u8>),
+}
+
+/// A tagged block: its fields in stored order, repeats included.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Block(pub Vec<(u8, Value)>);
+
+fn varint(r: &mut &[u8]) -> Option<u64> {
+    let mut n = 0u64;
+    for i in 0..10 {
+        let (&b, rest) = r.split_first()?;
+        *r = rest;
+        n |= u64::from(b & 0x7F).checked_shl(7 * i)?;
+        if b & 0x80 == 0 {
+            // Shortest form only: a last byte of 0 after others is padding.
+            return (b != 0 || i == 0).then_some(n);
+        }
+    }
+    None
+}
+
+fn put_varint(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+impl Block {
+    /// The fields of `b`; `None` if `b` is not exactly a block.
+    pub fn decode(mut b: &[u8]) -> Option<Self> {
+        let mut out = vec![];
+        while let Some((&tag, rest)) = b.split_first() {
+            b = rest;
+            let v = match tag & 7 {
+                0 => Value::Int(varint(&mut b)?),
+                1 => {
+                    let (f, rest) = b.split_first_chunk::<8>()?;
+                    b = rest;
+                    Value::Float(f64::from_le_bytes(*f))
+                }
+                2 => {
+                    let n = usize::try_from(varint(&mut b)?).ok()?;
+                    let (v, rest) = b.split_at_checked(n)?;
+                    b = rest;
+                    Value::Bytes(v.to_vec())
+                }
+                _ => return None,
+            };
+            out.push((tag >> 3, v));
+        }
+        Some(Self(out))
+    }
+
+    /// The stored bytes. Field numbers above 31 are cut to 5 bits.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![];
+        for (n, v) in &self.0 {
+            let tag = n << 3;
+            match v {
+                Value::Int(i) => {
+                    out.push(tag);
+                    put_varint(&mut out, *i);
+                }
+                Value::Float(f) => {
+                    out.push(tag | 1);
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                Value::Bytes(b) => {
+                    out.push(tag | 2);
+                    put_varint(&mut out, b.len() as u64);
+                    out.extend_from_slice(b);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every value of field `n`, in order.
+    pub fn all(&self, n: u8) -> impl Iterator<Item = &Value> {
+        self.0.iter().filter(move |f| f.0 == n).map(|f| &f.1)
+    }
+
+    pub fn get(&self, n: u8) -> Option<&Value> {
+        self.all(n).next()
+    }
+
+    pub fn int(&self, n: u8) -> Option<u64> {
+        match self.get(n)? {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    pub fn float(&self, n: u8) -> Option<f64> {
+        match self.get(n)? {
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    pub fn bytes(&self, n: u8) -> Option<&[u8]> {
+        match self.get(n)? {
+            Value::Bytes(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// Field `n` decoded as a nested block.
+    pub fn block(&self, n: u8) -> Option<Block> {
+        Block::decode(self.bytes(n)?)
+    }
+
+    /// Replaces the first field `n`, or inserts it before the first field
+    /// numbered above `n`.
+    pub fn set(&mut self, n: u8, v: Value) {
+        if let Some(f) = self.0.iter_mut().find(|f| f.0 == n) {
+            f.1 = v;
+        } else {
+            let at = self.0.iter().position(|f| f.0 > n).unwrap_or(self.0.len());
+            self.0.insert(at, (n, v));
+        }
+    }
+}
+
+fn ints(fields: &[(u8, u64)]) -> Block {
+    Block(fields.iter().map(|&(n, v)| (n, Value::Int(v))).collect())
+}
+
+fn nested(b: &Block) -> Value {
+    Value::Bytes(b.encode())
+}
+
+// ---------------------------------------------------------------- catalog
+
+/// What an entry of `04` is (§2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Layout,
+    Folder,
+    FolderEnd,
+    Separator,
+}
+
+impl Kind {
+    fn script_kind(self) -> scripts::Kind {
+        match self {
+            Kind::Layout => scripts::Kind::Script,
+            Kind::Folder => scripts::Kind::Folder,
+            Kind::FolderEnd => scripts::Kind::FolderEnd,
+            Kind::Separator => scripts::Kind::Separator,
+        }
+    }
+}
+
+/// One part `03/<n>` (§2.3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Part {
+    /// `02`.
+    pub block: Block,
+    /// `07`: its object ids (LAY-02 §2.1).
+    pub objects: Vec<u32>,
+}
+
+impl Part {
+    /// A part of type `kind` at `top`, `height` points high: fields 1–5.
+    pub fn new(kind: u64, top: f64, height: f64) -> Self {
+        let mut block = ints(&[(1, kind), (2, 0), (3, 0)]);
+        block.0.push((4, Value::Float(top)));
+        block.0.push((5, Value::Float(height)));
+        Self {
+            block,
+            objects: vec![],
+        }
+    }
+
+    /// Field 1, the part type.
+    pub fn kind(&self) -> Option<u64> {
+        self.block.int(1)
+    }
+
+    pub fn top(&self) -> Option<f64> {
+        self.block.float(4)
+    }
+
+    pub fn height(&self) -> Option<f64> {
+        self.block.float(5)
+    }
+
+    /// Field 6 of a sub-summary: its sort field.
+    pub fn sort_field(&self) -> Option<FieldRef> {
+        let b = self.block.bytes(6)?;
+        let (&[0x08, n], r) = b.split_first_chunk::<2>()? else {
+            return None;
+        };
+        let (&0, r) = r.split_first()? else {
+            return None;
+        };
+        if usize::from(n) != r.len() + 1 {
+            return None;
+        }
+        let (o, f) = r.split_at_checked(usize::from(*r.first()?) + 1)?;
+        Some(FieldRef {
+            occurrence: parse_id_value(o)?,
+            field: parse_id_value(f)?,
+        })
+    }
+
+    /// Sets field 6 to `f` (a sub-summary's sort field).
+    pub fn with_sort_field(mut self, f: FieldRef) -> Option<Self> {
+        let k = [vec![0], id_value(f.occurrence)?, id_value(f.field)?].concat();
+        let v = [vec![0x08, u8::try_from(k.len()).ok()?], k].concat();
+        self.block.set(6, Value::Bytes(v));
+        Some(self)
+    }
+}
+
+/// One entry `04/05/<id>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutEntry {
+    pub id: u32,
+    /// `10`.
+    pub name: String,
+    /// `F0`, 0 when absent.
+    pub f0: u64,
+    /// `F1`, 0 when absent.
+    pub f1: u64,
+    /// `02`, the property block, raw.
+    pub props: Option<Vec<u8>>,
+    /// `03/1…n`, top to bottom; `None` when there is no parts node.
+    pub parts: Option<Vec<Part>>,
+    /// `0B` (v1.2): the theme's id in the catalog `06`.
+    pub theme: Option<u32>,
+    pub uid: Option<Vec<u8>>,
+    pub meta: Meta,
+}
+
+impl LayoutEntry {
+    pub fn kind(&self) -> Kind {
+        if self.f0 & F0_FOLDER != 0 {
+            Kind::Folder
+        } else if self.f0 & F0_END != 0 {
+            Kind::FolderEnd
+        } else if self.name == "-" && self.parts.is_none() {
+            Kind::Separator
+        } else {
+            Kind::Layout
+        }
+    }
+
+    /// « Afficher dans les menus de modèle ».
+    pub fn in_menu(&self) -> bool {
+        self.f0 & F0_HIDDEN == 0
+    }
+
+    /// Field 2 of the property block: the table occurrence.
+    pub fn occurrence(&self) -> Option<u32> {
+        occurrence_of(self.props.as_deref()?)
+    }
+
+    /// Field 8 of the property block (v1.2): the width in points.
+    pub fn width(&self) -> Option<f64> {
+        Block::decode(self.props.as_deref()?)?.float(8)
+    }
+
+    /// The bottom of the last part.
+    pub fn height(&self) -> Option<f64> {
+        let p = self.parts.as_ref()?.last()?;
+        Some(p.top()? + p.height()?)
+    }
+}
+
+fn occurrence_of(props: &[u8]) -> Option<u32> {
+    u32::try_from(Block::decode(props)?.int(2)?).ok()
+}
+
+/// A header summary `04/01/07/<id>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub name: String,
+    /// `02`, raw.
+    pub props: Option<Vec<u8>>,
+    pub f0: u64,
+    pub f1: u64,
+}
+
+/// The header `04/01` (§2.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayoutHeader {
+    /// `00`.
+    pub last_id: Option<u32>,
+    /// `04`.
+    pub count: u32,
+    /// `01`: name collation key → id.
+    pub by_name: BTreeMap<Key, u32>,
+    /// `03`: display position (from 1) → id.
+    pub order: BTreeMap<u32, u32>,
+    /// `07/<id>`.
+    pub summaries: BTreeMap<u32, Summary>,
+    /// `20` (🔸 `04`).
+    pub flag: Option<Vec<u8>>,
+    pub uid: Option<Vec<u8>>,
+    pub meta: Meta,
+}
+
+/// The display tree of `04/01/03`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeNode {
+    Layout(u32),
+    Separator(u32),
+    Folder {
+        id: u32,
+        /// The folder end's id; `None` when the order has none.
+        end: Option<u32>,
+        children: Vec<TreeNode>,
+    },
+}
+
+fn base() -> Vec<Key> {
+    vec![vec![LAYOUTS]]
+}
+
+fn entry_path(id: u32) -> Result<FullKey, ScriptError> {
+    let key = key_number(id).ok_or(TableError::NoId)?;
+    Ok(join(&base(), &[&[ENTRIES], &key]))
+}
+
+fn knum(n: u32) -> Result<Key, ScriptError> {
+    Ok(key_number(n).ok_or(TableError::NoId)?)
+}
+
+fn idv(n: u32) -> Result<Vec<u8>, ScriptError> {
+    Ok(id_value(n).ok_or(TableError::NoId)?)
+}
+
+fn malformed(what: &'static str) -> ScriptError {
+    ScriptError::Malformed(what)
+}
+
+fn header_of(m: &Items) -> LayoutHeader {
+    let c = read_cat(m, &base());
+    let n = join(&base(), &[&[HEADER], &[NAMES]]);
+    let mut summaries = BTreeMap::new();
+    for k in m.keys() {
+        if k.full.len() == n.len() + 2 && k.full.starts_with(&n) && k.full[n.len() + 1] == [NAME] {
+            let at = &k.full[..=n.len()];
+            if let (Some(id), Some(name)) = (parse_key_number(&at[n.len()]), get_text(m, &k.full)) {
+                let s = Summary {
+                    name,
+                    props: get(m, join(at, &[&[PROPS]])).cloned(),
+                    f0: flags(m, at, 0xF0),
+                    f1: flags(m, at, 0xF1),
+                };
+                summaries.insert(id, s);
+            }
+        }
+    }
+    LayoutHeader {
+        last_id: c.last_id,
+        count: c.count,
+        by_name: c.names,
+        order: c.order,
+        summaries,
+        flag: get(m, join(&base(), &[&[HEADER], &[0x20]])).cloned(),
+        uid: c.uid,
+        meta: c.meta,
+    }
+}
+
+/// `n` length-prefixed ids after a 4-byte count (part object lists).
+fn parse_id_list(v: &[u8]) -> Option<Vec<u32>> {
+    let (n, mut r) = v.split_first_chunk::<4>()?;
+    let mut out = vec![];
+    for _ in 0..u32::from_be_bytes(*n) {
+        let (&len, rest) = r.split_first()?;
+        let (id, rest) = rest.split_at_checked(usize::from(len))?;
+        out.push(parse_id_value(id)?);
+        r = rest;
+    }
+    r.is_empty().then_some(out)
+}
+
+fn encode_id_list(ids: &[u32]) -> Result<Vec<u8>, ScriptError> {
+    let n = u32::try_from(ids.len()).map_err(|_| malformed("object list"))?;
+    let mut out = n.to_be_bytes().to_vec();
+    for &id in ids {
+        let v = idv(id)?;
+        out.push(v.len() as u8);
+        out.extend(v);
+    }
+    Ok(out)
+}
+
+fn parts_of(m: &Items, e: &[Key]) -> Result<Option<Vec<Part>>, ScriptError> {
+    let p = join(e, &[&[PARTS]]);
+    if !m.keys().any(|k| k.full.starts_with(&p)) {
+        return Ok(None);
+    }
+    let n = get(m, join(&p, &[&[0]]))
+        .and_then(|v| parse_id_value(v))
+        .unwrap_or(0);
+    let mut out = vec![];
+    for i in 1..=n {
+        let at = join(&p, &[&knum(i)?]);
+        let block = match get(m, join(&at, &[&[PROPS]])) {
+            Some(v) => Block::decode(v).ok_or(malformed("part block"))?,
+            None => Block::default(),
+        };
+        let objects = match get(m, join(&at, &[&[OBJECTS]])) {
+            Some(v) => parse_id_list(v).ok_or(malformed("part object list"))?,
+            None => vec![],
+        };
+        out.push(Part { block, objects });
+    }
+    Ok(Some(out))
+}
+
+fn layouts_of(m: &Items) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
+    let mut out = BTreeMap::new();
+    for e in read_cat(m, &base()).entries.into_values() {
+        let at = entry_path(e.id)?;
+        let l = LayoutEntry {
+            id: e.id,
+            name: e.name,
+            f0: flags(m, &at, 0xF0),
+            f1: flags(m, &at, 0xF1),
+            props: get(m, join(&at, &[&[PROPS]])).cloned(),
+            parts: parts_of(m, &at)?,
+            theme: get(m, join(&at, &[&[THEME]])).and_then(|v| parse_id_value(v)),
+            uid: e.uid,
+            meta: read_meta(m, &at),
+        };
+        out.insert(e.id, l);
+    }
+    Ok(out)
+}
+
+/// The header of the catalog `04`.
+pub fn read_layout_header(file: &[u8]) -> Result<LayoutHeader, ScriptError> {
+    Ok(header_of(&items(file)?))
+}
+
+/// Every entry of `04` (layouts, folders, folder ends, separators), by id.
+pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
+    layouts_of(&items(file)?)
+}
+
+/// The display tree: `04/01/03` in position order, folders opened by
+/// `F0` & 1 and closed by `F0` & 2.
+pub fn read_layout_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
+    let m = items(file)?;
+    let all = layouts_of(&m)?;
+    let mut stack: Vec<(u32, Vec<TreeNode>)> = vec![(0, vec![])];
+    let close = |stack: &mut Vec<(u32, Vec<TreeNode>)>, end| {
+        if stack.len() > 1
+            && let Some((id, children)) = stack.pop()
+            && let Some(top) = stack.last_mut()
+        {
+            top.1.push(TreeNode::Folder { id, end, children });
+        }
+    };
+    for id in header_of(&m).order.into_values() {
+        let Some(e) = all.get(&id) else { continue };
+        let node = match e.kind() {
+            Kind::Folder => {
+                stack.push((id, vec![]));
+                continue;
+            }
+            Kind::FolderEnd => {
+                close(&mut stack, Some(id));
+                continue;
+            }
+            Kind::Separator => TreeNode::Separator(id),
+            Kind::Layout => TreeNode::Layout(id),
+        };
+        if let Some(top) = stack.last_mut() {
+            top.1.push(node);
+        }
+    }
+    while stack.len() > 1 {
+        close(&mut stack, None);
+    }
+    Ok(stack.pop().map(|s| s.1).unwrap_or_default())
+}
+
+fn list_of(m: &Items) -> Result<Vec<(u32, String)>, ScriptError> {
+    let all = layouts_of(m)?;
+    Ok(header_of(m)
+        .order
+        .into_values()
+        .filter_map(|id| all.get(&id))
+        .filter(|e| matches!(e.kind(), Kind::Layout | Kind::Separator))
+        .map(|e| (e.id, e.name.clone()))
+        .collect())
+}
+
+/// §2.4: layouts and separators in display order, folders and their ends
+/// left out. Position + 1 is `Get ( LayoutNumber )`; the length is
+/// `Get ( LayoutCount )`; the names `LayoutNames` (`-` included), the ids
+/// `LayoutIDs`.
+pub fn read_layout_list(file: &[u8]) -> Result<Vec<(u32, String)>, ScriptError> {
+    list_of(&items(file)?)
+}
+
+/// `Get ( LayoutNumber )` of layout `id`.
+pub fn layout_number(file: &[u8], id: u32) -> Result<Option<u32>, ScriptError> {
+    Ok(read_layout_list(file)?
+        .iter()
+        .position(|l| l.0 == id)
+        .and_then(|i| u32::try_from(i + 1).ok()))
+}
+
+/// The themes `06/05/<id>` by id: their internal names (v1.1 §5).
+pub fn read_themes(file: &[u8]) -> Result<BTreeMap<u32, String>, ScriptError> {
+    let c = read_cat(&items(file)?, &[vec![THEMES]]);
+    Ok(c.entries.into_iter().map(|(id, e)| (id, e.name)).collect())
+}
+
+// ---------------------------------------------------------------- writing
+
+/// The kinds of *Nouveau modèle/rapport* (« Ordinateur »).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewKind {
+    Form,
+    List,
+    Table,
+}
+
+/// The default parts of `kind` (§2.3; module notes for the heights).
+pub fn default_parts(kind: NewKind) -> Vec<Part> {
+    let spans: &[(u64, f64)] = match kind {
+        NewKind::Form => &[(PART_TOP_NAVIGATION, 110.0), (PART_BODY, 658.0)],
+        NewKind::List => &[
+            (PART_TOP_NAVIGATION, 110.0),
+            (PART_BODY, 48.0),
+            (PART_FOOTER, 22.0),
+        ],
+        NewKind::Table => &[
+            (PART_TOP_NAVIGATION, 110.0),
+            (PART_HEADER, 22.0),
+            (PART_BODY, 48.0),
+            (PART_FOOTER, 22.0),
+            (PART_BOTTOM_NAVIGATION, 22.0),
+        ],
+    };
+    let mut top = 0.0;
+    spans
+        .iter()
+        .map(|&(k, h)| {
+            let p = Part::new(k, top, h);
+            top += h;
+            p
+        })
+        .collect()
+}
+
+fn write_parts(m: &mut Items, e: &[Key], parts: &[Part]) -> Result<(), ScriptError> {
+    let p = join(e, &[&[PARTS]]);
+    remove_under(m, &p);
+    marker(m, &p);
+    let n = u32::try_from(parts.len()).map_err(|_| malformed("parts"))?;
+    m.insert(ItemKey::value(join(&p, &[&[0]])), idv(n)?);
+    for (i, part) in (1u32..).zip(parts) {
+        let at = join(&p, &[&knum(i)?]);
+        marker(m, &at);
+        m.insert(ItemKey::value(join(&at, &[&[PROPS]])), part.block.encode());
+        m.insert(
+            ItemKey::value(join(&at, &[&[OBJECTS]])),
+            encode_id_list(&part.objects)?,
+        );
+    }
+    Ok(())
+}
+
+fn put_props(m: &mut Items, e: &[Key], summary: &[Key], props: Vec<u8>) {
+    m.insert(ItemKey::value(join(e, &[&[PROPS]])), props.clone());
+    m.insert(ItemKey::value(join(summary, &[&[PROPS]])), props);
+    m.insert(ItemKey::value(join(summary, &[&[0x30]])), vec![0; 4]);
+}
+
+fn props_for(occurrence: u32) -> Vec<u8> {
+    let mut b = ints(&[(2, u64::from(occurrence)), (3, 0)]);
+    b.0.push((8, Value::Float(DEFAULT_WIDTH)));
+    b.encode()
+}
+
+/// The occurrence of the newest layout (a separator's or folder's `02`).
+fn last_occurrence(m: &Items) -> Result<Option<u32>, ScriptError> {
+    Ok(layouts_of(m)?
+        .values()
+        .rev()
+        .filter(|l| l.kind() == Kind::Layout)
+        .find_map(LayoutEntry::occurrence))
+}
+
+fn place(m: &mut Items, new: &[u32], parent: Option<u32>) -> Result<(), ScriptError> {
+    let all = layouts_of(m)?;
+    place_in(m, &base(), new, parent, |id| {
+        all.get(&id).map(|l| l.kind().script_kind())
+    })
+}
+
+/// Adds an entry with `F0` and (for a layout) its occurrence.
+fn add(
+    m: &mut Items,
+    name: &str,
+    f0: u64,
+    occurrence: Option<u32>,
+    who: Author<'_>,
+) -> Result<(u32, FullKey), ScriptError> {
+    let (id, e, summary) = add_to(m, &base(), name, f0, 0, who)?;
+    if let Some(o) = occurrence {
+        put_props(m, &e, &summary, props_for(o));
+    }
+    Ok((id, e))
+}
+
+/// Creates layout `name` on table occurrence `occurrence` with the default
+/// parts of `kind`, at the end of folder `parent` or of the list.
+#[allow(clippy::too_many_arguments)]
+pub fn create_layout(
+    file: &mut Vec<u8>,
+    name: &str,
+    occurrence: u32,
+    kind: NewKind,
+    in_menu: bool,
+    parent: Option<u32>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    if name.is_empty() {
+        return Err(TableError::Name(crate::tables::NameError::Empty).into());
+    }
+    let before = items(file)?;
+    let mut m = before.clone();
+    let f0 = if in_menu { 0 } else { F0_HIDDEN };
+    let (id, e) = add(&mut m, name, f0, Some(occurrence), who)?;
+    m.insert(ItemKey::value(join(&e, &[&[THEME]])), vec![1, 1]);
+    write_parts(&mut m, &e, &default_parts(kind))?;
+    place(&mut m, &[id], parent)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// Creates a separator `-` at the end of folder `parent` or of the list.
+pub fn create_layout_separator(
+    file: &mut Vec<u8>,
+    parent: Option<u32>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let occ = last_occurrence(&m)?;
+    let (id, _) = add(&mut m, "-", 0, occ, who)?;
+    place(&mut m, &[id], parent)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// Creates a folder and its end `--`; returns (folder id, end id).
+pub fn create_layout_folder(
+    file: &mut Vec<u8>,
+    name: &str,
+    parent: Option<u32>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, u32), ScriptError> {
+    if name.is_empty() {
+        return Err(TableError::Name(crate::tables::NameError::Empty).into());
+    }
+    let before = items(file)?;
+    let mut m = before.clone();
+    let occ = last_occurrence(&m)?;
+    let (id, _) = add(&mut m, name, F0_FOLDER, occ, who)?;
+    let (end, _) = add(&mut m, "--", F0_END, occ, who)?;
+    place(&mut m, &[id, end], parent)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok((id, end))
+}
+
+fn layout_items(file: &[u8], id: u32) -> Result<(Items, FullKey), ScriptError> {
+    let m = items(file)?;
+    layouts_of(&m)?
+        .get(&id)
+        .filter(|l| l.kind() == Kind::Layout)
+        .ok_or(TableError::NotFound(id))?;
+    Ok((m, entry_path(id)?))
+}
+
+/// Replaces the parts of layout `id` (blocks and object lists as given).
+pub fn set_parts(
+    file: &mut Vec<u8>,
+    id: u32,
+    parts: &[Part],
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, id, who, storage, |m, e| write_parts(m, e, parts))
+}
+
+/// Applies `f` to layout `id`'s entry, touching it when something changed.
+fn edit_layout(
+    file: &mut Vec<u8>,
+    id: u32,
+    who: Author<'_>,
+    storage: Storage,
+    f: impl FnOnce(&mut Items, &[Key]) -> Result<(), ScriptError>,
+) -> Result<(), ScriptError> {
+    let (before, e) = layout_items(file, id)?;
+    let mut m = before.clone();
+    f(&mut m, &e)?;
+    if m != before {
+        touch(&mut m, &e, who)?;
+    }
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// Sets the width (property field 8, v1.2) of layout `id`; the other
+/// property fields are kept.
+pub fn set_layout_width(
+    file: &mut Vec<u8>,
+    id: u32,
+    width: f64,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, id, who, storage, |m, e| {
+        let at = ItemKey::value(join(e, &[&[PROPS]]));
+        let mut b = match m.get(&at) {
+            Some(v) => Block::decode(v).ok_or(malformed("property block"))?,
+            None => Block::default(),
+        };
+        b.set(8, Value::Float(width));
+        m.insert(at, b.encode());
+        Ok(())
+    })
+}
+
+/// Sets the theme (`0B`, v1.2) of layout `id` to theme `theme` of `06`.
+pub fn set_layout_theme(
+    file: &mut Vec<u8>,
+    id: u32,
+    theme: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, id, who, storage, |m, e| {
+        m.insert(ItemKey::value(join(e, &[&[THEME]])), idv(theme)?);
+        Ok(())
+    })
+}
+
+// ---------------------------------------------------------------- objects
+
+/// Bounds in points from the layout's top-left corner (field 4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub top: f64,
+    pub left: f64,
+    pub bottom: f64,
+    pub right: f64,
+}
+
+/// A field object's field 8 (§2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldObject {
+    /// 8.1.
+    pub flags: Option<u64>,
+    /// 8.2.1, 8.2.2.
+    pub field: FieldRef,
+    /// 8.2.3: the first repetition shown.
+    pub repetition: u64,
+    /// 8.3: repetitions shown.
+    pub repetitions: Option<u64>,
+    /// 8.5: [`DISPLAY_EDIT`], [`DISPLAY_POPUP`], …
+    pub display: Option<u64>,
+    /// 8.6: the value list's id in `21`, whatever the control style.
+    pub value_list: Option<u32>,
+}
+
+/// A portal's field 15 and field 6 (§2.6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portal {
+    /// 15.2.
+    pub occurrence: u32,
+    /// 15.3: [`PORTAL_FILTER_ON`]; `0x18` with a sort (🔸).
+    pub flags: u64,
+    /// 15.5.
+    pub first_row: Option<u64>,
+    /// 15.6.
+    pub rows: Option<f64>,
+    /// Field 6: the first object inside.
+    pub first_object: Option<u32>,
+}
+
+/// One object: the typed view of its record, which is kept whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Object {
+    /// Field 1: [`OBJ_FIELD`], [`OBJ_TEXT`], …
+    pub kind: u64,
+    /// Field 2.
+    pub id: u32,
+    /// Field 3.
+    pub flags: u64,
+    pub bounds: Option<Bounds>,
+    /// 5.3.
+    pub style: Option<u64>,
+    /// `05/<id>/01`.
+    pub text: Option<String>,
+    pub field: Option<FieldObject>,
+    pub portal: Option<Portal>,
+    /// A button's step (16.3).
+    pub step: Option<Step>,
+    /// `05/<id>/11/0000`: the button step's calculation (a script
+    /// parameter).
+    pub step_calc: Option<Calc>,
+    /// `05/<id>/0A`: a portal's sort.
+    pub sort: Option<Vec<SortEntry>>,
+    /// `05/<id>/25`: a portal's filter, kept when the filter is off.
+    pub filter: Option<Calc>,
+    /// 9.1 of a rectangle (5) or line (4).
+    pub shape: Option<u64>,
+    /// The record as stored.
+    pub record: Block,
+}
+
+impl Portal {
+    pub fn filter_on(&self) -> bool {
+        self.flags & PORTAL_FILTER_ON != 0
+    }
+}
+
+impl Object {
+    pub fn in_portal(&self) -> bool {
+        self.flags & IN_PORTAL != 0
+    }
+}
+
+/// A field index entry `01/<occurrence>/<field>/<object>` (§2.1); a
+/// portal is field 0, value `09`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub occurrence: u32,
+    pub field: u32,
+    pub object: u32,
+    pub value: Vec<u8>,
+}
+
+/// What LAY-02 reads of one layout.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayoutObjects {
+    /// `07`, reassembled from its pieces.
+    pub block: Block,
+    /// Field 1: ids back to front.
+    pub stacking: Vec<u32>,
+    /// Field 2, in stored order.
+    pub objects: Vec<Object>,
+    /// `05/00`.
+    pub last_id: Option<u32>,
+    pub field_index: Vec<IndexEntry>,
+    /// `15`, in position order.
+    pub tab_order: Vec<u32>,
+}
+
+impl LayoutObjects {
+    pub fn get(&self, id: u32) -> Option<&Object> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+}
+
+fn bounds_of(b: &Block) -> Option<Bounds> {
+    Some(Bounds {
+        top: b.float(1)?,
+        left: b.float(2)?,
+        bottom: b.float(3)?,
+        right: b.float(4)?,
+    })
+}
+
+/// 16.3 as an SCR-01 step (module notes): 16.3.4 is the reference
+/// (record bytes 6–15) and four zero bytes.
+fn step_of(b: &Block) -> Option<Step> {
+    let code = u16::try_from(b.int(1)?).ok()?;
+    let param = u16::try_from(b.int(2).unwrap_or(0)).ok()?;
+    let flags = u16::try_from(b.int(3).unwrap_or(0)).ok()?;
+    let mid = b.bytes(4).unwrap_or(&[0; 14]);
+    if mid.len() != 14 || mid[10..] != [0; 4] {
+        return None;
+    }
+    let mut r = vec![0x02, 0x01, 0x00, 0x00, 0x00, 0x00];
+    r.extend_from_slice(&mid[..10]);
+    r.extend_from_slice(&[0, 0, 0, 0]);
+    r.extend_from_slice(&code.to_be_bytes());
+    r.extend_from_slice(&param.to_be_bytes());
+    r.extend_from_slice(&[0, 0]);
+    r.extend_from_slice(&flags.to_be_bytes());
+    scripts::decode_steps(&r).ok()?.pop()
+}
+
+fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
+    let bad = || malformed("object record");
+    let r = Block::decode(rec).ok_or_else(bad)?;
+    let id = r
+        .int(2)
+        .and_then(|i| u32::try_from(i).ok())
+        .ok_or_else(bad)?;
+    let field = r.block(8).and_then(|f| {
+        let rf = f.block(2)?;
+        Some(FieldObject {
+            flags: f.int(1),
+            field: FieldRef {
+                occurrence: u32::try_from(rf.int(1)?).ok()?,
+                field: u32::try_from(rf.int(2)?).ok()?,
+            },
+            repetition: rf.int(3).unwrap_or(1),
+            repetitions: f.int(3),
+            display: f.int(5),
+            value_list: f.int(6).and_then(|v| u32::try_from(v).ok()),
+        })
+    });
+    let portal = r.block(15).and_then(|p| {
+        Some(Portal {
+            occurrence: u32::try_from(p.int(2)?).ok()?,
+            flags: p.int(3).unwrap_or(0),
+            first_row: p.int(5),
+            rows: p.float(6),
+            first_object: r.int(6).and_then(|i| u32::try_from(i).ok()),
+        })
+    });
+    let on = join(e, &[&[PER_OBJECT], &knum(id)?]);
+    let text = get_text(m, &join(&on, &[&[TEXT]]));
+    Ok(Object {
+        kind: r.int(1).unwrap_or(0),
+        id,
+        flags: r.int(3).unwrap_or(0),
+        bounds: r.block(4).as_ref().and_then(bounds_of),
+        style: r.block(5).and_then(|s| s.int(3)),
+        text,
+        field,
+        portal,
+        step: r.block(16).and_then(|b| step_of(&b.block(3)?)),
+        step_calc: calc_at(m, &join(&on, &[&[STEP_CALC], &[0, 0], &[0x05]])),
+        sort: get(m, join(&on, &[&[SORT]])).and_then(|v| sort_of(v)),
+        filter: calc_at(m, &join(&on, &[&[FILTER]])),
+        shape: r.block(9).and_then(|s| s.int(1)),
+        record: r,
+    })
+}
+
+/// A CAL-42a calculation node: `05` source, `06` executable.
+fn calc_at(m: &Items, at: &[Key]) -> Option<Calc> {
+    let source = get(m, join(at, &[&[0x05]]))?.clone();
+    let exec = get(m, join(at, &[&[0x06]])).cloned().unwrap_or_default();
+    Some(Calc { source, exec })
+}
+
+/// Writes `calc` at node `at`: `04` = `01 00`, `05`, `06` (as SCR-01).
+fn put_calc(m: &mut Items, at: &[Key], calc: &Calc) {
+    insert_empty(m, join(at, &[&[0x04]]), vec![0x01, 0x00]);
+    m.insert(ItemKey::value(join(at, &[&[0x05]])), calc.source.clone());
+    m.insert(ItemKey::value(join(at, &[&[0x06]])), calc.exec.clone());
+}
+
+/// `07` whole, or reassembled from `07/00` (4-byte length) and `07/1…`.
+fn object_bytes(m: &Items, e: &[Key]) -> Result<Option<Vec<u8>>, ScriptError> {
+    let o = join(e, &[&[OBJECTS]]);
+    if let Some(v) = get(m, o.clone()) {
+        return Ok(Some(v.clone()));
+    }
+    let Some(head) = get(m, join(&o, &[&[0]])) else {
+        return Ok(None);
+    };
+    let total = <[u8; 4]>::try_from(head.as_slice()).map_err(|_| malformed("object length"))?;
+    let total = u32::from_be_bytes(total) as usize;
+    let mut out = vec![];
+    let mut n = 1;
+    while out.len() < total {
+        let piece = get(m, join(&o, &[&knum(n)?])).ok_or(malformed("object piece"))?;
+        if piece.is_empty() {
+            return Err(malformed("object piece"));
+        }
+        out.extend_from_slice(piece);
+        n += 1;
+    }
+    (out.len() == total)
+        .then_some(Some(out))
+        .ok_or(malformed("object length"))
+}
+
+fn write_object_bytes(m: &mut Items, e: &[Key], b: &[u8]) -> Result<(), ScriptError> {
+    let o = join(e, &[&[OBJECTS]]);
+    remove_under(m, &o);
+    if b.len() <= SLICE_LEN {
+        m.insert(ItemKey::value(o), b.to_vec());
+        return Ok(());
+    }
+    marker(m, &o);
+    let len = u32::try_from(b.len()).map_err(|_| malformed("object length"))?;
+    m.insert(
+        ItemKey::value(join(&o, &[&[0]])),
+        len.to_be_bytes().to_vec(),
+    );
+    for (n, piece) in (1u32..).zip(b.chunks(SLICE_LEN)) {
+        m.insert(ItemKey::value(join(&o, &[&knum(n)?])), piece.to_vec());
+    }
+    Ok(())
+}
+
+fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptError> {
+    let block = match object_bytes(m, e)? {
+        Some(b) => Block::decode(&b).ok_or(malformed("object block"))?,
+        None => Block::default(),
+    };
+    let stacking = block
+        .all(1)
+        .map(|v| match v {
+            Value::Int(i) => u32::try_from(*i).map_err(|_| malformed("stacking order")),
+            _ => Err(malformed("stacking order")),
+        })
+        .collect::<Result<_, _>>()?;
+    let objects = block
+        .all(2)
+        .map(|v| match v {
+            Value::Bytes(r) => object_of(r, m, e),
+            _ => Err(malformed("object record")),
+        })
+        .collect::<Result<_, _>>()?;
+    let fi = join(e, &[&[FIELD_INDEX]]);
+    let field_index = m
+        .iter()
+        .filter(|(k, _)| {
+            k.kind == ItemKind::Value && k.full.len() == fi.len() + 3 && k.full.starts_with(&fi)
+        })
+        .filter_map(|(k, v)| {
+            let n = |i: usize| parse_key_number(&k.full[fi.len() + i]);
+            Some(IndexEntry {
+                occurrence: n(0)?,
+                field: n(1)?,
+                object: n(2)?,
+                value: v.clone(),
+            })
+        })
+        .collect();
+    let t = join(e, &[&[TAB_ORDER]]);
+    let tab_order = m
+        .iter()
+        .filter(|(k, _)| {
+            k.kind == ItemKind::Value && k.full.len() == t.len() + 1 && k.full.starts_with(&t)
+        })
+        .filter_map(|(_, v)| {
+            let (&[0, len], r) = v.split_first_chunk::<2>()? else {
+                return None;
+            };
+            parse_id_value(r.get(..usize::from(len))?)
+        })
+        .collect();
+    Ok(LayoutObjects {
+        block,
+        stacking,
+        objects,
+        last_id: get(m, join(e, &[&[PER_OBJECT], &[0]])).and_then(|v| parse_id_value(v)),
+        field_index,
+        tab_order,
+    })
+}
+
+/// The objects of layout `id` (LAY-02).
+pub fn read_objects(file: &[u8], id: u32) -> Result<LayoutObjects, ScriptError> {
+    let m = items(file)?;
+    objects_of(&m, &entry_path(id)?)
+}
+
+fn common(kind: u64, b: Bounds, style: u64) -> Block {
+    let mut f = Block::default();
+    for (n, v) in [(1, b.top), (2, b.left), (3, b.bottom), (4, b.right)] {
+        f.0.push((n, Value::Float(v)));
+    }
+    let mut r = ints(&[(1, kind), (2, 0), (3, OBJ_FLAGS)]);
+    r.0.push((4, nested(&f)));
+    r.0.push((5, nested(&ints(&[(3, style)]))));
+    r
+}
+
+/// A field object record (§2.3): one repetition from the first, control
+/// style `display`, value list `value_list` (8.6); the style number
+/// follows the control style (61, 63 pop-up, 64 checkboxes, 65 radio
+/// buttons).
+pub fn field_record(b: Bounds, field: FieldRef, display: u64, value_list: Option<u32>) -> Block {
+    let rf = ints(&[
+        (1, u64::from(field.occurrence)),
+        (2, u64::from(field.field)),
+        (3, 1),
+    ]);
+    let mut f = ints(&[(1, 32)]);
+    f.0.push((2, nested(&rf)));
+    f.0.extend(ints(&[(3, 1), (5, display)]).0);
+    if let Some(v) = value_list {
+        f.0.push((6, Value::Int(u64::from(v))));
+    }
+    f.0.extend(ints(&[(7, 1), (8, 1)]).0);
+    let style = match display {
+        DISPLAY_POPUP => 63,
+        DISPLAY_CHECKBOX => 64,
+        DISPLAY_RADIO => 65,
+        _ => 61,
+    };
+    let mut r = common(OBJ_FIELD, b, style);
+    r.0.push((8, nested(&f)));
+    r
+}
+
+/// A text object record (§2.4): style 70, 7.1 = 0. Its text goes to
+/// [`add_object`].
+pub fn text_record(b: Bounds) -> Block {
+    let mut r = common(OBJ_TEXT, b, 70);
+    r.0.push((7, nested(&ints(&[(1, 0)]))));
+    r
+}
+
+/// A rectangle ([`OBJ_RECTANGLE`], style 51) or line ([`OBJ_LINE`],
+/// style 50): 9.1 = 5 or 4, 9.2 = 0.
+pub fn shape_record(b: Bounds, kind: u64) -> Block {
+    let style = if kind == OBJ_LINE { 50 } else { 51 };
+    let mut r = common(kind, b, style);
+    r.0.push((9, nested(&ints(&[(1, kind), (2, 0)]))));
+    r
+}
+
+/// A button (§2.5) running `step`, labelled `label`: style 80. The
+/// calculation of the step's part 0 (Perform Script's parameter) goes to
+/// `05/<id>/11/0000`.
+pub fn button_record(
+    b: Bounds,
+    step: &Step,
+    label: Option<&str>,
+) -> Result<NewObject, ScriptError> {
+    let rec = scripts::encode_step(step)?;
+    let mut s = ints(&[
+        (1, u64::from(step.code)),
+        (2, u64::from(step.param)),
+        (3, u64::from(step.flags)),
+    ]);
+    s.0.push((4, Value::Bytes([&rec[6..16], &[0; 4][..]].concat())));
+    let mut f = ints(&[(1, 0), (2, 0)]);
+    f.0.push((3, nested(&s)));
+    f.0.extend(ints(&[(5, 8), (6, 0)]).0);
+    let mut r = common(OBJ_BUTTON, b, 80);
+    r.0.push((16, nested(&f)));
+    Ok(NewObject {
+        record: r,
+        text: label.map(str::to_string),
+        step_calc: step.parts.get(&0).and_then(|p| p.calc.clone()),
+        ..NewObject::default()
+    })
+}
+
+/// A portal (§2.6) on `occurrence`, `rows` rows from row `first_row`,
+/// 15.3 = `flags`: style 83. Its field 6 is set when the first object is
+/// added inside it.
+pub fn portal_record(b: Bounds, occurrence: u32, first_row: u64, rows: f64, flags: u64) -> Block {
+    let mut p = ints(&[
+        (1, 0),
+        (2, u64::from(occurrence)),
+        (3, flags),
+        (5, first_row),
+    ]);
+    p.0.push((6, Value::Float(rows)));
+    p.0.push((7, Value::Int(1)));
+    let mut r = common(OBJ_PORTAL, b, 83);
+    r.0.push((15, nested(&p)));
+    r
+}
+
+fn insert_empty(m: &mut Items, path: FullKey, v: Vec<u8>) {
+    for i in 1..path.len() {
+        let node = path[..i].to_vec();
+        if !m.contains_key(&ItemKey::value(node.clone())) {
+            m.entry(ItemKey::marker(node)).or_default();
+        }
+    }
+    m.insert(ItemKey::value(path), v);
+}
+
+/// What [`add_object`] adds: the record and its `05/<id>` values.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewObject {
+    pub record: Block,
+    /// `01`: a text object's text or a button's label.
+    pub text: Option<String>,
+    /// `11/0000`: a button step's calculation.
+    pub step_calc: Option<Calc>,
+    /// `0A`: a portal's sort; its fields join the field index.
+    pub sort: Option<Vec<SortEntry>>,
+    /// `25`: a portal's filter.
+    pub filter: Option<Calc>,
+    /// Further fields the filter uses (formula bytes are opaque here),
+    /// entered in the field index under the portal.
+    pub uses: Vec<FieldRef>,
+}
+
+impl From<Block> for NewObject {
+    fn from(record: Block) -> Self {
+        Self {
+            record,
+            ..Self::default()
+        }
+    }
+}
+
+/// Where [`add_object`] puts an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The part whose span holds the object's top, else the last part.
+    Auto,
+    /// Part n (from 1, top to bottom).
+    Part(u32),
+    /// Inside this portal: no part list, field 3 gets [`IN_PORTAL`].
+    Portal(u32),
+}
+
+/// Adds `obj` to layout `id`; returns the new object id (module notes).
+pub fn add_object(
+    file: &mut Vec<u8>,
+    id: u32,
+    obj: impl Into<NewObject>,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let obj: NewObject = obj.into();
+    let mut record = obj.record;
+    let portal = match place {
+        Place::Portal(p) => Some(p),
+        _ => None,
+    };
+    let (before, e) = layout_items(file, id)?;
+    let mut m = before.clone();
+    let mut objs = objects_of(&m, &e)?;
+    let new = objs
+        .objects
+        .iter()
+        .map(|o| o.id)
+        .chain(objs.last_id)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    record.set(2, Value::Int(u64::from(new)));
+    if portal.is_some() {
+        let f = record.int(3).unwrap_or(OBJ_FLAGS) | IN_PORTAL;
+        record.set(3, Value::Int(f));
+    }
+    let probe = object_of(&record.encode(), &m, &e)?;
+    // The object block: stacking entry, record, and the portal's field 6.
+    let b = &mut objs.block.0;
+    let at = b.iter().rposition(|f| f.0 == 1).map_or(0, |i| i + 1);
+    b.insert(at, (1, Value::Int(u64::from(new))));
+    b.push((2, Value::Bytes(record.encode())));
+    if let Some(p) = portal {
+        let slot = b
+            .iter_mut()
+            .filter_map(|f| match f {
+                (2, Value::Bytes(r)) => Some(r),
+                _ => None,
+            })
+            .find(|r| Block::decode(r).and_then(|x| x.int(2)) == Some(u64::from(p)))
+            .ok_or(TableError::NotFound(p))?;
+        let mut pr = Block::decode(slot).ok_or(malformed("object record"))?;
+        if pr.int(6).is_none() {
+            pr.set(6, Value::Int(u64::from(new)));
+            *slot = pr.encode();
+        }
+    }
+    write_object_bytes(&mut m, &e, &objs.block.encode())?;
+    // 05: last id, the object's node, its text.
+    let po = join(&e, &[&[PER_OBJECT]]);
+    marker(&mut m, &po);
+    m.insert(ItemKey::value(join(&po, &[&[0]])), idv(new)?);
+    let on = join(&po, &[&knum(new)?]);
+    marker(&mut m, &on);
+    m.insert(ItemKey::value(join(&on, &[&[UID]])), new_uid());
+    if let Some(t) = &obj.text {
+        set_text(&mut m, &join(&on, &[&[TEXT]]), t)?;
+    }
+    if let Some(c) = &obj.step_calc {
+        put_calc(&mut m, &join(&on, &[&[STEP_CALC], &[0, 0], &[0x05]]), c);
+    }
+    if let Some(c) = &obj.filter {
+        put_calc(&mut m, &join(&on, &[&[FILTER]]), c);
+    }
+    let mut uses = obj.uses.clone();
+    if let Some(order) = &obj.sort {
+        let n = u32::try_from(order.len()).map_err(|_| malformed("sort"))?;
+        let mut v = n.to_be_bytes().to_vec();
+        for s in order {
+            s.encode(&mut v).ok_or(malformed("sort"))?;
+            uses.push(FieldRef {
+                occurrence: s.occ,
+                field: s.field,
+            });
+        }
+        m.insert(ItemKey::value(join(&on, &[&[SORT]])), v);
+    }
+    // The part list.
+    if portal.is_none() {
+        let mut parts = parts_of(&m, &e)?.unwrap_or_default();
+        let top = probe.bounds.map_or(0.0, |b| b.top);
+        let i = match place {
+            Place::Part(n) => usize::try_from(n).ok().and_then(|n| n.checked_sub(1)),
+            _ => parts
+                .iter()
+                .position(|p| {
+                    let (t, h) = (p.top().unwrap_or(0.0), p.height().unwrap_or(0.0));
+                    top >= t && top < t + h
+                })
+                .or(parts.len().checked_sub(1)),
+        };
+        if let Some(i) = i.filter(|&i| i < parts.len()) {
+            parts[i].objects.push(new);
+            let n = u32::try_from(i + 1).map_err(|_| malformed("parts"))?;
+            let pl = join(&e, &[&[PARTS], &knum(n)?, &[OBJECTS]]);
+            m.insert(ItemKey::value(pl), encode_id_list(&parts[i].objects)?);
+        }
+    }
+    // The field index and tab order.
+    let fi = join(&e, &[&[FIELD_INDEX]]);
+    if let Some(f) = probe.field {
+        let path = join(
+            &fi,
+            &[
+                &knum(f.field.occurrence)?,
+                &knum(f.field.field)?,
+                &knum(new)?,
+            ],
+        );
+        insert_empty(&mut m, path, vec![]);
+        let t = join(&e, &[&[TAB_ORDER]]);
+        let pos = u16::try_from(objs.tab_order.len() + 1).map_err(|_| malformed("tab order"))?;
+        let v = idv(new)?;
+        let value = [&[0, v.len() as u8][..], &v, &[0, 0, 0, 0, 1]].concat();
+        insert_empty(&mut m, join(&t, &[&pos.to_be_bytes()]), value);
+    }
+    if let Some(p) = probe.portal {
+        let path = join(&fi, &[&knum(p.occurrence)?, &[0], &knum(new)?]);
+        insert_empty(&mut m, path, vec![0x09]);
+    }
+    for f in uses {
+        let path = join(&fi, &[&knum(f.occurrence)?, &knum(f.field)?, &knum(new)?]);
+        insert_empty(&mut m, path, vec![0x09]);
+    }
+    touch(&mut m, &e, who)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(new)
+}

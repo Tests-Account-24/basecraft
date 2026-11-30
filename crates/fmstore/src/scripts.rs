@@ -1079,7 +1079,7 @@ fn entry_path(id: u32) -> Result<FullKey, ScriptError> {
     Ok(join(&base(), &[&[ENTRIES], &key]))
 }
 
-fn flags(m: &Items, at: &[Key], k: u8) -> u64 {
+pub(crate) fn flags(m: &Items, at: &[Key], k: u8) -> u64 {
     get(m, join(at, &[&[k]]))
         .and_then(|v| Some(u64::from_be_bytes(v.as_slice().try_into().ok()?)))
         .unwrap_or(0)
@@ -1146,7 +1146,7 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
 }
 
 /// `0A`: a 4-byte count, then that many SCH-04 §2.3 sort entries.
-fn sort_of(v: &[u8]) -> Option<Vec<SortEntry>> {
+pub(crate) fn sort_of(v: &[u8]) -> Option<Vec<SortEntry>> {
     let (n, mut r) = v.split_first_chunk::<4>()?;
     let mut out = vec![];
     for _ in 0..u32::from_be_bytes(*n) {
@@ -1322,7 +1322,7 @@ pub fn read_script_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
     Ok(stack.pop().map(|s| s.1).unwrap_or_default())
 }
 
-fn put_flags(m: &mut Items, at: &[Key], k: u8, v: u64) {
+pub(crate) fn put_flags(m: &mut Items, at: &[Key], k: u8, v: u64) {
     let key = ItemKey::value(join(at, &[&[k]]));
     if v == 0 {
         m.remove(&key);
@@ -1402,12 +1402,25 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
     Ok(())
 }
 
-/// The display order with `new` inserted at the end of folder `parent`
-/// (before its end), or at the end of the list.
 fn place(m: &mut Items, new: &[u32], parent: Option<u32>) -> Result<(), ScriptError> {
     let all = scripts_of(m)?;
-    let order = join(&header(), &[&[ORDER_INDEX]]);
-    let mut list: Vec<u32> = read_cat(m, &base())
+    place_in(m, &base(), new, parent, |id| {
+        all.get(&id).map(ScriptEntry::kind)
+    })
+}
+
+/// The display order of catalog `cat` (`11`, layouts `04`) with `new`
+/// inserted at the end of folder `parent` (before its end), or at the end
+/// of the list. `kind` tells folders and folder ends.
+pub(crate) fn place_in(
+    m: &mut Items,
+    cat: &[Key],
+    new: &[u32],
+    parent: Option<u32>,
+    kind: impl Fn(u32) -> Option<Kind>,
+) -> Result<(), ScriptError> {
+    let order = join(cat, &[&[HEADER], &[ORDER_INDEX]]);
+    let mut list: Vec<u32> = read_cat(m, cat)
         .order
         .into_values()
         .filter(|id| !new.contains(id))
@@ -1418,12 +1431,12 @@ fn place(m: &mut Items, new: &[u32], parent: Option<u32>) -> Result<(), ScriptEr
             let start = list
                 .iter()
                 .position(|&i| i == p)
-                .filter(|_| all.get(&p).map(ScriptEntry::kind) == Some(Kind::Folder))
+                .filter(|_| kind(p) == Some(Kind::Folder))
                 .ok_or(ScriptError::NotFolder(p))?;
             let mut depth = 0;
             let mut end = list.len();
             for (i, id) in list.iter().enumerate().skip(start) {
-                match all.get(id).map(ScriptEntry::kind) {
+                match kind(*id) {
                     Some(Kind::Folder) => depth += 1,
                     Some(Kind::FolderEnd) => {
                         depth -= 1;
@@ -1456,9 +1469,23 @@ fn place(m: &mut Items, new: &[u32], parent: Option<u32>) -> Result<(), ScriptEr
 /// Adds one entry: [`add_entry`], then `F0` / `F1` in the entry and in
 /// header `07/<id>`, and `20`. A name index key already taken is kept.
 fn add(m: &mut Items, name: &str, f0: u64, f1: u64, who: Author<'_>) -> Result<u32, ScriptError> {
+    Ok(add_to(m, &base(), name, f0, f1, who)?.0)
+}
+
+/// [`add`] in catalog `cat`; returns the id, the entry path and the
+/// header summary path `01/07/<id>`.
+pub(crate) fn add_to(
+    m: &mut Items,
+    cat: &[Key],
+    name: &str,
+    f0: u64,
+    f1: u64,
+    who: Author<'_>,
+) -> Result<(u32, FullKey, FullKey), ScriptError> {
+    let header = || join(cat, &[&[HEADER]]);
     let nk = ItemKey::value(join(&header(), &[&[NAME_INDEX], &collation_key(name).0]));
     let held = m.get(&nk).cloned();
-    let (id, e) = add_entry(m, &base(), 1, name, None, who)?;
+    let (id, e) = add_entry(m, cat, 1, name, None, who)?;
     if let Some(v) = held {
         m.insert(nk, v);
     }
@@ -1474,7 +1501,7 @@ fn add(m: &mut Items, name: &str, f0: u64, f1: u64, who: Author<'_>) -> Result<u
     put_flags(m, &at, F1, f1);
     m.entry(ItemKey::value(join(&header(), &[&[FLAG]])))
         .or_insert_with(|| vec![0x04]);
-    Ok(id)
+    Ok((id, e, at))
 }
 
 fn checked(m: &Items, name: &str) -> Result<String, ScriptError> {

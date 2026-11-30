@@ -465,6 +465,38 @@ impl Runtime {
     pub fn window(&self) -> &Window {
         &self.windows[self.windows.len() - 1]
     }
+    /// The front window's layout entry (LAY-01): `None` without a layout
+    /// or when the catalog `04` has no such layout.
+    ///
+    /// ponytail: reads the catalog on each call; cache it if Get-heavy
+    /// scripts get slow.
+    fn current_layout(&self) -> Option<crate::layouts::LayoutEntry> {
+        let id = self.window().layout?;
+        crate::layouts::read_layouts(&self.file)
+            .ok()?
+            .remove(&id)
+            .filter(|l| l.kind() == crate::layouts::Kind::Layout)
+    }
+    /// `Get ( LayoutName )`.
+    pub fn layout_name(&self) -> Option<String> {
+        Some(self.current_layout()?.name)
+    }
+    /// `Get ( LayoutNumber )` (LAY-01 §2.4: separators counted, folders
+    /// not).
+    pub fn layout_number(&self) -> Option<u32> {
+        crate::layouts::layout_number(&self.file, self.window().layout?)
+            .ok()
+            .flatten()
+    }
+    /// `Get ( LayoutTableName )`: the name of the layout's occurrence.
+    pub fn layout_table_name(&self) -> Option<String> {
+        let occ = self.current_layout()?.occurrence()?;
+        Some(read_occurrences(&self.file).ok()?.remove(&occ)?.name)
+    }
+    /// `Get ( LayoutCount )`: layouts and separators.
+    pub fn layout_count(&self) -> usize {
+        crate::layouts::read_layout_list(&self.file).map_or(0, |l| l.len())
+    }
     /// Every window, front last.
     pub fn windows(&self) -> &[Window] {
         &self.windows

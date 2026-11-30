@@ -1,0 +1,1075 @@
+//! LAY-01 v1.1 and LAY-02 v1.0 (part 1) vectors: the tagged-block samples,
+//! the test file `lay` (§3: `fnd`, `L2`…`L5`, a separator, a folder)
+//! rebuilt through the API (Y01–Y03), `L5`'s nine parts, the theme
+//! catalog, and LAY-02's `fnd` and `L5` objects (O01–O05). `lay01_summary`
+//! and `lay02_summary` print them (`--nocapture`).
+#![allow(clippy::panic)]
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use fmstore::header::Header;
+use fmstore::layouts::{
+    Block, Bounds, DISPLAY_CALENDAR, DISPLAY_CHECKBOX, DISPLAY_DROPDOWN, DISPLAY_EDIT,
+    DISPLAY_POPUP, DISPLAY_RADIO, IN_PORTAL, Kind, NewKind, NewObject, OBJ_BUTTON, OBJ_FIELD,
+    OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, PART_BODY, Part, Place, TreeNode,
+    Value, add_object, button_record, create_layout, create_layout_folder, create_layout_separator,
+    field_record, layout_number, portal_record, read_layout_header, read_layout_list,
+    read_layout_tree, read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width,
+    set_parts, shape_record, text_record,
+};
+use fmstore::scripts::{Calc, FieldRef, GoTo, ObjRef, SortEntry, go_to_record, perform_script};
+use fmstore::stream::FullKey;
+use fmstore::tables::Author;
+use fmstore::tree::{ItemKey, build_items, scan_items};
+use fmstore::update::Layout;
+
+type R = Result<(), String>;
+
+const WHO: Author<'static> = Author {
+    user: "user1ab",
+    account: "Admin",
+};
+const D1: u32 = 1_065_089;
+const D2: u32 = 1_065_090;
+const D3: u32 = 1_065_091;
+
+fn e<T, E: std::fmt::Debug>(r: Result<T, E>) -> Result<T, String> {
+    r.map_err(|e| format!("{e:?}"))
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    let h: String = s.split_whitespace().collect();
+    (0..h.len() / 2)
+        .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect()
+}
+
+fn x(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn p(s: &str) -> FullKey {
+    s.split('/').map(hex).collect()
+}
+
+fn val(f: &[u8], s: &str) -> Result<Option<Vec<u8>>, String> {
+    Ok(e(scan_items(f))?
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+        .get(&ItemKey::value(p(s)))
+        .cloned())
+}
+
+fn is(f: &[u8], path: &str, want: Option<&str>) -> R {
+    let got = val(f, path)?;
+    match got == want.map(hex) {
+        true => Ok(()),
+        false => Err(format!(
+            "{path}: {:?}, want {want:?}",
+            got.as_deref().map(x)
+        )),
+    }
+}
+
+fn check(ok: bool, what: impl FnOnce() -> String) -> R {
+    if ok { Ok(()) } else { Err(what()) }
+}
+
+fn lay() -> Layout {
+    Layout::default()
+}
+
+fn empty() -> Result<Vec<u8>, String> {
+    e(build_items(Header::new(0x1000), &[], lay()))
+}
+
+// ------------------------------------------------------------ tagged blocks
+
+/// Decodes `h`, re-encodes it exactly, returns the block.
+fn rt(h: &str) -> Result<Block, String> {
+    let b = Block::decode(&hex(h)).ok_or(format!("{h}: no block"))?;
+    check(b.encode() == hex(h), || format!("{h}: {}", x(&b.encode())))?;
+    Ok(b)
+}
+
+fn tagged() -> R {
+    check(rt("08 0C")?.int(1) == Some(12), || "08 0C".into())?;
+    for (h, occ) in [
+        ("10 81 81 41", D1),
+        ("10 82 81 41", D2),
+        ("10 83 81 41", D3),
+    ] {
+        check(rt(h)?.int(2) == Some(u64::from(occ)), || h.into())?;
+    }
+    let f = format!("21 {}", x(&110f64.to_le_bytes()));
+    check(rt(&f)?.float(4) == Some(110.0), || f.clone())?;
+    // Fields 10 / 11: `18` + a small integer, nested.
+    let n = rt("52 02 18 05")?;
+    check(n.block(10).and_then(|b| b.int(3)) == Some(5), || {
+        "52".into()
+    })?;
+    // Repeats and unknown kinds of values are kept in order.
+    let r = rt("08 01 08 02 12 03 61 62 63 08 03")?;
+    check(r.all(1).count() == 3 && r.bytes(2) == Some(b"abc"), || {
+        format!("{r:?}")
+    })?;
+    // Refused: a padded varint, kind 3, a short float, a long length.
+    for bad in ["08 80 00", "0B 00", "21 00 00", "12 05 00"] {
+        check(Block::decode(&hex(bad)).is_none(), || bad.into())?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ the file `lay`
+
+/// `lay` (§3): fnd, L2 (hidden), L3, L4, separator, folder D1 + end, L5.
+fn lay_file() -> Result<Vec<u8>, String> {
+    let mut f = empty()?;
+    let l = lay();
+    e(create_layout(
+        &mut f,
+        "fnd",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        l,
+    ))?;
+    e(create_layout(
+        &mut f,
+        "L2",
+        D2,
+        NewKind::Form,
+        false,
+        None,
+        WHO,
+        l,
+    ))?;
+    e(create_layout(
+        &mut f,
+        "L3",
+        D1,
+        NewKind::List,
+        true,
+        None,
+        WHO,
+        l,
+    ))?;
+    e(create_layout(
+        &mut f,
+        "L4",
+        D3,
+        NewKind::Table,
+        true,
+        None,
+        WHO,
+        l,
+    ))?;
+    e(create_layout_separator(&mut f, None, WHO, l))?;
+    e(create_layout_folder(&mut f, "D1", None, WHO, l))?;
+    e(create_layout(
+        &mut f,
+        "L5",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        l,
+    ))?;
+    Ok(f)
+}
+
+fn y01() -> R {
+    let f = lay_file()?;
+    let all = e(read_layouts(&f))?;
+    let mut log = vec![];
+    for id in [1, 2, 3, 4, 8] {
+        let l = &all[&id];
+        let n = e(layout_number(&f, id))?.unwrap_or(0);
+        let occ = match l.occurrence() {
+            Some(D1) => "fnd",
+            Some(D2) => "C",
+            Some(D3) => "D",
+            _ => "?",
+        };
+        log.push(format!("{}={n}/{}/{occ}/0", l.name, l.name));
+    }
+    let list = e(read_layout_list(&f))?;
+    let names: Vec<&str> = list.iter().map(|l| l.1.as_str()).collect();
+    let ids: Vec<String> = list.iter().map(|l| l.0.to_string()).collect();
+    let got = format!(
+        "{}; count={} names={} ids={}",
+        log.join(";"),
+        list.len(),
+        names.join(","),
+        ids.join(",")
+    );
+    let want = "fnd=1/fnd/fnd/0;L2=2/L2/C/0;L3=3/L3/fnd/0;L4=4/L4/D/0;L5=6/L5/fnd/0; count=6 names=fnd,L2,L3,L4,-,L5 ids=1,2,3,4,5,8";
+    check(got == want, || got.clone())?;
+    check(!all[&2].in_menu() && all[&1].in_menu(), || {
+        "L2 hidden".into()
+    })
+}
+
+fn y02() -> R {
+    let f = lay_file()?;
+    is(&f, "04/01/00", Some("01 08"))?;
+    is(&f, "04/01/04", Some("00000008"))?;
+    for i in 1..=8u32 {
+        is(
+            &f,
+            &format!("04/01/03/{i:08X}"),
+            Some(&format!("01 {i:02X}")),
+        )?;
+    }
+    is(&f, "04/01/07/05/10", Some("77"))?;
+    is(
+        &f,
+        "04/01/07/06/10",
+        Some(&x(&"D1".bytes().map(|b| b ^ 0x5A).collect::<Vec<_>>())),
+    )?;
+    is(&f, "04/01/07/06/F0", Some("0000000000000001"))?;
+    is(&f, "04/01/07/07/10", Some("7777"))?;
+    is(&f, "04/01/07/07/F0", Some("0000000000000002"))?;
+    is(&f, "04/01/07/02/F0", Some("0000000000000008"))?;
+    is(&f, "04/05/02/F0", Some("0000000000000008"))?;
+    is(&f, "04/01/20", Some("04"))?;
+    // Field 2 of the property block, in the entry and the summary.
+    for (id, occ) in [(1, "818141"), (2, "828141"), (4, "838141"), (8, "818141")] {
+        for at in [
+            format!("04/05/{id:02X}/02"),
+            format!("04/01/07/{id:02X}/02"),
+        ] {
+            let v = val(&f, &at)?.unwrap_or_default();
+            check(x(&v).starts_with(&format!("10{occ}")), || {
+                format!("{at}: {}", x(&v))
+            })?;
+        }
+    }
+    let h = e(read_layout_header(&f))?;
+    check(
+        h.last_id == Some(8) && h.count == 8 && h.summaries[&6].f0 == 1,
+        || format!("{h:?}"),
+    )?;
+    let tree = e(read_layout_tree(&f))?;
+    let want = vec![
+        TreeNode::Layout(1),
+        TreeNode::Layout(2),
+        TreeNode::Layout(3),
+        TreeNode::Layout(4),
+        TreeNode::Separator(5),
+        TreeNode::Folder {
+            id: 6,
+            end: Some(7),
+            children: vec![],
+        },
+        TreeNode::Layout(8),
+    ];
+    check(tree == want, || format!("{tree:?}"))?;
+    let all = e(read_layouts(&f))?;
+    let kinds: Vec<Kind> = all.values().map(|l| l.kind()).collect();
+    check(
+        kinds
+            == [
+                Kind::Layout,
+                Kind::Layout,
+                Kind::Layout,
+                Kind::Layout,
+                Kind::Separator,
+                Kind::Folder,
+                Kind::FolderEnd,
+                Kind::Layout,
+            ],
+        || format!("{kinds:?}"),
+    )
+}
+
+fn spans(parts: &[Part]) -> Vec<(u64, f64, f64)> {
+    parts
+        .iter()
+        .map(|p| {
+            (
+                p.kind().unwrap_or(99),
+                p.top().unwrap_or(-1.0),
+                p.height().unwrap_or(-1.0),
+            )
+        })
+        .collect()
+}
+
+fn y03_defaults() -> R {
+    let f = lay_file()?;
+    let all = e(read_layouts(&f))?;
+    let types = |id: u32| -> Vec<u64> {
+        all[&id]
+            .parts
+            .iter()
+            .flatten()
+            .filter_map(Part::kind)
+            .collect()
+    };
+    check(types(2) == [12, 4], || format!("{:?}", types(2)))?;
+    check(types(3) == [12, 4, 7], || format!("{:?}", types(3)))?;
+    check(types(4) == [12, 1, 4, 7, 13], || format!("{:?}", types(4)))?;
+    let form = spans(all[&1].parts.as_deref().unwrap_or(&[]));
+    check(form == [(12, 0.0, 110.0), (4, 110.0, 658.0)], || {
+        format!("{form:?}")
+    })?;
+    let list = spans(all[&3].parts.as_deref().unwrap_or(&[]));
+    check(
+        list == [(12, 0.0, 110.0), (4, 110.0, 48.0), (7, 158.0, 22.0)],
+        || format!("{list:?}"),
+    )?;
+    // `03/00` = `01` + count; a part block is `08 <type> 10 00 18 00 21 … 29 …`.
+    is(&f, "04/05/03/03/00", Some("01 03"))?;
+    let body = format!(
+        "08 04 10 00 18 00 21 {} 29 {}",
+        x(&110f64.to_le_bytes()),
+        x(&48f64.to_le_bytes())
+    );
+    is(&f, "04/05/03/03/02/02", Some(&body))?;
+    is(&f, "04/05/03/03/02/07", Some("00000000"))?;
+    is(&f, "04/05/03/0B", Some("0101"))
+}
+
+/// L5 after *Modèles › Eléments…* (§2.3).
+fn l5_parts() -> Result<Vec<Part>, String> {
+    let rows: [(u64, f64, f64); 9] = [
+        (12, 0.0, 110.0),
+        (0, 110.0, 22.0),
+        (1, 132.0, 110.0),
+        (2, 242.0, 22.0),
+        (4, 264.0, 658.0),
+        (5, 922.0, 22.0),
+        (7, 944.0, 22.0),
+        (8, 966.0, 22.0),
+        (13, 988.0, 22.0),
+    ];
+    rows.iter()
+        .map(|&(k, t, h)| {
+            let p = Part::new(k, t, h);
+            if k == 5 {
+                p.with_sort_field(FieldRef {
+                    occurrence: D1,
+                    field: 6,
+                })
+                .ok_or("sort field".to_string())
+            } else {
+                Ok(p)
+            }
+        })
+        .collect()
+}
+
+fn lay_with_l5() -> Result<Vec<u8>, String> {
+    let mut f = lay_file()?;
+    e(set_parts(&mut f, 8, &l5_parts()?, WHO, lay()))?;
+    Ok(f)
+}
+
+fn y03_l5() -> R {
+    let f = lay_with_l5()?;
+    let parts = e(read_layouts(&f))?[&8].parts.clone().unwrap_or_default();
+    let got = spans(&parts);
+    let want: Vec<_> = spans(&l5_parts()?);
+    check(got == want && got.len() == 9, || format!("{got:?}"))?;
+    for w in got.windows(2) {
+        check(w[0].1 + w[0].2 == w[1].1, || format!("gap at {w:?}"))?;
+    }
+    let sort = parts[5].sort_field();
+    check(
+        sort == Some(FieldRef {
+            occurrence: D1,
+            field: 6,
+        }),
+        || format!("{sort:?}"),
+    )?;
+    check(
+        parts[5].block.bytes(6) == Some(&hex("08 07 00 03 D00001 01 06")[..]),
+        || "sort bytes".into(),
+    )?;
+    check(e(read_layouts(&f))?[&8].height() == Some(1010.0), || {
+        "height".into()
+    })?;
+    // Every stored part block re-encodes byte for byte.
+    for n in 1..=9u32 {
+        let v = val(&f, &format!("04/05/08/03/{n:02X}/02"))?.unwrap_or_default();
+        let b = Block::decode(&v).ok_or("decode")?;
+        check(b.encode() == v, || format!("part {n}"))?;
+    }
+    is(&f, "04/05/08/03/00", Some("01 09"))
+}
+
+fn folder_placement() -> R {
+    let mut f = lay_file()?;
+    let id = e(create_layout(
+        &mut f,
+        "in",
+        D1,
+        NewKind::Form,
+        true,
+        Some(6),
+        WHO,
+        lay(),
+    ))?;
+    let tree = e(read_layout_tree(&f))?;
+    let inside = tree.iter().any(|n| {
+        matches!(n, TreeNode::Folder { id: 6, children, .. } if children == &[TreeNode::Layout(id)])
+    });
+    check(inside, || format!("{tree:?}"))?;
+    // Folders are not counted: L5 stays 6, the new one is 6 before it.
+    check(
+        e(layout_number(&f, id))? == Some(6) && e(layout_number(&f, 8))? == Some(7),
+        || "numbers".into(),
+    )?;
+    let bad = create_layout(&mut f, "x", D1, NewKind::Form, true, Some(1), WHO, lay());
+    check(bad.is_err(), || "a layout is not a folder".into())
+}
+
+fn themes() -> R {
+    let name = "com.filemaker.theme.apex_blue";
+    let text: Vec<u8> = name.bytes().map(|b| b ^ 0x5A).collect();
+    let items = vec![(ItemKey::value(p("06/05/01/10")), text)];
+    let f = e(build_items(Header::new(0x1000), &items, lay()))?;
+    let t = e(read_themes(&f))?;
+    check(t.get(&1).map(String::as_str) == Some(name), || {
+        format!("{t:?}")
+    })
+}
+
+fn errors() -> R {
+    let mut f = lay_file()?;
+    let r = create_layout(&mut f, "", D1, NewKind::Form, true, None, WHO, lay());
+    check(r.is_err(), || "empty name".into())?;
+    check(set_parts(&mut f, 5, &[], WHO, lay()).is_err(), || {
+        "parts of a separator".into()
+    })
+}
+
+macro_rules! vectors {
+    ($name:ident: $($f:ident = $id:literal),* $(,)?) => {
+        const $name: &[(&str, fn() -> R)] = &[$(($id, $f)),*];
+    };
+}
+
+// ------------------------------------------------------------ LAY-02
+
+fn b(top: f64, left: f64, bottom: f64, right: f64) -> Bounds {
+    Bounds {
+        top,
+        left,
+        bottom,
+        right,
+    }
+}
+
+/// §2.7: L5's objects, pasted into the body (part 5).
+fn lay2() -> Result<Vec<u8>, String> {
+    let mut f = lay_with_l5()?;
+    let l = lay();
+    let body = Place::Part(5);
+    let add = |f: &mut Vec<u8>, r: Block, t: Option<&str>, at: Place| {
+        let o = NewObject {
+            text: t.map(str::to_string),
+            ..NewObject::from(r)
+        };
+        e(add_object(f, 8, o, at, WHO, l))
+    };
+    add(
+        &mut f,
+        text_record(b(719.0, 475.0, 741.0, 675.0)),
+        Some("Nom : <<fnd::t>>"),
+        body,
+    )?;
+    add(
+        &mut f,
+        shape_record(b(759.0, 475.0, 819.0, 625.0), OBJ_RECTANGLE),
+        None,
+        body,
+    )?;
+    add(
+        &mut f,
+        shape_record(b(839.0, 475.0, 839.0, 725.0), OBJ_LINE),
+        None,
+        body,
+    )?;
+    let btn = e(button_record(
+        b(859.0, 475.0, 889.0, 605.0),
+        &go_to_record(GoTo::First),
+        None,
+    ))?;
+    e(add_object(&mut f, 8, btn, body, WHO, l))?;
+    let fld = field_record(
+        b(909.0, 475.0, 931.0, 675.0),
+        FieldRef {
+            occurrence: D1,
+            field: 7,
+        },
+        5,
+        None,
+    );
+    add(&mut f, fld, None, body)?;
+    let portal = add(
+        &mut f,
+        portal_record(b(949.0, 475.0, 1059.0, 825.0), D2, 1, 4.0, 0),
+        None,
+        body,
+    )?;
+    let inner = field_record(
+        b(532.0, 52.0, 554.0, 300.0),
+        FieldRef {
+            occurrence: D2,
+            field: 6,
+        },
+        DISPLAY_EDIT,
+        None,
+    );
+    add(&mut f, inner, None, Place::Portal(portal))?;
+    Ok(f)
+}
+
+fn o03() -> R {
+    let f = lay2()?;
+    let o = e(read_objects(&f, 8))?;
+    check(o.stacking == [1, 2, 3, 4, 5, 6, 7], || {
+        format!("{:?}", o.stacking)
+    })?;
+    let table: [(u32, u64, [f64; 4]); 7] = [
+        (1, OBJ_TEXT, [719.0, 475.0, 741.0, 675.0]),
+        (2, OBJ_RECTANGLE, [759.0, 475.0, 819.0, 625.0]),
+        (3, OBJ_LINE, [839.0, 475.0, 839.0, 725.0]),
+        (4, OBJ_BUTTON, [859.0, 475.0, 889.0, 605.0]),
+        (5, OBJ_FIELD, [909.0, 475.0, 931.0, 675.0]),
+        (6, OBJ_PORTAL, [949.0, 475.0, 1059.0, 825.0]),
+        (7, OBJ_FIELD, [532.0, 52.0, 554.0, 300.0]),
+    ];
+    for (id, kind, [t, l, bo, r]) in table {
+        let ob = o.get(id).ok_or(format!("object {id}"))?;
+        check(ob.kind == kind && ob.bounds == Some(b(t, l, bo, r)), || {
+            format!("{id}: {ob:?}")
+        })?;
+    }
+    let get = |id| o.get(id).ok_or(format!("object {id}"));
+    check(get(1)?.text.as_deref() == Some("Nom : <<fnd::t>>"), || {
+        "text".into()
+    })?;
+    check(get(2)?.shape == Some(5) && get(3)?.shape == Some(4), || {
+        "9.1".into()
+    })?;
+    let step = get(4)?.step.clone().ok_or("button step")?;
+    check(
+        step.code == 16 && step.flags == 130 && step.param == 1,
+        || format!("{step:?}"),
+    )?;
+    let fo = get(5)?.field.ok_or("field 8")?;
+    check(
+        fo.field.occurrence == D1
+            && fo.field.field == 7
+            && fo.display == Some(5)
+            && fo.value_list.is_none()
+            && fo.repetition == 1
+            && fo.repetitions == Some(1)
+            && fo.flags == Some(32),
+        || format!("{fo:?}"),
+    )?;
+    let po = get(6)?.portal.ok_or("portal")?;
+    check(
+        po.occurrence == D2
+            && po.rows == Some(4.0)
+            && po.first_row == Some(1)
+            && po.first_object == Some(7),
+        || format!("{po:?}"),
+    )?;
+    let inner = get(7)?;
+    check(
+        inner.flags == 0x3042_0000
+            && inner.in_portal()
+            && inner.field.map(|f| (f.field.occurrence, f.field.field)) == Some((D2, 6)),
+        || format!("{inner:?}"),
+    )?;
+    let styles: Vec<Option<u64>> = o.objects.iter().map(|o| o.style).collect();
+    check(
+        styles == [70, 51, 50, 80, 61, 83, 61].map(Some).to_vec(),
+        || format!("{styles:?}"),
+    )?;
+    check(
+        get(1)?.flags == OBJ_FLAGS && OBJ_FLAGS | IN_PORTAL == 0x3042_0000,
+        || "flags".into(),
+    )?;
+    // Body part `03/05` `07`: `00000006` + objects 1–6.
+    is(
+        &f,
+        "04/05/08/03/05/07",
+        Some("00000006 020101 020102 020103 020104 020105 020106"),
+    )?;
+    // Tab order: 5 then 7.
+    check(o.tab_order == [5, 7], || format!("{:?}", o.tab_order))?;
+    is(&f, "04/05/08/15/0001", Some("00 02 01 05 00000000 01"))?;
+    is(&f, "04/05/08/15/0002", Some("00 02 01 07 00000000 01"))?;
+    is(&f, "04/05/08/05/00", Some("01 07"))?;
+    // Round trip: the block and each record, byte for byte.
+    let raw = val(&f, "04/05/08/07")?.ok_or("07 single value")?;
+    check(o.block.encode() == raw, || "block".into())?;
+    check(
+        Block::decode(&raw).map(|b| b.encode()) == Some(raw.clone()),
+        || "decode".into(),
+    )?;
+    for ob in &o.objects {
+        let rec = ob.record.encode();
+        check(Block::decode(&rec).as_ref() == Some(&ob.record), || {
+            format!("record {}", ob.id)
+        })?;
+    }
+    Ok(())
+}
+
+fn o04() -> R {
+    let f = lay2()?;
+    is(
+        &f,
+        "04/05/08/05/01/01",
+        Some("14 35 37 7A 60 7A 66 66 3C 34 3E 60 60 2E 64 64"),
+    )
+}
+
+fn o05() -> R {
+    let f = lay2()?;
+    is(&f, "04/05/08/01/D00001/07/05", Some(""))?;
+    is(&f, "04/05/08/01/D00002/06/07", Some(""))?;
+    is(&f, "04/05/08/01/D00002/00/06", Some("09"))?;
+    let o = e(read_objects(&f, 8))?;
+    let idx: Vec<(u32, u32, u32)> = o
+        .field_index
+        .iter()
+        .map(|i| (i.occurrence, i.field, i.object))
+        .collect();
+    check(idx == [(D1, 7, 5), (D2, 0, 6), (D2, 6, 7)], || {
+        format!("{idx:?}")
+    })
+}
+
+/// O01 / O02: `fnd`, 13 labels and fields, a block cut into pieces.
+fn fnd_layout() -> Result<Vec<u8>, String> {
+    let mut f = lay_file()?;
+    let names = [
+        "t", "n", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
+    ];
+    for (i, n) in (0u32..).zip(names) {
+        let dy = f64::from(i) * 40.0;
+        let (lb, fb) = if i == 0 {
+            (b(120.0, 118.0, 142.0, 127.0), b(114.0, 138.0, 146.0, 391.0))
+        } else {
+            (
+                b(120.0 + dy, 118.0, 142.0 + dy, 127.0),
+                b(114.0 + dy, 138.0, 146.0 + dy, 391.0),
+            )
+        };
+        let fr = FieldRef {
+            occurrence: D1,
+            field: 6 + i,
+        };
+        let label = NewObject {
+            text: Some(n.into()),
+            ..NewObject::from(text_record(lb))
+        };
+        e(add_object(&mut f, 1, label, Place::Auto, WHO, lay()))?;
+        let fo = field_record(fb, fr, DISPLAY_EDIT, None);
+        e(add_object(&mut f, 1, fo, Place::Auto, WHO, lay()))?;
+    }
+    Ok(f)
+}
+
+fn o01() -> R {
+    let f = fnd_layout()?;
+    let o = e(read_objects(&f, 1))?;
+    let want: Vec<u32> = (1..=26).collect();
+    check(o.stacking == want, || format!("{:?}", o.stacking))?;
+    let o1 = o.get(1).ok_or("1")?;
+    let o2 = o.get(2).ok_or("2")?;
+    check(
+        o1.kind == OBJ_TEXT && o1.bounds == Some(b(120.0, 118.0, 142.0, 127.0)),
+        || format!("{o1:?}"),
+    )?;
+    let r = o2
+        .field
+        .map(|f| (f.field.occurrence, f.field.field, f.repetition));
+    check(
+        o2.kind == OBJ_FIELD
+            && o2.bounds == Some(b(114.0, 138.0, 146.0, 391.0))
+            && r == Some((D1, 6, 1)),
+        || format!("{o2:?}"),
+    )?;
+    // Odd ids labels, even ids fields.
+    check(
+        o.objects
+            .iter()
+            .all(|x| x.kind == if x.id % 2 == 1 { OBJ_TEXT } else { OBJ_FIELD }),
+        || "label / field".into(),
+    )?;
+    // Cut into pieces: `07/00` = the length, then `07/01…`.
+    let len = o.block.encode().len();
+    check(len > 1000, || format!("{len} bytes"))?;
+    is(&f, "04/05/01/07/00", Some(&format!("{len:08X}")))?;
+    let mut joined = vec![];
+    for n in 1u8.. {
+        match val(&f, &format!("04/05/01/07/{n:02X}"))? {
+            Some(v) => joined.extend(v),
+            None => break,
+        }
+    }
+    check(joined == o.block.encode(), || "pieces".into())?;
+    is(&f, "04/05/01/07", None)?;
+    // All in the body (part 2: 110–768).
+    let parts = e(read_layouts(&f))?[&1].parts.clone().unwrap_or_default();
+    check(
+        parts[1].kind() == Some(PART_BODY) && parts[1].objects == want,
+        || format!("{:?}", parts[1].objects),
+    )
+}
+
+fn o02() -> R {
+    let f = fnd_layout()?;
+    is(&f, "04/05/01/05/01/01", Some("2E"))?;
+    is(&f, "04/05/01/05/03/01", Some("34"))?;
+    let o = e(read_objects(&f, 1))?;
+    check(
+        o.get(3).and_then(|x| x.text.as_deref()) == Some("n"),
+        || "label n".into(),
+    )
+}
+
+fn unknown_fields() -> R {
+    let mut f = lay_file()?;
+    let mut r = text_record(b(200.0, 10.0, 220.0, 50.0));
+    r.0.push((12, Value::Bytes(hex("DEADBEEF"))));
+    r.0.push((31, Value::Int(300)));
+    let id = e(add_object(&mut f, 3, r, Place::Auto, WHO, lay()))?;
+    let o = e(read_objects(&f, 3))?;
+    let ob = o.get(id).ok_or("object")?;
+    check(
+        ob.record.bytes(12) == Some(&hex("DEADBEEF")[..]) && ob.record.int(31) == Some(300),
+        || format!("{ob:?}"),
+    )?;
+    // The list layout's footer (158–180) holds a top of 200? No: the last
+    // part takes what no part spans.
+    let parts = e(read_layouts(&f))?[&3].parts.clone().unwrap_or_default();
+    check(parts[2].objects == [id], || format!("{parts:?}"))
+}
+
+/// Y04: width 1024.0 → 777.0, theme `01 01` → `01 02`, theme 2's name.
+fn y04() -> R {
+    let mut f = lay_file()?;
+    let id = e(create_layout(
+        &mut f,
+        "P",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay(),
+    ))?;
+    let l = &e(read_layouts(&f))?[&id];
+    check(l.width() == Some(1024.0) && l.theme == Some(1), || {
+        format!("{l:?}")
+    })?;
+    let at = format!("04/05/{id:02X}/02");
+    let want = format!("10 818141 18 00 41 {}", x(&1024f64.to_le_bytes()));
+    is(&f, &at, Some(&want))?;
+    e(set_layout_width(&mut f, id, 777.0, WHO, lay()))?;
+    is(&f, &at, Some("10 818141 18 00 41 00 00 00 00 00 48 88 40"))?;
+    e(set_layout_theme(&mut f, id, 2, WHO, lay()))?;
+    is(&f, &format!("04/05/{id:02X}/0B"), Some("01 02"))?;
+    let l = &e(read_layouts(&f))?[&id];
+    check(l.width() == Some(777.0) && l.theme == Some(2), || {
+        format!("{l:?}")
+    })?;
+    let tranquil: Vec<u8> = "com.filemaker.theme.tranquil"
+        .bytes()
+        .map(|b| b ^ 0x5A)
+        .collect();
+    let apex: Vec<u8> = "com.filemaker.theme.apex_blue"
+        .bytes()
+        .map(|b| b ^ 0x5A)
+        .collect();
+    let items = vec![
+        (ItemKey::value(p("06/05/01/10")), apex),
+        (ItemKey::value(p("06/05/02/10")), tranquil),
+    ];
+    let t = e(read_themes(&e(build_items(
+        Header::new(0x1000),
+        &items,
+        lay(),
+    ))?))?;
+    check(
+        t.get(&2).map(String::as_str) == Some("com.filemaker.theme.tranquil"),
+        || format!("{t:?}"),
+    )
+}
+
+vectors!(LAY01:
+    y04 = "Y04",
+    tagged = "tagged blocks",
+    y01 = "Y01",
+    y02 = "Y02",
+    y03_defaults = "Y03 defaults",
+    y03_l5 = "Y03 L5",
+    folder_placement = "folder placement",
+    themes = "themes",
+    errors = "errors",
+);
+
+/// `lay3`'s layout `P` (a form on `fnd`).
+fn lay3() -> Result<(Vec<u8>, u32), String> {
+    let mut f = lay_file()?;
+    let id = e(create_layout(
+        &mut f,
+        "P",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay(),
+    ))?;
+    Ok((f, id))
+}
+
+/// O06: control styles 0–6 (7 is not kept) with value list 2.
+fn o06() -> R {
+    let (mut f, id) = lay3()?;
+    let t = FieldRef {
+        occurrence: D1,
+        field: 6,
+    };
+    let styles = [
+        DISPLAY_EDIT,
+        DISPLAY_DROPDOWN,
+        DISPLAY_POPUP,
+        DISPLAY_CHECKBOX,
+        DISPLAY_RADIO,
+        5,
+        DISPLAY_CALENDAR,
+    ];
+    for (i, d) in (0u32..).zip(styles) {
+        let top = 120.0 + f64::from(i) * 30.0;
+        let r = field_record(b(top, 10.0, top + 22.0, 200.0), t, d, Some(2));
+        e(add_object(&mut f, id, r, Place::Auto, WHO, lay()))?;
+    }
+    let o = e(read_objects(&f, id))?;
+    let got: Vec<(Option<u64>, Option<u32>, Option<u64>)> = o
+        .objects
+        .iter()
+        .map(|x| {
+            let fo = x.field;
+            (
+                fo.and_then(|f| f.display),
+                fo.and_then(|f| f.value_list),
+                x.style,
+            )
+        })
+        .collect();
+    let want: Vec<_> = [0, 1, 2, 3, 4, 5, 6]
+        .into_iter()
+        .zip([61, 61, 63, 64, 65, 61, 61])
+        .map(|(d, s)| (Some(d), Some(2), Some(s)))
+        .collect();
+    check(got == want, || format!("{got:?}"))
+}
+
+/// O07: Perform Script `S1` with parameter `"abc"`, label `Lancer`.
+fn o07() -> R {
+    let (mut f, id) = lay3()?;
+    let abc = Calc {
+        source: hex("13 03 3B 38 39 00"),
+        exec: hex("13 03 3B 38 39 00"),
+    };
+    for _ in 0..11 {
+        e(add_object(
+            &mut f,
+            id,
+            shape_record(b(130.0, 1.0, 140.0, 9.0), OBJ_RECTANGLE),
+            Place::Auto,
+            WHO,
+            lay(),
+        ))?;
+    }
+    let btn = e(button_record(
+        b(200.0, 10.0, 230.0, 140.0),
+        &perform_script(1, Some(abc.clone())),
+        Some("Lancer"),
+    ))?;
+    let bid = e(add_object(&mut f, id, btn, Place::Auto, WHO, lay()))?;
+    check(bid == 12, || format!("id {bid}"))?;
+    let at = format!("04/05/{id:02X}/05/0C");
+    is(
+        &f,
+        &format!("{at}/01"),
+        Some(&x(&"Lancer".bytes().map(|c| c ^ 0x5A).collect::<Vec<_>>())),
+    )?;
+    is(
+        &f,
+        &format!("{at}/11/0000/05/05"),
+        Some("13 03 3B 38 39 00"),
+    )?;
+    is(&f, &format!("{at}/11/0000/05/04"), Some("01 00"))?;
+    let o = e(read_objects(&f, id))?;
+    let ob = o.get(12).ok_or("button")?;
+    let s = ob.step.clone().ok_or("step")?;
+    check(
+        s.code == 1 && s.flags == 0x4040 && s.reference == Some(ObjRef::Object(1)),
+        || format!("{s:?}"),
+    )?;
+    check(
+        ob.step_calc == Some(abc) && ob.text.as_deref() == Some("Lancer"),
+        || format!("{ob:?}"),
+    )?;
+    // The observed 16.3 {1, 4, 16 450, `02 01 01 6B` + zeros} reads as a
+    // step and builds back byte for byte.
+    let seen = format!(
+        "08 01 10 04 18 C2 80 01 22 0E 02 01 01 6B {}",
+        "00 ".repeat(10)
+    );
+    let blk = rt(&seen)?;
+    let mut rec = text_record(b(0.0, 0.0, 1.0, 1.0));
+    let mut b16 = Block::default();
+    b16.0.push((3, Value::Bytes(blk.encode())));
+    rec.0.push((16, Value::Bytes(b16.encode())));
+    let mut g = lay3()?.0;
+    let oid = e(add_object(&mut g, id, rec, Place::Auto, WHO, lay()))?;
+    let st = e(read_objects(&g, id))?
+        .get(oid)
+        .and_then(|o| o.step.clone())
+        .ok_or("seen step")?;
+    check(
+        st.code == 1 && st.param == 4 && st.flags == 16450 && st.leftovers[4] == 0x6B,
+        || format!("{st:?}"),
+    )?;
+    let back = e(button_record(b(0.0, 0.0, 1.0, 1.0), &st, None))?;
+    let back3 = back
+        .record
+        .block(16)
+        .and_then(|x| x.bytes(3).map(<[u8]>::to_vec));
+    check(back3 == Some(hex(&seen)), || format!("{back3:?}"))?;
+    // No label, no key 01.
+    let plain = e(button_record(
+        b(300.0, 0.0, 310.0, 9.0),
+        &go_to_record(GoTo::First),
+        None,
+    ))?;
+    let pid = e(add_object(&mut f, id, plain, Place::Auto, WHO, lay()))?;
+    is(&f, &format!("04/05/{id:02X}/05/{pid:02X}/01"), None)
+}
+
+/// O08 / O09: a portal on `C` sorted by `t` descending, filtered by
+/// `C::t <> "zz"`, row 2, 5 rows.
+fn o08() -> R {
+    let (mut f, id) = lay3()?;
+    for _ in 0..9 {
+        e(add_object(
+            &mut f,
+            id,
+            shape_record(b(130.0, 1.0, 140.0, 9.0), OBJ_LINE),
+            Place::Auto,
+            WHO,
+            lay(),
+        ))?;
+    }
+    let filter = Calc {
+        source: hex(
+            "16 04 04 03 D00002 02 01 06 00 01 0C 13 01 7A 00 45 0C 13 01 7A 00 13 02 20 20 00",
+        ),
+        exec: vec![],
+    };
+    let o = NewObject {
+        sort: Some(vec![SortEntry::new(D2, 6, true)]),
+        filter: Some(filter.clone()),
+        ..NewObject::from(portal_record(
+            b(300.0, 10.0, 420.0, 300.0),
+            D2,
+            2,
+            5.0,
+            0x98,
+        ))
+    };
+    let pid = e(add_object(&mut f, id, o, Place::Auto, WHO, lay()))?;
+    check(pid == 10, || format!("id {pid}"))?;
+    let at = format!("04/05/{id:02X}/05/0A");
+    is(
+        &f,
+        &format!("{at}/0A"),
+        Some("00000001 04 03 D00002 02 01 06 00 01 02 01 00 02 01 00 00 01 00 01 00000000"),
+    )?;
+    is(&f, &format!("{at}/25/05"), Some(&x(&filter.source)))?;
+    is(&f, &format!("04/05/{id:02X}/01/D00002/06/0A"), Some("09"))?;
+    is(&f, &format!("04/05/{id:02X}/01/D00002/00/0A"), Some("09"))?;
+    let ob = e(read_objects(&f, id))?.get(10).cloned().ok_or("portal")?;
+    let po = ob.portal.ok_or("15")?;
+    check(
+        po.flags == 152 && po.filter_on() && po.first_row == Some(2) && po.rows == Some(5.0),
+        || format!("{po:?}"),
+    )?;
+    check(
+        ob.sort == Some(vec![SortEntry::new(D2, 6, true)]) && ob.filter == Some(filter.clone()),
+        || format!("{ob:?}"),
+    )?;
+    // O09: 15.3 = 24 (filter off), `25` kept.
+    let off = NewObject {
+        filter: Some(filter),
+        ..NewObject::from(portal_record(
+            b(500.0, 10.0, 600.0, 300.0),
+            D2,
+            1,
+            4.0,
+            0x18,
+        ))
+    };
+    let qid = e(add_object(&mut f, id, off, Place::Auto, WHO, lay()))?;
+    let q = e(read_objects(&f, id))?
+        .get(qid)
+        .cloned()
+        .ok_or("portal 2")?;
+    check(
+        q.portal.is_some_and(|p| p.flags == 24 && !p.filter_on()) && q.filter.is_some(),
+        || format!("{q:?}"),
+    )
+}
+
+vectors!(LAY02:
+    o06 = "O06",
+    o07 = "O07",
+    o08 = "O08/O09",
+    o01 = "O01",
+    o02 = "O02",
+    o03 = "O03",
+    o04 = "O04",
+    o05 = "O05",
+    unknown_fields = "unknown fields",
+);
+
+#[test]
+fn lay01_summary() {
+    let mut t = common::Tally::default();
+    for (id, f) in LAY01 {
+        let r = f();
+        t.check(id, r.is_ok(), || r.err().unwrap_or_default());
+    }
+    t.skip("F1 (8 bytes), part types 3 and 6, theme resources 0E: 🔸");
+    t.report("LAY-01 storage");
+}
+
+#[test]
+fn lay02_summary() {
+    let mut t = common::Tally::default();
+    for (id, f) in LAY02 {
+        let r = f();
+        t.check(id, r.is_ok(), || r.err().unwrap_or_default());
+    }
+    t.skip("O01's 2 379 bytes / 9 pieces: FileMaker's piece size and unknown fields not specified (🔸)");
+    t.skip("spatial index 0A, subtree 0D, style subfields, control style 5, 16.2/16.3.2: 🔸");
+    t.report("LAY-02 storage");
+}
