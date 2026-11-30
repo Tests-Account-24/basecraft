@@ -74,7 +74,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | REC-06 Serial numbers and UUIDs | v1.0 (22 vectors: on creation or commit, duplicate, SerialIncrement rule, next value, Get(UUID) and Get(UUIDNumber) format) | accepted | `fmstore`, `cal01`: all vectors pass | not yet |
 | REC-02 Global fields | v1.0 (26 vectors: storage and repetitions, no record opening, persistence, calculations on globals forced unstored, globals in relationships, ignored in finds) | accepted | `fmstore`, `fmfind`: all 26 vectors pass | not yet |
 | REC-07 Locking and transactions | v1.0 (14 vectors: Open/Commit/Revert Transaction, revert on error, editor checks, locking between windows) | accepted | in progress (`fmstore`) | — |
-| SCR-01 Script storage | in progress | — | — | — |
+| SCR-01 Script storage | v1.0 part 1 (catalogue, folders and separators, flags, 28-byte step records, step calculations) | accepted | — | — |
+| SCR-02 Script execution | in progress | — | — | — |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
