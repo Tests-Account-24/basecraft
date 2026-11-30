@@ -120,9 +120,8 @@ fn rec03a_key_vectors() {
         one("é", Unicode) == hex("01 00E9") && one("e\u{301}", Unicode) == hex("01 0065 0301"),
         || format!("{:02X?}", one("e\u{301}", Unicode)),
     );
-    // K04: canonical equivalence in the primary-only languages, where the
-    // combining mark is ignorable (REC-03c §2.2). Par défaut keys the mark
-    // on its own (REC-03c §2.4, §2.8: U+0301 = `13`).
+    // K04: canonical equivalence (REC-03c v1.1 §2.4a): the key of the NFC
+    // text, *Par défaut* included (v1.0 keyed the mark on its own, `13`).
     let k04 = [French, English, German, Swedish]
         .iter()
         .all(|&l| one("é", l) == one("e\u{301}", l) && one("É", l) == one("E\u{301}", l));
@@ -130,7 +129,7 @@ fn rec03a_key_vectors() {
         "K04",
         one("é", French) == hex("01 126B")
             && one("e\u{301}", French) == hex("01 126B")
-            && one("e\u{301}", Default) == hex("01 126B 0000 13")
+            && one("e\u{301}", Default) == hex("01 126B 0000 0113")
             && k04,
         String::new,
     );
@@ -155,14 +154,15 @@ fn rec03a_key_vectors() {
         one("ß", French) == hex("01 1410 1410") && bad.is_empty(),
         || format!("{bad:?}"),
     );
-    // K06: ä in German / Swedish, precomposed and decomposed.
+    // K06: ä in German / Swedish, precomposed and decomposed: the same key
+    // since REC-03c v1.1 §2.4a (was the bare `a`).
     t.check(
         "K06",
         one("ä", German) == hex("01 120F 126B")
-            && one("a\u{308}", German) == hex("01 120F")
+            && one("a\u{308}", German) == hex("01 120F 126B")
             && one("Ä", German) == hex("01 120F 126B")
             && one("ä", Swedish) == hex("01 14AF")
-            && one("A\u{308}", Swedish) == hex("01 120F")
+            && one("A\u{308}", Swedish) == hex("01 14AF")
             && one("ä", French) == hex("01 120F"),
         || format!("{:02X?}", one("a\u{308}", German)),
     );
@@ -195,8 +195,9 @@ fn rec03a_key_vectors() {
         ("ű", "149C"),
         ("y", "149C"),
         ("z", "14AD"),
-        ("a\u{30A}", "120F"),
-        ("o\u{30B}", "138E"),
+        // REC-03c v1.1 §2.4a: = `å`, `ő` (were `a`, `o`).
+        ("a\u{30A}", "14AE"),
+        ("o\u{30B}", "14B0"),
     ];
     let bad: Vec<_> = sv
         .iter()
@@ -219,13 +220,15 @@ fn rec03a_key_vectors() {
         ("å", "120F 0000 0124"),
         ("ç", "123D 0000 0137"),
         ("Æ", "120F 126B 0000 013A 01"),
-        ("c\u{327}", "123D 0000 37"),
+        // REC-03c v1.1 §2.4–2.4a: = `ç` (was `123D 0000 37`).
+        ("c\u{327}", "123D 0000 0137"),
         ("Ő", "138E 0000 012E"),
         ("č", "123D 0000 0122"),
         ("ł", "1330 0000 015E"),
         ("’", "02EE 0000 02"),
         ("ǆ", "1250 14AD 0000 0101 22"),
-        ("éa", "126B 120F 0000 0113"),
+        // REC-03c v1.1 §2.4: the trailing `01` group is kept.
+        ("éa", "126B 120F 0000 0113 01"),
     ];
     let bad: Vec<_> = acc
         .iter()
@@ -358,14 +361,17 @@ fn rec03a_key_vectors() {
             && ok(index_key(&"y".repeat(110), French, Sub::Whole))[0].truncated,
         || format!("{vk:02X?}"),
     );
-    // ﬁ = f i (REC-03c §2.2); ignorables only: no key; unknown: above
+    // ﬁ = f i (REC-03c §2.2); ignorables only: no key; emoji are keyed
+    // (REC-03c v1.1 §2.4b, was unknown); unknown: other characters above
     // U+FFFF only (🔸 REC-03c §5).
     t.check(
         "ﬁ / unknown",
         one("\u{FB01}", French) == hex("01 12A3 12EC")
             && one("\u{FB01}", Unicode) == hex("01 FB01")
             && one("♥", French) == hex("01 089B")
-            && index_key("a😀", French, Sub::Whole) == Err(KeyError::UnknownWeight('😀'))
+            && one("a😀", French) == hex("01 120F FFE1 F600")
+            && index_key("a\u{20000}", French, Sub::Whole)
+                == Err(KeyError::UnknownWeight('\u{20000}'))
             && index_key("\u{301}", French, Sub::Whole) == Ok(vec![])
             && keys("a \u{301}", French, Sub::Words) == hexs(&["01 120F"])
             && one("♥", Unicode) == hex("01 2665")

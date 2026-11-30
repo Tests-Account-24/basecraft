@@ -1,4 +1,4 @@
-//! REC-03c v1.0 vectors: W01–W13, LX01–07, every row of
+//! REC-03c v1.0 vectors (two amended by v1.1, see `rec03c_v11.rs`): W01–W13, LX01–07, every row of
 //! `languages.tsv` and `contractions.tsv`, one §2.3 example per
 //! language, and the table properties.
 #![allow(clippy::panic, clippy::unwrap_used)]
@@ -153,7 +153,9 @@ fn w_vectors() {
     assert_eq!(key(Unicode, "\u{FFFF}"), k("01 FFFE"));
     assert_eq!(key(Unicode, "aÉ\u{301}"), k("01 0061 00C9 0301"));
     assert_eq!(key(Unicode, "😀"), k("01 D83D DE00"));
-    assert_eq!(index_key(French, "a😀"), Err(Uncovered('😀')));
+    // v1.1 §2.4b: emoji are keyed; other supplementary characters are not.
+    assert_eq!(key(French, "a😀"), k("01 120F FFE1 F600"));
+    assert_eq!(index_key(French, "\u{20000}"), Err(Uncovered('\u{20000}')));
     assert_eq!(weights(French, '\u{301}'), Ok(None));
 }
 
@@ -174,7 +176,8 @@ fn contractions_tsv() {
         }
     }
     use Language::*;
-    assert_eq!(key(Danish, "aA"), k("01 120F 120F"));
+    // v1.1 §2.6: `aA` contracts too.
+    assert_eq!(key(Danish, "aA"), k("01 14B0"));
     assert_eq!(key(Swedish, "aa"), k("01 120F 120F"));
     assert_eq!(key(Hungarian, "cs"), k("01 123D 1410"));
     assert_eq!(key(SpanishTraditional, "ll"), k("01 1330 1330"));

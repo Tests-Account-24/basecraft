@@ -578,9 +578,11 @@ impl<'c> Eval<'c> {
                     _ => Err(14),
                 }
             }
-            // CAL-17 v1.1 §2.10. 🔸 Only *Total de* was observed; a group is
-            // the found-set records whose break value has the current
-            // record's text.
+            // CAL-17 v1.2 §2.10. 🔸 Only *Total*, *Average* and *Count* were
+            // observed (the context computes them). Groups nest in sort-key
+            // order: the group of break field B is the found-set records
+            // whose values have the current record's text for every sort
+            // key up to and including B.
             "GetSummary" => {
                 let Expr::Field { table, name } = &args[0] else {
                     return Err(1216);
@@ -604,20 +606,23 @@ impl<'c> Eval<'c> {
                 if same(bname, name) {
                     return self.ctx.field(table, name);
                 }
-                if !self.ctx.sort_fields().iter().any(|f| same(f, bname)) {
+                let mut sort = self.ctx.sort_fields();
+                let Some(depth) = sort.iter().position(|f| same(f, bname)) else {
                     return Ok(Value::empty());
+                };
+                sort.truncate(depth + 1);
+                let mut cur = Vec::new();
+                for f in &sort {
+                    cur.push(self.ctx.field(btable, f)?.to_text(self.loc));
                 }
-                let cur = self.ctx.field(btable, bname)?.to_text(self.loc);
                 let mut group = Vec::new();
-                for n in 1..=self.ctx.record_count(None)? {
-                    if self
-                        .ctx
-                        .record_field(btable, bname, n, 1)?
-                        .to_text(self.loc)
-                        == cur
-                    {
-                        group.push(n);
+                'records: for n in 1..=self.ctx.record_count(None)? {
+                    for (f, c) in sort.iter().zip(&cur) {
+                        if self.ctx.record_field(btable, f, n, 1)?.to_text(self.loc) != *c {
+                            continue 'records;
+                        }
                     }
+                    group.push(n);
                 }
                 self.ctx.summary(table, name, &group)
             }

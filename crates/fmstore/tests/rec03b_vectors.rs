@@ -511,7 +511,9 @@ fn rec03b_vectors() {
 
 /// Characters the §4 table lacks (REC-03b: no weight is invented).
 fn unknown_chars() -> Vec<char> {
-    let out: Vec<char> = ['\u{2603}', '\u{0E01}', '\u{1F600}', '\u{0915}']
+    // REC-03c v1.1 keys every BMP character and emoji: only the other
+    // characters above U+FFFF (CJK extension B here) stay unknown.
+    let out: Vec<char> = ['\u{2603}', '\u{0E01}', '\u{1F600}', '\u{20000}']
         .into_iter()
         .filter(|&c| {
             matches!(

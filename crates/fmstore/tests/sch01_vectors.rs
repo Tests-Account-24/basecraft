@@ -130,10 +130,13 @@ fn sch01_vectors() {
     );
     t.check(
         "key unknown (🔸)",
-        // ʃ is in the REC-03c table now; unknown means above U+FFFF.
+        // ʃ is in the REC-03c table now; unknown means above U+FFFF,
+        // outside the emoji and mathematical letters of REC-03c v1.1
+        // §2.4b (`😀` was unknown, `13DA D83D DE00`, before v1.1).
         ck("rʃ") == (hex("13DA 1421 000000"), true)
             && ck("RƩ").0 == ck("rʃ").0
-            && ck("r😀") == (hex("13DA D83D DE00 000000"), false)
+            && ck("r😀") == (hex("13DA FFE1 F600 000000"), true)
+            && ck("r\u{20000}") == (hex("13DA D840 DC00 000000"), false)
             && ck("REL") == (hex("13DA 126B 1330 000000"), true),
         || format!("{:02X?}", ck("rʃ")),
     );

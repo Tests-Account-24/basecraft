@@ -318,3 +318,17 @@ GetSummary	GS07	s17g	cal03_test::id1 & "/" & cal03_test::kx & "/" & Get(SortStat
 GetSummary	GS07	s17gs	cal03_test::id1 & "/" & cal03_test::kx & "/" & Get(SortState)	1/100/1	0
 GetSummary	GS08	s17g	GetSummary(cal03_test::sT; cal03_test::id1)		0
 GetSummary	GS08	s17gs	GetSummary(cal03_test::sT; cal03_test::id1)		0
+GetSummary v1.2	GV01	s17g	GetSummary(sAvg; sAvg)	2	0
+GetSummary v1.2	GV02	s17g	GetSummary(sCount; sCount)	3	0
+GetSummary v1.2	GV03	s17g:kx	GetSummary(sT; a)		0
+GetSummary v1.2	GV04	s17g:kx	GetSummary(sT; kx)	1	0
+GetSummary v1.2	GV05	s17g:kx	GetSummary(sAvg; a)		0
+GetSummary v1.2	GV06	s17g:kx	GetSummary(sCount; a)		0
+GetSummary v1.2	GV07	s17g:a,kx	GetSummary(sT; a)	6	0
+GetSummary v1.2	GV08	s17g:a,kx	GetSummary(sT; kx)	1	0
+GetSummary v1.2	GV09	s17g:a,kx	GetSummary(sAvg; a)	2	0
+GetSummary v1.2	GV10	s17g:a,kx	GetSummary(sCount; a)	3	0
+GetSummary v1.2	GV11	s17g:kx,a	GetSummary(sT; a)	1	0
+GetSummary v1.2	GV12	s17g:kx,a	GetSummary(sT; kx)	1	0
+GetSummary v1.2	GV13	s17g:kx,a	GetSummary(sAvg; a)	1	0
+GetSummary v1.2	GV14	s17g:kx,a	GetSummary(sCount; a)	1	0
