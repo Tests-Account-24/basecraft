@@ -1,4 +1,5 @@
-"""Transcribes FND-01 §3 into fnd01.tsv (vectors) and fnd_data.tsv (§3.1).
+"""Transcribes FND-01 §3 into fnd01.tsv (vectors) and fnd_data.tsv (§3.1,
+plus the records 52-58 of `fnd2`, §3.2, with only `d` typed).
 
 Usage: python transcribe.py <path to FND-01.md>
 Run from anywhere; writes next to this script.
@@ -22,11 +23,22 @@ def code(cell):
     return (m.group(1) or "") + m.group(2) if m else ""
 
 
-data, vectors, section = [], [], ""
-in_data = False
+# The v1.1 vectors (§3.2) run on `fnd2`; their section is their letter.
+V11 = {
+    "V": "v1.1 `==` and phrases",
+    "Y": "v1.1 two-digit years",
+    "H": "v1.1 AM/PM",
+    "P": "v1.1 `!` in a restrict",
+    "W": "v1.1 date wildcards",
+}
+data, vectors, section, file = [], [], "", "fnd"
+in_data = in_fnd2_data = False
 for line in spec.splitlines():
     if line.startswith("### 3.1 Data"):
         in_data = True
+        continue
+    if line.startswith("### 3.2"):
+        in_data, in_fnd2_data, file = False, True, "fnd2"
         continue
     if line.startswith("#### "):
         in_data = False
@@ -37,6 +49,10 @@ for line in spec.splitlines():
     if not line.startswith("| ") or line.startswith("| id |") or line.startswith("| ID |"):
         continue
     c = cells(line)
+    if in_fnd2_data and re.fullmatch(r"\d+", c[0]):
+        # `| 52 | `01/01/1957` | 01/01/1957 |`: the typed text is stored.
+        data.append([c[0], "", "", code(c[1]), "", ""])
+        continue
     if in_data:
         # The backticks keep leading and trailing spaces (record 32).
         raw = line.strip().strip("|").split("|")
@@ -45,13 +61,14 @@ for line in spec.splitlines():
     elif re.fullmatch(r"[A-Z]\d\d", c[0]):
         req = code(c[1])
         found, msg = c[2], c[3]
-        alerts = "".join(a for a in "AVR" if f"alert {a}" in msg)
+        alerts = "".join(re.findall(r"alert ([A-Z])", msg))
         found = found.replace("unchanged:", "").strip()
         found = "" if found == "—" else found
-        vectors.append([c[0], section, req, found, alerts])
+        sec = V11[c[0][0]] if file == "fnd2" else section
+        vectors.append([c[0], file, sec, req, found, alerts])
 
-assert len(data) == 33, len(data)
-assert len(vectors) == 138, len(vectors)
+assert len(data) == 33 + 7, len(data)
+assert len(vectors) == 138 + 34, len(vectors)
 with open(here / "fnd_data.tsv", "w", encoding="utf-8", newline="\n") as f:
     f.write("id\tt\tn\td\th\tts\n")
     for row in data:
