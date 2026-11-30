@@ -1,9 +1,11 @@
-//! FND-01 §3: the 138 vectors of `fnd01.tsv` on the `fnd` file of §3.1
-//! (`fnd_data.tsv`). Both files come from `transcribe.py`.
+//! FND-01 §3: the 138 vectors of `fnd01.tsv` on the `fnd` file of §3.1,
+//! and the 34 v1.1 vectors on `fnd2` (§3.2: `fnd` plus records 52-58),
+//! from `fnd_data.tsv`. Both files come from `transcribe.py`.
 
 use fmfind::{FieldType, FindError, Language, MemTable, RecordId, Request, Scope, find};
 
-fn fnd() -> MemTable {
+/// `fnd` (records 1-33), or `fnd2` (all of `fnd_data.tsv`).
+fn table(fnd2: bool) -> MemTable {
     let mut t = MemTable::new(fmlocale::fr_fr());
     for (name, ty, lang) in [
         ("t", FieldType::Text, Language::French),
@@ -20,6 +22,9 @@ fn fnd() -> MemTable {
     for line in include_str!("fnd_data.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let id: RecordId = c[0].parse().unwrap_or(0);
+        if id > 33 && !fnd2 {
+            continue;
+        }
         t.add_record(
             id,
             &[
@@ -35,6 +40,10 @@ fn fnd() -> MemTable {
         );
     }
     t
+}
+
+fn fnd() -> MemTable {
+    table(false)
 }
 
 /// `a=x and b=y ‖ omit: c=z`, optionally after `Restrict: ` / `Extend: `.
@@ -57,15 +66,16 @@ fn requests(text: &str) -> Vec<Request> {
 
 #[test]
 fn fnd01_vectors() {
-    let table = fnd();
-    let all: Vec<RecordId> = (1..=33).collect();
+    let files = [table(false), table(true)];
     let today = cal15::cal::serial(2026, 11, 30);
-    let mut found = all.clone();
+    let mut found = Vec::new();
     let mut sections: Vec<(String, usize, usize)> = Vec::new();
     let mut failures = Vec::new();
     for line in include_str!("fnd01.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
-        let (id, section, req, want, alerts) = (c[0], c[1], c[2], c[3], c[4]);
+        let (id, file, section, req, want, alerts) = (c[0], c[1], c[2], c[3], c[4], c[5]);
+        let table = &files[usize::from(file == "fnd2")];
+        let all = fmfind::Table::records(table);
         let (scope_kind, req) = if let Some(r) = req.strip_prefix("Restrict: ") {
             (1, r)
         } else if let Some(r) = req.strip_prefix("Extend: ") {
@@ -81,7 +91,7 @@ fn fnd01_vectors() {
             2 => Scope::Extend(&prev),
             _ => Scope::New,
         };
-        let got = find(&table, &requests(req), scope, today);
+        let got = find(table, &requests(req), scope, today);
         let want_ids: Vec<RecordId> = want
             .split_whitespace()
             .filter_map(|s| s.parse().ok())
@@ -96,6 +106,8 @@ fn fnd01_vectors() {
                     FindError::NoRecords => 'A',
                     FindError::EmptyRequest => 'R',
                     FindError::InvalidDate { .. } => 'V',
+                    FindError::InvalidTime { .. } => 'T',
+                    FindError::NonConforming { .. } => 'N',
                     _ => '?',
                 };
                 // The found set stays as it was (Cancel).
@@ -120,7 +132,7 @@ fn fnd01_vectors() {
     }
     let total: usize = sections.iter().map(|s| s.1).sum();
     println!("total {}/{total}", total - failures.len());
-    assert_eq!(total, 138);
+    assert_eq!(total, 138 + 34);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -133,20 +145,5 @@ fn related_fields_are_fnd03() {
     assert_eq!(
         find(&fnd(), &[r], Scope::New, 1),
         Err(FindError::Unsupported("other::t".into()))
-    );
-}
-
-/// Not a spec vector: the vectors write `t==jean` for the criterion `=jean`
-/// (whole word); the criterion `==jean` is the whole field.
-#[test]
-fn double_equals_is_the_whole_field() {
-    let r = |c: &str| Request {
-        omit: false,
-        criteria: vec![("t".into(), c.into())],
-    };
-    assert_eq!(find(&fnd(), &[r("==jean")], Scope::New, 1), Ok(vec![31]));
-    assert_eq!(
-        find(&fnd(), &[r("==\"Jean Dupont\"")], Scope::New, 1),
-        Ok(vec![2])
     );
 }

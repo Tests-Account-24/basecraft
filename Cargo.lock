@@ -1786,6 +1786,7 @@ dependencies = [
  "cal02",
  "cal15",
  "fmcollate",
+ "fmfind",
 ]
 
 [[package]]

@@ -64,16 +64,12 @@ pub const CREATE_1: u32 = 0x20;
 /// Sort the records of occurrence 2 ([`RelDef::sort2`]).
 pub const SORT_2: u32 = 0x40;
 pub const SORT_1: u32 = 0x80;
-/// Bytes 9–18 of a sort entry as observed (🔸 repetition, value list,
-/// summary field…).
-pub const SORT_MID: [u8; 10] = [0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01];
-/// Sort direction `0000`.
-pub const ASCENDING: u16 = 0;
-/// Sort direction `0001`.
-pub const DESCENDING: u16 = 1;
-/// Sort direction `0002`, « Tri selon liste de valeurs » (🔸 deduced from
-/// the dialog order). Sorted ascending until value lists exist.
-pub const VALUE_LIST: u16 = 2;
+/// One line of the *Tri* dialog, as FND-04 §2.9 reads it (correcting the
+/// SCH-04 §2.3 reading): variable length; after the 🔸 `00 01`, the value
+/// list (`00` none, `02 01 nn`), then the direction byte, then the
+/// language. The codec is fmfind's. [`VALUE_LIST`] sorts ascending here:
+/// the value list's items are not read.
+pub use fmfind::sort::stored::{ASCENDING, DESCENDING, SortEntry, VALUE_LIST};
 
 const DEF: u8 = 0x02;
 const CRITERIA: u8 = 0x03;
@@ -171,60 +167,6 @@ impl Criterion {
             field1,
             field2,
         })
-    }
-}
-
-/// One line of the *Tri* dialog (24 bytes with 1-byte field keys).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SortEntry {
-    /// The sorted side.
-    pub occ: u32,
-    pub field: u32,
-    /// [`ASCENDING`], [`DESCENDING`], [`VALUE_LIST`] (🔸 sorted
-    /// ascending).
-    pub direction: u16,
-    /// 🔸 Kept as stored; [`SORT_MID`] when new.
-    pub mid: [u8; 10],
-    /// 🔸 The last 4 bytes, kept; zero when new.
-    pub tail: [u8; 4],
-}
-
-impl SortEntry {
-    pub fn new(occ: u32, field: u32, descending: bool) -> Self {
-        Self {
-            occ,
-            field,
-            direction: if descending { DESCENDING } else { ASCENDING },
-            mid: SORT_MID,
-            tail: [0; 4],
-        }
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) -> Option<()> {
-        out.extend(lp(self.occ)?);
-        out.extend(lp(self.field)?);
-        out.extend_from_slice(&self.mid);
-        out.extend_from_slice(&self.direction.to_be_bytes());
-        out.extend_from_slice(&self.tail);
-        Some(())
-    }
-
-    fn take(b: &[u8]) -> Option<(Self, &[u8])> {
-        let (occ, r) = take_lp(b)?;
-        let (field, r) = take_lp(r)?;
-        let (mid, r) = r.split_first_chunk::<10>()?;
-        let (dir, r) = r.split_first_chunk::<2>()?;
-        let (tail, r) = r.split_first_chunk::<4>()?;
-        Some((
-            Self {
-                occ,
-                field,
-                direction: u16::from_be_bytes(*dir),
-                mid: *mid,
-                tail: *tail,
-            },
-            r,
-        ))
     }
 }
 

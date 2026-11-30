@@ -1,10 +1,11 @@
-//! FND-01 v1.0: find requests over an abstract record source.
+//! FND-01 v1.1: find requests over an abstract record source, and FND-04
+//! record sorts ([`sort`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
 //!   file locale. [`MemTable`] is an in-memory table.
 //! - [`find`]: runs the requests (§2.6) on the whole table, or constrains
-//!   or extends a found set (§2.7). The three alerts are [`FindError`]s.
+//!   or extends a found set (§2.7). The alerts are [`FindError`]s.
 //! - Text criteria compare **word keys** (REC-03a §2.4, REC-03c through
 //!   `fmcollate`); number, date, time and timestamp criteria compare
 //!   values (CAL-02, CAL-15).
@@ -13,6 +14,8 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+pub mod sort;
 
 use cal02::Number;
 use cal15::{Ctx, cal, text as dt};
@@ -37,7 +40,8 @@ pub trait Table {
     fn records(&self) -> Vec<RecordId>;
     /// The type and index language of a field, `None` if there is none.
     fn field(&self, name: &str) -> Option<(FieldType, Language)>;
-    /// The stored text of a field ("" when empty).
+    /// The stored text of a field ("" when empty); repetition 1 of a
+    /// repeating field.
     fn value(&self, record: RecordId, field: &str) -> String;
     /// The file locale (LOC-01).
     fn locale(&self) -> &'static LocaleElements;
@@ -61,6 +65,13 @@ impl MemTable {
 
     pub fn add_field(&mut self, name: &str, ty: FieldType, lang: Language) {
         self.fields.insert(name.to_string(), (ty, lang));
+    }
+
+    /// Sets a field of a record (a record that does not exist is ignored).
+    pub fn set(&mut self, id: RecordId, field: &str, value: &str) {
+        if let Some((_, v)) = self.rows.iter_mut().find(|(r, _)| *r == id) {
+            v.insert(field.to_string(), value.to_string());
+        }
     }
 
     /// Appends a record; fields left out are empty.
@@ -123,6 +134,15 @@ pub enum FindError {
     InvalidDate {
         field: String,
     },
+    /// Alert T: a time criterion is not a valid time (`20:00 PM`).
+    InvalidTime {
+        field: String,
+    },
+    /// Alert N: a date criterion with a wildcard in part of a date part
+    /// (`*2020`, `1*`). The caller answers *Rétablir la rubrique*.
+    NonConforming {
+        field: String,
+    },
     UnknownField(String),
     /// A related field (FND-03).
     Unsupported(String),
@@ -142,6 +162,14 @@ impl fmt::Display for FindError {
                 f,
                 "{field}: la valeur de cette rubrique doit être une date valable \
                  comprise entre l'an 1 et l'an 4000"
+            ),
+            FindError::InvalidTime { field } => write!(
+                f,
+                "{field}: la valeur de cette rubrique doit être une heure valable                  (exprimée en heures, heures et minutes ou heures, minutes et                  secondes) au format \"23:09:03\"."
+            ),
+            FindError::NonConforming { field } => write!(
+                f,
+                "{field}: cette rubrique contient un critère de recherche non                  conforme. Acceptez-vous cette valeur non conforme ?"
             ),
             FindError::UnknownField(n) => write!(f, "no field {n}"),
             FindError::Unsupported(n) => write!(f, "{n}: finds on related fields (FND-03)"),
@@ -235,7 +263,7 @@ enum Mode {
     Prefix,
     /// `=`: whole words.
     Word,
-    /// `==`: the whole field, word by word.
+    /// `==`: the whole field, by its value key.
     Field,
 }
 
@@ -250,6 +278,8 @@ enum Term {
 struct TextCrit {
     mode: Mode,
     terms: Vec<Term>,
+    /// `==` without wildcards: the criterion text, quotes removed.
+    literal: Option<String>,
 }
 
 /// A comparable value: a number, a day serial or microseconds, a key.
@@ -310,6 +340,8 @@ enum Crit {
     Cond(Cond),
     /// A wildcard pattern on the whole stored text.
     Pattern(Vec<Elem>),
+    /// Date wildcards (§2.4): day, month, year, `None` for `*`.
+    DateParts([Option<i64>; 3]),
     All(Vec<Crit>),
 }
 
@@ -600,11 +632,27 @@ fn parse_text(r: &str, mode: Mode, lang: Language) -> TextCrit {
         }
     }
     flush(&mut run, &mut terms);
-    TextCrit { mode, terms }
+    let unquoted = r
+        .strip_prefix('"')
+        .and_then(|r| r.strip_suffix('"'))
+        .unwrap_or(r);
+    let literal = (mode == Mode::Field)
+        .then(|| literal(&elems(unquoted)))
+        .flatten();
+    TextCrit {
+        mode,
+        terms,
+        literal,
+    }
 }
 
-fn text_match(tc: &TextCrit, words: &[FWord], lang: Language) -> bool {
+fn text_match(tc: &TextCrit, raw: &str, lang: Language) -> bool {
+    let words = &field_words(raw, lang)[..];
     if tc.mode == Mode::Field {
+        // `==jean` finds `jean`, not `Jean Dupont` (V01): the value key.
+        if let Some(lit) = tc.literal.as_deref() {
+            return key(lang, raw) == key(lang, lit);
+        }
         let cw: Vec<&Vec<Elem>> = tc
             .terms
             .iter()
@@ -811,7 +859,11 @@ impl Env {
                 let (a, b) = self.date_period(s).map_err(invalid)?;
                 Some(int((a.into(), b.into())))
             }
-            FieldType::Time => self.time_period(s).map(int),
+            FieldType::Time => Some(int(self.time_period(s).ok_or_else(|| {
+                FindError::InvalidTime {
+                    field: field.to_string(),
+                }
+            })?)),
             FieldType::Timestamp => self.timestamp_period(s).map_err(invalid)?.map(int),
         })
     }
@@ -900,7 +952,11 @@ impl Env {
             return Ok(text(r));
         }
         let pattern = elems(r);
-        if pattern.iter().any(|e| !matches!(e, Elem::Ch(_))) {
+        let wildcard = pattern.iter().any(|e| !matches!(e, Elem::Ch(_)));
+        if wildcard && ty == FieldType::Date {
+            return self.date_parts(r, field);
+        }
+        if wildcard {
             return Ok(Crit::Pattern(pattern));
         }
         if ty == FieldType::Number {
@@ -921,6 +977,62 @@ impl Env {
             Some((lo, hi)) => Crit::Cond(Cond::In(Some(lo), Some(hi))),
             None => Crit::Nothing,
         })
+    }
+
+    /// A date criterion with wildcards: each part is `*` or a number
+    /// (`*/1/2020` = `*/01/2020`, `*/5/*`). A part that mixes them is
+    /// alert N. Two parts are month and year when the last is a 3-4 digit
+    /// year, else day and month of the current year (`05/*`, 🔸 §2.4).
+    fn date_parts(&self, s: &str, field: &str) -> Result<Crit, FindError> {
+        let bad = || FindError::NonConforming {
+            field: field.to_string(),
+        };
+        let sep = s
+            .chars()
+            .find(|c| !c.is_ascii_digit() && !matches!(c, '*' | '@' | '#'))
+            .ok_or_else(bad)?;
+        let parts = s
+            .split(sep)
+            .map(|p| match p {
+                "*" => Ok(None),
+                p if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                    Ok(Some((p.len(), p.parse::<i64>().map_err(|_| bad())?)))
+                }
+                _ => Err(bad()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let year = |p: Option<(usize, i64)>| match p {
+            Some((1 | 2, y)) => {
+                let lo = self.ctx.current_year as i64 - 69;
+                Some(lo + (y - lo).rem_euclid(100))
+            }
+            p => p.map(|p| p.1),
+        };
+        let current = Some(i64::from(self.ctx.current_year));
+        let val = |p: Option<(usize, i64)>| p.map(|p| p.1);
+        let day_month = |a, b| match self.e().date_order {
+            DateOrder::Mdy => [val(b), val(a)],
+            _ => [val(a), val(b)],
+        };
+        let [d, m, y] = match parts[..] {
+            [a, b, c] => match self.e().date_order {
+                DateOrder::Ymd => [val(c), val(b), year(a)],
+                _ => {
+                    let [d, m] = day_month(a, b);
+                    [d, m, year(c)]
+                }
+            },
+            [a, b] => match (self.e().date_order, b) {
+                (DateOrder::Ymd, _) => [val(b), val(a), current],
+                (_, Some((3 | 4, _))) => [None, val(a), val(b)],
+                _ => {
+                    let [d, m] = day_month(a, b);
+                    [d, m, current]
+                }
+            },
+            _ => return Err(bad()),
+        };
+        Ok(Crit::DateParts([d, m, y]))
     }
 
     /// `!`: the records whose value occurs more than once, by key (text)
@@ -960,7 +1072,14 @@ impl Env {
             Crit::NonEmpty => !raw.is_empty(),
             Crit::Invalid => !raw.is_empty() && self.scalar(ty, raw).is_none(),
             Crit::Ids(ids) => ids.contains(&id),
-            Crit::Text(tc) => text_match(tc, &field_words(raw, lang), lang),
+            Crit::Text(tc) => text_match(tc, raw, lang),
+            Crit::DateParts(parts) => dt::parse_date(raw, &self.ctx).is_some_and(|(d, _)| {
+                let (y, m, day) = cal::ymd(d);
+                parts
+                    .iter()
+                    .zip([day, m, y])
+                    .all(|(p, v)| p.is_none_or(|p| p == v))
+            }),
             Crit::AnyWord(cond) => field_words(raw, lang)
                 .into_iter()
                 .any(|w| cond.holds(&Scalar::Key(w.key))),
