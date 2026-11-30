@@ -15,6 +15,9 @@
 //!   (🔸 opaque) and the per-field lists `t/03/01/0E/FFF0/f`;
 //! - [`create_field`] / [`set_options`] write the words, the side keys
 //!   ([`SideKeys`]) and keep the lists in step ([`sync_lists`]);
+//! - REC-02 §2.4: a calculation referencing a global is unstored (W4
+//!   `0002`), [`calc_options`], applied by [`create_calc_field`] /
+//!   [`set_calc_options`];
 //! - the 5 default fields get their §2.5 options ([`default_options`]).
 //!   🔸 The primary key's auto-enter formula (`05`) is CAL-42: not
 //!   written (chosen), so the field has W5 `0008` and no formula yet.
@@ -758,6 +761,64 @@ pub fn set_options(
     touch(&mut m, &e, who)?;
     commit(file, &before, &m, layout)?;
     Ok(())
+}
+
+/// REC-02 §2.4: a calculation that references a global field of its own
+/// table (`refs`, field ids of `fc`'s table) is never stored: W4 `0002` is
+/// set whatever was asked, without an alert, so no record holds its
+/// value. Other kinds and other references leave `options` as they are.
+/// 🔸 Chosen: references through relationships are the caller's (FND-03
+/// §2.6 makes those unstored too).
+pub fn calc_options(fc: &FieldCatalog, kind: Kind, options: Options, refs: &[u32]) -> Options {
+    let global = |id: &u32| {
+        fc.fields
+            .get(id)
+            .and_then(|f| f.definition)
+            .is_some_and(|d| d.options().global())
+    };
+    match kind {
+        Kind::Calculation if refs.iter().any(global) => options.with_unstored(true),
+        _ => options,
+    }
+}
+
+/// [`create_field`] for a calculation whose formula references fields
+/// `refs` of the same table: [`calc_options`] applied first.
+pub fn create_calc_field(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    spec: &NewField,
+    refs: &[u32],
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(u32, tables::Name), FieldError> {
+    let fc = read_fields(file, table)?;
+    let spec = NewField {
+        options: calc_options(&fc, spec.kind, spec.options, refs),
+        ..spec.clone()
+    };
+    create_field(file, table, name, &spec, who, layout)
+}
+
+/// [`set_options`] for a field whose formula references fields `refs` of
+/// the same table: [`calc_options`] applied first.
+#[allow(clippy::too_many_arguments)]
+pub fn set_calc_options(
+    file: &mut Vec<u8>,
+    table: u32,
+    id: u32,
+    options: Options,
+    side: &SideKeys,
+    refs: &[u32],
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), FieldError> {
+    let fc = read_fields(file, table)?;
+    let (_, def) = field(&fc, id)?;
+    let kind = def.kind().ok_or(FieldError::NotFound(id))?;
+    let options = calc_options(&fc, kind, options, refs);
+    set_options(file, table, id, options, side, who, layout)
 }
 
 /// The definition item of field `id` and its value, if 26 bytes.
