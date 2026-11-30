@@ -127,7 +127,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | — |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | — |
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
-| SCH-07 Custom functions | ✅ v1.0 | 🚧 | — |
+| SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | — |
 | REC-06 Serials and UUIDs | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
