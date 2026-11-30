@@ -23,14 +23,15 @@
 //! - [`valuelists`]: SCH-06, the value list catalog `21` and
 //!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
-//! - [`scripts`]: SCR-01 part 1, the script catalog `11` and stored steps;
-//! - [`layouts`]: LAY-01 v1.1, the layout catalog `04`, parts and themes;
-//!   LAY-02 part 1, layout objects;
+//! - [`scripts`]: SCR-01 v1.1 (step numbers per SCR-11 §2.6), the script
+//!   catalog `11`, stored steps and the SCR-11 navigation steps;
+//! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
+//!   LAY-02 v1.2, layout objects;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
 //! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
 //! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-13 / SCR-14 /
-//!   SCR-15, a script interpreter.
+//!   SCR-15 / SCR-11, a script interpreter.
 
 pub mod customfunctions;
 pub mod fields;
