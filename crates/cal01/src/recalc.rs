@@ -149,6 +149,9 @@ pub struct Field {
     pub global: bool,
     /// `None` for a data field.
     pub calc: Option<Calc>,
+    /// The number type (CAL-16 §2.2: what related `Count` reads); false
+    /// unless set.
+    pub number: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -315,12 +318,14 @@ impl Db {
             reps: reps.max(1),
             global: false,
             calc,
+            number: false,
         };
         let tb = &mut self.tables[t];
         let f = match existing {
             Some(f) => {
                 tb.fields[f] = Field {
                     global: tb.fields[f].global,
+                    number: tb.fields[f].number,
                     ..field
                 };
                 f
@@ -871,6 +876,9 @@ impl Context for RecordCtx<'_> {
     }
     fn current_year(&self) -> i32 {
         self.db.current_year
+    }
+    fn is_number_field(&self, table: Option<&str>, name: &str) -> bool {
+        matches!(self.lookup(table, name), Ok(Some((x, _, f))) if self.db.tables[x].fields[f].number)
     }
     fn is_related(&self, table: &str) -> bool {
         !self.own(Some(table))

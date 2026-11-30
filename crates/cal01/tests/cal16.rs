@@ -7,7 +7,11 @@
 //! the calculation `cE` (3 repetitions); table `C` related by
 //! `fnd::id = C::g`. Parent 1 has 10 children, the second (child 11) with
 //! empty `n` and `t`; parent 3 has 4; parent 4 none. Stored values are the
-//! texts as typed.
+//! texts as typed. `n` (both tables) and `r` have the number type.
+//!
+//! v1.1: R03 and B19 take the second session's values (Count 3, Average
+//! 18 over the related `17, 18, 19, abc`); the first session's are kept
+//! as 🔸 notes.
 #![allow(clippy::panic, clippy::unwrap_used)]
 
 use cal01::recalc::{Db, Def, Relationship};
@@ -64,6 +68,10 @@ impl File {
         }
         for f in ["g", "n", "t"] {
             db.define(c, f, 1, Def::Data).unwrap();
+        }
+        for (tb, name) in [(t, "n"), (t, "r"), (c, "n")] {
+            let f = db.field(tb, name).unwrap();
+            db.tables[tb].fields[f].number = true;
         }
         db.relationships.push(Relationship {
             left: ("fnd".into(), "id".into()),
@@ -174,9 +182,10 @@ fn arguments() {
     for (id, src, want) in cases {
         s.check(id, want, &f.dv(1, src));
     }
+    // v1.1 (🔸 the first session gave 13,5/13,5).
     s.check(
         "B19",
-        "13,5/13,5",
+        "18/18",
         &f.dv(
             3,
             r#"Average ( C::n ) & "/" & Sum ( C::n ) / Count ( C::n )"#,
@@ -208,6 +217,28 @@ fn refused_constant() {
             r#"EvaluationError ( Evaluate ( "Count ( 5 )" ) ) & "|" & Evaluate ( "Count ( 5 )" )"#,
         ),
     );
+    // v1.1: any single argument that is not a field (F01–F11, F13–F15;
+    // the IDs follow the spec's list order).
+    for (id, src) in [
+        ("F01", "List ( 5 )"),
+        ("F02", "Min ( 5 )"),
+        ("F03", "Max ( 5 )"),
+        ("F04", "Variance ( 5 )"),
+        ("F05", "VarianceP ( 5 )"),
+        ("F06", "StDevP ( 5 )"),
+        ("F07", "Last ( 5 )"),
+        ("F08", "GetRepetition ( 5 ; 1 )"),
+        ("F09", "Extend ( 5 )"),
+        ("F10", "Sum ( 1 + 2 )"),
+        ("F11", "Count ( -5 )"),
+        ("F13", "Average ( 2 * 3 )"),
+        ("F14", r#"List ( "a" & "b" )"#),
+        ("F15", "Sum ( fnd::n + 1 )"),
+    ] {
+        let out = f.db.evaluate(f.t, 1, src);
+        let got = format!("{}|{}", out.error, out.text(loc()));
+        s.check(id, "1214|?", &got);
+    }
     for (id, src, want) in [
         ("E06", "Count ( 1 ; 2 )", "0|2"),
         ("E07", "Count ( fnd::n )", "0|1"),
@@ -249,9 +280,11 @@ fn related() {
          list=12,5/20/-0,5/3/4/5/6/7/8 last=8",
         &row(1),
     );
+    // v1.1 §2.2: Count 3 and Average 18 (🔸 the first session gave 4 and
+    // 13,5); `C::t` is a text field, all four counted.
     s.check(
         "R03",
-        "cnt=4 cntT=4 sum=54 avg=13,5 min=17 max=19 sd=1 sdp=,816496580927726 var=1 \
+        "cnt=3 cntT=4 sum=54 avg=18 min=17 max=19 sd=1 sdp=,816496580927726 var=1 \
          varp=,6666666666666667 list=17/18/19/abc last=abc",
         &row(3),
     );
@@ -312,6 +345,39 @@ fn repetitions() {
     s.check("X02", "n=1 cE=11,12,13 ext=1", &got);
     // Without Extend, repetitions 2… read `n` as empty (CAL-03 §2.7).
     s.check("X02/no Extend", "11,2,3", &f.reps(2, "cN"));
+    s.finish();
+}
+
+/// v1.1: one value (F20) and the same text in three forms (§2.2).
+#[test]
+fn one_value_and_text() {
+    let mut f = File::new();
+    let mut s = Tally::new("§2.1–§2.2 v1.1 one value, text in three forms (F20)");
+    let r = f.db.field(f.t, "r").unwrap();
+    for (i, v) in ["3", "", ""].iter().enumerate() {
+        f.db.set(f.t, 2, r, i + 1, txt(v));
+    }
+    let items = [
+        ("avg", "Average"),
+        ("sdp", "StDevP"),
+        ("sd", "StDev"),
+        ("var", "Variance"),
+        ("varp", "VarianceP"),
+    ];
+    s.check(
+        "F20",
+        "avg=3 sdp=0 sd=? var=? varp=?",
+        &f.row(3, &items, "fnd::r"),
+    );
+    f.db.set(f.t, 1, r, 2, txt("abc"));
+    let items = [("avg", "Average"), ("sum", "Sum"), ("cnt", "Count")];
+    for (id, rec, arg, want) in [
+        ("abc/arguments", 2, r#"1 ; "abc" ; 3"#, "avg=2 sum=4 cnt=3"),
+        ("abc/repetitions", 2, "fnd::r", "avg=2 sum=4 cnt=3"),
+        ("abc/related", 3, "C::n", "avg=18 sum=54 cnt=3"),
+    ] {
+        s.check(id, want, &f.row(rec, &items, arg));
+    }
     s.finish();
 }
 

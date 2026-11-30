@@ -115,6 +115,13 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("GetSummary", 2, 2),
     ("GetValue", 2, 2),
     ("If", 2, 3),
+    ("JSONDeleteElement", 2, 2),
+    ("JSONFormatElements", 1, 1),
+    ("JSONGetElement", 2, 2),
+    ("JSONGetElementType", 2, 2),
+    ("JSONListKeys", 2, 2),
+    ("JSONListValues", 2, 2),
+    ("JSONSetElement", 4, 4),
     ("Int", 1, 1),
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
@@ -181,15 +188,18 @@ pub(crate) const AGGREGATES: &[&str] = &[
     "VarianceP",
 ];
 
-/// An expression of literals only. 🔸 Only literal arguments were observed
-/// refused (CAL-16 §2.1); `-5` and `1+2` are taken as constants too.
-fn constant(e: &Expr) -> bool {
-    match e {
-        Expr::Lit(_) => true,
-        Expr::Unary(_, a) => constant(a),
-        Expr::Binary(_, a, b) => constant(a) && constant(b),
-        _ => false,
-    }
+/// The CAL-18 type constants, written without parentheses as `Pi`.
+fn json_constant(lw: &str) -> Option<i64> {
+    Some(match lw {
+        "jsonraw" => 0,
+        "jsonstring" => 1,
+        "jsonnumber" => 2,
+        "jsonobject" => 3,
+        "jsonarray" => 4,
+        "jsonboolean" => 5,
+        "jsonnull" => 6,
+        _ => return None,
+    })
 }
 
 const CAL15: &[&str] = &[
@@ -492,7 +502,7 @@ impl Parser<'_> {
     /// Resolves a name without consuming it (for the error it would give).
     fn check_name(&self, w: &str, i: usize) -> P<()> {
         let lw = w.to_lowercase();
-        if self.in_scope(&lw) || lw == "pi" {
+        if self.in_scope(&lw) || lw == "pi" || json_constant(&lw).is_some() {
             return Ok(());
         }
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
@@ -520,6 +530,9 @@ impl Parser<'_> {
         if lw == "pi" {
             // A constant without parentheses: `Pi()` is 1212.
             return Ok(Expr::Lit(Value::number(Number::pi(&Precision::default()))));
+        }
+        if let Some(n) = json_constant(&lw) {
+            return Ok(Expr::Lit(Value::number(Number::from_i64(n))));
         }
         if lw == "random" {
             // Also without parentheses (CAL-12 §2.7): `Random(1)` is 1212.
@@ -683,8 +696,14 @@ impl Parser<'_> {
                 None => Ok(()),
             },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
-            // CAL-16 §2.1: an aggregate of one constant (E01–E05).
-            _ if AGGREGATES.contains(&f) && args.len() == 1 && constant(&args[0]) => {
+            // CAL-16 v1.1 §2.1: an aggregate, `Last` or `Extend` whose
+            // only argument is not a field, and `GetRepetition` of anything
+            // but a field (E01–E05, F01–F15).
+            "GetRepetition" if !field(&args[0]) => self.err(1214, starts[0]),
+            _ if (AGGREGATES.contains(&f) || matches!(f, "Last" | "Extend"))
+                && args.len() == 1
+                && !field(&args[0]) =>
+            {
                 self.err(1214, starts[0])
             }
             "Lookup" | "LookupNext" => match &args[0] {
