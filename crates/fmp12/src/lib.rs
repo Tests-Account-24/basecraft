@@ -33,7 +33,6 @@ pub mod write;
 pub use chunk::{Chunk, path_int};
 
 pub const SECTOR: usize = 4096;
-const HEADER_LEN: usize = 20;
 const MAGIC: [u8; 15] = [0, 1, 0, 0, 0, 2, 0, 1, 0, 5, 0, 2, 0, 2, 0xC0];
 /// Most byte strings are obfuscated by XOR with this mask.
 pub const XOR: u8 = 0x5A;
@@ -64,6 +63,8 @@ pub enum Error {
     Login(security::LoginError),
     /// Accounts or privileges could not be written.
     Security(String),
+    /// A page `fmstore` could not read (STO-02 / STO-03).
+    Store(fmstore::stream::FileError),
 }
 
 impl std::fmt::Display for Error {
@@ -86,11 +87,18 @@ impl std::fmt::Display for Error {
             }
             Error::Login(e) => e.fmt(f),
             Error::Security(e) => f.write_str(e),
+            Error::Store(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<fmstore::stream::FileError> for Error {
+    fn from(e: fmstore::stream::FileError) -> Self {
+        Error::Store(e)
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -113,10 +121,6 @@ pub struct File {
     /// Decrypted from an encrypted (HBAMe) file: how to encrypt it again
     /// when it is saved ([`File::to_disk`]).
     encryption: Option<ear::Encryption>,
-}
-
-fn be32(b: &[u8]) -> u32 {
-    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
 impl File {
@@ -217,42 +221,51 @@ impl File {
         (self.bytes.len() / SECTOR) as u32 - 1
     }
 
-    /// Body sector `id` (1-based; sector 0 is the file header).
+    /// Body sector `id` (1-based; sector 0 is the file header), read
+    /// through `fmstore::pages` (STO-02). `prev` / `next` are the links at
+    /// header offsets 4 and 8 (`fmstore`'s next / previous). A sector
+    /// outside the file reads as an empty, deleted one.
     pub fn sector(&self, id: u32) -> Sector<'_> {
-        let s = &self.bytes[id as usize * SECTOR..][..SECTOR];
-        Sector {
+        let empty = Sector {
             id,
-            deleted: s[0] != 0,
-            level: u16::from_be_bytes([s[12], s[13]]),
-            prev: be32(&s[4..]),
-            next: be32(&s[8..]),
-            payload: &s[HEADER_LEN..],
-        }
+            deleted: true,
+            level: 0,
+            prev: 0,
+            next: 0,
+            payload: &[],
+        };
+        fmstore::pages::Page::at(&self.bytes, id).map_or(empty, |p| Sector {
+            id,
+            deleted: p.bytes()[0] != 0,
+            level: p.kind(),
+            prev: p.next(),
+            next: p.previous(),
+            payload: p.data_area(),
+        })
     }
 
-    /// Leaf sectors in logical order, following the linked list.
+    /// Leaf sectors in ascending key order (STO-03b §2.2): the lowest leaf,
+    /// found through the index, then the links (`fmstore::tree`). When the
+    /// index cannot be read, the leaf chain walked from its other end.
     pub fn leaves(&self) -> Vec<Sector<'_>> {
-        let n = self.sector_count();
-        let first = (2..=n)
-            .map(|i| self.sector(i))
-            .find(|s| s.level == 0 && s.prev == 0)
-            .map_or(2, |s| s.id);
-        let mut seen = vec![false; n as usize + 1];
-        let mut out = Vec::new();
-        let mut id = first;
-        while id != 0 && id <= n && !std::mem::replace(&mut seen[id as usize], true) {
-            let s = self.sector(id);
-            out.push(s);
-            id = s.next;
-        }
-        out
+        use fmstore::pages::{KIND_LEAF, ascending_from, chain};
+        let pages: Vec<_> = match fmstore::tree::lowest_leaf(&self.bytes) {
+            Ok(first) => ascending_from(&self.bytes, first, KIND_LEAF).collect(),
+            Err(_) => chain(&self.bytes, KIND_LEAF)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+        };
+        pages.iter().map(|p| self.sector(p.number())).collect()
     }
 
     /// Calls `f(path, chunk)` for every non-path chunk of every leaf.
     pub fn walk<'a>(&'a self, mut f: impl FnMut(&[&'a [u8]], &Chunk<'a>)) -> Result<(), Error> {
         let mut path: Vec<&[u8]> = Vec::new();
         for s in self.leaves() {
-            let chunks = chunk::parse(s.payload).map_err(|e| Error::Sector {
+            let data = fmstore::pages::Page::at(&self.bytes, s.id).map_or(&[][..], |p| p.data());
+            let chunks = chunk::parse(data).map_err(|e| Error::Sector {
                 id: s.id,
                 source: Box::new(e),
             })?;

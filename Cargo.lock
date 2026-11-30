@@ -1771,6 +1771,7 @@ dependencies = [
  "aes",
  "cbc",
  "fmcollate",
+ "fmstore",
  "getrandom 0.4.3",
  "hmac",
  "icu_normalizer",
