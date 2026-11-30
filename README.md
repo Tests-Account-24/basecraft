@@ -122,10 +122,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | — |
-| FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | — |
-| FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | — |
-| FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | — |
-| FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | — |
+| FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |
+| FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
+| FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
+| FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | — |
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
