@@ -38,7 +38,7 @@
 //!   or a delete gives no number back). A record being edited takes its
 //!   numbers through [`assign_serials`]: on-creation serials when it is
 //!   created or duplicated, on-commit serials when it is committed, `0C`
-//!   written at once. *Set Next Serial Value* (🔸 not observed) is
+//!   written at once. *Set Next Serial Value* (v1.1 §2.2b) is
 //!   [`set_next_serial_value`].
 //! - Indexes (REC-03b §2.2: FileMaker Pro trusts W4 and the stored index,
 //!   so an index is updated exactly or dropped, never left stale), by
@@ -344,8 +344,8 @@ pub fn next_serial_value(file: &[u8], table: u32, field: &str) -> Result<String,
         .unwrap_or_default())
 }
 
-/// *Set Next Serial Value* (🔸 REC-06 §5, not observed; expected to write
-/// `0C` as the options dialog does): sets field `field`'s next value.
+/// *Set Next Serial Value* (REC-06 v1.1 §2.2b, S01): sets field `field`'s
+/// next value, `0C`, the same value as « No de départ ».
 pub fn set_next_serial_value(
     file: &mut Vec<u8>,
     table: u32,
@@ -822,6 +822,32 @@ pub fn delete_record(
     Ok(())
 }
 
+/// Puts record `id` back exactly as `rec` (its `FC` included), whether it
+/// exists or was deleted: the bit, the node and the indexes follow; the
+/// counter is unchanged. What a reverted transaction (REC-07 §2.3) does
+/// for a changed or deleted record.
+pub fn restore_record(
+    file: &mut Vec<u8>,
+    table: u32,
+    id: u32,
+    rec: &Record,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    let t = table_key(file, table)?;
+    let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+    let before = items(file)?;
+    let mut m = before.clone();
+    let old = record_of(&before, &path);
+    set_bit(&mut m, &t, id, true)?;
+    marker(&mut m, &join(std::slice::from_ref(&t), &[&[RECORDS]]));
+    marker(&mut m, &path);
+    let info = FieldInfo::from_fields(&read_fc(&m, &t));
+    reindex(&mut m, &t, id, &old, rec, &info, false)?;
+    commit(file, &before, &m, layout)?;
+    write_record(file, &path, rec, layout)?;
+    Ok(())
+}
+
 /// Commits `rec` over record `id` through [`write_record`]: `FC` = stored
 /// count + 1 (absent counts as 0), even when the values are the same
 /// (v1.1: replacing a text with the same text and committing counts).
@@ -957,8 +983,13 @@ pub fn clear_global(
 ///   the value at once, and it is never pending, so a revert leaves it.
 /// - Typing into any other field keeps the value pending and opens the
 ///   record (state 2; a new record is 1 from its creation).
+/// - Relationships see a typed global only once the field is exited
+///   (v1.1 §2.2, H04–H07): until [`Browse::field_exit`] (or a commit,
+///   a revert, or typing into another field), [`Browse::relation_view`]
+///   puts the value from before the typing back.
 /// - The file is the store: a global value is on disk as soon as it is
-///   typed, so closing and reopening a local file keeps it (§2.3).
+///   typed, so closing and reopening a local file keeps it (§2.3), and a
+///   global set by a script is in `t/08` too (v1.1).
 ///   🔸 Hosted files (one value per session) are not modelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Browse {
@@ -968,6 +999,9 @@ pub struct Browse {
     state: u8,
     /// Typed, uncommitted values: field → repetition → text.
     pending: BTreeMap<u16, BTreeMap<u16, String>>,
+    /// The global field the cursor is in, and its repetition 1 from before
+    /// the typing: what relationships still use.
+    in_global: Option<(u16, String)>,
 }
 
 impl Browse {
@@ -978,6 +1012,7 @@ impl Browse {
             id,
             state: 0,
             pending: BTreeMap::new(),
+            in_global: None,
         }
     }
 
@@ -1013,8 +1048,13 @@ impl Browse {
         layout: Layout,
     ) -> Result<(), RecordError> {
         if info.globals.contains(&field) {
+            if self.in_global.as_ref().is_none_or(|g| g.0 != field) {
+                let old = read_global(file, self.table, field)?.unwrap_or_default();
+                self.in_global = Some((field, old));
+            }
             return write_global_rep(file, self.table, field, rep, text, layout);
         }
+        self.in_global = None;
         self.pending
             .entry(field)
             .or_default()
@@ -1039,9 +1079,26 @@ impl Browse {
         Ok(rec)
     }
 
-    /// Drops the pending values (never a global's) and closes the record.
+    /// Leaving the field (a click outside it): relationships now use a
+    /// global typed into it (H07). The record stays open.
+    pub fn field_exit(&mut self) {
+        self.in_global = None;
+    }
+
+    /// `data` (the table's [`crate::relations::TableData`]) as
+    /// relationships see it from this window: a global still being typed
+    /// into keeps its old value.
+    pub fn relation_view(&self, data: &mut crate::relations::TableData) {
+        if let Some((f, old)) = &self.in_global {
+            data.globals.insert(*f, old.clone());
+        }
+    }
+
+    /// Drops the pending values (never a global's), leaves the field and
+    /// closes the record.
     /// 🔸 Reverting a new record deletes it in FileMaker: not modelled.
     pub fn revert(&mut self) {
+        self.field_exit();
         self.pending.clear();
         self.state = 0;
     }

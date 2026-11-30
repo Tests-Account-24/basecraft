@@ -22,7 +22,9 @@
 //!   `FB` / `0E` structures, and related-record resolution;
 //! - [`valuelists`]: SCH-06, the value list catalog `21` and
 //!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
-//! - [`customfunctions`]: SCH-07, the custom function catalog `10`.
+//! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
+//! - [`transactions`]: REC-07, transactions and record locks between
+//!   windows.
 
 pub mod customfunctions;
 pub mod fields;
@@ -37,6 +39,7 @@ pub mod relations;
 pub mod stream;
 pub mod tables;
 pub mod text;
+pub mod transactions;
 pub mod tree;
 pub mod update;
 pub mod valuelists;

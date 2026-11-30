@@ -1,10 +1,12 @@
-//! REC-02 v1.0 vectors (§3: G01–G23, P01–P04, the three `t/08` dumps and
-//! the field definitions), replayed on a synthetic copy of the `glb` file:
+//! REC-02 v1.1 vectors (§3: G01–G23, P01–P04, H03–H11, the three `t/08`
+//! dumps and the field definitions), replayed on a synthetic copy of the `glb` file:
 //! table `fnd` with records 1–50 (ids 51–68 deleted, so the next is 69),
 //! fields `id` (6), `t` (7), the globals `gT` 13, `gN` 14, `gR` 15 (3
 //! repetitions), `gD` 16, and the calculations `kG` 17 / `kL` 18.
 //! `kG` and `kL` are evaluated here from their formulas; `kL`'s related
-//! records come from [`fmstore::relations::related`]. A `…` in an expected
+//! records come from [`fmstore::relations::related`], over the table data
+//! as the window sees it ([`Browse::relation_view`]). Record 5's `t` is
+//! `marié` (H07). A `…` in an expected
 //! line stands for any text, as in the spec. Run with `--nocapture` for the
 //! summaries.
 #![allow(clippy::panic)]
@@ -42,10 +44,13 @@ const GR: u16 = 15;
 const GD: u16 = 16;
 const KG: u16 = 17;
 const KL: u16 = 18;
-/// Occurrences `fnd`, `H` (`fnd::gN = H::id`), `K` (`fnd::id = K::gN`).
+/// Occurrences `fnd`, `H` (`fnd::gN = H::id`), `K` (`fnd::id = K::gN`),
+/// and v1.1's `P` (`fnd::id ≠ P::gN`), `Q` (`fnd::id < Q::gN`).
 const FND: u32 = 1;
 const H: u32 = 2;
 const K: u32 = 3;
+const P: u32 = 4;
+const Q: u32 = 5;
 const L: Locale = Locale::FR_FR;
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
@@ -168,10 +173,10 @@ fn glb() -> Vec<u8> {
     add("kL", calc(lo), Some(&[]));
     let info = ok(FieldInfo::from_catalog(&f, T));
     for i in 1..=68u32 {
-        let t = if i == 3 {
-            "jean-pierre Martin".to_string()
-        } else {
-            format!("nom {i}")
+        let t = match i {
+            3 => "jean-pierre Martin".to_string(),
+            5 => "marié".to_string(),
+            _ => format!("nom {i}"),
         };
 
         ok(create_record(
@@ -192,7 +197,6 @@ fn glb() -> Vec<u8> {
 fn line(f: &[u8], b: &Browse) -> String {
     let found = ok(record_ids(f, T));
     let n = found.iter().position(|&i| i == b.id).map_or(0, |p| p + 1);
-    let r = ok(b.record(f));
     let g = |fl: u16, rep: u16| ok(read_global_rep(f, T, fl, rep)).unwrap_or_default();
     let gt = g(GT, 1);
     // kG = gT & "!", not evaluated when gT is empty (P02).
@@ -201,33 +205,7 @@ fn line(f: &[u8], b: &Browse) -> String {
     } else {
         format!("{gt}!")
     };
-    // kL = List ( H::t ) & "|" & Count ( K::id ).
-    let data: TableData = ok(table_data(f, T));
-    let mut src = r.clone();
-    src.other.clear();
-    let map = BTreeMap::from([(FND, &data), (H, &data), (K, &data)]);
-    let crit = |a: u16, b: u16| {
-        vec![Criterion {
-            op: Op::Eq,
-            field1: u32::from(a),
-            field2: u32::from(b),
-        }]
-    };
-    let field_of = |id: u32, fl: u16| {
-        data.records
-            .iter()
-            .find(|x| x.0 == id)
-            .and_then(|x| x.1.fields.get(&fl)?.get(&1).cloned())
-            .unwrap_or_default()
-    };
-    let hs = related(&RelDef::new(FND, H, crit(GN, ID)), FND, &src, &map, &L).unwrap_or_default();
-    let list: Vec<String> = hs
-        .iter()
-        .map(|&i| field_of(i, TXT))
-        .filter(|s| !s.is_empty())
-        .collect();
-    let ks = related(&RelDef::new(FND, K, crit(ID, GN)), FND, &src, &map, &L).unwrap_or_default();
-    let count = ks.iter().filter(|&&i| !field_of(i, ID).is_empty()).count();
+    let (list, count, ..) = rels(f, b);
     format!(
         "{}|{}/{}|id={}|gT={}|gN={}|gR={},{},{}|gD={}|kG={}|kL={}|{}",
         b.open_state(),
@@ -241,8 +219,60 @@ fn line(f: &[u8], b: &Browse) -> String {
         g(GR, 3),
         g(GD, 1),
         kg,
-        list.join("\n"),
+        list,
         count
+    )
+}
+
+/// From the record `b` shows: `List ( H::t )`, `Count ( K::id )`,
+/// `Count ( P::id )`, `Count ( Q::id )`, `Count ( H::id )`, with the
+/// globals as the window's relationships see them.
+fn rels(f: &[u8], b: &Browse) -> (String, usize, usize, usize, usize) {
+    let mut data: TableData = ok(table_data(f, T));
+    b.relation_view(&mut data);
+    let mut src = ok(b.record(f));
+    src.other.clear();
+    let map = BTreeMap::from([(FND, &data), (H, &data), (K, &data), (P, &data), (Q, &data)]);
+    let crit = |op: Op, a: u16, b: u16| {
+        vec![Criterion {
+            op,
+            field1: u32::from(a),
+            field2: u32::from(b),
+        }]
+    };
+    let field_of = |id: u32, fl: u16| {
+        data.records
+            .iter()
+            .find(|x| x.0 == id)
+            .and_then(|x| x.1.fields.get(&fl)?.get(&1).cloned())
+            .unwrap_or_default()
+    };
+    let to =
+        |occ: u32, c| related(&RelDef::new(FND, occ, c), FND, &src, &map, &L).unwrap_or_default();
+    let count = |ids: Vec<u32>| ids.iter().filter(|&&i| !field_of(i, ID).is_empty()).count();
+    let hs = to(H, crit(Op::Eq, GN, ID));
+    let list: Vec<String> = hs
+        .iter()
+        .map(|&i| field_of(i, TXT))
+        .filter(|s| !s.is_empty())
+        .collect();
+    (
+        list.join("\n"),
+        count(to(K, crit(Op::Eq, ID, GN))),
+        count(to(P, crit(Op::Ne, ID, GN))),
+        count(to(Q, crit(Op::Lt, ID, GN))),
+        count(hs),
+    )
+}
+
+/// The v1.1 probe: `id=… gN=… kL=… kM=… H=… open=…`.
+fn h_line(f: &[u8], b: &Browse) -> String {
+    let (list, k, p, q, h) = rels(f, b);
+    let gn = ok(read_global_rep(f, T, GN, 1)).unwrap_or_default();
+    format!(
+        "id={} gN={gn} kL={list}|{k} kM={p}|{q} H={h} open={}",
+        b.id,
+        b.open_state()
     )
 }
 
@@ -331,10 +361,9 @@ fn rec02_vectors() {
         "0|7/50|id=7|gT=alpha|gN=|…|kG=alpha!|kL=|50",
     );
     ok(b.type_value(&mut f, &info, GN, 1, "3", lay));
-    // G06 as the spec reads it in FileMaker: kL was still empty before the
-    // commit. Here the relationship sees the global at once (§2.2), so only
-    // the open state and the value are checked.
-    step(&mut se, "G06", &f, &b, "0|7/50|id=7|gT=alpha|gN=3|…");
+    // G06: the relationship still uses the old (empty) gN until the field
+    // is exited (v1.1 §2.2).
+    step(&mut se, "G06", &f, &b, "0|7/50|id=7|gT=alpha|gN=3|…|kL=|50");
     ok(b.commit(&mut f, lay));
     step(&mut sr, "G07", &f, &b, "…|gN=3|…|kL=jean-pierre Martin|50");
     ok(b.type_value(&mut f, &info, GD, 1, "05/03/2026", lay));
@@ -474,6 +503,33 @@ fn rec02_vectors() {
         "empty source global / target global",
         left == Some(vec![]) && right == Some(vec![1, 2, 3]),
         || format!("{left:?} {right:?}"),
+    );
+
+    // v1.1 (third session): record 7, gN = 3, P and Q added.
+    b = Browse::go(T, 7);
+    let hstep = |t: &mut Tally, id: &str, f: &[u8], b: &Browse, want: &str| {
+        let got = h_line(f, b);
+        t.check(id, got == want, || format!("got {got}"));
+    };
+    let jp = "id=7 gN=3 kL=jean-pierre Martin|52 kM=52|52 H=1 open=0";
+    hstep(&mut sr, "H03", &f, &b, jp);
+    ok(b.type_value(&mut f, &info, GN, 1, "5", lay));
+    let h05 = "id=7 gN=5 kL=jean-pierre Martin|52 kM=52|52 H=1 open=0";
+    hstep(&mut sr, "H04", &f, &b, h05);
+    hstep(&mut sr, "H05", &f, &b, h05);
+    hstep(&mut sr, "H06", &f, &b, h05);
+    b.field_exit();
+    let h08 = "id=7 gN=5 kL=marié|52 kM=52|52 H=1 open=0";
+    hstep(&mut sr, "H07", &f, &b, h08);
+    hstep(&mut sr, "H08", &f, &b, h08);
+    ok(b.type_value(&mut f, &info, GN, 1, "", lay));
+    b.field_exit();
+    hstep(
+        &mut sr,
+        "H11",
+        &f,
+        &b,
+        "id=7 gN= kL=|52 kM=52|52 H=0 open=0",
     );
 
     for (name, t) in [
