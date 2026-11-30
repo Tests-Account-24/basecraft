@@ -778,14 +778,20 @@ fn get_field_name(_: &mut Evaluator, a: &[Expr]) -> R {
 fn get_repetition(ev: &mut Evaluator, a: &[Expr]) -> R {
     let n = to_index(&ev.eval(&a[1])?)?.max(0) as usize;
     match &a[0] {
+        // CAL-16 §2.5: repetition 0 is `?` (code unobserved).
+        Expr::Field { .. } if n == 0 => Err(EvalError::new(
+            code::NUMBER_DOMAIN,
+            "repetition 0 does not exist",
+        )),
         Expr::Field { table, name, .. } => ev.ctx.field(table.as_deref(), name, n),
         Expr::Var { name, .. } => Ok(ev.ctx.variable(name, n)),
-        e if n == 1 => ev.eval(e),
-        _ => Ok(Value::empty()),
+        // CAL-16 §2.1 v1.1: `GetRepetition ( 5 ; 1 )` is 1214.
+        _ => field_alone(&a[..1]).map(|_| Value::empty()),
     }
 }
 
 fn extend(ev: &mut Evaluator, a: &[Expr]) -> R {
+    field_alone(a)?;
     match &a[0] {
         Expr::Field {
             table,
@@ -797,6 +803,7 @@ fn extend(ev: &mut Evaluator, a: &[Expr]) -> R {
 }
 
 fn last(ev: &mut Evaluator, a: &[Expr]) -> R {
+    field_alone(a)?;
     let vals = expand(ev, &a[0])?;
     Ok(vals
         .into_iter()
@@ -846,14 +853,34 @@ fn values(ev: &mut Evaluator, a: &[Expr]) -> Result<Vec<Value>, EvalError> {
 
 /// [`values`] with `None` for each argument that failed.
 fn values_or_errors(ev: &mut Evaluator, a: &[Expr]) -> Result<Vec<Option<Value>>, EvalError> {
+    Ok(tagged_values(ev, a)?.into_iter().map(|(v, _)| v).collect())
+}
+
+/// [`values_or_errors`], each value with whether a field reference gave it.
+fn tagged_values(ev: &mut Evaluator, a: &[Expr]) -> Result<Vec<(Option<Value>, bool)>, EvalError> {
     field_alone(a)?;
     let mut out = Vec::new();
     for e in a {
+        let whole;
+        let e = match e {
+            // CAL-16 §2.1 v1.3: a lone `field[n]` is the whole field.
+            Expr::Field { table, name, .. } if a.len() == 1 => {
+                whole = Expr::Field {
+                    table: table.clone(),
+                    name: name.clone(),
+                    rep: None,
+                };
+                &whole
+            }
+            e => e,
+        };
+        let field = matches!(e, Expr::Field { table, name, rep: None }
+            if table.is_some() || ev.local(name).is_none());
         match expand(ev, e) {
-            Ok(v) => out.extend(v.into_iter().map(Some)),
+            Ok(v) => out.extend(v.into_iter().map(|v| (Some(v), field))),
             Err(e) => {
                 absorb(ev, e)?;
-                out.push(None);
+                out.push((None, false));
             }
         }
     }
@@ -889,11 +916,21 @@ fn count(ev: &mut Evaluator, a: &[Expr]) -> R {
 
 /// Min / Max: text values compare as text (collation order) when every
 /// value is text, otherwise as numbers (text without a number counts as
-/// 0); on a tie the later value wins.
+/// 0); on a tie the later value wins. Beside numbers, a field's text
+/// without a number is ignored (CAL-16 §2.2: repetitions `1, x, 3` and
+/// related `17, 18, 19, abc` give min 1 and 17); an argument's is not
+/// (oracle: `Min ( "a" ; 1 )` = a).
 fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
-    let vals: Vec<Value> = values(ev, a)?
+    let tagged: Vec<(Value, bool)> = tagged_values(ev, a)?
         .into_iter()
-        .filter(|v| !v.is_empty())
+        .filter_map(|(v, field)| Some((v?, field)))
+        .filter(|(v, _)| !v.is_empty())
+        .collect();
+    let any_number = tagged.iter().any(|(v, _)| v.to_num().is_some());
+    let vals: Vec<Value> = tagged
+        .into_iter()
+        .filter(|(v, field)| !(any_number && *field && v.to_num().is_none()))
+        .map(|(v, _)| v)
         .collect();
     let all_text = vals
         .iter()
@@ -925,11 +962,16 @@ fn max(ev: &mut Evaluator, a: &[Expr]) -> R {
 }
 
 /// Sum of squared deviations / (n - sample).
-fn var(ev: &mut Evaluator, a: &[Expr], sample: bool) -> Result<Option<Num>, EvalError> {
+fn var(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> Result<Option<Num>, EvalError> {
     let n = numbers(ev, a)?;
     let count = n.len() as i64 - sample as i64;
     if n.is_empty() {
         return Ok(None);
+    }
+    // One value (CAL-16 §2.1 v1.1): StDevP 0, StDev, Variance and VarianceP
+    // `?` (code unobserved, taken as 1/0's).
+    if n.len() == 1 && (sample || !root) {
+        return Err(EvalError::new(code::DIVIDE_BY_ZERO, "one value only"));
     }
     if count <= 0 {
         return Ok(Some(num::int(0)));
@@ -945,7 +987,7 @@ fn var(ev: &mut Evaluator, a: &[Expr], sample: bool) -> Result<Option<Num>, Eval
 
 fn variance_like(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> R {
     let p = ev.prec;
-    match var(ev, a, sample)? {
+    match var(ev, a, sample, root)? {
         None => Ok(Value::empty()),
         Some(v) if root => v.sqrt(&p).map(Value::Number).map_err(num::err),
         Some(v) => Ok(Value::Number(v)),
