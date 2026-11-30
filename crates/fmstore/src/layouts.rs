@@ -1,4 +1,4 @@
-//! LAY-01 v1.1 (layouts, parts, themes) and LAY-02 v1.0 part 1 (layout
+//! LAY-01 v1.3 (layouts, parts, themes) and LAY-02 v1.2 (layout
 //! objects): the catalog `04` and the theme catalog `06`.
 //!
 //! - [`Block`]: the tagged-field blocks (tag byte = number × 8 + kind;
@@ -17,9 +17,9 @@
 //! - [`read_themes`]: `06/05/<id>` names (read only).
 //!
 //! Choices, each 🔸 or silent in the spec:
-//! - the tag is one byte (spec: « a tag byte »), so field numbers stop at
-//!   31; a varint that is not in its shortest form is refused (it would
-//!   not re-encode identically);
+//! - v1.3: the tag is a varint (field 16 of kind 2 = `82 01`); field
+//!   numbers above 255 are refused (none seen); a varint that is not in
+//!   its shortest form is refused (it would not re-encode identically);
 //! - kinds: a layout entry has a parts node `03`, a separator is `-`
 //!   without one;
 //! - layout names are not checked for uniqueness (a taken name index key
@@ -29,15 +29,14 @@
 //!   header `07/<id>/30` = `00000000`, entry `0B` = `01 01`; `F1` not
 //!   written;
 //! - default parts: form body height 658 (L5's body, the « 110–658 » of
-//!   §2.3 read as a height); table: navigation 110, header 22, body 48,
-//!   footer 22, bottom navigation 22 (heights not observed); a new part
+//!   §2.3 read as a height); table (v1.3, `L4`): navigation 110, header
+//!   110, body 504, footer 22, bottom navigation 22; a new part
 //!   block holds fields 1–5 only;
 //! - the sub-summary sort field (part field 6) is `08 <n>` then
 //!   `00 <occurrence> <field>` (SCR-15's criterion form), as in the
 //!   sample;
 //! - the object block is stored whole up to 1 000 bytes, else as STO-04
-//!   slices (`07/00` = 4-byte length, 1 000-byte pieces); the spec's
-//!   2 379-byte sample had 9 pieces, so FileMaker's piece size differs;
+//!   slices (`07/00` = 4-byte length, 1 000-byte pieces, v1.2);
 //! - a new object: its id is one above `05/00` and every record; its
 //!   stacking entry goes after the last field-1 entry and its record at
 //!   the end; it joins the part given, or ([`Place::Auto`]) the part
@@ -66,7 +65,7 @@ use crate::scripts::{
     self, Calc, F0_END, F0_FOLDER, F0_HIDDEN, FieldRef, ScriptError, SortEntry, Step, add_to,
     flags, place_in, sort_of,
 };
-use crate::stream::{FullKey, Key, SLICE_LEN};
+use crate::stream::{FullKey, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, TableError, commit, get, get_text, id_value, items,
     join, key_number, marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta,
@@ -171,8 +170,8 @@ impl Block {
     /// The fields of `b`; `None` if `b` is not exactly a block.
     pub fn decode(mut b: &[u8]) -> Option<Self> {
         let mut out = vec![];
-        while let Some((&tag, rest)) = b.split_first() {
-            b = rest;
+        while !b.is_empty() {
+            let tag = varint(&mut b)?;
             let v = match tag & 7 {
                 0 => Value::Int(varint(&mut b)?),
                 1 => {
@@ -188,27 +187,27 @@ impl Block {
                 }
                 _ => return None,
             };
-            out.push((tag >> 3, v));
+            out.push((u8::try_from(tag >> 3).ok()?, v));
         }
         Some(Self(out))
     }
 
-    /// The stored bytes. Field numbers above 31 are cut to 5 bits.
+    /// The stored bytes; each tag is a varint (v1.3).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![];
         for (n, v) in &self.0 {
-            let tag = n << 3;
+            let tag = u64::from(*n) << 3;
             match v {
                 Value::Int(i) => {
-                    out.push(tag);
+                    put_varint(&mut out, tag);
                     put_varint(&mut out, *i);
                 }
                 Value::Float(f) => {
-                    out.push(tag | 1);
+                    put_varint(&mut out, tag | 1);
                     out.extend_from_slice(&f.to_le_bytes());
                 }
                 Value::Bytes(b) => {
-                    out.push(tag | 2);
+                    put_varint(&mut out, tag | 2);
                     put_varint(&mut out, b.len() as u64);
                     out.extend_from_slice(b);
                 }
@@ -678,8 +677,8 @@ pub fn default_parts(kind: NewKind) -> Vec<Part> {
         ],
         NewKind::Table => &[
             (PART_TOP_NAVIGATION, 110.0),
-            (PART_HEADER, 22.0),
-            (PART_BODY, 48.0),
+            (PART_HEADER, 110.0),
+            (PART_BODY, 504.0),
             (PART_FOOTER, 22.0),
             (PART_BOTTOM_NAVIGATION, 22.0),
         ],
@@ -1104,49 +1103,12 @@ fn put_calc(m: &mut Items, at: &[Key], calc: &Calc) {
     m.insert(ItemKey::value(join(at, &[&[0x06]])), calc.exec.clone());
 }
 
-/// `07` whole, or reassembled from `07/00` (4-byte length) and `07/1…`.
 fn object_bytes(m: &Items, e: &[Key]) -> Result<Option<Vec<u8>>, ScriptError> {
-    let o = join(e, &[&[OBJECTS]]);
-    if let Some(v) = get(m, o.clone()) {
-        return Ok(Some(v.clone()));
-    }
-    let Some(head) = get(m, join(&o, &[&[0]])) else {
-        return Ok(None);
-    };
-    let total = <[u8; 4]>::try_from(head.as_slice()).map_err(|_| malformed("object length"))?;
-    let total = u32::from_be_bytes(total) as usize;
-    let mut out = vec![];
-    let mut n = 1;
-    while out.len() < total {
-        let piece = get(m, join(&o, &[&knum(n)?])).ok_or(malformed("object piece"))?;
-        if piece.is_empty() {
-            return Err(malformed("object piece"));
-        }
-        out.extend_from_slice(piece);
-        n += 1;
-    }
-    (out.len() == total)
-        .then_some(Some(out))
-        .ok_or(malformed("object length"))
+    scripts::read_cut(m, &join(e, &[&[OBJECTS]]))
 }
 
 fn write_object_bytes(m: &mut Items, e: &[Key], b: &[u8]) -> Result<(), ScriptError> {
-    let o = join(e, &[&[OBJECTS]]);
-    remove_under(m, &o);
-    if b.len() <= SLICE_LEN {
-        m.insert(ItemKey::value(o), b.to_vec());
-        return Ok(());
-    }
-    marker(m, &o);
-    let len = u32::try_from(b.len()).map_err(|_| malformed("object length"))?;
-    m.insert(
-        ItemKey::value(join(&o, &[&[0]])),
-        len.to_be_bytes().to_vec(),
-    );
-    for (n, piece) in (1u32..).zip(b.chunks(SLICE_LEN)) {
-        m.insert(ItemKey::value(join(&o, &[&knum(n)?])), piece.to_vec());
-    }
-    Ok(())
+    scripts::write_cut(m, &join(e, &[&[OBJECTS]]), b)
 }
 
 fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptError> {

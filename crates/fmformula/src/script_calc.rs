@@ -24,6 +24,10 @@
 //!   Layout yet) they fall back to the context occurrence's name and 1
 //!   (🔸 a default layout); `WindowName` is [`ScriptCalc::window_name`];
 //!   `LastMessageChoice` 0 (no custom dialog in the runtime).
+//!   SCR-11: `ActiveFieldName`, `ActiveRepetitionNumber`,
+//!   `ActivePortalRowNumber` and `ActiveLayoutObjectName` from the front
+//!   window's [`fmstore::runtime::Active`]. The context occurrence is the
+//!   front window's layout's when it has one.
 //!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
@@ -160,7 +164,10 @@ impl Calc for ScriptCalc {
         let Some(schema) = self.schema.as_mut() else {
             return Err(1200);
         };
-        let ctx = schema.context(rt.window().record.table);
+        let ctx = rt
+            .context_occurrence()
+            .filter(|o| schema.tables.contains_key(o))
+            .unwrap_or_else(|| schema.context(rt.window().record.table));
         let key = (ctx, f.source.clone(), f.exec.clone());
         let expr = match self.cache.get(&key) {
             Some(e) => Rc::clone(e),
@@ -372,6 +379,10 @@ impl Context for Live<'_> {
             "layouttablename" => text(rt.layout_table_name().unwrap_or_else(occ_name)),
             "layoutnumber" => text(rt.layout_number().unwrap_or(1)),
             "layoutcount" => text(rt.layout_count()),
+            "activefieldname" => text(rt.active_field_name()),
+            "activerepetitionnumber" => text(rt.active_repetition_number()),
+            "activeportalrownumber" => text(rt.active_portal_row_number()),
+            "activelayoutobjectname" => text(rt.active_layout_object_name()),
             "windowname" => text(self.window_name),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(0),

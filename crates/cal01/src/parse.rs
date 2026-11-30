@@ -226,14 +226,20 @@ const CAL15: &[&str] = &[
 /// Names of the French application (§2.1 *Functions*): only those CAL-01 gives.
 const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 
-/// `Get` parameters (§2.1): those the vectors use, and CAL-33 and CAL-36.
+/// `Get` parameters (§2.1): those the vectors use, CAL-33, CAL-36 and
+/// SCR-11 §2.7.
 const GET_PARAMS: &[&str] = &[
+    "ActiveFieldName",
+    "ActiveLayoutObjectName",
+    "ActivePortalRowNumber",
+    "ActiveRepetitionNumber",
     "AllowAbortState",
     "CalculationRepetitionNumber",
     "ErrorCaptureState",
     "FoundCount",
     "LastError",
     "LastMessageChoice",
+    "LayoutCount",
     "LayoutName",
     "LayoutNumber",
     "LayoutTableName",

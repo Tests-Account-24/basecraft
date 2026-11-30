@@ -1,4 +1,4 @@
-//! CAL-33 and CAL-36 v1.0: the `Get` parameters of scripts, records,
+//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7: the `Get` parameters of scripts, records,
 //! layouts and windows. Their values come from [`crate::Context::get`];
 //! this table holds their result type and their value outside a script.
 
@@ -32,6 +32,12 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("LayoutTableName", false, ""),
     ("WindowName", false, ""),
     ("WindowMode", true, ""),
+    // SCR-11 §2.7 (🔸 types: the count and numbers are numbers).
+    ("LayoutCount", true, ""),
+    ("ActiveFieldName", false, ""),
+    ("ActiveRepetitionNumber", true, ""),
+    ("ActivePortalRowNumber", true, ""),
+    ("ActiveLayoutObjectName", false, ""),
 ];
 
 fn find(param: &str) -> Option<&'static (&'static str, bool, &'static str)> {

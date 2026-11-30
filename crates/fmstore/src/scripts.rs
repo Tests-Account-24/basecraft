@@ -20,9 +20,9 @@
 //! `fmformula` (which depends on this crate, so they are opaque here).
 //!
 //! Choices, each 🔸 or silent in the spec:
-//! - a step number above 127 is refused: byte 2 holds it, and the record
-//!   looks like the length-prefixed key `02 01 nn`, whose longer forms
-//!   would not fit;
+//! - SCR-11 §2.6: bytes 0–3 are the step number as a length-prefixed
+//!   [`id_value`] (`02 01 nn 00`, `03 02 80 xx`); numbers above 16 511
+//!   (a 3-byte key) do not fit in 4 bytes and are refused;
 //! - the 4-byte parameter is two halves: [`Step::param`] (`0001 0000` =
 //!   1) and [`Step::param2`] (Set Error Capture `0000 0003`);
 //! - the leftover bytes (v1.1: 4–5, 16–17, the byte after the
@@ -53,7 +53,7 @@ use std::fmt;
 
 pub use fmfind::sort::stored::SortEntry;
 
-use crate::stream::{EncodeError, FileError, FullKey, Key};
+use crate::stream::{EncodeError, FileError, FullKey, Key, SLICE_LEN};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, NameError, ORDER_INDEX, TableError,
     add_entry, check_name, collation_key, commit, get, get_text, id_value, items, join, key_number,
@@ -75,6 +75,7 @@ const F0: u8 = 0xF0;
 const F1: u8 = 0xF1;
 const PART_NAME: u8 = 0x01;
 const PART_03: u8 = 0x03;
+const PART_TABLE: u8 = 0x11;
 const FORMULA: u8 = 0x05;
 const CONTEXT: u8 = 0x04;
 const SOURCE: u8 = 0x05;
@@ -151,6 +152,11 @@ pub const INSERT_CURRENT_USER: u16 = 60;
 pub const INSERT_FROM_INDEX: u16 = 11;
 pub const RELOOKUP: u16 = 40;
 pub const REPLACE_FIELD_CONTENTS: u16 = 91;
+/// Navigation steps (SCR-11 §1).
+pub const GO_TO_FIELD: u16 = 17;
+pub const GO_TO_PORTAL_ROW: u16 = 99;
+pub const GO_TO_RELATED_RECORD: u16 = 74;
+pub const GO_TO_OBJECT: u16 = 145;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
@@ -293,14 +299,17 @@ pub struct Part {
     pub k03: Option<Vec<u8>>,
     /// `05`: the formula node.
     pub calc: Option<Calc>,
+    /// `11` (SCR-11 §2.5): Go to Related Record's table occurrence,
+    /// stored as `03` + the occurrence key.
+    pub table: Option<u32>,
 }
 
 /// One step: its 28-byte record (§2.3) and its calculation parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
-    /// Byte 2, the number its calculations are filed under; 0 = not yet
-    /// numbered (assigned on write).
-    pub number: u8,
+    /// Bytes 0–3 (SCR-11 §2.6), the number its calculations are filed
+    /// under; 0 = not yet numbered (assigned on write).
+    pub number: u16,
     /// Bytes 20–21 as a positive code.
     pub code: u16,
     /// `false` when bytes 20–21 hold the negative code.
@@ -342,8 +351,10 @@ pub struct StoredRequest {
 
 /// One 28-byte record. The parts are not part of it.
 pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
-    if s.number > 0x7F || s.code > 0x7FFF {
-        return Err(ScriptError::Malformed("step number or code"));
+    let bad = || ScriptError::Malformed("step number or code");
+    let num = id_value(u32::from(s.number)).ok_or_else(bad)?;
+    if num.len() > 3 || s.code > 0x7FFF {
+        return Err(bad());
     }
     let code = if s.enabled {
         s.code
@@ -352,7 +363,8 @@ pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
     };
     let l = s.leftovers;
     let mut r = [0; STEP_LEN];
-    r[..4].copy_from_slice(&[0x02, 0x01, s.number, 0x00]);
+    r[0] = num.len() as u8;
+    r[1..=num.len()].copy_from_slice(&num);
     r[4..6].copy_from_slice(&l[..2]);
     r[6..16].copy_from_slice(&encode_ref(s.reference, l[4])?);
     r[16..18].copy_from_slice(&l[2..4]);
@@ -373,14 +385,22 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
     recs.iter()
         .map(|r| {
             let u = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]);
-            if r[..2] != [0x02, 0x01] || r[3] != 0 || r[2] > 0x7F {
-                return Err(ScriptError::Malformed("step record"));
+            let bad = || ScriptError::Malformed("step record");
+            let n = usize::from(r[0]);
+            let number = r
+                .get(1..1 + n)
+                .filter(|_| (2..=3).contains(&n) && r[1 + n..4].iter().all(|&b| b == 0))
+                .and_then(parse_id_value)
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(bad)?;
+            if id_value(u32::from(number)).map(|v| v.len()) != Some(n) {
+                return Err(bad());
             }
             let bytes: [u8; 10] = r[6..16].try_into().unwrap_or_default();
             let (reference, left) = decode_ref(&bytes)?;
             let code = u(20) as i16;
             Ok(Step {
-                number: r[2],
+                number,
                 code: code.unsigned_abs(),
                 enabled: code >= 0,
                 param: u(22),
@@ -526,6 +546,175 @@ pub fn go_to_layout(layout: u32) -> Step {
     Step {
         reference: Some(ObjRef::Object(layout)),
         ..step(GO_TO_LAYOUT, 5, 0x0A)
+    }
+}
+
+/// Go to Layout [original layout] (SCR-11 §2.1): `0001 0000`, `0002`.
+pub fn go_to_original_layout() -> Step {
+    step(GO_TO_LAYOUT, 1, 2)
+}
+
+/// Go to Layout [name by calculation] (SCR-11 §2.1): `0003 0000`, `400A`,
+/// reference `02 01 00`, the calculation under `0005`.
+pub fn go_to_layout_by_name(name: Calc) -> Step {
+    by_calc_layout(3, name)
+}
+
+/// Go to Layout [number by calculation]: as [`go_to_layout_by_name`] with
+/// parameter 4.
+pub fn go_to_layout_by_number(number: Calc) -> Step {
+    by_calc_layout(4, number)
+}
+
+fn by_calc_layout(param: u16, c: Calc) -> Step {
+    Step {
+        reference: Some(ObjRef::Object(0)),
+        parts: BTreeMap::from([(5, calc_part(c))]),
+        ..step(GO_TO_LAYOUT, param, HAS_CALC | 0x0A)
+    }
+}
+
+/// Go to Field [`field`, repetition `rep`] (SCR-11 §2.2): flags `0001`,
+/// `+1000` select all, `+4000` with `rep_calc` (part `000A`); `None` is
+/// the step with no field (all zero).
+pub fn go_to_field(
+    field: Option<(FieldRef, u16)>,
+    select_all: bool,
+    rep_calc: Option<Calc>,
+) -> Step {
+    let Some((f, rep)) = field else {
+        return step(GO_TO_FIELD, 0, 0);
+    };
+    let mut flags = 1;
+    if select_all {
+        flags |= SELECT_ALL;
+    }
+    if rep_calc.is_some() {
+        flags |= HAS_CALC;
+    }
+    Step {
+        reference: Some(ObjRef::Field(f)),
+        repetition: rep,
+        parts: rep_calc.map(|c| (10, calc_part(c))).into_iter().collect(),
+        ..step(GO_TO_FIELD, 0, flags)
+    }
+}
+
+/// Go to Portal Row's target (SCR-11 §2.3): parameters 1–5.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortalRow {
+    First,
+    Last,
+    Previous,
+    Next,
+    ByCalc(Calc),
+}
+
+/// « Sortie après dernière » of Go to Portal Row.
+pub const EXIT_AFTER_LAST: u16 = 0x2000;
+
+/// Go to Portal Row [`to`] (SCR-11 §2.3): flags `0002`, `+0080` without
+/// dialog, `+2000` exit after last, `+4000` by calculation; part `0000`
+/// holds `03` = `FFFFFFFF` and the calculation, as Go to Record.
+pub fn go_to_portal_row(to: PortalRow, exit_after_last: bool, dialog: bool) -> Step {
+    let (param, calc) = match to {
+        PortalRow::First => (1, None),
+        PortalRow::Last => (2, None),
+        PortalRow::Previous => (3, None),
+        PortalRow::Next => (4, None),
+        PortalRow::ByCalc(c) => (5, Some(c)),
+    };
+    let mut flags = 2 | if dialog { 0 } else { NO_DIALOG };
+    if exit_after_last {
+        flags |= EXIT_AFTER_LAST;
+    }
+    if calc.is_some() {
+        flags |= HAS_CALC;
+    }
+    let part = Part {
+        k03: Some(vec![0xFF; 4]),
+        calc,
+        ..Part::default()
+    };
+    Step {
+        parts: BTreeMap::from([(0, part)]),
+        ..step(GO_TO_PORTAL_ROW, param, flags)
+    }
+}
+
+/// The options of Go to Related Record (SCR-11 §2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Related {
+    /// The related table occurrence (part `0000` key `11`).
+    pub table: u32,
+    /// A chosen layout; `None` = the current layout.
+    pub layout: Option<u32>,
+    /// « Afficher uniquement enreg. liés » (byte 24 = `02`).
+    pub show_only: bool,
+    /// « Afficher dans une autre fenêtre » (byte 25 = `02`).
+    pub new_window: bool,
+    /// « Faire correspondre tous les enregistrements du jeu trouvé »
+    /// (`+0200`).
+    pub match_all: bool,
+    /// « Utiliser les modèles de table externe » (`+0100`).
+    pub external_layouts: bool,
+}
+
+/// Flag of Go to Related Record: match all records in the found set.
+pub const MATCH_ALL: u16 = 0x0200;
+/// Flag of Go to Related Record: use external table's layouts.
+pub const EXTERNAL_LAYOUTS: u16 = 0x0100;
+
+/// Go to Related Record [`r`] (SCR-11 §2.5).
+pub fn go_to_related_record(r: Related) -> Step {
+    let (param, mut flags) = if r.layout.is_some() {
+        (5, 0x0A)
+    } else {
+        (1, 2)
+    };
+    if r.match_all {
+        flags |= MATCH_ALL;
+    }
+    if r.external_layouts {
+        flags |= EXTERNAL_LAYOUTS;
+    }
+    let part = Part {
+        table: Some(r.table),
+        ..Part::default()
+    };
+    Step {
+        reference: r.layout.map(ObjRef::Object),
+        param2: u16::from(r.show_only) << 9 | u16::from(r.new_window) << 1,
+        parts: BTreeMap::from([(0, part)]),
+        ..step(GO_TO_RELATED_RECORD, param, flags)
+    }
+}
+
+/// The [`Related`] options of a Go to Related Record step.
+pub fn related_of(s: &Step) -> Related {
+    Related {
+        table: s.parts.get(&0).and_then(|p| p.table).unwrap_or(0),
+        layout: match (s.param, s.reference) {
+            (5, Some(ObjRef::Object(id))) => Some(id),
+            _ => None,
+        },
+        show_only: s.param2 >> 8 == 2,
+        new_window: s.param2 & 0xFF == 2,
+        match_all: s.flags & MATCH_ALL != 0,
+        external_layouts: s.flags & EXTERNAL_LAYOUTS != 0,
+    }
+}
+
+/// Go to Object [`name`; repetition `rep`] (SCR-11 §2.4): flags `4000`,
+/// the name under `0000`, the repetition under `0001`.
+pub fn go_to_object(name: Calc, rep: Option<Calc>) -> Step {
+    let mut parts = BTreeMap::from([(0, calc_part(name))]);
+    if let Some(r) = rep {
+        parts.insert(1, calc_part(r));
+    }
+    Step {
+        parts,
+        ..step(GO_TO_OBJECT, 0, HAS_CALC)
     }
 }
 
@@ -1139,6 +1328,7 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
                 name: get_text(m, &join(at, &[&[PART_NAME]])),
                 k03: get(m, join(at, &[&[PART_03]])).cloned(),
                 calc,
+                table: get(m, join(at, &[&[PART_TABLE]])).and_then(|v| parse_id_value(v)),
             },
         );
     }
@@ -1248,7 +1438,7 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
     for e in read_cat(m, &base()).entries.into_values() {
         let at = entry_path(e.id)?;
         let mut parts = parts_of(m, &at);
-        let mut steps = decode_steps(get(m, join(&at, &[&[STEPS]])).map_or(&[], |v| v))?;
+        let mut steps = decode_steps(&read_cut(m, &join(&at, &[&[STEPS]]))?.unwrap_or_default())?;
         for s in &mut steps {
             s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
             let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
@@ -1333,6 +1523,56 @@ pub(crate) fn put_flags(m: &mut Items, at: &[Key], k: u8, v: u64) {
 
 /// Writes `04` and the `05` subtree of entry `e`: numbers 0 get numbers
 /// after the last one used, `05/00` is the highest number.
+/// A value stored whole up to 1 000 bytes, else cut (LAY-02 v1.2 §2.1):
+/// `<at>/00` = the total length (4 bytes), then 1 000-byte pieces under
+/// `<at>/01`, `<at>/02`… (the last shorter). Used by the step list `04`
+/// and a layout's object block `07`.
+pub(crate) fn read_cut(m: &Items, at: &[Key]) -> Result<Option<Vec<u8>>, ScriptError> {
+    let bad = |w| ScriptError::Malformed(w);
+    if let Some(v) = get(m, at.to_vec()) {
+        return Ok(Some(v.clone()));
+    }
+    let Some(head) = get(m, join(at, &[&[0]])) else {
+        return Ok(None);
+    };
+    let total = <[u8; 4]>::try_from(head.as_slice()).map_err(|_| bad("cut length"))?;
+    let total = u32::from_be_bytes(total) as usize;
+    let mut out = vec![];
+    let mut n = 1;
+    while out.len() < total {
+        let k = key_number(n).ok_or(bad("cut piece"))?;
+        let piece = get(m, join(at, &[&k])).ok_or(bad("cut piece"))?;
+        if piece.is_empty() {
+            return Err(bad("cut piece"));
+        }
+        out.extend_from_slice(piece);
+        n += 1;
+    }
+    (out.len() == total)
+        .then_some(Some(out))
+        .ok_or(bad("cut length"))
+}
+
+/// Writes `b` at `at` in [`read_cut`]'s form.
+pub(crate) fn write_cut(m: &mut Items, at: &[Key], b: &[u8]) -> Result<(), ScriptError> {
+    remove_under(m, at);
+    if b.len() <= SLICE_LEN {
+        m.insert(ItemKey::value(at.to_vec()), b.to_vec());
+        return Ok(());
+    }
+    marker(m, at);
+    let len = u32::try_from(b.len()).map_err(|_| ScriptError::Malformed("cut length"))?;
+    m.insert(
+        ItemKey::value(join(at, &[&[0]])),
+        len.to_be_bytes().to_vec(),
+    );
+    for (n, piece) in (1u32..).zip(b.chunks(SLICE_LEN)) {
+        let k = key_number(n).ok_or(TableError::NoId)?;
+        m.insert(ItemKey::value(join(at, &[&k])), piece.to_vec());
+    }
+    Ok(())
+}
+
 fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptError> {
     let c = join(e, &[&[CALCS]]);
     let old = get(m, join(&c, &[&[0]])).and_then(|v| parse_id_value(v));
@@ -1347,7 +1587,7 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
     for s in &mut steps {
         if s.number == 0 {
             last += 1;
-            s.number = u8::try_from(last).map_err(|_| TableError::NoId)?;
+            s.number = u16::try_from(last).map_err(|_| TableError::NoId)?;
         }
         if !seen.insert(s.number) {
             return Err(ScriptError::Malformed("duplicate step number"));
@@ -1357,7 +1597,7 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
     for s in &steps {
         rec.extend(encode_step(s)?);
     }
-    m.insert(ItemKey::value(join(e, &[&[STEPS]])), rec);
+    write_cut(m, &join(e, &[&[STEPS]]), &rec)?;
     remove_under(m, &c);
     if last == 0 {
         return Ok(());
@@ -1385,6 +1625,10 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             }
             if let Some(v) = &p.k03 {
                 m.insert(ItemKey::value(join(&pp, &[&[PART_03]])), v.clone());
+            }
+            if let Some(t) = p.table {
+                let v = id_value(t).ok_or(TableError::NoId)?;
+                m.insert(ItemKey::value(join(&pp, &[&[PART_TABLE]])), v);
             }
             if let Some(calc) = &p.calc {
                 let f = join(&pp, &[&[FORMULA]]);

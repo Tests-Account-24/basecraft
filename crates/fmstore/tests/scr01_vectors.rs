@@ -508,6 +508,77 @@ fn t_roundtrip() -> R {
     Ok(())
 }
 
+/// SCR-11 §2.6: bytes 0–3 are a length-prefixed number; the step node
+/// key and `05/00` take the same form (`02 80 3B` = 187).
+fn t_step_numbers() -> R {
+    for (n, head) in [
+        (127u16, "02017F00"),
+        (128, "03028000"),
+        (187, "0302803B"),
+        (300, "030280AC"),
+    ] {
+        let st = Step {
+            number: n,
+            ..set_variable("$a", num(1), num(1))
+        };
+        let r = e(encode_step(&st))?;
+        if hex(head) != r[..4] {
+            return Err(format!("{n}: {:02X?}", &r[..4]));
+        }
+        if e(decode_steps(&r))?.first().map(|s| s.number) != Some(n) {
+            return Err(format!("{n}: decode"));
+        }
+    }
+    // A padded or overlong form is refused.
+    for bad in ["03 01 05 00", "02 01 80 00", "02 01 05 01", "03 02 00 05"] {
+        let mut r = e(encode_step(&halt_script()))?.to_vec();
+        r[..4].copy_from_slice(&hex(bad));
+        if decode_steps(&r).is_ok() {
+            return Err(format!("{bad} accepted"));
+        }
+    }
+    let mut f = sc1()?;
+    let steps: Vec<Step> = [127u16, 187, 300]
+        .into_iter()
+        .map(|n| Step {
+            number: n,
+            ..set_variable("$a", num(1), num(1))
+        })
+        .collect();
+    e(replace_steps(&mut f, 1, &steps, WHO, Layout::default()))?;
+    is(&f, "11/05/01/05/00", Some("02 80AC"))?;
+    for k in ["7F", "803B", "80AC"] {
+        if val(&f, &format!("11/05/01/05/{k}/D8"))?.is_none() {
+            return Err(format!("node 05/{k}"));
+        }
+    }
+    let back: Vec<u16> = e(read_scripts(&f))?[&1]
+        .steps
+        .iter()
+        .map(|s| s.number)
+        .collect();
+    if back != [127, 187, 300] {
+        return Err(format!("{back:?}"));
+    }
+    // LAY-02 v1.2: a long step list is cut like the object block. 40
+    // steps = 1 120 bytes: `04/00` = the length, pieces of 1 000 and 120.
+    let many = vec![halt_script(); 40];
+    e(replace_steps(&mut f, 1, &many, WHO, Layout::default()))?;
+    is(&f, "11/05/01/04/00", Some("00000460"))?;
+    let sizes: Vec<usize> = ["01", "02", "03"]
+        .iter()
+        .map(|k| val(&f, &format!("11/05/01/04/{k}")).map(|v| v.map_or(0, |v| v.len())))
+        .collect::<Result<_, _>>()?;
+    if sizes != [1000, 120, 0] || val(&f, "11/05/01/04")?.is_some() {
+        return Err(format!("pieces {sizes:?}"));
+    }
+    let n = e(read_scripts(&f))?[&1].steps.len();
+    if n != 40 {
+        return Err(format!("{n} steps read back"));
+    }
+    Ok(())
+}
+
 /// add_steps numbers after `05/00`; a field reference that does not fit
 /// is refused.
 fn t_edits() -> R {
@@ -777,6 +848,7 @@ const ALL: &[(&str, fn() -> R)] = &[
     ("W28 b2", t_w28),
     ("Set Error Capture", t_error_capture),
     ("step D8", t_step_uid),
+    ("SCR-11 §2.6 step numbers", t_step_numbers),
 ];
 
 fn check(id: &str) {
@@ -827,7 +899,8 @@ tests!(
     w27 = "W27",
     w28 = "W28",
     error_capture = "Set Error Capture",
-    step_uid = "step D8"
+    step_uid = "step D8",
+    step_numbers = "SCR-11 §2.6 step numbers"
 );
 
 #[test]

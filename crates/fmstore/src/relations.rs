@@ -902,7 +902,12 @@ fn matches(
 /// Sorts `recs` (stable) by `sort`, each value as its field's type. An
 /// empty value comes first ascending, last descending (V06); 🔸 a value
 /// that does not convert sorts as empty.
-fn sort_records(recs: &mut [&(u32, Record)], sort: &[SortEntry], t: &TableData, l: &Locale) {
+pub(crate) fn sort_records(
+    recs: &mut [&(u32, Record)],
+    sort: &[SortEntry],
+    t: &TableData,
+    l: &Locale,
+) {
     recs.sort_by(|x, y| {
         for s in sort {
             let ty = type_of(t, s.field).copied().unwrap_or(DataType::Text);

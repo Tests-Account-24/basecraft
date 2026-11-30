@@ -1,4 +1,4 @@
-//! LAY-01 v1.1 and LAY-02 v1.0 (part 1) vectors: the tagged-block samples,
+//! LAY-01 v1.3 and LAY-02 v1.2 vectors: the tagged-block samples,
 //! the test file `lay` (§3: `fnd`, `L2`…`L5`, a separator, a folder)
 //! rebuilt through the API (Y01–Y03), `L5`'s nine parts, the theme
 //! catalog, and LAY-02's `fnd` and `L5` objects (O01–O05). `lay01_summary`
@@ -115,6 +115,14 @@ fn tagged() -> R {
     check(r.all(1).count() == 3 && r.bytes(2) == Some(b"abc"), || {
         format!("{r:?}")
     })?;
+    // v1.3: tags are varints. Field 16 of kind 2 is 130 = `82 01`.
+    let t = rt("82 01 02 08 00")?;
+    check(t.block(16).and_then(|b| b.int(1)) == Some(0), || {
+        "82 01".into()
+    })?;
+    let mut big = Block::default();
+    big.0.push((40, Value::Int(1)));
+    check(big.encode() == hex("C0 02 01"), || x(&big.encode()))?;
     // Refused: a padded varint, kind 3, a short float, a long length.
     for bad in ["08 80 00", "0B 00", "21 00 00", "12 05 00"] {
         check(Block::decode(&hex(bad)).is_none(), || bad.into())?;
@@ -323,6 +331,19 @@ fn y03_defaults() -> R {
     check(
         list == [(12, 0.0, 110.0), (4, 110.0, 48.0), (7, 158.0, 22.0)],
         || format!("{list:?}"),
+    )?;
+    // v1.3: the table layout `L4`.
+    let table = spans(all[&4].parts.as_deref().unwrap_or(&[]));
+    check(
+        table
+            == [
+                (12, 0.0, 110.0),
+                (1, 110.0, 110.0),
+                (4, 220.0, 504.0),
+                (7, 724.0, 22.0),
+                (13, 746.0, 22.0),
+            ],
+        || format!("{table:?}"),
     )?;
     // `03/00` = `01` + count; a part block is `08 <type> 10 00 18 00 21 … 29 …`.
     is(&f, "04/05/03/03/00", Some("01 03"))?;
@@ -654,6 +675,12 @@ fn o05() -> R {
 
 /// O01 / O02: `fnd`, 13 labels and fields, a block cut into pieces.
 fn fnd_layout() -> Result<Vec<u8>, String> {
+    fnd_layout_padded(0)
+}
+
+/// [`fnd_layout`], the first label carrying `pad` unknown bytes (field
+/// 12), so the block can be given O01's length.
+fn fnd_layout_padded(pad: usize) -> Result<Vec<u8>, String> {
     let mut f = lay_file()?;
     let names = [
         "t", "n", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
@@ -672,9 +699,13 @@ fn fnd_layout() -> Result<Vec<u8>, String> {
             occurrence: D1,
             field: 6 + i,
         };
+        let mut rec = text_record(lb);
+        if i == 0 && pad > 0 {
+            rec.0.push((12, Value::Bytes(vec![0; pad])));
+        }
         let label = NewObject {
             text: Some(n.into()),
-            ..NewObject::from(text_record(lb))
+            ..NewObject::from(rec)
         };
         e(add_object(&mut f, 1, label, Place::Auto, WHO, lay()))?;
         let fo = field_record(fb, fr, DISPLAY_EDIT, None);
@@ -723,6 +754,15 @@ fn o01() -> R {
     }
     check(joined == o.block.encode(), || "pieces".into())?;
     is(&f, "04/05/01/07", None)?;
+    // v1.2: 2 379 bytes = `0000094B`, pieces of 1 000, 1 000 and 379.
+    // Field 12 of n padding bytes takes 1 + 2 + n (n ≥ 128), and the
+    // label's record length grows to 2 bytes.
+    let g = fnd_layout_padded(2379 - len - 4)?;
+    is(&g, "04/05/01/07/00", Some("0000094B"))?;
+    let sizes: Vec<usize> = (1..=4)
+        .map(|n| val(&g, &format!("04/05/01/07/{n:02X}")).map(|v| v.map_or(0, |v| v.len())))
+        .collect::<Result<_, _>>()?;
+    check(sizes == [1000, 1000, 379, 0], || format!("{sizes:?}"))?;
     // All in the body (part 2: 110–768).
     let parts = e(read_layouts(&f))?[&1].parts.clone().unwrap_or_default();
     check(
@@ -746,12 +786,12 @@ fn unknown_fields() -> R {
     let mut f = lay_file()?;
     let mut r = text_record(b(200.0, 10.0, 220.0, 50.0));
     r.0.push((12, Value::Bytes(hex("DEADBEEF"))));
-    r.0.push((31, Value::Int(300)));
+    r.0.push((40, Value::Int(300)));
     let id = e(add_object(&mut f, 3, r, Place::Auto, WHO, lay()))?;
     let o = e(read_objects(&f, 3))?;
     let ob = o.get(id).ok_or("object")?;
     check(
-        ob.record.bytes(12) == Some(&hex("DEADBEEF")[..]) && ob.record.int(31) == Some(300),
+        ob.record.bytes(12) == Some(&hex("DEADBEEF")[..]) && ob.record.int(40) == Some(300),
         || format!("{ob:?}"),
     )?;
     // The list layout's footer (158–180) holds a top of 200? No: the last
@@ -928,6 +968,12 @@ fn o07() -> R {
         ob.step_calc == Some(abc) && ob.text.as_deref() == Some("Lancer"),
         || format!("{ob:?}"),
     )?;
+    // v1.3: field 16 is stored with the tag `82 01`.
+    let enc = ob.record.encode();
+    let f16 = ob.record.bytes(16).ok_or("16")?;
+    let mut want = vec![0x82, 0x01, f16.len() as u8];
+    want.extend_from_slice(f16);
+    check(enc.ends_with(&want), || x(&enc))?;
     // The observed 16.3 {1, 4, 16 450, `02 01 01 6B` + zeros} reads as a
     // step and builds back byte for byte.
     let seen = format!(
@@ -1069,7 +1115,7 @@ fn lay02_summary() {
         let r = f();
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
-    t.skip("O01's 2 379 bytes / 9 pieces: FileMaker's piece size and unknown fields not specified (🔸)");
+    t.skip("O01's other bytes: the unknown fields of fnd's records are not specified (🔸)");
     t.skip("spatial index 0A, subtree 0D, style subfields, control style 5, 16.2/16.3.2: 🔸");
     t.report("LAY-02 storage");
 }

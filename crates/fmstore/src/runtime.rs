@@ -116,6 +116,36 @@
 //! committing each record, and comes back to the current record; « update
 //! entry options » sets the field's next serial value after the last one
 //! given. Insert From Index and Relookup go to [`Calc::step`].
+//!
+//! Navigation (SCR-11): each window keeps a found set per layout
+//! ([`Window::saved`]) and an [`Active`] field, repetition, object and
+//! portal row, read by `Get ( ActiveFieldName )` and the like. Choices,
+//! each 🔸 or silent in the spec:
+//! - a layout visited for the first time in a window shows the current
+//!   found set when it is on the same table, else all its table's records;
+//!   changing layout commits the open record and leaves the active field;
+//! - Go to Layout [chosen layout] whose entry is missing keeps the table
+//!   and sets the layout (no error); [original layout] before any layout
+//!   is 105; by name a separator never matches; by number a separator's
+//!   position is 105;
+//! - object names are not stored in LAY-02: they come from
+//!   [`Runtime::object_names`], filled by the caller;
+//! - Go to Field without a current layout accepts any field; with one, the
+//!   field must have an object (LAY-02 field index), the first by object
+//!   id; a repetition the object does not show becomes its first shown;
+//! - a field inside a portal makes that portal active with row 0 (the
+//!   portal whose field 6 is the object, else the first portal);
+//! - portal rows are the related records sorted by the portal's sort
+//!   (`05/<portal>/0A`); its filter is not applied (the runtime does not
+//!   evaluate in another record's context); Go to Portal Row with no
+//!   portal on the layout is 101; Next past the last row with « exit after
+//!   last » leaves the portal, still 101;
+//! - Go to Related Record onto a layout of another table: the related
+//!   record ids taken as records of that table (the spec's 10 `fnd`
+//!   records whose first has `fnd::id` = 10); without « show only », a
+//!   chosen record outside the target's found set makes the related set
+//!   its found set; window names and styles are not modelled; a missing
+//!   relationship path is 101.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -128,22 +158,25 @@ use fmlocale::LocaleElements;
 
 use crate::fields::{Field, Kind as FieldKind, read_fields};
 use crate::found::StoreTable;
+use crate::layouts::{LayoutObjects, Object, read_objects};
 use crate::occurrences::read_occurrences;
 use crate::record::{Record, read_record};
 use crate::records::{
     AutoContext, Browse, FieldInfo, RecordError, WriteWith, record_ids, record_path,
     set_next_serial_value,
 };
+use crate::relations::{TableData, read_relationships, related_to_any, routes, table_data};
 use crate::scripts::{
     self, ALLOW_USER_ABORT, CLOSE_WINDOW, COMMIT_RECORDS, COMMIT_TRANSACTION, CONSTRAIN_FOUND_SET,
     DELETE_RECORD, DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE,
-    EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, GO_TO_LAYOUT, GO_TO_RECORD, HALT_SCRIPT, IF,
+    EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, GO_TO_FIELD, GO_TO_LAYOUT,
+    GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_CALC, IF,
     INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
     INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, NEW_RECORD, NEW_WINDOW, NO_DIALOG, OMIT_MULTIPLE,
     OMIT_RECORD, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
     REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SET_ERROR_CAPTURE,
     SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_VARIABLE, SHOW_ALL,
-    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, is_on, replace_mode,
+    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -166,6 +199,24 @@ pub const NOT_UNIQUE: u16 = 504;
 /// 🔸 Not observed: a step naming a field that is not in the current
 /// table (CAL's « field missing » code).
 pub const FIELD_MISSING: u16 = 102;
+
+/// Go to Layout: no such layout (SCR-11 §2.1).
+pub const LAYOUT_MISSING: u16 = 105;
+/// Go to Object: no object of that name (SCR-11 §2.4).
+pub const OBJECT_MISSING: u16 = 116;
+/// Go to Object with an empty name (SCR-11 §2.4).
+pub const COMMAND_INVALID: u16 = 5;
+
+/// What is active in a window (SCR-11): the field and its repetition, the
+/// layout object, the portal and its row (0 = none).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Active {
+    pub field: Option<scripts::FieldRef>,
+    pub repetition: u16,
+    pub object: Option<u32>,
+    pub portal: Option<u32>,
+    pub row: u32,
+}
 
 /// The dialog of *Supprimer enreg./requête* with dialog (SCR-14 §2.2),
 /// answered *Supprimer*.
@@ -230,6 +281,10 @@ pub struct Window {
     pub found: FoundSet,
     /// Find mode: its requests. `None` in browse mode.
     pub find: Option<Vec<Request>>,
+    /// SCR-11: the active field, object and portal row.
+    pub active: Active,
+    /// SCR-11 §2.1: layouts left → their table and found set.
+    pub saved: BTreeMap<u32, (u32, FoundSet)>,
 }
 
 /// What [`Runtime::clock`] gives: the date and time as text in the
@@ -318,6 +373,11 @@ pub struct Runtime {
     pub clock: Box<dyn Fn() -> Now>,
     /// Insert Current User Name (`Get ( UserName )`).
     pub user_name: String,
+    /// SCR-11 §2.4: (layout, object) → the object's name (*Nom* in the
+    /// Position inspector), not stored in LAY-02.
+    pub object_names: BTreeMap<(u32, u32), String>,
+    /// The front window's layout when [`Runtime::run`] started.
+    start_layout: Option<u32>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -353,6 +413,8 @@ impl Runtime {
                 layout: None,
                 found: FoundSet::new(ids.into_iter().map(u64::from).collect()),
                 find: None,
+                active: Active::default(),
+                saved: BTreeMap::new(),
             }],
             locks: Locks::default(),
             frames: vec![],
@@ -364,6 +426,8 @@ impl Runtime {
             locale: fmlocale::fr_fr(),
             clock: Box::new(system_clock),
             user_name: String::new(),
+            object_names: BTreeMap::new(),
+            start_layout: None,
         })
     }
 
@@ -515,6 +579,7 @@ impl Runtime {
         self.user_abort = true;
         self.last_error = 0;
         self.tx = Transaction::new();
+        self.start_layout = self.window().layout;
         if !self.push(id, param) {
             self.last_error = SCRIPT_MISSING;
             return Ok(());
@@ -751,12 +816,11 @@ impl Runtime {
                 self.pop_to(0)?;
                 0
             }
-            GO_TO_LAYOUT => {
-                if let Some(ObjRef::Object(id)) = step.reference {
-                    self.front().layout = Some(id);
-                }
-                0
-            }
+            GO_TO_LAYOUT => self.go_to_layout(step, calc)?,
+            GO_TO_FIELD => self.go_to_field(step, calc),
+            GO_TO_PORTAL_ROW => self.go_to_portal_row(step, calc),
+            GO_TO_RELATED_RECORD => self.go_to_related(step)?,
+            GO_TO_OBJECT => self.go_to_object(step, calc),
             SET_ERROR_CAPTURE => {
                 self.capture = is_on(step);
                 0
@@ -1419,6 +1483,8 @@ impl Runtime {
             layout: w.layout,
             found: w.found.clone(),
             find: None,
+            active: Active::default(),
+            saved: w.saved.clone(),
         };
         self.windows.push(next);
         0
@@ -1430,6 +1496,506 @@ impl Runtime {
             && let Some(w) = self.windows.pop()
         {
             self.locks.close_window(w.id);
+        }
+        0
+    }
+
+    // ---- SCR-11: navigation ----
+
+    /// The active field, object and portal row of the front window.
+    pub fn active(&self) -> &Active {
+        &self.window().active
+    }
+
+    /// `Get ( ActiveFieldName )`: empty without an active field.
+    pub fn active_field_name(&self) -> String {
+        let name = || {
+            let f = self.window().active.field?;
+            let table = self.occurrence_table(f.occurrence)?;
+            Some(
+                read_fields(&self.file, table)
+                    .ok()?
+                    .fields
+                    .remove(&f.field)?
+                    .name,
+            )
+        };
+        name().unwrap_or_default()
+    }
+
+    /// `Get ( ActiveRepetitionNumber )`: 0 without an active field.
+    pub fn active_repetition_number(&self) -> u16 {
+        self.window().active.repetition
+    }
+
+    /// `Get ( ActivePortalRowNumber )`: 0 outside a portal row.
+    pub fn active_portal_row_number(&self) -> u32 {
+        self.window().active.row
+    }
+
+    /// `Get ( ActiveLayoutObjectName )`: empty for an unnamed object.
+    pub fn active_layout_object_name(&self) -> String {
+        let w = self.window();
+        w.layout
+            .zip(w.active.object)
+            .and_then(|k| self.object_names.get(&k).cloned())
+            .unwrap_or_default()
+    }
+
+    /// The base table of local occurrence `occ`.
+    fn occurrence_table(&self, occ: u32) -> Option<u32> {
+        let o = read_occurrences(&self.file).ok()?.remove(&occ)?;
+        o.def.filter(|d| d.source == 0).map(|d| d.table)
+    }
+
+    /// The occurrence the front window shows: its layout's, else the first
+    /// of its table.
+    pub fn context_occurrence(&self) -> Option<u32> {
+        if let Some(o) = self.current_layout().and_then(|l| l.occurrence()) {
+            return Some(o);
+        }
+        let table = self.window().record.table;
+        read_occurrences(&self.file)
+            .ok()?
+            .into_values()
+            .find(|o| o.def.is_some_and(|d| d.source == 0 && d.table == table))
+            .map(|o| o.id)
+    }
+
+    fn layout_objects(&self) -> Option<LayoutObjects> {
+        read_objects(&self.file, self.window().layout?).ok()
+    }
+
+    /// Makes layout `id` current in the front window (SCR-11 §2.1): the
+    /// open record is committed, the layout left keeps its found set, the
+    /// one entered gets back its own (module notes for a first visit).
+    pub fn enter_layout(&mut self, id: u32) -> Result<u16, RecordError> {
+        if self.window().layout == Some(id) {
+            return Ok(0);
+        }
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let entry = crate::layouts::read_layouts(&self.file)
+            .ok()
+            .and_then(|mut l| l.remove(&id));
+        let here = self.window().record.table;
+        let table = entry
+            .and_then(|l| l.occurrence())
+            .and_then(|o| self.occurrence_table(o))
+            .unwrap_or(here);
+        let all = record_ids(&self.file, table)?;
+        let w = self.front();
+        if let Some(cur) = w.layout {
+            w.saved.insert(cur, (w.record.table, w.found.clone()));
+        }
+        w.found = match w.saved.remove(&id) {
+            Some((t, f)) if t == table => f,
+            _ if table == here => w.found.clone(),
+            _ => FoundSet::new(all.into_iter().map(u64::from).collect()),
+        };
+        let current = w.found.current_record().and_then(|r| u32::try_from(r).ok());
+        w.record = Browse::go(table, current.unwrap_or(0));
+        w.layout = Some(id);
+        w.active = Active::default();
+        self.settle()?;
+        Ok(0)
+    }
+
+    /// A calculation part as a number (`"2x"` is 2); `Err` the step's
+    /// error, `Ok(None)` when absent or not a number.
+    fn number_of(
+        &mut self,
+        step: &Step,
+        part: u16,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<f64>, u16> {
+        let text = match self.eval(step, part, calc) {
+            Some(Ok(v)) => calc.text(&v),
+            Some(Err(c)) => return Err(c),
+            None => return Ok(None),
+        };
+        let l = cal02::Locale {
+            decimal: self.locale.decimal_sep,
+            month_first: false,
+        };
+        Ok(cal02::text_to_number(&text, &l)
+            .ok()
+            .flatten()
+            .map(|n| n.to_f64()))
+    }
+
+    /// *Activer modèle* (SCR-11 §2.1).
+    fn go_to_layout(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let layouts = |file: &[u8]| -> Vec<(u32, String, bool)> {
+            let kinds = crate::layouts::read_layouts(file).unwrap_or_default();
+            crate::layouts::read_layout_list(file)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, name)| {
+                    let is = kinds
+                        .get(&id)
+                        .is_some_and(|l| l.kind() == crate::layouts::Kind::Layout);
+                    (id, name, is)
+                })
+                .collect()
+        };
+        let target = match step.param {
+            1 => self.start_layout,
+            3 => {
+                let name = match self.eval(step, 5, calc) {
+                    Some(Ok(v)) => calc.text(&v).to_lowercase(),
+                    Some(Err(c)) => return Ok(c),
+                    None => String::new(),
+                };
+                layouts(&self.file)
+                    .into_iter()
+                    .find(|(_, n, is)| *is && n.to_lowercase() == name)
+                    .map(|l| l.0)
+            }
+            4 => match self.number_of(step, 5, calc) {
+                Err(c) => return Ok(c),
+                Ok(n) => n
+                    .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+                    .and_then(|n| layouts(&self.file).into_iter().nth(n as usize - 1))
+                    .filter(|l| l.2)
+                    .map(|l| l.0),
+            },
+            5 => match step.reference {
+                Some(ObjRef::Object(id)) => Some(id),
+                _ => None,
+            },
+            _ => return Ok(0),
+        };
+        match target {
+            Some(id) => self.enter_layout(id),
+            None => Ok(LAYOUT_MISSING),
+        }
+    }
+
+    /// The portal holding field object `o` (module notes).
+    fn portal_of(objs: &LayoutObjects, o: &Object) -> Option<u32> {
+        if !o.in_portal() {
+            return None;
+        }
+        let portals = || objs.objects.iter().filter(|p| p.portal.is_some());
+        portals()
+            .find(|p| p.portal.and_then(|p| p.first_object) == Some(o.id))
+            .or_else(|| portals().next())
+            .map(|p| p.id)
+    }
+
+    /// Field object `o` becomes active at repetition `rep` (its first
+    /// shown one when `None`); `false` when `o` does not show `rep`.
+    fn enter_field(&mut self, objs: &LayoutObjects, o: &Object, rep: Option<u16>) -> bool {
+        let Some(fo) = o.field else { return false };
+        let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
+        let count = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+        let rep = rep.unwrap_or(first);
+        if rep < first || rep - first >= count {
+            return false;
+        }
+        self.front().active = Active {
+            field: Some(fo.field),
+            repetition: rep,
+            object: Some(o.id),
+            portal: Self::portal_of(objs, o),
+            row: 0,
+        };
+        true
+    }
+
+    /// *Activer rubrique* (SCR-11 §2.2).
+    fn go_to_field(&mut self, step: &Step, calc: &mut dyn Calc) -> u16 {
+        let Some(ObjRef::Field(f)) = step.reference else {
+            self.front().active = Active::default();
+            return 0;
+        };
+        let rep = if step.flags & HAS_CALC != 0 {
+            match self.number_of(step, 10, calc) {
+                Err(c) => return c,
+                Ok(n) => n.and_then(|n| u16::try_from(n.trunc() as i64).ok()),
+            }
+        } else {
+            Some(step.repetition.max(1))
+        };
+        let Some(objs) = self.layout_objects() else {
+            self.front().active = Active {
+                field: Some(f),
+                repetition: rep.unwrap_or(1),
+                ..Active::default()
+            };
+            return 0;
+        };
+        let obj = objs
+            .field_index
+            .iter()
+            .filter(|e| e.occurrence == f.occurrence && e.field == f.field && e.value != [9])
+            .find_map(|e| objs.get(e.object).filter(|o| o.field.is_some()))
+            .cloned();
+        let Some(o) = obj else {
+            return FIELD_MISSING;
+        };
+        if !self.enter_field(&objs, &o, rep) {
+            self.enter_field(&objs, &o, None);
+        }
+        0
+    }
+
+    /// The records of occurrence `to` related to records `sources` of the
+    /// window's occurrence, hop by hop (SCH-04 §2.4), with `to`'s data.
+    fn related(&self, to: u32, sources: &[u32]) -> Option<(Vec<u32>, TableData)> {
+        let from = self.context_occurrence()?;
+        let rels = read_relationships(&self.file).ok()?;
+        let routes = routes(&rels);
+        let mut path = vec![];
+        let mut at = from;
+        while at != to && path.len() <= rels.rels.len() {
+            let rel = &rels.rels.get(routes.get(&at)?.get(&to)?)?.def;
+            path.push(rel);
+            at = rel.other(at)?;
+        }
+        let mut owned = BTreeMap::new();
+        for o in std::iter::once(from).chain(path.iter().flat_map(|d| [d.occ1, d.occ2])) {
+            if let std::collections::btree_map::Entry::Vacant(e) = owned.entry(o) {
+                e.insert(table_data(&self.file, self.occurrence_table(o)?).ok()?);
+            }
+        }
+        let l = cal02::Locale {
+            decimal: self.locale.decimal_sep,
+            month_first: false,
+        };
+        let mut ids = sources.to_vec();
+        let mut occ = from;
+        {
+            let data = owned.iter().map(|(&o, d)| (o, d)).collect();
+            for rel in path {
+                let recs = &owned.get(&occ)?.records;
+                let current: Vec<&Record> = ids
+                    .iter()
+                    .filter_map(|id| recs.iter().find(|r| r.0 == *id).map(|r| &r.1))
+                    .collect();
+                ids = related_to_any(rel, occ, &current, &data, &l)?;
+                occ = rel.other(occ)?;
+            }
+        }
+        let t = owned.remove(&to)?;
+        Some((ids, t))
+    }
+
+    /// A portal's related records, in its sort (module notes).
+    fn portal_rows(&self, portal: &Object) -> Vec<u32> {
+        let Some(p) = portal.portal else {
+            return vec![];
+        };
+        let id = self.window().record.id;
+        let Some((ids, t)) = self.related(p.occurrence, &[id]) else {
+            return vec![];
+        };
+        let Some(sort) = &portal.sort else {
+            return ids;
+        };
+        let mut recs: Vec<&(u32, Record)> = ids
+            .iter()
+            .filter_map(|i| t.records.iter().find(|r| r.0 == *i))
+            .collect();
+        let l = cal02::Locale {
+            decimal: self.locale.decimal_sep,
+            month_first: false,
+        };
+        crate::relations::sort_records(&mut recs, sort, &t, &l);
+        recs.into_iter().map(|r| r.0).collect()
+    }
+
+    /// The rows a portal shows: from its initial row to initial row +
+    /// rows − 1, within its related records (SCR-11 §2.3).
+    fn reachable(portal: &Object, related: usize) -> (u32, u32) {
+        let p = portal.portal;
+        let first = p
+            .and_then(|p| p.first_row)
+            .map_or(1, |r| u32::try_from(r).unwrap_or(1).max(1));
+        let shown = p.and_then(|p| p.rows).map_or(1.0, |r| r.max(1.0)) as u32;
+        let n = u32::try_from(related).unwrap_or(u32::MAX);
+        (first, (first + shown - 1).min(n))
+    }
+
+    /// *Activer rangée externe* (SCR-11 §2.3).
+    fn go_to_portal_row(&mut self, step: &Step, calc: &mut dyn Calc) -> u16 {
+        let Some(objs) = self.layout_objects() else {
+            return RECORD_MISSING;
+        };
+        let active = self.window().active.clone();
+        let portal = active
+            .portal
+            .and_then(|id| objs.get(id))
+            .filter(|o| o.portal.is_some())
+            .or_else(|| objs.objects.iter().find(|o| o.portal.is_some()));
+        let Some(portal) = portal.cloned() else {
+            return RECORD_MISSING;
+        };
+        let rows = self.portal_rows(&portal);
+        let (first, last) = Self::reachable(&portal, rows.len());
+        let cur = if active.portal == Some(portal.id) {
+            active.row
+        } else {
+            0
+        };
+        let target = match step.param {
+            1 => Some(first),
+            2 => Some(last),
+            3 => cur.checked_sub(1),
+            4 => Some(cur + 1),
+            5 => match self.number_of(step, 0, calc) {
+                Err(c) => return c,
+                Ok(n) => n.and_then(|n| u32::try_from(n.trunc() as i64).ok()),
+            },
+            _ => return 0,
+        };
+        let Some(row) = target.filter(|r| first <= *r && *r <= last) else {
+            if step.param == 4 && step.flags & EXIT_AFTER_LAST != 0 && cur == last {
+                self.front().active = Active::default();
+            }
+            return RECORD_MISSING;
+        };
+        let inner = portal
+            .portal
+            .and_then(|p| p.first_object)
+            .and_then(|id| objs.get(id))
+            .cloned();
+        if let Some(o) = &inner {
+            self.enter_field(&objs, o, None);
+        }
+        let a = &mut self.front().active;
+        if inner.is_none() {
+            *a = Active::default();
+        }
+        a.portal = Some(portal.id);
+        a.row = row;
+        0
+    }
+
+    /// *Activer enregistrements liés* (SCR-11 §2.5).
+    fn go_to_related(&mut self, step: &Step) -> Result<u16, RecordError> {
+        let r = related_of(step);
+        let active = self.window().active.clone();
+        let from_row = self
+            .layout_objects()
+            .zip(active.portal)
+            .and_then(|(o, id)| o.get(id).cloned())
+            .filter(|p| active.row > 0 && p.portal.is_some_and(|p| p.occurrence == r.table));
+        let (ids, chosen) = match from_row {
+            Some(p) if !r.match_all => {
+                let rows = self.portal_rows(&p);
+                let at = rows.get(active.row as usize - 1).copied();
+                (rows, at)
+            }
+            _ => {
+                let sources = if r.match_all {
+                    self.found_ids()
+                } else {
+                    vec![self.window().record.id]
+                };
+                let ids = self
+                    .related(r.table, &sources)
+                    .map(|x| x.0)
+                    .unwrap_or_default();
+                let first = ids.first().copied();
+                (ids, first)
+            }
+        };
+        let Some(mut chosen) = chosen else {
+            return Ok(RECORD_MISSING);
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        if r.new_window {
+            self.new_window();
+        }
+        if let Some(l) = r.layout.or(self.window().layout) {
+            let c = self.enter_layout(l)?;
+            if c != 0 {
+                return Ok(c);
+            }
+        }
+        let table = self.window().record.table;
+        let mut set = ids;
+        if self.occurrence_table(r.table) != Some(table) {
+            let have = record_ids(&self.file, table)?;
+            set.retain(|id| have.contains(id));
+            match set.first() {
+                Some(&f) => chosen = f,
+                None => return Ok(RECORD_MISSING),
+            }
+        }
+        let w = self.front();
+        let to = u64::from(chosen);
+        if r.show_only || !w.found.records.contains(&to) {
+            w.found = FoundSet::new(set.into_iter().map(u64::from).collect());
+        }
+        w.found.current = w.found.records.iter().position(|&x| x == to).unwrap_or(0);
+        w.active = Active::default();
+        self.follow();
+        Ok(0)
+    }
+
+    /// *Aller à l'objet* (SCR-11 §2.4).
+    fn go_to_object(&mut self, step: &Step, calc: &mut dyn Calc) -> u16 {
+        let name = match self.eval(step, 0, calc) {
+            Some(Ok(v)) => calc.text(&v).to_lowercase(),
+            Some(Err(c)) => return c,
+            None => String::new(),
+        };
+        if name.is_empty() {
+            return COMMAND_INVALID;
+        }
+        let rep = match self.number_of(step, 1, calc) {
+            Err(c) => return c,
+            Ok(n) => n.map(|n| u16::try_from(n.trunc() as i64).unwrap_or(0)),
+        };
+        let Some(layout) = self.window().layout else {
+            return OBJECT_MISSING;
+        };
+        let id = self
+            .object_names
+            .iter()
+            .find(|((l, _), n)| *l == layout && n.to_lowercase() == name)
+            .map(|((_, o), _)| *o);
+        let objs = self.layout_objects().unwrap_or_default();
+        let Some(o) = id.and_then(|id| objs.get(id)).cloned() else {
+            return OBJECT_MISSING;
+        };
+        if o.field.is_some() {
+            if !self.enter_field(&objs, &o, rep) {
+                // 🔸 §2.4: the field is left and the first portal is active.
+                let po = objs
+                    .objects
+                    .iter()
+                    .find(|p| p.portal.is_some())
+                    .map(|p| p.id);
+                self.front().active = Active {
+                    object: po,
+                    portal: po,
+                    ..Active::default()
+                };
+                return FIELD_MISSING;
+            }
+        } else if o.portal.is_some() {
+            let n = self.portal_rows(&o).len();
+            let row = if n == 0 { 0 } else { Self::reachable(&o, n).0 };
+            self.front().active = Active {
+                object: Some(o.id),
+                portal: Some(o.id),
+                row,
+                ..Active::default()
+            };
+        } else {
+            self.front().active = Active {
+                object: Some(o.id),
+                ..Active::default()
+            };
         }
         0
     }
