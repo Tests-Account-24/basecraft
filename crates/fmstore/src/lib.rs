@@ -26,11 +26,13 @@
 //! - [`scripts`]: SCR-01 part 1, the script catalog `11` and stored steps;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
-//! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-14, a script
-//!   interpreter.
+//! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
+//! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-13 / SCR-14 /
+//!   SCR-15, a script interpreter.
 
 pub mod customfunctions;
 pub mod fields;
+pub mod found;
 pub mod header;
 pub mod index;
 pub mod occurrences;

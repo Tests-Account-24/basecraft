@@ -12,6 +12,9 @@
 //!   jump targets.
 //! - [`create_script`], [`create_folder`], [`create_separator`],
 //!   [`add_steps`], [`replace_steps`].
+//! - SCR-15: the found-set steps; a stored sort order is [`Step::sort`]
+//!   (`05/<step>/0A`) and stored find requests [`Step::requests`]
+//!   (`05/<step>/06`). SCR-13: the field steps (insert, replace, relookup).
 //!
 //! Formula bytes are CAL-42a's source / executable forms, made and read by
 //! `fmformula` (which depends on this crate, so they are opaque here).
@@ -35,10 +38,20 @@
 //!   written (16 bytes, unknown);
 //! - `05` (with `05/00`) is written only for a script that has steps;
 //! - [`replace_steps`] keeps the numbers given, numbers 0 get new ones;
-//!   [`add_steps`] always numbers anew.
+//!   [`add_steps`] always numbers anew;
+//! - SCR-15 `06/05` (🔸 its meaning): written as observed, key `01` empty
+//!   for one request, key `00` = `00000006` for more; not read back;
+//! - SCR-13 Replace Field Contents' parts `0004`–`0006` (🔸): chosen
+//!   `0004` « use entry options », `0005` « update entry options », `0006`
+//!   unknown (always `00`); `01` when on;
+//! - Insert From Index and Relookup flags were not read: chosen `1001`
+//!   (« Sélectionner tout », like the other inserts) and `0080` (no
+//!   dialog).
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+pub use fmfind::sort::stored::SortEntry;
 
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -67,6 +80,10 @@ const CONTEXT: u8 = 0x04;
 const SOURCE: u8 = 0x05;
 const EXEC: u8 = 0x06;
 const UID: u8 = 0xD8;
+/// SCR-15: the stored sort in the step node.
+const SORT: u8 = 0x0A;
+/// SCR-15: the stored requests' node, and its `05` / `06` children.
+const REQUESTS: u8 = 0x06;
 
 /// `F0` bit: not shown in the Scripts menu.
 pub const F0_HIDDEN: u64 = 0x08;
@@ -116,12 +133,36 @@ pub const OPEN_TRANSACTION: u16 = 205;
 pub const COMMIT_TRANSACTION: u16 = 206;
 pub const REVERT_TRANSACTION: u16 = 207;
 pub const SET_REVERT_ON_ERROR: u16 = 223;
+/// Found-set steps (SCR-15 §2.1).
+pub const SHOW_ALL: u16 = 23;
+pub const SHOW_OMITTED: u16 = 27;
+pub const OMIT_RECORD: u16 = 25;
+pub const OMIT_MULTIPLE: u16 = 26;
+pub const SORT_RECORDS: u16 = 39;
+pub const UNSORT: u16 = 21;
+pub const MODIFY_LAST_FIND: u16 = 24;
+pub const CONSTRAIN_FOUND_SET: u16 = 126;
+pub const EXTEND_FOUND_SET: u16 = 127;
+/// Field steps (SCR-13 §2.1).
+pub const INSERT_TEXT: u16 = 61;
+pub const INSERT_CURRENT_DATE: u16 = 13;
+pub const INSERT_CURRENT_TIME: u16 = 14;
+pub const INSERT_CURRENT_USER: u16 = 60;
+pub const INSERT_FROM_INDEX: u16 = 11;
+pub const RELOOKUP: u16 = 40;
+pub const REPLACE_FIELD_CONTENTS: u16 = 91;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
 pub const NO_DIALOG: u16 = 0x0080;
 /// Commit Records « Ignorer la validation lors de la saisie » (SCR-14).
 pub const SKIP_VALIDATION: u16 = 0x0100;
+/// « Rétablir »: a stored sort order or stored requests (SCR-15 §2.1),
+/// with bytes 24–25 = [`RESTORE_PARAM`].
+pub const RESTORE: u16 = 0x8000;
+pub const RESTORE_PARAM: u16 = 0x0200;
+/// « Sélectionner tout » of the insert steps (SCR-13 §2.1).
+pub const SELECT_ALL: u16 = 0x1000;
 
 /// Length of one step record.
 pub const STEP_LEN: usize = 28;
@@ -284,6 +325,19 @@ pub struct Step {
     pub uid: Option<Vec<u8>>,
     /// `05/<number>/<part>`, by part number.
     pub parts: BTreeMap<u16, Part>,
+    /// `05/<number>/0A` (SCR-15 §2.2): a stored sort order.
+    pub sort: Option<Vec<SortEntry>>,
+    /// `05/<number>/06` (SCR-15 §2.3): stored find requests, in order.
+    pub requests: Option<Vec<StoredRequest>>,
+}
+
+/// One stored find request (SCR-15 §2.3): criteria combined with AND.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredRequest {
+    /// Key `00` (empty) is present.
+    pub omit: bool,
+    /// Field → criterion text, in key order.
+    pub criteria: Vec<(FieldRef, String)>,
 }
 
 /// One 28-byte record. The parts are not part of it.
@@ -337,6 +391,8 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
                 leftovers: [r[4], r[5], r[16], r[17], left],
                 uid: None,
                 parts: BTreeMap::new(),
+                sort: None,
+                requests: None,
             })
         })
         .collect()
@@ -649,6 +705,226 @@ pub fn set_revert_on_error(on: bool) -> Step {
     on_off(SET_REVERT_ON_ERROR, on)
 }
 
+/// Show All Records (SCR-15).
+pub fn show_all() -> Step {
+    step(SHOW_ALL, 0, 0)
+}
+
+/// Show Omitted Only.
+pub fn show_omitted() -> Step {
+    step(SHOW_OMITTED, 0, 0)
+}
+
+/// Omit Record.
+pub fn omit_record() -> Step {
+    step(OMIT_RECORD, 0, 0)
+}
+
+/// Omit Multiple Records [`count`]: the count in part `0000`; without
+/// dialog `4080`.
+pub fn omit_multiple(count: Calc, dialog: bool) -> Step {
+    Step {
+        parts: BTreeMap::from([(0, calc_part(count))]),
+        ..step(
+            OMIT_MULTIPLE,
+            0,
+            HAS_CALC | if dialog { 0 } else { NO_DIALOG },
+        )
+    }
+}
+
+/// `step` with « Rétablir » when `restore`.
+fn restoring(code: u16, restore: bool, flags: u16) -> Step {
+    Step {
+        param2: if restore { RESTORE_PARAM } else { 0 },
+        ..step(code, 0, flags | if restore { RESTORE } else { 0 })
+    }
+}
+
+/// Sort Records: a stored order (`0A`) when `order` is given; without
+/// dialog `0080` (`8080` with the order).
+pub fn sort_records(order: Option<Vec<SortEntry>>, dialog: bool) -> Step {
+    Step {
+        sort: order.clone(),
+        ..restoring(
+            SORT_RECORDS,
+            order.is_some(),
+            if dialog { 0 } else { NO_DIALOG },
+        )
+    }
+}
+
+/// Unsort Records.
+pub fn unsort() -> Step {
+    step(UNSORT, 0, 0)
+}
+
+/// Modify Last Find.
+pub fn modify_last_find() -> Step {
+    step(MODIFY_LAST_FIND, 0, 0)
+}
+
+fn with_requests(code: u16, requests: Vec<StoredRequest>) -> Step {
+    let restore = !requests.is_empty();
+    Step {
+        requests: restore.then_some(requests),
+        ..restoring(code, restore, 0)
+    }
+}
+
+/// Perform Find [restore `requests`]; no request = [`perform_find`].
+pub fn perform_find_with(requests: Vec<StoredRequest>) -> Step {
+    with_requests(PERFORM_FIND, requests)
+}
+
+/// Constrain Found Set [restore `requests`].
+pub fn constrain_found_set(requests: Vec<StoredRequest>) -> Step {
+    with_requests(CONSTRAIN_FOUND_SET, requests)
+}
+
+/// Extend Found Set [restore `requests`].
+pub fn extend_found_set(requests: Vec<StoredRequest>) -> Step {
+    with_requests(EXTEND_FOUND_SET, requests)
+}
+
+/// A field step with « Sélectionner tout » (`1000`) and the low bits
+/// `low`, on repetition 1.
+fn insert(code: u16, field: FieldRef, low: u16) -> Step {
+    Step {
+        reference: Some(ObjRef::Field(field)),
+        repetition: 1,
+        ..step(code, 0, SELECT_ALL | low)
+    }
+}
+
+/// Insert Text [Select; `field`; `text`] (SCR-13): `1005`, the text in
+/// part `0000` key `01`.
+pub fn insert_text(field: FieldRef, text: &str) -> Step {
+    let named = Part {
+        name: Some(text.into()),
+        ..Part::default()
+    };
+    Step {
+        parts: BTreeMap::from([(0, named)]),
+        ..insert(INSERT_TEXT, field, 5)
+    }
+}
+
+/// Insert Current Date [Select; `field`]: `1001`.
+pub fn insert_current_date(field: FieldRef) -> Step {
+    insert(INSERT_CURRENT_DATE, field, 1)
+}
+
+/// Insert Current Time [Select; `field`]: `1001`.
+pub fn insert_current_time(field: FieldRef) -> Step {
+    insert(INSERT_CURRENT_TIME, field, 1)
+}
+
+/// Insert Current User Name [Select; `field`]: `1001`.
+pub fn insert_current_user_name(field: FieldRef) -> Step {
+    insert(INSERT_CURRENT_USER, field, 1)
+}
+
+/// Insert From Index [Select; `field`] (storage only; 🔸 flags chosen).
+pub fn insert_from_index(field: FieldRef) -> Step {
+    insert(INSERT_FROM_INDEX, field, 1)
+}
+
+/// Relookup Field Contents [no dialog; `field`] (storage only; 🔸 flags
+/// chosen).
+pub fn relookup(field: FieldRef) -> Step {
+    Step {
+        reference: Some(ObjRef::Field(field)),
+        repetition: 1,
+        ..step(RELOOKUP, 0, NO_DIALOG)
+    }
+}
+
+/// What Replace Field Contents writes (SCR-13 §2.1), the mode in part
+/// `0001` key `03`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replace {
+    /// Mode 1: the current record's contents.
+    Current,
+    /// Mode 2: serial numbers.
+    Serial {
+        /// Part `0003` key `01` (custom start).
+        start: String,
+        /// Part `0002` key `03`.
+        increment: u32,
+        /// « use entry options » (part `0004`, 🔸).
+        entry_options: bool,
+        /// « update entry options » (part `0005`, 🔸).
+        update: bool,
+    },
+    /// Mode 3: a calculation in part `0000`.
+    Calc(Calc),
+}
+
+/// The parsed mode of a Replace Field Contents step.
+pub fn replace_mode(s: &Step) -> Option<Replace> {
+    let k03 = |p: u16| s.parts.get(&p)?.k03.clone();
+    let word = |p: u16| {
+        let v = k03(p)?;
+        Some(u32::from_be_bytes(v.as_slice().try_into().ok()?))
+    };
+    let on = |p: u16| k03(p).is_some_and(|v| v.iter().any(|&b| b != 0));
+    match word(1)? {
+        1 => Some(Replace::Current),
+        2 => Some(Replace::Serial {
+            start: s.parts.get(&3)?.name.clone().unwrap_or_default(),
+            increment: word(2).unwrap_or(1),
+            entry_options: on(4),
+            update: on(5),
+        }),
+        3 => Some(Replace::Calc(s.parts.get(&0)?.calc.clone()?)),
+        _ => None,
+    }
+}
+
+/// Replace Field Contents [no dialog; `field`; `how`]: flags `4081`
+/// (calculation), `0085` (serial), `0081` (current contents).
+pub fn replace_field_contents(field: FieldRef, how: Replace) -> Step {
+    let k03 = |v: Vec<u8>| Part {
+        k03: Some(v),
+        ..Part::default()
+    };
+    let mode = |n: u32| (1, k03(n.to_be_bytes().to_vec()));
+    let (flags, parts) = match how {
+        Replace::Current => (0x0081, vec![mode(1)]),
+        Replace::Calc(c) => (HAS_CALC | 0x0081, vec![(0, calc_part(c)), mode(3)]),
+        Replace::Serial {
+            start,
+            increment,
+            entry_options,
+            update,
+        } => {
+            let start = Part {
+                name: Some(start),
+                ..Part::default()
+            };
+            let flag = |b: bool| k03(vec![u8::from(b)]);
+            (
+                0x0085,
+                vec![
+                    mode(2),
+                    (2, k03(increment.to_be_bytes().to_vec())),
+                    (3, start),
+                    (4, flag(entry_options)),
+                    (5, flag(update)),
+                    (6, flag(false)),
+                ],
+            )
+        }
+    };
+    Step {
+        reference: Some(ObjRef::Field(field)),
+        repetition: 1,
+        parts: parts.into_iter().collect(),
+        ..step(REPLACE_FIELD_CONTENTS, 0, flags)
+    }
+}
+
 /// Fills the jump targets (positions from 0) of the block steps (SCR-10
 /// §2.2, REC-07 v1.2 §2.6); a nested block is skipped whole:
 /// - If / Else If: the next Else If, Else or End If of the same block;
@@ -869,6 +1145,104 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
     out
 }
 
+/// `0A`: a 4-byte count, then that many SCH-04 §2.3 sort entries.
+fn sort_of(v: &[u8]) -> Option<Vec<SortEntry>> {
+    let (n, mut r) = v.split_first_chunk::<4>()?;
+    let mut out = vec![];
+    for _ in 0..u32::from_be_bytes(*n) {
+        let (e, rest) = SortEntry::take(r)?;
+        out.push(e);
+        r = rest;
+    }
+    r.is_empty().then_some(out)
+}
+
+/// A criterion key: `00`, the occurrence and the field as [`id_value`]s.
+fn criterion_key(f: FieldRef) -> Option<Key> {
+    Some([vec![0], id_value(f.occurrence)?, id_value(f.field)?].concat())
+}
+
+fn parse_criterion_key(k: &[u8]) -> Option<FieldRef> {
+    let (&0, r) = k.split_first()? else {
+        return None;
+    };
+    let (o, r) = r.split_at_checked(usize::from(*r.first()?) + 1)?;
+    Some(FieldRef {
+        occurrence: parse_id_value(o)?,
+        field: parse_id_value(r)?,
+    })
+}
+
+/// `06/06` under step node `sp`: key `00` the count, `<n>` request n.
+fn requests_of(m: &Items, sp: &[Key]) -> Option<Vec<StoredRequest>> {
+    let base = join(sp, &[&[REQUESTS], &[REQUESTS]]);
+    let n = parse_id_value(get(m, join(&base, &[&[0]]))?)?;
+    let mut out = vec![StoredRequest::default(); usize::try_from(n).ok()?];
+    for k in m.keys().filter(|k| {
+        k.kind == ItemKind::Value && k.full.len() == base.len() + 2 && k.full.starts_with(&base)
+    }) {
+        let Some(q) = parse_key_number(&k.full[base.len()])
+            .and_then(|i| out.get_mut(usize::try_from(i).ok()?.checked_sub(1)?))
+        else {
+            continue;
+        };
+        let key = &k.full[base.len() + 1];
+        if key.as_slice() == [0] {
+            q.omit = true;
+        } else if let (Some(f), Some(t)) = (parse_criterion_key(key), get_text(m, &k.full)) {
+            q.criteria.push((f, t));
+        }
+    }
+    Some(out)
+}
+
+/// Writes [`Step::sort`] and [`Step::requests`] under step node `sp`.
+fn write_stored(m: &mut Items, sp: &[Key], s: &Step) -> Result<(), ScriptError> {
+    let bad = ScriptError::Malformed("stored sort or request");
+    if let Some(order) = &s.sort {
+        let mut v = u32::try_from(order.len())
+            .map_err(|_| bad.clone())?
+            .to_be_bytes()
+            .to_vec();
+        for e in order {
+            e.encode(&mut v).ok_or(bad.clone())?;
+        }
+        m.insert(ItemKey::value(join(sp, &[&[SORT]])), v);
+    }
+    let Some(reqs) = &s.requests else {
+        return Ok(());
+    };
+    let r = join(sp, &[&[REQUESTS]]);
+    let r5 = join(&r, &[&[0x05]]);
+    let r6 = join(&r, &[&[REQUESTS]]);
+    for at in [&r, &r5, &r6] {
+        marker(m, at);
+    }
+    let (k, v) = if reqs.len() == 1 {
+        (0x01, vec![])
+    } else {
+        (0x00, vec![0, 0, 0, 6])
+    };
+    m.insert(ItemKey::value(join(&r5, &[&[k]])), v);
+    let n = u32::try_from(reqs.len()).map_err(|_| bad.clone())?;
+    m.insert(
+        ItemKey::value(join(&r6, &[&[0]])),
+        id_value(n).ok_or(TableError::NoId)?,
+    );
+    for (i, q) in (1u32..).zip(reqs) {
+        let rp = join(&r6, &[&key_number(i).ok_or(TableError::NoId)?]);
+        marker(m, &rp);
+        if q.omit {
+            m.insert(ItemKey::value(join(&rp, &[&[0]])), vec![]);
+        }
+        for (f, text) in &q.criteria {
+            let key = criterion_key(*f).ok_or(bad.clone())?;
+            set_text(m, &join(&rp, &[&key]), text)?;
+        }
+    }
+    Ok(())
+}
+
 fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
     let mut out = BTreeMap::new();
     for e in read_cat(m, &base()).entries.into_values() {
@@ -878,7 +1252,10 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
         for s in &mut steps {
             s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
             let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
-            s.uid = get(m, join(&at, &[&[CALCS], &sk, &[UID]])).cloned();
+            let sp = join(&at, &[&[CALCS], &sk]);
+            s.uid = get(m, join(&sp, &[&[UID]])).cloned();
+            s.sort = get(m, join(&sp, &[&[SORT]])).and_then(|v| sort_of(v));
+            s.requests = requests_of(m, &sp);
         }
         let s = ScriptEntry {
             id: e.id,
@@ -990,12 +1367,16 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
         ItemKey::value(join(&c, &[&[0]])),
         id_value(last).ok_or(TableError::NoId)?,
     );
-    for s in steps.iter().filter(|s| !s.parts.is_empty()) {
+    for s in steps
+        .iter()
+        .filter(|s| !s.parts.is_empty() || s.sort.is_some() || s.requests.is_some())
+    {
         let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
         let sp = join(&c, &[&sk]);
         marker(m, &sp);
         let uid = s.uid.clone().unwrap_or_else(new_uid);
         m.insert(ItemKey::value(join(&sp, &[&[UID]])), uid);
+        write_stored(m, &sp, s)?;
         for (n, p) in &s.parts {
             let pp = join(&sp, &[&n.to_be_bytes()]);
             marker(m, &pp);

@@ -1,6 +1,6 @@
-//! SCR-02 v1.0 (part 1), SCR-03 v1.1, SCR-05 v1.0, SCR-10 v1.0, SCR-14
-//! v1.0 and REC-07 v1.2: a script interpreter over the steps of SCR-01
-//! v1.1.
+//! SCR-02 v1.0 (part 1), SCR-03 v1.1, SCR-05 v1.0, SCR-10 v1.0, SCR-13
+//! v1.0, SCR-14 v1.0, SCR-15 v1.0 and REC-07 v1.2: a script interpreter
+//! over the steps of SCR-01 v1.1.
 //!
 //! - [`Runtime`]: one file session. It owns the file, the global `$$`
 //!   variables, `Get ( LastError )`, the error-capture flag, the
@@ -77,14 +77,57 @@
 //!   [`Runtime::dialogs`] and answered *Supprimer*;
 //! - the windows are a stack: a new window is in front, closing the front
 //!   one drops its uncommitted values and its locks.
+//!
+//! Found sets (SCR-15, FND-05): each window has an [`fmfind::sort::FoundSet`]
+//! (all records at the start, a new window copies its parent's) and,
+//! in find mode, its requests ([`Window::find`]). Record steps move in it:
+//! *Afficher enreg/requête/page* goes by position in the found set, a new
+//! or duplicated record is added last, a deleted one leaves it.
+//! `Get ( FoundCount )`, `Get ( RecordNumber )`, `Get ( RecordID )`,
+//! `Get ( SortState )` and `Get ( WindowMode )` are [`Runtime::found_count`],
+//! [`Runtime::record_number`], [`Runtime::record_id`],
+//! [`Runtime::sort_state`] and [`Runtime::window_mode`]. Choices:
+//! - the found-set steps commit the open record first;
+//! - Perform Find / Constrain / Extend take the stored requests, else the
+//!   find mode's; in browse mode without stored requests they go to
+//!   [`Calc::step`]. They leave find mode, even when they fail; a failed
+//!   find (400, 401) keeps the found set (FND-01 §2.8). The last find is
+//!   the requests of the last of them, failed or not;
+//! - *Mode Recherche* opens one empty request; *Modifier la recherche*
+//!   opens the last find (one empty request when there is none). In find
+//!   mode `Get ( FoundCount )` is the number of requests and
+//!   `Get ( RecordNumber )` / `Get ( RecordID )` are 1 (SCR-15 F02, 🔸
+//!   the current request); fields set in find mode are not criteria (not
+//!   modelled);
+//! - a criterion or sort key on an occurrence of another table: 102;
+//!   other find alerts (V, T, N): 400 (🔸); a value-list sort key sorts
+//!   ascending (its items are not read);
+//! - Omit Record on an empty found set: 101; Omit Multiple's count is
+//!   clamped to the records left (as its dialog does, FND-05 §2.2), a
+//!   count below 1 omits nothing (🔸);
+//! - Sort Records without a stored order sorts again by the last sort, or
+//!   does nothing.
+//!
+//! Field steps (SCR-13): the insert steps replace the field's value
+//! (« Sélectionner tout »; the insertion point is not modelled), then
+//! commit the record (🔸 §2.2). Dates and times come from
+//! [`Runtime::clock`], the user name from [`Runtime::user_name`].
+//! *Remplacer contenu rubrique* goes through the found set in order,
+//! committing each record, and comes back to the current record; « update
+//! entry options » sets the field's next serial value after the last one
+//! given. Insert From Index and Relookup go to [`Calc::step`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use cal01::Value;
-use fmfind::FindError;
+use fmfind::sort::stored::DESCENDING;
+use fmfind::sort::{FoundSet, Order, SortKey, SortSpec};
+use fmfind::{FindError, Request, Scope};
+use fmlocale::LocaleElements;
 
 use crate::fields::{Field, Kind as FieldKind, read_fields};
+use crate::found::StoreTable;
 use crate::occurrences::read_occurrences;
 use crate::record::{Record, read_record};
 use crate::records::{
@@ -92,12 +135,15 @@ use crate::records::{
     set_next_serial_value,
 };
 use crate::scripts::{
-    self, ALLOW_USER_ABORT, CLOSE_WINDOW, COMMIT_RECORDS, COMMIT_TRANSACTION, DELETE_RECORD,
-    DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, EXIT_LOOP_IF, EXIT_SCRIPT, GO_TO_LAYOUT,
-    GO_TO_RECORD, HALT_SCRIPT, IF, INSERT_CALC_RESULT, INSTALL_ONTIMER, LOOP, NEW_RECORD,
-    NEW_WINDOW, NO_DIALOG, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_SCRIPT,
-    REVERT_RECORD, REVERT_TRANSACTION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
-    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_VARIABLE, ScriptError, Step, is_on,
+    self, ALLOW_USER_ABORT, CLOSE_WINDOW, COMMIT_RECORDS, COMMIT_TRANSACTION, CONSTRAIN_FOUND_SET,
+    DELETE_RECORD, DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE,
+    EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, GO_TO_LAYOUT, GO_TO_RECORD, HALT_SCRIPT, IF,
+    INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
+    INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, NEW_RECORD, NEW_WINDOW, NO_DIALOG, OMIT_MULTIPLE,
+    OMIT_RECORD, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
+    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SET_ERROR_CAPTURE,
+    SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_VARIABLE, SHOW_ALL,
+    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, is_on, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -125,6 +171,16 @@ pub const FIELD_MISSING: u16 = 102;
 /// answered *Supprimer*.
 pub const DELETE_DIALOG: &str =
     "Souhaitez-vous supprimer définitivement la TOTALITE de cet enregistrement ?";
+
+/// A step's field when it can be set: (id, field), else 102 or 201.
+fn writable(target: Option<(u32, Field)>) -> Result<(u16, Field), u16> {
+    let (id, field) = target.ok_or(FIELD_MISSING)?;
+    let fid = u16::try_from(id).map_err(|_| FIELD_MISSING)?;
+    if field.definition.and_then(|d| d.kind()) != Some(FieldKind::Standard) {
+        return Err(FIELD_NOT_MODIFIABLE);
+    }
+    Ok((fid, field))
+}
 
 /// The caller's evaluator (fmformula / cal01 at a higher layer).
 pub trait Calc {
@@ -162,7 +218,7 @@ pub fn alert_text(code: u16) -> Option<String> {
     }
 }
 
-/// A window: its record (and table) and its layout.
+/// A window: its record (and table), its layout and its found set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub id: u32,
@@ -170,6 +226,44 @@ pub struct Window {
     pub record: Browse,
     /// *Activer modèle*: the layout id only.
     pub layout: Option<u32>,
+    /// The found set (FND-05); its current record is [`Window::record`].
+    pub found: FoundSet,
+    /// Find mode: its requests. `None` in browse mode.
+    pub find: Option<Vec<Request>>,
+}
+
+/// What [`Runtime::clock`] gives: the date and time as text in the
+/// file's locale, and the date as a CAL-15 day serial (finds' `//`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Now {
+    pub date: String,
+    pub time: String,
+    pub today: i64,
+}
+
+/// The system clock in UTC, `dd/mm/yyyy` and `hh:mm:ss` (🔸 the time zone
+/// and the locale's formats are not applied).
+pub fn system_clock() -> Now {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let today = cal15::cal::serial(1970, 1, 1) + i64::try_from(secs / 86_400).unwrap_or(0);
+    let (y, m, d) = cal15::cal::ymd(today);
+    let s = secs % 86_400;
+    Now {
+        date: format!("{d:02}/{m:02}/{y}"),
+        time: format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+        today,
+    }
+}
+
+/// A find alert as a step error.
+fn find_code(e: &FindError) -> u16 {
+    match e {
+        FindError::NoRecords => NO_RECORDS,
+        FindError::UnknownField(_) => FIELD_MISSING,
+        _ => EMPTY_REQUEST,
+    }
 }
 
 type Vars = HashMap<(String, i64), Value>;
@@ -215,6 +309,15 @@ pub struct Runtime {
     user_abort: bool,
     /// Dialogs shown so far (answered with their default), oldest first.
     pub dialogs: Vec<String>,
+    /// The requests of the last Perform Find, Constrain or Extend.
+    last_find: Vec<Request>,
+    /// The file's locale, for finds and sorts (*fr_FR* by default).
+    pub locale: &'static LocaleElements,
+    /// Insert Current Date / Time and the finds' `//` ([`system_clock`]
+    /// by default).
+    pub clock: Box<dyn Fn() -> Now>,
+    /// Insert Current User Name (`Get ( UserName )`).
+    pub user_name: String,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -234,11 +337,8 @@ impl Runtime {
             .filter(|s| s.kind() == scripts::Kind::Script)
             .map(|s| (s.id, (Rc::from(s.name), Rc::from(s.steps))))
             .collect();
-        let first = record_ids(&file, table)
-            .map_err(|_| ScriptError::Malformed("table"))?
-            .first()
-            .copied()
-            .unwrap_or(0);
+        let ids = record_ids(&file, table).map_err(|_| ScriptError::Malformed("table"))?;
+        let first = ids.first().copied().unwrap_or(0);
         Ok(Self {
             file,
             storage,
@@ -251,6 +351,8 @@ impl Runtime {
                 id: 1,
                 record: Browse::go(table, first),
                 layout: None,
+                found: FoundSet::new(ids.into_iter().map(u64::from).collect()),
+                find: None,
             }],
             locks: Locks::default(),
             frames: vec![],
@@ -258,6 +360,10 @@ impl Runtime {
             tx_owner: 0,
             user_abort: true,
             dialogs: vec![],
+            last_find: vec![],
+            locale: fmlocale::fr_fr(),
+            clock: Box::new(system_clock),
+            user_name: String::new(),
         })
     }
 
@@ -320,6 +426,40 @@ impl Runtime {
         if let Some(vars) = vars {
             vars.insert(key(name, rep), v);
         }
+    }
+    /// `Get ( FoundCount )`: the front window's found set, or its number
+    /// of requests in find mode.
+    pub fn found_count(&self) -> usize {
+        let w = self.window();
+        w.find.as_ref().map_or(w.found.records.len(), Vec::len)
+    }
+    /// `Get ( RecordNumber )`: the current record's position, 0 when the
+    /// found set is empty; 1 in find mode.
+    pub fn record_number(&self) -> usize {
+        let w = self.window();
+        if w.find.is_some() {
+            1
+        } else {
+            w.found.record_number()
+        }
+    }
+    /// `Get ( RecordID )`; 1 in find mode.
+    pub fn record_id(&self) -> u32 {
+        let w = self.window();
+        if w.find.is_some() { 1 } else { w.record.id }
+    }
+    /// `Get ( SortState )`: 0 unsorted, 1 sorted, 2 partly sorted.
+    pub fn sort_state(&self) -> u8 {
+        self.window().found.state as u8
+    }
+    /// `Get ( WindowMode )`: 0 browse, 1 find.
+    pub fn window_mode(&self) -> u8 {
+        u8::from(self.window().find.is_some())
+    }
+    /// The front window's found set, in order.
+    pub fn found_ids(&self) -> Vec<u32> {
+        let ids = &self.window().found.records;
+        ids.iter().filter_map(|&r| u32::try_from(r).ok()).collect()
     }
     /// The front window.
     pub fn window(&self) -> &Window {
@@ -613,6 +753,18 @@ impl Runtime {
                 self.tx.set_revert_on_error(is_on(step));
                 0
             }
+            PERFORM_FIND | CONSTRAIN_FOUND_SET | EXTEND_FOUND_SET
+                if step.requests.is_none() && self.window().find.is_none() =>
+            {
+                return calc.step(step, self);
+            }
+            SHOW_ALL | SHOW_OMITTED | OMIT_RECORD | OMIT_MULTIPLE | SORT_RECORDS | UNSORT
+            | MODIFY_LAST_FIND | ENTER_FIND_MODE | PERFORM_FIND | CONSTRAIN_FOUND_SET
+            | EXTEND_FOUND_SET => self.found_step(step, calc)?,
+            INSERT_TEXT | INSERT_CURRENT_DATE | INSERT_CURRENT_TIME | INSERT_CURRENT_USER => {
+                self.insert(step)?
+            }
+            REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             _ => return calc.step(step, self),
         };
         Ok(Some(code))
@@ -712,20 +864,28 @@ impl Runtime {
         rep: u16,
         calc: &mut dyn Calc,
     ) -> Result<u16, RecordError> {
-        let Some((id, field)) = target else {
-            return Ok(FIELD_MISSING);
+        let (fid, field) = match writable(target) {
+            Ok(t) => t,
+            Err(c) => return Ok(c),
         };
-        let Ok(fid) = u16::try_from(id) else {
-            return Ok(FIELD_MISSING);
-        };
-        if field.definition.and_then(|d| d.kind()) != Some(FieldKind::Standard) {
-            return Ok(FIELD_NOT_MODIFIABLE);
-        }
         let text = match self.eval(step, part, calc) {
             Some(Ok(v)) => calc.text(&v),
             Some(Err(c)) => return Ok(c),
             None => String::new(),
         };
+        self.write_value(fid, &field, rep, &text)
+    }
+
+    /// Types `text` into repetition `rep` of field `fid` of the current
+    /// record: the record must exist and be lockable, a range validated
+    /// « always » must hold.
+    fn write_value(
+        &mut self,
+        fid: u16,
+        field: &Field,
+        rep: u16,
+        text: &str,
+    ) -> Result<u16, RecordError> {
         let o = field.options();
         if !o.global() {
             if !self.has_record()? {
@@ -739,7 +899,7 @@ impl Runtime {
         let within = |s: &Option<String>, f: fn(f64, f64) -> bool| {
             s.as_deref()
                 .and_then(number)
-                .is_none_or(|b| number(&text).is_some_and(|v| f(v, b)))
+                .is_none_or(|b| number(text).is_some_and(|v| f(v, b)))
         };
         if range
             && !text.is_empty()
@@ -753,8 +913,259 @@ impl Runtime {
         let n = self.windows.len() - 1;
         self.windows[n]
             .record
-            .type_value(&mut self.file, &info, fid, rep, &text, self.storage)?;
+            .type_value(&mut self.file, &info, fid, rep, text, self.storage)?;
         Ok(0)
+    }
+
+    // ---- SCR-15: found sets ----
+
+    /// The front window goes to its found set's current record (id 0 when
+    /// it is empty); nothing changes when it is already there.
+    fn follow(&mut self) {
+        let w = self.front();
+        let id = w
+            .found
+            .current_record()
+            .and_then(|r| u32::try_from(r).ok())
+            .unwrap_or(0);
+        if w.record.id != id {
+            w.record = Browse::go(w.record.table, id);
+        }
+    }
+
+    /// `requests` as fmfind's, by field name; `Err(102)` for a field of
+    /// another table.
+    fn requests(
+        &self,
+        st: &StoreTable,
+        requests: &[scripts::StoredRequest],
+    ) -> Result<Result<Vec<Request>, u16>, RecordError> {
+        let mut out = vec![];
+        for q in requests {
+            let mut criteria = vec![];
+            for (f, text) in &q.criteria {
+                let Some(name) = self.local_name(st, f.occurrence, f.field)? else {
+                    return Ok(Err(FIELD_MISSING));
+                };
+                criteria.push((name, text.clone()));
+            }
+            out.push(Request {
+                omit: q.omit,
+                criteria,
+            });
+        }
+        Ok(Ok(out))
+    }
+
+    /// The name of field `field` of occurrence `occ` when `occ` is the
+    /// front window's table.
+    fn local_name(
+        &self,
+        st: &StoreTable,
+        occ: u32,
+        field: u32,
+    ) -> Result<Option<String>, RecordError> {
+        let table = self.window().record.table;
+        let local = read_occurrences(&self.file)?
+            .get(&occ)
+            .and_then(|o| o.def.as_ref())
+            .is_some_and(|d| d.table == table && d.source == 0);
+        Ok(local.then(|| st.name(field).map(str::to_string)).flatten())
+    }
+
+    /// The SCR-15 steps (module notes).
+    fn found_step(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let st = StoreTable::read(&self.file, self.window().record.table, self.locale)?;
+        let n = self.windows.len() - 1;
+        match step.code {
+            SHOW_ALL => self.windows[n].found.show_all(&st),
+            SHOW_OMITTED => self.windows[n].found.show_omitted(&st),
+            UNSORT => self.windows[n].found.unsort(&st),
+            OMIT_RECORD => {
+                if self.windows[n].found.records.is_empty() {
+                    return Ok(RECORD_MISSING);
+                }
+                self.windows[n].found.omit();
+            }
+            OMIT_MULTIPLE => {
+                let count = match self.eval(step, 0, calc) {
+                    Some(Ok(v)) => number(&calc.text(&v)).unwrap_or(0.0),
+                    Some(Err(c)) => return Ok(c),
+                    None => 1.0,
+                };
+                let f = &mut self.windows[n].found;
+                let max = f.records.len().saturating_sub(f.current);
+                if count >= 1.0 && max > 0 {
+                    let _ = f.omit_multiple((count as usize).min(max));
+                }
+            }
+            SORT_RECORDS => {
+                let spec = match &step.sort {
+                    Some(order) => {
+                        let mut keys = vec![];
+                        for e in order {
+                            let Some(name) = self.local_name(&st, e.occ, e.field)? else {
+                                return Ok(FIELD_MISSING);
+                            };
+                            let dir = if e.direction == DESCENDING {
+                                Order::Descending
+                            } else {
+                                Order::Ascending
+                            };
+                            keys.push(SortKey {
+                                language: e.lang(),
+                                ..SortKey::new(&name, dir)
+                            });
+                        }
+                        Some(SortSpec::new(keys))
+                    }
+                    None => self.windows[n].found.spec.clone(),
+                };
+                if let Some(spec) = spec
+                    && self.windows[n].found.sort(&st, &(), spec).is_err()
+                {
+                    return Ok(FIELD_MISSING);
+                }
+            }
+            ENTER_FIND_MODE => self.windows[n].find = Some(vec![Request::default()]),
+            MODIFY_LAST_FIND => {
+                let mut reqs = self.last_find.clone();
+                if reqs.is_empty() {
+                    reqs.push(Request::default());
+                }
+                self.windows[n].find = Some(reqs);
+            }
+            _ => {
+                let mode = self.windows[n].find.take();
+                let reqs = match &step.requests {
+                    Some(stored) => match self.requests(&st, stored)? {
+                        Ok(r) => r,
+                        Err(c) => return Ok(c),
+                    },
+                    None => mode.unwrap_or_default(),
+                };
+                self.last_find = reqs.clone();
+                let today = (self.clock)().today;
+                let f = &mut self.windows[n].found;
+                let scope = match step.code {
+                    CONSTRAIN_FOUND_SET => Scope::Constrain(&f.records),
+                    EXTEND_FOUND_SET => Scope::Extend(&f.records),
+                    _ => Scope::New,
+                };
+                match fmfind::find(&st, &reqs, scope, today) {
+                    Ok(ids) => f.replace(ids),
+                    Err(e) => return Ok(find_code(&e)),
+                }
+            }
+        }
+        self.follow();
+        Ok(0)
+    }
+
+    // ---- SCR-13: field steps ----
+
+    /// Insert Text / Current Date / Current Time / Current User Name, then
+    /// commit.
+    fn insert(&mut self, step: &Step) -> Result<u16, RecordError> {
+        let (fid, field) = match writable(self.field_of(step)?) {
+            Ok(t) => t,
+            Err(c) => return Ok(c),
+        };
+        let text = match step.code {
+            INSERT_TEXT => step
+                .parts
+                .get(&0)
+                .and_then(|p| p.name.clone())
+                .unwrap_or_default(),
+            INSERT_CURRENT_DATE => (self.clock)().date,
+            INSERT_CURRENT_TIME => (self.clock)().time,
+            _ => self.user_name.clone(),
+        };
+        let c = self.write_value(fid, &field, step.repetition.max(1), &text)?;
+        if c != 0 {
+            return Ok(c);
+        }
+        self.commit_records()
+    }
+
+    /// *Remplacer contenu rubrique* over the found set (module notes).
+    fn replace(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let (fid, field) = match writable(self.field_of(step)?) {
+            Ok(t) => t,
+            Err(c) => return Ok(c),
+        };
+        let Some(how) = replace_mode(step) else {
+            return Ok(0);
+        };
+        let rep = step.repetition.max(1);
+        let current = match how {
+            Replace::Current if self.has_record()? => {
+                let r = self.window().record.record(&self.file)?;
+                r.fields.get(&fid).and_then(|v| v.get(&rep)).cloned()
+            }
+            _ => None,
+        };
+        let mut serial = match &how {
+            Replace::Serial {
+                start,
+                increment,
+                entry_options,
+                ..
+            } => Some(if *entry_options {
+                let next = field.side.next_serial.clone().unwrap_or_default();
+                (next, field.options().serial_increment())
+            } else {
+                (start.clone(), u16::try_from(*increment).unwrap_or(u16::MAX))
+            }),
+            _ => None,
+        };
+        let back = self.window().found.current;
+        let n = self.window().found.records.len();
+        let mut code = 0;
+        for i in 0..n {
+            self.front().found.current = i;
+            self.follow();
+            let text = match (&how, &mut serial) {
+                (Replace::Serial { .. }, Some((s, by))) => {
+                    let v = s.clone();
+                    *s = crate::options::next_serial(s, *by);
+                    v
+                }
+                (Replace::Calc(_), _) => match self.eval(step, 0, calc) {
+                    Some(Ok(v)) => calc.text(&v),
+                    Some(Err(c)) => {
+                        code = c;
+                        break;
+                    }
+                    None => String::new(),
+                },
+                _ => current.clone().unwrap_or_default(),
+            };
+            code = self.write_value(fid, &field, rep, &text)?;
+            if code == 0 {
+                code = self.commit_records()?;
+            }
+            if code != 0 {
+                break;
+            }
+        }
+        if code == 0 {
+            self.front().found.current = back;
+            self.follow();
+            if let (Replace::Serial { update: true, .. }, Some((next, _))) = (&how, serial) {
+                let table = self.window().record.table;
+                set_next_serial_value(&mut self.file, table, u32::from(fid), &next, self.storage)?;
+            }
+        }
+        Ok(code)
     }
 
     /// *Définir valeur en série suiv.*
@@ -774,14 +1185,14 @@ impl Runtime {
 
     /// *Afficher enreg/requête/page* [First / Last / by calculation].
     fn go_to_record(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        let ids = record_ids(&self.file, self.window().record.table)?;
+        let len = self.window().found.records.len();
         let target = match step.param {
-            1 => ids.first().copied(),
-            2 => ids.last().copied(),
+            1 => (len > 0).then_some(0),
+            2 => len.checked_sub(1),
             5 => match self.eval(step, 0, calc) {
                 Some(Ok(v)) => number(&calc.text(&v))
-                    .filter(|n| *n >= 1.0)
-                    .and_then(|n| ids.get(n as usize - 1).copied()),
+                    .filter(|n| *n >= 1.0 && (*n as usize) <= len)
+                    .map(|n| n as usize - 1),
                 Some(Err(c)) => return Ok(c),
                 None => None,
             },
@@ -791,11 +1202,11 @@ impl Runtime {
         if c != 0 {
             return Ok(c);
         }
-        let Some(id) = target else {
+        let Some(at) = target else {
             return Ok(RECORD_MISSING);
         };
-        let w = self.front();
-        w.record = Browse::go(w.record.table, id);
+        self.front().found.current = at;
+        self.follow();
         Ok(0)
     }
 
@@ -813,15 +1224,34 @@ impl Runtime {
         self.locks.release(win, t, id);
     }
 
-    /// Every window whose record is gone moves to the table's last one.
+    /// Records that are gone leave every found set; a window whose record
+    /// went moves to the record now at its position, or the last one.
     fn settle(&mut self) -> Result<(), RecordError> {
         for w in &mut self.windows {
-            let ids = record_ids(&self.file, w.record.table)?;
-            if !ids.contains(&w.record.id) {
-                w.record = Browse::go(w.record.table, ids.last().copied().unwrap_or(0));
+            let ids: HashSet<u64> = record_ids(&self.file, w.record.table)?
+                .into_iter()
+                .map(u64::from)
+                .collect();
+            let f = &mut w.found;
+            f.records.retain(|r| ids.contains(r));
+            if ids.contains(&u64::from(w.record.id)) {
+                if let Some(p) = f.records.iter().position(|&r| r == u64::from(w.record.id)) {
+                    f.current = p;
+                }
+            } else {
+                f.current = f.current.min(f.records.len().saturating_sub(1));
+                let id = f.current_record().and_then(|r| u32::try_from(r).ok());
+                w.record = Browse::go(w.record.table, id.unwrap_or(0));
             }
         }
         Ok(())
+    }
+
+    /// The front window's new record `id` (open): last in its found set.
+    fn add_found(&mut self, id: u32) {
+        let f = &mut self.front().found;
+        f.records.push(u64::from(id));
+        f.current = f.records.len() - 1;
     }
 
     /// The error a commit of the open record gives for a duplicate in a
@@ -879,6 +1309,7 @@ impl Runtime {
         let id =
             self.with_tx(|tx, f, _, l| tx.create_record(f, table, &Record::default(), how, l))?;
         self.front().record = Browse::created(table, id);
+        self.add_found(id);
         Ok(self.lock().err().unwrap_or(0))
     }
 
@@ -911,6 +1342,7 @@ impl Runtime {
         };
         let id = self.with_tx(|tx, f, _, l| tx.duplicate_record(f, table, src, how, l))?;
         self.front().record = Browse::created(table, id);
+        self.add_found(id);
         Ok(self.lock().err().unwrap_or(0))
     }
 
@@ -924,16 +1356,9 @@ impl Runtime {
             return Ok(c);
         }
         let (t, id) = (self.window().record.table, self.window().record.id);
-        let at = record_ids(&self.file, t)?
-            .iter()
-            .position(|&i| i == id)
-            .unwrap_or(0);
         self.release();
         self.front().record.revert();
         self.with_tx(|tx, f, _, l| tx.delete_record(f, t, id, l))?;
-        let ids = record_ids(&self.file, t)?;
-        let next = ids.get(at).or(ids.last()).copied().unwrap_or(0);
-        self.front().record = Browse::go(t, next);
         self.settle()?;
         Ok(0)
     }
@@ -952,14 +1377,16 @@ impl Runtime {
         Ok(0)
     }
 
-    /// *Nouvelle fenêtre*: a window in front on the same record, nothing
-    /// open.
+    /// *Nouvelle fenêtre*: a window in front on the same record and found
+    /// set, nothing open, in browse mode.
     pub fn new_window(&mut self) -> u16 {
         let w = self.window();
         let next = Window {
             id: self.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1,
             record: Browse::go(w.record.table, w.record.id),
             layout: w.layout,
+            found: w.found.clone(),
+            find: None,
         };
         self.windows.push(next);
         0
