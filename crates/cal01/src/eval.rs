@@ -721,10 +721,38 @@ impl<'c> Eval<'c> {
                 };
                 Ok(Value::number(Number::from_i64(n)))
             }
+            // `field[n]`: repetition n (CAL-03 §2.7).
+            "GetRepetition" => {
+                let Expr::Field { table, name } = &args[0] else {
+                    return Ok(Value::empty());
+                };
+                let n = self.eval(&args[1])?;
+                let n = self.int(&n)?;
+                self.ctx.field_rep(table.as_deref(), name, n)
+            }
             _ => {
+                // An aggregate reads a related field in every related
+                // record (CAL-03 §2.6): `Sum ( rel::v )`. With no related
+                // record and nothing else, it is empty.
+                let aggregate = matches!(f, "Sum" | "Max" | "Min" | "List");
                 let mut vals = Vec::with_capacity(args.len());
+                let mut related = false;
                 for a in args {
-                    vals.push(catchable(self.eval(a))?);
+                    match a {
+                        Expr::Field {
+                            table: Some(t),
+                            name,
+                        } if aggregate && self.ctx.is_related(t) => {
+                            related = true;
+                            for n in 1..=self.ctx.record_count(Some(t))? {
+                                vals.push(catchable(self.ctx.record_field(Some(t), name, n, 1))?);
+                            }
+                        }
+                        _ => vals.push(catchable(self.eval(a))?),
+                    }
+                }
+                if related && vals.is_empty() {
+                    return Ok(Value::empty());
                 }
                 self.function(f, vals)
             }
