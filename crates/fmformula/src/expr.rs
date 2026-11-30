@@ -65,9 +65,9 @@ fn func_of(f: &str) -> Result<&'static Func, Error> {
 /// `Let`s continue the numbering (CAL-42b §2.1).
 ///
 /// A custom function call is `1C` in final position and `1B` elsewhere
-/// (SCH-07 §2.3 v1.1–v1.2): final is the whole formula, the result of a
-/// final `Let`, or a branch of a final `If`. 🔸 `Case` and `Choose`
-/// results were not observed: written `1B`.
+/// (SCH-07 §2.3 v1.3): final is the whole formula, the result of a final
+/// `Let`, or a result of a final `If`, `Case` (default included) or
+/// `Choose`. Arguments of other functions are not final.
 pub fn exec_tokens(e: &Expr, names: &dyn Names) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
     let mut scope = lower(names.parameters());
@@ -161,12 +161,12 @@ fn exec(
                 let pairs = n / 2;
                 let default = n % 2 == 1;
                 out.push(counted(code, pairs + usize::from(default))?);
-                for a in &args[..2 * pairs] {
-                    go(a, scope, out)?;
+                for (i, a) in args[..2 * pairs].iter().enumerate() {
+                    exec(a, names, scope, out, tail && i % 2 == 1)?;
                 }
                 if let Some(d) = args.get(2 * pairs) {
                     out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
-                    go(d, scope, out)?;
+                    exec(d, names, scope, out, tail)?;
                 }
                 return Ok(());
             }
@@ -204,7 +204,7 @@ fn exec(
             }
             for i in order {
                 let mut arg = Vec::new();
-                let branch = tail && code == Code::Byte(codes::IF) && i > 0;
+                let branch = tail && matches!(code, Code::Byte(codes::IF | codes::CHOOSE)) && i > 0;
                 exec(&args[i], names, scope, &mut arg, branch)?;
                 if func.whole_arg(i)
                     && let [Tok::Field { whole, .. }] = arg.as_mut_slice()

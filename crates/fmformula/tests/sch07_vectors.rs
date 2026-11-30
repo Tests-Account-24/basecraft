@@ -1,5 +1,5 @@
-//! SCH-07 v1.2: the stored formula forms of custom functions and of their
-//! calls (§2.2–§2.5, §3 table, G03, G05, H03–H08, K08, Q01), each vector
+//! SCH-07 v1.3: the stored formula forms of custom functions and of their
+//! calls (§2.2–§2.5, §3 table, G03, G05, H03–H08, K08, Q01, Q30), each vector
 //! its own test, and `sch07_summary` printing them all (`--nocapture`).
 //!
 //! Every stored sample is decoded and re-encoded byte for byte. Where the
@@ -84,6 +84,22 @@ const SESSION3: &[Def] = &[
         &["n", "acc"],
         "If ( n ≤ 0 ; acc ; cfT ( n - 1 ; acc + n ) )",
     ),
+];
+
+/// The v1.3 session (Q30): session 2 plus cfU, cfV, cfW. 🔸 Their ids are
+/// not given.
+const SESSION4: &[Def] = &[
+    (1, "cfZ", &[], "1 + 2"),
+    (2, "cfB", &["p", "y"], "p & \"-\" & y"),
+    (7, "cfE", &[], "\"e\""),
+    (
+        20,
+        "cfU",
+        &["n"],
+        "Case ( n > 0 ; cfE ; n < 0 ; cfZ ; cfB ( \"a\" ; \"b\" ) )",
+    ),
+    (21, "cfV", &["n"], "Choose ( n ; cfE ; cfZ )"),
+    (22, "cfW", &[], "Abs ( cfZ )"),
 ];
 
 /// The names of file `cf` in a session; `params` those of the function
@@ -461,6 +477,64 @@ fn t_h08() -> R {
     )
 }
 
+/// v1.3 cfU: each `Case` result is `1C`, the default included. The spec
+/// gives `4C 0003` and the three calls only: checked in order, with the
+/// round trips and no `1B` call.
+fn t_cfu() -> R {
+    let (name, formula) = ("cfU", def(SESSION4, "cfU")?.3);
+    let n = names(SESSION4, &["n"]);
+    let c = e(compile(formula, loc(), &n))?;
+    let s = x(&c.exec);
+    if !s.starts_with("4C0003") {
+        return Err(format!("{name} 06 {s}"));
+    }
+    let mut rest = s.as_str();
+    for f in [
+        "1C000014020107",
+        "1C000014020101",
+        "1C000214020102 13013800 13013B00",
+    ] {
+        let f = x(&h(f, false));
+        let at = rest.find(&f).ok_or(format!("{name} 06 {s}: no {f}"))?;
+        rest = &rest[at + f.len()..];
+    }
+    if s.contains("1B0000") || s.contains("1B0002") {
+        return Err(format!("{name} 06 {s}: a 1B call"));
+    }
+    forms(SESSION4, name, formula, None, &c.exec)
+}
+
+/// v1.3 cfV = `Choose ( n ; cfE ; cfZ )`: both results `1C`.
+fn t_cfv() -> R {
+    forms(
+        SESSION4,
+        "cfV",
+        "Choose ( n ; cfE ; cfZ )",
+        None,
+        &h("4D 0002 180000 1C 0000 14020107 1C 0000 14020101", false),
+    )
+}
+
+/// v1.3 cfW = `Abs ( cfZ )`: an argument of a built-in, `1B`.
+fn t_cfw() -> R {
+    forms(
+        SESSION4,
+        "cfW",
+        "Abs ( cfZ )",
+        None,
+        &h("2D 1B 0000 14020101", false),
+    )
+}
+
+/// Q30: `e3a-b|e3|3` from the compiled formulas.
+fn t_q30() -> R {
+    let f = "cfU ( 1 ) & cfU ( -1 ) & cfU ( 0 ) & \"|\" & cfV ( 0 ) & cfV ( 1 ) & \"|\" & cfW";
+    match run(SESSION4, f)?.as_str() {
+        "e3a-b|e3|3" => Ok(()),
+        got => Err(format!("got {got}")),
+    }
+}
+
 /// §2.5 Q01: `≤ <= ≥ >= ≠ <>` are `43 42 48 47 46 45`, typed back as
 /// written, and evaluate to `1 1 0 0 1 1`.
 fn t_q01() -> R {
@@ -528,6 +602,10 @@ const ALL: &[(&str, fn() -> R)] = &[
     ("H08", t_h08),
     ("Q01", t_q01),
     ("wide id", t_wide_id),
+    ("cfU", t_cfu),
+    ("cfV", t_cfv),
+    ("cfW", t_cfw),
+    ("Q30", t_q30),
 ];
 
 fn check(id: &str) {
@@ -617,6 +695,23 @@ fn q01() {
 #[test]
 fn wide_id() {
     check("wide id");
+}
+
+#[test]
+fn cfu() {
+    check("cfU");
+}
+#[test]
+fn cfv() {
+    check("cfV");
+}
+#[test]
+fn cfw() {
+    check("cfW");
+}
+#[test]
+fn q30() {
+    check("Q30");
 }
 
 #[test]
