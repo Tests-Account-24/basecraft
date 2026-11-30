@@ -25,6 +25,8 @@ md-5 = "0.11.0"
 sha1 = "0.11.0"
 # Word index: UAX #29 word boundaries, as FileMaker splits words.
 unicode-segmentation = "1.13.3"
+# Text index keys: the collation weights of the index languages (REC-03c).
+fmcollate = { path = "../collate" }
 
 [dev-dependencies]
 roxmltree = "0.21.2"

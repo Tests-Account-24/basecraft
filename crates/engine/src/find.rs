@@ -87,7 +87,33 @@ impl fmfind::Table for Tbl<'_> {
     }
 }
 
-/// Related criteria, followed from occurrence `from` (FND-03).
+/// The index language of field `field` of `table` when it is a text
+/// field (the language its values sort and group in); `None` otherwise.
+pub(crate) fn text_language(db: &Database, table: u32, field: u32) -> Option<Language> {
+    use fmfind::Table;
+    match (Tbl { db, table }).field(&field.to_string())? {
+        (FieldType::Text, lang) => Some(lang),
+        _ => None,
+    }
+}
+
+/// A text as a record sort keys it (FND-04 §2.2), for the groups of a
+/// sorted found set (§2.7: equal in the sense of the sort, so case is
+/// ignored and accents count). Leading spaces are passed over, and in
+/// the weighted languages leading `@` and `#` too.
+// fmfind's own key is private: its leading-character rule is mirrored
+// here (gap reported in docs/CLEANROOM.md).
+pub(crate) fn group_key(lang: Language, raw: &str) -> calc::collate::Key {
+    let s = if lang.weighted() {
+        raw.trim_start_matches(|c: char| c.is_whitespace() || c == '@' || c == '#')
+    } else {
+        raw.trim_start()
+    };
+    calc::collate::Key::new(lang, s)
+}
+
+/// Related criteria and related sort keys, followed from occurrence
+/// `from` (FND-03, FND-04 §2.5).
 struct Related<'a> {
     db: &'a Database,
     from: u32,
@@ -106,6 +132,21 @@ impl fmfind::FindContext for Related<'_> {
             |_| Vec::new(),
             |to| ids(&self.db.related(self.from, record as usize, to)),
         )
+    }
+}
+
+/// Related sort keys (FND-04 §2.5): the field of the first related
+/// record, in the relationship's order. Summary regroups are not used.
+impl fmfind::sort::SortContext for Related<'_> {
+    fn related_field(&self, occurrence: &str, field: &str) -> Option<(FieldType, Language)> {
+        use fmfind::Table;
+        self.occurrences.get(occurrence)?.field(field)
+    }
+    fn related_value(&self, record: RecordId, occurrence: &str, field: &str) -> Option<String> {
+        let to: u32 = occurrence.parse().ok()?;
+        let t = self.db.table_of(to)?.id;
+        let first = *self.db.related(self.from, record as usize, to).first()?;
+        Some(self.db.value(t, first, field.parse().ok()?).to_text())
     }
 }
 
@@ -206,24 +247,53 @@ pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(u32, Order)
             (f, o)
         })
         .collect();
-    sort_by(db, table, found, &keys);
+    let from = db.occurrences.iter().find(|o| o.base_table == table);
+    sort_in(db, table, from.map_or(0, |o| o.id), found, &keys);
 }
 
-/// Sorts a found set by fields of `table`, value-list orders included
-/// (FND-04): a stable sort of the records in creation order. Unchanged
-/// when a field is not one of the table's.
-pub fn sort_by(
+/// Sorts a found set of the table of occurrence `from` (a layout's) by
+/// its fields, or by related fields ([`related_key`]) followed from
+/// `from` (FND-04 §2.5), value-list orders included: a stable sort of the
+/// records in creation order. Unchanged when a field is unknown.
+pub fn sort_from(
     db: &Database,
-    table: u32,
+    from: u32,
     found: &mut [usize],
     keys: &[(u32, fmfind::sort::Order)],
 ) {
+    if let Some(t) = db.table_of(from) {
+        sort_in(db, t.id, from, found, keys);
+    }
+}
+
+fn sort_in(
+    db: &Database,
+    table: u32,
+    from: u32,
+    found: &mut [usize],
+    keys: &[(u32, fmfind::sort::Order)],
+) {
+    let mut ctx = Related {
+        db,
+        from,
+        occurrences: HashMap::new(),
+    };
     let spec = SortSpec::new(
         keys.iter()
-            .map(|(f, o)| SortKey::new(&f.to_string(), o.clone()))
+            .map(|(k, o)| {
+                let (to, f) = (k >> 16, k & 0xFFFF);
+                if to == 0 {
+                    return SortKey::new(&f.to_string(), o.clone());
+                }
+                if let Some(t) = db.table_of(to) {
+                    ctx.occurrences
+                        .insert(to.to_string(), Tbl { db, table: t.id });
+                }
+                SortKey::new(&format!("{to}::{f}"), o.clone())
+            })
             .collect(),
     );
-    if let Ok(sorted) = fmfind::sort::sort(&Tbl { db, table }, &(), &ids(found), &spec) {
+    if let Ok(sorted) = fmfind::sort::sort(&Tbl { db, table }, &ctx, &ids(found), &spec) {
         for (r, s) in found.iter_mut().zip(sorted) {
             *r = s as usize;
         }
@@ -291,6 +361,19 @@ mod tests {
         let mut all: Vec<usize> = (0..5).collect();
         sort(&db, T, &mut all, &[(CITY, Order::Ascending)]);
         assert_eq!(all, [3, 1, 0, 2, 4]);
+    }
+
+    #[test]
+    fn sorts_by_related_fields() {
+        // FND-04 §2.5: the first related pet (Ada: Cat, Cy: Fish); people
+        // without pets sort as empty.
+        let db = sample();
+        let pet = related_key(PETS, 2);
+        let mut all: Vec<usize> = (0..5).collect();
+        sort_from(&db, T, &mut all, &[(pet, fmfind::sort::Order::Ascending)]);
+        assert_eq!(all, [1, 3, 4, 0, 2]);
+        sort_from(&db, T, &mut all, &[(pet, fmfind::sort::Order::Descending)]);
+        assert_eq!(all, [2, 0, 1, 3, 4]);
     }
 
     #[test]

@@ -18,7 +18,6 @@ pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, set_application_language, set_encryption_state,
     set_page, set_use_system_formats, use_system_formats,
 };
-pub(crate) use text::base_key;
 
 use crate::ast::Expr;
 use crate::error::{EvalError, code};
@@ -903,7 +902,9 @@ fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
     for v in vals {
         let better = best.as_ref().is_none_or(|b| {
             let o = if all_text {
-                text::collate(&v.to_text(), &b.to_text())
+                let lang = crate::collate::file_language(crate::value::current_locale());
+                let key = |v: &Value| crate::collate::Key::new(lang, &v.to_text());
+                key(&v).cmp(&key(b))
             } else {
                 num::cmp(&v.num_or_zero(), &b.num_or_zero())
             };

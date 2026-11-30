@@ -2451,9 +2451,9 @@ impl Engine {
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
                 if !keys.is_empty() {
-                    let (table, _, _) = Self::context(host);
+                    let (table, to, _) = Self::context(host);
                     let mut found = host.window().found.clone();
-                    sort(host.db(), table, &mut found, keys);
+                    sort(host.db(), to, &mut found, keys);
                     let fields = sort_fields(host.db(), table, keys.iter().map(|k| k.0));
                     let w = host.window();
                     w.found = found;
@@ -2792,24 +2792,29 @@ pub fn sort_fields(db: &Database, table: u32, keys: impl Iterator<Item = FieldRe
         .collect()
 }
 
-/// Sorts a found set by stored sort keys of `table` (other tables' fields
-/// are ignored) through [`engine::sort_by`]. Custom orders follow the
-/// value list.
-pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(FieldRef, SortOrder)]) {
+/// Sorts a found set of the table of occurrence `from` (the layout's) by
+/// stored sort keys through [`engine::sort_from`]: fields of `from`, and
+/// fields of other occurrences as related fields followed from `from`
+/// (FND-04 §2.5). Custom orders follow the value list.
+pub fn sort(db: &Database, from: u32, found: &mut [usize], keys: &[(FieldRef, SortOrder)]) {
     use engine::fmfind::sort::Order;
     let keys: Vec<(u32, Order)> = keys
         .iter()
-        .filter(|(f, _)| db.table_of(f.to).is_some_and(|t| t.id == table))
         .map(|(f, o)| {
             let o = match o {
                 SortOrder::Ascending => Order::Ascending,
                 SortOrder::Descending => Order::Descending,
                 SortOrder::Custom(v) => Order::ValueList(db.value_list_values(*v)),
             };
-            (f.field, o)
+            let key = if f.to == from {
+                f.field
+            } else {
+                engine::related_key(f.to, f.field)
+            };
+            (key, o)
         })
         .collect();
-    engine::sort_by(db, table, found, &keys);
+    engine::sort_from(db, from, found, &keys);
 }
 
 #[cfg(test)]

@@ -346,7 +346,7 @@ impl App {
             .collect();
         let mut found = self.found(tb).clone();
         if let Some(d) = &self.doc {
-            script::sort(&d.db, tb, &mut found, &refs);
+            script::sort(&d.db, to, &mut found, &refs);
         }
         self.found.insert(tb, found);
         self.sorted.insert(tb, !keys.is_empty());

@@ -7,6 +7,7 @@
 //! ```
 
 pub mod ast;
+pub mod collate;
 pub mod error;
 pub mod eval;
 pub mod functions;

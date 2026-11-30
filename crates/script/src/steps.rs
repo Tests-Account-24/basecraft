@@ -297,12 +297,7 @@ impl Engine {
                 let db = host.db();
                 let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
                 t.field(f.field).ok_or(error::FIELD_MISSING)?;
-                let mut values: Vec<String> = (0..t.records.len())
-                    .map(|r| db.value(t.id, r, f.field).to_text())
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                values.sort_by_key(|v| v.to_lowercase());
-                values.dedup();
+                let values = db.index_values(t.id, f.field);
                 Ok(Flow::Suspend(
                     Suspend::Ui(UiRequest::Index { values }),
                     Pending::Ui(UiPending::Insert(f, o & bit::SELECT != 0)),
@@ -771,9 +766,9 @@ impl Engine {
                 } else {
                     SortOrder::Ascending
                 };
-                let (table, _, _) = Self::context(host);
+                let (table, to, _) = Self::context(host);
                 let mut found = host.window().found.clone();
-                sort(host.db(), table, &mut found, &[(f, o)]);
+                sort(host.db(), to, &mut found, &[(f, o)]);
                 let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
                 let w = host.window();
                 w.found = found;

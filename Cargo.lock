@@ -757,6 +757,7 @@ dependencies = [
  "cal15",
  "cbc",
  "des",
+ "fmcollate",
  "fmlocale",
  "getrandom 0.4.3",
  "image",
@@ -1769,6 +1770,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cbc",
+ "fmcollate",
  "getrandom 0.4.3",
  "hmac",
  "icu_normalizer",
