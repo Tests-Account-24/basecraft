@@ -134,8 +134,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | — |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | — |
-| SCR-10 Control steps | ✅ v1.0 | 🚧 `fmstore` | — |
-| SCR-14 Records steps | ✅ v1.0 | 🚧 `fmstore` | — |
+| SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | 🚧 | — | — |
 
