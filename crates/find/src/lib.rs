@@ -1,5 +1,6 @@
-//! FND-01 v1.2: find requests over an abstract record source, FND-03
-//! related fields ([`FindContext`]), and FND-04 record sorts ([`sort`]).
+//! FND-01 v1.3: find requests over an abstract record source, FND-03
+//! v1.1 related fields ([`FindContext`]), FND-04 record sorts and FND-05
+//! found sets ([`sort`], [`sort::FoundSet`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
@@ -850,7 +851,8 @@ impl Env {
         let sep = s.chars().find(|c| !c.is_ascii_digit());
         let parts: Vec<&str> = sep.map(|c| s.split(c).collect()).unwrap_or_default();
         // v1.2: two parts are a month and a year when the year has four
-        // digits, else a day and a month of the current year.
+        // digits, else a day and a month of the current year; v1.3: so
+        // `05/26` is month 26, alert V.
         if let [a, b] = parts[..] {
             let (m, y) = match self.e().date_order {
                 DateOrder::Ymd => (b, a),

@@ -1,7 +1,9 @@
 //! FND-01 §3: the 138 vectors of `fnd01.tsv` on the `fnd` file of §3.1,
 //! the 34 v1.1 vectors on `fnd2` (§3.2: `fnd` plus records 52-58, from
 //! `fnd_data.tsv`) and the 10 v1.2 vectors on `fnd3` (§3.3: `fnd` plus
-//! records 52-56, from `fnd3_dates.tsv`). All come from `transcribe.py`.
+//! records 52-56, from `fnd3_dates.tsv`), and the 4 v1.3 vectors on
+//! `fnd5` (§3.4: a copy of `fnd3` with the same dates). All come from
+//! `transcribe.py`.
 
 use fmfind::{FieldType, FindError, Language, MemTable, RecordId, Request, Scope, find};
 
@@ -41,7 +43,7 @@ fn table(file: &str) -> MemTable {
             ],
         );
     }
-    if file == "fnd3" {
+    if file == "fnd3" || file == "fnd5" {
         for line in include_str!("fnd3_dates.tsv").lines().skip(1) {
             let (id, d) = line.split_once('\t').unwrap_or_default();
             t.add_record(id.parse().unwrap_or(0), &[("id", id), ("d", d)]);
@@ -70,7 +72,8 @@ fn requests(text: &str) -> Vec<Request> {
 
 #[test]
 fn fnd01_vectors() {
-    let files = [table("fnd"), table("fnd2"), table("fnd3")];
+    let names = ["fnd", "fnd2", "fnd3", "fnd5"];
+    let files = names.map(table);
     let today = cal15::cal::serial(2026, 11, 30);
     let mut found = Vec::new();
     let mut sections: Vec<(String, usize, usize)> = Vec::new();
@@ -78,10 +81,7 @@ fn fnd01_vectors() {
     for line in include_str!("fnd01.tsv").lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
         let (id, file, section, req, want, alerts) = (c[0], c[1], c[2], c[3], c[4], c[5]);
-        let table = &files[["fnd", "fnd2", "fnd3"]
-            .iter()
-            .position(|f| *f == file)
-            .unwrap_or(0)];
+        let table = &files[names.iter().position(|f| *f == file).unwrap_or(0)];
         let all = fmfind::Table::records(table);
         let (scope_kind, req) = if let Some(r) = req.strip_prefix("Restrict: ") {
             (1, r)
@@ -139,7 +139,7 @@ fn fnd01_vectors() {
     }
     let total: usize = sections.iter().map(|s| s.1).sum();
     println!("total {}/{total}", total - failures.len());
-    assert_eq!(total, 138 + 34 + 10);
+    assert_eq!(total, 138 + 34 + 10 + 4);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

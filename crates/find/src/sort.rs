@@ -5,7 +5,8 @@
 //!   fields through a [`SortContext`] (§2.5), the sort language (§2.6) and
 //!   summary regroups (§2.7).
 //! - [`FoundSet`]: the window's found set and `Get ( SortState )`, kept
-//!   through edits, new records and finds (§2.8).
+//!   through edits, new records and finds (§2.8); FND-05 omit, omit
+//!   multiple, show omitted only and show all.
 //! - [`stored`]: the stored sort entry (§2.9).
 //!
 //! A repeating field sorts by repetition 1, which is what
@@ -315,8 +316,25 @@ pub enum SortState {
     PartlySorted = 2,
 }
 
+/// *Ignorer enregistrements suivants* refused n (FND-05 §2.2): the
+/// dialog stays open with n replaced by `max` (count − position + 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmitError {
+    OutOfRange { max: usize },
+}
+
+impl fmt::Display for OmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OmitError::OutOfRange { max } => write!(f, "at most {max} records"),
+        }
+    }
+}
+
+impl std::error::Error for OmitError {}
+
 /// A window's found set: its order, current record and sort state
-/// (§2.8).
+/// (FND-04 §2.8, FND-05).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundSet {
     pub records: Vec<RecordId>,
@@ -340,6 +358,54 @@ impl FoundSet {
 
     pub fn current_record(&self) -> Option<RecordId> {
         self.records.get(self.current).copied()
+    }
+
+    /// `Get ( RecordNumber )`: the current position, 0 when empty.
+    pub fn record_number(&self) -> usize {
+        if self.records.is_empty() {
+            0
+        } else {
+            self.current + 1
+        }
+    }
+
+    /// *Ignorer l'enregistrement* (Ctrl+T, FND-05 §2.1): omit multiple
+    /// with n = 1. Nothing on an empty set.
+    pub fn omit(&mut self) {
+        let _ = self.omit_multiple(1);
+    }
+
+    /// *Ignorer enregistrements suivants* (FND-05 §2.2): omits `n` records
+    /// from the current one, which is then the next remaining record, or
+    /// the last one. The sort state is kept, even with « Conserver l'ordre
+    /// de tri » off. 🔸 n < 1 is refused like n > max.
+    pub fn omit_multiple(&mut self, n: usize) -> Result<(), OmitError> {
+        let max = self.records.len().saturating_sub(self.current);
+        if n == 0 || n > max {
+            return Err(OmitError::OutOfRange { max });
+        }
+        self.records.drain(self.current..self.current + n);
+        self.current = self.current.min(self.records.len().saturating_sub(1));
+        Ok(())
+    }
+
+    /// *Afficher enreg. ignorés uniq.* (FND-05 §2.3): the table's other
+    /// records, in creation order, unsorted, on the first one.
+    pub fn show_omitted<T: Table + ?Sized>(&mut self, table: &T) {
+        let found: std::collections::HashSet<_> = self.records.iter().copied().collect();
+        let mut rest = table.records();
+        rest.retain(|r| !found.contains(r));
+        self.replace(rest);
+    }
+
+    /// *Afficher tous les enregistrements* (FND-05 §2.4): creation order,
+    /// unsorted; the current record stays the same record (the first one
+    /// when there was none).
+    pub fn show_all<T: Table + ?Sized>(&mut self, table: &T) {
+        let cur = self.current_record();
+        self.records = table.records();
+        self.follow(cur);
+        self.state = SortState::Unsorted;
     }
 
     /// Goes to record number `n` (1-based).
@@ -372,8 +438,9 @@ impl FoundSet {
         self.state = SortState::Unsorted;
     }
 
-    /// A find or *Afficher tous les enregistrements*: a new, unsorted
-    /// found set (the sort stays for the dialog).
+    /// A find or *Modifier la dernière recherche* run again: a new,
+    /// unsorted found set on its first record (the sort stays for the
+    /// dialog).
     pub fn replace(&mut self, records: Vec<RecordId>) {
         self.records = records;
         self.current = 0;

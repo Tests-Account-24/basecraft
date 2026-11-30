@@ -1,6 +1,7 @@
 """Transcribes FND-01 §3 into fnd01.tsv (vectors), fnd_data.tsv (§3.1,
 plus the records 52-58 of `fnd2`, §3.2, with only `d` typed) and
-fnd3_dates.tsv (the records 52-56 of `fnd3`, §3.3, with only `d`).
+fnd3_dates.tsv (the records 52-56 of `fnd3`, §3.3, with only `d`). The
+v1.3 vectors (§3.4) are on `fnd5`, a copy of `fnd3` with the same dates.
 
 Usage: python transcribe.py <path to FND-01.md>
 Run from anywhere; writes next to this script.
@@ -46,6 +47,9 @@ for line in spec.splitlines():
     if line.startswith("### 3.3"):
         in_fnd2_data, file = False, "fnd3"
         continue
+    if line.startswith("### 3.4"):
+        file = "fnd5"
+        continue
     if file == "fnd3" and line.startswith("**File.**"):
         # "Records 52–56 were added with the dates a, b, c, d and e."
         m = re.search(r"Records (\d+)–(\d+) were added with the dates ([^.]*)\.", line)
@@ -79,11 +83,13 @@ for line in spec.splitlines():
         found = found.replace("unchanged:", "").strip()
         found = "" if found == "—" else found
         sec = LATER[c[0][0]] if file != "fnd" else section
+        if file == "fnd5":
+            sec = "v1.3 two-digit second part"
         vectors.append([c[0], file, sec, req, found, alerts])
 
 assert len(data) == 33 + 7, len(data)
 assert len(fnd3) == 5, fnd3
-assert len(vectors) == 138 + 34 + 10, len(vectors)
+assert len(vectors) == 138 + 34 + 10 + 4, len(vectors)
 with open(here / "fnd_data.tsv", "w", encoding="utf-8", newline="\n") as f:
     f.write("id\tt\tn\td\th\tts\n")
     for row in data:

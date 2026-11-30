@@ -181,3 +181,7 @@ J07	fnd3	v1.2 dates in two parts	d=05/*/2025	54
 J08	fnd3	v1.2 dates in two parts	d=11/*		A
 J09	fnd3	v1.2 dates in two parts	d=1/*	56	
 J10	fnd3	v1.2 dates in two parts	d=05/2026	56	
+J11	fnd5	v1.3 two-digit second part	d=05/26		VR
+J12	fnd5	v1.3 two-digit second part	d=5/26		VR
+J13	fnd5	v1.3 two-digit second part	d=05/2026	56	
+J14	fnd5	v1.3 two-digit second part	d=1/26		VR
