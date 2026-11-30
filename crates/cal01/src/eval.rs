@@ -721,42 +721,209 @@ impl<'c> Eval<'c> {
                 };
                 Ok(Value::number(Number::from_i64(n)))
             }
-            // `field[n]`: repetition n (CAL-03 §2.7).
+            // `field[n]`: repetition n (CAL-03 §2.7); 0 or beyond the
+            // field's repetitions is `?` (CAL-16 §2.5). 🔸 Its code (14) is
+            // unobserved.
             "GetRepetition" => {
                 let Expr::Field { table, name } = &args[0] else {
                     return Ok(Value::empty());
                 };
                 let n = self.eval(&args[1])?;
                 let n = self.int(&n)?;
-                self.ctx.field_rep(table.as_deref(), name, n)
-            }
-            _ => {
-                // An aggregate reads a related field in every related
-                // record (CAL-03 §2.6): `Sum ( rel::v )`. With no related
-                // record and nothing else, it is empty.
-                let aggregate = matches!(f, "Sum" | "Max" | "Min" | "List");
-                let mut vals = Vec::with_capacity(args.len());
-                let mut related = false;
-                for a in args {
-                    match a {
-                        Expr::Field {
-                            table: Some(t),
-                            name,
-                        } if aggregate && self.ctx.is_related(t) => {
-                            related = true;
-                            for n in 1..=self.ctx.record_count(Some(t))? {
-                                vals.push(catchable(self.ctx.record_field(Some(t), name, n, 1))?);
-                            }
-                        }
-                        _ => vals.push(catchable(self.eval(a))?),
-                    }
+                let t = table.as_deref();
+                if n < 1 || n as u64 > self.ctx.repetitions(t, name) as u64 {
+                    return Err(14);
                 }
-                if related && vals.is_empty() {
-                    return Ok(Value::empty());
+                self.ctx.field_rep(t, name, n)
+            }
+            // A non-repeating field in every repetition (CAL-16 §2.5).
+            "Extend" => match &args[0] {
+                Expr::Field { table, name }
+                    if self.ctx.repetitions(table.as_deref(), name) == 1 =>
+                {
+                    self.ctx.field_rep(table.as_deref(), name, 1)
+                }
+                a => self.eval(a),
+            },
+            _ if f == "Last" || crate::parse::AGGREGATES.contains(&f) => self.aggregate(f, args),
+            _ => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(catchable(self.eval(a))?);
                 }
                 self.function(f, vals)
             }
         }
+    }
+
+    /// The CAL-16 aggregates and `Last`. A field stands for all its values:
+    /// those of every related record (CAL-03 §2.6) for a related
+    /// occurrence, else every repetition in the current record; any other
+    /// expression for one value. Error values are skipped, their code
+    /// recorded (CAL-04 §2.2); `List` shows them as `?`.
+    fn aggregate(&mut self, f: &str, args: &[Expr]) -> R {
+        // (value, read from a related field)
+        let mut vals: Vec<(R, bool)> = Vec::new();
+        let mut related = false;
+        for a in args {
+            let Expr::Field { table, name } = a else {
+                vals.push((catchable(self.eval(a))?, false));
+                continue;
+            };
+            let t = table.as_deref();
+            if t.is_some_and(|t| self.ctx.is_related(t)) {
+                related = true;
+                for n in 1..=self.ctx.record_count(t)? {
+                    vals.push((catchable(self.ctx.record_field(t, name, n, 1))?, true));
+                }
+            } else {
+                for r in 1..=self.ctx.repetitions(t, name) {
+                    vals.push((catchable(self.ctx.field_rep(t, name, r as i64))?, false));
+                }
+            }
+        }
+        // No related record (§2.4): Count is 0, the others empty.
+        if related && vals.is_empty() {
+            return Ok(if f == "Count" {
+                Value::number(Number::zero())
+            } else {
+                Value::empty()
+            });
+        }
+        let present = |v: &Value| !v.to_c02().is_empty();
+        // The last related record's value, or the last non-empty one (§2.5).
+        if f == "Last" {
+            let last = if related {
+                vals.pop()
+            } else {
+                vals.into_iter()
+                    .rev()
+                    .find(|(r, _)| !matches!(r, Ok(v) if !present(v)))
+            };
+            return last.map_or(Ok(Value::empty()), |(r, _)| r);
+        }
+        if f == "List" {
+            let items: Vec<String> = vals
+                .into_iter()
+                .map(|(r, _)| into_text(or_q(r), self.loc))
+                .filter(|t| !t.is_empty())
+                .collect();
+            return Ok(Value::Text(items.join("\r")));
+        }
+        // Numbers; a non-empty text without a digit is `texts`, and
+        // `zeros` when read from a related field.
+        let (mut nums, mut texts, mut zeros) = (Vec::new(), Vec::new(), 0);
+        let mut count = 0;
+        for (v, rel) in vals
+            .iter()
+            .filter_map(|(r, rel)| Some((r.as_ref().ok()?, *rel)))
+        {
+            if !present(v) {
+                continue;
+            }
+            count += 1;
+            // A stored `?` is `?` (CAL-04 §2.5), but counted by Count.
+            match self.number(v) {
+                Ok(Some(n)) => nums.push(n),
+                Ok(None) => {
+                    zeros += usize::from(rel);
+                    texts.push(v);
+                }
+                Err(e) if f != "Count" => return Err(e),
+                Err(_) => {}
+            }
+        }
+        let sum = |xs: &[Number]| {
+            xs.iter()
+                .try_fold(Number::zero(), |a, x| a.add(x))
+                .map_err(code)
+        };
+        Ok(match f {
+            // Text counted (§2.2).
+            "Count" => Value::number(Number::from_i64(count)),
+            // Text without a digit as 0, `"1,5"` converted.
+            "Sum" => Value::number(sum(&nums)?),
+            // 🔸 §2.2: a text without a digit is ignored among arguments and
+            // repetitions (`1; x; 3` → 2) but counts as 0 over a related
+            // field (parent 3: 54 / 4 = 13,5). Seen once each.
+            "Average" => match nums.len() + zeros {
+                0 => Value::Number(None),
+                n => Value::number(
+                    sum(&nums)?
+                        .div(&Number::from_i64(n as i64), &self.prec)
+                        .map_err(code)?,
+                ),
+            },
+            // Numbers only; 🔸 with none, texts compare as text
+            // (`Min ( "b" ; "a" )` = a, `Max ( "x" ; 5 )` = 5).
+            "Min" | "Max" => {
+                let want = if f == "Min" {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+                match nums
+                    .into_iter()
+                    .reduce(|a, n| if n.compare(&a) == want { n } else { a })
+                {
+                    Some(n) => Value::number(n),
+                    None => texts
+                        .into_iter()
+                        .reduce(|a, b| {
+                            let (x, y) = (a.to_text(self.loc), b.to_text(self.loc));
+                            if cal02::compare_text(&y, &x) == want {
+                                b
+                            } else {
+                                a
+                            }
+                        })
+                        .cloned()
+                        .unwrap_or_else(Value::empty),
+                }
+            }
+            // StDev, StDevP, Variance, VarianceP: numbers only.
+            _ => {
+                let sample = matches!(f, "StDev" | "Variance");
+                match self.variance(&nums, sample)? {
+                    None => Value::Number(None),
+                    Some(v) if f.starts_with("StDev") => {
+                        Value::number(v.sqrt(&self.prec).map_err(code)?)
+                    }
+                    Some(v) => Value::number(v),
+                }
+            }
+        })
+    }
+
+    /// `Σ(x − mean)²` over `n − 1` (`sample`) or `n` (CAL-16 §2.3), as
+    /// `(nΣx² − (Σx)²) / (n·d)`: exact up to the one division, so the
+    /// result has cal02's 16 shown decimals. 🔸 One value in the sample
+    /// form (no observation) gives 0.
+    fn variance(&self, xs: &[Number], sample: bool) -> Result<Option<Number>, u32> {
+        let n = xs.len() as i64;
+        let d = if sample { n - 1 } else { n };
+        if n == 0 {
+            return Ok(None);
+        }
+        if d == 0 {
+            return Ok(Some(Number::zero()));
+        }
+        let (mut s, mut q) = (Number::zero(), Number::zero());
+        for x in xs {
+            s = s.add(x).map_err(code)?;
+            q = q.add(&x.mul(x).map_err(code)?).map_err(code)?;
+        }
+        let num = Number::from_i64(n)
+            .mul(&q)
+            .and_then(|a| a.sub(&s.mul(&s)?))
+            .map_err(code)?;
+        let num = if num.value().is_negative() {
+            Number::zero()
+        } else {
+            num
+        };
+        let r = num.div(&Number::from_i64(n * d), &self.prec);
+        Ok(Some(r.map_err(code)?))
     }
 
     /// `GetField(name)` (CAL-17 §2.7): `Table::Field` or a field of the
@@ -991,31 +1158,6 @@ impl<'c> Eval<'c> {
             "GetAsURLEncoded" => Value::Text(text::url_encoded(&text(0))),
             // An error value is not empty; its code stays recorded.
             "IsEmpty" => Value::boolean(matches!(&v[0], Ok(x) if x.to_c02().is_empty())),
-            "List" => {
-                let items: Vec<String> = (0..v.len()).map(text).filter(|t| !t.is_empty()).collect();
-                Value::Text(items.join("\r"))
-            }
-            // Aggregates skip error values (CAL-04 §2.2) and empty values.
-            "Sum" | "Max" | "Min" => {
-                let mut acc: Option<Number> = None;
-                for x in v.iter().flatten() {
-                    let Some(n) = self.number(x)? else { continue };
-                    acc = Some(match acc {
-                        None => n,
-                        Some(a) => match f {
-                            "Sum" => a.add(&n).map_err(code)?,
-                            "Max" if n.compare(&a) == Ordering::Greater => n,
-                            "Min" if n.compare(&a) == Ordering::Less => n,
-                            _ => a,
-                        },
-                    });
-                }
-                Value::Number(if f == "Sum" {
-                    Some(acc.unwrap_or_else(Number::zero))
-                } else {
-                    acc
-                })
-            }
             // Everything else propagates an error value.
             _ => return self.strict(f, &v.into_iter().collect::<Result<Vec<_>, _>>()?),
         })

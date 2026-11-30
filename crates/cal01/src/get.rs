@@ -4,8 +4,9 @@
 
 use crate::Value;
 
-/// `(name, numeric, default)`. 🔸 The result types were not observed
-/// (CAL-33 §5, CAL-36 §5): counts, numbers, states and ids are numbers,
+/// `(name, numeric, default)`. `RecordNumber` and `RecordID` are observed
+/// numbers (CAL-33 v1.1 §5, CAL-16 T01). 🔸 The other result types were
+/// not observed (CAL-33 §5, CAL-36 §5): counts, numbers, states and ids are numbers,
 /// names and the script parameter and result are text. The defaults are
 /// the Data Viewer's, outside any script (CAL-36 §2.2); record, layout and
 /// window values have no default without a database.

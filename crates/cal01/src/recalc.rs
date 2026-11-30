@@ -832,6 +832,12 @@ impl Context for RecordCtx<'_> {
             None => Value::empty(),
         })
     }
+    fn repetitions(&self, table: Option<&str>, name: &str) -> usize {
+        match self.lookup(table, name) {
+            Ok(Some((x, _, f))) => self.db.tables[x].fields[f].reps,
+            _ => 1,
+        }
+    }
     fn variable(&self, name: &str, rep: i64) -> Value {
         self.db
             .vars
@@ -851,6 +857,8 @@ impl Context for RecordCtx<'_> {
         match param {
             "CalculationRepetitionNumber" => n(self.rep),
             "RecordNumber" => self.rec.map_or_else(Value::empty, |r| n(r as i64 + 1)),
+            // 🔸 The model has no record ids: creation order, from 1.
+            "RecordID" => self.rec.map_or_else(Value::empty, |r| n(r as i64 + 1)),
             _ => crate::get_default(param),
         }
     }
