@@ -106,6 +106,7 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("GetAsText", 1, 1),
     ("GetAsURLEncoded", 1, 1),
     ("GetField", 1, 1),
+    ("GetNextSerialValue", 2, 2),
     ("GetNthRecord", 2, 2),
     ("GetSummary", 2, 2),
     ("GetValue", 2, 2),
@@ -182,7 +183,7 @@ const CAL15: &[&str] = &[
 const FRENCH: &[(&str, &str)] = &[("Annee", "Year")];
 
 /// `Get` parameters (§2.1): only those the vectors use.
-const GET_PARAMS: &[&str] = &["FoundCount", "LastError", "SortState"];
+const GET_PARAMS: &[&str] = &["FoundCount", "LastError", "SortState", "UUID", "UUIDNumber"];
 
 /// The canonical name and parameter range of a function, case-insensitive;
 /// French names too unless `english` (`Evaluate`, CAL-17 §2.1).

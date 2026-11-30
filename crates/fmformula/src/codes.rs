@@ -16,10 +16,11 @@ pub const OPS: &[(u8, &str)] = &[
     (0x41, "<"),
     (0x49, ">"),
     (0x43, "≤"),
-    // SCH-07 §3: `n <= 0` typed in a custom function is `42` in `06`.
-    // 🔸 Taken as `≤` written `<=`; written back as `43`.
-    (0x42, "<="),
     (0x48, "≥"),
+    // CAL-42a §2.4 v1.1: the ASCII spellings have tokens of their own.
+    (0x42, "<="),
+    (0x47, ">="),
+    (0x45, "<>"),
     (0x1F, "and"),
     (0x20, "or"),
     (0x21, "xor"),
@@ -133,11 +134,11 @@ pub const EVALUATE: u8 = 0xDC;
 pub const GET_FIELD: u8 = 0xDD;
 /// `While`: 🔸 layout uncertain (§2.1); kept as tokens, not as a tree.
 pub const WHILE: u8 = 0xF8;
-/// A custom function call (SCH-07 §2.3): the source form always, and the
-/// executable form when typed in the session that created the function.
+/// A custom function call (SCH-07 §2.3 v1.1): the source form always, and
+/// the executable form for a call nested in another expression.
 pub const CALL_NEW: u8 = 0x1B;
-/// A custom function call in `06` to a function that already existed.
-/// 🔸 Both evaluate alike; the difference is kept, not interpreted.
+/// A custom function call in `06` in final position (the formula's result).
+/// Both evaluate alike.
 pub const CALL: u8 = 0x1C;
 /// The function reference after [`CALL`] / [`CALL_NEW`].
 pub const CALL_REF: u8 = 0x14;
@@ -197,6 +198,9 @@ pub fn binop_code(op: cal01::BinOp) -> u8 {
         B::Cmp(C::Gt) => 0x49,
         B::Cmp(C::Le) => 0x43,
         B::Cmp(C::Ge) => 0x48,
+        B::Cmp(C::NeAscii) => 0x45,
+        B::Cmp(C::LeAscii) => 0x42,
+        B::Cmp(C::GeAscii) => 0x47,
         B::Concat => 0x50,
         B::Add => 0x25,
         B::Sub => 0x26,
@@ -217,8 +221,11 @@ pub fn binop(c: u8) -> Option<cal01::BinOp> {
         0x46 => B::Cmp(C::Ne),
         0x41 => B::Cmp(C::Lt),
         0x49 => B::Cmp(C::Gt),
-        0x42 | 0x43 => B::Cmp(C::Le),
+        0x43 => B::Cmp(C::Le),
         0x48 => B::Cmp(C::Ge),
+        0x45 => B::Cmp(C::NeAscii),
+        0x42 => B::Cmp(C::LeAscii),
+        0x47 => B::Cmp(C::GeAscii),
         0x50 => B::Concat,
         0x25 => B::Add,
         0x26 => B::Sub,

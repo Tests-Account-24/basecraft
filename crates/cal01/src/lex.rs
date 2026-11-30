@@ -40,6 +40,9 @@ pub(crate) enum Tok {
     Eof,
 }
 
+/// A comparison. `≠`, `≤`, `≥` and their ASCII spellings `<>`, `<=`, `>=`
+/// compare alike but are kept apart: a stored formula has a token for each
+/// spelling (CAL-42a §2.4 v1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmp {
     Eq,
@@ -48,6 +51,25 @@ pub enum Cmp {
     Gt,
     Le,
     Ge,
+    /// `<>`.
+    NeAscii,
+    /// `<=`.
+    LeAscii,
+    /// `>=`.
+    GeAscii,
+}
+
+impl Cmp {
+    /// The comparison without its spelling: `<>` → `Ne`, `<=` → `Le`,
+    /// `>=` → `Ge`.
+    pub fn base(self) -> Cmp {
+        match self {
+            Cmp::NeAscii => Cmp::Ne,
+            Cmp::LeAscii => Cmp::Le,
+            Cmp::GeAscii => Cmp::Ge,
+            c => c,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -239,9 +261,9 @@ pub(crate) fn lex(src: &str, dec: char) -> Vec<Token> {
                     Tok::Cmp(t)
                 };
                 match (c, next) {
-                    ('<', Some('>')) => two(&mut i, Cmp::Ne),
-                    ('<', Some('=')) => two(&mut i, Cmp::Le),
-                    ('>', Some('=')) => two(&mut i, Cmp::Ge),
+                    ('<', Some('>')) => two(&mut i, Cmp::NeAscii),
+                    ('<', Some('=')) => two(&mut i, Cmp::LeAscii),
+                    ('>', Some('=')) => two(&mut i, Cmp::GeAscii),
                     ('<', _) => Tok::Cmp(Cmp::Lt),
                     _ => Tok::Cmp(Cmp::Gt),
                 }

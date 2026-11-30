@@ -23,11 +23,14 @@ mod eval;
 mod lex;
 mod parse;
 mod text;
+mod uuid;
 mod values;
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, parse, parse_function};
+pub use text::serial_increment;
+pub use uuid::{uuid_bytes, uuid_number, uuid_text};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -87,13 +90,11 @@ pub struct CustomFunction {
     pub body: String,
 }
 
-/// Nested custom function calls allowed. 🔸 Not observed (CAL-40):
-/// `cfR ( 20000 )` works (SCH-07 K07); chosen as the `While` limit. One
-/// level more fails the whole expression ([`UNCATCHABLE`], as the
-/// `Evaluate` limit of CAL-04 §2.4). Each level takes stack, so a caller
-/// that may recurse deep evaluates on a large stack: measured for
-/// `n + cfR ( n - 1 )`, about 3 KiB per level optimised and 17 KiB
-/// unoptimised (≈ 60 MiB / 350 MiB for `cfR ( 20000 )`).
+/// The nested custom function call that fails (SCH-07 §2.5): a chain may
+/// hold 49 999 calls, tail calls included, and the 50 000th makes the
+/// whole expression `?` ([`UNCATCHABLE`]: `EvaluationError` gives `?` too).
+/// Calls run on a heap work stack, so the depth needs no large native
+/// stack (none per level for operators, `If`, `Case`, `Choose` and `Let`).
 pub const MAX_CUSTOM_DEPTH: u32 = 50_000;
 
 /// Fields, variables and `Get` values. Names arrive as written; matching
@@ -112,9 +113,17 @@ pub trait Context {
     fn custom_function(&self, _name: &str) -> Option<CustomFunction> {
         None
     }
+    /// `GetNextSerialValue ( file ; field )` (REC-06 §2.3): the field's
+    /// next serial value, `field` bare or `table::field`, any occurrence,
+    /// matched without case; empty for a field without serial numbering
+    /// or an unknown one. `file` `""` is the current file.
+    fn next_serial_value(&self, _file: &str, _field: &str) -> Value {
+        Value::empty()
+    }
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
-    /// 64 uniform random bits, for `Random` (CAL-12 §2.7).
+    /// 64 uniform random bits, for `Random` (CAL-12 §2.7) and `Get ( UUID )`
+    /// (REC-06 §2.4).
     fn random(&mut self) -> u64 {
         system_random()
     }

@@ -277,27 +277,26 @@ impl Options {
     }
 }
 
-/// The next serial value after `s` with increment `by` (W9; 0 counts as
-/// 1). 🔸 SCH-03 gives the stored form only; chosen: the trailing digits
-/// are a decimal number, increased and written with at least their width
-/// (`A7` → `A8`, `A09` → `A10`, `99` → `100`); no trailing digit: unchanged.
+/// The next serial value after `s` with increment `by` (W9; 🔸 0, which
+/// the dialog refuses, counts as 1): `SerialIncrement ( s ; by )` (REC-06
+/// §2.2, CAL-10a §2.13). The last run of digits grows, keeping its width,
+/// the text around it kept: `INV-0099` → `INV-0100`, `-3` + 2 → `-5` (the
+/// `-` is text), `abc` → `abc1`. A number field keeps the text as typed.
 pub fn next_serial(s: &str, by: u16) -> String {
-    let digits = s.len() - s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-    let (head, tail) = s.split_at(s.len() - digits);
-    if tail.is_empty() {
-        return s.to_string();
+    cal01::serial_increment(s, &cal02::Decimal::from_i64(i64::from(by.max(1))))
+}
+
+/// The alert of the options dialog for an increment out of range (REC-06
+/// §2.2).
+pub const INCREMENT_ALERT: &str = "La valeur doit être comprise entre 1 et 32767 inclus.";
+
+/// The serial increment typed in the options dialog, as W9 stores it: from
+/// 1 to 32 767, a decimal truncated (`1,5` → 1); otherwise the dialog's
+/// alert ([`INCREMENT_ALERT`]) and nothing stored (0 and −1 observed).
+/// 🔸 The range is checked before truncation (`0,5` is refused).
+pub fn serial_increment_input(typed: f64) -> Result<u16, &'static str> {
+    match typed {
+        x if (1.0..=32767.0).contains(&x) => Ok(x.trunc() as u16),
+        _ => Err(INCREMENT_ALERT),
     }
-    let mut n: Vec<u8> = tail.bytes().map(|b| b - b'0').collect();
-    let mut carry = u32::from(by.max(1));
-    for d in n.iter_mut().rev() {
-        let v = u32::from(*d) + carry;
-        *d = (v % 10) as u8;
-        carry = v / 10;
-    }
-    let mut out = head.to_string();
-    if carry > 0 {
-        out.push_str(&carry.to_string());
-    }
-    out.extend(n.iter().map(|d| char::from(b'0' + d)));
-    out
 }

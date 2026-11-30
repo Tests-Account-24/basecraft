@@ -26,7 +26,17 @@
 //!   [`update_record_with`] do so themselves, the explicit
 //!   [`FieldInfo`] forms stay for tests.
 //! - Auto-enter (SCH-03 §2.1–2.3): [`apply_auto_enter`], opted into
-//!   through [`create_record_with`] / [`update_record_with`].
+//!   through [`create_record_with`] / [`update_record_with`] /
+//!   [`duplicate_record_with`].
+//! - REC-06 serial numbers: the next value is the field's `0C`, the same
+//!   value as the options' « No de départ » and `GetNextSerialValue`
+//!   ([`next_serial_value`]); each assignment advances it by
+//!   `SerialIncrement` ([`next_serial`]) and it never goes back (a revert
+//!   or a delete gives no number back). A record being edited takes its
+//!   numbers through [`assign_serials`]: on-creation serials when it is
+//!   created or duplicated, on-commit serials when it is committed, `0C`
+//!   written at once. *Set Next Serial Value* (🔸 not observed) is
+//!   [`set_next_serial_value`].
 //! - Indexes (REC-03b §2.2: FileMaker Pro trusts W4 and the stored index,
 //!   so an index is updated exactly or dropped, never left stale), by
 //!   [`FieldInfo::langs`]. Policy of [`create_record`] / [`update_record`],
@@ -232,6 +242,125 @@ pub fn apply_auto_enter(
     }
 }
 
+/// REC-06 §2.1: the serial fields of `when` (on creation at
+/// [`When::Create`], on commit at [`When::Commit`]) get their next value,
+/// replacing any value `rec` holds (a duplicate's copy), and the next
+/// value advances. 🔸 An empty `0C` assigns nothing.
+fn serials(rec: &mut Record, fields: &mut [AutoField], when: When) {
+    for f in fields {
+        let o = f.options;
+        let on = match when {
+            When::Create => o.serial_on_create(),
+            When::Commit => o.serial_on_commit(),
+        };
+        if let (true, Some(s)) = (on, f.side.next_serial.clone().filter(|s| !s.is_empty())) {
+            f.side.next_serial = Some(next_serial(&s, o.serial_increment()));
+            rec.fields.entry(f.id).or_default().insert(1, s);
+        }
+    }
+}
+
+/// Writes the `0C` of every field whose side keys changed from `before`.
+fn save_serials(
+    m: &mut Items,
+    t: &Key,
+    fields: &[AutoField],
+    before: &[AutoField],
+) -> Result<(), RecordError> {
+    for (f, b) in fields.iter().zip(before) {
+        if let (Some(s), true) = (&f.side.next_serial, f.side != b.side) {
+            set_next_serial(m, t, u32::from(f.id), s)?;
+        }
+    }
+    Ok(())
+}
+
+/// The serial fields of table `table`'s catalog, globals left out.
+fn serial_fields(m: &Items, t: &Key) -> Vec<AutoField> {
+    let mut fields = AutoField::of(&read_fc(m, t));
+    fields.retain(|f| f.options.serial_on_create() || f.options.serial_on_commit());
+    fields
+}
+
+/// REC-06 §2.1 for a record being edited, not yet written: its serial
+/// fields of `when` get their next values in `rec` (replacing a copied
+/// value), and the advanced next values are written to the file at once,
+/// so a later revert gives none back. Call it with [`When::Create`] when
+/// the record is created or duplicated, with [`When::Commit`] when it is
+/// committed (then write it, e.g. [`create_record`] without auto-enter).
+pub fn assign_serials(
+    file: &mut Vec<u8>,
+    table: u32,
+    rec: &mut Record,
+    when: When,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    let t = table_key(file, table)?;
+    let before = items(file)?;
+    let mut m = before.clone();
+    let mut fields = serial_fields(&m, &t);
+    let old = fields.clone();
+    serials(rec, &mut fields, when);
+    save_serials(&mut m, &t, &fields, &old)?;
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
+/// `GetNextSerialValue` (REC-06 §2.3): the next serial value of `field`,
+/// bare (a field of base table `table`, the context) or `occurrence::field`
+/// through any occurrence of this file, names matched without case. Empty
+/// for a field without serial numbering, an unknown field or occurrence.
+/// It changes nothing.
+pub fn next_serial_value(file: &[u8], table: u32, field: &str) -> Result<String, RecordError> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let (table, name) = match field.split_once("::") {
+        Some((occ, name)) => {
+            let occs = crate::occurrences::read_occurrences(file)?;
+            match occs
+                .values()
+                .find(|o| same(&o.name, occ))
+                .and_then(|o| o.def)
+            {
+                Some(d) if d.source == 0 => (d.table, name),
+                _ => return Ok(String::new()),
+            }
+        }
+        None => (table, field),
+    };
+    let fc = read_fields(file, table)?;
+    let serial = |f: &&crate::fields::Field| {
+        f.definition
+            .is_some_and(|d| d.options().serial_on_create() || d.options().serial_on_commit())
+    };
+    Ok(fc
+        .fields
+        .values()
+        .find(|f| same(&f.name, name))
+        .filter(serial)
+        .and_then(|f| f.side.next_serial.clone())
+        .unwrap_or_default())
+}
+
+/// *Set Next Serial Value* (🔸 REC-06 §5, not observed; expected to write
+/// `0C` as the options dialog does): sets field `field`'s next value.
+pub fn set_next_serial_value(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u32,
+    value: &str,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    let t = table_key(file, table)?;
+    let before = items(file)?;
+    if !read_fc(&before, &t).fields.contains_key(&field) {
+        return Err(RecordError::NoField(field));
+    }
+    let mut m = before.clone();
+    set_next_serial(&mut m, &t, field, value)?;
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
 /// How [`create_record_with`] / [`update_record_with`] write.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WriteWith<'a> {
@@ -268,11 +397,7 @@ fn prepare(
         for &w in whens {
             apply_auto_enter(rec, &mut fields, w, ctx);
         }
-        for (f, b) in fields.iter().zip(&before) {
-            if let (Some(s), true) = (&f.side.next_serial, f.side != b.side) {
-                set_next_serial(m, t, u32::from(f.id), s)?;
-            }
-        }
+        save_serials(m, t, &fields, &before)?;
     }
     Ok(info)
 }
@@ -285,6 +410,8 @@ pub enum RecordError {
     NoTable(u32),
     /// No record with this id.
     NotFound(u32),
+    /// No field with this id.
+    NoField(u32),
     /// The next id has no key number (🔸 SCH-01 §2.6).
     IdOverflow(u32),
     /// The caller marked this field global: records never hold its value.
@@ -306,6 +433,7 @@ impl fmt::Display for RecordError {
         match self {
             Self::NoTable(t) => write!(f, "no table {t}"),
             Self::NotFound(r) => write!(f, "no record {r}"),
+            Self::NoField(id) => write!(f, "no field {id}"),
             Self::IdOverflow(r) => write!(f, "record id {r} has no key number"),
             Self::GlobalValue(g) => write!(f, "field {g} is global"),
             Self::ModCountOverflow => f.write_str("modification count above 255"),
@@ -611,6 +739,23 @@ pub fn duplicate_record(
     src: u32,
     layout: Layout,
 ) -> Result<u32, RecordError> {
+    duplicate_record_with(file, table, src, WriteWith::default(), layout)
+}
+
+/// [`duplicate_record`], then, when `how.auto` is set, the duplicate's
+/// commit with its serial numbers (REC-06 §2.1): the fields serialised on
+/// creation get new values, not the original's, and those serialised on
+/// commit replace their copied value with a new one; `0C` advances for
+/// each. 🔸 The other auto-enter options of a duplicate were not observed:
+/// left as copied. For a duplicate still being edited, see
+/// [`assign_serials`].
+pub fn duplicate_record_with(
+    file: &mut Vec<u8>,
+    table: u32,
+    src: u32,
+    how: WriteWith<'_>,
+    layout: Layout,
+) -> Result<u32, RecordError> {
     let t = table_key(file, table)?;
     let from = record_path(table, src).ok_or(RecordError::NotFound(src))?;
     let before = items(file)?;
@@ -629,7 +774,26 @@ pub fn duplicate_record(
         let full = path.iter().chain(&k.full[from.len()..]).cloned().collect();
         m.insert(ItemKey { full, kind: k.kind }, v);
     }
+    let mut renumbered = None;
+    if how.auto.is_some() {
+        let old = record_of(&m, &path);
+        let mut new = old.clone();
+        let mut fields = serial_fields(&m, &t);
+        let before_fields = fields.clone();
+        serials(&mut new, &mut fields, When::Create);
+        serials(&mut new, &mut fields, When::Commit);
+        save_serials(&mut m, &t, &fields, &before_fields)?;
+        let info = match how.info {
+            Some(i) => i.clone(),
+            None => FieldInfo::from_fields(&read_fc(&m, &t)),
+        };
+        reindex(&mut m, &t, id, &old, &new, &info, how.drop_weighted)?;
+        renumbered = Some(new);
+    }
     commit(file, &before, &m, layout)?;
+    if let Some(new) = renumbered {
+        write_record(file, &path, &new, layout)?;
+    }
     Ok(id)
 }
 

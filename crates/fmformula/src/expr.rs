@@ -63,10 +63,15 @@ fn func_of(f: &str) -> Result<&'static Func, Error> {
 /// 🔸 Let slots: a name's slot is its position among the Let names in
 /// scope (outer first), a name entering scope after its value, so nested
 /// `Let`s continue the numbering (CAL-42b §2.1).
+///
+/// A custom function call is `1C` in final position and `1B` elsewhere
+/// (SCH-07 §2.3 v1.1–v1.2): final is the whole formula, the result of a
+/// final `Let`, or a branch of a final `If`. 🔸 `Case` and `Choose`
+/// results were not observed: written `1B`.
 pub fn exec_tokens(e: &Expr, names: &dyn Names) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
     let mut scope = lower(names.parameters());
-    exec(e, names, &mut scope, &mut out)?;
+    exec(e, names, &mut scope, &mut out, true)?;
     Ok(out)
 }
 
@@ -75,8 +80,10 @@ fn exec(
     names: &dyn Names,
     scope: &mut Vec<String>,
     out: &mut Vec<Tok>,
+    tail: bool,
 ) -> Result<(), Error> {
-    let go = |e: &Expr, scope: &mut Vec<String>, out: &mut Vec<Tok>| exec(e, names, scope, out);
+    let go =
+        |e: &Expr, scope: &mut Vec<String>, out: &mut Vec<Tok>| exec(e, names, scope, out, false);
     match e {
         Expr::Lit(Value::Text(s)) => out.push(Tok::Text(Str::new(s))),
         Expr::Lit(Value::Number(Some(n))) if *n == pi() => out.push(Tok::Const(codes::PI)),
@@ -133,14 +140,13 @@ fn exec(
                 go(v, scope, out)?;
                 scope.push(n.clone());
             }
-            go(body, scope, out)?;
+            exec(body, names, scope, out, tail)?;
             scope.truncate(mark);
         }
         Expr::While { .. } => return Err(Error::Unsupported("While")),
         Expr::Custom { name, args } => {
-            // 🔸 Always `1C`, the form of a call to an existing function.
             out.push(Tok::Custom {
-                flag: codes::CALL,
+                flag: if tail { codes::CALL } else { codes::CALL_NEW },
                 count: Some(u16::try_from(args.len()).map_err(|_| Error::Unsupported("count"))?),
                 id: custom_id(names, name)?,
             });
@@ -198,7 +204,8 @@ fn exec(
             }
             for i in order {
                 let mut arg = Vec::new();
-                go(&args[i], scope, &mut arg)?;
+                let branch = tail && code == Code::Byte(codes::IF) && i > 0;
+                exec(&args[i], names, scope, &mut arg, branch)?;
                 if func.whole_arg(i)
                     && let [Tok::Field { whole, .. }] = arg.as_mut_slice()
                 {
