@@ -7,7 +7,8 @@
 //! places that read it as text (`?`), as a test (true) or as an index (1)
 //! say so. Every code met is recorded, the first one kept (CAL-04 §2.2).
 
-use crate::collate::{self, Collation};
+use crate::collate;
+use fmcollate::Language;
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse_in};
 use crate::text;
@@ -684,10 +685,11 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// `SortValues` (CAL-10b §2.3): stable; under types 2–5 the values that
-    /// do not convert follow, in input order. 🔸 Ties keep their input
+    /// `SortValues` (CAL-10b v1.0.2 §2.3): stable; under types 2–5 the
+    /// values that do not convert stay in input order, after the converted
+    /// ones ascending and before them descending. 🔸 Ties keep their input
     /// order when descending too.
-    fn sort_values(&self, vals: Vec<&str>, kind: i64, coll: Collation) -> String {
+    fn sort_values(&self, vals: Vec<&str>, kind: i64, lang: Language) -> String {
         let desc = (-5..=-1).contains(&kind);
         let ord = |o: Ordering| if desc { o.reverse() } else { o };
         let t = if (2..=5).contains(&kind.abs()) {
@@ -696,15 +698,12 @@ impl<'c> Eval<'c> {
             1
         };
         let mut idx: Vec<usize> = (0..vals.len()).collect();
-        if t == 1 && coll == Collation::Raw {
-            idx.sort_by(|&a, &b| ord(vals[a].cmp(vals[b])));
-        } else if t == 1 {
-            let keys: Vec<_> = vals.iter().map(|v| collate::key(v, coll)).collect();
+        if t == 1 {
+            let keys: Vec<_> = vals.iter().map(|v| collate::key(v, lang)).collect();
             idx.sort_by(|&a, &b| ord(keys[a].cmp(&keys[b])));
         } else {
-            // v1.0.1: the empty value is the smallest (first ascending, last
-            // descending); values that do not convert follow the converted
-            // ones. 🔸 Descending puts them before the empties.
+            // Ascending: empties, converted, unconverted; descending:
+            // unconverted, converted, empties.
             let (empty, rest): (Vec<usize>, Vec<usize>) =
                 idx.into_iter().partition(|&i| vals[i].is_empty());
             let nums: Vec<Option<Number>> = vals.iter().map(|v| self.typed(v, t)).collect();
@@ -715,7 +714,7 @@ impl<'c> Eval<'c> {
                 _ => Ordering::Equal,
             });
             idx = if desc {
-                [ok, bad, empty].concat()
+                [bad, ok, empty].concat()
             } else {
                 [empty, ok, bad].concat()
             };
@@ -727,16 +726,15 @@ impl<'c> Eval<'c> {
     /// values. A negative type acts as the positive one; 🔸 types 3–5
     /// compare their converted values, as type 2.
     // ponytail: quadratic scan; sort the keys if long lists matter.
-    fn unique_values(&self, vals: Vec<&str>, kind: i64, coll: Collation) -> String {
+    fn unique_values(&self, vals: Vec<&str>, kind: i64, lang: Language) -> String {
         let t = kind.abs();
         let nums: Vec<Option<Number>> = vals
             .iter()
             .map(|v| (2..=5).contains(&t).then(|| self.typed(v, t)).flatten())
             .collect();
-        let keys: Vec<_> = vals.iter().map(|v| collate::key(v, coll)).collect();
+        let keys: Vec<_> = vals.iter().map(|v| collate::key(v, lang)).collect();
         let eq = |a: usize, b: usize| match (&nums[a], &nums[b]) {
             (Some(x), Some(y)) => x.compare(y) == Ordering::Equal,
-            (None, None) if coll == Collation::Raw => vals[a] == vals[b],
             (None, None) => keys[a].same(&keys[b]),
             _ => false,
         };
@@ -785,15 +783,15 @@ impl<'c> Eval<'c> {
             "SortValues" | "UniqueValues" => {
                 let kind = v.get(1).map_or(1, |r| self.count(r));
                 let name = if v.len() > 2 { text(2) } else { String::new() };
-                let Some(coll) = Collation::named(&name) else {
+                let Some(lang) = collate::named(&name) else {
                     return Err(0);
                 };
                 let s = text(0);
                 let vals = values::split(&s);
                 Value::Text(if f == "SortValues" {
-                    self.sort_values(vals, kind, coll)
+                    self.sort_values(vals, kind, lang)
                 } else {
-                    self.unique_values(vals, kind, coll)
+                    self.unique_values(vals, kind, lang)
                 })
             }
             // CAL-02 §2.8; an error value is true (CAL-17 §2.3).

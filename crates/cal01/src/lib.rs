@@ -20,7 +20,7 @@ mod lex;
 mod parse;
 mod text;
 mod values;
-mod weights;
+
 
 pub use fmlocale::LocaleElements;
 pub use lex::Cmp;

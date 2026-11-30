@@ -1,4 +1,4 @@
-"""Transcribe the CAL-10b section 3 test vectors into cal10b.tsv (spec v1.0.1).
+"""Transcribe the CAL-10b section 3 test vectors into cal10b.tsv (spec v1.0.2).
 
 Usage: py -3 -I extract_cal10b.py <path to CAL-10b.md> <output cal10b.tsv>
 Columns: group, id, locale (fr / en), expression, expected text, expected
