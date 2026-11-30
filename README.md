@@ -129,7 +129,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | — |
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
-| REC-02 Global fields | ✅ v1.0 | 🚧 | — |
+| REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
 | REC-07 Locking and transactions | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
