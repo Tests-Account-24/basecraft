@@ -38,9 +38,7 @@ use crate::record::record_of;
 use crate::record::{field_key, parse_field_key};
 use crate::records::RECORDS;
 use crate::stream::{EncodeError, FileError, FullKey, Key};
-use crate::tables::{
-    Items, TABLES, commit, items, join, key_number, marker, parse_key_number, read_catalog,
-};
+use crate::tables::{Items, TABLES, commit, items, join, key_number, marker, parse_key_number};
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
 
@@ -315,8 +313,12 @@ impl From<UpdateError> for IndexError {
     }
 }
 
-fn table_key(file: &[u8], table: u32) -> Result<Key, IndexError> {
-    let known = read_catalog(file, &TABLES)?.entries.contains_key(&table);
+/// The key of `table`, checked against the table catalog in `m` (one
+/// scan of the file serves both).
+fn table_key(m: &Items, table: u32) -> Result<Key, IndexError> {
+    let known = crate::tables::read_cat(m, &crate::tables::base(&TABLES))
+        .entries
+        .contains_key(&table);
     match (known, key_number(table)) {
         (true, Some(k)) => Ok(k),
         _ => Err(IndexError::NoTable(table)),
@@ -416,8 +418,9 @@ pub(crate) fn index_of<'a>(
 /// Reads the index of `field` in `table`: (sub-index, key) → records.
 /// Empty when the field has no index.
 pub fn read_index(file: &[u8], table: u32, field: u16) -> Result<Index, IndexError> {
-    let t = table_key(file, table)?;
-    read_from(&items(file)?, &field_node(&t, field)?)
+    let m = items(file)?;
+    let t = table_key(&m, table)?;
+    read_from(&m, &field_node(&t, field)?)
 }
 
 /// The index of `field` rebuilt from the records' values in `m` (every
@@ -450,9 +453,9 @@ pub fn build_index(
     lang: Lang,
     layout: Layout,
 ) -> Result<(), IndexError> {
-    let t = table_key(file, table)?;
-    let node = field_node(&t, field)?;
     let before = items(file)?;
+    let t = table_key(&before, table)?;
+    let node = field_node(&t, field)?;
     let idx = rebuild(&before, &t, field, lang)?;
     let mut m = before.clone();
     write_to(&mut m, &node, &idx);
@@ -505,8 +508,8 @@ pub fn verify_index(
     field: u16,
     lang: Lang,
 ) -> Result<IndexDiff, IndexError> {
-    let t = table_key(file, table)?;
     let m = items(file)?;
+    let t = table_key(&m, table)?;
     let stored = read_from(&m, &field_node(&t, field)?)?;
     let mut built = rebuild(&m, &t, field, lang)?;
     keep_subs(
@@ -530,8 +533,9 @@ pub fn unmaintained_indexes(
     table: u32,
     langs: &BTreeMap<u16, Lang>,
 ) -> Result<Vec<u16>, IndexError> {
-    let t = table_key(file, table)?;
-    Ok(indexed_fields(&items(file)?, &t)
+    let m = items(file)?;
+    let t = table_key(&m, table)?;
+    Ok(indexed_fields(&m, &t)
         .into_iter()
         .filter(|f| !langs.contains_key(f))
         .collect())

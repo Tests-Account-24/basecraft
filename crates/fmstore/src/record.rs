@@ -69,10 +69,12 @@ pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::F
 
 /// [`read_record`] over items already scanned.
 pub(crate) fn record_of(m: &crate::tables::Items, path: &[Key]) -> Record {
+    // Every key under `path` sorts after the marker at `path` and before
+    // any key outside it, so a range walk replaces a whole-map scan.
     let raw: View = m
-        .iter()
+        .range(crate::tree::ItemKey::marker(path.to_vec())..)
+        .take_while(|(k, _)| k.full.starts_with(path))
         .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() > path.len())
-        .filter(|(k, _)| k.full.starts_with(path))
         .map(|(k, v)| (k.full[path.len()..].to_vec(), v.clone()))
         .collect();
     let mut joined = raw.clone();

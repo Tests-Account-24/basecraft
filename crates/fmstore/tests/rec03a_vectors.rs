@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Rng, Tally};
 use fmstore::header::Header;
 use fmstore::index::{
-    Index, IndexKey, KeyError, Lang, Sub, TRUNCATED, bitmap_ids, bitmap_words, build_index,
-    index_key, read_index, read_set, set_entries, unmaintained_indexes, value_keys, words,
+    IndexKey, KeyError, Lang, Sub, TRUNCATED, bitmap_ids, bitmap_words, build_index, index_key,
+    read_index, read_set, set_entries, unmaintained_indexes, value_keys, verify_index, words,
 };
 use fmstore::pages::check_links;
 use fmstore::record::Record;
@@ -608,12 +608,6 @@ fn random_rec(rng: &mut Rng) -> Record {
     r
 }
 
-fn rebuilt(f: &[u8], field: u16, lang: Lang) -> Index {
-    let mut g = f.to_vec();
-    ok(build_index(&mut g, T, field, lang, Layout::default()));
-    ok(read_index(&g, T, field))
-}
-
 #[test]
 fn index_property() {
     let lay = Layout::default();
@@ -666,11 +660,14 @@ fn index_property() {
         }
         peak = peak.max(live.len());
         for field in [6, 7] {
-            let got = ok(read_index(&f, T, field));
+            // The stored index against a rebuild from the records (no
+            // flagged sub-index: every key is compared), one file scan.
+            let diff = ok(verify_index(&f, T, field, Lang::Unicode));
             assert!(
-                got == rebuilt(&f, field, Lang::Unicode),
-                "step {step} op {op}: field {field} index differs from a rebuild"
+                diff.is_empty(),
+                "step {step} op {op}: field {field} index differs from a rebuild: {diff:?}"
             );
+            let got = ok(read_index(&f, T, field));
             let listed: BTreeSet<u32> = got.values().flatten().copied().collect();
             assert!(listed.is_subset(&live), "step {step}: stale id in {field}");
         }
