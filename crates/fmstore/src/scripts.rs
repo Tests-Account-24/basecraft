@@ -1,4 +1,4 @@
-//! SCR-01 v1.0 (part 1): script storage, the catalog `11`.
+//! SCR-01 v1.1 (part 1): script storage, the catalog `11`.
 //!
 //! - [`read_scripts`] / [`read_script_header`] / [`read_script_tree`]: the
 //!   entries `11/05/<id>` (scripts, folders, folder ends, separators), the
@@ -18,10 +18,14 @@
 //! - a step number above 127 is refused: byte 2 holds it, and the record
 //!   looks like the length-prefixed key `02 01 nn`, whose longer forms
 //!   would not fit;
-//! - the parameter is bytes 22–23 (`0001 0000` = 1); bytes 24–25 are kept
-//!   with the other opaque bytes 4–5 and 16–17, zero when built;
-//! - the field reference is padded with zeros to 10 bytes; one that does
-//!   not fit is refused;
+//! - the 4-byte parameter is two halves: [`Step::param`] (`0001 0000` =
+//!   1) and [`Step::param2`] (Set Error Capture `0000 0003`);
+//! - the leftover bytes (v1.1: 4–5, 16–17, the byte after the
+//!   reference's first identifier) are kept as read and zero when built;
+//! - a reference is a field when a second identifier follows the leftover
+//!   byte, else a script or layout; padded with zeros to 10 bytes, one
+//!   that does not fit is refused;
+//! - each step node `05/<step>` gets a `D8` (v1.1), kept when read;
 //! - script and folder names follow the table name rules (SCH-01 §2.3),
 //!   unique among scripts and folders; a separator or folder end only
 //!   takes a name index entry whose key is free;
@@ -38,7 +42,8 @@ use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, NameError, ORDER_INDEX, TableError,
     add_entry, check_name, collation_key, commit, get, get_text, id_value, items, join, key_number,
-    marker, parse_id_value, parse_key_number, read_cat, read_meta, remove_under, set_text, touch,
+    marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta, remove_under, set_text,
+    touch,
 };
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
@@ -59,6 +64,7 @@ const FORMULA: u8 = 0x05;
 const CONTEXT: u8 = 0x04;
 const SOURCE: u8 = 0x05;
 const EXEC: u8 = 0x06;
+const UID: u8 = 0xD8;
 
 /// `F0` bit: not shown in the Scripts menu.
 pub const F0_HIDDEN: u64 = 0x08;
@@ -78,6 +84,11 @@ pub const END_IF: u16 = 70;
 pub const SET_VARIABLE: u16 = 141;
 pub const COMMIT_RECORDS: u16 = 75;
 pub const SET_NEXT_SERIAL: u16 = 116;
+pub const PERFORM_SCRIPT: u16 = 1;
+pub const EXIT_SCRIPT: u16 = 103;
+pub const HALT_SCRIPT: u16 = 90;
+pub const GO_TO_LAYOUT: u16 = 6;
+pub const SET_ERROR_CAPTURE: u16 = 86;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
@@ -90,7 +101,7 @@ pub const STEP_LEN: usize = 28;
 /// [`TableError::Update`] inside [`ScriptError::Table`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptError {
-    /// A step record or field reference that is not in the §2.3 form.
+    /// A step record or object reference that is not in the §2.3 form.
     Malformed(&'static str),
     /// The folder a new entry goes into is not a folder.
     NotFolder(u32),
@@ -120,7 +131,7 @@ macro_rules! from {
 }
 from!(TableError, NameError, FileError, EncodeError, UpdateError);
 
-/// A field reference of a step (bytes 6–15): `04 03 D00001 7F 02 01 06`.
+/// A field of a step: the occurrence and the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldRef {
     /// The table occurrence id (1 065 089 = `D00001`).
@@ -129,44 +140,70 @@ pub struct FieldRef {
     pub field: u32,
 }
 
-impl FieldRef {
-    /// The 10 bytes: the length-prefixed occurrence, `7F`, the
-    /// length-prefixed field, zeros.
-    pub fn encode(self) -> Result<[u8; 10], ScriptError> {
-        let lp = |n: u32| -> Option<Vec<u8>> {
-            let v = id_value(n)?;
-            Some([&[v.len() as u8][..], &v].concat())
-        };
-        let (o, f) = lp(self.occurrence)
-            .zip(lp(self.field))
-            .ok_or(ScriptError::Malformed("field reference"))?;
-        let b = [o, vec![0x7F], f].concat();
-        let mut out = [0; 10];
-        out.get_mut(..b.len())
-            .ok_or(ScriptError::Malformed("field reference too long"))?
-            .copy_from_slice(&b);
-        Ok(out)
-    }
+/// The object a step names (bytes 6–15, §2.3 v1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjRef {
+    /// `04 03 D00001`, a leftover byte, `02 01 06`, zeros.
+    Field(FieldRef),
+    /// A script (Perform Script) or a layout (Go to Layout): `02 01 <id>`,
+    /// a leftover byte, zeros.
+    Object(u32),
+}
 
-    /// `None` for all zeros.
-    pub fn decode(b: &[u8; 10]) -> Result<Option<Self>, ScriptError> {
-        if b.iter().all(|&x| x == 0) {
-            return Ok(None);
+/// An identifier with its outer length byte (SCH-04 §2.1): `02 01 06`.
+fn length_prefixed(n: u32) -> Option<Vec<u8>> {
+    let v = id_value(n)?;
+    Some([&[v.len() as u8][..], &v].concat())
+}
+
+/// The 10 bytes of `r`; `leftover` follows the first identifier (byte 11
+/// of a field, byte 9 of a script or layout). Too long: refused.
+pub fn encode_ref(r: Option<ObjRef>, leftover: u8) -> Result<[u8; 10], ScriptError> {
+    let bad = ScriptError::Malformed("object reference");
+    let b = match r {
+        None if leftover == 0 => vec![],
+        None => return Err(bad),
+        Some(ObjRef::Field(f)) => {
+            let (o, f) = length_prefixed(f.occurrence)
+                .zip(length_prefixed(f.field))
+                .ok_or(bad.clone())?;
+            [o, vec![leftover], f].concat()
         }
-        let bad = ScriptError::Malformed("field reference");
-        let lp = |at: usize| -> Option<(u32, usize)> {
-            let n = usize::from(*b.get(at)?);
-            Some((parse_id_value(b.get(at + 1..at + 1 + n)?)?, at + 1 + n))
-        };
-        let (occurrence, at) = lp(0).ok_or(bad.clone())?;
-        if b.get(at) != Some(&0x7F) {
-            return Err(bad);
+        Some(ObjRef::Object(id)) => {
+            [length_prefixed(id).ok_or(bad.clone())?, vec![leftover]].concat()
         }
-        let (field, _) = lp(at + 1).ok_or(bad.clone())?;
-        let r = Self { occurrence, field };
-        // Anything else in the slot would be lost: refuse it.
-        (r.encode()? == *b).then_some(Some(r)).ok_or(bad)
+    };
+    let mut out = [0; 10];
+    out.get_mut(..b.len()).ok_or(bad)?.copy_from_slice(&b);
+    Ok(out)
+}
+
+/// The reference in bytes 6–15 and its leftover byte; `None` for zeros.
+/// A form that would not re-encode identically is refused.
+pub fn decode_ref(b: &[u8; 10]) -> Result<(Option<ObjRef>, u8), ScriptError> {
+    if b.iter().all(|&x| x == 0) {
+        return Ok((None, 0));
     }
+    let bad = ScriptError::Malformed("object reference");
+    let lp = |at: usize| -> Option<(u32, usize)> {
+        let n = usize::from(*b.get(at)?);
+        Some((parse_id_value(b.get(at + 1..at + 1 + n)?)?, at + 1 + n))
+    };
+    let (first, at) = lp(0).ok_or(bad.clone())?;
+    let leftover = *b.get(at).ok_or(bad.clone())?;
+    let r = match b.get(at + 1) {
+        Some(&n) if n != 0 => {
+            let (field, _) = lp(at + 1).ok_or(bad.clone())?;
+            ObjRef::Field(FieldRef {
+                occurrence: first,
+                field,
+            })
+        }
+        _ => ObjRef::Object(first),
+    };
+    (encode_ref(Some(r), leftover)? == *b)
+        .then_some((Some(r), leftover))
+        .ok_or(bad)
 }
 
 /// A stored calculation: CAL-42a's two forms (`05`, `06`); `04` is always
@@ -198,16 +235,24 @@ pub struct Step {
     pub code: u16,
     /// `false` when bytes 20–21 hold the negative code.
     pub enabled: bool,
-    /// Bytes 22–23.
+    /// Bytes 22–23 (Go to Record 1 / 2 / 5, If / Else positions, Go to
+    /// Layout 5).
     pub param: u16,
+    /// Bytes 24–25 (Set Error Capture On: 3).
+    pub param2: u16,
     /// Bytes 6–15.
-    pub field: Option<FieldRef>,
+    pub reference: Option<ObjRef>,
     /// Bytes 18–19 (🔸 probably the repetition: 1 for Set Field).
     pub repetition: u16,
     /// Bytes 26–27.
     pub flags: u16,
-    /// Bytes 4–5, 16–17, 24–25, 🔸 kept as stored.
-    pub opaque: [u8; 6],
+    /// Leftovers (v1.1): bytes 4–5, 16–17, and the byte after the
+    /// reference's first identifier (11 for a field, 9 for a script or
+    /// layout). Kept as read; zero when built.
+    pub leftovers: [u8; 5],
+    /// `05/<number>/D8`, 16 bytes, with the parts (v1.1); a new one is
+    /// made on write when `None`.
+    pub uid: Option<Vec<u8>>,
     /// `05/<number>/<part>`, by part number.
     pub parts: BTreeMap<u16, Part>,
 }
@@ -222,17 +267,16 @@ pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
     } else {
         s.code.wrapping_neg()
     };
-    let field = s.field.map_or(Ok([0; 10]), FieldRef::encode)?;
-    let o = s.opaque;
+    let l = s.leftovers;
     let mut r = [0; STEP_LEN];
     r[..4].copy_from_slice(&[0x02, 0x01, s.number, 0x00]);
-    r[4..6].copy_from_slice(&o[..2]);
-    r[6..16].copy_from_slice(&field);
-    r[16..18].copy_from_slice(&o[2..4]);
+    r[4..6].copy_from_slice(&l[..2]);
+    r[6..16].copy_from_slice(&encode_ref(s.reference, l[4])?);
+    r[16..18].copy_from_slice(&l[2..4]);
     r[18..20].copy_from_slice(&s.repetition.to_be_bytes());
     r[20..22].copy_from_slice(&code.to_be_bytes());
     r[22..24].copy_from_slice(&s.param.to_be_bytes());
-    r[24..26].copy_from_slice(&o[4..]);
+    r[24..26].copy_from_slice(&s.param2.to_be_bytes());
     r[26..].copy_from_slice(&s.flags.to_be_bytes());
     Ok(r)
 }
@@ -249,17 +293,20 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
             if r[..2] != [0x02, 0x01] || r[3] != 0 || r[2] > 0x7F {
                 return Err(ScriptError::Malformed("step record"));
             }
-            let field: [u8; 10] = r[6..16].try_into().unwrap_or_default();
+            let bytes: [u8; 10] = r[6..16].try_into().unwrap_or_default();
+            let (reference, left) = decode_ref(&bytes)?;
             let code = u(20) as i16;
             Ok(Step {
                 number: r[2],
                 code: code.unsigned_abs(),
                 enabled: code >= 0,
                 param: u(22),
-                field: FieldRef::decode(&field)?,
+                param2: u(24),
+                reference,
                 repetition: u(18),
                 flags: u(26),
-                opaque: [r[4], r[5], r[16], r[17], r[24], r[25]],
+                leftovers: [r[4], r[5], r[16], r[17], left],
+                uid: None,
                 parts: BTreeMap::new(),
             })
         })
@@ -286,7 +333,7 @@ fn calc_part(calc: Calc) -> Part {
 /// Set Field [`field`; `calc`] (§2.4).
 pub fn set_field(field: FieldRef, calc: Calc) -> Step {
     Step {
-        field: Some(field),
+        reference: Some(ObjRef::Field(field)),
         repetition: 1,
         parts: BTreeMap::from([(0, calc_part(calc))]),
         ..step(SET_FIELD, 0, HAS_CALC | 1)
@@ -363,8 +410,52 @@ pub fn end_if() -> Step {
     step(END_IF, 0, 0)
 }
 
+/// Perform Script [`script`; `param`] (v1.1): `0040`, `4040` with a
+/// parameter (part `0000`).
+pub fn perform_script(script: u32, param: Option<Calc>) -> Step {
+    let flags = if param.is_some() { HAS_CALC } else { 0 } | 0x40;
+    Step {
+        reference: Some(ObjRef::Object(script)),
+        parts: param.map(|c| (0, calc_part(c))).into_iter().collect(),
+        ..step(PERFORM_SCRIPT, 0, flags)
+    }
+}
+
+/// Exit Script [`result`] (v1.1): `4000` with a result (part `0000`);
+/// 🔸 `0000` without one (not observed).
+pub fn exit_script(result: Option<Calc>) -> Step {
+    let flags = if result.is_some() { HAS_CALC } else { 0 };
+    Step {
+        parts: result.map(|c| (0, calc_part(c))).into_iter().collect(),
+        ..step(EXIT_SCRIPT, 0, flags)
+    }
+}
+
+/// Halt Script (v1.1).
+pub fn halt_script() -> Step {
+    step(HALT_SCRIPT, 0, 0)
+}
+
+/// Go to Layout [`layout`] (v1.1): parameter 5, flags `000A`.
+pub fn go_to_layout(layout: u32) -> Step {
+    Step {
+        reference: Some(ObjRef::Object(layout)),
+        ..step(GO_TO_LAYOUT, 5, 0x0A)
+    }
+}
+
+/// Set Error Capture [`on`] (v1.1): On = `0000 0003`; 🔸 Off not
+/// observed, chosen `0000 0000`.
+pub fn set_error_capture(on: bool) -> Step {
+    Step {
+        param2: if on { 3 } else { 0 },
+        ..step(SET_ERROR_CAPTURE, 0, 0)
+    }
+}
+
 /// Sets each If's and Else's parameter to the 0-based position of the next
-/// Else or End If at its level (§2.4, 🔸 one script observed). Unclosed
+/// Else or End If at its level (§2.4: If / Else / End If, and v1.1 If /
+/// End If = 3 in `cG`; 🔸 Else If and nesting not observed). Unclosed
 /// ones are left alone.
 pub fn link_branches(steps: &mut [Step]) {
     let mut open: Vec<usize> = vec![];
@@ -556,6 +647,8 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
         let mut steps = decode_steps(get(m, join(&at, &[&[STEPS]])).map_or(&[], |v| v))?;
         for s in &mut steps {
             s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
+            let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
+            s.uid = get(m, join(&at, &[&[CALCS], &sk, &[UID]])).cloned();
         }
         let s = ScriptEntry {
             id: e.id,
@@ -671,6 +764,8 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
         let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
         let sp = join(&c, &[&sk]);
         marker(m, &sp);
+        let uid = s.uid.clone().unwrap_or_else(new_uid);
+        m.insert(ItemKey::value(join(&sp, &[&[UID]])), uid);
         for (n, p) in &s.parts {
             let pp = join(&sp, &[&n.to_be_bytes()]);
             marker(m, &pp);
