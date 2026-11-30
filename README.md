@@ -130,8 +130,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | — |
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
 | REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
-| REC-07 Locking and transactions | ✅ v1.0 | 🚧 | — |
-| SCR-01 Script storage | ✅ v1.0 (part 1) | — | — |
+| REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-01 Script storage | ✅ v1.0 (part 1) | 🚧 `fmstore` | — |
 | SCR-02 Script execution | 🚧 | — | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
