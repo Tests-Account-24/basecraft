@@ -131,7 +131,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
 | REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
 | REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
-| SCR-01 Script storage | ✅ v1.1 | 🚧 `fmstore` | — |
+| SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-02 Script execution | ✅ v1.0 (part 1) | — | — |
 | SCR-03 / SCR-05 Errors | 🚧 | — | — |
 
