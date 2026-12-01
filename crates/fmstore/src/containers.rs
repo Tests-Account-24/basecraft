@@ -1,4 +1,4 @@
-//! REC-08 v1.0: container fields.
+//! REC-08 v1.1: container fields.
 //!
 //! - [`create_container_field`]: a container field (§2.1), embedded or
 //!   with open external storage (definition byte 10 = `30`, key `26`,
@@ -18,8 +18,8 @@
 //!   table with the same form share too (🔸 §2.4);
 //! - an entry whose reference count falls to 0 is removed, with its
 //!   external file (🔸 §5); header `00` keeps the last id;
-//! - `REMO` and the remote stream's name are raw bytes, not XOR-5A (the
-//!   spec says XOR only for `FNAM`); names are written as UTF-8 there;
+//! - (v1.1) `REMO` and the remote stream's name are raw UTF-8, not XOR-5A;
+//!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
 //! - an id above 99 is written with all its digits (🔸 §5).
 
@@ -33,15 +33,14 @@ use crate::tables::{
     self, Author, Items, Name, commit, get, id_value, join, key_number, marker, new_uid,
     parse_id_value, parse_key_number, remove_under,
 };
-use crate::text::{decode_text, encode_text};
+use crate::text::{char_count, decode_text, encode_text};
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
 
 /// The container store under the table subtree (`t/1F`).
 pub const STORE: u8 = 0x1F;
 /// The marker after the entry number in a record value (§2.2): SCSU
-/// `1B 68 80`. The spec deduces U+3400 (🔸); by UTS #6 the window code
-/// `68` is offset U+E000, so the character is U+E000.
+/// `1B 68 80` = U+E000 (v1.1: window code `68` is offset E000).
 pub const MARKER: char = '\u{E000}';
 /// The base folder of open storage (🔸 §2.1: `fnd`, probably the file's
 /// original name).
@@ -280,13 +279,14 @@ pub fn parse_directory(v: &[u8]) -> Option<Vec<([u8; 4], u32)>> {
 }
 
 /// `FNAM` (SCH-04 §2.5 path list): count 1, a length byte and the kind
-/// (`file` or `image`), a 2-byte length and the name; texts XOR-5A.
+/// (`file` or `image`), a 2-byte character count (v1.1, UTF-16 units) and
+/// the name; texts SCSU XOR-5A.
 pub fn encode_fnam(kind: &str, name: &str) -> Option<Vec<u8>> {
     let (k, n) = (encode_text(kind), encode_text(name));
     let mut out = 1u32.to_be_bytes().to_vec();
     out.push(u8::try_from(k.len()).ok()?);
     out.extend(k);
-    out.extend_from_slice(&u16::try_from(n.len()).ok()?.to_be_bytes());
+    out.extend_from_slice(&u16::try_from(char_count(name)).ok()?.to_be_bytes());
     out.extend(n);
     Some(out)
 }
@@ -301,8 +301,9 @@ pub fn parse_fnam(v: &[u8]) -> Option<(String, String)> {
     let (k, r) = r.split_at_checked(usize::from(kl))?;
     let (nl, r) = r.split_at_checked(2)?;
     let nl = usize::from(u16::from_be_bytes([nl[0], nl[1]]));
-    (r.len() == nl).then_some(())?;
-    Some((decode_text(k).ok()?, decode_text(r).ok()?))
+    let name = decode_text(r).ok()?;
+    (char_count(&name) == nl).then_some(())?;
+    Some((decode_text(k).ok()?, name))
 }
 
 /// `REMO`: 8 zero bytes, the folder, `00`.
