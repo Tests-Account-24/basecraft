@@ -89,7 +89,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | REC-08 Containers | v1.0 (store catalogue, streams, embedded / external / reference, sharing, GetAsText) | accepted | — | — |
 | APP-02 File options | in progress | — | — | — |
 | FND-06 Summary fields | v1.0 (storage of the 9 operations and options, value rules, running values with restart, grouping by the sort comparison without expansion) | accepted | `fmfind` 72 checks, `fmstore` 48 checks: all pass | not yet |
-| CAL-31 / CAL-35 / CAL-39 Remaining Get functions | in progress | — | — | — |
+| CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | — | — |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
 
 ### FileMaker Server (second analyst, started 2026-11-29)

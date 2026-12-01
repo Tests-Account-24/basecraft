@@ -146,7 +146,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | REC-08 Containers | ✅ v1.0 | — | — |
 | APP-02 File options | 🚧 | — | — |
 | FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | — |
-| CAL-31 / 35 / 39 Get functions | 🚧 | — | — |
+| CAL-31 / 35 / 39 Get functions | ✅ v1.0 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
