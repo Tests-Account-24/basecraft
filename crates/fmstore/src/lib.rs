@@ -23,6 +23,8 @@
 //!   `FB` / `0E` structures, and related-record resolution;
 //! - [`valuelists`]: SCH-06, the value list catalog `21` and
 //!   `ValueListItems` / `ValueListNames` / `ValueListIDs`;
+//! - [`containers`]: REC-08, container fields, the store `t/1F` and
+//!   external files;
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
 //! - [`scripts`]: SCR-01 v1.1 (step numbers per SCR-11 §2.6), the script
 //!   catalog `11`, stored steps and the SCR-11 navigation steps;
@@ -34,6 +36,7 @@
 //! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-13 / SCR-14 /
 //!   SCR-15 / SCR-11, a script interpreter.
 
+pub mod containers;
 pub mod customfunctions;
 pub mod fields;
 pub mod found;

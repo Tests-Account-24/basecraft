@@ -1,0 +1,893 @@
+//! REC-08 v1.0: container fields.
+//!
+//! - [`create_container_field`]: a container field (§2.1), embedded or
+//!   with open external storage (definition byte 10 = `30`, key `26`,
+//!   node `27` holding the path as a text-constant calculation, CAL-42a).
+//! - The record value (§2.2) is a text ([`Value`]): the store entry's
+//!   number in two digits plus [`MARKER`] (stored in the SCH-02 §2.8 node
+//!   form by [`crate::text`]), or the two reference lines. Callers put
+//!   [`Value::text`] into the record like any other text.
+//! - The store `t/1F` (§2.3): [`insert`] (sharing identical contents,
+//!   §2.4), [`release`], [`read`], [`get_as_text`] (§2.6).
+//! - External files (§2.5) go through a [`Disk`]: [`DirDisk`] on the file
+//!   system, [`MemDisk`] in memory.
+//!
+//! Choices where the spec is silent, each marked "chosen":
+//! - sharing compares every stream of an entry (name, kind, bytes or
+//!   size + MD5, folder): the store has no field key, so two fields of a
+//!   table with the same form share too (🔸 §2.4);
+//! - an entry whose reference count falls to 0 is removed, with its
+//!   external file (🔸 §5); header `00` keeps the last id;
+//! - `REMO` and the remote stream's name are raw bytes, not XOR-5A (the
+//!   spec says XOR only for `FNAM`); names are written as UTF-8 there;
+//! - header `08` values and `00` use the catalog id form (`01 01`);
+//! - an id above 99 is written with all its digits (🔸 §5).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use crate::fields::{self, DataType, FieldError, NewField};
+use crate::stream::{EncodeError, Event, FileError, FullKey, Key, SliceHeader, View, join_slices};
+use crate::tables::{
+    self, Author, Items, Name, commit, get, id_value, join, key_number, marker, new_uid,
+    parse_id_value, parse_key_number, remove_under,
+};
+use crate::text::{decode_text, encode_text};
+use crate::tree::{ItemKey, ItemKind};
+use crate::update::{Layout, UpdateError};
+
+/// The container store under the table subtree (`t/1F`).
+pub const STORE: u8 = 0x1F;
+/// The marker after the entry number in a record value (§2.2): SCSU
+/// `1B 68 80`. The spec deduces U+3400 (🔸); by UTS #6 the window code
+/// `68` is offset U+E000, so the character is U+E000.
+pub const MARKER: char = '\u{E000}';
+/// The base folder of open storage (🔸 §2.1: `fnd`, probably the file's
+/// original name).
+pub const BASE_FOLDER: &str = "fnd";
+/// Definition byte 10 of a field with open external storage.
+pub const EXTERNAL_BYTE: u8 = 0x30;
+
+const HEADER: u8 = 0x01;
+const ENTRIES: u8 = 0x05;
+const LAST_ID: u8 = 0x00;
+const COUNT: u8 = 0x04;
+const PRESENT: u8 = 0x07;
+const BY_UID: u8 = 0x08;
+const DIRECTORY: u8 = 0x02;
+const UID: u8 = 0x04;
+const REFS: u8 = 0x12;
+const KEY_26: u8 = 0x26;
+const PATH_NODE: u8 = 0x27;
+
+pub const FILE: [u8; 4] = *b"FILE";
+pub const PNGF: [u8; 4] = *b"PNGf";
+pub const SIZE: [u8; 4] = *b"SIZE";
+pub const FNAM: [u8; 4] = *b"FNAM";
+pub const REMO: [u8; 4] = *b"REMO";
+
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Why a container operation failed. The file is unchanged except for
+/// [`ContainerError::Update`] (🔸 STO-05) and a [`Disk`] failure after
+/// the store was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainerError {
+    File(FileError),
+    Encode(EncodeError),
+    Update(UpdateError),
+    Field(FieldError),
+    /// A [`Disk`] error, as text.
+    Io(String),
+    /// No key form for this table or entry id.
+    NoId,
+    /// The record value is neither form of §2.2.
+    BadValue,
+    /// No store entry with this id.
+    NoEntry(u32),
+    /// An entry whose streams are not those of §2.3.
+    BadEntry(u32),
+    /// An external file whose size or MD5 is not the stored one.
+    Mismatch(String),
+}
+
+impl fmt::Display for ContainerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "container: {self:?}")
+    }
+}
+
+impl std::error::Error for ContainerError {}
+
+impl From<FileError> for ContainerError {
+    fn from(e: FileError) -> Self {
+        Self::File(e)
+    }
+}
+impl From<EncodeError> for ContainerError {
+    fn from(e: EncodeError) -> Self {
+        Self::Encode(e)
+    }
+}
+impl From<UpdateError> for ContainerError {
+    fn from(e: UpdateError) -> Self {
+        Self::Update(e)
+    }
+}
+impl From<FieldError> for ContainerError {
+    fn from(e: FieldError) -> Self {
+        Self::Field(e)
+    }
+}
+impl From<std::io::Error> for ContainerError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+
+// ---------------------------------------------------------------- disk
+
+/// Where external files live: paths are relative to the database's
+/// folder, `/`-separated (`fnd/fnd/fE/hello.txt`).
+pub trait Disk {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>>;
+    fn write(&mut self, path: &str, bytes: &[u8]) -> std::io::Result<()>;
+    fn remove(&mut self, path: &str) -> std::io::Result<()>;
+}
+
+/// Files in memory, for tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemDisk(pub BTreeMap<String, Vec<u8>>);
+
+impl Disk for MemDisk {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+    fn write(&mut self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.insert(path.to_string(), bytes.to_vec());
+        Ok(())
+    }
+    fn remove(&mut self, path: &str) -> std::io::Result<()> {
+        self.0
+            .remove(path)
+            .map(|_| ())
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+}
+
+/// Files under a folder of the file system: the database's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirDisk(pub PathBuf);
+
+impl Disk for DirDisk {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        std::fs::read(self.0.join(path))
+    }
+    fn write(&mut self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let p = self.0.join(path);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(p, bytes)
+    }
+    fn remove(&mut self, path: &str) -> std::io::Result<()> {
+        std::fs::remove_file(self.0.join(path))
+    }
+}
+
+/// The disk path of an external file (§2.5): base folder, `REMO` folder,
+/// name.
+pub fn disk_path(folder: &str, name: &str) -> String {
+    format!("{BASE_FOLDER}/{folder}{name}")
+}
+
+// ---------------------------------------------------------------- MD5
+
+/// MD5 (RFC 1321) of `data`.
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    let k: [u32; 64] =
+        std::array::from_fn(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32);
+    let mut h: [u32; 4] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let words = chunk.as_chunks::<4>().0;
+        let m: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
+        let [mut a, mut b, mut c, mut d] = h;
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let t = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(k[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S[i / 16 * 4 + i % 4]),
+            );
+            a = t;
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0; 16];
+    for (i, x) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+// ---------------------------------------------------------------- streams
+
+/// A PNG's width and height from its `IHDR`, if `bytes` is a PNG whose
+/// dimensions fit 2 bytes.
+pub fn png_size(bytes: &[u8]) -> Option<(u16, u16)> {
+    if bytes.get(..8)? != PNG_SIGNATURE || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let be = |i: usize| -> Option<u16> {
+        u16::try_from(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?)).ok()
+    };
+    Some((be(16)?, be(20)?))
+}
+
+/// A tag with every letter's case swapped (`FILE` → `file`, `PNGf` →
+/// `pngF`): the external form of a content stream (§2.3).
+pub fn swap_case(tag: [u8; 4]) -> [u8; 4] {
+    tag.map(|b| if b.is_ascii_alphabetic() { b ^ 0x20 } else { b })
+}
+
+/// The stream directory `02`: a 2-byte count, then per stream its tag and
+/// 4-byte length, in tag order.
+pub fn encode_directory(streams: &BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
+    let mut out = (streams.len() as u16).to_be_bytes().to_vec();
+    for (tag, v) in streams {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(v.len() as u32).to_be_bytes());
+    }
+    out
+}
+
+/// Reads an [`encode_directory`] value.
+pub fn parse_directory(v: &[u8]) -> Option<Vec<([u8; 4], u32)>> {
+    let (n, mut r) = v.split_at_checked(2)?;
+    let n = u16::from_be_bytes([n[0], n[1]]);
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let (e, rest) = r.split_at_checked(8)?;
+        out.push((
+            e[..4].try_into().ok()?,
+            u32::from_be_bytes(e[4..].try_into().ok()?),
+        ));
+        r = rest;
+    }
+    r.is_empty().then_some(out)
+}
+
+/// `FNAM` (SCH-04 §2.5 path list): count 1, a length byte and the kind
+/// (`file` or `image`), a 2-byte length and the name; texts XOR-5A.
+pub fn encode_fnam(kind: &str, name: &str) -> Option<Vec<u8>> {
+    let (k, n) = (encode_text(kind), encode_text(name));
+    let mut out = 1u32.to_be_bytes().to_vec();
+    out.push(u8::try_from(k.len()).ok()?);
+    out.extend(k);
+    out.extend_from_slice(&u16::try_from(n.len()).ok()?.to_be_bytes());
+    out.extend(n);
+    Some(out)
+}
+
+/// Reads an [`encode_fnam`] value: (kind, name).
+pub fn parse_fnam(v: &[u8]) -> Option<(String, String)> {
+    let (n, r) = v.split_at_checked(4)?;
+    if n != [0, 0, 0, 1] {
+        return None;
+    }
+    let (&kl, r) = r.split_first()?;
+    let (k, r) = r.split_at_checked(usize::from(kl))?;
+    let (nl, r) = r.split_at_checked(2)?;
+    let nl = usize::from(u16::from_be_bytes([nl[0], nl[1]]));
+    (r.len() == nl).then_some(())?;
+    Some((decode_text(k).ok()?, decode_text(r).ok()?))
+}
+
+/// `REMO`: 8 zero bytes, the folder, `00`.
+pub fn encode_remo(folder: &str) -> Vec<u8> {
+    [&[0; 8][..], folder.as_bytes(), &[0]].concat()
+}
+
+/// Reads an [`encode_remo`] value.
+pub fn parse_remo(v: &[u8]) -> Option<String> {
+    let rest = v.strip_prefix(&[0; 8])?.strip_suffix(&[0])?;
+    String::from_utf8(rest.to_vec()).ok()
+}
+
+/// The remote stream (`file`, `pngF`): size (8 bytes little-endian), MD5,
+/// name, `00`.
+pub fn encode_remote(size: u64, md5: [u8; 16], name: &str) -> Vec<u8> {
+    [&size.to_le_bytes()[..], &md5, name.as_bytes(), &[0]].concat()
+}
+
+/// Reads an [`encode_remote`] value: (size, MD5, name).
+pub fn parse_remote(v: &[u8]) -> Option<(u64, [u8; 16], String)> {
+    let (s, r) = v.split_at_checked(8)?;
+    let (h, r) = r.split_at_checked(16)?;
+    let name = String::from_utf8(r.strip_suffix(&[0])?.to_vec()).ok()?;
+    Some((
+        u64::from_le_bytes(s.try_into().ok()?),
+        h.try_into().ok()?,
+        name,
+    ))
+}
+
+/// The streams of a content (§2.3): embedded with `folder` `None`, else
+/// external under that folder.
+pub fn streams_of(name: &str, bytes: &[u8], folder: Option<&str>) -> Option<Streams> {
+    let image = png_size(bytes);
+    let (kind, tag) = match image {
+        Some(_) => ("image", PNGF),
+        None => ("file", FILE),
+    };
+    let mut s = Streams::new();
+    s.insert(FNAM, encode_fnam(kind, name)?);
+    if let Some((w, h)) = image {
+        s.insert(SIZE, [w.to_be_bytes(), h.to_be_bytes()].concat());
+    }
+    match folder {
+        None => {
+            s.insert(tag, bytes.to_vec());
+        }
+        Some(f) => {
+            s.insert(REMO, encode_remo(f));
+            s.insert(
+                swap_case(tag),
+                encode_remote(bytes.len() as u64, md5(bytes), name),
+            );
+        }
+    }
+    Some(s)
+}
+
+/// Stream tag → bytes.
+pub type Streams = BTreeMap<[u8; 4], Vec<u8>>;
+
+// ---------------------------------------------------------------- store
+
+/// One entry `t/1F/05/<id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub id: u32,
+    /// `02`, raw.
+    pub directory: Vec<u8>,
+    /// `04`: the 16-byte identifier.
+    pub uid: Vec<u8>,
+    /// `12`: the reference count.
+    pub refs: u32,
+    /// The streams, sliced ones joined.
+    pub streams: Streams,
+}
+
+/// The store `t/1F` of a table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Store {
+    /// Header `00`.
+    pub last_id: Option<u32>,
+    /// Header `04`.
+    pub count: u32,
+    pub entries: BTreeMap<u32, Entry>,
+}
+
+fn store_base(table: u32) -> Result<FullKey, ContainerError> {
+    Ok(vec![
+        key_number(table).ok_or(ContainerError::NoId)?,
+        vec![STORE],
+    ])
+}
+
+fn read_store(m: &Items, base: &[Key]) -> Store {
+    let h = join(base, &[&[HEADER]]);
+    let e = join(base, &[&[ENTRIES]]);
+    let mut views: BTreeMap<u32, View> = BTreeMap::new();
+    for (k, v) in m
+        .range(ItemKey::marker(e.clone())..)
+        .take_while(|(k, _)| k.full.starts_with(&e))
+        .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() > e.len() + 1)
+    {
+        if let Some(id) = parse_key_number(&k.full[e.len()]) {
+            views
+                .entry(id)
+                .or_default()
+                .insert(k.full[e.len() + 1..].to_vec(), v.clone());
+        }
+    }
+    let entries = views
+        .into_iter()
+        .map(|(id, mut view)| {
+            let heads = join_slices(&mut view);
+            let one = |k: u8| view.get(&vec![vec![k]]).cloned();
+            let streams = view
+                .iter()
+                .filter_map(|(k, v)| {
+                    let tag: [u8; 4] = k[0].as_slice().try_into().ok()?;
+                    (k.len() == 1 || heads.contains(k)).then(|| (tag, v.clone()))
+                })
+                .collect();
+            let entry = Entry {
+                id,
+                directory: one(DIRECTORY).unwrap_or_default(),
+                uid: one(UID).unwrap_or_default(),
+                refs: one(REFS)
+                    .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)))
+                    .unwrap_or(0),
+                streams,
+            };
+            (id, entry)
+        })
+        .collect();
+    Store {
+        last_id: get(m, join(&h, &[&[LAST_ID]])).and_then(|v| parse_id_value(v)),
+        count: get(m, join(&h, &[&[COUNT]]))
+            .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)))
+            .unwrap_or(0),
+        entries,
+    }
+}
+
+/// Reads the container store of table `table`.
+pub fn read_store_of(file: &[u8], table: u32) -> Result<Store, ContainerError> {
+    Ok(read_store(&tables::items(file)?, &store_base(table)?))
+}
+
+/// Writes entry `e` at `at`: `02` from the streams, `04`, `12`, and each
+/// stream; one over 1 000 bytes as a node (marker, 4-byte length header,
+/// 1 000-byte pieces, STO-04).
+fn put_entry(m: &mut Items, at: &[Key], e: &Entry) -> Result<(), EncodeError> {
+    remove_under(m, at);
+    marker(m, at);
+    let mut put = |k: &[u8], v: Vec<u8>| m.insert(ItemKey::value(join(at, &[k])), v);
+    put(&[DIRECTORY], encode_directory(&e.streams));
+    put(&[UID], e.uid.clone());
+    put(&[REFS], e.refs.to_be_bytes().to_vec());
+    for (tag, v) in &e.streams {
+        if v.len() <= crate::stream::SLICE_LEN {
+            m.insert(ItemKey::value(join(at, &[tag])), v.clone());
+            continue;
+        }
+        let node = join(at, &[tag]);
+        marker(m, &node);
+        for ev in crate::stream::slice_value(v, SliceHeader::Length)? {
+            if let Event::Value { key, value, .. } = ev {
+                m.insert(ItemKey::value(join(&node, &[&key])), value);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A record value of a container field (§2.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// Embedded or external: store entry `id`.
+    Entry(u32),
+    /// By reference: `file:` and `filewin:` paths.
+    Reference { relative: String, absolute: String },
+}
+
+impl Value {
+    /// The record's text: `01` + [`MARKER`], or the two reference lines
+    /// (CR-separated).
+    pub fn text(&self) -> String {
+        match self {
+            Self::Entry(id) => format!("{id:02}{MARKER}"),
+            Self::Reference { relative, absolute } => {
+                format!("file:{relative}\rfilewin:{absolute}")
+            }
+        }
+    }
+
+    /// Reads a record's text.
+    pub fn parse(text: &str) -> Option<Self> {
+        if let Some(d) = text.strip_suffix(MARKER) {
+            return (d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| d.parse().ok().map(Self::Entry))
+                .flatten();
+        }
+        let (a, b) = text.split_once('\r')?;
+        Some(Self::Reference {
+            relative: a.strip_prefix("file:")?.to_string(),
+            absolute: b.strip_prefix("filewin:")?.to_string(),
+        })
+    }
+}
+
+/// Stores a content in table `table`'s store (§2.3–2.5) and returns the
+/// record value. `folder` `None` embeds it; `Some` stores it externally
+/// under that open-storage folder (`fnd/fE/`), writing the file on `disk`.
+/// A PNG (by signature) is an image (`PNGf`, `SIZE`), anything else a file.
+/// An entry with exactly these streams is shared: its count `12` goes up
+/// and nothing else is written (§2.4).
+pub fn insert(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    bytes: &[u8],
+    folder: Option<&str>,
+    disk: &mut dyn Disk,
+    layout: Layout,
+) -> Result<Value, ContainerError> {
+    let base = store_base(table)?;
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let store = read_store(&m, &base);
+    let streams = streams_of(name, bytes, folder).ok_or(ContainerError::NoId)?;
+    let e = join(&base, &[&[ENTRIES]]);
+    if let Some(found) = store.entries.values().find(|x| x.streams == streams) {
+        let mut entry = found.clone();
+        entry.refs += 1;
+        let at = join(&e, &[&key_number(entry.id).ok_or(ContainerError::NoId)?]);
+        m.insert(
+            ItemKey::value(join(&at, &[&[REFS]])),
+            entry.refs.to_be_bytes().to_vec(),
+        );
+        commit(file, &before, &m, layout)?;
+        return Ok(Value::Entry(entry.id));
+    }
+    let id = store
+        .last_id
+        .into_iter()
+        .chain(store.entries.keys().copied())
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ContainerError::NoId)?;
+    let (key, idv) = key_number(id)
+        .zip(id_value(id))
+        .ok_or(ContainerError::NoId)?;
+    let entry = Entry {
+        id,
+        directory: Vec::new(),
+        uid: new_uid(),
+        refs: 1,
+        streams,
+    };
+    let h = join(&base, &[&[HEADER]]);
+    marker(&mut m, &h);
+    m.insert(ItemKey::value(join(&h, &[&[LAST_ID]])), idv.clone());
+    m.insert(
+        ItemKey::value(join(&h, &[&[COUNT]])),
+        (store.count + 1).to_be_bytes().to_vec(),
+    );
+    marker(&mut m, &join(&h, &[&[PRESENT]]));
+    m.insert(ItemKey::value(join(&h, &[&[PRESENT], &key])), Vec::new());
+    marker(&mut m, &join(&h, &[&[BY_UID]]));
+    m.insert(ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])), idv);
+    put_entry(&mut m, &join(&e, &[&key]), &entry)?;
+    if let Some(f) = folder {
+        disk.write(&disk_path(f, name), bytes)?;
+    }
+    commit(file, &before, &m, layout)?;
+    Ok(Value::Entry(id))
+}
+
+/// The record value of a content stored by reference (§2.2): no store
+/// entry.
+pub fn insert_reference(relative: &str, absolute: &str) -> Value {
+    Value::Reference {
+        relative: relative.to_string(),
+        absolute: absolute.to_string(),
+    }
+}
+
+/// Drops one reference to `value`: the entry's count `12` goes down; at 0
+/// the entry, its header keys `07` / `08` and its external file are
+/// removed and `04` goes down (chosen, 🔸 §5). A reference value has no
+/// entry: nothing changes.
+pub fn release(
+    file: &mut Vec<u8>,
+    table: u32,
+    value: &Value,
+    disk: &mut dyn Disk,
+    layout: Layout,
+) -> Result<(), ContainerError> {
+    let Value::Entry(id) = *value else {
+        return Ok(());
+    };
+    let base = store_base(table)?;
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let store = read_store(&m, &base);
+    let entry = store.entries.get(&id).ok_or(ContainerError::NoEntry(id))?;
+    let key = key_number(id).ok_or(ContainerError::NoId)?;
+    let at = join(&base, &[&[ENTRIES], &key]);
+    if entry.refs > 1 {
+        m.insert(
+            ItemKey::value(join(&at, &[&[REFS]])),
+            (entry.refs - 1).to_be_bytes().to_vec(),
+        );
+        commit(file, &before, &m, layout)?;
+        return Ok(());
+    }
+    let h = join(&base, &[&[HEADER]]);
+    remove_under(&mut m, &at);
+    m.remove(&ItemKey::value(join(&h, &[&[PRESENT], &key])));
+    m.remove(&ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])));
+    m.insert(
+        ItemKey::value(join(&h, &[&[COUNT]])),
+        store.count.saturating_sub(1).to_be_bytes().to_vec(),
+    );
+    commit(file, &before, &m, layout)?;
+    if let Some((folder, name)) = remote_of(entry).map(|(f, _, n, _)| (f, n)) {
+        disk.remove(&disk_path(&folder, &name))?;
+    }
+    Ok(())
+}
+
+/// An external entry's (folder, size, name, MD5).
+fn remote_of(e: &Entry) -> Option<(String, u64, String, [u8; 16])> {
+    let folder = parse_remo(e.streams.get(&REMO)?)?;
+    let v = e
+        .streams
+        .get(&swap_case(FILE))
+        .or_else(|| e.streams.get(&swap_case(PNGF)))?;
+    let (size, hash, name) = parse_remote(v)?;
+    Some((folder, size, name, hash))
+}
+
+/// How a container value is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Storage {
+    Embedded { entry: u32 },
+    External { entry: u32, folder: String },
+    Reference { relative: String, absolute: String },
+}
+
+/// A container value read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    pub storage: Storage,
+    /// The file name (`FNAM`, or the reference's last path part).
+    pub name: String,
+    /// An image's width and height (`SIZE`).
+    pub image: Option<(u16, u16)>,
+    pub bytes: Vec<u8>,
+}
+
+impl Container {
+    /// The content's size in bytes (`GetContainerAttribute "fileSize"`).
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+fn entry_of(m: &Items, table: u32, id: u32) -> Result<Entry, ContainerError> {
+    read_store(m, &store_base(table)?)
+        .entries
+        .remove(&id)
+        .ok_or(ContainerError::NoEntry(id))
+}
+
+fn image_of(e: &Entry) -> Option<(u16, u16)> {
+    match e.streams.get(&SIZE)?.as_slice() {
+        &[a, b, c, d] => Some((u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))),
+        _ => None,
+    }
+}
+
+/// Reads `value` of table `table` back: its storage, name, image size and
+/// bytes (an external file read from `disk` and checked against its size
+/// and MD5; a reference read from `disk` at its relative path).
+pub fn read(
+    file: &[u8],
+    table: u32,
+    value: &Value,
+    disk: &dyn Disk,
+) -> Result<Container, ContainerError> {
+    let id = match value {
+        Value::Entry(id) => *id,
+        Value::Reference { relative, absolute } => {
+            return Ok(Container {
+                storage: Storage::Reference {
+                    relative: relative.clone(),
+                    absolute: absolute.clone(),
+                },
+                name: relative.rsplit('/').next().unwrap_or_default().to_string(),
+                image: None,
+                bytes: disk.read(relative)?,
+            });
+        }
+    };
+    let e = entry_of(&tables::items(file)?, table, id)?;
+    let (_, name) = e
+        .streams
+        .get(&FNAM)
+        .and_then(|v| parse_fnam(v))
+        .ok_or(ContainerError::BadEntry(id))?;
+    let image = image_of(&e);
+    if let Some((folder, size, rname, hash)) = remote_of(&e) {
+        let path = disk_path(&folder, &rname);
+        let bytes = disk.read(&path)?;
+        if bytes.len() as u64 != size || md5(&bytes) != hash {
+            return Err(ContainerError::Mismatch(path));
+        }
+        return Ok(Container {
+            storage: Storage::External { entry: id, folder },
+            name,
+            image,
+            bytes,
+        });
+    }
+    let bytes = e
+        .streams
+        .get(&FILE)
+        .or_else(|| e.streams.get(&PNGF))
+        .cloned()
+        .ok_or(ContainerError::BadEntry(id))?;
+    Ok(Container {
+        storage: Storage::Embedded { entry: id },
+        name,
+        image,
+        bytes,
+    })
+}
+
+/// `GetAsText` of a container value (§2.6): the name when embedded;
+/// `remote:<name>¶[size:w,h¶]<TAG>:<folder><name>` when external; the two
+/// reference lines.
+pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, ContainerError> {
+    let id = match value {
+        Value::Entry(id) => *id,
+        r => return Ok(r.text()),
+    };
+    let e = entry_of(&tables::items(file)?, table, id)?;
+    let (_, name) = e
+        .streams
+        .get(&FNAM)
+        .and_then(|v| parse_fnam(v))
+        .ok_or(ContainerError::BadEntry(id))?;
+    let Some((folder, _, rname, _)) = remote_of(&e) else {
+        return Ok(name);
+    };
+    let tag = if e.streams.contains_key(&swap_case(PNGF)) {
+        PNGF
+    } else {
+        FILE
+    };
+    let size = image_of(&e).map_or(String::new(), |(w, h)| format!("size:{w},{h}\r"));
+    Ok(format!(
+        "remote:{name}\r{size}{}:{folder}{rname}",
+        String::from_utf8_lossy(&tag)
+    ))
+}
+
+// ---------------------------------------------------------------- field
+
+/// A text constant of a calculation (CAL-42a §2.3): `13`, the character
+/// count, the text XOR-5A, `00`. `None` over 255 characters (🔸).
+pub fn text_constant(text: &str) -> Option<Vec<u8>> {
+    let n = u8::try_from(crate::text::char_count(text)).ok()?;
+    Some([&[0x13, n][..], &encode_text(text), &[0]].concat())
+}
+
+/// The default open-storage folder (§2.1): table name, then field name.
+pub fn default_folder(table: &str, field: &str) -> String {
+    format!("{table}/{field}/")
+}
+
+/// Creates container field `name` in table `table` (§2.1). With
+/// `external` = (folder, occurrence), open external storage: definition
+/// byte 10 = `30`, key `26` = `00000000`, node `27` with `04` = the
+/// occurrence and `05` / `06` = the folder as a text constant.
+pub fn create_container_field(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    external: Option<(&str, u32)>,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(u32, Name), ContainerError> {
+    let mut spec = NewField::standard(DataType::Container);
+    if external.is_some() {
+        spec.options.0[4] |= u16::from(EXTERNAL_BYTE) << 8;
+    }
+    let (id, n) = fields::create_field(file, table, name, &spec, who, layout)?;
+    if let Some((folder, occ)) = external {
+        let before = tables::items(file)?;
+        let mut m = before.clone();
+        let t = key_number(table).ok_or(ContainerError::NoId)?;
+        let f = key_number(id).ok_or(ContainerError::NoId)?;
+        let e = vec![t, vec![fields::FIELDS], vec![0x05], f];
+        m.insert(ItemKey::value(join(&e, &[&[KEY_26]])), vec![0; 4]);
+        let node = join(&e, &[&[PATH_NODE]]);
+        marker(&mut m, &node);
+        let occ = id_value(occ).ok_or(ContainerError::NoId)?;
+        let c = text_constant(folder).ok_or(ContainerError::NoId)?;
+        m.insert(ItemKey::value(join(&node, &[&[0x04]])), occ);
+        m.insert(ItemKey::value(join(&node, &[&[0x05]])), c.clone());
+        m.insert(ItemKey::value(join(&node, &[&[0x06]])), c);
+        commit(file, &before, &m, layout)?;
+    }
+    Ok((id, n))
+}
+
+/// The open-storage folder of field `field` (from node `27`'s `06`), or
+/// `None` when the field embeds (definition byte 10 is not `30`).
+pub fn external_folder(
+    file: &[u8],
+    table: u32,
+    field: u32,
+) -> Result<Option<String>, ContainerError> {
+    let m = tables::items(file)?;
+    let t = key_number(table).ok_or(ContainerError::NoId)?;
+    let f = key_number(field).ok_or(ContainerError::NoId)?;
+    let e = vec![t, vec![fields::FIELDS], vec![0x05], f];
+    let def = get(&m, join(&e, &[&[0x02]]));
+    if def.and_then(|d| d.get(10)) != Some(&EXTERNAL_BYTE) {
+        return Ok(None);
+    }
+    Ok(get(&m, join(&e, &[&[PATH_NODE], &[0x06]])).and_then(|v| {
+        let body = v.get(2..)?.strip_suffix(&[0])?;
+        (v.first() == Some(&0x13)).then_some(())?;
+        decode_text(body).ok()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(h: &[u8; 16]) -> String {
+        h.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// RFC 1321 appendix A.5 test suite.
+    #[test]
+    fn md5_rfc1321() {
+        for (input, want) in [
+            ("", "d41d8cd98f00b204e9800998ecf8427e"),
+            ("a", "0cc175b9c0f1b6a831c399e269772661"),
+            ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+            ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+            (
+                "abcdefghijklmnopqrstuvwxyz",
+                "c3fcd3d76192e4007dfb496cca67e13b",
+            ),
+            (
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+                "d174ab98d277d9f5a5611c2c9f419d9f",
+            ),
+            (
+                "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+                "57edf4a22be3c955ac49da2e2107b67a",
+            ),
+        ] {
+            assert_eq!(hex(&md5(input.as_bytes())), want, "{input:?}");
+        }
+        assert_eq!(
+            hex(&md5(b"Hello world")),
+            "3e25960a79dbc69b674cd4ec67a72c62"
+        );
+    }
+
+    #[test]
+    fn value_forms() {
+        assert_eq!(Value::Entry(1).text(), "01\u{E000}");
+        assert_eq!(Value::parse("12\u{E000}"), Some(Value::Entry(12)));
+        assert_eq!(Value::parse("1\u{E000}"), None);
+        assert_eq!(Value::parse("abc"), None);
+        assert_eq!(swap_case(PNGF), *b"pngF");
+    }
+}
