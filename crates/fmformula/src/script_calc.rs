@@ -30,6 +30,22 @@
 //!   window's [`fmstore::runtime::Active`]. The context occurrence is the
 //!   front window's layout's when it has one.
 //!
+//! - SCR-16, CAL-31, CAL-35, CAL-39: the window's position, size, zoom,
+//!   view and the text ruler from the runtime; `FileName`, `FilePath`
+//!   (`file:/C:/…`) and `FileSize` from [`Runtime::path`] and the file;
+//!   the clock from [`ScriptCalc::clock`] (read at each call); the
+//!   machine's values (folders, versions, screen, host name …) from
+//!   [`ScriptCalc::system`], else cal01's neutral defaults.
+//! - CAL-20: [`cal01::Design`] over the file's catalogs (tables, fields,
+//!   occurrences, relationships, layouts with their objects and
+//!   [`Runtime::object_names`], scripts, value lists with their SCH-06
+//!   items) and the runtime's windows and open files. Choices (🔸): object
+//!   order is the stacking order (back to front); an object inside a
+//!   portal is the portal's child (the portal whose first object it is,
+//!   else the first portal); rotation 0, repetitions shown vertically;
+//!   `FieldStyle` `Standard` for an edit box, empty for other controls;
+//!   an external occurrence has no fields; `BaseTableComment` is empty.
+//!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
 //! the file.
@@ -37,13 +53,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use cal01::design::{self, BaseTable, Design, LayoutObject};
 use cal01::{Context, CustomFunction, Expr, LocaleElements, Value};
 use fmstore::fields::{DataType, read_fields};
-use fmstore::occurrences::read_occurrences;
-use fmstore::records::{mod_count, read_global_rep, record_ids};
-use fmstore::relations::{read_relationships, resolve, routes, table_data};
+use fmstore::index::Lang;
+use fmstore::layouts::{DISPLAY_EDIT, read_layout_list, read_layouts, read_objects};
+use fmstore::occurrences::{read_occurrences, read_sources};
+use fmstore::record::read_record;
+use fmstore::records::{mod_count, read_global_rep, record_ids, record_path};
+use fmstore::relations::{Op, read_relationships, resolve, routes, table_data};
 use fmstore::runtime::{Calc, Runtime};
 use fmstore::scripts;
+use fmstore::tables::{TABLES, read_catalog};
+use fmstore::valuelists::{RecordId, ValueList, ValueListFile, items_of, read_value_lists};
 
 use crate::token::{Form, decode};
 use crate::{Error, FieldRef, NameTable, Names, arity_hints, let_names, parse_exec, to_expr};
@@ -129,11 +151,79 @@ pub fn decode_calc(
     to_expr(&node, names, &let_names(&source))
 }
 
+/// The clock (CAL-35): microseconds since 0001-01-01 00:00 UTC and the
+/// local offset in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    pub utc_us: i128,
+    pub offset_secs: i64,
+}
+
+/// Microseconds from 0001-01-01 to 1970-01-01 (719 162 days).
+pub const UNIX_EPOCH_US: i128 = 719_162 * 86_400 * 1_000_000;
+
+/// The system clock, offset 0 (🔸 no time zone without a crate).
+pub fn system_clock() -> Clock {
+    let us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i128);
+    Clock {
+        utc_us: UNIX_EPOCH_US + us,
+        offset_secs: 0,
+    }
+}
+
+const DAY_US: i128 = 86_400 * 1_000_000;
+
+impl Clock {
+    /// Local time in whole seconds (🔸 truncated), as microseconds.
+    fn local_us(&self) -> i128 {
+        let l = self.utc_us + i128::from(self.offset_secs) * 1_000_000;
+        l - l.rem_euclid(1_000_000)
+    }
+
+    /// `Get` of the CAL-35 parameter `p` (lower case), if it is one.
+    pub fn get(&self, p: &str) -> Option<Value> {
+        let local = self.local_us();
+        let tv = |v| Value::Temporal(v);
+        Some(match p {
+            "currentdate" => tv(cal15::Value::Date {
+                serial: i64::try_from(local.div_euclid(DAY_US)).ok()? + 1,
+                sep: None,
+            }),
+            "currenttime" => tv(cal15::Value::Time {
+                micros: local.rem_euclid(DAY_US),
+                twelve_hour: false,
+                hour_only: false,
+            }),
+            "currenttimestamp" | "currenthosttimestamp" => tv(cal15::Value::Timestamp(local, None)),
+            "currenttimeutcmilliseconds" => text(self.utc_us.div_euclid(1000)),
+            "currenttimeutcmicroseconds" => text(self.utc_us),
+            _ => return None,
+        })
+    }
+}
+
+/// `Get ( FilePath )`: `file:/C:/dir/name.fmp12` (CAL-31 §2.2).
+pub fn file_url(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    match s.as_str() {
+        "" => String::new(),
+        _ if s.starts_with('/') => format!("file:{s}"),
+        _ => format!("file:/{s}"),
+    }
+}
+
 /// The runtime's evaluator over cal01 (module notes).
 pub struct ScriptCalc {
     pub loc: &'static LocaleElements,
     /// `Get ( WindowName )`: the file name without extension (CAL-33).
     pub window_name: String,
+    /// CAL-35: read at each `Get` ([`system_clock`] by default).
+    pub clock: Box<dyn Fn() -> Clock>,
+    /// CAL-31, CAL-39: the machine's values by `Get` parameter
+    /// (`DocumentsPath`, `ApplicationVersion`, …), matched without case.
+    pub system: Vec<(String, Value)>,
     schema: Option<Schema>,
     /// (context occurrence, `05`, `06`) → expression.
     cache: HashMap<(u32, Vec<u8>, Vec<u8>), Rc<Expr>>,
@@ -144,6 +234,8 @@ impl ScriptCalc {
         Self {
             loc,
             window_name: window_name.into(),
+            clock: Box::new(system_clock),
+            system: Vec::new(),
             schema: None,
             cache: HashMap::new(),
         }
@@ -190,6 +282,8 @@ impl Calc for ScriptCalc {
             ctx,
             loc: self.loc,
             window_name: &self.window_name,
+            clock: &*self.clock,
+            system: &self.system,
         };
         cal01::eval(&expr, self.loc, &mut live)
             .result
@@ -230,6 +324,8 @@ struct Live<'a> {
     ctx: u32,
     loc: &'static LocaleElements,
     window_name: &'a str,
+    clock: &'a dyn Fn() -> Clock,
+    system: &'a [(String, Value)],
 }
 
 fn text(s: impl ToString) -> Value {
@@ -270,19 +366,31 @@ impl Live<'_> {
         if r.occurrence == self.ctx {
             return current.fields.get(&fid)?.get(&rep).cloned();
         }
-        // Related: the route from the context, hop by hop.
+        let (first, owned) = self.related(self.ctx, r.occurrence)?;
+        let rec = &owned
+            .records
+            .iter()
+            .find(|x| Some(&x.0) == first.first())?
+            .1;
+        rec.fields.get(&fid)?.get(&rep).cloned()
+    }
+
+    /// The records of `to` related to the current record of `from` (the
+    /// context), with `to`'s table data: the route hop by hop.
+    fn related(&self, from: u32, to: u32) -> Option<(Vec<u32>, fmstore::relations::TableData)> {
+        let current = self.rt.window().record.record(&self.rt.file).ok()?;
         let file = &self.rt.file;
         let rels = read_relationships(file).ok()?;
         let routes = routes(&rels);
         let mut path = Vec::new();
-        let mut at = self.ctx;
-        while at != r.occurrence && path.len() <= rels.rels.len() {
-            let rel = &rels.rels.get(routes.get(&at)?.get(&r.occurrence)?)?.def;
+        let mut at = from;
+        while at != to && path.len() <= rels.rels.len() {
+            let rel = &rels.rels.get(routes.get(&at)?.get(&to)?)?.def;
             path.push(rel);
             at = rel.other(at)?;
         }
         let mut owned = BTreeMap::new();
-        for o in std::iter::once(self.ctx).chain(path.iter().flat_map(|d| [d.occ1, d.occ2])) {
+        for o in std::iter::once(from).chain(path.iter().flat_map(|d| [d.occ1, d.occ2])) {
             let t = *self.schema.tables.get(&o)?;
             if let std::collections::btree_map::Entry::Vacant(e) = owned.entry(o) {
                 e.insert(table_data(file, t).ok()?);
@@ -293,13 +401,8 @@ impl Live<'_> {
             decimal: self.loc.decimal_sep,
             month_first: false,
         };
-        let first = *resolve(&path, self.ctx, &current, &data, &l)?.first()?;
-        let rec = &owned[&r.occurrence]
-            .records
-            .iter()
-            .find(|x| x.0 == first)?
-            .1;
-        rec.fields.get(&fid)?.get(&rep).cloned()
+        let ids = resolve(&path, from, &current, &data, &l)?;
+        Some((ids, owned.remove(&to)?))
     }
 }
 
@@ -387,8 +490,30 @@ impl Context for Live<'_> {
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(rt.last_message_choice()),
-            _ => cal01::get_default(param),
+            "windowtop" => text(rt.window_geometry().0),
+            "windowleft" => text(rt.window_geometry().1),
+            "windowwidth" => text(rt.window_geometry().2),
+            "windowheight" => text(rt.window_geometry().3),
+            "windowzoomlevel" => text(rt.window_zoom_level()),
+            "layoutviewstate" => text(rt.layout_view_state()),
+            "textrulervisible" => text(u8::from(rt.text_ruler_visible())),
+            "filename" => text(Design::file_name(self)),
+            "filepath" => text(file_url(&rt.path)),
+            "filesize" => text(rt.file.len()),
+            p => {
+                if let Some(v) = (self.clock)().get(p) {
+                    return v;
+                }
+                self.system
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(p))
+                    .map_or_else(|| cal01::get_default(param), |(_, v)| v.clone())
+            }
         }
+    }
+
+    fn design(&self) -> Option<&dyn Design> {
+        Some(self)
     }
 
     /// The function's formula as `05` shows it, its parameters as names.
@@ -412,5 +537,269 @@ impl Context for Live<'_> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         1970 + i32::try_from(secs / 31_556_952).unwrap_or(0)
+    }
+}
+
+/// A relationship operator as `RelationInfo` writes it (🔸 `x` for the
+/// cartesian product).
+fn op_text(op: Op) -> String {
+    match op {
+        Op::Eq => "=",
+        Op::Ne => "≠",
+        Op::Lt => "<",
+        Op::Le => "≤",
+        Op::Gt => ">",
+        Op::Ge => "≥",
+        Op::All => "x",
+        Op::Other(_) => "?",
+    }
+    .into()
+}
+
+impl Design for Live<'_> {
+    fn file_name(&self) -> String {
+        let n = self.rt.file_name();
+        if n.is_empty() {
+            self.window_name.to_string()
+        } else {
+            n
+        }
+    }
+    fn database_names(&self) -> Vec<String> {
+        let mut v = self.rt.database_names();
+        if let Some(first) = v.first_mut() {
+            *first = Design::file_name(self);
+        }
+        v
+    }
+    fn window_names(&self) -> Vec<String> {
+        let own = Design::file_name(self);
+        self.rt
+            .windows()
+            .iter()
+            .rev()
+            .map(|w| w.name.clone().unwrap_or_else(|| own.clone()))
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+    fn context_occurrence(&self) -> Option<u32> {
+        Some(self.ctx)
+    }
+    fn tables(&self) -> Vec<BaseTable> {
+        read_catalog(&self.rt.file, &TABLES)
+            .map(|c| {
+                c.list()
+                    .into_iter()
+                    .map(|e| BaseTable {
+                        id: e.id,
+                        name: e.name.clone(),
+                        comment: String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    fn occurrences(&self) -> Vec<design::Occurrence> {
+        let sources = read_sources(&self.rt.file).unwrap_or_default();
+        read_occurrences(&self.rt.file)
+            .unwrap_or_default()
+            .into_values()
+            .map(|o| {
+                let (table, file) = match o.def {
+                    Some(d) if d.source == 0 => (d.table, String::new()),
+                    Some(d) => (
+                        0,
+                        sources
+                            .get(&d.source)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_default(),
+                    ),
+                    None => (0, String::new()),
+                };
+                design::Occurrence {
+                    id: o.id,
+                    name: o.name,
+                    table,
+                    file,
+                }
+            })
+            .collect()
+    }
+    fn fields(&self, table: u32) -> Vec<design::Field> {
+        if table == 0 {
+            return Vec::new();
+        }
+        let Ok(fc) = read_fields(&self.rt.file, table) else {
+            return Vec::new();
+        };
+        fc.list()
+            .into_iter()
+            .map(|f| {
+                let d = f.definition;
+                design::Field {
+                    id: f.id,
+                    name: f.name.clone(),
+                    kind: d.and_then(|d| d.kind()).map_or("", |k| k.word()).into(),
+                    data_type: d
+                        .and_then(|d| d.data_type())
+                        .map_or("", |t| t.word())
+                        .into(),
+                    indexed: d.is_some_and(|d| d.options().indexed()),
+                    repetitions: d.map_or(1, |d| u32::from(d.repetitions())),
+                    comment: f.comment.clone().unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+    fn layouts(&self) -> Vec<design::Layout> {
+        let all = read_layouts(&self.rt.file).unwrap_or_default();
+        read_layout_list(&self.rt.file)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, name)| design::Layout {
+                id,
+                name,
+                occurrence: all.get(&id).and_then(|e| e.occurrence()).unwrap_or(0),
+            })
+            .collect()
+    }
+    fn layout_objects(&self, layout: u32) -> Vec<LayoutObject> {
+        let Ok(objs) = read_objects(&self.rt.file, layout) else {
+            return Vec::new();
+        };
+        let order: Vec<&fmstore::layouts::Object> = if objs.stacking.is_empty() {
+            objs.objects.iter().collect()
+        } else {
+            objs.stacking
+                .iter()
+                .filter_map(|&id| objs.get(id))
+                .collect()
+        };
+        let portals = || objs.objects.iter().filter(|p| p.portal.is_some());
+        let portal_of = |o: &fmstore::layouts::Object| {
+            portals()
+                .find(|p| p.portal.and_then(|p| p.first_object) == Some(o.id))
+                .or_else(|| portals().next())
+                .map(|p| p.id)
+        };
+        let view = |o: &fmstore::layouts::Object| {
+            let b = o.bounds;
+            LayoutObject {
+                name: self
+                    .rt
+                    .object_names
+                    .get(&(layout, o.id))
+                    .cloned()
+                    .unwrap_or_default(),
+                field: o.field.map(|f| (f.field.occurrence, f.field.field)),
+                container: o.portal.is_some(),
+                children: Vec::new(),
+                bounds: b.map_or([0; 4], |b| {
+                    [b.left, b.top, b.right, b.bottom].map(|x| x.round() as i64)
+                }),
+                rotation: 0,
+                repetitions: o
+                    .field
+                    .and_then(|f| f.repetitions)
+                    .map_or(1, |n| u32::try_from(n).unwrap_or(1)),
+                vertical: true,
+                style: match o.field.map(|f| f.display.unwrap_or(DISPLAY_EDIT)) {
+                    Some(DISPLAY_EDIT) => "Standard".into(),
+                    _ => String::new(),
+                },
+            }
+        };
+        let mut top: Vec<(u32, LayoutObject)> = order
+            .iter()
+            .filter(|o| !o.in_portal() || portal_of(o).is_none())
+            .map(|o| (o.id, view(o)))
+            .collect();
+        for o in order.iter().filter(|o| o.in_portal()) {
+            if let Some(p) = portal_of(o)
+                && let Some(t) = top.iter_mut().find(|t| t.0 == p)
+            {
+                t.1.children.push(view(o));
+            }
+        }
+        top.into_iter().map(|t| t.1).collect()
+    }
+    fn scripts(&self) -> Vec<(u32, String)> {
+        let all = scripts::read_scripts(&self.rt.file).unwrap_or_default();
+        let order = scripts::read_script_header(&self.rt.file)
+            .map(|h| h.order.into_values().collect::<Vec<_>>())
+            .unwrap_or_default();
+        order
+            .into_iter()
+            .filter_map(|id| all.get(&id))
+            .filter(|e| e.kind() == scripts::Kind::Script)
+            .map(|e| (e.id, e.name.clone()))
+            .collect()
+    }
+    fn value_lists(&self) -> Vec<(u32, String)> {
+        ValueListFile::value_lists(self)
+            .into_values()
+            .map(|l| (l.id, l.name))
+            .collect()
+    }
+    fn value_list_items(&self, id: u32) -> Vec<String> {
+        ValueListFile::value_lists(self)
+            .get(&id)
+            .map(|l| items_of(self, l, 0))
+            .unwrap_or_default()
+    }
+    fn relationships(&self) -> Vec<design::Relationship> {
+        read_relationships(&self.rt.file)
+            .map(|r| {
+                r.rels
+                    .into_values()
+                    .map(|r| design::Relationship {
+                        left: r.def.occ1,
+                        right: r.def.occ2,
+                        predicates: r
+                            .def
+                            .criteria
+                            .iter()
+                            .map(|c| (c.field1, op_text(c.op), c.field2))
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// SCH-06 items through the runtime: local records only.
+impl ValueListFile for Live<'_> {
+    fn value_lists(&self) -> BTreeMap<u32, ValueList> {
+        read_value_lists(&self.rt.file).unwrap_or_default()
+    }
+    fn field(&self, occurrence: u32, field: u32) -> Option<(DataType, Lang)> {
+        let table = *self.schema.tables.get(&occurrence)?;
+        let fc = read_fields(&self.rt.file, table).ok()?;
+        let d = fc.fields.get(&field)?.definition?;
+        let lang = d.options().index_lang().lang().unwrap_or(Lang::Default);
+        Some((d.data_type()?, lang))
+    }
+    fn records(&self, occurrence: u32) -> Vec<RecordId> {
+        self.schema
+            .tables
+            .get(&occurrence)
+            .and_then(|t| record_ids(&self.rt.file, *t).ok())
+            .map(|ids| ids.into_iter().map(RecordId::from).collect())
+            .unwrap_or_default()
+    }
+    fn value(&self, occurrence: u32, record: RecordId, field: u32) -> String {
+        let get = || {
+            let table = *self.schema.tables.get(&occurrence)?;
+            let path = record_path(table, u32::try_from(record).ok()?)?;
+            let r = read_record(&self.rt.file, &path).ok()?;
+            r.fields.get(&u16::try_from(field).ok()?)?.get(&1).cloned()
+        };
+        get().unwrap_or_default()
+    }
+    fn related(&self, from: u32, occurrence: u32) -> Vec<RecordId> {
+        self.related(from, occurrence)
+            .map(|(ids, _)| ids.into_iter().map(RecordId::from).collect())
+            .unwrap_or_default()
     }
 }

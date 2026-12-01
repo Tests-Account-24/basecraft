@@ -1,5 +1,6 @@
-//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7: the `Get` parameters of scripts, records,
-//! layouts and windows. Their values come from [`crate::Context::get`];
+//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35 and CAL-39
+//! v1.0: the `Get` parameters of scripts, records, layouts, windows, the
+//! file, the system, the clock and the network. Their values come from [`crate::Context::get`];
 //! this table holds their result type and their value outside a script.
 
 use crate::Value;
@@ -38,7 +39,58 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("ActiveRepetitionNumber", true, ""),
     ("ActivePortalRowNumber", true, ""),
     ("ActiveLayoutObjectName", false, ""),
+    // SCR-16 §2.3 (🔸 types: numbers).
+    ("WindowTop", true, ""),
+    ("WindowLeft", true, ""),
+    ("WindowWidth", true, ""),
+    ("WindowHeight", true, ""),
+    ("WindowZoomLevel", true, ""),
+    ("LayoutViewState", true, ""),
+    // CAL-35 §2.1: the date, time and timestamps come from the context as
+    // cal15 values; no default (no clock here).
+    ("CurrentDate", false, ""),
+    ("CurrentTime", false, ""),
+    ("CurrentTimestamp", false, ""),
+    ("CurrentTimeUTCMilliseconds", true, ""),
+    ("CurrentTimeUTCMicroseconds", true, ""),
+    ("CurrentHostTimestamp", false, ""),
+    // CAL-31 §2.1: the machine's values have no default.
+    ("FileName", false, ""),
+    ("FilePath", false, ""),
+    ("FileSize", true, ""),
+    ("DocumentsPath", false, ""),
+    ("TemporaryPath", false, ""),
+    ("DesktopPath", false, ""),
+    ("PreferencesPath", false, ""),
+    ("FileMakerPath", false, ""),
+    ("SystemDrive", false, ""),
+    ("ApplicationVersion", false, ""),
+    ("ApplicationArchitecture", false, ""),
+    ("SystemPlatform", true, ""),
+    ("SystemVersion", false, ""),
+    ("SystemLanguage", false, ""),
+    ("SystemAppearance", false, ""),
+    ("SystemStorageAvailable", true, ""),
+    ("Device", false, ""),
+    ("ScreenWidth", true, ""),
+    ("ScreenHeight", true, ""),
+    ("InstalledFMPlugins", false, ""),
+    ("CacheFileName", false, ""),
+    ("CacheFilePath", false, ""),
+    ("OpenDataFileInfo", false, ""),
+    // CAL-39 §2.1, a local file's values (🔸 UserCount's type).
+    ("HostName", false, ""),
+    ("NetworkProtocol", false, "TCP/IP"),
+    ("UserCount", true, "1"),
+    ("MultiUserState", true, "0"),
+    ("ApplicationLanguage", false, ""),
+    ("TextRulerVisible", true, "0"),
 ];
+
+/// The `Get` parameters of [`PARAMS`], for the parser.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    PARAMS.iter().map(|p| p.0)
+}
 
 fn find(param: &str) -> Option<&'static (&'static str, bool, &'static str)> {
     PARAMS.iter().find(|p| p.0.eq_ignore_ascii_case(param))

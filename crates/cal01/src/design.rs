@@ -1,0 +1,407 @@
+//! CAL-20 v1.0: the Design functions, over a [`Design`] hook.
+//!
+//! General rules (§2.1): `""` or the file's own name is the current file,
+//! any other file gives empty; an unknown table, layout, field or value
+//! list gives empty with error 0; lists are one item per line with no final
+//! return; names are matched without case. `GetNextSerialValue` stays with
+//! [`crate::Context::next_serial_value`].
+//!
+//! Choices (🔸): `FieldNames` / `FieldIDs` look for a layout first, then an
+//! occurrence (its base table's fields in hook order); `LayoutObjectNames`
+//! lists in the hook's object order (the observed list follows the
+//! stacking order, back to front), with `<` `>` around a portal's or
+//! group's content when it is named or holds a named object;
+//! `FieldAnnotation` and `FieldDisplayNames` are always empty; `RelationInfo`
+//! `Options:` is always empty.
+
+/// A base table (SCH-01).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BaseTable {
+    pub id: u32,
+    pub name: String,
+    pub comment: String,
+}
+
+/// A table occurrence (SCH-04): `table` is its base table's id; `file` the
+/// name of its data source's file, empty for this file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Occurrence {
+    pub id: u32,
+    pub name: String,
+    pub table: u32,
+    pub file: String,
+}
+
+/// A field (SCH-02): `kind` is `Standard`, `StoredCalc`, `UnstoredCalc`,
+/// `Summary` or `Global`; `data_type` `Text`, `Number`, `Date`, `Time`,
+/// `Timestamp` or `Container`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    pub id: u32,
+    pub name: String,
+    pub kind: String,
+    pub data_type: String,
+    pub indexed: bool,
+    pub repetitions: u32,
+    pub comment: String,
+}
+
+/// A layout (LAY-01) and its occurrence.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub id: u32,
+    pub name: String,
+    pub occurrence: u32,
+}
+
+/// A layout object (LAY-02) in object order, a portal's or group's
+/// objects in `children`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayoutObject {
+    /// Empty when unnamed.
+    pub name: String,
+    /// A field object's (occurrence, field).
+    pub field: Option<(u32, u32)>,
+    /// A portal or a group.
+    pub container: bool,
+    pub children: Vec<LayoutObject>,
+    /// Left, top, right, bottom, in points from the layout's corner.
+    pub bounds: [i64; 4],
+    pub rotation: i64,
+    /// Repetitions shown and whether vertically.
+    pub repetitions: u32,
+    pub vertical: bool,
+    /// The control style (`Standard`, …).
+    pub style: String,
+}
+
+/// A relationship (SCH-04): predicates `(left field, operator, right
+/// field)` between occurrences `left` and `right`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relationship {
+    pub left: u32,
+    pub right: u32,
+    pub predicates: Vec<(u32, String, u32)>,
+}
+
+/// What the Design functions read of a file (CAL-20 §4).
+pub trait Design {
+    /// The current file's name, without extension.
+    fn file_name(&self) -> String;
+    /// `DatabaseNames`: the open files.
+    fn database_names(&self) -> Vec<String>;
+    /// `WindowNames`: front first.
+    fn window_names(&self) -> Vec<String>;
+    /// The occurrence of unqualified field names (the current layout's).
+    fn context_occurrence(&self) -> Option<u32>;
+    /// Base tables in creation order.
+    fn tables(&self) -> Vec<BaseTable>;
+    fn occurrences(&self) -> Vec<Occurrence>;
+    /// A base table's fields in creation order.
+    fn fields(&self, table: u32) -> Vec<Field>;
+    /// Layouts in layout order (no folder or separator).
+    fn layouts(&self) -> Vec<Layout>;
+    fn layout_objects(&self, layout: u32) -> Vec<LayoutObject>;
+    /// Scripts `(id, name)` in script order (no folder or separator).
+    fn scripts(&self) -> Vec<(u32, String)>;
+    /// Value lists `(id, name)`.
+    fn value_lists(&self) -> Vec<(u32, String)>;
+    /// A value list's items (SCH-06).
+    fn value_list_items(&self, id: u32) -> Vec<String>;
+    fn relationships(&self) -> Vec<Relationship>;
+}
+
+/// The Design functions evaluated here (`GetNextSerialValue` aside).
+pub const FUNCTIONS: &[(&str, usize)] = &[
+    ("BaseTableComment", 2),
+    ("BaseTableIDs", 1),
+    ("BaseTableNames", 1),
+    ("DatabaseNames", 0),
+    ("FieldAnnotation", 2),
+    ("FieldBounds", 3),
+    ("FieldComment", 2),
+    ("FieldDisplayNames", 2),
+    ("FieldIDs", 2),
+    ("FieldNames", 2),
+    ("FieldRepetitions", 3),
+    ("FieldStyle", 3),
+    ("FieldType", 2),
+    ("LayoutIDs", 1),
+    ("LayoutNames", 1),
+    ("LayoutObjectNames", 2),
+    ("RelationInfo", 2),
+    ("ScriptIDs", 1),
+    ("ScriptNames", 1),
+    ("TableIDs", 1),
+    ("TableNames", 1),
+    ("ValueListIDs", 1),
+    ("ValueListItems", 2),
+    ("ValueListNames", 1),
+    ("WindowNames", 1),
+];
+
+pub(crate) fn is_design(f: &str) -> bool {
+    FUNCTIONS.iter().any(|(n, _)| *n == f)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn lines<T: ToString>(it: impl IntoIterator<Item = T>) -> String {
+    it.into_iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join("\r")
+}
+
+/// Function `f` on its arguments as text; empty without a design or for
+/// another file.
+pub fn call(f: &str, args: &[String], d: Option<&dyn Design>) -> String {
+    let Some(d) = d else {
+        return String::new();
+    };
+    let file = args.first().map_or("", String::as_str);
+    let current = file.is_empty() || same(file, &d.file_name());
+    match f {
+        "DatabaseNames" => return lines(d.database_names()),
+        "WindowNames" if current => return lines(d.window_names()),
+        _ if !current => return String::new(),
+        _ => {}
+    }
+    let arg = |i: usize| args.get(i).map_or("", String::as_str);
+    let occs = d.occurrences();
+    let occ_named = |n: &str| occs.iter().find(|o| same(&o.name, n));
+    match f {
+        "BaseTableNames" => lines(d.tables().into_iter().map(|t| t.name)),
+        "BaseTableIDs" => lines(d.tables().into_iter().map(|t| t.id)),
+        "BaseTableComment" => d
+            .tables()
+            .into_iter()
+            .find(|t| same(&t.name, arg(1)))
+            .map(|t| t.comment)
+            .unwrap_or_default(),
+        "TableNames" | "TableIDs" => {
+            let mut o: Vec<&Occurrence> = occs.iter().collect();
+            o.sort_by(|a, b| {
+                (a.name.to_lowercase(), &a.name).cmp(&(b.name.to_lowercase(), &b.name))
+            });
+            if f == "TableNames" {
+                lines(o.iter().map(|o| &o.name))
+            } else {
+                lines(o.iter().map(|o| o.id))
+            }
+        }
+        "LayoutNames" => lines(d.layouts().into_iter().map(|l| l.name)),
+        "LayoutIDs" => lines(d.layouts().into_iter().map(|l| l.id)),
+        "ScriptNames" => lines(d.scripts().into_iter().map(|s| s.1)),
+        "ScriptIDs" => lines(d.scripts().into_iter().map(|s| s.0)),
+        "ValueListNames" | "ValueListIDs" => {
+            let mut v = d.value_lists();
+            v.sort_by_key(|x| x.0);
+            if f == "ValueListNames" {
+                lines(v.into_iter().map(|x| x.1))
+            } else {
+                lines(v.into_iter().map(|x| x.0))
+            }
+        }
+        "ValueListItems" => d
+            .value_lists()
+            .into_iter()
+            .find(|x| same(&x.1, arg(1)))
+            .map(|x| lines(d.value_list_items(x.0)))
+            .unwrap_or_default(),
+        "FieldNames" | "FieldIDs" => {
+            let ids = f == "FieldIDs";
+            if let Some(l) = d.layouts().into_iter().find(|l| same(&l.name, arg(1))) {
+                let mut out = vec![];
+                walk(&d.layout_objects(l.id), &mut |o| {
+                    let Some((oc, fd)) = o.field else { return };
+                    out.push(match (ids, oc == l.occurrence) {
+                        (true, true) => fd.to_string(),
+                        (true, false) => format!("{oc}::{fd}"),
+                        (false, local) => {
+                            let field = field_of(d, &occs, oc, fd).map(|f| f.name);
+                            let name = field.unwrap_or_default();
+                            match occs.iter().find(|x| x.id == oc) {
+                                Some(x) if !local => format!("{}::{name}", x.name),
+                                _ => name,
+                            }
+                        }
+                    });
+                });
+                return lines(out);
+            }
+            match occ_named(arg(1)) {
+                Some(o) => {
+                    let fs = d.fields(o.table);
+                    if ids {
+                        lines(fs.into_iter().map(|f| f.id))
+                    } else {
+                        lines(fs.into_iter().map(|f| f.name))
+                    }
+                }
+                None => String::new(),
+            }
+        }
+        "FieldType" | "FieldComment" | "FieldAnnotation" | "FieldDisplayNames" => {
+            let Some((_, fd)) = resolve(d, &occs, arg(1)) else {
+                return String::new();
+            };
+            match f {
+                "FieldType" => format!(
+                    "{} {} {} {}",
+                    fd.kind,
+                    fd.data_type,
+                    if fd.indexed { "Indexed" } else { "Unindexed" },
+                    fd.repetitions
+                ),
+                "FieldComment" => fd.comment,
+                _ => String::new(),
+            }
+        }
+        "FieldBounds" | "FieldRepetitions" | "FieldStyle" => {
+            let Some(l) = d.layouts().into_iter().find(|l| same(&l.name, arg(1))) else {
+                return String::new();
+            };
+            let Some((oc, fd)) = resolve_on(d, &occs, arg(2), Some(l.occurrence)) else {
+                return String::new();
+            };
+            let mut first = None;
+            walk(&d.layout_objects(l.id), &mut |o| {
+                if first.is_none() && o.field == Some((oc, fd.id)) {
+                    first = Some(o.clone());
+                }
+            });
+            let Some(o) = first else {
+                return String::new();
+            };
+            match f {
+                "FieldBounds" => {
+                    let [l, t, r, b] = o.bounds;
+                    format!("{l} {t} {r} {b} {}", o.rotation)
+                }
+                "FieldRepetitions" => format!(
+                    "{} {}",
+                    o.repetitions,
+                    if o.vertical { "vertical" } else { "horizontal" }
+                ),
+                _ => o.style,
+            }
+        }
+        "LayoutObjectNames" => {
+            let Some(l) = d.layouts().into_iter().find(|l| same(&l.name, arg(1))) else {
+                return String::new();
+            };
+            let mut out = vec![];
+            names(&d.layout_objects(l.id), &mut out);
+            lines(out)
+        }
+        "RelationInfo" => {
+            let Some(me) = occ_named(arg(1)) else {
+                return String::new();
+            };
+            let fname =
+                |o: u32, f: u32| field_of(d, &occs, o, f).map_or_else(String::new, |x| x.name);
+            let oname = |o: u32| occs.iter().find(|x| x.id == o).map(|x| x.name.clone());
+            let mut blocks = vec![];
+            for r in d.relationships() {
+                let (other, mine_left) = if r.left == me.id {
+                    (r.right, true)
+                } else if r.right == me.id {
+                    (r.left, false)
+                } else {
+                    continue;
+                };
+                let Some(other_occ) = occs.iter().find(|x| x.id == other) else {
+                    continue;
+                };
+                let source = if other_occ.file.is_empty() {
+                    d.file_name()
+                } else {
+                    other_occ.file.clone()
+                };
+                let mut b = vec![
+                    format!("Source:{source}"),
+                    format!("Table:{}", other_occ.name),
+                    "Options:".into(),
+                ];
+                for (lf, op, rf) in &r.predicates {
+                    let (of, mf) = if mine_left { (*rf, *lf) } else { (*lf, *rf) };
+                    // Read from the other side, the operator turns.
+                    let op = match (mine_left, op.as_str()) {
+                        (true, "<") => ">",
+                        (true, ">") => "<",
+                        (true, "≤") => "≥",
+                        (true, "≥") => "≤",
+                        (_, o) => o,
+                    };
+                    b.push(format!(
+                        "{}::{} {op} {}::{}",
+                        other_occ.name,
+                        fname(other, of),
+                        oname(me.id).unwrap_or_default(),
+                        fname(me.id, mf)
+                    ));
+                }
+                blocks.push(lines(b));
+            }
+            blocks.join("\r\r")
+        }
+        _ => String::new(),
+    }
+}
+
+/// Every object, depth first in object order.
+fn walk(objs: &[LayoutObject], f: &mut dyn FnMut(&LayoutObject)) {
+    for o in objs {
+        f(o);
+        walk(&o.children, f);
+    }
+}
+
+fn has_name(objs: &[LayoutObject]) -> bool {
+    objs.iter()
+        .any(|o| !o.name.is_empty() || has_name(&o.children))
+}
+
+fn names(objs: &[LayoutObject], out: &mut Vec<String>) {
+    for o in objs {
+        if !o.name.is_empty() {
+            out.push(o.name.clone());
+        }
+        if o.container && (!o.name.is_empty() || has_name(&o.children)) {
+            out.push("<".into());
+            names(&o.children, out);
+            out.push(">".into());
+        }
+    }
+}
+
+/// Field `fd` of occurrence `oc`.
+fn field_of(d: &dyn Design, occs: &[Occurrence], oc: u32, fd: u32) -> Option<Field> {
+    let o = occs.iter().find(|o| o.id == oc)?;
+    d.fields(o.table).into_iter().find(|f| f.id == fd)
+}
+
+/// `occurrence::field`, or a bare field of the context occurrence.
+fn resolve(d: &dyn Design, occs: &[Occurrence], name: &str) -> Option<(u32, Field)> {
+    resolve_on(d, occs, name, d.context_occurrence())
+}
+
+fn resolve_on(
+    d: &dyn Design,
+    occs: &[Occurrence],
+    name: &str,
+    ctx: Option<u32>,
+) -> Option<(u32, Field)> {
+    let (occ, field) = match name.split_once("::") {
+        Some((t, f)) => (occs.iter().find(|o| same(&o.name, t))?, f),
+        None => (occs.iter().find(|o| Some(o.id) == ctx)?, name),
+    };
+    let f = d
+        .fields(occ.table)
+        .into_iter()
+        .find(|f| same(&f.name, field))?;
+    Some((occ.id, f))
+}

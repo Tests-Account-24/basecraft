@@ -237,6 +237,7 @@ const GET_PARAMS: &[&str] = &[
     "AllowAbortState",
     "CalculationRepetitionNumber",
     "ErrorCaptureState",
+    "FileLocaleElements",
     "FoundCount",
     "LastError",
     "LastMessageChoice",
@@ -272,9 +273,26 @@ fn function(name: &str, english: bool) -> Option<(&'static str, usize, usize)> {
     if let Some(&(f, lo, hi)) = FUNCS.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)) {
         return Some((f, lo, hi));
     }
+    // CAL-20; `DatabaseNames` is written without parentheses ([`bare`]).
+    if let Some(&(f, n)) = crate::design::FUNCTIONS
+        .iter()
+        .find(|(f, n)| *n > 0 && f.eq_ignore_ascii_case(name))
+    {
+        return Some((f, n, n));
+    }
     let f = *CAL15.iter().find(|f| f.eq_ignore_ascii_case(name))?;
     let n = cal15::arity(f)?;
     Some((f, n, n))
+}
+
+/// The functions also written without parentheses (CAL-20 §2.2):
+/// `DatabaseNames`, `WindowNames` (the current file).
+fn bare(lw: &str) -> Option<&'static str> {
+    Some(match lw {
+        "databasenames" => "DatabaseNames",
+        "windownames" => "WindowNames",
+        _ => return None,
+    })
 }
 
 fn binop(t: &Tok) -> Option<(BinOp, u8)> {
@@ -512,7 +530,7 @@ impl Parser<'_> {
     /// Resolves a name without consuming it (for the error it would give).
     fn check_name(&self, w: &str, i: usize) -> P<()> {
         let lw = w.to_lowercase();
-        if self.in_scope(&lw) || lw == "pi" || json_constant(&lw).is_some() {
+        if self.in_scope(&lw) || lw == "pi" || json_constant(&lw).is_some() || bare(&lw).is_some() {
             return Ok(());
         }
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
@@ -547,6 +565,9 @@ impl Parser<'_> {
         if lw == "random" {
             // Also without parentheses (CAL-12 §2.7): `Random(1)` is 1212.
             return Ok(Expr::Call("Random", Vec::new()));
+        }
+        if let Some(f) = bare(&lw).filter(|_| self.peek() != &Tok::LParen) {
+            return Ok(Expr::Call(f, Vec::new()));
         }
         if lw == "self" && self.peek() != &Tok::LParen {
             return Ok(Expr::Call("Self", Vec::new())); // CAL-17 §2.6
@@ -772,8 +793,13 @@ impl Parser<'_> {
     fn get(&mut self) -> P<Expr> {
         let i = self.bump();
         let p = match &self.toks[i].tok {
-            Tok::Word(w) => match GET_PARAMS.iter().find(|p| p.eq_ignore_ascii_case(w)) {
-                Some(p) => *p,
+            Tok::Word(w) => match GET_PARAMS
+                .iter()
+                .copied()
+                .chain(crate::get::names())
+                .find(|p| p.eq_ignore_ascii_case(w))
+            {
+                Some(p) => p,
                 None => return self.err(1215, i),
             },
             Tok::Err(c) => return self.err(*c, i),

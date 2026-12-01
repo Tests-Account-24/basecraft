@@ -191,6 +191,23 @@
 //! ([`Runtime::resolve_source`]). Choices (🔸): every open is hidden (no
 //! window of another file is modelled); an empty variable gives 802 only
 //! when no other line finds a file; Close File of a file not open is 0.
+//!
+//! Data files (SCR-17) go through [`Runtime::fs`] ([`MemFs`] for tests):
+//! paths (part `0000`, key `82`) from this file's folder, no extension
+//! added; the file id is part `0001`; the target variable part `0020`.
+//! Ids count from 1 per session, a new one at each open; positions are
+//! byte offsets from 0. Write is UTF-16 LE without BOM or UTF-8, LF for
+//! the line feed; Read decodes lossily (U+FFFD, NUL kept). A format out of
+//! range is refused with error 5 (FileMaker quits on it). Unknown id,
+//! missing file: 100. Choices (🔸): the data to write, the amount to read
+//! and Set Data File Position's new position are part `0002`, Rename's new
+//! name part `0001`; Write writes at the position (overwriting, then
+//! extending); a Read without amount returns the whole file from the start
+//! and leaves the position at its end; a Read past the end returns what is
+//! left (empty, error 0); « Octets » maps each byte to U+0000–U+00FF; Create
+//! on an existing file keeps its content; Create without « create
+//! folders » in a missing folder, Rename onto an existing name, Get File
+//! Size of a missing file and a failed write: 100.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -215,20 +232,23 @@ use crate::records::{
 use crate::relations::{TableData, read_relationships, related_to_any, routes, table_data};
 use crate::scripts::{
     self, ADJUST_WINDOW, ALLOW_FORMATTING_BAR, ALLOW_USER_ABORT, ARRANGE_ALL_WINDOWS, BEEP,
-    CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION, CONSTRAIN_FOUND_SET,
-    DELETE_RECORD, DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE,
-    EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK,
-    FREEZE_WINDOW, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD,
-    GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_CALC, IF, INSERT_CALC_RESULT, INSERT_CURRENT_DATE,
-    INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND,
-    MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_FILE,
-    OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT, REFRESH_OBJECT,
-    REFRESH_PORTAL, REFRESH_WINDOW, REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION,
-    Replace, SCROLL_WINDOW, SELECT_WINDOW, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
-    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE,
-    SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER,
-    SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, VIEW_AS, is_on,
-    related_of, replace_mode,
+    CLOSE_DATA_FILE, CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION,
+    CONSTRAIN_FOUND_SET, CREATE_DATA_FILE, DELETE_FILE, DELETE_RECORD, DUPLICATE_RECORD, ELSE,
+    ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE, EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT,
+    EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION, GET_FILE_EXISTS,
+    GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD,
+    GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IF, INSERT_CALC_RESULT,
+    INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER,
+    LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW, NEWLINE_OR_FOLDERS,
+    NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE, OPEN_RECORD,
+    OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT, READ_FROM_DATA_FILE,
+    REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE, REPLACE_FIELD_CONTENTS,
+    REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW, SELECT_WINDOW,
+    SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL,
+    SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE, SET_ZOOM_LEVEL,
+    SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS,
+    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT, VIEW_AS,
+    WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -416,17 +436,131 @@ pub struct DialogAnswer {
     pub input: Option<String>,
 }
 
-/// SCH-05: the file system the data sources are resolved in.
+/// SCH-05: the file system the data sources are resolved in; SCR-17:
+/// the data files. The writing operations default to failing.
 pub trait FileSystem {
-    fn is_file(&self, path: &std::path::Path) -> bool;
+    fn is_file(&self, path: &Path) -> bool;
+    /// A file's bytes; `None` when it cannot be read.
+    fn read(&self, _path: &Path) -> Option<Vec<u8>> {
+        None
+    }
+    /// Writes a whole file, creating it; `false` on failure.
+    fn write(&mut self, _path: &Path, _data: &[u8]) -> bool {
+        false
+    }
+    fn remove(&mut self, _path: &Path) -> bool {
+        false
+    }
+    fn rename(&mut self, _from: &Path, _to: &Path) -> bool {
+        false
+    }
+    fn create_dir_all(&mut self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// The real file system.
 pub struct RealFs;
 
 impl FileSystem for RealFs {
-    fn is_file(&self, path: &std::path::Path) -> bool {
+    fn is_file(&self, path: &Path) -> bool {
         path.is_file()
+    }
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+    fn write(&mut self, path: &Path, data: &[u8]) -> bool {
+        std::fs::write(path, data).is_ok()
+    }
+    fn remove(&mut self, path: &Path) -> bool {
+        std::fs::remove_file(path).is_ok()
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> bool {
+        std::fs::rename(from, to).is_ok()
+    }
+    fn create_dir_all(&mut self, path: &Path) -> bool {
+        std::fs::create_dir_all(path).is_ok()
+    }
+}
+
+/// An in-memory file system: files by path, folders implied.
+#[derive(Debug, Clone, Default)]
+pub struct MemFs {
+    pub files: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl FileSystem for MemFs {
+    fn is_file(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.files.get(path).cloned()
+    }
+    fn write(&mut self, path: &Path, data: &[u8]) -> bool {
+        self.files.insert(path.to_path_buf(), data.to_vec());
+        true
+    }
+    fn remove(&mut self, path: &Path) -> bool {
+        self.files.remove(path).is_some()
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> bool {
+        match self.files.remove(from) {
+            Some(d) => {
+                self.files.insert(to.to_path_buf(), d);
+                true
+            }
+            None => false,
+        }
+    }
+    fn create_dir_all(&mut self, _path: &Path) -> bool {
+        true
+    }
+}
+
+/// An open data file (SCR-17): its path and byte position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataFile {
+    pub path: PathBuf,
+    pub pos: usize,
+}
+
+/// SCR-17 Write formats (param): UTF-16 little-endian without BOM, UTF-8.
+pub const WRITE_UTF16: u16 = 1;
+pub const WRITE_UTF8: u16 = 2;
+/// SCR-17 Read formats (param): UTF-16 (amount in characters), UTF-8
+/// (amount in bytes), bytes.
+pub const READ_UTF16: u16 = 1;
+pub const READ_UTF8: u16 = 2;
+pub const READ_BYTES: u16 = 3;
+
+/// `data` read in `format` ([`READ_UTF16`] …): invalid sequences become
+/// U+FFFD, a zero byte stays NUL; bytes map one to one onto U+0000–U+00FF
+/// (🔸 a container is expected).
+pub fn decode_data(data: &[u8], format: u16) -> String {
+    match format {
+        READ_UTF16 => {
+            let units: Vec<u16> = data
+                .chunks(2)
+                .map(|c| match c {
+                    [a, b] => u16::from_le_bytes([*a, *b]),
+                    _ => 0xFFFD,
+                })
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        READ_UTF8 => String::from_utf8_lossy(data).into_owned(),
+        _ => data.iter().map(|&b| char::from(b)).collect(),
+    }
+}
+
+/// `text` in Write format `format`, with a LF when `newline`.
+pub fn encode_data(text: &str, format: u16, newline: bool) -> Vec<u8> {
+    let nl = if newline { "\n" } else { "" };
+    let t = format!("{text}{nl}");
+    if format == WRITE_UTF16 {
+        t.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    } else {
+        t.into_bytes()
     }
 }
 
@@ -617,6 +751,10 @@ pub struct Runtime {
     pub fs: Box<dyn FileSystem>,
     /// SCH-05: files opened through data sources, in opening order.
     pub open_files: Vec<OpenFile>,
+    /// SCR-17: the open data files, by id.
+    pub data_files: BTreeMap<u32, DataFile>,
+    /// SCR-17: the last data file id given (a new one at each open).
+    last_data_id: u32,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -683,6 +821,8 @@ impl Runtime {
             path: PathBuf::new(),
             fs: Box::new(RealFs),
             open_files: vec![],
+            data_files: BTreeMap::new(),
+            last_data_id: 0,
         })
     }
 
@@ -1267,6 +1407,20 @@ impl Runtime {
             CLOSE_FILE => match step.source {
                 Some(s) => self.close_source(s),
                 None => FILE_MISSING,
+            },
+            GET_FILE_EXISTS
+            | GET_FILE_SIZE
+            | CREATE_DATA_FILE
+            | OPEN_DATA_FILE
+            | WRITE_TO_DATA_FILE
+            | READ_FROM_DATA_FILE
+            | GET_DATA_FILE_POSITION
+            | SET_DATA_FILE_POSITION
+            | CLOSE_DATA_FILE
+            | DELETE_FILE
+            | RENAME_FILE => match self.data_step(step, calc) {
+                Ok(()) => 0,
+                Err(c) => c,
             },
             c if scripts::OPEN_MENU_ITEMS.iter().any(|m| m.0 == c) => {
                 let name = scripts::OPEN_MENU_ITEMS.iter().find(|m| m.0 == c);
@@ -2202,9 +2356,9 @@ impl Runtime {
     /// The local path of line `l`: `file:` from this file's folder (`..`
     /// allowed), `filewin:` absolute; `.fmp12` added to a name without
     /// extension. `filemac:` (on Windows), `fmnet:` and others: none.
-    fn local_path(&self, l: &SourcePath) -> Option<PathBuf> {
+    fn local_path(&self, l: &SourcePath, ext: bool) -> Option<PathBuf> {
         let mut name = l.name.clone();
-        if Path::new(&name).extension().is_none() {
+        if ext && Path::new(&name).extension().is_none() {
             name.push_str(".fmp12");
         }
         let folder = l.folder();
@@ -2233,8 +2387,17 @@ impl Runtime {
             .ok()
             .and_then(|mut s| s.remove(&id))
             .ok_or(FILE_MISSING)?;
+        let (paths, code) = self.candidates(&src.paths, true);
+        paths.into_iter().find(|p| self.fs.is_file(p)).ok_or(code)
+    }
+
+    /// The local paths of `lines` in order, a variable line read now as
+    /// path lines, and the error when none is found: 100, or 802 when a
+    /// variable was empty. `.fmp12` is added to a bare name when `ext`.
+    fn candidates(&self, lines: &[SourcePath], ext: bool) -> (Vec<PathBuf>, u16) {
         let mut code = FILE_MISSING;
-        for p in &src.paths {
+        let mut out = vec![];
+        for p in lines {
             let lines = if p.is_variable() {
                 let v = self.variable(&p.name, 1).to_text(self.locale);
                 if v.trim().is_empty() {
@@ -2248,13 +2411,14 @@ impl Runtime {
             } else {
                 vec![p.clone()]
             };
-            for l in lines.iter().filter(|l| !l.is_variable()) {
-                if let Some(path) = self.local_path(l).filter(|p| self.fs.is_file(p)) {
-                    return Ok(path);
-                }
-            }
+            out.extend(
+                lines
+                    .iter()
+                    .filter(|l| !l.is_variable())
+                    .filter_map(|l| self.local_path(l, ext)),
+            );
         }
-        Err(code)
+        (out, code)
     }
 
     /// Open File on source `id`: the file joins `DatabaseNames` (not
@@ -2279,6 +2443,171 @@ impl Runtime {
     pub fn close_source(&mut self, id: u32) -> u16 {
         self.open_files.retain(|f| f.source != id);
         0
+    }
+
+    // ---- SCR-17: data files ----
+
+    /// The step's path list (part `0000`) as local paths, with the error
+    /// when none is found.
+    fn step_paths(&self, step: &Step) -> (Vec<PathBuf>, u16) {
+        match step.parts.get(&0).and_then(|p| p.paths.as_deref()) {
+            Some(lines) => self.candidates(lines, false),
+            None => (vec![], FILE_MISSING),
+        }
+    }
+
+    /// Sets the step's variable target (part `0020`), if any.
+    fn put(&mut self, step: &Step, v: Value) {
+        if let Some(name) = step.parts.get(&TARGET_PART).and_then(|p| p.name.clone()) {
+            self.set_variable(&name, i64::from(step.repetition.max(1)), v);
+        }
+    }
+
+    /// Part `part` as a whole number; `None` without the part or a number.
+    fn number_part(
+        &mut self,
+        step: &Step,
+        part: u16,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<i64>, u16> {
+        Ok(self
+            .text_part(step, part, calc)?
+            .and_then(|t| number(&t))
+            .map(|n| n as i64))
+    }
+
+    /// The open data file named by part `0001`; unknown: 100.
+    fn data_id(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u32, u16> {
+        self.number_part(step, 1, calc)?
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|id| self.data_files.contains_key(id))
+            .ok_or(FILE_MISSING)
+    }
+
+    /// One SCR-17 step (module notes).
+    fn data_step(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<(), u16> {
+        let num = |n: usize| Value::number(cal02::Number::from_i64(n as i64));
+        // FileMaker quits on a format out of range: refused first.
+        let bad_format = match step.code {
+            WRITE_TO_DATA_FILE => !(WRITE_UTF16..=WRITE_UTF8).contains(&step.param),
+            READ_FROM_DATA_FILE => !(READ_UTF16..=READ_BYTES).contains(&step.param),
+            _ => false,
+        };
+        if bad_format {
+            return Err(COMMAND_INVALID);
+        }
+        match step.code {
+            GET_FILE_EXISTS => {
+                let (paths, _) = self.step_paths(step);
+                let e = paths.iter().any(|p| self.fs.is_file(p));
+                self.put(step, num(usize::from(e)));
+            }
+            GET_FILE_SIZE | OPEN_DATA_FILE | DELETE_FILE | RENAME_FILE => {
+                let (paths, code) = self.step_paths(step);
+                let path = paths.into_iter().find(|p| self.fs.is_file(p)).ok_or(code)?;
+                match step.code {
+                    GET_FILE_SIZE => {
+                        let n = self.fs.read(&path).ok_or(FILE_MISSING)?.len();
+                        self.put(step, num(n));
+                    }
+                    OPEN_DATA_FILE => {
+                        self.last_data_id += 1;
+                        let id = self.last_data_id;
+                        self.data_files.insert(id, DataFile { path, pos: 0 });
+                        self.put(step, num(id as usize));
+                    }
+                    DELETE_FILE => {
+                        if !self.fs.remove(&path) {
+                            return Err(FILE_MISSING);
+                        }
+                    }
+                    _ => {
+                        let name = self.text_part(step, 1, calc)?.unwrap_or_default();
+                        let name = name.trim();
+                        let to = path.with_file_name(name);
+                        if name.is_empty() || self.fs.is_file(&to) || !self.fs.rename(&path, &to) {
+                            return Err(FILE_MISSING);
+                        }
+                    }
+                }
+            }
+            CREATE_DATA_FILE => {
+                let (paths, code) = self.step_paths(step);
+                let path = paths.into_iter().next().ok_or(code)?;
+                if !self.fs.is_file(&path) {
+                    if step.flags & NEWLINE_OR_FOLDERS != 0
+                        && let Some(dir) = path.parent()
+                    {
+                        self.fs.create_dir_all(dir);
+                    }
+                    if !self.fs.write(&path, &[]) {
+                        return Err(FILE_MISSING);
+                    }
+                }
+            }
+            CLOSE_DATA_FILE => {
+                let id = self.data_id(step, calc)?;
+                self.data_files.remove(&id);
+            }
+            GET_DATA_FILE_POSITION => {
+                let id = self.data_id(step, calc)?;
+                let pos = self.data_files[&id].pos;
+                self.put(step, num(pos));
+            }
+            SET_DATA_FILE_POSITION => {
+                let id = self.data_id(step, calc)?;
+                let pos = self.number_part(step, 2, calc)?.unwrap_or(0).max(0);
+                if let Some(f) = self.data_files.get_mut(&id) {
+                    f.pos = usize::try_from(pos).unwrap_or(usize::MAX);
+                }
+            }
+            WRITE_TO_DATA_FILE => {
+                let id = self.data_id(step, calc)?;
+                let text = self.text_part(step, 2, calc)?.unwrap_or_default();
+                let bytes = encode_data(&text, step.param, step.flags & NEWLINE_OR_FOLDERS != 0);
+                let f = self.data_files[&id].clone();
+                let mut data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
+                let at = f.pos.min(data.len());
+                let end = (at + bytes.len()).min(data.len());
+                data.splice(at..end, bytes.iter().copied());
+                if !self.fs.write(&f.path, &data) {
+                    return Err(FILE_MISSING);
+                }
+                if let Some(d) = self.data_files.get_mut(&id) {
+                    d.pos = at + bytes.len();
+                }
+            }
+            _ => {
+                // Read from Data File.
+                let id = self.data_id(step, calc)?;
+                let amount = if step.flags & HAS_AMOUNT != 0 {
+                    let n = self.number_part(step, 2, calc)?.unwrap_or(0).max(0);
+                    Some(usize::try_from(n).unwrap_or(usize::MAX))
+                } else {
+                    None
+                };
+                let f = self.data_files[&id].clone();
+                let data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
+                let (from, to) = match amount {
+                    None => (0, data.len()),
+                    Some(n) => {
+                        let bytes = if step.param == READ_UTF16 {
+                            n.saturating_mul(2)
+                        } else {
+                            n
+                        };
+                        let at = f.pos.min(data.len());
+                        (at, at.saturating_add(bytes).min(data.len()))
+                    }
+                };
+                if let Some(d) = self.data_files.get_mut(&id) {
+                    d.pos = to;
+                }
+                let text = decode_data(&data[from..to], step.param);
+                self.put(step, Value::Text(text));
+            }
+        }
+        Ok(())
     }
 
     // ---- SCR-11: navigation ----

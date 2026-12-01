@@ -364,6 +364,8 @@ impl<'c> Eval<'c> {
                 let prefix = self.ctx.random().to_be_bytes();
                 Ok(Value::Text(crate::uuid_number(prefix, &self.uuid())))
             }
+            // CAL-39 §2.3: the file's locale as LOC-01 writes it.
+            Expr::Get("FileLocaleElements") => Ok(Value::Text(self.loc.to_json(false))),
             Expr::Get(p) => Ok(crate::get::typed(p, self.ctx.get(p))),
             Expr::Unary(op, x) => {
                 let v = self.eval(x);
@@ -754,6 +756,18 @@ impl<'c> Eval<'c> {
                 a => self.eval(a),
             },
             _ if f == "Last" || crate::parse::AGGREGATES.contains(&f) => self.aggregate(f, args),
+            // CAL-20: unknown names give empty, error 0.
+            _ if crate::design::is_design(f) => {
+                let mut texts = Vec::with_capacity(args.len());
+                for a in args {
+                    texts.push(self.eval(a)?.to_text(self.loc));
+                }
+                Ok(Value::Text(crate::design::call(
+                    f,
+                    &texts,
+                    self.ctx.design(),
+                )))
+            }
             _ => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
