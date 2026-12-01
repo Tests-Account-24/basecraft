@@ -262,34 +262,34 @@ pub static FUNCTIONS: &[Func] = &[
     // SQL
     e("ExecuteSQL", 3, N, sql::execute_sql),
     e("ExecuteSQLe", 3, N, sql::execute_sql_e),
-    // design (schema through Context::schema)
-    e("BaseTableComment", 2, 2, design::base_table_comment),
-    e("BaseTableIDs", 1, 1, design::base_table_ids),
-    e("BaseTableNames", 1, 1, design::base_table_names),
+    // design (schema through Context::schema; `c` ones on cal01::design)
+    c("BaseTableComment", 2, 2),
+    c("BaseTableIDs", 1, 1),
+    c("BaseTableNames", 1, 1),
     e("FieldAnnotation", 2, 2, design::field_annotation),
-    e("FieldBounds", 3, 3, design::field_bounds),
-    e("FieldComment", 2, 2, design::field_comment),
+    c("FieldBounds", 3, 3),
+    c("FieldComment", 2, 2),
     e("FieldDisplayNames", 2, 2, design::field_display_names),
-    e("FieldIDs", 2, 2, design::field_ids),
-    e("FieldNames", 2, 2, design::field_names),
-    e("FieldRepetitions", 3, 3, design::field_repetitions),
-    e("FieldStyle", 3, 3, design::field_style),
-    e("FieldType", 2, 2, design::field_type),
+    c("FieldIDs", 2, 2),
+    c("FieldNames", 2, 2),
+    c("FieldRepetitions", 3, 3),
+    c("FieldStyle", 3, 3),
+    c("FieldType", 2, 2),
     l("GetBaseTableName", 1, 1, design::get_base_table_name),
     e("GetFieldsOnLayout", 1, 1, design::get_fields_on_layout),
     e("GetNextSerialValue", 2, 2, design::get_next_serial_value),
     e("GetTableDDL", 2, 2, design::get_table_ddl),
-    e("LayoutIDs", 1, 1, design::layout_ids),
-    e("LayoutNames", 1, 1, design::layout_names),
+    c("LayoutIDs", 1, 1),
+    c("LayoutNames", 1, 1),
     e("LayoutObjectNames", 2, 2, design::layout_object_names),
     e("RelationInfo", 2, 2, design::relation_info),
-    e("ScriptIDs", 1, 1, design::script_ids),
-    e("ScriptNames", 1, 1, design::script_names),
-    e("TableIDs", 1, 1, design::table_ids),
-    e("TableNames", 1, 1, design::table_names),
-    e("ValueListIDs", 1, 1, design::value_list_ids),
-    e("ValueListItems", 2, 2, design::value_list_items),
-    e("ValueListNames", 1, 1, design::value_list_names),
+    c("ScriptIDs", 1, 1),
+    c("ScriptNames", 1, 1),
+    c("TableIDs", 1, 1),
+    c("TableNames", 1, 1),
+    c("ValueListIDs", 1, 1),
+    c("ValueListItems", 2, 2),
+    c("ValueListNames", 1, 1),
     // records (through Context)
     l("GetNthRecord", 2, 2, design::get_nth_record),
     l("GetSummary", 2, 2, design::get_summary),
@@ -457,6 +457,9 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
 
 /// `name` on cal01, in the calculation's locale and precision.
 fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
+    if cal01::design::FUNCTIONS.iter().any(|(n, _)| *n == name) {
+        return sql::design(ev, name, a);
+    }
     let loc = crate::value::current_locale();
     let args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
     let out = cal01::call_outcome(name, &args, loc, ev.prec);

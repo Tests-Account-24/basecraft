@@ -157,7 +157,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | — |
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
-| CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (partial: name and ID lists, value list items, field functions; not LayoutObjectNames, RelationInfo) |
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-19 Containers and encodings | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (encodings and digests) |

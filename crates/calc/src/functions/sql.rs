@@ -1,7 +1,8 @@
 //! ExecuteSQL / ExecuteSQLe on the clean-room `cal01::sql` (CAL-41a,
-//! CAL-41b). This module only adapts the host: tables come from
+//! CAL-41b), and the CAL-20 design functions on `cal01::design`. This
+//! module only adapts the host: tables come from
 //! [`Context::rows`](crate::Context::rows), typed by the schema's fields,
-//! and the system tables from [`Context::schema`](crate::Context::schema).
+//! and the design from [`Context::schema`](crate::Context::schema).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use super::json::to_cal01;
 use crate::Context;
 use crate::error::EvalError;
 use crate::eval::{Evaluator, R};
-use crate::schema::{DataType, Schema, Storage};
+use crate::schema::{DataType, LayoutObject, Schema, Storage};
 use crate::value::{Value, current_locale};
 use cal01::design::{self as d, Design};
 
@@ -26,10 +27,61 @@ fn type_name(t: DataType) -> &'static str {
     }
 }
 
-/// The schema as the system tables read it.
-struct SchemaDesign {
+/// The schema as cal01's design functions and system tables read it.
+pub(super) struct SchemaDesign {
     schema: Arc<Schema>,
     file: String,
+    /// The current occurrence's id.
+    current: Option<u32>,
+}
+
+/// A layout object of a layout on occurrence `to`, its field as ids.
+/// The object's kind is not known, so LayoutObjectNames stays in calc.
+fn object(s: &Schema, o: &LayoutObject, to: &str) -> d::LayoutObject {
+    let style = if o.style.is_empty() {
+        "Standard"
+    } else {
+        &o.style
+    };
+    d::LayoutObject {
+        name: o.name.clone(),
+        field: o
+            .field
+            .as_deref()
+            .and_then(|f| s.field(f, Some(to)))
+            .map(|(o, f)| (o.id as u32, f.id as u32)),
+        container: o.is_group,
+        children: o.children.iter().map(|c| object(s, c, to)).collect(),
+        bounds: o.bounds.map(|x| x.round() as i64),
+        rotation: o.rotation.round() as i64,
+        repetitions: o.repetitions_shown.max(1),
+        vertical: o.vertical,
+        // FieldStyle names the value list after the style.
+        style: if o.value_list.is_empty() {
+            style.to_string()
+        } else {
+            format!("{style} {}", o.value_list)
+        },
+        ..Default::default()
+    }
+}
+
+/// The current file's design, named by `Get ( FileName )`.
+pub(super) fn schema_design(ctx: &mut dyn Context) -> Option<SchemaDesign> {
+    let schema = ctx.schema("")?;
+    let file = ctx
+        .get("FileName")
+        .map(|v| v.to_text())
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| schema.file.clone());
+    let current = ctx
+        .current_occurrence()
+        .and_then(|n| schema.occurrence(&n).map(|o| o.id as u32));
+    Some(SchemaDesign {
+        schema,
+        file,
+        current,
+    })
 }
 
 impl Design for SchemaDesign {
@@ -43,7 +95,7 @@ impl Design for SchemaDesign {
         Vec::new()
     }
     fn context_occurrence(&self) -> Option<u32> {
-        None
+        self.current
     }
     fn tables(&self) -> Vec<d::BaseTable> {
         let s = &self.schema;
@@ -83,30 +135,61 @@ impl Design for SchemaDesign {
                     Storage::UnstoredCalc => "UnstoredCalc",
                     Storage::Summary => "Summary",
                     Storage::Global => "Global",
-                    _ => "Standard",
+                    Storage::Standard => "Standard",
+                    // FileMaker_Fields reads both as `Normal`.
+                    Storage::ExternalSecure => "External(Secure)",
+                    Storage::ExternalOpen => "External(Open)",
                 }
                 .into(),
                 data_type: type_name(f.data_type).into(),
                 indexed: f.indexed,
-                repetitions: f.repetitions,
+                repetitions: f.repetitions.max(1),
                 comment: f.comment.clone(),
             })
             .collect()
     }
     fn layouts(&self) -> Vec<d::Layout> {
-        Vec::new()
+        let s = &self.schema;
+        s.layouts
+            .iter()
+            .map(|l| d::Layout {
+                id: l.id as u32,
+                name: l.name.clone(),
+                occurrence: s.occurrence(&l.occurrence).map_or(0, |o| o.id as u32),
+            })
+            .collect()
     }
-    fn layout_objects(&self, _layout: u32) -> Vec<d::LayoutObject> {
-        Vec::new()
+    fn layout_objects(&self, layout: u32) -> Vec<d::LayoutObject> {
+        let s = &self.schema;
+        let Some(l) = s.layouts.iter().find(|l| l.id as u32 == layout) else {
+            return Vec::new();
+        };
+        l.objects
+            .iter()
+            .map(|o| object(s, o, &l.occurrence))
+            .collect()
     }
+    /// The host's catalog as it is (a separator as `-`).
     fn scripts(&self) -> Vec<(u32, String)> {
-        Vec::new()
+        let s = &self.schema;
+        s.scripts
+            .iter()
+            .map(|x| (x.id as u32, x.name.clone()))
+            .collect()
     }
     fn value_lists(&self) -> Vec<(u32, String)> {
-        Vec::new()
+        let s = &self.schema;
+        s.value_lists
+            .iter()
+            .map(|v| (v.id as u32, v.name.clone()))
+            .collect()
     }
-    fn value_list_items(&self, _id: u32) -> Vec<String> {
-        Vec::new()
+    fn value_list_items(&self, id: u32) -> Vec<String> {
+        let s = &self.schema;
+        s.value_lists
+            .iter()
+            .find(|v| v.id as u32 == id)
+            .map_or_else(Vec::new, |v| v.items.clone())
     }
     fn relationships(&self) -> Vec<d::Relationship> {
         Vec::new()
@@ -170,14 +253,7 @@ impl cal01::Context for SqlHost<'_> {
 
 fn run(ev: &mut Evaluator, a: &[Value]) -> Result<String, cal01::SqlError> {
     let ctx = &mut *ev.ctx;
-    let design = ctx.schema("").map(|schema| {
-        let file = ctx
-            .get("FileName")
-            .map(|v| v.to_text())
-            .filter(|f| !f.is_empty())
-            .unwrap_or_else(|| schema.file.clone());
-        SchemaDesign { schema, file }
-    });
+    let design = schema_design(ctx);
     let now = ctx
         .get("CurrentTimestamp")
         .or_else(|| builtin_get("CurrentTimestamp"))
@@ -204,6 +280,17 @@ pub fn execute_sql(ev: &mut Evaluator, a: &[Value]) -> R {
     run(ev, a)
         .map(Value::Text)
         .map_err(|e| EvalError::new(e.code, e.text()))
+}
+
+/// A CAL-20 design function on `cal01::design`, over the current file.
+pub fn design(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
+    let d = schema_design(&mut *ev.ctx);
+    let args: Vec<String> = a.iter().map(Value::to_text).collect();
+    Ok(Value::Text(cal01::design::call(
+        name,
+        &args,
+        d.as_ref().map(|d| d as &dyn Design),
+    )))
 }
 
 /// ExecuteSQLe: an error gives its `? ERROR: …` message.
