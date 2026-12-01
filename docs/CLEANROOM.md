@@ -98,10 +98,10 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-13 / CAL-14 Trigonometry and financial functions | v1.1 (binary floating point shown to 16 digits; exact decimal finance; NPV over repetitions) | accepted | `cal01`: 54 checks pass | not yet |
 | CAL-19 Containers, encodings and digests | v1.0 (Base64 MIME and RFC variants, Hex, TextEncode, CryptDigest, container attributes; encryption out of scope) | accepted | `cal01`: all vectors pass, own MD5/SHA family | not yet |
 | CAL-21 Miscellaneous functions | v1.0 (path conversion, GetFieldName, GetRecordIDsFromFoundSet, layout object attributes, add-on and persistent data) | accepted | `cal01` + runtime hook: all vectors pass | not yet |
-| CAL-41a ExecuteSQL, part 1 | v1.0 (output format without quoting, number and date formats, parameters, case-sensitive text, ORDER BY rules, clauses, FQL errors) | accepted | — | — |
+| CAL-41a ExecuteSQL, part 1 | v1.0 (output format without quoting, number and date formats, parameters, case-sensitive text, ORDER BY rules, clauses, FQL errors) | accepted | in progress (`cal01`) | — |
 | IO-01 Text import and export | v1.0 (tab, CSV and mailing export; CR LF and VT; CSV quoting; import parsing; file-language reading; found set after import) | accepted | in progress (`fmstore`) | — |
 | SCR-12 / SCR-19 Editing and spelling steps | in progress | — | — | — |
-| CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | in progress (`cal01`) | — |
+| CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | `cal01`: 26 vectors pass | not yet |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | `cal01`: 57 checks pass | not yet |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
 
