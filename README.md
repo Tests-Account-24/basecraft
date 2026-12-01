@@ -185,7 +185,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | APP-04 Undo and Redo | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
-| IO-06 Folder import | ✅ v1.0 | 🚧 `fmstore` | — |
+| IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.1 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — | 🚧 `app` |
 | LOC-02 Languages | 🚧 | — | — |
