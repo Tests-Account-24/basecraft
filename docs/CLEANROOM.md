@@ -112,7 +112,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | STO-07 Save a Copy As | v1.0 (step 37, page-for-page copy, compacted copy with descending chain, clone without data) | accepted | done (`fmstore::copies`) | — |
 | CHT-01 Charts | v1.0 (type-13 object with CHRT code, title/axis/data calculations, settings block: type and source bytes) | accepted | done (`fmstore::charts`; new charts need a template until CHT-02) | — |
 | CHT-02 Chart settings block | v1.1 (complete 2-series block in annex B; byte map option by option, default block with the 46 theme bytes masked, several Y series, related source) | accepted | done (`fmstore::charts`) | — |
-| LAY-04 Styles and themes | v1.0 (theme catalogue 06, layout theme link, object style class and local properties, font catalogue 19, save to theme; no Claris theme content) | accepted | in progress (`fmstore::themes`) | — |
+| LAY-04 Styles and themes | v1.0 (theme catalogue 06, layout theme link, object style class and local properties, font catalogue 19, save to theme; no Claris theme content) | accepted | done (`fmstore::themes`; BaseCraft theme) | — |
 | IO-07 Save a Copy as XML | v1.0 (form rules, 17 structure catalogues + metadata, UUIDs from D8/FC, Annex A inventory; security content excluded; `hash` unknown) | accepted | in progress (`fmstore::xmlcopy`) | — |
 | FND-02 Finds on numbers, dates and times | v1.0 (67 vectors: scientific notation, ignored characters, 400 refused vs 401 none, day names, month ranges, times past 24 h, timestamps) | accepted | done (`fmfind`) | — |
 | CAL-34 Field and object Get functions | v1.0 (10 states × 11 values: active field, object, portal row, record, selection) | accepted | in progress (`fmstore`, `fmformula`, `cal01`) | — |
