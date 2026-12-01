@@ -571,8 +571,9 @@ impl Out {
     }
 
     /// The embedded font for font family list `family` (font catalog, e.g.
-    /// "arial,sans-serif"; `None`: the default sans-serif font), `None`
-    /// when no installed TrueType face can be found (always on the web).
+    /// "arial,sans-serif"; `None`: the default sans-serif font); egui's
+    /// bundled font ([`fonts::fallback`]) when no installed TrueType face
+    /// can be found (always on the web).
     fn font(&mut self, family: Option<&str>, bold: bool, italic: bool) -> Option<usize> {
         let family = family.unwrap_or("sans-serif");
         let key = (family.to_string(), bold, italic);
@@ -580,6 +581,10 @@ impl Out {
             return *i;
         }
         let ttf = |list: &str| {
+            #[cfg(test)]
+            if tests::NO_SYSTEM_FONTS.with(std::cell::Cell::get) {
+                return None;
+            }
             let face = fonts::find(list, bold, italic)?;
             let (name, data) = fonts::pdf_font(&face, bold, italic)?;
             Some((name, face.family, data))
@@ -587,6 +592,7 @@ impl Out {
         // A CFF face: the default sans-serif font instead.
         let i = ttf(family)
             .or_else(|| ttf("sans-serif"))
+            .or_else(|| Some(fonts::fallback(family)))
             .map(|(name, family, data)| {
                 self.fonts
                     .iter()
@@ -895,7 +901,7 @@ fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
 ///
 /// Text is drawn in the installed fonts the layout asks for
 /// ([`fonts::find`]), embedded as subsets; without one (the web build)
-/// text is left out.
+/// in egui's bundled font ([`fonts::fallback`]).
 pub fn pdf(
     db: &Database,
     charts: &Charts,

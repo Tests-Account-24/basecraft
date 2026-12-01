@@ -180,13 +180,13 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: the app's Tools › Save a Copy as XML…, the script step (code 3), `basecraft-cli save-xml` and MCP `save_xml` write `fmstore::xmlcopy::save_as_xml`'s document, calculation texts from BaseCraft's formula decompiler (no options dialog in the app; the CLI's headless step writes it too) |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
-| PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | ✅ yes: File › Print, Save Records as PDF, `print-pdf` and MCP `print_pdf` draw `fmstore::pdf` shapes (paths, styled runs, images, icons) and write them with `fmstore::pdf`; the old writer is deleted. Charts are vector shapes, not `ChartImage` |
+| PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | ✅ yes: File › Print, Save Records as PDF, `print-pdf` and MCP `print_pdf` draw `fmstore::pdf` shapes (paths, styled runs, images, icons) and write them with `fmstore::pdf`; the old writer is deleted. Charts are vector shapes, not `ChartImage`. Fonts: installed TrueType faces, else egui's bundled Ubuntu Light / Hack (always on the web) |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | ✅ yes: script steps 243–247 build the PDF with `fmstore::pdfsteps::PdfDoc`; not a PDF gives 830 |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | APP-04 Undo and Redo | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-08 Rendering in Browse mode | 🟡 v1.0 partial | ✅ `fmstore` | — |
 | IO-06 Folder import | 🚧 | — | — |
-| REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
+| REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
@@ -451,8 +451,9 @@ BaseCraft also runs in the browser (WebAssembly): **https://ripleyxlr8.github.io
 Open or drop a `.fmp12` file. It stays on your machine, because everything runs
 locally in the page. To build it yourself: `cd crates/app && trunk serve`.
 A page cannot read the installed fonts, so the web version draws text in
-egui's own font and PDFs in Helvetica; the desktop app draws (and embeds in
-PDFs) the fonts the file asks for.
+egui's own font, and PDFs embed egui's bundled TrueType font (Ubuntu Light, Hack
+for monospaced families); the desktop app draws (and embeds in PDFs) the fonts the
+file asks for, with the same fallback when no TrueType face is installed.
 
 ## Layout of the repository
 
