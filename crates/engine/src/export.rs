@@ -382,7 +382,7 @@ impl Export<'_> {
         Ok(match format {
             Format::Csv => enc(self.delimited(false)),
             Format::Merge => enc(self.delimited(true)),
-            Format::Tab => enc(self.tab()),
+            Format::Tab => enc(self.text(fmstore::textio::Format::Tab)),
             Format::Xml => self.xml().into_bytes(),
             Format::Json => self.json().into_bytes(),
             Format::Xlsx => self.xlsx(),
@@ -546,14 +546,23 @@ impl Export<'_> {
         out
     }
 
-    fn tab(&self) -> String {
-        let mut out = String::new();
-        for row in self.cells() {
-            let cols: Vec<String> = row.iter().map(|v| joined(v).replace('\t', " ")).collect();
-            out.push_str(&cols.join("\t"));
-            out.push_str("\r\n");
-        }
-        out
+    /// Tab, CSV or merge text through fmstore's writer (IO-01): values
+    /// unformatted, as the spec writes them whatever the layout option;
+    /// a cell's values (repetitions, related records) joined with the
+    /// group separator, beyond the spec's repetition 1.
+    fn text(&self, format: fmstore::textio::Format) -> String {
+        let names: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let gs = GROUP_SEPARATOR.to_string();
+        let rows: Vec<Vec<String>> = plain
+            .cells()
+            .into_iter()
+            .map(|r| r.into_iter().map(|v| v.join(&gs)).collect())
+            .collect();
+        fmstore::textio::write_text(&names, &rows, format)
     }
 
     fn xml(&self) -> String {
@@ -889,8 +898,10 @@ pub(crate) mod tests {
             layout: None,
         };
         assert_eq!(e.write(Format::Tab).unwrap(), b"010.50\t12/10/1815\r\n");
+        // IO-01: text exports ignore the layout's formatting; HTML applies it.
         e.formatted = true;
-        assert_eq!(e.write(Format::Tab).unwrap(), b"10.5\t12/10/1815\r\n");
+        assert_eq!(e.write(Format::Tab).unwrap(), b"010.50\t12/10/1815\r\n");
+        assert!(String::from_utf8_lossy(&e.write(Format::Html).unwrap()).contains("<TD>10.5</TD>"));
     }
 
     /// Note (field 5) with three repetitions.
@@ -997,10 +1008,14 @@ pub(crate) mod tests {
             formatted: true,
             ..Options::default()
         };
+        // IO-01: text exports write values unformatted whatever the
+        // option; HTML still applies the layout's formats.
         assert_eq!(
             export_with(&db, &["Amount"], Format::Tab, formatted.clone()),
-            b"10.00\r\n20.00\r\n"
+            b"10\r\n20\r\n"
         );
+        let html = export_with(&db, &["Amount"], Format::Html, formatted.clone());
+        assert!(String::from_utf8_lossy(&html).contains("<TD>10.00</TD>"));
         assert_eq!(
             export_with(&db, &["Amount"], Format::Tab, Options::default()),
             b"10\r\n20\r\n"

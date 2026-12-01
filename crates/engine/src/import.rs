@@ -43,11 +43,10 @@ pub fn read_rows_in(
     match (format, delimiter) {
         (Format::Csv | Format::Merge | Format::Tab, Some(d)) => Ok(delimited(d)),
         (Format::Csv | Format::Merge, None) => Ok(delimited(',')),
-        (Format::Tab, None) => Ok(text()
-            .split(['\r', '\n'])
-            .filter(|l| !l.is_empty())
-            .map(|l| l.split('\t').map(vt).collect())
-            .collect()),
+        (Format::Tab, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Tab,
+        )),
         (Format::Xlsx, _) => crate::xlsx::read(bytes),
         (Format::Xml, _) => xml_rows(&text()),
         (Format::Dbf, _) => crate::dbf::read(bytes, cs),

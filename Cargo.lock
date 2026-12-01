@@ -1553,6 +1553,7 @@ dependencies = [
  "fmfind",
  "fmlocale",
  "fmp12",
+ "fmstore",
  "image",
  "miniz_oxide 0.8.9",
  "odbc-api",

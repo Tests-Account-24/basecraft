@@ -11,6 +11,8 @@ fmp12 = { version = "0.1.0", path = "../fmp12" }
 # Clean-room find, sort and found sets (FND-01/03/04/05).
 fmfind = { path = "../find" }
 fmlocale = { path = "../locale" }
+# Clean-room import and export writers and readers (IO-01, IO-02, IO-03).
+fmstore = { path = "../fmstore" }
 # .xlsx export/import: deflate for the zip container and an XML parser for
 # reading sheets. Both are pure Rust, small, and already in the lock file.
 miniz_oxide = "0.8.9"
