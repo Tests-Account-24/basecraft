@@ -100,68 +100,8 @@ pub fn sqrt(ev: &mut Evaluator, a: &[Value]) -> R {
     on_num02(a, |n| n.sqrt(&p))
 }
 
-pub fn exp(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.exp(&p))
-}
-
-pub fn ln(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.ln(&p))
-}
-
-pub fn log(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.log10(&p))
-}
-
-pub fn lg(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.log2(&p))
-}
-
-pub fn sin(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.sin(&p))
-}
-
-pub fn cos(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.cos(&p))
-}
-
-pub fn tan(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.tan(&p))
-}
-
-pub fn asin(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.asin(&p))
-}
-
-pub fn acos(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.acos(&p))
-}
-
-pub fn atan(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.atan(&p))
-}
-
 pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
     Ok(Value::Number(Num::pi(&ev.prec)))
-}
-
-pub fn degrees(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.mul(&num::int(180))?.div(&Num::pi(&p), &p))
-}
-
-pub fn radians(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.mul(&Num::pi(&p))?.div(&num::int(180), &p))
 }
 
 /// A random u64 from std's per-process random hasher keys.
@@ -215,59 +155,6 @@ pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
         acc = num::shown(&q);
     }
     Ok(Value::num(acc))
-}
-
-/// (1 + rate)^periods.
-fn growth(rate: &Num, periods: &Num, p: &Precision) -> Result<Num, EvalError> {
-    num::add(&num::int(1), rate)?
-        .pow(periods, p)
-        .map_err(num::err)
-}
-
-/// An argument's stored value as an exact number, so that `1 + rate` keeps
-/// every stored decimal (PMT ( 10000 ; 0.05/12 ; 36 )).
-fn stored(a: &[Value], i: usize) -> Num {
-    let n = number(a, i);
-    Num::exact(n.value().clone()).unwrap_or(n)
-}
-
-/// FV, PV and PMT: `f` at 30 extra decimals, finished at the precision.
-fn finance(ev: &Evaluator, f: impl FnOnce(&Precision) -> Result<Num, EvalError>) -> R {
-    let w = Precision::set_precision(i64::from(ev.prec.text_decimals) + 30);
-    Ok(Value::Number(num::finish(&f(&w)?, &ev.prec)))
-}
-
-pub fn fv(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
-    if r.is_zero() {
-        return Ok(Value::num(num::mul(&p, &n)?));
-    }
-    finance(ev, |w| {
-        let g = growth(&r, &n, w)?;
-        num::div(&num::mul(&p, &num::sub(&g, &num::int(1))?)?, &r, w)
-    })
-}
-
-pub fn pv(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
-    if r.is_zero() {
-        return Ok(Value::num(num::mul(&p, &n)?));
-    }
-    finance(ev, |w| {
-        let g = growth(&r, &n.neg(), w)?;
-        num::div(&num::mul(&p, &num::sub(&num::int(1), &g)?)?, &r, w)
-    })
-}
-
-pub fn pmt(ev: &mut Evaluator, a: &[Value]) -> R {
-    let (p, r, n) = (stored(a, 0), stored(a, 1), stored(a, 2));
-    if r.is_zero() {
-        return Ok(Value::Number(num::div(&p, &n, &ev.prec)?));
-    }
-    finance(ev, |w| {
-        let g = growth(&r, &n.neg(), w)?;
-        num::div(&num::mul(&p, &r)?, &num::sub(&num::int(1), &g)?, w)
-    })
 }
 
 /// red * 65536 + green * 256 + blue, unclamped (RGB ( 300 ; 0 ; 0 ) = 19660800).
