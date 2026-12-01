@@ -87,8 +87,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCR-11 Navigation steps | v1.0 (Go to Layout, Field, Portal Row, Related Record, Object: storage, behaviour, errors; active-object Get codes) | accepted | `fmstore`, `fmformula`: all vectors pass | not yet |
 | REC-04 Index keys for numbers, dates and times | v1.0 (number key nibbles, negatives inverted, date part, order, last-written repetition) | accepted | `fmstore`: 86 key checks and 25 upkeep checks pass | not yet |
 | REC-08 Containers | v1.0 (store catalogue, streams, embedded / external / reference, sharing, GetAsText) | accepted | `fmstore`: 69 checks pass (own MD5) | not yet |
-| STO-05 Consistent writing | v1.0 (in-place writes at commit, page stamps, header flag and counter at close, recovery after a crash) | accepted | in progress (`fmstore`) | — |
-| SCR-21 / SCR-20 / SCR-16 Misc, menu and window steps | v1.0 (codes 1–230 surveyed; window steps storage and effects; Show Custom Dialog; Comment; menu steps stored empty) | accepted | — | — |
+| STO-05 Consistent writing | v1.0 (in-place writes at commit, page stamps, header flag and counter at close, recovery after a crash) | accepted | `fmstore::session`: 33 checks pass | not yet |
+| SCR-21 / SCR-20 / SCR-16 Misc, menu and window steps | v1.0 (codes 1–230 surveyed; window steps storage and effects; Show Custom Dialog; Comment; menu steps stored empty) | accepted | in progress (`fmstore`) | — |
 | SCH-05 External data sources | v1.0 (path list encoding, resolution order, variables, Open/Close File, hidden files) | accepted | — | — |
 | SCR-17 File steps | in progress | — | — | — |
 | APP-02 File options | v1.0 (one stored value: options word, open layout, file triggers; trigger order on open, close and new windows) | accepted | `fmstore`: 33 checks pass, triggers run in the script runtime | not yet |

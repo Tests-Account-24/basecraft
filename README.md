@@ -144,8 +144,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
-| STO-05 Consistent writing | ✅ v1.0 | 🚧 `fmstore` | — |
-| SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | — | — |
+| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | 🚧 `fmstore` | — |
 | SCH-05 External data sources | ✅ v1.0 | — | — |
 | SCR-17 File steps | 🚧 | — | — |
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
