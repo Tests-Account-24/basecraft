@@ -2065,3 +2065,52 @@ fn phone_mode_at_narrow_width() {
     shot(&mut h, "phone_launch");
     assert!(h.state().phone);
 }
+
+/// APP-01: Edit › Cut, Copy, Paste, Clear and Select All are greyed with no
+/// field active and act on the field being edited (Select All, then Cut,
+/// empties it).
+#[test]
+fn edit_menu_acts_on_the_field_being_edited() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    {
+        let app = h.state_mut();
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    }
+    h.run_steps(3);
+    let item = |h: &Harness<'_, App>, label: &str| {
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(label))
+            })
+            .map(|n| !n.accesskit_node().is_disabled())
+    };
+    h.get_by_label(tr("Edit")).click();
+    h.run_steps(2);
+    assert_eq!(item(&h, "Cut"), Some(false));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(invoices(&h, "ClientId"), ["1"]);
+    // ClientId, the leftmost field.
+    click_input(&mut h, 0);
+    h.run_steps(2);
+    for what in ["Select All", "Cut"] {
+        h.get_by_label(tr("Edit")).click();
+        h.run_steps(2);
+        assert_eq!(item(&h, what), Some(true), "{what}");
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(what))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    }
+    assert!(h.state_mut().commit());
+    assert_eq!(invoices(&h, "ClientId"), [""]);
+}

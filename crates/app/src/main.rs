@@ -1391,6 +1391,7 @@ impl App {
 
     /// The menu bar; in phone mode one ☰ button with the menus inside.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        self.track_active_field(&ui.ctx().clone());
         egui::MenuBar::new().ui(ui, |ui| {
             if self.phone {
                 // ☰, drawn: egui's web fonts lack U+2630.

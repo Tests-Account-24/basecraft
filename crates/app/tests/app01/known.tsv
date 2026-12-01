@@ -2,11 +2,8 @@
 # mode (* = every mode)	path	difference	reason
 # grey: BaseCraft greys an item FileMaker enables (the feature is missing or
 # works in other modes); extra: an item of BaseCraft's own.
-*	Fichier > Se connecter à Claris ID...	grey	no Claris ID sign-in
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
-*	Fichier > Partage > Partager avec clients FileMaker...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
-*	Fichier > Partage > Configurer pour FileMaker WebDirect...	grey	no sharing (needs a server)
 *	Fichier > Options de fichier...	grey	no File Options dialog yet
 *	Fichier > Modifier mot de passe...	grey	no Change Password dialog yet
 *	Fichier > Configuration de l'impression...	grey	no Print Setup dialog yet
@@ -15,8 +12,8 @@ layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot lin
 preview	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
 browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
-browse	Edition > Copier	grey	no copy of the whole record from the menu
-preview	Edition > Copier	grey	no copy of the whole record from the menu
+browse	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
+preview	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
 browse	Edition > Orthographe > Vérifier l'enregistrement...	grey	no spelling checker
 browse	Edition > Orthographe > Tout vérifier...	grey	no spelling checker
 browse	Edition > Orthographe > Sélectionner des dictionnaires...	grey	no spelling checker
@@ -38,28 +35,19 @@ browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherche
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	no recent finds kept
 *	Outils > Menus personnalisés > Gérer les menus personnalisés...	grey	no custom menus (SCH-08)
 *	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
-*	Outils > Marketplace des outils	grey	no add-on marketplace
 *	Fenêtre > Masquer la fenêtre	grey	no hidden windows from the menu
 *	Fenêtre > Premier plan	grey	no Bring All to Front
-*	Aide > Aide FileMaker Pro	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Raccourcis clavier	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Ressources d'apprentissage	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Documentation produit	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Consultants et solutions	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Envoyer des commentaires à FileMaker	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Enregistrer FileMaker Pro	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Claris Community	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Assistance technique et service clientèle	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Acheter une licence FileMaker...	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > A propos de FileMaker Pro...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft writes the file when asked (Save); FileMaker saves by itself
 *	Fichier > Récent	extra	recent files (also in the Launch Center); the annex reads empty separators here
 *	Fichier > Gérer	extra	Manage › Security…, Custom Functions…; the annex reads empty separators here
 find	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
 layout	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
-find	Edition > Coller	grey	menu Cut/Copy/Paste/Select All need a field-focus model (the keys work in a field)
-find	Edition > Tout sélectionner	grey	menu Cut/Copy/Paste/Select All need a field-focus model (the keys work in a field)
+find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
+find	Edition > Tout sélectionner	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
 find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	Find/Replace in Browse mode only
 layout	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	Find/Replace in Browse mode only
 find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; Export Field Contents works on a container in Browse mode
@@ -130,3 +118,22 @@ layout	Modèles > Modifier le thème...	grey	no Change Theme dialog
 layout	Modèles > Eléments...	grey	no Part Setup dialog (Insert › Part… adds parts)
 layout	Fenêtre > Nouvelle fenêtre	grey	new windows from Browse, Find and Preview modes only
 browse	Enregistrements > Remplacer...	enabled	with no field active, the Replace Field Contents dialog asks which field
+*	Fichier > Se connecter à Claris ID...	missing	BaseCraft product name
+*	Fichier > Partage > Partager avec clients FileMaker...	missing	BaseCraft product name
+*	Fichier > Partage > Configurer pour FileMaker WebDirect...	missing	BaseCraft product name
+*	Outils > Menus personnalisés > [Menus FileMaker standard]	missing	BaseCraft product name
+*	Outils > Marketplace des outils	missing	BaseCraft product name
+*	Aide > Aide FileMaker Pro	missing	BaseCraft product name
+*	Aide > Consultants et solutions	missing	BaseCraft product name
+*	Aide > Envoyer des commentaires à FileMaker	missing	BaseCraft product name
+*	Aide > Enregistrer FileMaker Pro	missing	BaseCraft product name
+*	Aide > Claris Community	missing	BaseCraft product name
+*	Aide > Assistance technique et service clientèle	missing	BaseCraft product name
+*	Aide > Acheter une licence FileMaker...	missing	BaseCraft product name
+*	Aide > A propos de FileMaker Pro...	missing	BaseCraft product name
+*	Fichier > Partage > Partager avec d'autres utilisateurs...	extra	BaseCraft product name
+*	Fichier > Partage > Configurer pour le Web...	extra	BaseCraft product name
+*	Outils > Menus personnalisés > [Menus standard]	extra	BaseCraft product name
+*	Aide > Aide BaseCraft	extra	BaseCraft product name
+*	Aide > Envoyer des commentaires	extra	BaseCraft product name
+*	Aide > À propos de BaseCraft...	extra	BaseCraft product name

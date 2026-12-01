@@ -14,7 +14,7 @@ use crate::design::{Align, Then, Tool};
 use crate::remote_ui::RemoteCommand;
 use crate::{
     App, DATA_VIEWER, Mode, View, container, custom_functions, debugger, editing,
-    focus_tool_window, i18n, launch, prefs, security_ui, workspace,
+    focus_tool_window, i18n, launch, prefs, security_ui, toolbar, workspace,
 };
 
 /// State of the dialogs the menus open (`App::menus`).
@@ -22,6 +22,15 @@ use crate::{
 pub struct State {
     /// File › Save a Copy As…: the type chosen, while the dialog is open.
     copy: Option<CopyKind>,
+    /// The field being edited, kept while a menu is open (opening the
+    /// menu takes the keyboard from it): Edit › Cut, Copy… act on it.
+    field: Option<toolbar::Focus>,
+    /// An Edit command for that field: the field gets the keyboard back
+    /// at the start of the next frame (the click on the menu took it), and
+    /// the command the frame after (`true`: the field has it back).
+    edit: Option<(toolbar::Focus, Act, bool)>,
+    /// Its selection when the menu opened (leaving the field clears it).
+    selection: Option<egui::text::CCursorRange>,
 }
 
 /// One menu of the bar.
@@ -380,7 +389,7 @@ impl App {
                 Act::Launch(launch::Tab::Create),
             ),
             Sep,
-            grey("Se connecter à Claris ID…", "Sign In with Claris ID…", ""),
+            // FileMaker's Claris ID sign-in: none (BaseCraft product name).
             sub(
                 "Favoris",
                 "Favorites",
@@ -466,16 +475,12 @@ impl App {
                     grey("Upload vers hôte…", "Upload to Host…", ""),
                     Sep,
                     grey(
-                        "Partager avec clients FileMaker…",
-                        "Share with FileMaker Clients…",
+                        "Partager avec d'autres utilisateurs…",
+                        "Share with Other Users…",
                         "",
                     ),
                     grey("Activer ODBC/JDBC…", "Enable ODBC/JDBC…", ""),
-                    grey(
-                        "Configurer pour FileMaker WebDirect…",
-                        "Configure for FileMaker WebDirect…",
-                        "",
-                    ),
+                    grey("Configurer pour le Web…", "Configure for the Web…", ""),
                 ],
             ),
             Sep,
@@ -651,17 +656,24 @@ impl App {
         }
         let browse = self.doc.is_some() && self.mode() == Mode::Browse;
         let (cu, cr) = (!self.edits.undo.is_empty(), !self.edits.redo.is_empty());
+        // A field being edited (Browse or Find mode).
+        let field =
+            self.menu_state.field.is_some() && matches!(self.mode(), Mode::Browse | Mode::Find);
         let mut v = Vec::from(undo(browse, browse, (cu, cr)));
         v.extend([
             Sep,
-            // ponytail: Cut, Copy, Paste work by their keys in a field;
-            // the menu items wait for a field-focus model.
-            grey("Couper", "Cut", "Ctrl+X"),
-            grey("Copier", "Copy", "Ctrl+C"),
-            grey("Coller", "Paste", "Ctrl+V"),
-            grey("Effacer", "Clear", "Del"),
+            it("Couper", "Cut", "Ctrl+X", field, Act::Cut),
+            it("Copier", "Copy", "Ctrl+C", field, Act::Copy),
+            it("Coller", "Paste", "Ctrl+V", field, Act::Paste),
+            it("Effacer", "Clear", "Del", field, Act::Clear),
             Sep,
-            grey("Tout sélectionner", "Select All", "Ctrl+A"),
+            it(
+                "Tout sélectionner",
+                "Select All",
+                "Ctrl+A",
+                field,
+                Act::SelectAll,
+            ),
             Sep,
             find_replace(browse),
             sub(
@@ -1736,8 +1748,8 @@ impl App {
                     // The only menu set: already chosen.
                     checked(
                         it(
-                            "[Menus FileMaker standard]",
-                            "[Standard FileMaker Menus]",
+                            "[Menus standard]",
+                            "[Standard Menus]",
                             "",
                             self.mode() != Mode::Layout,
                             Act::None,
@@ -1769,7 +1781,6 @@ impl App {
                 full,
                 Act::DeveloperUtilities,
             ),
-            grey("Marketplace des outils", "Tools Marketplace", ""),
             grey("Créer une extension…", "Create Add-on…", ""),
         ]
     }
@@ -1939,6 +1950,9 @@ impl App {
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Act::Undo => self.undo_redo(false),
             Act::Redo => self.undo_redo(true),
+            Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
+                self.edit_field(&a);
+            }
             Act::FindReplace => self.open_find_replace(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
@@ -2044,6 +2058,38 @@ impl App {
         }
     }
 
+    /// Each frame before the menus: the field being edited, kept while a
+    /// menu or pop-up is open.
+    pub(crate) fn track_active_field(&mut self, ctx: &egui::Context) {
+        if let Some((f, a, back)) = self.menu_state.edit.take() {
+            self.menu_state.field = Some(f);
+            if back {
+                if let Some(mut st) = egui::TextEdit::load_state(ctx, f.id) {
+                    st.cursor.set_char_range(self.menu_state.selection);
+                    st.store(ctx, f.id);
+                }
+                return send_to_field(ctx, f, &a);
+            }
+            ctx.memory_mut(|m| m.request_focus(f.id));
+            self.menu_state.edit = Some((f, a, true));
+            return;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused());
+        self.menu_state.field = toolbar::last_focus(ctx).filter(|f| Some(f.id) == focused);
+        self.menu_state.selection = self.menu_state.field.and_then(|f| {
+            egui::TextEdit::load_state(ctx, f.id).and_then(|st| st.cursor.char_range())
+        });
+    }
+
+    /// Edit › Cut, Copy, Paste, Clear, Select All on the field being
+    /// edited, next frame ([`Self::send_to_field`]).
+    fn edit_field(&mut self, a: &Act) {
+        self.menu_state.edit = self.menu_state.field.map(|f| (f, a.clone(), false));
+    }
+
     /// File › Save a Copy As…: the copy's type, then where.
     pub(crate) fn copy_dialog(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.menu_state.copy else {
@@ -2095,36 +2141,42 @@ impl App {
     }
 }
 
-/// Help: BaseCraft has no help pages or account yet; all greyed.
+/// The field being edited receives what its keys send (Paste asks the
+/// system for the clipboard, as Ctrl+V does).
+fn send_to_field(ctx: &egui::Context, f: toolbar::Focus, a: &Act) {
+    ctx.memory_mut(|m| m.request_focus(f.id));
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let event = match a {
+        Act::Cut => egui::Event::Cut,
+        Act::Copy => egui::Event::Copy,
+        Act::Clear => key(egui::Key::Delete, egui::Modifiers::NONE),
+        Act::SelectAll => key(egui::Key::A, egui::Modifiers::COMMAND),
+        _ => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+    };
+    ctx.input_mut(|i| i.events.push(event));
+}
+
+/// Help: BaseCraft has no help pages yet; all greyed. FileMaker's
+/// Claris items (registration, community, consultants, support, licence)
+/// are left out and the rest named for BaseCraft.
 fn help_menu() -> Vec<Node> {
     vec![
-        grey("Aide FileMaker Pro", "FileMaker Pro Help", "F1"),
+        grey("Aide BaseCraft", "BaseCraft Help", "F1"),
         grey("Raccourcis clavier", "Keyboard Shortcuts", ""),
         Sep,
         grey("Ressources d'apprentissage", "Learning Resources", ""),
         grey("Documentation produit", "Product Documentation", ""),
-        grey("Consultants et solutions", "Consultants and Solutions", ""),
         Sep,
-        grey(
-            "Envoyer des commentaires à FileMaker",
-            "Send Feedback to FileMaker",
-            "",
-        ),
+        grey("Envoyer des commentaires", "Send Feedback", ""),
         grey("Rechercher les mises à jour…", "Check for Updates…", ""),
-        grey("Enregistrer FileMaker Pro", "Register FileMaker Pro", ""),
         Sep,
-        grey("Claris Community", "Claris Community", ""),
-        grey(
-            "Assistance technique et service clientèle",
-            "Customer Support",
-            "",
-        ),
-        grey(
-            "Acheter une licence FileMaker…",
-            "Buy a FileMaker License…",
-            "",
-        ),
-        grey("A propos de FileMaker Pro…", "About FileMaker Pro…", ""),
+        grey("À propos de BaseCraft…", "About BaseCraft…", ""),
     ]
 }
 
