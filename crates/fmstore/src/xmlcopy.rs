@@ -1,0 +1,1762 @@
+//! IO-07 v1.0: *Save a Copy as XML* (structure), and the step *Save a
+//! Copy as XML* (code 3).
+//!
+//! [`save_as_xml`] writes the document of §2.2: UTF-8 without a BOM, LF,
+//! one element per line, one TAB per level, end tags always, texts in
+//! CDATA, booleans `True` / `False`, English names. Two blocks:
+//! `Structure` (the 17 catalogues of §2.2 in order, plus
+//! `CustomFunctionsCatalog` / `CustomMenuSetCatalog` when the file has
+//! some, at their place in the step's `catalogs_included` list) and
+//! `Metadata` (the 9 members). Every object's `UUID` comes from its node:
+//! `D8` (8-4-4-4-12 hex), `FC` (modifications), `FC01` (userName), `FC02`
+//! (accountName); layout objects and steps get the short `<UUID>`.
+//!
+//! Choices, each 🔸 or silent in the spec:
+//! - `timestamp` (`FC03`, encoding unknown) is written empty;
+//! - the root `UUID` (the file's identifier, storage not given) is
+//!   [`Options::file_uuid`], empty by default; `Source` is [`SOURCE`];
+//! - `hash` (LayoutObject, Step) is [`element_hash`]: our own MD5 of the
+//!   element's text without the attribute. It will not match FileMaker's;
+//!   compare files without it;
+//! - calculation texts come from [`Options::calc_text`] (CAL-42a's
+//!   source form is rendered by the calc crate); without it they are
+//!   empty;
+//! - security (accounts, privileges, `Authentication`, `Encryption`,
+//!   `Login`, `SavePassword`) and theme content are written as empty
+//!   elements with empty attributes and `membercount="0"`;
+//! - not modelled in this crate, so written as empty shells or left out:
+//!   `BaseDirectory`, `FileAccessCatalog`'s authorizations, `PageSetup`'s
+//!   children, sharing / sign-in flags (`False`), `Minimum`, `LocalCSS`,
+//!   `ExtendedAttributes`, `Accessibility`, `TableView`, `GridStyle`,
+//!   `ClientType`, menu items and menu conditions;
+//! - English names the spec does not give: part and object types are the
+//!   LAY-01 / LAY-02 English wording in title case; step names come from
+//!   the SCR / IO specs' tables, an unnamed code is written as its number;
+//!   auto-enter, validation, index and sort words are ours;
+//! - attribute values the spec does not explain are empty (`access`,
+//!   `compatibility`, `Usage`, `Base`, calculation `datatype`);
+//! - multi-line texts (custom values, path lists) use LF;
+//! - step parameters: a field, layout or script reference, Set Variable's
+//!   name / value / repetition, every other calculation part as a
+//!   `Calculation` parameter and every other part name as a `Name`;
+//! - a portal's rows are the in-portal objects whose id is at or after
+//!   its first object and before the next portal's;
+//! - scripts and layouts are listed in display order, folders and
+//!   separators left out.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::customfunctions::{CfHeader, CustomFunction};
+use crate::fields::{DataType, Field, FieldCatalog, Kind as FieldKind};
+use crate::layouts::{self, LayoutEntry, LayoutHeader, LayoutObjects, Object};
+use crate::menus::{Menu, MenuSet};
+use crate::occurrences::{DataSource, OccDef};
+use crate::options::IndexLang;
+use crate::relations::{CREATE_1, CREATE_2, DELETE_1, DELETE_2, Op, RelCatalog};
+use crate::runtime::{COMMAND_INVALID, FILE_MISSING, FileSystem};
+use crate::scripts::{self, Calc, ObjRef, ScriptEntry, ScriptError, ScriptHeader, Step};
+use crate::stream::Key;
+use crate::tables::{self, Catalog, Items, Meta, key_number};
+use crate::valuelists::{self, ValueList, VlHeader};
+
+/// `Source`: BaseCraft's own version.
+pub const SOURCE: &str = concat!("BaseCraft ", env!("CARGO_PKG_VERSION"));
+/// The root's `version` attribute.
+pub const VERSION: &str = "2.3.0.0";
+
+/// Renders a CAL-42a source form as text.
+pub type CalcText<'a> = &'a dyn Fn(&[u8]) -> String;
+
+/// What the dialog or the step asks for.
+#[derive(Default, Clone, Copy)]
+pub struct Options<'a> {
+    /// `File`: the file name with its extension.
+    pub file_name: &'a str,
+    /// The root `UUID` (🔸 where the file keeps it is not known).
+    pub file_uuid: &'a str,
+    /// *Inclure les détails pour les outils d'analyse* (`Has_DDR_INFO`;
+    /// 🔸 the details themselves are not written).
+    pub include_details: bool,
+    /// The binary-data option (`binary_under_lo`; 🔸 nothing more).
+    pub binary_under_lo: bool,
+    /// One file per catalogue (`split_catalogs`; 🔸 one file is written).
+    pub split_catalogs: bool,
+    /// Renders a CAL-42a source form as text.
+    pub calc_text: Option<CalcText<'a>>,
+}
+
+/// 🔸 The `hash` of a LayoutObject or Step: FileMaker's computation is
+/// unknown (IO-07 §5); ours is the upper-case MD5 of the element's text
+/// (its lines, tabs included) without the `hash` attribute.
+pub fn element_hash(text: &str) -> String {
+    crate::containers::md5(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
+}
+
+/// `D8` as text: 16 bytes, upper-case hex, 8-4-4-4-12; empty otherwise.
+pub fn uuid_text(d8: Option<&[u8]>) -> String {
+    let Some(b) = d8.filter(|b| b.len() == 16) else {
+        return String::new();
+    };
+    let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+
+/// The English name of step `code` (IO-07 §2.2: whatever the locale).
+pub fn step_name(code: u16) -> Option<&'static str> {
+    STEP_NAMES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
+}
+
+/// Step codes and English names, as the SCR / IO / REC specs list them.
+const STEP_NAMES: &[(u16, &str)] = &[
+    (1, "Perform Script"),
+    (3, "Save a Copy as XML"),
+    (6, "Go to Layout"),
+    (7, "New Record/Request"),
+    (8, "Duplicate Record/Request"),
+    (9, "Delete Record/Request"),
+    (11, "Insert From Index"),
+    (13, "Insert Current Date"),
+    (14, "Insert Current Time"),
+    (16, "Go to Record/Request/Page"),
+    (17, "Go to Field"),
+    (18, "Check Selection"),
+    (19, "Check Record"),
+    (20, "Check Found Set"),
+    (21, "Unsort Records"),
+    (22, "Enter Find Mode"),
+    (23, "Show All Records"),
+    (24, "Modify Last Find"),
+    (25, "Omit Record"),
+    (26, "Omit Multiple Records"),
+    (27, "Show Omitted Only"),
+    (28, "Perform Find"),
+    (29, "Show/Hide Toolbars"),
+    (30, "View As"),
+    (31, "Adjust Window"),
+    (32, "Open Help"),
+    (33, "Open File"),
+    (34, "Close File"),
+    (35, "Import Records"),
+    (36, "Export Records"),
+    (37, "Save a Copy as"),
+    (38, "Open Manage Database"),
+    (39, "Sort Records"),
+    (40, "Relookup Field Contents"),
+    (41, "Enter Preview Mode"),
+    (42, "Print Setup"),
+    (43, "Print"),
+    (44, "Exit Application"),
+    (45, "Undo/Redo"),
+    (46, "Cut"),
+    (47, "Copy"),
+    (48, "Paste"),
+    (49, "Clear"),
+    (50, "Select All"),
+    (51, "Revert Record/Request"),
+    (55, "Enter Browse Mode"),
+    (57, "Send Event"),
+    (60, "Insert Current User Name"),
+    (61, "Insert Text"),
+    (62, "Pause/Resume Script"),
+    (63, "Send Mail"),
+    (64, "Send DDE Execute (Windows)"),
+    (65, "Dial Phone"),
+    (66, "Speak (macOS)"),
+    (67, "Perform AppleScript (macOS)"),
+    (68, "If"),
+    (69, "Else"),
+    (70, "End If"),
+    (71, "Loop"),
+    (72, "Exit Loop If"),
+    (73, "End Loop"),
+    (74, "Go to Related Record"),
+    (75, "Commit Records/Requests"),
+    (76, "Set Field"),
+    (77, "Insert Calculated Result"),
+    (79, "Freeze Window"),
+    (80, "Refresh Window"),
+    (81, "Scroll Window"),
+    (82, "New File"),
+    (84, "Set Multi-User"),
+    (85, "Allow User Abort"),
+    (86, "Set Error Capture"),
+    (87, "Show Custom Dialog"),
+    (88, "Open Script Workspace"),
+    (89, "# (Comment)"),
+    (90, "Halt Script"),
+    (91, "Replace Field Contents"),
+    (92, "Show/Hide Text Ruler"),
+    (93, "Beep"),
+    (94, "Set Use System Formats"),
+    (95, "Recover File"),
+    (96, "Save a Copy as Add-on Package"),
+    (97, "Set Zoom Level"),
+    (99, "Go to Portal Row"),
+    (102, "Flush Cache to Disk"),
+    (103, "Exit Script"),
+    (105, "Open Settings"),
+    (106, "Correct Word"),
+    (107, "Spelling Options"),
+    (108, "Select Dictionaries"),
+    (109, "Edit User Dictionary"),
+    (111, "Open URL"),
+    (112, "Open Manage Value Lists"),
+    (113, "Open Sharing"),
+    (114, "Open File Options"),
+    (115, "Allow Formatting Bar"),
+    (116, "Set Next Serial Value"),
+    (117, "Execute SQL"),
+    (118, "Open Hosts"),
+    (119, "Move/Resize Window"),
+    (120, "Arrange All Windows"),
+    (121, "Close Window"),
+    (122, "New Window"),
+    (123, "Select Window"),
+    (124, "Set Window Title"),
+    (125, "Else If"),
+    (126, "Constrain Found Set"),
+    (127, "Extend Found Set"),
+    (128, "Perform Find/Replace"),
+    (129, "Open Find/Replace"),
+    (130, "Set Selection"),
+    (133, "Open Record/Request"),
+    (139, "Convert File"),
+    (140, "Open Manage Data Sources"),
+    (141, "Set Variable"),
+    (142, "Install Menu Set"),
+    (145, "Go to Object"),
+    (146, "Set Web Viewer"),
+    (147, "Set Field By Name"),
+    (148, "Install OnTimer Script"),
+    (149, "Open Edit Saved Finds"),
+    (151, "Open Manage Layouts"),
+    (156, "Open Manage Containers"),
+    (157, "Install Plug-In File"),
+    (165, "Open Manage Themes"),
+    (166, "Show/Hide Menubar"),
+    (167, "Refresh Object"),
+    (172, "Open Upload To Host"),
+    (174, "Enable Touch Keyboard"),
+    (175, "Perform JavaScript in Web Viewer"),
+    (177, "AVPlayer Play"),
+    (178, "AVPlayer Set Playback State"),
+    (179, "AVPlayer Set Options"),
+    (180, "Refresh Portal"),
+    (181, "Get Folder Path"),
+    (183, "Open Favorites"),
+    (188, "Get File Exists"),
+    (189, "Get File Size"),
+    (190, "Create Data File"),
+    (191, "Open Data File"),
+    (192, "Write to Data File"),
+    (193, "Read from Data File"),
+    (194, "Get Data File Position"),
+    (195, "Set Data File Position"),
+    (196, "Close Data File"),
+    (197, "Delete File"),
+    (199, "Rename File"),
+    (203, "Execute FileMaker Data API"),
+    (205, "Open Transaction"),
+    (206, "Commit Transaction"),
+    (207, "Revert Transaction"),
+    (208, "Set Session Identifier"),
+    (209, "Set Dictionary"),
+    (223, "Set Revert Transaction on Error"),
+];
+
+/// A part type's English name (LAY-01 §2.3).
+pub fn part_name(kind: u64) -> String {
+    match kind {
+        layouts::PART_TITLE_HEADER => "Title Header",
+        layouts::PART_HEADER => "Header",
+        layouts::PART_LEADING_SUMMARY => "Leading Grand Summary",
+        layouts::PART_BODY => "Body",
+        layouts::PART_SUB_SUMMARY_BELOW => "Sub-Summary",
+        layouts::PART_FOOTER => "Footer",
+        layouts::PART_TITLE_FOOTER => "Title Footer",
+        layouts::PART_TOP_NAVIGATION => "Top Navigation",
+        layouts::PART_BOTTOM_NAVIGATION => "Bottom Navigation",
+        k => return k.to_string(),
+    }
+    .into()
+}
+
+/// A layout object's English type (LAY-02): a field by its control style.
+pub fn object_type(o: &Object) -> String {
+    match o.kind {
+        layouts::OBJ_FIELD => match o.field.as_ref().and_then(|f| f.display) {
+            Some(layouts::DISPLAY_DROPDOWN) => "Drop-down List",
+            Some(layouts::DISPLAY_POPUP) => "Pop-up Menu",
+            Some(layouts::DISPLAY_CHECKBOX) => "Checkbox Set",
+            Some(layouts::DISPLAY_RADIO) => "Radio Button Set",
+            Some(layouts::DISPLAY_CALENDAR) => "Drop-down Calendar",
+            _ => "Edit Box",
+        },
+        layouts::OBJ_TEXT => "Text",
+        layouts::OBJ_LINE => "Line",
+        layouts::OBJ_RECTANGLE => "Rectangle",
+        layouts::OBJ_PORTAL => "Portal",
+        layouts::OBJ_BUTTON => "Button",
+        layouts::OBJ_TAB_CONTROL => "Tab Control",
+        layouts::OBJ_TAB_PANEL => "Tab Panel",
+        layouts::OBJ_WEB_VIEWER
+            if o.record.block(11).and_then(|b| b.int(1)) == Some(crate::charts::CHRT) =>
+        {
+            "Chart"
+        }
+        layouts::OBJ_WEB_VIEWER => "Web Viewer",
+        layouts::OBJ_POPOVER_BUTTON => "Popover Button",
+        layouts::OBJ_POPOVER => "Popover",
+        layouts::OBJ_SLIDE_CONTROL => "Slide Control",
+        layouts::OBJ_SLIDE_PANEL => "Slide Panel",
+        layouts::OBJ_BUTTON_BAR => "Button Bar",
+        k => return k.to_string(),
+    }
+    .into()
+}
+
+// ---------------------------------------------------------------- writer
+
+fn tf(b: bool) -> &'static str {
+    if b { "True" } else { "False" }
+}
+
+fn escape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+type Attrs<'a> = &'a [(&'a str, String)];
+
+/// Attribute lists: `at!["id" => 1, "name" => n]`.
+macro_rules! at {
+    ($($k:literal => $v:expr),* $(,)?) => { &[$(($k, ($v).to_string())),*] };
+}
+
+struct X {
+    s: String,
+    depth: usize,
+}
+
+impl X {
+    fn start(&mut self, tag: &str, attrs: Attrs<'_>) {
+        for _ in 0..self.depth {
+            self.s.push('\t');
+        }
+        self.s.push('<');
+        self.s.push_str(tag);
+        for (k, v) in attrs {
+            self.s.push_str(&format!(" {k}=\"{}\"", escape(v)));
+        }
+        self.s.push('>');
+    }
+
+    /// An element with children; one line `<a></a>` when `f` writes none.
+    fn el(&mut self, tag: &str, attrs: Attrs<'_>, f: impl FnOnce(&mut Self)) {
+        self.start(tag, attrs);
+        self.s.push('\n');
+        let mark = self.s.len();
+        self.depth += 1;
+        f(self);
+        self.depth -= 1;
+        if self.s.len() == mark {
+            self.s.pop();
+        } else {
+            for _ in 0..self.depth {
+                self.s.push('\t');
+            }
+        }
+        self.s.push_str(&format!("</{tag}>\n"));
+    }
+
+    fn empty(&mut self, tag: &str, attrs: Attrs<'_>) {
+        self.el(tag, attrs, |_| {});
+    }
+
+    /// Plain text (numbers, UUIDs).
+    fn text(&mut self, tag: &str, attrs: Attrs<'_>, t: &str) {
+        self.start(tag, attrs);
+        self.s.push_str(&escape(t));
+        self.s.push_str(&format!("</{tag}>\n"));
+    }
+
+    /// Text in CDATA.
+    fn cdata(&mut self, tag: &str, attrs: Attrs<'_>, t: &str) {
+        self.start(tag, attrs);
+        self.s.push_str("<![CDATA[");
+        self.s.push_str(&t.replace("]]>", "]]]]><![CDATA[>"));
+        self.s.push_str("]]>");
+        self.s.push_str(&format!("</{tag}>\n"));
+    }
+
+    /// An element whose first attribute is `hash` ([`element_hash`] of
+    /// the element written by `f` without it).
+    fn hashed(&mut self, tag: &str, f: impl FnOnce(&mut Self)) {
+        let mut sub = X {
+            s: String::new(),
+            depth: self.depth,
+        };
+        f(&mut sub);
+        let h = element_hash(&sub.s);
+        self.s.push_str(
+            &sub.s
+                .replacen(&format!("<{tag} "), &format!("<{tag} hash=\"{h}\" "), 1),
+        );
+    }
+
+    /// The full `UUID` of an object node (§2.3).
+    fn uuid(&mut self, d8: Option<&[u8]>, meta: &Meta) {
+        self.text(
+            "UUID",
+            at![
+                "modifications" => meta.count.unwrap_or(0),
+                "userName" => meta.user.as_deref().unwrap_or_default(),
+                "accountName" => meta.account.as_deref().unwrap_or_default(),
+                "timestamp" => "",
+            ],
+            &uuid_text(d8),
+        );
+    }
+
+    fn tags(&mut self) {
+        self.empty("TagList", &[]);
+    }
+
+    fn order_list(&mut self, ids: &[u32]) {
+        self.text("SortOrder", &[], "1");
+        self.el("CustomOrderList", &[], |x| {
+            for id in ids {
+                x.text("key", &[], &id.to_string());
+            }
+        });
+    }
+}
+
+/// Display order: `order`'s ids that exist, then the others by id.
+fn ordered(order: &BTreeMap<u32, u32>, ids: impl Iterator<Item = u32>) -> Vec<u32> {
+    let all: Vec<u32> = ids.collect();
+    let mut out: Vec<u32> = order
+        .values()
+        .copied()
+        .filter(|i| all.contains(i))
+        .collect();
+    out.extend(all.into_iter().filter(|i| !order.values().any(|o| o == i)));
+    out
+}
+
+// ---------------------------------------------------------------- the file
+
+struct Ctx<'a> {
+    o: &'a Options<'a>,
+    m: Items,
+    tables: Catalog,
+    occs: Catalog,
+    fields: BTreeMap<u32, FieldCatalog>,
+    sources: Catalog,
+    source_paths: BTreeMap<u32, DataSource>,
+    rels: RelCatalog,
+    vlh: VlHeader,
+    vls: BTreeMap<u32, ValueList>,
+    cfh: CfHeader,
+    cfs: BTreeMap<u32, CustomFunction>,
+    sh: ScriptHeader,
+    scripts: BTreeMap<u32, ScriptEntry>,
+    lh: LayoutHeader,
+    layouts: BTreeMap<u32, LayoutEntry>,
+    objects: BTreeMap<u32, LayoutObjects>,
+    menus: BTreeMap<u32, Menu>,
+    sets: BTreeMap<u32, MenuSet>,
+}
+
+/// `(name, UUID)` of a referenced object.
+type Named = (String, String);
+
+impl Ctx<'_> {
+    fn calc(&self, source: &[u8]) -> String {
+        self.o.calc_text.map(|f| f(source)).unwrap_or_default()
+    }
+
+    /// `D8` and metadata of the node at `path`.
+    fn node(&self, path: &[Key]) -> (Option<Vec<u8>>, Meta) {
+        let mut p = path.to_vec();
+        p.push(vec![0xD8]);
+        (
+            tables::get(&self.m, p).cloned(),
+            tables::read_meta(&self.m, path),
+        )
+    }
+
+    fn occ_def(&self, id: u32) -> Option<OccDef> {
+        OccDef::parse(self.occs.entries.get(&id)?.link.as_deref()?)
+    }
+
+    fn occ(&self, id: u32) -> Named {
+        self.occs.entries.get(&id).map_or_else(Named::default, |e| {
+            (e.name.clone(), uuid_text(e.uid.as_deref()))
+        })
+    }
+
+    fn table(&self, id: u32) -> Named {
+        self.tables
+            .entries
+            .get(&id)
+            .map_or_else(Named::default, |e| {
+                (e.name.clone(), uuid_text(e.uid.as_deref()))
+            })
+    }
+
+    fn field(&self, occ: u32, id: u32) -> Named {
+        self.occ_def(occ)
+            .filter(|d| d.source == 0)
+            .and_then(|d| self.fields.get(&d.table)?.fields.get(&id))
+            .map_or_else(Named::default, |f| {
+                (f.name.clone(), uuid_text(f.uid.as_deref()))
+            })
+    }
+
+    fn tor(&self, x: &mut X, occ: u32) {
+        let (name, uuid) = self.occ(occ);
+        x.empty(
+            "TableOccurrenceReference",
+            at!["id" => occ, "name" => name, "UUID" => uuid],
+        );
+    }
+
+    fn field_ref(&self, x: &mut X, occ: u32, field: u32, rep: Option<u64>) {
+        let (name, uuid) = self.field(occ, field);
+        let mut a: Vec<(&str, String)> =
+            vec![("id", field.to_string()), ("name", name), ("UUID", uuid)];
+        if let Some(r) = rep {
+            a.push(("repetition", r.to_string()));
+        }
+        x.el("FieldReference", &a, |x| self.tor(x, occ));
+    }
+
+    fn calculation(&self, x: &mut X, source: &[u8]) {
+        x.el("Calculation", &[], |x| {
+            x.cdata("Text", &[], &self.calc(source))
+        });
+    }
+
+    fn script(&self, id: u32) -> Named {
+        self.scripts.get(&id).map_or_else(Named::default, |s| {
+            (s.name.clone(), uuid_text(s.uid.as_deref()))
+        })
+    }
+
+    fn layout_named(&self, id: u32) -> Named {
+        self.layouts.get(&id).map_or_else(Named::default, |l| {
+            (l.name.clone(), uuid_text(l.uid.as_deref()))
+        })
+    }
+
+    fn menu_ids(&self) -> Vec<u32> {
+        self.menus.keys().copied().collect()
+    }
+
+    // ---------------------------------------------------------- Structure
+
+    fn structure(&self, x: &mut X) {
+        let mut cats: Vec<fn(&Self, &mut X)> = vec![
+            Self::base_directories,
+            Self::file_access,
+            Self::data_sources,
+            Self::base_tables,
+            Self::occurrences,
+        ];
+        if !self.cfs.is_empty() {
+            cats.push(Self::custom_functions);
+        }
+        cats.extend([
+            Self::value_lists as fn(&Self, &mut X),
+            Self::fields_for_tables,
+            Self::relationships,
+            Self::custom_menus,
+        ]);
+        if self.sets.keys().any(|&id| id != crate::menus::STANDARD_SET) {
+            cats.push(Self::menu_sets);
+        }
+        cats.extend([
+            Self::paste_index as fn(&Self, &mut X),
+            Self::scripts,
+            Self::themes,
+            Self::layouts,
+            Self::privilege_sets,
+            Self::extended_privileges,
+            Self::accounts,
+            Self::steps_for_scripts,
+        ]);
+        x.el("Structure", at!["membercount" => 1], |x| {
+            x.el("AddAction", at!["membercount" => cats.len()], |x| {
+                for c in cats {
+                    c(self, x);
+                }
+            });
+        });
+    }
+
+    fn base_directories(&self, x: &mut X) {
+        // 🔸 Not modelled: no BaseDirectory.
+        x.empty(
+            "BaseDirectoryCatalog",
+            at!["generate" => tf(false), "temporary" => tf(false), "membercount" => 0],
+        );
+    }
+
+    fn file_access(&self, x: &mut X) {
+        // 🔸 Authorizations not modelled; Authentication excluded.
+        x.el(
+            "FileAccessCatalog",
+            at!["sameHost" => tf(false), "required" => tf(false)],
+            |x| x.empty("ObjectList", at!["membercount" => 0]),
+        );
+    }
+
+    fn data_sources(&self, x: &mut X) {
+        let c = &self.sources;
+        let ids = ordered(&c.order, c.entries.keys().copied());
+        x.el(
+            "ExternalDataSourceCatalog",
+            at!["membercount" => ids.len()],
+            |x| {
+                x.order_list(&ids);
+                x.uuid(c.uid.as_deref(), &c.meta);
+                x.tags();
+                for e in ids.iter().filter_map(|id| c.entries.get(id)) {
+                    x.el(
+                        "ExternalDataSource",
+                        at!["name" => e.name, "type" => "FileMaker", "id" => e.id],
+                        |x| {
+                            x.el("File", &[], |x| {
+                                x.cdata("UniversalPathList", &[], &self.paths_of(e.id))
+                            });
+                            x.uuid(e.uid.as_deref(), &e.meta);
+                            x.tags();
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    fn paths_of(&self, source: u32) -> String {
+        self.source_paths
+            .get(&source)
+            .map_or_else(String::new, |s| {
+                s.paths
+                    .iter()
+                    .map(|p| p.display())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+    }
+
+    fn base_tables(&self, x: &mut X) {
+        let c = &self.tables;
+        let ids = ordered(&c.order, c.entries.keys().copied());
+        x.el("BaseTableCatalog", at!["membercount" => ids.len()], |x| {
+            x.order_list(&ids);
+            x.uuid(c.uid.as_deref(), &c.meta);
+            for e in ids.iter().filter_map(|id| c.entries.get(id)) {
+                x.el(
+                    "BaseTable",
+                    at!["id" => e.id, "comment" => "", "name" => e.name],
+                    |x| {
+                        x.uuid(e.uid.as_deref(), &e.meta);
+                        x.tags();
+                    },
+                );
+            }
+        });
+    }
+
+    fn occurrences(&self, x: &mut X) {
+        let c = &self.occs;
+        let ids = ordered(&c.order, c.entries.keys().copied());
+        x.el(
+            "TableOccurrenceCatalog",
+            at!["membercount" => ids.len()],
+            |x| {
+                x.el("CustomOrderList", &[], |x| {
+                    for id in &ids {
+                        x.text("key", &[], &id.to_string());
+                    }
+                });
+                x.uuid(c.uid.as_deref(), &c.meta);
+                x.tags();
+                for e in ids.iter().filter_map(|id| c.entries.get(id)) {
+                    let def = self.occ_def(e.id);
+                    let local = def.is_none_or(|d| d.source == 0);
+                    x.el(
+                        "TableOccurrence",
+                        at![
+                            "View" => "Full",
+                            "height" => 0,
+                            "id" => e.id,
+                            "name" => e.name,
+                            "type" => if local { "Local" } else { "External" },
+                        ],
+                        |x| {
+                            x.uuid(e.uid.as_deref(), &e.meta);
+                            let table = def.map_or(0, |d| d.table);
+                            let (name, uuid) = if local {
+                                self.table(table)
+                            } else {
+                                Named::default()
+                            };
+                            x.el(
+                                "BaseTableSourceReference",
+                                at!["type" => "BaseTableReference"],
+                                |x| {
+                                    x.empty(
+                                        "BaseTableReference",
+                                        at!["id" => table, "name" => name, "UUID" => uuid],
+                                    )
+                                },
+                            );
+                            let [l, t, w, h] = def.map_or([0.0; 4], |d| d.frame);
+                            x.empty(
+                                "CoordRect",
+                                at!["top" => t, "left" => l, "bottom" => t + h, "right" => l + w],
+                            );
+                            let [r, g, b, a] = def.map_or([0; 4], |d| d.color);
+                            x.empty(
+                                "Color",
+                                at!["red" => r, "green" => g, "blue" => b, "alpha" => a],
+                            );
+                            x.tags();
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    fn custom_functions(&self, x: &mut X) {
+        let h = &self.cfh;
+        x.el(
+            "CustomFunctionsCatalog",
+            at!["membercount" => self.cfs.len()],
+            |x| {
+                x.uuid(h.uid.as_deref(), &h.meta);
+                x.tags();
+                for f in self.cfs.values() {
+                    x.el(
+                        "CustomFunction",
+                        at![
+                            "id" => f.id,
+                            "name" => f.def.name,
+                            "parameters" => f.def.params.join(";"),
+                        ],
+                        |x| {
+                            x.uuid(f.uid.as_deref(), &f.meta);
+                            x.tags();
+                            self.calculation(x, &f.def.source);
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    fn value_lists(&self, x: &mut X) {
+        let h = &self.vlh;
+        let ids = ordered(&h.by_id, self.vls.keys().copied());
+        x.el("ValueListCatalog", at!["membercount" => ids.len()], |x| {
+            x.order_list(&ids);
+            x.uuid(h.uid.as_deref(), &h.meta);
+            x.tags();
+            for l in ids.iter().filter_map(|id| self.vls.get(id)) {
+                x.el("ValueList", at!["id" => l.id, "name" => l.name], |x| {
+                    self.value_list_source(x, l);
+                    x.uuid(l.uid.as_deref(), &l.meta);
+                    x.tags();
+                });
+            }
+        });
+    }
+
+    fn value_list_source(&self, x: &mut X, l: &ValueList) {
+        let kind = l.def.as_ref().map_or(valuelists::CUSTOM, |d| d.kind);
+        match (kind, &l.def) {
+            (valuelists::FIELD, Some(d)) => {
+                x.empty("Source", at!["value" => "FromField"]);
+                x.el("Field", &[], |x| {
+                    let second = !d.second.is_none();
+                    x.el(
+                        "PrimaryField",
+                        at![
+                            "show" => tf(d.options & valuelists::SECOND_ONLY == 0),
+                            "sort" => tf(d.options & valuelists::BY_SECOND == 0),
+                        ],
+                        |x| self.field_ref(x, d.first.occurrence, d.first.field, None),
+                    );
+                    if second {
+                        x.el(
+                            "SecondaryField",
+                            at!["show" => tf(true), "sort" => tf(d.by_second())],
+                            |x| self.field_ref(x, d.second.occurrence, d.second.field, None),
+                        );
+                    }
+                    let related = d.options & valuelists::RELATED != 0;
+                    x.el("ShowRelated", at!["value" => tf(related)], |x| {
+                        if related {
+                            self.tor(x, d.related_from);
+                        }
+                    });
+                });
+            }
+            (valuelists::EXTERNAL, Some(d)) => {
+                x.empty("Source", at!["value" => "External"]);
+                x.el("External", &[], |x| {
+                    let s = self.sources.entries.get(&d.data_source);
+                    x.el(
+                        "DataSourceReference",
+                        at![
+                            "id" => d.data_source,
+                            "name" => s.map(|s| s.name.as_str()).unwrap_or_default(),
+                            "UUID" => uuid_text(s.and_then(|s| s.uid.as_deref())),
+                        ],
+                        |x| x.cdata("UniversalPathList", &[], &self.paths_of(d.data_source)),
+                    );
+                    x.empty(
+                        "ValueListReference",
+                        at!["id" => d.external_list, "name" => "", "UUID" => ""],
+                    );
+                });
+            }
+            _ => {
+                x.empty("Source", at!["value" => "Custom"]);
+                x.el("CustomValues", &[], |x| {
+                    x.cdata("Text", &[], &l.values.join("\n"))
+                });
+            }
+        }
+    }
+
+    fn fields_for_tables(&self, x: &mut X) {
+        let tables = ordered(&self.tables.order, self.tables.entries.keys().copied());
+        x.el("FieldsForTables", at!["membercount" => tables.len()], |x| {
+            for t in tables {
+                let Some(fc) = self.fields.get(&t) else {
+                    continue;
+                };
+                let ids = ordered(&fc.order, fc.fields.keys().copied());
+                x.el("FieldCatalog", &[], |x| {
+                    x.order_list(&ids);
+                    x.uuid(fc.uid.as_deref(), &fc.meta);
+                    x.tags();
+                    let (name, uuid) = self.table(t);
+                    x.empty(
+                        "BaseTableReference",
+                        at!["id" => t, "name" => name, "UUID" => uuid],
+                    );
+                    x.el("ObjectList", at!["membercount" => ids.len()], |x| {
+                        for f in ids.iter().filter_map(|id| fc.fields.get(id)) {
+                            self.field_def(x, f);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    /// The occurrence a field's formula is evaluated from (key `04`).
+    fn formula(&self, f: &Field) -> Option<(u32, Vec<u8>)> {
+        let get = |k: u8| {
+            f.formula
+                .iter()
+                .find(|(i, _)| i.full == [vec![k]])
+                .map(|(_, v)| v.clone())
+        };
+        let source = get(0x05)?;
+        let occ = get(0x04)
+            .and_then(|v| tables::parse_id_value(&v))
+            .unwrap_or(0);
+        Some((occ, source))
+    }
+
+    fn field_def(&self, x: &mut X, f: &Field) {
+        let def = f.definition;
+        let kind = def.and_then(|d| d.kind());
+        let o = f.options();
+        let fieldtype = match kind {
+            Some(FieldKind::Calculation) => "Calculated",
+            Some(FieldKind::Summary) => "Summary",
+            _ => "Normal",
+        };
+        let datatype = match def.and_then(|d| d.data_type()) {
+            Some(DataType::Container) => "Binary",
+            Some(t) => t.word(),
+            None => "",
+        };
+        let formula = self.formula(f);
+        let calc_el = |x: &mut X| {
+            if let Some((occ, src)) = &formula {
+                x.el("Calculation", &[], |x| {
+                    self.tor(x, *occ);
+                    x.cdata("Text", &[], &self.calc(src));
+                });
+            }
+        };
+        x.el(
+            "Field",
+            at![
+                "id" => f.id,
+                "name" => f.name,
+                "fieldtype" => fieldtype,
+                "datatype" => datatype,
+                "comment" => f.comment.as_deref().unwrap_or_default(),
+            ],
+            |x| {
+                x.uuid(f.uid.as_deref(), &f.meta);
+                let auto = if o.auto_calc() {
+                    "Calculated"
+                } else if o.serial_on_create() || o.serial_on_commit() {
+                    "SerialNumber"
+                } else if o.auto_data() {
+                    "ConstantData"
+                } else if o.last_visited() {
+                    "LastVisited"
+                } else if o.auto_value_on() {
+                    match o.auto_value() {
+                        Some(v) => auto_value_name(v),
+                        None => "",
+                    }
+                } else {
+                    "None"
+                };
+                let standard = kind == Some(FieldKind::Standard);
+                x.el(
+                    "AutoEnter",
+                    at![
+                        "type" => auto,
+                        "prohibitModification" => tf(o.prohibit_modification()),
+                        "overwriteExisting" => tf(o.calc_replaces()),
+                        "alwaysEvaluate" => tf(false),
+                    ],
+                    |x| {
+                        if standard && o.auto_calc() {
+                            x.el("Calculated", at!["enable" => tf(true)], calc_el);
+                        }
+                    },
+                );
+                if standard {
+                    x.empty(
+                        "Validation",
+                        at![
+                            "alwaysValidate" => tf(o.validate_always()),
+                            "type" => if o.validate_always() { "Always" } else { "OnlyDuringDataEntry" },
+                            "allowOverride" => tf(!o.no_override()),
+                            "notEmpty" => tf(o.not_empty()),
+                            "unique" => tf(o.unique()),
+                            "existing" => tf(o.existing()),
+                        ],
+                    );
+                }
+                let index = if o.word_index() {
+                    "All"
+                } else if o.value_index() {
+                    "Minimal"
+                } else {
+                    "None"
+                };
+                let lang = o.index_lang();
+                let lang_name = match lang {
+                    IndexLang::Known(_) if lang.code() == 2 => "Unicode".to_string(),
+                    IndexLang::Known(l) => l.name().to_string(),
+                    IndexLang::Other(_) => String::new(),
+                };
+                x.el(
+                    "Storage",
+                    at![
+                        "autoIndex" => tf(!o.auto_index_off()),
+                        "index" => index,
+                        "global" => tf(o.global()),
+                        "maxRepetitions" => def.map_or(1, |d| d.repetitions()),
+                        "storeCalculationResults" => tf(!o.unstored()),
+                    ],
+                    |x| {
+                        x.empty(
+                            "LanguageReference",
+                            at!["name" => lang_name, "id" => lang.code()],
+                        )
+                    },
+                );
+                x.text("TagList", at!["primary" => tf(false)], "");
+                x.empty("Annotation", &[]);
+                x.empty("DisplayNames", at!["enable" => tf(false)]);
+                if kind == Some(FieldKind::Calculation) {
+                    calc_el(x);
+                }
+            },
+        );
+    }
+
+    fn relationships(&self, x: &mut X) {
+        let c = &self.rels;
+        x.el(
+            "RelationshipCatalog",
+            at!["membercount" => c.rels.len()],
+            |x| {
+                x.uuid(c.uid.as_deref(), &c.meta);
+                for r in c.rels.values() {
+                    let d = &r.def;
+                    let flag = |m: u32| tf(d.flags & m != 0);
+                    x.el("Relationship", at!["id" => r.id], |x| {
+                        x.uuid(r.uid.as_deref(), &r.meta);
+                        for (tag, occ, create, delete, side) in [
+                            ("LeftTable", d.occ1, CREATE_1, DELETE_1, "Left"),
+                            ("RightTable", d.occ2, CREATE_2, DELETE_2, "Right"),
+                        ] {
+                            x.el(
+                                tag,
+                                at![
+                                    "cascadeCreate" => flag(create),
+                                    "cascadeDelete" => flag(delete),
+                                    "type" => side,
+                                ],
+                                |x| self.tor(x, occ),
+                            );
+                        }
+                        x.el(
+                            "JoinPredicateList",
+                            at!["membercount" => d.criteria.len()],
+                            |x| {
+                                for c in &d.criteria {
+                                    x.el("JoinPredicate", at!["type" => op_name(c.op)], |x| {
+                                        x.el("LeftField", &[], |x| {
+                                            self.field_ref(x, d.occ1, c.field1, None)
+                                        });
+                                        x.el("RightField", &[], |x| {
+                                            self.field_ref(x, d.occ2, c.field2, None)
+                                        });
+                                    });
+                                }
+                            },
+                        );
+                        x.tags();
+                    });
+                }
+            },
+        );
+    }
+
+    fn custom_menus(&self, x: &mut X) {
+        let ids = self.menu_ids();
+        let (uid, meta) = self.node(&[vec![crate::menus::MENUS], vec![1]]);
+        x.el("CustomMenuCatalog", at!["membercount" => ids.len()], |x| {
+            paste_list(x, &ids);
+            x.order_list(&ids);
+            x.uuid(uid.as_deref(), &meta);
+            x.tags();
+            for m in self.menus.values() {
+                x.el("CustomMenu", at!["id" => m.id, "name" => m.name], |x| {
+                    x.uuid(m.uid.as_deref(), &m.meta);
+                    x.tags();
+                    x.empty("MenuItemList", at!["membercount" => m.items.len()]);
+                    x.el("Conditions", &[], |x| {
+                        x.el("Install", &[], |x| self.calculation(x, &[]))
+                    });
+                    if m.comment.is_empty() {
+                        x.empty("Comment", &[]);
+                    } else {
+                        x.cdata("Comment", &[], &m.comment);
+                    }
+                    x.empty("Base", at!["name" => "", "value" => ""]);
+                    // 🔸 SCH-08: the mode bits of key `02` are unknown; the
+                    // dialog's default (all modes) when it is absent.
+                    let modes = if m.options.is_none() { tf(true) } else { "" };
+                    x.empty(
+                        "Options",
+                        at!["browseMode" => modes, "findMode" => modes, "previewMode" => modes],
+                    );
+                });
+            }
+        });
+    }
+
+    fn menu_sets(&self, x: &mut X) {
+        let (uid, meta) = self.node(&[vec![crate::menus::MENU_SETS], vec![1]]);
+        let sets: Vec<&MenuSet> = self
+            .sets
+            .values()
+            .filter(|s| s.id != crate::menus::STANDARD_SET)
+            .collect();
+        x.el(
+            "CustomMenuSetCatalog",
+            at!["membercount" => sets.len()],
+            |x| {
+                x.uuid(uid.as_deref(), &meta);
+                x.tags();
+                for s in sets {
+                    x.el("CustomMenuSet", at!["id" => s.id, "name" => s.name], |x| {
+                        x.uuid(s.uid.as_deref(), &s.meta);
+                        x.tags();
+                        x.el("CustomMenuList", at!["membercount" => s.menus.len()], |x| {
+                            for id in &s.menus {
+                                let m = self.menus.get(id);
+                                x.empty(
+                                    "CustomMenuReference",
+                                    at![
+                                        "id" => id,
+                                        "name" => m.map(|m| m.name.as_str()).unwrap_or_default(),
+                                        "UUID" => uuid_text(m.and_then(|m| m.uid.as_deref())),
+                                    ],
+                                );
+                            }
+                        });
+                    });
+                }
+            },
+        );
+    }
+
+    fn paste_index(&self, x: &mut X) {
+        x.empty("PasteIndexList", at!["membercount" => 0]);
+    }
+
+    fn script_ids(&self) -> Vec<u32> {
+        ordered(&self.sh.order, self.scripts.keys().copied())
+            .into_iter()
+            .filter(|id| {
+                self.scripts
+                    .get(id)
+                    .is_some_and(|s| s.kind() == scripts::Kind::Script)
+            })
+            .collect()
+    }
+
+    fn scripts(&self, x: &mut X) {
+        let ids = self.script_ids();
+        x.el("ScriptCatalog", at!["membercount" => ids.len()], |x| {
+            x.uuid(self.sh.uid.as_deref(), &self.sh.meta);
+            x.tags();
+            for s in ids.iter().filter_map(|id| self.scripts.get(id)) {
+                x.el("Script", at!["id" => s.id, "name" => s.name], |x| {
+                    x.uuid(s.uid.as_deref(), &s.meta);
+                    x.text(
+                        "Options",
+                        at![
+                            "hidden" => tf(!s.in_menu()),
+                            "access" => "",
+                            "SiriShortcutVisible" => tf(false),
+                            "runwithfullaccess" => tf(s.full_access()),
+                            "compatibility" => "",
+                        ],
+                        "0",
+                    );
+                    x.tags();
+                });
+            }
+        });
+    }
+
+    fn themes(&self, x: &mut X) {
+        x.empty("ThemeCatalog", at!["membercount" => 0]);
+    }
+
+    fn layout_ids(&self) -> Vec<u32> {
+        ordered(&self.lh.order, self.layouts.keys().copied())
+            .into_iter()
+            .filter(|id| {
+                self.layouts
+                    .get(id)
+                    .is_some_and(|l| l.kind() == layouts::Kind::Layout)
+            })
+            .collect()
+    }
+
+    fn layouts(&self, x: &mut X) {
+        let ids = self.layout_ids();
+        x.el("LayoutCatalog", at!["membercount" => ids.len()], |x| {
+            x.uuid(self.lh.uid.as_deref(), &self.lh.meta);
+            x.tags();
+            for l in ids.iter().filter_map(|id| self.layouts.get(id)) {
+                self.layout(x, l);
+            }
+        });
+    }
+
+    fn layout(&self, x: &mut X, l: &LayoutEntry) {
+        let objs = self.objects.get(&l.id);
+        x.el(
+            "Layout",
+            at![
+                "id" => l.id,
+                "name" => l.name,
+                "width" => l.width().unwrap_or(layouts::DEFAULT_WIDTH),
+            ],
+            |x| {
+                self.tor(x, l.occurrence().unwrap_or(0));
+                let theme = l.theme.unwrap_or(0);
+                let (uid, _) = self.node(&[
+                    vec![layouts::THEMES],
+                    vec![0x05],
+                    key_number(theme).unwrap_or_default(),
+                ]);
+                // LAY-04: name and Base are internal theme identifiers.
+                x.empty(
+                    "LayoutThemeReference",
+                    at!["id" => theme, "name" => "", "UUID" => uuid_text(uid.as_deref()), "Base" => ""],
+                );
+                let parts = l.parts.as_deref().unwrap_or_default();
+                x.el("PartsList", at!["membercount" => parts.len()], |x| {
+                    for p in parts {
+                        let kind = p.kind().unwrap_or(0);
+                        let name = part_name(kind);
+                        x.el("Part", at!["type" => name, "kind" => kind], |x| {
+                            x.empty(
+                                "Definition",
+                                at![
+                                    "type" => name,
+                                    "kind" => kind,
+                                    "size" => p.height().unwrap_or(0.0),
+                                    "absolute" => p.top().unwrap_or(0.0),
+                                    "Options" => p.options(),
+                                ],
+                            );
+                            if let Some(objs) = objs.filter(|_| !p.objects.is_empty()) {
+                                self.object_list(x, l.id, objs, &p.objects);
+                            }
+                        });
+                    }
+                });
+                x.uuid(l.uid.as_deref(), &l.meta);
+                x.tags();
+                x.text("Options", at!["hidden" => tf(!l.in_menu())], &l.f0.to_string());
+                x.el("MenuSet", &[], |x| {
+                    let id = l.menu_set();
+                    let s = self.sets.get(&id);
+                    x.empty(
+                        "CustomMenuSetReference",
+                        at![
+                            "id" => id,
+                            "name" => s.map(|s| s.name.as_str()).unwrap_or_default(),
+                            "UUID" => uuid_text(s.and_then(|s| s.uid.as_deref())),
+                        ],
+                    );
+                });
+            },
+        );
+    }
+
+    fn object_list(&self, x: &mut X, layout: u32, objs: &LayoutObjects, ids: &[u32]) {
+        x.el("ObjectList", at!["membercount" => ids.len()], |x| {
+            for o in ids.iter().filter_map(|id| objs.get(*id)) {
+                self.object(x, layout, objs, o);
+            }
+        });
+    }
+
+    /// The rows of portal `p` (see the module notes).
+    fn portal_rows(objs: &LayoutObjects, p: &Object) -> Vec<u32> {
+        let Some(first) = p.portal.as_ref().and_then(|q| q.first_object) else {
+            return vec![];
+        };
+        let next = objs
+            .objects
+            .iter()
+            .filter_map(|o| o.portal.as_ref()?.first_object)
+            .filter(|&f| f > first)
+            .min()
+            .unwrap_or(u32::MAX);
+        objs.objects
+            .iter()
+            .filter(|o| o.in_portal() && o.id >= first && o.id < next)
+            .map(|o| o.id)
+            .collect()
+    }
+
+    fn object(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        let path = [
+            vec![layouts::LAYOUTS],
+            vec![0x05],
+            key_number(layout).unwrap_or_default(),
+            vec![0x05],
+            key_number(o.id).unwrap_or_default(),
+        ];
+        let (uid, _) = self.node(&path);
+        x.hashed("LayoutObject", |x| {
+            x.el(
+                "LayoutObject",
+                at![
+                    "id" => o.id,
+                    "type" => object_type(o),
+                    "name" => o.name.as_deref().unwrap_or_default(),
+                    "kind" => o.kind,
+                ],
+                |x| {
+                    x.text("UUID", &[], &uuid_text(uid.as_deref()));
+                    let b = o
+                        .bounds
+                        .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
+                    x.empty(
+                        "Bounds",
+                        at!["top" => b[0], "left" => b[1], "bottom" => b[2], "right" => b[3]],
+                    );
+                    x.text("Options", &[], &o.flags.to_string());
+                    self.object_kind(x, layout, objs, o);
+                },
+            );
+        });
+    }
+
+    fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        if o.kind == layouts::OBJ_TEXT {
+            x.el("Text", &[], |x| {
+                x.text("Options", &[], "0");
+                x.el("StyledText", &[], |x| {
+                    x.cdata("Data", &[], o.text.as_deref().unwrap_or_default())
+                });
+            });
+        }
+        if let Some(f) = &o.field {
+            x.el("Field", &[], |x| {
+                self.field_ref(x, f.field.occurrence, f.field.field, Some(f.repetition));
+                x.text("Options", &[], &f.flags.unwrap_or(0).to_string());
+                x.empty(
+                    "Display",
+                    at![
+                        "Style" => f.display.unwrap_or(0),
+                        "show" => f.repetitions.unwrap_or(1),
+                    ],
+                );
+                x.empty("Usage", at!["inputMode" => "", "type" => ""]);
+                if let Some(v) = f.value_list {
+                    let l = self.vls.get(&v);
+                    x.empty(
+                        "ValueListReference",
+                        at![
+                            "id" => v,
+                            "name" => l.map(|l| l.name.as_str()).unwrap_or_default(),
+                            "UUID" => uuid_text(l.and_then(|l| l.uid.as_deref())),
+                        ],
+                    );
+                }
+            });
+        }
+        if o.kind == layouts::OBJ_BUTTON && (o.step.is_some() || o.step_calc.is_some()) {
+            x.el("Button", &[], |x| {
+                x.el("action", &[], |x| {
+                    if let Some(s) = o
+                        .step
+                        .as_ref()
+                        .filter(|s| s.code == scripts::PERFORM_SCRIPT)
+                        && let Some(ObjRef::Object(id)) = s.reference
+                    {
+                        let (name, uuid) = self.script(id);
+                        x.empty(
+                            "ScriptReference",
+                            at!["id" => id, "name" => name, "UUID" => uuid],
+                        );
+                    }
+                    if let Some(c) = &o.step_calc {
+                        self.calculation(x, &c.source);
+                    }
+                });
+            });
+        }
+        if let Some(p) = &o.portal {
+            x.el("Portal", &[], |x| {
+                self.tor(x, p.occurrence);
+                x.text(
+                    "Options",
+                    at![
+                        "index" => p.first_row.unwrap_or(1),
+                        "show" => p.rows.unwrap_or(0.0),
+                    ],
+                    &p.flags.to_string(),
+                );
+                if let Some(sort) = &o.sort {
+                    x.el(
+                        "SortSpecification",
+                        at!["blanksLast" => tf(false), "maintain" => tf(true), "value" => tf(true)],
+                        |x| {
+                            x.el("SortList", at!["membercount" => sort.len()], |x| {
+                                for s in sort {
+                                    x.el("Sort", at!["type" => sort_name(s.direction)], |x| {
+                                        x.el("PrimaryField", &[], |x| {
+                                            self.field_ref(x, s.occ, s.field, None)
+                                        });
+                                    });
+                                }
+                            });
+                        },
+                    );
+                }
+                if let Some(c) = &o.filter {
+                    self.calculation(x, &c.source);
+                }
+                let rows = Self::portal_rows(objs, o);
+                self.object_list(x, layout, objs, &rows);
+            });
+        }
+        if !o.children.is_empty() {
+            self.object_list(x, layout, objs, &o.children);
+        }
+    }
+
+    fn privilege_sets(&self, x: &mut X) {
+        x.empty("PrivilegeSetsCatalog", at!["membercount" => 0]);
+    }
+
+    fn extended_privileges(&self, x: &mut X) {
+        x.empty("ExtendedPrivilegesCatalog", at!["membercount" => 0]);
+    }
+
+    fn accounts(&self, x: &mut X) {
+        x.empty("AccountsCatalog", at!["membercount" => 0]);
+    }
+
+    fn steps_for_scripts(&self, x: &mut X) {
+        let ids = self.script_ids();
+        x.el("StepsForScripts", at!["membercount" => ids.len()], |x| {
+            for s in ids.iter().filter_map(|id| self.scripts.get(id)) {
+                x.el("Script", &[], |x| {
+                    x.empty(
+                        "ScriptReference",
+                        at!["id" => s.id, "name" => s.name, "UUID" => uuid_text(s.uid.as_deref())],
+                    );
+                    x.el("ObjectList", at!["membercount" => s.steps.len()], |x| {
+                        for (i, st) in s.steps.iter().enumerate() {
+                            self.step(x, i, st);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn step(&self, x: &mut X, index: usize, s: &Step) {
+        let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
+        x.hashed("Step", |x| {
+            x.el(
+                "Step",
+                at![
+                    "index" => index,
+                    "id" => s.code,
+                    "name" => name,
+                    "enable" => tf(s.enabled),
+                ],
+                |x| {
+                    x.text("UUID", &[], &uuid_text(s.uid.as_deref()));
+                    x.empty("OwnerID", &[]);
+                    x.text("Options", &[], &s.flags.to_string());
+                    let params = self.params(s);
+                    if !params.is_empty() {
+                        x.el("ParameterValues", at!["membercount" => params.len()], |x| {
+                            for p in params {
+                                self.param(x, s, p);
+                            }
+                        });
+                    }
+                },
+            );
+        });
+    }
+
+    fn params<'s>(&self, s: &'s Step) -> Vec<Param<'s>> {
+        let mut out = vec![];
+        match s.reference {
+            Some(ObjRef::Field(f)) => out.push(Param::Field(f)),
+            Some(ObjRef::Object(id))
+                if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
+            {
+                out.push(Param::Script(id))
+            }
+            Some(ObjRef::Object(id)) => out.push(Param::Layout(id)),
+            _ => {}
+        }
+        if s.code == scripts::SET_VARIABLE {
+            out.push(Param::Variable);
+            return out;
+        }
+        for (n, p) in &s.parts {
+            if let Some(name) = &p.name {
+                out.push(Param::Name(name));
+            }
+            if let Some(c) = &p.calc {
+                out.push(Param::Calc(*n, c));
+            }
+        }
+        out
+    }
+
+    fn calc_param(&self, x: &mut X, tag: &str, position: u16, c: Option<&Calc>) {
+        x.el(tag, at!["datatype" => "", "position" => position], |x| {
+            self.calculation(x, c.map(|c| c.source.as_slice()).unwrap_or_default())
+        });
+    }
+
+    fn param(&self, x: &mut X, s: &Step, p: Param<'_>) {
+        match p {
+            Param::Field(f) => x.el("Parameter", at!["type" => "FieldReference"], |x| {
+                self.field_ref(x, f.occurrence, f.field, None)
+            }),
+            Param::Script(id) => x.el("Parameter", at!["type" => "ScriptReference"], |x| {
+                let (name, uuid) = self.script(id);
+                x.empty(
+                    "ScriptReference",
+                    at!["id" => id, "name" => name, "UUID" => uuid],
+                );
+            }),
+            Param::Layout(id) => x.el(
+                "Parameter",
+                at!["type" => "LayoutReferenceContainer"],
+                |x| {
+                    x.el(
+                        "LayoutReferenceContainer",
+                        at!["External" => tf(false), "value" => s.param],
+                        |x| {
+                            let (name, uuid) = self.layout_named(id);
+                            x.empty(
+                                "LayoutReference",
+                                at!["id" => id, "name" => name, "UUID" => uuid],
+                            );
+                        },
+                    );
+                },
+            ),
+            Param::Variable => x.el("Parameter", at!["type" => "Variable"], |x| {
+                let part = |n: u16| s.parts.get(&n);
+                let name = part(0).and_then(|p| p.name.as_deref()).unwrap_or_default();
+                x.empty("Name", at!["value" => name]);
+                x.el("repetition", &[], |x| {
+                    self.calc_param(x, "Calculation", 2, part(2).and_then(|p| p.calc.as_ref()))
+                });
+                x.el("value", &[], |x| {
+                    self.calc_param(x, "Calculation", 1, part(1).and_then(|p| p.calc.as_ref()))
+                });
+            }),
+            Param::Name(n) => x.el("Parameter", at!["type" => "Name"], |x| {
+                x.empty("Name", at!["value" => n])
+            }),
+            Param::Calc(n, c) => x.el("Parameter", at!["type" => "Calculation"], |x| {
+                self.calc_param(x, "Calculation", n, Some(c))
+            }),
+        }
+    }
+
+    // ---------------------------------------------------------- Metadata
+
+    fn metadata(&self, x: &mut X) {
+        x.el("Metadata", at!["membercount" => 1], |x| {
+            x.el("AddAction", at!["membercount" => 9], |x| {
+                x.empty("PageSetup", &[]);
+                x.empty("HideWebDirectSharing", at!["enable" => tf(false)]);
+                x.empty("HideClientSharing", at!["enable" => tf(false)]);
+                // Excluded (security): empty.
+                x.empty("Encryption", at!["type" => ""]);
+                x.empty("Minimum", at!["value" => "", "version" => ""]);
+                x.empty("Login", at!["type" => ""]);
+                x.empty("SavePassword", at!["keychain" => "", "requireMobile" => ""]);
+                x.empty("ShowSignInFields", at!["enable" => tf(false)]);
+                x.empty("UseDefaultFields", at!["enable" => tf(false)]);
+            });
+        });
+    }
+}
+
+enum Param<'s> {
+    Field(scripts::FieldRef),
+    Script(u32),
+    Layout(u32),
+    Variable,
+    Name(&'s str),
+    Calc(u16, &'s Calc),
+}
+
+fn auto_value_name(v: crate::options::AutoValue) -> &'static str {
+    use crate::options::AutoValue::*;
+    match v {
+        CreationDate => "CreationDate",
+        CreationTime => "CreationTime",
+        CreationTimestamp => "CreationTimestamp",
+        CreationName => "CreationName",
+        CreationAccount => "CreationAccountName",
+        ModificationDate => "ModificationDate",
+        ModificationTime => "ModificationTime",
+        ModificationTimestamp => "ModificationTimestamp",
+        ModificationName => "ModificationName",
+        ModificationAccount => "ModificationAccountName",
+    }
+}
+
+fn op_name(op: Op) -> String {
+    match op {
+        Op::Eq => "Equal",
+        Op::Ne => "NotEqual",
+        Op::Lt => "Less",
+        Op::Le => "LessOrEqual",
+        Op::Gt => "Greater",
+        Op::Ge => "GreaterOrEqual",
+        Op::All => "CartesianProduct",
+        Op::Other(c) => return c.to_string(),
+    }
+    .into()
+}
+
+fn sort_name(direction: u8) -> &'static str {
+    match direction {
+        1 => "Descending",
+        2 => "Custom",
+        _ => "Ascending",
+    }
+}
+
+/// `PasteIndexList` (§2.3): the ids as `Object`, in text order.
+fn paste_list(x: &mut X, ids: &[u32]) {
+    let mut s: Vec<String> = ids.iter().map(u32::to_string).collect();
+    s.sort();
+    x.el("PasteIndexList", at!["membercount" => s.len()], |x| {
+        for id in s {
+            x.empty("Object", at!["id" => id]);
+        }
+    });
+}
+
+/// IO-07: the XML structure of `file`.
+pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> {
+    let m = tables::items(file)?;
+    let tables_cat = tables::read_cat(&m, &tables::base(&tables::TABLES));
+    let fields = tables_cat
+        .entries
+        .keys()
+        .map(|&t| {
+            let key = key_number(t).unwrap_or_default();
+            (t, crate::fields::read_fc(&m, &key))
+        })
+        .collect();
+    let layouts = layouts::read_layouts(file)?;
+    let objects = layouts
+        .keys()
+        .map(|&id| Ok((id, layouts::read_objects(file, id)?)))
+        .collect::<Result<_, ScriptError>>()?;
+    let ctx = Ctx {
+        o,
+        occs: tables::read_cat(&m, &tables::base(&tables::OCCURRENCES)),
+        tables: tables_cat,
+        fields,
+        sources: crate::occurrences::read_source_catalog(file)?,
+        source_paths: crate::occurrences::read_sources(file)?,
+        rels: crate::relations::read_relationships(file)?,
+        vlh: valuelists::read_value_list_header(file)?,
+        vls: valuelists::read_value_lists(file)?,
+        cfh: crate::customfunctions::read_custom_function_header(file)?,
+        cfs: crate::customfunctions::read_custom_functions(file)?,
+        sh: scripts::read_script_header(file)?,
+        scripts: scripts::read_scripts(file)?,
+        lh: layouts::read_layout_header(file)?,
+        layouts,
+        objects,
+        menus: crate::menus::read_menus(file)?,
+        sets: crate::menus::read_menu_sets(file)?,
+        m,
+    };
+    let mut x = X {
+        s: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
+        depth: 0,
+    };
+    x.el(
+        "FMSaveAsXML",
+        at![
+            "version" => VERSION,
+            "Source" => SOURCE,
+            "File" => o.file_name,
+            "UUID" => o.file_uuid,
+            "locale" => "English",
+            "Has_DDR_INFO" => tf(o.include_details),
+            "binary_under_lo" => tf(o.binary_under_lo),
+            "split_catalogs" => tf(o.split_catalogs),
+        ],
+        |x| {
+            ctx.structure(x);
+            ctx.metadata(x);
+        },
+    );
+    Ok(x.s)
+}
+
+/// The step *Save a Copy as XML* (code 3) to `dest` (🔸 its window and
+/// destination storage are unknown: only a path, read as Save a Copy
+/// As's); `code` is the error when there is no destination.
+pub fn run_step(
+    file: &[u8],
+    path: &Path,
+    dest: Option<&PathBuf>,
+    code: u16,
+    fs: &mut dyn FileSystem,
+) -> u16 {
+    let Some(dest) = dest else {
+        return code;
+    };
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let options = Options {
+        file_name: name,
+        ..Options::default()
+    };
+    match save_as_xml(file, &options) {
+        Ok(xml) if fs.write(dest, xml.as_bytes()) => 0,
+        Ok(_) => FILE_MISSING,
+        Err(_) => COMMAND_INVALID,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_form() {
+        let mut x = X {
+            s: String::new(),
+            depth: 0,
+        };
+        x.el("A", at!["b" => "x\"<"], |x| {
+            x.empty("TagList", &[]);
+            x.cdata("Text", &[], "a]]>b");
+        });
+        assert_eq!(
+            x.s,
+            "<A b=\"x&quot;&lt;\">\n\t<TagList></TagList>\n\t<Text><![CDATA[a]]]]><![CDATA[>b]]></Text>\n</A>\n"
+        );
+    }
+
+    #[test]
+    fn uuid_and_hash() {
+        let d8 = [
+            0xCB, 0x1E, 0x1D, 0xA2, 0x3C, 0x9B, 0xD9, 0x4F, 0xAF, 0xA3, 0xE4, 0xB9, 0x14, 0x0A,
+            0x87, 0x52,
+        ];
+        assert_eq!(uuid_text(Some(&d8)), "CB1E1DA2-3C9B-D94F-AFA3-E4B9140A8752");
+        assert_eq!(uuid_text(Some(&d8[1..])), "");
+        assert_eq!(element_hash(""), "D41D8CD98F00B204E9800998ECF8427E");
+    }
+}

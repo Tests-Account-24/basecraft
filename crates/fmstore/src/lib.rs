@@ -56,6 +56,7 @@
 //!   and SCR-04's layout and object triggers.
 //! - [`windows`]: CAL-32, a window's style, UUID, bars and content area.
 //! - [`copies`]: STO-07, Save a Copy As (copy, compacted, clone).
+//! - [`xmlcopy`]: IO-07, Save a Copy as XML (structure).
 
 pub mod charts;
 pub mod containers;
@@ -93,3 +94,4 @@ pub mod update;
 pub mod valuelists;
 pub mod windows;
 pub mod xlsx;
+pub mod xmlcopy;
