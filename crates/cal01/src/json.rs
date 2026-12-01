@@ -621,44 +621,59 @@ impl Styled {
                 self.level -= 1;
                 self.with_indent("}");
             }
-            // v1.2: scalars, `{}` and `[]` only: one line, `[ 1, {} ]`.
-            Json::Arr(a) if !a.is_empty() && a.iter().all(one_line) => {
-                self.out.push_str("[ ");
-                for (i, v) in a.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push_str(", ");
-                    }
-                    self.value(v);
+            // v1.3: scalars, `{}` and `[]` only, and short: `[ 1, {} ]`.
+            Json::Arr(a) if !a.is_empty() && a.iter().all(flat) => {
+                let items: Vec<String> = a.iter().map(styled_scalar).collect();
+                let len: usize = items.iter().map(|s| s.chars().count()).sum();
+                if 4 + 2 * (items.len() - 1) + len < 74 {
+                    self.out.push_str("[ ");
+                    self.out.push_str(&items.join(", "));
+                    self.out.push_str(" ]");
+                } else {
+                    self.broken(a);
                 }
-                self.out.push_str(" ]");
             }
-            Json::Arr(a) if !a.is_empty() => {
-                self.with_indent("[");
-                self.level += 1;
-                for (i, v) in a.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push(',');
-                    }
-                    if !self.indented {
-                        self.newline();
-                    }
-                    self.indented = true;
-                    self.value(v);
-                    self.indented = false;
-                }
-                self.level -= 1;
-                self.with_indent("]");
-            }
+            Json::Arr(a) if !a.is_empty() => self.broken(a),
             // v1.2: `[1e2]` → `[ 100.0 ]`, with a point.
             Json::Real(x) => self.out.push_str(&real15(*x)),
             j => write(j, &mut self.out),
         }
     }
+    /// An array with one element per line, one tab deeper.
+    fn broken(&mut self, a: &[Json]) {
+        self.with_indent("[");
+        self.level += 1;
+        for (i, v) in a.iter().enumerate() {
+            if i > 0 {
+                self.out.push(',');
+            }
+            if !self.indented {
+                self.newline();
+            }
+            self.indented = true;
+            self.value(v);
+            self.indented = false;
+        }
+        self.level -= 1;
+        self.with_indent("]");
+    }
 }
 
-/// An array element that keeps its array on one line (v1.2 §2.5).
-/// 🔸 No length limit: none was measured.
-fn one_line(j: &Json) -> bool {
+/// A `flat` element as JSONFormatElements writes it.
+fn styled_scalar(j: &Json) -> String {
+    match j {
+        Json::Real(x) => real15(*x),
+        j => {
+            let mut s = String::new();
+            write(j, &mut s);
+            s
+        }
+    }
+}
+
+/// An array element that may keep its array on one line (v1.3 §2.5,
+/// condition 1): a scalar, `{}` or `[]`.
+fn flat(j: &Json) -> bool {
     match j {
         Json::Arr(a) => a.is_empty(),
         Json::Obj(m) => m.is_empty(),

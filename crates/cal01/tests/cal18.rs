@@ -436,3 +436,96 @@ fn v1_2() {
     );
     s.finish();
 }
+
+/// `JSONFormatElements ( "<json>" )` with the quotes escaped.
+fn fmt(json: &str) -> String {
+    format!("JSONFormatElements ( \"{}\" )", json.replace('"', "\\\""))
+}
+
+fn arr(items: &[String]) -> String {
+    format!("[{}]", items.join(","))
+}
+
+/// The one-line form `[ a, b ]`.
+fn line(items: &[String]) -> String {
+    format!("[ {} ]", items.join(", "))
+}
+
+/// The broken form, one element per line, the brackets at `tabs` tabs.
+fn broken(items: &[String], tabs: usize) -> String {
+    let t = "⇥".repeat(tabs);
+    let rows: Vec<String> = items.iter().map(|i| format!("¶{t}⇥{i}")).collect();
+    format!("[{}¶{t}]", rows.join(","))
+}
+
+fn ints(n: usize) -> Vec<String> {
+    (1..=n).map(|i| i.to_string()).collect()
+}
+
+fn zeros(n: usize) -> Vec<String> {
+    vec!["0".to_string(); n]
+}
+
+/// `{"a":"x","b":{"c":<items>}}` and its expected form around `c`.
+fn deep(items: &[String]) -> String {
+    fmt(&format!(r#"{{"a":"x","b":{{"c":{}}}}}"#, arr(items)))
+}
+fn deep_want(c: &str) -> String {
+    format!("{{¶⇥\"a\" : \"x\",¶⇥\"b\" : ¶⇥{{¶⇥⇥\"c\" : {c}¶⇥}}¶}}")
+}
+
+#[test]
+fn one_line_rule() {
+    let mut s = Tally::new("§3.3 v1.3 one-line arrays (J50–J56)");
+    let a36 = format!("\"{}\"", "a".repeat(36));
+    let b27 = format!("\"{}\"", "b".repeat(27));
+    let b28 = format!("\"{}\"", "b".repeat(28));
+    let s27 = vec![a36.clone(), b27.clone()];
+    let s28 = vec![a36.clone(), b28.clone()];
+
+    s.check("J50", &[&fmt(&arr(&ints(20)))], "", &line(&ints(20)));
+    for n in 21..=26 {
+        let id = format!("J51 n={n}");
+        s.check(&id, &[&fmt(&arr(&ints(n)))], "", &broken(&ints(n), 0));
+    }
+    s.check("J52 23", &[&fmt(&arr(&zeros(23)))], "", &line(&zeros(23)));
+    s.check(
+        "J52 24",
+        &[&fmt(&arr(&zeros(24)))],
+        "",
+        &broken(&zeros(24), 0),
+    );
+    // Strings, at the top level (§2.5) and under a key (J53).
+    s.check("§2.5 36+27", &[&fmt(&arr(&s27))], "", &line(&s27));
+    s.check("§2.5 36+28", &[&fmt(&arr(&s28))], "", &broken(&s28, 0));
+    s.check(
+        "J53 27",
+        &[&fmt(&format!(r#"{{"l":{}}}"#, arr(&s27)))],
+        "",
+        &format!("{{¶⇥\"l\" : [ {a36}, {b27} ]¶}}"),
+    );
+    s.check(
+        "J53 28",
+        &[&fmt(&format!(r#"{{"l":{}}}"#, arr(&s28)))],
+        "",
+        &format!("{{¶⇥\"l\" : ¶⇥[¶⇥⇥{a36},¶⇥⇥{b28}¶⇥]¶}}"),
+    );
+    // Depth 2: the same thresholds.
+    s.check("J54", &[&deep(&ints(20))], "", &deep_want(&line(&ints(20))));
+    for n in 21..=26 {
+        let id = format!("J55 n={n}");
+        let want = deep_want(&format!("¶⇥⇥{}", broken(&ints(n), 2)));
+        s.check(&id, &[&deep(&ints(n))], "", &want);
+    }
+    let want = deep_want(&line(&zeros(23)));
+    s.check("depth 2, 23 zeros", &[&deep(&zeros(23))], "", &want);
+    let want = deep_want(&format!("¶⇥⇥{}", broken(&zeros(24), 2)));
+    s.check("depth 2, 24 zeros", &[&deep(&zeros(24))], "", &want);
+    let want = deep_want(&line(&s27));
+    s.check("depth 2, 36+27", &[&deep(&s27)], "", &want);
+    let want = deep_want(&format!("¶⇥⇥[¶⇥⇥⇥{a36},¶⇥⇥⇥{b28}¶⇥⇥]"));
+    s.check("depth 2, 36+28", &[&deep(&s28)], "", &want);
+    let empties = vec!["{}".to_string(); 24];
+    s.check("J56", &[&fmt(&arr(&empties))], "", &broken(&empties, 0));
+    s.finish();
+}
