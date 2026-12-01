@@ -1,5 +1,5 @@
-//! IO-02 v1.0: Excel export (`.xlsx`), with its own ZIP writer and
-//! DEFLATE compressor (fixed Huffman codes over LZ77, RFC 1951 §3.2.6).
+//! IO-02 v1.1: Excel export (`.xlsx`) and import, with its own ZIP writer
+//! and reader, DEFLATE compressor (fixed Huffman codes over LZ77, RFC 1951 §3.2.6).
 //!
 //! The archive holds the nine parts of §2.2 in that order, every one
 //! deflated (method 8, flags `6`, version 20), dated with the export time.
@@ -16,7 +16,26 @@
 //! locale: `abc` → 0, `6.5` → 65 in fr); a date its Excel serial (1900
 //! system); a time or timestamp its day count by [`day_fraction`]. A date,
 //! time or timestamp that does not read as its type is a shared string.
-//! Column k (0-based) has style 6 + k with its type's format.
+//! Column k (0-based) has style 6 + k with its type's format, numFmtId
+//! 168 + k (written only when not General), and the numFmts count is 4 +
+//! the columns: the rule fits both §2.4 (t n d h ts id: 168, 170–172,
+//! count 10) and §2.5 (11 columns, text from 169, count 15 for 13).
+//!
+//! v1.1 §2.6, reading ([`read_xlsx`]): its own ZIP reader ([`unzip`], by
+//! the central directory, stored or deflated, CRC checked) and inflater
+//! ([`inflate`]: stored, fixed and dynamic blocks). `[Content_Types].xml`
+//! names the workbook (the `…sheet.main+xml` override); its first
+//! `<sheet>` is read through the workbook's relationships, with the
+//! shared strings (the `<t>` texts of each `<si>`, phonetic runs left
+//! out). Cells: `s` a shared string, `str` / `inlineStr` / `e` text, others
+//! a number as written. A row missing from the file is an empty row.
+//! [`import_text`] turns a cell into the stored text of a field (choices,
+//! 🔸): a number field gets the digits with the file's decimal separator;
+//! a time the time of day, rounded to the second, written `hh:mm` without
+//! seconds and `hh:mm:ss` with them (§2.6's `01:00`); a timestamp its date
+//! and that time (`15/01/2020 08:30`); a text cell is kept whatever the
+//! field type. [`open_source`]: *Classeur Excel 95-2004* is never read, so
+//! an `.xlsx` declared so gives [`CONVERT_ALERT`].
 //!
 //! Choices (🔸, or silent in the spec):
 //! - the line break after the XML declaration is CR LF (as Excel writes);
@@ -342,32 +361,49 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>";
 const CONTENT_TYPES: &str = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default ContentType=\"application/vnd.openxmlformats-package.relationships+xml\" Extension=\"rels\"/><Default ContentType=\"application/xml\" Extension=\"xml\"/><Override ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\" PartName=\"/xl/workbook.xml\"/><Override ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\" PartName=\"/docProps/app.xml\"/><Override ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\" PartName=\"/xl/worksheets/sheet1.xml\"/><Override ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\" PartName=\"/xl/sharedStrings.xml\"/><Override ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\" PartName=\"/docProps/core.xml\"/><Override ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\" PartName=\"/xl/styles.xml\"/></Types>";
 const WORKBOOK_RELS: &str = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>";
-/// `styles.xml` up to `cellXfs`' count (annex A).
-const STYLES_HEAD: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"10\"><numFmt formatCode=\"@\" numFmtId=\"165\"/><numFmt formatCode=\"mm/dd/yyyy\" numFmtId=\"166\"/><numFmt formatCode=\"[hh]:mm:ss\" numFmtId=\"167\"/><numFmt formatCode=\"@\" numFmtId=\"168\"/><numFmt formatCode=\"dd/mm/yyyy\" numFmtId=\"170\"/><numFmt formatCode=\"[hh]:mm:ss\" numFmtId=\"171\"/><numFmt formatCode=\"dd/mm/yyyy hh:mm:ss\" numFmtId=\"172\"/></numFmts><fonts count=\"2\"><font><sz val=\"10\"/><color theme=\"1\"/><name val=\"Verdana\"/><family val=\"2\"/><scheme val=\"minor\"/></font><font><b/><sz val=\"10\"/><color theme=\"1\"/><name val=\"Verdana\"/><family val=\"2\"/><scheme val=\"minor\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellXfs count=\"";
+/// `styles.xml` up to the numFmts count (annex A).
+const STYLES_START: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"";
+/// The three formats no column uses (annex A).
+const FMTS_FIXED: &str = "<numFmt formatCode=\"@\" numFmtId=\"165\"/><numFmt formatCode=\"mm/dd/yyyy\" numFmtId=\"166\"/><numFmt formatCode=\"[hh]:mm:ss\" numFmtId=\"167\"/>";
+/// From the end of numFmts to `cellXfs`' count (annex A).
+const STYLES_MID: &str = "</numFmts><fonts count=\"2\"><font><sz val=\"10\"/><color theme=\"1\"/><name val=\"Verdana\"/><family val=\"2\"/><scheme val=\"minor\"/></font><font><b/><sz val=\"10\"/><color theme=\"1\"/><name val=\"Verdana\"/><family val=\"2\"/><scheme val=\"minor\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellXfs count=\"";
 /// Styles 0–5 (annex A).
 const XFS_FIXED: &str = "<xf borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"0\" xfId=\"0\"/><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"1\" numFmtId=\"0\" xfId=\"0\"><alignment horizontal=\"center\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"165\" xfId=\"0\"><alignment horizontal=\"left\" vertical=\"top\"/></xf><xf borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"0\" xfId=\"0\"/><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"166\" xfId=\"0\"><alignment horizontal=\"right\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"167\" xfId=\"0\"><alignment horizontal=\"right\" vertical=\"top\"/></xf>";
 
-/// The number format of a column of type `ty` (§2.4).
-fn num_fmt(ty: DataType) -> u32 {
+/// The format code of a column of type `ty` (§2.4); `None` is General.
+fn fmt_code(ty: DataType) -> Option<&'static str> {
     match ty {
-        DataType::Text => 168,
-        DataType::Date => 170,
-        DataType::Time => 171,
-        DataType::Timestamp => 172,
-        _ => 0,
+        DataType::Text => Some("@"),
+        DataType::Date => Some("dd/mm/yyyy"),
+        DataType::Time => Some("[hh]:mm:ss"),
+        DataType::Timestamp => Some("dd/mm/yyyy hh:mm:ss"),
+        _ => None,
     }
 }
 
-/// `styles.xml` for columns of `types`.
+/// `styles.xml` for columns of `types` (module notes): column k (from 0)
+/// has numFmtId 168 + k, written only when not General; the numFmts count
+/// is 4 + the columns.
 pub fn styles(types: &[DataType]) -> String {
-    let mut s = format!("{STYLES_HEAD}{}\">{XFS_FIXED}", 6 + types.len());
-    for &ty in types {
-        s += &format!(
-            "<xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"{}\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf>",
-            num_fmt(ty)
+    let mut fmts = String::from(FMTS_FIXED);
+    let mut xfs = String::new();
+    for (k, &ty) in types.iter().enumerate() {
+        let id = match fmt_code(ty) {
+            Some(code) => {
+                fmts += &format!("<numFmt formatCode=\"{code}\" numFmtId=\"{}\"/>", 168 + k);
+                168 + k
+            }
+            None => 0,
+        };
+        xfs += &format!(
+            "<xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"{id}\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf>"
         );
     }
-    s + "</cellXfs></styleSheet>"
+    format!(
+        "{STYLES_START}{}\">{fmts}{STYLES_MID}{}\">{XFS_FIXED}{xfs}</cellXfs></styleSheet>",
+        4 + types.len(),
+        6 + types.len()
+    )
 }
 
 /// The evaluated *Options Excel* and the export time.
@@ -555,13 +591,570 @@ pub fn export_xlsx(
         );
     }
     let named: Vec<(String, DataType)> = fields.into_iter().map(|(_, n, t)| (n, t)).collect();
-    let parts = xlsx_parts(&named, &rows, loc, meta);
+    Ok(xlsx_file(&named, &rows, loc, meta))
+}
+
+/// The `.xlsx` archive of [`xlsx_parts`].
+pub fn xlsx_file(
+    fields: &[(String, DataType)],
+    rows: &[Vec<String>],
+    loc: &'static LocaleElements,
+    meta: &XlsxMeta,
+) -> Vec<u8> {
+    let parts = xlsx_parts(fields, rows, loc, meta);
     let entries: Vec<(&str, Vec<u8>)> = PARTS
         .iter()
         .zip(parts)
         .map(|(n, p)| (*n, p.into_bytes()))
         .collect();
-    Ok(zip(&entries, dos(meta.utc)))
+    zip(&entries, dos(meta.utc))
+}
+
+// ---------------------------------------------------------------- INFLATE, UNZIP
+
+/// An LSB-first bit reader (RFC 1951 §3.1.1).
+struct In<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl In<'_> {
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        let mut v = 0;
+        for i in 0..n {
+            let byte = *self.b.get(self.at / 8)?;
+            v |= u32::from(byte >> (self.at % 8) & 1) << i;
+            self.at += 1;
+        }
+        Some(v)
+    }
+}
+
+/// A canonical Huffman code: codes per length, symbols in code order.
+struct Huff {
+    count: [u16; 16],
+    symbol: Vec<u16>,
+}
+
+impl Huff {
+    fn new(lengths: &[u8]) -> Self {
+        let mut count = [0u16; 16];
+        for &l in lengths {
+            count[usize::from(l)] += 1;
+        }
+        count[0] = 0;
+        let mut offs = [0usize; 16];
+        for l in 1..15 {
+            offs[l + 1] = offs[l] + usize::from(count[l]);
+        }
+        let mut symbol = vec![0; lengths.len()];
+        for (s, &l) in lengths.iter().enumerate() {
+            if l != 0 {
+                symbol[offs[usize::from(l)]] = s as u16;
+                offs[usize::from(l)] += 1;
+            }
+        }
+        Self { count, symbol }
+    }
+
+    fn decode(&self, r: &mut In<'_>) -> Option<u16> {
+        let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+        for l in 1..16 {
+            code |= r.bits(1)? as i32;
+            let count = i32::from(self.count[l]);
+            if code - count < first {
+                return self.symbol.get((index + code - first) as usize).copied();
+            }
+            index += count;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        None
+    }
+}
+
+/// A raw DEFLATE stream (RFC 1951): stored, fixed and dynamic blocks.
+/// `None` when it is malformed.
+pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    const ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    let mut r = In { b: data, at: 0 };
+    let mut out = vec![];
+    loop {
+        let last = r.bits(1)? == 1;
+        match r.bits(2)? {
+            0 => {
+                r.at = r.at.div_ceil(8) * 8;
+                let i = r.at / 8;
+                let len = usize::from(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]));
+                out.extend(data.get(i + 4..i + 4 + len)?);
+                r.at = (i + 4 + len) * 8;
+            }
+            t @ (1 | 2) => {
+                let (lit, dist) = if t == 1 {
+                    let mut l = [8u8; 288];
+                    l[144..256].fill(9);
+                    l[256..280].fill(7);
+                    (Huff::new(&l), Huff::new(&[5; 30]))
+                } else {
+                    let nlen = r.bits(5)? as usize + 257;
+                    let ndist = r.bits(5)? as usize + 1;
+                    let ncode = r.bits(4)? as usize + 4;
+                    let mut cl = [0u8; 19];
+                    for &i in &ORDER[..ncode] {
+                        cl[i] = r.bits(3)? as u8;
+                    }
+                    let ch = Huff::new(&cl);
+                    let mut l = vec![];
+                    while l.len() < nlen + ndist {
+                        let (v, n) = match ch.decode(&mut r)? {
+                            s @ 0..=15 => (s as u8, 1),
+                            16 => (*l.last()?, 3 + r.bits(2)?),
+                            17 => (0, 3 + r.bits(3)?),
+                            _ => (0, 11 + r.bits(7)?),
+                        };
+                        l.extend(std::iter::repeat_n(v, n as usize));
+                    }
+                    if l.len() != nlen + ndist {
+                        return None;
+                    }
+                    (Huff::new(&l[..nlen]), Huff::new(&l[nlen..]))
+                };
+                loop {
+                    let s = usize::from(lit.decode(&mut r)?);
+                    if s < 256 {
+                        out.push(s as u8);
+                        continue;
+                    }
+                    if s == 256 {
+                        break;
+                    }
+                    let i = s - 257;
+                    let len =
+                        usize::from(*LEN_BASE.get(i)?) + r.bits(u32::from(LEN_EXTRA[i]))? as usize;
+                    let d = usize::from(dist.decode(&mut r)?);
+                    let back = usize::from(*DIST_BASE.get(d)?)
+                        + r.bits(u32::from(DIST_EXTRA[d]))? as usize;
+                    let from = out.len().checked_sub(back)?;
+                    for k in 0..len {
+                        out.push(out[from + k]);
+                    }
+                }
+            }
+            _ => return None,
+        }
+        if last {
+            return Some(out);
+        }
+    }
+}
+
+fn le16(b: &[u8], i: usize) -> Option<usize> {
+    Some(usize::from(u16::from_le_bytes(
+        b.get(i..i + 2)?.try_into().ok()?,
+    )))
+}
+
+fn le32(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
+}
+
+/// The entries of a ZIP archive (name, data), from its central directory,
+/// stored or deflated, each CRC checked. `None` when it is not a readable
+/// archive.
+pub fn unzip(z: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let end = (0..z.len().checked_sub(21)?)
+        .rev()
+        .find(|&i| le32(z, i) == Some(0x0605_4B50))?;
+    let n = le16(z, end + 10)?;
+    let mut at = le32(z, end + 16)? as usize;
+    let mut out = vec![];
+    for _ in 0..n {
+        if le32(z, at)? != 0x0201_4B50 {
+            return None;
+        }
+        let method = le16(z, at + 10)?;
+        let crc = le32(z, at + 16)?;
+        let size = le32(z, at + 20)? as usize;
+        let (nl, el, cl) = (le16(z, at + 28)?, le16(z, at + 30)?, le16(z, at + 32)?);
+        let local = le32(z, at + 42)? as usize;
+        let name = String::from_utf8_lossy(z.get(at + 46..at + 46 + nl)?).into_owned();
+        at += 46 + nl + el + cl;
+        if le32(z, local)? != 0x0403_4B50 {
+            return None;
+        }
+        let start = local + 30 + le16(z, local + 26)? + le16(z, local + 28)?;
+        let packed = z.get(start..start + size)?;
+        let data = match method {
+            0 => packed.to_vec(),
+            8 => inflate(packed)?,
+            _ => return None,
+        };
+        if crc32(&data) != crc {
+            return None;
+        }
+        out.push((name, data));
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------- reading
+
+/// A minimal XML token: a start (or empty) tag with its local name and
+/// attributes (local names, entities resolved), an end tag, or text.
+enum Tok {
+    Open(String, Vec<(String, String)>, bool),
+    Close(String),
+    Text(String),
+}
+
+fn local(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_string()
+}
+
+/// `&amp;` `&lt;` `&gt;` `&quot;` `&apos;` and character references.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out += &rest[..i];
+        rest = &rest[i..];
+        let Some(j) = rest.find(';') else { break };
+        let ent = &rest[1..j];
+        let c = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .map(|h| u32::from_str_radix(h, 16))
+                .or_else(|| ent.strip_prefix('#').map(str::parse))
+                .and_then(Result::ok)
+                .and_then(char::from_u32),
+        };
+        match c {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[j + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+fn tokens(xml: &str) -> Vec<Tok> {
+    let mut out = vec![];
+    let mut rest = xml;
+    while !rest.is_empty() {
+        let Some(i) = rest.find('<') else {
+            out.push(Tok::Text(unescape(rest)));
+            break;
+        };
+        if i > 0 {
+            out.push(Tok::Text(unescape(&rest[..i])));
+        }
+        rest = &rest[i..];
+        if let Some(r) = rest.strip_prefix("<![CDATA[") {
+            let e = r.find("]]>").unwrap_or(r.len());
+            out.push(Tok::Text(r[..e].to_string()));
+            rest = r.get(e + 3..).unwrap_or("");
+            continue;
+        }
+        let close = if rest.starts_with("<!--") { "-->" } else { ">" };
+        let e = rest.find(close).map_or(rest.len(), |e| e + close.len());
+        let tag = &rest[1..e.saturating_sub(1).max(1)];
+        rest = &rest[e..];
+        if tag.starts_with(['?', '!']) {
+            continue;
+        }
+        if let Some(name) = tag.strip_prefix('/') {
+            out.push(Tok::Close(local(name.trim())));
+            continue;
+        }
+        let empty = tag.ends_with('/');
+        let tag = tag.trim_end_matches('/');
+        let name_end = tag.find(char::is_whitespace).unwrap_or(tag.len());
+        let mut attrs = vec![];
+        let mut a = &tag[name_end..];
+        while let Some(eq) = a.find('=') {
+            let key = local(a[..eq].trim());
+            let v = a[eq + 1..].trim_start();
+            let Some(q) = v.chars().next() else { break };
+            let v = &v[1..];
+            let end = v.find(q).unwrap_or(v.len());
+            attrs.push((key, unescape(&v[..end])));
+            a = v.get(end + 1..).unwrap_or("");
+        }
+        out.push(Tok::Open(local(&tag[..name_end]), attrs, empty));
+    }
+    out
+}
+
+fn attr<'a>(attrs: &'a [(String, String)], k: &str) -> Option<&'a str> {
+    attrs.iter().find(|a| a.0 == k).map(|a| a.1.as_str())
+}
+
+/// One cell of an imported sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XCell {
+    /// A shared, inline or formula string, an error.
+    Text(String),
+    /// A number (or boolean) as written in `<v>`.
+    Num(String),
+}
+
+/// The first sheet of an `.xlsx` workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Workbook {
+    pub sheet: String,
+    /// Rows 1… (a row missing from the file is empty); in each, columns
+    /// A… (`None` = no cell).
+    pub rows: Vec<Vec<Option<XCell>>>,
+}
+
+/// « Impossible de convertir le fichier au format sélectionné. » (§2.6):
+/// an `.xlsx` declared as *Classeur Excel 95-2004*, or a file that is not
+/// a readable `.xlsx`.
+pub const CONVERT_ALERT: &str = "Impossible de convertir le fichier au format sélectionné.";
+
+/// The zero-based column and one-based row of `B12`.
+fn cell_ref(r: &str) -> Option<(usize, usize)> {
+    let split = r.find(|c: char| c.is_ascii_digit())?;
+    let (letters, digits) = r.split_at(split);
+    let col = letters.bytes().try_fold(0usize, |a, b| {
+        b.is_ascii_uppercase()
+            .then(|| a * 26 + usize::from(b - b'A') + 1)
+    })?;
+    Some((col.checked_sub(1)?, digits.parse().ok()?))
+}
+
+/// `target` of a relationship of the part `base` (`xl/workbook.xml`) as a
+/// path in the archive.
+fn resolve(base: &str, target: &str) -> String {
+    if let Some(t) = target.strip_prefix('/') {
+        return t.to_string();
+    }
+    let mut parts: Vec<&str> = base.split('/').collect();
+    parts.pop();
+    for p in target.split('/') {
+        match p {
+            ".." => {
+                parts.pop();
+            }
+            "." => {}
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// Reads an `.xlsx` file (module notes): `[Content_Types].xml` names the
+/// workbook, whose first sheet is read with the shared strings. `None`
+/// when it is not one.
+pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
+    let entries = unzip(data)?;
+    let part = |name: &str| {
+        entries
+            .iter()
+            .find(|e| e.0 == name)
+            .map(|e| String::from_utf8_lossy(&e.1).into_owned())
+    };
+    let types = tokens(&part("[Content_Types].xml")?);
+    let wb_path = types.iter().find_map(|t| match t {
+        Tok::Open(n, a, _) if n == "Override" => {
+            let main = attr(a, "ContentType")?.ends_with(".sheet.main+xml");
+            main.then(|| attr(a, "PartName").map(|p| p.trim_start_matches('/').to_string()))?
+        }
+        _ => None,
+    })?;
+    let (sheet, rid) = tokens(&part(&wb_path)?).into_iter().find_map(|t| match t {
+        Tok::Open(n, a, _) if n == "sheet" => {
+            Some((attr(&a, "name")?.to_string(), attr(&a, "id")?.to_string()))
+        }
+        _ => None,
+    })?;
+    let file = wb_path.rsplit('/').next().unwrap_or_default();
+    let rels_path = resolve(&wb_path, &format!("_rels/{file}.rels"));
+    let rels = tokens(&part(&rels_path).unwrap_or_default());
+    // The target of the relationship whose `key` passes `pred`.
+    let target = |key: &str, pred: &dyn Fn(&str) -> bool| {
+        rels.iter().find_map(|t| match t {
+            Tok::Open(n, a, _) if n == "Relationship" && attr(a, key).is_some_and(pred) => {
+                Some(resolve(&wb_path, attr(a, "Target")?))
+            }
+            _ => None,
+        })
+    };
+    let sheet_path = target("Id", &|v| v == rid)?;
+    let sst_path = target("Type", &|v| v.ends_with("/sharedStrings"));
+
+    // Shared strings: the `<t>` texts of each `<si>`, phonetic runs left out.
+    let mut sst = vec![];
+    if let Some(x) = sst_path.and_then(|p| part(&p)) {
+        let (mut cur, mut in_t, mut ph) = (None::<String>, false, false);
+        for t in tokens(&x) {
+            match t {
+                Tok::Open(n, _, e) => match n.as_str() {
+                    "si" => cur = Some(String::new()),
+                    "t" => in_t = !e,
+                    "rPh" => ph = !e,
+                    _ => {}
+                },
+                Tok::Close(n) => match n.as_str() {
+                    "si" => sst.push(cur.take().unwrap_or_default()),
+                    "t" => in_t = false,
+                    "rPh" => ph = false,
+                    _ => {}
+                },
+                Tok::Text(s) => {
+                    if let (Some(c), true, false) = (cur.as_mut(), in_t, ph) {
+                        *c += &s;
+                    }
+                }
+            }
+        }
+    }
+
+    // The sheet.
+    let mut rows: Vec<Vec<Option<XCell>>> = vec![];
+    let (mut row, mut col) = (0usize, 0usize);
+    let mut cell: Option<(String, String)> = None; // (type, text)
+    let mut grab = false;
+    for t in tokens(&part(&sheet_path)?) {
+        match t {
+            Tok::Open(n, a, e) => match n.as_str() {
+                "row" => {
+                    row = attr(&a, "r")
+                        .and_then(|r| r.parse().ok())
+                        .unwrap_or(row + 1);
+                    col = 0;
+                    if rows.len() < row {
+                        rows.resize(row, vec![]);
+                    }
+                }
+                "c" => {
+                    if let Some((c, r)) = attr(&a, "r").and_then(cell_ref) {
+                        (col, row) = (c, r);
+                        if rows.len() < row {
+                            rows.resize(row, vec![]);
+                        }
+                    }
+                    let ty = attr(&a, "t").unwrap_or("n").to_string();
+                    cell = (!e).then(|| (ty, String::new()));
+                    if e {
+                        col += 1;
+                    }
+                }
+                "v" | "t" => grab = !e,
+                _ => {}
+            },
+            Tok::Close(n) => match n.as_str() {
+                "v" | "t" => grab = false,
+                "c" => {
+                    if let (Some((ty, v)), Some(r)) = (cell.take(), row.checked_sub(1)) {
+                        let x = match ty.as_str() {
+                            "s" => v
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|i| sst.get(i).cloned())
+                                .map(XCell::Text),
+                            "str" | "inlineStr" | "e" => Some(XCell::Text(v)),
+                            _ => (!v.is_empty()).then(|| XCell::Num(v.trim().to_string())),
+                        };
+                        let line = &mut rows[r];
+                        if line.len() <= col {
+                            line.resize(col + 1, None);
+                        }
+                        line[col] = x;
+                    }
+                    col += 1;
+                }
+                _ => {}
+            },
+            Tok::Text(s) => {
+                if let (true, Some(c)) = (grab, cell.as_mut()) {
+                    c.1 += &s;
+                }
+            }
+        }
+    }
+    Some(Workbook { sheet, rows })
+}
+
+/// The source as chosen in *Source de données* (§2.6): `as_xls` is the
+/// type *Classeur Excel 95-2004*, which is not read (🔸 `.xls` is out of
+/// scope), so it always fails with [`CONVERT_ALERT`]; else the `.xlsx`
+/// read by [`read_xlsx`], [`CONVERT_ALERT`] when it is not one.
+pub fn open_source(data: &[u8], as_xls: bool) -> Result<Workbook, &'static str> {
+    if as_xls {
+        return Err(CONVERT_ALERT);
+    }
+    read_xlsx(data).ok_or(CONVERT_ALERT)
+}
+
+/// The source field names (§2.6): row 1's texts with *Noms de rubrique*,
+/// else `f1`, `f2`… for as many columns as the widest row.
+pub fn source_names(wb: &Workbook, names_row: bool) -> Vec<String> {
+    if names_row {
+        let first = wb.rows.first().map_or(&[][..], Vec::as_slice);
+        return first
+            .iter()
+            .map(|c| match c {
+                Some(XCell::Text(s) | XCell::Num(s)) => s.clone(),
+                None => String::new(),
+            })
+            .collect();
+    }
+    let n = wb.rows.iter().map(Vec::len).max().unwrap_or(0);
+    (1..=n).map(|i| format!("f{i}")).collect()
+}
+
+/// `secs` in the day as `hh:mm`, `hh:mm:ss` when there are seconds (🔸
+/// §2.6: the imported `01:00` and `08:30` show no seconds).
+fn short_time(secs: i64, loc: &LocaleElements) -> String {
+    let s = loc.time_sep;
+    let (h, m, x) = (secs / 3600, secs / 60 % 60, secs % 60);
+    match x {
+        0 => format!("{h:02}{s}{m:02}"),
+        _ => format!("{h:02}{s}{m:02}{s}{x:02}"),
+    }
+}
+
+/// The text stored for `cell` in a field of type `ty` (§2.6, module
+/// notes). A text cell is kept as it is; a number cell is: in a number
+/// field, its digits with the file's decimal separator; in a date field,
+/// the date of that day count; in a time field, the time of day (whole
+/// days dropped, to the second); in a timestamp field, the date and time
+/// (to the second); elsewhere, as written.
+pub fn import_text(cell: &XCell, ty: DataType, loc: &'static LocaleElements) -> String {
+    let v = match cell {
+        XCell::Text(s) => return s.clone(),
+        XCell::Num(v) => v,
+    };
+    let day = |f: f64| (f * 86_400.0).round() as i64;
+    let date = |days: i64| cal15::text::format_date(excel_epoch() + days, None, loc);
+    match (ty, v.parse::<f64>()) {
+        (DataType::Number, _) => v.replace('.', &loc.decimal_sep.to_string()),
+        (DataType::Date, Ok(f)) => date(f.floor() as i64),
+        (DataType::Time, Ok(f)) => short_time(day(f).rem_euclid(86_400), loc),
+        (DataType::Timestamp, Ok(f)) => {
+            let s = day(f);
+            format!(
+                "{} {}",
+                date(s.div_euclid(86_400)),
+                short_time(s.rem_euclid(86_400), loc)
+            )
+        }
+        _ => v.clone(),
+    }
 }
 
 #[cfg(test)]

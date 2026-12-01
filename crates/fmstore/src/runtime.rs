@@ -262,6 +262,31 @@
 //! calculations (sheet, title, subject, author) and dates the file with
 //! [`Runtime::clock`]; a key `86` type code not known: 800, no file.
 //!
+//! *Sauvegarder en Excel* (IO-02 v1.1 §2.5, step 143,
+//! [`crate::textio::save_excel_step`]): the browsed records (or only the
+//! current one) through the Excel writer, the *Options Excel* of parts
+//! `0000` and (🔸) `0002`–`0004`. The columns are the current layout's
+//! field objects in stored object order (`07` field 2, duplicates
+//! included); the header is the field name for the layout's occurrence,
+//! `occurrence::field` otherwise. A related field outside a portal gives
+//! the first related record's value; a field in a portal on its own
+//! occurrence gives the portal's rows (its sort, from its first row, at
+//! most its row count; 🔸 its filter is not applied), the first on the
+//! record's row, the others on extra rows with only portal cells. 🔸 The
+//! column order FileMaker uses is unexplained: for layout `P` it observed
+//! `n`, `C::t`, `t` × 7, `C::t` (portal), `t`, which is the stored order
+//! when the objects were added in that order; another history can differ.
+//! No layout: no columns. No path: 100 (as export).
+//!
+//! `.xlsx` import (IO-02 v1.1 §2.6, [`Runtime::import_xlsx`]): the first
+//! sheet; row 1 is the field names (*Noms de rubrique*) or data (source
+//! fields `f1`, `f2`…). With *Noms correspondants* each column goes to the
+//! target field of the same name (case ignored, 🔸) mapped *Importer*;
+//! otherwise column j to mapping entry j. One record per row (an empty row
+//! too, 🔸), an absent cell leaves the field empty, values by
+//! [`crate::xlsx::import_text`]; then as the text import (auto-enter, found
+//! set = the new records). A file that is not an `.xlsx`: 800 (🔸).
+//!
 //! FileMaker import (IO-04, [`Runtime::import_filemaker`]): the source is
 //! the path list (`.fmp12` added to a bare name, as SCH-05) read through
 //! [`Runtime::fs`]. *Ajouter* creates one record per source record;
@@ -326,7 +351,7 @@ use crate::editing::{
     SELECT_ALL_STEP, SET_DICTIONARY, SET_SELECTION, UNDO_REDO, UndoAction, dictionary, selects_all,
     undo_action,
 };
-use crate::fields::{Field, Kind as FieldKind, read_fields};
+use crate::fields::{DataType, Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
 use crate::layouts::{LayoutObjects, Object, read_objects};
@@ -351,19 +376,20 @@ use crate::scripts::{
     OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE,
     PERFORM_FIND, PERFORM_SCRIPT, READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL,
     REFRESH_WINDOW, RENAME_FILE, REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION,
-    Replace, SCROLL_WINDOW, SELECT_ALL, SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE,
-    SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER,
-    SET_VARIABLE, SET_WINDOW_TITLE, SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG,
-    SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS,
-    ScriptError, Step, TARGET_PART, UNSORT, VIEW_AS, WRITE_TO_DATA_FILE, is_on, related_of,
-    replace_mode,
+    Replace, SAVE_RECORDS_AS_EXCEL, SCROLL_WINDOW, SELECT_ALL, SELECT_WINDOW,
+    SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL,
+    SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE, SET_ZOOM_LEVEL,
+    SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS,
+    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT, VIEW_AS,
+    WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
 };
 use crate::textio::{
-    ADD_REMAINING, AUTO_ENTER, ExportOptions, Format, ImportOptions, Map, Method, Transfer,
-    XmlMeta, excel_options_of, export_xml, format_of, transfer_of,
+    ADD_REMAINING, AUTO_ENTER, BY_NAME, ExportOptions, Format, ImportOptions, Map, Method,
+    Transfer, XmlMeta, excel_options_of, export_fields, export_xml, format_of, save_excel_of,
+    transfer_of,
 };
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
@@ -374,7 +400,7 @@ use crate::triggers::{
     Triggers, read_triggers,
 };
 use crate::update::Layout;
-use crate::xlsx::{XlsxMeta, export_xlsx};
+use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_xlsx, source_names, xlsx_file};
 
 /// *Exécuter script* with an unknown script (SCR-05 E01).
 pub const SCRIPT_MISSING: u16 = 104;
@@ -853,6 +879,13 @@ fn import_how(o: &ImportOptions) -> WriteWith<'static> {
         auto: (o.options & AUTO_ENTER != 0).then_some(&NO_AUTO),
         ..WriteWith::default()
     }
+}
+
+/// A route between occurrences ([`Runtime::hops`]).
+struct Hops {
+    from: u32,
+    path: Vec<crate::relations::RelDef>,
+    owned: BTreeMap<u32, TableData>,
 }
 
 /// One file session.
@@ -1828,6 +1861,7 @@ impl Runtime {
             }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
+            SAVE_RECORDS_AS_EXCEL => self.save_excel(step, calc)?,
             _ => return calc.step(step, self),
         };
         Ok(Some(code))
@@ -2831,7 +2865,8 @@ impl Runtime {
         match t {
             Transfer::Export(o) => match paths.first() {
                 Some(p) if o.format == Format::Excel => {
-                    let meta = self.excel_meta(step, calc);
+                    let names_row = excel_options_of(step).names_row;
+                    let meta = self.excel_meta(step, calc, names_row, [0, 1, 2, 3]);
                     self.export_to(&p.clone(), &o, &meta)
                 }
                 Some(p) => self.export_records(&p.clone(), &o),
@@ -2839,6 +2874,7 @@ impl Runtime {
             },
             Transfer::Import(o) => match paths.into_iter().find(|p| self.fs.is_file(p)) {
                 Some(p) if fm => self.import_filemaker(&p, &o),
+                Some(p) if o.format == Format::Xlsx => self.import_xlsx(&p, &o),
                 Some(p) => self.import_records(&p, &o),
                 None => Ok(code),
             },
@@ -2869,22 +2905,207 @@ impl Runtime {
         (now.today, secs)
     }
 
-    /// IO-02: the step's *Options Excel*, its calculations evaluated (an
-    /// error is empty, 🔸), at [`Runtime::clock`].
-    fn excel_meta(&mut self, step: &Step, calc: &mut dyn Calc) -> XlsxMeta {
-        let x = excel_options_of(step);
+    /// IO-02: the step's *Options Excel*, its calculations (sheet, title,
+    /// subject, author in `parts`) evaluated (an error is empty, 🔸), at
+    /// [`Runtime::clock`].
+    fn excel_meta(
+        &mut self,
+        step: &Step,
+        calc: &mut dyn Calc,
+        names_row: bool,
+        parts: [u16; 4],
+    ) -> XlsxMeta {
         let mut text = |part: u16| match self.eval(step, part, calc) {
             Some(Ok(v)) => calc.text(&v),
             _ => String::new(),
         };
         XlsxMeta {
-            names_row: x.names_row,
-            sheet: text(0),
-            title: text(1),
-            subject: text(2),
-            author: text(3),
+            names_row,
+            sheet: text(parts[0]),
+            title: text(parts[1]),
+            subject: text(parts[2]),
+            author: text(parts[3]),
             utc: self.utc_now(),
         }
+    }
+
+    /// IO-02 v1.1 §2.5 *Sauvegarder en Excel* (module notes).
+    fn save_excel(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let (current, x) = save_excel_of(step);
+        let (paths, code) = self.step_paths(step);
+        let Some(path) = paths.first().cloned() else {
+            return Ok(code);
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let meta = self.excel_meta(step, calc, x.names_row, [0, 2, 3, 4]);
+        let mut ids = self.found_ids();
+        if current {
+            let id = self.window().record.id;
+            ids.retain(|&i| i == id);
+        }
+        let (fields, rows) = self.layout_rows(&ids)?;
+        let data = xlsx_file(&fields, &rows, self.locale, &meta);
+        Ok(if self.fs.write(&path, &data) {
+            0
+        } else {
+            FILE_MISSING
+        })
+    }
+
+    /// §2.5: the current layout's field objects as columns (header, type)
+    /// and the rows of records `ids` (module notes).
+    #[allow(clippy::type_complexity)]
+    pub fn layout_rows(
+        &self,
+        ids: &[u32],
+    ) -> Result<(Vec<(String, DataType)>, Vec<Vec<String>>), RecordError> {
+        let table = self.window().record.table;
+        let ctx = self.context_occurrence();
+        let objs = self.layout_objects().unwrap_or_default();
+        let occs = read_occurrences(&self.file).unwrap_or_default();
+        // (occurrence, field, portal object) per column.
+        let mut cols: Vec<(u32, u16, Option<&Object>)> = vec![];
+        let mut heads = vec![];
+        for o in &objs.objects {
+            let Some(r) = o.field.map(|f| f.field) else {
+                continue;
+            };
+            let Some(t) = self.occurrence_table(r.occurrence) else {
+                continue;
+            };
+            let Some((fid, name, ty)) = export_fields(&self.file, t, &[r.field])?.pop() else {
+                continue;
+            };
+            let portal = Self::portal_of(&objs, o)
+                .and_then(|p| objs.get(p))
+                .filter(|p| p.portal.is_some_and(|p| p.occurrence == r.occurrence));
+            let head = match Some(r.occurrence) == ctx {
+                true => name,
+                false => {
+                    let occ = occs.get(&r.occurrence).map_or("", |o| o.name.as_str());
+                    format!("{occ}::{name}")
+                }
+            };
+            cols.push((r.occurrence, fid, portal));
+            heads.push((head, ty));
+        }
+        let value = |rec: &Record, fid: u16| {
+            let v = rec.fields.get(&fid).and_then(|r| r.get(&1));
+            v.cloned().unwrap_or_default()
+        };
+        // The route to each related occurrence, read once.
+        let mut routes: HashMap<u32, Option<Hops>> = HashMap::new();
+        for &(occ, _, _) in &cols {
+            if Some(occ) != ctx && !routes.contains_key(&occ) {
+                routes.insert(occ, self.hops(occ));
+            }
+        }
+        let mut rows = vec![];
+        for &id in ids {
+            let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+            let rec = read_record(&self.file, &path)?;
+            let mut lines = vec![vec![String::new(); cols.len()]];
+            for (k, &(occ, fid, portal)) in cols.iter().enumerate() {
+                if Some(occ) == ctx {
+                    lines[0][k] = value(&rec, fid);
+                    continue;
+                }
+                let Some(h) = routes.get(&occ).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let (Some(all), Some(data)) = (self.follow_hops(h, &[id]), h.owned.get(&occ))
+                else {
+                    continue;
+                };
+                let related: Vec<u32> = match portal {
+                    Some(p) => {
+                        let all = self.portal_sort(p, all, data);
+                        let (first, last) = Self::reachable(p, all.len());
+                        (first as usize - 1..last as usize)
+                            .filter_map(|i| all.get(i).copied())
+                            .collect()
+                    }
+                    None => all.into_iter().take(1).collect(),
+                };
+                for (i, rid) in related.into_iter().enumerate() {
+                    if lines.len() <= i {
+                        lines.push(vec![String::new(); cols.len()]);
+                    }
+                    if let Some(r) = data.records.iter().find(|r| r.0 == rid) {
+                        lines[i][k] = value(&r.1, fid);
+                    }
+                }
+            }
+            rows.extend(lines);
+        }
+        Ok((heads, rows))
+    }
+
+    /// IO-02 v1.1 §2.6: the `.xlsx` import of `path` into the front
+    /// window's table (module notes). Not an `.xlsx`: 800 (🔸).
+    pub fn import_xlsx(&mut self, path: &Path, o: &ImportOptions) -> Result<u16, RecordError> {
+        let Some(data) = self.fs.read(path) else {
+            return Ok(FILE_MISSING);
+        };
+        let Some(wb) = read_xlsx(&data) else {
+            return Ok(UNKNOWN_FILE_TYPE);
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let table = self.window().record.table;
+        let names_row = o.xlsx.as_ref().is_some_and(|x| x.names_row);
+        let fc = read_fields(&self.file, table)?;
+        let ty = |f: u32| {
+            let def = fc.fields.get(&f).and_then(|f| f.definition);
+            def.and_then(|d| d.data_type()).unwrap_or(DataType::Text)
+        };
+        let imported = |f: u32| o.mapping.iter().any(|&(m, s)| m == f && s == Map::Import);
+        // Column j → target field.
+        let targets: Vec<Option<u32>> = if o.options & BY_NAME != 0 {
+            source_names(&wb, names_row)
+                .iter()
+                .map(|n| {
+                    let n = n.to_lowercase();
+                    let same =
+                        |f: &&u32| fc.fields.get(f).is_some_and(|x| x.name.to_lowercase() == n);
+                    fc.fields
+                        .keys()
+                        .find(same)
+                        .copied()
+                        .filter(|&f| imported(f))
+                })
+                .collect()
+        } else {
+            let n = wb.rows.iter().map(Vec::len).max().unwrap_or(0);
+            (0..n)
+                .map(|j| o.mapping.get(j).filter(|m| m.1 == Map::Import).map(|m| m.0))
+                .collect()
+        };
+        let how = import_how(o);
+        let mut ids = vec![];
+        for row in wb.rows.iter().skip(usize::from(names_row)) {
+            let mut rec = Record::default();
+            for (cell, target) in row.iter().zip(&targets) {
+                let (Some(cell), Some(f)) = (cell, target) else {
+                    continue;
+                };
+                let Ok(fid) = u16::try_from(*f) else {
+                    continue;
+                };
+                let v = import_text(cell, ty(*f), self.locale);
+                if !v.is_empty() {
+                    rec.fields.entry(fid).or_default().insert(1, v);
+                }
+            }
+            ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);
+        }
+        self.found_as(table, ids);
+        Ok(0)
     }
 
     /// [`Runtime::export_records`] with Excel's options `meta`.
@@ -3502,9 +3723,9 @@ impl Runtime {
         0
     }
 
-    /// The records of occurrence `to` related to records `sources` of the
-    /// window's occurrence, hop by hop (SCH-04 §2.4), with `to`'s data.
-    fn related(&self, to: u32, sources: &[u32]) -> Option<(Vec<u32>, TableData)> {
+    /// The route from the window's occurrence to `to` (SCH-04 §2.4), with
+    /// the data of every occurrence on it.
+    fn hops(&self, to: u32) -> Option<Hops> {
         let from = self.context_occurrence()?;
         let rels = read_relationships(&self.file).ok()?;
         let routes = routes(&rels);
@@ -3512,7 +3733,7 @@ impl Runtime {
         let mut at = from;
         while at != to && path.len() <= rels.rels.len() {
             let rel = &rels.rels.get(routes.get(&at)?.get(&to)?)?.def;
-            path.push(rel);
+            path.push(rel.clone());
             at = rel.other(at)?;
         }
         let mut owned = BTreeMap::new();
@@ -3521,26 +3742,37 @@ impl Runtime {
                 e.insert(table_data(&self.file, self.occurrence_table(o)?).ok()?);
             }
         }
+        Some(Hops { from, path, owned })
+    }
+
+    /// The records at the end of `h` related to records `sources`, hop by
+    /// hop.
+    fn follow_hops(&self, h: &Hops, sources: &[u32]) -> Option<Vec<u32>> {
         let l = cal02::Locale {
             decimal: self.locale.decimal_sep,
             month_first: false,
         };
         let mut ids = sources.to_vec();
-        let mut occ = from;
-        {
-            let data = owned.iter().map(|(&o, d)| (o, d)).collect();
-            for rel in path {
-                let recs = &owned.get(&occ)?.records;
-                let current: Vec<&Record> = ids
-                    .iter()
-                    .filter_map(|id| recs.iter().find(|r| r.0 == *id).map(|r| &r.1))
-                    .collect();
-                ids = related_to_any(rel, occ, &current, &data, &l)?;
-                occ = rel.other(occ)?;
-            }
+        let mut occ = h.from;
+        let data = h.owned.iter().map(|(&o, d)| (o, d)).collect();
+        for rel in &h.path {
+            let recs = &h.owned.get(&occ)?.records;
+            let current: Vec<&Record> = ids
+                .iter()
+                .filter_map(|id| recs.iter().find(|r| r.0 == *id).map(|r| &r.1))
+                .collect();
+            ids = related_to_any(rel, occ, &current, &data, &l)?;
+            occ = rel.other(occ)?;
         }
-        let t = owned.remove(&to)?;
-        Some((ids, t))
+        Some(ids)
+    }
+
+    /// The records of occurrence `to` related to records `sources` of the
+    /// window's occurrence, hop by hop (SCH-04 §2.4), with `to`'s data.
+    fn related(&self, to: u32, sources: &[u32]) -> Option<(Vec<u32>, TableData)> {
+        let mut h = self.hops(to)?;
+        let ids = self.follow_hops(&h, sources)?;
+        Some((ids, h.owned.remove(&to)?))
     }
 
     /// A portal's related records, in its sort (module notes).
@@ -3552,6 +3784,11 @@ impl Runtime {
         let Some((ids, t)) = self.related(p.occurrence, &[id]) else {
             return vec![];
         };
+        self.portal_sort(portal, ids, &t)
+    }
+
+    /// Related records `ids` (with their data `t`) in `portal`'s sort.
+    fn portal_sort(&self, portal: &Object, ids: Vec<u32>, t: &TableData) -> Vec<u32> {
         let Some(sort) = &portal.sort else {
             return ids;
         };
@@ -3563,7 +3800,7 @@ impl Runtime {
             decimal: self.locale.decimal_sep,
             month_first: false,
         };
-        crate::relations::sort_records(&mut recs, sort, &t, &l);
+        crate::relations::sort_records(&mut recs, sort, t, &l);
         recs.into_iter().map(|r| r.0).collect()
     }
 

@@ -1,7 +1,8 @@
 //! IO-01 v1.1: text export (tab, CSV, merge) and import (tab, CSV);
 //! IO-03: XML export ([`export_xml`]); IO-02: Excel export (storage
 //! here: [`excel_step`], [`excel_options_of`]; the file in
-//! [`crate::xlsx`]); IO-04: import from a FileMaker
+//! [`crate::xlsx`]; v1.1 *Sauvegarder en Excel* [`save_excel_step`], `.xlsx`
+//! import [`Format::Xlsx`] / [`XlsxSource`]); IO-04: import from a FileMaker
 //! file (the options here, the run in [`crate::runtime`]).
 //!
 //! Storage (§2.6: [`export_records_step`], [`import_records_step`],
@@ -72,8 +73,8 @@ use crate::records::{RecordError, record_path};
 use crate::records::{mod_count, record_ids};
 use crate::relations::{Typed, typed};
 use crate::scripts::{
-    Calc, EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part, Step,
-    length_prefixed,
+    Calc, EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part,
+    SAVE_RECORDS_AS_EXCEL, Step, length_prefixed,
 };
 use crate::tables::parse_id_value;
 
@@ -91,6 +92,9 @@ pub enum Format {
     /// *Classeur Excel* (IO-02, [`crate::xlsx`]), export only; key `86`
     /// `XLXE`, its options in [`ExcelOptions`].
     Excel,
+    /// *Classeur Excel (\*.xlsx)* (IO-02 v1.1 §2.6), import only; key `86`
+    /// `XLSX`, its source in [`ImportOptions::xlsx`].
+    Xlsx,
 }
 
 /// The XML grammar (IO-03 §2.1).
@@ -192,6 +196,22 @@ pub struct ImportOptions {
     pub auto_enter: Vec<(u32, u8)>,
     /// Key `86` of a [`Format::FileMaker`] import.
     pub source: Option<FmSource>,
+    /// Key `86` of a [`Format::Xlsx`] import.
+    pub xlsx: Option<XlsxSource>,
+}
+
+/// An `.xlsx` source (IO-02 v1.1 §2.6, key `86` after `XLSX`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct XlsxSource {
+    /// *Première rangée*: *Noms de rubrique* (`true`) or *Données* (the
+    /// dialog's default, source fields `f1`, `f2`…). 🔸 Stored as the first
+    /// of the six bytes after `XLSX`: `00` names (the stored test), `01`
+    /// data.
+    pub names_row: bool,
+    /// The sheet name (`Fe1`).
+    pub sheet: String,
+    /// The file name (`src.xlsx`).
+    pub file: String,
 }
 
 impl ImportOptions {
@@ -224,6 +244,7 @@ impl ImportOptions {
                 .map(|&f| (f, if f <= 5 { 2 } else { 0 }))
                 .collect(),
             source: None,
+            xlsx: None,
         }
     }
 
@@ -269,6 +290,7 @@ fn format_code(f: Format) -> Vec<u8> {
         Format::Xml(Grammar::Dso) => b"XMLD",
         Format::FileMaker => b"FMPR",
         Format::Excel => b"XLXE",
+        Format::Xlsx => b"XLSX",
     };
     [&code[..], &[0, 1]].concat()
 }
@@ -284,6 +306,42 @@ pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
         b"XLXE" => Some(Format::Excel),
         _ => None,
     }
+}
+
+/// Key `87` of an `.xlsx` import (🔸).
+const K87_XLSX: [u8; 8] = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x53];
+
+/// A 1-byte length then the text in XOR-5A (STO-04's text form).
+fn xor_text(s: &str) -> Option<Vec<u8>> {
+    let t = crate::text::encode_text(s);
+    let mut v = vec![u8::try_from(t.len()).ok()?];
+    v.extend(t);
+    Some(v)
+}
+
+fn take_xor_text(r: &mut &[u8]) -> Option<String> {
+    let n = usize::from(*take(r, 1)?.first()?);
+    crate::text::decode_text(take(r, n)?).ok()
+}
+
+/// Key `86` of an `.xlsx` import: `XLSX`, six bytes (the first 🔸 the
+/// *Première rangée* choice), the sheet name, the file name.
+fn xlsx_source_code(x: &XlsxSource) -> Option<Vec<u8>> {
+    let mut v = b"XLSX".to_vec();
+    v.extend([u8::from(!x.names_row), 0, 0, 0, 0, 0]);
+    v.extend(xor_text(&x.sheet)?);
+    v.extend(xor_text(&x.file)?);
+    Some(v)
+}
+
+fn xlsx_source_of(mut r: &[u8]) -> Option<XlsxSource> {
+    take(&mut r, 4)?;
+    let names_row = take(&mut r, 6)?[0] == 0;
+    Some(XlsxSource {
+        names_row,
+        sheet: take_xor_text(&mut r)?,
+        file: take_xor_text(&mut r)?,
+    })
 }
 
 /// Key `86` of a FileMaker import.
@@ -440,6 +498,40 @@ pub fn excel_options_of(s: &Step) -> ExcelOptions {
     }
 }
 
+/// *Sauvegarder en Excel* (IO-02 v1.1 §2.5): part `0000` key `03` (`00`
+/// names row, `01` none), key `05` the sheet, key `82` the paths; part
+/// `0001` key `03` = `0001` browsed records, `0002` the current record;
+/// 🔸 *Titre*, *Objet*, *Auteur* in parts `0002`–`0004` key `05`. 🔸 The
+/// step record is Export Records' (flags `82A0`, parameter 0, `0200`).
+pub fn save_excel_step(paths: Vec<SourcePath>, current_only: bool, x: &ExcelOptions) -> Step {
+    let mut s = path_step(SAVE_RECORDS_AS_EXCEL, EXPORT_FLAGS, paths);
+    let p0 = s.parts.entry(0).or_default();
+    p0.k03 = Some(vec![u8::from(!x.names_row)]);
+    p0.calc.clone_from(&x.sheet);
+    s.parts.entry(1).or_default().k03 = Some(vec![0, 1 + u8::from(current_only)]);
+    for (i, c) in [(2, &x.title), (3, &x.subject), (4, &x.author)] {
+        if c.is_some() {
+            s.parts.entry(i).or_default().calc.clone_from(c);
+        }
+    }
+    s
+}
+
+/// The options of a *Sauvegarder en Excel* step: (current record only,
+/// the Excel options); defaults for what is missing.
+pub fn save_excel_of(s: &Step) -> (bool, ExcelOptions) {
+    let calc = |i: u16| s.parts.get(&i).and_then(|p| p.calc.clone());
+    let k03 = |i: u16| s.parts.get(&i).and_then(|p| p.k03.as_deref());
+    let x = ExcelOptions {
+        names_row: k03(0).is_none_or(|v| v.first() != Some(&1)),
+        sheet: calc(0),
+        title: calc(2),
+        subject: calc(3),
+        author: calc(4),
+    };
+    (k03(1) == Some(&[0, 2][..]), x)
+}
+
 /// Import Records [`paths`; `o`], without dialog, as the tests stored it.
 pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<Step> {
     let cs = match o.charset {
@@ -465,11 +557,15 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
         f0.push(b);
     }
     let mut s = path_step(IMPORT_RECORDS, IMPORT_FLAGS, paths);
-    let k86 = match (&o.source, o.format) {
-        (Some(src), Format::FileMaker) => fm_source_code(src)?,
-        _ => format_code(o.format),
+    let (k86, k87) = match (&o.source, o.format) {
+        (Some(src), Format::FileMaker) => (fm_source_code(src)?, K87),
+        (_, Format::Xlsx) => (
+            xlsx_source_code(&o.xlsx.clone().unwrap_or_default())?,
+            K87_XLSX,
+        ),
+        _ => (format_code(o.format), K87),
     };
-    s.raw = BTreeMap::from([(0x84, k84), (0x86, k86), (0x87, K87.to_vec()), (0xF0, f0)]);
+    s.raw = BTreeMap::from([(0x84, k84), (0x86, k86), (0x87, k87.to_vec()), (0xF0, f0)]);
     Some(s)
 }
 
@@ -478,7 +574,11 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
 /// other than Windows and UTF-8).
 pub fn transfer_of(s: &Step) -> Option<Transfer> {
     let k86 = s.raw.get(&0x86)?;
-    let format = format_of(k86)?;
+    let format = match format_of(k86) {
+        Some(f) => f,
+        None if s.code == IMPORT_RECORDS && k86.starts_with(b"XLSX") => Format::Xlsx,
+        None => return None,
+    };
     match s.code {
         EXPORT_RECORDS => {
             let mut r = s.raw.get(&0x85)?.as_slice();
@@ -535,6 +635,10 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 Format::FileMaker => Some(fm_source_of(k86)?),
                 _ => None,
             };
+            let xlsx = match format {
+                Format::Xlsx => Some(xlsx_source_of(k86)?),
+                _ => None,
+            };
             let mut auto_enter = vec![];
             if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
                 take(&mut r, 1)?;
@@ -552,6 +656,7 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 mapping,
                 auto_enter,
                 source,
+                xlsx,
             }))
         }
         _ => None,
