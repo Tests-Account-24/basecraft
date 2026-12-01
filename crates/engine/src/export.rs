@@ -550,81 +550,56 @@ impl Export<'_> {
         fmstore::textio::write_text(&names, &rows, format)
     }
 
+    /// FMPXMLRESULT through fmstore's writer (IO-03): values unformatted,
+    /// `LAYOUT` the current layout's name only with its formatting.
+    /// Beyond the spec's repetition 1: one `DATA` per repetition or
+    /// related record, `MAXREPEAT` and `EMPTYOK` from the field.
+    // ponytail: records keep no modification count here; MODID is 0.
     fn xml(&self) -> String {
-        use fmp12::schema::DateOrder;
-        let loc = &self.db.locale;
-        let s = loc.date_separator;
-        let date = match loc.date_order {
-            DateOrder::Mdy => format!("M{s}d{s}yyyy"),
-            DateOrder::Dmy => format!("dd{s}MM{s}yyyy"),
-            DateOrder::Ymd => format!("yyyy{s}MM{s}dd"),
-        };
-        let ts = loc.time_separator;
-        let time = if loc.am.is_empty() {
-            format!("HH{ts}mm{ts}ss")
-        } else {
-            format!("h{ts}mm{ts}ss a")
-        };
+        use fmstore::textio::{XmlField, XmlMeta, XmlRow};
         let table = self.db.table_of(self.to);
-        let layout = self
-            .db
-            .layouts
+        let layout = match self.formatted {
+            true => self
+                .db
+                .layouts
+                .iter()
+                .find(|l| Some(l.id) == self.layout)
+                .map_or("", |l| l.name.as_str()),
+            false => "",
+        };
+        let fields: Vec<XmlField> = self
+            .columns
             .iter()
-            .find(|l| (l.table_occurrence & 0xFFF) as u32 == self.to)
-            .map_or("", |l| l.name.as_str());
-        let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n");
-        out.push_str("<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">");
-        out.push_str("<ERRORCODE>0</ERRORCODE>");
-        out.push_str(&format!(
-            "<PRODUCT BUILD=\"\" NAME=\"BaseCraft\" VERSION=\"{}\"/>",
-            env!("CARGO_PKG_VERSION")
-        ));
-        out.push_str(&format!(
-            "<DATABASE DATEFORMAT=\"{date}\" LAYOUT=\"{}\" NAME=\"{}\" RECORDS=\"{}\" TIMEFORMAT=\"{time}\"/>",
-            xml_escape(layout),
-            xml_escape(self.file_name),
-            table.map_or(0, |t| t.records.len())
-        ));
-        out.push_str("<METADATA>");
-        for c in self.columns {
-            let def = self.db.table(c.table).and_then(|t| t.field(c.field));
-            let empty_ok = def.is_none_or(|f| !f.def.validation().not_empty);
-            let repeat = def.map_or(1, |f| f.def.max_repetitions().max(1));
-            let ty = match c.data_type {
-                DataType::Number => "NUMBER",
-                DataType::Date => "DATE",
-                DataType::Time => "TIME",
-                DataType::Timestamp => "TIMESTAMP",
-                DataType::Container => "CONTAINER",
-                _ => "TEXT",
-            };
-            out.push_str(&format!(
-                "<FIELD EMPTYOK=\"{}\" MAXREPEAT=\"{repeat}\" NAME=\"{}\" TYPE=\"{ty}\"/>",
-                if empty_ok { "YES" } else { "NO" },
-                xml_escape(&c.name)
-            ));
-        }
-        out.push_str("</METADATA>");
-        out.push_str(&format!("<RESULTSET FOUND=\"{}\">", self.found.len()));
-        // Every repetition, as MAXREPEAT says.
-        for (&r, row) in self.row_records().iter().zip(self.cells_with(true)) {
-            let id = table.and_then(|t| t.records.get(r)).map_or(0, |x| x.id);
-            // ponytail: modification counts are not kept per record; MODID is 0.
-            out.push_str(&format!("<ROW MODID=\"0\" RECORDID=\"{id}\">"));
-            for values in row {
-                out.push_str("<COL>");
-                if values.is_empty() {
-                    out.push_str("<DATA></DATA>");
+            .map(|c| {
+                let def = self.db.table(c.table).and_then(|t| t.field(c.field));
+                XmlField {
+                    name: c.name.clone(),
+                    ty: store_type(c.data_type),
+                    empty_ok: def.is_none_or(|f| !f.def.validation().not_empty),
+                    max_repeat: def.map_or(1, |f| u32::from(f.def.max_repetitions().max(1))),
                 }
-                for v in values {
-                    out.push_str(&format!("<DATA>{}</DATA>", xml_escape(&v)));
-                }
-                out.push_str("</COL>");
-            }
-            out.push_str("</ROW>");
-        }
-        out.push_str("</RESULTSET></FMPXMLRESULT>");
-        out
+            })
+            .collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let rows: Vec<XmlRow> = self
+            .row_records()
+            .iter()
+            .zip(plain.cells_with(true))
+            .map(|(&r, cols)| XmlRow {
+                id: table.and_then(|t| t.records.get(r)).map_or(0, |x| x.id),
+                mod_id: 0,
+                cols,
+            })
+            .collect();
+        let meta = XmlMeta {
+            database: self.file_name,
+            layout,
+        };
+        let total = table.map_or(0, |t| t.records.len());
+        fmstore::textio::write_xmlresult(&meta, total, &fields, &rows)
     }
 
     fn json(&self) -> String {
@@ -690,6 +665,19 @@ impl Export<'_> {
             rows.push(row);
         }
         crate::xlsx::write(&rows)
+    }
+}
+
+/// fmstore's type of a field type (another type as text).
+fn store_type(dt: DataType) -> fmstore::fields::DataType {
+    use fmstore::fields::DataType as S;
+    match dt {
+        DataType::Number => S::Number,
+        DataType::Date => S::Date,
+        DataType::Time => S::Time,
+        DataType::Timestamp => S::Timestamp,
+        DataType::Container => S::Container,
+        _ => S::Text,
     }
 }
 
@@ -838,8 +826,9 @@ pub(crate) mod tests {
     #[test]
     fn xml_and_json() {
         let xml = run(Format::Xml, &["Name", "Amount", "Pets::Pet"], false);
-        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\"><ERRORCODE>0</ERRORCODE>"));
-        assert!(xml.contains("<DATABASE DATEFORMAT=\"M/d/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"h:mm:ss a\"/>"));
+        // IO-03: one line, the spec's DATEFORMAT and TIMEFORMAT.
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?><FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\"><ERRORCODE>0</ERRORCODE>"));
+        assert!(xml.contains("<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"k:mm:ss \"/>"));
         assert!(
             xml.contains(
                 "<FIELD EMPTYOK=\"YES\" MAXREPEAT=\"1\" NAME=\"Amount\" TYPE=\"NUMBER\"/>"
@@ -918,13 +907,12 @@ pub(crate) mod tests {
             txt(Format::Tab),
             "line 1\u{b}line 2\u{1d}\u{1d}third\r\n\r\n"
         );
-        // XML: one DATA per repetition (MAXREPEAT of them).
+        // XML: one DATA per repetition (MAXREPEAT of them); a return
+        // stays a raw CR (IO-03).
         let xml = txt(Format::Xml);
         assert!(xml.contains("MAXREPEAT=\"3\" NAME=\"Note\""));
         assert!(
-            xml.contains(
-                "<COL><DATA>line 1&#13;line 2</DATA><DATA></DATA><DATA>third</DATA></COL>"
-            )
+            xml.contains("<COL><DATA>line 1\rline 2</DATA><DATA></DATA><DATA>third</DATA></COL>")
         );
         assert!(xml.contains("<COL><DATA></DATA><DATA></DATA><DATA></DATA></COL>"));
         // HTML: a nested table, one column per value.

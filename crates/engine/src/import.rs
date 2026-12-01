@@ -84,7 +84,8 @@ fn xml_rows(s: &str) -> Result<Vec<Vec<String>>, String> {
         let data: Vec<&str> = child(n, "DATA").map(|d| d.text().unwrap_or("")).collect();
         let mut v = data.join(&GROUP_SEPARATOR.to_string());
         v.truncate(v.trim_end_matches(GROUP_SEPARATOR).len());
-        v
+        // IO-03 writes a return as a raw CR, which XML reads as LF.
+        v.replace('\n', "\r")
     };
     match root.tag_name().name() {
         "FMPXMLRESULT" => {}
