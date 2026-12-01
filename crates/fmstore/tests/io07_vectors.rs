@@ -1550,8 +1550,8 @@ fn io07_v12_vectors() {
     );
     t.check(
         "P-export",
-        has("<UniversalPathList fileType=\"XMLR\" membercount=\"1\">")
-            && has("<DataSourceReference fileType=\"XMLR\" isPredefined=\"False\" delimiter=\"0\" value=\"0\">")
+        has("<UniversalPathList fileType=\"XMLE\" membercount=\"1\">")
+            && has("<DataSourceReference fileType=\"XMLE\" isPredefined=\"False\" delimiter=\"0\" value=\"0\">")
             && has("<XSL index=\"0\" grammar=\"FMPXMLRESULT\"></XSL>")
             && has("<Options name=\"Unicode (UTF-8)\" value=\"4\" Formatting=\"False\"></Options>")
             && has("<Order type=\"Group\"></Order>")

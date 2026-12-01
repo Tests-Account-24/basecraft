@@ -46,9 +46,11 @@
 //! step's character set. `PRODUCT` names BaseCraft and its crate version
 //! (deliberately not FileMaker's), with [`PRODUCT_BUILD`]. `MODID` is the
 //! record's modification count (`FC`, [`mod_count`]). `&`, `'`, `"`, `<`,
-//! `>` are entities; CR and TAB stay raw. Choices (🔸): the key `86` type
-//! codes are `XMLR` (FMPXMLRESULT) and `XMLD` (FMPDSORESULT), each then
-//! `00 01` like the other types; `EMPTYOK` is always `YES`, `MAXREPEAT`
+//! `>` are entities; CR and TAB stay raw. Key `86` (IO-03 v1.1): `XMLE
+//! 00 01`, the grammar `00 01` / `00 02`, `00 00` on export; `XML 00 01
+//! 01`, the file name (length + XOR-5A), `00` on import (read and
+//! written only: the runtime does not import XML). Choices (🔸):
+//! `EMPTYOK` is always `YES`, `MAXREPEAT`
 //! 1 (repetition 1 only); a container field is written `TEXT`; in
 //! FMPDSORESULT a space in a field name becomes `_`.
 //!
@@ -85,7 +87,7 @@ pub enum Format {
     Csv,
     /// *Mailing* (`.mer`), export only.
     Merge,
-    /// XML (IO-03), export only.
+    /// XML (IO-03); on import, stored only ([`ImportOptions::xml_file`]).
     Xml(Grammar),
     /// A FileMaker file (IO-04), import only; key `86` `FMPR`.
     FileMaker,
@@ -97,13 +99,14 @@ pub enum Format {
     Xlsx,
 }
 
-/// The XML grammar (IO-03 §2.1).
+/// The XML grammar (IO-03 §2.1); the value is its code in key `86`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Grammar {
     /// `FMPXMLRESULT`.
-    Result,
+    Result = 1,
     /// `FMPDSORESULT`.
-    Dso,
+    Dso = 2,
 }
 
 /// The import method (IO-04 §2.3, key `84`).
@@ -198,6 +201,8 @@ pub struct ImportOptions {
     pub source: Option<FmSource>,
     /// Key `86` of a [`Format::Xlsx`] import.
     pub xlsx: Option<XlsxSource>,
+    /// Key `86` of an XML import ([`Format::Xml`]): the source file name.
+    pub xml_file: Option<String>,
 }
 
 /// An `.xlsx` source (IO-02 v1.1 §2.6, key `86` after `XLSX`).
@@ -245,6 +250,7 @@ impl ImportOptions {
                 .collect(),
             source: None,
             xlsx: None,
+            xml_file: None,
         }
     }
 
@@ -280,14 +286,14 @@ const FIELD_TAIL: [u8; 10] = [0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x
 /// Key `86` of a FileMaker source, after the 4 unknown bytes (🔸).
 const FM_MID: [u8; 8] = [0x00, 0x00, 0x00, 0x02, 0x03, 0x02, 0x80, 0x01];
 
-/// Key `86`'s type code then `00 01` (module notes for XML).
+/// Key `86`'s type code then `00 01`; an XML export then the grammar
+/// (`00 01` / `00 02`) and `00 00` (IO-03 v1.1 §2.1).
 fn format_code(f: Format) -> Vec<u8> {
     let code = match f {
         Format::Tab => b"TABS",
         Format::Csv => b"COMS",
         Format::Merge => b"MRGE",
-        Format::Xml(Grammar::Result) => b"XMLR",
-        Format::Xml(Grammar::Dso) => b"XMLD",
+        Format::Xml(g) => return [b"XMLE", &[0, 1, 0, g as u8, 0, 0][..]].concat(),
         Format::FileMaker => b"FMPR",
         Format::Excel => b"XLXE",
         Format::Xlsx => b"XLSX",
@@ -295,17 +301,38 @@ fn format_code(f: Format) -> Vec<u8> {
     [&code[..], &[0, 1]].concat()
 }
 
+/// The [`Format`] of a key `86`. An XML import (`XML `) reads as
+/// [`Grammar::Result`] (🔸 the key holds no grammar).
 pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
     match v.get(..4)? {
         b"TABS" => Some(Format::Tab),
         b"COMS" => Some(Format::Csv),
         b"MRGE" => Some(Format::Merge),
-        b"XMLR" => Some(Format::Xml(Grammar::Result)),
-        b"XMLD" => Some(Format::Xml(Grammar::Dso)),
+        b"XMLE" => match v.get(6..8)? {
+            [0, 1] => Some(Format::Xml(Grammar::Result)),
+            [0, 2] => Some(Format::Xml(Grammar::Dso)),
+            _ => None,
+        },
+        b"XML " => Some(Format::Xml(Grammar::Result)),
         b"FMPR" => Some(Format::FileMaker),
         b"XLXE" => Some(Format::Excel),
         _ => None,
     }
+}
+
+/// Key `86` of an XML import from file `name`, no XSL (IO-03 v1.1 §2.1):
+/// `XML `, `00 01`, `01` (🔸 the source kind *Fichier*), the name
+/// (length + XOR-5A), `00` (🔸 no XSL).
+fn xml_source_code(name: &str) -> Option<Vec<u8>> {
+    let mut v = b"XML \x00\x01\x01".to_vec();
+    v.extend(xor_text(name)?);
+    v.push(0);
+    Some(v)
+}
+
+fn xml_source_of(mut r: &[u8]) -> Option<String> {
+    take(&mut r, 7)?;
+    take_xor_text(&mut r)
 }
 
 /// Key `87` of an `.xlsx` import (🔸).
@@ -563,6 +590,10 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
             xlsx_source_code(&o.xlsx.clone().unwrap_or_default())?,
             K87_XLSX,
         ),
+        (_, Format::Xml(_)) => (
+            xml_source_code(o.xml_file.as_deref().unwrap_or_default())?,
+            K87,
+        ),
         _ => (format_code(o.format), K87),
     };
     s.raw = BTreeMap::from([(0x84, k84), (0x86, k86), (0x87, k87.to_vec()), (0xF0, f0)]);
@@ -639,6 +670,10 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 Format::Xlsx => Some(xlsx_source_of(k86)?),
                 _ => None,
             };
+            let xml_file = match format {
+                Format::Xml(_) => Some(xml_source_of(k86)?),
+                _ => None,
+            };
             let mut auto_enter = vec![];
             if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
                 take(&mut r, 1)?;
@@ -657,6 +692,7 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 auto_enter,
                 source,
                 xlsx,
+                xml_file,
             }))
         }
         _ => None,
