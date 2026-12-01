@@ -819,6 +819,102 @@ pub fn export_xml(
     Ok(out.into_bytes())
 }
 
+/// The tab, CSV or merge text of rows already written as text (module
+/// notes), for a caller with its own record model: `names` is merge's
+/// header, each row one value per field. Not encoded ([`encode`]).
+pub fn write_text(names: &[String], rows: &[Vec<String>], format: Format) -> String {
+    let sep = match format {
+        Format::Csv => ",",
+        Format::Merge => ";",
+        _ => "\t",
+    };
+    let mut out = String::new();
+    if format == Format::Merge {
+        out += &names.join(sep);
+        out += "\r\n";
+    }
+    for row in rows {
+        let line: Vec<String> = row.iter().map(|v| quote(v, format)).collect();
+        out += &line.join(sep);
+        out += "\r\n";
+    }
+    out
+}
+
+/// A field of [`write_xmlresult`]. `empty_ok` and `max_repeat` are what a
+/// caller with repeating fields and validation writes; the spec's export
+/// gives `true` and 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlField {
+    pub name: String,
+    pub ty: DataType,
+    pub empty_ok: bool,
+    pub max_repeat: u32,
+}
+
+/// A record of [`write_xmlresult`]: its id, modification count and, per
+/// field, its values as text (one `DATA` each; none writes one empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlRow {
+    pub id: u32,
+    pub mod_id: u32,
+    pub cols: Vec<Vec<String>>,
+}
+
+/// The FMPXMLRESULT text of [`export_xml`] for a caller with its own
+/// record model: `total` is the table's record count.
+pub fn write_xmlresult(
+    meta: &XmlMeta<'_>,
+    total: usize,
+    fields: &[XmlField],
+    rows: &[XmlRow],
+) -> String {
+    let (db, layout) = (xml_escape(meta.database), xml_escape(meta.layout));
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>");
+    out += "<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">";
+    out += "<ERRORCODE>0</ERRORCODE>";
+    out += &format!(
+        "<PRODUCT BUILD=\"{PRODUCT_BUILD}\" NAME=\"BaseCraft\" VERSION=\"{}\"/>",
+        env!("CARGO_PKG_VERSION")
+    );
+    out += &format!(
+        "<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
+         RECORDS=\"{total}\" TIMEFORMAT=\"k:mm:ss \"/><METADATA>"
+    );
+    for f in fields {
+        let ty = match f.ty {
+            DataType::Number => "NUMBER",
+            DataType::Date => "DATE",
+            DataType::Time => "TIME",
+            DataType::Timestamp => "TIMESTAMP",
+            _ => "TEXT",
+        };
+        out += &format!(
+            "<FIELD EMPTYOK=\"{}\" MAXREPEAT=\"{}\" NAME=\"{}\" TYPE=\"{ty}\"/>",
+            if f.empty_ok { "YES" } else { "NO" },
+            f.max_repeat,
+            xml_escape(&f.name)
+        );
+    }
+    out += &format!("</METADATA><RESULTSET FOUND=\"{}\">", rows.len());
+    for r in rows {
+        out += &format!("<ROW MODID=\"{}\" RECORDID=\"{}\">", r.mod_id, r.id);
+        for values in &r.cols {
+            out += "<COL>";
+            if values.is_empty() {
+                out += "<DATA></DATA>";
+            }
+            for v in values {
+                out += &format!("<DATA>{}</DATA>", xml_escape(v));
+            }
+            out += "</COL>";
+        }
+        out += "</ROW>";
+    }
+    out += "</RESULTSET></FMPXMLRESULT>";
+    out
+}
+
 /// The export file of records `ids` of `table` (module notes); XML goes
 /// to [`export_xml`] with an empty [`XmlMeta`], Excel to
 /// [`crate::xlsx::export_xlsx`] with the dialog's defaults at the system

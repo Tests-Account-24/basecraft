@@ -11,9 +11,11 @@ fmp12 = { version = "0.1.0", path = "../fmp12" }
 # Clean-room find, sort and found sets (FND-01/03/04/05).
 fmfind = { path = "../find" }
 fmlocale = { path = "../locale" }
-# .xlsx export/import: deflate for the zip container and an XML parser for
-# reading sheets. Both are pure Rust, small, and already in the lock file.
-miniz_oxide = "0.8.9"
+# Clean-room import and export writers and readers (IO-01, IO-02, IO-03).
+fmstore = { path = "../fmstore" }
+# The .xlsx export date in the web build (no system clock there).
+cal15 = { path = "../cal15" }
+# FMPXMLRESULT / FMPDSORESULT import. Pure Rust, already in the lock file.
 roxmltree = "0.21.2"
 # Folder import thumbnails; already in the tree through eframe and print.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }

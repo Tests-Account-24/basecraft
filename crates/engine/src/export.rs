@@ -28,7 +28,8 @@ pub enum Format {
     Csv,
     /// Tab-separated text (`.tab`, `.txt`).
     Tab,
-    /// Merge (`.mer`): CSV with a row of field names first.
+    /// Merge (`.mer`): a row of field names first, values separated by `;`
+    /// (IO-01).
     Merge,
     /// FMPXMLRESULT (`.xml`).
     Xml,
@@ -380,9 +381,9 @@ impl Export<'_> {
     pub fn write(&self, format: Format) -> Result<Vec<u8>, String> {
         let enc = |s: String| charset::encode(&s, self.charset);
         Ok(match format {
-            Format::Csv => enc(self.delimited(false)),
-            Format::Merge => enc(self.delimited(true)),
-            Format::Tab => enc(self.tab()),
+            Format::Csv => enc(self.text(fmstore::textio::Format::Csv)),
+            Format::Merge => enc(self.text(fmstore::textio::Format::Merge)),
+            Format::Tab => enc(self.text(fmstore::textio::Format::Tab)),
             Format::Xml => self.xml().into_bytes(),
             Format::Json => self.json().into_bytes(),
             Format::Xlsx => self.xlsx(),
@@ -530,107 +531,75 @@ impl Export<'_> {
         out.chars().map(|c| c as u32 as u8).collect()
     }
 
-    fn delimited(&self, header: bool) -> String {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let mut out = String::new();
-        if header {
-            let names: Vec<String> = self.columns.iter().map(|c| quote(&c.name)).collect();
-            out.push_str(&names.join(","));
-            out.push_str("\r\n");
-        }
-        for row in self.cells() {
-            let cols: Vec<String> = row.iter().map(|v| quote(&joined(v))).collect();
-            out.push_str(&cols.join(","));
-            out.push_str("\r\n");
-        }
-        out
+    /// Tab, CSV or merge text through fmstore's writer (IO-01): values
+    /// unformatted, as the spec writes them whatever the layout option;
+    /// a cell's values (repetitions, related records) joined with the
+    /// group separator, beyond the spec's repetition 1.
+    fn text(&self, format: fmstore::textio::Format) -> String {
+        let names: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let gs = GROUP_SEPARATOR.to_string();
+        let rows: Vec<Vec<String>> = plain
+            .cells()
+            .into_iter()
+            .map(|r| r.into_iter().map(|v| v.join(&gs)).collect())
+            .collect();
+        fmstore::textio::write_text(&names, &rows, format)
     }
 
-    fn tab(&self) -> String {
-        let mut out = String::new();
-        for row in self.cells() {
-            let cols: Vec<String> = row.iter().map(|v| joined(v).replace('\t', " ")).collect();
-            out.push_str(&cols.join("\t"));
-            out.push_str("\r\n");
-        }
-        out
-    }
-
+    /// FMPXMLRESULT through fmstore's writer (IO-03): values unformatted,
+    /// `LAYOUT` the current layout's name only with its formatting.
+    /// Beyond the spec's repetition 1: one `DATA` per repetition or
+    /// related record, `MAXREPEAT` and `EMPTYOK` from the field.
+    // ponytail: records keep no modification count here; MODID is 0.
     fn xml(&self) -> String {
-        use fmp12::schema::DateOrder;
-        let loc = &self.db.locale;
-        let s = loc.date_separator;
-        let date = match loc.date_order {
-            DateOrder::Mdy => format!("M{s}d{s}yyyy"),
-            DateOrder::Dmy => format!("dd{s}MM{s}yyyy"),
-            DateOrder::Ymd => format!("yyyy{s}MM{s}dd"),
-        };
-        let ts = loc.time_separator;
-        let time = if loc.am.is_empty() {
-            format!("HH{ts}mm{ts}ss")
-        } else {
-            format!("h{ts}mm{ts}ss a")
-        };
+        use fmstore::textio::{XmlField, XmlMeta, XmlRow};
         let table = self.db.table_of(self.to);
-        let layout = self
-            .db
-            .layouts
+        let layout = match self.formatted {
+            true => self
+                .db
+                .layouts
+                .iter()
+                .find(|l| Some(l.id) == self.layout)
+                .map_or("", |l| l.name.as_str()),
+            false => "",
+        };
+        let fields: Vec<XmlField> = self
+            .columns
             .iter()
-            .find(|l| (l.table_occurrence & 0xFFF) as u32 == self.to)
-            .map_or("", |l| l.name.as_str());
-        let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n");
-        out.push_str("<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">");
-        out.push_str("<ERRORCODE>0</ERRORCODE>");
-        out.push_str(&format!(
-            "<PRODUCT BUILD=\"\" NAME=\"BaseCraft\" VERSION=\"{}\"/>",
-            env!("CARGO_PKG_VERSION")
-        ));
-        out.push_str(&format!(
-            "<DATABASE DATEFORMAT=\"{date}\" LAYOUT=\"{}\" NAME=\"{}\" RECORDS=\"{}\" TIMEFORMAT=\"{time}\"/>",
-            xml_escape(layout),
-            xml_escape(self.file_name),
-            table.map_or(0, |t| t.records.len())
-        ));
-        out.push_str("<METADATA>");
-        for c in self.columns {
-            let def = self.db.table(c.table).and_then(|t| t.field(c.field));
-            let empty_ok = def.is_none_or(|f| !f.def.validation().not_empty);
-            let repeat = def.map_or(1, |f| f.def.max_repetitions().max(1));
-            let ty = match c.data_type {
-                DataType::Number => "NUMBER",
-                DataType::Date => "DATE",
-                DataType::Time => "TIME",
-                DataType::Timestamp => "TIMESTAMP",
-                DataType::Container => "CONTAINER",
-                _ => "TEXT",
-            };
-            out.push_str(&format!(
-                "<FIELD EMPTYOK=\"{}\" MAXREPEAT=\"{repeat}\" NAME=\"{}\" TYPE=\"{ty}\"/>",
-                if empty_ok { "YES" } else { "NO" },
-                xml_escape(&c.name)
-            ));
-        }
-        out.push_str("</METADATA>");
-        out.push_str(&format!("<RESULTSET FOUND=\"{}\">", self.found.len()));
-        // Every repetition, as MAXREPEAT says.
-        for (&r, row) in self.row_records().iter().zip(self.cells_with(true)) {
-            let id = table.and_then(|t| t.records.get(r)).map_or(0, |x| x.id);
-            // ponytail: modification counts are not kept per record; MODID is 0.
-            out.push_str(&format!("<ROW MODID=\"0\" RECORDID=\"{id}\">"));
-            for values in row {
-                out.push_str("<COL>");
-                if values.is_empty() {
-                    out.push_str("<DATA></DATA>");
+            .map(|c| {
+                let def = self.db.table(c.table).and_then(|t| t.field(c.field));
+                XmlField {
+                    name: c.name.clone(),
+                    ty: store_type(c.data_type),
+                    empty_ok: def.is_none_or(|f| !f.def.validation().not_empty),
+                    max_repeat: def.map_or(1, |f| u32::from(f.def.max_repetitions().max(1))),
                 }
-                for v in values {
-                    out.push_str(&format!("<DATA>{}</DATA>", xml_escape(&v)));
-                }
-                out.push_str("</COL>");
-            }
-            out.push_str("</ROW>");
-        }
-        out.push_str("</RESULTSET></FMPXMLRESULT>");
-        out
+            })
+            .collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let rows: Vec<XmlRow> = self
+            .row_records()
+            .iter()
+            .zip(plain.cells_with(true))
+            .map(|(&r, cols)| XmlRow {
+                id: table.and_then(|t| t.records.get(r)).map_or(0, |x| x.id),
+                mod_id: 0,
+                cols,
+            })
+            .collect();
+        let meta = XmlMeta {
+            database: self.file_name,
+            layout,
+        };
+        let total = table.map_or(0, |t| t.records.len());
+        fmstore::textio::write_xmlresult(&meta, total, &fields, &rows)
     }
 
     fn json(&self) -> String {
@@ -666,61 +635,65 @@ impl Export<'_> {
         format!("[{}]\n", rows.join(",\n"))
     }
 
+    /// Excel through fmstore's writer (IO-02): a row of field names, then
+    /// each cell's first value (repetition 1, first related record),
+    /// unformatted, typed by the field in the file's locale preset.
     fn xlsx(&self) -> Vec<u8> {
-        use crate::xlsx::Cell;
-        let mut rows = vec![
-            self.columns
-                .iter()
-                .map(|c| Cell::Text(c.name.clone()))
-                .collect::<Vec<_>>(),
-        ];
-        for (&r, texts) in self.row_records().iter().zip(self.cells()) {
-            let row = self
-                .columns
-                .iter()
-                .zip(texts)
-                .map(|(c, texts)| {
-                    let vals = values_through(self.db, self.to, r, c.to, c.field, self.found);
-                    match vals.as_slice() {
-                        [v] if !v.is_empty()
-                            && !self.formatted
-                            && texts.len() == 1
-                            && c.data_type != DataType::Container =>
-                        {
-                            Cell::of(v)
-                        }
-                        _ => Cell::Text(texts.join("\n")),
-                    }
-                })
-                .collect();
-            rows.push(row);
-        }
-        crate::xlsx::write(&rows)
+        let fields: Vec<(String, fmstore::fields::DataType)> = self
+            .columns
+            .iter()
+            .map(|c| (c.name.clone(), store_type(c.data_type)))
+            .collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let rows: Vec<Vec<String>> = plain
+            .cells()
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|v| v.into_iter().next().unwrap_or_default())
+                    .collect()
+            })
+            .collect();
+        let meta = fmstore::xlsx::XlsxMeta {
+            names_row: true,
+            sheet: String::new(),
+            title: String::new(),
+            subject: String::new(),
+            author: String::new(),
+            utc: now_utc(),
+        };
+        let loc = calc::value::preset(self.db.locale.language);
+        fmstore::xlsx::xlsx_file(&fields, &rows, loc, &meta)
     }
 }
 
-/// Values of one cell joined with the group separator, returns as VT.
-fn joined(values: &[String]) -> String {
-    let s = values.join(&GROUP_SEPARATOR.to_string());
-    s.replace("\r\n", "\r")
-        .replace(['\r', '\n'], &VERTICAL_TAB.to_string())
+/// The export time for the `.xlsx` parts: the system clock in UTC.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_utc() -> (i64, u32) {
+    fmstore::xlsx::utc_now()
 }
 
-pub(crate) fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\r' => out.push_str("&#13;"),
-            // Control characters other than tab and LF are not allowed in XML 1.0.
-            c if (c as u32) < 0x20 && c != '\t' && c != '\n' => {}
-            c => out.push(c),
-        }
+/// No system clock in the web build: 1980-01-01, the first ZIP date.
+// ponytail: a fixed date; read the browser's clock if dates matter there.
+#[cfg(target_arch = "wasm32")]
+fn now_utc() -> (i64, u32) {
+    (cal15::cal::serial(1980, 1, 1), 0)
+}
+
+/// fmstore's type of a field type (another type as text).
+pub(crate) fn store_type(dt: DataType) -> fmstore::fields::DataType {
+    use fmstore::fields::DataType as S;
+    match dt {
+        DataType::Number => S::Number,
+        DataType::Date => S::Date,
+        DataType::Time => S::Time,
+        DataType::Timestamp => S::Timestamp,
+        DataType::Container => S::Container,
+        _ => S::Text,
     }
-    out
 }
 
 fn json_string(s: &str) -> String {
@@ -798,7 +771,8 @@ pub(crate) mod tests {
             (
                 Format::Merge,
                 &["Name", "Pets::Pet"],
-                "\"Name\",\"Pets::Pet\"\r\n\"Ada\",\"Cat\u{1d}Dog\"\r\n\"Bob \"\"B\"\"\",\"\"\r\n\"Cy\",\"Fish\"\r\n",
+                // IO-01: unquoted names, `;` between values.
+                "Name;Pets::Pet\r\n\"Ada\";\"Cat\u{1d}Dog\"\r\n\"Bob \"\"B\"\"\";\"\"\r\n\"Cy\";\"Fish\"\r\n",
             ),
         ];
         for (format, names, want) in cases {
@@ -850,8 +824,9 @@ pub(crate) mod tests {
     #[test]
     fn xml_and_json() {
         let xml = run(Format::Xml, &["Name", "Amount", "Pets::Pet"], false);
-        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\"><ERRORCODE>0</ERRORCODE>"));
-        assert!(xml.contains("<DATABASE DATEFORMAT=\"M/d/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"h:mm:ss a\"/>"));
+        // IO-03: one line, the spec's DATEFORMAT and TIMEFORMAT.
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?><FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\"><ERRORCODE>0</ERRORCODE>"));
+        assert!(xml.contains("<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"k:mm:ss \"/>"));
         assert!(
             xml.contains(
                 "<FIELD EMPTYOK=\"YES\" MAXREPEAT=\"1\" NAME=\"Amount\" TYPE=\"NUMBER\"/>"
@@ -889,8 +864,10 @@ pub(crate) mod tests {
             layout: None,
         };
         assert_eq!(e.write(Format::Tab).unwrap(), b"010.50\t12/10/1815\r\n");
+        // IO-01: text exports ignore the layout's formatting; HTML applies it.
         e.formatted = true;
-        assert_eq!(e.write(Format::Tab).unwrap(), b"10.5\t12/10/1815\r\n");
+        assert_eq!(e.write(Format::Tab).unwrap(), b"010.50\t12/10/1815\r\n");
+        assert!(String::from_utf8_lossy(&e.write(Format::Html).unwrap()).contains("<TD>10.5</TD>"));
     }
 
     /// Note (field 5) with three repetitions.
@@ -928,13 +905,12 @@ pub(crate) mod tests {
             txt(Format::Tab),
             "line 1\u{b}line 2\u{1d}\u{1d}third\r\n\r\n"
         );
-        // XML: one DATA per repetition (MAXREPEAT of them).
+        // XML: one DATA per repetition (MAXREPEAT of them); a return
+        // stays a raw CR (IO-03).
         let xml = txt(Format::Xml);
         assert!(xml.contains("MAXREPEAT=\"3\" NAME=\"Note\""));
         assert!(
-            xml.contains(
-                "<COL><DATA>line 1&#13;line 2</DATA><DATA></DATA><DATA>third</DATA></COL>"
-            )
+            xml.contains("<COL><DATA>line 1\rline 2</DATA><DATA></DATA><DATA>third</DATA></COL>")
         );
         assert!(xml.contains("<COL><DATA></DATA><DATA></DATA><DATA></DATA></COL>"));
         // HTML: a nested table, one column per value.
@@ -997,10 +973,14 @@ pub(crate) mod tests {
             formatted: true,
             ..Options::default()
         };
+        // IO-01: text exports write values unformatted whatever the
+        // option; HTML still applies the layout's formats.
         assert_eq!(
             export_with(&db, &["Amount"], Format::Tab, formatted.clone()),
-            b"10.00\r\n20.00\r\n"
+            b"10\r\n20\r\n"
         );
+        let html = export_with(&db, &["Amount"], Format::Html, formatted.clone());
+        assert!(String::from_utf8_lossy(&html).contains("<TD>10.00</TD>"));
         assert_eq!(
             export_with(&db, &["Amount"], Format::Tab, Options::default()),
             b"10\r\n20\r\n"

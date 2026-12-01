@@ -13,7 +13,7 @@ use fmp12::schema::{DataType, FieldKind};
 
 use crate::charset::{self, Charset};
 use crate::export::{Format, GROUP_SEPARATOR, VERTICAL_TAB};
-use crate::{Database, Rule, rep_key, repetitions, stored_text, typed};
+use crate::{Database, Rule, rep_key, repetitions, stored_text};
 
 /// Parses a UTF-8 source file into rows of cells (see [`read_rows_in`]).
 pub fn read_rows(format: Format, bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
@@ -42,13 +42,36 @@ pub fn read_rows_in(
     };
     match (format, delimiter) {
         (Format::Csv | Format::Merge | Format::Tab, Some(d)) => Ok(delimited(d)),
-        (Format::Csv | Format::Merge, None) => Ok(delimited(',')),
-        (Format::Tab, None) => Ok(text()
-            .split(['\r', '\n'])
-            .filter(|l| !l.is_empty())
-            .map(|l| l.split('\t').map(vt).collect())
-            .collect()),
-        (Format::Xlsx, _) => crate::xlsx::read(bytes),
+        (Format::Csv, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Csv,
+        )),
+        (Format::Merge, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Merge,
+        )),
+        (Format::Tab, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Tab,
+        )),
+        // IO-02 §2.6: the first sheet; a cell as written (a number's
+        // digits), typed per field in `convert`. A missing cell is empty.
+        (Format::Xlsx, _) => {
+            use fmstore::xlsx::{CONVERT_ALERT, XCell, read_xlsx};
+            let wb = read_xlsx(bytes).ok_or(CONVERT_ALERT)?;
+            Ok(wb
+                .rows
+                .into_iter()
+                .map(|r| {
+                    r.into_iter()
+                        .map(|c| match c {
+                            Some(XCell::Text(s) | XCell::Num(s)) => s,
+                            None => String::new(),
+                        })
+                        .collect()
+                })
+                .collect())
+        }
         (Format::Xml, _) => xml_rows(&text()),
         (Format::Dbf, _) => crate::dbf::read(bytes, cs),
         (Format::Json | Format::Html | Format::Fmp12, _) => Err(format!(
@@ -78,7 +101,8 @@ fn xml_rows(s: &str) -> Result<Vec<Vec<String>>, String> {
         let data: Vec<&str> = child(n, "DATA").map(|d| d.text().unwrap_or("")).collect();
         let mut v = data.join(&GROUP_SEPARATOR.to_string());
         v.truncate(v.trim_end_matches(GROUP_SEPARATOR).len());
-        v
+        // IO-03 writes a return as a raw CR, which XML reads as LF.
+        v.replace('\n', "\r")
     };
     match root.tag_name().name() {
         "FMPXMLRESULT" => {}
@@ -736,20 +760,14 @@ fn convert(v: &str, dt: DataType, format: Format, loc: &fmp12::schema::Locale) -
             return stored_text(&calc::Value::Date(day), loc);
         }
     }
-    if format != Format::Xlsx || v.is_empty() {
+    // ponytail: the rows keep no cell types, so a text cell holding a
+    // number is read as a number cell; keep XCell in the rows if that matters.
+    if format != Format::Xlsx || v.parse::<f64>().is_err() {
         return v.to_string();
     }
-    let Ok(n) = v.parse::<f64>() else {
-        return v.to_string();
-    };
-    let us = match dt {
-        DataType::Number => v.to_string(),
-        _ => match crate::xlsx::serial_to_us(n, dt) {
-            Some(s) => s,
-            None => return v.to_string(),
-        },
-    };
-    stored_text(&typed(&us, dt), loc)
+    let cell = fmstore::xlsx::XCell::Num(v.to_string());
+    let ty = crate::export::store_type(dt);
+    fmstore::xlsx::import_text(&cell, ty, calc::value::preset(loc.language))
 }
 
 #[cfg(test)]
@@ -781,7 +799,8 @@ mod tests {
             (
                 Format::Csv,
                 b"1,2\n3,\"4\n5\"",
-                vec![vec!["1", "2"], vec!["3", "4\n5"]],
+                // IO-01: a line break inside quotes is a return (¶).
+                vec![vec!["1", "2"], vec!["3", "4\r5"]],
             ),
             (
                 Format::Tab,
