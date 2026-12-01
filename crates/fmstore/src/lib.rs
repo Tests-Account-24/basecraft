@@ -87,6 +87,7 @@ pub mod record;
 pub mod records;
 pub mod recover;
 pub mod relations;
+pub mod render;
 pub mod runtime;
 pub mod scripts;
 pub mod session;
