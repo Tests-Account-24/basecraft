@@ -9,7 +9,8 @@
 //! - [`text`]: STO-04 v1.1 §2.3–2.4, SCSU text and its storage forms;
 //! - [`record`]: STO-04 §2.1, a record's field values;
 //! - [`index`]: REC-03a, text index keys, languages and a field's index;
-//!   REC-03b, [`index::verify_index`] (diagnostic only);
+//!   REC-03b, [`index::verify_index`] (diagnostic only); REC-04, number,
+//!   date, time and timestamp keys;
 //! - [`records`]: REC-01 v1.1, record ids, the existence bitmap, create /
 //!   duplicate / delete, `FC` and global values, and REC-03b's writer rule
 //!   (an index is updated exactly or dropped);

@@ -30,13 +30,27 @@
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
 //!   The index language is the caller's, or W3 of the definition
 //!   (SCH-03, [`crate::records::FieldInfo::from_catalog`]).
+//!
+//! REC-04 v1.0, number, date, time and timestamp fields ([`key_type`]):
+//! - only the value index `t/01/f/00/K` exists, whatever the index
+//!   language; [`number_key`], [`date_key`], [`time_key`],
+//!   [`timestamp_key`]; an entry as typed by [`typed_keys`] (CAL-02 for
+//!   numbers, CAL-15 for dates and times, two-digit years completed);
+//!   no number / no valid date gives [`INVALID_KEY`] (`FE FF`);
+//! - key [`EMPTY_KEY`] (`01`, the node REC-03a leaves opaque for text)
+//!   is the set of the records whose field is empty;
+//! - one key per record, that of the value written last
+//!   ([`record_keys`]);
+//! - « Afficher l'index »: [`index_lines`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::fields::DataType;
 use crate::record::record_of;
 use crate::record::{field_key, parse_field_key};
 use crate::records::RECORDS;
+use crate::relations::{Typed, typed};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{Items, TABLES, commit, items, join, key_number, marker, parse_key_number};
 use crate::tree::{ItemKey, ItemKind};
@@ -335,22 +349,25 @@ fn opaque(rel: &[Key]) -> bool {
     rel.len() >= 2 && rel[0] == [0x00] && rel[1] == [0x01]
 }
 
-/// The key-node items of index `node` (the opaque node excepted).
+/// The key-node items of index `node`; the opaque node excepted unless
+/// `keyed` (a REC-04 field, where it is the [`EMPTY_KEY`] set).
 fn key_items<'a>(
     m: &'a Items,
     node: &'a [Key],
+    keyed: bool,
 ) -> impl Iterator<Item = (&'a ItemKey, &'a Vec<u8>)> {
     m.iter().filter(move |(k, _)| {
         k.full.len() > node.len() + 1
             && k.full.starts_with(node)
             && Sub::from_key(&k.full[node.len()]).is_some()
-            && !opaque(&k.full[node.len()..])
+            && (keyed || !opaque(&k.full[node.len()..]))
     })
 }
 
-pub(crate) fn read_from(m: &Items, node: &[Key]) -> Result<Index, IndexError> {
+/// The index at `node`; `keyed`: a REC-04 field ([`key_items`]).
+pub(crate) fn read_from(m: &Items, node: &[Key], keyed: bool) -> Result<Index, IndexError> {
     let mut raw: BTreeMap<(Sub, Key), BTreeMap<Key, Vec<u8>>> = BTreeMap::new();
-    for (k, v) in key_items(m, node) {
+    for (k, v) in key_items(m, node, keyed) {
         let rel = &k.full[node.len()..];
         let sub = Sub::from_key(&rel[0]).ok_or_else(|| IndexError::BadEntry(k.full.clone()))?;
         match (k.kind, rel.len()) {
@@ -376,9 +393,10 @@ pub(crate) fn read_from(m: &Items, node: &[Key]) -> Result<Index, IndexError> {
 }
 
 /// Replaces the key nodes of index `node` in `m` by `idx`; the headers
-/// and the opaque node stay. Every node gets its marker.
-pub(crate) fn write_to(m: &mut Items, node: &[Key], idx: &Index) {
-    let doomed: Vec<ItemKey> = key_items(m, node).map(|(k, _)| k.clone()).collect();
+/// and the opaque node (unless `keyed`, [`key_items`]) stay. Every node
+/// gets its marker.
+pub(crate) fn write_to(m: &mut Items, node: &[Key], idx: &Index, keyed: bool) {
+    let doomed: Vec<ItemKey> = key_items(m, node, keyed).map(|(k, _)| k.clone()).collect();
     doomed.iter().for_each(|k| {
         m.remove(k);
     });
@@ -401,6 +419,171 @@ pub(crate) fn exists(m: &Items, node: &[Key]) -> bool {
     m.keys().any(|k| k.full.starts_with(node))
 }
 
+/// REC-04 §2.4: the key of the records whose number, date, time or
+/// timestamp field is empty.
+pub const EMPTY_KEY: [u8; 1] = [0x01];
+/// REC-04 §2.2–2.3: the key of an entry that gives no number or no valid
+/// date, time or timestamp.
+pub const INVALID_KEY: [u8; 2] = [0xFE, 0xFF];
+/// REC-04 §2.2 rule 4: the largest E and the most digits kept.
+const DIGITS_MAX: usize = 200;
+/// The locale the record writer reads typed values in. ponytail: fr-FR
+/// (the specs' files), pass the file's locale when fmstore reads it.
+const KEY_LOCALE: cal02::Locale = cal02::Locale::FR_FR;
+
+/// REC-04 §2.2: the key of a number. 🔸 Below 1E-200 the leading zeros
+/// count towards the 200 digits (not observed).
+pub fn number_key(v: &cal02::Decimal) -> Vec<u8> {
+    if v.is_zero() {
+        return vec![0x80, 0x00];
+    }
+    let (sig, exp) = v.digits();
+    // Digits before the point (≤ 0 below 1).
+    let int = sig.len() as i64 + exp;
+    let cap = |n: i64| usize::try_from(n).unwrap_or(0).min(DIGITS_MAX);
+    let mut ds = if int > 0 {
+        sig + &"0".repeat(cap(exp))
+    } else {
+        "0".repeat(cap(-int)) + &sig
+    };
+    ds.truncate(DIGITS_MAX);
+    let mut key = vec![0x80, cap(int) as u8];
+    let nib = |d: u8| d - b'0' + 1;
+    key.extend(
+        ds.as_bytes()
+            .chunks(2)
+            .map(|p| nib(p[0]) << 4 | p.get(1).map_or(0, |&d| nib(d))),
+    );
+    if v.is_negative() {
+        if ds.len() % 2 == 0 {
+            key.push(0);
+        }
+        key.iter_mut().for_each(|b| *b = !*b);
+    }
+    key
+}
+
+/// The number key of `micros` microseconds, in seconds.
+fn seconds_key(micros: i128) -> Vec<u8> {
+    let d = cal02::Decimal::from_digits(micros < 0, &micros.unsigned_abs().to_string(), -6);
+    number_key(&d)
+}
+
+/// REC-04 §2.3: `0x800000 + year × 1024 + month × 64 + day` of a CAL-15
+/// day serial, 3 bytes big-endian.
+pub fn date_part(serial: i64) -> [u8; 3] {
+    let (y, m, d) = cal15::cal::ymd(serial);
+    let v = (0x80_0000 + y * 1024 + m * 64 + d) as u32;
+    let [_, a, b, c] = v.to_be_bytes();
+    [a, b, c]
+}
+
+/// A date (CAL-15 day serial): its date part, then `80 00`.
+pub fn date_key(serial: i64) -> Vec<u8> {
+    [&date_part(serial)[..], &[0x80, 0x00]].concat()
+}
+
+/// A time (signed microseconds, any length): `80 00 00`, then the number
+/// key of its seconds.
+pub fn time_key(micros: i128) -> Vec<u8> {
+    [&[0x80, 0x00, 0x00][..], &seconds_key(micros)].concat()
+}
+
+/// A timestamp (microseconds since 01/01/0001 00:00:00, CAL-15): its date
+/// part, then the number key of the seconds of the day.
+pub fn timestamp_key(micros: i128) -> Vec<u8> {
+    let day = cal15::cal::DAY_MICROS;
+    let serial = i64::try_from(micros.div_euclid(day) + 1).unwrap_or(0);
+    [&date_part(serial)[..], &seconds_key(micros.rem_euclid(day))].concat()
+}
+
+/// Whether a field of type `ty` takes REC-04 keys.
+fn is_keyed(ty: DataType) -> bool {
+    matches!(
+        ty,
+        DataType::Number | DataType::Date | DataType::Time | DataType::Timestamp
+    )
+}
+
+/// The type of `field` when it takes REC-04 keys (number, date, time,
+/// timestamp; a calculation by its result type, 🔸 §1).
+pub(crate) fn key_type(m: &Items, t: &Key, field: u16) -> Option<DataType> {
+    crate::fields::data_type_at(m, t, u32::from(field)).filter(|&ty| is_keyed(ty))
+}
+
+/// The keys of an entry `text` of a `ty` field read in locale `l`: one,
+/// [`EMPTY_KEY`] for an empty text, [`INVALID_KEY`] when it does not
+/// convert (`abc`, `29/02/2001`, a year after 4000), or for any type
+/// that takes no REC-04 key. 🔸 A timestamp whose time is invalid
+/// (`01/01/2000 25:00:00`) also gets its date's key (§2.3).
+pub fn typed_keys(text: &str, ty: DataType, l: &cal02::Locale) -> Vec<Key> {
+    if text.is_empty() {
+        return vec![EMPTY_KEY.to_vec()];
+    }
+    let key = match (typed(text, ty, l), ty) {
+        (Some(Typed::Num(n)), _) => number_key(n.value()),
+        (Some(Typed::Int(s)), DataType::Date) => date_key(i64::try_from(s).unwrap_or(0)),
+        (Some(Typed::Int(us)), DataType::Time) => time_key(us),
+        (Some(Typed::Int(us)), DataType::Timestamp) => timestamp_key(us),
+        _ => {
+            let mut out = vec![INVALID_KEY.to_vec()];
+            if let (DataType::Timestamp, Some(Typed::Int(s))) = (ty, typed(text, DataType::Date, l))
+            {
+                out.push(date_key(i64::try_from(s).unwrap_or(0)));
+            }
+            return out;
+        }
+    };
+    vec![key]
+}
+
+/// REC-04 §2.5: the keys of a record whose `ty` field goes from
+/// repetitions `old` to `new` (repetition → text). The value written
+/// last wins: 🔸 within one write, the highest changed repetition with a
+/// value; when the write only clears, the highest repetition left;
+/// [`EMPTY_KEY`] when none is left. With `old` = `new` (a rebuild) this
+/// is the highest repetition with a value (🔸 untested in §2.5).
+pub fn record_keys(
+    old: Option<&BTreeMap<u16, String>>,
+    new: Option<&BTreeMap<u16, String>>,
+    ty: DataType,
+) -> Vec<Key> {
+    let none = BTreeMap::new();
+    let (old, new) = (old.unwrap_or(&none), new.unwrap_or(&none));
+    let filled = || new.iter().filter(|(_, v)| !v.is_empty());
+    let written = filled().rfind(|(r, v)| old.get(r) != Some(v));
+    match written.or_else(|| filled().next_back()) {
+        Some((_, v)) => typed_keys(v, ty, &KEY_LOCALE),
+        None => vec![EMPTY_KEY.to_vec()],
+    }
+}
+
+/// « Afficher l'index » of a `ty` field (§2.4): one line per key in key
+/// order, written as the first of `entries` that gave it, `?` for
+/// [`INVALID_KEY`]; empty entries are not listed.
+pub fn index_lines<'a>(
+    entries: impl IntoIterator<Item = &'a str>,
+    ty: DataType,
+    l: &cal02::Locale,
+) -> Vec<String> {
+    let mut by_key: BTreeMap<Key, &str> = BTreeMap::new();
+    for e in entries.into_iter().filter(|e| !e.is_empty()) {
+        for k in typed_keys(e, ty, l) {
+            by_key.entry(k).or_insert(e);
+        }
+    }
+    by_key
+        .into_iter()
+        .map(|(k, e)| {
+            if k == INVALID_KEY {
+                "?".into()
+            } else {
+                e.into()
+            }
+        })
+        .collect()
+}
+
 /// The index of `values` (record id → texts) in `lang`.
 pub(crate) fn index_of<'a>(
     values: impl IntoIterator<Item = (u32, &'a str)>,
@@ -420,11 +603,13 @@ pub(crate) fn index_of<'a>(
 pub fn read_index(file: &[u8], table: u32, field: u16) -> Result<Index, IndexError> {
     let m = items(file)?;
     let t = table_key(&m, table)?;
-    read_from(&m, &field_node(&t, field)?)
+    let keyed = key_type(&m, &t, field).is_some();
+    read_from(&m, &field_node(&t, field)?, keyed)
 }
 
 /// The index of `field` rebuilt from the records' values in `m` (every
-/// repetition), in `lang`.
+/// repetition), in `lang`; a REC-04 field ([`key_type`]) by
+/// [`record_keys`], its empty records under [`EMPTY_KEY`].
 pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Index, IndexError> {
     let recs = join(std::slice::from_ref(t), &[&[RECORDS]]);
     let ids: BTreeSet<u32> = m
@@ -432,6 +617,17 @@ pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Inde
         .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
         .filter_map(|k| parse_key_number(&k.full[recs.len()]))
         .collect();
+    if let Some(ty) = key_type(m, t, field) {
+        let mut idx = Index::new();
+        for id in ids {
+            let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
+            let reps = record_of(m, &path).fields.remove(&field);
+            for k in record_keys(reps.as_ref(), reps.as_ref(), ty) {
+                idx.entry((Sub::Whole, k)).or_default().insert(id);
+            }
+        }
+        return Ok(idx);
+    }
     let mut texts: Vec<(u32, String)> = Vec::new();
     for id in ids {
         let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
@@ -458,7 +654,7 @@ pub fn build_index(
     let node = field_node(&t, field)?;
     let idx = rebuild(&before, &t, field, lang)?;
     let mut m = before.clone();
-    write_to(&mut m, &node, &idx);
+    write_to(&mut m, &node, &idx, key_type(&before, &t, field).is_some());
     commit(file, &before, &m, layout)?;
     Ok(())
 }
@@ -510,7 +706,8 @@ pub fn verify_index(
 ) -> Result<IndexDiff, IndexError> {
     let m = items(file)?;
     let t = table_key(&m, table)?;
-    let stored = read_from(&m, &field_node(&t, field)?)?;
+    let keyed = key_type(&m, &t, field).is_some();
+    let stored = read_from(&m, &field_node(&t, field)?, keyed)?;
     let mut built = rebuild(&m, &t, field, lang)?;
     keep_subs(
         &mut built,
