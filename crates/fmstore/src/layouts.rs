@@ -59,6 +59,21 @@
 //!   `06` is not written; [`set_layout_width`] changes the entry's
 //!   property block only, not header `07/<id>/02` (🔸).
 //!
+//! LAY-02 v1.3 §2.8: tab / slide controls and panels, popover buttons and
+//! popovers, button bars (segments are buttons), web viewers. Field 6 of a
+//! container lists its children ([`Object::children`]), whose bounds are
+//! relative ([`LayoutObjects::parent`], [`LayoutObjects::absolute_bounds`]);
+//! [`Object::tab`], [`Object::web_options`], [`Object::label`] (`02`),
+//! [`Object::address`] (`0000/05`); the kind fields are kept whole in the
+//! record. [`add_tab_control`], [`add_slide_control`], [`add_popover`],
+//! [`add_button_bar`], [`add_web_viewer`], [`Place::Container`]. Choices
+//! (🔸): new §2.8 records have no style field 5; children join the
+//! stacking order but no part list (as a portal's object) and keep
+//! [`OBJ_FLAGS`]; slide panels fill their control as tab panels do;
+//! segments span the bar's height; a popover is in layout coordinates and
+//! belongs to the popover button before it ([`LayoutObjects::popover_of`]);
+//! `02` and `0000/05` are read as one-byte / two-byte keys as written.
+//!
 //! LAY-05 v1.0 (« Masquer objet quand », conditional formatting):
 //! [`Object::hide`] (`05/<id>/8D`), [`Object::conditions`] (`05/<id>/8A`)
 //! with their [`Effects`]; [`set_object_hide`], [`set_conditions`].
@@ -121,6 +136,7 @@ const THEME: u8 = 0x0B;
 const SORT: u8 = 0x0A;
 const FILTER: u8 = 0x25;
 const STEP_CALC: u8 = 0x11;
+const LABEL: u8 = 0x02;
 /// LAY-03 §2.7: a field object's data format.
 const FORMAT: u8 = 0x0D;
 /// LAY-05 §2.4: « Masquer objet quand » and conditional formatting.
@@ -152,6 +168,23 @@ pub const OBJ_LINE: u64 = 4;
 pub const OBJ_RECTANGLE: u64 = 5;
 pub const OBJ_PORTAL: u64 = 9;
 pub const OBJ_BUTTON: u64 = 10;
+/// LAY-02 v1.3 §2.8 kinds. A button-bar segment is a button (10).
+pub const OBJ_TAB_CONTROL: u64 = 11;
+pub const OBJ_TAB_PANEL: u64 = 12;
+pub const OBJ_WEB_VIEWER: u64 = 13;
+pub const OBJ_POPOVER_BUTTON: u64 = 14;
+pub const OBJ_POPOVER: u64 = 15;
+pub const OBJ_SLIDE_CONTROL: u64 = 16;
+pub const OBJ_SLIDE_PANEL: u64 = 17;
+pub const OBJ_BUTTON_BAR: u64 = 18;
+pub const OBJ_SEGMENT: u64 = OBJ_BUTTON;
+/// §2.8: field 3 bit of a popover button and of a segment (🔸 « is a
+/// button »).
+pub const IS_BUTTON: u64 = 0x0000_0008;
+/// §2.8: web viewer 11.1, `WEBV` read big-endian, and 11.3 with the
+/// default options (🔸 the bit of each option).
+pub const WEBV: u64 = 0x5745_4256;
+pub const WEB_DEFAULT_OPTIONS: u64 = 0x800D;
 /// Field 3 of an object on the layout.
 pub const OBJ_FLAGS: u64 = 0x3040_0000;
 /// Field 3's extra bit for an object inside a portal.
@@ -1065,6 +1098,18 @@ pub struct Object {
     pub conditions: Vec<Condition>,
     /// LAY-06 `05/<id>/07`: the tab-order position, from 1.
     pub tab_rank: Option<u16>,
+    /// §2.8 field 6 of a tab control, slide control or button bar (not a
+    /// portal, see [`Portal::first_object`]): its panels or segments, whose
+    /// bounds are relative to it.
+    pub children: Vec<u32>,
+    /// §2.8 14.2, 14.3 of a tab panel: the tab's x offset and width.
+    pub tab: Option<(u64, u64)>,
+    /// §2.8 11.3 of a web viewer (11.1 = [`WEBV`]): the options word.
+    pub web_options: Option<u64>,
+    /// §2.8 `05/<id>/02`: a tab panel's label, a popover's title.
+    pub label: Option<Calc>,
+    /// §2.8 `05/<id>/0000/05`: a web viewer's address.
+    pub address: Option<Calc>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1154,6 +1199,45 @@ impl LayoutObjects {
     pub fn get(&self, id: u32) -> Option<&Object> {
         self.objects.iter().find(|o| o.id == id)
     }
+
+    /// §2.8: the container listing `id` in its field 6 (a tab or slide
+    /// control, a button bar, or a panel holding objects).
+    pub fn parent(&self, id: u32) -> Option<u32> {
+        self.objects
+            .iter()
+            .find(|o| o.children.contains(&id))
+            .map(|o| o.id)
+    }
+
+    /// §2.8: `id`'s bounds from the layout's corner, its own (relative)
+    /// bounds offset by each container's top-left.
+    pub fn absolute_bounds(&self, id: u32) -> Option<Bounds> {
+        let mut b = self.get(id)?.bounds?;
+        let mut at = id;
+        // At most one step per object: a cyclic field 6 gives `None`.
+        for _ in 0..self.objects.len() {
+            let Some(p) = self.parent(at) else {
+                return Some(b);
+            };
+            let pb = self.get(p)?.bounds?;
+            b.top += pb.top;
+            b.bottom += pb.top;
+            b.left += pb.left;
+            b.right += pb.left;
+            at = p;
+        }
+        None
+    }
+
+    /// §2.8 (🔸 no stored link is known): the popover of popover button
+    /// `button`, the first popover after it in record order.
+    pub fn popover_of(&self, button: u32) -> Option<u32> {
+        let i = self.objects.iter().position(|o| o.id == button)?;
+        self.objects[i + 1..]
+            .iter()
+            .find(|o| o.kind == OBJ_POPOVER)
+            .map(|o| o.id)
+    }
 }
 
 fn bounds_of(b: &Block) -> Option<Bounds> {
@@ -1238,6 +1322,23 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             [a, b] => Some(u16::from_be_bytes([a, b])),
             _ => None,
         }),
+        children: match r.int(1) {
+            Some(OBJ_PORTAL) => vec![],
+            _ => r
+                .all(6)
+                .filter_map(|v| match v {
+                    Value::Int(i) => u32::try_from(*i).ok(),
+                    _ => None,
+                })
+                .collect(),
+        },
+        tab: r.block(14).and_then(|t| Some((t.int(2)?, t.int(3)?))),
+        web_options: r
+            .block(11)
+            .filter(|w| w.int(1) == Some(WEBV))
+            .and_then(|w| w.int(3)),
+        label: calc_at(m, &join(&on, &[&[LABEL]])),
+        address: calc_at(m, &join(&on, &[&[0, 0], &[0x05]])),
         record: r,
     })
 }
@@ -1873,6 +1974,19 @@ pub fn button_record(
     step: &Step,
     label: Option<&str>,
 ) -> Result<NewObject, ScriptError> {
+    let mut r = common(OBJ_BUTTON, b, 80);
+    r.0.push((16, nested(&button_field(step, 0, 8)?)));
+    Ok(NewObject {
+        record: r,
+        text: label.map(str::to_string),
+        step_calc: step.parts.get(&0).and_then(|p| p.calc.clone()),
+        ..NewObject::default()
+    })
+}
+
+/// Field 16 of a button (§2.5): 16.1 = 0, 16.2 = `two`, 16.3 = `step`,
+/// 16.5 = `five`, 16.6 = 0.
+fn button_field(step: &Step, two: u64, five: u64) -> Result<Block, ScriptError> {
     let rec = scripts::encode_step(step)?;
     let mut s = ints(&[
         (1, u64::from(step.code)),
@@ -1880,17 +1994,234 @@ pub fn button_record(
         (3, u64::from(step.flags)),
     ]);
     s.0.push((4, Value::Bytes([&rec[6..16], &[0; 4][..]].concat())));
-    let mut f = ints(&[(1, 0), (2, 0)]);
+    let mut f = ints(&[(1, 0), (2, two)]);
     f.0.push((3, nested(&s)));
-    f.0.extend(ints(&[(5, 8), (6, 0)]).0);
-    let mut r = common(OBJ_BUTTON, b, 80);
-    r.0.push((16, nested(&f)));
-    Ok(NewObject {
-        record: r,
-        text: label.map(str::to_string),
-        step_calc: step.parts.get(&0).and_then(|p| p.calc.clone()),
-        ..NewObject::default()
+    f.0.extend(ints(&[(5, five), (6, 0)]).0);
+    Ok(f)
+}
+
+// ---------------------------------------------------------------- §2.8
+
+/// A §2.8 record: the common fields without a style (🔸 none given),
+/// then field `n` = `fields`.
+fn kind_record(kind: u64, b: Bounds, n: u8, fields: &[(u8, u64)]) -> Block {
+    let mut r = common(kind, b, 0);
+    r.0.retain(|f| f.0 != 5);
+    r.0.push((n, nested(&ints(fields))));
+    r
+}
+
+/// A tab control: 13 = `{1: 264, 2: 0, 3: 46, 5: 3}` (🔸 as observed).
+pub fn tab_control_record(b: Bounds) -> Block {
+    kind_record(OBJ_TAB_CONTROL, b, 13, &[(1, 264), (2, 0), (3, 46), (5, 3)])
+}
+
+/// A tab panel (bounds relative to its control): 14 = `{1: 1, 2: x,
+/// 3: width, 4: 0}`.
+pub fn tab_panel_record(b: Bounds, x: u64, width: u64) -> Block {
+    kind_record(OBJ_TAB_PANEL, b, 14, &[(1, 1), (2, x), (3, width), (4, 0)])
+}
+
+/// A slide control: 19 = `{1: 0}`.
+pub fn slide_control_record(b: Bounds) -> Block {
+    kind_record(OBJ_SLIDE_CONTROL, b, 19, &[(1, 0)])
+}
+
+/// A slide panel (bounds relative to its control): 20 = `{1: 0}`.
+pub fn slide_panel_record(b: Bounds) -> Block {
+    kind_record(OBJ_SLIDE_PANEL, b, 20, &[(1, 0)])
+}
+
+/// A popover button: [`IS_BUTTON`], 17 = `{1: 0, 2: 2, 3: 9, 5: 16,
+/// 6: 0}` (🔸).
+pub fn popover_button_record(b: Bounds) -> Block {
+    let mut r = kind_record(
+        OBJ_POPOVER_BUTTON,
+        b,
+        17,
+        &[(1, 0), (2, 2), (3, 9), (5, 16), (6, 0)],
+    );
+    r.set(3, Value::Int(OBJ_FLAGS | IS_BUTTON));
+    r
+}
+
+/// A popover: 18 = `{1: 0, 3: 0, 4: 10}` (🔸).
+pub fn popover_record(b: Bounds) -> Block {
+    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, 0), (4, 10)])
+}
+
+/// A button bar: 21 = `{1: 0}`.
+pub fn button_bar_record(b: Bounds) -> Block {
+    kind_record(OBJ_BUTTON_BAR, b, 21, &[(1, 0)])
+}
+
+/// A button-bar segment (a button, bounds relative to its bar):
+/// [`IS_BUTTON`], 16 = `{1: 0, 2: 2, 3: step, 5: 16, 6: 0}`.
+pub fn segment_record(b: Bounds, step: &Step) -> Result<Block, ScriptError> {
+    let mut r = common(OBJ_SEGMENT, b, 0);
+    r.0.retain(|f| f.0 != 5);
+    r.set(3, Value::Int(OBJ_FLAGS | IS_BUTTON));
+    r.0.push((16, nested(&button_field(step, 2, 16)?)));
+    Ok(r)
+}
+
+/// A web viewer: 11 = `{1: WEBV, 2: 0, 3: options}`.
+pub fn web_viewer_record(b: Bounds, options: u64) -> Block {
+    kind_record(OBJ_WEB_VIEWER, b, 11, &[(1, WEBV), (2, 0), (3, options)])
+}
+
+/// A text-constant calculation (CAL-42a: source = executable).
+pub fn text_calc(text: &str) -> Result<Calc, ScriptError> {
+    let c = crate::containers::text_constant(text).ok_or(malformed("text constant"))?;
+    Ok(Calc {
+        source: c.clone(),
+        exec: c,
     })
+}
+
+/// Adds `container` to layout `layout` at `place`, then each of `inside`
+/// into it ([`Place::Container`]); returns their ids.
+fn add_group(
+    file: &mut Vec<u8>,
+    layout: u32,
+    container: NewObject,
+    inside: Vec<NewObject>,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, Vec<u32>), ScriptError> {
+    let c = add_object(file, layout, container, place, who, storage)?;
+    let ids = inside
+        .into_iter()
+        .map(|o| add_object(file, layout, o, Place::Container(c), who, storage))
+        .collect::<Result<_, _>>()?;
+    Ok((c, ids))
+}
+
+/// The bounds `0, 0, height, width` of a panel filling container `b`.
+fn filling(b: Bounds) -> Bounds {
+    Bounds {
+        top: 0.0,
+        left: 0.0,
+        bottom: b.bottom - b.top,
+        right: b.right - b.left,
+    }
+}
+
+/// §2.8: a tab control at `b` with one panel per `(name, tab width)`;
+/// each tab follows the last, overlapping it by one point (`Un` 0 / 54,
+/// `Deux` 53 / 71), its label the name as a text constant. Returns the
+/// control's and the panels' ids.
+pub fn add_tab_control(
+    file: &mut Vec<u8>,
+    layout: u32,
+    b: Bounds,
+    tabs: &[(&str, u64)],
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, Vec<u32>), ScriptError> {
+    let mut x = 0;
+    let mut panels = vec![];
+    for &(name, width) in tabs {
+        panels.push(NewObject {
+            text: Some(name.into()),
+            label: Some(text_calc(name)?),
+            ..NewObject::from(tab_panel_record(filling(b), x, width))
+        });
+        x = (x + width).saturating_sub(1);
+    }
+    let c = tab_control_record(b).into();
+    add_group(file, layout, c, panels, place, who, storage)
+}
+
+/// §2.8: a slide control at `b` with `n` panels filling it (🔸 as tab
+/// panels).
+pub fn add_slide_control(
+    file: &mut Vec<u8>,
+    layout: u32,
+    b: Bounds,
+    n: usize,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, Vec<u32>), ScriptError> {
+    let panels = (0..n)
+        .map(|_| slide_panel_record(filling(b)).into())
+        .collect();
+    let c = slide_control_record(b).into();
+    add_group(file, layout, c, panels, place, who, storage)
+}
+
+/// §2.8: a popover button at `b` and its popover at `popover` (🔸 layout
+/// coordinates), titled `title` (`"Popover"` by default). Returns both ids.
+pub fn add_popover(
+    file: &mut Vec<u8>,
+    layout: u32,
+    (b, popover): (Bounds, Bounds),
+    title: Option<Calc>,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, u32), ScriptError> {
+    let button = add_object(file, layout, popover_button_record(b), place, who, storage)?;
+    let p = NewObject {
+        label: Some(title.map_or_else(|| text_calc("Popover"), Ok)?),
+        ..NewObject::from(popover_record(popover))
+    };
+    Ok((button, add_object(file, layout, p, place, who, storage)?))
+}
+
+/// §2.8: a button bar at `b` with one segment per step, side by side:
+/// edges at 1, ⌈i × width / n⌉ and width (299 wide: 1–100, 100–200,
+/// 200–299), full height (🔸).
+pub fn add_button_bar(
+    file: &mut Vec<u8>,
+    layout: u32,
+    b: Bounds,
+    steps: &[Step],
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, Vec<u32>), ScriptError> {
+    let (w, h, n) = (b.right - b.left, b.bottom - b.top, steps.len() as f64);
+    let edge = |i: usize| match i {
+        0 => 1.0,
+        i if i == steps.len() => w,
+        i => (i as f64 * w / n).ceil(),
+    };
+    let segments = steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let sb = Bounds {
+                top: 0.0,
+                left: edge(i),
+                bottom: h,
+                right: edge(i + 1),
+            };
+            segment_record(sb, s).map(NewObject::from)
+        })
+        .collect::<Result<_, _>>()?;
+    let c = button_bar_record(b).into();
+    add_group(file, layout, c, segments, place, who, storage)
+}
+
+/// §2.8: a web viewer at `b` showing `address`, default options.
+pub fn add_web_viewer(
+    file: &mut Vec<u8>,
+    layout: u32,
+    b: Bounds,
+    address: Calc,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let o = NewObject {
+        address: Some(address),
+        ..NewObject::from(web_viewer_record(b, WEB_DEFAULT_OPTIONS))
+    };
+    add_object(file, layout, o, place, who, storage)
 }
 
 /// A portal (§2.6) on `occurrence`, `rows` rows from row `first_row`,
@@ -1935,6 +2266,10 @@ pub struct NewObject {
     /// Further fields the filter uses (formula bytes are opaque here),
     /// entered in the field index under the portal.
     pub uses: Vec<FieldRef>,
+    /// `02`: a tab panel's label, a popover's title (§2.8).
+    pub label: Option<Calc>,
+    /// `0000/05`: a web viewer's address (§2.8).
+    pub address: Option<Calc>,
 }
 
 impl From<Block> for NewObject {
@@ -1955,6 +2290,10 @@ pub enum Place {
     Part(u32),
     /// Inside this portal: no part list, field 3 gets [`IN_PORTAL`].
     Portal(u32),
+    /// §2.8: inside this container (tab or slide control or panel, button
+    /// bar), bounds relative to it: listed in its field 6, no part list
+    /// (🔸 as a portal's object).
+    Container(u32),
 }
 
 /// Adds `obj` to layout `id`; returns the new object id (module notes).
@@ -2002,6 +2341,14 @@ pub fn add_object(
             *slot = pr.encode();
         }
     }
+    if let Place::Container(c) = place {
+        let slot = record_slot(&mut objs.block, c).ok_or(TableError::NotFound(c))?;
+        let mut cr = Block::decode(slot).ok_or(malformed("object record"))?;
+        // After the last field up to 6, so repeats stay together.
+        let at = cr.0.iter().rposition(|f| f.0 <= 6).map_or(0, |i| i + 1);
+        cr.0.insert(at, (6, Value::Int(u64::from(new))));
+        *slot = cr.encode();
+    }
     write_object_bytes(&mut m, &e, &objs.block.encode())?;
     // 05: last id, the object's node, its text.
     let po = join(&e, &[&[PER_OBJECT]]);
@@ -2019,6 +2366,12 @@ pub fn add_object(
     if let Some(c) = &obj.filter {
         put_calc(&mut m, &join(&on, &[&[FILTER]]), c);
     }
+    if let Some(c) = &obj.label {
+        put_calc(&mut m, &join(&on, &[&[LABEL]]), c);
+    }
+    if let Some(c) = &obj.address {
+        put_calc(&mut m, &join(&on, &[&[0, 0], &[0x05]]), c);
+    }
     let mut uses = obj.uses.clone();
     if let Some(order) = &obj.sort {
         let n = u32::try_from(order.len()).map_err(|_| malformed("sort"))?;
@@ -2033,7 +2386,7 @@ pub fn add_object(
         m.insert(ItemKey::value(join(&on, &[&[SORT]])), v);
     }
     // The part list.
-    if portal.is_none() {
+    if portal.is_none() && !matches!(place, Place::Container(_)) {
         let mut parts = parts_of(&m, &e)?.unwrap_or_default();
         let top = probe.bounds.map_or(0.0, |b| b.top);
         let i = match place {
