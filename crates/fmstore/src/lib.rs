@@ -38,11 +38,14 @@
 //!   windows;
 //! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
 //! - [`textio`]: IO-01, text export (tab, CSV, merge) and import;
+//! - [`editing`]: SCR-12 / SCR-19, the editing and spelling steps and the
+//!   clipboard;
 //! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-13 / SCR-14 /
 //!   SCR-15 / SCR-11, a script interpreter, with APP-02's file triggers.
 
 pub mod containers;
 pub mod customfunctions;
+pub mod editing;
 pub mod fields;
 pub mod file_options;
 pub mod found;
