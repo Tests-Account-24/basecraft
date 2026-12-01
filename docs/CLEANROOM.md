@@ -98,7 +98,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-13 / CAL-14 Trigonometry and financial functions | v1.1 (binary floating point shown to 16 digits; exact decimal finance; NPV over repetitions) | accepted | `cal01`: 54 checks pass | not yet |
 | CAL-19 Containers, encodings and digests | v1.0 (Base64 MIME and RFC variants, Hex, TextEncode, CryptDigest, container attributes; encryption out of scope) | accepted | — | — |
 | CAL-21 Miscellaneous functions | v1.0 (path conversion, GetFieldName, GetRecordIDsFromFoundSet, layout object attributes, add-on and persistent data) | accepted | — | — |
-| CAL-40 Custom function evaluation | in progress | — | — | — |
+| CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | — | — |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | `cal01`: 57 checks pass | not yet |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
 
