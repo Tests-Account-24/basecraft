@@ -22,6 +22,7 @@ mod collate;
 pub mod container;
 pub mod design;
 mod digest;
+pub mod display;
 mod eval;
 mod get;
 mod json;

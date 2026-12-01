@@ -10,6 +10,8 @@
 //!   layout ([`crate::Design::current_layout`]), bounds offset by
 //!   [`WINDOW_ORIGIN`]; `enclosingObject`, `containedObjects`, `name`,
 //!   `isFrontTabPanel` and `isObjectHidden` are always empty or 0 (🔸).
+//!   LAY-03: `content` of an object with a format is its displayed text
+//!   ([`crate::display`]), from the stored text when the hook gives it.
 //! - Objects, add-ons and persistent data (§2.5): the not-found results.
 
 use crate::design::{self, Design, LayoutObject};
@@ -275,10 +277,30 @@ pub fn layout_object_attribute(
         "source" => source()
             .map(|(a, b)| format!("{a}::{b}"))
             .unwrap_or_default(),
-        "content" => source()
-            .and_then(|(a, b)| ctx.field(Some(&a), &b).ok())
-            .map(|v| v.to_text(loc))
-            .unwrap_or_default(),
+        "content" => {
+            let Some((a, b)) = source() else {
+                return String::new();
+            };
+            let text = || {
+                ctx.field(Some(&a), &b)
+                    .map(|v| v.to_text(loc))
+                    .unwrap_or_default()
+            };
+            match (&o.format, o.field) {
+                (Some(fmt), Some((oc, fd))) => {
+                    let ty = d
+                        .occurrences()
+                        .into_iter()
+                        .find(|x| x.id == oc)
+                        .and_then(|occ| d.fields(occ.table).into_iter().find(|f| f.id == fd))
+                        .map(|f| f.data_type)
+                        .unwrap_or_default();
+                    let stored = d.field_text(oc, fd).unwrap_or_else(text);
+                    crate::display::display(&stored, &ty, fmt, ctx.current_year(), loc)
+                }
+                _ => text(),
+            }
+        }
         "bounds" => format!("{l} {t} {r} {b} {}", o.rotation),
         "left" => l.to_string(),
         "top" => t.to_string(),

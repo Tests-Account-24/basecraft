@@ -140,6 +140,7 @@ pub const INSERT_CALC_RESULT: u16 = 77;
 pub const NEW_WINDOW: u16 = 122;
 pub const CLOSE_WINDOW: u16 = 121;
 pub const ENTER_FIND_MODE: u16 = 22;
+pub const ENTER_BROWSE_MODE: u16 = 55;
 pub const PERFORM_FIND: u16 = 28;
 /// Transaction steps (REC-07 v1.2 §2.6).
 pub const OPEN_TRANSACTION: u16 = 205;
@@ -625,17 +626,30 @@ pub fn set_next_serial(field: FieldRef, calc: Calc) -> Step {
 pub enum GoTo {
     First,
     Last,
+    /// SCR-11 v1.1 §2.8: parameter 3, with « Sortie après dernière ».
+    Previous {
+        exit_after_last: bool,
+    },
+    /// Parameter 4, with « Sortie après dernière ».
+    Next {
+        exit_after_last: bool,
+    },
     ByCalc(Calc),
 }
 
-/// Go to Record [`to`] (no dialog: `0082`).
+/// Go to Record [`to`] (no dialog: `0082`, `+2000` exit after last).
 pub fn go_to_record(to: GoTo) -> Step {
-    let (param, calc) = match to {
-        GoTo::First => (1, None),
-        GoTo::Last => (2, None),
-        GoTo::ByCalc(c) => (5, Some(c)),
+    let (param, calc, exit) = match to {
+        GoTo::First => (1, None, false),
+        GoTo::Last => (2, None, false),
+        GoTo::Previous { exit_after_last } => (3, None, exit_after_last),
+        GoTo::Next { exit_after_last } => (4, None, exit_after_last),
+        GoTo::ByCalc(c) => (5, Some(c), false),
     };
-    let flags = if calc.is_some() { HAS_CALC } else { 0 } | NO_DIALOG | 2;
+    let flags = if calc.is_some() { HAS_CALC } else { 0 }
+        | if exit { EXIT_AFTER_LAST } else { 0 }
+        | NO_DIALOG
+        | 2;
     let part = Part {
         k03: Some(vec![0xFF; 4]),
         calc,
@@ -1353,6 +1367,15 @@ pub fn close_file(source: u32) -> Step {
 /// Enter Find Mode, no pause.
 pub fn enter_find_mode() -> Step {
     step(ENTER_FIND_MODE, 0, 0)
+}
+
+/// Enter Browse Mode [Pause] (SCR-11 v1.1 §2.8): bytes 24–25 `0100`
+/// with pause, no flags.
+pub fn enter_browse_mode(pause: bool) -> Step {
+    Step {
+        param2: if pause { 0x0100 } else { 0 },
+        ..step(ENTER_BROWSE_MODE, 0, 0)
+    }
 }
 
 /// Perform Find, no stored request.

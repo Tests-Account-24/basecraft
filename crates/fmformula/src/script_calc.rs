@@ -41,7 +41,10 @@
 //! - CAL-21: `GetRecordIDsFromFoundSet` reads the front window's found
 //!   set; `GetLayoutObjectAttribute` its layout, objects typed from their
 //!   LAY-02 kind (`field`, `text`, `line`, `rectangle`, `portal`,
-//!   `button`). Paths follow Windows (cal01's default).
+//!   `button`). Paths follow Windows (cal01's default). LAY-03: an
+//!   object's format from [`Runtime::object_formats`], else its stored
+//!   key `0D` ([`fmstore::layouts::decode_format`]), `content` from the
+//!   field's stored text.
 //! - CAL-20: [`cal01::Design`] over the file's catalogs (tables, fields,
 //!   occurrences, relationships, layouts with their objects and
 //!   [`Runtime::object_names`], scripts, value lists with their SCH-06
@@ -65,7 +68,7 @@ use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
 use fmstore::layouts::{
     DISPLAY_EDIT, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT,
-    read_layout_list, read_layouts, read_objects,
+    decode_format, read_layout_list, read_layouts, read_objects,
 };
 use fmstore::occurrences::{read_occurrences, read_sources};
 use fmstore::record::read_record;
@@ -826,6 +829,12 @@ impl Design for Live<'_> {
                     _ => "",
                 }
                 .into(),
+                format: self
+                    .rt
+                    .object_formats
+                    .get(&(layout, o.id))
+                    .cloned()
+                    .or_else(|| o.format.as_deref().and_then(decode_format)),
             }
         };
         let mut top: Vec<(u32, LayoutObject)> = order
@@ -865,6 +874,10 @@ impl Design for Live<'_> {
             .get(&id)
             .map(|l| items_of(self, l, 0))
             .unwrap_or_default()
+    }
+    /// LAY-03: the stored text, for « Tel que saisi ».
+    fn field_text(&self, occurrence: u32, field: u32) -> Option<String> {
+        self.value(FieldRef { occurrence, field }, 1)
     }
     /// CAL-21: the front window's layout (Go to Layout).
     fn current_layout(&self) -> Option<u32> {

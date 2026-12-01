@@ -109,8 +109,8 @@
 //! without a result goes on. The user's actions are the `user_*` methods
 //! (for a UI layer) and [`Runtime::enter_browse_mode`]. Steps (§2.6): Go
 //! to Field runs OnObjectExit for a field left then OnObjectEnter; Set
-//! Field none; Go to Record, Commit Records, Go to Layout, Enter Find Mode
-//! and Perform / Constrain / Extend Find (leaving find mode) as the user's
+//! Field none; Go to Record, Commit Records, Go to Layout, Enter Find Mode,
+//! Enter Browse Mode (55, SCR-11 v1.1) and Perform / Constrain / Extend Find (leaving find mode) as the user's
 //! actions. Choices (🔸):
 //! - OnObjectValidate and OnObjectSave run only for a field typed into
 //!   ([`Active::modified`], set by [`Runtime::user_type`], never by a
@@ -317,21 +317,21 @@ use crate::scripts::{
     self, ADJUST_WINDOW, ALLOW_FORMATTING_BAR, ALLOW_USER_ABORT, ARRANGE_ALL_WINDOWS, BEEP,
     CLOSE_DATA_FILE, CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION,
     CONSTRAIN_FOUND_SET, CREATE_DATA_FILE, DELETE_FILE, DELETE_RECORD, DUPLICATE_RECORD, ELSE,
-    ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE, EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT,
-    EXPORT_RECORDS, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION,
-    GET_FILE_EXISTS, GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW,
-    GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IF, IMPORT_RECORDS,
-    INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
-    INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW,
-    NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE,
-    OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
-    READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE,
-    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW, SELECT_ALL,
-    SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
-    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE,
-    SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER,
-    SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT,
-    VIEW_AS, WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
+    ELSE_IF, END_IF, END_LOOP, ENTER_BROWSE_MODE, ENTER_FIND_MODE, EXIT_AFTER_LAST, EXIT_LOOP_IF,
+    EXIT_SCRIPT, EXPORT_RECORDS, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW,
+    GET_DATA_FILE_POSITION, GET_FILE_EXISTS, GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT,
+    GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT,
+    HAS_CALC, IF, IMPORT_RECORDS, INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME,
+    INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW,
+    NEW_RECORD, NEW_WINDOW, NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD,
+    OPEN_DATA_FILE, OPEN_FILE, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND,
+    PERFORM_SCRIPT, READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW,
+    RENAME_FILE, REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW,
+    SELECT_ALL, SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD,
+    SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE,
+    SET_WINDOW_TITLE, SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR,
+    SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step,
+    TARGET_PART, UNSORT, VIEW_AS, WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -827,6 +827,9 @@ pub struct Runtime {
     /// SCR-11 §2.4: (layout, object) → the object's name (*Nom* in the
     /// Position inspector), not stored in LAY-02.
     pub object_names: BTreeMap<(u32, u32), String>,
+    /// LAY-03: (layout, object) → a data format that overrides the
+    /// object's stored key `0D` (§2.7); read by `GetLayoutObjectAttribute`.
+    pub object_formats: BTreeMap<(u32, u32), cal01::display::FieldFormat>,
     /// The front window's layout when [`Runtime::run`] started.
     start_layout: Option<u32>,
     /// APP-02: key `02 18`, `None` when absent (no trigger).
@@ -924,6 +927,7 @@ impl Runtime {
             clock: Box::new(system_clock),
             user_name: String::new(),
             object_names: BTreeMap::new(),
+            object_formats: BTreeMap::new(),
             start_layout: None,
             file_options,
             owt_pending: 0,
@@ -1336,6 +1340,21 @@ impl Runtime {
         Some(calc.eval(f, self))
     }
 
+    /// The End Loop of the innermost loop around the current step.
+    fn enclosing_end_loop(&self) -> Option<u16> {
+        let f = self.frames.last()?;
+        let mut depth = 0usize;
+        for (i, s) in f.steps.iter().enumerate().skip(f.pc) {
+            match s.code {
+                LOOP => depth += 1,
+                END_LOOP if depth == 0 => return u16::try_from(i).ok(),
+                END_LOOP => depth -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Goes on after step `pos`.
     fn jump(&mut self, pos: u16) {
         if let Some(f) = self.frames.last_mut() {
@@ -1421,6 +1440,10 @@ impl Runtime {
             SET_FIELD => self.set_field(step, calc)?,
             SET_NEXT_SERIAL => self.set_next_serial(step, calc)?,
             GO_TO_RECORD => self.go_to_record(step, calc)?,
+            ENTER_BROWSE_MODE => {
+                self.enter_browse_mode(calc)?;
+                0
+            }
             COMMIT_RECORDS => match self.leave_record(calc)? {
                 None => 0,
                 Some(c) => {
@@ -2099,9 +2122,12 @@ impl Runtime {
     /// *Afficher enreg/requête/page* [First / Last / by calculation].
     fn go_to_record(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let len = self.window().found.records.len();
+        let cur = self.window().found.current;
         let target = match step.param {
             1 => (len > 0).then_some(0),
             2 => len.checked_sub(1),
+            3 => cur.checked_sub(1).filter(|_| len > 0),
+            4 => Some(cur + 1).filter(|&n| n < len),
             5 => match self.eval(step, 0, calc) {
                 Some(Ok(v)) => number(&calc.text(&v))
                     .filter(|n| *n >= 1.0 && (*n as usize) <= len)
@@ -2112,6 +2138,15 @@ impl Runtime {
             _ => return Ok(0),
         };
         let Some(at) = target else {
+            // SCR-11 v1.1 §2.8: « Sortie après dernière » at the end leaves
+            // the innermost loop as Exit Loop If does (SCR-10); 🔸 error 0.
+            if matches!(step.param, 3 | 4)
+                && step.flags & EXIT_AFTER_LAST != 0
+                && let Some(end) = self.enclosing_end_loop()
+            {
+                self.jump(end);
+                return Ok(0);
+            }
             let c = self.commit_records()?;
             return Ok(if c != 0 { c } else { RECORD_MISSING });
         };
