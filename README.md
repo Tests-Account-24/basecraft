@@ -88,7 +88,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 75 of 131 milestones are
+code is re-derived from black-box specifications. 76 of 131 milestones are
 specified, and 17 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 75 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░) · started 2026-11-28
+**Specified: 76 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -148,7 +148,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
-| SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | — |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
@@ -163,6 +163,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | — |
+| LAY-03 Field data formats | ✅ v1.0 | 🚧 | — |
+| CAL-10c Remaining text functions | 🚧 | — | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
