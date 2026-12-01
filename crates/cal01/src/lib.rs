@@ -26,6 +26,7 @@ mod json;
 mod lex;
 mod parse;
 pub mod recalc;
+mod style;
 mod text;
 mod uuid;
 mod values;
@@ -35,6 +36,7 @@ pub use fmlocale::LocaleElements;
 pub use get::get_default;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, json_constant, parse, parse_function};
+pub use style::{Format, Run};
 pub use text::serial_increment;
 pub use uuid::{uuid_bytes, uuid_number, uuid_text};
 
@@ -46,6 +48,9 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Text(String),
+    /// CAL-11 styled text: runs of characters with their format, at least
+    /// one formatted. Read as a value, it is its characters.
+    Styled(Vec<style::Run>),
     /// `None` is the empty result of a numeric operation.
     Number(Option<cal02::Number>),
     Temporal(cal15::Value),
