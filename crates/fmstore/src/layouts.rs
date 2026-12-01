@@ -58,6 +58,23 @@
 //!   (property field 8, also on separators and folders); the theme catalog
 //!   `06` is not written; [`set_layout_width`] changes the entry's
 //!   property block only, not header `07/<id>/02` (🔸).
+//!
+//! LAY-05 v1.0 (« Masquer objet quand », conditional formatting):
+//! [`Object::hide`] (`05/<id>/8D`), [`Object::conditions`] (`05/<id>/8A`)
+//! with their [`Effects`]; [`set_object_hide`], [`set_conditions`].
+//! Choices (🔸):
+//! - a colour (property field 5) is a nested block of four 8-byte floats,
+//!   fields 1–4 (red, green, blue, alpha), the float form of LAY-02;
+//! - [`Effects::style`] applies bold / italic on 2 and the text colour
+//!   when mask bit 2 is set; fill (7), icon (514), 504 and 505 are read
+//!   but never applied, and a new effects block writes them as observed
+//!   (white, `0,0,0,0`, `0`, `0`);
+//! - a new block: mask, then 2 = { 1 = { 1 = { 3 = 7, 65, 67, 70, 504,
+//!   505 } }, 1 = { 3 = 514 } }, then the operator;
+//! - [`set_conditions`] rewrites `8A` whole (unknown keys of the old
+//!   condition nodes are not kept); no condition writes no `8A`; the
+//!   condition's on/off checkbox has no known slot, so every stored
+//!   condition is on.
 
 use std::collections::BTreeMap;
 
@@ -94,6 +111,9 @@ const FILTER: u8 = 0x25;
 const STEP_CALC: u8 = 0x11;
 /// LAY-03 §2.7: a field object's data format.
 const FORMAT: u8 = 0x0D;
+/// LAY-05 §2.4: « Masquer objet quand » and conditional formatting.
+const HIDE: u8 = 0x8D;
+const CONDITIONS: u8 = 0x8A;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -967,6 +987,10 @@ pub struct Object {
     /// `05/<id>/0D`: the data format as stored (LAY-03 §2.7, 179 bytes),
     /// read through [`decode_format`].
     pub format: Option<Vec<u8>>,
+    /// LAY-05 `05/<id>/8D`: « Masquer objet quand ».
+    pub hide: Option<Calc>,
+    /// LAY-05 `05/<id>/8A`: conditional formatting, in list order.
+    pub conditions: Vec<Condition>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1091,6 +1115,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         filter: calc_at(m, &join(&on, &[&[FILTER]])),
         shape: r.block(9).and_then(|s| s.int(1)),
         format: get(m, join(&on, &[&[FORMAT]])).cloned(),
+        hide: calc_at(m, &join(&on, &[&[HIDE]])),
+        conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
         record: r,
     })
 }
@@ -1258,6 +1284,253 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
             twelve_hour: t & 0x10 == 0,
             ..TimeFormat::default()
         },
+    })
+}
+
+// ---------------------------------------------------------------- LAY-05
+
+/// One conditional-formatting condition (§2.4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Condition {
+    /// `01`: a value condition's typed text; empty for a formula.
+    pub text: String,
+    /// `05`: the formula, or a value condition's operand (`Date(1;1;2021)`).
+    pub calc: Calc,
+    /// `0D` as stored, read through [`Effects::decode`].
+    pub effects: Vec<u8>,
+}
+
+/// A property value of an effects block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Prop {
+    /// Field 3.
+    Int(u64),
+    /// Field 5: red, green, blue, alpha, 0 to 1.
+    Color([f64; 4]),
+}
+
+/// Property numbers (§2.4).
+pub const PROP_FILL: u64 = 7;
+pub const PROP_BOLD: u64 = 65;
+pub const PROP_ITALIC: u64 = 67;
+pub const PROP_TEXT_COLOR: u64 = 70;
+pub const PROP_ICON_COLOR: u64 = 514;
+/// Mask bit: the text colour is applied.
+pub const MASK_TEXT_COLOR: u64 = 2;
+
+/// The typed view of an effects block `0D`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Effects {
+    /// Field 1.
+    pub mask: u64,
+    /// Every property, in stored order (both 2 › 1 groups).
+    pub props: Vec<(u64, Prop)>,
+    /// Field 3: the value operator from 1 (§2.2), 0 for a formula.
+    pub operator: u64,
+}
+
+/// What a true condition sets; `None` keeps the object's own style.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CondStyle {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub text_color: Option<[f64; 4]>,
+}
+
+impl CondStyle {
+    /// `later` over `self`: each property it sets wins (§2.3).
+    pub fn then(self, later: CondStyle) -> CondStyle {
+        CondStyle {
+            bold: later.bold.or(self.bold),
+            italic: later.italic.or(self.italic),
+            text_color: later.text_color.or(self.text_color),
+        }
+    }
+}
+
+fn prop_of(b: &Block) -> Option<(u64, Prop)> {
+    let n = b.int(1)?;
+    if let Some(v) = b.int(3) {
+        return Some((n, Prop::Int(v)));
+    }
+    let c = b.block(5)?;
+    Some((
+        n,
+        Prop::Color([c.float(1)?, c.float(2)?, c.float(3)?, c.float(4)?]),
+    ))
+}
+
+fn prop_block(n: u64, p: Prop) -> Value {
+    let mut b = ints(&[(1, n)]);
+    match p {
+        Prop::Int(v) => b.0.push((3, Value::Int(v))),
+        Prop::Color(c) => {
+            let c = Block((1..=4).zip(c).map(|(i, f)| (i, Value::Float(f))).collect());
+            b.0.push((5, nested(&c)));
+        }
+    }
+    nested(&b)
+}
+
+impl Effects {
+    /// `None` when `v` is not a tagged block.
+    pub fn decode(v: &[u8]) -> Option<Self> {
+        let b = Block::decode(v)?;
+        let mut props = vec![];
+        for g in b.block(2).iter().flat_map(|g| g.all(1)) {
+            let Value::Bytes(g) = g else { continue };
+            let Some(g) = Block::decode(g) else { continue };
+            let inner = g.block(1).unwrap_or_default();
+            for p in inner.all(3).chain(g.all(3)) {
+                if let Value::Bytes(p) = p
+                    && let Some(p) = Block::decode(p).as_ref().and_then(prop_of)
+                {
+                    props.push(p);
+                }
+            }
+        }
+        Some(Self {
+            mask: b.int(1).unwrap_or(0),
+            props,
+            operator: b.int(3).unwrap_or(0),
+        })
+    }
+
+    /// A new block for `style` and `operator` (module notes).
+    pub fn new(style: &CondStyle, operator: u64) -> Self {
+        let on = |b: Option<bool>| Prop::Int(if b == Some(true) { 2 } else { 1 });
+        Self {
+            mask: if style.text_color.is_some() { 3 } else { 1 },
+            props: vec![
+                (PROP_FILL, Prop::Color([1.0; 4])),
+                (PROP_BOLD, on(style.bold)),
+                (PROP_ITALIC, on(style.italic)),
+                (
+                    PROP_TEXT_COLOR,
+                    Prop::Color(style.text_color.unwrap_or([0.0, 0.0, 0.0, 1.0])),
+                ),
+                (504, Prop::Int(0)),
+                (505, Prop::Int(0)),
+                (PROP_ICON_COLOR, Prop::Color([0.0; 4])),
+            ],
+            operator,
+        }
+    }
+
+    /// The block's bytes: 514 in the second 2 › 1 group, the rest in the
+    /// first.
+    pub fn encode(&self) -> Vec<u8> {
+        let group = |icon: bool| {
+            Block(
+                self.props
+                    .iter()
+                    .filter(|p| (p.0 == PROP_ICON_COLOR) == icon)
+                    .map(|&(n, p)| (3, prop_block(n, p)))
+                    .collect(),
+            )
+        };
+        let first = Block(vec![(1, nested(&group(false)))]);
+        let groups = Block(vec![(1, nested(&first)), (1, nested(&group(true)))]);
+        Block(vec![
+            (1, Value::Int(self.mask)),
+            (2, nested(&groups)),
+            (3, Value::Int(self.operator)),
+        ])
+        .encode()
+    }
+
+    pub fn prop(&self, n: u64) -> Option<Prop> {
+        self.props.iter().find(|p| p.0 == n).map(|p| p.1)
+    }
+
+    /// What this condition sets when true (module notes).
+    pub fn style(&self) -> CondStyle {
+        let on = |n| (self.prop(n) == Some(Prop::Int(2))).then_some(true);
+        CondStyle {
+            bold: on(PROP_BOLD),
+            italic: on(PROP_ITALIC),
+            text_color: match self.prop(PROP_TEXT_COLOR) {
+                Some(Prop::Color(c)) if self.mask & MASK_TEXT_COLOR != 0 => Some(c),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn conditions_of(m: &Items, at: &[Key]) -> Vec<Condition> {
+    let n = get(m, join(at, &[&[0x04]])).map_or(0, |v| match **v {
+        [a, b] => u16::from_be_bytes([a, b]),
+        _ => 0,
+    });
+    (0..n)
+        .filter_map(|i| {
+            let c = join(at, &[&i.to_be_bytes()]);
+            Some(Condition {
+                text: get_text(m, &join(&c, &[&[TEXT]])).unwrap_or_default(),
+                calc: calc_at(m, &join(&c, &[&[0x05]]))?,
+                effects: get(m, join(&c, &[&[FORMAT]])).cloned().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn object_node(m: &Items, e: &[Key], object: u32) -> Result<FullKey, ScriptError> {
+    objects_of(m, e)?
+        .get(object)
+        .ok_or(TableError::NotFound(object))?;
+    Ok(join(e, &[&[PER_OBJECT], &knum(object)?]))
+}
+
+/// Sets (or with `None` removes) the hide calculation of `object` on
+/// layout `layout` (§2.4, `8D`).
+pub fn set_object_hide(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    hide: Option<&Calc>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let at = join(&object_node(m, e, object)?, &[&[HIDE]]);
+        remove_under(m, &at);
+        if let Some(c) = hide {
+            put_calc(m, &at, c);
+        }
+        Ok(())
+    })
+}
+
+/// Replaces the conditional formatting of `object` on layout `layout`
+/// (§2.4, `8A`; module notes).
+pub fn set_conditions(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    conditions: &[Condition],
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let at = join(&object_node(m, e, object)?, &[&[CONDITIONS]]);
+        remove_under(m, &at);
+        if conditions.is_empty() {
+            return Ok(());
+        }
+        let n = u16::try_from(conditions.len()).map_err(|_| malformed("conditions"))?;
+        insert_empty(m, join(&at, &[&[0x04]]), n.to_be_bytes().to_vec());
+        for (i, c) in (0u16..).zip(conditions) {
+            let ci = join(&at, &[&i.to_be_bytes()]);
+            let text = join(&ci, &[&[TEXT]]);
+            insert_empty(m, text.clone(), vec![]);
+            if !c.text.is_empty() {
+                set_text(m, &text, &c.text)?;
+            }
+            put_calc(m, &join(&ci, &[&[0x05]]), &c.calc);
+            m.insert(ItemKey::value(join(&ci, &[&[0x06]])), vec![]);
+            m.insert(ItemKey::value(join(&ci, &[&[FORMAT]])), c.effects.clone());
+        }
+        Ok(())
     })
 }
 

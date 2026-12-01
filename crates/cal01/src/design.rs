@@ -56,7 +56,7 @@ pub struct Layout {
 
 /// A layout object (LAY-02) in object order, a portal's or group's
 /// objects in `children`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutObject {
     /// Empty when unnamed.
     pub name: String,
@@ -78,6 +78,9 @@ pub struct LayoutObject {
     pub kind: String,
     /// LAY-03: the data format; `None` shows the value's own text.
     pub format: Option<crate::display::FieldFormat>,
+    /// LAY-05: « Masquer objet quand », evaluated on the current record
+    /// for `isObjectHidden`.
+    pub hide: Option<crate::Expr>,
 }
 
 /// A relationship (SCH-04): predicates `(left field, operator, right

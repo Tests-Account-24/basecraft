@@ -231,6 +231,11 @@ pub trait Context {
     fn summary(&self, table: Option<&str>, name: &str, _records: &[usize]) -> Result<Value, u32> {
         self.field(table, name)
     }
+    /// LAY-05: `Self`, the content of the object whose condition is
+    /// evaluated; `None` (no object) makes `Self` unsupported.
+    fn self_value(&self) -> Option<Value> {
+        None
+    }
     /// CAL-21 §2.3: the record IDs of the found set, in found-set order.
     fn found_ids(&self) -> Vec<u64> {
         Vec::new()
@@ -395,6 +400,13 @@ pub fn eval(expr: &Expr, loc: &'static LocaleElements, ctx: &mut dyn Context) ->
     let result = ev.eval(expr);
     let error = eval::code_of(&result, ev.recorded);
     Outcome { result, error }
+}
+
+/// `expr` as a test (CAL-02 §2.8); a failed evaluation is false.
+pub fn test(expr: &Expr, loc: &'static LocaleElements, ctx: &mut dyn Context) -> bool {
+    let mut ev = eval::Eval::new(ctx, loc);
+    let r = ev.eval(expr);
+    r.is_ok_and(|v| ev.truth(&v).unwrap_or(false))
 }
 
 /// `Evaluate(src)` with its `EvaluationError`: a syntax error gives `?`

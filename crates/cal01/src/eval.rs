@@ -331,7 +331,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Boolean conversion (CAL-02 §2.8).
-    fn truth(&self, v: &Value) -> Result<bool, u32> {
+    pub(crate) fn truth(&self, v: &Value) -> Result<bool, u32> {
         Ok(self.number(v)?.is_some_and(|n| !n.visible().is_zero()))
     }
 
@@ -646,7 +646,7 @@ impl<'c> Eval<'c> {
                 let ok = parse_in(&src, self.loc, &*self.ctx, true).is_ok();
                 Ok(Value::boolean(ok))
             }
-            "Self" => Err(NOT_SUPPORTED),
+            "Self" => self.ctx.self_value().ok_or(NOT_SUPPORTED),
             // The limit, truncated, replaces 50 000 for every loop inside
             // (CAL-17 §2.5); 0, negative or empty fail any loop.
             "SetRecursion" => {
@@ -1217,7 +1217,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Functions with eagerly evaluated parameters, which may be error values.
-    fn function(&self, f: &str, v: Vec<R>) -> R {
+    fn function(&mut self, f: &str, v: Vec<R>) -> R {
         // Text parameters read an error value as `?` (CAL-04 §2.2).
         let text = |i: usize| match &v[i] {
             Ok(x) => x.to_text(self.loc),
@@ -1561,7 +1561,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Functions whose parameters are plain values.
-    fn strict(&self, f: &str, v: &[Value]) -> R {
+    fn strict(&mut self, f: &str, v: &[Value]) -> R {
         let p = &self.prec;
         // CAL-12 §2.1: empty gives empty, a text without a digit is 0.
         let unary = |g: &dyn Fn(Number) -> Result<Number, CalcError>| -> R {
@@ -1750,7 +1750,7 @@ impl<'c> Eval<'c> {
                 .map(Value::Text)
                 .ok_or(0),
             "GetLayoutObjectAttribute" => Ok(Value::Text(misc::layout_object_attribute(
-                &*self.ctx,
+                &mut *self.ctx,
                 &v[0].to_text(self.loc),
                 &v[1].to_text(self.loc),
                 self.loc,

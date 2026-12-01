@@ -55,6 +55,19 @@
 //!   `FieldStyle` `Standard` for an edit box, empty for other controls;
 //!   an external occurrence has no fields; `BaseTableComment` is empty.
 //!
+//! - LAY-05: `isObjectHidden` evaluates the object's hide calculation
+//!   (`8D`) on the current record, [`ScriptCalc::object_hidden`] likewise;
+//!   [`ScriptCalc::object_style`] gives the conditional formatting's
+//!   [`CondStyle`] (true conditions in list order, the later one winning
+//!   per property); `Self` is the object's field, typed (dates and times
+//!   included). A « La valeur » condition stores its operand (`05`) and
+//!   operator (effects field 3): `Self` is compared with the operand
+//!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12), `IsEmpty`
+//!   (13), `Get ( CurrentDate )` (14–16); 1, 2 and 17–20 (storage 🔸) are
+//!   never true. [`value_condition`], [`formula_condition`] and
+//!   [`operand_source`] build conditions. A failed evaluation hides
+//!   nothing and applies nothing (🔸).
+//!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
 //! the file.
@@ -63,12 +76,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use cal01::design::{self, BaseTable, Design, LayoutObject};
-use cal01::{Context, CustomFunction, Expr, LocaleElements, SqlTable, Value};
+use cal01::{BinOp, Cmp, Context, CustomFunction, Expr, LocaleElements, SqlTable, UnOp, Value};
 use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
 use fmstore::layouts::{
-    DISPLAY_EDIT, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT,
-    decode_format, read_layout_list, read_layouts, read_objects,
+    CondStyle, Condition, DISPLAY_EDIT, Effects, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE, OBJ_PORTAL,
+    OBJ_RECTANGLE, OBJ_TEXT, decode_format, read_layout_list, read_layouts, read_objects,
 };
 use fmstore::occurrences::{read_occurrences, read_sources};
 use fmstore::record::read_record;
@@ -271,47 +284,8 @@ fn step_code(c: u32) -> u16 {
 
 impl Calc for ScriptCalc {
     fn eval(&mut self, f: &scripts::Calc, rt: &mut Runtime) -> Result<Value, u16> {
-        if self.schema.is_none() {
-            self.schema = Some(Schema::read(&rt.file).map_err(|_| 1200u16)?);
-        }
-        let Some(schema) = self.schema.as_mut() else {
-            return Err(1200);
-        };
-        // Runtime::context_occurrence over the cached schema: it rereads
-        // the catalogs, which made every evaluation scan the file.
-        let ctx = rt
-            .window()
-            .layout
-            .and_then(|l| schema.layouts.get(&l).copied())
-            .filter(|o| schema.tables.contains_key(o))
-            .unwrap_or_else(|| schema.context(rt.window().record.table));
-        let key = (ctx, f.source.clone(), f.exec.clone());
-        let expr = match self.cache.get(&key) {
-            Some(e) => Rc::clone(e),
-            None => {
-                schema.names.context = ctx;
-                let e = decode_calc(f, self.loc, &schema.names).map_err(|e| match e {
-                    Error::Unresolved(_) => 102u16,
-                    _ => 1200,
-                })?;
-                let e = Rc::new(e);
-                self.cache.insert(key, Rc::clone(&e));
-                e
-            }
-        };
-        schema.names.context = ctx;
-        let mut live = Live {
-            rt,
-            schema,
-            ctx,
-            loc: self.loc,
-            window_name: &self.window_name,
-            clock: &*self.clock,
-            system: &self.system,
-        };
-        cal01::eval(&expr, self.loc, &mut live)
-            .result
-            .map_err(step_code)
+        let (ctx, expr) = self.decoded(f, rt)?;
+        self.run(&expr, ctx, rt, None)
     }
 
     fn text(&self, v: &Value) -> String {
@@ -339,6 +313,281 @@ impl ScriptCalc {
             month_first: false,
         }
     }
+
+    /// The context occurrence (the schema read once).
+    fn context(&mut self, rt: &Runtime) -> Result<u32, u16> {
+        if self.schema.is_none() {
+            self.schema = Some(Schema::read(&rt.file).map_err(|_| 1200u16)?);
+        }
+        let Some(schema) = self.schema.as_ref() else {
+            return Err(1200);
+        };
+        // Runtime::context_occurrence over the cached schema: it rereads
+        // the catalogs, which made every evaluation scan the file.
+        Ok(rt
+            .window()
+            .layout
+            .and_then(|l| schema.layouts.get(&l).copied())
+            .filter(|o| schema.tables.contains_key(o))
+            .unwrap_or_else(|| schema.context(rt.window().record.table)))
+    }
+
+    /// The context occurrence and `f` decoded (cached).
+    fn decoded(&mut self, f: &scripts::Calc, rt: &Runtime) -> Result<(u32, Rc<Expr>), u16> {
+        let ctx = self.context(rt)?;
+        let Some(schema) = self.schema.as_mut() else {
+            return Err(1200);
+        };
+        let key = (ctx, f.source.clone(), f.exec.clone());
+        if let Some(e) = self.cache.get(&key) {
+            return Ok((ctx, Rc::clone(e)));
+        }
+        schema.names.context = ctx;
+        let e = decode_calc(f, self.loc, &schema.names).map_err(|e| match e {
+            Error::Unresolved(_) => 102u16,
+            _ => 1200,
+        })?;
+        let e = Rc::new(e);
+        self.cache.insert(key, Rc::clone(&e));
+        Ok((ctx, e))
+    }
+
+    /// Evaluates `expr` from occurrence `ctx`, `Self` being field `this`.
+    fn run(
+        &mut self,
+        expr: &Expr,
+        ctx: u32,
+        rt: &mut Runtime,
+        this: Option<FieldRef>,
+    ) -> Result<Value, u16> {
+        let Some(schema) = self.schema.as_mut() else {
+            return Err(1200);
+        };
+        schema.names.context = ctx;
+        let mut live = Live {
+            rt,
+            schema,
+            ctx,
+            loc: self.loc,
+            window_name: &self.window_name,
+            clock: &*self.clock,
+            system: &self.system,
+            this,
+        };
+        cal01::eval(expr, self.loc, &mut live)
+            .result
+            .map_err(step_code)
+    }
+
+    /// LAY-05 §2.1: whether object `id` of `layout` is hidden on the
+    /// front window's current record (its hide calculation is true).
+    pub fn object_hidden(&mut self, rt: &mut Runtime, layout: u32, id: u32) -> bool {
+        let Some(c) = layout_object(rt, layout, id).and_then(|o| o.hide) else {
+            return false;
+        };
+        self.eval(&c, rt).is_ok_and(|v| self.truth(&v))
+    }
+
+    /// LAY-05 §2.3: what the conditional formatting of object `id` of
+    /// `layout` sets on the front window's current record: every true
+    /// condition in list order, a later one winning per property. The UI
+    /// draws it over the object's own style; the value is unchanged.
+    pub fn object_style(&mut self, rt: &mut Runtime, layout: u32, id: u32) -> CondStyle {
+        let Some(o) = layout_object(rt, layout, id) else {
+            return CondStyle::default();
+        };
+        let this = o.field.map(|f| FieldRef {
+            occurrence: f.field.occurrence,
+            field: f.field.field,
+        });
+        let mut style = CondStyle::default();
+        for c in &o.conditions {
+            let Some(fx) = Effects::decode(&c.effects) else {
+                continue;
+            };
+            if self.condition_true(c, fx.operator, rt, this) {
+                style = style.then(fx.style());
+            }
+        }
+        style
+    }
+
+    /// A formula (`op` 0) or a value condition (`op` from 1) on `this`.
+    fn condition_true(
+        &mut self,
+        c: &Condition,
+        op: u64,
+        rt: &mut Runtime,
+        this: Option<FieldRef>,
+    ) -> bool {
+        // 13–16 take no value: their operand is not read.
+        let decoded = if (13..=16).contains(&op) {
+            self.context(rt).map(|ctx| (ctx, Expr::Lit(Value::empty())))
+        } else {
+            self.decoded(&c.calc, rt)
+                .map(|(ctx, e)| (ctx, (*e).clone()))
+        };
+        let Ok((ctx, operand)) = decoded else {
+            return false;
+        };
+        let test = if op == 0 {
+            Some(operand)
+        } else {
+            value_test(op, operand)
+        };
+        let Some(test) = test else {
+            return false;
+        };
+        self.run(&test, ctx, rt, this).is_ok_and(|v| self.truth(&v))
+    }
+}
+
+fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts::Object> {
+    read_objects(&rt.file, layout).ok()?.get(id).cloned()
+}
+
+/// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x`
+/// (module notes); `None` for the two-value and « x jours » operators.
+fn value_test(op: u64, x: Expr) -> Option<Expr> {
+    let s = || Expr::Call("Self", Vec::new());
+    let cmp = |c, a: Expr, b: Expr| Expr::Binary(BinOp::Cmp(c), Box::new(a), Box::new(b));
+    let today = || Expr::Get("CurrentDate");
+    Some(match op {
+        3 => cmp(Cmp::Eq, s(), x),
+        4 => cmp(Cmp::Ne, s(), x),
+        5 => cmp(Cmp::Gt, s(), x),
+        6 => cmp(Cmp::Lt, s(), x),
+        7 => cmp(Cmp::Ge, s(), x),
+        8 => cmp(Cmp::Le, s(), x),
+        9 => Expr::Call("PatternCount", vec![s(), x]),
+        10 => Expr::Unary(
+            UnOp::Not,
+            Box::new(Expr::Call("PatternCount", vec![s(), x])),
+        ),
+        11 | 12 => {
+            let n = Expr::Call("Length", vec![x.clone()]);
+            let part = if op == 11 { "Left" } else { "Right" };
+            cmp(Cmp::Eq, Expr::Call(part, vec![s(), n]), x)
+        }
+        13 => Expr::Call("IsEmpty", vec![s()]),
+        14 => cmp(Cmp::Lt, s(), today()),
+        15 => cmp(Cmp::Eq, s(), today()),
+        16 => cmp(Cmp::Gt, s(), today()),
+        _ => return None,
+    })
+}
+
+/// LAY-05 §2.2: the operand formula of « La valeur » `text` on a field
+/// of type `ty`, the text read in the file's locale: a date
+/// `Date(m;d;y)`, a time `Time(h;m;s)`, a timestamp
+/// `Timestamp(Date(…);Time(…))`, a number in the locale's form, else
+/// (text, or a value that does not convert) a quoted text.
+pub fn operand_source(text: &str, ty: DataType, loc: &'static LocaleElements) -> String {
+    let ctx = cal15::Ctx {
+        locale: loc,
+        current_year: current_year(),
+    };
+    let date = |serial: i64| {
+        let (y, m, d) = cal15::cal::ymd(serial);
+        format!("Date({m};{d};{y})")
+    };
+    let time = |us: i128| {
+        let us = us.rem_euclid(86_400_000_000);
+        let (h, m, s) = (us / 3_600_000_000, us / 60_000_000 % 60, us % 60_000_000);
+        let s = if s % 1_000_000 == 0 {
+            (s / 1_000_000).to_string()
+        } else {
+            let f = format!("{:06}", s % 1_000_000);
+            format!("{}.{}", s / 1_000_000, f.trim_end_matches('0'))
+        };
+        format!("Time({h};{m};{s})")
+    };
+    let day = 86_400_000_000i128;
+    let typed = match ty {
+        DataType::Date => cal15::text::parse_date(text, &ctx).map(|(s, _)| date(s)),
+        DataType::Time => cal15::text::parse_time(text, &ctx).map(|(us, _)| time(us)),
+        DataType::Timestamp => cal15::text::parse_timestamp(text, &ctx).and_then(|us| {
+            let serial = i64::try_from(us.div_euclid(day)).ok()? + 1;
+            Some(format!("Timestamp({};{})", date(serial), time(us)))
+        }),
+        DataType::Number => {
+            let l = cal02::Locale {
+                decimal: loc.decimal_sep,
+                month_first: false,
+            };
+            match cal02::text_to_number(text, &l) {
+                Ok(Some(n)) => Some(Value::number(n).to_text(loc)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    typed.unwrap_or_else(|| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+fn compiled(
+    src: &str,
+    loc: &'static LocaleElements,
+    names: &dyn Names,
+) -> Result<scripts::Calc, Error> {
+    let c = crate::compile(src, loc, names)?;
+    Ok(scripts::Calc {
+        source: c.source,
+        exec: c.exec,
+    })
+}
+
+/// LAY-05: a « La valeur » condition, operator `op` (3–16, §2.2) with
+/// the typed `text`: the operand compiled from [`operand_source`], the
+/// text kept for `01`, `op` in the effects. Operators 13–16 take no value
+/// (empty text, empty calculation 🔸); 1, 2 and 17–20 are refused, their
+/// storage being unknown (🔸).
+pub fn value_condition(
+    op: u64,
+    text: &str,
+    ty: DataType,
+    style: &CondStyle,
+    loc: &'static LocaleElements,
+    names: &dyn Names,
+) -> Result<Condition, Error> {
+    if !(3..=16).contains(&op) {
+        return Err(Error::Unsupported("LAY-05 operator without known storage"));
+    }
+    let (text, calc) = if op >= 13 {
+        (String::new(), scripts::Calc::default())
+    } else {
+        (
+            text.to_string(),
+            compiled(&operand_source(text, ty, loc), loc, names)?,
+        )
+    };
+    Ok(Condition {
+        text,
+        calc,
+        effects: Effects::new(style, op).encode(),
+    })
+}
+
+/// LAY-05: a « La formule est » condition (`Self` is the object's content).
+pub fn formula_condition(
+    src: &str,
+    style: &CondStyle,
+    loc: &'static LocaleElements,
+    names: &dyn Names,
+) -> Result<Condition, Error> {
+    Ok(Condition {
+        text: String::new(),
+        calc: compiled(src, loc, names)?,
+        effects: Effects::new(style, 0).encode(),
+    })
+}
+
+/// The current year (UTC, 🔸 365.2425-day years), for two-digit years.
+fn current_year() -> i32 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    1970 + i32::try_from(secs / 31_556_952).unwrap_or(0)
 }
 
 /// cal01's view of the runtime during one evaluation.
@@ -350,6 +599,8 @@ struct Live<'a> {
     window_name: &'a str,
     clock: &'a dyn Fn() -> Clock,
     system: &'a [(String, Value)],
+    /// LAY-05: the field `Self` reads.
+    this: Option<FieldRef>,
 }
 
 fn text(s: impl ToString) -> Value {
@@ -369,6 +620,30 @@ impl Live<'_> {
             }
         }
         Value::Text(s)
+    }
+
+    /// Stored text as the field's type, dates and times included (CAL-41a).
+    fn typed_full(&self, t: Option<DataType>, s: String) -> Value {
+        let ctx = cal15::Ctx {
+            locale: self.loc,
+            current_year: current_year(),
+        };
+        let temporal = match t {
+            Some(DataType::Date) => cal15::text::parse_date(&s, &ctx)
+                .map(|(serial, _)| cal15::Value::Date { serial, sep: None }),
+            Some(DataType::Time) => {
+                cal15::text::parse_time(&s, &ctx).map(|(micros, _)| cal15::Value::Time {
+                    micros,
+                    twelve_hour: false,
+                    hour_only: false,
+                })
+            }
+            Some(DataType::Timestamp) => {
+                cal15::text::parse_timestamp(&s, &ctx).map(|us| cal15::Value::Timestamp(us, None))
+            }
+            _ => return self.typed((t, false), s),
+        };
+        temporal.map_or(Value::Text(s), Value::Temporal)
     }
 
     /// Repetition `rep` of field `r` (current record or first related).
@@ -570,27 +845,7 @@ impl Context for Live<'_> {
                 Some((id, n, data.types.get(&id).copied()))
             })
             .collect();
-        let ctx = cal15::Ctx {
-            locale: self.loc,
-            current_year: self.current_year(),
-        };
-        let typed = |t: Option<DataType>, s: String| {
-            let temporal = match t {
-                Some(DataType::Date) => cal15::text::parse_date(&s, &ctx)
-                    .map(|(serial, _)| cal15::Value::Date { serial, sep: None }),
-                Some(DataType::Time) => {
-                    cal15::text::parse_time(&s, &ctx).map(|(micros, _)| cal15::Value::Time {
-                        micros,
-                        twelve_hour: false,
-                        hour_only: false,
-                    })
-                }
-                Some(DataType::Timestamp) => cal15::text::parse_timestamp(&s, &ctx)
-                    .map(|us| cal15::Value::Timestamp(us, None)),
-                _ => return self.typed((t, false), s),
-            };
-            temporal.map_or(Value::Text(s), Value::Temporal)
-        };
+        let typed = |t, s| self.typed_full(t, s);
         let rows = data
             .records
             .iter()
@@ -645,10 +900,15 @@ impl Context for Live<'_> {
     }
 
     fn current_year(&self) -> i32 {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        1970 + i32::try_from(secs / 31_556_952).unwrap_or(0)
+        current_year()
+    }
+
+    /// LAY-05: the object's field on the current record, typed.
+    fn self_value(&self) -> Option<Value> {
+        let r = self.this?;
+        let table = self.schema.tables.get(&r.occurrence)?;
+        let ty = self.schema.kinds.get(&(*table, r.field)).and_then(|k| k.0);
+        Some(self.typed_full(ty, self.value(r, 1).unwrap_or_default()))
     }
 }
 
@@ -835,6 +1095,10 @@ impl Design for Live<'_> {
                     .get(&(layout, o.id))
                     .cloned()
                     .or_else(|| o.format.as_deref().and_then(decode_format)),
+                hide: o
+                    .hide
+                    .as_ref()
+                    .and_then(|c| decode_calc(c, self.loc, &self.schema.names).ok()),
             }
         };
         let mut top: Vec<(u32, LayoutObject)> = order
