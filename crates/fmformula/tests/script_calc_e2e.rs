@@ -985,3 +985,52 @@ fn lay01_layout_gets() {
     );
     tally.report("LAY-01 Get functions");
 }
+
+#[test]
+fn scr16_scr21_window_gets() {
+    use fmstore::runtime::DialogAnswer;
+    use fmstore::scripts::{
+        CustomDialog, DialogButton, Geometry, Target, new_window_with, set_window_title,
+        show_custom_dialog,
+    };
+    let mut tally = Tally::default();
+    let mut f = File::new(3, 3, |i| format!("nom {i}"));
+    f.reload();
+    let get = r#"$$L & Get ( WindowName ) & "/" & Get ( LastMessageChoice ) & ";""#;
+    let button = |text: &str| {
+        Some(DialogButton {
+            text: text.into(),
+            label: None,
+            commit: false,
+        })
+    };
+    let s = f.script(
+        "win",
+        vec![
+            f.sv("$$L", get),
+            new_window_with(Some(f.c(r#""w2""#)), Geometry::default()),
+            f.sv("$$L", get),
+            set_window_title(Target::current(), f.c(r#""""#)),
+            f.sv("$$L", get),
+            show_custom_dialog(CustomDialog {
+                title: Some(f.c(r#""t""#)),
+                buttons: [button("a"), button("b"), None],
+                ..CustomDialog::default()
+            }),
+            f.sv("$$L", get),
+        ],
+    );
+    let mut rt = f.runtime();
+    rt.respond = Box::new(|_| DialogAnswer {
+        button: 2,
+        input: None,
+    });
+    run(&mut rt, s);
+    let got = var(&rt, "$$L");
+    tally.check(
+        "WindowName / LastMessageChoice",
+        got == "gt/0;w2/0;/0;/2;",
+        || got.clone(),
+    );
+    tally.report("SCR-16 / SCR-21 Get functions");
+}

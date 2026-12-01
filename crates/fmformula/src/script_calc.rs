@@ -22,8 +22,9 @@
 //!   come from the layout catalog (LAY-01) through the front window's
 //!   layout (Go to Layout); without one (no catalog `04`, or no Go to
 //!   Layout yet) they fall back to the context occurrence's name and 1
-//!   (🔸 a default layout); `WindowName` is [`ScriptCalc::window_name`];
-//!   `LastMessageChoice` 0 (no custom dialog in the runtime).
+//!   (🔸 a default layout); `WindowName` is the front window's name (SCR-16),
+//!   [`ScriptCalc::window_name`] for a window without one;
+//!   `LastMessageChoice` from the last Show Custom Dialog (SCR-21).
 //!   SCR-11: `ActiveFieldName`, `ActiveRepetitionNumber`,
 //!   `ActivePortalRowNumber` and `ActiveLayoutObjectName` from the front
 //!   window's [`fmstore::runtime::Active`]. The context occurrence is the
@@ -383,9 +384,9 @@ impl Context for Live<'_> {
             "activerepetitionnumber" => text(rt.active_repetition_number()),
             "activeportalrownumber" => text(rt.active_portal_row_number()),
             "activelayoutobjectname" => text(rt.active_layout_object_name()),
-            "windowname" => text(self.window_name),
+            "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
-            "lastmessagechoice" => text(0),
+            "lastmessagechoice" => text(rt.last_message_choice()),
             _ => cal01::get_default(param),
         }
     }
