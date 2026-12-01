@@ -181,7 +181,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | — |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | — |
-| SCR-23 PDF script steps | ✅ v1.0 | — | — |
+| SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-06 Verify and Recover | ✅ v1.0 | 🚧 `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
