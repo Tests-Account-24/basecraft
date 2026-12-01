@@ -14,7 +14,8 @@
 //!   record [`Block`] keeps every unknown field; [`add_object`] with the
 //!   record builders [`field_record`], [`text_record`], [`shape_record`],
 //!   [`button_record`], [`portal_record`].
-//! - [`read_themes`]: `06/05/<id>` names (read only).
+//! - [`read_themes`]: `06/05/<id>` names (read only); LAY-04 is
+//!   [`crate::themes`].
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - v1.3: the tag is a varint (field 16 of kind 2 = `82 01`); field
@@ -55,8 +56,10 @@
 //!   `11/0000/05/{04,05,06}` (O07's path); the portal filter is
 //!   `25/{04,05,06}` directly (§2.6's wording);
 //! - v1.2: a new layout gets theme 1 (`0B` = `01 01`) and width 1024.0
-//!   (property field 8, also on separators and folders); the theme catalog
-//!   `06` is not written; [`set_layout_width`] changes the entry's
+//!   (property field 8, also on separators and folders); LAY-04: a new
+//!   layout takes the lowest theme of `06`, which gets BaseCraft's own
+//!   theme when empty ([`crate::themes`]); a new object's field 5 is
+//!   `{1: {1: {1: 1, 2: 1, 3: [613 = 0]}}, 3: class}`; [`set_layout_width`] changes the entry's
 //!   property block only, not header `07/<id>/02` (🔸).
 //!
 //! LAY-02 v1.3 §2.8: tab / slide controls and panels, popover buttons and
@@ -67,7 +70,7 @@
 //! [`Object::address`] (`0000/05`); the kind fields are kept whole in the
 //! record. [`add_tab_control`], [`add_slide_control`], [`add_popover`],
 //! [`add_button_bar`], [`add_web_viewer`], [`Place::Container`]. Choices
-//! (🔸): new §2.8 records have no style field 5; children join the
+//! (🔸): new §2.8 records have LAY-04's style classes; children join the
 //! stacking order but no part list (as a portal's object) and keep
 //! [`OBJ_FLAGS`]; slide panels fill their control as tab panels do;
 //! segments span the bar's height; a popover is in layout coordinates;
@@ -933,7 +936,8 @@ pub fn create_layout(
     let mut m = before.clone();
     let f0 = if in_menu { 0 } else { F0_HIDDEN };
     let (id, e) = add(&mut m, name, f0, Some(occurrence), who)?;
-    m.insert(ItemKey::value(join(&e, &[&[THEME]])), vec![1, 1]);
+    let theme = crate::themes::layout_theme_in(&mut m, who)?;
+    m.insert(ItemKey::value(join(&e, &[&[THEME]])), idv(theme)?);
     write_parts(&mut m, &e, &default_parts(kind))?;
     place(&mut m, &[id], parent)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
@@ -1545,7 +1549,7 @@ fn object_bytes(m: &Items, e: &[Key]) -> Result<Option<Vec<u8>>, ScriptError> {
     scripts::read_cut(m, &join(e, &[&[OBJECTS]]))
 }
 
-fn write_object_bytes(m: &mut Items, e: &[Key], b: &[u8]) -> Result<(), ScriptError> {
+pub(crate) fn write_object_bytes(m: &mut Items, e: &[Key], b: &[u8]) -> Result<(), ScriptError> {
     scripts::write_cut(m, &join(e, &[&[OBJECTS]]), b)
 }
 
@@ -1779,7 +1783,7 @@ impl CondStyle {
     }
 }
 
-fn prop_of(b: &Block) -> Option<(u64, Prop)> {
+pub(crate) fn prop_of(b: &Block) -> Option<(u64, Prop)> {
     let n = b.int(1)?;
     if let Some(v) = b.int(3) {
         return Some((n, Prop::Int(v)));
@@ -1791,7 +1795,7 @@ fn prop_of(b: &Block) -> Option<(u64, Prop)> {
     ))
 }
 
-fn prop_block(n: u64, p: Prop) -> Value {
+pub(crate) fn prop_block(n: u64, p: Prop) -> Value {
     let mut b = ints(&[(1, n)]);
     match p {
         Prop::Int(v) => b.0.push((3, Value::Int(v))),
@@ -2057,7 +2061,7 @@ pub fn set_conditions(
 // ---------------------------------------------------------------- LAY-06
 
 /// The record of object `id` in an object block.
-fn record_slot(block: &mut Block, id: u32) -> Option<&mut Vec<u8>> {
+pub(crate) fn record_slot(block: &mut Block, id: u32) -> Option<&mut Vec<u8>> {
     block
         .0
         .iter_mut()
@@ -2157,7 +2161,8 @@ fn common(kind: u64, b: Bounds, style: u64) -> Block {
     }
     let mut r = ints(&[(1, kind), (2, 0), (3, OBJ_FLAGS)]);
     r.0.push((4, nested(&f)));
-    r.0.push((5, nested(&ints(&[(3, style)]))));
+    let s = crate::themes::ObjectStyle::default_for(style);
+    r.0.push((5, nested(&s.encode())));
     r
 }
 
@@ -2242,11 +2247,11 @@ fn button_field(step: &Step, two: u64, five: u64) -> Result<Block, ScriptError> 
 
 // ---------------------------------------------------------------- §2.8
 
-/// A §2.8 record: the common fields without a style (🔸 none given),
-/// then field `n` = `fields`.
+/// A §2.8 record: the common fields with the kind's style class (LAY-04
+/// §2.3), then field `n` = `fields`.
 fn kind_record(kind: u64, b: Bounds, n: u8, fields: &[(u8, u64)]) -> Block {
-    let mut r = common(kind, b, 0);
-    r.0.retain(|f| f.0 != 5);
+    let class = crate::themes::style_class(kind).unwrap_or_default();
+    let mut r = common(kind, b, class);
     r.0.push((n, nested(&ints(fields))));
     r
 }
@@ -2298,8 +2303,7 @@ pub fn button_bar_record(b: Bounds) -> Block {
 /// A button-bar segment (a button, bounds relative to its bar):
 /// [`IS_BUTTON`], 16 = `{1: 0, 2: 2, 3: step, 5: 16, 6: 0}`.
 pub fn segment_record(b: Bounds, step: &Step) -> Result<Block, ScriptError> {
-    let mut r = common(OBJ_SEGMENT, b, 0);
-    r.0.retain(|f| f.0 != 5);
+    let mut r = common(OBJ_SEGMENT, b, crate::themes::CLASS_SEGMENT);
     r.set(3, Value::Int(OBJ_FLAGS | IS_BUTTON));
     r.0.push((16, nested(&button_field(step, 2, 16)?)));
     Ok(r)
