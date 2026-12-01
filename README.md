@@ -170,7 +170,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | — |
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-02 Excel export and import | ✅ v1.1 | 🚧 `fmstore` | — |
+| IO-02 Excel export and import | ✅ v1.1 | 🚧 `fmstore` (export done) | — |
 | CAL-32 Layout and window Get functions | 🚧 | — | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
