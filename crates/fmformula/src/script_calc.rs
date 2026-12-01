@@ -922,6 +922,7 @@ impl Context for Live<'_> {
             ),
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
+            "pagenumber" => text(rt.page_number().unwrap_or(0)),
             "lastmessagechoice" => text(rt.last_message_choice()),
             "triggerkeystroke" => text(rt.trigger_keystroke()),
             "windowtop" => text(rt.window_geometry().0),
@@ -1287,7 +1288,8 @@ impl Design for Live<'_> {
     }
     /// LAY-09 §2.2: merge fields (the related record's value for a
     /// related field), `$`/`$$` variables, the record number, today and
-    /// now from the clock (at each read), `?` for the page number; anything
+    /// now from the clock (at each read), the page in preview, else `?`
+    /// (PRN-01, LAY-09) for the page number; anything
     /// else as stored.
     fn merge_text(&self, stored: &str) -> String {
         merge::scan(stored, |open, inner| {
@@ -1305,7 +1307,7 @@ impl Design for Live<'_> {
             }
             let get = |p| Context::get(self, p).to_text(self.loc);
             match inner.parse().ok()? {
-                SYM_PAGE => Some("?".into()),
+                SYM_PAGE => Some(self.rt.page_number().map_or("?".into(), |n| n.to_string())),
                 SYM_RECORD => Some(get("RecordNumber")),
                 SYM_DATE => Some(get("CurrentDate")),
                 SYM_TIME => Some(get("CurrentTime")),

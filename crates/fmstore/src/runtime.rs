@@ -501,6 +501,16 @@ pub struct Window {
     pub zoom: u16,
     /// SCR-16: `Get ( LayoutViewState )`: 0 form, 1 list, 2 table.
     pub view: u8,
+    /// PRN-01: preview mode, `None` otherwise.
+    pub preview: Option<Preview>,
+}
+
+/// PRN-01 §2.2: a window in preview mode: its current page (from 1) and
+/// page count ([`Runtime::paginate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preview {
+    pub page: usize,
+    pub pages: usize,
 }
 
 /// SCR-16: the smallest window, width × height.
@@ -532,6 +542,7 @@ impl Window {
             height: 984,
             zoom: 100,
             view: 0,
+            preview: None,
         }
     }
 }
@@ -1080,9 +1091,55 @@ impl Runtime {
     pub fn sort_state(&self) -> u8 {
         self.window().found.state as u8
     }
-    /// `Get ( WindowMode )`: 0 browse, 1 find.
+    /// `Get ( WindowMode )`: 0 browse, 1 find, 2 preview (PRN-01).
     pub fn window_mode(&self) -> u8 {
-        u8::from(self.window().find.is_some())
+        let w = self.window();
+        if w.find.is_some() {
+            1
+        } else if w.preview.is_some() {
+            2
+        } else {
+            0
+        }
+    }
+    /// `Get ( PageNumber )` / `{{NuméroPage}}`: the current page in
+    /// preview, `None` otherwise (PRN-01).
+    pub fn page_number(&self) -> Option<usize> {
+        self.window().preview.map(|p| p.page)
+    }
+    /// PRN-01: the front window's found set as pages, on its layout.
+    pub fn paginate(&self) -> Result<Vec<crate::paginate::Page>, RecordError> {
+        use crate::paginate::{PageSetup, paginate, report_parts};
+        let st = StoreTable::read(&self.file, self.window().record.table, self.locale)?;
+        let parts = self
+            .current_layout()
+            .and_then(|l| l.parts)
+            .unwrap_or_default();
+        let parts = report_parts(&parts, |f| {
+            self.local_name(&st, f.occurrence, f.field).ok().flatten()
+        });
+        Ok(paginate(
+            &parts,
+            &st,
+            &self.window().found,
+            &PageSetup::default(),
+        ))
+    }
+    /// *Mode Prévisualisation*: OnModeExit, the pages, OnModeEnter; on
+    /// page 1, the current record unchanged. `false` when refused;
+    /// nothing happens in preview mode.
+    pub fn enter_preview_mode(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        if self.window().preview.is_some() {
+            return Ok(true);
+        }
+        if !self.mode_exit(calc)? {
+            return Ok(false);
+        }
+        self.front().find = None;
+        let pages = self.paginate()?.len();
+        self.front().preview = Some(Preview { page: 1, pages });
+        self.mode_enter(calc)?;
+        Ok(true)
     }
     /// The front window's found set, in order.
     pub fn found_ids(&self) -> Vec<u32> {
@@ -2157,9 +2214,16 @@ impl Runtime {
     }
 
     /// *Afficher enreg/requête/page* [First / Last / by calculation].
+    /// In preview it goes by page and keeps the record (PRN-01 §2.2).
     fn go_to_record(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        let len = self.window().found.records.len();
-        let cur = self.window().found.current;
+        let preview = self.window().preview;
+        let (len, cur) = match preview {
+            Some(p) => (p.pages, p.page - 1),
+            None => (
+                self.window().found.records.len(),
+                self.window().found.current,
+            ),
+        };
         let target = match step.param {
             1 => (len > 0).then_some(0),
             2 => len.checked_sub(1),
@@ -2187,6 +2251,10 @@ impl Runtime {
             let c = self.commit_records()?;
             return Ok(if c != 0 { c } else { RECORD_MISSING });
         };
+        if let Some(p) = &mut self.front().preview {
+            p.page = at + 1;
+            return Ok(0);
+        }
         Ok(self.move_to_record(at, calc)?.unwrap_or(0))
     }
 
@@ -3938,7 +4006,12 @@ impl Runtime {
         if !self.on(ON_MODE_EXIT, "", calc)? {
             return Ok(false);
         }
-        Ok(find || self.leave_record(calc)? == Some(0))
+        let left = find || self.leave_record(calc)? == Some(0);
+        if left {
+            // PRN-01: any mode change leaves preview.
+            self.front().preview = None;
+        }
+        Ok(left)
     }
 
     /// After a mode change: find mode makes the first field of the tab
@@ -4180,7 +4253,7 @@ impl Runtime {
     /// OnRecordLoad. `false` when refused; nothing happens in browse
     /// mode. Also for an *Enter Browse Mode* step run by [`Calc::step`].
     pub fn enter_browse_mode(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
-        if self.window().find.is_none() {
+        if self.window_mode() == 0 {
             return Ok(true);
         }
         if !self.mode_exit(calc)? {
