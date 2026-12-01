@@ -38,6 +38,7 @@
 //!   block, and the data series they show;
 //! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
 //!   LAY-02 v1.2, layout objects; LAY-05 v1.1, LAY-06 anchors and tab order;
+//! - [`icons`]: LAY-10, the icon library `1f`, SVG import and icon paths;
 //! - [`themes`]: LAY-04 v1.0, the theme catalogue `06`, object styles
 //!   (field 5), the font catalogue `19`, saving a custom style;
 //! - [`menus`]: SCH-08, custom menus `41`, menu sets `40`, the modelled
@@ -74,6 +75,7 @@ pub mod file_options;
 pub mod folderimport;
 pub mod found;
 pub mod header;
+pub mod icons;
 pub mod index;
 pub mod labels;
 pub mod layouts;

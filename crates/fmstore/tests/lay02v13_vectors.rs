@@ -127,7 +127,7 @@ fn built() -> Result<(Vec<u8>, u32), String> {
     e(add_button_bar(
         &mut f,
         id,
-        b(650.0, 20.0, 672.0, 319.0),
+        b(650.0, 20.0, 672.0, 320.0),
         &[step.clone(), step.clone(), step],
         at,
         WHO,
