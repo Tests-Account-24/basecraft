@@ -51,11 +51,10 @@ decompiled.
 
 ## Top gaps by likely user impact
 
-1. **ExecuteSQL / ExecuteSQLe** have joins, GROUP BY, HAVING, the aggregates, arithmetic,
-   CASE, CAST, the Claris SQL Reference's scalar functions, uncorrelated subqueries and the
-   FileMaker_Tables / FileMaker_Fields / FileMaker_BaseTables / FileMaker_BaseTableFields
-   system tables; still no correlated subqueries or EXISTS, ModCount is NULL, no
-   FileMaker_ValueLists, and nothing was checked against FileMaker's own output.
+1. **ExecuteSQL / ExecuteSQLe** run on the clean-room `cal01::sql` (CAL-41a/b, checked
+   against FileMaker 26): joins, subqueries (correlated too), UNION, the functions, FQL
+   errors and the FileMaker_Tables / Fields / BaseTables / BaseTableFields system tables;
+   still no `alias.*`, no text `+` / `-`, ModCount is 0, no FileMaker_ValueLists.
 2. **Checkbox sets and radio button sets**: their columns are not checked against
    FileMaker's (PROGRESS.md M4). In a new file (BaseCraft's plain theme) FileMaker 26
    draws the five field controls the designer places (FORMAT.md §14, New files).
@@ -115,8 +114,7 @@ enlarged; a GIF comes back unscaled, a file path empty.
 Short of FileMaker: TextColor, TextColorRemove, TextFont, TextFontRemove, TextFormatRemove,
 TextSize, TextSizeRemove, TextStyleAdd, TextStyleRemove (styles dropped); CryptEncrypt,
 CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64 (own byte layout); ExecuteSQL,
-ExecuteSQLe (no correlated subqueries or EXISTS, ModCount NULL, no FileMaker_ValueLists,
-ExecuteSQLe's messages are BaseCraft's); GetAddonInfo (empty: no add-ons are installed;
+ExecuteSQLe (no `alias.*`, no text `+` / `-`, ModCount 0, no FileMaker_ValueLists); GetAddonInfo (empty: no add-ons are installed;
 FileMaker's answer for that is not documented or checked); GetLayoutObjectAttribute
 (answers in scripts and the Data Viewer only, so empty in layout calculations; rotation 0;
 the window's chrome is taken to sit above the content; the front tab panel is the stored
