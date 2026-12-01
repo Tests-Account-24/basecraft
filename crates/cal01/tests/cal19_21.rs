@@ -197,9 +197,9 @@ fn vectors() -> Vec<(&'static str, String, String)> {
                 "YWJjZGVmZ2hpamFiY2RlZmdoaWphYmNkZWZnaGlqYWJjZGVmZ2hpamFiY2RlZmdo|/LF/aWphYmNkZWZnaGlqYWJjZGVmZ2hpag==|/LF/#0",
             ),
         ),
-        ("K04", s("Base64Decode ( \"SGVsbG8\" )"), s("?#0")),
+        ("K04", s("Base64Decode ( \"SGVsbG8\" )"), s("?#17")),
         ("K05", s("HexEncode ( \"é€\" )"), s("C3A9E282AC#0")),
-        ("K06", s("HexDecode ( \"486\" )"), s("?#0")),
+        ("K06", s("HexDecode ( \"486\" )"), s("?#17")),
         (
             "K07",
             s("HexEncode ( TextEncode ( \"aé¶b\" ; \"utf-8\" ; 4 ) )"),
@@ -249,7 +249,7 @@ fn vectors() -> Vec<(&'static str, String, String)> {
         ),
         ("S08", s("Base64EncodeRFC ( 9999 ; \"a\" )"), s("YQ==#0")),
         ("S09", s("Base64Decode ( \"SGVsbG8=\" )"), s("Hello#0")),
-        ("S10", s("Base64Decode ( \"Pz8_\" )"), s("?#0")),
+        ("S10", s("Base64Decode ( \"Pz8_\" )"), s("?#17")),
         ("S11", s("Base64Decode ( \"@@@\" )"), s("#0")),
         (
             "S12",
@@ -258,7 +258,7 @@ fn vectors() -> Vec<(&'static str, String, String)> {
         ),
         ("S13", s("HexEncode ( \"Hello\" )"), s("48656C6C6F#0")),
         ("S14", s("HexDecode ( \"48656c6c6f\" )"), s("Hello#0")),
-        ("S15", s("HexDecode ( \"zz\" )"), s("?#0")),
+        ("S15", s("HexDecode ( \"zz\" )"), s("?#17")),
         (
             "S16",
             s("HexEncode ( TextEncode ( \"aé¶b\" ; \"utf-8\" ; 1 ) )"),
@@ -279,8 +279,8 @@ fn vectors() -> Vec<(&'static str, String, String)> {
             s("HexEncode ( TextEncode ( \"aé\" ; \"windows-1252\" ; 1 ) )"),
             s("61E9#0"),
         ),
-        ("S20", s("TextEncode ( \"a\" ; \"utf-16\" ; 1 )"), s("?#0")),
-        ("S21", s("TextEncode ( \"a\" ; \"zzz\" ; 1 )"), s("?#0")),
+        ("S20", s("TextEncode ( \"a\" ; \"utf-16\" ; 1 )"), s("?#4")),
+        ("S21", s("TextEncode ( \"a\" ; \"zzz\" ; 1 )"), s("?#4")),
         (
             "S22",
             s("TextDecode ( TextEncode ( \"aé€\" ; \"utf-8\" ; 1 ) ; \"utf-8\" )"),
@@ -321,8 +321,8 @@ fn vectors() -> Vec<(&'static str, String, String)> {
                 "DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F#0",
             ),
         ),
-        ("S30", s("CryptDigest ( \"abc\" ; \"zz\" )"), s("?#0")),
-        ("S31", s("CryptDigest ( \"abc\" ; \"SHA3-256\" )"), s("?#0")),
+        ("S30", s("CryptDigest ( \"abc\" ; \"zz\" )"), s("?#4")),
+        ("S31", s("CryptDigest ( \"abc\" ; \"SHA3-256\" )"), s("?#4")),
         (
             "S32",
             s("HexEncode ( CryptDigest ( \"é\" ; \"MD5\" ) )"),
@@ -449,7 +449,7 @@ fn vectors() -> Vec<(&'static str, String, String)> {
         (
             "T07",
             s("ConvertFromFileMakerPath ( \"filewin:/C:/Dir/a b.txt\" ; PosixPath )"),
-            s("?#0"),
+            s("?#5"),
         ),
         (
             "T08",
@@ -567,10 +567,185 @@ fn vectors() -> Vec<(&'static str, String, String)> {
     ]
 }
 
+/// CAL-19 v1.1 §2.7 and CAL-21 v1.1 §2.1 (« With EvaluationError »).
+fn v11() -> Vec<(&'static str, String, String)> {
+    let s = String::from;
+    let mut v = vec![
+        // ---------------------------------------------- CAL-19 v1.1 §2.7
+        ("U01", s("HexDecode ( \"4865 6C\" )"), s("Hel#0")),
+        ("U02", s("HexDecode ( \"414\" & ¶ & \"2\" )"), s("AB#0")),
+        ("U03", s("HexDecode ( \"486\" )"), s("?#17")),
+        ("U04", s("HexDecode ( \"zz\" )"), s("?#17")),
+        (
+            "U05",
+            s("Base64Decode ( \"SGVsbG8=SGVsbG8=\" )"),
+            s("Hello#0"),
+        ),
+        ("U06", s("Base64Decode ( \"SGVsbA=\" )"), s("Hell#0")),
+        ("U07", s("Base64Decode ( \"SGVsbG8\" )"), s("?#17")),
+        ("U08", s("Base64Decode ( \"SGVsbA\" )"), s("?#17")),
+        ("U09", s("Base64Decode ( \"SGV-bA__\" )"), s("?#17")),
+        (
+            "U10",
+            s("Base64EncodeRFC ( 4880 ; \"abc\" )"),
+            s("YWJj|/LF/=uhx7|/LF/#0"),
+        ),
+        (
+            "U11",
+            s("HexEncode ( TextEncode ( \"é\" ; \"iso-8859-1\" ; 1 ) )"),
+            s("E9#0"),
+        ),
+        (
+            "U12",
+            s("TextDecode ( HexDecode ( \"E9\" ) ; \"iso-8859-1\" )"),
+            s("ï¿½#0"),
+        ),
+        (
+            "U13",
+            s("TextDecode ( HexDecode ( \"610D0A62\" ) ; \"utf-8\" )"),
+            s("a|b#0"),
+        ),
+        (
+            "U14",
+            s("TextDecode ( HexDecode ( \"610A62\" ) ; \"utf-8\" )"),
+            s("a|b#0"),
+        ),
+        (
+            "U15",
+            s("TextDecode ( HexDecode ( \"61\" ) ; \"bogus\" )"),
+            s("?#4"),
+        ),
+        (
+            "U16",
+            s("HexEncode ( TextEncode ( \"a\" ; \"bogus\" ; 1 ) )"),
+            s("3F#4"),
+        ),
+        (
+            "U17",
+            s("HexEncode ( TextEncode ( \"a€\" ; \"ascii\" ; 1 ) )"),
+            s("3F#4"),
+        ),
+        (
+            "U18",
+            s("HexEncode ( TextEncode ( \"a\" ; \"utf-16\" ; 1 ) )"),
+            s("3F#4"),
+        ),
+        (
+            "U19",
+            s("HexEncode ( TextEncode ( \"a\" ; \"utf-16le\" ; 1 ) )"),
+            s("3F#4"),
+        ),
+        ("U20", s("CryptDigest ( \"abc\" ; \"MD4\" )"), s("?#4")),
+        ("U21", s("CryptDigest ( \"abc\" ; \"SHA3\" )"), s("?#4")),
+        ("U22", s("CryptDigest ( \"abc\" ; \"sha-256\" )"), s("?#4")),
+        (
+            "U23",
+            s("HexEncode ( TextEncode ( \"aé€\" ; \"Windows-1252\" ; 1 ) )"),
+            s("61E980#0"),
+        ),
+        // ---------------------------------------------- CAL-21 v1.1 §2.1
+        (
+            "W01",
+            s("ConvertFromFileMakerPath ( \"filemac:/Macintosh HD/a.txt\" ; PosixPath )"),
+            s("/Volumes/Macintosh HD/a.txt#0"),
+        ),
+        (
+            "W02",
+            s("ConvertFromFileMakerPath ( \"filewin:/C:/Users/x/a.txt\" ; PosixPath )"),
+            s("?#5"),
+        ),
+        (
+            "W03",
+            s("ConvertToFileMakerPath ( \"/Users/x/a.txt\" ; PosixPath )"),
+            s("file:/C:/Users/x/a.txt#0"),
+        ),
+    ];
+    // The nine accepted names: `aé€` encoded, and `aé` there and back.
+    let accepted = [
+        ("utf-8", "61C3A9E282AC", "aé"),
+        ("iso-8859-1", "61E920", "aé"),
+        ("windows-1252", "61E980", "aé"),
+        ("windows-1251", "612088", "a "),
+        ("macintosh", "618EDB", "aé"),
+        ("shift_jis", "612020", "a "),
+        ("gb18030", "61A8A6A2E3", "aé"),
+        ("big5", "6120A3E1", "a "),
+        ("euc-kr", "6120A2E6", "a "),
+    ];
+    for (name, hex, back) in accepted {
+        v.push((
+            "UNAME",
+            format!("HexEncode ( TextEncode ( \"aé€\" ; \"{name}\" ; 1 ) )"),
+            format!("{hex}#0"),
+        ));
+        v.push((
+            "UBACK",
+            format!("TextDecode ( TextEncode ( \"aé\" ; \"{name}\" ; 1 ) ; \"{name}\" )"),
+            format!("{back}#0"),
+        ));
+    }
+    let refused = [
+        "utf8",
+        "utf-16",
+        "utf-16le",
+        "utf-16be",
+        "utf16",
+        "utf-32",
+        "utf-32le",
+        "ucs-2",
+        "unicode",
+        "utf-7",
+        "utf-8-bom",
+        "ascii",
+        "us-ascii",
+        "latin1",
+        "cp1252",
+        "cp1251",
+        "mac-roman",
+        "x-mac-roman",
+        "sjis",
+        "Shift-JIS",
+        "windows-31j",
+        "cp932",
+        "ks_c_5601-1987",
+        "iso-8859-2",
+        "iso-8859-5",
+        "iso-8859-7",
+        "iso-8859-9",
+        "iso-8859-15",
+        "windows-874",
+        "windows-1250",
+        "windows-1253",
+        "windows-1254",
+        "windows-1255",
+        "windows-1256",
+        "windows-1257",
+        "windows-1258",
+        "euc-jp",
+        "iso-2022-jp",
+        "gb2312",
+        "gbk",
+        "euc-cn",
+        "x-mac-japanese",
+        "koi8-r",
+        "ibm437",
+        "cp437",
+        "ibm850",
+    ];
+    for name in refused {
+        v.push((
+            "UREF",
+            format!("TextEncode ( \"aé€\" ; \"{name}\" ; 1 )"),
+            s("?#4"),
+        ));
+    }
+    v
+}
+
 #[test]
 fn cal19_21() {
     let (mut pass, mut fail) = (0, vec![]);
-    let all = vectors();
+    let all: Vec<_> = vectors().into_iter().chain(v11()).collect();
     for (id, src, want) in &all {
         let got = run(src);
         if got == *want {
@@ -580,6 +755,9 @@ fn cal19_21() {
         }
     }
     println!("CAL-19/21: {pass}/{} vectors pass", all.len());
+    let n11 = v11().len();
+    let f11 = fail.iter().filter(|f| f.starts_with(['U', 'W'])).count();
+    println!("  of which v1.1 §2.7/§2.1: {}/{n11} pass", n11 - f11);
     for f in &fail {
         println!("{f}");
     }

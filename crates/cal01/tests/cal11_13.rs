@@ -464,6 +464,50 @@ fn cal11_cal13_vectors() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// CAL-11 v1.1 §2.7: `(expression, result)`, `EvaluationError` 0 for all;
+/// `<TAB>` is a tab.
+const CAL11_V11: &[(&str, &str)] = &[
+    (
+        "GetAsCSS ( \"a<b>&¶c\\\"d\" )",
+        "<span style=\"\" >a&lt;b&gt;&amp;<br/>c&quot;d</span>",
+    ),
+    (
+        "GetAsCSS ( \"a\" & Char ( 9 ) & \"b\" )",
+        "<span style=\"\" >a&#9;b</span>",
+    ),
+    ("GetAsCSS ( \"é\" )", "<span style=\"\" >&eacute;</span>"),
+    (
+        "GetAsCSS ( \"a\" & Char ( 160 ) & \"b\" )",
+        "<span style=\"\" >a&nbsp;b</span>",
+    ),
+    (
+        "GetAsCSS ( \"€ ü ÿ\" )",
+        "<span style=\"\" >&euro; &uuml; &yuml;</span>",
+    ),
+    (
+        "GetAsCSS ( \"日本\" )",
+        "<span style=\"\" >&#26085;&#26412;</span>",
+    ),
+    ("GetAsSVG ( \"\" )", ""),
+];
+
+#[test]
+fn cal11_v11() {
+    let mut fails = Vec::new();
+    for (src, want) in CAL11_V11 {
+        let got = run(src, &[]);
+        if got != (want.to_string(), 0) {
+            fails.push(format!("{src}: expected {want:?} #0, got {got:?}"));
+        }
+    }
+    println!(
+        "CAL-11 v1.1 §2.7: {} passed, {} failed",
+        CAL11_V11.len() - fails.len(),
+        fails.len()
+    );
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 /// The refusals and error codes the vectors imply.
 #[test]
 fn refusals_and_codes() {
