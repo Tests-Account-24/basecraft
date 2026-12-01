@@ -10,7 +10,7 @@ use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
 use crate::num;
-use crate::value::Value;
+use crate::value::{Value, current_locale, to_cal};
 use serde_json::{Map, Number, Value as J};
 use std::str::FromStr;
 
@@ -23,6 +23,53 @@ const NULL: i64 = 6;
 
 fn err_text(msg: impl std::fmt::Display) -> Value {
     Value::Text(format!("? {msg}"))
+}
+
+/// The CAL-18 functions (JSONGetElement, JSONSetElement, JSONDeleteElement,
+/// JSONListKeys, JSONListValues, JSONFormatElements, JSONGetElementType)
+/// are cal01's, in the calculation's locale.
+fn cal01(name: &str, a: &[Value]) -> R {
+    let loc = current_locale();
+    let args: Vec<cal01::Value> = a.iter().map(to_cal01).collect();
+    match cal01::json_call(name, &args, loc) {
+        Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
+        // A number cal01 returns as text (a non-integer element) stays text.
+        Ok(v) => Ok(Value::Text(v.to_text(loc))),
+        Err(c) => Err(EvalError::new(c, name)),
+    }
+}
+
+fn to_cal01(v: &Value) -> cal01::Value {
+    match v {
+        Value::Number(n) => cal01::Value::number(n.clone()),
+        Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => cal01::Value::Temporal(to_cal(v)),
+        Value::Shown { value, .. } => to_cal01(value),
+        v => cal01::Value::Text(v.to_text()),
+    }
+}
+
+pub fn get_element(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONGetElement", a)
+}
+
+pub fn get_element_type(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONGetElementType", a)
+}
+
+pub fn list_keys(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONListKeys", a)
+}
+
+pub fn list_values(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONListValues", a)
+}
+
+pub fn delete_element(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONDeleteElement", a)
+}
+
+pub fn format_elements(_: &mut Evaluator, a: &[Value]) -> R {
+    cal01("JSONFormatElements", a)
 }
 
 const NOT_A_DOCUMENT: &str = "A valid JSON document must be either an array or an object value.";
@@ -215,87 +262,6 @@ fn get<'a>(mut node: &'a J, path: &[Seg]) -> Option<&'a J> {
     Some(node)
 }
 
-fn set(node: &mut J, path: &[Seg], value: J) -> Result<(), String> {
-    let Some((seg, rest)) = path.split_first() else {
-        *node = value;
-        return Ok(());
-    };
-    if node.is_null() {
-        *node = match seg {
-            Seg::Key(_) => J::Object(Map::new()),
-            _ => J::Array(vec![]),
-        };
-    }
-    match node {
-        J::Object(m) => match seg {
-            Seg::Key(k) => set(m.entry(k.clone()).or_insert(J::Null), rest, value),
-            _ => Err("in Json::Value::operator[](ArrayIndex): requires arrayValue".into()),
-        },
-        J::Array(a) => {
-            let i = match seg {
-                Seg::Append => a.len(),
-                Seg::Last => a.len().saturating_sub(1),
-                Seg::Index(i) => *i,
-                Seg::Key(k) => k.parse().map_err(|_| {
-                    "in Json::Value::resolveReference(key, end): requires objectValue".to_string()
-                })?,
-            };
-            if a.len() <= i {
-                a.resize(i + 1, J::Null);
-            }
-            set(&mut a[i], rest, value)
-        }
-        _ => Err(match seg {
-            Seg::Key(_) => "in Json::Value::resolveReference(key, end): requires objectValue",
-            _ => "in Json::Value::operator[](ArrayIndex): requires arrayValue",
-        }
-        .into()),
-    }
-}
-
-fn delete(node: &mut J, path: &[Seg]) {
-    let Some((last, parent)) = path.split_last() else {
-        *node = J::Null;
-        return;
-    };
-    let mut n = node;
-    for seg in parent {
-        n = match n {
-            J::Object(m) => match seg {
-                Seg::Key(k) => match m.get_mut(k) {
-                    Some(c) => c,
-                    None => return,
-                },
-                _ => return,
-            },
-            J::Array(_) => {
-                let Some(i) = index(n, seg) else { return };
-                match n.get_mut(i) {
-                    Some(c) => c,
-                    None => return,
-                }
-            }
-            _ => return,
-        };
-    }
-    match n {
-        J::Object(m) => {
-            if let Seg::Key(k) = last {
-                m.remove(k);
-            }
-        }
-        J::Array(_) => {
-            if let Some(i) = index(n, last)
-                && let J::Array(a) = n
-                && i < a.len()
-            {
-                a.remove(i);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// JsonCpp's number text: integers as written, other numbers as doubles
 /// with 15 significant digits (`%.15g`), ".0" added when that looks whole
 /// (1e3 -> 1000.0, 12345678901234567890123 -> 1.23456789012346e+22).
@@ -440,111 +406,6 @@ fn write_compact(j: &J, out: &mut String, colon: &str) {
     }
 }
 
-/// JsonCpp's StyledStreamWriter layout with tab indentation and CR line
-/// ends (checked against FileMaker).
-struct Styled {
-    out: String,
-    indent: String,
-    indented: bool,
-}
-
-const RIGHT_MARGIN: usize = 74;
-const EOL: &str = "\r";
-
-impl Styled {
-    fn write_indent(&mut self) {
-        self.out.push_str(EOL);
-        self.out.push_str(&self.indent);
-    }
-
-    fn with_indent(&mut self, s: &str) {
-        if !self.indented {
-            self.write_indent();
-        }
-        self.out.push_str(s);
-        self.indented = false;
-    }
-
-    fn value(&mut self, j: &J) {
-        match j {
-            J::Object(m) if !m.is_empty() => {
-                self.with_indent("{");
-                self.indent.push('\t');
-                for (i, (k, v)) in m.iter().enumerate() {
-                    let mut key = String::new();
-                    quote(k, &mut key);
-                    self.with_indent(&key);
-                    self.out.push_str(" : ");
-                    self.value(v);
-                    if i + 1 < m.len() {
-                        self.out.push(',');
-                    }
-                }
-                self.indent.pop();
-                self.with_indent("}");
-            }
-            J::Object(_) => self.out.push_str("{}"),
-            J::Array(a) if a.is_empty() => self.out.push_str("[]"),
-            J::Array(a) => {
-                let nested = a.iter().any(|c| match c {
-                    J::Array(x) => !x.is_empty(),
-                    J::Object(x) => !x.is_empty(),
-                    _ => false,
-                });
-                let flat: Option<Vec<String>> =
-                    (!nested && a.len() * 3 < RIGHT_MARGIN).then(|| {
-                        a.iter()
-                            .map(|c| scalar(c).unwrap_or_else(|| compact(c)))
-                            .collect()
-                    });
-                let len = flat.as_ref().map(|f| {
-                    4 + (a.len() - 1) * 2 + f.iter().map(|s| s.chars().count()).sum::<usize>()
-                });
-                match (flat, len) {
-                    (Some(f), Some(len)) if len < RIGHT_MARGIN => {
-                        self.out.push_str("[ ");
-                        self.out.push_str(&f.join(", "));
-                        self.out.push_str(" ]");
-                    }
-                    (flat, _) => {
-                        self.with_indent("[");
-                        self.indent.push('\t');
-                        for (i, c) in a.iter().enumerate() {
-                            match &flat {
-                                Some(f) => self.with_indent(&f[i]),
-                                None => {
-                                    if !self.indented {
-                                        self.write_indent();
-                                    }
-                                    self.indented = true;
-                                    self.value(c);
-                                    self.indented = false;
-                                }
-                            }
-                            if i + 1 < a.len() {
-                                self.out.push(',');
-                            }
-                        }
-                        self.indent.pop();
-                        self.with_indent("]");
-                    }
-                }
-            }
-            s => self.out.push_str(&scalar(s).unwrap_or_default()),
-        }
-    }
-}
-
-fn styled(j: &J) -> String {
-    let mut w = Styled {
-        out: String::new(),
-        indent: String::new(),
-        indented: true,
-    };
-    w.value(j);
-    w.out
-}
-
 /// The FileMaker value of an element: strings unquoted (line feeds become
 /// returns), numbers as JsonCpp writes them, booleans as 1/0, null as
 /// empty, containers as compact JSON.
@@ -570,67 +431,6 @@ fn at(a: &[Value], f: impl FnOnce(Option<&J>) -> Value) -> R {
         Err(e) => return Ok(err_text(e)),
     };
     Ok(f(get(&root, &path)))
-}
-
-pub fn get_element(_: &mut Evaluator, a: &[Value]) -> R {
-    at(a, |j| j.map_or_else(Value::empty, element))
-}
-
-pub fn get_element_type(_: &mut Evaluator, a: &[Value]) -> R {
-    at(a, |j| {
-        Value::int(match j {
-            None => return err_text("Incorrect key, index, or path"),
-            Some(J::String(_)) => STRING,
-            Some(J::Number(_)) => NUMBER,
-            Some(J::Object(_)) => OBJECT,
-            Some(J::Array(_)) => ARRAY,
-            Some(J::Bool(_)) => BOOLEAN,
-            Some(J::Null) => NULL,
-        })
-    })
-}
-
-pub fn list_keys(_: &mut Evaluator, a: &[Value]) -> R {
-    at(a, |j| {
-        let keys: Vec<String> = match j {
-            Some(J::Object(m)) => m.keys().cloned().collect(),
-            Some(J::Array(v)) => (0..v.len()).map(|i| i.to_string()).collect(),
-            _ => vec![],
-        };
-        Value::Text(keys.join("\r"))
-    })
-}
-
-pub fn list_values(_: &mut Evaluator, a: &[Value]) -> R {
-    at(a, |j| {
-        // null values are left out.
-        let text = |c: &J| (!c.is_null()).then(|| element(c).to_text());
-        let vals: Vec<String> = match j {
-            Some(J::Object(m)) => m.values().filter_map(text).collect(),
-            Some(J::Array(v)) => v.iter().filter_map(text).collect(),
-            _ => vec![],
-        };
-        Value::Text(vals.join("\r"))
-    })
-}
-
-pub fn delete_element(_: &mut Evaluator, a: &[Value]) -> R {
-    let mut root = match parse(&txt(a, 0)) {
-        Ok(j) => j,
-        Err(e) => return Ok(err_text(e)),
-    };
-    match parse_path(&txt(a, 1)) {
-        Ok(p) => delete(&mut root, &p),
-        Err(e) => return Ok(err_text(e)),
-    }
-    Ok(Value::Text(compact(&root)))
-}
-
-pub fn format_elements(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(match parse(&txt(a, 0)) {
-        Ok(j) => Value::Text(styled(&j)),
-        Err(e) => err_text(e),
-    })
 }
 
 /// Converts a calculation value to JSON according to a JSONString... type.
@@ -661,6 +461,8 @@ fn typed(v: &Value, ty: i64) -> Result<J, String> {
     })
 }
 
+/// JSONSetElement: each `[path ; value ; type]` (or the one triplet) on
+/// cal01. The result is marked parsed for JSONParsedState.
 pub fn set_element(ev: &mut Evaluator, a: &[Expr]) -> R {
     let triples: Vec<&[Expr]> = if matches!(a[1], Expr::List(_)) {
         a[1..]
@@ -681,32 +483,24 @@ pub fn set_element(ev: &mut Evaluator, a: &[Expr]) -> R {
             "JSONSetElement needs key, value and type",
         ));
     };
-    let src = ev.eval(&a[0])?.to_text();
-    let mut root = if src.trim().is_empty() {
-        J::Null
-    } else {
-        match parse(&src) {
-            Ok(j) => j,
-            Err(e) => return Ok(err_text(e)),
-        }
-    };
-    for t in triples {
-        let path = ev.eval(&t[0])?.to_text();
-        let value = ev.eval(&t[1])?;
-        let ty = crate::eval::to_index(&ev.eval(&t[2])?)?;
-        let r =
-            parse_path(&path).and_then(|p| typed(&value, ty).and_then(|v| set(&mut root, &p, v)));
-        if let Err(e) = r {
-            return Ok(err_text(e));
-        }
+    let mut args = vec![ev.eval(&a[0])?];
+    for e in triples.into_iter().flatten() {
+        args.push(ev.eval(e)?);
     }
-    if root.is_null() {
-        root = J::Object(Map::new());
-    }
-    // JSONParsedState reports JSONSetElement's result as parsed.
-    Ok(Value::Json {
-        text: compact(&root),
-        state: type_code(&root),
+    Ok(match cal01("JSONSetElement", &args)? {
+        Value::Text(text) => {
+            let state = match text.chars().next() {
+                Some('{') => OBJECT,
+                Some('[') => ARRAY,
+                Some('"') => STRING,
+                Some('t' | 'f') => BOOLEAN,
+                Some('n') => NULL,
+                Some('?') | None => return Ok(Value::Text(text)),
+                Some(_) => NUMBER,
+            };
+            Value::Json { text, state }
+        }
+        v => v,
     })
 }
 
@@ -905,19 +699,5 @@ mod tests {
             ]
         );
         assert_eq!(parse_path("bakery.product[1]name").unwrap().len(), 4);
-    }
-
-    #[test]
-    fn styled_layout() {
-        let j = parse(r#"{"a":{"lnk":false,"id":12}}"#).unwrap();
-        assert_eq!(
-            styled(&j),
-            "{\r\t\"a\" : \r\t{\r\t\t\"id\" : 12,\r\t\t\"lnk\" : false\r\t}\r}"
-        );
-        let j = parse(r#"{"a":[1,2,3],"b":[],"c":[{"x":1}]}"#).unwrap();
-        assert_eq!(
-            styled(&j),
-            "{\r\t\"a\" : [ 1, 2, 3 ],\r\t\"b\" : [],\r\t\"c\" : \r\t[\r\t\t{\r\t\t\t\"x\" : 1\r\t\t}\r\t]\r}"
-        );
     }
 }

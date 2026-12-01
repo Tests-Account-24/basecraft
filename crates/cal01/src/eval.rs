@@ -1278,7 +1278,7 @@ impl<'c> Eval<'c> {
     }
 
     /// The CAL-18 JSON functions. An invalid document gives its error text.
-    fn json(&self, f: &str, v: &[Value]) -> R {
+    pub(crate) fn json(&self, f: &str, v: &[Value]) -> R {
         let text = |i: usize| v[i].to_text(self.loc);
         let src = text(0);
         // An empty document is `{}` when setting (§2.1).

@@ -188,8 +188,9 @@ pub(crate) const AGGREGATES: &[&str] = &[
     "VarianceP",
 ];
 
-/// The CAL-18 type constants, written without parentheses as `Pi`.
-fn json_constant(lw: &str) -> Option<i64> {
+/// The CAL-18 type constants, written without parentheses as `Pi`, by
+/// lower-cased name.
+pub fn json_constant(lw: &str) -> Option<i64> {
     Some(match lw {
         "jsonraw" => 0,
         "jsonstring" => 1,

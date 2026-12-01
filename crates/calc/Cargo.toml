@@ -18,7 +18,10 @@ cal02 = { path = "../cal02" }
 fmlocale = { path = "../locale" }
 # Text collation: index languages and their weights (REC-03c).
 fmcollate = { path = "../collate" }
-# JSON functions. arbitrary_precision keeps number literals as text so we can
+# CAL-18 JSON functions (JSONSetElement, JSONGetElement, ...).
+cal01 = { path = "../cal01" }
+# The other JSON functions (JSONMakeArray, JSONParse, JSONValueExists...)
+# and the design functions' JSON. arbitrary_precision keeps number literals as text so we can
 # re-format them with FileMaker's decimal rules instead of going through f64.
 serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
 # CryptDigest / CryptAuthCode: audited hash implementations beat hand-rolled ones.

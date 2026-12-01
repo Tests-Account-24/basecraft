@@ -384,14 +384,8 @@ fn constant(name: &str) -> Option<Value> {
     let v = match n.as_str() {
         "true" => 1,
         "false" => 0,
-        "jsonraw" => 0,
-        "jsonstring" => 1,
-        "jsonnumber" => 2,
-        "jsonobject" => 3,
-        "jsonarray" => 4,
-        "jsonboolean" => 5,
-        "jsonnull" => 6,
-        // GetRecordIDsFromFoundSet types (JSONString and JSONNumber above)
+        // GetRecordIDsFromFoundSet types (JSONString and JSONNumber: the
+        // CAL-18 constants, cal01's)
         "valuenumber" => 0,
         "valuenumberranges" => 3,
         "jsonstringranges" => 4,
@@ -418,7 +412,7 @@ fn constant(name: &str) -> Option<Value> {
         "condense" => 8192,
         "extend" => 16384,
         "allstyles" => 32767,
-        _ => return None,
+        n => cal01::json_constant(n)?,
     };
     Some(Value::int(v))
 }
