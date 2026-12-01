@@ -1587,6 +1587,8 @@ ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; WinPath )	C:\\Users\\x\
 ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a b.txt" ; URLPath )	file:///C:/Users/x/a%20b.txt
 ConvertFromFileMakerPath ( "filemac:/Macintosh HD/a.txt" ; PosixPath )	/Volumes/Macintosh HD/a.txt
 ConvertFromFileMakerPath ( "file:a.txt" ; WinPath )	a.txt
+ConvertToFileMakerPath ( "/Users/x/a.txt" ; PosixPath )	file:/C:/Users/x/a.txt
+ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; PosixPath )	?	5
 WinPath	2
 PosixPath	1
 URLPath	3
@@ -2001,14 +2003,12 @@ Tan ( Pi / 6 )	.5773502691896257
 # known differences: FileMaker's result is recorded, calc gives something else (see PROGRESS.md M2)
 # platform-dependent: SystemPlatform differs per OS; trigonometry runs on f64 and its last
 # digit follows the libm and the decimal-to-double conversion (Rust's on Windows and Linux
-# differ from FileMaker's for these arguments); paths are converted as on Windows
+# differ from FileMaker's for these arguments)
 Get ( SystemPlatform )	-2
 Sin ( Pi / 4 )	.7071067811865476
 Sin ( 2 * Pi / 3 )	.8660254037844386
 Sin ( 1/7 )	.1423717297922637
 Cos ( 3/7 )	.9095603516741666
-ConvertToFileMakerPath ( "/Users/x/a.txt" ; PosixPath )	file:/C:/Users/x/a.txt
-ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; PosixPath )	?	5
 # not reproduced: guard digits of transcendental functions (seen only through 10^20
 # probes) and Exp of large arguments, a JSONMakeArray error of -1, Shift_JIS, styled
 # text, lone UTF-16 surrogates

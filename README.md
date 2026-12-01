@@ -161,7 +161,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | — |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-19 Containers and encodings | ✅ v1.1 | ✅ `cal01` | — |
-| CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | — |
+| CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (path conversion) |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |

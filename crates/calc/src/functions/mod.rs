@@ -314,18 +314,8 @@ pub static FUNCTIONS: &[Func] = &[
     e("NormalizeEmbedding", 1, 2, host::normalize_embedding),
     e("GetEmbeddingAsText", 1, 1, host::get_embedding_as_text),
     e("GetEmbeddingAsFile", 1, 2, host::get_embedding_as_file),
-    e(
-        "ConvertFromFileMakerPath",
-        2,
-        2,
-        host::convert_from_filemaker_path,
-    ),
-    e(
-        "ConvertToFileMakerPath",
-        2,
-        2,
-        host::convert_to_filemaker_path,
-    ),
+    c("ConvertFromFileMakerPath", 2, 2),
+    c("ConvertToFileMakerPath", 2, 2),
     // platform and services (Context::host_function; "not available" by default)
     e("Location", 1, 2, host::location),
     e("LocationValues", 1, 2, host::location_values),
