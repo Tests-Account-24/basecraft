@@ -218,6 +218,35 @@
 //! window's table, with serials and auto-enter (as *Nouvel enreg.*),
 //! without validation, and the imported records become the found set.
 //! No file: 100, the found set unchanged. A step without options: 5 (🔸).
+//!
+//! Editing (SCR-12, [`crate::editing`]): the active field has a selection
+//! ([`Active::selection`], characters from 1), read by
+//! `Get ( ActiveSelectionStart )` / `Get ( ActiveSelectionSize )`
+//! ([`Runtime::active_selection_start`], [`Runtime::active_selection_size`]).
+//! Go to Field puts the insertion point at the end, or selects all with
+//! « select entire contents ». Cut, Copy and Paste use
+//! [`Runtime::clipboard`] ([`MemClipboard`] by default; the caller plugs
+//! the system clipboard). Cut, Paste and Clear are recorded for Undo/Redo,
+//! which restore the text and the selection. Without an active field the
+//! editing steps give 3 and Undo/Redo 0. Commit Records leaves the active
+//! field (SCR-12 §2.5). Choices (🔸):
+//! - a step naming a field goes to it first (as Go to Field, with its
+//!   « select entire contents »); only a field of the window's own table
+//!   is edited (a related field gives 3);
+//! - Set Selection: an empty start is 1, an empty end gives an insertion
+//!   point; a start outside 1 … length + 1 gives the insertion point at
+//!   the end; the end is clamped to the length;
+//! - Copy or Cut of an empty selection leaves the clipboard; Paste of an
+//!   empty clipboard changes nothing; Clear of an insertion point changes
+//!   nothing;
+//! - a field entered by Go to Object or Go to Portal Row has the insertion
+//!   point at the end;
+//! - the undo history is per session, cleared by Commit Records; an entry
+//!   only applies to its record, field and repetition while that field is
+//!   active;
+//! - Perform Find/Replace and the spelling steps (SCR-19) are logged in
+//!   [`Runtime::events`] by their English name (Set Dictionary with its
+//!   dictionary), error 0.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -229,6 +258,10 @@ use fmfind::sort::{FoundSet, Order, SortKey, SortSpec};
 use fmfind::{FindError, Request, Scope};
 use fmlocale::LocaleElements;
 
+use crate::editing::{
+    CLEAR, COMMAND_UNAVAILABLE, COPY, CUT, Clipboard, EVENT_STEPS, MemClipboard, PASTE,
+    SELECT_ALL_STEP, SET_DICTIONARY, SET_SELECTION, UNDO_REDO, dictionary, is_redo, selects_all,
+};
 use crate::fields::{Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
@@ -253,7 +286,7 @@ use crate::scripts::{
     NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE,
     OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
     READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE,
-    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW,
+    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW, SELECT_ALL,
     SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
     SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE,
     SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER,
@@ -299,6 +332,21 @@ pub struct Active {
     pub object: Option<u32>,
     pub portal: Option<u32>,
     pub row: u32,
+    /// SCR-12: the selection in the active field, (start, size) in
+    /// characters from 1; (0, 0) = not placed (the end of the text).
+    pub selection: (u32, u32),
+}
+
+/// One editing change, for Undo/Redo (SCR-12 §2.4): where, and the text
+/// and selection before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    window: u32,
+    record: (u32, u32),
+    field: Option<scripts::FieldRef>,
+    repetition: u16,
+    before: (String, (u32, u32)),
+    after: (String, (u32, u32)),
 }
 
 /// The dialog of *Supprimer enreg./requête* with dialog (SCR-14 §2.2),
@@ -768,6 +816,11 @@ pub struct Runtime {
     last_data_id: u32,
     /// IO-01: Import / Export Records options by (script id, step index).
     pub transfers: BTreeMap<(u32, usize), Transfer>,
+    /// SCR-12: the clipboard of Cut, Copy and Paste.
+    pub clipboard: Box<dyn Clipboard>,
+    /// SCR-12: changes to undo, last on top, and undone changes to redo.
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -837,6 +890,9 @@ impl Runtime {
             data_files: BTreeMap::new(),
             last_data_id: 0,
             transfers: BTreeMap::new(),
+            clipboard: Box::new(MemClipboard::default()),
+            undo: vec![],
+            redo: vec![],
         })
     }
 
@@ -1294,7 +1350,25 @@ impl Runtime {
             SET_FIELD => self.set_field(step, calc)?,
             SET_NEXT_SERIAL => self.set_next_serial(step, calc)?,
             GO_TO_RECORD => self.go_to_record(step, calc)?,
-            COMMIT_RECORDS => self.commit_records()?,
+            COMMIT_RECORDS => {
+                self.front().active = Active::default();
+                self.undo.clear();
+                self.redo.clear();
+                self.commit_records()?
+            }
+            UNDO_REDO => self.undo_redo(is_redo(step))?,
+            CUT | COPY | PASTE | CLEAR | SELECT_ALL_STEP | SET_SELECTION => {
+                self.edit(step, calc)?
+            }
+            c if EVENT_STEPS.iter().any(|e| e.0 == c) => {
+                let name = EVENT_STEPS.iter().find(|e| e.0 == c).map_or("", |e| e.1);
+                self.events.push(if c == SET_DICTIONARY {
+                    format!("{name}: {}", dictionary(step))
+                } else {
+                    name.into()
+                });
+                0
+            }
             NEW_RECORD => self.new_record()?,
             DUPLICATE_RECORD => self.duplicate_record()?,
             DELETE_RECORD => {
@@ -2900,6 +2974,7 @@ impl Runtime {
             object: Some(o.id),
             portal: Self::portal_of(objs, o),
             row: 0,
+            selection: (0, 0),
         };
         true
     }
@@ -2918,12 +2993,14 @@ impl Runtime {
         } else {
             Some(step.repetition.max(1))
         };
+        let all = step.flags & SELECT_ALL != 0;
         let Some(objs) = self.layout_objects() else {
             self.front().active = Active {
                 field: Some(f),
                 repetition: rep.unwrap_or(1),
                 ..Active::default()
             };
+            self.place_cursor(all);
             return 0;
         };
         let obj = objs
@@ -2938,6 +3015,7 @@ impl Runtime {
         if !self.enter_field(&objs, &o, rep) {
             self.enter_field(&objs, &o, None);
         }
+        self.place_cursor(all);
         0
     }
 
@@ -3196,5 +3274,215 @@ impl Runtime {
             };
         }
         0
+    }
+}
+
+/// The active field when it can be edited (SCR-12).
+struct Target {
+    fid: u16,
+    field: Field,
+    rep: u16,
+    text: String,
+}
+
+/// `sel` within a text of `len` characters; (0, 0) is the end.
+fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
+    if sel.0 == 0 {
+        return (len + 1, 0);
+    }
+    let start = sel.0.min(len + 1);
+    (start, sel.1.min(len + 1 - start))
+}
+
+// ---- SCR-12: editing ----
+impl Runtime {
+    /// `Get ( ActiveSelectionStart )`: 0 without an active field.
+    pub fn active_selection_start(&self) -> u32 {
+        self.selection_now().0
+    }
+
+    /// `Get ( ActiveSelectionSize )`: 0 without an active field.
+    pub fn active_selection_size(&self) -> u32 {
+        self.selection_now().1
+    }
+
+    fn selection_now(&self) -> (u32, u32) {
+        let a = &self.window().active;
+        if a.field.is_none() {
+            return (0, 0);
+        }
+        match self.edit_target() {
+            Ok(Some(t)) => clamp_selection(a.selection, t.text.chars().count() as u32),
+            _ => a.selection,
+        }
+    }
+
+    /// The active field, when it is a field of the window's table.
+    fn edit_target(&self) -> Result<Option<Target>, RecordError> {
+        let w = self.window();
+        let Some(fref) = w.active.field else {
+            return Ok(None);
+        };
+        if self.occurrence_table(fref.occurrence) != Some(w.record.table) {
+            return Ok(None);
+        }
+        let Some(field) = read_fields(&self.file, w.record.table)?
+            .fields
+            .remove(&fref.field)
+        else {
+            return Ok(None);
+        };
+        let Ok(fid) = u16::try_from(fref.field) else {
+            return Ok(None);
+        };
+        let rep = w.active.repetition.max(1);
+        let target = (fref.field, field);
+        let text = self.field_text(Some(&target), rep)?;
+        Ok(Some(Target {
+            fid,
+            field: target.1,
+            rep,
+            text,
+        }))
+    }
+
+    /// Go to Field's selection: all, or the insertion point at the end.
+    fn place_cursor(&mut self, all: bool) {
+        let len = self
+            .edit_target()
+            .ok()
+            .flatten()
+            .map_or(0, |t| t.text.chars().count() as u32);
+        self.front().active.selection = if all { (1, len) } else { (len + 1, 0) };
+    }
+
+    /// Set Selection's start (part `0000`) and inclusive end (part `0001`)
+    /// on a text of `len` characters (module notes).
+    fn selection_of(
+        &mut self,
+        step: &Step,
+        calc: &mut dyn Calc,
+        len: u32,
+    ) -> Result<(u32, u32), u16> {
+        let start = self.number_of(step, 0, calc)?;
+        let end = self.number_of(step, 1, calc)?;
+        let len = i64::from(len);
+        let s = start.map_or(1, |n| n.trunc() as i64);
+        if s < 1 || s > len + 1 {
+            return Ok((len as u32 + 1, 0));
+        }
+        let size = end.map_or(0, |e| ((e.trunc() as i64).min(len) - s + 1).max(0));
+        Ok((s as u32, size as u32))
+    }
+
+    /// Cut, Copy, Paste, Clear, Select All and Set Selection (SCR-12
+    /// §2.2–§2.5).
+    fn edit(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        if step.reference.is_some() {
+            let c = self.go_to_field(step, calc);
+            if c != 0 {
+                return Ok(c);
+            }
+        }
+        let Some(t) = self.edit_target()? else {
+            return Ok(COMMAND_UNAVAILABLE);
+        };
+        let chars: Vec<char> = t.text.chars().collect();
+        let len = chars.len() as u32;
+        let sel = if selects_all(step) {
+            (1, len)
+        } else {
+            clamp_selection(self.window().active.selection, len)
+        };
+        let (s, n) = ((sel.0 - 1) as usize, sel.1 as usize);
+        let picked: String = chars[s..s + n].iter().collect();
+        let splice = |with: &str| -> String {
+            let mut out: String = chars[..s].iter().collect();
+            out.push_str(with);
+            out.extend(&chars[s + n..]);
+            out
+        };
+        let (text, after) = match step.code {
+            SELECT_ALL_STEP => {
+                self.front().active.selection = (1, len);
+                return Ok(0);
+            }
+            SET_SELECTION => {
+                match self.selection_of(step, calc, len) {
+                    Ok(sel) => self.front().active.selection = sel,
+                    Err(c) => return Ok(c),
+                }
+                return Ok(0);
+            }
+            COPY | CUT | CLEAR if n == 0 => {
+                self.front().active.selection = sel;
+                return Ok(0);
+            }
+            COPY => {
+                self.clipboard.set_text(&picked);
+                self.front().active.selection = sel;
+                return Ok(0);
+            }
+            CUT => {
+                self.clipboard.set_text(&picked);
+                (splice(""), (sel.0, 0))
+            }
+            CLEAR => (splice(""), (sel.0, 0)),
+            _ => {
+                let Some(clip) = self.clipboard.text().filter(|c| !c.is_empty()) else {
+                    return Ok(0);
+                };
+                let end = sel.0 + clip.chars().count() as u32;
+                (splice(&clip), (end, 0))
+            }
+        };
+        let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let w = self.window();
+        let edit = Edit {
+            window: w.id,
+            record: (w.record.table, w.record.id),
+            field: w.active.field,
+            repetition: w.active.repetition,
+            before: (t.text, sel),
+            after: (text, after),
+        };
+        self.undo.push(edit);
+        self.redo.clear();
+        self.front().active.selection = after;
+        Ok(0)
+    }
+
+    /// Undo/Redo (SCR-12 §2.4): the last change of the active field, its
+    /// text and selection; nothing to do is 0.
+    fn undo_redo(&mut self, redo: bool) -> Result<u16, RecordError> {
+        let w = self.window();
+        let here = (
+            w.id,
+            (w.record.table, w.record.id),
+            w.active.field,
+            w.active.repetition,
+        );
+        let stack = if redo { &mut self.redo } else { &mut self.undo };
+        let Some(e) = stack.pop_if(|e| here == (e.window, e.record, e.field, e.repetition)) else {
+            return Ok(0);
+        };
+        let Some(t) = self.edit_target()? else {
+            return Ok(0);
+        };
+        let (text, sel) = if redo { &e.after } else { &e.before };
+        let c = self.write_value(t.fid, &t.field, t.rep, text)?;
+        if c != 0 {
+            return Ok(c);
+        }
+        self.front().active.selection = *sel;
+        if redo {
+            self.undo.push(e);
+        } else {
+            self.redo.push(e);
+        }
+        Ok(0)
     }
 }
