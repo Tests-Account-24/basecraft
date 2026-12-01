@@ -977,18 +977,18 @@ fn containers_and_paths() {
             "ConvertFromFileMakerPath ( \"filemac:/Macintosh HD/Users/a.txt\" ; PosixPath )",
             "/Volumes/Macintosh HD/Users/a.txt",
         ),
-        ("ConvertFromFileMakerPath ( \"C:/x\" ; WinPath )", ""),
+        ("ConvertFromFileMakerPath ( \"C:/x\" ; WinPath )", "C:/x"),
         (
             "ConvertToFileMakerPath ( \"C:\\Temp\\x.txt\" ; WinPath )",
             "file:/C:/Temp/x.txt",
         ),
         (
             "ConvertToFileMakerPath ( \"\\\\\\\\srv\\share\\x\" ; WinPath )",
-            "file://srv/share/x",
+            "file:/srv/share/x",
         ),
         (
             "ConvertToFileMakerPath ( \"/Volumes/Data/x.txt\" ; PosixPath )",
-            "filemac:/Data/x.txt",
+            "file:/C:/Volumes/Data/x.txt",
         ),
         (
             "ConvertToFileMakerPath ( \"file:///C:/My%20Files/a.txt\" ; URLPath )",

@@ -47,6 +47,9 @@ fn filemaker_oracle() {
         };
         let err_ok = err.to_string() == want_err || (want_err == "?" && err != 0);
         if got == want && err_ok {
+            if known {
+                println!("known row now passes: {src}");
+            }
             continue;
         }
         if known {

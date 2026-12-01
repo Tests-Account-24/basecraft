@@ -441,8 +441,23 @@ pub fn call(
     loc: &'static LocaleElements,
     prec: cal02::Context,
 ) -> Result<Value, u32> {
+    call_outcome(name, args, loc, prec).result
+}
+
+/// [`call`] with its `EvaluationError`, which also covers a code recorded
+/// without an error value (a failed `TextEncode` is the text `?` with its
+/// code, CAL-19 v1.1 §2.7).
+pub fn call_outcome(
+    name: &str,
+    args: &[Value],
+    loc: &'static LocaleElements,
+    prec: cal02::Context,
+) -> Outcome {
     let mut ctx = MemoryContext::default();
-    eval::Eval::new(&mut ctx, loc).call_values(name, args, prec)
+    let mut ev = eval::Eval::new(&mut ctx, loc);
+    let result = ev.call_values(name, args, prec);
+    let error = eval::code_of(&result, ev.recorded);
+    Outcome { result, error }
 }
 
 pub const FIELD_MISSING: &str = "<Rubrique manquante>";

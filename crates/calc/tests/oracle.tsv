@@ -1432,6 +1432,9 @@ GetAsCSS ( "a<b>&¶c\"d" )	<span style="" >a&lt;b&gt;&amp;<br/>c&quot;d</span>
 GetAsCSS ( "" )	
 GetAsSVG ( "abc" )	<stylelist>\r<style#0>"", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 GetAsSVG ( "a<b>&¶c" )	<stylelist>\r<style#0>"", begin: 1, end: 7</style> \r</stylelist>\r<data>\r<span style="0">a&lt;b&gt;&amp;<br/>c</span>\r</data>
+GetAsCSS ( TextColor ( "abc" ; RGB ( 255 ; 0 ; 0 ) ) )	<span style="color: #FF0000;" >abc</span>
+GetAsCSS ( TextStyleAdd ( "abc" ; Bold ) )	<span style="font-weight: bold;" >abc</span>
+GetAsSVG ( TextStyleAdd ( "abc" ; Bold ) )	<stylelist>\r<style#0>"font-weight: bold;", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 Plain	0
 Bold	256
 Italic	512
@@ -1587,6 +1590,8 @@ ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; WinPath )	C:\\Users\\x\
 ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a b.txt" ; URLPath )	file:///C:/Users/x/a%20b.txt
 ConvertFromFileMakerPath ( "filemac:/Macintosh HD/a.txt" ; PosixPath )	/Volumes/Macintosh HD/a.txt
 ConvertFromFileMakerPath ( "file:a.txt" ; WinPath )	a.txt
+ConvertToFileMakerPath ( "/Users/x/a.txt" ; PosixPath )	file:/C:/Users/x/a.txt
+ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; PosixPath )	?	5
 WinPath	2
 PosixPath	1
 URLPath	3
@@ -1944,6 +1949,7 @@ JSONGetElement ( "{\"a\":1,\"a\":2}" ; "a" )	? * Line 1, Column 8\r  Duplicate k
 HexEncode ( TextEncode ( "é" ; "utf-16" ; 1 ) )	3F	4
 HexEncode ( TextEncode ( "é" ; "bogus" ; 1 ) )	3F	4
 HexEncode ( TextEncode ( "é" ; "utf-16le" ; 1 ) )	3F	4
+HexEncode ( TextEncode ( "é" ; "shift_jis" ; 1 ) )	20
 SortValues ( "2¶1¶x¶1/1/2003" ; -3 )	x\r1/1/2003\r2\r1\r
 EvaluationError ( Evaluate ( "Abs ( 1 ; )" ) )	1202
 EvaluationError ( Evaluate ( "x::" ) )	106
@@ -2001,17 +2007,15 @@ Tan ( Pi / 6 )	.5773502691896257
 # known differences: FileMaker's result is recorded, calc gives something else (see PROGRESS.md M2)
 # platform-dependent: SystemPlatform differs per OS; trigonometry runs on f64 and its last
 # digit follows the libm and the decimal-to-double conversion (Rust's on Windows and Linux
-# differ from FileMaker's for these arguments); paths are converted as on Windows
+# differ from FileMaker's for these arguments)
 Get ( SystemPlatform )	-2
 Sin ( Pi / 4 )	.7071067811865476
 Sin ( 2 * Pi / 3 )	.8660254037844386
 Sin ( 1/7 )	.1423717297922637
 Cos ( 3/7 )	.9095603516741666
-ConvertToFileMakerPath ( "/Users/x/a.txt" ; PosixPath )	file:/C:/Users/x/a.txt
-ConvertFromFileMakerPath ( "filewin:/C:/Users/x/a.txt" ; PosixPath )	?	5
 # not reproduced: guard digits of transcendental functions (seen only through 10^20
-# probes) and Exp of large arguments, a JSONMakeArray error of -1, Shift_JIS, styled
-# text, lone UTF-16 surrogates
+# probes) and Exp of large arguments, a JSONMakeArray error of -1, Shift_JIS kanji,
+# lone UTF-16 surrogates
 Exp ( 1 ) * 10^20	271828182845904523536
 Ln ( 2 ) * 10^20	69314718055994530940
 Exp ( 100 )	26881171418161354484126255515800135873611119.5005345509451436
@@ -2024,9 +2028,5 @@ Exp ( 2 ) * 10^25	73890560989306502272300000
 Degrees ( 1 ) * 10^20	5729577951308232088500
 (1/3) * (1/3) * 10^20	11111111111111110900
 JSONMakeArray ( "" ; ¶ ; JSONString )	?	-1
-HexEncode ( TextEncode ( "é" ; "shift_jis" ; 1 ) )	20
 HexEncode ( TextEncode ( "日" ; "shift_jis" ; 1 ) )	93FA
-GetAsCSS ( TextColor ( "abc" ; RGB ( 255 ; 0 ; 0 ) ) )	<span style="color: #FF0000;" >abc</span>
-GetAsCSS ( TextStyleAdd ( "abc" ; Bold ) )	<span style="font-weight: bold;" >abc</span>
-GetAsSVG ( TextStyleAdd ( "abc" ; Bold ) )	<stylelist>\r<style#0>"font-weight: bold;", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 Code ( Char ( 55357 ) )	55357

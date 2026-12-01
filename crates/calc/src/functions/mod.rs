@@ -23,7 +23,7 @@ use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, to_index};
 use crate::num::{self, Num, Precision};
-use crate::value::Value;
+use crate::value::{Container, Value};
 
 pub type EagerFn = fn(&mut Evaluator, &[Value]) -> R;
 pub type LazyFn = fn(&mut Evaluator, &[Expr]) -> R;
@@ -133,7 +133,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("PV", 3, 3),
     c("Radians", 1, 1),
     e("Random", 0, 0, number::random),
-    e("RGB", 3, 3, number::rgb),
+    c("RGB", 3, 3),
     e("Round", 2, 2, number::round),
     e("Sign", 1, 1, number::sign),
     c("Sin", 1, 1),
@@ -176,16 +176,16 @@ pub static FUNCTIONS: &[Func] = &[
     e("Upper", 1, 1, text::upper),
     e("ValueCount", 1, 1, text::value_count),
     e("WordCount", 1, 1, text::word_count),
-    // styled text: no style storage yet, the plain text passes through
-    e("TextColor", 2, 2, text::plain),
-    e("TextColorRemove", 1, 2, text::plain),
-    e("TextFont", 2, 3, text::plain),
-    e("TextFontRemove", 1, 3, text::plain),
-    e("TextFormatRemove", 1, 1, text::plain),
-    e("TextSize", 2, 2, text::plain),
-    e("TextSizeRemove", 1, 2, text::plain),
-    l("TextStyleAdd", 2, 2, text::plain_lazy),
-    l("TextStyleRemove", 2, 2, text::plain_lazy),
+    // styled text
+    c("TextColor", 2, 2),
+    c("TextColorRemove", 1, 2),
+    c("TextFont", 2, 3),
+    c("TextFontRemove", 1, 3),
+    c("TextFormatRemove", 1, 1),
+    c("TextSize", 2, 2),
+    c("TextSizeRemove", 1, 2),
+    c("TextStyleAdd", 2, 2),
+    c("TextStyleRemove", 2, 2),
     // date and time
     e("Date", 3, 3, datetime::date),
     e("Day", 1, 1, datetime::day),
@@ -212,15 +212,15 @@ pub static FUNCTIONS: &[Func] = &[
     e("GetAsTimestamp", 1, 1, datetime::get_as_timestamp),
     e("GetAsURLEncoded", 1, 1, encode::url_encode),
     // encoding and crypto
-    e("Base64Decode", 1, 2, encode::base64_decode),
-    e("Base64Encode", 1, 1, encode::base64_encode),
-    e("Base64EncodeRFC", 2, 2, encode::base64_encode_rfc),
-    e("HexDecode", 1, 2, encode::hex_decode),
-    e("HexEncode", 1, 1, encode::hex_encode),
-    e("CryptDigest", 2, 2, encode::crypt_digest),
+    c("Base64Decode", 1, 2),
+    c("Base64Encode", 1, 1),
+    c("Base64EncodeRFC", 2, 2),
+    c("HexDecode", 1, 2),
+    c("HexEncode", 1, 1),
+    c("CryptDigest", 2, 2),
     e("CryptAuthCode", 3, 3, encode::crypt_auth_code),
-    e("TextEncode", 3, 3, encode::text_encode),
-    e("TextDecode", 2, 2, encode::text_decode),
+    c("TextEncode", 3, 3),
+    c("TextDecode", 2, 2),
     // JSON
     l("JSONSetElement", 2, N, json::set_element),
     e("JSONGetElement", 2, 2, json::get_element),
@@ -238,8 +238,8 @@ pub static FUNCTIONS: &[Func] = &[
     e("JSONRemoveValues", 3, 3, json::remove_values),
     e("JSONUniqueValues", 2, 2, json::unique_values),
     // styled text as HTML/SVG
-    e("GetAsCSS", 1, 1, text::get_as_css),
-    e("GetAsSVG", 1, 1, text::get_as_svg),
+    c("GetAsCSS", 1, 1),
+    c("GetAsSVG", 1, 1),
     // Japanese
     e("KanaHankaku", 1, 1, jp::kana_hankaku),
     e("KanaZenkaku", 1, 1, jp::kana_zenkaku),
@@ -314,18 +314,8 @@ pub static FUNCTIONS: &[Func] = &[
     e("NormalizeEmbedding", 1, 2, host::normalize_embedding),
     e("GetEmbeddingAsText", 1, 1, host::get_embedding_as_text),
     e("GetEmbeddingAsFile", 1, 2, host::get_embedding_as_file),
-    e(
-        "ConvertFromFileMakerPath",
-        2,
-        2,
-        host::convert_from_filemaker_path,
-    ),
-    e(
-        "ConvertToFileMakerPath",
-        2,
-        2,
-        host::convert_to_filemaker_path,
-    ),
+    c("ConvertFromFileMakerPath", 2, 2),
+    c("ConvertToFileMakerPath", 2, 2),
     // platform and services (Context::host_function; "not available" by default)
     e("Location", 1, 2, host::location),
     e("LocationValues", 1, 2, host::location_values),
@@ -466,11 +456,24 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
 }
 
 /// `name` on cal01, in the calculation's locale and precision.
-fn cal01(ev: &Evaluator, name: &str, a: &[Value]) -> R {
+fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     let loc = crate::value::current_locale();
     let args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
-    match cal01::call(name, &args, loc, ev.prec) {
+    let out = cal01::call_outcome(name, &args, loc, ev.prec);
+    if out.result.is_ok() && out.error != 0 {
+        ev.sticky.get_or_insert(EvalError::new(out.error, name));
+    }
+    match out.result {
         Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
+        Ok(cal01::Value::Container { name, bytes }) => Ok(Value::Container(Container {
+            name,
+            data: bytes,
+            ..Default::default()
+        })),
+        Ok(cal01::Value::Styled(runs)) => Ok(Value::Styled {
+            text: runs.iter().map(|r| r.text.as_str()).collect(),
+            runs,
+        }),
         Ok(v) => Ok(Value::Text(v.to_text(loc))),
         Err(c) => Err(EvalError::new(c, name)),
     }
@@ -961,9 +964,12 @@ fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
         .filter(|(v, field)| !(any_number && *field && v.to_num().is_none()))
         .map(|(v, _)| v)
         .collect();
-    let all_text = vals
-        .iter()
-        .all(|v| matches!(v, Value::Text(_) | Value::Json { .. }));
+    let all_text = vals.iter().all(|v| {
+        matches!(
+            v,
+            Value::Text(_) | Value::Json { .. } | Value::Styled { .. }
+        )
+    });
     let mut best: Option<Value> = None;
     for v in vals {
         let better = best.as_ref().is_none_or(|b| {

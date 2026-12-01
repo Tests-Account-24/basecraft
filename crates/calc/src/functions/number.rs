@@ -156,12 +156,3 @@ pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
     }
     Ok(Value::num(acc))
 }
-
-/// red * 65536 + green * 256 + blue, unclamped (RGB ( 300 ; 0 ; 0 ) = 19660800).
-pub fn rgb(_: &mut Evaluator, a: &[Value]) -> R {
-    let c = |i, m| num::mul(&number(a, i), &num::int(m));
-    Ok(Value::num(num::add(
-        &num::add(&c(0, 65536)?, &c(1, 256)?)?,
-        &number(a, 2),
-    )?))
-}
