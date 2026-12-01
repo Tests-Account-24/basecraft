@@ -202,19 +202,175 @@ pub fn css(f: &Format) -> String {
     s
 }
 
-/// `<`, `&`, `>` as entities, a return as `<br/>`.
+/// `<`, `>`, `&`, `"` as entities, a return as `<br/>`, a tab as `&#9;`;
+/// a non-ASCII character as its HTML 4 entity, else as `&#n;` (v1.1 §2.7).
 fn escape(t: &str) -> String {
     let mut s = String::with_capacity(t.len());
     for c in t.chars() {
         match c {
             '<' => s += "&lt;",
-            '&' => s += "&amp;",
             '>' => s += "&gt;",
+            '&' => s += "&amp;",
+            '"' => s += "&quot;",
             '\r' => s += "<br/>",
-            c => s.push(c),
+            '\t' => s += "&#9;",
+            c if c.is_ascii() => s.push(c),
+            c => match entity(c) {
+                Some(n) => s += &format!("&{n};"),
+                None => s += &format!("&#{};", u32::from(c)),
+            },
         }
     }
     s
+}
+
+/// HTML 4 entities of U+00A0–U+00FF, in code point order.
+const LATIN1: [&str; 96] = [
+    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf",
+    "laquo", "not", "shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro",
+    "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+    "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig", "Ccedil", "Egrave", "Eacute",
+    "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH", "Ntilde", "Ograve", "Oacute",
+    "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute",
+    "THORN", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil",
+    "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde",
+    "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc",
+    "uuml", "yacute", "thorn", "yuml",
+];
+
+/// Greek capitals from U+0391 (U+03A2 has none) and small letters from
+/// U+03B1.
+const GREEK_UPPER: [&str; 25] = [
+    "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa",
+    "Lambda", "Mu", "Nu", "Xi", "Omicron", "Pi", "Rho", "", "Sigma", "Tau", "Upsilon", "Phi",
+    "Chi", "Psi", "Omega",
+];
+const GREEK_LOWER: [&str; 25] = [
+    "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+    "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigmaf", "sigma", "tau", "upsilon", "phi",
+    "chi", "psi", "omega",
+];
+
+/// The other non-ASCII HTML 4 entities (the special and symbol sets).
+const OTHER: &[(u32, &str)] = &[
+    (338, "OElig"),
+    (339, "oelig"),
+    (352, "Scaron"),
+    (353, "scaron"),
+    (376, "Yuml"),
+    (402, "fnof"),
+    (710, "circ"),
+    (732, "tilde"),
+    (977, "thetasym"),
+    (978, "upsih"),
+    (982, "piv"),
+    (8194, "ensp"),
+    (8195, "emsp"),
+    (8201, "thinsp"),
+    (8204, "zwnj"),
+    (8205, "zwj"),
+    (8206, "lrm"),
+    (8207, "rlm"),
+    (8211, "ndash"),
+    (8212, "mdash"),
+    (8216, "lsquo"),
+    (8217, "rsquo"),
+    (8218, "sbquo"),
+    (8220, "ldquo"),
+    (8221, "rdquo"),
+    (8222, "bdquo"),
+    (8224, "dagger"),
+    (8225, "Dagger"),
+    (8226, "bull"),
+    (8230, "hellip"),
+    (8240, "permil"),
+    (8242, "prime"),
+    (8243, "Prime"),
+    (8249, "lsaquo"),
+    (8250, "rsaquo"),
+    (8254, "oline"),
+    (8260, "frasl"),
+    (8364, "euro"),
+    (8465, "image"),
+    (8472, "weierp"),
+    (8476, "real"),
+    (8482, "trade"),
+    (8501, "alefsym"),
+    (8592, "larr"),
+    (8593, "uarr"),
+    (8594, "rarr"),
+    (8595, "darr"),
+    (8596, "harr"),
+    (8629, "crarr"),
+    (8656, "lArr"),
+    (8657, "uArr"),
+    (8658, "rArr"),
+    (8659, "dArr"),
+    (8660, "hArr"),
+    (8704, "forall"),
+    (8706, "part"),
+    (8707, "exist"),
+    (8709, "empty"),
+    (8711, "nabla"),
+    (8712, "isin"),
+    (8713, "notin"),
+    (8715, "ni"),
+    (8719, "prod"),
+    (8721, "sum"),
+    (8722, "minus"),
+    (8727, "lowast"),
+    (8730, "radic"),
+    (8733, "prop"),
+    (8734, "infin"),
+    (8736, "ang"),
+    (8743, "and"),
+    (8744, "or"),
+    (8745, "cap"),
+    (8746, "cup"),
+    (8747, "int"),
+    (8756, "there4"),
+    (8764, "sim"),
+    (8773, "cong"),
+    (8776, "asymp"),
+    (8800, "ne"),
+    (8801, "equiv"),
+    (8804, "le"),
+    (8805, "ge"),
+    (8834, "sub"),
+    (8835, "sup"),
+    (8836, "nsub"),
+    (8838, "sube"),
+    (8839, "supe"),
+    (8853, "oplus"),
+    (8855, "otimes"),
+    (8869, "perp"),
+    (8901, "sdot"),
+    (8968, "lceil"),
+    (8969, "rceil"),
+    (8970, "lfloor"),
+    (8971, "rfloor"),
+    (9001, "lang"),
+    (9002, "rang"),
+    (9674, "loz"),
+    (9824, "spades"),
+    (9827, "clubs"),
+    (9829, "hearts"),
+    (9830, "diams"),
+];
+
+/// The HTML 4 entity name of a non-ASCII character.
+fn entity(c: char) -> Option<&'static str> {
+    let u = u32::from(c);
+    let from = |table: &'static [&'static str], start: u32| {
+        u.checked_sub(start)
+            .and_then(|i| table.get(i as usize))
+            .copied()
+            .filter(|n| !n.is_empty())
+    };
+    from(&LATIN1, 0xA0)
+        .or_else(|| from(&GREEK_UPPER, 0x391))
+        .or_else(|| from(&GREEK_LOWER, 0x3B1))
+        .or_else(|| OTHER.iter().find(|e| e.0 == u).map(|e| e.1))
 }
 
 /// `GetAsCSS` (§2.4).
@@ -231,8 +387,12 @@ pub fn get_as_css(runs: &[Run]) -> String {
 }
 
 /// `GetAsSVG` (§2.5): positions from 1, the end included, counted as
-/// `Length` counts. Lines end with a return, the last one without.
+/// `Length` counts. Lines end with a return, the last one without; empty
+/// text gives empty (v1.1 §2.7).
 pub fn get_as_svg(runs: &[Run]) -> String {
+    if runs.is_empty() {
+        return String::new();
+    }
     let mut s = String::from("<stylelist>\r");
     let mut pos = 0;
     for (i, r) in runs.iter().enumerate() {
@@ -250,4 +410,23 @@ pub fn get_as_svg(runs: &[Run]) -> String {
         s += &format!("<span style=\"{i}\">{}</span>\r", escape(&r.text));
     }
     s + "</data>"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 252 HTML 4 entities: the four ASCII ones plus 248 others.
+    #[test]
+    fn entities() {
+        let named = (0x80..0x2700)
+            .filter_map(char::from_u32)
+            .filter(|c| entity(*c).is_some())
+            .count();
+        assert_eq!(named + 4, 252);
+        assert_eq!(
+            escape("é\u{3A3}\u{3C2}\u{3A2}"),
+            "&eacute;&Sigma;&sigmaf;&#930;"
+        );
+    }
 }

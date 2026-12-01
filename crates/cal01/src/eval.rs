@@ -1744,17 +1744,25 @@ impl<'c> Eval<'c> {
             "Div" => two(&|a, b| a.div_int(b, p)),
             _ if f.starts_with("JSON") => self.json(f, v),
             _ if crate::container::is_container_fn(f) => {
-                crate::container::call(f, v, &|x| x.to_text(self.loc), &|x| self.int(x))
+                match crate::container::call(f, v, &|x| x.to_text(self.loc), &|x| self.int(x)) {
+                    // CAL-19 v1.1 §2.7: a failed TextEncode is the text `?`,
+                    // its code still reported.
+                    Err(c) if f == "TextEncode" && c != 0 => {
+                        self.recorded.get_or_insert(c);
+                        Ok(Value::Text("?".into()))
+                    }
+                    r => r,
+                }
             }
             "ConvertToFileMakerPath" | "ConvertFromFileMakerPath" => {
                 let (path, kind) = (v[0].to_text(self.loc), self.int(&v[1])?);
                 let w = self.ctx.windows();
                 let r = if f == "ConvertToFileMakerPath" {
-                    misc::to_filemaker_path(&path, kind, w)
+                    misc::to_filemaker_path(&path, kind, w).ok_or(0)
                 } else {
                     misc::from_filemaker_path(&path, kind, w)
                 };
-                r.map(Value::Text).ok_or(0)
+                r.map(Value::Text)
             }
             "GetRecordIDsFromFoundSet" => misc::record_ids(&self.ctx.found_ids(), self.int(&v[0])?)
                 .map(Value::Text)

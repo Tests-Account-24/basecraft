@@ -137,11 +137,13 @@ pub fn to_filemaker_path(path: &str, kind: i64, windows: bool) -> Option<String>
     })
 }
 
-/// `ConvertFromFileMakerPath` (§2.1); `None` (`?`) for an unknown type,
-/// the other platform's scheme or, on Windows, a POSIX path.
-pub fn from_filemaker_path(path: &str, kind: i64, windows: bool) -> Option<String> {
+/// `ConvertFromFileMakerPath` (§2.1); `Err(0)` (`?`) for an unknown type,
+/// the other platform's scheme or, on Windows, a POSIX path; `Err(5)`
+/// for a `filewin:` path to POSIX. A `filemac:` path to POSIX keeps its
+/// volume under `/Volumes` (v1.1).
+pub fn from_filemaker_path(path: &str, kind: i64, windows: bool) -> Result<String, u32> {
     if !(1..=3).contains(&kind) {
-        return None;
+        return Err(0);
     }
     let lw = path.to_ascii_lowercase();
     let (scheme, p) = ["filewin:", "filemac:", "file:"]
@@ -149,14 +151,17 @@ pub fn from_filemaker_path(path: &str, kind: i64, windows: bool) -> Option<Strin
         .find(|s| lw.starts_with(s))
         .map(|s| (s, &path[s.len()..]))
         .unwrap_or(("", path));
-    match scheme {
-        "" => return Some(path.to_string()),
-        "filemac:" if windows => return None,
-        "filewin:" if !windows => return None,
+    match (scheme, kind) {
+        ("", _) => return Ok(path.to_string()),
+        // 🔸 On a Mac too (only observed on Windows).
+        ("filemac:", 1) => return Ok(format!("/Volumes{p}")),
+        ("filewin:", 1) => return Err(5),
+        ("filemac:", _) if windows => return Err(0),
+        ("filewin:", _) if !windows => return Err(0),
         _ => {}
     }
-    Some(match kind {
-        1 if windows => return None,
+    Ok(match kind {
+        1 if windows => return Err(0),
         1 => p.to_string(),
         2 => {
             let p = if p.starts_with('/') && has_drive(&p[1..]) {
@@ -418,7 +423,7 @@ mod tests {
             Some("file:/srv/sh/a.txt")
         );
         assert_eq!(to("x", 99), None);
-        let from = |p, k| from_filemaker_path(p, k, true);
+        let from = |p, k| from_filemaker_path(p, k, true).ok();
         assert_eq!(
             from("filewin:/C:/Dir/a b.txt", 2).as_deref(),
             Some("C:\\Dir\\a b.txt")
@@ -427,7 +432,11 @@ mod tests {
             from("filewin:/C:/Dir/a b.txt", 3).as_deref(),
             Some("file:///C:/Dir/a%20b.txt")
         );
-        assert_eq!(from("filewin:/C:/Dir/a b.txt", 1), None);
+        assert_eq!(from_filemaker_path("filewin:/C:/a.txt", 1, true), Err(5));
+        assert_eq!(
+            from("filemac:/Macintosh HD/a.txt", 1).as_deref(),
+            Some("/Volumes/Macintosh HD/a.txt")
+        );
         assert_eq!(from("file:a b.txt", 2).as_deref(), Some("a b.txt"));
         assert_eq!(from("filemac:/Vol/d/a.txt", 2), None);
         assert_eq!(from("zz", 2).as_deref(), Some("zz"));
