@@ -92,7 +92,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 69 of 131 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+**Specified: 70 of 131 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -155,6 +155,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | — |
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-41a ExecuteSQL (part 1) | ✅ v1.0 | — | — |
+| IO-01 Text import and export | 🚧 | — | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | 🚧 `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
