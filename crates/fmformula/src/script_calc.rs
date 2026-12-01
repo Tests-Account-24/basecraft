@@ -63,10 +63,24 @@
 //!   included). A « La valeur » condition stores its operand (`05`) and
 //!   operator (effects field 3): `Self` is compared with the operand
 //!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12), `IsEmpty`
-//!   (13), `Get ( CurrentDate )` (14–16); 1, 2 and 17–20 (storage 🔸) are
-//!   never true. [`value_condition`], [`formula_condition`] and
-//!   [`operand_source`] build conditions. A failed evaluation hides
-//!   nothing and applies nothing (🔸).
+//!   (13), `Get ( CurrentDate )` (14–16); v1.1: 1 (between `05` and the
+//!   month/day/year value of `06`, bounds included 🔸) and 17 (`Self >
+//!   Get ( CurrentDate ) + days` 🔸); 2 and 18–20 (storage 🔸) are never
+//!   true. [`value_condition`], [`between_condition`],
+//!   [`formula_condition`], [`operand_source`] and [`stored_value`] build
+//!   conditions. A failed evaluation hides nothing and applies nothing
+//!   (🔸).
+//! - LAY-06: `GetLayoutObjectAttribute`'s bounds have the anchors applied
+//!   ([`fmstore::layouts::Object::bounds_in`]) for the front window's
+//!   display area ([`fmstore::layouts::display_area`]) over the layout's
+//!   width (1024 when unset) and height.
+//! - LAY-09: `content` of a text object and [`ScriptCalc::object_text`]
+//!   merge its stored text: a merge field is the value (related record
+//!   included), unknown occurrence kept as stored; `$`/`$$` variables;
+//!   `{{1015}}` `?`, `{{1020}}` `Get ( RecordNumber )`, `{{1002}}` /
+//!   `{{1029}}` today / now from the clock at each read (CAL-35 text in
+//!   the locale); anything else as stored. Values are the stored text
+//!   (🔸 no LAY-03 format).
 //!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
@@ -80,9 +94,11 @@ use cal01::{BinOp, Cmp, Context, CustomFunction, Expr, LocaleElements, SqlTable,
 use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
 use fmstore::layouts::{
-    CondStyle, Condition, DISPLAY_EDIT, Effects, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE, OBJ_PORTAL,
-    OBJ_RECTANGLE, OBJ_TEXT, decode_format, read_layout_list, read_layouts, read_objects,
+    CondStyle, Condition, DEFAULT_WIDTH, DISPLAY_EDIT, Effects, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE,
+    OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, OP_BETWEEN, OP_MORE_DAYS_AFTER, decode_format,
+    display_area, read_layout_list, read_layouts, read_objects,
 };
+use fmstore::merge::{self, SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
 use fmstore::occurrences::{read_occurrences, read_sources};
 use fmstore::record::read_record;
 use fmstore::records::{mod_count, read_global_rep, record_ids, record_path};
@@ -388,6 +404,28 @@ impl ScriptCalc {
         self.eval(&c, rt).is_ok_and(|v| self.truth(&v))
     }
 
+    /// LAY-09 §2.2: the text of object `id` of `layout` as browse mode
+    /// shows it on the front window's current record (merge fields,
+    /// variables and symbols replaced, [`Design::merge_text`]); `None`
+    /// for an object without text. For the UI, which draws it.
+    pub fn object_text(&mut self, rt: &mut Runtime, layout: u32, id: u32) -> Option<String> {
+        let text = layout_object(rt, layout, id)?.text?;
+        let ctx = self.context(rt).ok()?;
+        let schema = self.schema.as_mut()?;
+        schema.names.context = ctx;
+        let live = Live {
+            rt,
+            schema,
+            ctx,
+            loc: self.loc,
+            window_name: &self.window_name,
+            clock: &*self.clock,
+            system: &self.system,
+            this: None,
+        };
+        Some(live.merge_text(&text))
+    }
+
     /// LAY-05 §2.3: what the conditional formatting of object `id` of
     /// `layout` sets on the front window's current record: every true
     /// condition in list order, a later one winning per property. The UI
@@ -430,10 +468,13 @@ impl ScriptCalc {
         let Ok((ctx, operand)) = decoded else {
             return false;
         };
+        let second = (op == OP_BETWEEN)
+            .then(|| self.second_operand(&c.second, this))
+            .flatten();
         let test = if op == 0 {
             Some(operand)
         } else {
-            value_test(op, operand)
+            value_test(op, operand, second)
         };
         let Some(test) = test else {
             return false;
@@ -442,13 +483,43 @@ impl ScriptCalc {
     }
 }
 
+impl ScriptCalc {
+    /// v1.1: the second value of « est comprise entre » (key `06`, a
+    /// date as month/day/year) as an operand of `this`'s type.
+    fn second_operand(&self, text: &str, this: Option<FieldRef>) -> Option<Expr> {
+        let schema = self.schema.as_ref()?;
+        let this = this?;
+        let table = schema.tables.get(&this.occurrence)?;
+        let ty = schema.kinds.get(&(*table, this.field))?.0?;
+        let src = match (ty, mdy(text)) {
+            (DataType::Date, Some((m, d, y))) => format!("Date({m};{d};{y})"),
+            _ => operand_source(text, ty, self.loc),
+        };
+        let c = compiled(&src, self.loc, &schema.names).ok()?;
+        decode_calc(&c, self.loc, &schema.names).ok()
+    }
+}
+
+/// `m/d/y` as numbers.
+fn mdy(text: &str) -> Option<(u32, u32, i32)> {
+    let mut p = text.split('/').map(str::trim);
+    let r = (
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+    );
+    p.next().is_none().then_some(r)
+}
+
 fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts::Object> {
     read_objects(&rt.file, layout).ok()?.get(id).cloned()
 }
 
-/// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x`
-/// (module notes); `None` for the two-value and « x jours » operators.
-fn value_test(op: u64, x: Expr) -> Option<Expr> {
+/// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x` (and
+/// `y` for « est comprise entre », both bounds included 🔸) (module
+/// notes); 17 is `Self > Get ( CurrentDate ) + x` (🔸); `None` for 2 and
+/// 18–20, whose storage is unknown.
+fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
     let s = || Expr::Call("Self", Vec::new());
     let cmp = |c, a: Expr, b: Expr| Expr::Binary(BinOp::Cmp(c), Box::new(a), Box::new(b));
     let today = || Expr::Get("CurrentDate");
@@ -473,6 +544,16 @@ fn value_test(op: u64, x: Expr) -> Option<Expr> {
         14 => cmp(Cmp::Lt, s(), today()),
         15 => cmp(Cmp::Eq, s(), today()),
         16 => cmp(Cmp::Gt, s(), today()),
+        OP_BETWEEN => Expr::Binary(
+            BinOp::And,
+            Box::new(cmp(Cmp::Ge, s(), x)),
+            Box::new(cmp(Cmp::Le, s(), y?)),
+        ),
+        OP_MORE_DAYS_AFTER => cmp(
+            Cmp::Gt,
+            s(),
+            Expr::Binary(BinOp::Add, Box::new(today()), Box::new(x)),
+        ),
         _ => return None,
     })
 }
@@ -537,11 +618,13 @@ fn compiled(
     })
 }
 
-/// LAY-05: a « La valeur » condition, operator `op` (3–16, §2.2) with
+/// LAY-05: a « La valeur » condition, operator `op` (3–17, §2.2) with
 /// the typed `text`: the operand compiled from [`operand_source`], the
-/// text kept for `01`, `op` in the effects. Operators 13–16 take no value
-/// (empty text, empty calculation 🔸); 1, 2 and 17–20 are refused, their
-/// storage being unknown (🔸).
+/// text kept for `01` (v1.1: a date as month/day/year), `op` in the
+/// effects. Operators 13–16 take no value (empty text, empty calculation
+/// 🔸); 17 takes a day count (`01`, compiled as a number). 1 goes through
+/// [`between_condition`]; 2 and 18–20 are refused, their storage being
+/// unknown (🔸).
 pub fn value_condition(
     op: u64,
     text: &str,
@@ -550,22 +633,65 @@ pub fn value_condition(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<Condition, Error> {
-    if !(3..=16).contains(&op) {
+    if !(3..=OP_MORE_DAYS_AFTER).contains(&op) {
         return Err(Error::Unsupported("LAY-05 operator without known storage"));
     }
-    let (text, calc) = if op >= 13 {
-        (String::new(), scripts::Calc::default())
-    } else {
-        (
+    let (text, calc) = match op {
+        13..=16 => (String::new(), scripts::Calc::default()),
+        OP_MORE_DAYS_AFTER => (
             text.to_string(),
+            compiled(&operand_source(text, DataType::Number, loc), loc, names)?,
+        ),
+        _ => (
+            stored_value(text, ty, loc),
             compiled(&operand_source(text, ty, loc), loc, names)?,
-        )
+        ),
     };
     Ok(Condition {
         text,
         calc,
         effects: Effects::new(style, op).encode(),
+        ..Condition::default()
     })
+}
+
+/// LAY-05 v1.1: « est comprise entre » `first` and `second` (operator 1):
+/// `01` and `06` hold the values (a date as month/day/year), `05` the
+/// first operand compiled (🔸 its exact form).
+pub fn between_condition(
+    first: &str,
+    second: &str,
+    ty: DataType,
+    style: &CondStyle,
+    loc: &'static LocaleElements,
+    names: &dyn Names,
+) -> Result<Condition, Error> {
+    Ok(Condition {
+        text: stored_value(first, ty, loc),
+        second: stored_value(second, ty, loc),
+        calc: compiled(&operand_source(first, ty, loc), loc, names)?,
+        effects: Effects::new(style, OP_BETWEEN).encode(),
+    })
+}
+
+/// v1.1: a value as stored in `01` / `06`: a date typed in the file's
+/// locale becomes `MM/DD/YYYY` (`10/01/2020` -> `01/10/2020`); anything
+/// else is kept as typed.
+pub fn stored_value(text: &str, ty: DataType, loc: &'static LocaleElements) -> String {
+    let ctx = cal15::Ctx {
+        locale: loc,
+        current_year: current_year(),
+    };
+    match ty {
+        DataType::Date => cal15::text::parse_date(text, &ctx).map_or_else(
+            || text.to_string(),
+            |(serial, _)| {
+                let (y, m, d) = cal15::cal::ymd(serial);
+                format!("{m:02}/{d:02}/{y}")
+            },
+        ),
+        _ => text.to_string(),
+    }
 }
 
 /// LAY-05: a « La formule est » condition (`Self` is the object's content).
@@ -576,9 +702,9 @@ pub fn formula_condition(
     names: &dyn Names,
 ) -> Result<Condition, Error> {
     Ok(Condition {
-        text: String::new(),
         calc: compiled(src, loc, names)?,
         effects: Effects::new(style, 0).encode(),
+        ..Condition::default()
     })
 }
 
@@ -1054,6 +1180,22 @@ impl Design for Live<'_> {
                 .or_else(|| portals().next())
                 .map(|p| p.id)
         };
+        // LAY-06: the front window's display area over the layout's size.
+        let entry = read_layouts(&self.rt.file)
+            .ok()
+            .and_then(|mut l| l.remove(&layout));
+        let size = (
+            entry
+                .as_ref()
+                .and_then(|e| e.width())
+                .unwrap_or(DEFAULT_WIDTH),
+            entry.as_ref().and_then(|e| e.height()).unwrap_or(0.0),
+        );
+        let w = self.rt.window();
+        let area = display_area((f64::from(w.width), f64::from(w.height)), size);
+        let px = |b: fmstore::layouts::Bounds| {
+            [b.left, b.top, b.right, b.bottom].map(|x| x.round() as i64)
+        };
         let view = |o: &fmstore::layouts::Object| {
             let b = o.bounds;
             LayoutObject {
@@ -1066,9 +1208,9 @@ impl Design for Live<'_> {
                 field: o.field.map(|f| (f.field.occurrence, f.field.field)),
                 container: o.portal.is_some(),
                 children: Vec::new(),
-                bounds: b.map_or([0; 4], |b| {
-                    [b.left, b.top, b.right, b.bottom].map(|x| x.round() as i64)
-                }),
+                bounds: b.map_or([0; 4], px),
+                shown: o.bounds_in(size, area).map(px),
+                text: o.text.clone(),
                 rotation: 0,
                 repetitions: o
                     .field
@@ -1142,6 +1284,34 @@ impl Design for Live<'_> {
     /// LAY-03: the stored text, for « Tel que saisi ».
     fn field_text(&self, occurrence: u32, field: u32) -> Option<String> {
         self.value(FieldRef { occurrence, field }, 1)
+    }
+    /// LAY-09 §2.2: merge fields (the related record's value for a
+    /// related field), `$`/`$$` variables, the record number, today and
+    /// now from the clock (at each read), `?` for the page number; anything
+    /// else as stored.
+    fn merge_text(&self, stored: &str) -> String {
+        merge::scan(stored, |open, inner| {
+            if open == '<' {
+                if inner.starts_with('$') {
+                    return Some(self.rt.variable(inner, 1).to_text(self.loc));
+                }
+                let r = merge::decode_ref(inner)?;
+                let r = FieldRef {
+                    occurrence: r.occurrence,
+                    field: r.field,
+                };
+                self.schema.tables.get(&r.occurrence)?;
+                return Some(self.value(r, 1).unwrap_or_default());
+            }
+            let get = |p| Context::get(self, p).to_text(self.loc);
+            match inner.parse().ok()? {
+                SYM_PAGE => Some("?".into()),
+                SYM_RECORD => Some(get("RecordNumber")),
+                SYM_DATE => Some(get("CurrentDate")),
+                SYM_TIME => Some(get("CurrentTime")),
+                _ => None,
+            }
+        })
     }
     /// CAL-21: the front window's layout (Go to Layout).
     fn current_layout(&self) -> Option<u32> {

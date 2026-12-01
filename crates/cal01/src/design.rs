@@ -81,6 +81,12 @@ pub struct LayoutObject {
     /// LAY-05: « Masquer objet quand », evaluated on the current record
     /// for `isObjectHidden`.
     pub hide: Option<crate::Expr>,
+    /// LAY-09: a text object's (or button's) stored text, merged by
+    /// [`Design::merge_text`] for `content`.
+    pub text: Option<String>,
+    /// LAY-06: the bounds in the current window (anchors applied), in
+    /// layout coordinates; `None` uses [`LayoutObject::bounds`].
+    pub shown: Option<[i64; 4]>,
 }
 
 /// A relationship (SCH-04): predicates `(left field, operator, right
@@ -117,6 +123,11 @@ pub trait Design {
     /// A value list's items (SCH-06).
     fn value_list_items(&self, id: u32) -> Vec<String>;
     fn relationships(&self) -> Vec<Relationship>;
+    /// LAY-09: a text object's stored text as browse mode shows it
+    /// (merge fields, variables and symbols replaced).
+    fn merge_text(&self, stored: &str) -> String {
+        stored.to_string()
+    }
     /// CAL-21: the current window's layout, for `GetLayoutObjectAttribute`.
     fn current_layout(&self) -> Option<u32> {
         None

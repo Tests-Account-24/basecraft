@@ -1,0 +1,511 @@
+//! LAY-06 v1.0 (anchors, tab order) and LAY-09 v1.0 (merge fields and
+//! symbols) vectors on a file rebuilt through the API, after `an6`: table
+//! `C` (`n` number, `a`, `b`, `c` text, `k` key) related to `R` (`k`,
+//! `x`) by `k`; form layout `LC` (1024 × 768) with the field objects `gn`,
+//! `gd`, `gh`, `gts` (253 × 32, placed so that their window bounds at
+//! 1100 × 700 are §2.1's), the text objects `tx`, `tv` and `tr`. A01–A06
+//! and §2.3's stored samples, M01–M07 and §2.3's `tv` sample.
+//! `--nocapture` prints the summary.
+#![allow(clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use cal01::{LocaleElements, Value};
+use fmformula::script_calc::{Clock, ScriptCalc, UNIX_EPOCH_US, file_names};
+use fmformula::{NameTable, compile};
+use fmstore::fields::{DataType, NewField, create_field};
+use fmstore::header::Header;
+use fmstore::layouts::{
+    ANCHOR_BOTTOM, ANCHOR_LEFT, ANCHOR_RIGHT, ANCHOR_TOP, Bounds, DISPLAY_EDIT, NewKind, NewObject,
+    Place, add_object, create_layout, field_record, read_objects, set_anchors, set_conditions,
+    set_object_hide, set_tab_order, text_record,
+};
+use fmstore::merge::{decode_ref, encode_ref, to_display, to_stored};
+use fmstore::record::Record;
+use fmstore::records::{FieldInfo, create_record};
+use fmstore::relations::{Criterion, Op, RelDef, create_relationship};
+use fmstore::runtime::{Calc, Runtime};
+use fmstore::scripts::{self, FieldRef};
+use fmstore::tables::{Author, create_table, key_number};
+use fmstore::tree::{ItemKey, build_items, scan_items};
+use fmstore::update::Layout;
+
+const WHO: Author<'static> = Author {
+    user: "user1ab",
+    account: "Admin",
+};
+
+fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("unexpected error: {e:?}"),
+    }
+}
+
+fn lay() -> Layout {
+    Layout::default()
+}
+
+fn loc() -> &'static LocaleElements {
+    fmlocale::fr_fr()
+}
+
+fn x(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// 2026-12-01 at `h:m:s`.
+fn clock(h: i128, m: i128, s: i128) -> Clock {
+    Clock {
+        utc_us: UNIX_EPOCH_US + (20_788 * 86_400 + h * 3600 + m * 60 + s) * 1_000_000,
+        offset_secs: 0,
+    }
+}
+
+const TX: &str = "J=<<C::n>> K={{NuméroPage}} L={{NuméroEnreg}} M={{DateActuelle}} N=<<v>> P={{PageNumber}} Q={{HeureActuelle}}";
+
+struct An6 {
+    f: Vec<u8>,
+    names: NameTable,
+    table: u32,
+    lc: u32,
+    n: FieldRef,
+    /// gn, gd, gh, gts, tx, tv, tr.
+    ids: BTreeMap<&'static str, u32>,
+}
+
+impl An6 {
+    fn new() -> Self {
+        let mut f = ok(build_items(Header::new(0x1000), &[], lay()));
+        let c = ok(create_table(&mut f, "C", WHO, lay()));
+        let r = ok(create_table(&mut f, "R", WHO, lay()));
+        let mut field = |t: &fmstore::tables::Created, n: &str, ty| FieldRef {
+            occurrence: t.occurrence,
+            field: ok(create_field(
+                &mut f,
+                t.id,
+                n,
+                &NewField::standard(ty),
+                WHO,
+                lay(),
+            ))
+            .0,
+        };
+        let n = field(&c, "n", DataType::Number);
+        let a = field(&c, "a", DataType::Text);
+        let b = field(&c, "b", DataType::Text);
+        let cc = field(&c, "c", DataType::Text);
+        let ck = field(&c, "k", DataType::Number);
+        let rk = field(&r, "k", DataType::Number);
+        let rx = field(&r, "x", DataType::Text);
+        let u = |r: FieldRef| u16::try_from(r.field).unwrap_or(0);
+        let info = ok(FieldInfo::from_catalog(&f, c.id));
+        for (nv, kv) in [("5", "1"), ("1", "2"), ("100", "3")] {
+            let mut rec = Record::default();
+            rec.fields.entry(u(n)).or_default().insert(1, nv.into());
+            rec.fields.entry(u(ck)).or_default().insert(1, kv.into());
+            ok(create_record(&mut f, c.id, &rec, &info, lay()));
+        }
+        let info = ok(FieldInfo::from_catalog(&f, r.id));
+        let mut rec = Record::default();
+        rec.fields.entry(u(rk)).or_default().insert(1, "2".into());
+        rec.fields
+            .entry(u(rx))
+            .or_default()
+            .insert(1, "rel2".into());
+        ok(create_record(&mut f, r.id, &rec, &info, lay()));
+        let def = RelDef::new(
+            c.occurrence,
+            r.occurrence,
+            vec![Criterion {
+                op: Op::Eq,
+                field1: ck.field,
+                field2: rk.field,
+            }],
+        );
+        ok(create_relationship(&mut f, &def, WHO, lay()));
+        let lc = ok(create_layout(
+            &mut f,
+            "LC",
+            c.occurrence,
+            NewKind::Form,
+            true,
+            None,
+            WHO,
+            lay(),
+        ));
+        // Layout bounds = §2.1's 1100 × 700 window bounds less (8, 135),
+        // less the +43 growth on anchored right edges.
+        let bx = |left: f64, top: f64, right: f64, bottom: f64| Bounds {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        let mut ids = BTreeMap::new();
+        for (name, r, bnd) in [
+            ("gn", n, bx(309.0, 259.0, 562.0, 291.0)),
+            ("gd", a, bx(309.0, 200.0, 562.0, 232.0)),
+            ("gh", b, bx(309.0, 150.0, 562.0, 182.0)),
+            ("gts", cc, bx(309.0, 100.0, 562.0, 132.0)),
+        ] {
+            let o = NewObject::from(field_record(bnd, r, DISPLAY_EDIT, None));
+            ids.insert(name, ok(add_object(&mut f, lc, o, Place::Auto, WHO, lay())));
+        }
+        for (name, top, display) in [
+            ("tx", 465.0, TX),
+            ("tv", 500.0, "V=<<$$v>>"),
+            ("tr", 530.0, "W=<<R::x>>"),
+        ] {
+            let text = to_stored(&f, display);
+            let o = NewObject {
+                text: Some(text),
+                ..NewObject::from(text_record(bx(359.0, top, 1200.0, top + 23.0)))
+            };
+            ids.insert(name, ok(add_object(&mut f, lc, o, Place::Auto, WHO, lay())));
+        }
+        let mut names = ok(file_names(&f));
+        names.context = c.occurrence;
+        An6 {
+            f,
+            names,
+            table: c.id,
+            lc,
+            n,
+            ids,
+        }
+    }
+
+    fn id(&self, name: &str) -> u32 {
+        self.ids.get(name).copied().unwrap_or(0)
+    }
+
+    fn c(&self, src: &str) -> scripts::Calc {
+        let c = compile(src, loc(), &self.names).unwrap_or_else(|e| panic!("{src}: {e}"));
+        scripts::Calc {
+            source: c.source,
+            exec: c.exec,
+        }
+    }
+
+    fn key(&self, rest: &[&[u8]]) -> ItemKey {
+        let k = |n: u32| ok(key_number(n).ok_or("key"));
+        let mut full = vec![vec![0x04], vec![0x05], k(self.lc)];
+        full.extend(rest.iter().map(|r| r.to_vec()));
+        ItemKey::value(full)
+    }
+
+    /// A runtime on `LC` at record `rec` (from 1), the clock fixed.
+    fn at(&self, f: &[u8], rec: usize) -> (Runtime, ScriptCalc) {
+        let mut rt = ok(Runtime::new(f.to_vec(), lay(), self.table));
+        for (name, id) in &self.ids {
+            rt.object_names.insert((self.lc, *id), (*name).to_string());
+        }
+        ok(rt.enter_layout(self.lc));
+        let mut calc = ScriptCalc::new(loc(), "an6");
+        calc.clock = Box::new(|| clock(10, 20, 30));
+        ok(rt.user_go_to_record(rec, &mut calc));
+        (rt, calc)
+    }
+
+    fn eval(&self, rt: &mut Runtime, calc: &mut ScriptCalc, src: &str) -> String {
+        let v = calc
+            .eval(&self.c(src), rt)
+            .unwrap_or_else(|e| Value::Text(format!("ERR {e}")));
+        v.to_text(loc())
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    pass: usize,
+    fails: Vec<String>,
+    lines: Vec<String>,
+}
+
+impl Tally {
+    fn check(&mut self, id: &str, good: bool, got: impl FnOnce() -> String) {
+        if good {
+            self.pass += 1;
+        } else {
+            self.fails.push(format!("{id}: {}", got()));
+        }
+    }
+    fn section(&mut self, what: &str, before: (usize, usize)) {
+        let (p, f) = (self.pass - before.0, self.fails.len() - before.1);
+        self.lines.push(format!("{what}: {p}/{} pass", p + f));
+    }
+    fn mark(&self) -> (usize, usize) {
+        (self.pass, self.fails.len())
+    }
+}
+
+#[test]
+fn lay06_lay09_vectors() {
+    let an = An6::new();
+    let mut t = Tally::default();
+    let mut f = an.f.clone();
+    let (gn, gd, gh, gts) = (an.id("gn"), an.id("gd"), an.id("gh"), an.id("gts"));
+
+    // §2.3: anchors, the hide condition on gn, a condition on gd.
+    ok(set_anchors(
+        &mut f,
+        an.lc,
+        gn,
+        ANCHOR_LEFT | ANCHOR_TOP | ANCHOR_RIGHT,
+        WHO,
+        lay(),
+    ));
+    ok(set_anchors(
+        &mut f,
+        an.lc,
+        gd,
+        ANCHOR_TOP | ANCHOR_RIGHT,
+        WHO,
+        lay(),
+    ));
+    ok(set_anchors(
+        &mut f,
+        an.lc,
+        gh,
+        ANCHOR_LEFT | ANCHOR_BOTTOM,
+        WHO,
+        lay(),
+    ));
+    let hide = an.c("C::n > 50");
+    ok(set_object_hide(&mut f, an.lc, gn, Some(&hide), WHO, lay()));
+    let cond = ok(fmformula::script_calc::formula_condition(
+        "1",
+        &fmstore::layouts::CondStyle::default(),
+        loc(),
+        &an.names,
+    ));
+    ok(set_conditions(&mut f, an.lc, gd, &[cond], WHO, lay()));
+    ok(set_tab_order(&mut f, an.lc, &[gd, gn, gh, gts], WHO, lay()));
+
+    let m = t.mark();
+    let objs = ok(read_objects(&f, an.lc));
+    // The new-object flags carry LAY-02's 00400000 besides §2.3's bits.
+    let flags = |id: u32| objs.get(id).map_or(0, |o| o.flags & !0x0040_0000);
+    for (id, obj, want) in [
+        ("§2.3 gn flags 70000004", gn, 0x7000_0004),
+        ("§2.3 gd flags 60000001", gd, 0x6000_0001),
+        ("A06 gh flags 90000000", gh, 0x9000_0000),
+        ("§2.3 gts flags 30000000 (default)", gts, 0x3000_0000),
+    ] {
+        t.check(id, flags(obj) == want, || format!("{:08X}", flags(obj)));
+    }
+    let mut g = f.clone();
+    ok(set_object_hide(&mut g, an.lc, gn, None, WHO, lay()));
+    ok(set_conditions(&mut g, an.lc, gd, &[], WHO, lay()));
+    let o2 = ok(read_objects(&g, an.lc));
+    let fl = |id: u32| o2.get(id).map_or(0, |o| o.flags & !0x0040_0000);
+    t.check(
+        "§2.3 bits 4 and 1 cleared with 8D / 8A",
+        fl(gn) == 0x7000_0000 && fl(gd) == 0x6000_0000,
+        || format!("{:08X} {:08X}", fl(gn), fl(gd)),
+    );
+    t.section("§2.3 / A06 flags word", m);
+
+    let m = t.mark();
+    let items: BTreeMap<_, _> = ok(scan_items(&f)).into_iter().collect();
+    let get = |k: &ItemKey| items.get(k).cloned().unwrap_or_else(|| vec![0xEE]);
+    let k = |n: u32| ok(key_number(n).ok_or("key"));
+    for (pos, obj) in [(1u16, gd), (2, gn), (3, gh), (4, gts)] {
+        let v = get(&an.key(&[&[0x15], &pos.to_be_bytes()]));
+        let want = format!("000201{obj:02X}0000000001");
+        t.check(&format!("§2.3 15/{pos:04X}"), x(&v) == want, || x(&v));
+        let r = get(&an.key(&[&[0x05], &k(obj), &[0x07]]));
+        t.check(
+            &format!("§2.3 05/{obj}/07 = {pos:04X}"),
+            r == pos.to_be_bytes(),
+            || x(&r),
+        );
+    }
+    t.check(
+        "tab order read back (15)",
+        objs.tab_order == [gd, gn, gh, gts],
+        || format!("{:?}", objs.tab_order),
+    );
+    t.check(
+        "tab ranks read back (07)",
+        [gn, gd, gh, gts].map(|i| objs.get(i).and_then(|o| o.tab_rank))
+            == [Some(2), Some(1), Some(3), Some(4)],
+        String::new,
+    );
+    t.section("§2.3 tab order storage", m);
+
+    // A01–A03, text object tx fixed.
+    let m = t.mark();
+    let (mut rt, mut calc) = an.at(&f, 2);
+    let attr = |rt: &mut Runtime, calc: &mut ScriptCalc, o: &str, a: &str| {
+        an.eval(
+            rt,
+            calc,
+            &format!("GetLayoutObjectAttribute ( \"{o}\" ; \"{a}\" )"),
+        )
+    };
+    let bounds_of = |s: String| s.trim_end_matches(" 0").to_string();
+    for (w, h, gn_b, gd_b, gh_b) in [
+        (
+            1100,
+            700,
+            "317 394 613 426",
+            "360 335 613 367",
+            "317 285 570 317",
+        ),
+        (
+            1400,
+            984,
+            "317 394 930 426",
+            "677 335 930 367",
+            "317 358 570 390",
+        ),
+        (
+            1660,
+            1000,
+            "317 394 1190 426",
+            "937 335 1190 367",
+            "317 374 570 406",
+        ),
+    ] {
+        ok(rt.user_resize(w, h, &mut calc));
+        for (id, o, want) in [
+            ("A01 gn", "gn", gn_b),
+            ("A02 gd", "gd", gd_b),
+            ("A03 gh", "gh", gh_b),
+            ("§2.1 gts", "gts", "317 235 570 267"),
+            ("§2.1 tx", "tx", "367 600 1208 623"),
+        ] {
+            let got = bounds_of(attr(&mut rt, &mut calc, o, "bounds"));
+            t.check(&format!("{id} at {w} × {h}"), got == want, || got.clone());
+        }
+        let width = attr(&mut rt, &mut calc, "gd", "width");
+        let height = attr(&mut rt, &mut calc, "gh", "height");
+        let left = attr(&mut rt, &mut calc, "gd", "left");
+        let top = attr(&mut rt, &mut calc, "gh", "top");
+        let want_left = gd_b.split(' ').next().unwrap_or("");
+        let want_top = gh_b.split(' ').nth(1).unwrap_or("");
+        t.check(
+            &format!("A02/A03 width 253, height 32, left / top at {w} × {h}"),
+            width == "253" && height == "32" && left == want_left && top == want_top,
+            || format!("{width} {height} {left} {top}"),
+        );
+    }
+    t.section("§2.1 / A01–A03 anchors", m);
+
+    // A04–A05: Tab from no active field.
+    let m = t.mark();
+    let tabs = |rec: usize| {
+        let (mut rt, mut calc) = an.at(&f, rec);
+        (0..5)
+            .map(|_| {
+                ok(rt.user_tab(&mut calc));
+                rt.active_layout_object_name()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let a04 = tabs(2);
+    t.check(
+        "A04 record 2: gd gn gh gts gd",
+        a04 == "gd gn gh gts gd",
+        || a04.clone(),
+    );
+    let a05 = tabs(3);
+    t.check(
+        "A05 gn hidden (record 3): gd gh gts gd",
+        a05.starts_with("gd gh gts gd"),
+        || a05.clone(),
+    );
+    t.section("§2.2 / A04–A05 tab order", m);
+
+    // LAY-09 storage: M06, M07, the tv sample.
+    let m = t.mark();
+    let cn = ok(encode_ref(an.n).ok_or("ref"));
+    let stored_tx = format!(
+        "J=<<{cn}>> K={{{{1015}}}} L={{{{1020}}}} M={{{{1002}}}} N=<<v>> P={{{{PageNumber}}}} Q={{{{1029}}}}"
+    );
+    let got = to_stored(&f, TX);
+    t.check("M06/M07 stored form of tx", got == stored_tx, || {
+        got.clone()
+    });
+    t.check("display form back", to_display(&f, &got) == TX, || {
+        to_display(&f, &got)
+    });
+    let spec = FieldRef {
+        occurrence: 1_065_090,
+        field: 7,
+    };
+    t.check(
+        "M06 <<C::n>> (occurrence 03D00002, field 7) = 0003D000020107",
+        encode_ref(spec).as_deref() == Some("0003D000020107")
+            && decode_ref("0003D000020107") == Some(spec),
+        || format!("{:?}", encode_ref(spec)),
+    );
+    let tx = objs.get(an.id("tx")).and_then(|o| o.text.clone());
+    t.check(
+        "tx key 01 holds the stored form",
+        tx.as_deref() == Some(&stored_tx[..]),
+        || format!("{tx:?}"),
+    );
+    let tv = get(&an.key(&[&[0x05], &k(an.id("tv")), &[0x01]]));
+    t.check(
+        "§2.3 tv key 01 = 0C 67 66 66 7E 7E 2C 64 64",
+        x(&tv) == "0C6766667E7E2C6464",
+        || x(&tv),
+    );
+    t.check(
+        "{{NomUtilisateur}} unknown, kept as typed",
+        to_stored(&f, "{{NomUtilisateur}}") == "{{NomUtilisateur}}",
+        || to_stored(&f, "{{NomUtilisateur}}"),
+    );
+    t.section("§2.3 / M06–M07 storage", m);
+
+    // M01–M05: browse-mode content, record 2, $$v = VAL.
+    let m = t.mark();
+    let (mut rt, mut calc) = an.at(&f, 2);
+    let tv_before = attr(&mut rt, &mut calc, "tv", "content");
+    t.check("tv before $$v: V=", tv_before == "V=", || tv_before.clone());
+    rt.set_variable("$$v", 1, Value::Text("VAL".into()));
+    let want = "J=1 K=? L=2 M=01/12/2026 N=<<v>> P={{PageNumber}} Q=10:20:30";
+    let got = attr(&mut rt, &mut calc, "tx", "content");
+    t.check("M01–M03, M05 content of tx", got == want, || got.clone());
+    let got = attr(&mut rt, &mut calc, "tv", "content");
+    t.check("M04 content of tv = V=VAL", got == "V=VAL", || got.clone());
+    let got = calc.object_text(&mut rt, an.lc, an.id("tx"));
+    t.check(
+        "object_text (UI) = content",
+        got.as_deref() == Some(want),
+        || format!("{got:?}"),
+    );
+    let got = attr(&mut rt, &mut calc, "tr", "content");
+    t.check(
+        "related merge field: R::x of the related record",
+        got == "W=rel2",
+        || got.clone(),
+    );
+    calc.clock = Box::new(|| clock(10, 24, 5));
+    let got = attr(&mut rt, &mut calc, "tx", "content");
+    t.check(
+        "§2.2 time recomputed at each read",
+        got.ends_with("Q=10:24:05"),
+        || got.clone(),
+    );
+    let (mut rt, mut calc) = an.at(&f, 3);
+    let got = attr(&mut rt, &mut calc, "tx", "content");
+    t.check(
+        "record 3: J=100, L=3",
+        got.starts_with("J=100 K=? L=3 "),
+        || got.clone(),
+    );
+    t.section("§2.2 / M01–M05 content", m);
+
+    println!("LAY-06 / LAY-09 summary:");
+    for l in &t.lines {
+        println!("  {l}");
+    }
+    let total = t.pass + t.fails.len();
+    println!("  total: {}/{total} pass", t.pass);
+    assert!(t.fails.is_empty(), "{:#?}", t.fails);
+}
