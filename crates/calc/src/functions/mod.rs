@@ -33,6 +33,8 @@ pub enum Imp {
     Eager(EagerFn),
     /// Receives the argument expressions (short-circuit, field references).
     Lazy(LazyFn),
+    /// Arguments are evaluated first, then the clean-room `cal01` runs it.
+    Cal01,
 }
 
 pub struct Func {
@@ -51,6 +53,15 @@ const fn e(name: &'static str, min: usize, max: usize, f: EagerFn) -> Func {
         min,
         max,
         imp: Imp::Eager(f),
+    }
+}
+
+const fn c(name: &'static str, min: usize, max: usize) -> Func {
+    Func {
+        name,
+        min,
+        max,
+        imp: Imp::Cal01,
     }
 }
 
@@ -100,34 +111,34 @@ pub static FUNCTIONS: &[Func] = &[
     l("NPV", 2, 2, npv),
     // number
     e("Abs", 1, 1, number::abs),
-    e("Acos", 1, 1, number::acos),
-    e("Asin", 1, 1, number::asin),
-    e("Atan", 1, 1, number::atan),
+    c("Acos", 1, 1),
+    c("Asin", 1, 1),
+    c("Atan", 1, 1),
     e("Ceiling", 1, 1, number::ceiling),
     e("Combination", 2, 2, number::combination),
-    e("Cos", 1, 1, number::cos),
-    e("Degrees", 1, 1, number::degrees),
+    c("Cos", 1, 1),
+    c("Degrees", 1, 1),
     e("Div", 2, 2, number::div),
-    e("Exp", 1, 1, number::exp),
+    c("Exp", 1, 1),
     e("Factorial", 1, 2, number::factorial),
     e("Floor", 1, 1, number::floor),
     e("FV", 3, 3, number::fv),
     e("Int", 1, 1, number::int_),
-    e("Lg", 1, 1, number::lg),
-    e("Ln", 1, 1, number::ln),
-    e("Log", 1, 1, number::log),
+    c("Lg", 1, 1),
+    c("Ln", 1, 1),
+    c("Log", 1, 1),
     e("Mod", 2, 2, number::modulo),
     e("Pi", 0, 0, number::pi),
     e("PMT", 3, 3, number::pmt),
     e("PV", 3, 3, number::pv),
-    e("Radians", 1, 1, number::radians),
+    c("Radians", 1, 1),
     e("Random", 0, 0, number::random),
     e("RGB", 3, 3, number::rgb),
     e("Round", 2, 2, number::round),
     e("Sign", 1, 1, number::sign),
-    e("Sin", 1, 1, number::sin),
+    c("Sin", 1, 1),
     e("Sqrt", 1, 1, number::sqrt),
-    e("Tan", 1, 1, number::tan),
+    c("Tan", 1, 1),
     e("Truncate", 2, 2, number::truncate),
     // text
     e("Char", 1, 1, encode::char),
@@ -427,6 +438,13 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
                 .collect::<Result<Vec<_>, _>>()?;
             g(ev, &vals)
         }
+        Imp::Cal01 => {
+            let vals = args
+                .iter()
+                .map(|a| ev.eval(a))
+                .collect::<Result<Vec<_>, _>>()?;
+            cal01(ev, f.name, &vals)
+        }
     };
     // Design functions answer a missing file, table, layout, field or
     // value list with empty text, not an error.
@@ -444,6 +462,17 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
             Ok(Value::empty())
         }
         r => r,
+    }
+}
+
+/// `name` on cal01, in the calculation's locale and precision.
+fn cal01(ev: &Evaluator, name: &str, a: &[Value]) -> R {
+    let loc = crate::value::current_locale();
+    let args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
+    match cal01::call(name, &args, loc, ev.prec) {
+        Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
+        Ok(v) => Ok(Value::Text(v.to_text(loc))),
+        Err(c) => Err(EvalError::new(c, name)),
     }
 }
 

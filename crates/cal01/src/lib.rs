@@ -430,6 +430,21 @@ pub fn json_call(name: &str, args: &[Value], loc: &'static LocaleElements) -> Re
     eval::Eval::new(&mut ctx, loc).json(name, args)
 }
 
+/// A function with plain-value parameters (`Sin`, `FV`, `GetAsCSS`,
+/// `HexEncode`, `ConvertToFileMakerPath`, ...) on evaluated arguments, for
+/// another evaluator, at precision `prec` (`SetPrecision`), with the
+/// default [`Context`] (Windows paths). `NPV` takes the payments then the
+/// rate. The caller checks the argument count.
+pub fn call(
+    name: &str,
+    args: &[Value],
+    loc: &'static LocaleElements,
+    prec: cal02::Context,
+) -> Result<Value, u32> {
+    let mut ctx = MemoryContext::default();
+    eval::Eval::new(&mut ctx, loc).call_values(name, args, prec)
+}
+
 pub const FIELD_MISSING: &str = "<Rubrique manquante>";
 pub const TABLE_MISSING: &str = "<Table manquante>";
 pub const TABLE_UNRELATED: &str = "<Table non liée>";

@@ -275,6 +275,16 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// [`crate::call`]: `f` on evaluated arguments at precision `prec`;
+    /// `NPV` takes its payments then the rate.
+    pub(crate) fn call_values(&mut self, f: &str, v: &[Value], prec: Precision) -> R {
+        self.prec = prec;
+        match (f, v.split_last()) {
+            ("NPV", Some((rate, pays))) => self.npv(pays, rate),
+            _ => self.function(f, v.iter().cloned().map(Ok).collect()),
+        }
+    }
+
     fn uuid(&mut self) -> [u8; 16] {
         crate::uuid_bytes(&mut || self.ctx.random())
     }

@@ -100,68 +100,8 @@ pub fn sqrt(ev: &mut Evaluator, a: &[Value]) -> R {
     on_num02(a, |n| n.sqrt(&p))
 }
 
-pub fn exp(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.exp(&p))
-}
-
-pub fn ln(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.ln(&p))
-}
-
-pub fn log(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.log10(&p))
-}
-
-pub fn lg(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.log2(&p))
-}
-
-pub fn sin(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.sin(&p))
-}
-
-pub fn cos(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.cos(&p))
-}
-
-pub fn tan(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.tan(&p))
-}
-
-pub fn asin(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.asin(&p))
-}
-
-pub fn acos(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.acos(&p))
-}
-
-pub fn atan(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.atan(&p))
-}
-
 pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
     Ok(Value::Number(Num::pi(&ev.prec)))
-}
-
-pub fn degrees(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.mul(&num::int(180))?.div(&Num::pi(&p), &p))
-}
-
-pub fn radians(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.mul(&Num::pi(&p))?.div(&num::int(180), &p))
 }
 
 /// A random u64 from std's per-process random hasher keys.
