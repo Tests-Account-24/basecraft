@@ -25,6 +25,7 @@
 //!   (🔸 a default layout); `WindowName` is the front window's name (SCR-16),
 //!   [`ScriptCalc::window_name`] for a window without one;
 //!   `LastMessageChoice` from the last Show Custom Dialog (SCR-21).
+//!   `TriggerKeystroke` from the running keystroke trigger (SCR-04).
 //!   SCR-11: `ActiveFieldName`, `ActiveRepetitionNumber`,
 //!   `ActivePortalRowNumber` and `ActiveLayoutObjectName` from the front
 //!   window's [`fmstore::runtime::Active`]; SCR-12: `ActiveSelectionStart`
@@ -518,6 +519,7 @@ impl Context for Live<'_> {
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(rt.last_message_choice()),
+            "triggerkeystroke" => text(rt.trigger_keystroke()),
             "windowtop" => text(rt.window_geometry().0),
             "windowleft" => text(rt.window_geometry().1),
             "windowwidth" => text(rt.window_geometry().2),

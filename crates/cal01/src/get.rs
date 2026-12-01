@@ -88,6 +88,8 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("MultiUserState", true, "0"),
     ("ApplicationLanguage", false, ""),
     ("TextRulerVisible", true, "0"),
+    // SCR-04 §2.3: the key inside a keystroke trigger, else empty.
+    ("TriggerKeystroke", false, ""),
 ];
 
 /// The `Get` parameters of [`PARAMS`], for the parser.
