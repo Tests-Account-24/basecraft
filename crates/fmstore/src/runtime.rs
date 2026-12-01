@@ -213,7 +213,8 @@
 //! this file » changes nothing (one file); a new window copies its
 //! parent's geometry and has no name of its own; Adjust Window « Resize
 //! to Fit » only moves the window to 0, 0 (the layout's size is not
-//! read); the text ruler, toolbars and menubar are session-wide;
+//! read); the text ruler is session-wide; CAL-32's per-window state
+//! (style, UUID, bars, visibility, pages) is [`crate::windows::Chrome`];
 //! Freeze / Refresh / Arrange / Scroll do nothing (error 0).
 //!
 //! SCR-20: the Open Menu Item steps log their name in
@@ -512,9 +513,8 @@ pub struct Window {
     pub view: u8,
     /// PRN-01: preview mode, `None` otherwise.
     pub preview: Option<Preview>,
-    /// LAY-07 §2.4: the page shown when preview was last left (0 before
-    /// any preview), still `Get ( PageNumber )` after.
-    pub last_page: usize,
+    /// CAL-32: style, UUID, visibility, bars, menu set, pages reached.
+    pub chrome: crate::windows::Chrome,
 }
 
 /// PRN-01 §2.2: a window in preview mode: its current page (from 1) and
@@ -555,7 +555,7 @@ impl Window {
             zoom: 100,
             view: 0,
             preview: None,
-            last_page: 0,
+            chrome: crate::windows::Chrome::default(),
         }
     }
 }
@@ -912,9 +912,6 @@ pub struct Runtime {
     /// SCR-16 Show/Hide Text Ruler, Toolbars, Menubar; SCR-21 Allow
     /// Formatting Bar (🔸 application-wide).
     pub text_ruler: bool,
-    pub toolbars: bool,
-    pub menubar: bool,
-    pub formatting_bar: bool,
     /// SCR-21 Set Session Identifier.
     pub session_id: String,
     /// SCH-05: this file's path (its folder resolves `file:`; its stem is
@@ -1002,9 +999,6 @@ impl Runtime {
             }),
             events: vec![],
             text_ruler: false,
-            toolbars: true,
-            menubar: true,
-            formatting_bar: true,
             session_id: String::new(),
             path: PathBuf::new(),
             fs: Box::new(RealFs),
@@ -1121,13 +1115,13 @@ impl Runtime {
     pub fn page_number(&self) -> Option<usize> {
         self.window().preview.map(|p| p.page)
     }
-    /// `Get ( PageNumber )` (LAY-07 §2.4): the preview page; outside
-    /// preview the page shown when it was last left, 0 before any.
-    /// 🔸 FileMaker showed 5 and 2 after leaving a 4-page preview; the
+    /// `Get ( PageNumber )` (CAL-32 §2.2): the preview page; outside
+    /// preview the highest page reached + 1, 0 before any preview.
     /// last page shown is kept here.
     pub fn get_page_number(&self) -> usize {
         let w = self.window();
-        w.preview.map_or(w.last_page, |p| p.page)
+        w.preview
+            .map_or_else(|| w.chrome.page_after_preview(), |p| p.page)
     }
     /// PRN-01: the front window's found set as pages, on its layout.
     pub fn paginate(&self) -> Result<Vec<crate::paginate::Page>, RecordError> {
@@ -1606,8 +1600,10 @@ impl Runtime {
                     Ok(g) => g,
                     Err(c) => return Ok(Some(c)),
                 };
+                let chrome = self.window().chrome.child(crate::windows::step_style(step));
                 self.new_window();
                 let w = self.front();
+                w.chrome = chrome;
                 if name.is_some() {
                     w.name = name;
                 }
@@ -1674,18 +1670,25 @@ impl Runtime {
                 0
             }
             SHOW_HIDE_TOOLBARS => {
-                self.toolbars = show_hide(self.toolbars, step.param);
+                let c = &mut self.front().chrome;
+                c.toolbar = show_hide(c.toolbar, step.param);
                 0
             }
             SHOW_HIDE_MENUBAR => {
-                self.menubar = show_hide(self.menubar, step.param);
+                let c = &mut self.front().chrome;
+                c.menubar = show_hide(c.menubar, step.param);
                 0
             }
             ADJUST_WINDOW => {
+                let w = self.front();
                 if step.param == scripts::RESIZE_TO_FIT {
-                    let w = self.front();
                     (w.top, w.left) = (0, 0);
                 }
+                w.chrome.adjust(step.param);
+                0
+            }
+            scripts::INSTALL_MENU_SET => {
+                self.front().chrome.menu_set.clear();
                 0
             }
             FREEZE_WINDOW | REFRESH_WINDOW | ARRANGE_ALL_WINDOWS | SCROLL_WINDOW
@@ -1696,7 +1699,7 @@ impl Runtime {
                 0
             }
             ALLOW_FORMATTING_BAR => {
-                self.formatting_bar = step.param2 != 0;
+                self.front().chrome.formatting_bar = step.param2 != 0;
                 0
             }
             REFRESH_OBJECT | REFRESH_PORTAL => match self.text_part(step, 0, calc) {
@@ -2286,6 +2289,8 @@ impl Runtime {
         };
         if let Some(p) = &mut self.front().preview {
             p.page = at + 1;
+            let w = self.front();
+            w.chrome.max_page = w.chrome.max_page.max(at + 1);
             return Ok(0);
         }
         Ok(self.move_to_record(at, calc)?.unwrap_or(0))
@@ -4123,11 +4128,11 @@ impl Runtime {
         }
         let left = find || self.leave_record(calc)? == Some(0);
         if left {
-            // PRN-01: any mode change leaves preview; LAY-07 §2.4: its
-            // page stays `Get ( PageNumber )`.
+            // PRN-01: any mode change leaves preview; CAL-32: the
+            // highest page reached is kept for `Get ( PageNumber )`.
             let w = self.front();
             if let Some(p) = w.preview.take() {
-                w.last_page = p.page;
+                w.chrome.max_page = w.chrome.max_page.max(p.page);
             }
         }
         Ok(left)

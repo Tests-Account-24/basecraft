@@ -225,13 +225,13 @@ fn lay07_vectors() {
     lv.run(S::Table).run(S::Find);
     let l = lv.log();
     t.check("V06", (l.1, l.2, l.5) == (1, 2, 1), || format!("{l:?}"));
-    // §2.4: Browse from Find gives the found set back, view kept; the
-    // page number stays (🔸 the last page shown).
+    // §2.4: Browse from Find gives the found set back, view kept;
+    // CAL-32: the page number is the highest page reached (1) + 1.
     lv.run(S::Browse);
     let l = lv.log();
     t.check(
         "browse after find",
-        (l.1, l.2, l.3, l.5) == (0, 2, 1, 50),
+        (l.1, l.2, l.3, l.5) == (0, 2, 2, 50),
         || format!("{l:?}"),
     );
 
@@ -248,15 +248,15 @@ fn lay07_vectors() {
     t.check("V10", pages == [(0, 2, 1), (0, 4, 1), (0, 1, 1)], || {
         format!("{pages:?}")
     });
-    // §2.4 🔸: after leaving preview on page 4, PageNumber stays 4.
+    // §2.4, CAL-32: after reaching page 4, PageNumber is 5 outside preview.
     lv.run(S::Last).run(S::Browse);
     let l = lv.log();
-    t.check("page kept in browse", (l.1, l.3) == (0, 4), || {
+    t.check("page kept in browse", (l.1, l.3) == (0, 5), || {
         format!("{l:?}")
     });
     lv.run(S::Find);
     let l = lv.log();
-    t.check("page kept in find", (l.1, l.3) == (1, 4), || {
+    t.check("page kept in find", (l.1, l.3) == (1, 5), || {
         format!("{l:?}")
     });
     // View As works in find mode too (§2.2).

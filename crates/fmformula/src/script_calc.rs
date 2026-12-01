@@ -33,7 +33,12 @@
 //!   front window's layout's when it has one.
 //!
 //! - SCR-16, CAL-31, CAL-35, CAL-39: the window's position, size, zoom,
-//!   view and the text ruler from the runtime; `FileName`, `FilePath`
+//!   view and the text ruler from the runtime; CAL-32: the front window's
+//!   style, UUID, visibility, bars, menu set and content area from its
+//!   [`fmstore::windows::Chrome`], `LayoutAccess` 2 (full access, 🔸
+//!   privileges not modelled), `WindowOrientation` (-1) and `PageCount`
+//!   (empty) cal01's defaults, `PrinterName` and `WindowDesktop*` from
+//!   [`ScriptCalc::system`] (else empty); `FileName`, `FilePath`
 //!   (`file:/C:/…`) and `FileSize` from [`Runtime::path`] and the file;
 //!   the clock from [`ScriptCalc::clock`] (read at each call); the
 //!   machine's values (folders, versions, screen, host name …) from
@@ -969,6 +974,16 @@ impl Context for Live<'_> {
             "windowzoomlevel" => text(rt.window_zoom_level()),
             "layoutviewstate" => text(rt.layout_view_state()),
             "textrulervisible" => text(u8::from(rt.text_ruler_visible())),
+            "layoutaccess" => text(2),
+            "statusareastate" => text(rt.window().chrome.status_area_state()),
+            "menubarstate" => text(rt.window().chrome.menubar_state()),
+            "allowformattingbarstate" => text(u8::from(rt.window().chrome.formatting_bar)),
+            "custommenusetname" => text(&rt.window().chrome.menu_set),
+            "windowstyle" => text(rt.window().chrome.style),
+            "windowvisible" => text(u8::from(rt.window().chrome.visible)),
+            "windowuuid" => text(&rt.window().chrome.uuid),
+            "windowcontentheight" => text(rt.window().content_size().0),
+            "windowcontentwidth" => text(rt.window().content_size().1),
             "filename" => text(Design::file_name(self)),
             "filepath" => text(file_url(&rt.path)),
             "filesize" => text(rt.file.len()),

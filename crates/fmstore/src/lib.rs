@@ -46,6 +46,7 @@
 //! - [`runtime`]: SCR-02 / SCR-03 / SCR-05 / SCR-10 / SCR-13 / SCR-14 /
 //!   SCR-15 / SCR-11, a script interpreter, with APP-02's file triggers
 //!   and SCR-04's layout and object triggers.
+//! - [`windows`]: CAL-32, a window's style, UUID, bars and content area.
 
 pub mod containers;
 pub mod customfunctions;
@@ -76,4 +77,5 @@ pub mod tree;
 pub mod triggers;
 pub mod update;
 pub mod valuelists;
+pub mod windows;
 pub mod xlsx;

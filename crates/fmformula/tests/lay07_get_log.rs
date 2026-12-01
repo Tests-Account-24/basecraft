@@ -118,7 +118,7 @@ fn lay07_get_log() {
         window_option(VIEW_AS, VIEW_TABLE),
         go_to_record(GoTo::Last),
         enter_find_mode(),
-        log(), // V06, page kept 🔸
+        log(), // V06, highest page reached + 1 (CAL-32)
         enter_browse_mode(false),
         log(), // back to 50
     ];
@@ -140,8 +140,8 @@ fn lay07_get_log() {
         ("V10 Next", "2|0|2|1|50|0"),
         ("V10 Last", "2|0|4|1|50|0"),
         ("V10 First", "2|0|1|1|50|0"),
-        ("V06", "1|2|4|1|1|0"),
-        ("browse", "0|2|4|1|50|0"),
+        ("V06", "1|2|5|1|1|0"),
+        ("browse", "0|2|5|1|50|0"),
     ];
     let lines: Vec<&str> = got.split(';').filter(|s| !s.is_empty()).collect();
     let mut fail = vec![];
