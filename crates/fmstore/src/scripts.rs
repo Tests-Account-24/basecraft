@@ -12,6 +12,11 @@
 //!   jump targets.
 //! - [`create_script`], [`create_folder`], [`create_separator`],
 //!   [`add_steps`], [`replace_steps`].
+//! - SCR-16 (window steps: [`new_window_with`], [`move_resize_window`],
+//!   [`window_option`], …), SCR-20 ([`OPEN_MENU_ITEMS`], [`empty_step`]),
+//!   SCR-21 ([`comment`], [`show_custom_dialog`], …; [`options_missing`])
+//!   and SCH-05 v1.1 ([`open_file`], [`close_file`]: the source in
+//!   [`Step::source`], `05/<step>` key `20`).
 //! - SCR-15: the found-set steps; a stored sort order is [`Step::sort`]
 //!   (`05/<step>/0A`) and stored find requests [`Step::requests`]
 //!   (`05/<step>/06`). SCR-13: the field steps (insert, replace, relookup).
@@ -85,6 +90,8 @@ const UID: u8 = 0xD8;
 const SORT: u8 = 0x0A;
 /// SCR-15: the stored requests' node, and its `05` / `06` children.
 const REQUESTS: u8 = 0x06;
+/// SCH-05 v1.1: the data source of Open File / Close File in the step node.
+const SOURCE_REF: u8 = 0x20;
 
 /// `F0` bit: not shown in the Scripts menu.
 pub const F0_HIDDEN: u64 = 0x08;
@@ -157,6 +164,108 @@ pub const GO_TO_FIELD: u16 = 17;
 pub const GO_TO_PORTAL_ROW: u16 = 99;
 pub const GO_TO_RELATED_RECORD: u16 = 74;
 pub const GO_TO_OBJECT: u16 = 145;
+/// Window steps (SCR-16 §2.1); [`NEW_WINDOW`] and [`CLOSE_WINDOW`] above.
+pub const ADJUST_WINDOW: u16 = 31;
+pub const ARRANGE_ALL_WINDOWS: u16 = 120;
+pub const FREEZE_WINDOW: u16 = 79;
+pub const MOVE_RESIZE_WINDOW: u16 = 119;
+pub const REFRESH_WINDOW: u16 = 80;
+pub const SCROLL_WINDOW: u16 = 81;
+pub const SELECT_WINDOW: u16 = 123;
+pub const SET_WINDOW_TITLE: u16 = 124;
+pub const SET_ZOOM_LEVEL: u16 = 97;
+pub const SHOW_HIDE_MENUBAR: u16 = 166;
+pub const SHOW_HIDE_TEXT_RULER: u16 = 92;
+pub const SHOW_HIDE_TOOLBARS: u16 = 29;
+pub const VIEW_AS: u16 = 30;
+/// Open Menu Item steps (SCR-20 §2.1): code and English name, the
+/// 16 of the category, then Open Starter Solution.
+pub const OPEN_MENU_ITEMS: [(u16, &str); 17] = [
+    (149, "Open Edit Saved Finds"),
+    (183, "Open Favorites"),
+    (114, "Open File Options"),
+    (129, "Open Find/Replace"),
+    (32, "Open Help"),
+    (118, "Open Hosts"),
+    (156, "Open Manage Containers"),
+    (140, "Open Manage Data Sources"),
+    (38, "Open Manage Database"),
+    (151, "Open Manage Layouts"),
+    (165, "Open Manage Themes"),
+    (112, "Open Manage Value Lists"),
+    (88, "Open Script Workspace"),
+    (105, "Open Settings"),
+    (113, "Open Sharing"),
+    (172, "Open Upload To Host"),
+    (184, "Open Starter Solution"),
+];
+pub const OPEN_MANAGE_DATABASE: u16 = 38;
+pub const OPEN_SCRIPT_WORKSPACE: u16 = 88;
+pub const OPEN_STARTER_SOLUTION: u16 = 184;
+/// Miscellaneous steps (SCR-21 §2.1).
+pub const COMMENT: u16 = 89;
+pub const ALLOW_FORMATTING_BAR: u16 = 115;
+pub const AVPLAYER_PLAY: u16 = 177;
+pub const AVPLAYER_SET_PLAYBACK_STATE: u16 = 178;
+pub const AVPLAYER_SET_OPTIONS: u16 = 179;
+pub const BEEP: u16 = 93;
+pub const DIAL_PHONE: u16 = 65;
+pub const ENABLE_TOUCH_KEYBOARD: u16 = 174;
+pub const EXECUTE_DATA_API: u16 = 203;
+pub const EXECUTE_SQL: u16 = 117;
+pub const EXIT_APPLICATION: u16 = 44;
+pub const FLUSH_CACHE_TO_DISK: u16 = 102;
+pub const GET_FOLDER_PATH: u16 = 181;
+pub const INSTALL_MENU_SET: u16 = 142;
+pub const INSTALL_PLUGIN_FILE: u16 = 157;
+pub const OPEN_URL: u16 = 111;
+pub const PERFORM_APPLESCRIPT: u16 = 67;
+pub const PERFORM_JAVASCRIPT: u16 = 175;
+pub const REFRESH_OBJECT: u16 = 167;
+pub const REFRESH_PORTAL: u16 = 180;
+pub const SAVE_AS_ADDON: u16 = 96;
+pub const SEND_DDE_EXECUTE: u16 = 64;
+pub const SEND_EVENT: u16 = 57;
+pub const SEND_MAIL: u16 = 63;
+pub const SET_SESSION_IDENTIFIER: u16 = 208;
+pub const SET_WEB_VIEWER: u16 = 146;
+pub const SHOW_CUSTOM_DIALOG: u16 = 87;
+pub const SPEAK: u16 = 66;
+/// The 28 codes found of SCR-21's 29 steps (Flush Web Viewer Cookies was
+/// not found among codes 1–230).
+pub const MISC_CODES: [u16; 28] = [
+    COMMENT,
+    ALLOW_FORMATTING_BAR,
+    AVPLAYER_PLAY,
+    AVPLAYER_SET_PLAYBACK_STATE,
+    AVPLAYER_SET_OPTIONS,
+    BEEP,
+    DIAL_PHONE,
+    ENABLE_TOUCH_KEYBOARD,
+    EXECUTE_DATA_API,
+    EXECUTE_SQL,
+    EXIT_APPLICATION,
+    FLUSH_CACHE_TO_DISK,
+    GET_FOLDER_PATH,
+    INSTALL_MENU_SET,
+    INSTALL_PLUGIN_FILE,
+    OPEN_URL,
+    PERFORM_APPLESCRIPT,
+    PERFORM_JAVASCRIPT,
+    REFRESH_OBJECT,
+    REFRESH_PORTAL,
+    SAVE_AS_ADDON,
+    SEND_DDE_EXECUTE,
+    SEND_EVENT,
+    SEND_MAIL,
+    SET_SESSION_IDENTIFIER,
+    SET_WEB_VIEWER,
+    SHOW_CUSTOM_DIALOG,
+    SPEAK,
+];
+/// File steps naming a data source (SCH-05 §2.3).
+pub const OPEN_FILE: u16 = 33;
+pub const CLOSE_FILE: u16 = 34;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
@@ -338,6 +447,9 @@ pub struct Step {
     pub sort: Option<Vec<SortEntry>>,
     /// `05/<number>/06` (SCR-15 §2.3): stored find requests, in order.
     pub requests: Option<Vec<StoredRequest>>,
+    /// `05/<number>/20` (SCH-05 v1.1 §2.3): Open File / Close File's data
+    /// source, stored `01` + the source id.
+    pub source: Option<u32>,
 }
 
 /// One stored find request (SCR-15 §2.3): criteria combined with AND.
@@ -413,6 +525,7 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
                 parts: BTreeMap::new(),
                 sort: None,
                 requests: None,
+                source: None,
             })
         })
         .collect()
@@ -861,6 +974,325 @@ pub fn close_window() -> Step {
     Step {
         param2: 0x8000,
         ..step(CLOSE_WINDOW, 0, 2)
+    }
+}
+
+// ---- SCR-16: window steps ----
+
+/// The flag every window step had (SCR-16 §2.2, 🔸).
+pub const WINDOW_FLAG: u16 = 0x0002;
+/// Param byte 24 (bytes 24–25 = `8000`): « Limiter aux fenêtres du
+/// fichier actif ».
+pub const THIS_FILE: u16 = 0x8000;
+/// New Window's style, part `0000` key `03`: Document with all controls.
+pub const DOCUMENT_STYLE: [u8; 4] = [0x00, 0x37, 0x06, 0x02];
+/// Set Zoom Level's index (param) → percent (🔸 all but 150 = 5 by the
+/// menu order).
+pub const ZOOM_LEVELS: [u16; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
+/// View As (🔸 Form and Table by the dialog order).
+pub const VIEW_FORM: u16 = 1;
+pub const VIEW_LIST: u16 = 2;
+pub const VIEW_TABLE: u16 = 3;
+/// Show/Hide Toolbars, Text Ruler, Menubar (🔸 Toggle by order).
+pub const SHOW: u16 = 1;
+pub const HIDE: u16 = 2;
+pub const TOGGLE: u16 = 3;
+/// Adjust Window « Resize to Fit », Scroll Window « Home ».
+pub const RESIZE_TO_FIT: u16 = 1;
+pub const SCROLL_HOME: u16 = 1;
+
+/// Set Zoom Level's param for `percent`.
+pub fn zoom_index(percent: u16) -> Option<u16> {
+    let i = ZOOM_LEVELS.iter().position(|&z| z == percent)?;
+    Some(i as u16 + 1)
+}
+
+/// The window a step acts on (SCR-16 §2.2): the current one (`name`
+/// `None`, param byte 23 = `00`) or one by name (`01`, the name in part
+/// `0000`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Target {
+    pub name: Option<Calc>,
+    /// « Limiter aux fenêtres du fichier actif ».
+    pub this_file: bool,
+}
+
+impl Target {
+    /// The current window, limited to this file (as the dialog makes it).
+    pub fn current() -> Self {
+        Self {
+            name: None,
+            this_file: true,
+        }
+    }
+    /// The window `name`, limited to this file.
+    pub fn named(name: Calc) -> Self {
+        Self {
+            name: Some(name),
+            this_file: true,
+        }
+    }
+}
+
+/// A step's [`Target`].
+pub fn target_of(s: &Step) -> Target {
+    Target {
+        name: (s.param == 1)
+            .then(|| s.parts.get(&0).and_then(|p| p.calc.clone()))
+            .flatten(),
+        this_file: s.param2 & THIS_FILE != 0,
+    }
+}
+
+/// A window step on `t` with calculation parts `calcs` (part → calc);
+/// flags `4002` with calculations, else `0002`.
+fn window_step(code: u16, t: Target, calcs: Vec<(u16, Option<Calc>)>) -> Step {
+    let by_name = t.name.is_some();
+    let parts: BTreeMap<u16, Part> = std::iter::once((0, t.name))
+        .chain(calcs)
+        .filter_map(|(n, c)| Some((n, calc_part(c?))))
+        .collect();
+    let flags = if parts.is_empty() {
+        WINDOW_FLAG
+    } else {
+        HAS_CALC | WINDOW_FLAG
+    };
+    Step {
+        param2: if t.this_file { THIS_FILE } else { 0 },
+        parts,
+        ..step(code, u16::from(by_name), flags)
+    }
+}
+
+/// The geometry of New Window and Move/Resize Window, parts `0001`–`0004`.
+/// `None` = not set (the value is kept).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Geometry {
+    pub height: Option<Calc>,
+    pub width: Option<Calc>,
+    pub top: Option<Calc>,
+    pub left: Option<Calc>,
+}
+
+impl Geometry {
+    fn parts(self) -> Vec<(u16, Option<Calc>)> {
+        vec![
+            (1, self.height),
+            (2, self.width),
+            (3, self.top),
+            (4, self.left),
+        ]
+    }
+}
+
+/// New Window [`name`; `g`; Document style]: `0001 0000`, `4002`, the
+/// style [`DOCUMENT_STYLE`] in part `0000` key `03`.
+pub fn new_window_with(name: Option<Calc>, g: Geometry) -> Step {
+    let mut s = window_step(NEW_WINDOW, Target::default(), g.parts());
+    let p = s.parts.entry(0).or_default();
+    p.calc = name;
+    p.k03 = Some(DOCUMENT_STYLE.to_vec());
+    s.param = 1;
+    s.flags = HAS_CALC | WINDOW_FLAG;
+    s
+}
+
+/// Move/Resize Window [`t`; `g`].
+pub fn move_resize_window(t: Target, g: Geometry) -> Step {
+    window_step(MOVE_RESIZE_WINDOW, t, g.parts())
+}
+
+/// Set Window Title [`t`; `title`]: the title in part `0001`.
+pub fn set_window_title(t: Target, title: Calc) -> Step {
+    window_step(SET_WINDOW_TITLE, t, vec![(1, Some(title))])
+}
+
+/// Select Window [`t`].
+pub fn select_window(t: Target) -> Step {
+    window_step(SELECT_WINDOW, t, vec![])
+}
+
+/// Close Window [`t`].
+pub fn close_window_target(t: Target) -> Step {
+    window_step(CLOSE_WINDOW, t, vec![])
+}
+
+/// A window step with one option in the param (`000p 0000`, `0002`):
+/// Set Zoom Level ([`zoom_index`]), View As, the Show/Hide steps, Adjust
+/// Window, Scroll Window; param 0 for Freeze, Refresh and Arrange All
+/// Windows (🔸 not read).
+pub fn window_option(code: u16, param: u16) -> Step {
+    step(code, param, WINDOW_FLAG)
+}
+
+// ---- SCR-20, SCR-21: menu items and miscellaneous steps ----
+
+/// A step with no options: param, reference and flags zero (SCR-20's
+/// Open Menu Item steps, Beep, Flush Cache to Disk, and the steps whose
+/// options are not specified).
+pub fn empty_step(code: u16) -> Step {
+    step(code, 0, 0)
+}
+
+/// Codes 191–195: FileMaker Pro quit when given them with empty options
+/// (SCR-21 annex A).
+pub const NEEDS_OPTIONS: std::ops::RangeInclusive<u16> = 191..=195;
+
+/// A step whose required options are missing: a code of
+/// [`NEEDS_OPTIONS`] with an all-zero record and no parts. Such a step is
+/// not valid; the runtime refuses it.
+pub fn options_missing(s: &Step) -> bool {
+    NEEDS_OPTIONS.contains(&s.code)
+        && s.param == 0
+        && s.param2 == 0
+        && s.flags == 0
+        && s.reference.is_none()
+        && s.parts.is_empty()
+}
+
+/// # (Comment) [`text`]: flags `0004`, the text in part `0000` key `01`.
+pub fn comment(text: &str) -> Step {
+    Step {
+        parts: BTreeMap::from([(
+            0,
+            Part {
+                name: Some(text.into()),
+                ..Part::default()
+            },
+        )]),
+        ..step(COMMENT, 0, 0x0004)
+    }
+}
+
+/// A comment's text.
+pub fn comment_text(s: &Step) -> Option<&str> {
+    s.parts.get(&0)?.name.as_deref()
+}
+
+/// One button of Show Custom Dialog.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DialogButton {
+    /// The label as plain text (part key `01`).
+    pub text: String,
+    /// The label's calculation (parts `0005`–`0007`).
+    pub label: Option<Calc>,
+    /// « Valider »: the input fields are written back.
+    pub commit: bool,
+}
+
+/// Show Custom Dialog's options (SCR-21 §2.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CustomDialog {
+    pub title: Option<Calc>,
+    pub message: Option<Calc>,
+    /// Buttons 1–3; button 1 is the default, at the right.
+    pub buttons: [Option<DialogButton>; 3],
+    /// Input field 1 and its label.
+    pub input: Option<(FieldRef, Option<Calc>)>,
+}
+
+/// Show Custom Dialog: flags `4005`, the input field as the reference
+/// (repetition 1), title / message / input label in parts `0000`–`0002`,
+/// button texts in their key `01`, « valider » in key `03` of parts
+/// `0003`–`0005`, button label calculations in parts `0005`–`0007`.
+pub fn show_custom_dialog(d: CustomDialog) -> Step {
+    let mut parts: BTreeMap<u16, Part> = BTreeMap::new();
+    let label = d.input.as_ref().and_then(|i| i.1.clone());
+    for (n, c) in [(0, d.title), (1, d.message), (2, label)] {
+        if let Some(c) = c {
+            parts.entry(n).or_default().calc = Some(c);
+        }
+    }
+    for (i, b) in (0u16..).zip(&d.buttons) {
+        let Some(b) = b else { continue };
+        parts.entry(i).or_default().name = Some(b.text.clone());
+        parts.entry(i + 3).or_default().k03 = Some(vec![u8::from(b.commit)]);
+        if let Some(c) = &b.label {
+            parts.entry(i + 5).or_default().calc = Some(c.clone());
+        }
+    }
+    Step {
+        reference: d.input.as_ref().map(|i| ObjRef::Field(i.0)),
+        repetition: u16::from(d.input.is_some()),
+        parts,
+        ..step(SHOW_CUSTOM_DIALOG, 0, 0x4005)
+    }
+}
+
+/// The [`CustomDialog`] of a stored step (button `n` present when its
+/// text, label or « valider » is stored).
+pub fn custom_dialog_of(s: &Step) -> CustomDialog {
+    let calc = |n: u16| s.parts.get(&n).and_then(|p| p.calc.clone());
+    let buttons = [0u16, 1, 2].map(|i| {
+        let text = s.parts.get(&i).and_then(|p| p.name.clone());
+        let commit = s.parts.get(&(i + 3)).and_then(|p| p.k03.clone());
+        let label = calc(i + 5);
+        (text.is_some() || commit.is_some() || label.is_some()).then(|| DialogButton {
+            text: text.unwrap_or_default(),
+            label,
+            commit: commit.is_some_and(|v| v.iter().any(|&b| b != 0)),
+        })
+    });
+    let input = match s.reference {
+        Some(ObjRef::Field(f)) => Some((f, calc(2))),
+        _ => None,
+    };
+    CustomDialog {
+        title: calc(0),
+        message: calc(1),
+        buttons,
+        input,
+    }
+}
+
+/// Allow Formatting Bar: on is `0000 0003` (observed, 🔸 why 3), off
+/// `0000 0000` (🔸).
+pub fn allow_formatting_bar(on: bool) -> Step {
+    Step {
+        param2: if on { 3 } else { 0 },
+        ..step(ALLOW_FORMATTING_BAR, 0, 0)
+    }
+}
+
+/// Refresh Object / Refresh Portal / Set Session Identifier: flags `4000`,
+/// the calculation (object name, identifier) in part `0000`.
+pub fn named_step(code: u16, name: Calc) -> Step {
+    Step {
+        parts: BTreeMap::from([(0, calc_part(name))]),
+        ..step(code, 0, HAS_CALC)
+    }
+}
+
+/// Install Menu Set: flags `0008` (its menu set reference was not read).
+pub fn install_menu_set() -> Step {
+    step(INSTALL_MENU_SET, 0, 0x0008)
+}
+
+/// Open File / Close File's flag (SCH-05 v1.1 §2.3).
+pub const FILE_FLAG: u16 = 0x0010;
+/// Open File « ouvrir masqué ».
+pub const OPEN_HIDDEN: u16 = 0x0100;
+
+/// Open File [`source`] (SCH-05 v1.1 §2.3): an empty reference, flags
+/// `0010` (`0110` hidden), the source in [`Step::source`] (`05/<step>`
+/// key `20`).
+pub fn open_file(source: u32, hidden: bool) -> Step {
+    let flags = if hidden {
+        FILE_FLAG | OPEN_HIDDEN
+    } else {
+        FILE_FLAG
+    };
+    Step {
+        source: Some(source),
+        ..step(OPEN_FILE, 0, flags)
+    }
+}
+
+/// Close File [`source`]: flags `0010`, the source as [`open_file`].
+pub fn close_file(source: u32) -> Step {
+    Step {
+        source: Some(source),
+        ..step(CLOSE_FILE, 0, FILE_FLAG)
     }
 }
 
@@ -1446,6 +1878,7 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
             s.uid = get(m, join(&sp, &[&[UID]])).cloned();
             s.sort = get(m, join(&sp, &[&[SORT]])).and_then(|v| sort_of(v));
             s.requests = requests_of(m, &sp);
+            s.source = get(m, join(&sp, &[&[SOURCE_REF]])).and_then(|v| parse_id_value(v));
         }
         let s = ScriptEntry {
             id: e.id,
@@ -1607,16 +2040,19 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
         ItemKey::value(join(&c, &[&[0]])),
         id_value(last).ok_or(TableError::NoId)?,
     );
-    for s in steps
-        .iter()
-        .filter(|s| !s.parts.is_empty() || s.sort.is_some() || s.requests.is_some())
-    {
+    for s in steps.iter().filter(|s| {
+        !s.parts.is_empty() || s.sort.is_some() || s.requests.is_some() || s.source.is_some()
+    }) {
         let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
         let sp = join(&c, &[&sk]);
         marker(m, &sp);
         let uid = s.uid.clone().unwrap_or_else(new_uid);
         m.insert(ItemKey::value(join(&sp, &[&[UID]])), uid);
         write_stored(m, &sp, s)?;
+        if let Some(src) = s.source {
+            let v = id_value(src).ok_or(TableError::NoId)?;
+            m.insert(ItemKey::value(join(&sp, &[&[SOURCE_REF]])), v);
+        }
         for (n, p) in &s.parts {
             let pp = join(&sp, &[&n.to_be_bytes()]);
             marker(m, &pp);

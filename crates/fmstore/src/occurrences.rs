@@ -1,4 +1,6 @@
-//! SCH-04 v1.0 §2.2, §2.5: table occurrences and external data sources.
+//! SCH-04 v1.0 §2.2, §2.5: table occurrences and external data sources;
+//! SCH-05 v1.0 §2.2: the path list `82` ([`SourcePath`], [`encode_paths`],
+//! [`parse_paths`]). Keys `72`, `73`, `74` are not read (opaque).
 //!
 //! - [`OccDef`]: the 35-byte definition `02` of `03/11/05/<occ>`: data
 //!   source, base table, graph box, the 8 unidentified bytes (opaque, kept)
@@ -39,7 +41,7 @@ use crate::tables::{
     get_text, id_value, items, join, key_number, marker, parse_id_value, parse_key_number,
     read_cat, read_meta, remove_under, rename_entry, touch,
 };
-use crate::text::{decode_text, encode_text};
+use crate::text::{char_count, decode_text, encode_text};
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
 
@@ -413,28 +415,76 @@ pub fn delete_occurrence(
     Ok(())
 }
 
-/// One path of a source's list (§2.5): scheme, the byte after it (🔸
-/// `00` observed) and the path text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One line of a source's path list (SCH-05 §2.2): the scheme (`file`,
+/// `filewin`, `filemac`; empty for a variable), the folder in its stored
+/// form ([`SLASH`] for `/`, [`UP`] for `..`; empty for a bare name) and
+/// the file name (or the variable's name).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourcePath {
     pub scheme: String,
-    pub flag: u8,
-    pub path: String,
+    pub dir: String,
+    pub name: String,
 }
+
+/// `/` and `..` in a stored folder (SCH-05 §2.2).
+pub const SLASH: char = '\u{E000}';
+pub const UP: char = '\u{E001}';
 
 impl SourcePath {
     /// A `file:` path, as the dialog writes a relative file name.
-    pub fn file(path: &str) -> Self {
+    pub fn file(name: &str) -> Self {
         Self {
             scheme: "file".into(),
-            flag: 0,
-            path: path.into(),
+            dir: String::new(),
+            name: name.into(),
         }
     }
 
-    /// `file:path` as FileMaker shows it.
+    /// A line as typed: `file:../ds/dsx.fmp12`, `$$chemin`. A line with
+    /// no scheme is a variable when it starts with `$`, else a `file:`
+    /// name (🔸).
+    pub fn parse(line: &str) -> Self {
+        let line = line.trim();
+        if line.starts_with('$') {
+            return Self {
+                name: line.into(),
+                ..Self::default()
+            };
+        }
+        let (scheme, rest) = line.split_once(':').unwrap_or(("file", line));
+        let (dir, name) = match rest.rsplit_once('/') {
+            Some((d, n)) => {
+                let segs: Vec<String> = d
+                    .split('/')
+                    .map(|s| if s == ".." { UP.into() } else { s.into() })
+                    .collect();
+                (segs.join(&SLASH.to_string()) + &SLASH.to_string(), n)
+            }
+            None => (String::new(), rest),
+        };
+        Self {
+            scheme: scheme.into(),
+            dir,
+            name: name.into(),
+        }
+    }
+
+    /// A variable line (`$$chemin`).
+    pub fn is_variable(&self) -> bool {
+        self.scheme.is_empty()
+    }
+
+    /// The folder with `/` and `..`.
+    pub fn folder(&self) -> String {
+        self.dir.replace(SLASH, "/").replace(UP, "..")
+    }
+
+    /// The line as FileMaker shows it: `file:../ds/dsx.fmp12`, `$$chemin`.
     pub fn display(&self) -> String {
-        format!("{}:{}", self.scheme, self.path)
+        if self.is_variable() {
+            return self.name.clone();
+        }
+        format!("{}:{}{}", self.scheme, self.folder(), self.name)
     }
 }
 
@@ -442,25 +492,48 @@ impl SourcePath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataSource {
     pub id: u32,
-    /// `10`: the file name without extension.
+    /// `10`: the source's name.
     pub name: String,
-    /// `82`; empty when absent or not in the §2.5 form.
+    /// `82`; empty when absent or not in the §2.2 form.
     pub paths: Vec<SourcePath>,
     pub meta: Meta,
 }
 
-/// The path list `82`: a 4-byte count, then per path a length byte and
-/// the masked scheme, the flag byte, a length byte and the masked path.
-/// `None` for a text over 255 stored bytes (🔸 never observed).
+/// A 1-byte character count (UTF-16 units), then the text in SCSU
+/// XOR-5A; an empty text is the count `00` alone.
+fn push_counted(out: &mut Vec<u8>, text: &str) -> Option<()> {
+    out.push(u8::try_from(char_count(text)).ok()?);
+    out.extend(encode_text(text));
+    Some(())
+}
+
+/// Reads a [`push_counted`] text: the shortest SCSU prefix that holds the
+/// counted characters (the byte length is not stored).
+fn take_counted(r: &mut &[u8]) -> Option<String> {
+    let (&n, rest) = r.split_first()?;
+    let n = usize::from(n);
+    let end = if n == 0 {
+        0
+    } else {
+        (1..=rest.len()).find(|&e| decode_text(&rest[..e]).is_ok_and(|t| char_count(&t) == n))?
+    };
+    let t = decode_text(&rest[..end]).ok()?;
+    *r = &rest[end..];
+    Some(t)
+}
+
+/// The path list `82` (SCH-05 §2.2): a 4-byte count, then per line the
+/// scheme (a length byte, XOR-5A; `00` for a variable), the folder and
+/// the file name (each a character count, then SCSU XOR-5A). The colon is
+/// not stored. `None` for a part over 255 (🔸 never observed).
 pub fn encode_paths(paths: &[SourcePath]) -> Option<Vec<u8>> {
-    let mut out = (paths.len() as u32).to_be_bytes().to_vec();
+    let mut out = u32::try_from(paths.len()).ok()?.to_be_bytes().to_vec();
     for p in paths {
-        let (s, t) = (encode_text(&p.scheme), encode_text(&p.path));
+        let s = encode_text(&p.scheme);
         out.push(u8::try_from(s.len()).ok()?);
         out.extend(s);
-        out.push(p.flag);
-        out.push(u8::try_from(t.len()).ok()?);
-        out.extend(t);
+        push_counted(&mut out, &p.dir)?;
+        push_counted(&mut out, &p.name)?;
     }
     Some(out)
 }
@@ -469,19 +542,15 @@ pub fn encode_paths(paths: &[SourcePath]) -> Option<Vec<u8>> {
 pub fn parse_paths(v: &[u8]) -> Option<Vec<SourcePath>> {
     let (n, mut r) = v.split_at_checked(4)?;
     let n = u32::from_be_bytes(n.try_into().ok()?);
-    let text = |r: &mut &[u8]| -> Option<String> {
-        let (&l, rest) = r.split_first()?;
-        let (t, rest) = rest.split_at_checked(usize::from(l))?;
-        *r = rest;
-        decode_text(t).ok()
-    };
     let mut out = Vec::new();
     for _ in 0..n {
-        let scheme = text(&mut r)?;
-        let (&flag, rest) = r.split_first()?;
+        let (&l, rest) = r.split_first()?;
+        let (s, rest) = rest.split_at_checked(usize::from(l))?;
         r = rest;
-        let path = text(&mut r)?;
-        out.push(SourcePath { scheme, flag, path });
+        let scheme = decode_text(s).ok()?;
+        let dir = take_counted(&mut r)?;
+        let name = take_counted(&mut r)?;
+        out.push(SourcePath { scheme, dir, name });
     }
     r.is_empty().then_some(out)
 }

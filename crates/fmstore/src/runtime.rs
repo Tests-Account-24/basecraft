@@ -165,8 +165,35 @@
 //!   chosen record outside the target's found set makes the related set
 //!   its found set; window names and styles are not modelled; a missing
 //!   relationship path is 101.
+//!
+//! Windows (SCR-16): each [`Window`] has a name (`None` = the file's),
+//! a position and size, a zoom and a view. New Window comes in front;
+//! `WindowNames` ([`Runtime::window_names`]) lists front first and leaves
+//! out empty names. Sizes are raised to 136 × 144, positions may be
+//! negative, an empty value leaves its value. A missing window by name is
+//! 112. Choices (🔸): a name matches exactly, front-most first; « limit to
+//! this file » changes nothing (one file); a new window copies its
+//! parent's geometry and has no name of its own; Adjust Window « Resize
+//! to Fit » only moves the window to 0, 0 (the layout's size is not
+//! read); the text ruler, toolbars and menubar are session-wide;
+//! Freeze / Refresh / Arrange / Scroll do nothing (error 0).
+//!
+//! SCR-20: the Open Menu Item steps log their name in
+//! [`Runtime::dialogs`] (error 0, 🔸 not run in FileMaker). SCR-21:
+//! Comment does nothing and leaves `Get ( LastError )`; Beep is logged in
+//! [`Runtime::events`]; Show Custom Dialog asks [`Runtime::respond`] and
+//! sets `Get ( LastMessageChoice )`, writing input 1 back only for a
+//! button with « valider » (an answer without input text writes nothing);
+//! codes 191–195 with empty options are refused with error 5.
+//!
+//! Data sources (SCH-05): Open File / Close File resolve the step's
+//! source through [`Runtime::fs`] from [`Runtime::path`]'s folder
+//! ([`Runtime::resolve_source`]). Choices (🔸): every open is hidden (no
+//! window of another file is modelled); an empty variable gives 802 only
+//! when no other line finds a file; Close File of a file not open is 0.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use cal01::Value;
@@ -179,24 +206,29 @@ use crate::fields::{Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
 use crate::layouts::{LayoutObjects, Object, read_objects};
-use crate::occurrences::read_occurrences;
+use crate::occurrences::{SourcePath, read_occurrences, read_sources};
 use crate::record::{Record, read_record};
 use crate::records::{
-    AutoContext, Browse, FieldInfo, RecordError, WriteWith, record_ids, record_path,
-    set_next_serial_value,
+    AutoContext, Browse, FieldInfo, RecordError, WriteWith, read_global_rep, record_ids,
+    record_path, set_next_serial_value,
 };
 use crate::relations::{TableData, read_relationships, related_to_any, routes, table_data};
 use crate::scripts::{
-    self, ALLOW_USER_ABORT, CLOSE_WINDOW, COMMIT_RECORDS, COMMIT_TRANSACTION, CONSTRAIN_FOUND_SET,
+    self, ADJUST_WINDOW, ALLOW_FORMATTING_BAR, ALLOW_USER_ABORT, ARRANGE_ALL_WINDOWS, BEEP,
+    CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION, CONSTRAIN_FOUND_SET,
     DELETE_RECORD, DUPLICATE_RECORD, ELSE, ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE,
-    EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, GO_TO_FIELD, GO_TO_LAYOUT,
-    GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_CALC, IF,
-    INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
-    INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, NEW_RECORD, NEW_WINDOW, NO_DIALOG, OMIT_MULTIPLE,
-    OMIT_RECORD, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
-    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SET_ERROR_CAPTURE,
-    SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_VARIABLE, SHOW_ALL,
-    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, is_on, related_of, replace_mode,
+    EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK,
+    FREEZE_WINDOW, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD,
+    GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_CALC, IF, INSERT_CALC_RESULT, INSERT_CURRENT_DATE,
+    INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND,
+    MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_FILE,
+    OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT, REFRESH_OBJECT,
+    REFRESH_PORTAL, REFRESH_WINDOW, REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION,
+    Replace, SCROLL_WINDOW, SELECT_WINDOW, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
+    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE,
+    SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER,
+    SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, UNSORT, VIEW_AS, is_on,
+    related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -305,6 +337,160 @@ pub struct Window {
     pub active: Active,
     /// SCR-11 §2.1: layouts left → their table and found set.
     pub saved: BTreeMap<u32, (u32, FoundSet)>,
+    /// SCR-16: the window's name; `None` = the file's name (the caller's
+    /// default). `Some("")` after an empty Set Window Title.
+    pub name: Option<String>,
+    /// SCR-16: position and size, in points.
+    pub top: i32,
+    pub left: i32,
+    pub width: i32,
+    pub height: i32,
+    /// SCR-16: `Get ( WindowZoomLevel )`, in percent.
+    pub zoom: u16,
+    /// SCR-16: `Get ( LayoutViewState )`: 0 form, 1 list, 2 table.
+    pub view: u8,
+}
+
+/// SCR-16: the smallest window, width × height.
+pub const MIN_WIDTH: i32 = 136;
+pub const MIN_HEIGHT: i32 = 144;
+/// SCR-16: no window of that name.
+pub const WINDOW_MISSING: u16 = 112;
+/// SCH-05: no file found for a data source.
+pub const FILE_MISSING: u16 = 100;
+/// SCH-05: a variable path that is empty.
+pub const PATH_EMPTY: u16 = 802;
+
+impl Window {
+    /// A window on `record` with `found`, in browse mode, at SCR-16's
+    /// measured window (🔸 1400 × 984 at 0, 0), 100 %, form view.
+    fn new(id: u32, record: Browse, found: FoundSet) -> Self {
+        Self {
+            id,
+            record,
+            layout: None,
+            found,
+            find: None,
+            active: Active::default(),
+            saved: BTreeMap::new(),
+            name: None,
+            top: 0,
+            left: 0,
+            width: 1400,
+            height: 984,
+            zoom: 100,
+            view: 0,
+        }
+    }
+}
+
+/// What Show Custom Dialog shows (SCR-21 §2.3), evaluated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShownDialog {
+    pub title: String,
+    pub message: String,
+    /// Buttons 1–3 by number (button 1 is the default, at the right).
+    pub buttons: [Option<String>; 3],
+    /// Input field 1: its label and the field's current value.
+    pub input: Option<(String, String)>,
+}
+
+impl ShownDialog {
+    /// The buttons as laid out, left to right: 3, 2, 1.
+    pub fn left_to_right(&self) -> Vec<&str> {
+        self.buttons
+            .iter()
+            .rev()
+            .flatten()
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// The user's answer to a [`ShownDialog`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DialogAnswer {
+    /// The button clicked, 1–3.
+    pub button: u8,
+    /// The text in input field 1; `None` = left as shown.
+    pub input: Option<String>,
+}
+
+/// SCH-05: the file system the data sources are resolved in.
+pub trait FileSystem {
+    fn is_file(&self, path: &std::path::Path) -> bool;
+}
+
+/// The real file system.
+pub struct RealFs;
+
+impl FileSystem for RealFs {
+    fn is_file(&self, path: &std::path::Path) -> bool {
+        path.is_file()
+    }
+}
+
+/// A file opened through a data source (SCH-05 §2.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenFile {
+    pub source: u32,
+    pub path: PathBuf,
+    /// Opened hidden: no window (🔸 every open is, no window of another
+    /// file is modelled).
+    pub hidden: bool,
+}
+
+/// `p` with `.` and `..` resolved lexically.
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Sets the given values of `g` (height, width, top, left) on `w`; sizes
+/// are raised to [`MIN_WIDTH`] × [`MIN_HEIGHT`], positions may be
+/// negative.
+fn place(w: &mut Window, g: [Option<i32>; 4]) {
+    let [h, wd, t, l] = g;
+    if let Some(h) = h {
+        w.height = h.max(MIN_HEIGHT);
+    }
+    if let Some(wd) = wd {
+        w.width = wd.max(MIN_WIDTH);
+    }
+    if let Some(t) = t {
+        w.top = t;
+    }
+    if let Some(l) = l {
+        w.left = l;
+    }
+}
+
+/// Show (1), Hide (2), Toggle (3); other values leave `on`.
+fn show_hide(on: bool, param: u16) -> bool {
+    match param {
+        scripts::SHOW => true,
+        scripts::HIDE => false,
+        scripts::TOGGLE => !on,
+        _ => on,
+    }
+}
+
+/// A file name's stem.
+fn stem(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// What [`Runtime::clock`] gives: the date and time as text in the
@@ -409,6 +595,28 @@ pub struct Runtime {
     in_owt: bool,
     /// Trigger scripts running inside one another.
     fired: u32,
+    /// SCR-21: `Get ( LastMessageChoice )`.
+    last_message_choice: u8,
+    /// SCR-21: answers Show Custom Dialog (default: button 1, the input
+    /// as shown).
+    pub respond: Box<dyn FnMut(&ShownDialog) -> DialogAnswer>,
+    /// SCR-21: Beep and other events with no visible effect, oldest first.
+    pub events: Vec<String>,
+    /// SCR-16 Show/Hide Text Ruler, Toolbars, Menubar; SCR-21 Allow
+    /// Formatting Bar (🔸 application-wide).
+    pub text_ruler: bool,
+    pub toolbars: bool,
+    pub menubar: bool,
+    pub formatting_bar: bool,
+    /// SCR-21 Set Session Identifier.
+    pub session_id: String,
+    /// SCH-05: this file's path (its folder resolves `file:`; its stem is
+    /// the first of `DatabaseNames`).
+    pub path: PathBuf,
+    /// SCH-05: where data sources are looked for ([`RealFs`] by default).
+    pub fs: Box<dyn FileSystem>,
+    /// SCH-05: files opened through data sources, in opening order.
+    pub open_files: Vec<OpenFile>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -440,15 +648,11 @@ impl Runtime {
             last_error: 0,
             capture: false,
             alerts: vec![],
-            windows: vec![Window {
-                id: 1,
-                record: Browse::go(table, first),
-                layout: None,
-                found: FoundSet::new(ids.into_iter().map(u64::from).collect()),
-                find: None,
-                active: Active::default(),
-                saved: BTreeMap::new(),
-            }],
+            windows: vec![Window::new(
+                1,
+                Browse::go(table, first),
+                FoundSet::new(ids.into_iter().map(u64::from).collect()),
+            )],
             locks: Locks::default(),
             frames: vec![],
             tx: Transaction::new(),
@@ -465,6 +669,20 @@ impl Runtime {
             owt_pending: 0,
             in_owt: false,
             fired: 0,
+            last_message_choice: 0,
+            respond: Box::new(|_| DialogAnswer {
+                button: 1,
+                input: None,
+            }),
+            events: vec![],
+            text_ruler: false,
+            toolbars: true,
+            menubar: true,
+            formatting_bar: true,
+            session_id: String::new(),
+            path: PathBuf::new(),
+            fs: Box::new(RealFs),
+            open_files: vec![],
         })
     }
 
@@ -888,6 +1106,9 @@ impl Runtime {
 
     /// One step: `Some(error)`, or `None` when `Get ( LastError )` stays.
     fn exec(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<Option<u16>, RecordError> {
+        if scripts::options_missing(step) {
+            return Ok(Some(COMMAND_INVALID));
+        }
         let code = match step.code {
             IF => {
                 if !self.test(step, calc) {
@@ -932,8 +1153,126 @@ impl Runtime {
             REVERT_RECORD => self.revert_record()?,
             SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
             INSERT_CALC_RESULT => self.set_field(step, calc)?,
-            NEW_WINDOW => self.new_window_run(calc)?,
-            CLOSE_WINDOW => self.close_window_run(calc)?,
+            NEW_WINDOW => {
+                let name = match self.text_part(step, 0, calc) {
+                    Ok(n) => n.filter(|n| !n.is_empty()),
+                    Err(c) => return Ok(Some(c)),
+                };
+                let g = match self.geometry(step, calc) {
+                    Ok(g) => g,
+                    Err(c) => return Ok(Some(c)),
+                };
+                self.new_window();
+                let w = self.front();
+                if name.is_some() {
+                    w.name = name;
+                }
+                place(w, g);
+                self.fire(self.trigger(|o| o.on_window_open), calc)?;
+                0
+            }
+            CLOSE_WINDOW => match self.target(step, calc) {
+                Ok(i) => {
+                    self.bring_front(i);
+                    self.close_window_run(calc)?
+                }
+                Err(c) => c,
+            },
+            SELECT_WINDOW => match self.target(step, calc) {
+                Ok(i) => {
+                    self.bring_front(i);
+                    0
+                }
+                Err(c) => c,
+            },
+            MOVE_RESIZE_WINDOW => match self.target(step, calc) {
+                Ok(i) => match self.geometry(step, calc) {
+                    Ok(g) => {
+                        place(&mut self.windows[i], g);
+                        0
+                    }
+                    Err(c) => c,
+                },
+                Err(c) => c,
+            },
+            SET_WINDOW_TITLE => match self.target(step, calc) {
+                Ok(i) => match self.text_part(step, 1, calc) {
+                    Ok(t) => {
+                        self.windows[i].name = Some(t.unwrap_or_default());
+                        0
+                    }
+                    Err(c) => c,
+                },
+                Err(c) => c,
+            },
+            SET_ZOOM_LEVEL => {
+                let z = usize::from(step.param).checked_sub(1);
+                if let Some(&z) = z.and_then(|i| scripts::ZOOM_LEVELS.get(i)) {
+                    self.front().zoom = z;
+                }
+                0
+            }
+            VIEW_AS => {
+                if (1..=3).contains(&step.param) {
+                    self.front().view = step.param as u8 - 1;
+                }
+                0
+            }
+            SHOW_HIDE_TEXT_RULER => {
+                self.text_ruler = show_hide(self.text_ruler, step.param);
+                0
+            }
+            SHOW_HIDE_TOOLBARS => {
+                self.toolbars = show_hide(self.toolbars, step.param);
+                0
+            }
+            SHOW_HIDE_MENUBAR => {
+                self.menubar = show_hide(self.menubar, step.param);
+                0
+            }
+            ADJUST_WINDOW => {
+                if step.param == scripts::RESIZE_TO_FIT {
+                    let w = self.front();
+                    (w.top, w.left) = (0, 0);
+                }
+                0
+            }
+            FREEZE_WINDOW | REFRESH_WINDOW | ARRANGE_ALL_WINDOWS | SCROLL_WINDOW
+            | FLUSH_CACHE_TO_DISK => 0,
+            COMMENT => return Ok(None),
+            BEEP => {
+                self.events.push("Beep".into());
+                0
+            }
+            ALLOW_FORMATTING_BAR => {
+                self.formatting_bar = step.param2 != 0;
+                0
+            }
+            REFRESH_OBJECT | REFRESH_PORTAL => match self.text_part(step, 0, calc) {
+                Ok(_) => 0,
+                Err(c) => c,
+            },
+            SET_SESSION_IDENTIFIER => match self.text_part(step, 0, calc) {
+                Ok(t) => {
+                    self.session_id = t.unwrap_or_default();
+                    0
+                }
+                Err(c) => c,
+            },
+            SHOW_CUSTOM_DIALOG => self.custom_dialog(step, calc)?,
+            OPEN_FILE => match step.source {
+                Some(s) => self.open_source(s, step.flags & scripts::OPEN_HIDDEN != 0),
+                None => FILE_MISSING,
+            },
+            CLOSE_FILE => match step.source {
+                Some(s) => self.close_source(s),
+                None => FILE_MISSING,
+            },
+            c if scripts::OPEN_MENU_ITEMS.iter().any(|m| m.0 == c) => {
+                let name = scripts::OPEN_MENU_ITEMS.iter().find(|m| m.0 == c);
+                self.dialogs.push(name.map_or("", |m| m.1).into());
+                0
+            }
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),
@@ -1628,13 +1967,19 @@ impl Runtime {
     pub fn new_window(&mut self) -> u16 {
         let w = self.window();
         let next = Window {
-            id: self.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1,
-            record: Browse::go(w.record.table, w.record.id),
             layout: w.layout,
-            found: w.found.clone(),
-            find: None,
-            active: Active::default(),
             saved: w.saved.clone(),
+            top: w.top,
+            left: w.left,
+            width: w.width,
+            height: w.height,
+            zoom: w.zoom,
+            view: w.view,
+            ..Window::new(
+                self.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1,
+                Browse::go(w.record.table, w.record.id),
+                w.found.clone(),
+            )
         };
         self.windows.push(next);
         0
@@ -1647,6 +1992,292 @@ impl Runtime {
         {
             self.locks.close_window(w.id);
         }
+        0
+    }
+
+    // ---- SCR-16: windows ----
+
+    /// This file's name (the stem of [`Runtime::path`]).
+    pub fn file_name(&self) -> String {
+        stem(&self.path)
+    }
+
+    /// Window `w`'s name: its own, else the file's.
+    pub fn name_of(&self, w: &Window) -> String {
+        w.name.clone().unwrap_or_else(|| self.file_name())
+    }
+
+    /// `WindowNames`: front first, windows with an empty name left out.
+    pub fn window_names(&self) -> Vec<String> {
+        self.windows
+            .iter()
+            .rev()
+            .map(|w| self.name_of(w))
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
+    /// `Get ( WindowTop )`, `Get ( WindowLeft )`, `Get ( WindowWidth )`,
+    /// `Get ( WindowHeight )` of the front window.
+    pub fn window_geometry(&self) -> (i32, i32, i32, i32) {
+        let w = self.window();
+        (w.top, w.left, w.width, w.height)
+    }
+
+    /// `Get ( WindowZoomLevel )`.
+    pub fn window_zoom_level(&self) -> u16 {
+        self.window().zoom
+    }
+
+    /// `Get ( LayoutViewState )`.
+    pub fn layout_view_state(&self) -> u8 {
+        self.window().view
+    }
+
+    /// `Get ( TextRulerVisible )`.
+    pub fn text_ruler_visible(&self) -> bool {
+        self.text_ruler
+    }
+
+    /// Part `part` as text: `Ok(None)` without the part.
+    fn text_part(
+        &mut self,
+        step: &Step,
+        part: u16,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<String>, u16> {
+        match self.eval(step, part, calc) {
+            Some(Ok(v)) => Ok(Some(calc.text(&v))),
+            Some(Err(c)) => Err(c),
+            None => Ok(None),
+        }
+    }
+
+    /// Parts `0001`–`0004` as numbers (height, width, top, left); an empty
+    /// or non-numeric value is `None`, kept unchanged (🔸 non-numeric).
+    fn geometry(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<[Option<i32>; 4], u16> {
+        let mut g = [None; 4];
+        for (i, part) in (1u16..=4).enumerate() {
+            g[i] = self
+                .text_part(step, part, calc)?
+                .and_then(|t| number(&t))
+                .map(|n| n.round() as i32);
+        }
+        Ok(g)
+    }
+
+    /// The index of the step's window: the front one, or the front-most
+    /// of that name (🔸 compared exactly); else 112.
+    fn target(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<usize, u16> {
+        let t = scripts::target_of(step);
+        let Some(f) = t.name else {
+            return Ok(self.windows.len() - 1);
+        };
+        let v = calc.eval(&f, self)?;
+        let name = calc.text(&v);
+        self.windows
+            .iter()
+            .rposition(|w| self.name_of(w) == name)
+            .ok_or(WINDOW_MISSING)
+    }
+
+    /// Window `i` comes to the front.
+    fn bring_front(&mut self, i: usize) {
+        let w = self.windows.remove(i);
+        self.windows.push(w);
+    }
+
+    /// *Sélectionner fenêtre* by name, for callers: 112 when missing.
+    pub fn select_window(&mut self, name: &str) -> u16 {
+        match self.windows.iter().rposition(|w| self.name_of(w) == name) {
+            Some(i) => {
+                self.bring_front(i);
+                0
+            }
+            None => WINDOW_MISSING,
+        }
+    }
+
+    // ---- SCR-21: Show Custom Dialog ----
+
+    /// `Get ( LastMessageChoice )`.
+    pub fn last_message_choice(&self) -> u8 {
+        self.last_message_choice
+    }
+
+    fn text_of(&mut self, f: Option<&scripts::Calc>, calc: &mut dyn Calc) -> Result<String, u16> {
+        match f {
+            Some(f) => {
+                let v = calc.eval(f, self)?;
+                Ok(calc.text(&v))
+            }
+            None => Ok(String::new()),
+        }
+    }
+
+    /// The current value of repetition `rep` of the step's field.
+    fn field_text(&self, target: Option<&(u32, Field)>, rep: u16) -> Result<String, RecordError> {
+        let Some((id, field)) = target else {
+            return Ok(String::new());
+        };
+        let fid = u16::try_from(*id).unwrap_or(0);
+        let b = &self.window().record;
+        if field.options().global() {
+            return Ok(read_global_rep(&self.file, b.table, fid, rep)?.unwrap_or_default());
+        }
+        if !self.has_record()? {
+            return Ok(String::new());
+        }
+        let r = b.record(&self.file)?;
+        Ok(r.fields
+            .get(&fid)
+            .and_then(|f| f.get(&rep))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Show Custom Dialog (SCR-21 §2.3): [`Runtime::respond`] answers;
+    /// the button is `Get ( LastMessageChoice )`; the input is written to
+    /// its field only for a button with « valider ».
+    fn custom_dialog(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let d = scripts::custom_dialog_of(step);
+        let mut shown = ShownDialog::default();
+        let r = (|| -> Result<(), u16> {
+            shown.title = self.text_of(d.title.as_ref(), calc)?;
+            shown.message = self.text_of(d.message.as_ref(), calc)?;
+            for (i, b) in d.buttons.iter().enumerate() {
+                if let Some(b) = b {
+                    let label = match &b.label {
+                        Some(f) => self.text_of(Some(f), calc)?,
+                        None => b.text.clone(),
+                    };
+                    shown.buttons[i] = Some(label);
+                }
+            }
+            if let Some((_, l)) = &d.input {
+                let label = self.text_of(l.as_ref(), calc)?;
+                shown.input = Some((label, String::new()));
+            }
+            Ok(())
+        })();
+        if let Err(c) = r {
+            return Ok(c);
+        }
+        let target = match d.input {
+            Some(_) => self.field_of(step)?,
+            None => None,
+        };
+        let rep = step.repetition.max(1);
+        if let Some(i) = shown.input.as_mut() {
+            i.1 = self.field_text(target.as_ref(), rep)?;
+        }
+        self.dialogs.push(shown.title.clone());
+        let answer = (self.respond)(&shown);
+        self.last_message_choice = answer.button;
+        let commit = usize::from(answer.button)
+            .checked_sub(1)
+            .and_then(|i| d.buttons.get(i)?.as_ref())
+            .is_some_and(|b| b.commit);
+        match answer.input {
+            Some(text) if commit && d.input.is_some() => {
+                let (fid, field) = match writable(target) {
+                    Ok(t) => t,
+                    Err(c) => return Ok(c),
+                };
+                self.write_value(fid, &field, rep, &text)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    // ---- SCH-05: external data sources ----
+
+    /// `DatabaseNames`: this file, then the files opened through sources.
+    pub fn database_names(&self) -> Vec<String> {
+        std::iter::once(self.file_name())
+            .chain(self.open_files.iter().map(|f| stem(&f.path)))
+            .collect()
+    }
+
+    /// The local path of line `l`: `file:` from this file's folder (`..`
+    /// allowed), `filewin:` absolute; `.fmp12` added to a name without
+    /// extension. `filemac:` (on Windows), `fmnet:` and others: none.
+    fn local_path(&self, l: &SourcePath) -> Option<PathBuf> {
+        let mut name = l.name.clone();
+        if Path::new(&name).extension().is_none() {
+            name.push_str(".fmp12");
+        }
+        let folder = l.folder();
+        let p = match l.scheme.to_ascii_lowercase().as_str() {
+            "file" => self
+                .path
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(folder)
+                .join(name),
+            "filewin" => {
+                let f = folder.strip_prefix('/').unwrap_or(&folder);
+                PathBuf::from(format!("{f}{name}"))
+            }
+            _ => return None,
+        };
+        Some(normalize(&p))
+    }
+
+    /// The file of data source `id` (SCH-05 §2.4): its lines in order, the
+    /// first file found; a variable line is read now as path lines. None
+    /// found: 100, or 802 when a variable was empty (🔸 with other lines).
+    /// A missing source: 100.
+    pub fn resolve_source(&self, id: u32) -> Result<PathBuf, u16> {
+        let src = read_sources(&self.file)
+            .ok()
+            .and_then(|mut s| s.remove(&id))
+            .ok_or(FILE_MISSING)?;
+        let mut code = FILE_MISSING;
+        for p in &src.paths {
+            let lines = if p.is_variable() {
+                let v = self.variable(&p.name, 1).to_text(self.locale);
+                if v.trim().is_empty() {
+                    code = PATH_EMPTY;
+                    continue;
+                }
+                v.split(['\r', '\n'])
+                    .filter(|s| !s.trim().is_empty())
+                    .map(SourcePath::parse)
+                    .collect()
+            } else {
+                vec![p.clone()]
+            };
+            for l in lines.iter().filter(|l| !l.is_variable()) {
+                if let Some(path) = self.local_path(l).filter(|p| self.fs.is_file(p)) {
+                    return Ok(path);
+                }
+            }
+        }
+        Err(code)
+    }
+
+    /// Open File on source `id`: the file joins `DatabaseNames` (not
+    /// `WindowNames`); already open: nothing.
+    pub fn open_source(&mut self, id: u32, hidden: bool) -> u16 {
+        match self.resolve_source(id) {
+            Ok(path) => {
+                if !self.open_files.iter().any(|f| f.path == path) {
+                    self.open_files.push(OpenFile {
+                        source: id,
+                        path,
+                        hidden,
+                    });
+                }
+                0
+            }
+            Err(c) => c,
+        }
+    }
+
+    /// Close File on source `id`; not open: nothing (🔸 error 0).
+    pub fn close_source(&mut self, id: u32) -> u16 {
+        self.open_files.retain(|f| f.source != id);
         0
     }
 
