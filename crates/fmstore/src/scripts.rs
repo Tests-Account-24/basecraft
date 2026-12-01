@@ -1063,6 +1063,8 @@ pub const ZOOM_LEVELS: [u16; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
 pub const VIEW_FORM: u16 = 1;
 pub const VIEW_LIST: u16 = 2;
 pub const VIEW_TABLE: u16 = 3;
+/// View As « Répéter » (LAY-07 §2.3; 🔸 4 by the dialog order).
+pub const VIEW_CYCLE: u16 = 4;
 /// Show/Hide Toolbars, Text Ruler, Menubar (🔸 Toggle by order).
 pub const SHOW: u16 = 1;
 pub const HIDE: u16 = 2;

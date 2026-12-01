@@ -500,10 +500,14 @@ pub struct Window {
     pub height: i32,
     /// SCR-16: `Get ( WindowZoomLevel )`, in percent.
     pub zoom: u16,
-    /// SCR-16: `Get ( LayoutViewState )`: 0 form, 1 list, 2 table.
+    /// SCR-16: `Get ( LayoutViewState )`: 0 form, 1 list, 2 table. Not
+    /// saved (LAY-07): entering a layout sets its default view.
     pub view: u8,
     /// PRN-01: preview mode, `None` otherwise.
     pub preview: Option<Preview>,
+    /// LAY-07 §2.4: the page shown when preview was last left (0 before
+    /// any preview), still `Get ( PageNumber )` after.
+    pub last_page: usize,
 }
 
 /// PRN-01 §2.2: a window in preview mode: its current page (from 1) and
@@ -544,6 +548,7 @@ impl Window {
             zoom: 100,
             view: 0,
             preview: None,
+            last_page: 0,
         }
     }
 }
@@ -1108,6 +1113,14 @@ impl Runtime {
     pub fn page_number(&self) -> Option<usize> {
         self.window().preview.map(|p| p.page)
     }
+    /// `Get ( PageNumber )` (LAY-07 §2.4): the preview page; outside
+    /// preview the page shown when it was last left, 0 before any.
+    /// 🔸 FileMaker showed 5 and 2 after leaving a 4-page preview; the
+    /// last page shown is kept here.
+    pub fn get_page_number(&self) -> usize {
+        let w = self.window();
+        w.preview.map_or(w.last_page, |p| p.page)
+    }
     /// PRN-01: the front window's found set as pages, on its layout.
     pub fn paginate(&self) -> Result<Vec<crate::paginate::Page>, RecordError> {
         use crate::paginate::{PageSetup, paginate, report_parts};
@@ -1636,8 +1649,15 @@ impl Runtime {
                 0
             }
             VIEW_AS => {
-                if (1..=3).contains(&step.param) {
-                    self.front().view = step.param as u8 - 1;
+                // LAY-07 §2.3: any view, allowed or not, error 0; Cycle
+                // goes to the next allowed one; in any mode.
+                let to = match step.param {
+                    p @ 1..=3 => Some(p as u8 - 1),
+                    scripts::VIEW_CYCLE => self.next_view(),
+                    _ => None,
+                };
+                if let Some(v) = to {
+                    self.front().view = v;
                 }
                 0
             }
@@ -2505,6 +2525,18 @@ impl Runtime {
     pub fn layout_view_state(&self) -> u8 {
         self.window().view
     }
+    /// LAY-07: the views of the front window's layout (all allowed, Form
+    /// by default, without one).
+    pub fn layout_views(&self) -> crate::layouts::Views {
+        self.current_layout()
+            .map_or(crate::layouts::Views::decode(0), |l| l.views())
+    }
+    /// *Répéter* (LAY-07 §2.3): the next allowed view after the current
+    /// one, in the order Form, List, Table; `None` when there is none.
+    fn next_view(&self) -> Option<u8> {
+        let (views, cur) = (self.layout_views(), self.window().view);
+        (1..=3).map(|d| (cur + d) % 3).find(|&v| views.allows(v))
+    }
 
     /// `Get ( TextRulerVisible )`.
     pub fn text_ruler_visible(&self) -> bool {
@@ -3228,6 +3260,7 @@ impl Runtime {
             .ok()
             .and_then(|mut l| l.remove(&id));
         let here = self.window().record.table;
+        let view = entry.as_ref().map_or(0, |l| l.views().default);
         let table = entry
             .and_then(|l| l.occurrence())
             .and_then(|o| self.occurrence_table(o))
@@ -3246,6 +3279,9 @@ impl Runtime {
         w.record = Browse::go(table, current.unwrap_or(0));
         w.layout = Some(id);
         w.active = Active::default();
+        // LAY-07 §2.1: the layout's default view (🔸 the spec saw it on
+        // opening the file only; it is used on every layout change).
+        w.view = view;
         self.settle()?;
         Ok(0)
     }
@@ -4013,8 +4049,12 @@ impl Runtime {
         }
         let left = find || self.leave_record(calc)? == Some(0);
         if left {
-            // PRN-01: any mode change leaves preview.
-            self.front().preview = None;
+            // PRN-01: any mode change leaves preview; LAY-07 §2.4: its
+            // page stays `Get ( PageNumber )`.
+            let w = self.front();
+            if let Some(p) = w.preview.take() {
+                w.last_page = p.page;
+            }
         }
         Ok(left)
     }
