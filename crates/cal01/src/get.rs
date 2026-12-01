@@ -97,6 +97,21 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("MultiUserState", true, "0"),
     ("ApplicationLanguage", false, ""),
     ("TextRulerVisible", true, "0"),
+    // CAL-37 §2.1: device and hardware. The host supplies the machine's
+    // values through `Context::get`; the defaults are a neutral desktop.
+    // ScreenWidth/ScreenHeight are logical units (physical pixels divided
+    // by ScreenScaleFactor, §2.3); a fractional factor comes as a
+    // `Value::Number` (🔸 §5). SystemNICAddress is one lowercase
+    // `hh:hh:hh:hh:hh:hh` line per interface (§2.2). ActiveModifierKeys
+    // is the sum of the keys held (🔸 §5).
+    ("ActiveModifierKeys", true, "0"),
+    ("GuidedAccessState", false, ""),
+    ("HighContrastState", true, "0"),
+    ("RegionMonitorEvents", false, ""),
+    ("ScreenDepth", true, ""),
+    ("ScreenScaleFactor", true, ""),
+    ("SystemNICAddress", false, ""),
+    ("TouchKeyboardState", true, "0"),
     // SCR-04 §2.3: the key inside a keystroke trigger, else empty.
     ("TriggerKeystroke", false, ""),
     // CAL-32 §2.2: layout and window states (🔸 types: states, sizes and

@@ -187,7 +187,9 @@ const VECTORS: &[(&str, &str, &str)] = &[
     // The spec allows 57–58 digits: the number is random, so either passes.
     (
         "O05",
-        "Length ( Get ( UUID ) ) & \";\" & Let ( n = Length ( Get ( UUIDNumber ) ) ; n = 57 or n = 58 )",
+        // CAL-37 Annex A: at most 58 digits, not a fixed length (the bits
+        // are checked by `uuid_number_annex_a`).
+        "Length ( Get ( UUID ) ) & \";\" & ( Length ( Get ( UUIDNumber ) ) ≤ 58 )",
         "36;1",
     ),
     (
@@ -267,4 +269,62 @@ fn cal31_35_39_get() {
         println!("  FAILED: {f}");
     }
     assert!(fail.is_empty());
+}
+
+/// `n` in decimal as three 64-bit limbs, least significant first; `None`
+/// at 2^192 or above.
+fn limbs(n: &str) -> Option<[u64; 3]> {
+    let mut l = [0u64; 3];
+    for d in n.bytes() {
+        let mut carry = u128::from(d - b'0');
+        for x in &mut l {
+            let v = u128::from(*x) * 10 + carry;
+            *x = v as u64;
+            carry = v >> 64;
+        }
+        if carry != 0 {
+            return None;
+        }
+    }
+    Some(l)
+}
+
+/// CAL-37 Annex A over 2 000 unseeded draws: digits only, no leading
+/// zero, at most 58 digits, below 2^192, bits 71–68 `0100` and 63–62
+/// `10`, two calls in one `Let` differ (U02, U03), and the U01 length
+/// shares.
+#[test]
+fn uuid_number_annex_a() {
+    let loc = fmlocale::fr_fr();
+    let mut c = MemoryContext::default();
+    let mut lengths = [0usize; 59];
+    for _ in 0..2000 {
+        let pair = evaluate(
+            "Let ( [ a = Get ( UUIDNumber ) ; b = Get ( UUIDNumber ) ] ; a & \" \" & b )",
+            loc,
+            &mut c,
+        )
+        .text(loc);
+        let (a, b) = pair.split_once(' ').unwrap_or_else(|| panic!("{pair:?}"));
+        assert_ne!(a, b, "U03");
+        for n in [a, b] {
+            assert!(n.bytes().all(|d| d.is_ascii_digit()), "U02 {n}");
+            assert!(!n.starts_with('0') && n.len() <= 58, "length {n}");
+            let l = limbs(n).unwrap_or_else(|| panic!("2^192 or above: {n}"));
+            assert_eq!((l[1] >> 4) & 0xF, 0b0100, "version bits 71-68 of {n}");
+            assert_eq!(l[0] >> 62, 0b10, "variant bits 63-62 of {n}");
+            lengths[n.len()] += 1;
+        }
+    }
+    // 4 000 values: 58 digits ≈ 84.1 %, 57 ≈ 14.3 % (wide bounds, > 6 σ).
+    assert!((3200..=3520).contains(&lengths[58]), "{lengths:?}");
+    assert!((420..=740).contains(&lengths[57]), "{lengths:?}");
+    println!(
+        "CAL-37 Annex A: 4000 UUIDNumber values ok; lengths 58: {}, 57: {}, 56: {}, 55: {}, <=54: {}",
+        lengths[58],
+        lengths[57],
+        lengths[56],
+        lengths[55],
+        lengths[..55].iter().sum::<usize>()
+    );
 }
