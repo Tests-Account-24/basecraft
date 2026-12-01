@@ -158,10 +158,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-11 Text formatting | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | — |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
-| CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-19 Containers and encodings | ✅ v1.1 | ✅ `cal01` | — |
+| CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | — |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | — |
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |
