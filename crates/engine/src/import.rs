@@ -42,7 +42,11 @@ pub fn read_rows_in(
     };
     match (format, delimiter) {
         (Format::Csv | Format::Merge | Format::Tab, Some(d)) => Ok(delimited(d)),
-        (Format::Csv | Format::Merge, None) => Ok(delimited(',')),
+        (Format::Csv, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Csv,
+        )),
+        (Format::Merge, None) => Ok(delimited(',')),
         (Format::Tab, None) => Ok(fmstore::textio::parse(
             &text(),
             fmstore::textio::Format::Tab,
@@ -780,7 +784,8 @@ mod tests {
             (
                 Format::Csv,
                 b"1,2\n3,\"4\n5\"",
-                vec![vec!["1", "2"], vec!["3", "4\n5"]],
+                // IO-01: a line break inside quotes is a return (¶).
+                vec![vec!["1", "2"], vec!["3", "4\r5"]],
             ),
             (
                 Format::Tab,

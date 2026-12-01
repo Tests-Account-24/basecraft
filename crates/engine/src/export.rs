@@ -380,7 +380,7 @@ impl Export<'_> {
     pub fn write(&self, format: Format) -> Result<Vec<u8>, String> {
         let enc = |s: String| charset::encode(&s, self.charset);
         Ok(match format {
-            Format::Csv => enc(self.delimited(false)),
+            Format::Csv => enc(self.text(fmstore::textio::Format::Csv)),
             Format::Merge => enc(self.delimited(true)),
             Format::Tab => enc(self.text(fmstore::textio::Format::Tab)),
             Format::Xml => self.xml().into_bytes(),
