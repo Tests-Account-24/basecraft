@@ -23,9 +23,9 @@
 //!   (`FF80`). 🔸 [`Lang::Default`]: the whole key, secondaries included,
 //!   is cut at 219 bytes.
 //! - The headers `t/01/f` keys `10` / `11` are REC-05's counters,
-//!   rewritten on every write ([`crate::postings`]); opaque (🔸 §2.1, §5):
-//!   the node `t/01/f/00/01` (key `8020`) is kept and skipped by
-//!   [`read_index`].
+//!   rewritten on every write ([`crate::postings`]). The node
+//!   `t/01/f/00/01` (REC-03a's opaque node) is [`EMPTY_KEY`], the records
+//!   whose value is empty (REC-05 v1.1 §2.1), as for REC-04 fields.
 //! - [`verify_index`]: a stored index against a rebuild (diagnostic only,
 //!   never called on open: REC-03b §2.1).
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
@@ -38,8 +38,8 @@
 //!   [`timestamp_key`]; an entry as typed by [`typed_keys`] (CAL-02 for
 //!   numbers, CAL-15 for dates and times, two-digit years completed);
 //!   no number / no valid date gives [`INVALID_KEY`] (`FE FF`);
-//! - key [`EMPTY_KEY`] (`01`, the node REC-03a leaves opaque for text)
-//!   is the set of the records whose field is empty;
+//! - key [`EMPTY_KEY`] (`01`) is the set of the records whose field is
+//!   empty;
 //! - one key per record, that of the value written last
 //!   ([`record_keys`]);
 //! - « Afficher l'index »: [`index_lines`].
@@ -198,9 +198,14 @@ pub fn index_key(text: &str, lang: Lang, sub: Sub) -> Result<Vec<IndexKey>, KeyE
 pub type Index = BTreeMap<(Sub, Key), BTreeSet<u32>>;
 
 /// The (sub-index, key) pairs a record whose value is `text` is listed
-/// under, [`TRUNCATED`] included.
+/// under, [`TRUNCATED`] included; an empty text, [`EMPTY_KEY`] of the
+/// value index only (REC-05 v1.1 §2.1).
 pub fn value_keys(text: &str, lang: Lang) -> Result<BTreeSet<(Sub, Key)>, KeyError> {
     let mut out = BTreeSet::new();
+    if text.is_empty() {
+        out.insert((Sub::Whole, EMPTY_KEY.to_vec()));
+        return Ok(out);
+    }
     for sub in [Sub::Whole, Sub::Words] {
         for k in index_key(text, lang, sub)? {
             if k.truncated && lang.weighted() {
@@ -328,30 +333,22 @@ pub(crate) fn field_node(t: &Key, field: u16) -> Result<FullKey, EncodeError> {
     Ok(vec![t.clone(), vec![INDEXES], field_key(field, 1)?])
 }
 
-/// The opaque node `t/01/f/00/01` (key `8020`).
-fn opaque(rel: &[Key]) -> bool {
-    rel.len() >= 2 && rel[0] == [0x00] && rel[1] == [0x01]
-}
-
-/// The key-node items of index `node`; the opaque node excepted unless
-/// `keyed` (a REC-04 field, where it is the [`EMPTY_KEY`] set).
+/// The key-node items of index `node`.
 fn key_items<'a>(
     m: &'a Items,
     node: &'a [Key],
-    keyed: bool,
 ) -> impl Iterator<Item = (&'a ItemKey, &'a Vec<u8>)> {
-    m.iter().filter(move |(k, _)| {
-        k.full.len() > node.len() + 1
-            && k.full.starts_with(node)
-            && Sub::from_key(&k.full[node.len()]).is_some()
-            && (keyed || !opaque(&k.full[node.len()..]))
-    })
+    m.range(ItemKey::marker(node.to_vec())..)
+        .take_while(move |(k, _)| k.full.starts_with(node))
+        .filter(move |(k, _)| {
+            k.full.len() > node.len() + 1 && Sub::from_key(&k.full[node.len()]).is_some()
+        })
 }
 
-/// The index at `node`; `keyed`: a REC-04 field ([`key_items`]).
-pub(crate) fn read_from(m: &Items, node: &[Key], keyed: bool) -> Result<Index, IndexError> {
+/// The index at `node`.
+pub(crate) fn read_from(m: &Items, node: &[Key]) -> Result<Index, IndexError> {
     let mut raw: BTreeMap<(Sub, Key), BTreeMap<Key, Vec<u8>>> = BTreeMap::new();
-    for (k, v) in key_items(m, node, keyed) {
+    for (k, v) in key_items(m, node) {
         let rel = &k.full[node.len()..];
         let sub = Sub::from_key(&rel[0]).ok_or_else(|| IndexError::BadEntry(k.full.clone()))?;
         match (k.kind, rel.len()) {
@@ -377,19 +374,19 @@ pub(crate) fn read_from(m: &Items, node: &[Key], keyed: bool) -> Result<Index, I
 }
 
 /// Replaces the key nodes of index `node` in `m` by `idx` and rewrites
-/// the counters `10` / `11` (REC-05, [`crate::postings`]); the opaque
-/// node (unless `keyed`, [`key_items`]) stays. With no pair left the
-/// whole subtree goes (REC-05 V8). Every node gets its marker.
+/// the counters `10` / `11` (REC-05, [`crate::postings`]; `10` only when
+/// `keyed`, a REC-04 field). With no pair left the whole subtree goes
+/// (REC-05 V8). Every node gets its marker.
 pub(crate) fn write_to(m: &mut Items, node: &[Key], idx: &Index, keyed: bool) {
     if crate::postings::is_empty(idx) {
         crate::tables::remove_under(m, node);
         return;
     }
-    let doomed: Vec<ItemKey> = key_items(m, node, keyed).map(|(k, _)| k.clone()).collect();
+    let doomed: Vec<ItemKey> = key_items(m, node).map(|(k, _)| k.clone()).collect();
     doomed.iter().for_each(|k| {
         m.remove(k);
     });
-    crate::postings::write_counters(m, node, idx);
+    crate::postings::write_counters(m, node, idx, keyed);
     for p in 1..=node.len() {
         marker(m, &node[..p]);
     }
@@ -409,8 +406,8 @@ pub(crate) fn exists(m: &Items, node: &[Key]) -> bool {
     m.keys().any(|k| k.full.starts_with(node))
 }
 
-/// REC-04 §2.4: the key of the records whose number, date, time or
-/// timestamp field is empty.
+/// REC-04 §2.4, REC-05 v1.1 §2.1: the value-index key of the records
+/// whose field is empty, whatever its type.
 pub const EMPTY_KEY: [u8; 1] = [0x01];
 /// REC-04 §2.2–2.3: the key of an entry that gives no number or no valid
 /// date, time or timestamp.
@@ -593,8 +590,19 @@ pub(crate) fn index_of<'a>(
 pub fn read_index(file: &[u8], table: u32, field: u16) -> Result<Index, IndexError> {
     let m = items(file)?;
     let t = table_key(&m, table)?;
-    let keyed = key_type(&m, &t, field).is_some();
-    read_from(&m, &field_node(&t, field)?, keyed)
+    read_from(&m, &field_node(&t, field)?)
+}
+
+/// The texts of one record's field to index: its non-empty repetitions,
+/// or one empty text (REC-05 v1.1: the record goes under [`EMPTY_KEY`]).
+pub(crate) fn texts_or_empty(reps: Option<&BTreeMap<u16, String>>) -> Vec<&str> {
+    let texts: Vec<&str> = reps
+        .into_iter()
+        .flat_map(|r| r.values())
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if texts.is_empty() { vec![""] } else { texts }
 }
 
 /// The index of `field` rebuilt from the records' values in `m` (every
@@ -621,9 +629,12 @@ pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Inde
     let mut texts: Vec<(u32, String)> = Vec::new();
     for id in ids {
         let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
-        if let Some(reps) = record_of(m, &path).fields.remove(&field) {
-            texts.extend(reps.into_values().map(|s| (id, s)));
-        }
+        let reps = record_of(m, &path).fields.remove(&field);
+        texts.extend(
+            texts_or_empty(reps.as_ref())
+                .into_iter()
+                .map(|s| (id, s.to_string())),
+        );
     }
     index_of(texts.iter().map(|(i, s)| (*i, s.as_str())), lang)
 }
@@ -697,8 +708,7 @@ pub fn verify_index(
 ) -> Result<IndexDiff, IndexError> {
     let m = items(file)?;
     let t = table_key(&m, table)?;
-    let keyed = key_type(&m, &t, field).is_some();
-    let stored = read_from(&m, &field_node(&t, field)?, keyed)?;
+    let stored = read_from(&m, &field_node(&t, field)?)?;
     let mut built = rebuild(&m, &t, field, lang)?;
     keep_subs(
         &mut built,

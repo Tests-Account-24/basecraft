@@ -1,5 +1,5 @@
-//! REC-05 v1.0 vectors: the index subtree, its counters and record sets,
-//! kept up by the record writer (§2.3 V0–V11, §3 X01–X10), and the
+//! REC-05 v1.1 vectors: the index subtree, its counters and record sets,
+//! kept up by the record writer (§2.3 V0–V13, §3 X01–X13), and the
 //! property incremental update = full rebuild, byte for byte. Synthetic
 //! buffers only. Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Rng, Tally};
 use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
-use fmstore::index::{Lang, Sub, build_index, read_index, set_entries};
+use fmstore::index::{Lang, Sub, build_index, index_key, read_index, set_entries};
 use fmstore::options::{IndexLang, Options};
 use fmstore::postings::{Counters, SPLIT_GAP, init_index, lookup, read_counters};
 use fmstore::record::Record;
@@ -29,7 +29,7 @@ const WHO: Author<'static> = Author {
 };
 /// Field `k` (REC-05 §3: field `13`).
 const K: u16 = 0x13;
-/// An indexed number field next to it (🔸 §5).
+/// An indexed number field next to it (§2.5: field `07`).
 const N: u16 = 0x14;
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
@@ -188,12 +188,16 @@ fn rec05_vectors() {
                 )],
         || format!("{:?}", ent(&[173, 175])),
     );
-    // The split threshold (🔸 3–11 empty words): one constant.
-    let gap = |w: u32| ent(&[0, 32 * (w + 1)]).len();
+    // v1.1: 3 empty words stay in the chunk, 4 split the set; a piece of
+    // one record is a form-1 entry.
+    let gap = |w: u32| ent(&[0, 1, 32 * (w + 1)]);
     t.check(
-        "§2.2 split at SPLIT_GAP",
-        (3..=11).contains(&SPLIT_GAP) && gap(SPLIT_GAP - 1) == 1 && gap(SPLIT_GAP) == 2,
-        || format!("{SPLIT_GAP}"),
+        "§2.2 split at 4 empty words",
+        SPLIT_GAP == 4
+            && gap(3) == [e("00", &format!("00000003{}00000001", "0".repeat(24)))]
+            && gap(4) == [e("00", "00000003"), e("8020", "")]
+            && ent(&[0, 160, 161]) == [e("00", ""), e("8020", "00000003")],
+        || format!("{:?} {:?}", gap(3), gap(4)),
     );
 
     // V0 / X01: indexed on an empty table, counters only, at zero.
@@ -290,10 +294,11 @@ fn rec05_vectors() {
             && counters(&f, K) == [Some((44, 4)), Some((45, 5))],
         || format!("{:?} {:?}", entries(&f, ZZ), counters(&f, K)),
     );
-    // 🔸 §5: the number field, every record under its empty key `01`.
+    // §2.5: the number field, every record under its empty key `01`;
+    // counter `10` only (v1.0 also wrote `11` = 0, 0).
     t.check(
-        "number index (🔸)",
-        counters(&f, N) == [Some((44, 1)), Some((0, 0))]
+        "§2.5 number index",
+        counters(&f, N) == [Some((44, 1)), None]
             && ok(lookup(&f, tid, N, Sub::Whole, &[0x01])).len() == 44,
         || format!("{:?}", counters(&f, N)),
     );
@@ -353,6 +358,82 @@ fn rec05_vectors() {
             && counters(&f, K) == [Some((29, 1)), Some((29, 1))]
             && ok(lookup(&f, tid, K, Sub::Words, &hex("0114AD14AD"))).len() == 29,
         || format!("{:?} {:?}", entries(&f, ZZ), counters(&f, K)),
+    );
+
+    // V12 / X11 / X12: ten one-record islands with `g`, gaps of 3 to 11
+    // empty words; `n` set on the first seven.
+    let islands = [960, 1088, 1248, 1440, 1664, 1920, 2208, 2528, 2880, 3264];
+    let nums = ["1", "2", "2", "-3", "1,5", "1000", "0"];
+    for (i, &id) in islands.iter().enumerate() {
+        set_counter(&mut f, id - 1);
+        let r = rec(&[(K, "g"), (N, nums.get(i).copied().unwrap_or(""))]);
+        let got = ok(create_record_with(
+            &mut f,
+            tid,
+            &r,
+            WriteWith::default(),
+            lay,
+        ));
+        assert_eq!(got, id);
+    }
+    let g = to_hex(&ok(index_key("g", Lang::French, Sub::Whole))[0].key);
+    let singles = [
+        "8460", "8520", "8600", "8700", "8820", "8960", "8AC0", "8C40",
+    ];
+    let x11: Vec<_> = [e("8340", "0000000100000000000000000000000000000001")]
+        .into_iter()
+        .chain(singles.iter().map(|k| e(k, "")))
+        .collect();
+    let gv = entries(&f, &format!("{KN}/00/{g}"));
+    t.check(
+        "X11 (V12)",
+        gv == x11
+            && entries(&f, &format!("{KN}/01/{g}")) == x11
+            && counters(&f, K) == [Some((39, 2)), Some((39, 2))],
+        || format!("{gv:?} {:?}", counters(&f, K)),
+    );
+    let nn = "8001/01/14";
+    let nkey = |f: &[u8], k: &str| entries(f, &format!("{nn}/00/{k}"));
+    let empty_n = [
+        e("80E0", "E0000000000000FF0000000000000000E0000000000000FF"),
+        e("8320", "000003F8"),
+        e("8960", ""),
+        e("8AC0", ""),
+        e("8C40", ""),
+    ];
+    t.check(
+        "X12 (V12)",
+        nkey(&f, "7FFEBF") == [e("8520", "")]
+            && nkey(&f, "8000") == [e("8820", "")]
+            && nkey(&f, "800120") == [e("8340", "")]
+            && nkey(&f, "800126") == [e("8600", "")]
+            && nkey(&f, "800130") == [e("83C0", ""), e("8460", "")]
+            && nkey(&f, "80042111") == [e("8700", "")]
+            && nkey(&f, "01") == empty_n
+            && entries(&f, nn) == [e("10", "00000000000000270000000000000007")]
+            && under(&f, &format!("{nn}/01")).is_empty(),
+        || format!("{:?} {:?}", entries(&f, nn), nkey(&f, "01")),
+    );
+
+    // V13 / X13: record 3265 with `k` and `n` empty.
+    let id = create(&mut f, tid, "");
+    let mut grown = empty_n.to_vec();
+    grown[4] = e("8C40", "00000003");
+    t.check(
+        "X13 (V13)",
+        id == 3265
+            && entries(&f, &format!("{KN}/00/01")) == [e("8C41", "")]
+            && under(&f, &format!("{KN}/01/01")).is_empty()
+            && counters(&f, K) == [Some((40, 3)), Some((39, 2))]
+            && nkey(&f, "01") == grown
+            && counters(&f, N) == [Some((40, 7)), None],
+        || {
+            format!(
+                "{:?} {:?}",
+                entries(&f, &format!("{KN}/00/01")),
+                counters(&f, K)
+            )
+        },
     );
     t.report("REC-05");
 }

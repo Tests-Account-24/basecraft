@@ -1,26 +1,26 @@
-//! REC-05 v1.0: an index's subtree and record sets as written on disk.
+//! REC-05 v1.1: an index's subtree and record sets as written on disk.
 //!
 //! - `t/01/f` keys `10` / `11`: the counters of the value index (`00`)
 //!   and of the word index (`01`), each two 8-byte big-endian numbers:
 //!   (key, record) pairs, then distinct keys ([`Counters`]). A word
-//!   repeated in a value counts once; an empty value gives no pair.
+//!   repeated in a value counts once; an empty value is one pair under
+//!   the value index's empty key `01`, none in the word index (v1.1).
 //! - A record set ([`set_entries`]), under each key node and in the
-//!   table's record list `t/0D`: one record → one entry, its id, with an
-//!   empty value; two or more → bitmap chunks, key = base (the first
+//!   table's record list `t/0D`, split at runs of [`SPLIT_GAP`] or more
+//!   empty words; each piece: one record → one entry, its id, with an
+//!   empty value; two or more → a bitmap chunk, key = base (the first
 //!   member rounded down to 32), value = 32-bit big-endian words up to the
-//!   word of the chunk's last member. Empty words inside a chunk are kept;
-//!   a run of [`SPLIT_GAP`] or more empty words starts a new chunk.
+//!   word of the piece's last member, empty words inside kept. A set may
+//!   mix chunks and single entries (v1.1).
 //! - The writer ([`crate::index`]'s `write_to`, used by the record
 //!   writer's incremental update and by [`crate::index::build_index`], the
 //!   full rebuild): every key's set in its shortest form, the counters
 //!   recomputed, and the whole subtree removed when no pair is left
 //!   (REC-05 V8). [`init_index`] gives the other valid empty state, the
 //!   zero counters of an index created on an empty table (V0).
-//! - 🔸 §5: number, date, time and timestamp indexes (REC-04 keys, value
-//!   index only) are written the same way; their word counter is 0, 0 and
-//!   their empty-field key `01` counts as a key.
-//! - 🔸 The opaque node `t/01/f/00/01` of a text index (REC-03a) is not
-//!   counted.
+//! - §2.5: number, date, time and timestamp indexes (REC-04 keys) have
+//!   the value index only and only the counter `10`; their empty key `01`
+//!   counts as a key (🔸 §5: date and time by analogy with numbers).
 
 use std::collections::BTreeSet;
 
@@ -30,10 +30,9 @@ use crate::tables::{Items, commit, get, items, join, key_number, marker};
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::Layout;
 
-/// 🔸 §2.2: a run of at least this many empty 32-bit words splits a bitmap
-/// into chunks. Observed: 2 empty words kept inside one chunk, 12 split it;
-/// the threshold lies between 3 and 11. Chosen: 8.
-pub const SPLIT_GAP: u32 = 8;
+/// §2.2 (v1.1): a run of at least this many empty 32-bit words splits a
+/// record set; a run of 3 stays inside the chunk.
+pub const SPLIT_GAP: u32 = 4;
 /// Key of the value index's counters (`t/01/f/10`).
 pub const VALUE_COUNTERS: u8 = 0x10;
 /// Key of the word index's counters (`t/01/f/11`).
@@ -74,15 +73,10 @@ impl Counters {
     }
 }
 
-/// The entries of a record set (§2.2): form 1 for one record, bitmap
-/// chunks for more.
+/// The entries of a record set (§2.2): the set split at runs of
+/// [`SPLIT_GAP`] empty words, each piece in form 1 (one record) or as a
+/// bitmap chunk (more).
 pub fn set_entries(ids: &BTreeSet<u32>) -> Vec<(Key, Vec<u8>)> {
-    if ids.len() == 1 {
-        return ids
-            .iter()
-            .filter_map(|&id| Some((key_number(id)?, Vec::new())))
-            .collect();
-    }
     let mut chunks: Vec<BTreeSet<u32>> = Vec::new();
     let mut last_word = None;
     for &id in ids {
@@ -97,7 +91,11 @@ pub fn set_entries(ids: &BTreeSet<u32>) -> Vec<(Key, Vec<u8>)> {
     chunks
         .iter()
         .filter_map(|c| {
-            let base = c.first()? / 32 * 32;
+            let first = *c.first()?;
+            if c.len() == 1 {
+                return Some((key_number(first)?, Vec::new()));
+            }
+            let base = first / 32 * 32;
             Some((key_number(base)?, bitmap_words(base, c)))
         })
         .collect()
@@ -139,9 +137,14 @@ pub(crate) fn is_empty(idx: &Index) -> bool {
     idx.values().all(BTreeSet::is_empty)
 }
 
-/// Writes the counters `10` and `11` of the index at `node` from `idx`.
-pub(crate) fn write_counters(m: &mut Items, node: &[Key], idx: &Index) {
-    for (key, sub) in [(VALUE_COUNTERS, Sub::Whole), (WORD_COUNTERS, Sub::Words)] {
+/// Writes the counters `10` and `11` of the index at `node` from `idx`;
+/// `10` only when `keyed` (a REC-04 field, §2.5).
+pub(crate) fn write_counters(m: &mut Items, node: &[Key], idx: &Index, keyed: bool) {
+    if keyed {
+        m.remove(&ItemKey::value(join(node, &[&[WORD_COUNTERS]])));
+    }
+    let all = [(VALUE_COUNTERS, Sub::Whole), (WORD_COUNTERS, Sub::Words)];
+    for &(key, sub) in &all[..if keyed { 1 } else { 2 }] {
         let v = Counters::of(idx, sub).to_bytes();
         m.insert(ItemKey::value(join(node, &[&[key]])), v);
     }
@@ -151,8 +154,9 @@ fn table_key(table: u32) -> Result<Key, IndexError> {
     key_number(table).ok_or(IndexError::NoTable(table))
 }
 
-/// V0: the index of `field` on a table with no value, both counters at
-/// zero. Does nothing when the field already has an index subtree.
+/// V0: the index of `field` on a table with no value, its counters at
+/// zero (`10` only for a REC-04 field). Does nothing when the field
+/// already has an index subtree.
 pub fn init_index(
     file: &mut Vec<u8>,
     table: u32,
@@ -160,7 +164,9 @@ pub fn init_index(
     layout: Layout,
 ) -> Result<(), IndexError> {
     let before = items(file)?;
-    let node = field_node(&table_key(table)?, field)?;
+    let t = table_key(table)?;
+    let node = field_node(&t, field)?;
+    let keyed = crate::index::key_type(&before, &t, field).is_some();
     if before.keys().any(|k| k.full.starts_with(&node)) {
         return Ok(());
     }
@@ -168,7 +174,7 @@ pub fn init_index(
     for p in 1..=node.len() {
         marker(&mut m, &node[..p]);
     }
-    write_counters(&mut m, &node, &Index::new());
+    write_counters(&mut m, &node, &Index::new(), keyed);
     commit(file, &before, &m, layout)?;
     Ok(())
 }
