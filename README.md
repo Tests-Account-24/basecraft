@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 88 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░) · started 2026-11-28
+**Specified: 89 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -174,7 +174,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-07 Save a Copy As | ✅ v1.0 | 🚧 `fmstore` | — |
-| CHT-01 Charts | 🚧 | — | — |
+| CHT-01 Charts | ✅ v1.0 | 🚧 `fmstore` | — |
+| CHT-02 Chart settings and rendering | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | 🚧 `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
