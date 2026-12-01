@@ -166,8 +166,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
-| IO-03 XML export | ✅ v1.0 | 🚧 `fmstore` | — |
-| IO-04 Import between FileMaker files | ✅ v1.0 | 🚧 `fmstore` | — |
+| IO-03 XML export | ✅ v1.0 | ✅ `fmstore` | — |
+| IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | — |
 | PRN-01 Pagination and preview | ✅ v1.1 | 🚧 `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
