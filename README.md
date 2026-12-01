@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 86 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░) · started 2026-11-28
+**Specified: 87 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -170,10 +170,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | — |
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-02 Excel export and import | ✅ v1.1 | 🚧 `fmstore` (export done) | — |
-| CAL-32 Layout and window Get functions | ✅ v1.0 | 🚧 | — |
-| SCH-08 Custom menus | ✅ v1.0 | 🚧 `fmstore` | — |
-| REC-05 On-disk indexes | 🚧 | — | — |
+| IO-02 Excel export and import | ✅ v1.1 | ✅ `fmstore` | — |
+| CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
+| SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
+| REC-05 On-disk indexes | ✅ v1.0 | 🚧 `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
