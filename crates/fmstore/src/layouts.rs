@@ -2268,6 +2268,98 @@ fn button_field(step: &Step, two: u64, five: u64) -> Result<Block, ScriptError> 
     Ok(f)
 }
 
+// ---------------------------------------------------------------- LAY-10
+
+/// LAY-10 §2.3: 16.6, the icon's place relative to the label (XML
+/// `displayType`). The button's bounds never change with it.
+pub const BUTTON_LABEL_ONLY: u64 = 0;
+pub const BUTTON_ICON_ONLY: u64 = 1;
+pub const BUTTON_ICON_ABOVE: u64 = 2;
+pub const BUTTON_ICON_BELOW: u64 = 3;
+pub const BUTTON_ICON_LEFT: u64 = 4;
+pub const BUTTON_ICON_RIGHT: u64 = 5;
+/// LAY-10 §2.3: 16.5 by default.
+pub const ICON_SIZE_DEFAULT: u64 = 16;
+
+/// LAY-10 §2.3: a button's (or segment's) icon settings, 16.4–16.6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ButtonIcon {
+    /// 16.4: the icon's number `n` in the library `1f/05/<n>`
+    /// ([`crate::icons`]); `None` when absent.
+    pub icon: Option<u32>,
+    /// 16.5: the size in pt ([`ICON_SIZE_DEFAULT`] when absent).
+    pub size: u64,
+    /// 16.6: [`BUTTON_LABEL_ONLY`] … [`BUTTON_ICON_RIGHT`] (0 when absent).
+    pub display: u64,
+}
+
+impl Default for ButtonIcon {
+    fn default() -> Self {
+        Self {
+            icon: None,
+            size: ICON_SIZE_DEFAULT,
+            display: BUTTON_LABEL_ONLY,
+        }
+    }
+}
+
+impl Object {
+    /// LAY-10: 16.4–16.6 of a button or segment (kind 10).
+    pub fn button_icon(&self) -> Option<ButtonIcon> {
+        if self.kind != OBJ_BUTTON {
+            return None;
+        }
+        let f = self.record.block(16)?;
+        Some(ButtonIcon {
+            icon: f.int(4).and_then(|n| u32::try_from(n).ok()),
+            size: f.int(5).unwrap_or(ICON_SIZE_DEFAULT),
+            display: f.int(6).unwrap_or(BUTTON_LABEL_ONLY),
+        })
+    }
+}
+
+/// LAY-10 §2.3: sets 16.4 (removed for no icon), 16.5 and 16.6 of button
+/// (or segment) `object` on layout `layout`; the bounds and the rest of
+/// field 16 are kept. The icon must already be in the file's library:
+/// [`crate::icons::add_icon`] copies it there, and it stays there when
+/// the button goes.
+pub fn set_button_icon(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    icon: ButtonIcon,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    if icon.display > BUTTON_ICON_RIGHT {
+        return Err(malformed("button display"));
+    }
+    edit_layout(file, layout, who, storage, |m, e| {
+        if let Some(n) = icon.icon {
+            let at = crate::icons::icon_node(n).ok_or(TableError::NoId)?;
+            if !m.keys().any(|k| k.full.starts_with(&at)) {
+                return Err(TableError::NotFound(n).into());
+            }
+        }
+        let mut objs = objects_of(m, e)?;
+        let slot = record_slot(&mut objs.block, object).ok_or(TableError::NotFound(object))?;
+        let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+        if r.int(1) != Some(OBJ_BUTTON) {
+            return Err(malformed("not a button"));
+        }
+        let mut f = r.block(16).ok_or(malformed("button field 16"))?;
+        f.0.retain(|x| x.0 != 4);
+        if let Some(n) = icon.icon {
+            f.set(4, Value::Int(u64::from(n)));
+        }
+        f.set(5, Value::Int(icon.size));
+        f.set(6, Value::Int(icon.display));
+        r.set(16, nested(&f));
+        *slot = r.encode();
+        write_object_bytes(m, e, &objs.block.encode())
+    })
+}
+
 // ---------------------------------------------------------------- §2.8
 
 /// A §2.8 record: the common fields with the kind's style class (LAY-04
@@ -2442,9 +2534,8 @@ pub fn add_popover(
     Ok((add_object(file, layout, r, place, who, storage)?, p))
 }
 
-/// §2.8: a button bar at `b` with one segment per step, side by side:
-/// edges at 1, ⌈i × width / n⌉ and width (299 wide: 1–100, 100–200,
-/// 200–299), full height (🔸).
+/// §2.8: a button bar at `b` with one unlabelled segment per step
+/// ([`add_button_bar_with_labels`]).
 pub fn add_button_bar(
     file: &mut Vec<u8>,
     layout: u32,
@@ -2454,25 +2545,43 @@ pub fn add_button_bar(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(u32, Vec<u32>), ScriptError> {
-    let (w, h, n) = (b.right - b.left, b.bottom - b.top, steps.len() as f64);
-    let edge = |i: usize| match i {
-        0 => 1.0,
-        i if i == steps.len() => w,
-        i => (i as f64 * w / n).ceil(),
-    };
-    let segments = steps
+    let segs: Vec<_> = steps.iter().map(|s| (s.clone(), None)).collect();
+    add_button_bar_with_labels(file, layout, b, &segs, place, who, storage)
+}
+
+/// §2.8, LAY-10 §2.3: a button bar at `b` (style 78) with one segment
+/// (kind 10, style 79) per `(step, label)`, side by side in bar
+/// coordinates, inset by 1 pt and of equal widths: edges at
+/// round(1 + i × (width − 2) / n), full height (🔸); 1–96, 96–190,
+/// 190–285 across 286 pt. A label is the segment's text `01` (🔸 as a
+/// button's). Returns the bar's and the segments' ids (the bar's field 6).
+pub fn add_button_bar_with_labels(
+    file: &mut Vec<u8>,
+    layout: u32,
+    b: Bounds,
+    segments: &[(Step, Option<&str>)],
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(u32, Vec<u32>), ScriptError> {
+    let (w, h, n) = (b.right - b.left, b.bottom - b.top, segments.len() as f64);
+    let edge = |i: usize| (1.0 + i as f64 * (w - 2.0) / n).round();
+    let segments = segments
         .iter()
         .enumerate()
-        .map(|(i, s)| {
+        .map(|(i, (s, label))| {
             let sb = Bounds {
                 top: 0.0,
                 left: edge(i),
                 bottom: h,
                 right: edge(i + 1),
             };
-            segment_record(sb, s).map(NewObject::from)
+            Ok(NewObject {
+                text: label.map(str::to_string),
+                ..segment_record(sb, s)?.into()
+            })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, ScriptError>>()?;
     let c = button_bar_record(b).into();
     add_group(file, layout, c, segments, place, who, storage)
 }
