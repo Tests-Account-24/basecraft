@@ -32,7 +32,7 @@ mod values;
 pub use fmlocale::LocaleElements;
 pub use get::get_default;
 pub use lex::Cmp;
-pub use parse::{BinOp, Expr, Target, UnOp, parse, parse_function};
+pub use parse::{BinOp, Expr, Target, UnOp, json_constant, parse, parse_function};
 pub use text::serial_increment;
 pub use uuid::{uuid_bytes, uuid_number, uuid_text};
 
@@ -367,6 +367,15 @@ pub fn evaluate(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) 
             error: e.code,
         },
     }
+}
+
+/// A CAL-18 JSON function (`JSONSetElement`, `JSONGetElement`, ...) on
+/// evaluated arguments, for another evaluator. The caller checks the
+/// argument count: `JSONFormatElements` takes 1, `JSONSetElement` 1 + 3n,
+/// the others 2.
+pub fn json_call(name: &str, args: &[Value], loc: &'static LocaleElements) -> Result<Value, u32> {
+    let mut ctx = MemoryContext::default();
+    eval::Eval::new(&mut ctx, loc).json(name, args)
 }
 
 pub const FIELD_MISSING: &str = "<Rubrique manquante>";
