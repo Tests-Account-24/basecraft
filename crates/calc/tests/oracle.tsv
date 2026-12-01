@@ -1432,6 +1432,9 @@ GetAsCSS ( "a<b>&¶c\"d" )	<span style="" >a&lt;b&gt;&amp;<br/>c&quot;d</span>
 GetAsCSS ( "" )	
 GetAsSVG ( "abc" )	<stylelist>\r<style#0>"", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 GetAsSVG ( "a<b>&¶c" )	<stylelist>\r<style#0>"", begin: 1, end: 7</style> \r</stylelist>\r<data>\r<span style="0">a&lt;b&gt;&amp;<br/>c</span>\r</data>
+GetAsCSS ( TextColor ( "abc" ; RGB ( 255 ; 0 ; 0 ) ) )	<span style="color: #FF0000;" >abc</span>
+GetAsCSS ( TextStyleAdd ( "abc" ; Bold ) )	<span style="font-weight: bold;" >abc</span>
+GetAsSVG ( TextStyleAdd ( "abc" ; Bold ) )	<stylelist>\r<style#0>"font-weight: bold;", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 Plain	0
 Bold	256
 Italic	512
@@ -2011,8 +2014,8 @@ Sin ( 2 * Pi / 3 )	.8660254037844386
 Sin ( 1/7 )	.1423717297922637
 Cos ( 3/7 )	.9095603516741666
 # not reproduced: guard digits of transcendental functions (seen only through 10^20
-# probes) and Exp of large arguments, a JSONMakeArray error of -1, Shift_JIS, styled
-# text, lone UTF-16 surrogates
+# probes) and Exp of large arguments, a JSONMakeArray error of -1, Shift_JIS kanji,
+# lone UTF-16 surrogates
 Exp ( 1 ) * 10^20	271828182845904523536
 Ln ( 2 ) * 10^20	69314718055994530940
 Exp ( 100 )	26881171418161354484126255515800135873611119.5005345509451436
@@ -2026,7 +2029,4 @@ Degrees ( 1 ) * 10^20	5729577951308232088500
 (1/3) * (1/3) * 10^20	11111111111111110900
 JSONMakeArray ( "" ; ¶ ; JSONString )	?	-1
 HexEncode ( TextEncode ( "日" ; "shift_jis" ; 1 ) )	93FA
-GetAsCSS ( TextColor ( "abc" ; RGB ( 255 ; 0 ; 0 ) ) )	<span style="color: #FF0000;" >abc</span>
-GetAsCSS ( TextStyleAdd ( "abc" ; Bold ) )	<span style="font-weight: bold;" >abc</span>
-GetAsSVG ( TextStyleAdd ( "abc" ; Bold ) )	<stylelist>\r<style#0>"font-weight: bold;", begin: 1, end: 3</style> \r</stylelist>\r<data>\r<span style="0">abc</span>\r</data>
 Code ( Char ( 55357 ) )	55357

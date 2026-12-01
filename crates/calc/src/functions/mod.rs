@@ -133,7 +133,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("PV", 3, 3),
     c("Radians", 1, 1),
     e("Random", 0, 0, number::random),
-    e("RGB", 3, 3, number::rgb),
+    c("RGB", 3, 3),
     e("Round", 2, 2, number::round),
     e("Sign", 1, 1, number::sign),
     c("Sin", 1, 1),
@@ -176,16 +176,16 @@ pub static FUNCTIONS: &[Func] = &[
     e("Upper", 1, 1, text::upper),
     e("ValueCount", 1, 1, text::value_count),
     e("WordCount", 1, 1, text::word_count),
-    // styled text: no style storage yet, the plain text passes through
-    e("TextColor", 2, 2, text::plain),
-    e("TextColorRemove", 1, 2, text::plain),
-    e("TextFont", 2, 3, text::plain),
-    e("TextFontRemove", 1, 3, text::plain),
-    e("TextFormatRemove", 1, 1, text::plain),
-    e("TextSize", 2, 2, text::plain),
-    e("TextSizeRemove", 1, 2, text::plain),
-    l("TextStyleAdd", 2, 2, text::plain_lazy),
-    l("TextStyleRemove", 2, 2, text::plain_lazy),
+    // styled text
+    c("TextColor", 2, 2),
+    c("TextColorRemove", 1, 2),
+    c("TextFont", 2, 3),
+    c("TextFontRemove", 1, 3),
+    c("TextFormatRemove", 1, 1),
+    c("TextSize", 2, 2),
+    c("TextSizeRemove", 1, 2),
+    c("TextStyleAdd", 2, 2),
+    c("TextStyleRemove", 2, 2),
     // date and time
     e("Date", 3, 3, datetime::date),
     e("Day", 1, 1, datetime::day),
@@ -238,8 +238,8 @@ pub static FUNCTIONS: &[Func] = &[
     e("JSONRemoveValues", 3, 3, json::remove_values),
     e("JSONUniqueValues", 2, 2, json::unique_values),
     // styled text as HTML/SVG
-    e("GetAsCSS", 1, 1, text::get_as_css),
-    e("GetAsSVG", 1, 1, text::get_as_svg),
+    c("GetAsCSS", 1, 1),
+    c("GetAsSVG", 1, 1),
     // Japanese
     e("KanaHankaku", 1, 1, jp::kana_hankaku),
     e("KanaZenkaku", 1, 1, jp::kana_zenkaku),
@@ -470,6 +470,10 @@ fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
             data: bytes,
             ..Default::default()
         })),
+        Ok(cal01::Value::Styled(runs)) => Ok(Value::Styled {
+            text: runs.iter().map(|r| r.text.as_str()).collect(),
+            runs,
+        }),
         Ok(v) => Ok(Value::Text(v.to_text(loc))),
         Err(c) => Err(EvalError::new(c, name)),
     }
@@ -960,9 +964,12 @@ fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
         .filter(|(v, field)| !(any_number && *field && v.to_num().is_none()))
         .map(|(v, _)| v)
         .collect();
-    let all_text = vals
-        .iter()
-        .all(|v| matches!(v, Value::Text(_) | Value::Json { .. }));
+    let all_text = vals.iter().all(|v| {
+        matches!(
+            v,
+            Value::Text(_) | Value::Json { .. } | Value::Styled { .. }
+        )
+    });
     let mut best: Option<Value> = None;
     for v in vals {
         let better = best.as_ref().is_none_or(|b| {

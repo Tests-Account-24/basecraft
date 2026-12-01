@@ -49,6 +49,7 @@ pub(super) fn to_cal01(v: &Value) -> cal01::Value {
             name: v.to_text(),
             bytes: c.data.clone(),
         },
+        Value::Styled { runs, .. } => cal01::Value::Styled(runs.clone()),
         v => cal01::Value::Text(v.to_text()),
     }
 }

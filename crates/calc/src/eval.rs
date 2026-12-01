@@ -672,7 +672,12 @@ fn base_key(s: &str) -> String {
 // operators use.
 pub fn compare(l: &Value, r: &Value) -> Ordering {
     let (l, r) = (l.plain_ref(), r.plain_ref());
-    let text = |v: &Value| matches!(v, Value::Text(_) | Value::Json { .. });
+    let text = |v: &Value| {
+        matches!(
+            v,
+            Value::Text(_) | Value::Json { .. } | Value::Styled { .. }
+        )
+    };
     if text(l) || text(r) {
         return base_key(&l.to_text()).cmp(&base_key(&r.to_text()));
     }

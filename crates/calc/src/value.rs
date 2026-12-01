@@ -18,6 +18,13 @@ pub enum Value {
     Time(Num),
     Timestamp(Num),
     Container(Container),
+    /// CAL-11 styled text: `text` is its characters, `runs` their formats
+    /// (cal01's). It behaves as text; GetAsCSS / GetAsSVG and the Text*
+    /// functions read the runs.
+    Styled {
+        text: String,
+        runs: Vec<cal01::Run>,
+    },
     /// Text that JSONParse or JSONSetElement produced. It behaves as text;
     /// `state` is what JSONParsedState reports: -1 invalid, or the JSON type
     /// (1 string ... 6 null).
@@ -69,7 +76,9 @@ impl Value {
 
     pub fn is_empty(&self) -> bool {
         match self {
-            Value::Text(s) | Value::Json { text: s, .. } => s.is_empty(),
+            Value::Text(s) | Value::Json { text: s, .. } | Value::Styled { text: s, .. } => {
+                s.is_empty()
+            }
             Value::Container(c) => c.data.is_empty() && c.name.is_empty() && c.path.is_empty(),
             Value::Shown { value, .. } => value.is_empty(),
             _ => false,
@@ -79,7 +88,9 @@ impl Value {
     /// The value as FileMaker displays it in a calculation result.
     pub fn to_text(&self) -> String {
         match self {
-            Value::Text(s) | Value::Json { text: s, .. } => s.clone(),
+            Value::Text(s) | Value::Json { text: s, .. } | Value::Styled { text: s, .. } => {
+                s.clone()
+            }
             Value::Number(n) => n.to_text(&cal02_locale(current_locale())),
             Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
                 to_cal(self).to_text(fmlocale::en_us())
@@ -100,7 +111,7 @@ impl Value {
             Value::Number(n) => Some(n.clone()),
             Value::Date(d) => Some(num::int(*d)),
             Value::Time(t) | Value::Timestamp(t) => Some(t.clone()),
-            Value::Text(s) | Value::Json { text: s, .. } => {
+            Value::Text(s) | Value::Json { text: s, .. } | Value::Styled { text: s, .. } => {
                 cal02::text_to_number(s, &cal02_locale(current_locale())).map_err(num::err)?
             }
             Value::Container(_) => None,
@@ -278,7 +289,9 @@ pub fn seconds(us: i128) -> Num {
 pub fn to_cal(v: &Value) -> cal15::Value {
     use cal15::Value as C;
     match v {
-        Value::Text(s) | Value::Json { text: s, .. } => C::Text(s.clone()),
+        Value::Text(s) | Value::Json { text: s, .. } | Value::Styled { text: s, .. } => {
+            C::Text(s.clone())
+        }
         Value::Number(n) => C::Number(cal15::Num(scaled(n, 12))),
         Value::Date(d) => C::Date {
             serial: *d,
