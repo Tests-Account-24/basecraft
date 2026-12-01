@@ -177,7 +177,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-02 Chart settings block | ✅ v1.1 | ✅ `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | — |
+| IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: the app's Tools › Save a Copy as XML…, the script step (code 3), `basecraft-cli save-xml` and MCP `save_xml` write `fmstore::xmlcopy::save_as_xml`'s document, calculation texts from BaseCraft's formula decompiler (no options dialog in the app; the CLI's headless step writes it too) |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | 🚫 blocked: `fmstore::pdf` only draws text and filled rectangles (no pictures, icons, charts, per-object styles). The old writer is kept |
@@ -262,6 +262,7 @@ basecraft-cli delete  Contacts.fmp12 Contacts 2 --in-place
 basecraft-cli scripts Contacts.fmp12                       # scripts and their steps
 basecraft-cli run-script Contacts.fmp12 "Sort by Name" --layout "Contact List" [--param P] [--answer 2] [-o out.fmp12]
 basecraft-cli save-copy Contacts.fmp12 -o Copy.fmp12 [--kind copy|compacted|clone|self-contained]
+basecraft-cli save-xml Contacts.fmp12 -o Contacts.xml       # Save a Copy as XML (structure)
 basecraft-cli check Contacts.fmp12            # consistency check, appends Recuperer.log
 basecraft-cli recover Contacts.fmp12 [-o out.fmp12] [--mode rebuild|logical|asis] [--no-schema] [--no-structure] [--no-indexes] [--indexes-later] [--keep-cache]
 ```

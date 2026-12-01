@@ -292,6 +292,11 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
             ),
         ),
         (
+            "save_xml",
+            "Save a Copy as XML: write the open file's structure (FileMaker's FMSaveAsXML) to `path`. The open file is not written.",
+            s(json!({ "path": { "type": "string" } }), &["path"]),
+        ),
+        (
             "check_file",
             "File › Recover…'s consistency check of a .fmp12 file on disk (it need not open). Returns FileMaker's alert, the block counts and the lines appended to Recuperer.log next to it.",
             s(json!({ "path": { "type": "string" } }), &["path"]),
@@ -808,6 +813,10 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Json) -> Res<Json> {
                 }
             }
             return crate::security::privileges(d, &args);
+        }
+        "save_xml" => {
+            args.extend(["-o".into(), str_of("path").ok_or("save_xml: give path")?]);
+            "save-xml"
         }
         "save_file" => {
             if let Some(p) = str_of("path") {

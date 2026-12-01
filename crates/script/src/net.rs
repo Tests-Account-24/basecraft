@@ -67,8 +67,6 @@ impl Engine {
 pub(crate) mod curl;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dataapi;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod export;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -86,6 +84,9 @@ mod native {
     const CREATE_FOLDERS: u32 = 0x200;
     /// Save Records as JSONL: a table ([128] key 17).
     const TABLE: u32 = 0x100;
+    /// Save a Copy as XML: details for analysis tools, binary data.
+    const DETAILS: u32 = 0x100;
+    const BINARY: u32 = 0x200;
 
     impl Engine {
         pub(crate) fn exec_net(
@@ -116,9 +117,16 @@ mod native {
                 }
                 _ => {
                     let w = host.window().host.file_name.clone();
-                    let xml = export::save_as_xml(host.db(), &self.scripts, &w);
-                    let name = format!("{}.xml", if w.is_empty() { "Untitled" } else { &w });
-                    self.save(host, s, &name, xml.as_bytes())
+                    let bytes = host.file_bytes().ok_or(error::UNAVAILABLE)?;
+                    let w = if w.is_empty() { "Untitled" } else { &w };
+                    let xml = crate::xmlcopy::save_as_xml(
+                        &bytes,
+                        &format!("{w}.fmp12"),
+                        s.options & DETAILS != 0,
+                        s.options & BINARY != 0,
+                    )
+                    .map_err(|_| u32::from(fmstore::runtime::COMMAND_INVALID))?;
+                    self.save(host, s, &format!("{w}.xml"), xml.as_bytes())
                 }
             }
         }

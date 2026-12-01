@@ -477,33 +477,31 @@ fn save_records_as_jsonl() {
     assert_eq!(h.h.win.current, 0);
 }
 
+/// Save a Copy as XML writes `fmstore::xmlcopy`'s document (IO-07 §2.2)
+/// of the host's file, the step's option bits as its root attributes; a
+/// host without the file's bytes answers 3.
 #[test]
 fn save_a_copy_as_xml() {
     let mut h = data_host("xml");
-    let mut e = Engine::new(vec![script(1, vec![var("$x", "1"), plain(id::BEEP)])]);
-    let s = st(SAVE_AS_XML, 0, 0, Some("file:copy.xml"), None, &[]);
-    assert_eq!(run(&mut e, &mut h, s), 0);
+    let mut e = Engine::new(Vec::new());
+    let s = || st(SAVE_AS_XML, 0x100, 0, Some("file:copy.xml"), None, &[]);
+    assert_eq!(run(&mut e, &mut h, s()), 3);
+    h.file = Some(fmp12::schema_edit::new_file("People").unwrap());
+    assert_eq!(run(&mut e, &mut h, s()), 0);
     let dir = h.disk.folder.clone().unwrap();
     let x = std::fs::read_to_string(dir.join("copy.xml")).unwrap();
-    for part in [
-        "<FMSaveAsXML version=\"2.3.0.0\" Source=\"26.0.1\" File=\"People File.fmp12\"",
-        "<BaseTable id=\"130\" comment=\"\" name=\"People\"></BaseTable>",
-        "<TableOccurrence id=\"1065090\" name=\"People\" type=\"Local\">",
-        "<JoinPredicate type=\"Equal\"><LeftField><FieldReference id=\"1\" name=\"Name\">",
-        "<CustomValues><Text><![CDATA[Rome\rParis\rOslo]]></Text></CustomValues>",
-        "<Field id=\"2\" name=\"Age\" fieldtype=\"Normal\" datatype=\"Number\" comment=\"\">",
-        "<Script id=\"1\" name=\"S1\"><Options>8</Options></Script>",
-        "<Layout id=\"1\" name=\"People\" width=\"0\">",
-        "<Step index=\"1\" id=\"93\" name=\"Beep\" enable=\"True\"><Options>0</Options></Step>",
-    ] {
-        assert!(x.contains(part), "{part}\n{x}");
-    }
-    // Every element closes.
-    let opens = x.matches('<').count()
-        - x.matches("</").count()
-        - x.matches("<?").count()
-        - x.matches("<![CDATA[").count();
-    assert_eq!(opens, x.matches("</").count());
+    let root = x.lines().nth(1).unwrap();
+    assert!(
+        root.starts_with("<FMSaveAsXML version=\"2.3.0.0\""),
+        "{root}"
+    );
+    assert!(root.contains(" File=\"People File.fmp12\" "), "{root}");
+    assert!(
+        root.contains(" Has_DDR_INFO=\"True\" binary_under_lo=\"False\""),
+        "{root}"
+    );
+    assert!(x.contains("<BaseTable "), "{x}");
+    assert!(x.contains("name=\"People\""), "{x}");
 }
 
 /// A host that runs Insert from URL's request in the background.

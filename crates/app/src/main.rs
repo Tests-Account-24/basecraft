@@ -662,6 +662,57 @@ impl App {
         self.error = None;
     }
 
+    /// Tools › Save a Copy as XML (IO-07): the file as it would be saved,
+    /// as `fmstore::xmlcopy` writes it; the open file is not written.
+    /// ponytail: FileMaker's dialog options (details for analysis tools,
+    /// binary data) are left off; add a dialog when they are wanted.
+    fn save_xml(&mut self) {
+        if !self.commit_record() {
+            return;
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        if let Some(ds) = self.designer.as_mut() {
+            ds.apply(d);
+        }
+        let scripts = match (&self.engine, self.workspace.dirty) {
+            (_, true) => Some(self.workspace.scripts.clone()),
+            (Some(e), false) => Some(e.scripts.clone()),
+            (None, false) => None,
+        };
+        let xml = saved_bytes(d, scripts.as_deref())
+            .map_err(|e| e.to_string())
+            .and_then(|b| {
+                script::xmlcopy::save_as_xml(&b, &format!("{}.fmp12", d.name), false, false)
+            });
+        let xml = match xml {
+            Ok(x) => x.into_bytes(),
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let name = format!("{}.xml", d.name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = rfd::FileDialog::new()
+            .add_filter("XML", &["xml"])
+            .set_file_name(&name)
+            .save_file()
+            && let Err(e) = std::fs::write(&t, &xml)
+        {
+            self.error = Some(e.to_string());
+        }
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(h) = rfd::AsyncFileDialog::new()
+                .set_file_name(&name)
+                .save_file()
+                .await
+            {
+                let _ = h.write(&xml).await;
+            }
+        });
+    }
+
     /// Leaves the record being edited: commits it, or with Layout Setup's
     /// "Save record changes automatically" off asks Save / Don't Save /
     /// Cancel first (`browse::save_ui`; false: the action is not done).
@@ -826,6 +877,7 @@ impl App {
         // trigger started (no trigger loops).
         let mut host = AppHost {
             db: &mut d.db,
+            file: &d.file,
             window,
             disk,
             triggers: (!self.from_trigger).then_some(&d.triggers),
@@ -1080,6 +1132,7 @@ impl App {
             (Some(d), Some(e), Some(window)) => {
                 let mut host = AppHost {
                     db: &mut d.db,
+                    file: &d.file,
                     window,
                     disk: Default::default(),
                     triggers: None,
@@ -1635,6 +1688,16 @@ impl App {
             }
         });
         ui.menu_button(tr("Tools"), |ui| {
+            if ui
+                .add_enabled(
+                    self.doc.is_some(),
+                    egui::Button::new(tr("Save a Copy as XML…")),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.save_xml();
+            }
             if ui.button(tr("Data Viewer")).clicked() {
                 self.data_viewer = true;
                 focus_tool_window(ui.ctx(), DATA_VIEWER);
@@ -2290,6 +2353,8 @@ fn data_fingerprint(db: &Database) -> u64 {
 /// `App::start_run`), so `Host::dialog` is not used.
 struct AppHost<'a> {
     db: &'a mut Database,
+    /// The open file, for Save a Copy as XML ([`script::Host::file_bytes`]).
+    file: &'a fmp12::File,
     window: script::Window,
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
@@ -2304,6 +2369,10 @@ impl script::Host for AppHost<'_> {
     }
     fn window(&mut self) -> &mut script::Window {
         &mut self.window
+    }
+    fn file_bytes(&mut self) -> Option<Vec<u8>> {
+        let b = self.db.save(self.file).ok()?;
+        fmp12::save::save_layouts(&fmp12::File::from_bytes(b).ok()?, &self.db.layouts).ok()
     }
     fn background_requests(&self) -> bool {
         true
