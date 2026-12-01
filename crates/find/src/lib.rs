@@ -1,4 +1,6 @@
-//! FND-01 v1.3: find requests over an abstract record source, FND-03
+//! FND-01 v1.3: find requests over an abstract record source, FND-02
+//! v1.0 number, date, time and timestamp criteria ([`FindError::code`]
+//! gives a script's 400 / 401), FND-03
 //! v1.1 related fields ([`FindContext`]), FND-04 record sorts and FND-05
 //! found sets ([`sort`], [`sort::FoundSet`]), FND-06 summary fields
 //! ([`summary`]).
@@ -225,6 +227,25 @@ impl fmt::Display for FindError {
             ),
             FindError::UnknownField(n) => write!(f, "no field {n}"),
         }
+    }
+}
+
+impl FindError {
+    /// `Get ( LastError )` after a scripted find (FND-02 §2.1): 401 when
+    /// the find ran and found nothing, 400 when a criterion was refused
+    /// (the request stayed empty), 102 for a missing field.
+    pub fn code(&self) -> u16 {
+        match self {
+            FindError::NoRecords => 401,
+            FindError::UnknownField(_) => 102,
+            _ => 400,
+        }
+    }
+
+    /// Whether the previous found set stays: everything but 401, whose
+    /// find ran and leaves an empty found set to a script.
+    pub fn keeps_found_set(&self) -> bool {
+        *self != FindError::NoRecords
     }
 }
 
@@ -459,6 +480,13 @@ enum Crit {
     Pattern(Vec<Elem>),
     /// Date wildcards (§2.4): day, month, year, `None` for `*`.
     DateParts([Option<i64>; 3]),
+    /// Time wildcards (FND-02 §2.4): hour, minute, second, `None` for `*`
+    /// or a missing part.
+    TimeParts([Option<i128>; 3]),
+    /// A day of the week, 1 = Sunday (FND-02 §2.3, `lundi`).
+    Weekday(i64),
+    /// The time of day of a timestamp (FND-02 §2.5, `2020 08:30`).
+    TimeOfDay(Cond),
     All(Vec<Crit>),
 }
 
@@ -809,6 +837,15 @@ fn text_match(tc: &TextCrit, raw: &str, lang: Language) -> bool {
 const DAY: i128 = cal::DAY_MICROS;
 const SEC: i128 = 1_000_000;
 
+/// A timestamp criterion: its first and last day, and the period of its
+/// time of day when it has one.
+type TsParts = ((i64, i64), Option<(i128, i128)>);
+
+/// The first microsecond of a day serial.
+fn day_start(day: i64) -> i128 {
+    i128::from(day - 1) * DAY
+}
+
 struct Env {
     ctx: Ctx<&'static LocaleElements>,
     num: cal02::Locale,
@@ -877,6 +914,14 @@ impl Env {
     /// The period a time criterion names: the hour (`8`), the minute
     /// (`8:30`) or the second (`8:30:00`).
     fn time_period(&self, s: &str) -> Option<(i128, i128)> {
+        // FND-02 §2.4: 60 minutes or seconds are refused (`8:30:60`).
+        let over = s.split(self.e().time_sep).skip(1).any(|p| {
+            let d: String = p.chars().take_while(char::is_ascii_digit).collect();
+            d.parse::<u32>().is_ok_and(|v| v >= 60)
+        });
+        if over {
+            return None;
+        }
         let us = self.time(s)?;
         let span = match s.matches(self.e().time_sep).count() {
             0 => 3600 * SEC,
@@ -890,6 +935,10 @@ impl Env {
     /// The days a date criterion names: a year (`2020`), a month
     /// (`01/2020`) or a day. `Err` is alert V.
     fn date_period(&self, s: &str) -> Result<(i64, i64), ()> {
+        // FND-02 §2.3: a time after the date is refused (G42).
+        if s.contains(char::is_whitespace) {
+            return Err(());
+        }
         let year = |y: &str| -> Result<i64, ()> {
             let ok = (3..=4).contains(&y.len()) && y.bytes().all(|b| b.is_ascii_digit());
             let y: i64 = if ok { y.parse().map_err(|_| ())? } else { -1 };
@@ -937,24 +986,42 @@ impl Env {
     /// A timestamp criterion: a date period, or a date and a time. A time
     /// alone is `Ok(None)` (finds nothing, S06).
     fn timestamp_period(&self, s: &str) -> Result<Option<(i128, i128)>, ()> {
+        Ok(match self.timestamp_parts(s)? {
+            None => None,
+            Some(((lo, hi), None)) => Some((day_start(lo), day_start(hi) + DAY - 1)),
+            Some(((lo, hi), Some((t0, t1)))) if lo == hi => {
+                Some((day_start(lo) + t0, day_start(lo) + t1))
+            }
+            // ponytail: days with a time (`2020 08:30`) are a plain
+            // criterion only (G63, see `compile`); in a range or a
+            // comparison they are refused (🔸).
+            Some(_) => return Err(()),
+        })
+    }
+
+    /// A timestamp criterion's days and, when given, the period of its
+    /// time of day. A time alone is `Ok(None)` (finds nothing, S06); a
+    /// time of 24 h or more is refused (FND-02 G66).
+    fn timestamp_parts(&self, s: &str) -> Result<Option<TsParts>, ()> {
         let (d, rest) = match s.split_once(char::is_whitespace) {
             Some((d, r)) => (d, r.trim()),
             None => (s, ""),
         };
         let all_digits = d.bytes().all(|b| b.is_ascii_digit());
-        if !self.date_like(d) && !(all_digits && rest.is_empty()) {
+        // A year, also with a time (`2020 08:30`, G63).
+        let year = all_digits && (rest.is_empty() || d.len() == 4);
+        if !self.date_like(d) && !year {
             return Ok(None);
         }
-        let (lo, hi) = self.date_period(d)?;
-        let base = |day: i64| i128::from(day - 1) * DAY;
+        let days = self.date_period(d)?;
         if rest.is_empty() {
-            return Ok(Some((base(lo), base(hi) + DAY - 1)));
-        }
-        if lo != hi {
-            return Err(());
+            return Ok(Some((days, None)));
         }
         let (t0, t1) = self.time_period(rest).ok_or(())?;
-        Ok(Some((base(lo) + t0, base(lo) + t1)))
+        if t0 >= DAY {
+            return Err(());
+        }
+        Ok(Some((days, Some((t0, t1)))))
     }
 
     /// The period an operand names, `Ok(None)` when it names none.
@@ -1076,6 +1143,19 @@ impl Env {
         if wildcard && ty == FieldType::Date {
             return self.date_parts(r, field);
         }
+        if wildcard
+            && ty == FieldType::Time
+            && let Some(c) = self.time_parts(r)
+        {
+            return Ok(c);
+        }
+        if wildcard && ty == FieldType::Timestamp {
+            // `*/01/2020`, `15/01/2020 *`: the date's parts, any time.
+            let (d, rest) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
+            if matches!(rest.trim(), "" | "*") && self.date_like(d) {
+                return self.date_parts(d, field);
+            }
+        }
         if wildcard {
             return Ok(Crit::Pattern(pattern));
         }
@@ -1093,10 +1173,59 @@ impl Env {
                 });
             return Ok(Crit::All(parts.collect()));
         }
+        if ty == FieldType::Date
+            && let Some(day) = self.weekday(r)
+        {
+            return Ok(Crit::Weekday(day));
+        }
+        if ty == FieldType::Timestamp
+            && let Ok(Some(((lo, hi), Some((t0, t1))))) = self.timestamp_parts(r)
+            && lo != hi
+        {
+            // Days and a time of day (`2020 08:30`, G63).
+            return Ok(Crit::All(vec![
+                Crit::Cond(Cond::In(
+                    Some(Scalar::Int(day_start(lo))),
+                    Some(Scalar::Int(day_start(hi) + DAY - 1)),
+                )),
+                Crit::TimeOfDay(Cond::In(Some(Scalar::Int(t0)), Some(Scalar::Int(t1)))),
+            ]));
+        }
         Ok(match self.period(ty, lang, r, field)? {
             Some((lo, hi)) => Crit::Cond(Cond::In(Some(lo), Some(hi))),
             None => Crit::Nothing,
         })
+    }
+
+    /// A day name (FND-02 §2.3): the locale's or the French application's,
+    /// in any case. 1 = Sunday.
+    /// ponytail: abbreviations and other languages are 🔸.
+    fn weekday(&self, s: &str) -> Option<i64> {
+        let s = s.to_lowercase();
+        let i = self
+            .e()
+            .day_names
+            .iter()
+            .map(String::as_str)
+            .chain(cal15::DAYS_FR)
+            .position(|n| n.to_lowercase() == s)?;
+        Some(i as i64 % 7 + 1)
+    }
+
+    /// A time criterion with wildcards whose parts are each `*` or a
+    /// number (`8:*`, `*:30:*`); `None` otherwise (a text pattern).
+    fn time_parts(&self, s: &str) -> Option<Crit> {
+        let mut parts = [None; 3];
+        for (i, p) in s.split(self.e().time_sep).enumerate() {
+            let slot = parts.get_mut(i)?;
+            if p != "*" {
+                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                *slot = Some(p.parse().ok()?);
+            }
+        }
+        Some(Crit::TimeParts(parts))
     }
 
     /// A date criterion with wildcards: each part is `*` or a number
@@ -1201,6 +1330,18 @@ impl Env {
                     .zip([day, m, y])
                     .all(|(p, v)| p.is_none_or(|p| p == v))
             }),
+            Crit::TimeParts(parts) => self.time(raw).is_some_and(|us| {
+                let s = us.div_euclid(SEC);
+                parts
+                    .iter()
+                    .zip([s / 3600, s / 60 % 60, s % 60])
+                    .all(|(p, v)| p.is_none_or(|p| p == v))
+            }),
+            Crit::Weekday(day) => {
+                dt::parse_date(raw, &self.ctx).is_some_and(|(d, _)| cal::day_of_week(d) == *day)
+            }
+            Crit::TimeOfDay(cond) => dt::parse_timestamp(raw, &self.ctx)
+                .is_some_and(|us| cond.holds(&Scalar::Int(us.rem_euclid(DAY)))),
             Crit::AnyWord(cond) => field_words(raw, lang)
                 .into_iter()
                 .any(|w| cond.holds(&Scalar::Key(w.key))),
