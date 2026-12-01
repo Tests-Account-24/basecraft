@@ -27,6 +27,8 @@ sha1 = "0.11.0"
 unicode-segmentation = "1.13.3"
 # Text index keys: the collation weights of the index languages (REC-03c).
 fmcollate = { path = "../collate" }
+# Clean-room storage layer (STO / SCH): pages, block tree and catalogues.
+fmstore = { path = "../fmstore" }
 
 [dev-dependencies]
 roxmltree = "0.21.2"

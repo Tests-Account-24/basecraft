@@ -1,6 +1,6 @@
-//! Byte-code decoder for the payload of an HBAM7 sector.
+//! The chunks of an HBAM7 sector, as the rest of this crate reads them.
 //!
-//! See `docs/FORMAT.md` for the opcode table.
+//! The instruction stream itself is decoded by `fmstore::stream` (STO-03a).
 
 use crate::Error;
 
@@ -32,193 +32,98 @@ pub fn path_int(b: &[u8]) -> Option<u32> {
     }
 }
 
-fn be(b: &[u8]) -> u32 {
-    b.iter().fold(0, |acc, x| (acc << 8) | *x as u32)
-}
-
-struct Cursor<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.pos.checked_add(n).filter(|e| *e <= self.buf.len());
-        let end = end.ok_or(Error::Truncated(self.pos))?;
-        let s = &self.buf[self.pos..end];
-        self.pos = end;
-        Ok(s)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.take(1)?[0])
-    }
-    fn peek(&self) -> Option<u8> {
-        self.buf.get(self.pos).copied()
-    }
-}
-
-/// Decodes a whole sector payload into chunks.
+/// Decodes a page's data (or one item) into chunks.
 pub fn parse(payload: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
     Ok(parse_spans(payload)?.into_iter().map(|(c, _)| c).collect())
 }
 
 /// Like [`parse`], with the bytes each chunk was decoded from (opcode
-/// included, pop flag kept). The pop implied by a flag has an empty span.
+/// included, pop flag kept). An implicit pop (a flagged value, STO-03b
+/// §2.3) has an empty span.
+///
+/// The instructions are decoded by `fmstore` (STO-03a); this only maps
+/// them onto [`Chunk`]s borrowing `payload`: a page's data, one item, or
+/// a whole zero-padded data area.
 pub fn parse_spans(payload: &[u8]) -> Result<Vec<(Chunk<'_>, &[u8])>, Error> {
-    let mut c = Cursor {
-        buf: payload,
-        pos: 0,
+    use fmstore::stream::{Event, StreamErrorKind, decode};
+    let err = |e: fmstore::stream::StreamError| match e.kind {
+        StreamErrorKind::UnknownOp(op) => Error::UnknownOpcode { op, at: e.offset },
+        StreamErrorKind::Truncated => Error::Truncated(e.offset),
     };
-    let mut out = Vec::new();
-    while c.pos < payload.len() {
-        let at = c.pos;
-        let raw = c.byte()?;
-        // Codes with both top bits set: decode as `raw & 0x3F`, then pop.
-        let pop_after = raw & 0xC0 == 0xC0;
-        let op = if pop_after { raw & 0x3F } else { raw };
-        let chunk = match op {
-            // `00 00` is key 0 with an empty value, unless only zero padding
-            // follows (the sector's free space, header offset 14, is zeroed).
-            0x00 if payload[at..].iter().all(|b| *b == 0) => break,
-            0x00 => Chunk::Data(c.take(1)?),
-            0x01..=0x05 => {
-                let key = c.byte()? as u32;
-                let n = if op == 1 { 1 } else { 2 * (op as usize - 1) };
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
+    // A zero-padded data area (a whole sector payload) ends where only
+    // zeros follow an instruction: `00 00` before it is key 0, empty.
+    let zeros = payload.len() - payload.iter().rev().take_while(|b| **b == 0).count();
+    let (mut instrs, mut len) = match decode(payload) {
+        Ok(i) => (i, payload.len()),
+        Err(e) if e.offset >= zeros => (decode(&payload[..e.offset]).map_err(err)?, e.offset),
+        Err(e) => return Err(err(e)),
+    };
+    if let Some(cut) = instrs.iter().position(|i| i.op == 0 && i.offset >= zeros) {
+        len = instrs[cut].offset;
+        instrs.truncate(cut);
+    }
+    let payload = &payload[..len];
+    let mut out = Vec::with_capacity(instrs.len());
+    // Push flag of each element of the path: a flagged value pops one
+    // element, and goes on while the popped one was pushed with a flag.
+    let mut flags: Vec<bool> = Vec::new();
+    for (i, ins) in instrs.iter().enumerate() {
+        let end = instrs.get(i + 1).map_or(payload.len(), |n| n.offset);
+        let span = &payload[ins.offset..end];
+        let tail = |n: usize| &span[span.len() - n..];
+        let (chunk, popped) = match &ins.event {
+            // Both flag bits on a push: an empty node, pushed and popped
+            // at once (fmp12's reading; STO-03a reads a push marked as
+            // the last child, left on the path). No FileMaker leaf seen
+            // has one.
+            Event::Push { key, flags: 0xC0 } => {
+                flags.push(false);
+                (Chunk::Push(tail(key.len())), true)
             }
-            0x06 => {
-                let key = c.byte()? as u32;
-                let n = c.byte()? as usize;
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
+            Event::Push { key, flags: f } => {
+                flags.push(*f != 0);
+                (Chunk::Push(tail(key.len())), false)
             }
-            // Long forms of 0x06 / 0x0E: 2-byte length.
-            0x07 => {
-                let key = c.byte()? as u32;
-                let n = be(c.take(2)?) as usize;
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
+            Event::Pop => {
+                flags.pop();
+                (Chunk::Pop, false)
             }
-            0x08 => Chunk::Data(c.take(2)?),
-            0x0E if c.peek() == Some(0xFF) => Chunk::Data(c.take(6)?),
-            0x09..=0x0D => {
-                let key = path_int(c.take(2)?).ok_or(Error::Truncated(at))?;
-                let n = if op == 9 { 1 } else { 2 * (op as usize - 9) };
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x0E => {
-                let key = path_int(c.take(2)?).ok_or(Error::Truncated(at))?;
-                let n = c.byte()? as usize;
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x0F => {
-                let key = path_int(c.take(2)?).ok_or(Error::Truncated(at))?;
-                let n = be(c.take(2)?) as usize;
-                Chunk::Kv {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x10 => Chunk::Data(c.take(3)?),
-            0x11..=0x15 => {
-                let n = 3 + (op == 0x11) as usize + 2 * (op as usize - 0x11);
-                Chunk::Data(c.take(n)?)
-            }
-            0x16 => {
-                let key = c.take(3)?;
-                let n = c.byte()? as usize;
-                Chunk::KvLong {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x17 => {
-                let key = c.take(3)?;
-                let n = be(c.take(2)?) as usize;
-                Chunk::KvLong {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x18 | 0x23 => {
-                let n = c.byte()? as usize;
-                Chunk::Data(c.take(n)?)
-            }
-            0x1B if c.peek() == Some(0) => {
-                c.take(1)?;
-                let key = c.byte()? as u32;
-                Chunk::Kv {
-                    key,
-                    data: c.take(4)?,
-                }
-            }
-            // Length-prefixed key, fixed-size value (like 0x01–0x05).
-            0x19..=0x1D => {
-                let k = c.byte()? as usize;
-                let key = c.take(k)?;
-                let n = if op == 0x19 {
-                    1
-                } else {
-                    2 * (op as usize - 0x19)
+            Event::Marker | Event::Sentinel { .. } => (Chunk::Marker, false),
+            Event::Value {
+                key,
+                value,
+                flags: f,
+            } => {
+                let data = tail(value.len());
+                // After the op, and the key's length byte in the
+                // length-prefixed form.
+                let at = 1 + usize::from(ins.op & 0x18 == 0x18);
+                let k = &span[at..at + key.len()];
+                let chunk = match ins.op & 0x3F {
+                    0x00 | 0x08 | 0x10 | 0x18 => Chunk::Data(k),
+                    0x01..=0x07 => Chunk::Kv {
+                        key: u32::from(k[0]),
+                        data,
+                    },
+                    0x09..=0x0F => Chunk::Kv {
+                        key: path_int(k).ok_or(Error::Truncated(ins.offset))?,
+                        data,
+                    },
+                    // A 3-byte key with a fixed-size value: one anonymous run.
+                    0x11..=0x15 => Chunk::Data(&span[1..]),
+                    _ => Chunk::KvLong { key: k, data },
                 };
-                Chunk::KvLong {
-                    key,
-                    data: c.take(n)?,
-                }
+                (chunk, *f != 0)
             }
-            0x1E => {
-                let k = c.byte()? as usize;
-                let key = c.take(k)?;
-                let n = c.byte()? as usize;
-                Chunk::KvLong {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x1F => {
-                let k = c.byte()? as usize;
-                let key = c.take(k)?;
-                let n = be(c.take(2)?) as usize;
-                Chunk::KvLong {
-                    key,
-                    data: c.take(n)?,
-                }
-            }
-            0x20 => {
-                if c.peek() == Some(0xFE) {
-                    c.take(1)?;
-                    Chunk::Push(c.take(8)?)
-                } else {
-                    Chunk::Push(c.take(1)?)
-                }
-            }
-            0x28 => Chunk::Push(c.take(2)?),
-            0x30 => Chunk::Push(c.take(3)?),
-            0x38 => {
-                let n = c.byte()? as usize;
-                Chunk::Push(c.take(n)?)
-            }
-            0x3D | 0x40 => Chunk::Pop,
-            0x80 => Chunk::Marker,
-            0x88 => continue, // no-op
-            _ => return Err(Error::UnknownOpcode { op: raw, at }),
         };
-        out.push((chunk, &payload[at..c.pos]));
-        if pop_after {
-            out.push((Chunk::Pop, &payload[c.pos..c.pos]));
+        out.push((chunk, span));
+        if popped {
+            while let Some(f) = flags.pop() {
+                out.push((Chunk::Pop, &payload[end..end]));
+                if !f {
+                    break;
+                }
+            }
         }
     }
     Ok(out)

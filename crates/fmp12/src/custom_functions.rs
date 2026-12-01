@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use crate::calc::{self, Names};
-use crate::{Chunk, Error, File, int_path};
+use crate::{Chunk, Error, File};
 
 /// What a catalog entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,18 +43,61 @@ impl CustomFunction {
     }
 }
 
-/// The custom functions of a file, folders included, in display order.
+/// The custom functions of a file, folders included, in display order,
+/// read by `fmstore` (SCH-07). Folders (key 240 of the header's
+/// `[7].[id]`) and the availability as stored (key 36) are looked up raw:
+/// `fmstore` does not type them.
 pub fn read(file: &File) -> Result<Vec<CustomFunction>, Error> {
-    let mut items = Vec::new();
-    file.walk(|path, c| {
-        if let Some(p) = int_path(path).filter(|p| p.first() == Some(&16)) {
-            items.push((p, *c));
+    use crate::store_id;
+    use fmstore::customfunctions as cf;
+    use fmstore::tables::key_number;
+    let b = file.bytes();
+    let head = cf::read_custom_function_header(b)?;
+    let mut fns = cf::read_custom_functions(b)?;
+    let ids: std::collections::BTreeSet<u32> =
+        fns.keys().chain(head.names.keys()).copied().collect();
+    let mut by_id: BTreeMap<u32, CustomFunction> = BTreeMap::new();
+    for id in ids {
+        let key = key_number(id).unwrap_or_default();
+        let raw = |path: &[Vec<u8>], k: u8| fmstore::tree::lookup(b, path, &[k]);
+        let member = [vec![cf::CUSTOM_FUNCTIONS], vec![1], vec![7], key.clone()];
+        let entry = [vec![cf::CUSTOM_FUNCTIONS], vec![5], key];
+        let kind = match raw(&member, 240)?.and_then(|d| d.last().copied()) {
+            Some(1) => Kind::Folder,
+            Some(2) => Kind::FolderEnd,
+            _ => Kind::Function,
+        };
+        let f = fns.remove(&id);
+        let mut name = f.as_ref().map(|f| f.def.name.clone()).unwrap_or_default();
+        if name.is_empty() {
+            name = head.names.get(&id).cloned().unwrap_or_default();
         }
-    })?;
-    Ok(collect(items))
+        let (params, tokens) = f.map_or_else(Default::default, |f| (f.def.params, f.def.source));
+        let id = store_id(id);
+        by_id.insert(
+            id,
+            CustomFunction {
+                id,
+                name,
+                kind,
+                params: params.into_iter().filter(|s| !s.is_empty()).collect(),
+                tokens,
+                full_access_only: raw(&entry, 36)?.is_some_and(|d| d.first() == Some(&0)),
+            },
+        );
+    }
+    let mut out: Vec<CustomFunction> = head
+        .by_id
+        .values()
+        .filter_map(|id| by_id.remove(&store_id(*id)))
+        .collect();
+    // Entries missing from the display order go last.
+    out.extend(by_id.into_values().filter(|f| !f.name.is_empty()));
+    Ok(out)
 }
 
-/// [`read`] over the chunks of catalog `[16]`, with their paths.
+/// The custom functions in the chunks of catalog `[16]`, with their paths
+/// (the schema editor's entries).
 pub(crate) fn collect<'a>(
     items: impl IntoIterator<Item = (Vec<u32>, Chunk<'a>)>,
 ) -> Vec<CustomFunction> {
