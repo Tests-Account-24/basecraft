@@ -1,9 +1,10 @@
-//! IO-07 v1.0 (Save a Copy as XML): a synthetic file close to the spec's
+//! IO-07 v1.2 (Save a Copy as XML): a synthetic file close to the spec's
 //! `x7` (1 table of 18 fields, 3 occurrences, 2 relationships, value
 //! lists, scripts, 3 layouts, 1 external source), exported, then checked
 //! for the §2.2 form, the catalogue order, annex A's inventory for the
-//! parts present, the `D8` UUIDs and the §3 vectors. `hash` is ignored.
-//! Run with `--nocapture` for the summary.
+//! parts present, the `D8` UUIDs and the §3 vectors X01–X08; then a copy
+//! with the §2.5 additions for X09–X15. `hash` is ignored. Run with
+//! `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -282,12 +283,37 @@ fn x7() -> X7 {
         WHO,
         lay,
     ));
+    // §2.5.2: the file's identifier, key 10 of 17/04/01.
+    let file = with_items(
+        f,
+        vec![(
+            ItemKey::value(vec![vec![0x17], vec![4], vec![1], vec![0x10]]),
+            ROOT_UUID.to_vec(),
+        )],
+    );
     X7 {
-        file: f.clone(),
+        file,
         table: t.id,
         fnd: t.occurrence,
         c,
     }
+}
+
+const ROOT_UUID: [u8; 16] = [
+    0xD8, 0x28, 0xB3, 0xB3, 0x9B, 0x37, 0x88, 0x4A, 0x80, 0x8A, 0x47, 0x42, 0xCF, 0x95, 0xB6, 0x75,
+];
+
+/// `file` with `extra` items added (and the markers of their nodes).
+fn with_items(file: &[u8], extra: Vec<(ItemKey, Vec<u8>)>) -> Vec<u8> {
+    let mut m: BTreeMap<ItemKey, Vec<u8>> = ok(scan_items(file)).into_iter().collect();
+    for (k, v) in extra {
+        for n in 1..k.full.len() {
+            m.entry(ItemKey::marker(k.full[..n].to_vec())).or_default();
+        }
+        m.insert(k, v);
+    }
+    let items: Vec<_> = m.into_iter().collect();
+    ok(build_items(Header::new(0x1000), &items, Layout::default()))
 }
 
 /// `text` without its `hash="…"` attributes.
@@ -390,7 +416,6 @@ fn io07_vectors() {
     let render = |s: &[u8]| format!("len{}", s.len());
     let opts = Options {
         file_name: "x7.fmp12",
-        file_uuid: "D828B3B3-9B37-884A-808A-4742CF95B675",
         calc_text: Some(&render),
         ..Options::default()
     };
@@ -705,17 +730,6 @@ fn io07_vectors() {
             ],
         ),
         (
-            "FieldsForTables/FieldCatalog/ObjectList/Field/Storage",
-            18,
-            &[
-                "autoIndex",
-                "global",
-                "index",
-                "maxRepetitions",
-                "storeCalculationResults",
-            ],
-        ),
-        (
             "FieldsForTables/FieldCatalog/ObjectList/Field/Storage/LanguageReference",
             18,
             &["id", "name"],
@@ -773,7 +787,8 @@ fn io07_vectors() {
             25,
             &[],
         ),
-        ("CustomMenuCatalog/CustomMenu/Base", 25, &["name", "value"]),
+        // v1.2: Base only on the 24 standard menus (MM has none, §2.5.5).
+        ("CustomMenuCatalog/CustomMenu/Base", 24, &["name", "value"]),
         (
             "CustomMenuCatalog/CustomMenu/Options",
             25,
@@ -952,6 +967,26 @@ fn io07_vectors() {
         );
     }
 
+    // v1.2 §2.5.3: Storage attributes only when they apply
+    // (storeCalculationResults for the 5 calculations only).
+    let storage = all(&format!(
+        "{ADD}/FieldsForTables/FieldCatalog/ObjectList/Field/Storage"
+    ));
+    let with_store = storage
+        .iter()
+        .filter(|e| e.attrs.iter().any(|(k, _)| k == "storeCalculationResults"))
+        .count();
+    t.check(
+        "A:Storage",
+        storage.len() == 18
+            && with_store == 5
+            && storage.iter().all(|e| {
+                let a = sorted(&e.attrs);
+                a.starts_with(&["autoIndex".into(), "global".into(), "index".into()])
+            }),
+        || format!("{storage:?}"),
+    );
+
     // UUIDs from D8: every field's, from t/03/05/<f>/D8.
     let fields = all(&format!(
         "{ADD}/FieldsForTables/FieldCatalog/ObjectList/Field"
@@ -1113,6 +1148,555 @@ fn io07_vectors() {
             .join("\n")
     );
     t.report("IO-07");
+}
+
+/// One element's line, without leading tabs.
+fn line_of<'a>(els: &'a [El], path_end: &str) -> Vec<&'a str> {
+    els.iter()
+        .filter(|e| e.path.ends_with(path_end))
+        .map(|e| e.line.trim_start())
+        .collect()
+}
+
+/// The v1.2 additions (§2.5, X09–X15) on a copy of `x7`.
+#[test]
+fn io07_v12_vectors() {
+    use fmstore::fields::SideKeys;
+    use fmstore::menus::{COPY, NewItem, add_menu_item, create_menu_set};
+    use fmstore::options::Options as FieldOptions;
+    use fmstore::scripts::{StoredRequest, close_window, loop_, perform_find_with};
+    use fmstore::textio::{
+        Charset, ExcelOptions, ExportOptions, Format, Grammar, ImportOptions, export_records_step,
+        import_records_step, save_excel_step,
+    };
+    use fmstore::xmlcopy::{fc03_timestamp, report_xml_paths};
+
+    let mut t = Tally::default();
+    let lay = Layout::default();
+    let x = x7();
+    let f = &mut x.file.clone();
+
+    // X09: FC03 decoding (§2.5.1), both worked examples, then in the XML.
+    let ex1 = [0x07, 0x9F, 0xAA, 0xDE, 0x80, 0x04, 0x86, 0x25];
+    let ex2 = [0x08, 0x9F, 0xAB, 0x01, 0x80, 0x05, 0x54, 0x18, 0x30];
+    t.check(
+        "X09-decode",
+        fc03_timestamp(&ex1).as_deref() == Some("2026-11-30T02:05:14")
+            && fc03_timestamp(&ex2).as_deref() == Some("2026-12-01T11:57:52")
+            && fc03_timestamp(&[0x02, 0x9F]).is_none(),
+        || format!("{:?} {:?}", fc03_timestamp(&ex1), fc03_timestamp(&ex2)),
+    );
+
+    // Fields of §2.5.3.
+    let field = |f: &mut Vec<u8>, name: &str, ty, options, side| {
+        let spec = NewField {
+            options,
+            side,
+            ..NewField::standard(ty)
+        };
+        ok(create_field(f, x.table, name, &spec, WHO, lay)).0
+    };
+    let p = FieldOptions::PLAIN;
+    field(
+        f,
+        "ser",
+        DataType::Number,
+        p.with_serial_on_create(true).with_serial_increment(2),
+        SideKeys {
+            next_serial: Some("5".into()),
+            ..SideKeys::default()
+        },
+    );
+    field(
+        f,
+        "cst",
+        DataType::Text,
+        p.with_auto_data(true),
+        SideKeys {
+            data: Some("XYZ".into()),
+            ..SideKeys::default()
+        },
+    );
+    field(
+        f,
+        "val",
+        DataType::Date,
+        p.with_four_digit_year(true)
+            .with_in_range(true)
+            .with_max_chars(true)
+            .with_max_length(5)
+            .with_validate_always(true),
+        SideKeys {
+            range_low: Some("1".into()),
+            range_high: Some("10".into()),
+            ..SideKeys::default()
+        },
+    );
+    let glob = field(
+        f,
+        "glo",
+        DataType::Text,
+        p.with_global(true),
+        SideKeys::default(),
+    );
+    let idx = field(
+        f,
+        "idx",
+        DataType::Text,
+        p.with_value_index(true).with_word_index(true),
+        SideKeys::default(),
+    );
+
+    // X11: relationship operators.
+    for (i, op) in [Op::Ne, Op::Le, Op::Gt, Op::Ge, Op::All]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("E{i}");
+        let e = ok(create_occurrence(
+            f,
+            &name,
+            &OccDef::new(0, x.table),
+            WHO,
+            lay,
+        ));
+        let crit = Criterion {
+            op,
+            field1: idx,
+            field2: idx,
+        };
+        ok(create_relationship(
+            f,
+            &RelDef::new(x.fnd, e, vec![crit]),
+            WHO,
+            lay,
+        ));
+    }
+
+    // X13: the bold field (LAY-04 `l41`).
+    let l = ok(create_layout(
+        f,
+        "P",
+        x.fnd,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+    let fr = |field| FieldRef {
+        occurrence: x.fnd,
+        field,
+    };
+    let obj = ok(add_object(
+        f,
+        l,
+        field_record(b(10.0, 10.0, 30.0, 100.0), fr(idx), 0, None),
+        Place::Auto,
+        WHO,
+        lay,
+    ));
+    ok(fmstore::themes::set_local_bold(
+        f,
+        l,
+        obj,
+        Some(("Arial", "Arial-BoldMT")),
+        WHO,
+        lay,
+    ));
+
+    // §2.5.4 / X14: steps with parameter forms.
+    let excel = save_excel_step(
+        vec![SourcePath::file("o.xlsx")],
+        false,
+        &ExcelOptions {
+            sheet: Some(calc("Fe2")),
+            ..ExcelOptions::default()
+        },
+    );
+    let export = export_records_step(
+        vec![SourcePath::file("e.xml")],
+        &ExportOptions {
+            format: Format::Xml(Grammar::Result),
+            charset: Charset::Utf8,
+            occurrence: x.fnd,
+            fields: vec![idx, glob],
+            layout_formats: false,
+        },
+    )
+    .unwrap_or_default();
+    let import = import_records_step(
+        vec![SourcePath::file("i.csv")],
+        &ImportOptions::new(Format::Csv, Charset::Utf8, x.fnd, &[idx], &[idx, glob]),
+    )
+    .unwrap_or_default();
+    let find = perform_find_with(vec![StoredRequest {
+        omit: false,
+        criteria: vec![(fr(idx), "2...3".into())],
+    }]);
+    ok(create_script(
+        f,
+        &ScriptDef {
+            name: "X143".into(),
+            in_menu: true,
+            full_access: false,
+            steps: vec![excel, export, import, find, loop_(), close_window()],
+        },
+        None,
+        WHO,
+        lay,
+    ));
+
+    // §2.5.5: MM with its 3 items, and MS1.
+    let mm = 25;
+    for item in [
+        NewItem::Command {
+            command: 0,
+            name: Some(calc("It1")),
+        },
+        NewItem::Separator,
+        NewItem::Command {
+            command: COPY,
+            name: None,
+        },
+    ] {
+        ok(add_menu_item(f, mm, &item, None, WHO, lay));
+    }
+    ok(create_menu_set(f, "MS1", "k1", &[mm, 3], WHO, lay));
+    // Layout P on the standard set (1), written in English.
+    ok(fmstore::layouts::set_layout_menu_set(f, l, 1, WHO, lay));
+
+    // FC03 on table fnd's node 03/10/05/8001.
+    let f = with_items(
+        f,
+        vec![(
+            ItemKey::value(vec![
+                vec![3],
+                vec![0x10],
+                vec![5],
+                vec![0x80, 0x01],
+                vec![0xFC, 3],
+            ]),
+            ex1.to_vec(),
+        )],
+    );
+
+    let render = |s: &[u8]| format!("len{}", s.len());
+    let opts = Options {
+        file_name: "x7.fmp12",
+        calc_text: Some(&render),
+        ..Options::default()
+    };
+    let xml = ok(save_as_xml(&f, &opts));
+    let els = elements(&xml);
+    let lines = |p: &str| line_of(&els, p);
+
+    let table_uuid = lines("BaseTableCatalog/BaseTable/UUID");
+    t.check(
+        "X09",
+        table_uuid
+            .first()
+            .is_some_and(|l| l.contains("timestamp=\"2026-11-30T02:05:14\"")),
+        || format!("{table_uuid:?}"),
+    );
+
+    // X10: the root UUID, also after Récupérer.
+    let root = |xml: &str| {
+        let line = xml.lines().nth(1).unwrap_or_default().to_string();
+        let a = parse_attrs(&line);
+        a.into_iter().find(|(k, _)| k == "UUID").map(|(_, v)| v)
+    };
+    let recovered =
+        fmstore::recover::recover("x7.fmp12", &f, &fmstore::recover::Options::default())
+            .map(|(r, _)| r);
+    let rec_xml = recovered.ok().and_then(|r| save_as_xml(&r, &opts).ok());
+    let want = "D828B3B3-9B37-884A-808A-4742CF95B675";
+    t.check(
+        "X10",
+        root(&xml).as_deref() == Some(want)
+            && rec_xml.as_deref().and_then(root).as_deref() == Some(want),
+        || format!("{:?}", root(&xml)),
+    );
+
+    // §2.5.3 enumerations.
+    let auto = lines("Field/AutoEnter");
+    let field_line = |name: &str| {
+        els.iter()
+            .position(|e| e.path.ends_with("ObjectList/Field") && attr(e, "name") == name)
+    };
+    let child = |name: &str, tag: &str| -> String {
+        let Some(i) = field_line(name) else {
+            return String::new();
+        };
+        let base = els[i].path.clone();
+        els[i + 1..]
+            .iter()
+            .take_while(|e| e.path.starts_with(&format!("{base}/")))
+            .filter(|e| e.path.ends_with(tag))
+            .map(|e| e.line.trim_start().to_string())
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    t.check(
+        "E-auto",
+        child("ser", "/AutoEnter").starts_with("<AutoEnter type=\"SerialNumber\"")
+            && child("ser", "/SerialNumber")
+                == "<SerialNumber increment=\"2\" nextvalue=\"5\" generate=\"OnCreation\"></SerialNumber>"
+            && child("cst", "/ConstantData") == "<ConstantData>XYZ</ConstantData>"
+            && child("t", "/AutoEnter").starts_with("<AutoEnter type=\"\""),
+        || format!("{auto:?}"),
+    );
+    t.check(
+        "E-validation",
+        child("val", "/Validation").contains("type=\"Always\"")
+            && child("val", "/Strict") == "<Strict>FourDigitYear</Strict>"
+            && child("val", "/Range") == "<Range to=\"10\" from=\"1\"></Range>"
+            && child("val", "/MaximumSize") == "<MaximumSize>5</MaximumSize>"
+            && child("t", "/Validation").contains("type=\"OnlyDuringDataEntry\""),
+        || child("val", "/Validation"),
+    );
+    t.check(
+        "E-storage",
+        child("glo", "/Storage") == "<Storage global=\"True\" maxRepetitions=\"1\">"
+            && child("idx", "/Storage").contains("index=\"All\"")
+            && child("t", "/Storage").contains("index=\"None\""),
+        || format!("{} {}", child("glo", "/Storage"), child("idx", "/Storage")),
+    );
+    let ops: Vec<String> = els
+        .iter()
+        .filter(|e| e.path.ends_with("JoinPredicate"))
+        .map(|e| attr(e, "type").to_string())
+        .collect();
+    let sides: BTreeSet<String> = els
+        .iter()
+        .filter(|e| e.path.ends_with("/LeftTable") || e.path.ends_with("/RightTable"))
+        .map(|e| attr(e, "type").to_string())
+        .collect();
+    t.check(
+        "X11",
+        ops == [
+            "Equal",
+            "Equal",
+            "NotEqual",
+            "LessOrEqual",
+            "Greater",
+            "GreaterOrEqual",
+            "CartesianProduct",
+        ] && sides == BTreeSet::from(["Local".to_string()]),
+        || format!("{ops:?} {sides:?}"),
+    );
+
+    // X12: S2 is unchecked in the list.
+    let opts_lines = lines("ScriptCatalog/Script/Options");
+    t.check(
+        "X12",
+        opts_lines.contains(
+            &"<Options hidden=\"True\" access=\"ReadWrite\" SiriShortcutVisible=\"False\" runwithfullaccess=\"True\" compatibility=\"0\">8</Options>",
+        ) && opts_lines.contains(
+            &"<Options hidden=\"False\" access=\"ReadWrite\" SiriShortcutVisible=\"False\" runwithfullaccess=\"False\" compatibility=\"0\">0</Options>",
+        ),
+        || format!("{opts_lines:?}"),
+    );
+
+    // X13: LocalCSS of the bold field.
+    let css = "<LocalCSS type=\"ObjectCustomStyle\" name=\"\" displayName=\"\"><![CDATA[self:normal .self\n{\n\tfont-family: -fm-font-family(Arial,Arial-BoldMT);\n\tfont-weight: bold;\n}\n]]></LocalCSS>";
+    t.check("X13", xml.matches(css).count() == 1, || {
+        xml.lines()
+            .filter(|l| l.contains("LocalCSS"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+
+    // X14: step 143, its name and its parameters in order.
+    let x143: Vec<&El> = els
+        .iter()
+        .filter(|e| e.path.ends_with("/Step") && attr(e, "id") == "143")
+        .collect();
+    let s143 = no_xml_hash(&xml, "id=\"143\"");
+    t.check(
+        "X14",
+        x143.len() == 1
+            && attr(x143[0], "name") == "Save Records as Excel"
+            && step_name(143) == Some("Save Records as Excel")
+            && s143.contains(
+                "<Parameter type=\"Restore\">\n<Restore value=\"True\"></Restore>\n</Parameter>\n\
+                 <Parameter type=\"Boolean\">\n<Boolean type=\"With dialog\" id=\"128\" value=\"False\"></Boolean>\n</Parameter>\n\
+                 <Parameter type=\"UniversalPathList\">\n<UniversalPathList membercount=\"1\">\n<ObjectList>\n<Location><![CDATA[file:o.xlsx]]></Location>\n</ObjectList>\n</UniversalPathList>\n</Parameter>\n\
+                 <Parameter type=\"Options\">\n<Options>\n<Save type=\"Records being browsed\" value=\"1\" useFieldNames=\"True\"></Save>\n\
+                 <Parameter type=\"Worksheet\">\n<Calculation datatype=\"1\" position=\"0\">\n<Calculation>\n<Text><![CDATA[len",
+            )
+            && s143.contains(
+                "<Parameter type=\"Boolean\">\n<Boolean type=\"Create folders\" id=\"512\" value=\"True\"></Boolean>\n</Parameter>\n</ParameterValues>",
+            ),
+        || s143.clone(),
+    );
+
+    // §2.5.4: the other forms.
+    let has = |s: &str| xml.contains(s);
+    t.check(
+        "P-boolean",
+        has("<Boolean type=\"Select/perform\" id=\"4096\" value=\"True\"></Boolean>"),
+        || "Go to Field".into(),
+    );
+    t.check(
+        "P-list",
+        has("<List name=\"Always\" value=\"1\"></List>"),
+        || "Loop".into(),
+    );
+    t.check(
+        "P-window",
+        has("<Select kind=\"0\" type=\"current\"></Select>"),
+        || "Close Window".into(),
+    );
+    t.check(
+        "P-export",
+        has("<UniversalPathList fileType=\"XMLR\" membercount=\"1\">")
+            && has("<DataSourceReference fileType=\"XMLR\" isPredefined=\"False\" delimiter=\"0\" value=\"0\">")
+            && has("<XSL index=\"0\" grammar=\"FMPXMLRESULT\"></XSL>")
+            && has("<Options name=\"Unicode (UTF-8)\" value=\"4\" Formatting=\"False\"></Options>")
+            && has("<Order type=\"Group\"></Order>")
+            && lines("Export/Order/Field").len() == 2,
+        || "Export Records".into(),
+    );
+    let maps = lines("ImportField/Field/Map");
+    t.check(
+        "P-import",
+        has("<ImportField addasnew=\"False\" isPredefined=\"False\" delimiter=\"-1\" fieldNameRow=\"-1\">")
+            && has("doAutoEntry=\"True\"")
+            && maps.len() == 2
+            && maps[0].contains("name=\"Source field 1 import to \" index=\"1\"")
+            && maps[0].contains("kind=\"0\"")
+            && maps[1].contains("name=\"Source field 2 not import to \" index=\"2\"")
+            && maps[1].contains("kind=\"1\""),
+        || format!("{maps:?}"),
+    );
+    let finds = lines("FindRequest/find/FieldReference");
+    t.check(
+        "P-find",
+        has("<Parameter type=\"FindRequest\">")
+            && has("<FindRequestSet membercount=\"1\">")
+            && has("<FindRequest membercount=\"1\" action=\"find\" index=\"1\">")
+            && has("<find criteria=\"2...3\">")
+            && finds.len() == 1
+            && finds[0].starts_with(&format!(
+                "<FieldReference id=\"{idx}\" name=\"idx\" repetition=\"1\" UUID=\""
+            )),
+        || format!("{finds:?}"),
+    );
+    t.check(
+        "P-calc-datatype",
+        !has("datatype=\"\"") && has("<Calculation datatype=\"1\" position="),
+        || "datatype".into(),
+    );
+
+    // §2.5.5 menus.
+    let menus = lines("CustomMenuCatalog/CustomMenu");
+    let items = lines("MenuItemList/CustomMenuItem");
+    let mm_text = section(&xml, "<CustomMenu name=\"MM\" id=\"25\">", "</CustomMenu>");
+    t.check(
+        "M-standard",
+        menus.first() == Some(&"<CustomMenu name=\"[Format]\" id=\"1\">")
+            && menus.contains(&"<CustomMenu name=\"[Fenêtre]\" id=\"3\">")
+            && menus.contains(&"<CustomMenu name=\"[Hôtes]\" id=\"24\">")
+            && has("<CustomMenuReference name=\"[Fenêtre]\" id=\"3\"></CustomMenuReference>")
+            && has("name=\"[Standard FileMaker Menus]\""),
+        || format!("{menus:?}"),
+    );
+    t.check(
+        "M-items",
+        items.len() == 3
+            && no_hash(items[0]).starts_with(
+                "<CustomMenuItem index=\"0\" isSubMenuItem=\"False\" isSeparatorItem=\"False\">",
+            )
+            && no_hash(items[1]).contains("isSeparatorItem=\"True\"")
+            && mm_text.contains("<MenuItemList membercount=\"3\">")
+            && mm_text.contains("<Command id=\"0\"></Command>")
+            && mm_text.contains("<Shortcut key=\"67\" modifier=\"4\"></Shortcut>")
+            && mm_text.contains("<Command name=\"Copier\" id=\"57634\"></Command>")
+            && mm_text.contains(
+                "<Override name=\"True\" action=\"False\" Shortcut=\"False\"></Override>",
+            )
+            && mm_text
+                .matches("<Override name=\"False\" action=\"False\" Shortcut=\"False\"></Override>")
+                .count()
+                == 2
+            && mm_text.matches("<Install>").count() == 4
+            && !mm_text.contains("<Base"),
+        || mm_text.clone(),
+    );
+    t.check(
+        "M-set",
+        has("<CustomMenuSet name=\"MS1\" id=\"2\" comment=\"k1\">")
+            && has("<CustomMenuReference name=\"MM\" id=\"25\"></CustomMenuReference>"),
+        || "MS1".into(),
+    );
+
+    // X15: two open files, the summary named like one file's XML.
+    let files = [
+        std::path::PathBuf::from("d/l41.fmp12"),
+        std::path::PathBuf::from("d/l42.fmp12"),
+    ];
+    let paths = report_xml_paths(&files, &|_| false);
+    let summary = std::path::PathBuf::from("d/l41.xml");
+    let mut disk: BTreeMap<std::path::PathBuf, &str> = BTreeMap::new();
+    for p in &paths {
+        disk.insert(p.clone(), "xml");
+    }
+    disk.insert(summary.clone(), "summary");
+    t.check(
+        "X15",
+        paths == [summary.clone(), std::path::PathBuf::from("d/l42.xml")]
+            && disk.len() == 2
+            && disk.get(&summary) == Some(&"summary"),
+        || format!("{paths:?}"),
+    );
+    let taken = |p: &std::path::Path| {
+        p == std::path::Path::new("d/l41.xml") || p == std::path::Path::new("d/l41 Copie.xml")
+    };
+    let copies = report_xml_paths(
+        &[files[0].clone(), std::path::PathBuf::from("e/l41.fmp12")],
+        &taken,
+    );
+    t.check(
+        "X15-names",
+        copies
+            == [
+                std::path::PathBuf::from("d/l41 Copie 1.xml"),
+                std::path::PathBuf::from("e/l41.xml"),
+            ],
+        || format!("{copies:?}"),
+    );
+
+    t.report("IO-07 v1.2");
+}
+
+/// The text from `start` to the next `end`, inclusive.
+fn section(xml: &str, start: &str, end: &str) -> String {
+    let Some(i) = xml.find(start) else {
+        return String::new();
+    };
+    let rest = &xml[i..];
+    let j = rest.find(end).map_or(rest.len(), |j| j + end.len());
+    rest[..j].to_string()
+}
+
+/// The `Step` element whose line contains `marker`, without hashes or
+/// tabs.
+fn no_xml_hash(xml: &str, marker: &str) -> String {
+    let flat: String = xml
+        .lines()
+        .map(|l| l.trim_start_matches('\t'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let flat = no_hash(&flat);
+    let Some(i) = flat
+        .match_indices("<Step ")
+        .map(|(i, _)| i)
+        .find(|&i| flat[i..].lines().next().is_some_and(|l| l.contains(marker)))
+    else {
+        return String::new();
+    };
+    section(&flat[i..], "<Step ", "</Step>")
 }
 
 #[derive(Default)]

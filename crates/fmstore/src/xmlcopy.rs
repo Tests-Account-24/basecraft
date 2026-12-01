@@ -1,4 +1,4 @@
-//! IO-07 v1.0: *Save a Copy as XML* (structure), and the step *Save a
+//! IO-07 v1.2: *Save a Copy as XML* (structure), and the step *Save a
 //! Copy as XML* (code 3).
 //!
 //! [`save_as_xml`] writes the document of §2.2: UTF-8 without a BOM, LF,
@@ -9,12 +9,49 @@
 //! some, at their place in the step's `catalogs_included` list) and
 //! `Metadata` (the 9 members). Every object's `UUID` comes from its node:
 //! `D8` (8-4-4-4-12 hex), `FC` (modifications), `FC01` (userName), `FC02`
-//! (accountName); layout objects and steps get the short `<UUID>`.
+//! (accountName), `FC03` (timestamp, [`fc03_timestamp`], §2.5.1); layout
+//! objects and steps get the short `<UUID>`. The root `UUID` is key `10`
+//! of node `17/04/01` (§2.5.2; `17/04/05`, the accounts, is never read).
+//! v1.2 adds the §2.5.3 enumerations, the §2.5.4 parameter forms, the
+//! §2.5.5 menus, the §2.5.6 `LocalCSS` and the §2.5.7 naming rule
+//! ([`report_xml_paths`]).
 //!
 //! Choices, each 🔸 or silent in the spec:
-//! - `timestamp` (`FC03`, encoding unknown) is written empty;
-//! - the root `UUID` (the file's identifier, storage not given) is
-//!   [`Options::file_uuid`], empty by default; `Source` is [`SOURCE`];
+//! - a file without key `10` of `17/04/01` gets [`Options::file_uuid`]
+//!   (empty by default); `Source` is [`SOURCE`];
+//! - unobserved enumeration values (§2.5.3 🔸) are written empty: the
+//!   auto-enter modification time / name, a serial generated on commit,
+//!   a strict *numeric only*, a `LeftTable` / `RightTable` on an external
+//!   occurrence; `Less` is written for `<` (not observed);
+//! - parameter forms (§2.5.4) are written only for the steps the spec saw
+//!   them on (Go to Field, Loop, Close Window, Import / Export Records,
+//!   Perform Find, Save Records as Excel), plus *With dialog* on the steps
+//!   whose stored flags have the `0080` bit (SCR-01): Delete / Revert
+//!   Record, Go to Record, Go to Portal Row, Omit Multiple, Sort Records,
+//!   Relookup, Replace Field Contents, Commit Records, Perform
+//!   Find/Replace. Their order inside a step (except step 143's) is ours.
+//!   Not produced, the storage being unread: Install Menu Set's
+//!   `CustomMenuSet` (its set reference), a named window's
+//!   `WindowReference`, Export Records to Excel's `Excel` element, Save
+//!   Records as Excel's title / subject / author parameters, the window
+//!   steps' `Style` / `Bounds` / `Options`;
+//! - `Export` › `Options name` is empty for the Windows character set,
+//!   `ImportField`'s `isPredefined` / `delimiter` / `fieldNameRow`,
+//!   `DataSourceReference`'s `isPredefined` / `delimiter` / `value` and a
+//!   `Map`'s `Options` are the observed constants; a *match* `Map` has
+//!   kind 2 and an empty name; an omit request's `action` is empty;
+//! - menu items: `UUID` empty (storage unknown), `isSubMenuItem` `False`,
+//!   `Shortcut` only for a command with a known shortcut (*Copier*,
+//!   Ctrl = 4), `Override action` / `Shortcut` `False`; the menu's
+//!   `Conditions` (storage unknown) hold an empty calculation; the mode
+//!   bits are read only for the observed `…1F` (all but preview) and an
+//!   absent key (all modes), else empty; `Base` only on standard menus;
+//!   the menu set keeps its `UUID` / `TagList`, its `CustomMenuReference`
+//!   has `name` / `id` as the example; the file's default set is not
+//!   written (SCH-08 🔸);
+//! - `LocalCSS` is written for an object with a local property other
+//!   than 613; only 64 (font) and 65 = 2 (bold) are mapped, the others are
+//!   left out; a font without a face gives `-fm-font-family(<family>)`;
 //! - `hash` (LayoutObject, Step) is [`element_hash`]: our own MD5 of the
 //!   element's text without the attribute. It will not match FileMaker's;
 //!   compare files without it;
@@ -26,15 +63,14 @@
 //!   elements with empty attributes and `membercount="0"`;
 //! - not modelled in this crate, so written as empty shells or left out:
 //!   `BaseDirectory`, `FileAccessCatalog`'s authorizations, `PageSetup`'s
-//!   children, sharing / sign-in flags (`False`), `Minimum`, `LocalCSS`,
+//!   children, sharing / sign-in flags (`False`), `Minimum`,
 //!   `ExtendedAttributes`, `Accessibility`, `TableView`, `GridStyle`,
-//!   `ClientType`, menu items and menu conditions;
+//!   `ClientType`;
 //! - English names the spec does not give: part and object types are the
 //!   LAY-01 / LAY-02 English wording in title case; step names come from
 //!   the SCR / IO specs' tables, an unnamed code is written as its number;
-//!   auto-enter, validation, index and sort words are ours;
-//! - attribute values the spec does not explain are empty (`access`,
-//!   `compatibility`, `Usage`, `Base`, calculation `datatype`);
+//! - attribute values the spec does not explain are empty (`Usage`,
+//!   `Base`);
 //! - multi-line texts (custom values, path lists) use LF;
 //! - step parameters: a field, layout or script reference, Set Variable's
 //!   name / value / repetition, every other calculation part as a
@@ -73,7 +109,7 @@ pub type CalcText<'a> = &'a dyn Fn(&[u8]) -> String;
 pub struct Options<'a> {
     /// `File`: the file name with its extension.
     pub file_name: &'a str,
-    /// The root `UUID` (🔸 where the file keeps it is not known).
+    /// The root `UUID` when the file has no key `10` in `17/04/01`.
     pub file_uuid: &'a str,
     /// *Inclure les détails pour les outils d'analyse* (`Has_DDR_INFO`;
     /// 🔸 the details themselves are not written).
@@ -110,6 +146,65 @@ pub fn uuid_text(d8: Option<&[u8]>) -> String {
         &h[16..20],
         &h[20..]
     )
+}
+
+/// `FC03` as the XML `timestamp` (§2.5.1): a length byte, then a REC-04
+/// §2.3 timestamp key (3 date bytes, the number key of the seconds since
+/// midnight), local time with no zone: `2026-11-30T02:05:14`. Fractions
+/// of a second are dropped (🔸 not observed). `None` when it does not
+/// decode.
+pub fn fc03_timestamp(v: &[u8]) -> Option<String> {
+    let (&len, rest) = v.split_first()?;
+    let key = rest.get(..usize::from(len))?;
+    let (date, num) = key.split_at_checked(3)?;
+    let d = u32::from_be_bytes([0, date[0], date[1], date[2]]).checked_sub(0x80_0000)?;
+    let (year, month, day) = (d >> 10, (d >> 6) & 0xF, d & 0x1F);
+    let (&0x80, num) = num.split_first()? else {
+        return None;
+    };
+    let (&e, digits) = num.split_first()?;
+    let mut secs: u32 = 0;
+    let nibbles = digits.iter().flat_map(|b| [b >> 4, b & 0xF]);
+    let mut n = nibbles.take_while(|&x| x != 0);
+    for _ in 0..e {
+        let digit = n.next().map_or(0, |x| u32::from(x) - 1);
+        secs = secs.checked_mul(10)?.checked_add(digit)?;
+    }
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || secs >= 86_400 {
+        return None;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    ))
+}
+
+/// §2.5.7: the XML paths of several open files, each `<file>.xml` beside
+/// it; a name that `exists` (or is already given here) becomes `<file>
+/// Copie.xml`, then `<file> Copie 1.xml`, `<file> Copie 2.xml`… The
+/// summary (`FMPReport`) is written after them to the chosen path, so it
+/// overwrites a file's XML of the same name.
+pub fn report_xml_paths(files: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for f in files {
+        let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let taken = |p: &Path| exists(p) || out.iter().any(|o| o == p);
+        let p = (0..)
+            .map(|i| {
+                let name = match i {
+                    0 => format!("{stem}.xml"),
+                    1 => format!("{stem} Copie.xml"),
+                    n => format!("{stem} Copie {}.xml", n - 1),
+                };
+                f.with_file_name(name)
+            })
+            .find(|p| !taken(p))
+            .unwrap_or_default();
+        out.push(p);
+    }
+    out
 }
 
 /// The English name of step `code` (IO-07 §2.2: whatever the locale).
@@ -235,6 +330,7 @@ const STEP_NAMES: &[(u16, &str)] = &[
     (140, "Open Manage Data Sources"),
     (141, "Set Variable"),
     (142, "Install Menu Set"),
+    (143, "Save Records as Excel"),
     (145, "Go to Object"),
     (146, "Set Web Viewer"),
     (147, "Set Field By Name"),
@@ -435,7 +531,7 @@ impl X {
                 "modifications" => meta.count.unwrap_or(0),
                 "userName" => meta.user.as_deref().unwrap_or_default(),
                 "accountName" => meta.account.as_deref().unwrap_or_default(),
-                "timestamp" => "",
+                "timestamp" => meta.fc03.as_deref().and_then(fc03_timestamp).unwrap_or_default(),
             ],
             &uuid_text(d8),
         );
@@ -489,6 +585,7 @@ struct Ctx<'a> {
     objects: BTreeMap<u32, LayoutObjects>,
     menus: BTreeMap<u32, Menu>,
     sets: BTreeMap<u32, MenuSet>,
+    fonts: BTreeMap<u16, crate::themes::Font>,
 }
 
 /// `(name, UUID)` of a referenced object.
@@ -547,11 +644,12 @@ impl Ctx<'_> {
 
     fn field_ref(&self, x: &mut X, occ: u32, field: u32, rep: Option<u64>) {
         let (name, uuid) = self.field(occ, field);
-        let mut a: Vec<(&str, String)> =
-            vec![("id", field.to_string()), ("name", name), ("UUID", uuid)];
+        // §2.5.4 (FindRequest): id, name, repetition, UUID.
+        let mut a: Vec<(&str, String)> = vec![("id", field.to_string()), ("name", name)];
         if let Some(r) = rep {
             a.push(("repetition", r.to_string()));
         }
+        a.push(("UUID", uuid));
         x.el("FieldReference", &a, |x| self.tor(x, occ));
     }
 
@@ -933,21 +1031,17 @@ impl Ctx<'_> {
             ],
             |x| {
                 x.uuid(f.uid.as_deref(), &f.meta);
+                let serial = o.serial_on_create() || o.serial_on_commit();
                 let auto = if o.auto_calc() {
                     "Calculated"
-                } else if o.serial_on_create() || o.serial_on_commit() {
+                } else if serial {
                     "SerialNumber"
                 } else if o.auto_data() {
                     "ConstantData"
                 } else if o.last_visited() {
                     "LastVisited"
-                } else if o.auto_value_on() {
-                    match o.auto_value() {
-                        Some(v) => auto_value_name(v),
-                        None => "",
-                    }
                 } else {
-                    "None"
+                    o.auto_value().map_or("", auto_value_name)
                 };
                 let standard = kind == Some(FieldKind::Standard);
                 x.el(
@@ -959,13 +1053,28 @@ impl Ctx<'_> {
                         "alwaysEvaluate" => tf(false),
                     ],
                     |x| {
+                        if serial {
+                            // 🔸 OnCommit not observed: empty.
+                            let generate = if o.serial_on_create() { "OnCreation" } else { "" };
+                            x.empty(
+                                "SerialNumber",
+                                at![
+                                    "increment" => o.serial_increment(),
+                                    "nextvalue" => f.side.next_serial.as_deref().unwrap_or_default(),
+                                    "generate" => generate,
+                                ],
+                            );
+                        }
+                        if o.auto_data() {
+                            x.text("ConstantData", &[], f.side.data.as_deref().unwrap_or_default());
+                        }
                         if standard && o.auto_calc() {
                             x.el("Calculated", at!["enable" => tf(true)], calc_el);
                         }
                     },
                 );
                 if standard {
-                    x.empty(
+                    x.el(
                         "Validation",
                         at![
                             "alwaysValidate" => tf(o.validate_always()),
@@ -975,6 +1084,25 @@ impl Ctx<'_> {
                             "unique" => tf(o.unique()),
                             "existing" => tf(o.existing()),
                         ],
+                        |x| {
+                            // 🔸 numeric only: its word was not observed.
+                            if o.four_digit_year() {
+                                x.text("Strict", &[], "FourDigitYear");
+                            }
+                            if o.in_range() {
+                                let s = &f.side;
+                                x.empty(
+                                    "Range",
+                                    at![
+                                        "to" => s.range_high.as_deref().unwrap_or_default(),
+                                        "from" => s.range_low.as_deref().unwrap_or_default(),
+                                    ],
+                                );
+                            }
+                            if o.max_chars() {
+                                x.text("MaximumSize", &[], &o.max_length().to_string());
+                            }
+                        },
                     );
                 }
                 let index = if o.word_index() {
@@ -990,15 +1118,23 @@ impl Ctx<'_> {
                     IndexLang::Known(l) => l.name().to_string(),
                     IndexLang::Other(_) => String::new(),
                 };
+                // §2.5.3: each attribute only when it applies.
+                let mut st: Vec<(&str, String)> = vec![];
+                if !o.global() {
+                    st.push(("autoIndex", tf(!o.auto_index_off()).into()));
+                    st.push(("index", index.into()));
+                }
+                st.push(("global", tf(o.global()).into()));
+                st.push((
+                    "maxRepetitions",
+                    def.map_or(1, |d| d.repetitions()).to_string(),
+                ));
+                if kind == Some(FieldKind::Calculation) {
+                    st.push(("storeCalculationResults", tf(!o.unstored()).into()));
+                }
                 x.el(
                     "Storage",
-                    at![
-                        "autoIndex" => tf(!o.auto_index_off()),
-                        "index" => index,
-                        "global" => tf(o.global()),
-                        "maxRepetitions" => def.map_or(1, |d| d.repetitions()),
-                        "storeCalculationResults" => tf(!o.unstored()),
-                    ],
+                    &st,
                     |x| {
                         x.empty(
                             "LanguageReference",
@@ -1028,16 +1164,18 @@ impl Ctx<'_> {
                     let flag = |m: u32| tf(d.flags & m != 0);
                     x.el("Relationship", at!["id" => r.id], |x| {
                         x.uuid(r.uid.as_deref(), &r.meta);
-                        for (tag, occ, create, delete, side) in [
-                            ("LeftTable", d.occ1, CREATE_1, DELETE_1, "Left"),
-                            ("RightTable", d.occ2, CREATE_2, DELETE_2, "Right"),
+                        for (tag, occ, create, delete) in [
+                            ("LeftTable", d.occ1, CREATE_1, DELETE_1),
+                            ("RightTable", d.occ2, CREATE_2, DELETE_2),
                         ] {
+                            // 🔸 An external occurrence: not observed.
+                            let local = self.occ_def(occ).is_none_or(|d| d.source == 0);
                             x.el(
                                 tag,
                                 at![
                                     "cascadeCreate" => flag(create),
                                     "cascadeDelete" => flag(delete),
-                                    "type" => side,
+                                    "type" => if local { "Local" } else { "" },
                                 ],
                                 |x| self.tor(x, occ),
                             );
@@ -1074,28 +1212,125 @@ impl Ctx<'_> {
             x.uuid(uid.as_deref(), &meta);
             x.tags();
             for m in self.menus.values() {
-                x.el("CustomMenu", at!["id" => m.id, "name" => m.name], |x| {
-                    x.uuid(m.uid.as_deref(), &m.meta);
+                x.el("CustomMenu", at!["name" => self.menu_name(m.id), "id" => m.id], |x| {
+                    if m.standard {
+                        let (uid, meta) = self.node(&[
+                            vec![crate::menus::MENUS],
+                            vec![0x05],
+                            key_number(m.id).unwrap_or_default(),
+                        ]);
+                        x.uuid(uid.as_deref(), &meta);
+                    } else {
+                        x.uuid(m.uid.as_deref(), &m.meta);
+                    }
                     x.tags();
-                    x.empty("MenuItemList", at!["membercount" => m.items.len()]);
+                    x.el("MenuItemList", at!["membercount" => m.items.len()], |x| {
+                        for (i, it) in m.items.iter().enumerate() {
+                            self.menu_item(x, i, it);
+                        }
+                    });
                     x.el("Conditions", &[], |x| {
                         x.el("Install", &[], |x| self.calculation(x, &[]))
                     });
-                    if m.comment.is_empty() {
-                        x.empty("Comment", &[]);
-                    } else {
-                        x.cdata("Comment", &[], &m.comment);
+                    x.text("Comment", &[], &m.comment);
+                    if m.standard {
+                        x.empty("Base", at!["name" => "", "value" => ""]);
                     }
-                    x.empty("Base", at!["name" => "", "value" => ""]);
-                    // 🔸 SCH-08: the mode bits of key `02` are unknown; the
-                    // dialog's default (all modes) when it is absent.
-                    let modes = if m.options.is_none() { tf(true) } else { "" };
-                    x.empty(
+                    // SCH-08 🔸: only the observed `…1F` and an absent key.
+                    let modes = match m.options.as_deref() {
+                        None => [true; 3].map(tf),
+                        Some([0, 0, 0, 0, 0, 0, 0, 0x1F]) => [true, true, false].map(tf),
+                        Some(_) => [""; 3],
+                    };
+                    x.el(
                         "Options",
-                        at!["browseMode" => modes, "findMode" => modes, "previewMode" => modes],
+                        at!["browseMode" => modes[0], "findMode" => modes[1], "previewMode" => modes[2]],
+                        |x| {
+                            if let Some(t) = &m.title {
+                                x.el("Override", &[], |x| {
+                                    x.el("Title", &[], |x| self.calculation(x, &t.source))
+                                });
+                            }
+                        },
                     );
                 });
             }
+        });
+    }
+
+    /// A menu's name: a standard one in brackets (§2.5.5).
+    fn menu_name(&self, id: u32) -> String {
+        match id
+            .checked_sub(1)
+            .and_then(|i| STANDARD_MENUS.get(i as usize))
+        {
+            Some(n) => format!("[{n}]"),
+            None => self
+                .menus
+                .get(&id)
+                .map(|m| m.name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// A set's name: the standard set in English (§2.5.5).
+    fn set_name(&self, id: u32) -> String {
+        match self.sets.get(&id) {
+            Some(s) if s.standard => STANDARD_SET_NAME.into(),
+            Some(s) => s.name.clone(),
+            None => String::new(),
+        }
+    }
+
+    fn menu_item(&self, x: &mut X, index: usize, it: &crate::menus::Item) {
+        let sep = it.separator();
+        x.hashed("CustomMenuItem", |x| {
+            x.el(
+                "CustomMenuItem",
+                at![
+                    "index" => index,
+                    "isSubMenuItem" => tf(false),
+                    "isSeparatorItem" => tf(sep),
+                ],
+                |x| {
+                    x.text("UUID", &[], "");
+                    x.el("Conditions", &[], |x| {
+                        x.el("Install", &[], |x| {
+                            self.calculation(
+                                x,
+                                it.install
+                                    .as_ref()
+                                    .map(|c| c.source.as_slice())
+                                    .unwrap_or_default(),
+                            )
+                        })
+                    });
+                    if !sep {
+                        if let Some(n) = it.name.as_ref().filter(|_| it.overridden()) {
+                            x.el("Name", &[], |x| self.calculation(x, &n.source));
+                        }
+                        let info = crate::menus::command_info(it.command());
+                        if let Some((key, modifier)) = info.and_then(|(_, s)| shortcut(s)) {
+                            x.empty("Shortcut", at!["key" => key, "modifier" => modifier]);
+                        }
+                        match info {
+                            Some((name, _)) => x.empty(
+                                "Command",
+                                at!["name" => name.replace('&', ""), "id" => it.command()],
+                            ),
+                            None => x.empty("Command", at!["id" => it.command()]),
+                        }
+                    }
+                    x.empty(
+                        "Override",
+                        at![
+                            "name" => tf(it.overridden()),
+                            "action" => tf(false),
+                            "Shortcut" => tf(false),
+                        ],
+                    );
+                },
+            );
         });
     }
 
@@ -1113,23 +1348,22 @@ impl Ctx<'_> {
                 x.uuid(uid.as_deref(), &meta);
                 x.tags();
                 for s in sets {
-                    x.el("CustomMenuSet", at!["id" => s.id, "name" => s.name], |x| {
-                        x.uuid(s.uid.as_deref(), &s.meta);
-                        x.tags();
-                        x.el("CustomMenuList", at!["membercount" => s.menus.len()], |x| {
-                            for id in &s.menus {
-                                let m = self.menus.get(id);
-                                x.empty(
-                                    "CustomMenuReference",
-                                    at![
-                                        "id" => id,
-                                        "name" => m.map(|m| m.name.as_str()).unwrap_or_default(),
-                                        "UUID" => uuid_text(m.and_then(|m| m.uid.as_deref())),
-                                    ],
-                                );
-                            }
-                        });
-                    });
+                    x.el(
+                        "CustomMenuSet",
+                        at!["name" => s.name, "id" => s.id, "comment" => s.comment],
+                        |x| {
+                            x.uuid(s.uid.as_deref(), &s.meta);
+                            x.tags();
+                            x.el("CustomMenuList", at!["membercount" => s.menus.len()], |x| {
+                                for &id in &s.menus {
+                                    x.empty(
+                                        "CustomMenuReference",
+                                        at!["name" => self.menu_name(id), "id" => id],
+                                    );
+                                }
+                            });
+                        },
+                    );
                 }
             },
         );
@@ -1158,16 +1392,18 @@ impl Ctx<'_> {
             for s in ids.iter().filter_map(|id| self.scripts.get(id)) {
                 x.el("Script", at!["id" => s.id, "name" => s.name], |x| {
                     x.uuid(s.uid.as_deref(), &s.meta);
+                    // §2.5.3: an unchecked script is hidden, text `8`.
+                    let hidden = !s.in_menu();
                     x.text(
                         "Options",
                         at![
-                            "hidden" => tf(!s.in_menu()),
-                            "access" => "",
+                            "hidden" => tf(hidden),
+                            "access" => "ReadWrite",
                             "SiriShortcutVisible" => tf(false),
                             "runwithfullaccess" => tf(s.full_access()),
-                            "compatibility" => "",
+                            "compatibility" => 0,
                         ],
-                        "0",
+                        if hidden { "8" } else { "0" },
                     );
                     x.tags();
                 });
@@ -1255,7 +1491,7 @@ impl Ctx<'_> {
                         "CustomMenuSetReference",
                         at![
                             "id" => id,
-                            "name" => s.map(|s| s.name.as_str()).unwrap_or_default(),
+                            "name" => self.set_name(id),
                             "UUID" => uuid_text(s.and_then(|s| s.uid.as_deref())),
                         ],
                     );
@@ -1320,6 +1556,16 @@ impl Ctx<'_> {
                     );
                     x.text("Options", &[], &o.flags.to_string());
                     self.object_kind(x, layout, objs, o);
+                    if let Some(css) = crate::themes::object_style(o)
+                        .filter(|s| s.has_local())
+                        .map(|s| local_css(&s.local, &self.fonts))
+                    {
+                        x.cdata(
+                            "LocalCSS",
+                            at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
+                            &css,
+                        );
+                    }
                 },
             );
         });
@@ -1480,7 +1726,68 @@ impl Ctx<'_> {
     }
 
     fn params<'s>(&self, s: &'s Step) -> Vec<Param<'s>> {
+        use crate::textio::{Transfer, transfer_of};
+        use scripts::{
+            CLOSE_WINDOW, EXPORT_RECORDS, GO_TO_FIELD, IMPORT_RECORDS, LOOP, NEWLINE_OR_FOLDERS,
+            NO_DIALOG, PERFORM_FIND, RESTORE, SAVE_RECORDS_AS_EXCEL,
+        };
+        let dialog = Param::Bool("With dialog", NO_DIALOG, s.flags & NO_DIALOG == 0);
+        let folders = Param::Bool(
+            "Create folders",
+            NEWLINE_OR_FOLDERS,
+            s.flags & NEWLINE_OR_FOLDERS != 0,
+        );
+        let file_type = s
+            .raw
+            .get(&0x86)
+            .and_then(|v| v.get(..4))
+            .map(|c| String::from_utf8_lossy(c).into_owned());
+        // §2.5.4: the forms of the steps they were seen on.
+        match (s.code, transfer_of(s)) {
+            (EXPORT_RECORDS, Some(Transfer::Export(o))) => {
+                let ft = file_type.unwrap_or_default();
+                return vec![
+                    dialog,
+                    Param::Paths(Some(ft.clone())),
+                    Param::DataSource(ft, o.format),
+                    Param::Export(o),
+                    folders,
+                ];
+            }
+            (IMPORT_RECORDS, Some(Transfer::Import(o))) => {
+                return vec![dialog, Param::Import(o)];
+            }
+            (SAVE_RECORDS_AS_EXCEL, _) => {
+                return vec![
+                    Param::Restore(s.flags & RESTORE != 0),
+                    dialog,
+                    Param::Paths(None),
+                    Param::Excel,
+                    folders,
+                ];
+            }
+            _ => {}
+        }
         let mut out = vec![];
+        if DIALOG_STEPS.contains(&s.code) {
+            out.push(dialog);
+        }
+        match s.code {
+            GO_TO_FIELD => out.push(Param::Bool(
+                "Select/perform",
+                scripts::SELECT_ALL,
+                s.flags & scripts::SELECT_ALL != 0,
+            )),
+            // SCR-10: `0100` = *Toujours*; 🔸 the other refresh options.
+            LOOP if s.flags & 0x0100 != 0 => out.push(Param::List("Always", 1)),
+            CLOSE_WINDOW if scripts::target_of(s).name.is_none() => out.push(Param::Window),
+            PERFORM_FIND => {
+                if let Some(r) = &s.requests {
+                    out.push(Param::Find(r));
+                }
+            }
+            _ => {}
+        }
         match s.reference {
             Some(ObjRef::Field(f)) => out.push(Param::Field(f)),
             Some(ObjRef::Object(id))
@@ -1507,7 +1814,7 @@ impl Ctx<'_> {
     }
 
     fn calc_param(&self, x: &mut X, tag: &str, position: u16, c: Option<&Calc>) {
-        x.el(tag, at!["datatype" => "", "position" => position], |x| {
+        x.el(tag, at!["datatype" => 1, "position" => position], |x| {
             self.calculation(x, c.map(|c| c.source.as_slice()).unwrap_or_default())
         });
     }
@@ -1558,6 +1865,186 @@ impl Ctx<'_> {
             Param::Calc(n, c) => x.el("Parameter", at!["type" => "Calculation"], |x| {
                 self.calc_param(x, "Calculation", n, Some(c))
             }),
+            Param::Bool(label, bit, on) => x.el("Parameter", at!["type" => "Boolean"], |x| {
+                x.empty(
+                    "Boolean",
+                    at!["type" => label, "id" => bit, "value" => tf(on)],
+                )
+            }),
+            Param::List(name, value) => x.el("Parameter", at!["type" => "List"], |x| {
+                x.empty("List", at!["name" => name, "value" => value])
+            }),
+            Param::Window => x.el("Parameter", at!["type" => "WindowReference"], |x| {
+                x.el("WindowReference", &[], |x| {
+                    x.empty("Select", at!["kind" => 0, "type" => "current"])
+                })
+            }),
+            Param::Paths(file_type) => x.el("Parameter", at!["type" => "UniversalPathList"], |x| {
+                let paths = s
+                    .parts
+                    .get(&0)
+                    .and_then(|p| p.paths.as_deref())
+                    .unwrap_or_default();
+                let mut a: Vec<(&str, String)> = vec![];
+                if let Some(t) = file_type {
+                    a.push(("fileType", t));
+                }
+                a.push(("membercount", paths.len().to_string()));
+                x.el("UniversalPathList", &a, |x| {
+                    x.el("ObjectList", &[], |x| {
+                        for p in paths {
+                            x.cdata("Location", &[], &p.display());
+                        }
+                    })
+                });
+            }),
+            Param::DataSource(file_type, format) => {
+                x.el("Parameter", at!["type" => "DataSourceReference"], |x| {
+                    x.el(
+                        "DataSourceReference",
+                        at![
+                            "fileType" => file_type,
+                            "isPredefined" => tf(false),
+                            "delimiter" => 0,
+                            "value" => 0,
+                        ],
+                        |x| {
+                            use crate::textio::{Format, Grammar};
+                            let grammar = match format {
+                                Format::Xml(Grammar::Result) => "FMPXMLRESULT",
+                                Format::Xml(Grammar::Dso) => "FMPDSORESULT",
+                                _ => return,
+                            };
+                            x.empty("XSL", at!["index" => 0, "grammar" => grammar]);
+                        },
+                    )
+                })
+            }
+            Param::Export(o) => x.el("Parameter", at!["type" => "Export"], |x| {
+                x.el("Export", &[], |x| {
+                    // 🔸 The Windows set's English name was not observed.
+                    let (name, value) = match o.charset {
+                        crate::textio::Charset::Utf8 => ("Unicode (UTF-8)", 4),
+                        crate::textio::Charset::Windows => ("", 0),
+                    };
+                    x.empty(
+                        "Options",
+                        at![
+                            "name" => name,
+                            "value" => value,
+                            "Formatting" => tf(o.layout_formats),
+                        ],
+                    );
+                    x.empty("Order", at!["type" => "Group"]);
+                    x.el("Order", at!["type" => "Field"], |x| {
+                        for (i, &f) in o.fields.iter().enumerate() {
+                            x.el("Field", at!["value" => i + 1], |x| {
+                                self.field_ref(x, o.occurrence, f, None)
+                            });
+                        }
+                    });
+                })
+            }),
+            Param::Import(o) => x.el("Parameter", at!["type" => "ImportField"], |x| {
+                use crate::textio::{ADD_REMAINING, AUTO_ENTER, BY_NAME, Map};
+                x.el(
+                    "ImportField",
+                    at![
+                        "addasnew" => tf(o.options & ADD_REMAINING != 0),
+                        "isPredefined" => tf(false),
+                        "delimiter" => -1,
+                        "fieldNameRow" => -1,
+                    ],
+                    |x| {
+                        x.empty(
+                            "Options",
+                            at![
+                                "keepOriginalData" => tf(false),
+                                "copyContainersAsIs" => tf(false),
+                                "matchFieldNames" => tf(o.options & BY_NAME != 0),
+                                "doAutoEntry" => tf(o.options & AUTO_ENTER != 0),
+                                "splitRepetitions" => tf(false),
+                            ],
+                        );
+                        x.el("Target", &[], |x| self.tor(x, o.occurrence));
+                        x.el("Field", at!["membercount" => o.mapping.len()], |x| {
+                            for (i, &(f, m)) in o.mapping.iter().enumerate() {
+                                let n = i + 1;
+                                let name = match m {
+                                    Map::Import => format!("Source field {n} import to "),
+                                    Map::Skip => format!("Source field {n} not import to "),
+                                    // 🔸 Not observed.
+                                    Map::Match => String::new(),
+                                };
+                                x.el(
+                                    "Map",
+                                    at![
+                                        "New" => tf(false),
+                                        "name" => name,
+                                        "index" => n,
+                                        "id" => f,
+                                        "kind" => m as u8,
+                                        "Options" => 0,
+                                    ],
+                                    |x| self.field_ref(x, o.occurrence, f, None),
+                                );
+                            }
+                        });
+                    },
+                )
+            }),
+            Param::Find(requests) => x.el("Parameter", at!["type" => "FindRequest"], |x| {
+                x.el(
+                    "FindRequestSet",
+                    at!["membercount" => requests.len()],
+                    |x| {
+                        for (i, r) in requests.iter().enumerate() {
+                            x.el(
+                                "FindRequest",
+                                at![
+                                    "membercount" => r.criteria.len(),
+                                    // 🔸 An omit request: not observed.
+                                    "action" => if r.omit { "" } else { "find" },
+                                    "index" => i + 1,
+                                ],
+                                |x| {
+                                    for (f, c) in &r.criteria {
+                                        x.el("find", at!["criteria" => c], |x| {
+                                            self.field_ref(x, f.occurrence, f.field, Some(1))
+                                        });
+                                    }
+                                },
+                            );
+                        }
+                    },
+                )
+            }),
+            Param::Restore(on) => x.el("Parameter", at!["type" => "Restore"], |x| {
+                x.empty("Restore", at!["value" => tf(on)])
+            }),
+            Param::Excel => x.el("Parameter", at!["type" => "Options"], |x| {
+                let (current, o) = crate::textio::save_excel_of(s);
+                let save_set = s.parts.get(&1).is_some_and(|p| p.k03.is_some());
+                x.el("Options", &[], |x| {
+                    if save_set {
+                        let (t, v) = if current {
+                            ("Current record", 2)
+                        } else {
+                            ("Records being browsed", 1)
+                        };
+                        x.empty(
+                            "Save",
+                            at!["type" => t, "value" => v, "useFieldNames" => tf(o.names_row)],
+                        );
+                    }
+                    // 🔸 Title, subject, author: their types were not seen.
+                    if let Some(c) = &o.sheet {
+                        x.el("Parameter", at!["type" => "Worksheet"], |x| {
+                            self.calc_param(x, "Calculation", 0, Some(c))
+                        });
+                    }
+                });
+            }),
         }
     }
 
@@ -1588,7 +2075,35 @@ enum Param<'s> {
     Variable,
     Name(&'s str),
     Calc(u16, &'s Calc),
+    /// English label, flag bit, value.
+    Bool(&'static str, u16, bool),
+    List(&'static str, u16),
+    /// The current window.
+    Window,
+    /// The paths of part `0000`, with a `fileType` or none (step 143).
+    Paths(Option<String>),
+    DataSource(String, crate::textio::Format),
+    Export(crate::textio::ExportOptions),
+    Import(crate::textio::ImportOptions),
+    Find(&'s [scripts::StoredRequest]),
+    Restore(bool),
+    /// Save Records as Excel's `Options`.
+    Excel,
 }
+
+/// Steps with *With dialog* (the SCR-01 `0080` bit, module notes).
+const DIALOG_STEPS: [u16; 10] = [
+    scripts::DELETE_RECORD,
+    scripts::GO_TO_RECORD,
+    scripts::OMIT_MULTIPLE,
+    scripts::SORT_RECORDS,
+    scripts::RELOOKUP,
+    scripts::REVERT_RECORD,
+    scripts::COMMIT_RECORDS,
+    scripts::REPLACE_FIELD_CONTENTS,
+    scripts::GO_TO_PORTAL_ROW,
+    128,
+];
 
 fn auto_value_name(v: crate::options::AutoValue) -> &'static str {
     use crate::options::AutoValue::*;
@@ -1599,17 +2114,87 @@ fn auto_value_name(v: crate::options::AutoValue) -> &'static str {
         CreationName => "CreationName",
         CreationAccount => "CreationAccountName",
         ModificationDate => "ModificationDate",
-        ModificationTime => "ModificationTime",
         ModificationTimestamp => "ModificationTimestamp",
-        ModificationName => "ModificationName",
+        // 🔸 Not observed (§2.5.3).
+        ModificationTime | ModificationName => "",
         ModificationAccount => "ModificationAccountName",
     }
+}
+
+/// The standard menus 1–24 in `CustomMenuCatalog`, in the file's
+/// language (§2.5.5; *Français*, the only one observed).
+const STANDARD_MENUS: [&str; 24] = [
+    "Format",
+    "Scripts",
+    "Fenêtre",
+    "Ouvrir fichiers récents",
+    "Importer des enregistrements",
+    "Enregistrer/Envoyer en",
+    "Activer le Modèle",
+    "Alignement",
+    "Gérer",
+    "Rechercher et remplacer",
+    "Police",
+    "Interligne",
+    "Partage",
+    "Activer la requête",
+    "Activer l'enregistrement",
+    "Afficher la fenêtre",
+    "Corps",
+    "Orthographe",
+    "Style",
+    "Couleur",
+    "Recherches enregistrées",
+    "Envoyer",
+    "Favoris",
+    "Hôtes",
+];
+
+/// The standard menu set, in English (§2.5.5).
+pub const STANDARD_SET_NAME: &str = "[Standard FileMaker Menus]";
+
+/// A shortcut `Ctrl+<letter>` as `(key, modifier)`: the character code
+/// and 4 for Ctrl (§2.5.5; other modifiers 🔸).
+fn shortcut(s: &str) -> Option<(u32, u32)> {
+    let k = s.strip_prefix("Ctrl+")?;
+    let mut c = k.chars();
+    match (c.next(), c.next()) {
+        (Some(ch), None) => Some((u32::from(ch.to_ascii_uppercase()), 4)),
+        _ => None,
+    }
+}
+
+/// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the font,
+/// by catalogue `19`) and 65 = 2 (bold); others left out (🔸).
+pub fn local_css(
+    local: &BTreeMap<u64, layouts::Prop>,
+    fonts: &BTreeMap<u16, crate::themes::Font>,
+) -> String {
+    let int = |n| match local.get(&n) {
+        Some(layouts::Prop::Int(v)) => Some(*v),
+        _ => None,
+    };
+    let mut s = String::from("self:normal .self\n{\n");
+    let font = int(crate::themes::PROP_FONT).and_then(|id| fonts.get(&u16::try_from(id).ok()?));
+    if let Some(f) = font {
+        let family = match &f.face {
+            Some(face) => format!("{},{face}", f.name),
+            None => f.name.clone(),
+        };
+        s.push_str(&format!("\tfont-family: -fm-font-family({family});\n"));
+    }
+    if int(layouts::PROP_BOLD) == Some(2) {
+        s.push_str("\tfont-weight: bold;\n");
+    }
+    s.push_str("}\n");
+    s
 }
 
 fn op_name(op: Op) -> String {
     match op {
         Op::Eq => "Equal",
         Op::Ne => "NotEqual",
+        // 🔸 Not observed (§2.5.3).
         Op::Lt => "Less",
         Op::Le => "LessOrEqual",
         Op::Gt => "Greater",
@@ -1621,9 +2206,10 @@ fn op_name(op: Op) -> String {
 }
 
 fn sort_name(direction: u8) -> &'static str {
+    use fmfind::sort::stored::{DESCENDING, VALUE_LIST};
     match direction {
-        1 => "Descending",
-        2 => "Custom",
+        DESCENDING => "Descending",
+        VALUE_LIST => "Custom",
         _ => "Ascending",
     }
 }
@@ -1675,8 +2261,14 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         objects,
         menus: crate::menus::read_menus(file)?,
         sets: crate::menus::read_menu_sets(file)?,
+        fonts: crate::themes::read_fonts(file)?,
         m,
     };
+    // §2.5.2: key `10` of `17/04/01` (never `17/04/05`, the accounts).
+    let file_uuid = tables::get(&ctx.m, vec![vec![0x17], vec![0x04], vec![0x01], vec![0x10]])
+        .map(|v| uuid_text(Some(v)))
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| o.file_uuid.to_string());
     let mut x = X {
         s: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
         depth: 0,
@@ -1687,7 +2279,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
             "version" => VERSION,
             "Source" => SOURCE,
             "File" => o.file_name,
-            "UUID" => o.file_uuid,
+            "UUID" => file_uuid,
             "locale" => "English",
             "Has_DDR_INFO" => tf(o.include_details),
             "binary_under_lo" => tf(o.binary_under_lo),
