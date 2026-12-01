@@ -163,8 +163,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | — |
-| LAY-03 Field data formats | ✅ v1.1 | 🚧 | — |
-| LAY-05 Conditional formatting and hiding | ✅ v1.0 | — | — |
+| LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
+| LAY-05 Conditional formatting and hiding | ✅ v1.0 | 🚧 | — |
 | LAY-06 / 09 Anchoring, tab order, merge fields | 🚧 | — | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
