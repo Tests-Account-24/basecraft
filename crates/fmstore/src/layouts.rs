@@ -460,12 +460,12 @@ fn base() -> Vec<Key> {
     vec![vec![LAYOUTS]]
 }
 
-fn entry_path(id: u32) -> Result<FullKey, ScriptError> {
+pub(crate) fn entry_path(id: u32) -> Result<FullKey, ScriptError> {
     let key = key_number(id).ok_or(TableError::NoId)?;
     Ok(join(&base(), &[&[ENTRIES], &key]))
 }
 
-fn knum(n: u32) -> Result<Key, ScriptError> {
+pub(crate) fn knum(n: u32) -> Result<Key, ScriptError> {
     Ok(key_number(n).ok_or(TableError::NoId)?)
 }
 
@@ -840,7 +840,7 @@ pub fn set_parts(
 }
 
 /// Applies `f` to layout `id`'s entry, touching it when something changed.
-fn edit_layout(
+pub(crate) fn edit_layout(
     file: &mut Vec<u8>,
     id: u32,
     who: Author<'_>,
@@ -1111,7 +1111,7 @@ fn write_object_bytes(m: &mut Items, e: &[Key], b: &[u8]) -> Result<(), ScriptEr
     scripts::write_cut(m, &join(e, &[&[OBJECTS]]), b)
 }
 
-fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptError> {
+pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptError> {
     let block = match object_bytes(m, e)? {
         Some(b) => Block::decode(&b).ok_or(malformed("object block"))?,
         None => Block::default(),

@@ -97,6 +97,43 @@
 //! last window closes nothing and runs nothing; deleting a record is not a
 //! commit; OnFileAVPlayerChange never runs (no media).
 //!
+//! Layout and object triggers (SCR-04 v1.1), from [`Runtime::triggers`]
+//! (read by [`Runtime::new`], [`crate::triggers`]). A trigger runs as a
+//! file trigger does, nested, with its parameter evaluated first, when the
+//! window's mode (browse 01, find 02) is in its modes; an object trigger
+//! belongs to the active object. `Get ( TriggerKeystroke )`
+//! ([`Runtime::trigger_keystroke`]) is the key inside the keystroke
+//! triggers only. A *Fin de script* result that is false cancels the
+//! « before » events (keystrokes, validate, save, exit, commit, layout and
+//! mode exit) and is ignored for the others (§2.4); a script ending
+//! without a result goes on. The user's actions are the `user_*` methods
+//! (for a UI layer) and [`Runtime::enter_browse_mode`]. Steps (§2.6): Go
+//! to Field runs OnObjectExit for a field left then OnObjectEnter; Set
+//! Field none; Go to Record, Commit Records, Go to Layout, Enter Find Mode
+//! and Perform / Constrain / Extend Find (leaving find mode) as the user's
+//! actions. Choices (🔸):
+//! - OnObjectValidate and OnObjectSave run only for a field typed into
+//!   ([`Active::modified`], set by [`Runtime::user_type`], never by a
+//!   step), so a step leaving a field runs OnObjectExit only;
+//! - Tab leaves the field without entering the next one; typing or Tab
+//!   without an active field runs OnLayoutKeystroke only; in find mode the
+//!   character is not stored;
+//! - going to another record leaves the field, runs OnRecordCommit for an
+//!   open record, then OnRecordLoad, and enters the field again
+//!   (OnObjectEnter), from a step or the user; a layout change runs
+//!   OnLayoutExit before leaving the field and the record;
+//! - entering find mode makes the first field of the tab order active
+//!   without OnObjectEnter; leaving it drops the active field before
+//!   OnModeExit (so a refused OnModeExit leaves no field active); find
+//!   mode entered again from find mode runs nothing;
+//! - Revert runs its triggers only for an open record; a refused
+//!   OnObjectExit there keeps the field active (the values are back);
+//! - a refused trigger makes a step do nothing, with error 0;
+//! - OnViewChange is never run (not seen, §2.2), nor are the events
+//!   without a number; OnLayoutSizeChange's result is ignored;
+//! - Go to Related Record and the open layout of [`Runtime::open_file`]
+//!   change layout without triggers (not observed).
+//!
 //! Found sets (SCR-15, FND-05): each window has an [`fmfind::sort::FoundSet`]
 //! (all records at the start, a new window copies its parent's) and,
 //! in find mode, its requests ([`Window::find`]). Record steps move in it:
@@ -302,6 +339,12 @@ pub use crate::scripts::{
 use crate::textio::{ExportOptions, ImportOptions, Transfer, transfer_of};
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
+use crate::triggers::{
+    ON_LAYOUT_ENTER, ON_LAYOUT_EXIT, ON_LAYOUT_KEYSTROKE, ON_LAYOUT_SIZE_CHANGE, ON_MODE_ENTER,
+    ON_MODE_EXIT, ON_OBJECT_ENTER, ON_OBJECT_EXIT, ON_OBJECT_KEYSTROKE, ON_OBJECT_MODIFY,
+    ON_OBJECT_SAVE, ON_OBJECT_VALIDATE, ON_RECORD_COMMIT, ON_RECORD_LOAD, ON_RECORD_REVERT,
+    Triggers, read_triggers,
+};
 use crate::update::Layout;
 
 /// *Exécuter script* with an unknown script (SCR-05 E01).
@@ -338,6 +381,9 @@ pub struct Active {
     /// SCR-12: the selection in the active field, (start, size) in
     /// characters from 1; (0, 0) = not placed (the end of the text).
     pub selection: (u32, u32),
+    /// SCR-04: typed into since it was entered (OnObjectValidate and
+    /// OnObjectSave run when it is left).
+    pub modified: bool,
 }
 
 /// One editing change, for Undo/Redo (SCR-12 §2.4): where, and the text
@@ -822,6 +868,14 @@ pub struct Runtime {
     /// SCR-12: changes to undo, last on top, and undone changes to redo.
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    /// SCR-04: layout (object `None`) and object triggers by (layout,
+    /// object), read by [`Runtime::new`].
+    pub triggers: Triggers,
+    /// SCR-04: `Get ( TriggerKeystroke )`.
+    keystroke: String,
+    /// The value of the *Fin de script* that ended the last script run at
+    /// the top level, `None` without one (a trigger's result).
+    exit_result: Option<Value>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -845,6 +899,7 @@ impl Runtime {
         let first = ids.first().copied().unwrap_or(0);
         let file_options =
             read_file_options(&file).map_err(|_| ScriptError::Malformed("file options"))?;
+        let triggers = read_triggers(&file).map_err(|_| ScriptError::Malformed("triggers"))?;
         Ok(Self {
             file,
             storage,
@@ -893,6 +948,9 @@ impl Runtime {
             clipboard: Box::new(MemClipboard::default()),
             undo: vec![],
             redo: vec![],
+            triggers,
+            keystroke: String::new(),
+            exit_result: None,
         })
     }
 
@@ -1045,6 +1103,7 @@ impl Runtime {
         self.last_error = 0;
         self.tx = Transaction::new();
         self.start_layout = self.window().layout;
+        self.exit_result = None;
         if !self.push(id, param) {
             self.last_error = SCRIPT_MISSING;
             return Ok(());
@@ -1076,10 +1135,21 @@ impl Runtime {
     /// Runs trigger script `id` (if any) now, nested: the running
     /// script's state is put aside and comes back after it.
     fn fire(&mut self, id: Option<u32>, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        self.fire_with(id, Value::empty(), calc).map(drop)
+    }
+
+    /// [`Runtime::fire`] with `param`; the script's *Fin de script*
+    /// result, if any.
+    fn fire_with(
+        &mut self,
+        id: Option<u32>,
+        param: Value,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<Value>, RecordError> {
         // ponytail: a fixed nesting cap (a trigger whose script opens a
         // window would recurse forever); FileMaker's own limit is unknown.
         let Some(id) = id.filter(|_| self.fired < MAX_FIRED) else {
-            return Ok(());
+            return Ok(None);
         };
         self.fired += 1;
         let frames = std::mem::take(&mut self.frames);
@@ -1091,9 +1161,10 @@ impl Runtime {
             self.last_error,
             self.start_layout,
         );
-        let r = self.run(id, Value::empty(), calc);
+        let r = self.run(id, param, calc);
         self.fired -= 1;
         r?;
+        let result = self.exit_result.take();
         self.frames = frames;
         self.tx = tx;
         (
@@ -1103,7 +1174,7 @@ impl Runtime {
             self.last_error,
             self.start_layout,
         ) = saved;
-        Ok(())
+        Ok(result)
     }
 
     /// A transaction was committed: OnWindowTransaction is due, unless its
@@ -1350,12 +1421,14 @@ impl Runtime {
             SET_FIELD => self.set_field(step, calc)?,
             SET_NEXT_SERIAL => self.set_next_serial(step, calc)?,
             GO_TO_RECORD => self.go_to_record(step, calc)?,
-            COMMIT_RECORDS => {
-                self.front().active = Active::default();
-                self.undo.clear();
-                self.redo.clear();
-                self.commit_records()?
-            }
+            COMMIT_RECORDS => match self.leave_record(calc)? {
+                None => 0,
+                Some(c) => {
+                    self.undo.clear();
+                    self.redo.clear();
+                    c
+                }
+            },
             UNDO_REDO => self.undo_redo(undo_action(step))?,
             CUT | COPY | PASTE | CLEAR | SELECT_ALL_STEP | SET_SELECTION => {
                 self.edit(step, calc)?
@@ -1378,7 +1451,7 @@ impl Runtime {
                 self.delete_record()?
             }
             OPEN_RECORD => self.open_record()?,
-            REVERT_RECORD => self.revert_record()?,
+            REVERT_RECORD => self.revert_with_triggers(calc)?,
             SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
             INSERT_CALC_RESULT => self.set_field(step, calc)?,
             NEW_WINDOW => {
@@ -1528,7 +1601,12 @@ impl Runtime {
             }
             EXIT_SCRIPT => {
                 let (result, code) = match self.eval(step, 0, calc) {
-                    Some(Ok(v)) => (v, 0),
+                    Some(Ok(v)) => {
+                        if self.frames.len() == 1 {
+                            self.exit_result = Some(v.clone());
+                        }
+                        (v, 0)
+                    }
                     Some(Err(c)) => (Value::empty(), c),
                     None => (Value::empty(), 0),
                 };
@@ -1540,7 +1618,7 @@ impl Runtime {
                 0
             }
             GO_TO_LAYOUT => self.go_to_layout(step, calc)?,
-            GO_TO_FIELD => self.go_to_field(step, calc),
+            GO_TO_FIELD => self.go_to_field_step(step, calc)?,
             GO_TO_PORTAL_ROW => self.go_to_portal_row(step, calc),
             GO_TO_RELATED_RECORD => self.go_to_related(step)?,
             GO_TO_OBJECT => self.go_to_object(step, calc),
@@ -1580,6 +1658,17 @@ impl Runtime {
                 if step.requests.is_none() && self.window().find.is_none() =>
             {
                 return calc.step(step, self);
+            }
+            ENTER_FIND_MODE | PERFORM_FIND | CONSTRAIN_FOUND_SET | EXTEND_FOUND_SET
+                if (step.code == ENTER_FIND_MODE) != self.window().find.is_some() =>
+            {
+                if self.mode_exit(calc)? {
+                    let c = self.found_step(step, calc)?;
+                    self.mode_enter(calc)?;
+                    c
+                } else {
+                    0
+                }
             }
             SHOW_ALL | SHOW_OMITTED | OMIT_RECORD | OMIT_MULTIPLE | SORT_RECORDS | UNSORT
             | MODIFY_LAST_FIND | ENTER_FIND_MODE | PERFORM_FIND | CONSTRAIN_FOUND_SET
@@ -2022,16 +2111,11 @@ impl Runtime {
             },
             _ => return Ok(0),
         };
-        let c = self.commit_records()?;
-        if c != 0 {
-            return Ok(c);
-        }
         let Some(at) = target else {
-            return Ok(RECORD_MISSING);
+            let c = self.commit_records()?;
+            return Ok(if c != 0 { c } else { RECORD_MISSING });
         };
-        self.front().found.current = at;
-        self.follow();
-        Ok(0)
+        Ok(self.move_to_record(at, calc)?.unwrap_or(0))
     }
 
     // ---- record and window operations, also for [`Calc::step`] ----
@@ -2937,7 +3021,7 @@ impl Runtime {
             _ => return Ok(0),
         };
         match target {
-            Some(id) => self.enter_layout(id),
+            Some(id) => Ok(self.switch_layout(id, calc)?.unwrap_or(0)),
             None => Ok(LAYOUT_MISSING),
         }
     }
@@ -2971,6 +3055,7 @@ impl Runtime {
             portal: Self::portal_of(objs, o),
             row: 0,
             selection: (0, 0),
+            modified: false,
         };
         true
     }
@@ -3488,5 +3573,393 @@ impl Runtime {
             self.redo.push(e);
         }
         Ok(0)
+    }
+}
+
+// ---- SCR-04: layout and object triggers ----
+impl Runtime {
+    /// `Get ( TriggerKeystroke )`: the key inside OnObjectKeystroke and
+    /// OnLayoutKeystroke (a tab character for Tab), empty elsewhere.
+    pub fn trigger_keystroke(&self) -> &str {
+        &self.keystroke
+    }
+
+    /// Runs the trigger of `event` (an object event on the active object)
+    /// when the current mode is in its modes; `false` when its script
+    /// ended with a false *Fin de script* result.
+    fn on(&mut self, event: u16, key: &str, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        let w = self.window();
+        let Some(layout) = w.layout else {
+            return Ok(true);
+        };
+        let object = match (event < 100, w.active.object) {
+            (false, _) => None,
+            (true, Some(o)) => Some(o),
+            (true, None) => return Ok(true),
+        };
+        let bit = 1u8 << self.window_mode();
+        let Some(t) = self
+            .triggers
+            .get(&(layout, object))
+            .and_then(|ts| ts.iter().find(|t| t.event == event && t.modes & bit != 0))
+            .cloned()
+        else {
+            return Ok(true);
+        };
+        let old = std::mem::replace(&mut self.keystroke, key.to_string());
+        let param = match &t.param {
+            Some(p) => calc.eval(p, self).unwrap_or_else(|_| Value::empty()),
+            None => Value::empty(),
+        };
+        let r = self.fire_with(Some(t.script), param, calc);
+        self.keystroke = old;
+        Ok(r?.is_none_or(|v| calc.truth(&v)))
+    }
+
+    /// No field is active any more.
+    fn leave_field(&mut self) {
+        let w = self.front();
+        w.active = Active::default();
+        w.record.field_exit();
+    }
+
+    /// Leaves the active field: OnObjectValidate and OnObjectSave when it
+    /// was typed into, then OnObjectExit; `false` (the field stays active)
+    /// when one of them refused.
+    fn exit_field(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        if self.window().active.field.is_none() {
+            return Ok(true);
+        }
+        if self.window().active.modified {
+            for ev in [ON_OBJECT_VALIDATE, ON_OBJECT_SAVE] {
+                if !self.on(ev, "", calc)? {
+                    return Ok(false);
+                }
+            }
+            self.front().active.modified = false;
+        }
+        if !self.on(ON_OBJECT_EXIT, "", calc)? {
+            return Ok(false);
+        }
+        self.leave_field();
+        Ok(true)
+    }
+
+    /// Leaves the field, then OnRecordCommit when the record is open, then
+    /// the commit: `None` when a trigger refused, else the commit's error.
+    fn leave_record(&mut self, calc: &mut dyn Calc) -> Result<Option<u16>, RecordError> {
+        if !self.exit_field(calc)? {
+            return Ok(None);
+        }
+        if self.window().record.can_revert() && !self.on(ON_RECORD_COMMIT, "", calc)? {
+            return Ok(None);
+        }
+        Ok(Some(self.commit_records()?))
+    }
+
+    /// Goes to position `at` of the found set: the record is left
+    /// ([`Runtime::leave_record`]), OnRecordLoad runs on the new one, and
+    /// a field that was active is entered again (OnObjectEnter).
+    fn move_to_record(
+        &mut self,
+        at: usize,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<u16>, RecordError> {
+        let active = self.window().active.clone();
+        match self.leave_record(calc)? {
+            Some(0) => {}
+            other => return Ok(other),
+        }
+        self.front().found.current = at;
+        self.follow();
+        self.on(ON_RECORD_LOAD, "", calc)?;
+        if active.field.is_some() {
+            self.front().active = Active {
+                modified: false,
+                ..active
+            };
+            self.on(ON_OBJECT_ENTER, "", calc)?;
+        }
+        Ok(Some(0))
+    }
+
+    /// Changes layout: OnLayoutExit on the old one, the record left, then
+    /// OnLayoutEnter and OnRecordLoad on the new one. `None` when a
+    /// trigger refused (the layout stays).
+    fn switch_layout(&mut self, id: u32, calc: &mut dyn Calc) -> Result<Option<u16>, RecordError> {
+        if self.window().layout == Some(id) {
+            return Ok(Some(0));
+        }
+        if !self.on(ON_LAYOUT_EXIT, "", calc)? {
+            return Ok(None);
+        }
+        match self.leave_record(calc)? {
+            Some(0) => {}
+            other => return Ok(other),
+        }
+        let c = self.enter_layout(id)?;
+        if c == 0 {
+            self.on(ON_LAYOUT_ENTER, "", calc)?;
+            self.on(ON_RECORD_LOAD, "", calc)?;
+        }
+        Ok(Some(c))
+    }
+
+    /// Before a mode change: leaving find mode drops the active field,
+    /// then OnModeExit runs in the old mode; leaving browse mode leaves
+    /// the record. `false` when refused.
+    fn mode_exit(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        let find = self.window().find.is_some();
+        if find {
+            self.leave_field();
+        }
+        if !self.on(ON_MODE_EXIT, "", calc)? {
+            return Ok(false);
+        }
+        Ok(find || self.leave_record(calc)? == Some(0))
+    }
+
+    /// After a mode change: find mode makes the first field of the tab
+    /// order active (no OnObjectEnter); OnModeEnter runs in the new mode,
+    /// then OnRecordLoad in browse mode.
+    fn mode_enter(&mut self, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        let find = self.window().find.is_some();
+        if find && let Some(objs) = self.layout_objects() {
+            let first = objs
+                .tab_order
+                .iter()
+                .filter_map(|&id| objs.get(id))
+                .chain(&objs.objects)
+                .find(|o| o.field.is_some())
+                .cloned();
+            if let Some(o) = first
+                && self.enter_field(&objs, &o, None)
+            {
+                self.front().active.selection = (1, 0);
+            }
+        }
+        self.on(ON_MODE_ENTER, "", calc)?;
+        if !find {
+            self.on(ON_RECORD_LOAD, "", calc)?;
+        }
+        Ok(())
+    }
+
+    /// *Activer rubrique* (§2.6): OnObjectExit for a field left, then
+    /// OnObjectEnter for the field entered; nothing when it was already
+    /// active.
+    fn go_to_field_step(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let before = self.window().active.clone();
+        let c = self.go_to_field(step, calc);
+        let after = self.window().active.clone();
+        let same = (after.field, after.object, after.repetition)
+            == (before.field, before.object, before.repetition);
+        if c != 0 || same {
+            return Ok(c);
+        }
+        if before.field.is_some() {
+            self.front().active = before;
+            if !self.exit_field(calc)? {
+                return Ok(0);
+            }
+        }
+        let entered = after.field.is_some();
+        self.front().active = after;
+        if entered {
+            self.on(ON_OBJECT_ENTER, "", calc)?;
+        }
+        Ok(c)
+    }
+
+    /// *Rétablir enreg./requête* of an open record: the values go back,
+    /// then OnObjectExit (the field stays active when it refuses) and
+    /// OnRecordRevert; a refused OnRecordRevert leaves the record in open
+    /// state 2 (🔸 §2.4).
+    fn revert_with_triggers(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let b = &self.window().record;
+        let (open, new) = (b.can_revert(), b.open_state() == 1);
+        let c = self.revert_record()?;
+        if !open {
+            return Ok(c);
+        }
+        if self.window().active.field.is_some() {
+            self.front().active.modified = false;
+            if self.on(ON_OBJECT_EXIT, "", calc)? {
+                self.leave_field();
+            }
+        }
+        if !self.on(ON_RECORD_REVERT, "", calc)? && !new {
+            self.front().record.open();
+        }
+        Ok(c)
+    }
+
+    // ---- the user's actions (for a UI layer) ----
+
+    /// A click into field object `object` of the current layout: the
+    /// field left first (validate, save, exit), then OnObjectEnter.
+    /// `false` when nothing changed.
+    pub fn user_click_field(
+        &mut self,
+        object: u32,
+        calc: &mut dyn Calc,
+    ) -> Result<bool, RecordError> {
+        if self.window().active.object == Some(object) {
+            return Ok(true);
+        }
+        let Some(objs) = self.layout_objects() else {
+            return Ok(false);
+        };
+        let Some(o) = objs.get(object).filter(|o| o.field.is_some()).cloned() else {
+            return Ok(false);
+        };
+        if !self.exit_field(calc)? || !self.enter_field(&objs, &o, None) {
+            return Ok(false);
+        }
+        self.place_cursor(false);
+        self.on(ON_OBJECT_ENTER, "", calc)?;
+        Ok(true)
+    }
+
+    /// Typing `ch`: OnObjectKeystroke, OnLayoutKeystroke, then the
+    /// character replaces the selection and OnObjectModify runs. `false`
+    /// when a keystroke trigger refused (nothing typed). Without an active
+    /// field only OnLayoutKeystroke runs; in find mode the character is
+    /// not stored (requests are not modelled).
+    pub fn user_type(&mut self, ch: char, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        let key = ch.to_string();
+        if self.window().active.field.is_none() {
+            self.on(ON_LAYOUT_KEYSTROKE, &key, calc)?;
+            return Ok(false);
+        }
+        if !self.on(ON_OBJECT_KEYSTROKE, &key, calc)?
+            || !self.on(ON_LAYOUT_KEYSTROKE, &key, calc)?
+        {
+            return Ok(false);
+        }
+        if self.window().find.is_none() {
+            let Some(t) = self.edit_target()? else {
+                return Ok(false);
+            };
+            let chars: Vec<char> = t.text.chars().collect();
+            let (start, size) = clamp_selection(self.window().active.selection, chars.len() as u32);
+            let (s, n) = ((start - 1) as usize, size as usize);
+            let mut text: String = chars[..s].iter().collect();
+            text.push(ch);
+            text.extend(&chars[s + n..]);
+            if self.write_value(t.fid, &t.field, t.rep, &text)? != 0 {
+                return Ok(false);
+            }
+            let a = &mut self.front().active;
+            a.selection = (start + 1, 0);
+            a.modified = true;
+        }
+        self.on(ON_OBJECT_MODIFY, "", calc)?;
+        Ok(true)
+    }
+
+    /// Tab: the keystroke triggers with a tab character, then the field is
+    /// left (🔸 the next field of the tab order is not entered). `false`
+    /// when a trigger refused.
+    pub fn user_tab(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        if self.window().active.field.is_none() {
+            self.on(ON_LAYOUT_KEYSTROKE, "\t", calc)?;
+            return Ok(false);
+        }
+        if !self.on(ON_OBJECT_KEYSTROKE, "\t", calc)?
+            || !self.on(ON_LAYOUT_KEYSTROKE, "\t", calc)?
+        {
+            return Ok(false);
+        }
+        self.exit_field(calc)
+    }
+
+    /// A click on the layout background: the field is left, then
+    /// OnRecordCommit (an open record only) and the commit. `false` when a
+    /// trigger refused or the commit failed.
+    pub fn user_click_outside(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        Ok(self.leave_record(calc)? == Some(0))
+    }
+
+    /// Goes to record `n` (from 1) of the found set, as the book or the
+    /// record menu does.
+    pub fn user_go_to_record(
+        &mut self,
+        n: usize,
+        calc: &mut dyn Calc,
+    ) -> Result<bool, RecordError> {
+        if n == 0 || n > self.window().found.records.len() {
+            return Ok(false);
+        }
+        Ok(self.move_to_record(n - 1, calc)? == Some(0))
+    }
+
+    /// *Rétablir l'enregistrement* ([`Runtime::revert_with_triggers`]).
+    pub fn user_revert_record(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        self.revert_with_triggers(calc)
+    }
+
+    /// Changes layout ([`Runtime::switch_layout`]): `None` when a trigger
+    /// refused, else the error.
+    pub fn user_go_to_layout(
+        &mut self,
+        id: u32,
+        calc: &mut dyn Calc,
+    ) -> Result<Option<u16>, RecordError> {
+        self.switch_layout(id, calc)
+    }
+
+    /// Find mode (one empty request): OnModeExit, OnModeEnter. `false`
+    /// when refused; nothing happens in find mode.
+    pub fn user_enter_find_mode(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        if self.window().find.is_some() {
+            return Ok(true);
+        }
+        if !self.mode_exit(calc)? {
+            return Ok(false);
+        }
+        self.front().find = Some(vec![Request::default()]);
+        self.mode_enter(calc)?;
+        Ok(true)
+    }
+
+    /// Browse mode without a find: OnModeExit, OnModeEnter,
+    /// OnRecordLoad. `false` when refused; nothing happens in browse
+    /// mode. Also for an *Enter Browse Mode* step run by [`Calc::step`].
+    pub fn enter_browse_mode(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        if self.window().find.is_none() {
+            return Ok(true);
+        }
+        if !self.mode_exit(calc)? {
+            return Ok(false);
+        }
+        self.front().find = None;
+        self.mode_enter(calc)?;
+        Ok(true)
+    }
+
+    /// Leaving layout mode for browse mode: OnModeEnter, OnRecordLoad
+    /// (layout mode itself is not modelled).
+    pub fn user_leave_layout_mode(&mut self, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        self.on(ON_MODE_ENTER, "", calc)?;
+        self.on(ON_RECORD_LOAD, "", calc)?;
+        Ok(())
+    }
+
+    /// The user resizes the front window: OnLayoutSizeChange on every
+    /// change (its result is ignored, 🔸).
+    pub fn user_resize(
+        &mut self,
+        width: i32,
+        height: i32,
+        calc: &mut dyn Calc,
+    ) -> Result<(), RecordError> {
+        let w = self.front();
+        if (w.width, w.height) == (width, height) {
+            return Ok(());
+        }
+        (w.width, w.height) = (width, height);
+        self.on(ON_LAYOUT_SIZE_CHANGE, "", calc)?;
+        Ok(())
     }
 }
