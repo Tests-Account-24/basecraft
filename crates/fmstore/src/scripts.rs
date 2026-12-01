@@ -141,6 +141,8 @@ pub const NEW_WINDOW: u16 = 122;
 pub const CLOSE_WINDOW: u16 = 121;
 pub const ENTER_FIND_MODE: u16 = 22;
 pub const ENTER_BROWSE_MODE: u16 = 55;
+/// PRN-01 v1.2 §2.5.
+pub const ENTER_PREVIEW_MODE: u16 = 41;
 pub const PERFORM_FIND: u16 = 28;
 /// Transaction steps (REC-07 v1.2 §2.6).
 pub const OPEN_TRANSACTION: u16 = 205;
@@ -1375,6 +1377,16 @@ pub fn enter_browse_mode(pause: bool) -> Step {
     Step {
         param2: if pause { 0x0100 } else { 0 },
         ..step(ENTER_BROWSE_MODE, 0, 0)
+    }
+}
+
+/// Enter Preview Mode [Pause] (PRN-01 v1.2 §2.5): no pause = param
+/// `00000000`, flags `0000`; 🔸 the pause as for [`enter_browse_mode`],
+/// bytes 24–25 `0100`.
+pub fn enter_preview_mode(pause: bool) -> Step {
+    Step {
+        param2: if pause { 0x0100 } else { 0 },
+        ..step(ENTER_PREVIEW_MODE, 0, 0)
     }
 }
 
