@@ -976,7 +976,8 @@ fn log_catalogues(
         );
         let scripts = named(crate::scripts::read_scripts(f), |s| s.name.clone());
         catalogue(lines, "scripts", "script", &scripts);
-        let mut menus: Vec<(u32, String)> = crate::menus::STANDARD_MENUS
+        let mut menus: Vec<(u32, String)> = crate::applang::current()
+            .standard_menus
             .iter()
             .zip(1u32..)
             .map(|(n, id)| (id, format!("[{n}]")))

@@ -515,7 +515,18 @@ pub struct NewField {
 }
 
 impl NewField {
-    /// A plain standard field of type `ty`, 1 repetition.
+    /// A plain standard field of type `ty`, 1 repetition, in a file
+    /// whose locale is `locale`: index language
+    /// [`fmlocale::default_index_language`] (LOC-02 §2.3, 🔸 for a field
+    /// added after the first table).
+    pub fn standard_in(ty: DataType, locale: &fmlocale::LocaleElements) -> Self {
+        let lang = IndexLang::from_code(fmlocale::default_index_language(locale));
+        let mut f = Self::standard(ty);
+        f.options = f.options.with_index_lang(lang);
+        f
+    }
+
+    /// A plain standard field of type `ty`, 1 repetition (W3 French).
     pub fn standard(ty: DataType) -> Self {
         Self {
             kind: Kind::Standard,
@@ -614,10 +625,21 @@ pub const DEFAULT_FIELDS: [(u32, &str, DataType, &str, &str); 5] = [
     ),
 ];
 
-/// The options of default field `id` (1–5), SCH-03 §2.5: W1, W3, W4, W5,
-/// W7 as decoded; W9 = 1 (chosen, as every auto-enter field of §3).
+/// The options of default field `id` (1–5) in a French file, SCH-03
+/// §2.5: W1, W3, W4, W5, W7 as decoded; W9 = 1 (chosen, as every
+/// auto-enter field of §3).
 pub fn default_options(id: u32) -> Options {
+    default_options_in(id, fmlocale::fr_fr())
+}
+
+/// [`default_options`] in a file of locale `locale` (LOC-02 §2.3): every
+/// default field but the primary key, whatever its type, has the file
+/// locale's index language ([`fmlocale::default_index_language`]); the
+/// primary key is `Unicode` (2).
+pub fn default_options_in(id: u32, locale: &fmlocale::LocaleElements) -> Options {
+    let lang = IndexLang::from_code(fmlocale::default_index_language(locale));
     let base = Options::PLAIN
+        .with_index_lang(lang)
         .with_prohibit_modification(true)
         .with_not_empty(true)
         .with_no_override(true);
@@ -638,16 +660,24 @@ pub fn default_options(id: u32) -> Options {
 }
 
 /// Writes the 5 default fields into the empty catalog of `table` (called
-/// by [`tables::create_table`]), with [`default_options`], `0C` = `1` and
-/// the `0E/FFF0` lists. 🔸 The primary key's formula `05` (CAL-42) is not
-/// written.
+/// by [`tables::create_table_in`]), with [`default_options_in`], `0C` =
+/// `1` and the `0E/FFF0` lists. Names and comments are the application
+/// language's ([`crate::applang::current`], LOC-02 §2.4), the index
+/// language the file locale's. 🔸 The primary key's formula `05` (CAL-42)
+/// is not written.
 pub(crate) fn write_defaults(
     m: &mut Items,
     table: &Key,
     who: Author<'_>,
+    locale: &fmlocale::LocaleElements,
 ) -> Result<(), TableError> {
-    for (id, name, ty, comment, da) in DEFAULT_FIELDS {
-        let def = Definition::new(Kind::Standard, ty, 1, default_options(id).bytes());
+    for &(id, name, ty, comment, da) in crate::applang::current().default_fields {
+        let def = Definition::new(
+            Kind::Standard,
+            ty,
+            1,
+            default_options_in(id, locale).bytes(),
+        );
         let got = add_field(
             m,
             table,

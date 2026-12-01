@@ -130,9 +130,15 @@ fn find(param: &str) -> Option<&'static (&'static str, bool, &'static str)> {
 }
 
 /// A parameter's value outside any script; empty for the parameters of
-/// other milestones.
+/// other milestones. `ApplicationLanguage` and `SystemLanguage` are the
+/// host's [`fmlocale::languages`] (LOC-02 §2.1), whatever the file.
 pub fn get_default(param: &str) -> Value {
-    typed(param, Value::Text(find(param).map_or("", |p| p.2).into()))
+    let lang = |f: fn(fmlocale::Languages) -> String| Value::Text(f(fmlocale::languages()));
+    match find(param).map(|p| p.0) {
+        Some("ApplicationLanguage") => lang(|l| l.application),
+        Some("SystemLanguage") => lang(|l| l.system),
+        _ => typed(param, Value::Text(find(param).map_or("", |p| p.2).into())),
+    }
 }
 
 /// A context's value with the parameter's result type: an integer given

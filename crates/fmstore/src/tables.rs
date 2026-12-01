@@ -626,6 +626,18 @@ pub fn create_table(
     who: Author<'_>,
     layout: Layout,
 ) -> Result<Created, TableError> {
+    create_table_in(file, name, who, layout, fmlocale::fr_fr())
+}
+
+/// [`create_table`] in a file of locale `locale`: the default fields take
+/// its index language (LOC-02 §2.3; 🔸 for a table after the first).
+pub fn create_table_in(
+    file: &mut Vec<u8>,
+    name: &str,
+    who: Author<'_>,
+    layout: Layout,
+    locale: &fmlocale::LocaleElements,
+) -> Result<Created, TableError> {
     let before = items(file)?;
     let mut m = before.clone();
     let tables = read_cat(&m, &base(&TABLES));
@@ -663,7 +675,7 @@ pub fn create_table(
         &path(&[&[0x03], &[0x11], &[HEADER], &[BASE_NODES], &key]),
     );
     marker(&mut m, std::slice::from_ref(&key));
-    crate::fields::write_defaults(&mut m, &key, who)?;
+    crate::fields::write_defaults(&mut m, &key, who, locale)?;
     commit(file, &before, &m, layout)?;
     Ok(Created {
         id,
