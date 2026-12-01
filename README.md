@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 98 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░) · started 2026-11-28
+**Specified: 99 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -184,7 +184,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | APP-04 Undo and Redo | ✅ v1.0 | 🚧 `fmstore` | — |
-| LAY-08 Rendering in Browse mode | 🚧 | — | — |
+| LAY-08 Rendering in Browse mode | 🟡 v1.0 partial | 🚧 `fmstore` | — |
+| IO-06 Folder import | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
