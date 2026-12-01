@@ -367,7 +367,8 @@ fn data_viewer_and_preview() {
     h.run_steps(3);
     shot(&mut h, "31_preview");
     assert_eq!(h.state().mode(), Mode::Preview);
-    h.get_by_label_contains(&format!("{} 1/", tr("Page")));
+    // APP-01 §2.2: the layout bar's Exit Preview.
+    h.get_by_label(tr("Exit Preview"));
 }
 /// The expression field of the Data Viewer (the window opens on the right).
 fn watch_input<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
@@ -904,7 +905,15 @@ fn layout_mode_flow() {
     h.get_by_label(tr("Arrange")).click();
     h.run_steps(2);
     shot(&mut h, "l03_arrange_menu");
-    h.get_by_label_contains(tr("Group")).click();
+    // Arrange also has Ungroup, Add to Group… (APP-01).
+    h.get_all_by_label_contains(tr("Group"))
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(tr("Group")))
+        })
+        .unwrap()
+        .click();
     h.run_steps(2);
     let g = designer(&h).selection()[0];
     let kind = |h: &Harness<'_, App>, id: u64| {
@@ -969,7 +978,8 @@ fn layout_mode_flow() {
     assert_eq!(ds.undo_steps()[0], Some(Some(fmstore::undo::Action::New)));
     h.get_by_label(tr("Layouts")).click();
     h.run_steps(2);
-    h.get_by_label(tr("New Layout/Report…")).click();
+    // Its shortcut is Ctrl+N (APP-01 annex C).
+    h.get_by_label_contains(tr("New Layout/Report…")).click();
     h.run_steps(1);
     h.run_steps(5);
     shot(&mut h, "l09_new_layout");
@@ -1047,11 +1057,17 @@ fn records_and_view_menus_m5() {
     h.run_steps(3);
     assert_eq!(client_names(&mut h), ["Bob", "Ada"]);
     assert_eq!(h.state().sorted.get(&tbl), Some(&true));
-    menu5(&mut h, "Records", t("Unsort Records"));
+    // APP-01: Records › Unsort.
+    menu5(&mut h, "Records", t("Unsort"));
     assert_eq!(client_names(&mut h), ["Ada", "Bob"]);
 
-    // Go to Record… 2.
-    menu5(&mut h, "Records", t("Go to Record…"));
+    // Go to Record › Go to… 2 (APP-01).
+    h.get_by_label(tr("Records")).click();
+    h.run_steps(2);
+    h.get_by_label("Go to Record").click();
+    h.run_steps(2);
+    h.get_by_label("Go to…").click();
+    h.run_steps(3);
     h.get_by_label(t("Go to record number:")).type_text("2");
     h.run_steps(1);
     h.get_by_label(t("OK")).click();
@@ -1069,6 +1085,12 @@ fn records_and_view_menus_m5() {
     h.get_by_label(tr("Records")).click();
     h.run_steps(2);
     h.get_by_label(t("Saved Finds")).click();
+    h.run_steps(2);
+    // Saved Finds › Saved Finds › the find (APP-01): the inner submenu.
+    h.get_all_by_label(t("Saved Finds"))
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap()
+        .click();
     h.run_steps(2);
     h.get_by_label("Bob only").click();
     h.run_steps(3);
@@ -2100,4 +2122,53 @@ fn phone_mode_at_narrow_width() {
     web_steps(&mut h, phone, 2);
     shot(&mut h, "phone_launch");
     assert!(h.state().phone);
+}
+
+/// APP-01: Edit › Cut, Copy, Paste, Clear and Select All are greyed with no
+/// field active and act on the field being edited (Select All, then Cut,
+/// empties it).
+#[test]
+fn edit_menu_acts_on_the_field_being_edited() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    {
+        let app = h.state_mut();
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    }
+    h.run_steps(3);
+    let item = |h: &Harness<'_, App>, label: &str| {
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(label))
+            })
+            .map(|n| !n.accesskit_node().is_disabled())
+    };
+    h.get_by_label(tr("Edit")).click();
+    h.run_steps(2);
+    assert_eq!(item(&h, "Cut"), Some(false));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(invoices(&h, "ClientId"), ["1"]);
+    // ClientId, the leftmost field.
+    click_input(&mut h, 0);
+    h.run_steps(2);
+    for what in ["Select All", "Cut"] {
+        h.get_by_label(tr("Edit")).click();
+        h.run_steps(2);
+        assert_eq!(item(&h, what), Some(true), "{what}");
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with(what))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    }
+    assert!(h.state_mut().commit());
+    assert_eq!(invoices(&h, "ClientId"), [""]);
 }

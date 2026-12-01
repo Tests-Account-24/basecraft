@@ -98,6 +98,14 @@ pub(crate) struct State {
     session: Option<Session>,
 }
 
+/// What [`App::remote_command`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteCommand {
+    Open,
+    RunScript,
+    Refresh,
+}
+
 impl State {
     #[cfg(not(target_arch = "wasm32"))]
     fn hosted(&self) -> bool {
@@ -143,31 +151,23 @@ impl App {
         true
     }
 
-    /// File menu entries: Open Remote…, and for a hosted file Perform
-    /// Script on Server… and Refresh from Server.
-    pub(crate) fn remote_menu(&mut self, ui: &mut egui::Ui) {
+    /// File › Hosts: Show Hosts… (a host to open a file from), and for a
+    /// hosted file Perform Script on Server… and Refresh from Server.
+    /// Nothing in the browser (no sockets).
+    pub(crate) fn remote_command(&mut self, c: RemoteCommand) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            if ui.button(t("Open Remote…")).clicked() {
-                ui.close();
+        match c {
+            RemoteCommand::Open => {
                 self.remote.dialog = Some(Dialog {
                     host: "https://".into(),
                     ..Default::default()
                 });
             }
-            if self.hosted() {
-                if ui.button(t("Perform Script on Server…")).clicked() {
-                    ui.close();
-                    self.open_run_dialog();
-                }
-                if ui.button(t("Refresh from Server")).clicked() {
-                    ui.close();
-                    self.remote_refresh();
-                }
-            }
+            RemoteCommand::RunScript => self.open_run_dialog(),
+            RemoteCommand::Refresh => self.remote_refresh(),
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = ui;
+        let _ = c;
     }
 
     /// Saving a hosted file: commit the record and send the changes.

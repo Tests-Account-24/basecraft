@@ -695,11 +695,10 @@ mod tests {
         assert!(h.state().quick_find_enabled());
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
         h.run_steps(3);
-        // The layout bar's button (the Layouts menu has the same item).
-        h.get_all_by_label(i18n::tr("Layout Setup…"))
-            .next()
-            .unwrap()
-            .click();
+        // Layouts › Layout Setup… (APP-01: no such button in the layout bar).
+        h.get_by_label(i18n::tr("Layouts")).click();
+        h.run_steps(2);
+        h.get_by_label(i18n::tr("Layout Setup…")).click();
         h.run_steps(3);
         shot(&mut h, "setup_general");
         h.get_by_label(t("Include in layout menus"));

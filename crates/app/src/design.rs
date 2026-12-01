@@ -310,6 +310,8 @@ pub struct Designer {
     pub show_grid: bool,
     pub snap_grid: bool,
     pub show_rulers: bool,
+    /// View › Inspectors › Inspector.
+    pub show_inspector: bool,
     pub guides: Vec<Guide>,
     /// Screen position of the layout's (0, 0) in the last frame.
     pub canvas_origin: Pos2,
@@ -493,6 +495,7 @@ impl Designer {
             show_grid: true,
             snap_grid: false,
             show_rulers: true,
+            show_inspector: true,
             guides: Vec::new(),
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
@@ -2356,158 +2359,23 @@ impl Designer {
         }
     }
 
-    // ---- Menus ---------------------------------------------------------
+    // ---- Menus (`menus.rs`) -------------------------------------------
 
-    /// Insert menu (Layout mode).
-    pub fn insert_menu(&mut self, ui: &mut egui::Ui) {
-        for (t, name) in [
-            (Tool::Field, "Field…"),
-            (Tool::Portal, "Portal…"),
-            (Tool::TabControl, "Tab Control…"),
-            (Tool::SlideControl, "Slide Control"),
-            (Tool::WebViewer, "Web Viewer…"),
-            (Tool::Chart, "Chart…"),
-            (Tool::Button, "Button…"),
-            (Tool::PopoverButton, "Popover Button"),
-            (Tool::ButtonBar, "Button Bar"),
-            (Tool::Text, "Text"),
-            (Tool::Line, "Line"),
-            (Tool::Rect, "Rectangle"),
-            (Tool::Oval, "Oval"),
-        ] {
-            if ui.button(tr(name)).clicked() {
-                self.set_tool(t);
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button(tr("Part…")).clicked() {
-            self.open_part_setup();
-            ui.close();
-        }
+    /// Selected objects the Arrange menu can move.
+    pub fn movable_count(&self) -> usize {
+        self.movable().len()
     }
 
-    /// Arrange menu (Layout mode).
-    pub fn arrange_menu(&mut self, ui: &mut egui::Ui) {
-        self.tab_order_item(ui);
-        ui.separator();
-        let n = self.movable().len();
-        let item = |ui: &mut egui::Ui, on: bool, name: &'static str, keys: &str| {
-            ui.add_enabled(on, egui::Button::new(tr(name)).shortcut_text(keys))
-                .clicked()
-        };
-        if item(ui, n > 0, "Bring to Front", "Ctrl+Alt+Shift+[") {
-            self.arrange_z(true, true);
-            ui.close();
-        }
-        if item(ui, n > 0, "Bring Forward", "Ctrl+Shift+[") {
-            self.arrange_z(true, false);
-            ui.close();
-        }
-        if item(ui, n > 0, "Send Backward", "Ctrl+Shift+]") {
-            self.arrange_z(false, false);
-            ui.close();
-        }
-        if item(ui, n > 0, "Send to Back", "Ctrl+Alt+Shift+]") {
-            self.arrange_z(false, true);
-            ui.close();
-        }
-        ui.separator();
-        ui.menu_button(tr("Align"), |ui| {
-            for (a, name) in [
-                (Align::Left, "Left Edges"),
-                (Align::HCenter, "Centers (horizontally)"),
-                (Align::Right, "Right Edges"),
-                (Align::Top, "Top Edges"),
-                (Align::VCenter, "Centers (vertically)"),
-                (Align::Bottom, "Bottom Edges"),
-            ] {
-                if ui.add_enabled(n > 1, egui::Button::new(tr(name))).clicked() {
-                    self.align(a);
-                    ui.close();
-                }
-            }
-        });
-        ui.menu_button(tr("Distribute"), |ui| {
-            if ui
-                .add_enabled(n > 2, egui::Button::new(tr("Horizontally")))
-                .clicked()
-            {
-                self.distribute(true);
-                ui.close();
-            }
-            if ui
-                .add_enabled(n > 2, egui::Button::new(tr("Vertically")))
-                .clicked()
-            {
-                self.distribute(false);
-                ui.close();
-            }
-        });
-        ui.menu_button(tr("Resize To"), |ui| {
-            for (largest, w, h, name) in [
-                (false, true, false, "Smallest Width"),
-                (false, false, true, "Smallest Height"),
-                (false, true, true, "Smallest Width and Height"),
-                (true, true, false, "Largest Width"),
-                (true, false, true, "Largest Height"),
-                (true, true, true, "Largest Width and Height"),
-            ] {
-                if ui.add_enabled(n > 1, egui::Button::new(tr(name))).clicked() {
-                    self.resize_to(largest, w, h);
-                    ui.close();
-                }
-            }
-        });
-        ui.separator();
-        if item(ui, n > 1, "Group", "Ctrl+R") {
-            self.group();
-            ui.close();
-        }
-        let groups = self
-            .sel
+    /// A group is selected (Arrange › Ungroup).
+    pub fn group_selected(&self) -> bool {
+        self.sel
             .iter()
-            .any(|i| self.object(*i).is_some_and(|o| o.kind == kind::GROUP));
-        if item(ui, groups, "Ungroup", "Ctrl+Shift+R") {
-            self.ungroup();
-            ui.close();
-        }
-        let any = !self.sel.is_empty();
-        if item(ui, any, "Lock", "Ctrl+Alt+L") {
-            self.set_locked(true);
-            ui.close();
-        }
-        if item(ui, any, "Unlock", "Ctrl+Alt+Shift+L") {
-            self.set_locked(false);
-            ui.close();
-        }
+            .any(|i| self.object(*i).is_some_and(|o| o.kind == kind::GROUP))
     }
 
-    /// Layouts menu: new, duplicate, delete, Layout Setup.
-    pub fn layouts_menu(&mut self, ui: &mut egui::Ui, doc: &Doc) {
-        if ui.button(tr("New Layout/Report…")).clicked() {
-            self.open_new_layout(doc);
-            ui.close();
-        }
-        if ui.button(tr("Duplicate Layout")).clicked() {
-            self.pending = Some(Then::Op(LayoutOp::Duplicate));
-            ui.close();
-        }
-        if ui
-            .add_enabled(
-                doc.layouts.len() > 1,
-                egui::Button::new(tr("Delete Layout…")),
-            )
-            .clicked()
-        {
-            self.open_delete_layout();
-            ui.close();
-        }
-        ui.separator();
-        if ui.button(tr("Layout Setup…")).clicked() {
-            self.open_setup();
-            ui.close();
-        }
+    /// Layouts › Duplicate Layout.
+    pub fn ask_duplicate(&mut self) {
+        self.pending = Some(Then::Op(LayoutOp::Duplicate));
     }
 
     /// The Inspector: Position, Styles, Appearance and Data tabs.

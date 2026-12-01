@@ -1,9 +1,10 @@
 //! The status toolbar and layout bar as in FileMaker 26: the record book
 //! (previous / next, record number, slider), found and total counts and
 //! (Sorted), Show All, New / Delete Record, Find, Sort, Share, Quick Find;
-//! in Find mode the requests, Perform Find (Constrain / Extend), Cancel
-//! Find, Include / Omit and Insert › Operators. Also the mode shortcuts
-//! (Ctrl+B, F, L, U, S…) and the Requests menu of Find mode.
+//! in Find mode the requests, Perform Find, Cancel Find, Saved Finds,
+//! Include / Omit and Insert › Operators; in Preview mode the pages, Save
+//! as Excel / PDF and Print (APP-01 §2.2). Also the mode shortcuts (Ctrl+B,
+//! F, L, U, S…).
 
 use std::collections::BTreeMap;
 
@@ -41,6 +42,14 @@ pub fn tx(key: &'static str) -> &'static str {
         }
         "Record number" => "Numéro d'enregistrement",
         "Saved Finds" => "Recherches enregistrées",
+        "Pages" => "Pages",
+        "Save as Excel" => "Enregistrer au format Excel",
+        "Save as PDF" => "Enregistrer au format PDF",
+        "Print" => "Imprimer",
+        "Print Setup" => "Configuration impression",
+        "Formatting Bar" => "Barre de texte",
+        "Table:" => "Table :",
+        "Theme:" => "Thème :",
         "Recent Finds" => "Recherches récentes",
         "Customize Status Toolbar…" => "Personnaliser la barre d'outils…",
         "Labels" => "Libellés",
@@ -89,6 +98,8 @@ pub struct State {
     /// Customize Status Toolbar: buttons hidden, labels shown.
     hidden: Vec<&'static str>,
     no_labels: bool,
+    /// The Customize Status Toolbar window is open.
+    pub customize: bool,
 }
 
 /// Field that had the keyboard last (Insert menu, Insert › Operators): its
@@ -147,6 +158,8 @@ enum Icon {
     Cancel,
     Sort,
     Share,
+    Page,
+    Print,
 }
 
 fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
@@ -211,6 +224,31 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
                 let y = c.y - 5.0 + i as f32 * 4.0;
                 p.line_segment([pos2(c.x + 2.0, y), pos2(c.x + 2.0 + w, y)], s);
             }
+        }
+        Icon::Page => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(10.0, 13.0)),
+                1.0,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            for dy in [-2.0, 1.0, 4.0] {
+                p.line_segment([c + vec2(-2.5, dy), c + vec2(2.5, dy)], s);
+            }
+        }
+        Icon::Print => {
+            p.rect_stroke(
+                Rect::from_min_max(c + vec2(-6.0, -2.0), c + vec2(6.0, 4.0)),
+                1.0,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(c + vec2(-3.5, -6.0), c + vec2(3.5, -2.0)),
+                0.0,
+                s,
+                egui::StrokeKind::Inside,
+            );
         }
         Icon::Share => {
             p.rect_stroke(
@@ -295,7 +333,7 @@ impl App {
         self.fire(event::RECORD_LOAD);
     }
 
-    fn step_record(&mut self, forward: bool) {
+    pub(crate) fn step_record(&mut self, forward: bool) {
         let Some(t) = self.table() else { return };
         let cur = self.current.get(&t).copied().unwrap_or(0);
         match (forward, self.mode()) {
@@ -338,8 +376,25 @@ impl App {
             });
             ui.separator();
         }
-        if let Some(ds) = self.designer.as_mut() {
-            ui.horizontal(|ui| ds.tools(ui));
+        // Layout mode: the tools, New Layout/Report; at the right Manage
+        // and the inspector (APP-01 §2.2).
+        if self.designer.is_some() {
+            ui.horizontal(|ui| {
+                let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) else {
+                    return;
+                };
+                ds.tools(ui);
+                ui.separator();
+                if ui.button(tr("New Layout/Report")).clicked() {
+                    ds.open_new_layout(d);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ds) = self.designer.as_mut() {
+                        ui.toggle_value(&mut ds.show_inspector, tr("Inspector"));
+                    }
+                    self.manage_button(ui);
+                });
+            });
             return;
         }
         let Some(t) = self.table() else { return };
@@ -418,8 +473,16 @@ impl App {
                         ui.label(small(tr("Total").into()));
                         caption(ui, small(tx("Find Requests").into()));
                     }
+                    // "?" until the pages are counted (APP-01 §2.2).
                     Mode::Preview => {
-                        ui.label(small(format!("{} {}/{count}", tr("Page"), pos + 1)).strong());
+                        let n = if self.pages == 0 {
+                            "?".to_string()
+                        } else {
+                            count.to_string()
+                        };
+                        ui.label(small(n).strong());
+                        ui.label(small(tr("Total").into()));
+                        caption(ui, small(tx("Pages").into()));
                     }
                     _ => {
                         let s = if self.sorted.get(&t).copied().unwrap_or(false) {
@@ -500,26 +563,28 @@ impl App {
                     if tool(ui, Icon::Perform, "Perform Find", true, labels) {
                         self.perform_find();
                     }
-                    ui.menu_button("▾", |ui| {
-                        if ui.button(tx("Constrain Found Set")).clicked() {
-                            ui.close();
-                            self.find_combined(Some(false));
-                        }
-                        if ui.button(tx("Extend Found Set")).clicked() {
-                            ui.close();
-                            self.find_combined(Some(true));
-                        }
-                    });
                     if tool(ui, Icon::Cancel, "Cancel Find", true, labels) {
                         self.cancel_find();
                     }
-                    ui.separator();
-                    ui.menu_button(tx("Saved Finds"), |ui| self.saved_finds_menu(ui));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button(tx("Saved Finds"), |ui| self.saved_finds_menu(ui));
+                    });
                 }
+                // Save as Excel / PDF, Print, Print Setup (APP-01 §2.2).
                 Mode::Preview => {
-                    if ui.button(tr("Exit Preview")).clicked() {
-                        self.browse_mode();
+                    let ctx = ui.ctx().clone();
+                    if tool(ui, Icon::Page, "Save as Excel", true, labels) {
+                        self.save_records_as(&ctx, true);
                     }
+                    if tool(ui, Icon::Page, "Save as PDF", true, labels) {
+                        self.save_records_as(&ctx, false);
+                    }
+                    let print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
+                    if tool(ui, Icon::Print, "Print", print, labels) {
+                        self.print(&ctx, true);
+                    }
+                    // ponytail: no Print Setup dialog yet (US Letter).
+                    tool(ui, Icon::Print, "Print Setup", false, labels);
                 }
                 Mode::Layout => {}
             }
@@ -529,36 +594,41 @@ impl App {
         });
     }
 
-    /// View › Customize Status Toolbar: the buttons shown, their labels.
-    pub fn customize_toolbar_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tx("Customize Status Toolbar…"), |ui| {
-            let mut labels = !self.bar.no_labels;
-            if ui.checkbox(&mut labels, tx("Labels")).changed() {
-                self.bar.no_labels = !labels;
-            }
-            ui.separator();
-            for k in [
-                "Show All",
-                "New Record",
-                "Delete Record",
-                "Find",
-                "Sort",
-                "Share",
-            ] {
-                let mut on = !self.bar.hidden.contains(&k);
-                if ui.checkbox(&mut on, tx(k)).changed() {
-                    self.bar.hidden.retain(|x| *x != k);
-                    if !on {
-                        self.bar.hidden.push(k);
+    /// View › Customize Status Toolbar…: the buttons shown, their labels.
+    pub fn customize_toolbar(&mut self, ctx: &egui::Context) {
+        if !self.bar.customize {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(tx("Customize Status Toolbar…"))
+            .id(egui::Id::NULL.with("bc_customize_toolbar"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let mut labels = !self.bar.no_labels;
+                if ui.checkbox(&mut labels, tx("Labels")).changed() {
+                    self.bar.no_labels = !labels;
+                }
+                ui.separator();
+                for k in [
+                    "Show All",
+                    "New Record",
+                    "Delete Record",
+                    "Find",
+                    "Sort",
+                    "Share",
+                ] {
+                    let mut on = !self.bar.hidden.contains(&k);
+                    if ui.checkbox(&mut on, tx(k)).changed() {
+                        self.bar.hidden.retain(|x| *x != k);
+                        if !on {
+                            self.bar.hidden.push(k);
+                        }
                     }
                 }
-            }
-        });
-    }
-
-    /// The Find button's ▾ and the Saved Finds button: saved finds.
-    fn saved_finds_menu(&mut self, ui: &mut egui::Ui) {
-        self.saved_finds_items(ui);
+            });
+        self.bar.customize &= open;
     }
 
     /// Layout bar: layout pop-up, View As, Preview, Edit Layout; in Find
@@ -585,15 +655,30 @@ impl App {
                             }
                         }
                     });
-                if ui.button(tr("New Layout/Report")).clicked()
-                    && let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
-                {
-                    ds.open_new_layout(d);
+                // The layout's own view in Layout mode: shown, not chosen.
+                ui.label(tr("View As:"));
+                for (v, label) in [
+                    (View::Form, "Form"),
+                    (View::List, "List"),
+                    (View::Table, "Table"),
+                ] {
+                    ui.add_enabled(false, egui::Button::selectable(self.view == v, tr(label)));
                 }
-                if ui.button(tr("Layout Setup…")).clicked()
-                    && let Some(ds) = self.designer.as_mut()
-                {
-                    ds.open_setup();
+                if let Some(l) = doc.layouts.get(self.layout) {
+                    let to = (l.table_occurrence & 0xFFF) as u32;
+                    let table = doc.db.occurrences.iter().find(|o| o.id == to);
+                    let theme = doc.db.themes.iter().find(|x| x.number == l.theme);
+                    ui.separator();
+                    ui.label(format!(
+                        "{} {}",
+                        tx("Table:"),
+                        table.map_or("", |o| o.name.as_str())
+                    ));
+                    ui.label(format!(
+                        "{} {}",
+                        tx("Theme:"),
+                        theme.map_or("", |x| x.name.as_str())
+                    ));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("Exit Layout")).clicked() {
@@ -664,27 +749,31 @@ impl App {
                 });
                 return;
             }
-            let in_preview = self.mode() == Mode::Preview;
-            if ui
-                .add(egui::Button::selectable(in_preview, tr("Preview")))
-                .clicked()
-            {
+            // Preview: Exit Preview. Browse: Preview, and at the right the
+            // formatting bar toggle and Edit Layout (APP-01 §2.2).
+            if self.mode() == Mode::Preview {
+                if ui.button(tr("Exit Preview")).clicked() {
+                    self.browse_mode();
+                }
+                return;
+            }
+            if ui.button(tr("Preview")).clicked() {
                 self.toggle_preview();
             }
             let mut edit = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 edit = ui.button(tr("Edit Layout")).clicked();
+                // ponytail: no formatting bar yet; the toggle stays greyed.
+                ui.add_enabled(false, egui::Button::new("Aa"))
+                    .on_disabled_hover_text(tx("Formatting Bar"));
             });
             if edit {
                 chosen = None;
                 self.enter_layout();
             }
         });
-        if let Some(i) = chosen.filter(|i| *i != self.layout && self.commit()) {
-            self.fire(event::LAYOUT_EXIT);
-            self.layout = i;
-            self.fire(event::LAYOUT_ENTER);
-            self.fire(event::RECORD_LOAD);
+        if let Some(i) = chosen {
+            self.go_to_layout(i);
         }
     }
 
@@ -715,7 +804,7 @@ impl App {
         }
     }
 
-    fn cancel_find(&mut self) {
+    pub(crate) fn cancel_find(&mut self) {
         if !self.mode_exit() {
             return;
         }
@@ -737,7 +826,7 @@ impl App {
     }
 
     /// Requests › Duplicate Request.
-    fn duplicate_request(&mut self) {
+    pub(crate) fn duplicate_request(&mut self) {
         self.switch_request(self.req);
         let r = (self.request.clone(), self.omit);
         self.requests.insert(self.req + 1, r);
@@ -914,45 +1003,6 @@ impl App {
             } else if key(M::NONE, Key::ArrowDown) {
                 self.step_record(true);
             }
-        }
-    }
-
-    /// The Requests menu, which replaces the Records menu in Find mode.
-    pub fn requests_menu(&mut self, ui: &mut egui::Ui) {
-        let item = |ui: &mut egui::Ui, label: &'static str, key: &str, on: bool| {
-            ui.add_enabled(on, egui::Button::new(tx(label)).shortcut_text(key))
-                .clicked()
-        };
-        let n = self.requests.len().max(self.req + 1);
-        if item(ui, "Add New Request", "Ctrl+N", true) {
-            ui.close();
-            self.switch_request(n);
-        }
-        if item(ui, "Duplicate Request", "Ctrl+D", true) {
-            ui.close();
-            self.duplicate_request();
-        }
-        if item(ui, "Delete Request", "Ctrl+E", n > 1) {
-            ui.close();
-            self.delete_request();
-        }
-        ui.separator();
-        if item(ui, "Show All Records", "Ctrl+J", true) {
-            ui.close();
-            self.show_all();
-            self.cancel_find();
-        }
-        if item(ui, "Perform Find", "Enter", true) {
-            ui.close();
-            self.perform_find();
-        }
-        if item(ui, "Constrain Found Set", "", true) {
-            ui.close();
-            self.find_combined(Some(false));
-        }
-        if item(ui, "Extend Found Set", "", true) {
-            ui.close();
-            self.find_combined(Some(true));
         }
     }
 }

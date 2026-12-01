@@ -951,55 +951,65 @@ impl Designer {
             o.chart = Some(Box::new(c));
         }
     }
-    /// Format menu (Layout mode).
-    pub fn format_menu(&mut self, ui: &mut egui::Ui, doc: &Doc) {
-        let one = self.sel.len() == 1;
-        if ui
-            .add_enabled(one, egui::Button::new(tr("Conditional Formatting…")))
-            .clicked()
-            && let Some(o) = self.sel.first().and_then(|id| self.object(*id)).cloned()
-        {
+    /// Format › Conditional Formatting…: one object selected.
+    pub fn can_conditional(&self) -> bool {
+        self.sel.len() == 1
+    }
+
+    pub fn open_conditional(&mut self, doc: &Doc) {
+        if !self.can_conditional() {
+            return;
+        }
+        if let Some(o) = self.sel.first().and_then(|id| self.object(*id)).cloned() {
             let rows = o.conditions.iter().map(|k| CondRow::read(doc, k)).collect();
             self.extra.cond = Some((o.id, rows, 0));
-            ui.close();
-        }
-        let web = self
-            .sel
-            .first()
-            .and_then(|id| self.object(*id))
-            .filter(|o| o.external.is_some_and(|e| e.0 == ly::WEB_VIEWER) && one)
-            .cloned();
-        if ui
-            .add_enabled(web.is_some(), egui::Button::new(tr("Web Viewer Setup…")))
-            .clicked()
-            && let Some(o) = web
-        {
-            self.open_web_setup(o.bounds.clone(), Some(o.id), doc);
-            ui.close();
-        }
-        let chart = self
-            .sel
-            .first()
-            .filter(|id| one && self.object(**id).is_some_and(|o| o.chart.is_some()))
-            .copied();
-        if ui
-            .add_enabled(chart.is_some(), egui::Button::new(tr("Chart Setup…")))
-            .clicked()
-            && let Some(id) = chart
-        {
-            self.open_chart_setup(id, doc);
-            ui.close();
         }
     }
 
-    /// Arrange › Set Tab Order…
-    pub(super) fn tab_order_item(&mut self, ui: &mut egui::Ui) {
-        if ui.button(tr("Set Tab Order…")).clicked() {
-            let mut order = self.layout.tab_order.clone();
-            order.retain(|id| self.object(*id).is_some());
-            self.extra.tabs = Some((order, 0));
-            ui.close();
+    /// The one web viewer selected (Format › Web Viewer Setup…).
+    fn web_selected(&self) -> Option<LayoutObject> {
+        self.sel
+            .first()
+            .and_then(|id| self.object(*id))
+            .filter(|o| o.external.is_some_and(|e| e.0 == ly::WEB_VIEWER) && self.sel.len() == 1)
+            .cloned()
+    }
+
+    pub fn can_web_setup(&self) -> bool {
+        self.web_selected().is_some()
+    }
+
+    pub fn open_web_setup_selected(&mut self, doc: &Doc) {
+        if let Some(o) = self.web_selected() {
+            self.open_web_setup(o.bounds.clone(), Some(o.id), doc);
         }
+    }
+
+    /// The one chart selected (Format › Chart Setup…).
+    fn chart_selected(&self) -> Option<u64> {
+        self.sel
+            .first()
+            .filter(|id| {
+                self.sel.len() == 1 && self.object(**id).is_some_and(|o| o.chart.is_some())
+            })
+            .copied()
+    }
+
+    pub fn can_chart_setup(&self) -> bool {
+        self.chart_selected().is_some()
+    }
+
+    pub fn open_chart_setup_selected(&mut self, doc: &Doc) {
+        if let Some(id) = self.chart_selected() {
+            self.open_chart_setup(id, doc);
+        }
+    }
+
+    /// Layouts › Set Tab Order…
+    pub fn open_tab_order(&mut self) {
+        let mut order = self.layout.tab_order.clone();
+        order.retain(|id| self.object(*id).is_some());
+        self.extra.tabs = Some((order, 0));
     }
 
     /// A calculation of the object, edited as text and compiled as it is
@@ -2815,7 +2825,8 @@ pub(crate) mod tests {
         crate::ui_tests::shot(&mut h, "l7_12_conditions");
         h.get_by_label(tr("Cancel")).click();
         h.run_steps(2);
-        h.get_by_label(tr("Arrange")).click();
+        // Layouts › Set Tab Order… (APP-01 annex C).
+        h.get_by_label(tr("Layouts")).click();
         h.run_steps(2);
         h.get_by_label(tr("Set Tab Order…")).click();
         h.run_steps(3);

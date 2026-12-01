@@ -187,7 +187,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.1 | ✅ `fmstore` | — |
-| APP-01 Standard windows and menus | ✅ v1.0 | — | 🚧 `app` |
+| APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | — |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | — |
 | APP-03 Preferences | ✅ v1.0 | — | — |

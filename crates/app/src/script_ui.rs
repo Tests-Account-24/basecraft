@@ -398,6 +398,16 @@ impl App {
         }
     }
 
+    /// File › Save/Send Records As › Excel… or PDF…: asks where.
+    pub(crate) fn save_records_as(&mut self, ctx: &egui::Context, excel: bool) {
+        if !excel {
+            return self.save_pdf(ctx, None, true, false);
+        }
+        if let Some(b) = self.excel_bytes() {
+            self.write_output(ctx, None, true, "xlsx", b);
+        }
+    }
+
     /// Save Records as Excel: the layout's fields, found set in order.
     fn excel_bytes(&mut self) -> Option<Vec<u8>> {
         let t = self.table()?;
