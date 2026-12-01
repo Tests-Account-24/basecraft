@@ -2,13 +2,20 @@
 //!
 //! - [`Summary`]: a summary field's definition (operation, options, the
 //!   summarised field and the second field), by field name.
-//! - [`over`]: the value over a set of records (the whole found set, or a
-//!   group); [`per_record`]: the field's value on each record of the found
-//!   set (running summaries, fractions); [`sub_summaries`] and
-//!   [`summary_by`] (`GetSummary`): the value per sort group.
+//! - [`over`]: the value over the found set; [`per_record`]: the field's
+//!   value on each record of the found set (running summaries, fractions);
+//!   [`sub_summaries`] and [`summary_by`] (`GetSummary`): the value per
+//!   sort group.
 //! - [`groups`]: the sort groups of a found set by a break field, nested in
 //!   the sort keys before it; [`crate::sort::group_key`] says what makes a
 //!   group.
+//! - A fraction of total over a part of the found set (a record, a group,
+//!   the found set) is the part's total over its base: the found set's
+//!   total, or, subtotaled, the total of the break group holding the part
+//!   (§2.4). 🔸 Empty when the part spans several break groups, when the
+//!   break field is not a sort key (so always for [`over`], which has no
+//!   sort), and when the base is 0. Over the whole found set, a plain
+//!   fraction is 1.
 //!
 //! Each function gives one [`Value`] per result: one, or one per
 //! repetition of the summarised field when it is summarised individually.
@@ -73,6 +80,9 @@ impl Summary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Empty,
+    /// `?`: no defined result (the sample standard deviation of one value,
+    /// §2.3).
+    Error,
     Number(Number),
     Text(String),
 }
@@ -89,6 +99,11 @@ pub fn sort_keys(fs: &FoundSet) -> &[SortKey] {
 /// `by`: runs of records equal on every key up to and including `by`'s
 /// (nested groups, §2.5), as index ranges. `None` when `by` is not a sort
 /// key. Related keys (`occurrence::field`) do not split groups (🔸).
+///
+/// 🔸 A field listed more than once in `keys` groups at its **first**
+/// position: a later key on the same field cannot reorder records already
+/// equal on it, so the groups are the runs of that first key (nested in the
+/// keys before it), whatever follows.
 pub fn groups<T: Table + ?Sized>(
     table: &T,
     records: &[RecordId],
@@ -182,8 +197,20 @@ fn weighted(xs: &[(Number, Option<Number>)]) -> Value {
 }
 
 /// The standard deviation: √((nΣx² − (Σx)²) / (n(n − 1))), or n² by
-/// population, so that only one division is inexact. 🔸 One value: 0.
-fn std_dev(xs: &[Number], population: bool) -> Option<Number> {
+/// population, so that only one division is inexact. One value: `?`, or 0
+/// by population (§2.3).
+fn std_dev(xs: &[Number], population: bool) -> Value {
+    if xs.len() == 1 {
+        return if population {
+            Value::Number(Number::zero())
+        } else {
+            Value::Error
+        };
+    }
+    number(std_dev_n(xs, population))
+}
+
+fn std_dev_n(xs: &[Number], population: bool) -> Option<Number> {
     let n = int(xs.len());
     let sq: Option<Vec<Number>> = xs.iter().map(|x| x.mul(x).ok()).collect();
     let (s1, s2) = (sum(xs)?, sum(&sq?)?);
@@ -193,9 +220,6 @@ fn std_dev(xs: &[Number], population: bool) -> Option<Number> {
     } else {
         n.sub(&Number::from_i64(1)).ok()?
     };
-    if m.is_zero() {
-        return Some(Number::zero());
-    }
     let var = top.div(&n.mul(&m).ok()?, &Context::default()).ok()?;
     var.sqrt(&Context::default()).ok()
 }
@@ -203,7 +227,8 @@ fn std_dev(xs: &[Number], population: bool) -> Option<Number> {
 /// The value of `s` over `records`, for result `col`. Count counts the
 /// non-empty entries, invalid ones included; List keeps them as entered;
 /// the other operations take the numeric values only. A running summary
-/// gives its plain total or count; a fraction its total (🔸).
+/// gives its plain total or count; a fraction its total (the numerator or
+/// base of [`values`]).
 fn aggregate<T: Table + ?Sized>(
     table: &T,
     env: &Env,
@@ -244,7 +269,7 @@ fn aggregate<T: Table + ?Sized>(
         Operation::List if texts.is_empty() => Value::Empty,
         Operation::List => Value::Text(texts.join("\r")),
         Operation::Total | Operation::Fraction => number(sum(&nums)),
-        // 🔸 Weighted with no weight field: a plain average.
+        // Weighted with no weight field: a plain average (§2.3, v1.1).
         Operation::Average if weight_field.is_some() => weighted(&xs),
         Operation::Average => match sum(&nums) {
             Some(t) => div(&t, &int(nums.len())),
@@ -253,16 +278,74 @@ fn aggregate<T: Table + ?Sized>(
         Operation::Minimum => number(pick(false)),
         Operation::Maximum => number(pick(true)),
         Operation::StdDev if nums.is_empty() => Value::Empty,
-        Operation::StdDev => number(std_dev(&nums, s.variant)),
+        Operation::StdDev => std_dev(&nums, s.variant),
     }
 }
 
-/// The value of `s` over `records` (the found set, or one group).
-pub fn over<T: Table + ?Sized>(table: &T, s: &Summary, records: &[RecordId]) -> Vec<Value> {
+/// The value of `s` over each part of the found set `found` (sorted by
+/// `keys`), one `Vec` per part: its plain aggregate, or for a fraction, the
+/// part's total over its base (module doc).
+fn values<T: Table + ?Sized>(
+    table: &T,
+    s: &Summary,
+    found: &[RecordId],
+    keys: &[SortKey],
+    parts: &[Range<usize>],
+) -> Vec<Vec<Value>> {
     let env = Env::new(table, 0);
-    (0..width(table, s))
-        .map(|c| aggregate(table, &env, s, records, c))
+    let w = width(table, s);
+    // Per result: the base groups and their totals.
+    let bases: Vec<Vec<(Range<usize>, Value)>> = if s.operation == Operation::Fraction {
+        let gs = if s.variant {
+            s.second
+                .as_deref()
+                .and_then(|b| groups(table, found, keys, b))
+                .unwrap_or_default()
+        } else {
+            std::iter::once(0..found.len()).collect()
+        };
+        (0..w)
+            .map(|c| {
+                gs.iter()
+                    .map(|g| (g.clone(), aggregate(table, &env, s, &found[g.clone()], c)))
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    parts
+        .iter()
+        .map(|p| {
+            (0..w)
+                .map(|c| {
+                    let v = aggregate(table, &env, s, &found[p.clone()], c);
+                    let Some(bs) = bases.get(c) else {
+                        return v;
+                    };
+                    let base = bs
+                        .iter()
+                        .find(|(g, _)| g.start <= p.start && p.end <= g.end);
+                    match (v, base) {
+                        (Value::Number(x), Some((_, Value::Number(t)))) => div(&x, t),
+                        _ => Value::Empty,
+                    }
+                })
+                .collect()
+        })
         .collect()
+}
+
+/// The value of `s` over the found set `records`.
+pub fn over<T: Table + ?Sized>(table: &T, s: &Summary, records: &[RecordId]) -> Vec<Value> {
+    values(
+        table,
+        s,
+        records,
+        &[],
+        std::slice::from_ref(&(0..records.len())),
+    )
+    .remove(0)
 }
 
 /// The value of `s` over each group of `records` by `by` ([`groups`]):
@@ -275,14 +358,8 @@ pub fn sub_summaries<T: Table + ?Sized>(
     by: &str,
 ) -> Option<Vec<(Range<usize>, Vec<Value>)>> {
     let gs = groups(table, records, keys, by)?;
-    Some(
-        gs.into_iter()
-            .map(|g| {
-                let v = over(table, s, &records[g.clone()]);
-                (g, v)
-            })
-            .collect(),
-    )
+    let vs = values(table, s, records, keys, &gs);
+    Some(gs.into_iter().zip(vs).collect())
 }
 
 /// `GetSummary ( s ; by )` on the record at index `at` of the found set:
@@ -297,7 +374,7 @@ pub fn summary_by<T: Table + ?Sized>(
 ) -> Vec<Value> {
     groups(table, records, keys, by)
         .and_then(|gs| gs.into_iter().find(|g| g.contains(&at)))
-        .map(|g| over(table, s, &records[g]))
+        .map(|g| values(table, s, records, keys, &[g]).remove(0))
         .unwrap_or_else(|| vec![Value::Empty; width(table, s)])
 }
 
@@ -350,23 +427,8 @@ pub fn per_record<T: Table + ?Sized>(
             }
         }
         Operation::Fraction => {
-            let gs = if s.variant {
-                by(true).unwrap_or_default()
-            } else {
-                whole()
-            };
-            for g in gs {
-                for c in 0..w {
-                    let total = aggregate(table, &env, s, &records[g.clone()], c);
-                    for i in g.clone() {
-                        let own = aggregate(table, &env, s, &records[i..=i], c);
-                        out[i].push(match (own, &total) {
-                            (Value::Number(x), Value::Number(t)) => div(&x, t),
-                            _ => Value::Empty,
-                        });
-                    }
-                }
-            }
+            let parts: Vec<_> = (0..records.len()).map(|i| i..i + 1).collect();
+            out = values(table, s, records, keys, &parts);
         }
         _ => {
             let v = over(table, s, records);
