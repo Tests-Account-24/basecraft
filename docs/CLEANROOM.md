@@ -87,19 +87,12 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCR-11 Navigation steps | v1.0 (Go to Layout, Field, Portal Row, Related Record, Object: storage, behaviour, errors; active-object Get codes) | accepted | `fmstore`, `fmformula`: all vectors pass | not yet |
 | REC-04 Index keys for numbers, dates and times | v1.0 (number key nibbles, negatives inverted, date part, order, last-written repetition) | accepted | `fmstore`: 86 key checks and 25 upkeep checks pass | not yet |
 | REC-08 Containers | v1.0 (store catalogue, streams, embedded / external / reference, sharing, GetAsText) | accepted | `fmstore`: 69 checks pass (own MD5) | not yet |
-<<<<<<< HEAD
 | STO-05 Consistent writing | v1.0 (in-place writes at commit, page stamps, header flag and counter at close, recovery after a crash) | accepted | `fmstore::session`: 33 checks pass | not yet |
 | SCR-21 / SCR-20 / SCR-16 Misc, menu and window steps | v1.0 (codes 1–230 surveyed; window steps storage and effects; Show Custom Dialog; Comment; menu steps stored empty) | accepted | in progress (`fmstore`) | — |
 | SCH-05 External data sources | v1.0 (path list encoding, resolution order, variables, Open/Close File, hidden files) | accepted | — | — |
 | SCR-17 File steps | v1.0 (data file steps 188–199: storage, UTF-16/UTF-8 formats, positions, errors; file steps codes) | accepted | — | — |
 | APP-02 File options | v1.0 (one stored value: options word, open layout, file triggers; trigger order on open, close and new windows) | accepted | `fmstore`: 33 checks pass, triggers run in the script runtime | not yet |
-| FND-06 Summary fields | v1.1 (storage of the 9 operations and options, value rules, running values with restart, grouping by the sort comparison without expansion) | accepted | `fmfind` 72 checks, `fmstore` 48 checks: all pass | not yet |
-=======
-| STO-05 Consistent writing | v1.0 (in-place writes at commit, page stamps, header flag and counter at close, recovery after a crash) | accepted | — | — |
-| SCR-21 / SCR-20 / SCR-16 Misc, menu and window steps | in progress | — | — | — |
-| APP-02 File options | v1.0 (one stored value: options word, open layout, file triggers; trigger order on open, close and new windows) | accepted | in progress (`fmstore`) | — |
 | FND-06 Summary fields | v1.1 (storage of the 9 operations and options, value rules, running values with restart, grouping by the sort comparison without expansion) | accepted | `fmfind` 72 checks, `fmstore` 48 checks: all pass | partly: `engine::summary` (summary values in tables, GetSummary, `print` and the app's preview sub-summaries, running values) computes through `fmfind::summary` (`over`, `per_record`, `groups`) and groups break values with `fmfind::sort::group_key`; the copied key in `engine::find` is gone. Gaps: a fraction over a group is divided in `engine` (fmfind's `over` gives the total); repetitions are not summarised individually or together (the adapter reads repetition 1); date and time fields are summarised as their serial numbers (out of the spec's scope); the sample standard deviation of one value is 0, not `?` (spec v1.1, in fmfind) |
->>>>>>> worktree-agent-a664938d00dc0a3e6
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | — | — |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
 
