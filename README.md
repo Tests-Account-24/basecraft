@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 102 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · started 2026-11-28
+**Specified: 103 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -188,7 +188,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.1 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — | 🚧 `app` |
-| LOC-02 Languages | 🚧 | — | — |
+| LOC-02 Languages | ✅ v1.0 | 🚧 | — |
+| LAY-10 Button icons | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
