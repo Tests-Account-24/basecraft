@@ -15,7 +15,7 @@
 //! that would have returned sets `val` and pushes nothing), the same
 //! recorded codes.
 
-use super::{Eval, R, catchable, fatal};
+use super::{Eval, R, catchable};
 use crate::parse::{BinOp, Expr, Target, UnOp};
 use crate::{MAX_CUSTOM_DEPTH, UNCATCHABLE, Value};
 use cal02::Number;
@@ -174,14 +174,7 @@ impl Eval<'_> {
     fn step<'e>(&mut self, t: Task<'e>, todo: &mut Vec<Task<'e>>, val: &mut R, held: &'e Held) {
         match t {
             Task::Eval(e) => self.start(e, todo, val, held),
-            Task::Record => {
-                if let Err(c) = *val
-                    && c != 0
-                    && !fatal(c)
-                {
-                    self.recorded.get_or_insert(c);
-                }
-            }
+            Task::Record => self.record(val),
             Task::Unary(op) => {
                 let v = std::mem::replace(val, Ok(Value::empty()));
                 let zero = Value::number(Number::zero());

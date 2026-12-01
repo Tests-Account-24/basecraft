@@ -295,7 +295,9 @@ impl Back<'_> {
             ),
             Tok::Const(codes::PILCROW) => Expr::Lit(Value::Text("\r".into())),
             Tok::Const(codes::TRUE) => Expr::Lit(Value::boolean(true)),
-            Tok::Const(_) => Expr::Lit(Value::number(pi())),
+            Tok::Const(codes::PI) => Expr::Lit(Value::number(pi())),
+            // Never a guess: an unknown stored constant fails the decoding.
+            Tok::Const(_) => return Err(Error::Malformed("unknown constant")),
             Tok::Get(c) => Expr::Get(
                 codes::get_param(*c).ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
             ),
@@ -528,4 +530,17 @@ fn src(e: &Expr, names: &dyn Names, out: &mut Vec<Tok>) -> Result<(), Error> {
         _ => out.extend(exec_tokens(e, names)?),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_constant_is_not_pi() {
+        let names = crate::NameTable::default();
+        let expr = |c| to_expr(&Node::leaf(Tok::Const(c)), &names, &[]);
+        assert_eq!(expr(codes::PI), Ok(Expr::Lit(Value::number(pi()))));
+        assert_eq!(expr(0x23), Err(Error::Malformed("unknown constant")));
+    }
 }
