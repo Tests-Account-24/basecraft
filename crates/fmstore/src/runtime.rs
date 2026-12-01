@@ -256,6 +256,26 @@
 //! window's table, with serials and auto-enter (as *Nouvel enreg.*),
 //! without validation, and the imported records become the found set.
 //! No file: 100, the found set unchanged. A step without options: 5 (🔸).
+//! XML export (IO-03) names the file with its extension and, with
+//! « Formater selon le modèle actif », the current layout.
+//!
+//! FileMaker import (IO-04, [`Runtime::import_filemaker`]): the source is
+//! the path list (`.fmp12` added to a bare name, as SCH-05) read through
+//! [`Runtime::fs`]. *Ajouter* creates one record per source record;
+//! *Mettre à jour* updates the imported fields of every found record whose
+//! match fields equal a source record's, then, with *Ajouter données
+//! restantes*, adds the unmatched source records; *Remplacer* overwrites
+//! the found set in order. The found set becomes the records added or
+//! updated (*Remplacer*: the found set itself). An empty source value
+//! clears an updated field; a record added by *Ajouter données restantes*
+//! gets the match fields too (🔸). Auto-enter has no clock here, so the source's
+//! creation and modification values are always kept, which is what the
+//! per-field option `02` (🔸 « do not auto-enter ») asks; it is stored
+//! only. Errors (the found set and the records unchanged): no source file
+//! or source occurrence 100; *Remplacer* with a count other than the found
+//! set's [`IMPORT_COUNT_MISMATCH`] (🔸); *Mettre à jour* without a match
+//! field or no source in key `86`: 5 (🔸; the dialog refuses it with
+//! [`crate::textio::NO_MATCH_ALERT`]).
 //!
 //! Editing (SCR-12, [`crate::editing`]): the active field has a selection
 //! ([`Active::selection`], characters from 1), read by
@@ -337,7 +357,10 @@ use crate::scripts::{
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
 };
-use crate::textio::{ExportOptions, ImportOptions, Transfer, transfer_of};
+use crate::textio::{
+    ADD_REMAINING, AUTO_ENTER, ExportOptions, Format, ImportOptions, Map, Method, Transfer,
+    XmlMeta, export_xml, transfer_of,
+};
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
 use crate::triggers::{
@@ -794,6 +817,19 @@ const NO_AUTO: AutoContext<'static> = AutoContext {
     time: "",
     timestamp: "",
 };
+
+/// IO-04: *Remplacer* with a source count other than the found set's
+/// (🔸 the observed 727).
+pub const IMPORT_COUNT_MISMATCH: u16 = 727;
+
+/// How an import writes: auto-enter (no clock: a given value is kept)
+/// with [`AUTO_ENTER`], none without.
+fn import_how(o: &ImportOptions) -> WriteWith<'static> {
+    WriteWith {
+        auto: (o.options & AUTO_ENTER != 0).then_some(&NO_AUTO),
+        ..WriteWith::default()
+    }
+}
 
 /// One file session.
 pub struct Runtime {
@@ -2670,29 +2706,49 @@ impl Runtime {
         let Some(t) = transfer_of(step) else {
             return Ok(COMMAND_INVALID);
         };
-        let (paths, code) = self.step_paths(step);
+        let fm = matches!(&t, Transfer::Import(o) if o.format == Format::FileMaker);
+        let (paths, code) = match step.parts.get(&0).and_then(|p| p.paths.as_deref()) {
+            Some(lines) => self.candidates(lines, fm),
+            None => (vec![], FILE_MISSING),
+        };
         match t {
             Transfer::Export(o) => match paths.first() {
                 Some(p) => self.export_records(&p.clone(), &o),
                 None => Ok(code),
             },
             Transfer::Import(o) => match paths.into_iter().find(|p| self.fs.is_file(p)) {
+                Some(p) if fm => self.import_filemaker(&p, &o),
                 Some(p) => self.import_records(&p, &o),
                 None => Ok(code),
             },
         }
     }
 
-    /// IO-01 export of the front window's found set to `path` through
-    /// [`Runtime::fs`]; 100 when it cannot be written.
+    /// IO-01 / IO-03 export of the front window's found set to `path`
+    /// through [`Runtime::fs`]; 100 when it cannot be written. XML names
+    /// this file and, with « Formater selon le modèle actif », the layout.
     pub fn export_records(&mut self, path: &Path, o: &ExportOptions) -> Result<u16, RecordError> {
         let c = self.commit_records()?;
         if c != 0 {
             return Ok(c);
         }
         let table = self.window().record.table;
-        let data =
-            crate::textio::export_text(&self.file, table, &self.found_ids(), o, self.locale)?;
+        let ids = self.found_ids();
+        let data = match o.format {
+            Format::Xml(g) => {
+                let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+                let layout = match o.layout_formats {
+                    true => self.layout_name().unwrap_or_default(),
+                    false => String::new(),
+                };
+                let meta = XmlMeta {
+                    database: &name,
+                    layout: &layout,
+                };
+                export_xml(&self.file, table, &ids, g, o, self.locale, &meta)?
+            }
+            _ => crate::textio::export_text(&self.file, table, &ids, o, self.locale)?,
+        };
         Ok(if self.fs.write(path, &data) {
             0
         } else {
@@ -2713,24 +2769,154 @@ impl Runtime {
         }
         let rows = crate::textio::parse(&crate::textio::decode(&data), o.format);
         let table = self.window().record.table;
-        let how = WriteWith {
-            auto: Some(&NO_AUTO),
-            ..WriteWith::default()
-        };
+        let how = import_how(o);
         let mut ids = vec![];
         for row in rows {
             let mut rec = Record::default();
-            for (v, &(f, on)) in row.into_iter().zip(&o.mapping) {
-                if let (Ok(f), true, false) = (u16::try_from(f), on, v.is_empty()) {
+            for (v, &(f, m)) in row.into_iter().zip(&o.mapping) {
+                if let (Ok(f), Map::Import, false) = (u16::try_from(f), m, v.is_empty()) {
                     rec.fields.entry(f).or_default().insert(1, v);
                 }
             }
             ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);
         }
+        self.found_as(table, ids);
+        Ok(0)
+    }
+
+    /// The front window's found set becomes `ids`, on its first record.
+    fn found_as(&mut self, table: u32, ids: Vec<u32>) {
         let w = self.front();
         w.found = FoundSet::new(ids.into_iter().map(u64::from).collect());
         w.record = Browse::go(table, 0);
         self.follow();
+    }
+
+    /// IO-04 import from the FileMaker file `path` into the front window's
+    /// table (module notes). The source table is the source occurrence's
+    /// (missing: 100); its records are read in id order.
+    pub fn import_filemaker(&mut self, path: &Path, o: &ImportOptions) -> Result<u16, RecordError> {
+        let (Some(src), Ok(())) = (&o.source, o.check()) else {
+            return Ok(COMMAND_INVALID);
+        };
+        let Some(sf) = self.fs.read(path) else {
+            return Ok(FILE_MISSING);
+        };
+        let occ = read_occurrences(&sf)
+            .ok()
+            .and_then(|mut m| m.remove(&src.occurrence));
+        let Some(src_table) = occ.and_then(|o| o.def).map(|d| d.table) else {
+            return Ok(FILE_MISSING);
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        // Each source record as the values of the mapping's entries.
+        let mut rows = vec![];
+        for id in record_ids(&sf, src_table)? {
+            let path = record_path(src_table, id).ok_or(RecordError::NotFound(id))?;
+            let rec = read_record(&sf, &path)?;
+            let row: Vec<String> = (0..o.mapping.len())
+                .map(|i| {
+                    let f = src.fields.get(i).and_then(|&f| u16::try_from(f).ok());
+                    let v = f.and_then(|f| rec.fields.get(&f)?.get(&1));
+                    v.cloned().unwrap_or_default()
+                })
+                .collect();
+            rows.push(row);
+        }
+        // A match field is written too: equal on an update, the key of a
+        // record added (🔸 « Ajouter données restantes »).
+        let fill = |rec: &mut Record, row: &[String]| {
+            for (&(f, m), v) in o.mapping.iter().zip(row) {
+                let Ok(f) = u16::try_from(f) else { continue };
+                match (m, v.is_empty()) {
+                    (Map::Skip, _) => {}
+                    (_, false) => {
+                        rec.fields.entry(f).or_default().insert(1, v.clone());
+                    }
+                    (_, true) => {
+                        if let Some(r) = rec.fields.get_mut(&f) {
+                            r.remove(&1);
+                        }
+                    }
+                }
+            }
+        };
+        let table = self.window().record.table;
+        let how = import_how(o);
+        let targets = self.found_ids();
+        let read = |file: &[u8], id: u32| {
+            let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+            read_record(file, &path).map_err(RecordError::from)
+        };
+        let mut ids = vec![];
+        let mut add = vec![];
+        match o.method {
+            Method::Add => add = rows,
+            Method::Replace => {
+                if targets.len() != rows.len() {
+                    return Ok(IMPORT_COUNT_MISMATCH);
+                }
+                for (&id, row) in targets.iter().zip(&rows) {
+                    let mut rec = read(&self.file, id)?;
+                    fill(&mut rec, row);
+                    self.with_tx(|tx, f, _, l| tx.update_record(f, table, id, &rec, how, l))?;
+                }
+                ids = targets;
+            }
+            Method::Update => {
+                let keys: Vec<(usize, u16)> = o
+                    .mapping
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, m))| *m == Map::Match)
+                    .filter_map(|(i, &(f, _))| Some((i, u16::try_from(f).ok()?)))
+                    .collect();
+                let mut by_key: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
+                for (n, &id) in targets.iter().enumerate() {
+                    let rec = read(&self.file, id)?;
+                    let k = keys
+                        .iter()
+                        .map(|(_, f)| {
+                            let v = rec.fields.get(f).and_then(|r| r.get(&1));
+                            v.cloned().unwrap_or_default()
+                        })
+                        .collect();
+                    by_key.entry(k).or_default().push(n);
+                }
+                let mut hit = vec![false; targets.len()];
+                for row in rows {
+                    let k: Vec<String> = keys.iter().map(|&(i, _)| row[i].clone()).collect();
+                    let Some(ns) = by_key.get(&k) else {
+                        if o.options & ADD_REMAINING != 0 {
+                            add.push(row);
+                        }
+                        continue;
+                    };
+                    for &n in ns {
+                        let id = targets[n];
+                        let mut rec = read(&self.file, id)?;
+                        fill(&mut rec, &row);
+                        self.with_tx(|tx, f, _, l| tx.update_record(f, table, id, &rec, how, l))?;
+                        hit[n] = true;
+                    }
+                }
+                ids = targets
+                    .iter()
+                    .zip(hit)
+                    .filter(|(_, h)| *h)
+                    .map(|(&id, _)| id)
+                    .collect();
+            }
+        }
+        for row in add {
+            let mut rec = Record::default();
+            fill(&mut rec, &row);
+            ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);
+        }
+        self.found_as(table, ids);
         Ok(0)
     }
 

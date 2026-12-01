@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use crate::record::{Record, read_record};
 use crate::records::{
     Browse, RecordError, WriteWith, create_record_with, delete_record, duplicate_record_with,
-    record_path, restore_record,
+    record_path, restore_record, update_record_with,
 };
 use crate::update::Layout;
 
@@ -235,6 +235,22 @@ impl Transaction {
             self.keep(file, table, id)?;
         }
         delete_record(file, table, id, layout)
+    }
+
+    /// [`update_record_with`], logged inside a block.
+    pub fn update_record(
+        &mut self,
+        file: &mut Vec<u8>,
+        table: u32,
+        id: u32,
+        rec: &Record,
+        how: WriteWith<'_>,
+        layout: Layout,
+    ) -> Result<(), RecordError> {
+        if self.open {
+            self.keep(file, table, id)?;
+        }
+        update_record_with(file, table, id, rec, how, layout)
     }
 
     fn keep(&mut self, file: &[u8], table: u32, id: u32) -> Result<(), RecordError> {

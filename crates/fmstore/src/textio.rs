@@ -1,4 +1,6 @@
-//! IO-01 v1.1: text export (tab, CSV, merge) and import (tab, CSV).
+//! IO-01 v1.1: text export (tab, CSV, merge) and import (tab, CSV);
+//! IO-03: XML export ([`export_xml`]); IO-04: import from a FileMaker
+//! file (the options here, the run in [`crate::runtime`]).
 //!
 //! Storage (§2.6: [`export_records_step`], [`import_records_step`],
 //! [`transfer_of`]): the path list in part `0000` key `82`, the options in
@@ -36,6 +38,25 @@
 //! - import line ends: CR LF, LF or a lone CR; an empty line is skipped;
 //!   inside CSV quotes a CR LF or a CR is one ¶; an unquoted VT is ¶ too;
 //!   a quote opens a quoted CSV value only as its first character.
+//!
+//! XML (IO-03, [`export_xml`]): one line, UTF-8 without BOM whatever the
+//! step's character set. `PRODUCT` names BaseCraft and its crate version
+//! (deliberately not FileMaker's), with [`PRODUCT_BUILD`]. `MODID` is the
+//! record's modification count (`FC`, [`mod_count`]). `&`, `'`, `"`, `<`,
+//! `>` are entities; CR and TAB stay raw. Choices (🔸): the key `86` type
+//! codes are `XMLR` (FMPXMLRESULT) and `XMLD` (FMPDSORESULT), each then
+//! `00 01` like the other types; `EMPTYOK` is always `YES`, `MAXREPEAT`
+//! 1 (repetition 1 only); a container field is written `TEXT`; in
+//! FMPDSORESULT a space in a field name becomes `_`.
+//!
+//! FileMaker import (IO-04, [`Format::FileMaker`]): key `84` gives the
+//! [`Method`], the option bits ([`AUTO_ENTER`], [`BY_NAME`],
+//! [`ADD_REMAINING`]) and a [`Map`] per target field; key `86` the source
+//! ([`FmSource`]). Target entry `i` takes source field `i` of
+//! [`FmSource::fields`]. Choices (🔸): the 4 unknown bytes of key `86` are
+//! kept as read ([`FmSource::tag`]); with several match fields, records
+//! match when every match field's stored text (repetition 1) is equal,
+//! case and type included.
 
 use std::collections::BTreeMap;
 
@@ -46,19 +67,79 @@ use crate::fields::{DataType, read_fields};
 use crate::occurrences::SourcePath;
 use crate::record::read_record;
 use crate::records::{RecordError, record_path};
+use crate::records::{mod_count, record_ids};
 use crate::relations::{Typed, typed};
 use crate::scripts::{
     EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part, Step, length_prefixed,
 };
 use crate::tables::parse_id_value;
 
-/// The file type (IO-01 §2.1); import takes tab and CSV.
+/// The file type (IO-01 §2.1); import takes tab, CSV and FileMaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Tab,
     Csv,
     /// *Mailing* (`.mer`), export only.
     Merge,
+    /// XML (IO-03), export only.
+    Xml(Grammar),
+    /// A FileMaker file (IO-04), import only; key `86` `FMPR`.
+    FileMaker,
+}
+
+/// The XML grammar (IO-03 §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grammar {
+    /// `FMPXMLRESULT`.
+    Result,
+    /// `FMPDSORESULT`.
+    Dso,
+}
+
+/// The import method (IO-04 §2.3, key `84`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Method {
+    /// *Ajouter* (`00`).
+    #[default]
+    Add,
+    /// *Remplacer* (`01`).
+    Replace,
+    /// *Mettre à jour* (`02`).
+    Update,
+}
+
+/// A target field's mapping state (IO-04 §2.3, key `84`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Map {
+    /// `00` *Importer cette rubrique*.
+    Import,
+    /// `01` *Ne pas importer cette rubrique*.
+    Skip,
+    /// `02` *Enreg. concordants en fonction de cette rubrique*.
+    Match,
+}
+
+/// Key `84` option bits: auto-enter on.
+pub const AUTO_ENTER: u8 = 0x02;
+/// Fields matched by name (*Noms correspondants*).
+pub const BY_NAME: u8 = 0x04;
+/// *Ajouter données restantes en tant que nouv. enreg.*
+pub const ADD_REMAINING: u8 = 0x08;
+
+/// The alert of *Mettre à jour* without a match field (IO-04 §2.1).
+pub const NO_MATCH_ALERT: &str =
+    "Vous devez indiquer au moins deux rubriques concordantes pour l'option Mettre à jour.";
+
+/// A FileMaker source (key `86` after `FMPR 00 01`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FmSource {
+    /// The source occurrence, in the source file.
+    pub occurrence: u32,
+    /// 🔸 4 bytes after it (`F3DBDA7E` in the test), kept as read.
+    pub tag: [u8; 4],
+    /// The source field ids, in mapping order.
+    pub fields: Vec<u32>,
 }
 
 /// The character set of an export (§2.1), the default Windows (ANSI).
@@ -82,24 +163,29 @@ pub struct ExportOptions {
     pub layout_formats: bool,
 }
 
-/// Import Records' options, « Ajouter » only, stored in the step node
-/// (§2.6).
+/// Import Records' options, stored in the step node (IO-01 §2.6, IO-04
+/// §2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportOptions {
-    /// [`Format::Tab`] or [`Format::Csv`].
+    /// [`Format::Tab`], [`Format::Csv`] or [`Format::FileMaker`].
     pub format: Format,
     /// The source character set (stored only: the text is detected, see
     /// [`decode`]).
     pub charset: Charset,
     /// The target occurrence.
     pub occurrence: u32,
-    /// Every field of the table in the mapping dialog's order, with
-    /// whether it is imported: source column `i` goes to entry `i` when
-    /// that entry is imported.
-    pub mapping: Vec<(u32, bool)>,
+    pub method: Method,
+    /// Key `84` option bits ([`AUTO_ENTER`], [`BY_NAME`],
+    /// [`ADD_REMAINING`]; others kept as read).
+    pub options: u8,
+    /// Every field of the table in the mapping dialog's order, with its
+    /// state: source column (or source field) `i` goes to entry `i`.
+    pub mapping: Vec<(u32, Map)>,
     /// Key `F0`: each field's auto-enter option byte (🔸 `02` for the five
     /// fields made with the table, `00` for the others).
     pub auto_enter: Vec<(u32, u8)>,
+    /// Key `86` of a [`Format::FileMaker`] import.
+    pub source: Option<FmSource>,
 }
 
 impl ImportOptions {
@@ -120,16 +206,29 @@ impl ImportOptions {
             format,
             charset,
             occurrence,
+            method: Method::Add,
+            options: AUTO_ENTER,
             mapping: columns
                 .iter()
-                .map(|&f| (f, true))
-                .chain(others.map(|&f| (f, false)))
+                .map(|&f| (f, Map::Import))
+                .chain(others.map(|&f| (f, Map::Skip)))
                 .collect(),
             auto_enter: fields
                 .iter()
                 .map(|&f| (f, if f <= 5 { 2 } else { 0 }))
                 .collect(),
+            source: None,
         }
+    }
+
+    /// The dialog's check on OK (IO-04 §2.1): *Mettre à jour* needs a
+    /// match field, else [`NO_MATCH_ALERT`].
+    pub fn check(&self) -> Result<(), &'static str> {
+        let matched = self.mapping.iter().any(|&(_, m)| m == Map::Match);
+        if self.method == Method::Update && !matched {
+            return Err(NO_MATCH_ALERT);
+        }
+        Ok(())
     }
 }
 
@@ -151,11 +250,18 @@ const K87: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x53];
 /// The 10 bytes after each exported field (🔸 constant in the tests).
 const FIELD_TAIL: [u8; 10] = [0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01];
 
+/// Key `86` of a FileMaker source, after the 4 unknown bytes (🔸).
+const FM_MID: [u8; 8] = [0x00, 0x00, 0x00, 0x02, 0x03, 0x02, 0x80, 0x01];
+
+/// Key `86`'s type code then `00 01` (module notes for XML).
 fn format_code(f: Format) -> Vec<u8> {
     let code = match f {
         Format::Tab => b"TABS",
         Format::Csv => b"COMS",
         Format::Merge => b"MRGE",
+        Format::Xml(Grammar::Result) => b"XMLR",
+        Format::Xml(Grammar::Dso) => b"XMLD",
+        Format::FileMaker => b"FMPR",
     };
     [&code[..], &[0, 1]].concat()
 }
@@ -165,8 +271,38 @@ fn format_of(v: &[u8]) -> Option<Format> {
         b"TABS" => Some(Format::Tab),
         b"COMS" => Some(Format::Csv),
         b"MRGE" => Some(Format::Merge),
+        b"XMLR" => Some(Format::Xml(Grammar::Result)),
+        b"XMLD" => Some(Format::Xml(Grammar::Dso)),
+        b"FMPR" => Some(Format::FileMaker),
         _ => None,
     }
+}
+
+/// Key `86` of a FileMaker import.
+fn fm_source_code(s: &FmSource) -> Option<Vec<u8>> {
+    let mut v = format_code(Format::FileMaker);
+    v.extend(length_prefixed(s.occurrence)?);
+    v.extend(s.tag);
+    v.extend(FM_MID);
+    v.extend(u32::try_from(s.fields.len()).ok()?.to_be_bytes());
+    for &f in &s.fields {
+        v.extend(length_prefixed(f)?);
+    }
+    Some(v)
+}
+
+fn fm_source_of(mut r: &[u8]) -> Option<FmSource> {
+    take(&mut r, 6)?;
+    let occurrence = take_lp(&mut r)?;
+    let tag = take(&mut r, 4)?.try_into().ok()?;
+    take(&mut r, FM_MID.len())?;
+    let n = u32::from_be_bytes(take(&mut r, 4)?.try_into().ok()?);
+    let fields = (0..n).map(|_| take_lp(&mut r)).collect::<Option<_>>()?;
+    Some(FmSource {
+        occurrence,
+        tag,
+        fields,
+    })
 }
 
 fn path_step(code: u16, flags: u16, paths: Vec<SourcePath>) -> Step {
@@ -238,12 +374,17 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
         Charset::Windows => 0,
         Charset::Utf8 => 5,
     };
+    let method = match o.method {
+        Method::Add => 0,
+        Method::Replace => 1,
+        Method::Update => 2,
+    };
     let mut k84 = length_prefixed(o.occurrence)?;
-    k84.extend([0, 2, cs]);
+    k84.extend([method, o.options, cs]);
     k84.extend(count(o.mapping.len())?);
-    for &(f, on) in &o.mapping {
+    for &(f, m) in &o.mapping {
         k84.extend(length_prefixed(f)?);
-        k84.push(u8::from(!on));
+        k84.push(m as u8);
     }
     let mut f0 = vec![0];
     f0.extend(count(o.auto_enter.len())?);
@@ -252,12 +393,11 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
         f0.push(b);
     }
     let mut s = path_step(IMPORT_RECORDS, IMPORT_FLAGS, paths);
-    s.raw = BTreeMap::from([
-        (0x84, k84),
-        (0x86, format_code(o.format)),
-        (0x87, K87.to_vec()),
-        (0xF0, f0),
-    ]);
+    let k86 = match (&o.source, o.format) {
+        (Some(src), Format::FileMaker) => fm_source_code(src)?,
+        _ => format_code(o.format),
+    };
+    s.raw = BTreeMap::from([(0x84, k84), (0x86, k86), (0x87, K87.to_vec()), (0xF0, f0)]);
     Some(s)
 }
 
@@ -265,7 +405,8 @@ pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<
 /// another step, a missing key, or a form not read (🔸 a character set
 /// other than Windows and UTF-8).
 pub fn transfer_of(s: &Step) -> Option<Transfer> {
-    let format = format_of(s.raw.get(&0x86)?)?;
+    let k86 = s.raw.get(&0x86)?;
+    let format = format_of(k86)?;
     match s.code {
         EXPORT_RECORDS => {
             let mut r = s.raw.get(&0x85)?.as_slice();
@@ -293,7 +434,16 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
         IMPORT_RECORDS => {
             let mut r = s.raw.get(&0x84)?.as_slice();
             let occurrence = take_lp(&mut r)?;
-            let charset = match take(&mut r, 3)?[2] {
+            let &[method, options, cs] = take(&mut r, 3)? else {
+                return None;
+            };
+            let method = match method {
+                0 => Method::Add,
+                1 => Method::Replace,
+                2 => Method::Update,
+                _ => return None,
+            };
+            let charset = match cs {
                 0 => Charset::Windows,
                 5 => Charset::Utf8,
                 _ => return None,
@@ -301,8 +451,18 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
             let mut mapping = vec![];
             for _ in 0..take_u16(&mut r)? {
                 let f = take_lp(&mut r)?;
-                mapping.push((f, take(&mut r, 1)?[0] == 0));
+                let m = match take(&mut r, 1)?[0] {
+                    0 => Map::Import,
+                    1 => Map::Skip,
+                    2 => Map::Match,
+                    _ => return None,
+                };
+                mapping.push((f, m));
             }
+            let source = match format {
+                Format::FileMaker => Some(fm_source_of(k86)?),
+                _ => None,
+            };
             let mut auto_enter = vec![];
             if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
                 take(&mut r, 1)?;
@@ -315,8 +475,11 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 format,
                 charset,
                 occurrence,
+                method,
+                options,
                 mapping,
                 auto_enter,
+                source,
             }))
         }
         _ => None,
@@ -353,12 +516,134 @@ pub fn display(text: &str, ty: DataType, loc: &'static LocaleElements) -> String
 fn quote(v: &str, format: Format) -> String {
     let v = v.replace(['\r', '\n'], "\u{0B}");
     match format {
-        Format::Tab => v.replace('\t', " "),
         Format::Csv | Format::Merge => format!("\"{}\"", v.replace('"', "\"\"")),
+        _ => v.replace('\t', " "),
     }
 }
 
-/// The export file of records `ids` of `table` (module notes).
+/// The id, name and type of each exported field.
+fn export_fields(
+    file: &[u8],
+    table: u32,
+    ids: &[u32],
+) -> Result<Vec<(u16, String, DataType)>, RecordError> {
+    let fc = read_fields(file, table)?;
+    ids.iter()
+        .map(|id| {
+            let f = fc.fields.get(id).ok_or(RecordError::NoField(*id))?;
+            let ty = f.definition.and_then(|d| d.data_type());
+            let fid = u16::try_from(*id).map_err(|_| RecordError::NoField(*id))?;
+            Ok((fid, f.name.clone(), ty.unwrap_or(DataType::Text)))
+        })
+        .collect()
+}
+
+/// IO-03 `PRODUCT BUILD`: BaseCraft's own build date (`MM-DD-YYYY`).
+pub const PRODUCT_BUILD: &str = "12-01-2026";
+
+/// What an XML export names besides the records.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct XmlMeta<'a> {
+    /// The file name with its extension (`x3.fmp12`).
+    pub database: &'a str,
+    /// The current layout's name with « Formater selon le modèle actif »,
+    /// else empty.
+    pub layout: &'a str,
+}
+
+/// `s` with `&`, `'`, `"`, `<`, `>` as entities.
+pub fn xml_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o += "&amp;",
+            '\'' => o += "&apos;",
+            '"' => o += "&quot;",
+            '<' => o += "&lt;",
+            '>' => o += "&gt;",
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// The XML export of records `ids` of `table` in grammar `g` (IO-03,
+/// module notes): one line, UTF-8 without BOM.
+pub fn export_xml(
+    file: &[u8],
+    table: u32,
+    ids: &[u32],
+    g: Grammar,
+    o: &ExportOptions,
+    loc: &'static LocaleElements,
+    meta: &XmlMeta<'_>,
+) -> Result<Vec<u8>, RecordError> {
+    let fields = export_fields(file, table, &o.fields)?;
+    let (db, layout) = (xml_escape(meta.database), xml_escape(meta.layout));
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>");
+    match g {
+        Grammar::Result => {
+            let total = record_ids(file, table)?.len();
+            out += "<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">";
+            out += "<ERRORCODE>0</ERRORCODE>";
+            out += &format!(
+                "<PRODUCT BUILD=\"{PRODUCT_BUILD}\" NAME=\"BaseCraft\" VERSION=\"{}\"/>",
+                env!("CARGO_PKG_VERSION")
+            );
+            out += &format!(
+                "<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
+                 RECORDS=\"{total}\" TIMEFORMAT=\"k:mm:ss \"/><METADATA>"
+            );
+            for (_, name, ty) in &fields {
+                let ty = match ty {
+                    DataType::Number => "NUMBER",
+                    DataType::Date => "DATE",
+                    DataType::Time => "TIME",
+                    DataType::Timestamp => "TIMESTAMP",
+                    _ => "TEXT",
+                };
+                out += &format!(
+                    "<FIELD EMPTYOK=\"YES\" MAXREPEAT=\"1\" NAME=\"{}\" TYPE=\"{ty}\"/>",
+                    xml_escape(name)
+                );
+            }
+            out += &format!("</METADATA><RESULTSET FOUND=\"{}\">", ids.len());
+        }
+        Grammar::Dso => {
+            out +=
+                "<!-- Cette grammaire n'est plus utilisée et a été remplacée par FMPXMLRESULT. -->";
+            out += "<FMPDSORESULT xmlns=\"http://www.filemaker.com/fmpdsoresult\">";
+            out += &format!(
+                "<ERRORCODE>0</ERRORCODE><DATABASE>{db}</DATABASE><LAYOUT>{layout}</LAYOUT>"
+            );
+        }
+    }
+    for &id in ids {
+        let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+        let rec = read_record(file, &path)?;
+        out += &format!("<ROW MODID=\"{}\" RECORDID=\"{id}\">", mod_count(&rec)?);
+        for (fid, name, ty) in &fields {
+            let raw = rec.fields.get(fid).and_then(|r| r.get(&1));
+            let v = xml_escape(&display(raw.map_or("", String::as_str), *ty, loc));
+            match g {
+                Grammar::Result => out += &format!("<COL><DATA>{v}</DATA></COL>"),
+                Grammar::Dso => {
+                    let tag = xml_escape(&name.replace(' ', "_"));
+                    out += &format!("<{tag}>{v}</{tag}>");
+                }
+            }
+        }
+        out += "</ROW>";
+    }
+    out += match g {
+        Grammar::Result => "</RESULTSET></FMPXMLRESULT>",
+        Grammar::Dso => "</FMPDSORESULT>",
+    };
+    Ok(out.into_bytes())
+}
+
+/// The export file of records `ids` of `table` (module notes); XML goes
+/// to [`export_xml`] with an empty [`XmlMeta`].
 pub fn export_text(
     file: &[u8],
     table: u32,
@@ -366,21 +651,14 @@ pub fn export_text(
     o: &ExportOptions,
     loc: &'static LocaleElements,
 ) -> Result<Vec<u8>, RecordError> {
-    let fc = read_fields(file, table)?;
-    let fields: Vec<(u16, String, DataType)> = o
-        .fields
-        .iter()
-        .map(|id| {
-            let f = fc.fields.get(id).ok_or(RecordError::NoField(*id))?;
-            let ty = f.definition.and_then(|d| d.data_type());
-            let fid = u16::try_from(*id).map_err(|_| RecordError::NoField(*id))?;
-            Ok((fid, f.name.clone(), ty.unwrap_or(DataType::Text)))
-        })
-        .collect::<Result<_, RecordError>>()?;
+    if let Format::Xml(g) = o.format {
+        return export_xml(file, table, ids, g, o, loc, &XmlMeta::default());
+    }
+    let fields = export_fields(file, table, &o.fields)?;
     let sep = match o.format {
-        Format::Tab => "\t",
         Format::Csv => ",",
         Format::Merge => ";",
+        _ => "\t",
     };
     let mut out = String::new();
     if o.format == Format::Merge {
@@ -450,11 +728,11 @@ pub fn decode(b: &[u8]) -> String {
 /// read as CSV with `;`.
 pub fn parse(text: &str, format: Format) -> Vec<Vec<String>> {
     let sep = match format {
-        Format::Tab => '\t',
         Format::Csv => ',',
         Format::Merge => ';',
+        _ => '\t',
     };
-    let quotes = format != Format::Tab;
+    let quotes = matches!(format, Format::Csv | Format::Merge);
     let mut rows = vec![];
     let mut row: Vec<String> = vec![];
     let mut field = String::new();
