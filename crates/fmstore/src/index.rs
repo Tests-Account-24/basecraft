@@ -1,7 +1,8 @@
 //! REC-03a v1.0: text index keys, index languages, and a field's index.
 //!
 //! - The index of field *f* of table *t* is `t/01/f` (§2.1): sub-index
-//!   `00` ([`Sub::Whole`]) has one key per whole value, spaces included;
+//!   `00` ([`Sub::Whole`]) has one key per line of a value (REC-05 v1.2
+//!   §2.6), spaces included;
 //!   `01` ([`Sub::Words`]) one key per word ([`words`]).
 //! - Under a key node, an entry is a record id with an empty value, or a
 //!   base (a multiple of 32) with n × 4 bytes of bitmap words, as in
@@ -181,14 +182,21 @@ pub fn words(text: &str, lang: Lang) -> Vec<&str> {
     out
 }
 
-/// The keys of `text` in sub-index `sub`: one for [`Sub::Whole`] (none
-/// for an empty text), one per [`words`] entry for [`Sub::Words`], in
-/// order, repeats kept.
+/// The keys of `text` in sub-index `sub`, in order, repeats kept:
+/// - [`Sub::Whole`]: one per line (REC-05 v1.2 §2.6: the value is split
+///   at each return, U+000D, and no key holds the return); none for an
+///   empty text. 🔸 Empty lines (`a¶¶b`, a trailing return) give no key,
+///   a repeated line (`a¶a`) gives one posting ([`value_keys`] is a set),
+///   and each line is cut at [`KEY_MAX`] on its own, as a whole value;
+/// - [`Sub::Words`]: one per [`words`] entry of every line (the return
+///   separates words in [`Lang::Unicode`] too). 🔸 A value of returns
+///   only has no key, as one of ignorable characters.
 pub fn index_key(text: &str, lang: Lang, sub: Sub) -> Result<Vec<IndexKey>, KeyError> {
+    let lines = text.split('\r').filter(|l| !l.is_empty());
     match sub {
-        Sub::Whole => Ok(key_of(text, lang)?.into_iter().collect()),
-        Sub::Words => words(text, lang)
-            .into_iter()
+        Sub::Whole => lines.filter_map(|l| key_of(l, lang).transpose()).collect(),
+        Sub::Words => lines
+            .flat_map(|l| words(l, lang))
             .filter_map(|w| key_of(w, lang).transpose())
             .collect(),
     }

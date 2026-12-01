@@ -2900,6 +2900,11 @@ impl Runtime {
                 false => COMMAND_INVALID,
             });
         };
+        // An XML import is stored only (IO-03 v1.1): as before key `86`
+        // was read, it is not run.
+        if matches!(&t, Transfer::Import(o) if matches!(o.format, Format::Xml(_))) {
+            return Ok(COMMAND_INVALID);
+        }
         let fm = matches!(&t, Transfer::Import(o) if o.format == Format::FileMaker);
         let (paths, code) = match step.parts.get(&0).and_then(|p| p.paths.as_deref()) {
             Some(lines) => self.candidates(lines, fm),

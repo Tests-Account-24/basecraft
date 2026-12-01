@@ -359,25 +359,37 @@ fn io03_xml_export() {
         String::new,
     );
 
-    // Storage: key 86, read back.
+    // Storage: key 86 (v1.1), read back.
     for (g, code) in [
-        (Grammar::Result, "58 4D 4C 52 00 01"),
-        (Grammar::Dso, "58 4D 4C 44 00 01"),
+        (Grammar::Result, "58 4D 4C 45 00 01 00 01 00 00"),
+        (Grammar::Dso, "58 4D 4C 45 00 01 00 02 00 00"),
     ] {
         let st = export_records_step(vec![SourcePath::file("out.xml")], &o(g))
             .unwrap_or_else(|| panic!("ids"));
         let k = st.raw.get(&0x86).cloned().unwrap_or_default();
-        t.check(
-            &format!("§2.1 key 86 {g:?} (🔸 chosen)"),
-            k == hx(code),
-            || h(&k),
-        );
+        t.check(&format!("§2.1 key 86 {g:?} (v1.1)"), k == hx(code), || {
+            h(&k)
+        });
         t.check(
             &format!("§2.1 {g:?} read back"),
             transfer_of(&st) == Some(Transfer::Export(o(g))),
             String::new,
         );
     }
+    // v1.1: an XML import from file `in.xml`, no XSL.
+    let xi = ImportOptions {
+        xml_file: Some("in.xml".into()),
+        ..ImportOptions::new(Format::Xml(Grammar::Result), Charset::Utf8, T, &DATA, &DATA)
+    };
+    let st =
+        import_records_step(vec![SourcePath::file("in.xml")], &xi).unwrap_or_else(|| panic!("ids"));
+    let k = st.raw.get(&0x86).cloned().unwrap_or_default();
+    t.check(
+        "§2.1 key 86 XML import (v1.1)",
+        k == hx("58 4D 4C 20 00 01 01 06 33 34 74 22 37 36 00")
+            && transfer_of(&st) == Some(Transfer::Import(xi.clone())),
+        || h(&k),
+    );
 
     // Step 36 through the runtime: NAME, LAYOUT, found set.
     let mut on = o(Grammar::Result);
