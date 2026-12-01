@@ -13,7 +13,6 @@ pub mod import;
 pub mod odbc;
 pub mod replace;
 pub mod summary;
-mod xlsx;
 
 use std::collections::BTreeMap;
 

@@ -635,41 +635,56 @@ impl Export<'_> {
         format!("[{}]\n", rows.join(",\n"))
     }
 
+    /// Excel through fmstore's writer (IO-02): a row of field names, then
+    /// each cell's first value (repetition 1, first related record),
+    /// unformatted, typed by the field in the file's locale preset.
     fn xlsx(&self) -> Vec<u8> {
-        use crate::xlsx::Cell;
-        let mut rows = vec![
-            self.columns
-                .iter()
-                .map(|c| Cell::Text(c.name.clone()))
-                .collect::<Vec<_>>(),
-        ];
-        for (&r, texts) in self.row_records().iter().zip(self.cells()) {
-            let row = self
-                .columns
-                .iter()
-                .zip(texts)
-                .map(|(c, texts)| {
-                    let vals = values_through(self.db, self.to, r, c.to, c.field, self.found);
-                    match vals.as_slice() {
-                        [v] if !v.is_empty()
-                            && !self.formatted
-                            && texts.len() == 1
-                            && c.data_type != DataType::Container =>
-                        {
-                            Cell::of(v)
-                        }
-                        _ => Cell::Text(texts.join("\n")),
-                    }
-                })
-                .collect();
-            rows.push(row);
-        }
-        crate::xlsx::write(&rows)
+        let fields: Vec<(String, fmstore::fields::DataType)> = self
+            .columns
+            .iter()
+            .map(|c| (c.name.clone(), store_type(c.data_type)))
+            .collect();
+        let plain = Export {
+            formatted: false,
+            ..self.clone()
+        };
+        let rows: Vec<Vec<String>> = plain
+            .cells()
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|v| v.into_iter().next().unwrap_or_default())
+                    .collect()
+            })
+            .collect();
+        let meta = fmstore::xlsx::XlsxMeta {
+            names_row: true,
+            sheet: String::new(),
+            title: String::new(),
+            subject: String::new(),
+            author: String::new(),
+            utc: now_utc(),
+        };
+        let loc = calc::value::preset(self.db.locale.language);
+        fmstore::xlsx::xlsx_file(&fields, &rows, loc, &meta)
     }
 }
 
+/// The export time for the `.xlsx` parts: the system clock in UTC.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_utc() -> (i64, u32) {
+    fmstore::xlsx::utc_now()
+}
+
+/// No system clock in the web build: 1980-01-01, the first ZIP date.
+// ponytail: a fixed date; read the browser's clock if dates matter there.
+#[cfg(target_arch = "wasm32")]
+fn now_utc() -> (i64, u32) {
+    (cal15::cal::serial(1980, 1, 1), 0)
+}
+
 /// fmstore's type of a field type (another type as text).
-fn store_type(dt: DataType) -> fmstore::fields::DataType {
+pub(crate) fn store_type(dt: DataType) -> fmstore::fields::DataType {
     use fmstore::fields::DataType as S;
     match dt {
         DataType::Number => S::Number,
@@ -679,23 +694,6 @@ fn store_type(dt: DataType) -> fmstore::fields::DataType {
         DataType::Container => S::Container,
         _ => S::Text,
     }
-}
-
-pub(crate) fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\r' => out.push_str("&#13;"),
-            // Control characters other than tab and LF are not allowed in XML 1.0.
-            c if (c as u32) < 0x20 && c != '\t' && c != '\n' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 fn json_string(s: &str) -> String {
