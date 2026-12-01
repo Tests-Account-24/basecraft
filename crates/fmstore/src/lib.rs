@@ -74,6 +74,7 @@ pub mod file_options;
 pub mod found;
 pub mod header;
 pub mod index;
+pub mod labels;
 pub mod layouts;
 pub mod menus;
 pub mod merge;
