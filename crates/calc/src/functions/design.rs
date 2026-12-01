@@ -44,38 +44,6 @@ fn field<'a>(
 
 // ---- fields ------------------------------------------------------------------
 
-pub fn field_type(ev: &mut Evaluator, a: &[Value]) -> R {
-    let s = schema(ev, &txt(a, 0))?;
-    let (_, f) = field(ev, &s, &txt(a, 1))?;
-    let storage = match f.storage {
-        Storage::Standard => "Standard",
-        Storage::StoredCalc => "StoredCalc",
-        Storage::UnstoredCalc => "UnstoredCalc",
-        Storage::Summary => "Summary",
-        Storage::Global => "Global",
-        Storage::ExternalSecure => "External(Secure)",
-        Storage::ExternalOpen => "External(Open)",
-    };
-    let ty = match f.data_type {
-        DataType::Text => "Text",
-        DataType::Number => "Number",
-        DataType::Date => "Date",
-        DataType::Time => "Time",
-        DataType::Timestamp => "Timestamp",
-        DataType::Container => "Container",
-    };
-    let indexed = if f.indexed { "Indexed" } else { "Unindexed" };
-    Ok(Value::Text(format!(
-        "{storage} {ty} {indexed} {}",
-        f.repetitions.max(1)
-    )))
-}
-
-pub fn field_comment(ev: &mut Evaluator, a: &[Value]) -> R {
-    let s = schema(ev, &txt(a, 0))?;
-    Ok(Value::text(field(ev, &s, &txt(a, 1))?.1.comment.clone()))
-}
-
 pub fn field_annotation(ev: &mut Evaluator, a: &[Value]) -> R {
     let s = schema(ev, &txt(a, 0))?;
     Ok(Value::text(field(ev, &s, &txt(a, 1))?.1.annotation.clone()))

@@ -104,12 +104,15 @@ impl Design for SchemaDesign {
                     Storage::UnstoredCalc => "UnstoredCalc",
                     Storage::Summary => "Summary",
                     Storage::Global => "Global",
-                    _ => "Standard",
+                    Storage::Standard => "Standard",
+                    // FileMaker_Fields reads both as `Normal`.
+                    Storage::ExternalSecure => "External(Secure)",
+                    Storage::ExternalOpen => "External(Open)",
                 }
                 .into(),
                 data_type: type_name(f.data_type).into(),
                 indexed: f.indexed,
-                repetitions: f.repetitions,
+                repetitions: f.repetitions.max(1),
                 comment: f.comment.clone(),
             })
             .collect()
