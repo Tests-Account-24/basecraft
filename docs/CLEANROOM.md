@@ -90,7 +90,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | STO-05 Consistent writing | v1.0 (in-place writes at commit, page stamps, header flag and counter at close, recovery after a crash) | accepted | `fmstore::session`: 33 checks pass | not yet |
 | SCR-21 / SCR-20 / SCR-16 Misc, menu and window steps | v1.0 (codes 1–230 surveyed; window steps storage and effects; Show Custom Dialog; Comment; menu steps stored empty) | accepted | in progress (`fmstore`) | — |
 | SCH-05 External data sources | v1.0 (path list encoding, resolution order, variables, Open/Close File, hidden files) | accepted | — | — |
-| SCR-17 File steps | in progress | — | — | — |
+| SCR-17 File steps | v1.0 (data file steps 188–199: storage, UTF-16/UTF-8 formats, positions, errors; file steps codes) | accepted | — | — |
 | APP-02 File options | v1.0 (one stored value: options word, open layout, file triggers; trigger order on open, close and new windows) | accepted | `fmstore`: 33 checks pass, triggers run in the script runtime | not yet |
 | FND-06 Summary fields | v1.0 (storage of the 9 operations and options, value rules, running values with restart, grouping by the sort comparison without expansion) | accepted | `fmfind` 72 checks, `fmstore` 48 checks: all pass | not yet |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | — | — |
