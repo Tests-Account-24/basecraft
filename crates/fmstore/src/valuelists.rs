@@ -128,7 +128,8 @@ pub struct VlDef {
     pub kind: u8,
     /// [`RELATED`] | [`BY_SECOND`] | [`SECOND_ONLY`].
     pub options: u8,
-    /// 🔸 `00`.
+    /// Byte 2: always `00` in FileMaker Pro 26 (v1.1); kept opaque on
+    /// a round-trip and never read as options (🔸 older files).
     pub reserved: u8,
     pub first: FieldRef,
     /// [`SEP`].
