@@ -268,6 +268,9 @@ pub const MISC_CODES: [u16; 28] = [
 /// File steps naming a data source (SCH-05 §2.3).
 pub const OPEN_FILE: u16 = 33;
 pub const CLOSE_FILE: u16 = 34;
+/// IO-01 §2.1: the text import and export steps.
+pub const IMPORT_RECORDS: u16 = 35;
+pub const EXPORT_RECORDS: u16 = 36;
 /// Data file steps (SCR-17 §2.1).
 pub const GET_FILE_EXISTS: u16 = 188;
 pub const GET_FILE_SIZE: u16 = 189;
