@@ -6,7 +6,8 @@
 //! CoreText on macOS, fontconfig on Linux, which cover the system and
 //! user font folders), and, like FileMaker, substitutes the system's
 //! default sans-serif font when none is installed. The web build has no
-//! access to system fonts: [`find`] returns `None` there.
+//! access to system fonts: [`find`] returns `None` there, and PDF text
+//! uses egui's bundled font ([`fallback`]).
 
 use std::sync::Arc;
 
@@ -147,6 +148,21 @@ pub fn pdf_font(face: &Face, bold: bool, italic: bool) -> Option<(String, Vec<u8
         .filter(char::is_ascii_alphanumeric)
         .collect();
     Some((format!("{name}{style}"), file))
+}
+
+/// The TrueType font egui bundles, for PDF text where no installed face
+/// serves (the web build, no TrueType face installed): Hack (egui's
+/// monospace font) for monospaced families, Ubuntu Light (its
+/// proportional font) for the rest. Same tuple as [`pdf_font`] plus the
+/// family name. Regular only: bold and italic come out regular.
+pub fn fallback(families: &str) -> (String, String, Vec<u8>) {
+    let l = families.to_ascii_lowercase();
+    let (name, family, data) = if l.contains("mono") || l.contains("courier") {
+        ("Hack-Regular", "Hack", epaint_default_fonts::HACK_REGULAR)
+    } else {
+        ("Ubuntu-Light", "Ubuntu", epaint_default_fonts::UBUNTU_LIGHT)
+    };
+    (name.to_string(), family.to_string(), data.to_vec())
 }
 
 /// The font file of face `index` of `data`: the file itself, or the face

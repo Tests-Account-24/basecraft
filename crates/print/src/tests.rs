@@ -8,6 +8,11 @@ const CITY: u32 = 2;
 const AMOUNT: u32 = 3;
 const TOTAL: u32 = 4;
 
+thread_local! {
+    /// Makes `Out::font` act as if no TrueType face were installed.
+    pub(crate) static NO_SYSTEM_FONTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn field(id: u32, name: &str, kind: u8, dt: u8) -> engine::Field {
     let def = fmp12::schema::Field {
         name: name.into(),
@@ -306,6 +311,21 @@ fn pdf_smoke() {
     }
     // Sub-summary totals: Oslo 40, Paris 20, Rome 40; grand total 100.
     assert!(has(&bytes, "(20) Tj") && has(&bytes, "(40) Tj") && has(&bytes, "(100) Tj"));
+}
+
+/// Without an installed TrueType face (the web build) text is drawn in
+/// egui's bundled Ubuntu Light, embedded with its ToUnicode map.
+#[test]
+fn pdf_text_in_the_fallback_font() {
+    NO_SYSTEM_FONTS.with(|c| c.set(true));
+    let db = db(&PEOPLE);
+    let found = sorted(&db);
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &Paper::letter(), None).unwrap();
+    NO_SYSTEM_FONTS.with(|c| c.set(false));
+    assert!(base_font(&bytes, "FN1").ends_with("Ubuntu-Light"));
+    for s in ["(People \\(report\\)) Tj", "(Ada) Tj", "(Page 1 of 1) Tj"] {
+        assert!(has(&bytes, s), "{s}");
+    }
 }
 
 /// A graphic object (kind 3) prints its picture from the file's store,

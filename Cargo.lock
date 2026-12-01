@@ -3970,6 +3970,7 @@ version = "0.1.0"
 dependencies = [
  "calc",
  "engine",
+ "epaint_default_fonts",
  "fmp12",
  "fmstore",
  "fontique",
