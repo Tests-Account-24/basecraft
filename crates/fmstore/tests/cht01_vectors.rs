@@ -1,8 +1,9 @@
 //! CHT-01 v1.0 vectors H01–H08, plus the writer's guarantees (only the
 //! documented bytes change, `0004` and unknown keys are kept, no template
-//! = no write) and the data series. The settings template is a synthetic
-//! 1 110-byte block (the spec gives none); only its bytes 0–3 are the
-//! observed `00000002`. `cht01_summary` prints them (`--nocapture`).
+//! = CHT-02's default block) and the data series. The settings template
+//! is a synthetic 1 110-byte block (the spec gives none); only its bytes
+//! 0–3 are the observed `00000002`. `cht01_summary` prints them
+//! (`--nocapture`).
 #![allow(clippy::panic)]
 
 mod common;
@@ -10,8 +11,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use fmstore::charts::{
-    CHRT, ChartDef, ChartError, ChartKind, SERIES_NAME, SUB_0004, Settings, Source, TITLE, Typed,
-    X_DATA, X_TITLE, Y_DATA, Y_TITLE, add_chart, read_chart, read_charts, series, update_chart,
+    CHRT, ChartDef, ChartError, ChartKind, ChartTheme, SERIES_NAME, SUB_0004, Settings, Source,
+    TITLE, Typed, X_DATA, X_TITLE, Y_DATA, Y_TITLE, add_chart, read_chart, read_charts, series,
+    update_chart,
 };
 use fmstore::header::Header;
 use fmstore::layouts::{
@@ -339,9 +341,9 @@ fn empty_title_and_0004() -> R {
     is(&f, &format!("{n}/0004/05"), "13 01 31 00")
 }
 
+/// CHT-02: no template = the default block with BaseCraft's theme.
 fn no_template() -> R {
     let (mut f, id, _) = built()?;
-    let before = f.clone();
     let def = ChartDef {
         kind: ChartKind::Pie,
         source: Source::FoundSet,
@@ -357,8 +359,11 @@ fn no_template() -> R {
         WHO,
         Layout::default(),
     );
-    check(r == Err(ChartError::NoTemplate), || format!("{r:?}"))?;
-    check(f == before, || "file changed".into())
+    let c = e(r)?;
+    let mut want = Settings::default_block(&ChartTheme::basecraft_default());
+    e(want.set_kind(ChartKind::Pie))?;
+    let got = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    check(got.bytes == want.bytes, || "default block".into())
 }
 
 fn data_series() -> R {
@@ -373,8 +378,8 @@ fn data_series() -> R {
     let s = e(series(&ch, &recs, Some(0), ev))?;
     check(
         s.categories == ["Jean Dupont", "Marie", "Paul"]
-            && s.values == ["1", "2", "3"]
-            && s.name.as_deref() == Some("Série 1"),
+            && s.ys[0].values == ["1", "2", "3"]
+            && s.ys[0].name.as_deref() == Some("Série 1"),
         || format!("found set {s:?}"),
     )?;
     let mut st = ch.settings.clone().ok_or("settings")?;
@@ -390,14 +395,15 @@ fn data_series() -> R {
     ))?;
     let ch = e(read_chart(&f, id, c))?;
     let s = e(series(&ch, &recs, Some(0), ev))?;
-    check(s.categories == ["Jean Dupont"] && s.values == ["1"], || {
-        format!("current {s:?}")
-    })?;
+    check(
+        s.categories == ["Jean Dupont"] && s.ys[0].values == ["1"],
+        || format!("current {s:?}"),
+    )?;
     // Delimited data: one column per line.
     let list = [("a\rb\rc", "1\r2\r3")];
     let s = e(series(&ch, &list, Some(0), ev))?;
     check(
-        s.categories == ["a", "b", "c"] && s.values == ["1", "2", "3"],
+        s.categories == ["a", "b", "c"] && s.ys[0].values == ["1", "2", "3"],
         || format!("delimited {s:?}"),
     )?;
     e(st.set_source(Source::Related))?;
@@ -478,7 +484,7 @@ const CHT01: &[Vector] = &[
     ("H07 X / Y data 0003 / 0005", h07_data),
     ("H08 400 × 200", h08_default_size),
     ("empty title, 0004 kept", empty_title_and_0004),
-    ("no template, no write", no_template),
+    ("no template: CHT-02 default block", no_template),
     ("data series", data_series),
     ("write → read round trip", round_trip),
 ];
@@ -491,6 +497,6 @@ fn cht01_summary() {
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
     t.skip("byte 872 (Bubble): 🔸 no values, never written");
-    t.skip("related-records source 3, several Y series, styles: 🔸");
+    t.skip("several Y series, styles, related source: see cht02_vectors");
     t.report("CHT-01 v1.0");
 }

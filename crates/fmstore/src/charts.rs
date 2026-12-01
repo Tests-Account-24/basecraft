@@ -1,19 +1,37 @@
-//! CHT-01 v1.0: charts, their definition and storage.
+//! CHT-01 v1.0: charts, their definition and storage; CHT-02 v1.0: the
+//! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
 //!   `CHRT` ([`CHRT`]); [`Object::type_code`] / [`Object::typed`] tell
 //!   the two apart.
 //! - Its calculations are the sub-nodes `0000`–`0006` of the object's node
 //!   `05/<object>` ([`TITLE`] … [`SERIES_NAME`]), each in the CAL-42a form
-//!   (keys `04`, `05`, `06`); an empty one has no sub-node.
+//!   (keys `04`, `05`, `06`); an empty one has no sub-node. Y series *k*
+//!   is [`y_data`]`(k)` / [`series_name`]`(k)` (CHT-02 §2.3).
 //! - Its settings block is `8B/000A`: key `00` = the length, keys `01`,
-//!   `02`, … the parts ([`Settings`]); only byte 11 (the type), byte 120
-//!   (the source) and byte 448 (point types) are written.
-//! - [`add_chart`] copies a template's settings block; without one it
-//!   fails ([`ChartError::NoTemplate`]): the spec gives no default block.
-//! - [`series`]: categories and values from records, through a caller's
-//!   evaluator. No drawing (CHT-02).
+//!   `02`, … the parts ([`Settings`]), with typed accessors for every byte
+//!   of CHT-02 §2.2; every setter keeps all other bytes.
+//! - [`Settings::default_block`]: annex A with its 46 theme bytes filled
+//!   from a [`ChartTheme`]; [`add_chart`] uses it when given no template.
+//! - [`Settings::add_y_series`] / [`Settings::remove_y_series`]: the 75
+//!   bytes of §2.3; [`add_series`] / [`remove_series`] also write the
+//!   sub-nodes.
+//! - [`series`]: categories, and one value list per Y series, from
+//!   records through a caller's evaluator. No drawing.
 //!
+//! CHT-02 choices, each 🔸 or silent in the spec:
+//! - §2.3's second insertion « at offset 358 » is read in the one-series
+//!   block's offsets, like every offset of §2.2 (so 383 once the first 25
+//!   bytes are in);
+//! - the bytes after 332 are placed by the number of extra series the
+//!   block's length gives, `(len − 1 110) / 75`, not by byte 299;
+//! - series 3 and beyond (🔸 extrapolated): one more entry after the
+//!   previous ones at 332, two after the previous ones at 358, series
+//!   number = *k*; only the last series is removed;
+//! - the related table occurrence and its sort are not observed: never
+//!   read or written; [`series`] refuses [`Source::Related`].
+//!
+//! CHT-01 choices, each 🔸 or silent in the spec:
 //! Choices, each 🔸 or silent in the spec:
 //! - a calculation is read from `<sub>/{04,05,06}` (the table's wording)
 //!   or, failing that, `<sub>/05/{04,05,06}` (the web viewer's form,
@@ -74,6 +92,245 @@ const BYTE_KIND: usize = 11;
 const BYTE_SOURCE: usize = 120;
 const BYTE_POINTS: usize = 448;
 const PIECE: usize = 1000;
+
+/// CHT-02 annex A: the default block, `..` = a theme byte (§2.1).
+const ANNEX_A: [&str; 35] = [
+    "00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 .. 00 00 00 00 00 00 00 00",
+    "00 00 00 01 00 00 00 00 00 00 00 02 .. .. .. FF FF FF FF FF 00 00 01 00 00 00 00 00 00 00 00 0D",
+    "3F B7 00 .. 00 00 00 0B .. .. .. FF 00 00 00 00 01 .. .. .. FF 00 00 00 00 00 00 00 00 00 00 00",
+    "01 00 00 00 00 00 00 00 02 .. .. .. FF FF FF FF FF 00 00 00 03 00 00 00 02 02 01 00 00 00 00 00",
+    "00 00 00 00 00 00 00 0D 3F B7 00 .. 00 00 00 13 .. .. .. FF 00 00 00 00 00 02 00 01 00 10 00 00",
+    "00 00 00 00 00 00 00 00 00 00 01 01 00 00 00 0D 3F B7 00 .. 00 00 00 0C .. .. .. FF 00 00 00 00",
+    "00 00 00 00 0D 3F B7 00 .. 00 00 00 0F .. .. .. FF 00 00 00 00 00 02 00 01 00 10 00 00 00 00 00",
+    "00 00 00 00 00 00 00 01 01 00 00 00 0D 3F B7 00 .. 00 00 00 0C .. .. .. FF 00 00 00 00 00 00 00",
+    "00 0D 3F B7 00 .. 00 00 00 0F .. .. .. FF 00 00 00 00 01 00 00 00 00 00 00 00 0D 3F B7 00 .. 00",
+    "00 00 0B .. .. .. FF 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 0D 3F B7 00 .. 00 00 00 0B",
+    ".. .. .. FF 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00",
+    "FF 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00",
+    "00 00 00 01 01 00 00 00 00 01 01 00 00 00 00 00 00 00 01 AA AA AA FF 00 00 00 01 66 66 66 FF 00",
+    "00 00 02 38 79 A3 FF D8 92 41 FF 00 00 00 00 0D 3F B7 00 .. 00 00 00 0C .. .. .. FF 00 00 00 00",
+    "00 00 01 00 00 20 AC 00 00 00 00 00 00 00 00 00 00 20 2F 00 2C 00 00 00 00 00 02 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "2F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 88 00 00 00 00 00 3A 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 01 00 00 20 AC 00 00 00 00 00",
+    "00 00 00 00 00 20 2F 00 2C 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 2F 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 88 00 00 00 00 00 3A 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 01 00 00 20 AC 00 00 00 00 00 00 00 00 00 00 20 2F 00 2C 00 00 00",
+    "00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 2F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 88 00",
+    "00 00 00 00 3A 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00",
+    "01 00 00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00",
+];
+
+/// CHT-02 annex A as bytes, masked ones 0, and their offsets.
+pub fn annex_a() -> (Vec<u8>, Vec<usize>) {
+    let toks = ANNEX_A.iter().flat_map(|l| l.split_whitespace());
+    let bytes = toks
+        .clone()
+        .map(|t| u8::from_str_radix(t, 16).unwrap_or(0))
+        .collect();
+    let masked = toks
+        .enumerate()
+        .filter(|(_, t)| *t == "..")
+        .map(|(i, _)| i)
+        .collect();
+    (bytes, masked)
+}
+
+/// CHT-02 §2.2: the nine text styles (`0D 3F B7 00`, font, `00 00 00`,
+/// size, RGBA) of a one-series block, in stored order (🔸 roles).
+pub const TEXT_STYLES: [usize; 9] = [63, 135, 175, 196, 236, 257, 282, 311, 431];
+const STYLE_MAGIC: [u8; 4] = [0x0D, 0x3F, 0xB7, 0x00];
+/// §2.2: the three number-format sections, raw (🔸 X axis, Y axis,
+/// data labels), as one-series offset ranges.
+pub const NUMBER_FORMATS: [(usize, usize); 3] = [(450, 650), (650, 872), (872, 1094)];
+/// §2.3: where the series entries go, in one-series offsets.
+const SERIES_A: usize = 332;
+const SERIES_B: usize = 358;
+const ENTRY: usize = 25;
+/// §2.3: the bytes one more Y series adds.
+pub const SERIES_GROWTH: usize = 75;
+
+const BYTE_LABELS: usize = 7;
+const BYTE_SHADED: usize = 15;
+const BYTE_3D: usize = 19;
+const BYTE_THEME: usize = 23;
+const BYTE_BG_MODE: [usize; 2] = [27, 35];
+const RGBA_BACKGROUND: usize = 44;
+const BYTE_LEGEND_POS: usize = 55;
+const BYTE_LEGEND: usize = 59;
+const BYTE_FRAME: usize = 80;
+const RGBA_FRAME: usize = 81;
+const RGBA_LEGEND_BG: usize = 105;
+const BYTE_ANGLE: usize = 161;
+const BYTE_SERIES: usize = 299;
+const BYTE_GRID: usize = 398;
+const RGBA_GRID: [usize; 2] = [403, 411];
+
+pub type Rgb = [u8; 3];
+pub type Rgba = [u8; 4];
+
+/// Data sub-node of Y series `k` (from 1): `0005 + 2(k − 1)`.
+pub fn y_data(k: u16) -> u16 {
+    Y_DATA + 2 * k.saturating_sub(1)
+}
+
+/// Name sub-node of Y series `k` (from 1): `0006 + 2(k − 1)`.
+pub fn series_name(k: u16) -> u16 {
+    SERIES_NAME + 2 * k.saturating_sub(1)
+}
+
+/// The 46 bytes of a default block that come from the layout theme
+/// (CHT-02 §2.1). FileMaker's own values are deliberately not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartTheme {
+    /// Byte 23, the colour theme's index in the dialog's list.
+    pub colour_theme: u8,
+    /// Bytes 44–46, the chart background.
+    pub background: Rgb,
+    /// Bytes 81–83, the legend frame.
+    pub frame: Rgb,
+    /// Bytes 105–107, the legend background.
+    pub legend_background: Rgb,
+    /// RGB of each of [`TEXT_STYLES`].
+    pub text: [Rgb; 9],
+    /// The font byte of each of [`TEXT_STYLES`] (🔸 meaning).
+    pub fonts: [u8; 9],
+}
+
+impl ChartTheme {
+    /// BaseCraft's own neutral theme: white backgrounds, dark grey frame
+    /// and text, colour theme 0, font byte 0 (🔸).
+    pub fn basecraft_default() -> Self {
+        Self {
+            colour_theme: 0,
+            background: [0xFF; 3],
+            frame: [0x44; 3],
+            legend_background: [0xFF; 3],
+            text: [[0x33; 3]; 9],
+            fonts: [0; 9],
+        }
+    }
+
+    /// The 46 (offset, value) pairs, in offset order.
+    pub fn bytes(&self) -> Vec<(usize, u8)> {
+        let rgb = |at: usize, c: Rgb| (at..at + 3).zip(c);
+        let mut v = vec![(BYTE_THEME, self.colour_theme)];
+        v.extend(rgb(RGBA_BACKGROUND, self.background));
+        v.extend(rgb(RGBA_FRAME, self.frame));
+        v.extend(rgb(RGBA_LEGEND_BG, self.legend_background));
+        for ((&at, c), &f) in TEXT_STYLES.iter().zip(self.text).zip(&self.fonts) {
+            v.push((at + 4, f));
+            v.extend(rgb(at + 9, c));
+        }
+        v.sort_unstable();
+        v
+    }
+}
+
+/// §2.2 bytes 27 and 35.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    /// *Fond plein*: 0, 1.
+    Solid,
+    /// *Transparent*: 2, 0.
+    Transparent,
+    /// 🔸 the gradients.
+    Other(u8, u8),
+}
+
+/// §2.2 byte 55.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegendPosition {
+    Top,
+    Bottom,
+    /// 🔸 expected 2.
+    Left,
+    /// 🔸 expected 3.
+    Right,
+    Other(u8),
+}
+
+impl LegendPosition {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Top => 0,
+            Self::Bottom => 1,
+            Self::Left => 2,
+            Self::Right => 3,
+            Self::Other(c) => c,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Self {
+        match c {
+            0 => Self::Top,
+            1 => Self::Bottom,
+            2 => Self::Left,
+            3 => Self::Right,
+            _ => Self::Other(c),
+        }
+    }
+}
+
+/// §2.2 byte 80, the legend frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegendFrame {
+    None,
+    Rectangle,
+    /// 🔸 expected 2.
+    Rounded,
+    Other(u8),
+}
+
+impl LegendFrame {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Rectangle => 1,
+            Self::Rounded => 2,
+            Self::Other(c) => c,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Self {
+        match c {
+            0 => Self::None,
+            1 => Self::Rectangle,
+            2 => Self::Rounded,
+            _ => Self::Other(c),
+        }
+    }
+}
+
+/// A §2.2 text-style record (13 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextStyle {
+    /// The theme byte (🔸 a font).
+    pub font: u8,
+    pub size: u8,
+    pub rgba: Rgba,
+}
+
+/// A §2.3 series entry for series `k`.
+fn series_entry(k: u8) -> [u8; ENTRY] {
+    let mut e = [0u8; ENTRY];
+    e[4] = 0x0D;
+    e[12] = 0x0C;
+    e[16] = 0xFF;
+    e[21] = k;
+    e
+}
 
 /// What a kind-13 object is, by its 11.1 code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +420,7 @@ pub enum Source {
     CurrentRecord,
     /// 2: *Jeu d'enregistrements trouvés actuel*.
     FoundSet,
-    /// 3 (🔸 expected): *Enregistrements liés*.
+    /// 3 (CHT-02 D11): *Enregistrements liés*.
     Related,
     Other(u8),
 }
@@ -230,9 +487,285 @@ impl Settings {
         self.put(BYTE_SOURCE, s.code())
     }
 
-    fn put(&mut self, at: usize, v: u8) -> Result<(), ChartError> {
+    /// CHT-02 annex A with `theme`'s 46 bytes (§2.1), cut as [`Self::new`].
+    pub fn default_block(theme: &ChartTheme) -> Self {
+        let (mut b, _) = annex_a();
+        for (at, v) in theme.bytes() {
+            if let Some(x) = b.get_mut(at) {
+                *x = v;
+            }
+        }
+        Self::new(b)
+    }
+
+    /// Extra Y series by the block's length: `(len − 1 110) / 75`, 0 when
+    /// the length is not of that form.
+    fn extra(&self) -> usize {
+        match self.bytes.len().checked_sub(SETTINGS_LEN) {
+            Some(d) if d.is_multiple_of(SERIES_GROWTH) => d / SERIES_GROWTH,
+            _ => 0,
+        }
+    }
+
+    /// Where the one-series offset `base` is in this block (§2.3).
+    fn at(&self, base: usize) -> usize {
+        let k = self.extra();
+        match base {
+            b if b >= SERIES_B => b + SERIES_GROWTH * k,
+            b if b >= SERIES_A => b + ENTRY * k,
+            b => b,
+        }
+    }
+
+    fn byte(&self, base: usize) -> Option<u8> {
+        self.bytes.get(self.at(base)).copied()
+    }
+
+    fn put(&mut self, base: usize, v: u8) -> Result<(), ChartError> {
+        let at = self.at(base);
         *self.bytes.get_mut(at).ok_or(ChartError::ShortSettings)? = v;
         Ok(())
+    }
+
+    fn range(&self, base: usize, len: usize) -> Option<&[u8]> {
+        let at = self.at(base);
+        self.bytes.get(at..at + len)
+    }
+
+    fn put_range(&mut self, base: usize, v: &[u8]) -> Result<(), ChartError> {
+        let at = self.at(base);
+        self.bytes
+            .get_mut(at..at + v.len())
+            .ok_or(ChartError::ShortSettings)?
+            .copy_from_slice(v);
+        Ok(())
+    }
+
+    fn rgba(&self, base: usize) -> Option<Rgba> {
+        self.range(base, 4)?.try_into().ok()
+    }
+
+    fn flag(&self, base: usize) -> Option<bool> {
+        self.byte(base).map(|b| b != 0)
+    }
+
+    /// Byte 7: « Afficher les points de données sur le graphique ».
+    pub fn data_labels(&self) -> Option<bool> {
+        self.flag(BYTE_LABELS)
+    }
+
+    pub fn set_data_labels(&mut self, on: bool) -> Result<(), ChartError> {
+        self.put(BYTE_LABELS, u8::from(on))
+    }
+
+    /// Byte 15: *Ombré* (else *Plein*).
+    pub fn shaded(&self) -> Option<bool> {
+        self.flag(BYTE_SHADED)
+    }
+
+    pub fn set_shaded(&mut self, on: bool) -> Result<(), ChartError> {
+        self.put(BYTE_SHADED, u8::from(on))
+    }
+
+    /// Byte 19: *3D* (else *Plat*).
+    pub fn three_d(&self) -> Option<bool> {
+        self.flag(BYTE_3D)
+    }
+
+    pub fn set_three_d(&mut self, on: bool) -> Result<(), ChartError> {
+        self.put(BYTE_3D, u8::from(on))
+    }
+
+    /// Byte 23: the colour theme's index (*Couleurs FileMaker* = 0).
+    pub fn colour_theme(&self) -> Option<u8> {
+        self.byte(BYTE_THEME)
+    }
+
+    pub fn set_colour_theme(&mut self, i: u8) -> Result<(), ChartError> {
+        self.put(BYTE_THEME, i)
+    }
+
+    /// Bytes 27 and 35.
+    pub fn background(&self) -> Option<Background> {
+        let [a, b] = BYTE_BG_MODE;
+        Some(match (self.byte(a)?, self.byte(b)?) {
+            (0, 1) => Background::Solid,
+            (2, 0) => Background::Transparent,
+            (x, y) => Background::Other(x, y),
+        })
+    }
+
+    pub fn set_background(&mut self, bg: Background) -> Result<(), ChartError> {
+        let (x, y) = match bg {
+            Background::Solid => (0, 1),
+            Background::Transparent => (2, 0),
+            Background::Other(x, y) => (x, y),
+        };
+        let [a, b] = BYTE_BG_MODE;
+        self.put(a, x)?;
+        self.put(b, y)
+    }
+
+    /// Bytes 44–47.
+    pub fn background_colour(&self) -> Option<Rgba> {
+        self.rgba(RGBA_BACKGROUND)
+    }
+
+    pub fn set_background_colour(&mut self, c: Rgba) -> Result<(), ChartError> {
+        self.put_range(RGBA_BACKGROUND, &c)
+    }
+
+    /// Byte 55.
+    pub fn legend_position(&self) -> Option<LegendPosition> {
+        self.byte(BYTE_LEGEND_POS).map(LegendPosition::from_code)
+    }
+
+    pub fn set_legend_position(&mut self, p: LegendPosition) -> Result<(), ChartError> {
+        self.put(BYTE_LEGEND_POS, p.code())
+    }
+
+    /// Byte 59: « Afficher la légende ».
+    pub fn legend(&self) -> Option<bool> {
+        self.flag(BYTE_LEGEND)
+    }
+
+    pub fn set_legend(&mut self, on: bool) -> Result<(), ChartError> {
+        self.put(BYTE_LEGEND, u8::from(on))
+    }
+
+    /// Byte 80.
+    pub fn legend_frame(&self) -> Option<LegendFrame> {
+        self.byte(BYTE_FRAME).map(LegendFrame::from_code)
+    }
+
+    pub fn set_legend_frame(&mut self, f: LegendFrame) -> Result<(), ChartError> {
+        self.put(BYTE_FRAME, f.code())
+    }
+
+    /// Bytes 81–84.
+    pub fn legend_frame_colour(&self) -> Option<Rgba> {
+        self.rgba(RGBA_FRAME)
+    }
+
+    pub fn set_legend_frame_colour(&mut self, c: Rgba) -> Result<(), ChartError> {
+        self.put_range(RGBA_FRAME, &c)
+    }
+
+    /// Bytes 105–108.
+    pub fn legend_background(&self) -> Option<Rgba> {
+        self.rgba(RGBA_LEGEND_BG)
+    }
+
+    pub fn set_legend_background(&mut self, c: Rgba) -> Result<(), ChartError> {
+        self.put_range(RGBA_LEGEND_BG, &c)
+    }
+
+    /// Byte 161: the X-axis label angle.
+    pub fn x_label_angle(&self) -> Option<u8> {
+        self.byte(BYTE_ANGLE)
+    }
+
+    pub fn set_x_label_angle(&mut self, a: u8) -> Result<(), ChartError> {
+        self.put(BYTE_ANGLE, a)
+    }
+
+    /// Byte 299: the number of Y series.
+    pub fn y_series(&self) -> Option<u8> {
+        self.byte(BYTE_SERIES)
+    }
+
+    /// Byte 398: the major grid (0 off, 2 on).
+    pub fn major_grid(&self) -> Option<bool> {
+        self.flag(BYTE_GRID)
+    }
+
+    pub fn set_major_grid(&mut self, on: bool) -> Result<(), ChartError> {
+        self.put(BYTE_GRID, if on { 2 } else { 0 })
+    }
+
+    /// Bytes 403–406 and 411–414.
+    pub fn grid_colours(&self) -> Option<[Rgba; 2]> {
+        Some([self.rgba(RGBA_GRID[0])?, self.rgba(RGBA_GRID[1])?])
+    }
+
+    pub fn set_grid_colours(&mut self, c: [Rgba; 2]) -> Result<(), ChartError> {
+        self.put_range(RGBA_GRID[0], &c[0])?;
+        self.put_range(RGBA_GRID[1], &c[1])
+    }
+
+    /// Text style `i` of [`TEXT_STYLES`], if its record is there.
+    pub fn text_style(&self, i: usize) -> Option<TextStyle> {
+        let r = self.range(*TEXT_STYLES.get(i)?, 13)?;
+        (r.get(..4)? == STYLE_MAGIC).then_some(TextStyle {
+            font: *r.get(4)?,
+            size: *r.get(8)?,
+            rgba: r.get(9..13)?.try_into().ok()?,
+        })
+    }
+
+    /// Every text style found, in [`TEXT_STYLES`] order.
+    pub fn text_styles(&self) -> Vec<TextStyle> {
+        (0..TEXT_STYLES.len())
+            .filter_map(|i| self.text_style(i))
+            .collect()
+    }
+
+    /// Writes font, size and RGBA of text style `i`; its record must be
+    /// there.
+    pub fn set_text_style(&mut self, i: usize, t: TextStyle) -> Result<(), ChartError> {
+        self.text_style(i).ok_or(ChartError::ShortSettings)?;
+        let base = TEXT_STYLES[i];
+        self.put(base + 4, t.font)?;
+        self.put(base + 8, t.size)?;
+        self.put_range(base + 9, &t.rgba)
+    }
+
+    /// Number-format section `i` (0–2), raw (🔸).
+    pub fn number_format(&self, i: usize) -> Option<&[u8]> {
+        let (a, b) = *NUMBER_FORMATS.get(i)?;
+        self.range(a, b - a)
+    }
+
+    /// Replaces section `i` with `v`, of the same length.
+    pub fn set_number_format(&mut self, i: usize, v: &[u8]) -> Result<(), ChartError> {
+        let (a, b) = *NUMBER_FORMATS.get(i).ok_or(ChartError::ShortSettings)?;
+        if v.len() != b - a {
+            return Err(ChartError::ShortSettings);
+        }
+        self.put_range(a, v)
+    }
+
+    /// §2.3: one more Y series, the 75 bytes and byte 299; returns the
+    /// new series' number. Beyond 2 series 🔸 (module notes).
+    pub fn add_y_series(&mut self) -> Result<u16, ChartError> {
+        let k = self.extra();
+        let n = u8::try_from(k + 2).map_err(|_| ChartError::ShortSettings)?;
+        let a = SERIES_A + ENTRY * k;
+        let b = SERIES_B + SERIES_GROWTH * k + ENTRY;
+        if self.bytes.len() != SETTINGS_LEN + SERIES_GROWTH * k {
+            return Err(ChartError::ShortSettings);
+        }
+        let e = series_entry(n);
+        self.bytes.splice(a..a, e);
+        self.bytes.splice(b..b, e.iter().chain(&e).copied());
+        self.put(BYTE_SERIES, n)?;
+        Ok(u16::from(n))
+    }
+
+    /// Removes the last Y series' 75 bytes and decrements byte 299;
+    /// returns the removed series' number. Needs 2 series or more.
+    pub fn remove_y_series(&mut self) -> Result<u16, ChartError> {
+        let k = self.extra();
+        if k == 0 {
+            return Err(ChartError::ShortSettings);
+        }
+        let b = SERIES_B + SERIES_GROWTH * k;
+        let a = SERIES_A + ENTRY * k;
+        self.bytes.drain(b - 2 * ENTRY..b);
+        self.bytes.drain(a - ENTRY..a);
+        let n = u8::try_from(k).map_err(|_| ChartError::ShortSettings)?;
+        self.put(BYTE_SERIES, n)?;
+        Ok(u16::from(n) + 1)
     }
 }
 
@@ -262,10 +795,10 @@ pub struct ChartDef {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartError {
-    /// No template settings block: CHT-01 gives no default block.
-    NoTemplate,
     NotAChart(u32),
-    /// The settings block is shorter than a byte to set.
+    /// The settings block is shorter than a byte to set, or not of the
+    /// `1 110 + 75 k` form a series change needs, or has a single series
+    /// to remove.
     ShortSettings,
     /// [`series`] for a source not specified (related records 🔸).
     UnsupportedSource(Source),
@@ -287,12 +820,8 @@ impl From<TableError> for ChartError {
 impl std::fmt::Display for ChartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoTemplate => write!(
-                f,
-                "a new chart needs a template settings block (CHT-01 gives no default)"
-            ),
             Self::NotAChart(id) => write!(f, "object {id} is not a chart"),
-            Self::ShortSettings => write!(f, "chart settings block too short"),
+            Self::ShortSettings => write!(f, "chart settings block too short or not as expected"),
             Self::UnsupportedSource(s) => write!(f, "chart source {s:?} not supported"),
             Self::Script(e) => e.fmt(f),
         }
@@ -402,10 +931,19 @@ fn chart_of(m: &Items, layout: u32, object: Object) -> Result<Chart, ChartError>
         return Err(ChartError::NotAChart(object.id));
     }
     let on = node(layout, object.id)?;
-    let calcs = CALC_SUBS
-        .iter()
-        .filter_map(|&s| Some((s, calc_at(m, &join(&on, &[&sub_key(s)]))?)))
-        .collect();
+    let at = |s: u16| Some((s, calc_at(m, &join(&on, &[&sub_key(s)]))?));
+    let mut calcs: Vec<_> = CALC_SUBS.iter().filter_map(|&s| at(s)).collect();
+    // Y series 2, 3, … until one has neither data nor name.
+    for k in 2u16.. {
+        let pair: Vec<_> = [y_data(k), series_name(k)]
+            .into_iter()
+            .filter_map(at)
+            .collect();
+        if pair.is_empty() {
+            break;
+        }
+        calcs.extend(pair);
+    }
     let settings = settings_at(m, &join(&on, &SETTINGS));
     Ok(Chart {
         object,
@@ -488,8 +1026,9 @@ pub fn update_chart(
 }
 
 /// Inserts a chart whose top-left is `at`, 400 × 200 (§2.1), with
-/// `template`'s settings block and bytes 11 / 120 (and 448) from `def`.
-/// Without a template: [`ChartError::NoTemplate`], nothing written.
+/// `template`'s settings block, or without one CHT-02's default block
+/// with [`ChartTheme::basecraft_default`], and bytes 11 / 120 (and 448)
+/// from `def`.
 #[allow(clippy::too_many_arguments)]
 pub fn add_chart(
     file: &mut Vec<u8>,
@@ -501,7 +1040,10 @@ pub fn add_chart(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<u32, ChartError> {
-    let mut s = template.ok_or(ChartError::NoTemplate)?.clone();
+    let mut s = match template {
+        Some(t) => t.clone(),
+        None => Settings::default_block(&ChartTheme::basecraft_default()),
+    };
     s.set_kind(def.kind)?;
     s.set_source(def.source)?;
     let b = Bounds {
@@ -529,18 +1071,63 @@ pub fn add_chart(
     Ok(id)
 }
 
-/// The data a chart shows (§2.1): one category and one value per column.
+/// CHT-02 §2.3: adds Y series *n + 1* to chart `object` (block bytes,
+/// byte 299, sub-nodes `data` and `name`); returns its number.
+#[allow(clippy::too_many_arguments)]
+pub fn add_series(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    data: Calc,
+    name: Option<Calc>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u16, ChartError> {
+    let ch = read_chart(file, layout, object)?;
+    let mut s = ch.settings.ok_or(ChartError::ShortSettings)?;
+    let k = s.add_y_series()?;
+    let calcs = [(y_data(k), Some(data)), (series_name(k), name)];
+    update_chart(file, layout, object, &calcs, Some(&s), who, storage)?;
+    Ok(k)
+}
+
+/// Removes chart `object`'s last Y series (block bytes, byte 299, its two
+/// sub-nodes); returns its number. Series 1 is never removed.
+pub fn remove_series(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u16, ChartError> {
+    let ch = read_chart(file, layout, object)?;
+    let mut s = ch.settings.ok_or(ChartError::ShortSettings)?;
+    let k = s.remove_y_series()?;
+    let calcs = [(y_data(k), None), (series_name(k), None)];
+    update_chart(file, layout, object, &calcs, Some(&s), who, storage)?;
+    Ok(k)
+}
+
+/// One Y series of [`Series`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct YSeries {
+    pub name: Option<String>,
+    pub values: Vec<String>,
+}
+
+/// The data a chart shows (§2.1): one category per column, and one value
+/// per column for each Y series.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Series {
-    pub name: Option<String>,
     pub categories: Vec<String>,
-    pub values: Vec<String>,
+    pub ys: Vec<YSeries>,
 }
 
 /// The series of `chart` over `records` (the found set, in order) with
 /// `current` the current record's index; `eval` evaluates a calculation
-/// on one record. Found set: X and Y per record. Current record: X and Y
-/// once, split at returns.
+/// on one record. Found set: X and each Y per record. Current record: X
+/// and each Y once, split at returns. Y series 1, 2, … up to the last
+/// with a data or name sub-node (series 1 always).
 pub fn series<R>(
     chart: &Chart,
     records: &[R],
@@ -557,30 +1144,33 @@ pub fn series<R>(
         (Some(c), Some(r)) => eval(c, r),
         _ => String::new(),
     };
-    let name = cur
-        .filter(|_| chart.calc(SERIES_NAME).is_some())
-        .map(|r| ev(SERIES_NAME, Some(r)));
-    let (categories, values) = match source {
-        Source::FoundSet => records
-            .iter()
-            .map(|r| (ev(X_DATA, Some(r)), ev(Y_DATA, Some(r))))
-            .unzip(),
-        Source::CurrentRecord => {
-            let split = |s: String| -> Vec<String> {
-                match s.is_empty() {
-                    true => vec![],
-                    false => s.split(['\r', '\n']).map(str::to_owned).collect(),
-                }
-            };
-            (split(ev(X_DATA, cur)), split(ev(Y_DATA, cur)))
+    let has = |k: u16| chart.calc(y_data(k)).is_some() || chart.calc(series_name(k)).is_some();
+    let n = (1u16..).take_while(|&k| has(k)).last().unwrap_or(1);
+    let split = |s: String| -> Vec<String> {
+        match s.is_empty() {
+            true => vec![],
+            false => s.split(['\r', '\n']).map(str::to_owned).collect(),
         }
+    };
+    let found = match source {
+        Source::FoundSet => true,
+        Source::CurrentRecord => false,
         s => return Err(ChartError::UnsupportedSource(s)),
     };
-    Ok(Series {
-        name,
-        categories,
-        values,
-    })
+    let column = |sub: u16, ev: &mut dyn FnMut(u16, Option<&R>) -> String| match found {
+        true => records.iter().map(|r| ev(sub, Some(r))).collect(),
+        false => split(ev(sub, cur)),
+    };
+    let categories = column(X_DATA, &mut ev);
+    let ys = (1..=n)
+        .map(|k| YSeries {
+            name: cur
+                .filter(|_| chart.calc(series_name(k)).is_some())
+                .map(|r| ev(series_name(k), Some(r))),
+            values: column(y_data(k), &mut ev),
+        })
+        .collect();
+    Ok(Series { categories, ys })
 }
 
 #[cfg(test)]
