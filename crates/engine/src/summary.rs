@@ -1,40 +1,132 @@
 //! Summary fields: Total, Average, Count, Minimum, Maximum, Standard
 //! Deviation, Fraction of Total and List, over a found set or over the
-//! groups a sorted found set forms on a break field.
+//! groups a sorted found set forms on a break field. Computed by the
+//! clean-room `fmfind::summary` (FND-06); this module maps the database's
+//! summary fields and found sets to it.
 
 use std::ops::Range;
 
 use calc::Value;
-use calc::num::{self, Num};
-use fmp12::schema::{Summary, SummaryOp};
+use calc::num;
+use fmfind::sort::{Order as FindOrder, SortKey};
+use fmfind::summary::{self as fs, Operation, Summary};
+use fmfind::{FieldType, Language, RecordId};
+use fmp12::schema::{DataType, SummaryOp};
 
 use crate::Database;
+use crate::find::{Tbl, ids};
 
-/// A summary field's definition and options.
-struct Def {
-    s: Summary,
-    /// Running total or count.
-    running: bool,
-    /// Restart a running summary for each sorted group of `by`.
-    restart: bool,
-    /// Standard deviation by population.
-    population: bool,
-    /// Sort field (restart, subtotal) or weight (average).
-    by: Option<u32>,
+/// The table as `fmfind` summarises it: a date, time or timestamp field
+/// summarised (out of FND-06's scope, 🔸 §5) reads as its serial number,
+/// so Total, Average, Minimum and Maximum work on days or seconds.
+struct Src<'a> {
+    tbl: Tbl<'a>,
+    /// The summarised field and its type, when it is a date or time.
+    serial: Option<(u32, DataType)>,
 }
 
-fn def(db: &Database, table: u32, field: u32) -> Option<Def> {
-    let f = db.table(table)?.field(field)?;
+impl fmfind::Table for Src<'_> {
+    fn records(&self) -> Vec<RecordId> {
+        self.tbl.records()
+    }
+    fn field(&self, name: &str) -> Option<(FieldType, Language)> {
+        match self.serial {
+            Some((f, _)) if name == f.to_string() => Some((FieldType::Number, Language::English)),
+            _ => self.tbl.field(name),
+        }
+    }
+    fn value(&self, record: RecordId, field: &str) -> String {
+        match self.serial {
+            Some((f, _)) if field == f.to_string() => self
+                .tbl
+                .db
+                .value(self.tbl.table, record as usize, f)
+                .to_num()
+                .map(|n| num::format(&n))
+                .unwrap_or_default(),
+            _ => self.tbl.value(record, field),
+        }
+    }
+    fn locale(&self) -> &'static fmlocale::LocaleElements {
+        self.tbl.locale()
+    }
+    fn global(&self, name: &str) -> bool {
+        self.tbl.global(name)
+    }
+}
+
+impl Src<'_> {
+    /// An `fmfind` result as a calculation value (the first one: the
+    /// adapter summarises repetitions together). The minimum or maximum
+    /// of a date or time is one again.
+    fn value(&self, s: &Summary, v: Vec<fs::Value>) -> Value {
+        let pick = matches!(s.operation, Operation::Minimum | Operation::Maximum);
+        match (v.into_iter().next(), self.serial) {
+            (Some(fs::Value::Number(n)), Some((_, ty))) if pick => match ty {
+                DataType::Date => n.to_i64().map_or_else(Value::empty, Value::Date),
+                DataType::Time => Value::Time(n),
+                _ => Value::Timestamp(n),
+            },
+            (Some(fs::Value::Number(n)), _) => Value::Number(n),
+            (Some(fs::Value::Text(t)), _) => Value::text(t),
+            _ => Value::empty(),
+        }
+    }
+}
+
+/// Summary field `field` of `table` as `fmfind` defines it (FND-06 §2.1),
+/// fields named by their id in decimal, and the table to summarise it
+/// in. `None`: not a summary field.
+fn def(db: &Database, table: u32, field: u32) -> Option<(Summary, Src<'_>)> {
+    let t = db.table(table)?;
+    let f = t.field(field)?;
     let s = f.def.summary().filter(|s| s.field != field)?;
-    let flag = f.def.summary_running();
-    let counts = matches!(s.op, SummaryOp::Total | SummaryOp::Count);
-    Some(Def {
-        running: flag && counts,
-        restart: counts && f.def.summary_restart(),
-        population: f.def.summary_population(),
-        by: f.def.summary_by(),
-        s,
-    })
+    let options = f.def.summary_raw.get(1).copied().unwrap_or(0);
+    let ty = t.field(s.field).map(|f| f.data_type);
+    let serial = ty
+        .filter(|ty| matches!(ty, DataType::Date | DataType::Time | DataType::Timestamp))
+        .map(|ty| (s.field, ty));
+    let src = Src {
+        tbl: Tbl { db, table },
+        serial,
+    };
+    Some((
+        Summary {
+            operation: match s.op {
+                SummaryOp::Total => Operation::Total,
+                SummaryOp::Average => Operation::Average,
+                SummaryOp::Count => Operation::Count,
+                SummaryOp::Minimum => Operation::Minimum,
+                SummaryOp::Maximum => Operation::Maximum,
+                SummaryOp::StandardDeviation => Operation::StdDev,
+                SummaryOp::FractionOfTotal => Operation::Fraction,
+                SummaryOp::List => Operation::List,
+            },
+            field: s.field.to_string(),
+            running: f.def.summary_running(),
+            restart: f.def.summary_restart(),
+            variant: options & 0x01 != 0,
+            // ponytail: the adapter has one value per field, so repetitions
+            // are not summarised (FND-06 §2.3 `rp`); give `Tbl`
+            // Table::repetitions when repeating summaries are needed.
+            individual: false,
+            second: f.def.summary_second().map(|b| b.to_string()),
+        },
+        src,
+    ))
+}
+
+/// A running Total or Count (FND-06 §2.4).
+fn running(s: &Summary) -> bool {
+    s.running && matches!(s.operation, Operation::Total | Operation::Count)
+}
+
+/// Sort keys of the field ids `sort`, as `fmfind` groups by them (the
+/// order does not change the groups).
+fn keys(sort: &[u32]) -> Vec<SortKey> {
+    sort.iter()
+        .map(|f| SortKey::new(&f.to_string(), FindOrder::Ascending))
+        .collect()
 }
 
 /// Value of summary field `field` of `table` over the records `group`.
@@ -57,19 +149,49 @@ pub fn summarize_sorted(
     found: &[usize],
     sort: &[u32],
 ) -> Value {
-    let Some(d) = def(db, table, field) else {
+    let Some((s, t)) = def(db, table, field) else {
         return Value::empty();
     };
-    if d.running
+    if running(&s)
         && let Some(pos) = group.last().and_then(|l| found.iter().position(|r| r == l))
     {
-        let start =
-            d.by.filter(|_| d.restart)
-                .and_then(|b| sorted_group(db, table, found, sort, b, pos))
-                .map_or(0, |g| g.start);
-        return plain(db, table, &d, &found[start..=pos], found, sort);
+        let mut per = fs::per_record(&t, &s, &ids(found), &keys(sort));
+        return t.value(&s, per.swap_remove(pos));
     }
-    plain(db, table, &d, group, found, sort)
+    if s.operation == Operation::Fraction {
+        return fraction(&t, &s, group, found, sort);
+    }
+    t.value(&s, fs::over(&t, &s, &ids(group)))
+}
+
+/// Fraction of Total over `group`: its total over the found set's, or
+/// over the total of the groups of the second field it belongs to when
+/// subtotaled (empty when the found set is not sorted by that field).
+// fmfind's `over` gives a fraction's total (FND-06 🔸): the division over
+// a group is done here.
+fn fraction(t: &Src, s: &Summary, group: &[usize], found: &[usize], sort: &[u32]) -> Value {
+    let total = |set: &[usize]| t.value(s, fs::over(t, s, &ids(set)));
+    let whole: Vec<usize> = if s.variant {
+        let by = s.second.as_deref().unwrap_or_default();
+        let Some(gs) = fs::groups(t, &ids(found), &keys(sort), by) else {
+            return Value::empty();
+        };
+        let pos: Vec<usize> = group
+            .iter()
+            .filter_map(|r| found.iter().position(|x| x == r))
+            .collect();
+        gs.into_iter()
+            .filter(|g| pos.iter().any(|p| g.contains(p)))
+            .flat_map(|g| found[g].to_vec())
+            .collect()
+    } else {
+        found.to_vec()
+    };
+    match (total(group), total(&whole)) {
+        (Value::Number(a), Value::Number(b)) => num::div(&a, &b, &num::Precision::default())
+            .map_or_else(|_| Value::empty(), Value::Number),
+        _ => Value::empty(),
+    }
 }
 
 /// What summary field `field` shows on the body of record `record` of a
@@ -83,209 +205,36 @@ pub fn summary_at(
     found: &[usize],
     sort: &[u32],
 ) -> Value {
-    let Some(d) = def(db, table, field) else {
+    let Some((s, t)) = def(db, table, field) else {
         return Value::empty();
     };
-    let own = d.running || d.s.op == SummaryOp::FractionOfTotal;
-    if own && found.contains(&record) {
-        summarize_sorted(db, table, field, &[record], found, sort)
-    } else {
-        summarize_sorted(db, table, field, found, found, sort)
-    }
-}
-
-/// The sorted group of break field `by` holding `found[pos]`, if the
-/// found set is sorted by `by`.
-fn sorted_group(
-    db: &Database,
-    table: u32,
-    found: &[usize],
-    sort: &[u32],
-    by: u32,
-    pos: usize,
-) -> Option<Range<usize>> {
-    let level = sort.iter().position(|f| *f == by)?;
-    groups(db, table, found, &sort[..=level])
-        .into_iter()
-        .find(|g| g.contains(&pos))
-}
-
-fn plain(
-    db: &Database,
-    table: u32,
-    d: &Def,
-    group: &[usize],
-    found: &[usize],
-    sort: &[u32],
-) -> Value {
-    let s = d.s;
-    let values = |set: &[usize]| -> Vec<Value> {
-        set.iter()
-            .map(|&r| db.value(table, r, s.field))
-            .filter(|v| !v.is_empty())
-            .collect()
-    };
-    let nums =
-        |set: &[usize]| -> Vec<Num> { values(set).iter().filter_map(Value::to_num).collect() };
-    let sum = |v: &[Num]| num::sum(v).unwrap_or_else(|_| num::int(0));
-    let p = num::Precision::default();
-    let vals = values(group);
-    match s.op {
-        // Without any value the total is empty, not 0 (FileMaker 26).
-        SummaryOp::Total => {
-            let n = nums(group);
-            if n.is_empty() {
-                Value::empty()
-            } else {
-                Value::Number(sum(&n))
-            }
-        }
-        SummaryOp::Count => Value::Number(num::int(vals.len() as i64)),
-        SummaryOp::Average => {
-            // Weighted: sum(x × w) / sum(w) over the records with both.
-            let (top, weight) = match d.by {
-                Some(w) => group
-                    .iter()
-                    .filter_map(|&r| {
-                        let x = db.value(table, r, s.field).to_num()?;
-                        let w = db.value(table, r, w).to_num()?;
-                        Some((num::mul(&x, &w).ok()?, w))
-                    })
-                    .fold((num::int(0), num::int(0)), |(a, b), (xw, w)| {
-                        (
-                            num::add(&a, &xw).unwrap_or(a),
-                            num::add(&b, &w).unwrap_or(b),
-                        )
-                    }),
-                None => {
-                    let n = nums(group);
-                    (sum(&n), num::int(n.len() as i64))
-                }
-            };
-            num::div(&top, &weight, &p).map_or_else(|_| Value::empty(), Value::Number)
-        }
-        SummaryOp::Minimum | SummaryOp::Maximum => {
-            let pick = vals.into_iter().reduce(|a, b| {
-                let less = calc::eval::compare(&b, &a) == std::cmp::Ordering::Less;
-                if less == (s.op == SummaryOp::Minimum) {
-                    b
-                } else {
-                    a
-                }
-            });
-            pick.unwrap_or_else(Value::empty)
-        }
-        // Sample standard deviation, or by population (divided by n).
-        SummaryOp::StandardDeviation => {
-            let n = nums(group);
-            let div = n.len() as i64 - if d.population { 0 } else { 1 };
-            if div < 1 || n.len() < 2 {
-                return Value::Number(num::int(0));
-            }
-            let w = p;
-            let len = num::int(n.len() as i64);
-            let mean = num::div(&sum(&n), &len, &w).unwrap_or_else(|_| num::int(0));
-            let squares: Vec<Num> = n
-                .iter()
-                .filter_map(|x| {
-                    let d = num::sub(x, &mean).ok()?;
-                    num::mul(&d, &d).ok()
-                })
-                .collect();
-            num::div(&sum(&squares), &num::int(div), &w)
-                .and_then(|var| var.sqrt(&p).map_err(num::err))
-                .map_or_else(|_| Value::empty(), Value::Number)
-        }
-        SummaryOp::FractionOfTotal => {
-            // Subtotaled: divided by the total of the sorted groups of
-            // `by` the records belong to; empty when the found set is not
-            // sorted by `by`, or with no value (as FileMaker shows them).
-            let n = nums(group);
-            if n.is_empty() {
-                return Value::empty();
-            }
-            let total: Vec<usize> = match d.by {
-                Some(b) => {
-                    let Some(level) = sort.iter().position(|f| *f == b) else {
-                        return Value::empty();
-                    };
-                    let pos: Vec<usize> = group
-                        .iter()
-                        .filter_map(|r| found.iter().position(|x| x == r))
-                        .collect();
-                    groups(db, table, found, &sort[..=level])
-                        .into_iter()
-                        .filter(|g| pos.iter().any(|p| g.contains(p)))
-                        .flat_map(|g| found[g].to_vec())
-                        .collect()
-                }
-                None => found.to_vec(),
-            };
-            num::div(&sum(&n), &sum(&nums(&total)), &p)
-                .map_or_else(|_| Value::empty(), Value::Number)
-        }
-        SummaryOp::List => Value::text(
-            vals.iter()
-                .map(Value::to_text)
-                .collect::<Vec<_>>()
-                .join("\r"),
+    let own = running(&s) || s.operation == Operation::Fraction;
+    match found.iter().position(|r| *r == record) {
+        Some(pos) if own => t.value(
+            &s,
+            fs::per_record(&t, &s, &ids(found), &keys(sort)).swap_remove(pos),
         ),
-    }
-}
-
-/// A field value as the groups of a sorted found set compare it.
-enum GroupKey {
-    /// A text field: its sort key (FND-04 §2.7: case ignored, accents
-    /// count).
-    Text(calc::collate::Key),
-    /// Other types: by value.
-    Other(Value),
-}
-
-impl GroupKey {
-    fn same(&self, o: &GroupKey) -> bool {
-        match (self, o) {
-            (GroupKey::Text(x), GroupKey::Text(y)) => x == y,
-            (GroupKey::Other(x), GroupKey::Other(y)) => calc::eval::compare(x, y).is_eq(),
-            _ => false,
-        }
+        _ => t.value(&s, fs::over(&t, &s, &ids(found))),
     }
 }
 
 /// Runs of consecutive records of a sorted found set with the same values
 /// of `fields` (a break field and the sort fields before it), as index
-/// ranges into `found`. Text fields group as the sort orders them, in
-/// their index language (FND-04 §2.7, CAL-17 §2.10).
+/// ranges into `found`, by `fmfind`'s group equality (FND-06 §2.5: text
+/// in its index language, case ignored and accents counted).
 pub fn groups(db: &Database, table: u32, found: &[usize], fields: &[u32]) -> Vec<Range<usize>> {
-    let langs: Vec<_> = fields
-        .iter()
-        .map(|&f| crate::find::text_language(db, table, f))
-        .collect();
-    let key = |r: usize| -> Vec<GroupKey> {
-        fields
-            .iter()
-            .zip(&langs)
-            .map(|(&f, lang)| {
-                let v = db.value(table, r, f);
-                match lang {
-                    Some(l) => GroupKey::Text(crate::find::group_key(*l, &v.to_text())),
-                    None => GroupKey::Other(v),
-                }
-            })
-            .collect()
+    let Some(by) = fields.last() else {
+        return std::iter::once(0..found.len())
+            .filter(|g| !g.is_empty())
+            .collect();
     };
-    let same = |a: &[GroupKey], b: &[GroupKey]| a.iter().zip(b).all(|(x, y)| x.same(y));
-    let mut out: Vec<Range<usize>> = Vec::new();
-    let mut prev: Option<Vec<GroupKey>> = None;
-    for (i, &r) in found.iter().enumerate() {
-        let k = key(r);
-        match (&prev, out.last_mut()) {
-            (Some(p), Some(last)) if same(p, &k) => last.end = i + 1,
-            _ => out.push(i..i + 1),
-        }
-        prev = Some(k);
-    }
-    out
+    fs::groups(
+        &Tbl { db, table },
+        &ids(found),
+        &keys(fields),
+        &by.to_string(),
+    )
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -317,6 +266,23 @@ mod tests {
         let f = summary_field(&mut db, SummaryOp::FractionOfTotal, AMOUNT);
         let all: Vec<usize> = (0..5).collect();
         assert_eq!(summarize(&db, T, f, &[1], &all).to_text(), ".2"); // FileMaker shows no leading zero
+    }
+
+    #[test]
+    fn date_summaries_use_day_numbers() {
+        // Out of FND-06's scope (🔸 §5): a date reads as its day number,
+        // and its minimum or maximum is a date again.
+        let mut db = sample();
+        let d = 99;
+        db.tables[0].fields.push(crate::tests::field(d, "D", 1, 3));
+        for (r, v) in [(0, "1/2/2024"), (1, "3/4/2024"), (2, "2/3/2024")] {
+            db.tables[0].records[r].values.insert(d, v.into());
+        }
+        let all: Vec<usize> = (0..5).collect();
+        let max = summary_field(&mut db, SummaryOp::Maximum, d);
+        assert_eq!(summarize(&db, T, max, &all, &all).to_text(), "3/4/2024");
+        let cnt = summary_field(&mut db, SummaryOp::Count, d);
+        assert_eq!(summarize(&db, T, cnt, &all, &all).to_text(), "3");
     }
 
     #[test]

@@ -144,12 +144,19 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
+<<<<<<< HEAD
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | 🚧 `fmstore` | — |
 | SCH-05 External data sources | ✅ v1.0 | — | — |
 | SCR-17 File steps | ✅ v1.0 | — | — |
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
-| FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | — |
+| FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | — |
+=======
+| STO-05 Consistent writing | ✅ v1.0 | — | — |
+| SCR-21 / 20 / 16 Misc, menu, window steps | 🚧 | — | — |
+| APP-02 File options | ✅ v1.0 | 🚧 `fmstore` | — |
+| FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
+>>>>>>> worktree-agent-a664938d00dc0a3e6
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 

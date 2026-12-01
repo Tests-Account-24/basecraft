@@ -357,6 +357,12 @@ impl Field {
         slot_field(b, 22)
     }
 
+    /// The summary's second field as stored (FND-06 §2.2, bytes 22–29),
+    /// whether or not its options use it.
+    pub fn summary_second(&self) -> Option<u32> {
+        slot_field(&self.summary_raw, 22).filter(|f| *f != 0)
+    }
+
     /// Increment of the serial number (option bytes 16–19, u32 BE).
     pub fn serial_increment(&self) -> u32 {
         self.options
