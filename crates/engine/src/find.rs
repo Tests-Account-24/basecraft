@@ -41,9 +41,9 @@ pub enum Scope<'a> {
 }
 
 /// A base table as fmfind sees it.
-struct Tbl<'a> {
-    db: &'a Database,
-    table: u32,
+pub(crate) struct Tbl<'a> {
+    pub(crate) db: &'a Database,
+    pub(crate) table: u32,
 }
 
 impl Tbl<'_> {
@@ -97,21 +97,6 @@ pub(crate) fn text_language(db: &Database, table: u32, field: u32) -> Option<Lan
     }
 }
 
-/// A text as a record sort keys it (FND-04 §2.2), for the groups of a
-/// sorted found set (§2.7: equal in the sense of the sort, so case is
-/// ignored and accents count). Leading spaces are passed over, and in
-/// the weighted languages leading `@` and `#` too.
-// fmfind's own key is private: its leading-character rule is mirrored
-// here (gap reported in docs/CLEANROOM.md).
-pub(crate) fn group_key(lang: Language, raw: &str) -> calc::collate::Key {
-    let s = if lang.weighted() {
-        raw.trim_start_matches(|c: char| c.is_whitespace() || c == '@' || c == '#')
-    } else {
-        raw.trim_start()
-    };
-    calc::collate::Key::new(lang, s)
-}
-
 /// Related criteria and related sort keys, followed from occurrence
 /// `from` (FND-03, FND-04 §2.5).
 struct Related<'a> {
@@ -150,7 +135,7 @@ impl fmfind::sort::SortContext for Related<'_> {
     }
 }
 
-fn ids(records: &[usize]) -> Vec<RecordId> {
+pub(crate) fn ids(records: &[usize]) -> Vec<RecordId> {
     records.iter().map(|&r| r as RecordId).collect()
 }
 

@@ -147,7 +147,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-05 Consistent writing | ✅ v1.0 | — | — |
 | SCR-21 / 20 / 16 Misc, menu, window steps | 🚧 | — | — |
 | APP-02 File options | ✅ v1.0 | 🚧 `fmstore` | — |
-| FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | — |
+| FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 
