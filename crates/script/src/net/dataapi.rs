@@ -357,11 +357,7 @@ fn read(
             }
             reqs.push(r);
         }
-        let hits = engine::find_from(db, home, &reqs);
-        if hits.is_empty() {
-            return Err(error::NO_MATCH);
-        }
-        hits
+        engine::find_from(db, home, &reqs).map_err(|e| u32::from(e.code()))?
     } else {
         (0..total).collect()
     };

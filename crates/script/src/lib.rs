@@ -2387,17 +2387,7 @@ impl Engine {
                     return Err(error::NO_CRITERIA);
                 }
                 let found = engine::find_from(host.db(), to, &reqs);
-                let w = host.window();
-                w.mode = Mode::Browse;
-                w.requests.clear();
-                w.last_find = reqs;
-                w.found = found;
-                w.current = 0;
-                w.sorted = false;
-                w.sort.clear();
-                if w.found.is_empty() {
-                    return Err(error::NO_MATCH);
-                }
+                self.found(host, found, reqs)?;
             }
             (_, id::SHOW_ALL) => {
                 self.commit(host)?;

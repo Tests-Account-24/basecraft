@@ -745,14 +745,13 @@ impl App {
     }
 
     /// Perform Find, Constrain Found Set (`Some(false)`) or Extend Found
-    /// Set (`Some(true)`). No match: FileMaker's message, Find mode stays.
+    /// Set (`Some(true)`). No match (401) or a refused criterion (400):
+    /// FileMaker's alert, Find mode and the previous found set stay
+    /// (FND-02 §2.1).
     pub fn find_combined(&mut self, extend: Option<bool>) {
         let Some(t) = self.table() else { return };
         let before = self.found(t).clone();
         let reqs = self.requests_now();
-        if reqs.iter().all(|r| r.criteria.is_empty()) {
-            return;
-        }
         let Some(d) = self.doc.as_ref() else { return };
         let Some(l) = d.layouts.get(self.layout) else {
             return;
@@ -762,14 +761,19 @@ impl App {
             Some(false) => engine::FindScope::Constrain(&before),
             Some(true) => engine::FindScope::Extend(&before),
         };
-        let found = engine::find_in(&d.db, (l.table_occurrence & 0xFFF) as u32, &reqs, scope);
-        if found.is_empty() {
-            self.messages.push((
-                String::new(),
-                tx("No records match this find criteria.").into(),
-            ));
-            return;
-        }
+        let found = match engine::find_in(&d.db, (l.table_occurrence & 0xFFF) as u32, &reqs, scope)
+        {
+            Ok(f) => f,
+            Err(engine::fmfind::FindError::NoRecords) => {
+                let msg = tx("No records match this find criteria.");
+                self.messages.push((String::new(), msg.into()));
+                return;
+            }
+            Err(e) => {
+                self.messages.push((String::new(), e.to_string()));
+                return;
+            }
+        };
         if !self.mode_exit() {
             return;
         }

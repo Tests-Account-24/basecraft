@@ -177,10 +177,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-02 Chart settings block | ✅ v1.1 | ✅ `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-07 Save a Copy as XML | ✅ v1.0 | ✅ `fmstore` | — |
-| FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | — |
+| IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | — |
+| FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
-| PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | — |
+| PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | 🚫 blocked: `fmstore::pdf` only draws text and filled rectangles (no pictures, icons, charts, per-object styles). The old writer is kept |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
