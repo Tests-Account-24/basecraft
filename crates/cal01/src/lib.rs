@@ -19,11 +19,14 @@
 //! [`MAX_CUSTOM_DEPTH`] nested calls.
 
 mod collate;
+pub mod container;
 pub mod design;
+mod digest;
 mod eval;
 mod get;
 mod json;
 mod lex;
+pub mod misc;
 mod parse;
 pub mod recalc;
 mod style;
@@ -32,6 +35,7 @@ mod uuid;
 mod values;
 
 pub use design::Design;
+pub use digest::digest;
 pub use fmlocale::LocaleElements;
 pub use get::get_default;
 pub use lex::Cmp;
@@ -59,6 +63,12 @@ pub enum Value {
     /// (error 0), or 0 for a date, time or timestamp result (`temporal`).
     Invalid {
         temporal: bool,
+    },
+    /// CAL-19: binary data with its file name. Read as a value, it is its
+    /// name (`GetAsText`).
+    Container {
+        name: String,
+        bytes: Vec<u8>,
     },
 }
 
@@ -89,6 +99,7 @@ impl Value {
         match self {
             Value::Temporal(v) => v.to_text(loc),
             Value::Invalid { .. } => "?".into(),
+            Value::Container { name, .. } => name.clone(),
             v => v.to_c02().to_text(&eval::c02_locale(loc)),
         }
     }
@@ -210,6 +221,14 @@ pub trait Context {
     /// Over the whole found set it is the field's own value.
     fn summary(&self, table: Option<&str>, name: &str, _records: &[usize]) -> Result<Value, u32> {
         self.field(table, name)
+    }
+    /// CAL-21 §2.3: the record IDs of the found set, in found-set order.
+    fn found_ids(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// CAL-21 §2.1: whether paths follow Windows (the observed platform).
+    fn windows(&self) -> bool {
+        true
     }
 }
 

@@ -10,6 +10,7 @@
 use crate::collate;
 use crate::json::{self, Json};
 use crate::lex::Cmp;
+use crate::misc;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse_function, parse_in};
 use crate::style;
 use crate::text;
@@ -62,6 +63,7 @@ impl Value {
             Value::Text(t) => cal02::Value::Text(t.clone()),
             Value::Styled(r) => cal02::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal02::Value::Text("?".into()),
+            Value::Container { name, .. } => cal02::Value::Text(name.clone()),
             Value::Number(n) => cal02::Value::Number(n.clone()),
             Value::Temporal(v) => {
                 let num = match v {
@@ -81,6 +83,7 @@ impl Value {
             Value::Text(t) => cal15::Value::Text(t.clone()),
             Value::Styled(r) => cal15::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal15::Value::Text("?".into()),
+            Value::Container { name, .. } => cal15::Value::Text(name.clone()),
             Value::Number(None) => cal15::Value::empty(),
             Value::Number(Some(n)) => cal15::Value::Number(n02_to_15(n)),
             Value::Temporal(v) => v.clone(),
@@ -800,6 +803,30 @@ impl<'c> Eval<'c> {
                 }
                 a => self.eval(a),
             },
+            // CAL-21 §2.2: a field reference, or `Evaluate` of one.
+            "GetFieldName" | "GetBaseTableName" => {
+                let (table, name) = match &args[0] {
+                    Expr::Field { table, name } => (table.clone(), name.clone()),
+                    Expr::Call("Evaluate", a) => {
+                        let src = self.eval(&a[0])?.to_text(self.loc);
+                        match parse_in(&src, self.loc, &*self.ctx, true) {
+                            Ok(Expr::Field { table, name }) => (table, name),
+                            Ok(_) => return Err(0),
+                            Err(e) => return Err(e.code),
+                        }
+                    }
+                    _ => return Err(1214),
+                };
+                let d = self.ctx.design();
+                let names = d.and_then(|d| crate::misc::field_names(d, table.as_deref(), &name));
+                Ok(Value::Text(match (f, names, table) {
+                    ("GetFieldName", Some((o, fd, _)), _) => format!("{o}::{fd}"),
+                    ("GetFieldName", None, Some(t)) => format!("{t}::{name}"),
+                    ("GetFieldName", None, None) => name,
+                    (_, Some((.., base)), _) => base,
+                    _ => String::new(),
+                }))
+            }
             _ if f == "Last" || crate::parse::AGGREGATES.contains(&f) => self.aggregate(f, args),
             // CAL-20: unknown names give empty, error 0.
             _ if crate::design::is_design(f) => {
@@ -1657,6 +1684,36 @@ impl<'c> Eval<'c> {
             "Mod" => two(&Number::modulo),
             "Div" => two(&|a, b| a.div_int(b, p)),
             _ if f.starts_with("JSON") => self.json(f, v),
+            _ if crate::container::is_container_fn(f) => {
+                crate::container::call(f, v, &|x| x.to_text(self.loc), &|x| self.int(x))
+            }
+            "ConvertToFileMakerPath" | "ConvertFromFileMakerPath" => {
+                let (path, kind) = (v[0].to_text(self.loc), self.int(&v[1])?);
+                let w = self.ctx.windows();
+                let r = if f == "ConvertToFileMakerPath" {
+                    misc::to_filemaker_path(&path, kind, w)
+                } else {
+                    misc::from_filemaker_path(&path, kind, w)
+                };
+                r.map(Value::Text).ok_or(0)
+            }
+            "GetRecordIDsFromFoundSet" => misc::record_ids(&self.ctx.found_ids(), self.int(&v[0])?)
+                .map(Value::Text)
+                .ok_or(0),
+            "GetLayoutObjectAttribute" => Ok(Value::Text(misc::layout_object_attribute(
+                &*self.ctx,
+                &v[0].to_text(self.loc),
+                &v[1].to_text(self.loc),
+                self.loc,
+            ))),
+            "GetLayoutObjectOwnerInfo"
+            | "GetAddonInfo"
+            | "ListPersistentDataIDs"
+            | "GetPersistentData"
+            | "LayoutObjectUUID" => {
+                let arg = v.first().map(|x| x.to_text(self.loc)).unwrap_or_default();
+                misc::not_found(f, &arg)
+            }
             _ => {
                 let args = v
                     .iter()
