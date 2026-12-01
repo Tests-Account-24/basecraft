@@ -1,32 +1,58 @@
-//! CAL-41a v1.0: `ExecuteSQL` / `ExecuteSQLe`, a small single-table SQL
-//! engine over [`crate::Context::sql_table`].
+//! CAL-41a v1.1 and CAL-41b v1.0: `ExecuteSQL` / `ExecuteSQLe`, a small
+//! SQL engine over [`crate::Context::sql_table`] and, for the system
+//! tables, [`crate::Design`].
 //!
-//! Supported: `SELECT [DISTINCT|ALL] items FROM table [[AS] alias]
-//! [WHERE c] [GROUP BY e, …] [HAVING c] [ORDER BY e [ASC|DESC], …]
-//! [OFFSET n ROW[S]] [FETCH FIRST|NEXT n ROW[S] ONLY]`; `*`; `IN`,
-//! `BETWEEN`, `LIKE`, `IS [NOT] NULL`, `AND` / `OR` / `NOT`, `+ - * / ||`,
-//! `COUNT` / `SUM` / `AVG` / `MIN` / `MAX` (with `DISTINCT`), `?`
-//! arguments, `DATE` / `TIME` / `TIMESTAMP '…'` literals. Names ignore
+//! Supported: `SELECT [DISTINCT|ALL] items FROM sources [WHERE c]
+//! [GROUP BY e, …] [HAVING c]`, joined by `UNION [ALL]`, then
+//! `[ORDER BY e|n [ASC|DESC], …] [OFFSET n ROW[S]] [FETCH FIRST|NEXT n
+//! ROW[S] ONLY]`. Sources: occurrences with aliases, `[INNER] JOIN … ON`,
+//! `LEFT [OUTER] JOIN … ON`, `CROSS JOIN` and the comma join; each
+//! occurrence is a table. Scalar, `IN` and `EXISTS` subqueries (correlated
+//! too). `IN`, `BETWEEN`, `LIKE`, `IS [NOT] NULL`, `AND` / `OR` / `NOT`,
+//! `+ - * / ||`, aggregates, the CAL-41b §2.2 functions, `CAST`, `CASE`,
+//! `?` arguments, `DATE` / `TIME` / `TIMESTAMP '…'` literals,
+//! `CURRENT_DATE` / `CURRENT_TIME` / `CURRENT_TIMESTAMP`. Names ignore
 //! case, double quotes allowed.
 //!
-//! Choices (🔸 or out of scope):
-//! - `_` in `LIKE` is one character; `ESCAPE` is a syntax error.
-//! - Joins, subqueries, SQL functions, system tables and every statement
-//!   other than `SELECT` (CAL-41b) are the syntax error FQL0001 (8310) at
-//!   the first token not accepted.
-//! - An unknown column is FQL0007 (8309) at the name.
+//! Errors (CAL-41a §2.7 v1.1): the line is always 1. An unknown name
+//! (FQL0002, 0007, 0009, 0030) is at the number of characters before it
+//! (a qualified column at its qualifier); a syntax error (FQL0001) at the
+//! 1-based position of the clause word holding it (`SELECT`, `WHERE`, `ON`,
+//! `GROUP`, `HAVING`, `ORDER`), or of the word itself when it stands
+//! between clauses (`SELEC`, `ESCAPE`) or is `POSITION` / `CHAR_LENGTH`.
+//! INSERT, UPDATE and DELETE: `? ERROR:  (3): Unavailable command`.
+//!
+//! Choices (🔸 or silent in the specs):
+//! - `ESCAPE` is a syntax error; `_` in `LIKE` is one character.
+//! - Text in a number field (CAL-41a §2.3 v1.1) is a value of its own: it
+//!   reads empty, is not NULL, `CAST … AS VARCHAR` gives the text. Against
+//!   a number it is greater than every number except 0, which it equals:
+//!   the one rule that gives both `abc > 50` (CAL-41b §2.1 `IN`) and the
+//!   `EXISTS` count 8 (record 33 pairs with record 7, `n` = 0). Ponytail:
+//!   a guess fitted to two observations, revisit when FileMaker's rule is
+//!   known. Aggregates other than COUNT skip it.
 //! - Sorting: NULL < numbers < dates / timestamps < times < text; text by
-//!   code point, leading spaces ignored, trailing ones kept. So the text
-//!   of a number field sorts after its numbers (first in `DESC`).
+//!   code point, leading spaces ignored, trailing ones kept.
 //! - Times read `HH:MM:SS`; a container is its text. A missing `?`
 //!   argument is NULL.
-//! - `MIN` / `MAX` over a column holding numbers ignore its text values;
-//!   `SUM` / `AVG` read numbers and text that is a number.
+//! - Functions and division round to 16 decimals (`1/3`, `SQRT(2)`); an
+//!   argument NULL gives NULL (`COALESCE` / `NULLIF` aside); `DAYNAME` and
+//!   `MONTHNAME` are French (the application's language).
+//! - An unknown qualifier is FQL0009 too; a column name found in several
+//!   sources is the first one's; `UNION` without `ALL` removes duplicate
+//!   rows of the whole result; `ORDER BY` after a `UNION` takes positions
+//!   or the first `SELECT`'s item names.
+//! - System tables (CAL-41b §2.5) list local occurrences by name without
+//!   case, fields by id; `FileMaker_BaseTableFields`' columns are named
+//!   `BaseTableName`, `FieldName`, … as `FileMaker_Fields`; a container
+//!   is `binary`, a summary field `Summary`.
+//! - A write statement is EvaluationError 3.
 
 use std::cmp::Ordering;
 
 use cal02::{Decimal, Number};
 
+use crate::design::{Design, Field};
 use crate::{Context, LocaleElements, Value};
 
 /// What `ExecuteSQL` reads of a table occurrence: every record of its
@@ -40,12 +66,12 @@ pub struct SqlTable {
     pub rows: Vec<Vec<Value>>,
 }
 
-/// A refused query (§2.7).
+/// A refused query (CAL-41a §2.7, CAL-41b §2.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlError {
-    /// `FQL0001`, …
+    /// `FQL0001`, …; empty for a write statement.
     pub fql: &'static str,
-    /// What `EvaluationError` gives: 8310 syntax, 8309 unknown name.
+    /// What `EvaluationError` gives: 8310 syntax, 8309 other, 3 write.
     pub code: u32,
     pub line: usize,
     pub column: usize,
@@ -55,6 +81,9 @@ pub struct SqlError {
 impl SqlError {
     /// `ExecuteSQLe`'s result.
     pub fn text(&self) -> String {
+        if self.fql.is_empty() {
+            return format!("? ERROR:  ({}): {}", self.code, self.message);
+        }
         format!(
             "? ERROR: {}/({}:{}): {}",
             self.fql, self.line, self.column, self.message
@@ -69,6 +98,8 @@ enum V {
     Null,
     Num(Decimal),
     Text(String),
+    /// Text in a number field (module notes).
+    NumText(String),
     /// Day serial (cal15).
     Date(i64),
     Time(i128),
@@ -77,8 +108,22 @@ enum V {
     Bool(bool),
 }
 
+fn hms(us: i128) -> String {
+    let s = us.div_euclid(1_000_000);
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn ymd(serial: i64) -> String {
+    let (y, m, d) = cal15::cal::ymd(serial);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn ts_date(us: i128) -> i64 {
+    (us.div_euclid(DAY_MICROS) + 1) as i64
+}
+
 impl V {
-    fn from_value(v: &Value, loc: &'static LocaleElements) -> V {
+    fn from_value(v: &Value, ty: &str, loc: &'static LocaleElements) -> V {
         match v {
             Value::Number(None) => V::Null,
             Value::Number(Some(n)) => V::Num(n.visible()),
@@ -87,32 +132,30 @@ impl V {
             Value::Temporal(cal15::Value::Timestamp(us, _)) => V::Ts(*us),
             v => match v.to_text(loc) {
                 t if t.is_empty() => V::Null,
+                t if ty == "Number" => parse_num(t.trim()).map_or(V::NumText(t), V::Num),
                 t => V::Text(t),
             },
         }
     }
 
-    /// The output form (§2.3), locale-free.
+    /// The output form (CAL-41a §2.3), locale-free.
     fn out(&self) -> String {
-        let hms = |us: i128| {
-            let s = us.div_euclid(1_000_000);
-            format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-        };
-        let ymd = |serial: i64| {
-            let (y, m, d) = cal15::cal::ymd(serial);
-            format!("{y:04}-{m:02}-{d:02}")
-        };
         match self {
-            V::Null => String::new(),
+            V::Null | V::NumText(_) => String::new(),
             V::Num(x) => cal02::decimal_to_text(x, '.'),
             V::Text(t) => t.clone(),
             V::Date(s) => ymd(*s),
             V::Time(us) => hms(*us),
-            V::Ts(us) => {
-                let day = us.div_euclid(DAY_MICROS);
-                format!("{} {}", ymd(day as i64 + 1), hms(us.rem_euclid(DAY_MICROS)))
-            }
+            V::Ts(us) => format!("{} {}", ymd(ts_date(*us)), hms(us.rem_euclid(DAY_MICROS))),
             V::Bool(b) => u8::from(*b).to_string(),
+        }
+    }
+
+    /// The text of a value, a number field's text included.
+    fn text(&self) -> String {
+        match self {
+            V::NumText(t) => t.clone(),
+            v => v.out(),
         }
     }
 
@@ -136,6 +179,15 @@ impl V {
     fn is_null(&self) -> bool {
         matches!(self, V::Null)
     }
+
+    /// What `DISTINCT` and `UNION` compare.
+    fn key(&self) -> (u8, String) {
+        match self {
+            V::Null => (0, String::new()),
+            V::NumText(t) => (1, t.clone()),
+            v => (2, v.out()),
+        }
+    }
 }
 
 /// `[+-]digits[.digits][e[+-]digits]` (or `.digits`), nothing else.
@@ -156,22 +208,34 @@ fn parse_num(s: &str) -> Option<Decimal> {
     Some(Decimal::from_digits(neg, &digits, exp - frac.len() as i64))
 }
 
-/// Equality and comparison (§2.4, §2.5): case-sensitive text, a text
-/// argument converted for a number, a text never equal to a date.
+/// The whole part of a number.
+fn int_of(d: &Decimal) -> Option<i64> {
+    Number::exact(d.clone()).ok()?.to_i64()
+}
+
+/// Equality and comparison: case-sensitive text, a text argument converted
+/// for a number, a text never equal to a date, a number field's text as in
+/// the module notes.
 fn compare(a: &V, b: &V) -> Option<Ordering> {
     match (a, b) {
         (V::Num(x), V::Num(y)) => Some(x.cmp(y)),
+        (V::NumText(_), V::Num(y)) => Some(if y.is_zero() {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        }),
+        (V::Num(_), V::NumText(_)) => compare(b, a).map(Ordering::reverse),
         (V::Num(x), V::Text(_)) => Some(x.cmp(&b.num()?)),
         (V::Text(_), V::Num(y)) => Some(a.num()?.cmp(y)),
-        (V::Text(x), V::Text(y)) => Some(x.cmp(y)),
+        (V::Text(x) | V::NumText(x), V::Text(y) | V::NumText(y)) => Some(x.cmp(y)),
         (V::Time(x), V::Time(y)) => Some(x.cmp(y)),
         (V::Bool(x), V::Bool(y)) => Some(x.cmp(y)),
         _ => Some(a.instant()?.cmp(&b.instant()?)),
     }
 }
 
-/// `ORDER BY` order (§2.5): NULL and empty first, text by code point
-/// without its leading spaces.
+/// `ORDER BY` order (CAL-41a §2.5): NULL and empty first, text by code
+/// point without its leading spaces.
 fn sort_cmp(a: &V, b: &V) -> Ordering {
     let rank = |v: &V| match v {
         V::Null => 0,
@@ -179,10 +243,12 @@ fn sort_cmp(a: &V, b: &V) -> Ordering {
         V::Bool(_) | V::Num(_) => 1,
         V::Date(_) | V::Ts(_) => 2,
         V::Time(_) => 3,
-        V::Text(_) => 4,
+        V::Text(_) | V::NumText(_) => 4,
     };
     rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
-        (V::Text(x), V::Text(y)) => x.trim_start_matches(' ').cmp(y.trim_start_matches(' ')),
+        (V::Text(x) | V::NumText(x), V::Text(y) | V::NumText(y)) => {
+            x.trim_start_matches(' ').cmp(y.trim_start_matches(' '))
+        }
         _ => compare(a, b).unwrap_or(Ordering::Equal),
     })
 }
@@ -327,16 +393,27 @@ enum Agg {
     Max,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Now {
+    Date,
+    Time,
+    Timestamp,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum E {
     Lit(V),
     Param(usize),
+    /// A name; `qual` with its position.
     Col {
-        qual: Option<String>,
+        qual: Option<(String, usize)>,
         name: String,
         pos: usize,
     },
-    Idx(usize),
+    /// A resolved column: (scope depth, 0 = this query; index in its row).
+    Ref(usize, usize),
+    /// An output column (ORDER BY by position or item name).
+    Out(usize),
     /// Function, `DISTINCT`, argument (`None` for `*`).
     Agg(Agg, bool, Option<Box<E>>),
     Neg(Box<E>),
@@ -347,34 +424,86 @@ enum E {
     Between(Box<E>, Box<E>, Box<E>, bool),
     In(Box<E>, Vec<E>, bool),
     Like(Box<E>, Box<E>, bool),
+    InSub(Box<E>, Box<Query>, bool),
+    Exists(Box<Query>),
+    /// A scalar subquery.
+    Sub(Box<Query>),
+    /// (upper-case name, name as written, its position, arguments).
+    Func(String, String, usize, Vec<E>),
+    /// `CAST (e AS type)`, the type upper-case.
+    Cast(Box<E>, String),
+    /// `CASE [operand] WHEN … THEN … [ELSE …] END`.
+    Case(Option<Box<E>>, Vec<(E, E)>, Option<Box<E>>),
+    Now(Now),
 }
 
 impl E {
+    /// Sub-expressions, subqueries excluded.
     fn children(&mut self) -> Vec<&mut E> {
         match self {
-            E::Agg(_, _, Some(a)) | E::Neg(a) | E::Not(a) | E::IsNull(a, _) => vec![&mut **a],
+            E::Agg(_, _, Some(a))
+            | E::Neg(a)
+            | E::Not(a)
+            | E::IsNull(a, _)
+            | E::InSub(a, _, _)
+            | E::Cast(a, _) => vec![&mut **a],
             E::Bin(_, a, b) | E::Like(a, b, _) => vec![&mut **a, &mut **b],
             E::Between(a, b, c, _) => vec![&mut **a, &mut **b, &mut **c],
             E::In(a, l, _) => std::iter::once(&mut **a).chain(l.iter_mut()).collect(),
+            E::Func(_, _, _, l) => l.iter_mut().collect(),
+            E::Case(op, whens, other) => {
+                let mut v: Vec<&mut E> = op.iter_mut().map(|b| &mut **b).collect();
+                for (w, t) in whens {
+                    v.push(w);
+                    v.push(t);
+                }
+                v.extend(other.iter_mut().map(|b| &mut **b));
+                v
+            }
             _ => Vec::new(),
         }
     }
 }
 
-enum Item {
-    All,
-    Expr(E, Option<String>),
+#[derive(Clone, Debug, PartialEq)]
+enum Join {
+    Cross,
+    Inner(E),
+    Left(E),
 }
 
-struct Query {
-    distinct: bool,
-    items: Vec<Item>,
+#[derive(Clone, Debug, PartialEq)]
+struct Src {
     table: String,
-    table_pos: usize,
+    pos: usize,
     alias: Option<String>,
+    join: Join,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Select {
+    distinct: bool,
+    /// The items as parsed (an expression with its alias, `None` for `*`).
+    items: Vec<Option<(E, Option<String>)>>,
+    from: Vec<Src>,
     filter: Option<E>,
     group: Vec<E>,
     having: Option<E>,
+    // Filled by resolution.
+    exprs: Vec<E>,
+    /// Each item's alias or column name.
+    names: Vec<Option<String>>,
+    /// Each source's (offset in a joined row, rows).
+    data: Vec<(usize, Vec<Vec<V>>)>,
+    width: usize,
+    grouped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Query {
+    parts: Vec<Select>,
+    /// `UNION ALL` before part n + 1.
+    all: Vec<bool>,
     order: Vec<(E, bool)>,
     offset: usize,
     fetch: Option<usize>,
@@ -382,10 +511,58 @@ struct Query {
 
 /// Words that cannot be a column or an alias.
 const RESERVED: &[&str] = &[
-    "ALL", "AND", "AS", "ASC", "BETWEEN", "BY", "CROSS", "DESC", "DISTINCT", "ESCAPE", "FETCH",
-    "FROM", "FULL", "GROUP", "HAVING", "IN", "INNER", "IS", "JOIN", "LEFT", "LIKE", "NOT", "NULL",
-    "OFFSET", "ON", "OR", "ORDER", "OUTER", "RIGHT", "SELECT", "UNION", "WHERE",
+    "ALL", "AND", "AS", "ASC", "BETWEEN", "BY", "CASE", "CROSS", "DESC", "DISTINCT", "ELSE", "END",
+    "ESCAPE", "EXISTS", "FETCH", "FROM", "FULL", "GROUP", "HAVING", "IN", "INNER", "IS", "JOIN",
+    "LEFT", "LIKE", "NOT", "NULL", "OFFSET", "ON", "OR", "ORDER", "OUTER", "RIGHT", "SELECT",
+    "THEN", "UNION", "WHEN", "WHERE",
 ];
+
+/// The scalar functions of CAL-41b §2.2 (aggregates, `CAST` and `CASE`
+/// aside); any other name called is FQL0030.
+const FUNCTIONS: &[&str] = &[
+    "ABS",
+    "CEILING",
+    "CHR",
+    "COALESCE",
+    "DATEVAL",
+    "DAY",
+    "DAYNAME",
+    "DAYOFWEEK",
+    "EXP",
+    "FLOOR",
+    "HOUR",
+    "INT",
+    "LEFT",
+    "LENGTH",
+    "LN",
+    "LOG",
+    "LOWER",
+    "LTRIM",
+    "MINUTE",
+    "MOD",
+    "MONTH",
+    "MONTHNAME",
+    "NULLIF",
+    "NUMVAL",
+    "PI",
+    "RIGHT",
+    "ROUND",
+    "RTRIM",
+    "SECOND",
+    "SIGN",
+    "SPACE",
+    "SQRT",
+    "STRVAL",
+    "SUBSTR",
+    "SUBSTRING",
+    "TRIM",
+    "UPPER",
+    "YEAR",
+];
+
+/// Called as functions, these are syntax errors at their name (CAL-41b
+/// §2.3).
+const SYNTAX_FUNCTIONS: &[&str] = &["POSITION", "CHAR_LENGTH", "CHARACTER_LENGTH"];
 
 struct Parser {
     toks: Vec<Token>,
@@ -393,14 +570,22 @@ struct Parser {
     params: usize,
 }
 
-type P<T> = Result<T, usize>;
+/// A syntax error: (character index, final). A non-final error inside a
+/// clause moves to the clause's word.
+type P<T> = Result<T, (usize, bool)>;
 
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.i].tok
     }
+    fn next_tok(&self) -> &Tok {
+        &self.toks[(self.i + 1).min(self.toks.len() - 1)].tok
+    }
     fn pos(&self) -> usize {
         self.toks[self.i].pos
+    }
+    fn fail(&self) -> (usize, bool) {
+        (self.pos(), false)
     }
     fn bump(&mut self) -> Tok {
         let t = self.toks[self.i].tok.clone();
@@ -420,7 +605,7 @@ impl Parser {
         yes
     }
     fn expect_kw(&mut self, k: &str) -> P<()> {
-        if self.kw(k) { Ok(()) } else { Err(self.pos()) }
+        if self.kw(k) { Ok(()) } else { Err(self.fail()) }
     }
     fn sym(&mut self, s: &str) -> bool {
         let yes = matches!(self.peek(), Tok::Sym(x) if *x == s);
@@ -430,20 +615,27 @@ impl Parser {
         yes
     }
     fn expect_sym(&mut self, s: &str) -> P<()> {
-        if self.sym(s) { Ok(()) } else { Err(self.pos()) }
+        if self.sym(s) {
+            Ok(())
+        } else {
+            Err(self.fail())
+        }
+    }
+    fn reserved_next(&self) -> bool {
+        matches!(self.peek(), Tok::Id(s, false) if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(s)))
     }
     /// A name that is not a reserved word.
     fn name(&mut self) -> P<String> {
         match self.peek().clone() {
-            Tok::Id(s, q) if q || !RESERVED.iter().any(|r| r.eq_ignore_ascii_case(&s)) => {
+            Tok::Id(s, q) if q || !self.reserved_next() => {
                 self.i += 1;
                 Ok(s)
             }
-            _ => Err(self.pos()),
+            _ => Err(self.fail()),
         }
     }
     fn count(&mut self) -> P<usize> {
-        let p = self.pos();
+        let p = self.fail();
         match self.bump() {
             Tok::Num(d) => Number::exact(d)
                 .ok()
@@ -453,73 +645,46 @@ impl Parser {
             _ => Err(p),
         }
     }
+    /// Runs a clause whose word is at `at`.
+    fn clause<T>(&mut self, at: usize, f: impl FnOnce(&mut Self) -> P<T>) -> P<T> {
+        f(self).map_err(|(p, fin)| if fin { (p, fin) } else { (at, true) })
+    }
+    /// `( query )` after the `(`'s position was checked.
+    fn subquery(&mut self) -> P<Box<Query>> {
+        self.expect_sym("(")?;
+        let q = self.query()?;
+        self.expect_sym(")")?;
+        Ok(Box::new(q))
+    }
+    fn list<T>(&mut self, mut f: impl FnMut(&mut Self) -> P<T>) -> P<Vec<T>> {
+        let mut v = vec![f(self)?];
+        while self.sym(",") {
+            v.push(f(self)?);
+        }
+        Ok(v)
+    }
 
     fn query(&mut self) -> P<Query> {
-        self.expect_kw("SELECT")?;
-        let distinct = self.kw("DISTINCT");
-        if !distinct {
-            self.kw("ALL");
+        let mut parts = vec![self.select()?];
+        let mut all = Vec::new();
+        while self.kw("UNION") {
+            all.push(self.kw("ALL"));
+            parts.push(self.select()?);
         }
-        let mut items = Vec::new();
-        loop {
-            if self.sym("*") {
-                items.push(Item::All);
-            } else {
-                let e = self.or()?;
-                let alias = if self.kw("AS") {
-                    Some(self.name()?)
-                } else {
-                    None
-                };
-                items.push(Item::Expr(e, alias));
-            }
-            if !self.sym(",") {
-                break;
-            }
-        }
-        self.expect_kw("FROM")?;
-        let table_pos = self.pos();
-        let table = self.name()?;
-        let alias = if self.kw("AS") || matches!(self.peek(), Tok::Id(..)) && !self.reserved_next()
-        {
-            Some(self.name()?)
-        } else {
-            None
-        };
-        let filter = if self.kw("WHERE") {
-            Some(self.or()?)
-        } else {
-            None
-        };
-        let mut group = Vec::new();
-        if self.kw("GROUP") {
-            self.expect_kw("BY")?;
-            loop {
-                group.push(self.concat()?);
-                if !self.sym(",") {
-                    break;
-                }
-            }
-        }
-        let having = if self.kw("HAVING") {
-            Some(self.or()?)
-        } else {
-            None
-        };
         let mut order = Vec::new();
+        let at = self.pos();
         if self.kw("ORDER") {
-            self.expect_kw("BY")?;
-            loop {
-                let e = self.concat()?;
-                let desc = self.kw("DESC");
-                if !desc {
-                    self.kw("ASC");
-                }
-                order.push((e, desc));
-                if !self.sym(",") {
-                    break;
-                }
-            }
+            order = self.clause(at, |p| {
+                p.expect_kw("BY")?;
+                p.list(|p| {
+                    let e = p.concat()?;
+                    let desc = p.kw("DESC");
+                    if !desc {
+                        p.kw("ASC");
+                    }
+                    Ok((e, desc))
+                })
+            })?;
         }
         let mut offset = 0;
         if self.kw("OFFSET") {
@@ -539,26 +704,106 @@ impl Parser {
             }
             self.expect_kw("ONLY")?;
         }
-        if *self.peek() != Tok::End {
-            return Err(self.pos());
-        }
         Ok(Query {
-            distinct,
-            items,
-            table,
-            table_pos,
-            alias,
-            filter,
-            group,
-            having,
+            parts,
+            all,
             order,
             offset,
             fetch,
         })
     }
 
-    fn reserved_next(&self) -> bool {
-        matches!(self.peek(), Tok::Id(s, false) if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(s)))
+    fn select(&mut self) -> P<Select> {
+        let at = self.pos();
+        self.expect_kw("SELECT")?;
+        let mut s = Select::default();
+        s.items = self.clause(at, |p| {
+            p.distinct_or_all(&mut s.distinct);
+            p.list(|p| {
+                if p.sym("*") {
+                    return Ok(None);
+                }
+                let e = p.or()?;
+                let alias = if p.kw("AS") { Some(p.name()?) } else { None };
+                Ok(Some((e, alias)))
+            })
+        })?;
+        self.expect_kw("FROM")?;
+        loop {
+            s.from.push(self.source(Join::Cross)?);
+            loop {
+                let left = if self.kw("LEFT") {
+                    self.kw("OUTER");
+                    true
+                } else {
+                    self.kw("INNER");
+                    false
+                };
+                let cross = !left && self.kw("CROSS");
+                if !self.is_kw("JOIN") {
+                    if left || cross {
+                        return Err(self.fail());
+                    }
+                    break;
+                }
+                self.i += 1;
+                let mut src = self.source(Join::Cross)?;
+                if !cross {
+                    let at = self.pos();
+                    self.expect_kw("ON")?;
+                    let on = self.clause(at, Self::or)?;
+                    src.join = if left {
+                        Join::Left(on)
+                    } else {
+                        Join::Inner(on)
+                    };
+                }
+                s.from.push(src);
+            }
+            if !self.sym(",") {
+                break;
+            }
+        }
+        let at = self.pos();
+        if self.kw("WHERE") {
+            s.filter = Some(self.clause(at, Self::or)?);
+        }
+        let at = self.pos();
+        if self.kw("GROUP") {
+            s.group = self.clause(at, |p| {
+                p.expect_kw("BY")?;
+                p.list(Self::concat)
+            })?;
+        }
+        let at = self.pos();
+        if self.kw("HAVING") {
+            s.having = Some(self.clause(at, Self::or)?);
+        }
+        Ok(s)
+    }
+
+    fn distinct_or_all(&mut self, distinct: &mut bool) {
+        *distinct = self.kw("DISTINCT");
+        if !*distinct {
+            self.kw("ALL");
+        }
+    }
+
+    fn source(&mut self, join: Join) -> P<Src> {
+        let pos = self.pos();
+        let table = self.name()?;
+        let alias = if self.kw("AS") || matches!(self.peek(), Tok::Id(..)) && !self.reserved_next()
+        {
+            Some(self.name()?)
+        } else {
+            None
+        };
+        Ok(Src {
+            table,
+            pos,
+            alias,
+            join,
+        })
     }
 
     fn or(&mut self) -> P<E> {
@@ -578,6 +823,9 @@ impl Parser {
     fn not(&mut self) -> P<E> {
         if self.kw("NOT") {
             return Ok(E::Not(Box::new(self.not()?)));
+        }
+        if self.kw("EXISTS") {
+            return Ok(E::Exists(self.subquery()?));
         }
         self.predicate()
     }
@@ -609,18 +857,18 @@ impl Parser {
             return Ok(E::Between(b(a), b(lo), b(self.concat()?), neg));
         }
         if self.kw("IN") {
-            self.expect_sym("(")?;
-            let mut list = vec![self.concat()?];
-            while self.sym(",") {
-                list.push(self.concat()?);
+            if matches!(self.next_tok(), Tok::Id(s, false) if s.eq_ignore_ascii_case("SELECT")) {
+                return Ok(E::InSub(b(a), self.subquery()?, neg));
             }
+            self.expect_sym("(")?;
+            let list = self.list(Self::concat)?;
             self.expect_sym(")")?;
             return Ok(E::In(b(a), list, neg));
         }
         if self.kw("LIKE") {
             return Ok(E::Like(b(a), b(self.concat()?), neg));
         }
-        if neg { Err(self.pos()) } else { Ok(a) }
+        if neg { Err(self.fail()) } else { Ok(a) }
     }
     fn concat(&mut self) -> P<E> {
         let mut a = self.add()?;
@@ -664,6 +912,33 @@ impl Parser {
         }
         self.primary()
     }
+    fn case(&mut self) -> P<E> {
+        let operand = if self.is_kw("WHEN") {
+            None
+        } else {
+            Some(Box::new(self.concat()?))
+        };
+        let mut whens = Vec::new();
+        while self.kw("WHEN") {
+            let w = if operand.is_some() {
+                self.concat()?
+            } else {
+                self.or()?
+            };
+            self.expect_kw("THEN")?;
+            whens.push((w, self.or()?));
+        }
+        if whens.is_empty() {
+            return Err(self.fail());
+        }
+        let other = if self.kw("ELSE") {
+            Some(Box::new(self.or()?))
+        } else {
+            None
+        };
+        self.expect_kw("END")?;
+        Ok(E::Case(operand, whens, other))
+    }
     fn primary(&mut self) -> P<E> {
         let pos = self.pos();
         match self.peek().clone() {
@@ -681,6 +956,10 @@ impl Parser {
                 Ok(E::Param(self.params - 1))
             }
             Tok::Sym("(") => {
+                if matches!(self.next_tok(), Tok::Id(s, false) if s.eq_ignore_ascii_case("SELECT"))
+                {
+                    return Ok(E::Sub(self.subquery()?));
+                }
                 self.i += 1;
                 let e = self.or()?;
                 self.expect_sym(")")?;
@@ -690,49 +969,38 @@ impl Parser {
                 self.i += 1;
                 Ok(E::Lit(V::Null))
             }
+            Tok::Id(s, false) if s.eq_ignore_ascii_case("CASE") => {
+                self.i += 1;
+                self.case()
+            }
             Tok::Id(s, false)
                 if ["DATE", "TIME", "TIMESTAMP"]
                     .iter()
                     .any(|k| k.eq_ignore_ascii_case(&s))
-                    && matches!(self.toks[self.i + 1].tok, Tok::Str(_)) =>
+                    && matches!(self.next_tok(), Tok::Str(_)) =>
             {
                 self.i += 1;
                 let Tok::Str(lit) = self.bump() else {
-                    return Err(pos);
+                    return Err((pos, false));
                 };
                 temporal(&s.to_ascii_uppercase(), &lit)
                     .map(E::Lit)
-                    .ok_or(pos)
+                    .ok_or((pos, false))
             }
-            Tok::Id(s, false) if self.toks[self.i + 1].tok == Tok::Sym("(") => {
-                let f = match s.to_ascii_uppercase().as_str() {
-                    "COUNT" => Agg::Count,
-                    "SUM" => Agg::Sum,
-                    "AVG" => Agg::Avg,
-                    "MIN" => Agg::Min,
-                    "MAX" => Agg::Max,
-                    // CAL-41b: other functions.
-                    _ => return Err(pos),
-                };
-                self.i += 2;
-                let distinct = self.kw("DISTINCT");
-                let arg = if f == Agg::Count && !distinct && self.sym("*") {
-                    None
-                } else {
-                    Some(Box::new(self.concat()?))
-                };
-                self.expect_sym(")")?;
-                Ok(E::Agg(f, distinct, arg))
+            Tok::Id(s, false) if self.next_tok() != &Tok::Sym("(") && now_of(&s).is_some() => {
+                self.i += 1;
+                Ok(E::Now(now_of(&s).unwrap_or(Now::Date)))
             }
+            Tok::Id(s, false) if self.next_tok() == &Tok::Sym("(") => self.call(s, pos),
             Tok::Id(..) => {
                 let first = self.name()?;
                 if self.sym(".") {
-                    let pos = self.pos();
+                    let at = self.pos();
                     let name = self.name()?;
                     Ok(E::Col {
-                        qual: Some(first),
+                        qual: Some((first, pos)),
                         name,
-                        pos,
+                        pos: at,
                     })
                 } else {
                     Ok(E::Col {
@@ -742,8 +1010,63 @@ impl Parser {
                     })
                 }
             }
-            _ => Err(pos),
+            _ => Err((pos, false)),
         }
+    }
+    /// `name (` … `)`.
+    fn call(&mut self, s: String, pos: usize) -> P<E> {
+        let up = s.to_ascii_uppercase();
+        if SYNTAX_FUNCTIONS.contains(&up.as_str()) {
+            return Err((pos, true));
+        }
+        self.i += 2;
+        let agg = match up.as_str() {
+            "COUNT" => Some(Agg::Count),
+            "SUM" => Some(Agg::Sum),
+            "AVG" => Some(Agg::Avg),
+            "MIN" => Some(Agg::Min),
+            "MAX" => Some(Agg::Max),
+            _ => None,
+        };
+        let e = if let Some(f) = agg {
+            let distinct = self.kw("DISTINCT");
+            let arg = if f == Agg::Count && !distinct && self.sym("*") {
+                None
+            } else {
+                Some(Box::new(self.concat()?))
+            };
+            E::Agg(f, distinct, arg)
+        } else if up == "CAST" {
+            let e = self.or()?;
+            self.expect_kw("AS")?;
+            let Tok::Id(ty, false) = self.bump() else {
+                return Err((pos, false));
+            };
+            if self.sym("(") {
+                self.list(Self::count)?;
+                self.expect_sym(")")?;
+            }
+            let ty = ty.to_ascii_uppercase();
+            if cast(&V::Null, &ty).is_none() {
+                return Err((pos, false));
+            }
+            E::Cast(Box::new(e), ty)
+        } else if matches!(self.peek(), Tok::Sym(")")) {
+            E::Func(up, s, pos, Vec::new())
+        } else {
+            E::Func(up, s, pos, self.list(Self::or)?)
+        };
+        self.expect_sym(")")?;
+        Ok(e)
+    }
+}
+
+fn now_of(s: &str) -> Option<Now> {
+    match s.to_ascii_uppercase().as_str() {
+        "CURRENT_DATE" => Some(Now::Date),
+        "CURRENT_TIME" => Some(Now::Time),
+        "CURRENT_TIMESTAMP" => Some(Now::Timestamp),
+        _ => None,
     }
 }
 
@@ -763,123 +1086,636 @@ fn temporal(kind: &str, s: &str) -> Option<V> {
         let h = p.next()?.parse::<i128>().ok()?;
         let m = p.next()?.parse::<i128>().ok()?;
         let sec = parse_num(p.next().unwrap_or("0"))?;
-        let us = Number::exact(sec.mul(&Decimal::from_i64(1_000_000)))
-            .ok()?
-            .to_i64()?;
+        let us = int_of(&sec.mul(&Decimal::from_i64(1_000_000)))?;
         Some((h * 3600 + m * 60) * 1_000_000 + i128::from(us))
     };
+    let s = s.trim();
     Some(match kind {
         "DATE" => V::Date(date(s)?),
         "TIME" => V::Time(time(s)?),
         _ => {
             let (d, t) = s.split_once(' ').unwrap_or((s, "0:0:0"));
-            V::Ts((i128::from(date(d)?) - 1) * DAY_MICROS + time(t)?)
+            V::Ts((i128::from(date(d)?) - 1) * DAY_MICROS + time(t.trim())?)
         }
+    })
+}
+
+/// `CAST (v AS ty)`; `None` for an unknown type.
+fn cast(v: &V, ty: &str) -> Option<V> {
+    let kind = match ty {
+        "VARCHAR" | "CHAR" | "CHARACTER" | "TEXT" | "LONGVARCHAR" => 0,
+        "NUMERIC" | "DECIMAL" | "INT" | "INTEGER" | "SMALLINT" | "FLOAT" | "DOUBLE" | "REAL" => 1,
+        "DATE" => 2,
+        "TIME" => 3,
+        "TIMESTAMP" => 4,
+        _ => return None,
+    };
+    Some(match (kind, v) {
+        (_, V::Null) => V::Null,
+        (0, v) => V::Text(v.text()),
+        (1, v) => v.num().map_or(V::Null, V::Num),
+        (2, V::Date(d)) => V::Date(*d),
+        (2, V::Ts(us)) => V::Date(ts_date(*us)),
+        (3, V::Time(t)) => V::Time(*t),
+        (3, V::Ts(us)) => V::Time(us.rem_euclid(DAY_MICROS)),
+        (4, V::Ts(us)) => V::Ts(*us),
+        (4, V::Date(_)) => V::Ts(v.instant()?),
+        (k, V::Text(t)) => temporal(["DATE", "TIME", "TIMESTAMP"][k - 2], t).unwrap_or(V::Null),
+        _ => V::Null,
+    })
+}
+
+// -------------------------------------------------------------- resolver
+
+/// One source in scope: its names (occurrence, alias), columns and offset
+/// in the joined row.
+struct Binding {
+    names: Vec<String>,
+    cols: Vec<String>,
+    offset: usize,
+}
+
+struct Resolver<'a> {
+    ctx: &'a dyn Context,
+    loc: &'static LocaleElements,
+}
+
+fn error(pos: usize, fql: &'static str, message: String) -> SqlError {
+    SqlError {
+        fql,
+        code: 8309,
+        line: 1,
+        column: pos,
+        message,
+    }
+}
+
+fn syntax(pos: usize) -> SqlError {
+    SqlError {
+        fql: "FQL0001",
+        code: 8310,
+        line: 1,
+        column: pos + 1,
+        message: "There is an error in the syntax of the query.".into(),
+    }
+}
+
+impl Resolver<'_> {
+    fn table(&self, name: &str) -> Option<SqlTable> {
+        self.ctx
+            .sql_table(name)
+            .or_else(|| system_table(name, self.ctx.design()?))
+    }
+
+    fn query(&self, q: &mut Query, scopes: &mut Vec<Vec<Binding>>) -> Result<(), SqlError> {
+        let single = q.parts.len() == 1;
+        for (i, s) in q.parts.iter_mut().enumerate() {
+            let order = if single && i == 0 {
+                Some(&mut q.order)
+            } else {
+                None
+            };
+            self.select(s, order, scopes)?;
+        }
+        if !single {
+            let first = &q.parts[0];
+            for (e, _) in &mut q.order {
+                *e = out_of(e, &first.names, first.exprs.len())?.ok_or_else(|| match e {
+                    E::Col { name, pos, .. } => unknown_column(*pos, name),
+                    _ => syntax(0),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn select(
+        &self,
+        s: &mut Select,
+        order: Option<&mut Vec<(E, bool)>>,
+        scopes: &mut Vec<Vec<Binding>>,
+    ) -> Result<(), SqlError> {
+        let mut level = Vec::new();
+        for src in &s.from {
+            let Some(t) = self.table(&src.table) else {
+                let message = format!("The table named \"{}\" does not exist.", src.table);
+                return Err(error(src.pos, "FQL0002", message));
+            };
+            let rows = t
+                .rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .zip(&t.columns)
+                        .map(|(v, (_, ty))| V::from_value(v, ty, self.loc))
+                        .collect()
+                })
+                .collect();
+            s.data.push((s.width, rows));
+            level.push(Binding {
+                names: std::iter::once(src.table.clone())
+                    .chain(src.alias.clone())
+                    .collect(),
+                cols: t.columns.iter().map(|(n, _)| n.clone()).collect(),
+                offset: s.width,
+            });
+            s.width += t.columns.len();
+        }
+        for item in std::mem::take(&mut s.items) {
+            match item {
+                None => {
+                    for b in &level {
+                        for (i, c) in b.cols.iter().enumerate() {
+                            s.exprs.push(E::Ref(0, b.offset + i));
+                            s.names.push(Some(c.clone()));
+                        }
+                    }
+                }
+                Some((e, alias)) => {
+                    s.names.push(alias.or_else(|| match &e {
+                        E::Col { name, .. } => Some(name.clone()),
+                        _ => None,
+                    }));
+                    s.exprs.push(e);
+                }
+            }
+        }
+        scopes.push(level);
+        let r = self.clauses(s, order, scopes);
+        scopes.pop();
+        r
+    }
+
+    fn clauses(
+        &self,
+        s: &mut Select,
+        order: Option<&mut Vec<(E, bool)>>,
+        scopes: &mut Vec<Vec<Binding>>,
+    ) -> Result<(), SqlError> {
+        for src in &mut s.from {
+            if let Join::Inner(e) | Join::Left(e) = &mut src.join {
+                self.expr(e, scopes)?;
+            }
+        }
+        let mut grouped = !s.group.is_empty();
+        for e in &mut s.exprs {
+            grouped |= self.expr(e, scopes)?;
+        }
+        if let Some(e) = &mut s.filter {
+            self.expr(e, scopes)?;
+        }
+        for e in &mut s.group {
+            self.expr(e, scopes)?;
+        }
+        if let Some(e) = &mut s.having {
+            grouped |= self.expr(e, scopes)?;
+        }
+        for (e, _) in order.into_iter().flatten() {
+            if let Some(o) = out_of(e, &s.names, s.exprs.len())? {
+                *e = o;
+            } else {
+                grouped |= self.expr(e, scopes)?;
+            }
+        }
+        s.grouped = grouped;
+        Ok(())
+    }
+
+    /// Resolves names in `e`; whether it holds an aggregate of this query.
+    fn expr(&self, e: &mut E, scopes: &mut Vec<Vec<Binding>>) -> Result<bool, SqlError> {
+        match e {
+            E::Col { qual, name, pos } => {
+                *e =
+                    lookup(scopes, qual.as_ref().map(|q| q.0.as_str()), name).ok_or_else(|| {
+                        match qual {
+                            Some((q, at)) => {
+                                let message = format!(
+                                    "The column named \"{name}\" does not exist in table \"{q}\"."
+                                );
+                                error(*at, "FQL0009", message)
+                            }
+                            None => unknown_column(*pos, name),
+                        }
+                    })?;
+                return Ok(false);
+            }
+            E::Func(up, name, pos, _) if !FUNCTIONS.contains(&up.as_str()) => {
+                let message = format!("\"{name}\" is an invalid function.");
+                return Err(error(*pos, "FQL0030", message));
+            }
+            E::Exists(q) | E::Sub(q) => {
+                self.query(q, scopes)?;
+                return Ok(false);
+            }
+            E::InSub(_, q, _) => self.query(q, scopes)?,
+            _ => {}
+        }
+        let mut agg = matches!(e, E::Agg(..));
+        for c in e.children() {
+            agg |= self.expr(c, scopes)?;
+        }
+        Ok(agg)
+    }
+}
+
+fn unknown_column(pos: usize, name: &str) -> SqlError {
+    let message = format!(
+        "The column named \"{name}\" does not exist in any table in the column reference's scope."
+    );
+    error(pos, "FQL0007", message)
+}
+
+/// `ORDER BY` a position or an item name: the output column.
+fn out_of(e: &E, names: &[Option<String>], n: usize) -> Result<Option<E>, SqlError> {
+    match e {
+        E::Lit(V::Num(d)) if d.is_integer() => {
+            // 🔸 A position beyond the items: a syntax error at 1:1.
+            let i = int_of(d)
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|i| (1..=n).contains(i))
+                .ok_or_else(|| syntax(0))?;
+            Ok(Some(E::Out(i - 1)))
+        }
+        E::Col {
+            qual: None, name, ..
+        } => Ok(names
+            .iter()
+            .position(|a| a.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(name)))
+            .map(E::Out)),
+        _ => Ok(None),
+    }
+}
+
+/// A column: the innermost scope that has it.
+fn lookup(scopes: &[Vec<Binding>], qual: Option<&str>, name: &str) -> Option<E> {
+    for (depth, level) in scopes.iter().rev().enumerate() {
+        for b in level {
+            if qual.is_some_and(|q| !b.names.iter().any(|n| n.eq_ignore_ascii_case(q))) {
+                continue;
+            }
+            if let Some(i) = b.cols.iter().position(|c| c.eq_ignore_ascii_case(name)) {
+                return Some(E::Ref(depth, b.offset + i));
+            }
+        }
+    }
+    None
+}
+
+// --------------------------------------------------------- system tables
+
+/// `FieldType` (CAL-41b §2.5).
+fn sql_type(data_type: &str) -> &'static str {
+    match data_type {
+        "Number" => "decimal",
+        "Date" => "date",
+        "Time" => "time",
+        "Timestamp" => "timestamp",
+        "Container" => "binary",
+        _ => "varchar",
+    }
+}
+
+/// `FieldClass` (CAL-41b §2.5).
+fn field_class(kind: &str) -> &'static str {
+    match kind {
+        "StoredCalc" | "UnstoredCalc" => "Calculated",
+        "Summary" => "Summary",
+        _ => "Normal",
+    }
+}
+
+/// `FileMaker_Tables`, `FileMaker_Fields`, `FileMaker_BaseTables` and
+/// `FileMaker_BaseTableFields` (CAL-41b §2.5).
+fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
+    let num = |x: u32| Value::number(Number::from_i64(i64::from(x)));
+    let text = |s: &str| Value::Text(s.into());
+    let columns = |names: &[&str], numbers: &[usize]| {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let ty = if numbers.contains(&i) {
+                    "Number"
+                } else {
+                    "Text"
+                };
+                ((*n).to_string(), ty.to_string())
+            })
+            .collect()
+    };
+    let tables = d.tables();
+    let base_name = |id: u32| {
+        tables
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(String::new(), |t| t.name.clone())
+    };
+    let mut occs: Vec<_> = d
+        .occurrences()
+        .into_iter()
+        .filter(|o| o.file.is_empty())
+        .collect();
+    occs.sort_by_key(|o| o.name.to_lowercase());
+    let fields = |table: u32| {
+        let mut f: Vec<Field> = d.fields(table);
+        f.sort_by_key(|f| f.id);
+        f
+    };
+    let field_row = |owner: &str, table: u32, f: &Field| {
+        vec![
+            text(owner),
+            text(&f.name),
+            text(sql_type(&f.data_type)),
+            num(f.id),
+            text(field_class(&f.kind)),
+            num(f.repetitions.max(1)),
+            num(d.mod_count(table, Some(f.id))),
+        ]
+    };
+    let field_names = |first: &'static str| {
+        [
+            first,
+            "FieldName",
+            "FieldType",
+            "FieldId",
+            "FieldClass",
+            "FieldReps",
+            "ModCount",
+        ]
+    };
+    let file = d.file_name();
+    Some(match name.to_ascii_lowercase().as_str() {
+        "filemaker_tables" => SqlTable {
+            columns: columns(
+                &[
+                    "TableName",
+                    "TableId",
+                    "BaseTableName",
+                    "BaseFileName",
+                    "ModCount",
+                ],
+                &[1, 4],
+            ),
+            rows: occs
+                .iter()
+                .map(|o| {
+                    vec![
+                        text(&o.name),
+                        num(o.id),
+                        text(&base_name(o.table)),
+                        text(&file),
+                        num(d.mod_count(o.table, None)),
+                    ]
+                })
+                .collect(),
+        },
+        "filemaker_fields" => SqlTable {
+            columns: columns(&field_names("TableName"), &[3, 5, 6]),
+            rows: occs
+                .iter()
+                .flat_map(|o| {
+                    fields(o.table)
+                        .iter()
+                        .map(|f| field_row(&o.name, o.table, f))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        },
+        "filemaker_basetables" => SqlTable {
+            columns: columns(
+                &["BaseTableName", "BaseTableId", "Source", "ModCount"],
+                &[1, 3],
+            ),
+            rows: tables
+                .iter()
+                .map(|t| {
+                    vec![
+                        text(&t.name),
+                        num(t.id),
+                        text("<Internal>"),
+                        num(d.mod_count(t.id, None)),
+                    ]
+                })
+                .collect(),
+        },
+        "filemaker_basetablefields" => SqlTable {
+            columns: columns(&field_names("BaseTableName"), &[3, 5, 6]),
+            rows: tables
+                .iter()
+                .flat_map(|t| {
+                    fields(t.id)
+                        .iter()
+                        .map(|f| field_row(&t.name, t.id, f))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        },
+        _ => return None,
     })
 }
 
 // -------------------------------------------------------------- executor
 
-/// (line, column) of the token at `pos` (§2.7): the column is the number
-/// of characters before it on its line, at least 1. So `SELEC id …` is
-/// (1:1) and `zz` in `SELECT id FROM zz` (character 16) is (1:15), as
-/// observed.
-fn pos_of(q: &[char], pos: usize) -> (usize, usize) {
-    let (mut line, mut col) = (1, 0);
-    for (i, c) in q[..pos.min(q.len())].iter().enumerate() {
-        if *c == '\r' || (*c == '\n' && (i == 0 || q[i - 1] != '\r')) {
-            line += 1;
-            col = 0;
-        } else if *c != '\n' {
-            col += 1;
-        }
-    }
-    (line, col.max(1))
-}
-
-fn error(q: &[char], pos: usize, fql: &'static str, code: u32, message: String) -> SqlError {
-    let (line, column) = pos_of(q, pos);
-    SqlError {
-        fql,
-        code,
-        line,
-        column,
-        message,
-    }
-}
-
-fn syntax(q: &[char], pos: usize) -> SqlError {
-    error(
-        q,
-        pos,
-        "FQL0001",
-        8310,
-        "There is an error in the syntax of the query.".into(),
-    )
-}
-
-/// Replaces column names by indexes; whether `e` holds an aggregate.
-fn resolve(
-    e: &mut E,
-    cols: &[(String, String)],
-    quals: &[String],
-) -> Result<bool, (usize, String)> {
-    if let E::Col { qual, name, pos } = e {
-        let found = qual
-            .as_deref()
-            .is_none_or(|q| quals.iter().any(|t| t.eq_ignore_ascii_case(q)))
-            .then(|| cols.iter().position(|(c, _)| c.eq_ignore_ascii_case(name)))
-            .flatten();
-        *e = E::Idx(found.ok_or_else(|| (*pos, name.clone()))?);
-        return Ok(false);
-    }
-    let mut agg = matches!(e, E::Agg(..));
-    for c in e.children() {
-        agg |= resolve(c, cols, quals)?;
-    }
-    Ok(agg)
-}
-
 struct Run<'a> {
-    rows: &'a [Vec<V>],
     params: &'a [V],
+    /// `CURRENT_TIMESTAMP`, microseconds.
+    now: i128,
 }
+
+type Outer<'a> = [&'a [V]];
 
 impl Run<'_> {
+    fn query(&self, q: &Query, outer: &Outer) -> Vec<Vec<V>> {
+        let single = q.parts.len() == 1;
+        let mut rows: Vec<(Vec<V>, Vec<V>)> = Vec::new();
+        for s in &q.parts {
+            let mut r = self.select(s, single.then_some(&q.order[..]), outer);
+            if s.distinct {
+                dedupe(&mut r);
+            }
+            rows.extend(r);
+        }
+        if !single {
+            if q.all.iter().any(|a| !a) {
+                dedupe(&mut rows);
+            }
+            for (vals, keys) in &mut rows {
+                *keys = q
+                    .order
+                    .iter()
+                    .map(|(e, _)| match e {
+                        E::Out(i) => vals.get(*i).cloned().unwrap_or(V::Null),
+                        _ => V::Null,
+                    })
+                    .collect();
+            }
+        }
+        rows.sort_by(|(_, a), (_, b)| {
+            a.iter()
+                .zip(b)
+                .zip(&q.order)
+                .map(|((x, y), (_, desc))| {
+                    let o = sort_cmp(x, y);
+                    if *desc { o.reverse() } else { o }
+                })
+                .find(|o| o.is_ne())
+                .unwrap_or(Ordering::Equal)
+        });
+        rows.into_iter()
+            .skip(q.offset)
+            .take(q.fetch.unwrap_or(usize::MAX))
+            .map(|(v, _)| v)
+            .collect()
+    }
+
+    /// The joined rows of `s`'s sources.
+    fn join(&self, s: &Select, outer: &Outer) -> Vec<Vec<V>> {
+        let mut rows = vec![vec![V::Null; s.width]];
+        for (src, (offset, data)) in s.from.iter().zip(&s.data) {
+            let mut next = Vec::new();
+            for l in rows {
+                let mut matched = false;
+                for r in data {
+                    let mut row = l.clone();
+                    row[*offset..offset + r.len()].clone_from_slice(r);
+                    let keep = match &src.join {
+                        Join::Cross => true,
+                        Join::Inner(on) | Join::Left(on) => {
+                            self.eval(on, std::slice::from_ref(&row), &[0], outer) == V::Bool(true)
+                        }
+                    };
+                    if keep {
+                        matched = true;
+                        next.push(row);
+                    }
+                }
+                if !matched && matches!(src.join, Join::Left(_)) {
+                    next.push(l);
+                }
+            }
+            rows = next;
+        }
+        rows
+    }
+
+    /// (values, sort keys) of each output row of `s`.
+    fn select(
+        &self,
+        s: &Select,
+        order: Option<&[(E, bool)]>,
+        outer: &Outer,
+    ) -> Vec<(Vec<V>, Vec<V>)> {
+        let rows = self.join(s, outer);
+        let holds = |e: &Option<E>, set: &[usize]| {
+            e.as_ref()
+                .is_none_or(|e| self.eval(e, &rows, set, outer) == V::Bool(true))
+        };
+        let kept: Vec<usize> = (0..rows.len())
+            .filter(|&r| holds(&s.filter, &[r]))
+            .collect();
+        let mut sets: Vec<Vec<usize>> = if !s.grouped {
+            kept.into_iter().map(|r| vec![r]).collect()
+        } else if s.group.is_empty() {
+            vec![kept]
+        } else {
+            // Groups by key, in key order (the empty group first).
+            let key = |r: usize| -> Vec<V> {
+                s.group
+                    .iter()
+                    .map(|g| self.eval(g, &rows, &[r], outer))
+                    .collect()
+            };
+            let mut groups: Vec<(Vec<V>, Vec<usize>)> = Vec::new();
+            for r in kept {
+                let k = key(r);
+                let ks: Vec<_> = k.iter().map(V::key).collect();
+                match groups
+                    .iter_mut()
+                    .find(|(g, _)| g.iter().map(V::key).eq(ks.iter().cloned()))
+                {
+                    Some((_, set)) => set.push(r),
+                    None => groups.push((k, vec![r])),
+                }
+            }
+            groups.sort_by(|(a, _), (b, _)| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| sort_cmp(x, y))
+                    .find(|o| o.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            });
+            groups.into_iter().map(|(_, s)| s).collect()
+        };
+        sets.retain(|set| holds(&s.having, set));
+        sets.iter()
+            .map(|set| {
+                let vals: Vec<V> = s
+                    .exprs
+                    .iter()
+                    .map(|e| self.eval(e, &rows, set, outer))
+                    .collect();
+                let keys = order
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(e, _)| match e {
+                        E::Out(i) => vals.get(*i).cloned().unwrap_or(V::Null),
+                        e => self.eval(e, &rows, set, outer),
+                    })
+                    .collect();
+                (vals, keys)
+            })
+            .collect()
+    }
+
     /// `e` over a set of rows: a column reads the first, an aggregate all.
-    fn eval(&self, e: &E, set: &[usize]) -> V {
+    fn eval(&self, e: &E, rows: &[Vec<V>], set: &[usize], outer: &Outer) -> V {
         let truth = |v: &V| match v {
             V::Null => None,
             V::Bool(b) => Some(*b),
             v => Some(v.num().is_some_and(|d| !d.is_zero())),
         };
         let bool_or_null = |b: Option<bool>| b.map_or(V::Null, V::Bool);
+        let ev = |e: &E| self.eval(e, rows, set, outer);
+        // A subquery sees the current row.
+        let sub = |q: &Query| {
+            let mut env = outer.to_vec();
+            env.push(set.first().map_or(&[][..], |&r| &rows[r][..]));
+            self.query(q, &env)
+        };
         match e {
             E::Lit(v) => v.clone(),
             E::Param(i) => self.params.get(*i).cloned().unwrap_or(V::Null),
-            E::Col { .. } => V::Null,
-            E::Idx(i) => set.first().map_or(V::Null, |&r| {
-                self.rows[r].get(*i).cloned().unwrap_or(V::Null)
-            }),
-            E::Agg(f, distinct, arg) => self.aggregate(*f, *distinct, arg.as_deref(), set),
-            E::Neg(a) => match self.eval(a, set).num() {
-                Some(x) => V::Num(x.neg()),
-                None => V::Null,
+            E::Col { .. } | E::Out(_) => V::Null,
+            E::Ref(0, i) => set
+                .first()
+                .map_or(V::Null, |&r| rows[r].get(*i).cloned().unwrap_or(V::Null)),
+            E::Ref(d, i) => outer
+                .len()
+                .checked_sub(*d)
+                .and_then(|o| outer[o].get(*i))
+                .cloned()
+                .unwrap_or(V::Null),
+            E::Agg(f, distinct, arg) => {
+                self.aggregate(*f, *distinct, arg.as_deref(), rows, set, outer)
+            }
+            E::Neg(a) => match ev(a) {
+                V::Num(x) => V::Num(x.neg()),
+                v => v.num().map_or(V::Null, |x| V::Num(x.neg())),
             },
-            E::Not(a) => bool_or_null(truth(&self.eval(a, set)).map(|b| !b)),
-            E::Bin(Op::And, a, b) => match (truth(&self.eval(a, set)), truth(&self.eval(b, set))) {
+            E::Not(a) => bool_or_null(truth(&ev(a)).map(|b| !b)),
+            E::Bin(Op::And, a, b) => match (truth(&ev(a)), truth(&ev(b))) {
                 (Some(false), _) | (_, Some(false)) => V::Bool(false),
                 (Some(true), Some(true)) => V::Bool(true),
                 _ => V::Null,
             },
-            E::Bin(Op::Or, a, b) => match (truth(&self.eval(a, set)), truth(&self.eval(b, set))) {
+            E::Bin(Op::Or, a, b) => match (truth(&ev(a)), truth(&ev(b))) {
                 (Some(true), _) | (_, Some(true)) => V::Bool(true),
                 (Some(false), Some(false)) => V::Bool(false),
                 _ => V::Null,
             },
-            E::Bin(Op::Cat, a, b) => V::Text(self.eval(a, set).out() + &self.eval(b, set).out()),
+            E::Bin(Op::Cat, a, b) => V::Text(ev(a).out() + &ev(b).out()),
             E::Bin(op, a, b) => {
-                let (a, b) = (self.eval(a, set), self.eval(b, set));
+                let (a, b) = (ev(a), ev(b));
                 if a.is_null() || b.is_null() {
                     return V::Null;
                 }
@@ -895,11 +1731,11 @@ impl Run<'_> {
                     _ => arith(*op, &a, &b),
                 }
             }
-            E::IsNull(a, neg) => V::Bool(self.eval(a, set).is_null() != *neg),
+            E::IsNull(a, neg) => V::Bool(ev(a).is_null() != *neg),
             E::Between(a, lo, hi, neg) => {
-                let v = self.eval(a, set);
-                let ge = compare(&v, &self.eval(lo, set)).map(|o| o.is_ge());
-                let le = compare(&v, &self.eval(hi, set)).map(|o| o.is_le());
+                let v = ev(a);
+                let ge = compare(&v, &ev(lo)).map(|o| o.is_ge());
+                let le = compare(&v, &ev(hi)).map(|o| o.is_le());
                 let r = match (ge, le) {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     (Some(true), Some(true)) => Some(true),
@@ -912,17 +1748,26 @@ impl Run<'_> {
                 })
             }
             E::In(a, list, neg) => {
-                let v = self.eval(a, set);
-                if v.is_null() {
-                    return V::Null;
-                }
-                let found = list
-                    .iter()
-                    .any(|x| compare(&v, &self.eval(x, set)) == Some(Ordering::Equal));
-                V::Bool(found != *neg)
+                let v = ev(a);
+                let list: Vec<V> = list.iter().map(ev).collect();
+                in_list(&v, &list, *neg)
             }
+            E::InSub(a, q, neg) => {
+                let v = ev(a);
+                let list: Vec<V> = sub(q)
+                    .into_iter()
+                    .map(|r| r.into_iter().next().unwrap_or(V::Null))
+                    .collect();
+                in_list(&v, &list, *neg)
+            }
+            E::Exists(q) => V::Bool(!sub(q).is_empty()),
+            E::Sub(q) => sub(q)
+                .into_iter()
+                .next()
+                .and_then(|r| r.into_iter().next())
+                .unwrap_or(V::Null),
             E::Like(a, p, neg) => {
-                let (v, p) = (self.eval(a, set), self.eval(p, set));
+                let (v, p) = (ev(a), ev(p));
                 if v.is_null() || p.is_null() {
                     return V::Null;
                 }
@@ -930,22 +1775,51 @@ impl Run<'_> {
                 let p: Vec<char> = p.out().chars().collect();
                 V::Bool(like(&s, &p) != *neg)
             }
+            E::Func(up, _, _, args) => {
+                let args: Vec<V> = args.iter().map(ev).collect();
+                function(up, &args)
+            }
+            E::Cast(a, ty) => cast(&ev(a), ty).unwrap_or(V::Null),
+            E::Case(operand, whens, other) => {
+                let op = operand.as_deref().map(ev);
+                for (w, t) in whens {
+                    let hit = match &op {
+                        Some(o) => compare(o, &ev(w)) == Some(Ordering::Equal) && !o.is_null(),
+                        None => truth(&ev(w)) == Some(true),
+                    };
+                    if hit {
+                        return ev(t);
+                    }
+                }
+                other.as_deref().map_or(V::Null, ev)
+            }
+            E::Now(Now::Timestamp) => V::Ts(self.now),
+            E::Now(Now::Date) => V::Date(ts_date(self.now)),
+            E::Now(Now::Time) => V::Time(self.now.rem_euclid(DAY_MICROS)),
         }
     }
 
-    fn aggregate(&self, f: Agg, distinct: bool, arg: Option<&E>, set: &[usize]) -> V {
+    fn aggregate(
+        &self,
+        f: Agg,
+        distinct: bool,
+        arg: Option<&E>,
+        rows: &[Vec<V>],
+        set: &[usize],
+        outer: &Outer,
+    ) -> V {
         let Some(arg) = arg else {
             return V::Num(Decimal::from_i64(set.len() as i64));
         };
         let mut vals: Vec<V> = set
             .iter()
-            .map(|&r| self.eval(arg, &[r]))
+            .map(|&r| self.eval(arg, rows, &[r], outer))
             .filter(|v| !v.is_null())
             .collect();
         if distinct {
             let mut seen = Vec::new();
             vals.retain(|v| {
-                let k = v.out();
+                let k = v.key();
                 let new = !seen.contains(&k);
                 seen.push(k);
                 new
@@ -959,6 +1833,7 @@ impl Run<'_> {
             Agg::Sum => V::Num(sum()),
             Agg::Avg => divide(&sum(), &Decimal::from_i64(nums.len() as i64)),
             Agg::Min | Agg::Max => {
+                vals.retain(|v| !matches!(v, V::NumText(_)));
                 if vals.iter().any(|v| matches!(v, V::Num(_))) {
                     vals.retain(|v| matches!(v, V::Num(_)));
                 }
@@ -973,23 +1848,180 @@ impl Run<'_> {
     }
 }
 
-/// A quotient with 16 decimals (§2.3: `1/3`, `AVG`); NULL for 0.
+fn in_list(v: &V, list: &[V], neg: bool) -> V {
+    if v.is_null() {
+        return V::Null;
+    }
+    let found = list
+        .iter()
+        .any(|x| !x.is_null() && compare(v, x) == Some(Ordering::Equal));
+    V::Bool(found != neg)
+}
+
+/// Keeps the first row of each distinct set of values.
+fn dedupe(rows: &mut Vec<(Vec<V>, Vec<V>)>) {
+    let mut seen = Vec::new();
+    rows.retain(|(vals, _)| {
+        let k: Vec<_> = vals.iter().map(V::key).collect();
+        let new = !seen.contains(&k);
+        if new {
+            seen.push(k);
+        }
+        new
+    });
+}
+
+/// A number rounded to 16 decimals (CAL-41a §2.3, CAL-41b §2.2).
+fn rounded(n: Result<Number, cal02::CalcError>) -> V {
+    n.map_or(V::Null, |n| V::Num(n.value().round(16)))
+}
+
+/// A quotient with 16 decimals (`1/3`, `AVG`); NULL for 0.
 fn divide(a: &Decimal, b: &Decimal) -> V {
     let q = Number::exact(a.clone())
         .and_then(|a| a.div(&Number::exact(b.clone())?, &cal02::Context::default()));
     q.map_or(V::Null, |n| V::Num(n.visible()))
 }
 
+/// Date ± days, timestamp / time ± seconds, differences (CAL-41b §2.4),
+/// else numbers.
 fn arith(op: Op, a: &V, b: &V) -> V {
-    let (Some(x), Some(y)) = (a.num(), b.num()) else {
-        return V::Null;
-    };
-    match op {
-        Op::Add => V::Num(x.add(&y)),
-        Op::Sub => V::Num(x.sub(&y)),
-        Op::Mul => V::Num(x.mul(&y)),
-        _ => divide(&x, &y),
+    let micros = |d: &Decimal| int_of(&d.mul(&Decimal::from_i64(1_000_000))).map(i128::from);
+    let sign = if op == Op::Sub { -1 } else { 1 };
+    match (op, a, b) {
+        (Op::Add | Op::Sub, V::Date(d), n) | (Op::Add, n, V::Date(d)) if n.num().is_some() => {
+            int_of(&n.num().unwrap_or_else(Decimal::zero))
+                .map_or(V::Null, |n| V::Date(d + sign * n))
+        }
+        (Op::Add | Op::Sub, V::Ts(t), n) | (Op::Add, n, V::Ts(t)) if n.num().is_some() => {
+            micros(&n.num().unwrap_or_else(Decimal::zero))
+                .map_or(V::Null, |n| V::Ts(t + i128::from(sign) * n))
+        }
+        (Op::Add | Op::Sub, V::Time(t), n) | (Op::Add, n, V::Time(t)) if n.num().is_some() => {
+            micros(&n.num().unwrap_or_else(Decimal::zero))
+                .map_or(V::Null, |n| V::Time(t + i128::from(sign) * n))
+        }
+        (Op::Sub, V::Date(x), V::Date(y)) => V::Num(Decimal::from_i64(x - y)),
+        (Op::Sub, V::Ts(x), V::Ts(y)) | (Op::Sub, V::Time(x), V::Time(y)) => V::Time(x - y),
+        _ => {
+            let (Some(x), Some(y)) = (a.num(), b.num()) else {
+                return V::Null;
+            };
+            match op {
+                Op::Add => V::Num(x.add(&y)),
+                Op::Sub => V::Num(x.sub(&y)),
+                Op::Mul => V::Num(x.mul(&y)),
+                _ => divide(&x, &y),
+            }
+        }
     }
+}
+
+/// The scalar functions (CAL-41b §2.2), arguments evaluated.
+fn function(name: &str, a: &[V]) -> V {
+    match name {
+        "COALESCE" => return a.iter().find(|v| !v.is_null()).cloned().unwrap_or(V::Null),
+        "NULLIF" => {
+            let (x, y) = (a.first().cloned().unwrap_or(V::Null), a.get(1));
+            return match y {
+                Some(y) if compare(&x, y) == Some(Ordering::Equal) => V::Null,
+                _ => x,
+            };
+        }
+        "PI" => return rounded(Ok(Number::pi(&cal02::Context::default()))),
+        _ => {}
+    }
+    if a.is_empty() || a.iter().any(V::is_null) {
+        return V::Null;
+    }
+    let ctx = cal02::Context::default();
+    let text = a[0].text();
+    let chars: Vec<char> = text.chars().collect();
+    let int = |i: usize| a.get(i).and_then(V::num).as_ref().and_then(int_of);
+    let num = |i: usize| a.get(i).and_then(V::num);
+    let number = |i: usize| num(i).and_then(|d| Number::exact(d).ok());
+    let count = |n: i64| V::Num(Decimal::from_i64(n));
+    let date = || match a[0] {
+        V::Date(d) => Some(d),
+        V::Ts(us) => Some(ts_date(us)),
+        _ => None,
+    };
+    let secs = || match a[0] {
+        V::Time(us) => Some(us.div_euclid(1_000_000)),
+        V::Ts(us) => Some(us.rem_euclid(DAY_MICROS) / 1_000_000),
+        _ => None,
+    };
+    let take = |skip: usize, n: usize| V::Text(chars.iter().skip(skip).take(n).collect());
+    let fr = fmlocale::fr_fr();
+    let r = match name {
+        "UPPER" => Some(V::Text(text.to_uppercase())),
+        "LOWER" => Some(V::Text(text.to_lowercase())),
+        "LENGTH" => Some(count(chars.len() as i64)),
+        "SUBSTRING" | "SUBSTR" => int(1).map(|s| {
+            let start = usize::try_from(s.max(1) - 1).unwrap_or(0);
+            let n = int(2).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(0));
+            take(start, n)
+        }),
+        "LEFT" => int(1).map(|n| take(0, usize::try_from(n).unwrap_or(0))),
+        "RIGHT" => int(1).map(|n| {
+            let n = usize::try_from(n).unwrap_or(0).min(chars.len());
+            take(chars.len() - n, n)
+        }),
+        "TRIM" => Some(V::Text(text.trim_matches(' ').into())),
+        "LTRIM" => Some(V::Text(text.trim_start_matches(' ').into())),
+        "RTRIM" => Some(V::Text(text.trim_end_matches(' ').into())),
+        "CHR" => int(0)
+            .and_then(|n| char::from_u32(u32::try_from(n).ok()?))
+            .map(|c| V::Text(c.into())),
+        "SPACE" => int(0).map(|n| V::Text(" ".repeat(usize::try_from(n).unwrap_or(0)))),
+        "ABS" => num(0).map(|x| V::Num(x.abs())),
+        "SIGN" => num(0).map(|x| {
+            count(if x.is_zero() {
+                0
+            } else if x.is_negative() {
+                -1
+            } else {
+                1
+            })
+        }),
+        "ROUND" => num(0).map(|x| V::Num(x.round(int(1).unwrap_or(0)))),
+        "FLOOR" => num(0).map(|x| V::Num(x.floor())),
+        "CEILING" => number(0).map(|x| V::Num(x.ceiling().value().clone())),
+        "INT" => num(0).map(|x| V::Num(x.trunc(0))),
+        "MOD" => number(0).zip(number(1)).map(|(x, y)| rounded(x.modulo(&y))),
+        "SQRT" => number(0).map(|x| rounded(x.sqrt(&ctx))),
+        "EXP" => number(0).map(|x| rounded(x.exp(&ctx))),
+        "LN" => number(0).map(|x| rounded(x.ln(&ctx))),
+        "LOG" => number(0).map(|x| rounded(x.log10(&ctx))),
+        "YEAR" | "MONTH" | "DAY" => date().map(|d| {
+            let (y, m, dd) = cal15::cal::ymd(d);
+            count(match name {
+                "YEAR" => y,
+                "MONTH" => m,
+                _ => dd,
+            })
+        }),
+        "HOUR" => secs().map(|s| count((s / 3600) as i64)),
+        "MINUTE" => secs().map(|s| count((s / 60 % 60) as i64)),
+        "SECOND" => secs().map(|s| count((s % 60) as i64)),
+        "DAYOFWEEK" => date().map(|d| count(cal15::cal::day_of_week(d))),
+        "DAYNAME" => date().map(|d| {
+            let i = usize::try_from(cal15::cal::day_of_week(d) - 1).unwrap_or(0);
+            V::Text(fr.day_names[i % 7].clone())
+        }),
+        "MONTHNAME" => date().map(|d| {
+            let i = usize::try_from(cal15::cal::ymd(d).1 - 1).unwrap_or(0);
+            V::Text(fr.month_names[i % 12].clone())
+        }),
+        "STRVAL" => Some(V::Text(text)),
+        "NUMVAL" => num(0).map(V::Num),
+        "DATEVAL" => match a[0] {
+            V::Date(d) => Some(V::Date(d)),
+            _ => temporal("DATE", &text),
+        },
+        _ => None,
+    };
+    r.unwrap_or(V::Null)
 }
 
 /// Runs `query` and joins its rows: `fsep` between values, `rsep`
@@ -1003,155 +2035,54 @@ pub fn execute(
     loc: &'static LocaleElements,
 ) -> Result<String, SqlError> {
     let q: Vec<char> = query.chars().collect();
-    let toks = lex(&q).map_err(|p| syntax(&q, p))?;
+    let toks = lex(&q).map_err(syntax)?;
+    if let Some(Token {
+        tok: Tok::Id(w, false),
+        ..
+    }) = toks.first()
+        && ["INSERT", "UPDATE", "DELETE"]
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(w))
+    {
+        return Err(SqlError {
+            fql: "",
+            code: 3,
+            line: 1,
+            column: 0,
+            message: "Unavailable command".into(),
+        });
+    }
     let mut parser = Parser {
         toks,
         i: 0,
         params: 0,
     };
-    let mut query = parser.query().map_err(|p| syntax(&q, p))?;
-    let Some(table) = ctx.sql_table(&query.table) else {
-        let message = format!("The table named \"{}\" does not exist.", query.table);
-        return Err(error(&q, query.table_pos, "FQL0002", 8309, message));
-    };
-    let cols = &table.columns;
-    let quals: Vec<String> = std::iter::once(query.table.clone())
-        .chain(query.alias.clone())
-        .collect();
-    let unknown = |(pos, name): (usize, String)| {
-        let message = format!(
-            "The column named \"{name}\" does not exist in any table in the column reference's scope."
-        );
-        error(&q, pos, "FQL0007", 8309, message)
-    };
-
-    // `*`, then ORDER BY a position or an item's alias.
-    let mut exprs: Vec<(E, Option<String>)> = Vec::new();
-    for item in std::mem::take(&mut query.items) {
-        match item {
-            Item::All => exprs.extend((0..cols.len()).map(|i| (E::Idx(i), None))),
-            Item::Expr(e, a) => exprs.push((e, a)),
-        }
-    }
-    for (e, _) in &mut query.order {
-        let by_pos = match e {
-            E::Lit(V::Num(d)) => d
-                .digits()
-                .0
-                .parse::<usize>()
-                .ok()
-                .filter(|_| d.is_integer()),
-            _ => None,
-        };
-        if let Some(n) = by_pos {
-            // 🔸 A position beyond the items: a syntax error at 1:1.
-            let item = exprs.get(n.wrapping_sub(1)).ok_or_else(|| syntax(&q, 0))?;
-            *e = item.0.clone();
-        } else if let E::Col {
-            qual: None, name, ..
-        } = e
-            && let Some((x, _)) = exprs
-                .iter()
-                .find(|(_, a)| a.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(name)))
-        {
-            *e = x.clone();
-        }
-    }
-    let mut grouped = !query.group.is_empty();
-    for (e, _) in &mut exprs {
-        grouped |= resolve(e, cols, &quals).map_err(unknown)?;
-    }
-    if let Some(e) = &mut query.filter {
-        resolve(e, cols, &quals).map_err(unknown)?;
-    }
-    for e in &mut query.group {
-        resolve(e, cols, &quals).map_err(unknown)?;
-    }
-    if let Some(e) = &mut query.having {
-        grouped |= resolve(e, cols, &quals).map_err(unknown)?;
-    }
-    for (e, _) in &mut query.order {
-        grouped |= resolve(e, cols, &quals).map_err(unknown)?;
-    }
-
-    let rows: Vec<Vec<V>> = table
-        .rows
-        .iter()
-        .map(|r| r.iter().map(|v| V::from_value(v, loc)).collect())
-        .collect();
-    let params: Vec<V> = args.iter().map(|v| V::from_value(v, loc)).collect();
-    let run = Run {
-        rows: &rows,
-        params: &params,
-    };
-    let holds =
-        |e: &Option<E>, set: &[usize]| e.as_ref().is_none_or(|e| run.eval(e, set) == V::Bool(true));
-    let kept: Vec<usize> = (0..rows.len())
-        .filter(|&r| holds(&query.filter, &[r]))
-        .collect();
-    let mut sets: Vec<Vec<usize>> = if !grouped {
-        kept.into_iter().map(|r| vec![r]).collect()
-    } else if query.group.is_empty() {
-        vec![kept]
-    } else {
-        // Groups by key, in key order (the empty group first).
-        let key = |r: usize| -> Vec<V> { query.group.iter().map(|g| run.eval(g, &[r])).collect() };
-        let same = |a: &[V], b: &[V]| {
-            a.iter()
-                .zip(b)
-                .all(|(x, y)| x.is_null() == y.is_null() && x.out() == y.out())
-        };
-        let mut groups: Vec<(Vec<V>, Vec<usize>)> = Vec::new();
-        for r in kept {
-            let k = key(r);
-            match groups.iter_mut().find(|(g, _)| same(g, &k)) {
-                Some((_, set)) => set.push(r),
-                None => groups.push((k, vec![r])),
+    let mut query = parser
+        .query()
+        .and_then(|q| {
+            if *parser.peek() == Tok::End {
+                Ok(q)
+            } else {
+                Err(parser.fail())
             }
-        }
-        groups.sort_by(|(a, _), (b, _)| {
-            a.iter()
-                .zip(b)
-                .map(|(x, y)| sort_cmp(x, y))
-                .find(|o| o.is_ne())
-                .unwrap_or(Ordering::Equal)
-        });
-        groups.into_iter().map(|(_, s)| s).collect()
-    };
-    sets.retain(|s| holds(&query.having, s));
-
-    let mut out: Vec<(Vec<String>, Vec<V>)> = sets
-        .iter()
-        .map(|s| {
-            let vals = exprs.iter().map(|(e, _)| run.eval(e, s).out()).collect();
-            let keys = query.order.iter().map(|(e, _)| run.eval(e, s)).collect();
-            (vals, keys)
         })
-        .collect();
-    out.sort_by(|(_, a), (_, b)| {
-        a.iter()
-            .zip(b)
-            .zip(&query.order)
-            .map(|((x, y), (_, desc))| {
-                let o = sort_cmp(x, y);
-                if *desc { o.reverse() } else { o }
-            })
-            .find(|o| o.is_ne())
-            .unwrap_or(Ordering::Equal)
-    });
-    let mut lines: Vec<Vec<String>> = Vec::new();
-    for (vals, _) in out {
-        if !(query.distinct && lines.contains(&vals)) {
-            lines.push(vals);
-        }
+        .map_err(|(p, _)| syntax(p))?;
+    Resolver { ctx, loc }.query(&mut query, &mut Vec::new())?;
+    let params: Vec<V> = args.iter().map(|v| V::from_value(v, "", loc)).collect();
+    let now = match ctx.get("CurrentTimestamp") {
+        Value::Temporal(cal15::Value::Timestamp(us, _)) => us,
+        _ => 0,
+    };
+    let rows = Run {
+        params: &params,
+        now,
     }
+    .query(&query, &[]);
     let fsep = if fsep.is_empty() { "," } else { fsep };
     let rsep = if rsep.is_empty() { "\r" } else { rsep };
-    Ok(lines
-        .into_iter()
-        .skip(query.offset)
-        .take(query.fetch.unwrap_or(usize::MAX))
-        .map(|l| l.join(fsep))
+    Ok(rows
+        .iter()
+        .map(|r| r.iter().map(V::out).collect::<Vec<_>>().join(fsep))
         .collect::<Vec<_>>()
         .join(rsep))
 }

@@ -1,14 +1,20 @@
-//! CAL-41a v1.0: `ExecuteSQL` / `ExecuteSQLe`. Every §3 vector (Q01–Q10)
-//! and every §2 example, on the file `sql` (a copy of `des`): 50 records
-//! of `fnd` with `t`, `n`, `d`, `ts` and the stored calculation `id`.
-//! Records 1–33 are the FND-01 §3.1 data; 34–38 have an empty `t`, 39–50
-//! the `t` values of FND-04 v1.1 (`ab`, `a@b`, …, `a b`), the other
-//! fields empty: this matches every §2 count (50 records, 31 `n`, `SUM`
-//! 1334 over 30 numbers, the empty group of 7, `a b` twice).
-//! `cal41a_summary` prints them all (`--nocapture`).
+//! CAL-41a v1.1 and CAL-41b v1.0: `ExecuteSQL` / `ExecuteSQLe`. Every §3
+//! vector (Q01–Q10, B01–B07) and every §2 example, on the file `sql` of
+//! CAL-41a annex A: 50 records of `fnd` with `t`, `n`, `d`, `h`, `ts`, the
+//! stored calculation `id`, and `g`, the key of the relationships `C::g =
+//! fnd::id` and `D::g = fnd::id` (CAL-20). Annex A does not list `g`: its
+//! values here are `Int ( id / 10 )`, which every CAL-41b §2.1 result
+//! matches (the join groups 10–19, 20–29, 30–33; the counts 10, 10, 9).
+//! The design (system tables) has the occurrences `fnd`, `C`, `D`, the
+//! base table `fnd` (129) and its fields: 5 made with the table (1–5) and
+//! `t` … `g` (6–12), `ModCount` 21 for the table, 0 / 1 for the fields.
+//! `cal41a_summary` and `cal41b_summary` print them all (`--nocapture`).
 #![allow(clippy::panic)]
 
-use cal01::{Context, LocaleElements, MemoryContext, SqlTable, Value, data_viewer, evaluate};
+use cal01::design::{BaseTable, Field, Layout, LayoutObject, Occurrence, Relationship};
+use cal01::{
+    Context, Design, LocaleElements, MemoryContext, SqlTable, Value, data_viewer, evaluate,
+};
 
 fn loc() -> &'static LocaleElements {
     fmlocale::fr_fr()
@@ -24,7 +30,7 @@ fn num(s: &str) -> Value {
         return Value::Number(None);
     }
     let l = cal02::Locale {
-        decimal: ',',
+        decimal: '.',
         month_first: false,
     };
     match cal02::text_to_number(s, &l) {
@@ -33,93 +39,341 @@ fn num(s: &str) -> Value {
     }
 }
 
-/// `dd/mm/yyyy [hh:mm:ss]` as a date or timestamp.
-fn temporal(s: &str, ts: bool) -> Value {
-    if s.is_empty() {
+fn micros(t: &str) -> i128 {
+    let h: Vec<i128> = t.split(':').map(|x| x.parse().unwrap_or(0)).collect();
+    (h[0] * 3600 + h[1] * 60 + h[2]) * 1_000_000
+}
+
+fn serial(d: &str) -> i64 {
+    let p: Vec<i64> = d.split('-').map(|x| x.parse().unwrap_or(0)).collect();
+    cal15::cal::serial(p[0], p[1], p[2])
+}
+
+fn date(d: &str) -> Value {
+    if d.is_empty() {
         return Value::empty();
     }
-    let (d, t) = s.split_once(' ').unwrap_or((s, "00:00:00"));
-    let p: Vec<i64> = d.split('/').map(|x| x.parse().unwrap_or(0)).collect();
-    let serial = cal15::cal::serial(p[2], p[1], p[0]);
-    if !ts {
-        return Value::Temporal(cal15::Value::Date { serial, sep: None });
+    Value::Temporal(cal15::Value::Date {
+        serial: serial(d),
+        sep: None,
+    })
+}
+
+fn time(t: &str) -> Value {
+    if t.is_empty() {
+        return Value::empty();
     }
-    let h: Vec<i128> = t.split(':').map(|x| x.parse().unwrap_or(0)).collect();
-    let us =
-        (i128::from(serial) - 1) * 86_400_000_000 + (h[0] * 3600 + h[1] * 60 + h[2]) * 1_000_000;
+    Value::Temporal(cal15::Value::Time {
+        micros: micros(t),
+        twelve_hour: false,
+        hour_only: false,
+    })
+}
+
+fn timestamp(s: &str) -> Value {
+    let Some((d, t)) = s.split_once(' ') else {
+        return Value::empty();
+    };
+    let us = (i128::from(serial(d)) - 1) * 86_400_000_000 + micros(t);
     Value::Temporal(cal15::Value::Timestamp(us, None))
 }
 
-/// FND-01 §3.1: (t, n, d, time of ts) for records 1–33.
-const DATA: &[(&str, &str, &str, &str)] = &[
-    ("", "", "", ""),
-    ("Jean Dupont", "1", "15/01/2020", "08:30:00"),
-    ("jean-pierre Martin", "2", "16/01/2020", "09:00:00"),
-    ("Marie", "10", "01/02/2020", "12:00:00"),
-    ("marié", "1,5", "29/02/2020", "23:59:59"),
-    ("MARIE", "-3", "31/12/2019", "00:00:00"),
-    ("Dupont & fils", "0", "01/01/2021", "13:45:30"),
-    ("l'été", "100", "15/06/2021", "08:30:00"),
-    ("abc123", "1000", "10/10/2022", "18:00:00"),
-    ("123abc", "12,5", "05/05/2023", "07:05:05"),
-    ("", "", "", ""),
-    ("a b", "20", "15/01/2021", "10:00:00"),
-    ("test*", "-0,5", "15/01/2022", "10:30:00"),
-    ("x?y", "3", "01/03/2020", "11:00:00"),
-    ("élève", "4", "02/03/2020", "11:30:00"),
-    ("Eleve", "5", "03/03/2020", "12:30:00"),
-    ("café crème", "6", "04/03/2020", "14:00:00"),
-    ("the quick brown fox", "7", "05/03/2020", "15:00:00"),
-    ("Straße", "8", "06/03/2020", "16:00:00"),
-    ("strasse", "9", "07/03/2020", "17:00:00"),
-    ("o'neil", "11", "08/03/2020", "18:00:00"),
-    ("1,5", "1,50", "09/03/2020", "19:00:00"),
-    ("12", "12", "10/03/2020", "20:00:00"),
-    ("2", "2", "11/03/2020", "21:00:00"),
-    ("10", "10", "12/03/2020", "22:00:00"),
-    ("@home", "13", "13/03/2020", "06:00:00"),
-    ("#1", "14", "14/03/2020", "05:00:00"),
-    ("e-mail", "15", "15/03/2020", "04:00:00"),
-    ("a\"b", "16", "16/03/2020", "03:00:00"),
-    ("Dupontel", "17", "17/03/2020", "02:00:00"),
-    ("jean", "18", "18/03/2020", "01:00:00"),
-    ("  espaces  ", "19", "19/03/2020", "00:00:00"),
-    ("x", "abc", "", ""),
+/// CAL-41a annex A: (id, t, n, d, h, ts).
+const DATA: &[(u32, &str, &str, &str, &str, &str)] = &[
+    (1, "", "", "", "", ""),
+    (
+        2,
+        "Jean Dupont",
+        "1",
+        "2020-01-15",
+        "08:30:00",
+        "2020-01-15 08:30:00",
+    ),
+    (
+        3,
+        "jean-pierre Martin",
+        "2",
+        "2020-01-16",
+        "09:00:00",
+        "2020-01-16 09:00:00",
+    ),
+    (
+        4,
+        "Marie",
+        "10",
+        "2020-02-01",
+        "12:00:00",
+        "2020-02-01 12:00:00",
+    ),
+    (
+        5,
+        "marié",
+        "1.5",
+        "2020-02-29",
+        "23:59:59",
+        "2020-02-29 23:59:59",
+    ),
+    (
+        6,
+        "MARIE",
+        "-3",
+        "2019-12-31",
+        "00:00:00",
+        "2019-12-31 00:00:00",
+    ),
+    (
+        7,
+        "Dupont & fils",
+        "0",
+        "2021-01-01",
+        "13:45:30",
+        "2021-01-01 13:45:30",
+    ),
+    (
+        8,
+        "l'été",
+        "100",
+        "2021-06-15",
+        "08:30:00",
+        "2021-06-15 08:30:00",
+    ),
+    (
+        9,
+        "abc123",
+        "1000",
+        "2022-10-10",
+        "18:00:00",
+        "2022-10-10 18:00:00",
+    ),
+    (
+        10,
+        "123abc",
+        "12.5",
+        "2023-05-05",
+        "07:05:05",
+        "2023-05-05 07:05:05",
+    ),
+    (11, "", "", "", "", ""),
+    (
+        12,
+        "a b",
+        "20",
+        "2021-01-15",
+        "10:00:00",
+        "2021-01-15 10:00:00",
+    ),
+    (
+        13,
+        "test*",
+        "-.5",
+        "2022-01-15",
+        "10:30:00",
+        "2022-01-15 10:30:00",
+    ),
+    (
+        14,
+        "x?y",
+        "3",
+        "2020-03-01",
+        "11:00:00",
+        "2020-03-01 11:00:00",
+    ),
+    (
+        15,
+        "élève",
+        "4",
+        "2020-03-02",
+        "11:30:00",
+        "2020-03-02 11:30:00",
+    ),
+    (
+        16,
+        "Eleve",
+        "5",
+        "2020-03-03",
+        "12:30:00",
+        "2020-03-03 12:30:00",
+    ),
+    (
+        17,
+        "café crème",
+        "6",
+        "2020-03-04",
+        "14:00:00",
+        "2020-03-04 14:00:00",
+    ),
+    (
+        18,
+        "the quick brown fox",
+        "7",
+        "2020-03-05",
+        "15:00:00",
+        "2020-03-05 15:00:00",
+    ),
+    (
+        19,
+        "Straße",
+        "8",
+        "2020-03-06",
+        "16:00:00",
+        "2020-03-06 16:00:00",
+    ),
+    (
+        20,
+        "strasse",
+        "9",
+        "2020-03-07",
+        "17:00:00",
+        "2020-03-07 17:00:00",
+    ),
+    (
+        21,
+        "o'neil",
+        "11",
+        "2020-03-08",
+        "18:00:00",
+        "2020-03-08 18:00:00",
+    ),
+    (
+        22,
+        "1,5",
+        "1.5",
+        "2020-03-09",
+        "19:00:00",
+        "2020-03-09 19:00:00",
+    ),
+    (
+        23,
+        "12",
+        "12",
+        "2020-03-10",
+        "20:00:00",
+        "2020-03-10 20:00:00",
+    ),
+    (
+        24,
+        "2",
+        "2",
+        "2020-03-11",
+        "21:00:00",
+        "2020-03-11 21:00:00",
+    ),
+    (
+        25,
+        "10",
+        "10",
+        "2020-03-12",
+        "22:00:00",
+        "2020-03-12 22:00:00",
+    ),
+    (
+        26,
+        "@home",
+        "13",
+        "2020-03-13",
+        "06:00:00",
+        "2020-03-13 06:00:00",
+    ),
+    (
+        27,
+        "#1",
+        "14",
+        "2020-03-14",
+        "05:00:00",
+        "2020-03-14 05:00:00",
+    ),
+    (
+        28,
+        "e-mail",
+        "15",
+        "2020-03-15",
+        "04:00:00",
+        "2020-03-15 04:00:00",
+    ),
+    (
+        29,
+        "a\"b",
+        "16",
+        "2020-03-16",
+        "03:00:00",
+        "2020-03-16 03:00:00",
+    ),
+    (
+        30,
+        "Dupontel",
+        "17",
+        "2020-03-17",
+        "02:00:00",
+        "2020-03-17 02:00:00",
+    ),
+    (
+        31,
+        "jean",
+        "18",
+        "2020-03-18",
+        "01:00:00",
+        "2020-03-18 01:00:00",
+    ),
+    (
+        32,
+        "  espaces  ",
+        "19",
+        "2020-03-19",
+        "",
+        "2020-03-19 00:00:00",
+    ),
+    (33, "x", "abc", "", "25:00:00", ""),
+    (52, "", "", "2026-03-05", "", ""),
+    (53, "", "", "2019-05-15", "", ""),
+    (54, "", "", "2025-03-05", "", ""),
+    (55, "", "", "2026-11-15", "", ""),
+    (56, "", "", "2026-05-01", "", ""),
+    (57, "ab", "", "", "", ""),
+    (58, "a@b", "", "", "", ""),
+    (59, "a#b", "", "", "", ""),
+    (60, "ac", "", "", "", ""),
+    (61, "a@c", "", "", "", ""),
+    (62, "a#c", "", "", "", ""),
+    (63, "aa", "", "", "", ""),
+    (64, "@b", "", "", "", ""),
+    (65, "#b", "", "", "", ""),
+    (66, "b", "", "", "", ""),
+    (67, "a-b", "", "", "", ""),
+    (68, "a b", "", "", "", ""),
 ];
 
-/// FND-04 v1.1: the `t` of records 39–50 (34–38 are empty).
-const MORE: &[&str] = &[
-    "ab", "a@b", "a#b", "ac", "a@c", "a#c", "aa", "@b", "#b", "b", "a-b", "a b",
+/// The fields of `fnd`: (id, name, kind, type).
+const FIELDS: &[(u32, &str, &str, &str)] = &[
+    (1, "PrimaryKey", "Standard", "Text"),
+    (2, "CreationTimestamp", "Standard", "Timestamp"),
+    (3, "CreatedBy", "Standard", "Text"),
+    (4, "ModificationTimestamp", "Standard", "Timestamp"),
+    (5, "ModifiedBy", "Standard", "Text"),
+    (6, "t", "Standard", "Text"),
+    (7, "n", "Standard", "Number"),
+    (8, "d", "Standard", "Date"),
+    (9, "h", "Standard", "Time"),
+    (10, "ts", "Standard", "Timestamp"),
+    (11, "id", "StoredCalc", "Number"),
+    (12, "g", "StoredCalc", "Number"),
 ];
 
 impl Sql {
     fn new() -> Self {
-        let mut rows = Vec::new();
-        for (i, (t, n, d, h)) in DATA.iter().enumerate() {
-            let ts = if d.is_empty() {
-                String::new()
-            } else {
-                format!("{d} {h}")
-            };
-            rows.push(vec![
-                Value::Text((*t).into()),
-                num(n),
-                temporal(d, false),
-                temporal(&ts, true),
-                num(&(i + 1).to_string()),
-            ]);
-        }
-        for i in 34..=50 {
-            let t = if i < 39 { "" } else { MORE[i - 39] };
-            rows.push(vec![
-                Value::Text(t.into()),
-                Value::Number(None),
-                Value::empty(),
-                Value::empty(),
-                num(&i.to_string()),
-            ]);
-        }
-        let col = |n: &str, t: &str| (n.to_string(), t.to_string());
+        let rows = DATA
+            .iter()
+            .map(|(id, t, n, d, h, ts)| {
+                vec![
+                    Value::Text((*t).into()),
+                    num(n),
+                    date(d),
+                    time(h),
+                    timestamp(ts),
+                    num(&id.to_string()),
+                    num(&(id / 10).to_string()),
+                ]
+            })
+            .collect();
         Sql {
             mem: MemoryContext {
                 table: "fnd".into(),
@@ -127,13 +381,10 @@ impl Sql {
                 ..MemoryContext::default()
             },
             table: SqlTable {
-                columns: vec![
-                    col("t", "Text"),
-                    col("n", "Number"),
-                    col("d", "Date"),
-                    col("ts", "Timestamp"),
-                    col("id", "Number"),
-                ],
+                columns: FIELDS[5..]
+                    .iter()
+                    .map(|f| (f.1.to_string(), f.3.to_string()))
+                    .collect(),
                 rows,
             },
         }
@@ -159,6 +410,84 @@ impl Context for Sql {
             .iter()
             .any(|o| o.eq_ignore_ascii_case(name))
             .then(|| self.table.clone())
+    }
+    fn design(&self) -> Option<&dyn Design> {
+        Some(self)
+    }
+}
+
+impl Design for Sql {
+    fn file_name(&self) -> String {
+        "sql".into()
+    }
+    fn database_names(&self) -> Vec<String> {
+        vec!["sql".into()]
+    }
+    fn window_names(&self) -> Vec<String> {
+        vec!["sql".into()]
+    }
+    fn context_occurrence(&self) -> Option<u32> {
+        Some(1_065_089)
+    }
+    fn tables(&self) -> Vec<BaseTable> {
+        vec![BaseTable {
+            id: 129,
+            name: "fnd".into(),
+            comment: String::new(),
+        }]
+    }
+    fn occurrences(&self) -> Vec<Occurrence> {
+        [("fnd", 1_065_089), ("C", 1_065_090), ("D", 1_065_091)]
+            .iter()
+            .map(|(n, id)| Occurrence {
+                id: *id,
+                name: (*n).into(),
+                table: 129,
+                file: String::new(),
+            })
+            .collect()
+    }
+    fn fields(&self, table: u32) -> Vec<Field> {
+        if table != 129 {
+            return vec![];
+        }
+        FIELDS
+            .iter()
+            .map(|(id, name, kind, ty)| Field {
+                id: *id,
+                name: (*name).into(),
+                kind: (*kind).into(),
+                data_type: (*ty).into(),
+                repetitions: 1,
+                ..Field::default()
+            })
+            .collect()
+    }
+    fn layouts(&self) -> Vec<Layout> {
+        vec![]
+    }
+    fn layout_objects(&self, _layout: u32) -> Vec<LayoutObject> {
+        vec![]
+    }
+    fn scripts(&self) -> Vec<(u32, String)> {
+        vec![]
+    }
+    fn value_lists(&self) -> Vec<(u32, String)> {
+        vec![]
+    }
+    fn value_list_items(&self, _id: u32) -> Vec<String> {
+        vec![]
+    }
+    fn relationships(&self) -> Vec<Relationship> {
+        vec![]
+    }
+    /// CAL-41b §2.5: 21 for the table, 0 for the five fields made with it,
+    /// 1 for the others.
+    fn mod_count(&self, _table: u32, field: Option<u32>) -> u32 {
+        match field {
+            None => 21,
+            Some(f) => u32::from(f > 5),
+        }
     }
 }
 
@@ -186,13 +515,37 @@ enum Read {
     Viewer,
 }
 
-/// (id, how, formula, expected).
-fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
+type Vector = (&'static str, Read, String, String);
+
+fn x(query: &str, fs: &str, rs: &str) -> String {
+    sql("ExecuteSQL", query, fs, rs, &[])
+}
+
+fn xa(query: &str, fs: &str, rs: &str, a: &[&str]) -> String {
+    sql("ExecuteSQL", query, fs, rs, a)
+}
+
+fn e(query: &str) -> String {
+    sql("ExecuteSQLe", query, "", "", &[])
+}
+
+const SYNTAX: &str = "There is an error in the syntax of the query.";
+
+fn cal41a() -> Vec<Vector> {
     use Read::*;
-    let x = |q: &str, fs: &str, rs: &str| sql("ExecuteSQL", q, fs, rs, &[]);
-    let xa = |q: &str, fs: &str, rs: &str, a: &[&str]| sql("ExecuteSQL", q, fs, rs, a);
-    let e = |q: &str| sql("ExecuteSQLe", q, "", "", &[]);
-    vec![
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let syn = |p: usize| leak(format!("? ERROR: FQL0001/(1:{p}): {SYNTAX}"));
+    let col = |p: usize| {
+        leak(format!(
+            "? ERROR: FQL0007/(1:{p}): The column named \"zz\" does not exist in any table in the column reference's scope."
+        ))
+    };
+    let table = |p: usize| {
+        leak(format!(
+            "? ERROR: FQL0002/(1:{p}): The table named \"zz\" does not exist."
+        ))
+    };
+    let v: Vec<(&'static str, Read, String, &str)> = vec![
         // §3
         (
             "Q01",
@@ -249,12 +602,7 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             "",
         ),
         ("Q08", Calc, x("SELEC id FROM fnd", "", ""), "?"),
-        (
-            "Q09",
-            Calc,
-            e("SELECT id FROM zz"),
-            "? ERROR: FQL0002/(1:15): The table named \"zz\" does not exist.",
-        ),
+        ("Q09", Calc, e("SELECT id FROM zz"), table(15)),
         (
             "Q10",
             Calc,
@@ -273,6 +621,12 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             Calc,
             x("SELECT \"id\" FROM \"fnd\" WHERE \"t\" = 'x'", "", ""),
             "33",
+        ),
+        (
+            "2.1c",
+            Calc,
+            x("SELECT 'it''s' FROM fnd WHERE id = 1", "", ""),
+            "it's",
         ),
         // §2.2
         (
@@ -298,28 +652,44 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             "2.3a",
             Calc,
             x("SELECT n FROM fnd WHERE id = 33", "", ""),
-            "abc",
+            "",
         ),
         (
             "2.3b",
+            Calc,
+            x("SELECT CAST(n AS VARCHAR) FROM fnd WHERE id = 33", "", ""),
+            "abc",
+        ),
+        (
+            "2.3c",
+            Calc,
+            x(
+                "SELECT COUNT(*) FROM fnd WHERE id = 33 AND n IS NOT NULL",
+                "",
+                "",
+            ),
+            "1",
+        ),
+        (
+            "2.3d",
             Calc,
             x("SELECT t FROM fnd WHERE id = 22", "", ""),
             "1,5",
         ),
         (
-            "2.3c",
+            "2.3e",
             Calc,
             x("SELECT n / 0 FROM fnd WHERE id = 2", "", ""),
             "",
         ),
         (
-            "2.3d",
+            "2.3f",
             Calc,
             x("SELECT t || '!' FROM fnd WHERE id = 1", "", ""),
             "!",
         ),
         (
-            "2.3e",
+            "2.3g",
             Calc,
             x(
                 "SELECT n FROM fnd WHERE id IN (5, 13, 22) ORDER BY id",
@@ -327,6 +697,12 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
                 "~",
             ),
             "1.5~-.5~1.5",
+        ),
+        (
+            "2.3h",
+            Calc,
+            x("SELECT AVG(n) FROM fnd", "", ""),
+            "44.4666666666666667",
         ),
         // §2.4
         (
@@ -434,11 +810,11 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             "2.5i",
             Calc,
             x(
-                "SELECT n FROM fnd ORDER BY n DESC FETCH FIRST 3 ROWS ONLY",
-                "",
+                "SELECT id, n FROM fnd ORDER BY n DESC FETCH FIRST 3 ROWS ONLY",
+                "|",
                 "~",
             ),
-            "abc~1000~100",
+            "33|~9|1000~8|100",
         ),
         // §2.6
         ("2.6a", Calc, x("SELECT COUNT(*) FROM fnd", "", ""), "50"),
@@ -486,7 +862,7 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
                 "",
                 "~",
             ),
-            "50~49~48",
+            "68~67~66",
         ),
         (
             "2.6g",
@@ -508,38 +884,71 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             "2.6i",
             Calc,
             x("SELECT COUNT(*) FROM fnd WHERE d IS NOT NULL", "", ""),
-            "30",
+            "35",
         ),
-        // §2.7
-        (
-            "2.7a",
-            Calc,
-            e("SELEC id FROM fnd"),
-            "? ERROR: FQL0001/(1:1): There is an error in the syntax of the query.",
-        ),
-        ("2.7b", Error, x("SELEC id FROM fnd", "", ""), "8310"),
-        ("2.7c", Error, x("SELECT id FROM zz", "", ""), "8309"),
+        // §2.7, the position table
+        ("2.7a", Calc, e("SELEC id FROM fnd"), syn(1)),
+        ("2.7b", Calc, e("  SELEC id"), syn(3)),
+        ("2.7c", Calc, e("SELECT id FROM fnd WHERE"), syn(20)),
         (
             "2.7d",
             Calc,
-            e("SELECT zz FROM fnd"),
-            "? ERROR: FQL0007/(1:7): The column named \"zz\" does not exist in any table in the column reference's scope.",
+            e("SELECT id FROM fnd WHERE id = = 1"),
+            syn(20),
         ),
-        ("2.7e", Error, x("SELECT zz FROM fnd", "", ""), "8309"),
+        (
+            "2.7e",
+            Calc,
+            e("SELECT id FROM fnd WHERE t LIKE '%' ESCAPE ''"),
+            syn(37),
+        ),
         (
             "2.7f",
-            Viewer,
-            x("SELEC id FROM fnd", "", "") + " & \"+\"",
-            "? ERROR: FQL0001/(1:1): There is an error in the syntax of the query.",
+            Calc,
+            e("SELECT POSITION('D' IN t) FROM fnd"),
+            syn(8),
+        ),
+        ("2.7g", Calc, e("SELECT id FROM zz"), table(15)),
+        ("2.7h", Calc, e("SELECT  id  FROM  zz"), table(18)),
+        ("2.7i", Calc, e("SELECT id¶FROM zz"), table(15)),
+        ("2.7j", Calc, e("SELECT zz FROM fnd"), col(7)),
+        ("2.7k", Calc, e("SELECT id, zz FROM fnd"), col(11)),
+        ("2.7l", Calc, e("SELECT id FROM fnd WHERE zz = 1"), col(25)),
+        ("2.7m", Calc, e("SELECT id FROM fnd ORDER BY zz"), col(28)),
+        (
+            "2.7n",
+            Calc,
+            e("SELECT f.zz FROM fnd f"),
+            "? ERROR: FQL0009/(1:7): The column named \"zz\" does not exist in table \"f\".",
         ),
         (
-            "2.7g",
+            "2.7o",
+            Calc,
+            e("SELECT LEN(t) FROM fnd"),
+            "? ERROR: FQL0030/(1:7): \"LEN\" is an invalid function.",
+        ),
+        // §2.7, EvaluationError
+        ("2.7p", Error, x("SELEC id FROM fnd", "", ""), "8310"),
+        ("2.7q", Error, x("SELECT id FROM fnd WHERE", "", ""), "8310"),
+        ("2.7r", Error, x("SELECT id FROM zz", "", ""), "8309"),
+        ("2.7s", Error, x("SELECT zz FROM fnd", "", ""), "8309"),
+        ("2.7t", Error, x("SELECT f.zz FROM fnd f", "", ""), "8309"),
+        ("2.7u", Error, x("SELECT LEN(t) FROM fnd", "", ""), "8309"),
+        // §2.7, the Data Viewer and a calculation
+        (
+            "2.7v",
+            Viewer,
+            x("SELEC id FROM fnd", "", "") + " & \"+\"",
+            syn(1),
+        ),
+        (
+            "2.7w",
             Calc,
             x("SELEC id FROM fnd", "", "") + " & \"+\"",
             "?+",
         ),
         (
-            "2.7h",
+            "2.7x",
             Calc,
             sql(
                 "ExecuteSQLe",
@@ -550,20 +959,342 @@ fn vectors() -> Vec<(&'static str, Read, String, &'static str)> {
             ),
             "1~2~3",
         ),
-        // §2.8 / out of scope (CAL-41b): our choice, the syntax error.
+        // §2.8
         (
             "2.8",
             Calc,
-            e("SELECT c.g, f.id FROM fnd f JOIN C c ON c.g = f.id"),
-            "? ERROR: FQL0001/(1:28): There is an error in the syntax of the query.",
+            x(
+                "SELECT c.g, f.id FROM fnd f JOIN C c ON c.g = f.id FETCH FIRST 3 ROWS ONLY",
+                "|",
+                "~",
+            ),
+            "1|1~1|1~1|1",
+        ),
+    ];
+    v.into_iter()
+        .map(|(id, how, f, want)| (id, how, f, want.to_string()))
+        .collect()
+}
+
+fn cal41b() -> Vec<Vector> {
+    use Read::*;
+    let one = |expr: &str| x(&format!("SELECT {expr} FROM fnd WHERE id = 2"), "|", "~");
+    let on4 = |expr: &str| x(&format!("SELECT {expr} FROM fnd WHERE id = 4"), "|", "~");
+    let invalid = |f: &str| {
+        (
+            e(&format!("SELECT {f}(t) FROM fnd")),
+            format!("? ERROR: FQL0030/(1:7): \"{f}\" is an invalid function."),
+        )
+    };
+    let join: Vec<String> = (1..=3)
+        .flat_map(|f| {
+            let last = if f == 3 { 33 } else { f * 10 + 9 };
+            (f * 10..=last).map(move |c| format!("{f}|{c}"))
+        })
+        .collect();
+    let mut v: Vec<(&'static str, Read, String, String)> = vec![
+        // §3
+        (
+            "B01",
+            Calc,
+            x(
+                "SELECT f.id, c.id FROM fnd f LEFT OUTER JOIN C c ON c.id = f.id + 100 WHERE f.id <= 2",
+                "|",
+                "~",
+            ),
+            "1|~2|".into(),
         ),
         (
-            "41b",
+            "B02",
             Calc,
-            e("SELECT UPPER(t) FROM fnd"),
-            "? ERROR: FQL0001/(1:7): There is an error in the syntax of the query.",
+            x(
+                "SELECT id FROM fnd WHERE n = (SELECT MAX(n) FROM fnd)",
+                "",
+                "",
+            ),
+            "9".into(),
         ),
-    ]
+        (
+            "B03",
+            Calc,
+            x("SELECT DAYNAME(d) FROM fnd WHERE id = 2", "", ""),
+            "mercredi".into(),
+        ),
+        (
+            "B04",
+            Calc,
+            x("SELECT ts + 1 FROM fnd WHERE id = 2", "", ""),
+            "2020-01-15 08:30:01".into(),
+        ),
+        (
+            "B05",
+            Calc,
+            x("SELECT * FROM FileMaker_Tables", "|", "~"),
+            "C|1065090|fnd|sql|21~D|1065091|fnd|sql|21~fnd|1065089|fnd|sql|21".into(),
+        ),
+        (
+            "B06",
+            Calc,
+            e("SELECT LEN(t) FROM fnd"),
+            "? ERROR: FQL0030/(1:7): \"LEN\" is an invalid function.".into(),
+        ),
+        (
+            "B07",
+            Calc,
+            e("DELETE FROM fnd WHERE id = 99999"),
+            "? ERROR:  (3): Unavailable command".into(),
+        ),
+        // §2.1
+        (
+            "2.1a",
+            Calc,
+            x(
+                "SELECT f.id, c.id FROM fnd f JOIN C c ON c.g = f.id WHERE f.id <= 3 ORDER BY f.id, c.id",
+                "|",
+                "~",
+            ),
+            join.join("~"),
+        ),
+        (
+            "2.1b",
+            Calc,
+            x("SELECT COUNT(*) FROM fnd f, D d WHERE f.id = d.id", "", ""),
+            "50".into(),
+        ),
+        (
+            "2.1c",
+            Calc,
+            x(
+                "SELECT g, COUNT(*) FROM C GROUP BY g ORDER BY 2 DESC FETCH FIRST 3 ROWS ONLY",
+                "|",
+                "~",
+            ),
+            "1|10~2|10~0|9".into(),
+        ),
+        (
+            "2.1d",
+            Calc,
+            x(
+                "SELECT id FROM fnd WHERE id IN (SELECT id FROM fnd WHERE n > 50) ORDER BY id",
+                "",
+                "~",
+            ),
+            "8~9~33".into(),
+        ),
+        (
+            "2.1e",
+            Calc,
+            x(
+                "SELECT COUNT(*) FROM fnd f WHERE EXISTS (SELECT 1 FROM fnd g WHERE g.n = f.n AND g.id <> f.id)",
+                "",
+                "",
+            ),
+            "8".into(),
+        ),
+        (
+            "2.1f",
+            Calc,
+            x(
+                "SELECT id FROM fnd UNION SELECT id + 1000 FROM fnd WHERE id < 3 ORDER BY 1 DESC FETCH FIRST 3 ROWS ONLY",
+                "",
+                "~",
+            ),
+            "1002~1001~68".into(),
+        ),
+    ];
+    // §2.2, record 2 unless stated.
+    let f22: &[(&str, &str)] = &[
+        ("UPPER(t), LOWER(t)", "JEAN DUPONT|jean dupont"),
+        ("LENGTH(t)", "11"),
+        ("SUBSTRING(t, 2, 3), SUBSTR(t, 2, 3)", "ean|ean"),
+        ("LEFT(t, 3), RIGHT(t, 3)", "Jea|ont"),
+        ("TRIM('  x  '), LTRIM('  x'), RTRIM('x  ')", "x|x|x"),
+        ("CHR(65)", "A"),
+        ("SPACE(2) || '|'", "  |"),
+        ("ABS(-2), SIGN(-3)", "2|-1"),
+        ("ROUND(2.567, 2)", "2.57"),
+        ("FLOOR(-1.5), CEILING(-1.5)", "-2|-1"),
+        ("INT(2.7)", "2"),
+        ("MOD(7, 3)", "1"),
+        ("SQRT(2)", "1.414213562373095"),
+        ("EXP(1)", "2.7182818284590452"),
+        ("LN(10)", "2.3025850929940457"),
+        ("LOG(100)", "2"),
+        ("PI()", "3.1415926535897932"),
+        ("YEAR(d), MONTH(d), DAY(d)", "2020|1|15"),
+        ("HOUR(ts), MINUTE(ts), SECOND(ts)", "8|30|0"),
+        ("DAYOFWEEK(d)", "4"),
+        ("DAYNAME(d), MONTHNAME(d)", "mercredi|janvier"),
+        ("STRVAL(n)", "1"),
+        ("NUMVAL('12')", "12"),
+        ("DATEVAL('2020-01-02')", "2020-01-02"),
+        ("CAST('12' AS NUMERIC) + 1", "13"),
+        ("CAST('2020-05-06' AS DATE)", "2020-05-06"),
+        ("COALESCE(NULL, 'x')", "x"),
+        ("NULLIF(1, 1)", ""),
+        // §2.4
+        ("d + 1, d - 1", "2020-01-16|2020-01-14"),
+        ("DATE '2020-01-31' + 1", "2020-02-01"),
+        ("TIMESTAMP '2020-01-01 10:00:00'", "2020-01-01 10:00:00"),
+        ("TIME '10:20:30'", "10:20:30"),
+        ("h", "08:30:00"),
+        ("CURRENT_DATE - CURRENT_DATE", "0"),
+        ("CURRENT_TIME - CURRENT_TIME", "00:00:00"),
+        ("CURRENT_TIMESTAMP - CURRENT_TIMESTAMP", "00:00:00"),
+    ];
+    const IDS22: [&str; 36] = [
+        "2.2a", "2.2b", "2.2c", "2.2d", "2.2e", "2.2f", "2.2g", "2.2h", "2.2i", "2.2j", "2.2k",
+        "2.2l", "2.2m", "2.2n", "2.2o", "2.2p", "2.2q", "2.2r", "2.2s", "2.2t", "2.2u", "2.2v",
+        "2.2w", "2.2x", "2.2y", "2.2z", "2.2A", "2.2B", "2.4a", "2.4b", "2.4c", "2.4d", "2.4e",
+        "2.4f", "2.4g", "2.4h",
+    ];
+    for (id, (expr, want)) in IDS22.iter().zip(f22) {
+        v.push((id, Calc, one(expr), (*want).into()));
+    }
+    v.extend([
+        (
+            "2.2C",
+            Calc,
+            on4("CAST(n AS VARCHAR), CAST(d AS VARCHAR)"),
+            "10|2020-02-01".into(),
+        ),
+        (
+            "2.2D",
+            Calc,
+            on4("CASE WHEN n > 5 THEN 'big' ELSE 'small' END"),
+            "big".into(),
+        ),
+        (
+            "2.4i",
+            Calc,
+            x("SELECT h FROM fnd WHERE id = 33", "", ""),
+            "25:00:00".into(),
+        ),
+        (
+            "2.4j",
+            Calc,
+            x("SELECT t FROM fnd WHERE t LIKE '_ean%'", "", "~"),
+            "Jean Dupont~jean-pierre Martin~jean".into(),
+        ),
+    ]);
+    // §2.3
+    for (id, f) in [
+        ("2.3a", "LEN"),
+        ("2.3b", "LOCATE"),
+        ("2.3c", "NVL"),
+        ("2.3d", "POWER"),
+        ("2.3e", "REPLACE"),
+        ("2.3f", "TRUNC"),
+    ] {
+        let (formula, want) = invalid(f);
+        v.push((id, Calc, formula, want));
+    }
+    let syn = |p: usize| format!("? ERROR: FQL0001/(1:{p}): {SYNTAX}");
+    v.extend([
+        (
+            "2.3g",
+            Calc,
+            e("SELECT POSITION('D' IN t) FROM fnd"),
+            syn(8),
+        ),
+        ("2.3h", Calc, e("SELECT CHAR_LENGTH(t) FROM fnd"), syn(8)),
+        (
+            "2.3i",
+            Calc,
+            e("SELECT id FROM fnd WHERE t LIKE 'a%' ESCAPE '\\'"),
+            syn(38),
+        ),
+        ("2.3j", Error, x("SELECT NVL(t) FROM fnd", "", ""), "8309".into()),
+        (
+            "2.3k",
+            Error,
+            x("SELECT CHAR_LENGTH(t) FROM fnd", "", ""),
+            "8310".into(),
+        ),
+        // §2.5
+        (
+            "2.5a",
+            Calc,
+            x(
+                "SELECT TableName, TableId, BaseTableName, BaseFileName, ModCount FROM FileMaker_Tables",
+                "|",
+                "~",
+            ),
+            "C|1065090|fnd|sql|21~D|1065091|fnd|sql|21~fnd|1065089|fnd|sql|21".into(),
+        ),
+        (
+            "2.5b",
+            Calc,
+            x(
+                "SELECT TableName, FieldName FROM FileMaker_Fields WHERE FieldName = 't'",
+                "|",
+                "~",
+            ),
+            "C|t~D|t~fnd|t".into(),
+        ),
+        (
+            "2.5c",
+            Calc,
+            x(
+                "SELECT FieldName, FieldType, FieldId, FieldClass, FieldReps, ModCount FROM FileMaker_Fields WHERE TableName = 'fnd' AND FieldId >= 5",
+                "|",
+                "~",
+            ),
+            "ModifiedBy|varchar|5|Normal|1|0~t|varchar|6|Normal|1|1~n|decimal|7|Normal|1|1~d|date|8|Normal|1|1~h|time|9|Normal|1|1~ts|timestamp|10|Normal|1|1~id|decimal|11|Calculated|1|1~g|decimal|12|Calculated|1|1".into(),
+        ),
+        (
+            "2.5d",
+            Calc,
+            x("SELECT COUNT(*) FROM FileMaker_Fields", "", ""),
+            "36".into(),
+        ),
+        (
+            "2.5e",
+            Calc,
+            x(
+                "SELECT BaseTableName, BaseTableId, Source, ModCount FROM FileMaker_BaseTables",
+                "|",
+                "~",
+            ),
+            "fnd|129|<Internal>|21".into(),
+        ),
+        (
+            "2.5f",
+            Calc,
+            x(
+                "SELECT * FROM FileMaker_BaseTableFields WHERE FieldName = 'id'",
+                "|",
+                "~",
+            ),
+            "fnd|id|decimal|11|Calculated|1|1".into(),
+        ),
+        (
+            "2.5g",
+            Calc,
+            x("SELECT COUNT(*) FROM FileMaker_BaseTableFields", "", ""),
+            "12".into(),
+        ),
+        // §2.6
+        (
+            "2.6a",
+            Calc,
+            e("INSERT INTO fnd (t) VALUES ('x')"),
+            "? ERROR:  (3): Unavailable command".into(),
+        ),
+        (
+            "2.6b",
+            Calc,
+            e("UPDATE fnd SET t = 'x'"),
+            "? ERROR:  (3): Unavailable command".into(),
+        ),
+        (
+            "2.6c",
+            Calc,
+            x("DELETE FROM fnd WHERE id = 99999", "", ""),
+            "?".into(),
+        ),
+    ]);
+    v
 }
 
 fn read(how: &Read, formula: &str, ctx: &mut Sql) -> String {
@@ -574,11 +1305,9 @@ fn read(how: &Read, formula: &str, ctx: &mut Sql) -> String {
     }
 }
 
-#[test]
-fn cal41a_summary() {
+fn run(spec: &str, all: Vec<Vector>) {
     let mut ctx = Sql::new();
     let mut failed = Vec::new();
-    let all = vectors();
     for (id, how, formula, want) in &all {
         let got = read(how, formula, &mut ctx);
         let ok = got == *want;
@@ -591,9 +1320,19 @@ fn cal41a_summary() {
         }
     }
     println!(
-        "CAL-41a: {} / {} passed",
+        "{spec}: {} / {} passed",
         all.len() - failed.len(),
         all.len()
     );
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn cal41a_summary() {
+    run("CAL-41a", cal41a());
+}
+
+#[test]
+fn cal41b_summary() {
+    run("CAL-41b", cal41b());
 }

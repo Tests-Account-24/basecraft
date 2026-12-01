@@ -116,6 +116,11 @@ pub trait Design {
     fn current_layout(&self) -> Option<u32> {
         None
     }
+    /// CAL-41b §2.5: the `ModCount` of base table `table` (`field`
+    /// `None`) or of one of its fields (🔸 what it counts; 0 when unknown).
+    fn mod_count(&self, _table: u32, _field: Option<u32>) -> u32 {
+        0
+    }
 }
 
 /// The Design functions evaluated here (`GetNextSerialValue` aside).
