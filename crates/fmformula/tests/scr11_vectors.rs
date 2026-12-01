@@ -472,7 +472,8 @@ fn fields(t: &mut Tally, nav: &Nav) {
 
 fn portal_rows(t: &mut Tally, nav: &Nav) {
     t.section("§2.3 Go to Portal Row");
-    let row = |r: u32| format!("0/P/t/1/{r}/pt/50/1");
+    // CAL-34 §2.2: no object name after Go to Portal Row (🔸).
+    let row = |r: u32| format!("0/P/t/1/{r}//50/1");
     t.log(
         nav,
         "N08",
@@ -484,7 +485,7 @@ fn portal_rows(t: &mut Tally, nav: &Nav) {
         ],
         &(line("a", &row(2)) + &line("b", &row(6))),
     );
-    let stuck = |r: u32| format!("101/P/t/1/{r}/pt/50/1");
+    let stuck = |r: u32| format!("101/P/t/1/{r}//50/1");
     t.log(
         nav,
         "N09",

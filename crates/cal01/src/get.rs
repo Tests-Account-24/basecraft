@@ -1,4 +1,4 @@
-//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35, CAL-39 and
+//! CAL-33, CAL-34 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35, CAL-39 and
 //! CAL-32 v1.0: the `Get` parameters of scripts, records, layouts, windows, the
 //! file, the system, the clock and the network. Their values come from [`crate::Context::get`];
 //! this table holds their result type and their value outside a script.
@@ -44,6 +44,13 @@ const PARAMS: &[(&str, bool, &str)] = &[
     // SCR-12 (🔸 types: numbers).
     ("ActiveSelectionStart", true, ""),
     ("ActiveSelectionSize", true, ""),
+    // CAL-34 §2.1 (🔸 types: the contents and table name are text, the
+    // record number a number); CalculationRepetitionNumber is 1 outside a
+    // repeating calculation.
+    ("ActiveFieldContents", false, ""),
+    ("ActiveFieldTableName", false, ""),
+    ("ActiveRecordNumber", true, ""),
+    ("CalculationRepetitionNumber", true, "1"),
     // SCR-16 §2.3 (🔸 types: numbers).
     ("WindowTop", true, ""),
     ("WindowLeft", true, ""),
