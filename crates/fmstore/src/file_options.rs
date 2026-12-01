@@ -250,3 +250,42 @@ pub fn write_file_options(
         layout,
     )
 }
+
+/// LOC-03 §2.2: « Signaler les mots douteux par un soulignement spécial »
+/// in the raw value, byte 3 bit `10` *set* when off. `None` when the value
+/// is shorter than 4 bytes.
+pub fn underline_questionable(v: &[u8]) -> Option<bool> {
+    v.get(3).map(|b| b & 0x10 == 0)
+}
+
+/// Sets the underline option in the raw value, every other byte kept.
+/// `false` when the value is shorter than 4 bytes.
+pub fn set_underline_questionable(v: &mut [u8], on: bool) -> bool {
+    let Some(b) = v.get_mut(3) else {
+        return false;
+    };
+    *b = if on { *b & !0x10 } else { *b | 0x10 };
+    true
+}
+
+/// Reads the underline option from key `02 18`: `Ok(None)` when absent.
+pub fn read_underline_questionable(file: &[u8]) -> Result<Option<bool>, FileError> {
+    Ok(lookup(file, &[vec![NODE]], &[KEY])?.and_then(|v| underline_questionable(&v)))
+}
+
+/// Sets the underline option in key `02 18`, every other byte kept:
+/// `Ok(None)` when the key is absent or too short (nothing written).
+pub fn write_underline_questionable(
+    file: &mut Vec<u8>,
+    on: bool,
+    layout: Layout,
+) -> Result<Option<Written>, UpdateError> {
+    let Some(mut v) = lookup(file, &[vec![NODE]], &[KEY])? else {
+        return Ok(None);
+    };
+    if !set_underline_questionable(&mut v, on) {
+        return Ok(None);
+    }
+    let key = ItemKey::value(vec![vec![NODE], vec![KEY]]);
+    put(file, key, v, layout).map(Some)
+}

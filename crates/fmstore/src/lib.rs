@@ -97,6 +97,7 @@ pub mod render;
 pub mod runtime;
 pub mod scripts;
 pub mod session;
+pub mod spelling;
 pub mod stream;
 pub mod tables;
 pub mod text;
