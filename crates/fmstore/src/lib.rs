@@ -33,7 +33,8 @@
 //! - [`scripts`]: SCR-01 v1.1 (step numbers per SCR-11 §2.6), the script
 //!   catalog `11`, stored steps and the SCR-11 navigation steps;
 //! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
-//!   LAY-02 v1.2, layout objects;
+//!   LAY-02 v1.2, layout objects; LAY-05 v1.1, LAY-06 anchors and tab order;
+//! - [`merge`]: LAY-09, merge fields and symbols in text objects;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
 //! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
@@ -54,6 +55,7 @@ pub mod found;
 pub mod header;
 pub mod index;
 pub mod layouts;
+pub mod merge;
 pub mod occurrences;
 pub mod options;
 pub mod pages;

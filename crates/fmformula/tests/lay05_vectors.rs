@@ -11,15 +11,16 @@ use std::collections::BTreeMap;
 
 use cal01::{LocaleElements, Value};
 use fmformula::script_calc::{
-    ScriptCalc, file_names, formula_condition, operand_source, value_condition,
+    Clock, ScriptCalc, UNIX_EPOCH_US, between_condition, file_names, formula_condition,
+    operand_source, value_condition,
 };
 use fmformula::{NameTable, compile};
 use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
 use fmstore::layouts::{
     Bounds, CondStyle, DISPLAY_EDIT, Effects, NewKind, NewObject, PROP_BOLD, PROP_FILL,
-    PROP_ICON_COLOR, PROP_ITALIC, PROP_TEXT_COLOR, Place, Prop, add_object, create_layout,
-    field_record, read_objects, set_conditions, set_object_hide,
+    PROP_ICON_COLOR, PROP_ITALIC, PROP_STRIKE, PROP_TEXT_COLOR, PROP_UNDERLINE, Place, Prop,
+    add_object, create_layout, field_record, read_objects, set_conditions, set_object_hide,
 };
 use fmstore::record::Record;
 use fmstore::records::{FieldInfo, create_record};
@@ -208,6 +209,7 @@ fn style(bold: bool, italic: bool, color: Option<[f64; 4]>) -> CondStyle {
         bold: bold.then_some(true),
         italic: italic.then_some(true),
         text_color: color,
+        ..CondStyle::default()
     }
 }
 
@@ -472,6 +474,147 @@ fn lay05_vectors() {
         || format!("{back:?}"),
     );
     t.section("§2.4 / K05–K06 condition storage", m);
+
+    // v1.1: the two full effect blocks, byte for byte.
+    let m = t.mark();
+    let hexb = |h: &str| -> Vec<u8> {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0xEE))
+            .collect()
+    };
+    let ex1 = hexb(concat!(
+        "0801127d0a790a54080110011a4e0a1808072a140d0000803f150000803f1d0000803f250000803f",
+        "0a04084118020a04084318010a1808462a140d0000000015000000001d00000000250000803f",
+        "0a0508f80318000a0508f90318000a21080410011a1b0a190882042a140d0000000015000000001d",
+        "00000000250000000018001800"
+    ));
+    let ex3 = hexb(concat!(
+        "0803127d0a790a54080110011a4e0a1808072a140d0000803f150000803f1d0000803f250000803f",
+        "0a04084118010a04084318010a1808462a140d0000803f15000000001d00000000250000803f",
+        "0a0508f80318000a0508f90318000a21080410011a1b0a190882042a140d0000000015000000001d",
+        "00000000250000000018001800"
+    ));
+    for (id, st, want) in [
+        ("condition 1 (bold)", style(true, false, None), &ex1),
+        ("condition 3 (red)", style(false, false, Some(RED)), &ex3),
+    ] {
+        let got = Effects::new(&st, 0).encode();
+        t.check(
+            &format!("v1.1 {id} encodes byte for byte"),
+            &got == want,
+            || x(&got),
+        );
+        let back = Effects::decode(want).map(|e| (e.style(), e.encode()));
+        t.check(
+            &format!("v1.1 {id} decodes and re-encodes"),
+            back.as_ref().is_some_and(|(s, b)| *s == st && b == want),
+            || format!("{back:?}"),
+        );
+    }
+    let fx3 = Effects::decode(&ex3).unwrap_or_default();
+    t.check(
+        "v1.1 red read as four 32-bit floats",
+        fx3.prop(PROP_TEXT_COLOR) == Some(Prop::Color(RED)) && fx3.mask == 3,
+        || format!("{fx3:?}"),
+    );
+    let su = CondStyle {
+        strike: Some(true),
+        underline: Some(true),
+        ..CondStyle::default()
+    };
+    let e = Effects::new(&su, 0);
+    t.check(
+        "v1.1 504 / 505 = 1 when on, applied",
+        e.prop(PROP_STRIKE) == Some(Prop::Int(1))
+            && e.prop(PROP_UNDERLINE) == Some(Prop::Int(1))
+            && Effects::decode(&e.encode()).map(|e| e.style()) == Some(su),
+        || format!("{e:?}"),
+    );
+    t.section("v1.1 effect blocks", m);
+
+    // v1.1: « est comprise entre » (1) and « x jours après » (17).
+    let m = t.mark();
+    let between = ok(between_condition(
+        "10/01/2020",
+        "20/01/2020",
+        DataType::Date,
+        &su,
+        loc(),
+        &cf.names,
+    ));
+    t.check(
+        "v1.1 between: 01 = 01/10/2020, 06 = 01/20/2020 (month/day/year)",
+        between.text == "01/10/2020" && between.second == "01/20/2020",
+        || format!("{:?} {:?}", between.text, between.second),
+    );
+    let days = ok(value_condition(
+        17,
+        "-2400",
+        DataType::Date,
+        &style(true, false, None),
+        loc(),
+        &cf.names,
+    ));
+    t.check(
+        "v1.1 x days: 01 = the day count",
+        days.text == "-2400",
+        || days.text.clone(),
+    );
+    let mut f = cf.f.clone();
+    ok(set_conditions(
+        &mut f,
+        cf.lc,
+        cf.gd,
+        &[between.clone(), days.clone()],
+        WHO,
+        lay(),
+    ));
+    let items: BTreeMap<_, _> = ok(scan_items(&f)).into_iter().collect();
+    let get = |k: &ItemKey| items.get(k).cloned().unwrap_or_else(|| vec![0xEE]);
+    let at = |i: u16, k: u8| cf.key(cf.gd, &[&[0x8A], &i.to_be_bytes(), &[k]]);
+    let xor = |s: &str| x(&s.bytes().map(|b| b ^ 0x5A).collect::<Vec<_>>());
+    for (id, k, want) in [
+        ("01", at(0, 0x01), xor("01/10/2020")),
+        ("06", at(0, 0x06), xor("01/20/2020")),
+        ("x days 01", at(1, 0x01), xor("-2400")),
+    ] {
+        let v = get(&k);
+        t.check(&format!("v1.1 stored {id} (XOR-5A)"), x(&v) == want, || {
+            x(&v)
+        });
+    }
+    let ops: Vec<u64> = (0u16..2)
+        .map(|i| Effects::decode(&get(&at(i, 0x0D))).map_or(99, |e| e.operator))
+        .collect();
+    t.check("v1.1 operators 1 and 17", ops == [1, 17], || {
+        format!("{ops:?}")
+    });
+    let back = ok(read_objects(&f, cf.lc));
+    t.check(
+        "v1.1 conditions read back (06 included)",
+        back.get(cf.gd).map(|o| o.conditions.clone()) == Some(vec![between, days]),
+        || format!("{:?}", back.get(cf.gd).map(|o| &o.conditions)),
+    );
+    let today = Clock {
+        utc_us: UNIX_EPOCH_US + 20_788 * 86_400_000_000,
+        offset_secs: 0,
+    };
+    for (rec, want) in [
+        (2, style(false, false, None).then(su)),
+        (8, style(true, false, None)),
+        (22, CondStyle::default()),
+    ] {
+        let (mut rt, mut calc) = cf.at(&f, by_rec(rec), "1");
+        calc.clock = Box::new(move || today);
+        let got = calc.object_style(&mut rt, cf.lc, cf.gd);
+        t.check(
+            &format!("v1.1 record {rec}: between 10–20/01/2020, > today − 2400 days"),
+            got == want,
+            || format!("got {got:?}, want {want:?}"),
+        );
+    }
+    t.section("v1.1 operators 1 and 17", m);
 
     println!("LAY-05 summary:");
     for l in &t.lines {

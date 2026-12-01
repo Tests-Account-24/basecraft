@@ -115,7 +115,8 @@
 //! - OnObjectValidate and OnObjectSave run only for a field typed into
 //!   ([`Active::modified`], set by [`Runtime::user_type`], never by a
 //!   step), so a step leaving a field runs OnObjectExit only;
-//! - Tab leaves the field without entering the next one; typing or Tab
+//! - Tab leaves the field, then enters the next one of the tab order
+//!   (LAY-06, [`Runtime::user_tab`]); typing or Tab
 //!   without an active field runs OnLayoutKeystroke only; in find mode the
 //!   character is not stored;
 //! - going to another record leaves the field, runs OnRecordCommit for an
@@ -3893,20 +3894,51 @@ impl Runtime {
         Ok(true)
     }
 
-    /// Tab: the keystroke triggers with a tab character, then the field is
-    /// left (🔸 the next field of the tab order is not entered). `false`
-    /// when a trigger refused.
+    /// Tab: the keystroke triggers with a tab character, the field is
+    /// left, then (LAY-06 §2.2) the next field object of the tab order is
+    /// entered (OnObjectEnter, its contents selected 🔸): after the field
+    /// left, else the first; wrapping, skipping an object whose hide
+    /// calculation is true (LAY-05). Coming back round to the field left
+    /// enters nothing (SCR-04 G02 with one field). `false` when a trigger
+    /// refused or nothing was left nor entered.
     pub fn user_tab(&mut self, calc: &mut dyn Calc) -> Result<bool, RecordError> {
+        let from = self.window().active.object;
         if self.window().active.field.is_none() {
             self.on(ON_LAYOUT_KEYSTROKE, "\t", calc)?;
-            return Ok(false);
-        }
-        if !self.on(ON_OBJECT_KEYSTROKE, "\t", calc)?
+        } else if !self.on(ON_OBJECT_KEYSTROKE, "\t", calc)?
             || !self.on(ON_LAYOUT_KEYSTROKE, "\t", calc)?
+            || !self.exit_field(calc)?
         {
             return Ok(false);
         }
-        self.exit_field(calc)
+        let left = from.is_some();
+        let Some(objs) = self.layout_objects() else {
+            return Ok(left);
+        };
+        let order = &objs.tab_order;
+        let start = from
+            .and_then(|f| order.iter().position(|&i| i == f))
+            .map_or(0, |p| p + 1);
+        for k in 0..order.len() {
+            let id = order[(start + k) % order.len()];
+            if Some(id) == from {
+                break;
+            }
+            let Some(o) = objs.get(id).filter(|o| o.field.is_some()) else {
+                continue;
+            };
+            let hidden = o
+                .hide
+                .as_ref()
+                .is_some_and(|h| calc.eval(h, self).is_ok_and(|v| calc.truth(&v)));
+            if hidden || !self.enter_field(&objs, o, None) {
+                continue;
+            }
+            self.place_cursor(true);
+            self.on(ON_OBJECT_ENTER, "", calc)?;
+            return Ok(true);
+        }
+        Ok(left)
     }
 
     /// A click on the layout background: the field is left, then

@@ -62,19 +62,31 @@
 //! LAY-05 v1.0 (« Masquer objet quand », conditional formatting):
 //! [`Object::hide`] (`05/<id>/8D`), [`Object::conditions`] (`05/<id>/8A`)
 //! with their [`Effects`]; [`set_object_hide`], [`set_conditions`].
-//! Choices (🔸):
-//! - a colour (property field 5) is a nested block of four 8-byte floats,
-//!   fields 1–4 (red, green, blue, alpha), the float form of LAY-02;
-//! - [`Effects::style`] applies bold / italic on 2 and the text colour
-//!   when mask bit 2 is set; fill (7), icon (514), 504 and 505 are read
-//!   but never applied, and a new effects block writes them as observed
-//!   (white, `0,0,0,0`, `0`, `0`);
-//! - a new block: mask, then 2 = { 1 = { 1 = { 3 = 7, 65, 67, 70, 504,
-//!   505 } }, 1 = { 3 = 514 } }, then the operator;
+//! v1.1: a colour (property field 5) is a nested block of four 32-bit LE
+//! floats (kind 5, fields 1–4: red, green, blue, alpha); the block is
+//! 1 = mask, 2 = { 1 = { 1 = { 1 = 1, 2 = 1, 3 = { 1 = 7, 65, 67, 70,
+//! 504, 505 } }, 1 = { 1 = 4, 2 = 1, 3 = { 1 = 514 } } }, 3 = 0 }, 3 =
+//! operator; [`Condition::second`] is key `06`. Choices (🔸):
+//! - [`Effects::style`] applies bold / italic on 2, strikethrough (504) /
+//!   underline (505) on 1, and the text colour when mask bit 2 is set;
+//!   fill (7) and icon (514) are read but never applied, and a new block
+//!   writes them as observed (white, `0,0,0,0`); field 3 of field 2 is
+//!   always 0;
 //! - [`set_conditions`] rewrites `8A` whole (unknown keys of the old
 //!   condition nodes are not kept); no condition writes no `8A`; the
 //!   condition's on/off checkbox has no known slot, so every stored
 //!   condition is on.
+//!
+//! LAY-06 v1.0 (anchors, tab order): field 3's high bits
+//! ([`ANCHOR_LEFT`] …) through [`set_anchors`] and [`Object::bounds_in`];
+//! [`set_object_hide`] / [`set_conditions`] keep [`HAS_HIDE`] /
+//! [`HAS_CONDITIONS`] in step with `8D` / `8A`; the tab order is key `15`
+//! and each object's `05/<id>/07` ([`Object::tab_rank`]), written together
+//! by [`set_tab_order`] and [`add_object`] (key `15` is read first, the
+//! ranks only without it). Choices (🔸): [`display_area`]'s frame (16 ×
+//! 143 points, a 17-point scroll bar when the layout is taller) fits the
+//! three measured windows; growth is never negative; no anchor on either
+//! side keeps the object in place.
 
 use std::collections::BTreeMap;
 
@@ -114,6 +126,8 @@ const FORMAT: u8 = 0x0D;
 /// LAY-05 §2.4: « Masquer objet quand » and conditional formatting.
 const HIDE: u8 = 0x8D;
 const CONDITIONS: u8 = 0x8A;
+/// LAY-06 §2.3: an object's tab-order position (2 bytes) in its node.
+const TAB_RANK: u8 = 0x07;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -137,6 +151,23 @@ pub const OBJ_BUTTON: u64 = 10;
 pub const OBJ_FLAGS: u64 = 0x3040_0000;
 /// Field 3's extra bit for an object inside a portal.
 pub const IN_PORTAL: u64 = 0x0002_0000;
+/// LAY-06 §2.3: the anchors, field 3's four high bits (default left +
+/// top).
+pub const ANCHOR_LEFT: u64 = 0x1000_0000;
+pub const ANCHOR_TOP: u64 = 0x2000_0000;
+pub const ANCHOR_RIGHT: u64 = 0x4000_0000;
+pub const ANCHOR_BOTTOM: u64 = 0x8000_0000;
+pub const ANCHORS: u64 = 0xF000_0000;
+/// LAY-06 §2.3: field 3 bits set with a hide condition (`8D`) and with
+/// conditional formatting (`8A`).
+pub const HAS_HIDE: u64 = 0x0000_0004;
+pub const HAS_CONDITIONS: u64 = 0x0000_0001;
+/// LAY-06 (🔸 measured on one window): the display area is the window
+/// less 8 points left and right, 135 above (CAL-21's origin) and 8 below,
+/// less a 17-point vertical scroll bar when the layout is taller.
+pub const FRAME_WIDTH: f64 = 16.0;
+pub const FRAME_HEIGHT: f64 = 143.0;
+pub const SCROLL_BAR: f64 = 17.0;
 /// Control styles (8.5, LAY-02 v1.1). 5 is 🔸 (greyed edit box).
 pub const DISPLAY_EDIT: u64 = 0;
 pub const DISPLAY_DROPDOWN: u64 = 1;
@@ -160,6 +191,8 @@ pub enum Value {
     Float(f64),
     /// Kind 2: text, raw bytes or a nested block ([`Block::block`]).
     Bytes(Vec<u8>),
+    /// Kind 5: a 4-byte little-endian float (LAY-05 v1.1 colours).
+    F32(f32),
 }
 
 /// A tagged block: its fields in stored order, repeats included.
@@ -207,6 +240,11 @@ impl Block {
                     b = rest;
                     Value::Bytes(v.to_vec())
                 }
+                5 => {
+                    let (f, rest) = b.split_first_chunk::<4>()?;
+                    b = rest;
+                    Value::F32(f32::from_le_bytes(*f))
+                }
                 _ => return None,
             };
             out.push((u8::try_from(tag >> 3).ok()?, v));
@@ -233,6 +271,10 @@ impl Block {
                     put_varint(&mut out, b.len() as u64);
                     out.extend_from_slice(b);
                 }
+                Value::F32(f) => {
+                    put_varint(&mut out, tag | 5);
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
             }
         }
         out
@@ -254,9 +296,11 @@ impl Block {
         }
     }
 
+    /// Field `n` as a float, of kind 1 or 5.
     pub fn float(&self, n: u8) -> Option<f64> {
         match self.get(n)? {
             Value::Float(f) => Some(*f),
+            Value::F32(f) => Some(f64::from(*f)),
             _ => None,
         }
     }
@@ -991,6 +1035,8 @@ pub struct Object {
     pub hide: Option<Calc>,
     /// LAY-05 `05/<id>/8A`: conditional formatting, in list order.
     pub conditions: Vec<Condition>,
+    /// LAY-06 `05/<id>/07`: the tab-order position, from 1.
+    pub tab_rank: Option<u16>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1005,6 +1051,39 @@ impl Object {
     pub fn in_portal(&self) -> bool {
         self.flags & IN_PORTAL != 0
     }
+
+    /// LAY-06 §2.1: the bounds in a display area of `area` (width,
+    /// height) for a layout of `layout` (width, height). A right or bottom
+    /// anchor moves its edge by the area's growth over the layout (never
+    /// negative 🔸); with the opposite anchor the object stretches, else
+    /// it moves. Without left nor right (or top nor bottom) the object
+    /// stays (🔸).
+    pub fn bounds_in(&self, layout: (f64, f64), area: (f64, f64)) -> Option<Bounds> {
+        let mut b = self.bounds?;
+        let (dx, dy) = ((area.0 - layout.0).max(0.0), (area.1 - layout.1).max(0.0));
+        let f = self.flags;
+        if f & ANCHOR_RIGHT != 0 {
+            b.right += dx;
+            if f & ANCHOR_LEFT == 0 {
+                b.left += dx;
+            }
+        }
+        if f & ANCHOR_BOTTOM != 0 {
+            b.bottom += dy;
+            if f & ANCHOR_TOP == 0 {
+                b.top += dy;
+            }
+        }
+        Some(b)
+    }
+}
+
+/// LAY-06 (module constants, 🔸): the display area of a window of
+/// `window` (width, height) showing a layout of `layout` (width, height).
+pub fn display_area(window: (f64, f64), layout: (f64, f64)) -> (f64, f64) {
+    let h = window.1 - FRAME_HEIGHT;
+    let bar = if layout.1 > h { SCROLL_BAR } else { 0.0 };
+    (window.0 - FRAME_WIDTH - bar, h)
 }
 
 /// A field index entry `01/<occurrence>/<field>/<object>` (§2.1); a
@@ -1117,6 +1196,10 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         format: get(m, join(&on, &[&[FORMAT]])).cloned(),
         hide: calc_at(m, &join(&on, &[&[HIDE]])),
         conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
+        tab_rank: get(m, join(&on, &[&[TAB_RANK]])).and_then(|v| match **v {
+            [a, b] => Some(u16::from_be_bytes([a, b])),
+            _ => None,
+        }),
         record: r,
     })
 }
@@ -1155,7 +1238,7 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
             _ => Err(malformed("stacking order")),
         })
         .collect::<Result<_, _>>()?;
-    let objects = block
+    let objects: Vec<Object> = block
         .all(2)
         .map(|v| match v {
             Value::Bytes(r) => object_of(r, m, e),
@@ -1179,7 +1262,7 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
         })
         .collect();
     let t = join(e, &[&[TAB_ORDER]]);
-    let tab_order = m
+    let mut tab_order: Vec<u32> = m
         .iter()
         .filter(|(k, _)| {
             k.kind == ItemKind::Value && k.full.len() == t.len() + 1 && k.full.starts_with(&t)
@@ -1191,6 +1274,15 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
             parse_id_value(r.get(..usize::from(len))?)
         })
         .collect();
+    // Key 15 first; without it, the objects' own ranks (`07`).
+    if tab_order.is_empty() {
+        let mut ranked: Vec<(u16, u32)> = objects
+            .iter()
+            .filter_map(|o: &Object| Some((o.tab_rank?, o.id)))
+            .collect();
+        ranked.sort_unstable();
+        tab_order = ranked.into_iter().map(|r| r.1).collect();
+    }
     Ok(LayoutObjects {
         block,
         stacking,
@@ -1292,8 +1384,13 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
 /// One conditional-formatting condition (§2.4).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Condition {
-    /// `01`: a value condition's typed text; empty for a formula.
+    /// `01`: a value condition's (first) value as stored (a date as
+    /// month/day/year), or an « x jours » operator's day count; empty for
+    /// a formula.
     pub text: String,
+    /// `06` (v1.1): the second value of « est comprise entre » (operator
+    /// 1), in the same form; empty otherwise.
+    pub second: String,
     /// `05`: the formula, or a value condition's operand (`Date(1;1;2021)`).
     pub calc: Calc,
     /// `0D` as stored, read through [`Effects::decode`].
@@ -1305,7 +1402,7 @@ pub struct Condition {
 pub enum Prop {
     /// Field 3.
     Int(u64),
-    /// Field 5: red, green, blue, alpha, 0 to 1.
+    /// Field 5: red, green, blue, alpha, 0 to 1 (four 32-bit floats).
     Color([f64; 4]),
 }
 
@@ -1314,16 +1411,23 @@ pub const PROP_FILL: u64 = 7;
 pub const PROP_BOLD: u64 = 65;
 pub const PROP_ITALIC: u64 = 67;
 pub const PROP_TEXT_COLOR: u64 = 70;
+/// v1.1: *Barré*, 1 = on, 0 = off.
+pub const PROP_STRIKE: u64 = 504;
+/// v1.1: *Souligné*, 1 = on, 0 = off.
+pub const PROP_UNDERLINE: u64 = 505;
 pub const PROP_ICON_COLOR: u64 = 514;
 /// Mask bit: the text colour is applied.
 pub const MASK_TEXT_COLOR: u64 = 2;
+/// Value operators (§2.2) with a known storage beyond 3–16 (v1.1).
+pub const OP_BETWEEN: u64 = 1;
+pub const OP_MORE_DAYS_AFTER: u64 = 17;
 
 /// The typed view of an effects block `0D`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Effects {
     /// Field 1.
     pub mask: u64,
-    /// Every property, in stored order (both 2 › 1 groups).
+    /// Every property, in stored order (both groups).
     pub props: Vec<(u64, Prop)>,
     /// Field 3: the value operator from 1 (§2.2), 0 for a formula.
     pub operator: u64,
@@ -1335,6 +1439,8 @@ pub struct CondStyle {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub text_color: Option<[f64; 4]>,
+    pub strike: Option<bool>,
+    pub underline: Option<bool>,
 }
 
 impl CondStyle {
@@ -1344,6 +1450,8 @@ impl CondStyle {
             bold: later.bold.or(self.bold),
             italic: later.italic.or(self.italic),
             text_color: later.text_color.or(self.text_color),
+            strike: later.strike.or(self.strike),
+            underline: later.underline.or(self.underline),
         }
     }
 }
@@ -1365,7 +1473,12 @@ fn prop_block(n: u64, p: Prop) -> Value {
     match p {
         Prop::Int(v) => b.0.push((3, Value::Int(v))),
         Prop::Color(c) => {
-            let c = Block((1..=4).zip(c).map(|(i, f)| (i, Value::Float(f))).collect());
+            let c = Block(
+                (1..=4)
+                    .zip(c)
+                    .map(|(i, f)| (i, Value::F32(f as f32)))
+                    .collect(),
+            );
             b.0.push((5, nested(&c)));
         }
     }
@@ -1373,15 +1486,19 @@ fn prop_block(n: u64, p: Prop) -> Value {
 }
 
 impl Effects {
-    /// `None` when `v` is not a tagged block.
+    /// `None` when `v` is not a tagged block. v1.1 layout: 1 mask,
+    /// 2 = { 1 = { 1 = group, 1 = group }, 3 }, 3 operator; a group is
+    /// { 1, 2, 3 = { 1 = property … } }.
     pub fn decode(v: &[u8]) -> Option<Self> {
         let b = Block::decode(v)?;
+        let groups = b.block(2).and_then(|g| g.block(1)).unwrap_or_default();
         let mut props = vec![];
-        for g in b.block(2).iter().flat_map(|g| g.all(1)) {
+        for g in groups.all(1) {
             let Value::Bytes(g) = g else { continue };
-            let Some(g) = Block::decode(g) else { continue };
-            let inner = g.block(1).unwrap_or_default();
-            for p in inner.all(3).chain(g.all(3)) {
+            let list = Block::decode(g)
+                .and_then(|g| g.block(3))
+                .unwrap_or_default();
+            for p in list.all(1) {
                 if let Value::Bytes(p) = p
                     && let Some(p) = Block::decode(p).as_ref().and_then(prop_of)
                 {
@@ -1399,6 +1516,7 @@ impl Effects {
     /// A new block for `style` and `operator` (module notes).
     pub fn new(style: &CondStyle, operator: u64) -> Self {
         let on = |b: Option<bool>| Prop::Int(if b == Some(true) { 2 } else { 1 });
+        let flag = |b: Option<bool>| Prop::Int(u64::from(b == Some(true)));
         Self {
             mask: if style.text_color.is_some() { 3 } else { 1 },
             props: vec![
@@ -1409,31 +1527,38 @@ impl Effects {
                     PROP_TEXT_COLOR,
                     Prop::Color(style.text_color.unwrap_or([0.0, 0.0, 0.0, 1.0])),
                 ),
-                (504, Prop::Int(0)),
-                (505, Prop::Int(0)),
+                (PROP_STRIKE, flag(style.strike)),
+                (PROP_UNDERLINE, flag(style.underline)),
                 (PROP_ICON_COLOR, Prop::Color([0.0; 4])),
             ],
             operator,
         }
     }
 
-    /// The block's bytes: 514 in the second 2 › 1 group, the rest in the
-    /// first.
+    /// The block's bytes (v1.1): group `1 = 1, 2 = 1` with every property
+    /// but 514, group `1 = 4, 2 = 1` with 514, then `18 00` and the
+    /// operator.
     pub fn encode(&self) -> Vec<u8> {
-        let group = |icon: bool| {
-            Block(
+        let group = |kind: u64, icon: bool| {
+            let list = Block(
                 self.props
                     .iter()
                     .filter(|p| (p.0 == PROP_ICON_COLOR) == icon)
-                    .map(|&(n, p)| (3, prop_block(n, p)))
+                    .map(|&(n, p)| (1, prop_block(n, p)))
                     .collect(),
-            )
+            );
+            let mut g = ints(&[(1, kind), (2, 1)]);
+            g.0.push((3, nested(&list)));
+            g
         };
-        let first = Block(vec![(1, nested(&group(false)))]);
-        let groups = Block(vec![(1, nested(&first)), (1, nested(&group(true)))]);
+        let groups = Block(vec![
+            (1, nested(&group(1, false))),
+            (1, nested(&group(4, true))),
+        ]);
+        let two = Block(vec![(1, nested(&groups)), (3, Value::Int(0))]);
         Block(vec![
             (1, Value::Int(self.mask)),
-            (2, nested(&groups)),
+            (2, nested(&two)),
             (3, Value::Int(self.operator)),
         ])
         .encode()
@@ -1443,16 +1568,20 @@ impl Effects {
         self.props.iter().find(|p| p.0 == n).map(|p| p.1)
     }
 
-    /// What this condition sets when true (module notes).
+    /// What this condition sets when true (module notes): bold and
+    /// italic at 2, strikethrough and underline at 1, the text colour
+    /// under mask bit 2.
     pub fn style(&self) -> CondStyle {
-        let on = |n| (self.prop(n) == Some(Prop::Int(2))).then_some(true);
+        let is = |n, v| (self.prop(n) == Some(Prop::Int(v))).then_some(true);
         CondStyle {
-            bold: on(PROP_BOLD),
-            italic: on(PROP_ITALIC),
+            bold: is(PROP_BOLD, 2),
+            italic: is(PROP_ITALIC, 2),
             text_color: match self.prop(PROP_TEXT_COLOR) {
                 Some(Prop::Color(c)) if self.mask & MASK_TEXT_COLOR != 0 => Some(c),
                 _ => None,
             },
+            strike: is(PROP_STRIKE, 1),
+            underline: is(PROP_UNDERLINE, 1),
         }
     }
 }
@@ -1467,6 +1596,7 @@ fn conditions_of(m: &Items, at: &[Key]) -> Vec<Condition> {
             let c = join(at, &[&i.to_be_bytes()]);
             Some(Condition {
                 text: get_text(m, &join(&c, &[&[TEXT]])).unwrap_or_default(),
+                second: get_text(m, &join(&c, &[&[0x06]])).unwrap_or_default(),
                 calc: calc_at(m, &join(&c, &[&[0x05]]))?,
                 effects: get(m, join(&c, &[&[FORMAT]])).cloned().unwrap_or_default(),
             })
@@ -1497,7 +1627,8 @@ pub fn set_object_hide(
         if let Some(c) = hide {
             put_calc(m, &at, c);
         }
-        Ok(())
+        let bit = if hide.is_some() { HAS_HIDE } else { 0 };
+        set_flag_bits(m, e, object, HAS_HIDE, bit)
     })
 }
 
@@ -1514,6 +1645,12 @@ pub fn set_conditions(
     edit_layout(file, layout, who, storage, |m, e| {
         let at = join(&object_node(m, e, object)?, &[&[CONDITIONS]]);
         remove_under(m, &at);
+        let bit = if conditions.is_empty() {
+            0
+        } else {
+            HAS_CONDITIONS
+        };
+        set_flag_bits(m, e, object, HAS_CONDITIONS, bit)?;
         if conditions.is_empty() {
             return Ok(());
         }
@@ -1527,8 +1664,102 @@ pub fn set_conditions(
                 set_text(m, &text, &c.text)?;
             }
             put_calc(m, &join(&ci, &[&[0x05]]), &c.calc);
-            m.insert(ItemKey::value(join(&ci, &[&[0x06]])), vec![]);
+            let second = join(&ci, &[&[0x06]]);
+            m.insert(ItemKey::value(second.clone()), vec![]);
+            if !c.second.is_empty() {
+                set_text(m, &second, &c.second)?;
+            }
             m.insert(ItemKey::value(join(&ci, &[&[FORMAT]])), c.effects.clone());
+        }
+        Ok(())
+    })
+}
+
+// ---------------------------------------------------------------- LAY-06
+
+/// The record of object `id` in an object block.
+fn record_slot(block: &mut Block, id: u32) -> Option<&mut Vec<u8>> {
+    block
+        .0
+        .iter_mut()
+        .filter_map(|f| match f {
+            (2, Value::Bytes(r)) => Some(r),
+            _ => None,
+        })
+        .find(|r| Block::decode(r).and_then(|x| x.int(2)) == Some(u64::from(id)))
+}
+
+/// Sets the `mask` bits of `object`'s field 3 to `bits`.
+fn set_flag_bits(
+    m: &mut Items,
+    e: &[Key],
+    object: u32,
+    mask: u64,
+    bits: u64,
+) -> Result<(), ScriptError> {
+    let mut objs = objects_of(m, e)?;
+    let slot = record_slot(&mut objs.block, object).ok_or(TableError::NotFound(object))?;
+    let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+    let f = r.int(3).unwrap_or(OBJ_FLAGS);
+    if f & mask == bits {
+        return Ok(());
+    }
+    r.set(3, Value::Int(f & !mask | bits));
+    *slot = r.encode();
+    write_object_bytes(m, e, &objs.block.encode())
+}
+
+/// Tab-order position `pos` (from 1) = `object`, in both places (§2.3):
+/// `15/<pos>` = `00 02 01 <id> 00000000 01`, `05/<id>/07` = `pos`.
+fn put_tab_entry(m: &mut Items, e: &[Key], pos: u16, object: u32) -> Result<(), ScriptError> {
+    let v = idv(object)?;
+    let value = [&[0, v.len() as u8][..], &v, &[0, 0, 0, 0, 1]].concat();
+    insert_empty(m, join(e, &[&[TAB_ORDER], &pos.to_be_bytes()]), value);
+    let rank = join(e, &[&[PER_OBJECT], &knum(object)?, &[TAB_RANK]]);
+    insert_empty(m, rank, pos.to_be_bytes().to_vec());
+    Ok(())
+}
+
+/// Sets the anchors of `object` on layout `layout` (LAY-06 §2.3): any of
+/// [`ANCHOR_LEFT`], [`ANCHOR_TOP`], [`ANCHOR_RIGHT`], [`ANCHOR_BOTTOM`];
+/// the other bits of field 3 are kept.
+pub fn set_anchors(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    anchors: u64,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        set_flag_bits(m, e, object, ANCHORS, anchors & ANCHORS)
+    })
+}
+
+/// Replaces the tab order of layout `layout` with `order` (LAY-06
+/// §2.3): key `15` and every object's `07` are rewritten together; an
+/// object left out loses its `07`.
+pub fn set_tab_order(
+    file: &mut Vec<u8>,
+    layout: u32,
+    order: &[u32],
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let objs = objects_of(m, e)?;
+        if let Some(&id) = order.iter().find(|&&id| objs.get(id).is_none()) {
+            return Err(TableError::NotFound(id).into());
+        }
+        remove_under(m, &join(e, &[&[TAB_ORDER]]));
+        for o in &objs.objects {
+            m.remove(&ItemKey::value(join(
+                e,
+                &[&[PER_OBJECT], &knum(o.id)?, &[TAB_RANK]],
+            )));
+        }
+        for (pos, &id) in (1u16..).zip(order) {
+            put_tab_entry(m, e, pos, id)?;
         }
         Ok(())
     })
@@ -1726,14 +1957,7 @@ pub fn add_object(
     b.insert(at, (1, Value::Int(u64::from(new))));
     b.push((2, Value::Bytes(record.encode())));
     if let Some(p) = portal {
-        let slot = b
-            .iter_mut()
-            .filter_map(|f| match f {
-                (2, Value::Bytes(r)) => Some(r),
-                _ => None,
-            })
-            .find(|r| Block::decode(r).and_then(|x| x.int(2)) == Some(u64::from(p)))
-            .ok_or(TableError::NotFound(p))?;
+        let slot = record_slot(&mut objs.block, p).ok_or(TableError::NotFound(p))?;
         let mut pr = Block::decode(slot).ok_or(malformed("object record"))?;
         if pr.int(6).is_none() {
             pr.set(6, Value::Int(u64::from(new)));
@@ -1803,11 +2027,8 @@ pub fn add_object(
             ],
         );
         insert_empty(&mut m, path, vec![]);
-        let t = join(&e, &[&[TAB_ORDER]]);
         let pos = u16::try_from(objs.tab_order.len() + 1).map_err(|_| malformed("tab order"))?;
-        let v = idv(new)?;
-        let value = [&[0, v.len() as u8][..], &v, &[0, 0, 0, 0, 1]].concat();
-        insert_empty(&mut m, join(&t, &[&pos.to_be_bytes()]), value);
+        put_tab_entry(&mut m, &e, pos, new)?;
     }
     if let Some(p) = probe.portal {
         let path = join(&fi, &[&knum(p.occurrence)?, &[0], &knum(new)?]);
