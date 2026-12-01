@@ -177,7 +177,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| LAY-02 Layout objects | ✅ v1.4 | 🚧 `fmstore` (v1.3 done) | — |
+| LAY-02 Layout objects | ✅ v1.4 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
