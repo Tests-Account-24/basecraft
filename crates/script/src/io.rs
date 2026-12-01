@@ -21,6 +21,7 @@ use super::*;
 use crate::datafiles::write_result;
 use engine::export::Format;
 use fmp12::scripts::RawParams;
+use fmstore::textio::Map;
 
 /// Option bits (record bytes 24–27).
 pub const NO_DIALOG: u32 = 0x80;
@@ -40,12 +41,12 @@ pub const XSL_ERROR: u32 = 720;
 pub const ODBC_UNAVAILABLE: u32 = 1400;
 pub const ODBC_ERROR: u32 = 1408;
 
-/// Import options byte (root key 132, byte 6).
+/// Import options byte (root key 132, byte 6); IO-04's bits from fmstore.
 pub mod import_opt {
     pub const SPLIT_REPETITIONS: u8 = 0x01;
-    pub const AUTO_ENTER: u8 = 0x02;
-    pub const MATCH_NAMES: u8 = 0x04;
-    pub const ADD_REMAINING: u8 = 0x08;
+    pub const AUTO_ENTER: u8 = fmstore::textio::AUTO_ENTER;
+    pub const MATCH_NAMES: u8 = fmstore::textio::BY_NAME;
+    pub const ADD_REMAINING: u8 = fmstore::textio::ADD_REMAINING;
     pub const KEEP_CONTAINERS: u8 = 0x10;
     pub const KEEP_ORIGINAL: u8 = 0x20;
 }
@@ -504,12 +505,15 @@ impl Engine {
                 let names: Vec<String> = spec
                     .map
                     .iter()
-                    .map(|&(f, k)| if k == 1 { String::new() } else { name(f) })
+                    .map(|&(f, k)| match k == Map::Skip as u8 {
+                        true => String::new(),
+                        false => name(f),
+                    })
                     .collect();
                 let matching: Vec<String> = spec
                     .map
                     .iter()
-                    .filter(|m| m.1 == 2)
+                    .filter(|m| m.1 == Map::Match as u8)
                     .map(|m| name(m.0))
                     .collect();
                 let add_remaining = spec.options & import_opt::ADD_REMAINING != 0;

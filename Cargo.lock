@@ -4479,6 +4479,7 @@ dependencies = [
  "calc",
  "engine",
  "fmp12",
+ "fmstore",
  "print",
  "remote",
  "serde_json",
