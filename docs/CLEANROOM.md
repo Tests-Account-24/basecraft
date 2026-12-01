@@ -109,7 +109,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | IO-02 Excel export and import | v1.1 (step storage, xlsx parts, shared strings, number/date/time cells, styles; Save Records as Excel with layout columns and portal rows; xlsx import) | accepted | done (`fmstore::xlsx`) | — |
 | CAL-32 Get functions for layouts and windows | v1.0 (10 window steps, 28 Get functions, content area, page numbering) | accepted | done (`fmstore::windows`, `cal01`) | — |
 | SCH-08 Custom menus | v1.0 (catalogue 41 menus and item table, catalogue 40 menu sets, layout link, sort-key name index, added Tools and Quit) | accepted | done (`fmstore::menus`) | — |
-| STO-07 Save a Copy As | v1.0 (step 37, page-for-page copy, compacted copy with descending chain, clone without data) | accepted | in progress (`fmstore::copies`) | — |
+| STO-07 Save a Copy As | v1.0 (step 37, page-for-page copy, compacted copy with descending chain, clone without data) | accepted | done (`fmstore::copies`) | — |
 | CHT-01 Charts | v1.0 (type-13 object with CHRT code, title/axis/data calculations, settings block: type and source bytes) | accepted | in progress (`fmstore::charts`) | — |
 | CHT-02 Chart settings and rendering | in progress | — | — | — |
 | REC-05 On-disk indexes | v1.0 (counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | in progress (`fmstore::index`) | — |
