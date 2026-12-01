@@ -98,6 +98,32 @@ pub enum Format {
     /// *Classeur Excel (\*.xlsx)* (IO-02 v1.1 §2.6), import only; key `86`
     /// `XLSX`, its source in [`ImportOptions::xlsx`].
     Xlsx,
+    /// *Dossier…* (IO-06, [`crate::folderimport`]), import only; key `86`
+    /// `BTCH` (🔸), the folder in the path list.
+    Folder(FolderOptions),
+}
+
+/// *Options d'importation de dossiers* (IO-06 §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderOptions {
+    /// *Inclure les sous-dossiers* (`IncludeEnclosedFolders`).
+    pub subfolders: bool,
+    /// *Fichiers image et vidéo* (`true`, `PictureAndMovieImport`) or
+    /// *Fichiers texte*.
+    pub pictures: bool,
+    /// *Importer uniquement une référence à chaque fichier*
+    /// (`ImportByReference`), checked by default.
+    pub by_reference: bool,
+}
+
+impl Default for FolderOptions {
+    fn default() -> Self {
+        Self {
+            subfolders: false,
+            pictures: true,
+            by_reference: true,
+        }
+    }
 }
 
 /// The XML grammar (IO-03 §2.1); the value is its code in key `86`.
@@ -298,6 +324,12 @@ fn format_code(f: Format) -> Vec<u8> {
         Format::FileMaker => b"FMPR",
         Format::Excel => b"XLXE",
         Format::Xlsx => b"XLSX",
+        // 🔸 IO-06 §2.5: `BTCH` expected, then (ours) `00 01` and one byte
+        // per option: reference, pictures, subfolders.
+        Format::Folder(o) => {
+            let flags = [o.by_reference, o.pictures, o.subfolders].map(u8::from);
+            return [&b"BTCH "[..], &flags].concat();
+        }
     };
     [&code[..], &[0, 1]].concat()
 }
@@ -317,6 +349,14 @@ pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
         b"XML " => Some(Format::Xml(Grammar::Result)),
         b"FMPR" => Some(Format::FileMaker),
         b"XLXE" => Some(Format::Excel),
+        b"BTCH" => Some(Format::Folder(match v.get(6..9)? {
+            &[r, p, s] => FolderOptions {
+                by_reference: r != 0,
+                pictures: p != 0,
+                subfolders: s != 0,
+            },
+            _ => return None,
+        })),
         _ => None,
     }
 }
