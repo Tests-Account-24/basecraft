@@ -210,9 +210,9 @@
 //! Size of a missing file and a failed write: 100.
 //!
 //! Import / Export Records (IO-01, [`crate::textio`]): the file is the
-//! step's path list (part `0000`, as SCR-17), the other options a typed
-//! [`Transfer`] in [`Runtime::transfers`] by (script id, step index from
-//! 0) (🔸 their storage is not specified). Both commit the open record
+//! step's path list (part `0000`, as SCR-17), the other options the
+//! [`Transfer`] stored in the step node (v1.1 §2.6,
+//! [`crate::textio::transfer_of`]). Both commit the open record
 //! first. Export writes the front window's found set (the first path; a
 //! failed write is 100); import adds one record per line to the front
 //! window's table, with serials and auto-enter (as *Nouvel enreg.*),
@@ -228,8 +228,10 @@
 //! [`Runtime::clipboard`] ([`MemClipboard`] by default; the caller plugs
 //! the system clipboard). Cut, Paste and Clear are recorded for Undo/Redo,
 //! which restore the text and the selection. Without an active field the
-//! editing steps give 3 and Undo/Redo 0. Commit Records leaves the active
-//! field (SCR-12 §2.5). Choices (🔸):
+//! editing steps give 3 and Undo/Redo 0, and the selection reads empty.
+//! Commit Records leaves the active field (SCR-12 §2.5). Choices (🔸):
+//! - Undo/Redo « Inverser » (toggle) redoes when the last change of the
+//!   active field was undone, else undoes;
 //! - a step naming a field goes to it first (as Go to Field, with its
 //!   « select entire contents »); only a field of the window's own table
 //!   is edited (a related field gives 3);
@@ -260,7 +262,8 @@ use fmlocale::LocaleElements;
 
 use crate::editing::{
     CLEAR, COMMAND_UNAVAILABLE, COPY, CUT, Clipboard, EVENT_STEPS, MemClipboard, PASTE,
-    SELECT_ALL_STEP, SET_DICTIONARY, SET_SELECTION, UNDO_REDO, dictionary, is_redo, selects_all,
+    SELECT_ALL_STEP, SET_DICTIONARY, SET_SELECTION, UNDO_REDO, UndoAction, dictionary, selects_all,
+    undo_action,
 };
 use crate::fields::{Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
@@ -296,7 +299,7 @@ use crate::scripts::{
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
 };
-use crate::textio::{ExportOptions, ImportOptions, Transfer};
+use crate::textio::{ExportOptions, ImportOptions, Transfer, transfer_of};
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
 use crate::update::Layout;
@@ -814,8 +817,6 @@ pub struct Runtime {
     pub data_files: BTreeMap<u32, DataFile>,
     /// SCR-17: the last data file id given (a new one at each open).
     last_data_id: u32,
-    /// IO-01: Import / Export Records options by (script id, step index).
-    pub transfers: BTreeMap<(u32, usize), Transfer>,
     /// SCR-12: the clipboard of Cut, Copy and Paste.
     pub clipboard: Box<dyn Clipboard>,
     /// SCR-12: changes to undo, last on top, and undone changes to redo.
@@ -889,7 +890,6 @@ impl Runtime {
             open_files: vec![],
             data_files: BTreeMap::new(),
             last_data_id: 0,
-            transfers: BTreeMap::new(),
             clipboard: Box::new(MemClipboard::default()),
             undo: vec![],
             redo: vec![],
@@ -1356,7 +1356,7 @@ impl Runtime {
                 self.redo.clear();
                 self.commit_records()?
             }
-            UNDO_REDO => self.undo_redo(is_redo(step))?,
+            UNDO_REDO => self.undo_redo(undo_action(step))?,
             CUT | COPY | PASTE | CLEAR | SELECT_ALL_STEP | SET_SELECTION => {
                 self.edit(step, calc)?
             }
@@ -2547,11 +2547,7 @@ impl Runtime {
 
     /// Import / Export Records (module notes).
     fn transfer(&mut self, step: &Step) -> Result<u16, RecordError> {
-        let key = self
-            .frames
-            .last()
-            .map(|f| (f.script, f.pc.saturating_sub(1)));
-        let Some(t) = key.and_then(|k| self.transfers.get(&k)).cloned() else {
+        let Some(t) = transfer_of(step) else {
             return Ok(COMMAND_INVALID);
         };
         let (paths, code) = self.step_paths(step);
@@ -2604,8 +2600,8 @@ impl Runtime {
         let mut ids = vec![];
         for row in rows {
             let mut rec = Record::default();
-            for (v, f) in row.into_iter().zip(&o.mapping) {
-                if let (Some(f), false) = (f.and_then(|f| u16::try_from(f).ok()), v.is_empty()) {
+            for (v, &(f, on)) in row.into_iter().zip(&o.mapping) {
+                if let (Ok(f), true, false) = (u16::try_from(f), on, v.is_empty()) {
                     rec.fields.entry(f).or_default().insert(1, v);
                 }
             }
@@ -3296,25 +3292,24 @@ fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
 
 // ---- SCR-12: editing ----
 impl Runtime {
-    /// `Get ( ActiveSelectionStart )`: 0 without an active field.
-    pub fn active_selection_start(&self) -> u32 {
-        self.selection_now().0
+    /// `Get ( ActiveSelectionStart )`: empty (`None`) without an active
+    /// field (SCR-12 annex A, N0).
+    pub fn active_selection_start(&self) -> Option<u32> {
+        self.selection_now().map(|s| s.0)
     }
 
-    /// `Get ( ActiveSelectionSize )`: 0 without an active field.
-    pub fn active_selection_size(&self) -> u32 {
-        self.selection_now().1
+    /// `Get ( ActiveSelectionSize )`: empty without an active field.
+    pub fn active_selection_size(&self) -> Option<u32> {
+        self.selection_now().map(|s| s.1)
     }
 
-    fn selection_now(&self) -> (u32, u32) {
+    fn selection_now(&self) -> Option<(u32, u32)> {
         let a = &self.window().active;
-        if a.field.is_none() {
-            return (0, 0);
-        }
-        match self.edit_target() {
+        a.field?;
+        Some(match self.edit_target() {
             Ok(Some(t)) => clamp_selection(a.selection, t.text.chars().count() as u32),
             _ => a.selection,
-        }
+        })
     }
 
     /// The active field, when it is a field of the window's table.
@@ -3456,8 +3451,9 @@ impl Runtime {
     }
 
     /// Undo/Redo (SCR-12 §2.4): the last change of the active field, its
-    /// text and selection; nothing to do is 0.
-    fn undo_redo(&mut self, redo: bool) -> Result<u16, RecordError> {
+    /// text and selection; nothing to do is 0. Toggle (🔸) redoes when the
+    /// last change of the active field was undone, else undoes.
+    fn undo_redo(&mut self, action: UndoAction) -> Result<u16, RecordError> {
         let w = self.window();
         let here = (
             w.id,
@@ -3465,6 +3461,14 @@ impl Runtime {
             w.active.field,
             w.active.repetition,
         );
+        let redo = match action {
+            UndoAction::Undo => false,
+            UndoAction::Redo => true,
+            UndoAction::Toggle => self
+                .redo
+                .last()
+                .is_some_and(|e| here == (e.window, e.record, e.field, e.repetition)),
+        };
         let stack = if redo { &mut self.redo } else { &mut self.undo };
         let Some(e) = stack.pop_if(|e| here == (e.window, e.record, e.field, e.repetition)) else {
             return Ok(0);

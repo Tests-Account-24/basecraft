@@ -1054,7 +1054,7 @@ fn scr12_selection_gets() {
     let got = var(&rt, "$$L");
     tally.check(
         "ActiveSelectionStart / ActiveSelectionSize",
-        got == "0/0;2/3;",
+        got == "/;2/3;", // empty without an active field (SCR-12 v1.1 annex A, N0)
         || got.clone(),
     );
     tally.report("SCR-12 Get functions");

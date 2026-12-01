@@ -1,24 +1,35 @@
-//! SCR-12 v1.0 (Editing) and SCR-19 (Spelling): step codes, constructors
-//! and options, and the clipboard the editing steps use. The runtime is in
-//! [`crate::runtime`].
+//! SCR-12 v1.1 (Editing) and SCR-19 (Spelling): step codes, constructors
+//! and options (§2.7 storage), and the clipboard the editing steps use.
+//! The runtime is in [`crate::runtime`].
 //!
-//! Choices, each 🔸 (the spec gives no byte storage for the options):
-//! - « select entire contents » is flag `1000` ([`SELECT_ALL`], as Go to
-//!   Field and the insert steps), a field adds flag `0001` and the field
-//!   reference on repetition 1 (as the insert steps);
-//! - Paste « without style » is flag `0800`, « link if available » `0400`;
-//! - Undo/Redo: bytes 22–23 = 0 undo, 1 redo;
-//! - Set Selection: start in part `0000`, end in part `0001`;
-//! - Perform Find/Replace: bytes 22–23 the operation (1–4), bytes 24–25
-//!   the direction (0 forward, 1 backward, 2 all), flags `0001` match case,
-//!   `0002` whole words, `0004` within the current field only, `0008`
-//!   across the current record only, [`NO_DIALOG`] without dialog; the find
-//!   and replace texts are parts `0000` and `0001`;
-//! - Set Dictionary: the dictionary name in part `0000` key `01`.
+//! Storage (§2.7):
+//! - Undo/Redo: bytes 22–23 `0001` undo, `0002` redo, `0003` toggle;
+//! - Cut, Copy, Clear, Check Selection: flag `1000` = select entire
+//!   contents (Check Selection: parameter `00010000`); Paste: `1000`,
+//!   `0200` = without style, bytes 24–25 `0004` = link if available;
+//! - Set Selection: flags `4000` (calculations) + `0001` (a field), the
+//!   start in part `0000`, the end in part `0001`;
+//! - Set Dictionary: bytes 22–23 the dictionary number (`000B` US
+//!   English, `000D` UK English);
+//! - Perform Find/Replace: flag `0080` = without dialog, parts
+//!   `0000`–`0005` key `03` (operation, direction, across records, within
+//!   fields: 4 bytes; match case, whole words: 1 byte);
+//! - flag `0002` is ignored when reading and kept in [`Step::flags`];
+//!   the constructors write it on Undo/Redo and Set Dictionary only, as
+//!   FileMaker did in every test.
+//!
+//! Choices (🔸):
+//! - a field (Cut, Copy, Paste, Clear, Check Selection) adds flag `0001`
+//!   and the field reference on repetition 1, as Set Selection and the
+//!   insert steps;
+//! - a dictionary name other than US English and UK English is stored as
+//!   UK English (`000D`); a number other than `000D` reads as US English;
+//! - Perform Find/Replace's find and replace texts are not stored (their
+//!   storage is unknown).
 
 use std::collections::BTreeMap;
 
-use crate::scripts::{Calc, FieldRef, NO_DIALOG, ObjRef, Part, SELECT_ALL, Step};
+use crate::scripts::{Calc, FieldRef, HAS_CALC, NO_DIALOG, ObjRef, Part, SELECT_ALL, Step};
 
 /// Editing steps (SCR-12 §2.1).
 pub const UNDO_REDO: u16 = 45;
@@ -53,12 +64,16 @@ pub const EVENT_STEPS: [(u16, &str); 9] = [
     (SET_DICTIONARY, "Set Dictionary"),
 ];
 
-/// Paste « without style » (🔸).
-pub const PASTE_NO_STYLE: u16 = 0x0800;
-/// Paste « link if available » (🔸).
-pub const PASTE_LINK: u16 = 0x0400;
+/// Paste « without style » (flag).
+pub const PASTE_NO_STYLE: u16 = 0x0200;
+/// Paste « link if available » (bytes 24–25).
+pub const PASTE_LINK: u16 = 0x0004;
+/// Flag `0002` (🔸), written on Undo/Redo and Set Dictionary.
+pub const FLAG_0002: u16 = 0x0002;
 /// Set Dictionary's default (SCR-12 §2.6).
 pub const DEFAULT_DICTIONARY: &str = "US English";
+/// The dictionary numbers seen (§2.7).
+pub const DICTIONARIES: [(u16, &str); 2] = [(0x0B, "US English"), (0x0D, "UK English")];
 
 /// Error 3: the command is unavailable (no active field, SCR-12 §2.5).
 pub const COMMAND_UNAVAILABLE: u16 = 3;
@@ -110,14 +125,28 @@ fn on_field(code: u16, field: Option<FieldRef>, select_all: bool, more: u16) -> 
     }
 }
 
-/// Undo/Redo [`redo`].
-pub fn undo_redo(redo: bool) -> Step {
-    step(UNDO_REDO, u16::from(redo), 0, 0)
+/// Undo/Redo's action (bytes 22–23).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UndoAction {
+    #[default]
+    Undo = 1,
+    Redo = 2,
+    /// *Inverser*.
+    Toggle = 3,
 }
 
-/// Whether an Undo/Redo step redoes.
-pub fn is_redo(s: &Step) -> bool {
-    s.param == 1
+/// Undo/Redo [`action`].
+pub fn undo_redo(action: UndoAction) -> Step {
+    step(UNDO_REDO, action as u16, 0, FLAG_0002)
+}
+
+/// An Undo/Redo step's action (an unknown value is Undo).
+pub fn undo_action(s: &Step) -> UndoAction {
+    match s.param {
+        2 => UndoAction::Redo,
+        3 => UndoAction::Toggle,
+        _ => UndoAction::Undo,
+    }
 }
 
 /// Cut [select; field].
@@ -137,14 +166,21 @@ pub fn clear(field: Option<FieldRef>, select_all: bool) -> Step {
 
 /// Paste [select; no style; link; field] (defaults: on, on, off).
 pub fn paste(field: Option<FieldRef>, select_all: bool, no_style: bool, link: bool) -> Step {
-    let mut more = 0;
-    if no_style {
-        more |= PASTE_NO_STYLE;
+    let more = if no_style { PASTE_NO_STYLE } else { 0 };
+    Step {
+        param2: if link { PASTE_LINK } else { 0 },
+        ..on_field(PASTE, field, select_all, more)
     }
-    if link {
-        more |= PASTE_LINK;
-    }
-    on_field(PASTE, field, select_all, more)
+}
+
+/// Paste's « without style ».
+pub fn pastes_without_style(s: &Step) -> bool {
+    s.flags & PASTE_NO_STYLE != 0
+}
+
+/// Paste's « link if available ».
+pub fn pastes_link(s: &Step) -> bool {
+    s.param2 & PASTE_LINK != 0
 }
 
 /// Select All (no option).
@@ -157,42 +193,38 @@ pub fn selects_all(s: &Step) -> bool {
     s.flags & SELECT_ALL != 0
 }
 
-fn calc_parts(calcs: [Option<Calc>; 2]) -> BTreeMap<u16, Part> {
-    (0u16..)
-        .zip(calcs)
-        .filter_map(|(i, c)| {
-            c.map(|c| {
-                (
-                    i,
-                    Part {
-                        calc: Some(c),
-                        ..Part::default()
-                    },
-                )
-            })
-        })
-        .collect()
+fn calc_part(c: Calc) -> Part {
+    Part {
+        calc: Some(c),
+        ..Part::default()
+    }
 }
 
 /// Set Selection [field; start; end].
 pub fn set_selection(field: Option<FieldRef>, start: Option<Calc>, end: Option<Calc>) -> Step {
+    let parts: BTreeMap<u16, Part> = [start, end]
+        .into_iter()
+        .zip(0u16..)
+        .filter_map(|(c, i)| Some((i, calc_part(c?))))
+        .collect();
+    let more = if parts.is_empty() { 0 } else { HAS_CALC };
     Step {
-        parts: calc_parts([start, end]),
-        ..on_field(SET_SELECTION, field, false, 0)
+        parts,
+        ..on_field(SET_SELECTION, field, false, more)
     }
 }
 
-/// Perform Find/Replace's operation.
+/// Perform Find/Replace's operation (part `0000`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FindReplaceOp {
     #[default]
-    FindNext = 1,
-    ReplaceAndFind = 2,
-    Replace = 3,
-    ReplaceAll = 4,
+    FindNext = 0,
+    ReplaceAndFind = 1,
+    Replace = 2,
+    ReplaceAll = 3,
 }
 
-/// Perform Find/Replace's direction.
+/// Perform Find/Replace's direction (part `0001`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Direction {
     #[default]
@@ -201,7 +233,8 @@ pub enum Direction {
     All = 2,
 }
 
-/// Perform Find/Replace's options (SCR-12 §2.1).
+/// Perform Find/Replace's options (SCR-12 §2.1, §2.7); the texts are not
+/// stored (🔸).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FindReplace {
     pub dialog: bool,
@@ -209,65 +242,76 @@ pub struct FindReplace {
     pub direction: Direction,
     pub match_case: bool,
     pub whole_words: bool,
-    /// « within »: `false` = all fields (default), `true` = current field.
+    /// « within » (part `0003`): `false` = all fields (default), `true` =
+    /// current field.
     pub current_field: bool,
-    /// « across »: `false` = all records (default), `true` = current
-    /// record.
+    /// « across » (part `0002`): `false` = all records (default), `true` =
+    /// current record.
     pub current_record: bool,
-    pub find: Option<Calc>,
-    pub replace: Option<Calc>,
 }
-
-const MATCH_CASE: u16 = 0x0001;
-const WHOLE_WORDS: u16 = 0x0002;
-const CURRENT_FIELD: u16 = 0x0004;
-const CURRENT_RECORD: u16 = 0x0008;
 
 /// Perform Find/Replace [`o`].
 pub fn perform_find_replace(o: &FindReplace) -> Step {
-    let bits = [
-        (!o.dialog, NO_DIALOG),
-        (o.match_case, MATCH_CASE),
-        (o.whole_words, WHOLE_WORDS),
-        (o.current_field, CURRENT_FIELD),
-        (o.current_record, CURRENT_RECORD),
+    let four = |v: u32| v.to_be_bytes().to_vec();
+    let values = [
+        four(o.op as u32),
+        four(o.direction as u32),
+        four(u32::from(o.current_record)),
+        four(u32::from(o.current_field)),
+        vec![u8::from(o.match_case)],
+        vec![u8::from(o.whole_words)],
     ];
-    let flags = bits.iter().filter(|b| b.0).fold(0, |f, b| f | b.1);
+    let parts = (0u16..)
+        .zip(values)
+        .map(|(i, v)| {
+            let p = Part {
+                k03: Some(v),
+                ..Part::default()
+            };
+            (i, p)
+        })
+        .collect();
+    let flags = if o.dialog { 0 } else { NO_DIALOG };
     Step {
-        parts: calc_parts([o.find.clone(), o.replace.clone()]),
-        ..step(PERFORM_FIND_REPLACE, o.op as u16, o.direction as u16, flags)
+        parts,
+        ..step(PERFORM_FIND_REPLACE, 0, 0, flags)
     }
 }
 
-/// A Perform Find/Replace step's options.
+/// A Perform Find/Replace step's options (a missing part is 0).
 pub fn find_replace_of(s: &Step) -> FindReplace {
-    let calc = |p: u16| s.parts.get(&p).and_then(|p| p.calc.clone());
-    let on = |b: u16| s.flags & b != 0;
+    let v = |p: u16| {
+        s.parts
+            .get(&p)
+            .and_then(|p| p.k03.as_deref())
+            .map_or(0, |b| b.iter().fold(0u32, |a, &x| a << 8 | u32::from(x)))
+    };
     FindReplace {
-        dialog: !on(NO_DIALOG),
-        op: match s.param {
-            2 => FindReplaceOp::ReplaceAndFind,
-            3 => FindReplaceOp::Replace,
-            4 => FindReplaceOp::ReplaceAll,
+        dialog: s.flags & NO_DIALOG == 0,
+        op: match v(0) {
+            1 => FindReplaceOp::ReplaceAndFind,
+            2 => FindReplaceOp::Replace,
+            3 => FindReplaceOp::ReplaceAll,
             _ => FindReplaceOp::FindNext,
         },
-        direction: match s.param2 {
+        direction: match v(1) {
             1 => Direction::Backward,
             2 => Direction::All,
             _ => Direction::Forward,
         },
-        match_case: on(MATCH_CASE),
-        whole_words: on(WHOLE_WORDS),
-        current_field: on(CURRENT_FIELD),
-        current_record: on(CURRENT_RECORD),
-        find: calc(0),
-        replace: calc(1),
+        current_record: v(2) == 1,
+        current_field: v(3) == 1,
+        match_case: v(4) != 0,
+        whole_words: v(5) != 0,
     }
 }
 
 /// Check Selection [select; field].
 pub fn check_selection(field: Option<FieldRef>, select_all: bool) -> Step {
-    on_field(CHECK_SELECTION, field, select_all, 0)
+    Step {
+        param: 1,
+        ..on_field(CHECK_SELECTION, field, select_all, 0)
+    }
 }
 
 /// Check Record, Check Found Set, Correct Word, Spelling Options, Select
@@ -276,24 +320,20 @@ pub fn spelling_step(code: u16) -> Step {
     step(code, 0, 0, 0)
 }
 
-/// Set Dictionary [`name`].
+/// Set Dictionary [`name`] (module notes: an unknown name is UK English).
 pub fn set_dictionary(name: &str) -> Step {
-    Step {
-        parts: BTreeMap::from([(
-            0,
-            Part {
-                name: Some(name.into()),
-                ..Part::default()
-            },
-        )]),
-        ..step(SET_DICTIONARY, 0, 0, 0)
-    }
+    let n = DICTIONARIES
+        .iter()
+        .find(|d| d.1.eq_ignore_ascii_case(name))
+        .map_or(0x0D, |d| d.0);
+    step(SET_DICTIONARY, n, 0, FLAG_0002)
 }
 
-/// A Set Dictionary step's dictionary ([`DEFAULT_DICTIONARY`] when none).
-pub fn dictionary(s: &Step) -> &str {
-    s.parts
-        .get(&0)
-        .and_then(|p| p.name.as_deref())
-        .unwrap_or(DEFAULT_DICTIONARY)
+/// A Set Dictionary step's dictionary ([`DEFAULT_DICTIONARY`] for a number
+/// not seen).
+pub fn dictionary(s: &Step) -> &'static str {
+    DICTIONARIES
+        .iter()
+        .find(|d| d.0 == s.param)
+        .map_or(DEFAULT_DICTIONARY, |d| d.1)
 }

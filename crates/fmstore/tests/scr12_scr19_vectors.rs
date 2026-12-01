@@ -1,11 +1,13 @@
-//! SCR-12 v1.0 §2.1–§2.6 and §3 (E01–E09) through [`fmstore::editing`]
-//! and [`fmstore::runtime`], on a synthetic `ed`-like file: table `fnd`
-//! with a text field `t`; record 2 holds `Jean Dupont`, record 3 `Paul`.
+//! SCR-12 v1.1 §2.1–§2.7, §3 (E01–E09) and annex A through
+//! [`fmstore::editing`] and [`fmstore::runtime`], on a synthetic `ed`-like
+//! file: table `fnd` with a text field `t`; record 2 holds `Jean Dupont`,
+//! record 3 `Paul`.
 //!
-//! One script with error capture on runs the steps of §2.2 to §2.5 in the
-//! spec's order (E01 … E09 and the §2.2 / §2.4 rows), each followed by a
-//! log line `fnd::t|start,size|ActiveFieldName|LastError|clipboard`, as
-//! the analyst's script did. Run with `--nocapture` for the summary.
+//! §2.7: each step record and the Perform Find/Replace parts, byte for
+//! byte, then read back from the file. Annex A: one script with error
+//! capture on runs the 22 logged groups of steps in the spec's order, each
+//! followed by a log line `fnd::t|start,size|ActiveFieldName|LastError`
+//! (§3's E01–E09 are among them). Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -15,9 +17,9 @@ use common::Tally;
 use fmstore::editing::{
     self, CHECK_FOUND_SET, CHECK_RECORD, CORRECT_WORD, DEFAULT_DICTIONARY, Direction,
     EDIT_USER_DICTIONARY, FindReplace, FindReplaceOp, MemClipboard, SELECT_DICTIONARIES,
-    SPELLING_OPTIONS, check_selection, clear, copy, cut, dictionary, find_replace_of, is_redo,
-    paste, perform_find_replace, select_all, selects_all, set_dictionary, set_selection,
-    spelling_step, undo_redo,
+    SPELLING_OPTIONS, UndoAction, check_selection, clear, copy, cut, dictionary, find_replace_of,
+    paste, pastes_link, pastes_without_style, perform_find_replace, select_all, selects_all,
+    set_dictionary, set_selection, spelling_step, undo_action, undo_redo,
 };
 use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
@@ -80,6 +82,14 @@ fn tail(s: &Step) -> String {
     )
 }
 
+/// A step's parts `0000`–`0005` key `03`, as hex.
+fn k03(s: &Step) -> Vec<String> {
+    s.parts
+        .values()
+        .map(|p| x(p.k03.as_deref().unwrap_or_default()))
+        .collect()
+}
+
 /// The `ed`-like file and its field `t`.
 fn ed() -> (Vec<u8>, FieldRef) {
     let mut f = ok(build_items(Header::new(0x1000), &[], lay()));
@@ -137,13 +147,13 @@ impl Calc for Eval {
             .and_then(|r| r.fields.get(&self.fid)?.get(&1).cloned())
             .unwrap_or_default();
         let l = text(&rt.variable("$$L", 1));
+        let n = |v: Option<u32>| v.map_or_else(String::new, |n| n.to_string());
         Ok(Value::Text(format!(
-            "{l}{label}={t}|{},{}|{}|{}|{};",
-            rt.active_selection_start(),
-            rt.active_selection_size(),
+            "{l}{label}={t}|{},{}|{}|{};",
+            n(rt.active_selection_start()),
+            n(rt.active_selection_size()),
             rt.active_field_name(),
             rt.last_error(),
-            rt.clipboard.text().unwrap_or_default()
         )))
     }
     fn text(&self, v: &Value) -> String {
@@ -165,6 +175,16 @@ fn go(n: u32) -> Step {
 
 fn sel(a: &str, b: &str) -> Step {
     set_selection(None, Some(c(a)), Some(c(b)))
+}
+
+fn script(f: &mut Vec<u8>, name: &str, steps: Vec<Step>) -> u32 {
+    let def = ScriptDef {
+        name: name.into(),
+        in_menu: true,
+        full_access: false,
+        steps,
+    };
+    ok(create_script(f, &def, None, WHO, lay()))
 }
 
 #[test]
@@ -197,192 +217,257 @@ fn scr12_scr19_vectors() {
         });
     }
 
-    // ---- §2.1: options (🔸 storage), through a stored script ----
+    // ---- §2.7: the step records ----
     let fr = FindReplace {
-        dialog: false,
+        dialog: true,
         op: FindReplaceOp::ReplaceAll,
         direction: Direction::Backward,
         match_case: true,
         whole_words: false,
         current_field: true,
         current_record: false,
-        find: Some(c("\"Jean\"")),
-        replace: Some(c("\"Paul\"")),
     };
-    let built = vec![
-        undo_redo(false),
-        undo_redo(true),
-        cut(None, true),
-        copy(Some(t), false),
-        paste(Some(t), true, true, false),
-        clear(None, false),
-        select_all(),
-        set_selection(Some(t), Some(c("2")), Some(c("4"))),
-        perform_find_replace(&FindReplace::default()),
-        perform_find_replace(&fr),
-        check_selection(None, true),
-        spelling_step(CHECK_RECORD),
-        set_dictionary("Français"),
-        set_dictionary(DEFAULT_DICTIONARY),
+    let mut inserted = copy(None, true);
+    inserted.flags |= 0x0002;
+    let built: Vec<(&str, Step, &str)> = vec![
+        (
+            "Undo",
+            undo_redo(UndoAction::Undo),
+            "0000 002D 00010000 0002",
+        ),
+        (
+            "Redo",
+            undo_redo(UndoAction::Redo),
+            "0000 002D 00020000 0002",
+        ),
+        (
+            "Undo/Redo toggle",
+            undo_redo(UndoAction::Toggle),
+            "0000 002D 00030000 0002",
+        ),
+        ("Cut, select", cut(None, true), "0000 002E 00000000 1000"),
+        (
+            "Copy, field",
+            copy(Some(t), false),
+            "0001 002F 00000000 0001",
+        ),
+        (
+            "Paste, select, without style",
+            paste(None, true, true, false),
+            "0000 0030 00000000 1200",
+        ),
+        (
+            "Paste, link",
+            paste(None, false, false, true),
+            "0000 0030 00000004 0000",
+        ),
+        ("Clear", clear(None, false), "0000 0031 00000000 0000"),
+        ("Select All", select_all(), "0000 0032 00000000 0000"),
+        (
+            "Set Selection",
+            set_selection(Some(t), Some(c("2")), Some(c("4"))),
+            "0001 0082 00000000 4001",
+        ),
+        (
+            "Find/Replace, no dialog, find next, forward",
+            perform_find_replace(&FindReplace::default()),
+            "0000 0080 00000000 0080",
+        ),
+        (
+            "Find/Replace, dialog",
+            perform_find_replace(&fr),
+            "0000 0080 00000000 0000",
+        ),
+        (
+            "Check Selection, select",
+            check_selection(None, true),
+            "0000 0012 00010000 1000",
+        ),
+        (
+            "Check Record",
+            spelling_step(CHECK_RECORD),
+            "0000 0013 00000000 0000",
+        ),
+        (
+            "Set Dictionary US",
+            set_dictionary("US English"),
+            "0000 00D1 000B0000 0002",
+        ),
+        (
+            "Set Dictionary UK",
+            set_dictionary("UK English"),
+            "0000 00D1 000D0000 0002",
+        ),
+        (
+            "Set Dictionary unknown → UK",
+            set_dictionary("Français"),
+            "0000 00D1 000D0000 0002",
+        ),
+        (
+            "Copy inserted (flag 0002)",
+            inserted,
+            "0000 002F 00000000 1002",
+        ),
     ];
-    let tails = [
-        "0000 002D 00000000 0000",
-        "0000 002D 00010000 0000",
-        "0000 002E 00000000 1000",
-        "0001 002F 00000000 0001",
-        "0001 0030 00000000 1801",
-        "0000 0031 00000000 0000",
-        "0000 0032 00000000 0000",
-        "0001 0082 00000000 0001",
-        "0000 0080 00010000 0080",
-        "0000 0080 00040001 0085",
-        "0000 0012 00000000 1000",
-        "0000 0013 00000000 0000",
-        "0000 00D1 00000000 0000",
-        "0000 00D1 00000000 0000",
-    ];
-    for (st, want) in built.iter().zip(tails) {
+    for (name, st, want) in &built {
         let got = tail(st);
-        s.check(&format!("§2.1 record {:03}", st.code), got == want, || got);
+        s.check(&format!("§2.7 record {name}"), got == *want, || got);
     }
-    let def = ScriptDef {
-        name: "opts".into(),
-        in_menu: true,
-        full_access: false,
-        steps: built.clone(),
+    let fr_default = &built[10].1;
+    s.check(
+        "§2.7 Find/Replace parts 0000–0005 = 0 (example)",
+        k03(fr_default) == ["00000000", "00000000", "00000000", "00000000", "00", "00"],
+        || format!("{:?}", k03(fr_default)),
+    );
+    s.check(
+        "§2.7 Find/Replace parts: replace all, backward, all records, current field, case",
+        k03(&built[11].1) == ["00000003", "00000001", "00000000", "00000001", "01", "00"],
+        || format!("{:?}", k03(&built[11].1)),
+    );
+    let mut fr2 = FindReplace {
+        op: FindReplaceOp::ReplaceAndFind,
+        direction: Direction::All,
+        current_record: true,
+        whole_words: true,
+        ..FindReplace::default()
     };
-    let id = ok(create_script(&mut f, &def, None, WHO, lay()));
-    let back = ok(read_scripts(&f)).remove(&id).map(|e| e.steps);
-    let back = back.unwrap_or_default();
-    s.check("§2.1 read back", back.len() == built.len(), || {
+    s.check(
+        "§2.7 Find/Replace parts: replace & find, all, current record, whole words",
+        k03(&perform_find_replace(&fr2))
+            == ["00000001", "00000002", "00000001", "00000000", "00", "01"],
+        || format!("{:?}", k03(&perform_find_replace(&fr2))),
+    );
+    fr2.op = FindReplaceOp::Replace;
+    s.check(
+        "§2.7 Find/Replace operation 2 = replace",
+        k03(&perform_find_replace(&fr2))[0] == "00000002",
+        String::new,
+    );
+
+    // ---- §2.7: read back from the file ----
+    let steps: Vec<Step> = built.iter().map(|b| b.1.clone()).collect();
+    let id = script(&mut f, "opts", steps.clone());
+    let back = ok(read_scripts(&f))
+        .remove(&id)
+        .map(|e| e.steps)
+        .unwrap_or_default();
+    s.check("§2.7 read back", back.len() == steps.len(), || {
         back.len().to_string()
     });
-    if back.len() == built.len() {
+    if back.len() == steps.len() {
+        let tails_kept = back.iter().zip(&steps).all(|(a, b)| tail(a) == tail(b));
         s.check(
-            "§2.1 options",
-            !is_redo(&back[0])
-                && is_redo(&back[1])
-                && selects_all(&back[2])
-                && !selects_all(&back[3])
-                && back[3].reference == Some(scripts::ObjRef::Field(t))
-                && back[4].flags & editing::PASTE_NO_STYLE != 0
-                && back[4].flags & editing::PASTE_LINK == 0
-                && find_replace_of(&back[8]) == FindReplace::default()
-                && find_replace_of(&back[9]) == fr
-                && dictionary(&back[12]) == "Français"
-                && dictionary(&back[13]) == DEFAULT_DICTIONARY
+            "§2.7 records round-trip (flag 0002 kept)",
+            tails_kept,
+            || format!("{back:?}"),
+        );
+        s.check(
+            "§2.7 options",
+            undo_action(&back[0]) == UndoAction::Undo
+                && undo_action(&back[1]) == UndoAction::Redo
+                && undo_action(&back[2]) == UndoAction::Toggle
+                && selects_all(&back[3])
+                && !selects_all(&back[4])
+                && back[4].reference == Some(scripts::ObjRef::Field(t))
+                && pastes_without_style(&back[5])
+                && !pastes_link(&back[5])
+                && selects_all(&back[5])
+                && pastes_link(&back[6])
+                && !pastes_without_style(&back[6])
+                && !selects_all(&back[6])
+                && back[9].reference == Some(scripts::ObjRef::Field(t))
+                && back[9].parts.get(&0).and_then(|p| p.calc.clone()) == Some(c("2"))
+                && back[9].parts.get(&1).and_then(|p| p.calc.clone()) == Some(c("4"))
+                && find_replace_of(&back[10]) == FindReplace::default()
+                && find_replace_of(&back[11]) == fr
+                && selects_all(&back[12])
+                && dictionary(&back[14]) == "US English"
+                && dictionary(&back[15]) == "UK English"
+                && dictionary(&back[16]) == "UK English"
                 && dictionary(&spelling_step(editing::SET_DICTIONARY)) == DEFAULT_DICTIONARY,
             || format!("{back:?}"),
         );
+        s.check(
+            "§2.7 flag 0002 ignored on read",
+            selects_all(&back[17]) && back[17].reference.is_none(),
+            String::new,
+        );
     }
 
-    // ---- §3: the script log ----
+    // ---- Annex A: the full log (§3 E01–E09 among it) ----
     let gf = || go_to_field(Some((t, 1)), false, None);
-    // (step, Some(expected log)) — no log after Go to Record.
-    let plan: Vec<(Step, Option<(&str, &str)>)> = vec![
-        (go(2), None),
-        (gf(), Some(("§2.2 go to field", "Jean Dupont|12,0|t|0|"))),
-        (sel("2", "4"), Some(("E01", "Jean Dupont|2,3|t|0|"))),
+    let plan: Vec<(Vec<Step>, &str, &str)> = vec![
+        (vec![go(2), gf(), sel("2", "4")], "A", "Jean Dupont|2,3|t|0"),
+        (vec![copy(None, false)], "B", "Jean Dupont|2,3|t|0"),
         (
-            copy(None, false),
-            Some(("E02 copy", "Jean Dupont|2,3|t|0|ean")),
+            vec![go(3), gf(), paste(None, true, true, false)],
+            "C",
+            "ean|4,0|t|0",
         ),
-        (sel("5", "4"), Some(("§2.2 5-4", "Jean Dupont|5,0|t|0|ean"))),
-        (sel("", ""), Some(("§2.2 empty", "Jean Dupont|1,0|t|0|ean"))),
+        (vec![go(2), gf()], "C2", "Jean Dupont|12,0|t|0"),
         (
-            select_all(),
-            Some(("§2.2 select all", "Jean Dupont|1,11|t|0|ean")),
-        ),
-        (go(3), None),
-        (gf(), Some(("§2.2 go to field 3", "Paul|5,0|t|0|ean"))),
-        (
-            paste(None, true, true, false),
-            Some(("E02", "ean|4,0|t|0|ean")),
-        ),
-        (go(2), None),
-        (gf(), Some(("E03", "Jean Dupont|12,0|t|0|ean"))),
-        (
-            sel("1", "4"),
-            Some(("E04 select", "Jean Dupont|1,4|t|0|ean")),
-        ),
-        (cut(None, false), Some(("E04", " Dupont|1,0|t|0|Jean"))),
-        (
-            sel("0", "100"),
-            Some(("§2.2 0-100", " Dupont|8,0|t|0|Jean")),
-        ),
-        (undo_redo(false), Some(("E05", "Jean Dupont|1,4|t|0|Jean"))),
-        (undo_redo(true), Some(("E06", " Dupont|1,0|t|0|Jean"))),
-        (
-            select_all(),
-            Some(("E07 select all", " Dupont|1,7|t|0|Jean")),
-        ),
-        (clear(None, false), Some(("E07", "|1,0|t|0|Jean"))),
-        (
-            undo_redo(false),
-            Some(("§2.4 undo clear", " Dupont|1,7|t|0|Jean")),
-        ),
-        (clear(None, true), Some(("§2.3 clear on", "|1,0|t|0|Jean"))),
-        (go(3), None),
-        (gf(), Some(("E08 go to field", "ean|4,0|t|0|Jean"))),
-        (
-            paste(None, false, true, false),
-            Some(("E08", "eanJean|8,0|t|0|Jean")),
+            vec![sel("1", "4"), cut(None, false)],
+            "D",
+            " Dupont|1,0|t|0",
         ),
         (
-            commit_records(false),
-            Some(("E09 commit", "eanJean|0,0||0|Jean")),
+            vec![undo_redo(UndoAction::Undo)],
+            "E",
+            "Jean Dupont|1,4|t|0",
         ),
-        (copy(None, false), Some(("E09", "eanJean|0,0||3|Jean"))),
+        (vec![undo_redo(UndoAction::Redo)], "F", " Dupont|1,0|t|0"),
+        (vec![select_all()], "G", " Dupont|1,7|t|0"),
+        (vec![clear(None, false)], "H", "|1,0|t|0"),
+        (vec![undo_redo(UndoAction::Undo)], "I", " Dupont|1,7|t|0"),
+        (vec![sel("5", "4")], "J", " Dupont|5,0|t|0"),
+        (vec![sel("0", "100")], "K", " Dupont|8,0|t|0"),
+        (vec![sel("", "")], "K2", " Dupont|1,0|t|0"),
+        (vec![go(3), gf()], "L0", "ean|4,0|t|0"),
         (
-            paste(None, true, true, false),
-            Some(("§2.5 paste", "eanJean|0,0||3|Jean")),
+            vec![paste(None, false, true, false)],
+            "L",
+            "eanJean|8,0|t|0",
         ),
-        (
-            clear(None, true),
-            Some(("§2.5 clear", "eanJean|0,0||3|Jean")),
-        ),
-        (
-            select_all(),
-            Some(("§2.5 select all", "eanJean|0,0||3|Jean")),
-        ),
-        (
-            undo_redo(false),
-            Some(("§2.4 undo no field", "eanJean|0,0||0|Jean")),
-        ),
+        (vec![clear(None, true)], "M", "|1,0|t|0"),
+        (vec![commit_records(false)], "N0", "|,||0"),
+        (vec![copy(None, false)], "N", "|,||3"),
+        (vec![paste(None, true, true, false)], "O", "|,||3"),
+        (vec![clear(None, true)], "P", "|,||3"),
+        (vec![select_all()], "Q", "|,||3"),
+        (vec![undo_redo(UndoAction::Undo)], "R", "|,||0"),
     ];
+    s.check("annex A: 22 log entries", plan.len() == 22, || {
+        plan.len().to_string()
+    });
     let mut steps = vec![set_error_capture(true)];
     let mut want = String::new();
-    for (st, log) in plan {
-        steps.push(st);
-        if let Some((label, line)) = log {
-            steps.push(lg(label));
-            want.push_str(&format!("{label}={line};"));
-        }
+    for (group, label, line) in plan {
+        steps.extend(group);
+        steps.push(lg(label));
+        want.push_str(&format!("{label}={line};"));
     }
     let n_steps = steps.len();
-    let def = ScriptDef {
-        name: "ed".into(),
-        in_menu: true,
-        full_access: false,
-        steps,
-    };
-    let id = ok(create_script(&mut f, &def, None, WHO, lay()));
-    // Field option, spelling and Find/Replace events (🔸), run after.
-    let steps = vec![
+    let id = script(&mut f, "ed", steps);
+
+    // Field option, toggle (🔸), spelling and Find/Replace events, after.
+    let ev_steps = vec![
+        go(2),
         copy(Some(t), true),
         lg("field option"),
+        sel("1", "4"),
+        cut(None, false),
+        undo_redo(UndoAction::Toggle),
+        lg("toggle undoes"),
+        undo_redo(UndoAction::Toggle),
+        lg("toggle redoes"),
+        undo_redo(UndoAction::Toggle),
+        lg("toggle undoes again"),
         check_selection(None, true),
         perform_find_replace(&fr),
-        set_dictionary("Français"),
+        set_dictionary("UK English"),
         spelling_step(CORRECT_WORD),
     ];
-    let def = ScriptDef {
-        name: "ev".into(),
-        in_menu: true,
-        full_access: false,
-        steps,
-    };
-    let ev_id = ok(create_script(&mut f, &def, None, WHO, lay()));
+    let ev_id = script(&mut f, "ev", ev_steps);
     let mut rt = ok(Runtime::new(f, lay(), T));
     rt.clipboard = Box::new(MemClipboard::default());
     let mut ev = Eval {
@@ -395,10 +480,10 @@ fn scr12_scr19_vectors() {
     for (i, line) in w.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
         let label = line.split('=').next().unwrap_or_default();
         let have = g.get(i).copied().unwrap_or_default();
-        s.check(label, have == *line, || have.into());
+        s.check(&format!("annex A {label}"), have == *line, || have.into());
     }
     s.check(
-        "§2.3 system clipboard after the run",
+        "annex A: system clipboard after the run",
         rt.clipboard.text().as_deref() == Some("Jean"),
         || format!("{:?}", rt.clipboard.text()),
     );
@@ -408,14 +493,18 @@ fn scr12_scr19_vectors() {
     ok(rt.run(ev_id, Value::empty(), &mut ev));
     let got = text(&rt.variable("$$L", 1));
     s.check(
-        "copy [select; t]",
-        got == "field option=eanJean|1,7|t|0|eanJean;",
+        "copy [select; t], toggle",
+        got == "field option= Dupont|1,7|t|0;\
+                toggle undoes= Dupont|1,4|t|0;\
+                toggle redoes=ont|1,0|t|0;\
+                toggle undoes again= Dupont|1,4|t|0;"
+            && rt.clipboard.text().as_deref() == Some(" Dup"),
         || got.clone(),
     );
     let want = [
         "Check Selection",
         "Perform Find/Replace",
-        "Set Dictionary: Français",
+        "Set Dictionary: UK English",
         "Correct Word",
     ];
     s.check("events", rt.events == want, || format!("{:?}", rt.events));

@@ -2,7 +2,9 @@
 //! Import / Export Records steps of [`fmstore::runtime`] on a synthetic
 //! file `io` (table `io`: `t`, `n`, `d`, `h`, `ts`, `id`, serial `sN`)
 //! with an in-memory file system. Exports are checked byte for byte,
-//! including the trap records (return, TAB, comma, spaces).
+//! including the trap records (return, TAB, comma, spaces). v1.1 §2.6:
+//! every stored sample byte for byte; the steps run from their stored
+//! options, written to the file and read back.
 //! Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -13,19 +15,21 @@ use std::path::{Path, PathBuf};
 
 use cal01::Value;
 use common::Tally;
-use fmstore::fields::{DataType, NewField, SideKeys, create_field};
+use fmstore::fields::{DataType, NewField, SideKeys, create_field, read_fields};
 use fmstore::header::Header;
-use fmstore::occurrences::SourcePath;
+use fmstore::occurrences::{SourcePath, encode_paths, read_occurrences};
 use fmstore::options::Options;
 use fmstore::record::{Record, read_record};
 use fmstore::records::{FieldInfo, create_record, record_path};
 use fmstore::runtime::{Calc, MemFs, Runtime};
 use fmstore::scripts::{
-    self, EXPORT_RECORDS, IMPORT_RECORDS, Part, ScriptDef, Step, create_script, set_error_capture,
+    self, EXPORT_RECORDS, IMPORT_RECORDS, ScriptDef, Step, create_script, encode_step,
+    read_scripts, set_error_capture,
 };
 use fmstore::tables::{Author, create_table};
 use fmstore::textio::{
-    Charset, ExportOptions, Format, ImportOptions, Transfer, decode, export_text, parse,
+    Charset, ExportOptions, Format, ImportOptions, Transfer, decode, export_records_step,
+    export_text, import_records_step, parse, transfer_of,
 };
 use fmstore::tree::build_items;
 use fmstore::update::Layout;
@@ -74,6 +78,8 @@ struct Io {
     f: Vec<u8>,
     ids: BTreeMap<&'static str, u32>,
     recs: Vec<u32>,
+    /// The occurrence `io`.
+    occ: u32,
 }
 
 /// The records: T01's, then the traps (return, TAB, comma, spaces) and
@@ -149,19 +155,34 @@ fn io() -> Io {
         ))
         .0,
     );
-    Io { f, ids, recs }
+    let occ = ok(read_occurrences(&f))
+        .into_iter()
+        .find(|(_, o)| o.def.as_ref().is_some_and(|d| d.table == T))
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("no occurrence"));
+    Io { f, ids, recs, occ }
 }
 
 impl Io {
     fn fields(&self) -> Vec<u32> {
         NAMES.iter().map(|n| self.ids[n]).collect()
     }
-    fn export(&self, file: &[u8], recs: &[u32], format: Format, charset: Charset) -> Vec<u8> {
-        let o = ExportOptions {
+    /// Every field of the table, in id order (the five made with it
+    /// first).
+    fn all_fields(&self) -> Vec<u32> {
+        ok(read_fields(&self.f, T)).fields.into_keys().collect()
+    }
+    fn options(&self, format: Format, charset: Charset) -> ExportOptions {
+        ExportOptions {
             format,
             charset,
+            occurrence: self.occ,
             fields: self.fields(),
-        };
+            layout_formats: false,
+        }
+    }
+    fn export(&self, file: &[u8], recs: &[u32], format: Format, charset: Charset) -> Vec<u8> {
+        let o = self.options(format, charset);
         ok(export_text(file, T, recs, &o, fmlocale::fr_fr()))
     }
 }
@@ -190,50 +211,56 @@ fn date(s: &str) -> Option<i64> {
     cal15::text::parse_date(s, &ctx).map(|d| d.0)
 }
 
-fn path_step(code: u16, name: &str) -> Step {
-    Step {
-        code,
-        enabled: true,
-        parts: BTreeMap::from([(
-            0,
-            Part {
-                paths: Some(vec![SourcePath::file(name)]),
-                ..Part::default()
-            },
-        )]),
-        ..Step::default()
-    }
+/// The step of `t` on file `name`, with its options stored (§2.6).
+fn path_step(name: &str, t: &Transfer) -> Step {
+    let paths = vec![SourcePath::file(name)];
+    let s = match t {
+        Transfer::Import(o) => import_records_step(paths, o),
+        Transfer::Export(o) => export_records_step(paths, o),
+    };
+    s.unwrap_or_else(|| panic!("ids do not fit"))
 }
 
 /// A runtime on `io` with scripts `s0…` each holding one step after Set
-/// Error Capture, and their transfer options.
-fn runtime(io: &Io, steps: Vec<(Step, Transfer)>) -> (Runtime, Vec<u32>) {
+/// Error Capture; the steps are stored in the file and read back from it
+/// when run.
+fn runtime(io: &Io, steps: Vec<Step>) -> (Runtime, Vec<u32>) {
     let mut f = io.f.clone();
     let mut sids = vec![];
-    let mut transfers = BTreeMap::new();
-    for (i, (s, t)) in steps.into_iter().enumerate() {
+    for (i, s) in steps.into_iter().enumerate() {
         let def = ScriptDef {
             name: format!("s{i}"),
             in_menu: true,
             full_access: false,
             steps: vec![set_error_capture(true), s],
         };
-        let id = ok(create_script(&mut f, &def, None, WHO, Layout::default()));
-        transfers.insert((id, 1), t);
-        sids.push(id);
+        sids.push(ok(create_script(
+            &mut f,
+            &def,
+            None,
+            WHO,
+            Layout::default(),
+        )));
     }
     let mut rt = ok(Runtime::new(f, Layout::default(), T));
     rt.path = PathBuf::from("/db/io.fmp12");
     rt.fs = Box::new(MemFs::default());
-    rt.transfers = transfers;
     (rt, sids)
 }
 
 fn import(io: &Io, cols: &[&str], format: Format) -> Transfer {
-    Transfer::Import(ImportOptions {
+    let cols: Vec<u32> = cols.iter().map(|c| io.ids[c]).collect();
+    Transfer::Import(ImportOptions::new(
         format,
-        mapping: cols.iter().map(|c| Some(io.ids[c])).collect(),
-    })
+        Charset::Windows,
+        io.occ,
+        &cols,
+        &io.all_fields(),
+    ))
+}
+
+fn import_step(io: &Io, name: &str, cols: &[&str], format: Format) -> Step {
+    path_step(name, &import(io, cols, format))
 }
 
 #[test]
@@ -374,29 +401,13 @@ fn io01_text_import_export() {
     let (mut rt, s) = runtime(
         &io,
         vec![
-            (
-                path_step(IMPORT_RECORDS, "in.csv"),
-                import(&io, &cols, Format::Csv),
-            ),
-            (
-                path_step(IMPORT_RECORDS, "in.tab"),
-                import(&io, &cols, Format::Tab),
-            ),
-            (
-                path_step(IMPORT_RECORDS, "absent.csv"),
-                import(&io, &cols, Format::Csv),
-            ),
-            (
-                path_step(IMPORT_RECORDS, "u8.csv"),
-                import(&io, &cols, Format::Csv),
-            ),
-            (
-                path_step(EXPORT_RECORDS, "out.csv"),
-                Transfer::Export(ExportOptions {
-                    format: Format::Csv,
-                    charset: Charset::Windows,
-                    fields: io.fields(),
-                }),
+            import_step(&io, "in.csv", &cols, Format::Csv),
+            import_step(&io, "in.tab", &cols, Format::Tab),
+            import_step(&io, "absent.csv", &cols, Format::Csv),
+            import_step(&io, "u8.csv", &cols, Format::Csv),
+            path_step(
+                "out.csv",
+                &Transfer::Export(io.options(Format::Csv, Charset::Windows)),
             ),
         ],
     );
@@ -518,10 +529,7 @@ fn io01_text_import_export() {
         (Format::Tab, Charset::Utf8),
     ] {
         let label = format!("round trip {fm:?} {cs:?}");
-        let (mut rt, s) = runtime(
-            &io,
-            vec![(path_step(IMPORT_RECORDS, "rt.txt"), import(&io, &NAMES, fm))],
-        );
+        let (mut rt, s) = runtime(&io, vec![import_step(&io, "rt.txt", &NAMES, fm)]);
         let first = io.export(&io.f, &all, fm, cs);
         rt.fs.write(Path::new("/db/rt.txt"), &first);
         ok(rt.run(s[0], Value::empty(), &mut Lit));
@@ -546,18 +554,197 @@ fn io01_text_import_export() {
         (IMPORT_RECORDS, EXPORT_RECORDS) == (35, 36),
         String::new,
     );
-    let (mut rt, s) = runtime(
-        &io,
-        vec![(
-            path_step(EXPORT_RECORDS, "x.csv"),
-            import(&io, &[], Format::Csv),
-        )],
+    let mut bare = path_step(
+        "x.csv",
+        &Transfer::Export(io.options(Format::Csv, Charset::Windows)),
     );
-    rt.transfers.clear();
+    bare.raw.clear();
+    let (mut rt, s) = runtime(&io, vec![bare]);
     ok(rt.run(s[0], Value::empty(), &mut Lit));
     t.check("step without options: 5", rt.last_error() == 5, || {
         rt.last_error().to_string()
     });
 
+    storage(&mut t, &io);
+
     t.report("IO-01");
+}
+
+fn hx(s: &str) -> Vec<u8> {
+    let s: String = s.chars().filter(char::is_ascii_hexdigit).collect();
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0))
+        .collect()
+}
+
+/// §2.6: the stored samples, byte for byte, and a round trip through the
+/// file.
+fn storage(t: &mut Tally, io: &Io) {
+    let occ = |_: u32| "04 03D00001";
+    t.check("§2.6 occurrence 1 = 03D00001", io.occ == 1_065_089, || {
+        io.occ.to_string()
+    });
+    t.check(
+        "§2.6 fields t…id = 6…11",
+        io.fields() == [6, 7, 8, 9, 10, 11] && io.all_fields().len() == 12,
+        || format!("{:?} {:?}", io.fields(), io.all_fields()),
+    );
+
+    // Records: code, parameter and flags.
+    let rec = |s: &Step| {
+        let r = ok(encode_step(s));
+        (h(&r[20..22]), h(&r[22..26]), h(&r[26..28]))
+    };
+    let want = |c: &str, p: &str, f: &str| (c.to_string(), p.to_string(), f.to_string());
+    let tab8 = Transfer::Export(io.options(Format::Tab, Charset::Utf8));
+    let exp = path_step("out.tab", &tab8);
+    t.check(
+        "§2.6 Export record 0024 00000200 82A0",
+        exp.code == EXPORT_RECORDS && rec(&exp) == want("00 24", "00 00 02 00", "82 A0"),
+        || format!("{:?}", rec(&exp)),
+    );
+    let mut imp_o = import(io, &["t", "n", "d"], Format::Csv);
+    if let Transfer::Import(o) = &mut imp_o {
+        o.charset = Charset::Utf8;
+    }
+    let imp = path_step("in_utf8.csv", &imp_o);
+    t.check(
+        "§2.6 Import record 0023 00010200 80A2",
+        imp.code == IMPORT_RECORDS && rec(&imp) == want("00 23", "00 01 02 00", "80 A2"),
+        || format!("{:?}", rec(&imp)),
+    );
+
+    // Key 85: the tab export in UTF-8 of t, n, d, h, ts, id.
+    let mut want85 = String::from("0006");
+    for f in 6..=11 {
+        want85 += &format!(
+            "{} 02 01 {f:02X} 00 01 02 01 00 02 01 00 00 01",
+            occ(io.occ)
+        );
+    }
+    want85 += "00 00 00 04 01";
+    let k85 = exp.raw.get(&0x85).cloned().unwrap_or_default();
+    t.check("§2.6 key 85 (tab, UTF-8)", k85 == hx(&want85), || h(&k85));
+    let mut on = io.options(Format::Csv, Charset::Windows);
+    on.layout_formats = true;
+    let k = export_records_step(vec![], &on)
+        .and_then(|s| s.raw.get(&0x85).cloned())
+        .unwrap_or_default();
+    t.check(
+        "§2.6 key 85 tail: layout formats on, Windows",
+        k.ends_with(&[0, 0, 1, 0, 1]),
+        || h(&k),
+    );
+    // Keys 86 and 87.
+    for (fm, w) in [
+        (Format::Tab, "54 41 42 53 00 01"),
+        (Format::Csv, "43 4F 4D 53 00 01"),
+        (Format::Merge, "4D 52 47 45 00 01"),
+    ] {
+        let got = export_records_step(vec![], &io.options(fm, Charset::Windows))
+            .and_then(|s| s.raw.get(&0x86).cloned())
+            .unwrap_or_default();
+        t.check(&format!("§2.6 key 86 {fm:?}"), got == hx(w), || h(&got));
+    }
+    let k87 = hx("FF FF FF FF FF FF 01 53");
+    t.check(
+        "§2.6 key 87",
+        exp.raw.get(&0x87) == Some(&k87) && imp.raw.get(&0x87) == Some(&k87),
+        String::new,
+    );
+    t.check(
+        "§2.6 key 86 on import",
+        imp.raw.get(&0x86) == Some(&hx("43 4F 4D 53 00 01")),
+        String::new,
+    );
+
+    // Key 84: occurrence, 00 02, UTF-8 05, the 12 fields: 6, 7, 8
+    // imported, then the others not imported.
+    let mut want84 = format!("{} 00 02 05 000C", occ(io.occ));
+    let order = [6, 7, 8]
+        .map(|f| (f, 0))
+        .into_iter()
+        .chain([1, 2, 3, 4, 5, 9, 10, 11, 12].map(|f| (f, 1)));
+    for (f, b) in order {
+        want84 += &format!("02 01 {f:02X} {b:02X}");
+    }
+    let k84 = imp.raw.get(&0x84).cloned().unwrap_or_default();
+    t.check(
+        "§2.6 key 84 (CSV, UTF-8, t n d)",
+        k84 == hx(&want84),
+        || h(&k84),
+    );
+    let mut want_f0 = String::from("00 000C");
+    for f in 1..=12 {
+        want_f0 += &format!("02 01 {f:02X} {:02X}", if f <= 5 { 2 } else { 0 });
+    }
+    let f0 = imp.raw.get(&0xF0).cloned().unwrap_or_default();
+    t.check("§2.6 key F0", f0 == hx(&want_f0), || h(&f0));
+    let mut win = imp_o.clone();
+    if let Transfer::Import(o) = &mut win {
+        o.charset = Charset::Windows;
+    }
+    let k = path_step("x", &win)
+        .raw
+        .get(&0x84)
+        .cloned()
+        .unwrap_or_default();
+    t.check("§2.6 key 84 Windows = 00", k.get(7) == Some(&0), || h(&k));
+
+    // The path lists of part 0000 key 82 (SCH-05 §2.2).
+    let var = encode_paths(&[SourcePath::parse("$f")]).unwrap_or_default();
+    t.check(
+        "§2.6 path $f = 00000001 00 00 02 7E3C",
+        var == hx("00000001 00 00 02 7E3C"),
+        || h(&var),
+    );
+    let p = imp.parts.get(&0).and_then(|p| p.paths.clone());
+    t.check(
+        "§2.6 import path file:in_utf8.csv",
+        p == Some(vec![SourcePath::file("in_utf8.csv")]),
+        || format!("{p:?}"),
+    );
+
+    // Decoding, and a round trip through the file.
+    t.check(
+        "§2.6 options read back",
+        transfer_of(&exp) == Some(tab8.clone()) && transfer_of(&imp) == Some(imp_o.clone()),
+        || format!("{:?}", transfer_of(&imp)),
+    );
+    let mut f = io.f.clone();
+    let mut odd = exp.clone();
+    odd.flags &= !0x8000;
+    let def = ScriptDef {
+        name: "st".into(),
+        in_menu: true,
+        full_access: false,
+        steps: vec![exp.clone(), imp.clone(), odd.clone()],
+    };
+    let id = ok(create_script(&mut f, &def, None, WHO, Layout::default()));
+    let back = ok(read_scripts(&f))
+        .remove(&id)
+        .map(|e| e.steps)
+        .unwrap_or_default();
+    let same = |a: &Step, b: &Step| a.raw == b.raw && a.parts == b.parts && rec(a) == rec(b);
+    t.check(
+        "§2.6 stored steps round-trip (🔸 flags kept)",
+        back.len() == 3
+            && same(&back[0], &exp)
+            && same(&back[1], &imp)
+            && same(&back[2], &odd)
+            && transfer_of(&back[2]) == Some(tab8),
+        || format!("{back:?}"),
+    );
+    let mut cs = exp.clone();
+    if let Some(v) = cs.raw.get_mut(&0x85)
+        && let Some(b) = v.iter_mut().rev().nth(1)
+    {
+        *b = 3;
+    }
+    t.check(
+        "§2.6 unread character set: no options",
+        transfer_of(&cs).is_none(),
+        String::new,
+    );
 }

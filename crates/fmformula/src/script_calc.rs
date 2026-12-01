@@ -507,8 +507,14 @@ impl Context for Live<'_> {
             "activerepetitionnumber" => text(rt.active_repetition_number()),
             "activeportalrownumber" => text(rt.active_portal_row_number()),
             "activelayoutobjectname" => text(rt.active_layout_object_name()),
-            "activeselectionstart" => text(rt.active_selection_start()),
-            "activeselectionsize" => text(rt.active_selection_size()),
+            "activeselectionstart" => text(
+                rt.active_selection_start()
+                    .map_or_else(String::new, |n| n.to_string()),
+            ),
+            "activeselectionsize" => text(
+                rt.active_selection_size()
+                    .map_or_else(String::new, |n| n.to_string()),
+            ),
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(rt.last_message_choice()),
