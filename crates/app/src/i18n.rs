@@ -121,6 +121,10 @@ pub fn tr(key: &'static str) -> &'static str {
         }
         "Accept anyway" => "Accepter quand même",
         "Save a Copy As…" => "Enregistrer une copie sous…",
+        "copy of current file" => "copie conforme",
+        "compacted copy (smaller)" => "copie compactée (plus petite)",
+        "clone (no records)" => "clone (sans enregistrement)",
+        "self-contained copy (single file)" => "copie autonome (fichier unique)",
         "Print…" => "Imprimer…",
         "Layout Mode" => "Mode Modèle",
         "Exit Layout" => "Quitter le modèle",

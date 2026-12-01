@@ -261,7 +261,10 @@ const PARTIAL_STEPS: [(u16, &str); 28] = [
         36,
         "type from the extension; ANSI, DOS, Mac written as Latin-1",
     ),
-    (37, "compacted and self-contained written as plain copies"),
+    (
+        37,
+        "self-contained copy keeps external containers outside; automatic open and email ignored",
+    ),
     (56, "a reference keeps the file data too"),
     (63, "mailto: only, no SMTP"),
     (81, "does nothing"),
