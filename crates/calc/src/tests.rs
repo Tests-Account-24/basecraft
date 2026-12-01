@@ -810,7 +810,7 @@ fn registry_coverage() {
 
 /// Registered functions short of FileMaker (docs/COVERAGE.md): styled
 /// text keeps no styles, CryptEncrypt has its own byte layout, ExecuteSQL
-/// has no correlated subqueries and no ModCount, GetAddonInfo is empty
+/// (cal01) has no `alias.*` nor text `+`, GetAddonInfo is empty
 /// (no add-ons; not checked), GetLayoutObjectAttribute answers only in
 /// scripts and misses some attributes.
 const PARTIAL_FUNCTIONS: [&str; 17] = [

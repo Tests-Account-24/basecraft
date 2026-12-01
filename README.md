@@ -162,7 +162,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | — |
+| CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
@@ -171,7 +171,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
-| CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |

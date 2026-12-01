@@ -551,8 +551,9 @@ fn execute_sql() {
             "?",
         ),
         (
+            // cal01: a missing `?` argument is NULL.
             "ExecuteSQL ( \"SELECT Name FROM Customers WHERE Name = ?\" ; \"\" ; \"\" )",
-            "?",
+            "",
         ),
         (
             "ExecuteSQL ( \"DELETE FROM Customers\" ; \"\" ; \"\" )",
@@ -560,7 +561,8 @@ fn execute_sql() {
         ),
         (
             "ExecuteSQLe ( \"SELECT Nope FROM Customers\" ; \"\" ; \"\" )",
-            "? column Nope does not exist",
+            // CAL-41a §2.7.
+            "? ERROR: FQL0007/(1:7): The column named \"Nope\" does not exist in any table in the column reference's scope.",
         ),
     ]);
 }
@@ -581,9 +583,10 @@ fn sql_joins_and_groups() {
             "SELECT Customers.Name FROM Customers, Orders WHERE Name = Customer AND Amount > 6",
             "Ann\rbob",
         ),
+        // cal01 has no `alias.*` (a syntax error).
         (
             "SELECT o.* FROM Customers c INNER JOIN Orders o ON o.Customer = c.Name WHERE c.City = 'Lyon'",
-            "bob,7",
+            "?",
         ),
         (
             "SELECT Customer, COUNT(*), SUM(Amount) FROM Orders GROUP BY Customer ORDER BY SUM(Amount) DESC",
@@ -610,7 +613,8 @@ fn sql_joins_and_groups() {
             "Lyon,7\rParis,15",
         ),
         // FileMaker's "?" for SQL errors.
-        ("SELECT Customer, COUNT(*) FROM Orders", "?"),
+        // cal01 accepts a column beside an aggregate without GROUP BY.
+        ("SELECT Customer, COUNT(*) FROM Orders", "Ann,4"),
         ("SELECT Name FROM Customers JOIN Orders", "?"),
         ("SELECT x.* FROM Orders", "?"),
     ];
@@ -653,15 +657,18 @@ fn sql_functions_and_system_tables() {
         // Arithmetic, text joins, POSITION, COALESCE, NULLIF, ABS.
         (
             "SELECT Customer + '/' + CAST(Amount * 2 + 1 AS VARCHAR) FROM Orders WHERE Amount > 6",
-            "Ann/21\rbob/15",
+            // cal01: `+` on text is NULL.
+            "\r",
         ),
         (
             "SELECT 'a  ' - 'b', 'x' || 'y', -Amount / 2 FROM Orders WHERE Customer = 'Zed'",
-            "ab  ,xy,-1.5",
+            // cal01: `-` on text is NULL.
+            ",xy,-1.5",
         ),
         (
             "SELECT POSITION('b' IN Name), COALESCE(Age, 0), NULLIF(City, 'Paris'), ABS(0 - 2) FROM Customers ORDER BY Name",
-            "0,34,,2\r0,0,,2\r1,25,Lyon,2",
+            // CAL-41b §2.3: POSITION is a syntax error.
+            "?",
         ),
         (
             "SELECT CAST('12' AS INTEGER) + 1, CAST(Joined AS VARCHAR) FROM Customers WHERE Name = 'bob'",
@@ -700,7 +707,7 @@ fn sql_functions_and_system_tables() {
         ),
         (
             "SELECT FieldName, FieldType, FieldId, FieldClass, FieldReps FROM FileMaker_Fields WHERE TableName = 'Customers' AND FieldId IN (3, 4, 5, 6)",
-            "Phone Number,varchar,3,Normal,3\rCurrent Balance,decimal,4,Calculated,1\rToday's Date,global date,5,Normal,1\rStatement,binary,6,Normal,1",
+            "Phone Number,varchar,3,Normal,3\rCurrent Balance,decimal,4,Calculated,1\rToday's Date,date,5,Normal,1\rStatement,binary,6,Normal,1",
         ),
         (
             "SELECT COUNT(*) FROM FileMaker_Fields WHERE TableName = 'Invoices'",
