@@ -548,6 +548,14 @@ impl LayoutEntry {
         occurrence_of(self.props.as_deref()?)
     }
 
+    /// SCH-08 §2.3: field 3 of the property block, the menu set id
+    /// (0 = *[Menus par défaut du fichier]*, 🔸).
+    pub fn menu_set(&self) -> u32 {
+        Block::decode(self.props.as_deref().unwrap_or_default())
+            .and_then(|b| u32::try_from(b.int(3)?).ok())
+            .unwrap_or(0)
+    }
+
     /// Field 8 of the property block (v1.2): the width in points.
     pub fn width(&self) -> Option<f64> {
         Block::decode(self.props.as_deref()?)?.float(8)
@@ -1024,6 +1032,31 @@ pub fn set_layout_width(
         };
         b.set(8, Value::Float(width));
         m.insert(at, b.encode());
+        Ok(())
+    })
+}
+
+/// SCH-08 §2.3: sets field 3 of layout `id`'s property block, the menu
+/// set id (0 = the file default), in the entry and in its catalogue
+/// summary `04/01/07/<id>`; the other fields are kept.
+pub fn set_layout_menu_set(
+    file: &mut Vec<u8>,
+    id: u32,
+    set: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let summary = join(&base(), &[&[HEADER], &[NAMES], &knum(id)?]);
+    edit_layout(file, id, who, storage, |m, e| {
+        for at in [e.to_vec(), summary] {
+            let k = ItemKey::value(join(&at, &[&[PROPS]]));
+            let mut b = match m.get(&k) {
+                Some(v) => Block::decode(v).ok_or(malformed("property block"))?,
+                None => Block::default(),
+            };
+            b.set(3, Value::Int(u64::from(set)));
+            m.insert(k, b.encode());
+        }
         Ok(())
     })
 }
