@@ -133,8 +133,13 @@ const TAB_RANK: u8 = 0x07;
 pub const PART_TITLE_HEADER: u64 = 0;
 pub const PART_HEADER: u64 = 1;
 pub const PART_LEADING_SUMMARY: u64 = 2;
+/// PRN-01 v1.2 §2.5: a sub-summary printed above its records.
+pub const PART_SUB_SUMMARY_ABOVE: u64 = 3;
 pub const PART_BODY: u64 = 4;
 pub const PART_SUB_SUMMARY_BELOW: u64 = 5;
+/// PRN-01 v1.2 §2.5: the trailing grand summary (*Récapitulatif de pied
+/// de page*).
+pub const PART_TRAILING_SUMMARY: u64 = 6;
 pub const PART_FOOTER: u64 = 7;
 pub const PART_TITLE_FOOTER: u64 = 8;
 pub const PART_TOP_NAVIGATION: u64 = 12;
@@ -158,6 +163,13 @@ pub const ANCHOR_TOP: u64 = 0x2000_0000;
 pub const ANCHOR_RIGHT: u64 = 0x4000_0000;
 pub const ANCHOR_BOTTOM: u64 = 0x8000_0000;
 pub const ANCHORS: u64 = 0xF000_0000;
+/// PRN-01 v1.2 §2.5: field 3's « Masquer à l'impression » and « Glisser
+/// vers la gauche » bits.
+pub const OBJ_HIDE_WHEN_PRINTING: u64 = 0x0000_0200;
+pub const OBJ_SLIDE_LEFT: u64 = 0x0000_0020;
+/// PRN-01 v1.2 §2.5: a part's field 2 bit « Saut de page avant chaque
+/// occurrence ». The other bits are kept as read (🔸 the body's 128).
+pub const PART_PAGE_BREAK_BEFORE: u64 = 1;
 /// LAY-06 §2.3: field 3 bits set with a hide condition (`8D`) and with
 /// conditional formatting (`8A`).
 pub const HAS_HIDE: u64 = 0x0000_0004;
@@ -391,6 +403,22 @@ impl Part {
 
     pub fn height(&self) -> Option<f64> {
         self.block.float(5)
+    }
+
+    /// Field 2, the options word (PRN-01 v1.2 §2.5), 0 when absent.
+    pub fn options(&self) -> u64 {
+        self.block.int(2).unwrap_or(0)
+    }
+
+    /// « Saut de page avant chaque occurrence ».
+    pub fn page_break_before(&self) -> bool {
+        self.options() & PART_PAGE_BREAK_BEFORE != 0
+    }
+
+    /// Sets field 2 to `options`.
+    pub fn with_options(mut self, options: u64) -> Self {
+        self.block.set(2, Value::Int(options));
+        self
     }
 
     /// Field 6 of a sub-summary: its sort field.
@@ -1050,6 +1078,16 @@ impl Portal {
 impl Object {
     pub fn in_portal(&self) -> bool {
         self.flags & IN_PORTAL != 0
+    }
+
+    /// « Masquer à l'impression » (PRN-01 v1.2 §2.5).
+    pub fn hidden_when_printing(&self) -> bool {
+        self.flags & OBJ_HIDE_WHEN_PRINTING != 0
+    }
+
+    /// « Glisser vers la gauche » (PRN-01 v1.2 §2.5).
+    pub fn slides_left(&self) -> bool {
+        self.flags & OBJ_SLIDE_LEFT != 0
     }
 
     /// LAY-06 §2.1: the bounds in a display area of `area` (width,

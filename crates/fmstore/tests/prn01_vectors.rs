@@ -29,8 +29,7 @@ const WHO: Author<'static> = Author {
     account: "Admin",
 };
 const T: u32 = 129;
-/// 🔸 LAY-01 does not give the type of a sub-summary above the body;
-/// the paginator goes by position.
+/// PRN-01 v1.2: type 3, a sub-summary above the body.
 const SUB_ABOVE: u64 = 3;
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
