@@ -23,7 +23,7 @@ use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, to_index};
 use crate::num::{self, Num, Precision};
-use crate::value::Value;
+use crate::value::{Container, Value};
 
 pub type EagerFn = fn(&mut Evaluator, &[Value]) -> R;
 pub type LazyFn = fn(&mut Evaluator, &[Expr]) -> R;
@@ -212,15 +212,15 @@ pub static FUNCTIONS: &[Func] = &[
     e("GetAsTimestamp", 1, 1, datetime::get_as_timestamp),
     e("GetAsURLEncoded", 1, 1, encode::url_encode),
     // encoding and crypto
-    e("Base64Decode", 1, 2, encode::base64_decode),
-    e("Base64Encode", 1, 1, encode::base64_encode),
-    e("Base64EncodeRFC", 2, 2, encode::base64_encode_rfc),
-    e("HexDecode", 1, 2, encode::hex_decode),
-    e("HexEncode", 1, 1, encode::hex_encode),
-    e("CryptDigest", 2, 2, encode::crypt_digest),
+    c("Base64Decode", 1, 2),
+    c("Base64Encode", 1, 1),
+    c("Base64EncodeRFC", 2, 2),
+    c("HexDecode", 1, 2),
+    c("HexEncode", 1, 1),
+    c("CryptDigest", 2, 2),
     e("CryptAuthCode", 3, 3, encode::crypt_auth_code),
-    e("TextEncode", 3, 3, encode::text_encode),
-    e("TextDecode", 2, 2, encode::text_decode),
+    c("TextEncode", 3, 3),
+    c("TextDecode", 2, 2),
     // JSON
     l("JSONSetElement", 2, N, json::set_element),
     e("JSONGetElement", 2, 2, json::get_element),
@@ -456,11 +456,20 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
 }
 
 /// `name` on cal01, in the calculation's locale and precision.
-fn cal01(ev: &Evaluator, name: &str, a: &[Value]) -> R {
+fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     let loc = crate::value::current_locale();
     let args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
-    match cal01::call(name, &args, loc, ev.prec) {
+    let out = cal01::call_outcome(name, &args, loc, ev.prec);
+    if out.result.is_ok() && out.error != 0 {
+        ev.sticky.get_or_insert(EvalError::new(out.error, name));
+    }
+    match out.result {
         Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
+        Ok(cal01::Value::Container { name, bytes }) => Ok(Value::Container(Container {
+            name,
+            data: bytes,
+            ..Default::default()
+        })),
         Ok(v) => Ok(Value::Text(v.to_text(loc))),
         Err(c) => Err(EvalError::new(c, name)),
     }

@@ -1946,6 +1946,7 @@ JSONGetElement ( "{\"a\":1,\"a\":2}" ; "a" )	? * Line 1, Column 8\r  Duplicate k
 HexEncode ( TextEncode ( "é" ; "utf-16" ; 1 ) )	3F	4
 HexEncode ( TextEncode ( "é" ; "bogus" ; 1 ) )	3F	4
 HexEncode ( TextEncode ( "é" ; "utf-16le" ; 1 ) )	3F	4
+HexEncode ( TextEncode ( "é" ; "shift_jis" ; 1 ) )	20
 SortValues ( "2¶1¶x¶1/1/2003" ; -3 )	x\r1/1/2003\r2\r1\r
 EvaluationError ( Evaluate ( "Abs ( 1 ; )" ) )	1202
 EvaluationError ( Evaluate ( "x::" ) )	106
@@ -2024,7 +2025,6 @@ Exp ( 2 ) * 10^25	73890560989306502272300000
 Degrees ( 1 ) * 10^20	5729577951308232088500
 (1/3) * (1/3) * 10^20	11111111111111110900
 JSONMakeArray ( "" ; ¶ ; JSONString )	?	-1
-HexEncode ( TextEncode ( "é" ; "shift_jis" ; 1 ) )	20
 HexEncode ( TextEncode ( "日" ; "shift_jis" ; 1 ) )	93FA
 GetAsCSS ( TextColor ( "abc" ; RGB ( 255 ; 0 ; 0 ) ) )	<span style="color: #FF0000;" >abc</span>
 GetAsCSS ( TextStyleAdd ( "abc" ; Bold ) )	<span style="font-weight: bold;" >abc</span>
