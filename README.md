@@ -180,7 +180,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-07 Save a Copy as XML | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | — |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
-| PRN-02 PDF output | ✅ v1.0 | 🚧 | — |
+| PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-23 PDF script steps | ✅ v1.0 | — | — |
 | STO-06 Verify and Recover | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |

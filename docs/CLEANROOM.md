@@ -116,7 +116,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | IO-07 Save a Copy as XML | v1.0 (form rules, 17 structure catalogues + metadata, UUIDs from D8/FC, Annex A inventory; security content excluded; `hash` unknown) | accepted | done (`fmstore::xmlcopy`; own hash, FC03 empty) | — |
 | FND-02 Finds on numbers, dates and times | v1.0 (67 vectors: scientific notation, ignored characters, 400 refused vs 401 none, day names, month ranges, times past 24 h, timestamps) | accepted | done (`fmfind`) | — |
 | CAL-34 Field and object Get functions | v1.0 (10 states × 11 values: active field, object, portal row, record, selection) | accepted | done (`fmstore`, `fmformula`, `cal01`) | — |
-| PRN-02 PDF output | v1.0 (PDF form, content-stream operators, embedded subset fonts, Info and Catalog options, incremental append) | accepted | in progress (`print`) | — |
+| PRN-02 PDF output | v1.0 (PDF form, content-stream operators, embedded subset fonts, Info and Catalog options, incremental append) | accepted | done (`fmstore::pdf`) | — |
 | SCR-23 PDF script steps | v1.0 (6 steps 242–247, one PDF per session surviving the script, errors 829/830/833, PDF 1.7 written by Close) | accepted | waits for PRN-02 | — |
 | STO-06 Verify and Recover | in progress | — | — | — |
 | REC-05 On-disk indexes | v1.1 (split at 4 empty words, empty values in key 01, number index; counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | done (`fmstore::postings`) | — |
