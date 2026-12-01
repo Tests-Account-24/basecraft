@@ -645,6 +645,11 @@ pub trait FileSystem {
     fn create_dir_all(&mut self, _path: &Path) -> bool {
         false
     }
+    /// A folder's entries: (name, is a folder), in no given order;
+    /// `None` when it is not a readable folder (IO-06).
+    fn list_dir(&self, _path: &Path) -> Option<Vec<(String, bool)>> {
+        None
+    }
 }
 
 /// The real file system.
@@ -668,6 +673,14 @@ impl FileSystem for RealFs {
     }
     fn create_dir_all(&mut self, path: &Path) -> bool {
         std::fs::create_dir_all(path).is_ok()
+    }
+    fn list_dir(&self, path: &Path) -> Option<Vec<(String, bool)>> {
+        let entries = std::fs::read_dir(path).ok()?.flatten();
+        let entry = |e: std::fs::DirEntry| {
+            let name = e.file_name().into_string().ok()?;
+            Some((name, e.file_type().ok()?.is_dir()))
+        };
+        Some(entries.filter_map(entry).collect())
     }
 }
 
@@ -702,6 +715,26 @@ impl FileSystem for MemFs {
     }
     fn create_dir_all(&mut self, _path: &Path) -> bool {
         true
+    }
+    /// The folders are those of the files: a folder with no file under it
+    /// does not exist.
+    fn list_dir(&self, path: &Path) -> Option<Vec<(String, bool)>> {
+        let mut out: Vec<(String, bool)> = vec![];
+        for p in self.files.keys() {
+            let Ok(rest) = p.strip_prefix(path) else {
+                continue;
+            };
+            let mut c = rest.components();
+            let Some(first) = c.next() else { continue };
+            let e = (
+                first.as_os_str().to_string_lossy().into_owned(),
+                c.next().is_some(),
+            );
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 
@@ -880,7 +913,7 @@ pub const IMPORT_COUNT_MISMATCH: u16 = 727;
 
 /// How an import writes: auto-enter (no clock: a given value is kept)
 /// with [`AUTO_ENTER`], none without.
-fn import_how(o: &ImportOptions) -> WriteWith<'static> {
+pub(crate) fn import_how(o: &ImportOptions) -> WriteWith<'static> {
     WriteWith {
         auto: (o.options & AUTO_ENTER != 0).then_some(&NO_AUTO),
         ..WriteWith::default()
@@ -1457,7 +1490,7 @@ impl Runtime {
         self.after(flow)
     }
 
-    fn with_tx<R>(
+    pub(crate) fn with_tx<R>(
         &mut self,
         op: impl FnOnce(&mut Transaction, &mut Vec<u8>, &mut Browse, Layout) -> Result<R, RecordError>,
     ) -> Result<R, RecordError> {
@@ -2944,6 +2977,12 @@ impl Runtime {
                 Some(p) => self.export_records(&p.clone(), &o),
                 None => Ok(code),
             },
+            Transfer::Import(o) if matches!(o.format, Format::Folder(_)) => {
+                match paths.into_iter().find(|p| self.fs.list_dir(p).is_some()) {
+                    Some(p) => self.import_folder(&p, &o),
+                    None => Ok(code),
+                }
+            }
             Transfer::Import(o) => match paths.into_iter().find(|p| self.fs.is_file(p)) {
                 Some(p) if fm => self.import_filemaker(&p, &o),
                 Some(p) if o.format == Format::Xlsx => self.import_xlsx(&p, &o),
@@ -3319,7 +3358,7 @@ impl Runtime {
     }
 
     /// The front window's found set becomes `ids`, on its first record.
-    fn found_as(&mut self, table: u32, ids: Vec<u32>) {
+    pub(crate) fn found_as(&mut self, table: u32, ids: Vec<u32>) {
         let w = self.front();
         w.found = FoundSet::new(ids.into_iter().map(u64::from).collect());
         w.record = Browse::go(table, 0);

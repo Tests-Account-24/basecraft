@@ -71,6 +71,7 @@ pub mod customfunctions;
 pub mod editing;
 pub mod fields;
 pub mod file_options;
+pub mod folderimport;
 pub mod found;
 pub mod header;
 pub mod index;
