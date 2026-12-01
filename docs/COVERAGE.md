@@ -237,12 +237,7 @@ criteria, sort, offset, limit, `layout.response`, portals; metaData; create, upd
 duplicate, delete; not done: `portalData` writes, `prohibitmode`, the `modId` check: every
 record answers `"0"`; the request read as parameter 0); 225 Save Records as JSONL (both
 formats; the plain format's predefined system prompt is not documented, so no system
-message is written; the Table option, bit `0x100`, uses the occurrence at [128] key 17); 3 Save a Copy as XML (`FMSaveAsXML`
-2.3.0.0 with base tables, occurrences, relationships, custom value lists, fields with
-calculation text, script catalog, layouts with parts and top-level objects, steps with id,
-name, state and options; left out: UUIDs, `DDR_INFO`, `Metadata`, themes, custom menus,
-accounts and privileges, auto-enter and validation, step parameters, objects inside
-portals, panels and groups, object styles; not yet loaded in FileMaker's tools).
+message is written; the Table option, bit `0x100`, uses the occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
 
 FileMaker's desktop error by design (67): listed in PROGRESS.md M5, "Step coverage".
 

@@ -11,6 +11,8 @@ pub(super) struct FileHost {
     pub(super) disk: Disk,
     pub(super) asked: Vec<String>,
     pub(super) ui: Vec<UiRequest>,
+    /// [`Host::file_bytes`].
+    pub(super) file: Option<Vec<u8>>,
 }
 
 impl Host for FileHost {
@@ -39,6 +41,9 @@ impl Host for FileHost {
         self.asked.push(path.to_string());
         self.disk.confirm(path);
     }
+    fn file_bytes(&mut self) -> Option<Vec<u8>> {
+        self.file.clone()
+    }
     fn ui(&mut self, r: &UiRequest) -> Answer {
         self.ui.push(r.clone());
         match r {
@@ -65,6 +70,7 @@ pub(super) fn host(name: &str) -> FileHost {
         },
         asked: Vec::new(),
         ui: Vec::new(),
+        file: None,
     }
 }
 

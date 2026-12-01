@@ -9,6 +9,7 @@ use crate::{Doc, Res, value_json};
 /// Host without a screen: dialogs are logged and answered with `answer`.
 struct Headless<'a> {
     db: &'a mut Database,
+    file: &'a fmp12::File,
     window: Window,
     answer: usize,
     dialogs: Vec<Json>,
@@ -20,6 +21,9 @@ impl Host for Headless<'_> {
     }
     fn window(&mut self) -> &mut Window {
         &mut self.window
+    }
+    fn file_bytes(&mut self) -> Option<Vec<u8>> {
+        self.db.save(self.file).ok()
     }
     fn dialog(&mut self, d: &Dialog) -> DialogAnswer {
         self.dialogs.push(
@@ -85,6 +89,7 @@ pub fn run(
     let window = Window::new(&d.db, layout_id);
     let mut host = Headless {
         db: &mut d.db,
+        file: &d.file,
         window,
         answer: answer.max(1),
         dialogs: Vec::new(),

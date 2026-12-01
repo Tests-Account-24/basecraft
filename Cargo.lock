@@ -4480,6 +4480,7 @@ version = "0.1.0"
 dependencies = [
  "calc",
  "engine",
+ "fmformula",
  "fmp12",
  "fmstore",
  "print",

@@ -201,6 +201,19 @@ impl Doc {
         Ok(json!({ "saved": out, "kind": kind }))
     }
 
+    /// Save a Copy as XML (IO-07, `fmstore::xmlcopy`) to `out`; the open
+    /// file is unchanged.
+    fn save_xml(&mut self, out: &str) -> Res<Json> {
+        let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
+        let name = std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let xml = script::xmlcopy::save_as_xml(&bytes, name, false, false)?;
+        std::fs::write(out, xml).map_err(|e| format!("{out}: {e}"))?;
+        Ok(json!({ "saved": out }))
+    }
+
     fn save(&mut self, out: &str) -> Res<Json> {
         let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
         // An encrypted file is written encrypted again (FORMAT.md §17).
@@ -733,6 +746,10 @@ fn run(d: &mut Doc, cmd: &str, o: &Opts) -> Res<Json> {
             let out = o.out.clone().unwrap_or_else(|| d.path.clone());
             d.save(&out)
         }
+        "save-xml" => {
+            let out = o.out.clone().ok_or("save-xml: give -o <out.xml>")?;
+            d.save_xml(&out)
+        }
         "save-copy" => {
             let out = o.out.clone().ok_or("save-copy: give -o <copy.fmp12>")?;
             d.save_copy(&out, o.kind.as_deref().unwrap_or("copy"))
@@ -825,7 +842,7 @@ fn main_inner() -> Res<Json> {
         _ => args,
     };
     let [cmd, file, rest @ ..] = args.as_slice() else {
-        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|save-copy|schema|check|recover|session|mcp> <file.fmp12> [args] (see README)".into());
+        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|save-copy|save-xml|schema|check|recover|session|mcp> <file.fmp12> [args] (see README)".into());
     };
     let mut d = Doc::open(file, login.as_ref())?;
     if cmd == "session" {

@@ -29,6 +29,7 @@ mod net;
 mod steps;
 pub mod text;
 mod triggers;
+pub mod xmlcopy;
 pub use triggers::CANCELED;
 
 pub use steps::{UNSUPPORTED, stored_path};
@@ -331,6 +332,11 @@ pub trait Host {
     /// up). `None` (the default): nothing runs.
     fn trigger(&mut self, event: u16, object: Option<u64>) -> Option<(u32, Option<Calc>)> {
         let _ = (event, object);
+        None
+    }
+    /// The open file as saved now (not encrypted), for Save a Copy as XML.
+    /// `None` (the default): the step answers 3.
+    fn file_bytes(&mut self) -> Option<Vec<u8>> {
         None
     }
     /// Insert from URL runs its request on another thread and the run
