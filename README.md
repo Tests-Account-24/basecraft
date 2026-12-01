@@ -169,13 +169,14 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-03 XML export | ✅ v1.0 | ✅ `fmstore` | — |
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | — |
 | PRN-01 Pagination and preview | ✅ v1.2 | 🚧 `fmstore` (v1.1 done) | — |
+| LAY-07 Views and preview mode | 🚧 | — | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
+| LAY-02 Layout objects | ✅ v1.3 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected

@@ -105,13 +105,14 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | IO-03 XML export | v1.0 (FMPXMLRESULT and FMPDSORESULT: single line, attributes, metadata, values, escapes, CR in data) | accepted | `fmstore`: 25 checks pass (own PRODUCT values) | not yet |
 | IO-04 Import between FileMaker files | v1.0 (add, update with match fields, replace; mapping and ordering; found set; stored method, options and source) | accepted | `fmstore`: 33 checks pass | not yet |
 | PRN-01 Pagination and preview | v1.2 (pages and records per page, repeated header, sub-summary placement, preview Get values, page size, margins and fit rule; footers, trailing and grand summaries, page breaks, hide when printing, slide left, part types) | accepted | v1.1 in `fmstore::paginate`: 27 checks pass; v1.2 in progress | not yet |
+| LAY-07 Views and preview mode | in progress | — | — | — |
 | SCR-04 Layout and object triggers | v1.1 (16 event numbers, observed firing order, mode mask, 16-byte stored entries, Get(TriggerKeystroke); returning False; triggers during scripts) | accepted | `fmstore`: 35 checks pass | not yet |
 | CAL-41b ExecuteSQL, part 2 | v1.0 (joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | not yet |
 | IO-01 Text import and export | v1.1 (step options storage; tab, CSV and mailing export; CR LF and VT; CSV quoting; import parsing; file-language reading; found set after import) | accepted | `fmstore`: 67 checks pass, byte-exact exports, round trips and stored step options | not yet |
 | SCR-12 / SCR-19 Editing and spelling steps | v1.1 (option bytes; 16 codes; Set Selection with inclusive end, paste, cut to the system clipboard, undo/redo, error 3 without an active field) | accepted | `fmstore`: 69 checks pass, stored option bytes, annex A replayed | not yet |
 | CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | `cal01`: 26 vectors pass | not yet |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | `cal01`: 57 checks pass | not yet |
-| LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
+| LAY-02 Layout objects | v1.3 (tab controls, slide panels, popovers, button bars, web viewers; object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) (v1.1); v1.3 pending | not yet |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
