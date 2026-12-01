@@ -76,3 +76,4 @@ pub mod tree;
 pub mod triggers;
 pub mod update;
 pub mod valuelists;
+pub mod xlsx;

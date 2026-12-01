@@ -258,6 +258,9 @@
 //! No file: 100, the found set unchanged. A step without options: 5 (🔸).
 //! XML export (IO-03) names the file with its extension and, with
 //! « Formater selon le modèle actif », the current layout.
+//! Excel export (IO-02, [`crate::xlsx`]) evaluates the *Options Excel*
+//! calculations (sheet, title, subject, author) and dates the file with
+//! [`Runtime::clock`]; a key `86` type code not known: 800, no file.
 //!
 //! FileMaker import (IO-04, [`Runtime::import_filemaker`]): the source is
 //! the path list (`.fmp12` added to a bare name, as SCH-05) read through
@@ -360,7 +363,7 @@ pub use crate::scripts::{
 };
 use crate::textio::{
     ADD_REMAINING, AUTO_ENTER, ExportOptions, Format, ImportOptions, Map, Method, Transfer,
-    XmlMeta, export_xml, transfer_of,
+    XmlMeta, excel_options_of, export_xml, format_of, transfer_of,
 };
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
@@ -371,6 +374,7 @@ use crate::triggers::{
     Triggers, read_triggers,
 };
 use crate::update::Layout;
+use crate::xlsx::{XlsxMeta, export_xlsx};
 
 /// *Exécuter script* with an unknown script (SCR-05 E01).
 pub const SCRIPT_MISSING: u16 = 104;
@@ -393,6 +397,9 @@ pub const LAYOUT_MISSING: u16 = 105;
 pub const OBJECT_MISSING: u16 = 116;
 /// Go to Object with an empty name (SCR-11 §2.4).
 pub const COMMAND_INVALID: u16 = 5;
+/// Export Records with a key `86` type code the application does not
+/// know (IO-02 §2.1): nothing is written.
+pub const UNKNOWN_FILE_TYPE: u16 = 800;
 
 /// What is active in a window (SCR-11): the field and its repetition, the
 /// layout object, the portal and its row (0 = none).
@@ -1820,7 +1827,7 @@ impl Runtime {
                 self.insert(step)?
             }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
-            IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step)?,
+            IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
             _ => return calc.step(step, self),
         };
         Ok(Some(code))
@@ -2808,9 +2815,13 @@ impl Runtime {
     }
 
     /// Import / Export Records (module notes).
-    fn transfer(&mut self, step: &Step) -> Result<u16, RecordError> {
+    fn transfer(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let Some(t) = transfer_of(step) else {
-            return Ok(COMMAND_INVALID);
+            let unknown = step.raw.get(&0x86).is_some_and(|k| format_of(k).is_none());
+            return Ok(match step.code == EXPORT_RECORDS && unknown {
+                true => UNKNOWN_FILE_TYPE,
+                false => COMMAND_INVALID,
+            });
         };
         let fm = matches!(&t, Transfer::Import(o) if o.format == Format::FileMaker);
         let (paths, code) = match step.parts.get(&0).and_then(|p| p.paths.as_deref()) {
@@ -2819,6 +2830,10 @@ impl Runtime {
         };
         match t {
             Transfer::Export(o) => match paths.first() {
+                Some(p) if o.format == Format::Excel => {
+                    let meta = self.excel_meta(step, calc);
+                    self.export_to(&p.clone(), &o, &meta)
+                }
                 Some(p) => self.export_records(&p.clone(), &o),
                 None => Ok(code),
             },
@@ -2833,7 +2848,52 @@ impl Runtime {
     /// IO-01 / IO-03 export of the front window's found set to `path`
     /// through [`Runtime::fs`]; 100 when it cannot be written. XML names
     /// this file and, with « Formater selon le modèle actif », the layout.
+    /// Excel uses the dialog's defaults ([`Runtime::export_to`] takes the
+    /// evaluated options).
     pub fn export_records(&mut self, path: &Path, o: &ExportOptions) -> Result<u16, RecordError> {
+        let meta = XlsxMeta {
+            utc: self.utc_now(),
+            ..XlsxMeta::default()
+        };
+        self.export_to(path, o, &meta)
+    }
+
+    /// The export time from [`Runtime::clock`] (UTC): day serial, seconds.
+    fn utc_now(&self) -> (i64, u32) {
+        let now = (self.clock)();
+        let s: Vec<u32> = now.time.split(':').filter_map(|p| p.parse().ok()).collect();
+        let secs = match s[..] {
+            [h, m, s] => h * 3600 + m * 60 + s,
+            _ => 0,
+        };
+        (now.today, secs)
+    }
+
+    /// IO-02: the step's *Options Excel*, its calculations evaluated (an
+    /// error is empty, 🔸), at [`Runtime::clock`].
+    fn excel_meta(&mut self, step: &Step, calc: &mut dyn Calc) -> XlsxMeta {
+        let x = excel_options_of(step);
+        let mut text = |part: u16| match self.eval(step, part, calc) {
+            Some(Ok(v)) => calc.text(&v),
+            _ => String::new(),
+        };
+        XlsxMeta {
+            names_row: x.names_row,
+            sheet: text(0),
+            title: text(1),
+            subject: text(2),
+            author: text(3),
+            utc: self.utc_now(),
+        }
+    }
+
+    /// [`Runtime::export_records`] with Excel's options `meta`.
+    pub fn export_to(
+        &mut self,
+        path: &Path,
+        o: &ExportOptions,
+        meta: &XlsxMeta,
+    ) -> Result<u16, RecordError> {
         let c = self.commit_records()?;
         if c != 0 {
             return Ok(c);
@@ -2853,6 +2913,7 @@ impl Runtime {
                 };
                 export_xml(&self.file, table, &ids, g, o, self.locale, &meta)?
             }
+            Format::Excel => export_xlsx(&self.file, table, &ids, o, self.locale, meta)?,
             _ => crate::textio::export_text(&self.file, table, &ids, o, self.locale)?,
         };
         Ok(if self.fs.write(path, &data) {

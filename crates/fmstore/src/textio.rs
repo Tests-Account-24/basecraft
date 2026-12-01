@@ -1,5 +1,7 @@
 //! IO-01 v1.1: text export (tab, CSV, merge) and import (tab, CSV);
-//! IO-03: XML export ([`export_xml`]); IO-04: import from a FileMaker
+//! IO-03: XML export ([`export_xml`]); IO-02: Excel export (storage
+//! here: [`excel_step`], [`excel_options_of`]; the file in
+//! [`crate::xlsx`]); IO-04: import from a FileMaker
 //! file (the options here, the run in [`crate::runtime`]).
 //!
 //! Storage (§2.6: [`export_records_step`], [`import_records_step`],
@@ -70,7 +72,8 @@ use crate::records::{RecordError, record_path};
 use crate::records::{mod_count, record_ids};
 use crate::relations::{Typed, typed};
 use crate::scripts::{
-    EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part, Step, length_prefixed,
+    Calc, EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part, Step,
+    length_prefixed,
 };
 use crate::tables::parse_id_value;
 
@@ -85,6 +88,9 @@ pub enum Format {
     Xml(Grammar),
     /// A FileMaker file (IO-04), import only; key `86` `FMPR`.
     FileMaker,
+    /// *Classeur Excel* (IO-02, [`crate::xlsx`]), export only; key `86`
+    /// `XLXE`, its options in [`ExcelOptions`].
+    Excel,
 }
 
 /// The XML grammar (IO-03 §2.1).
@@ -262,11 +268,12 @@ fn format_code(f: Format) -> Vec<u8> {
         Format::Xml(Grammar::Result) => b"XMLR",
         Format::Xml(Grammar::Dso) => b"XMLD",
         Format::FileMaker => b"FMPR",
+        Format::Excel => b"XLXE",
     };
     [&code[..], &[0, 1]].concat()
 }
 
-fn format_of(v: &[u8]) -> Option<Format> {
+pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
     match v.get(..4)? {
         b"TABS" => Some(Format::Tab),
         b"COMS" => Some(Format::Csv),
@@ -274,6 +281,7 @@ fn format_of(v: &[u8]) -> Option<Format> {
         b"XMLR" => Some(Format::Xml(Grammar::Result)),
         b"XMLD" => Some(Format::Xml(Grammar::Dso)),
         b"FMPR" => Some(Format::FileMaker),
+        b"XLXE" => Some(Format::Excel),
         _ => None,
     }
 }
@@ -366,6 +374,70 @@ pub fn export_records_step(paths: Vec<SourcePath>, o: &ExportOptions) -> Option<
         (0x87, K87.to_vec()),
     ]);
     Some(s)
+}
+
+/// The *Options Excel* dialog (IO-02 §2.1): part `0000` key `03` (`00`
+/// names row, `01` none) and key `05` (the sheet), parts `0001`–`0003`
+/// key `05` (title, subject, author).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcelOptions {
+    /// « Utiliser noms de rub. en noms de col. pour 1re ligne », on by
+    /// default.
+    pub names_row: bool,
+    pub sheet: Option<Calc>,
+    pub title: Option<Calc>,
+    pub subject: Option<Calc>,
+    pub author: Option<Calc>,
+}
+
+impl Default for ExcelOptions {
+    fn default() -> Self {
+        Self {
+            names_row: true,
+            sheet: None,
+            title: None,
+            subject: None,
+            author: None,
+        }
+    }
+}
+
+/// Step record bit set when the Excel calculations are present (🔸 seen
+/// `C2A0` with the four, `82A0` without).
+pub const EXCEL_CALCS: u16 = 0x4000;
+
+/// Export Records to Excel [`paths`; `o`; `x`]: [`export_records_step`]
+/// with the *Options Excel* parts. `o.format` should be [`Format::Excel`].
+pub fn excel_step(paths: Vec<SourcePath>, o: &ExportOptions, x: &ExcelOptions) -> Option<Step> {
+    let mut s = export_records_step(paths, o)?;
+    let p0 = s.parts.entry(0).or_default();
+    p0.k03 = Some(vec![u8::from(!x.names_row)]);
+    p0.calc.clone_from(&x.sheet);
+    for (i, c) in [(1, &x.title), (2, &x.subject), (3, &x.author)] {
+        if c.is_some() {
+            s.parts.entry(i).or_default().calc.clone_from(c);
+        }
+    }
+    if [&x.sheet, &x.title, &x.subject, &x.author]
+        .iter()
+        .any(|c| c.is_some())
+    {
+        s.flags |= EXCEL_CALCS;
+    }
+    Some(s)
+}
+
+/// The *Options Excel* stored in `s` (defaults for what is missing).
+pub fn excel_options_of(s: &Step) -> ExcelOptions {
+    let calc = |i: u16| s.parts.get(&i).and_then(|p| p.calc.clone());
+    let k03 = s.parts.get(&0).and_then(|p| p.k03.as_deref());
+    ExcelOptions {
+        names_row: k03.is_none_or(|v| v.first() != Some(&1)),
+        sheet: calc(0),
+        title: calc(1),
+        subject: calc(2),
+        author: calc(3),
+    }
 }
 
 /// Import Records [`paths`; `o`], without dialog, as the tests stored it.
@@ -522,7 +594,7 @@ fn quote(v: &str, format: Format) -> String {
 }
 
 /// The id, name and type of each exported field.
-fn export_fields(
+pub(crate) fn export_fields(
     file: &[u8],
     table: u32,
     ids: &[u32],
@@ -643,7 +715,9 @@ pub fn export_xml(
 }
 
 /// The export file of records `ids` of `table` (module notes); XML goes
-/// to [`export_xml`] with an empty [`XmlMeta`].
+/// to [`export_xml`] with an empty [`XmlMeta`], Excel to
+/// [`crate::xlsx::export_xlsx`] with the dialog's defaults at the system
+/// clock.
 pub fn export_text(
     file: &[u8],
     table: u32,
@@ -653,6 +727,10 @@ pub fn export_text(
 ) -> Result<Vec<u8>, RecordError> {
     if let Format::Xml(g) = o.format {
         return export_xml(file, table, ids, g, o, loc, &XmlMeta::default());
+    }
+    if o.format == Format::Excel {
+        let meta = crate::xlsx::XlsxMeta::default();
+        return crate::xlsx::export_xlsx(file, table, ids, o, loc, &meta);
     }
     let fields = export_fields(file, table, &o.fields)?;
     let sep = match o.format {

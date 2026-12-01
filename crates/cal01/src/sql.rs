@@ -1,4 +1,4 @@
-//! CAL-41a v1.1 and CAL-41b v1.1: `ExecuteSQL` / `ExecuteSQLe`, a small
+//! CAL-41a v1.1 and CAL-41b v1.2: `ExecuteSQL` / `ExecuteSQLe`, a small
 //! SQL engine over [`crate::Context::sql_table`] and, for the system
 //! tables, [`crate::Design`].
 //!
@@ -9,7 +9,7 @@
 //! `LEFT [OUTER] JOIN … ON`, `CROSS JOIN` and the comma join; each
 //! occurrence is a table. `*` and `alias.*`; `+` / `-` between texts
 //! (§2.7); a column next to an aggregate without `GROUP BY` is refused
-//! (8309). `FileMaker_ValueLists` from [`Design::value_lists`]. Scalar, `IN` and `EXISTS` subqueries (correlated
+//! (8309, FQL0025 at the first item). `FileMaker_ValueLists` from [`Design::value_lists`]. Scalar, `IN` and `EXISTS` subqueries (correlated
 //! too). `IN`, `BETWEEN`, `LIKE`, `IS [NOT] NULL`, `AND` / `OR` / `NOT`,
 //! `+ - * / ||`, aggregates, the CAL-41b §2.2 functions, `CAST`, `CASE`,
 //! `?` arguments, `DATE` / `TIME` / `TIMESTAMP '…'` literals,
@@ -499,6 +499,8 @@ struct Select {
     data: Vec<(usize, Vec<Vec<V>>)>,
     width: usize,
     grouped: bool,
+    /// The offset of the first item, where FQL0025 points.
+    first: usize,
 }
 
 /// A `SELECT` item.
@@ -730,6 +732,7 @@ impl Parser {
         let mut s = Select::default();
         s.items = self.clause(at, |p| {
             p.distinct_or_all(&mut s.distinct);
+            s.first = p.pos();
             p.list(|p| {
                 let pos = p.pos();
                 if p.sym("*") {
@@ -1280,17 +1283,15 @@ impl Resolver<'_> {
         let r = self.clauses(s, order, scopes);
         scopes.pop();
         r?;
-        // CAL-41b §2.7: a column next to an aggregate without GROUP BY.
-        // 🔸 The FQL code (FQL0000 here) and the position (that of the
-        // column, or of its qualifier, or of `*`) were not observed; a
-        // correlated outer column counts too; with a GROUP BY nothing is
+        // CAL-41b v1.2 §2.7: a column next to an aggregate without GROUP
+        // BY is FQL0025 at the first SELECT item, whichever column is at
+        // fault. 🔸 A correlated outer column counts too; after DISTINCT
+        // the first item is the one after it; with a GROUP BY nothing is
         // checked.
-        match bare {
-            Some(pos) if s.grouped && s.group.is_empty() => {
-                Err(error(pos, "FQL0000", NOT_GROUPED.into()))
-            }
-            _ => Ok(()),
+        if bare.is_some() && s.grouped && s.group.is_empty() {
+            return Err(error(s.first, "FQL0025", NOT_GROUPED.into()));
         }
+        Ok(())
     }
 
     fn clauses(
