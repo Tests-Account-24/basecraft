@@ -12,7 +12,7 @@ use super::json::to_cal01;
 use crate::Context;
 use crate::error::EvalError;
 use crate::eval::{Evaluator, R};
-use crate::schema::{DataType, Schema, Storage};
+use crate::schema::{DataType, LayoutObject, Schema, Storage};
 use crate::value::{Value, current_locale};
 use cal01::design::{self as d, Design};
 
@@ -33,6 +33,37 @@ pub(super) struct SchemaDesign {
     file: String,
     /// The current occurrence's id.
     current: Option<u32>,
+}
+
+/// A layout object of a layout on occurrence `to`, its field as ids.
+/// The object's kind is not known, so LayoutObjectNames stays in calc.
+fn object(s: &Schema, o: &LayoutObject, to: &str) -> d::LayoutObject {
+    let style = if o.style.is_empty() {
+        "Standard"
+    } else {
+        &o.style
+    };
+    d::LayoutObject {
+        name: o.name.clone(),
+        field: o
+            .field
+            .as_deref()
+            .and_then(|f| s.field(f, Some(to)))
+            .map(|(o, f)| (o.id as u32, f.id as u32)),
+        container: o.is_group,
+        children: o.children.iter().map(|c| object(s, c, to)).collect(),
+        bounds: o.bounds.map(|x| x.round() as i64),
+        rotation: o.rotation.round() as i64,
+        repetitions: o.repetitions_shown.max(1),
+        vertical: o.vertical,
+        // FieldStyle names the value list after the style.
+        style: if o.value_list.is_empty() {
+            style.to_string()
+        } else {
+            format!("{style} {}", o.value_list)
+        },
+        ..Default::default()
+    }
 }
 
 /// The current file's design, named by `Get ( FileName )`.
@@ -128,8 +159,15 @@ impl Design for SchemaDesign {
             })
             .collect()
     }
-    fn layout_objects(&self, _layout: u32) -> Vec<d::LayoutObject> {
-        Vec::new()
+    fn layout_objects(&self, layout: u32) -> Vec<d::LayoutObject> {
+        let s = &self.schema;
+        let Some(l) = s.layouts.iter().find(|l| l.id as u32 == layout) else {
+            return Vec::new();
+        };
+        l.objects
+            .iter()
+            .map(|o| object(s, o, &l.occurrence))
+            .collect()
     }
     /// The host's catalog as it is (a separator as `-`).
     fn scripts(&self) -> Vec<(u32, String)> {
