@@ -258,10 +258,7 @@ impl Engine {
             })(),
             UNDO_REDO => {
                 // Bytes 22–23: 1 undo, 2 redo, 3 toggle.
-                match (s.arg, self.redo.is_some()) {
-                    (2, _) | (3, true) => self.redo_edit(host),
-                    _ => self.undo_edit(host),
-                }
+                self.undo_redo(host, s.arg);
                 Ok(Flow::Next)
             }
             // Fields.
@@ -1043,7 +1040,12 @@ impl Engine {
             host.set_clipboard(v);
         }
         if s.id != sid::COPY {
-            self.set_field(host, f, Value::text(""))?;
+            let action = if s.id == sid::CUT {
+                fmstore::undo::Action::Cut
+            } else {
+                fmstore::undo::Action::Clear
+            };
+            self.edit_field(host, f, Value::text(""), action)?;
         }
         Ok(Flow::Next)
     }
@@ -1074,28 +1076,6 @@ impl Engine {
         self.clipboard = Some(text.clone());
         host.set_clipboard(text);
         Ok(Flow::Next)
-    }
-
-    fn undo_edit(&mut self, host: &mut dyn Host) {
-        let Some((t, r, Some(old))) = self.open.clone() else {
-            return;
-        };
-        if let Some(tb) = host.db().tables.iter_mut().find(|x| x.id == t)
-            && let Some(rec) = tb.records.get_mut(r)
-        {
-            self.redo = Some((t, r, std::mem::replace(rec, old)));
-        }
-    }
-
-    fn redo_edit(&mut self, host: &mut dyn Host) {
-        let Some((t, r, new)) = self.redo.take() else {
-            return;
-        };
-        if let Some(tb) = host.db().tables.iter_mut().find(|x| x.id == t)
-            && let Some(rec) = tb.records.get_mut(r)
-        {
-            *rec = new;
-        }
     }
 
     /// The found set becomes `hits` (Browse mode). FND-02 §2.1: a refused

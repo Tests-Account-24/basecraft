@@ -181,7 +181,13 @@ impl<K: PartialEq, S> History<K, S> {
 
     /// The two menu items ([`labels`]).
     pub fn labels(&self) -> [(String, bool); 2] {
-        labels(
+        let (u, r) = self.next_actions();
+        labels(u, r)
+    }
+
+    /// The actions the next undo and the next redo would take back.
+    pub fn next_actions(&self) -> (Option<Action>, Option<Action>) {
+        (
             self.undo.last().map(|e| e.action),
             self.redo.last().map(|e| e.action),
         )

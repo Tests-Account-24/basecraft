@@ -492,7 +492,8 @@ fn table_and_list_views() {
     shots(&mut h, "list");
 }
 
-/// Edit › Undo / Redo of a committed field edit; Insert › Current User
+/// Undo / Redo of the field being edited, not once it is left (APP-04);
+/// Insert › Current User
 /// Name (Preferences' user name) and From Index at the cursor.
 #[test]
 fn undo_redo_and_insert_menu() {
@@ -516,17 +517,21 @@ fn undo_redo_and_insert_menu() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Countess".into()));
     h.run_steps(2);
+    assert_eq!(values(h.state_mut(), "First Name")[0], "Countess");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(values(h.state_mut(), "First Name")[0], "Ada");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run_steps(2);
+    assert_eq!(values(h.state_mut(), "First Name")[0], "Countess");
     press(
         &mut h,
         egui::pos2(1000.0, 880.0),
         egui::PointerButton::Primary,
     );
     h.run_steps(2);
-    assert_eq!(values(h.state_mut(), "First Name")[0], "Countess");
+    // APP-04 §2.2: the field was left, its history went with it.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    h.run_steps(2);
-    assert_eq!(values(h.state_mut(), "First Name")[0], "Ada");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
     h.run_steps(2);
     assert_eq!(values(h.state_mut(), "First Name")[0], "Countess");
 
