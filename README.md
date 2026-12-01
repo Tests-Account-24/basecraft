@@ -156,7 +156,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | — |
-| SCR-04 Layout and object triggers | ✅ v1.0 | — | — |
+| SCR-04 Layout and object triggers | ✅ v1.1 | 🚧 `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
