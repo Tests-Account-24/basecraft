@@ -1865,6 +1865,11 @@ impl Runtime {
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
             SAVE_RECORDS_AS_EXCEL => self.save_excel(step, calc)?,
+            scripts::SAVE_A_COPY_AS => {
+                let lines = step.parts.get(&0).and_then(|p| p.paths.clone());
+                let (paths, code) = self.candidates(lines.as_deref().unwrap_or(&[]), true);
+                crate::copies::run_step(&self.file, step, paths.first(), code, self.fs.as_mut())
+            }
             _ => return calc.step(step, self),
         };
         Ok(Some(code))

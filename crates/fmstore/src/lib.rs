@@ -49,8 +49,10 @@
 //!   SCR-15 / SCR-11, a script interpreter, with APP-02's file triggers
 //!   and SCR-04's layout and object triggers.
 //! - [`windows`]: CAL-32, a window's style, UUID, bars and content area.
+//! - [`copies`]: STO-07, Save a Copy As (copy, compacted, clone).
 
 pub mod containers;
+pub mod copies;
 pub mod customfunctions;
 pub mod editing;
 pub mod fields;
