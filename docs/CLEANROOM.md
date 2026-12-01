@@ -100,7 +100,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-21 Miscellaneous functions | v1.0 (path conversion, GetFieldName, GetRecordIDsFromFoundSet, layout object attributes, add-on and persistent data) | accepted | `cal01` + runtime hook: all vectors pass | not yet |
 | CAL-41a ExecuteSQL, part 1 | v1.0 (output format without quoting, number and date formats, parameters, case-sensitive text, ORDER BY rules, clauses, FQL errors) | accepted | `cal01` (own SQL engine) + runtime tables: 51 vectors pass | not yet |
 | SCR-04 Layout and object triggers | in progress | — | — | — |
-| CAL-41b ExecuteSQL, part 2 | v1.0 (joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | — | — |
+| CAL-41b ExecuteSQL, part 2 | v1.0 (joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | not yet |
 | IO-01 Text import and export | v1.1 (step options storage; tab, CSV and mailing export; CR LF and VT; CSV quoting; import parsing; file-language reading; found set after import) | accepted | `fmstore`: 48 checks pass, byte-exact exports and round trips | not yet |
 | SCR-12 / SCR-19 Editing and spelling steps | v1.1 (option bytes; 16 codes; Set Selection with inclusive end, paste, cut to the system clipboard, undo/redo, error 3 without an active field) | accepted | `fmstore`: 62 checks pass (option bytes 🔸) | not yet |
 | CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | `cal01`: 26 vectors pass | not yet |
