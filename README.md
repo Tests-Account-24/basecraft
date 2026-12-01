@@ -173,12 +173,12 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-02 Excel export and import | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
-| STO-07 Save a Copy As | ✅ v1.0 | ✅ `fmstore` | — |
+| STO-07 Save a Copy As | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside) |
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-02 Chart settings block | ✅ v1.0 | 🚧 `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | 🚧 `fmstore` | — |
 | IO-07 Save a Copy as XML | 🚧 | — | — |
-| REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |
+| REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
@@ -256,6 +256,7 @@ basecraft-cli set     Contacts.fmp12 Contacts 2 "Company=Navy" --in-place
 basecraft-cli delete  Contacts.fmp12 Contacts 2 --in-place
 basecraft-cli scripts Contacts.fmp12                       # scripts and their steps
 basecraft-cli run-script Contacts.fmp12 "Sort by Name" --layout "Contact List" [--param P] [--answer 2] [-o out.fmp12]
+basecraft-cli save-copy Contacts.fmp12 -o Copy.fmp12 [--kind copy|compacted|clone|self-contained]
 ```
 
 * `records` uses FileMaker's find syntax (`=`, `==`, `*`, `<`, `>`, ranges `a...b`,
