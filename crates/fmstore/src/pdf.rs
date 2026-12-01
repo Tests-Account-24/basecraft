@@ -1087,17 +1087,25 @@ fn run_metrics(r: &Run) -> (f64, f64) {
 
 /// `c`'s advance in run `r`, in points.
 fn advance(fonts: &[FontUse], r: &Run, c: char) -> f64 {
-    let Some(f) = fonts.get(r.font) else {
-        return 0.0;
-    };
+    fonts.get(r.font).map_or(0.0, |f| run_advance(&f.tt, r, c))
+}
+
+/// `c`'s advance in run `r` drawn with `tt`, in points (size, super /
+/// subscript and condensed / extended applied).
+pub fn run_advance(tt: &TrueType, r: &Run, c: char) -> f64 {
     let (size, tz) = run_metrics(r);
-    f64::from(f.tt.advance(f.tt.glyph(c))) * size / f64::from(f.tt.units) * tz / 100.0
+    f64::from(tt.advance(tt.glyph(c))) * size / f64::from(tt.units) * tz / 100.0
+}
+
+fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
+    wrap_runs(b, |r, c| advance(fonts, r, c))
 }
 
 /// §2.8.5: the lines of `b`, as (run, character), broken at `\r` / `\n`
 /// and, when wrapping, after the last space that keeps the line within
-/// the width (a word longer than the line is not split).
-fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
+/// the width (a word longer than the line is not split). `adv` gives a
+/// character's advance in a run ([`run_advance`]).
+pub fn wrap_runs(b: &TextBlock, adv: impl Fn(&Run, char) -> f64) -> Vec<Vec<(usize, char)>> {
     let width = b.bounds.right - b.bounds.left;
     let mut lines: Vec<Vec<(usize, char)>> = vec![vec![]];
     let mut w = 0.0;
@@ -1111,7 +1119,7 @@ fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
             if c.is_control() {
                 continue;
             }
-            let cw = advance(fonts, r, c);
+            let cw = adv(r, c);
             if let Some(line) = lines.last_mut()
                 && b.wrap
                 && c != ' '
@@ -1119,10 +1127,7 @@ fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
                 && let Some(p) = line.iter().rposition(|&(_, ch)| ch == ' ')
             {
                 let rest = line.split_off(p + 1);
-                w = rest
-                    .iter()
-                    .map(|&(i, ch)| advance(fonts, &b.runs[i], ch))
-                    .sum();
+                w = rest.iter().map(|&(i, ch)| adv(&b.runs[i], ch)).sum();
                 lines.push(rest);
             }
             if let Some(line) = lines.last_mut() {
@@ -2341,6 +2346,14 @@ impl<'a> TrueType<'a> {
             .get(b"hmtx")
             .and_then(|t| be16(t, 4 * usize::from(i)))
             .unwrap_or(0)
+    }
+
+    /// Glyph `g`'s box in font units: xMin, yMin, xMax, yMax (`None` for
+    /// an empty glyph).
+    pub fn glyph_box(&self, g: u16) -> Option<[i16; 4]> {
+        let o = self.outline(g)?;
+        let v = |i: usize| be16(o, 2 + 2 * i).map(|v| v as i16);
+        Some([v(0)?, v(1)?, v(2)?, v(3)?])
     }
 
     /// `text`'s width at `size` points.
