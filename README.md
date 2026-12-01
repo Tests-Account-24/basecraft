@@ -193,7 +193,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | APP-03 Preferences | ✅ v1.0 | — | — |
 | CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LOC-03 Spelling | ✅ v1.0 | 🚧 `fmstore` | — |
-| CAL-23 Japanese functions | 🚧 | — | — |
+| CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
