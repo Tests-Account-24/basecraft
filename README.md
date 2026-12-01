@@ -177,9 +177,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-02 Chart settings block | ✅ v1.1 | ✅ `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-07 Save a Copy as XML | ✅ v1.0 | 🚧 `fmstore` | — |
+| IO-07 Save a Copy as XML | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | — |
-| CAL-34 Field and object Get functions | ✅ v1.0 | 🚧 | — |
+| CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | PRN-02 PDF output | ✅ v1.0 | 🚧 | — |
 | SCR-23 PDF script steps | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |
