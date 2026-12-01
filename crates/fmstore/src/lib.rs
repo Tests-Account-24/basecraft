@@ -61,6 +61,7 @@
 //! - [`windows`]: CAL-32, a window's style, UUID, bars and content area.
 //! - [`copies`]: STO-07, Save a Copy As (copy, compacted, clone).
 //! - [`xmlcopy`]: IO-07, Save a Copy as XML (structure).
+//! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
 
 pub mod charts;
 pub mod containers;
@@ -84,6 +85,7 @@ pub mod pdfsteps;
 pub mod postings;
 pub mod record;
 pub mod records;
+pub mod recover;
 pub mod relations;
 pub mod runtime;
 pub mod scripts;
