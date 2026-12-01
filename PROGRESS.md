@@ -1,6 +1,6 @@
 # Progress
 
-**Estimated progress to 1.0: ~96 %**, weighted by milestone (see the README table).
+**Estimated progress to 1.0: ~83 %** (revised 2026-12-01 from ~96 %), weighted by milestone and anchored on the coverage audit below; see the README table for the basis of each figure.
 
 Legend: ✅ done and tested · 🚧 in progress · ⏳ not started
 

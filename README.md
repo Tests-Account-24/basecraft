@@ -22,7 +22,7 @@
   <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
   <br>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-96%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-83%25-orange?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -66,23 +66,30 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~96 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░)
+**Estimated overall progress: ~83 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2026-12-01
 
 This is a weighted estimate over the milestones that make up version 1.0 (a
-faithful single-user FileMaker Pro). Server hosting (M9) is excluded. It is
-updated as milestones move; details live in [PROGRESS.md](PROGRESS.md).
+faithful single-user FileMaker Pro). Server hosting (M9) is excluded. The
+earlier figure (~96 %) counted features as done once they worked; this one is
+anchored on the measured coverage below and leaves room for what has never
+been compared with FileMaker Pro (look of layouts, print output, data engine
+edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
-| Milestone | Weight | Done |
-|-----------|-------:|-----:|
-| M0 Bootstrap | 2 | 100 % |
-| M1 Read `.fmp12` | 15 | 98 % |
-| M2 Calculation engine | 12 | 97 % |
-| M3 Data engine | 12 | 94 % |
-| M4 GUI (browse/find/views) | 15 | 97 % |
-| M5 Script engine | 12 | 97 % |
-| M6 Layout mode | 10 | 95 % |
-| M7 Write `.fmp12` | 10 | 96 % |
-| M8 Import/export, print, security… | 12 | 93 % |
+| Milestone | Weight | Done | Basis |
+|-----------|-------:|-----:|-------|
+| M0 Bootstrap | 2 | 100 % | |
+| M1 Read `.fmp12` | 15 | 95 % | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
+| M2 Calculation engine | 12 | 90 % | 197 full + 37 partial of 234 functions; 1,934 of 1,987 oracle rows |
+| M3 Data engine | 12 | 85 % | find/sort/summaries spec-backed; validation and lookups less measured |
+| M4 GUI (browse/find/views) | 15 | 75 % | never compared object by object with FileMaker Pro |
+| M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 139 `Get` flags; 22 of 26 triggers |
+| M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
+| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) not yet wired in |
+| M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
+
+The clean-room rework (below) is a second, separate measure: how much of the
+code is re-derived from black-box specifications. 75 of 131 milestones are
+specified, and 17 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
