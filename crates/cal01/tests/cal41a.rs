@@ -1,4 +1,4 @@
-//! CAL-41a v1.1 and CAL-41b v1.0: `ExecuteSQL` / `ExecuteSQLe`. Every §3
+//! CAL-41a v1.1 and CAL-41b v1.2: `ExecuteSQL` / `ExecuteSQLe`. Every §3
 //! vector (Q01–Q10, B01–B07) and every §2 example, on the file `sql` of
 //! CAL-41a annex A: 50 records of `fnd` with `t`, `n`, `d`, `h`, `ts`, the
 //! stored calculation `id`, and `g`, the key of the relationships `C::g =
@@ -1331,8 +1331,16 @@ fn cal41b_27() -> Vec<Vector> {
     use Read::*;
     let one = |expr: &str| x(&format!("SELECT {expr} FROM fnd WHERE id = 1"), "", "");
     let grouped = "SELECT t, COUNT(*) FROM fnd";
-    // 🔸 FQL0000 and the position (that of `t`) were not observed.
-    let not_grouped = "? ERROR: FQL0000/(1:7): All non-aggregated column references in the SELECT list and HAVING clause must be in the GROUP BY clause.";
+    // v1.2: FQL0025 at the 0-based offset of the first SELECT item.
+    let ng = |col: usize| {
+        format!(
+            "? ERROR: FQL0025/(1:{col}): All non-aggregated column references in the SELECT list and HAVING clause must be in the GROUP BY clause."
+        )
+    };
+    let not_grouped = ng(7);
+    let not_grouped = not_grouped.as_str();
+    let (ng8, ng7) = (ng(8), ng(7));
+    let wrapped = format!("\"[\" & {} & \"]\"", x(grouped, "", ""));
     let v: Vec<(&'static str, Read, String, &str)> = vec![
         // alias.*
         (
@@ -1384,6 +1392,29 @@ fn cal41b_27() -> Vec<Vector> {
         ("b2.7h1", Calc, x(grouped, "", ""), "?"),
         ("b2.7h2", Viewer, x(grouped, "", ""), not_grouped),
         ("b2.7h3", Calc, e(grouped), not_grouped),
+        ("b2.7h4", Calc, format!("Length ( {} )", e(grouped)), "129"),
+        (
+            "b2.7h5",
+            Calc,
+            e("SELECT COUNT(*), t FROM fnd"),
+            not_grouped,
+        ),
+        (
+            "b2.7h6",
+            Calc,
+            e("SELECT  n,  t, COUNT(*) FROM fnd"),
+            ng8.as_str(),
+        ),
+        (
+            "b2.7h7",
+            Calc,
+            e("SELECT t, COUNT(*) FROM fnd HAVING n > 1"),
+            ng7.as_str(),
+        ),
+        // The Data Viewer fails the whole expression, even inside `&`; a
+        // script variable reads `[?]` (its Get(LastError) 0 is the script's).
+        ("b2.7h8", Viewer, wrapped.clone(), not_grouped),
+        ("b2.7h9", Calc, wrapped, "[?]"),
         // missing arguments
         (
             "b2.7i",
