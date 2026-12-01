@@ -113,7 +113,11 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CHT-01 Charts | v1.0 (type-13 object with CHRT code, title/axis/data calculations, settings block: type and source bytes) | accepted | done (`fmstore::charts`; new charts need a template until CHT-02) | — |
 | CHT-02 Chart settings block | v1.1 (complete 2-series block in annex B; byte map option by option, default block with the 46 theme bytes masked, several Y series, related source) | accepted | done (`fmstore::charts`) | — |
 | LAY-04 Styles and themes | v1.0 (theme catalogue 06, layout theme link, object style class and local properties, font catalogue 19, save to theme; no Claris theme content) | accepted | in progress (`fmstore::themes`) | — |
-| IO-07 Save a Copy as XML | in progress | — | — | — |
+| IO-07 Save a Copy as XML | v1.0 (form rules, 17 structure catalogues + metadata, UUIDs from D8/FC, Annex A inventory; security content excluded; `hash` unknown) | accepted | in progress (`fmstore::xmlcopy`) | — |
+| FND-02 Finds on numbers, dates and times | v1.0 (67 vectors: scientific notation, ignored characters, 400 refused vs 401 none, day names, month ranges, times past 24 h, timestamps) | accepted | done (`fmfind`) | — |
+| CAL-34 Field and object Get functions | v1.0 (10 states × 11 values: active field, object, portal row, record, selection) | accepted | in progress (`fmstore`, `fmformula`, `cal01`) | — |
+| PRN-02 PDF output | v1.0 (PDF form, content-stream operators, embedded subset fonts, Info and Catalog options, incremental append) | accepted | in progress (`print`) | — |
+| SCR-23 PDF script steps | in progress | — | — | — |
 | REC-05 On-disk indexes | v1.1 (split at 4 empty words, empty values in key 01, number index; counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | done (`fmstore::postings`) | — |
 | SCR-04 Layout and object triggers | v1.1 (16 event numbers, observed firing order, mode mask, 16-byte stored entries, Get(TriggerKeystroke); returning False; triggers during scripts) | accepted | `fmstore`: 35 checks pass | not yet |
 | CAL-41b ExecuteSQL, part 2 | v1.2 (FQL0025; alias.*, text + and -, missing parameters as NULL, ModCount, FileMaker_ValueLists; joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | yes: with CAL-41a; the system tables read the host's schema through a `Design` adapter in `calc` |
