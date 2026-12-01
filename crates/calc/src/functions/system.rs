@@ -320,7 +320,7 @@ fn os_locale() -> Option<String> {
 /// included) or `date +%z`, read again after a minute so that a change of
 /// daylight saving time is seen; browser: JavaScript's `Date`. 0 if unknown.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn utc_offset_secs() -> i64 {
+pub fn utc_offset_secs() -> i64 {
     use std::sync::Mutex;
     use web_time::{Duration, Instant};
     static CACHE: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
@@ -350,7 +350,7 @@ pub(super) fn utc_offset_secs() -> i64 {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn utc_offset_secs() -> i64 {
+pub fn utc_offset_secs() -> i64 {
     // getTimezoneOffset: minutes from local time to UTC.
     -(js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64
 }

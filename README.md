@@ -182,7 +182,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | 🚫 blocked: `fmstore::pdf` only draws text and filled rectangles (no pictures, icons, charts, per-object styles). The old writer is kept |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | — |
-| STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | — |
+| STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
@@ -262,6 +262,8 @@ basecraft-cli delete  Contacts.fmp12 Contacts 2 --in-place
 basecraft-cli scripts Contacts.fmp12                       # scripts and their steps
 basecraft-cli run-script Contacts.fmp12 "Sort by Name" --layout "Contact List" [--param P] [--answer 2] [-o out.fmp12]
 basecraft-cli save-copy Contacts.fmp12 -o Copy.fmp12 [--kind copy|compacted|clone|self-contained]
+basecraft-cli check Contacts.fmp12            # consistency check, appends Recuperer.log
+basecraft-cli recover Contacts.fmp12 [-o out.fmp12] [--mode rebuild|logical|asis] [--no-schema] [--no-structure] [--no-indexes] [--indexes-later] [--keep-cache]
 ```
 
 * `records` uses FileMaker's find syntax (`=`, `==`, `*`, `<`, `>`, ranges `a...b`,

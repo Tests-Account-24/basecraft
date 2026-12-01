@@ -292,6 +292,23 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
             ),
         ),
         (
+            "check_file",
+            "File › Recover…'s consistency check of a .fmp12 file on disk (it need not open). Returns FileMaker's alert, the block counts and the lines appended to Recuperer.log next to it.",
+            s(json!({ "path": { "type": "string" } }), &["path"]),
+        ),
+        (
+            "recover_file",
+            "File › Recover… a damaged .fmp12 file into a new file (default `<name> Récupéré.fmp12` next to it); the source is never written. `mode`: rebuild (default), logical or asis. The boxes default to on: schema, structure, indexes, clear_cache; `indexes_later` and `bypass_startup` default to off. With schema and structure both off the result carries FileMaker's confirmation text.",
+            s(
+                json!({ "path": { "type": "string" }, "out": { "type": "string" },
+                        "mode": { "type": "string", "enum": ["rebuild", "logical", "asis"] },
+                        "schema": { "type": "boolean" }, "structure": { "type": "boolean" },
+                        "indexes": { "type": "boolean" }, "indexes_later": { "type": "boolean" },
+                        "clear_cache": { "type": "boolean" }, "bypass_startup": { "type": "boolean" } }),
+                &["path"],
+            ),
+        ),
+        (
             "remote_command",
             "Run a command on a file hosted by FileMaker Server (Data API), without opening a local file: info, records, find, new, set, delete or run-script, with the command line's arguments (e.g. [\"Contacts\", \"--find\", \"City=Paris\"], [\"Contacts\", \"12\", \"City=Rome\", \"--mod-id\", \"3\"], [\"Echo\", \"--layout\", \"Contacts\", \"--param\", \"x\"]). The password is read from the environment variable named by `password_env`, never passed here. Writes go to the server at once.",
             s(
@@ -316,6 +333,32 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Json) -> Res<Json> {
         let r = crate::schema::new_file(&path, &table)?;
         *doc = Some(Doc::open(&path, None)?);
         return Ok(r);
+    }
+    if name == "check_file" {
+        return crate::recover::check(&str_of("path").ok_or("path is required")?);
+    }
+    if name == "recover_file" {
+        let path = str_of("path").ok_or("path is required")?;
+        let mut args = Vec::new();
+        for (k, opt) in [("out", "-o"), ("mode", "--mode")] {
+            if let Some(v) = str_of(k) {
+                args.extend([opt.to_string(), v]);
+            }
+        }
+        let flag = |k: &str| a.get(k).and_then(Json::as_bool);
+        for (k, on, opt) in [
+            ("schema", false, "--no-schema"),
+            ("structure", false, "--no-structure"),
+            ("indexes", false, "--no-indexes"),
+            ("clear_cache", false, "--keep-cache"),
+            ("indexes_later", true, "--indexes-later"),
+            ("bypass_startup", true, "--bypass-startup"),
+        ] {
+            if flag(k) == Some(on) {
+                args.push(opt.into());
+            }
+        }
+        return crate::recover::recover(&path, &args);
     }
     if name == "remote_command" {
         let mut args: Vec<String> = vec![
