@@ -96,9 +96,9 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-20 Design functions | v1.0 (26 functions: general rules, TableNames sorted, FieldNames per layout object, FieldType/Bounds formats, LayoutObjectNames, RelationInfo, value lists) | accepted | `cal01` + runtime hook: 45 checks pass | not yet |
 | CAL-11 Text formatting functions | v1.0 (RGB, style constants, exact GetAsCSS / GetAsSVG output, removals) | accepted | `cal01`: 74 checks pass | not yet |
 | CAL-13 / CAL-14 Trigonometry and financial functions | v1.1 (binary floating point shown to 16 digits; exact decimal finance; NPV over repetitions) | accepted | `cal01`: 54 checks pass | not yet |
-| CAL-19 Containers, encodings and digests | v1.0 (Base64 MIME and RFC variants, Hex, TextEncode, CryptDigest, container attributes; encryption out of scope) | accepted | — | — |
-| CAL-21 Miscellaneous functions | v1.0 (path conversion, GetFieldName, GetRecordIDsFromFoundSet, layout object attributes, add-on and persistent data) | accepted | — | — |
-| CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | — | — |
+| CAL-19 Containers, encodings and digests | v1.0 (Base64 MIME and RFC variants, Hex, TextEncode, CryptDigest, container attributes; encryption out of scope) | accepted | `cal01`: all vectors pass, own MD5/SHA family | not yet |
+| CAL-21 Miscellaneous functions | v1.0 (path conversion, GetFieldName, GetRecordIDsFromFoundSet, layout object attributes, add-on and persistent data) | accepted | `cal01` + runtime hook: all vectors pass | not yet |
+| CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | in progress (`cal01`) | — |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | `cal01`: 57 checks pass | not yet |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |
 

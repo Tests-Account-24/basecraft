@@ -153,9 +153,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-11 Text formatting | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | — |
-| CAL-19 Containers and encodings | ✅ v1.0 | — | — |
-| CAL-21 Miscellaneous functions | ✅ v1.0 | — | — |
-| CAL-40 Custom function evaluation | ✅ v1.0 | — | — |
+| CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-40 Custom function evaluation | ✅ v1.0 | 🚧 `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
 
