@@ -62,6 +62,9 @@
 //!     written last ([`crate::index::record_keys`]); an empty field puts
 //!     the record under key `01`, so every write and every new record
 //!     is listed even when the field does not change.
+//!   - Text fields likewise (REC-05 v1.1): an empty value puts the record
+//!     under the value index's key `01`; a new record joins it in every
+//!     text index on disk, even when the field is not written.
 //!   - [`delete_record`] / [`duplicate_record`] need no key: the record id
 //!     is removed from, or the copy added next to its source in, every
 //!     index of the table, whatever its language (chosen: exact without
@@ -77,7 +80,7 @@ use crate::fields::{
 };
 use crate::index::{
     IndexError, Lang, Sub, bitmap_words, exists, field_node, index_of, indexed_fields, keep_subs,
-    key_type, read_from, rebuild, record_keys, write_to,
+    key_type, read_from, rebuild, record_keys, texts_or_empty, write_to,
 };
 use crate::options::{AutoValue, Options, next_serial};
 use crate::postings::{read_record_set, write_record_set};
@@ -615,15 +618,17 @@ fn reindex(
         .copied()
         .filter(|f| old.fields.get(f).unwrap_or(&none) != new.fields.get(f).unwrap_or(&none))
         .collect();
-    // REC-04 fields are visited even when unchanged: a new record joins
-    // the empty set `01`.
-    let keyed: BTreeSet<u16> = read_fc(m, t)
+    // REC-04 fields and text indexes (on disk or flagged) are visited
+    // even when unchanged: a new record joins the empty set `01`
+    // (REC-05 v1.1).
+    let mut visit: BTreeSet<u16> = read_fc(m, t)
         .fields
         .keys()
         .filter_map(|&f| u16::try_from(f).ok())
-        .filter(|&f| key_type(m, t, f).is_some())
+        .filter(|&f| key_type(m, t, f).is_some() || !flagged_subs(m, t, u32::from(f)).is_empty())
         .collect();
-    for f in changed.union(&keyed).copied() {
+    visit.extend(indexed_fields(m, t));
+    for f in changed.union(&visit).copied() {
         let node = field_node(t, f)?;
         let on_disk = exists(m, &node);
         let subs = flagged_subs(m, t, u32::from(f));
@@ -632,7 +637,7 @@ fn reindex(
         }
         if let Some(ty) = key_type(m, t, f) {
             let mut idx = if on_disk {
-                read_from(m, &node, true)?
+                read_from(m, &node)?
             } else {
                 rebuild(m, t, f, Lang::Unicode)?
             };
@@ -648,17 +653,26 @@ fn reindex(
             write_to(m, &node, &idx, true);
             continue;
         }
-        let texts = new.fields.get(&f).into_iter().flat_map(|r| r.values());
+        // An unchanged text field: only a record its value index does not
+        // list yet (a new one, the value empty) is added.
+        if !changed.contains(&f) {
+            let whole = subs.is_empty() || subs.contains(&Sub::Whole);
+            if !whole || on_disk && read_from(m, &node)?.values().any(|s| s.contains(&id)) {
+                continue;
+            }
+        }
+        let texts = texts_or_empty(new.fields.get(&f));
+        let pairs = || texts.iter().map(|&s| (id, s));
         let lang = info.langs.get(&f).copied();
         let keys = match lang {
-            Some(Lang::Unicode) => Some(index_of(texts.map(|s| (id, s.as_str())), Lang::Unicode)?),
-            Some(l) if !drop_weighted => index_of(texts.map(|s| (id, s.as_str())), l).ok(),
+            Some(Lang::Unicode) => Some(index_of(pairs(), Lang::Unicode)?),
+            Some(l) if !drop_weighted => index_of(pairs(), l).ok(),
             _ => None,
         };
         // The index as it stands, or rebuilt from the other records when
         // the definition flags one that is not on disk (REC-03b I1).
         let base = match (keys.is_some(), on_disk, lang) {
-            (true, true, _) => Some(read_from(m, &node, false)?),
+            (true, true, _) => Some(read_from(m, &node)?),
             (true, false, Some(l)) => rebuild(m, t, f, l).ok(),
             _ => None,
         };
@@ -686,7 +700,7 @@ fn reindex_all(m: &mut Items, t: &Key, id: u32, copy: Option<u32>) -> Result<(),
     for f in indexed_fields(m, t) {
         let node = field_node(t, f)?;
         let keyed = key_type(m, t, f).is_some();
-        let mut idx = read_from(m, &node, keyed)?;
+        let mut idx = read_from(m, &node)?;
         for s in idx.values_mut() {
             match copy {
                 None => {

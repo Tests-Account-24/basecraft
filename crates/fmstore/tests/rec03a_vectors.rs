@@ -484,8 +484,9 @@ fn rec03a_file_vectors() {
         String::new,
     );
 
-    // Opaque parts (🔸 §2.1): headers 10 / 11 and `00/01` key 8020 survive
-    // a rebuild and stay out of the read.
+    // REC-05 v1.1: the headers 10 / 11 are the counters and `00/01` is the
+    // empty key (records with an empty value), both rewritten by a
+    // rebuild; no record of this file has field 6 empty, so it goes.
     let hdr = [
         (p("8001/01/06/10"), vec![0u8; 16]),
         (p("8001/01/06/11"), vec![1u8; 16]),
@@ -506,15 +507,15 @@ fn rec03a_file_vectors() {
     let before = ok(read_index(&f, T, 6));
     ok(build_index(&mut f, T, 6, Lang::French, lay));
     let m = items(&f);
-    // REC-05: the headers are the counters, rewritten by the rebuild.
-    let counted = [Sub::Whole, Sub::Words].map(|s| Counters::of(&before, s).to_bytes());
+    let counted = [Sub::Whole, Sub::Words].map(|s| Counters::of(&fr, s).to_bytes());
+    let planted = read_set([(&hex("8020"), &hdr[2].1)]).unwrap_or_default();
     t.check(
-        "opaque kept",
-        m.get(&ItemKey::value(hdr[2].0.clone())) == Some(&hdr[2].1)
+        "empty key 01 rewritten (REC-05 v1.1)",
+        before.get(&(Sub::Whole, vec![0x01])) == Some(&planted)
+            && !m.keys().any(|k| k.full.starts_with(&p("8001/01/06/00/01")))
             && m.get(&ItemKey::value(hdr[0].0.clone())) == Some(&counted[0])
             && m.get(&ItemKey::value(hdr[1].0.clone())) == Some(&counted[1])
-            && ok(read_index(&f, T, 6)) == before
-            && before == fr,
+            && ok(read_index(&f, T, 6)) == fr,
         String::new,
     );
 
