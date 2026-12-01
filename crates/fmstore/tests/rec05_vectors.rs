@@ -1,5 +1,5 @@
-//! REC-05 v1.1 vectors: the index subtree, its counters and record sets,
-//! kept up by the record writer (§2.3 V0–V13, §3 X01–X13), and the
+//! REC-05 v1.2 vectors: the index subtree, its counters and record sets,
+//! kept up by the record writer (§2.3 V0–V13, §2.6, §3 X01–X15), and the
 //! property incremental update = full rebuild, byte for byte. Synthetic
 //! buffers only. Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
@@ -438,8 +438,89 @@ fn rec05_vectors() {
     t.report("REC-05");
 }
 
-const TEXTS: [&str; 9] = [
-    "abc", "abd", "ab cd ab", "zz", "xyz", "", "Été", "a-b", "zz zz",
+/// v1.2 §2.6, X14–X15: a value on several lines is keyed once per line.
+#[test]
+fn rec05_multiline() {
+    let mut t = Tally::default();
+    let (mut f, tid) = setup(218);
+    let a = format!("{KN}/00/01120F");
+    let b = format!("{KN}/00/011225");
+    let state = |f: &[u8]| (entries(f, &a), entries(f, &b), counters(f, K));
+
+    // W1 / X14: 218 = a¶b.
+    assert_eq!(create(&mut f, tid, "a\rb"), 218);
+    t.check(
+        "X14 (W1)",
+        state(&f)
+            == (
+                vec![e("805A", "")],
+                vec![e("805A", "")],
+                [Some((2, 2)), Some((2, 2))],
+            ),
+        || format!("{:?}", state(&f)),
+    );
+
+    // W2: + 219 = a¶b.
+    create(&mut f, tid, "a\rb");
+    t.check(
+        "§2.6 W2",
+        state(&f)
+            == (
+                vec![e("8040", "0C000000")],
+                vec![e("8040", "0C000000")],
+                [Some((4, 2)), Some((4, 2))],
+            ),
+        || format!("{:?}", state(&f)),
+    );
+
+    // W3 / X15: + 220 = a, 221 = b.
+    create(&mut f, tid, "a");
+    create(&mut f, tid, "b");
+    t.check(
+        "X15 (W3)",
+        state(&f)
+            == (
+                vec![e("8040", "1C000000")],
+                vec![e("8040", "2C000000")],
+                [Some((6, 2)), Some((6, 2))],
+            ),
+        || format!("{:?}", state(&f)),
+    );
+
+    // No key holds the return; the rebuild gives the same bytes.
+    let mut full = f.clone();
+    ok(build_index(
+        &mut full,
+        tid,
+        K,
+        Lang::French,
+        Layout::default(),
+    ));
+    t.check(
+        "§2.6 rebuild, no CR key",
+        under(&f, KN) == under(&full, KN)
+            && ok(index_key("a\rb", Lang::French, Sub::Whole)).len() == 2
+            && ok(index_key("a\rb", Lang::Unicode, Sub::Words)).len() == 2,
+        || format!("{:?}", under(&f, KN).keys().collect::<Vec<_>>()),
+    );
+    t.report("REC-05 v1.2");
+}
+
+const TEXTS: [&str; 14] = [
+    "abc",
+    "abd",
+    "ab cd ab",
+    "zz",
+    "xyz",
+    "",
+    "Été",
+    "a-b",
+    "zz zz",
+    "abc\rzz",
+    "zz\rabc\r",
+    "a\ra",
+    "a\r\rb cd",
+    "\r",
 ];
 const NUMS: [&str; 6] = ["1", "2,5", "abc", "", "-3", "1000"];
 
