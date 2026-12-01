@@ -228,11 +228,11 @@ fn item_int_key(item: &[u8]) -> Option<u32> {
 /// → all its records). Records whose values are unchanged keep their exact
 /// bytes; changed and new ones are re-encoded, deleted ones removed. Also
 /// updated: the record-id set `[T].[13]`, the last record id `[T]` key 0,
-/// and the table's change counter (`[3].[16].[5].[T]` key 251). The index
-/// `[T].[1].[F]` of every field whose values changed is removed and the
-/// field marked unindexed: FileMaker trusts a stored index (relationships,
-/// value lists, finds) but builds a missing one on demand for a field with
-/// automatic indexing (FORMAT.md §13). Each edited record's modification
+/// and the table's change counter (`[3].[16].[5].[T]` key 251). Every
+/// index of an edited table is rebuilt by
+/// [`fmstore::index::rebuild_indexes`] (REC-05), or dropped with its flags
+/// cleared when a value has no key (REC-03b): FileMaker trusts a stored
+/// index, so it is never left stale. Each edited record's modification
 /// count (record key 252) goes up by one, as for one commit.
 pub fn save_records(file: &File, data: &BTreeMap<u32, Records>) -> Result<Vec<u8>, Error> {
     save_records_counted(file, data, &BTreeMap::new())
@@ -250,8 +250,8 @@ pub fn save_records_counted(
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    let loc = schema::locale(file)?;
     let mut entries = write::entries(file)?;
+    let mut touched = Vec::new();
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
             continue;
@@ -274,43 +274,7 @@ pub fn save_records_counted(
         if changed.is_empty() {
             continue;
         }
-        // Fields whose value changed in some record: their index is dropped.
-        // Empty values are indexed too, so a new or deleted record touches all.
-        let added_or_deleted = changed
-            .iter()
-            .any(|r| old.contains_key(r) != new.contains_key(r));
-        let fields: BTreeSet<u32> = if added_or_deleted {
-            table.fields.keys().copied().collect()
-        } else {
-            changed
-                .iter()
-                .flat_map(|r| {
-                    let (o, n) = (old.get(r), new.get(r));
-                    let keys = o.into_iter().chain(n).flat_map(|v| v.keys());
-                    keys.filter(move |f| o.and_then(|v| v.get(f)) != n.and_then(|v| v.get(f)))
-                        .map(|k| schema::split_rep_key(*k).0)
-                        .collect::<Vec<_>>()
-                })
-                .collect()
-        };
-        // Indexes whose keys are known are written as FileMaker would; the
-        // others are dropped and marked for FileMaker to rebuild.
-        let rebuilt: BTreeMap<u32, crate::index::FieldIndex> = fields
-            .iter()
-            .filter_map(|f| {
-                Some((
-                    *f,
-                    crate::index::build(*f, table.fields.get(f)?, &new, &loc)?,
-                ))
-            })
-            .collect();
-        // ponytail: with automatic indexing off, the stale index is kept;
-        // FileMaker would not rebuild it.
-        let fields: BTreeSet<u32> = fields
-            .into_iter()
-            .filter(|f| !rebuilt.contains_key(f))
-            .filter(|f| table.fields.get(f).is_some_and(|d| d.auto_index()))
-            .collect();
+        touched.push(t);
         let last = last_record_id(file, t)?.max(new.keys().copied().max().unwrap_or(0));
         let old_counts = schema::modification_counts(file, t)?;
         let given = counts.get(&t);
@@ -327,10 +291,6 @@ pub fn save_records_counted(
                 return match (e.path.len(), int(1)) {
                     // [T] key 0: last record id.
                     (1, _) => key != Some(0),
-                    // [T].[1].[F]…: index of a changed field.
-                    (2.., Some(1)) => {
-                        !int(2).is_some_and(|f| fields.contains(&f) || rebuilt.contains_key(&f))
-                    }
                     // [T].[5].[R]…: a changed record.
                     (3.., Some(5)) if let Some(r) = int(2).filter(|r| changed.contains(r)) => {
                         let meta = e.path.len() == 3
@@ -352,52 +312,6 @@ pub fn save_records_counted(
                 && key == Some(251);
             !counter
         });
-        // The fields whose index was dropped are marked unindexed, so that
-        // FileMaker builds the index again when it needs it (and marks the
-        // field indexed again), exactly as for a never-indexed field.
-        for e in entries.iter_mut() {
-            let field_def = e.path.len() == 4
-                && e.path[0] == tp
-                && e.path[1..3] == [[3], [5]]
-                && crate::path_int(&e.path[3]).is_some_and(|f| fields.contains(&f));
-            if let (true, Ok(chunks)) = (field_def, crate::chunk::parse(&e.item))
-                && let [crate::Chunk::Kv { key: 2, data }] = chunks.as_slice()
-                && data.len() > 8
-            {
-                let mut data = data.to_vec();
-                data[8] &= !0b1010_1000;
-                e.item = write::encode(&Item::Kv { key: 2, data });
-            }
-        }
-        // Rebuilt indexes: `[F].[0]` values, `[F].[1]` words, key 16 / 17.
-        for (f, ix) in &rebuilt {
-            let fp = vec![tp.clone(), vec![1], path_elem(*f)];
-            let marker = |path: Vec<Vec<u8>>| Entry {
-                path,
-                item: vec![0x80],
-            };
-            if !entries
-                .iter()
-                .any(|e| e.path[..] == fp[..2] && e.item == [0x80])
-            {
-                entries.push(marker(fp[..2].to_vec()));
-            }
-            entries.push(marker(fp.clone()));
-            let parts = [(0u8, 16, Some(&ix.values)), (1, 17, ix.words.as_ref())];
-            for (sub, key, p) in parts {
-                let Some(p) = p else { continue };
-                let node = [fp.clone(), vec![vec![sub]]].concat();
-                entries.push(marker(node.clone()));
-                for (k, ids) in p {
-                    let kp = [node.clone(), vec![k.clone()]].concat();
-                    entries.push(marker(kp.clone()));
-                    if let Some(item) = id_set(ids) {
-                        entries.push(Entry { path: kp, item });
-                    }
-                }
-                entries.push(kv(fp.clone(), key, crate::index::stats(p)));
-            }
-        }
         // Change counter and last record id.
         let counter = table_counter(file, t)?.wrapping_add(1);
         entries.push(kv(
@@ -465,7 +379,14 @@ pub fn save_records_counted(
         }
     }
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
+    // Indexes: rebuilt by fmstore (REC-05 §2.4), or dropped with their
+    // flags cleared when a value has no key (REC-03b §2.2).
+    for t in touched {
+        fmstore::index::rebuild_indexes(&mut out, t, fmstore::update::Layout::default())
+            .map_err(Error::Index)?;
+    }
+    Ok(out)
 }
 
 /// Rebuilds `file` with new values of global fields (table id → value key

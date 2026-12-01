@@ -30,6 +30,8 @@ fn synthetic_in(lang: u32) -> File {
     let mut header = vec![0u8; fmp12::SECTOR];
     header[..15].copy_from_slice(&[0, 1, 0, 0, 0, 2, 0, 1, 0, 5, 0, 2, 0, 2, 0xC0]);
     header[15..20].copy_from_slice(b"HBAM7");
+    // The page size (STO-01), which fmstore checks before writing.
+    header[0x14..0x18].copy_from_slice(&4096u32.to_be_bytes());
     let p = |e: &[&[u8]]| e.iter().map(|x| x.to_vec()).collect::<Vec<_>>();
     let kv = |path: &[&[u8]], key, data: &[u8]| Entry {
         path: p(path),

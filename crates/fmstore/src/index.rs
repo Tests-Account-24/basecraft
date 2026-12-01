@@ -749,3 +749,102 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
         .map(|(f, _)| f)
         .collect()
 }
+
+/// Every index of `table` rebuilt from the records in one commit: the
+/// full rebuild of REC-05 §2.4, as the application runs it when it saves.
+/// Visited: the fields with an index on disk or W4 index bits.
+/// - Number, date, time and timestamp fields (REC-04): as [`build_index`].
+/// - Text fields, in their W3 language: only the sub-indexes W4 flags
+///   (all when none is, as [`verify_index`]), the value index keyed per
+///   line (below).
+/// - A text field with no language (an
+///   [`crate::options::IndexLang::Other`] code) or with a value that has
+///   no key is dropped (REC-03b §2.2: subtree removed, W4 `8000` /
+///   `2000` cleared): never left stale.
+///
+/// Returns the dropped fields.
+///
+/// 🔸 Not in REC-03a / REC-05: FileMaker Pro keys the value index of a
+/// multi-line text once per line (keys read from indexes FileMaker built,
+/// the former `fmp12` writer's vectors); [`build_index`] keys the whole
+/// value. Both agree on single-line values.
+pub fn rebuild_indexes(
+    file: &mut Vec<u8>,
+    table: u32,
+    layout: Layout,
+) -> Result<Vec<u16>, IndexError> {
+    use crate::fields::{drop_index, flagged_subs, read_fc};
+    let before = items(file)?;
+    let t = table_key(&before, table)?;
+    let fc = read_fc(&before, &t);
+    let mut fields = indexed_fields(&before, &t);
+    fields.extend(
+        fc.fields
+            .keys()
+            .filter(|&&f| !flagged_subs(&before, &t, f).is_empty())
+            .filter_map(|&f| u16::try_from(f).ok()),
+    );
+    let mut m = before.clone();
+    let mut dropped = Vec::new();
+    for f in fields {
+        let node = field_node(&t, f)?;
+        if key_type(&before, &t, f).is_some() {
+            write_to(
+                &mut m,
+                &node,
+                &rebuild(&before, &t, f, Lang::Unicode)?,
+                true,
+            );
+            continue;
+        }
+        let lang = fc
+            .fields
+            .get(&u32::from(f))
+            .and_then(|d| d.definition)
+            .and_then(|d| d.options().index_lang().lang());
+        match lang.map(|l| by_line(&before, &t, f, l)) {
+            Some(Ok(mut idx)) => {
+                keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
+                write_to(&mut m, &node, &idx, false);
+            }
+            None | Some(Err(IndexError::Key(..))) => {
+                drop_index(&mut m, &t, u32::from(f))?;
+                dropped.push(f);
+            }
+            Some(Err(e)) => return Err(e),
+        }
+    }
+    commit(file, &before, &m, layout)?;
+    Ok(dropped)
+}
+
+/// [`rebuild`] of a text field, its value index keyed per line of each
+/// value (empty lines skipped; a value with no line: [`EMPTY_KEY`]).
+fn by_line(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Index, IndexError> {
+    let mut idx = rebuild(m, t, field, lang)?;
+    idx.retain(|(s, _), _| *s == Sub::Words);
+    let recs = join(std::slice::from_ref(t), &[&[RECORDS]]);
+    let ids: BTreeSet<u32> = m
+        .keys()
+        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
+        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
+        .collect();
+    for id in ids {
+        let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
+        let reps = record_of(m, &path).fields.remove(&field);
+        for text in texts_or_empty(reps.as_ref()) {
+            let mut lines: Vec<&str> = text.split('\r').filter(|l| !l.is_empty()).collect();
+            if lines.is_empty() {
+                lines.push("");
+            }
+            for line in lines {
+                for k in value_keys(line, lang).map_err(|e| IndexError::Key(id, e))? {
+                    if k.0 == Sub::Whole {
+                        idx.entry(k).or_default().insert(id);
+                    }
+                }
+            }
+        }
+    }
+    Ok(idx)
+}
