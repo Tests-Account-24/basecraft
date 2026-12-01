@@ -25,6 +25,7 @@ mod digest;
 pub mod display;
 mod eval;
 mod get;
+pub mod japanese;
 mod json;
 mod lex;
 pub mod misc;
