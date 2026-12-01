@@ -583,10 +583,10 @@ fn sql_joins_and_groups() {
             "SELECT Customers.Name FROM Customers, Orders WHERE Name = Customer AND Amount > 6",
             "Ann\rbob",
         ),
-        // cal01 has no `alias.*` (a syntax error).
+        // CAL-41b v1.1: `alias.*` expands to that occurrence's columns.
         (
             "SELECT o.* FROM Customers c INNER JOIN Orders o ON o.Customer = c.Name WHERE c.City = 'Lyon'",
-            "?",
+            "bob,7",
         ),
         (
             "SELECT Customer, COUNT(*), SUM(Amount) FROM Orders GROUP BY Customer ORDER BY SUM(Amount) DESC",
@@ -613,8 +613,8 @@ fn sql_joins_and_groups() {
             "Lyon,7\rParis,15",
         ),
         // FileMaker's "?" for SQL errors.
-        // cal01 accepts a column beside an aggregate without GROUP BY.
-        ("SELECT Customer, COUNT(*) FROM Orders", "Ann,4"),
+        // CAL-41b v1.2: a bare column beside an aggregate without GROUP BY is FQL0025.
+        ("SELECT Customer, COUNT(*) FROM Orders", "?"),
         ("SELECT Name FROM Customers JOIN Orders", "?"),
         ("SELECT x.* FROM Orders", "?"),
     ];
@@ -657,13 +657,13 @@ fn sql_functions_and_system_tables() {
         // Arithmetic, text joins, POSITION, COALESCE, NULLIF, ABS.
         (
             "SELECT Customer + '/' + CAST(Amount * 2 + 1 AS VARCHAR) FROM Orders WHERE Amount > 6",
-            // cal01: `+` on text is NULL.
-            "\r",
+            // CAL-41b v1.1: `+` between texts concatenates.
+            "Ann/21\rbob/15",
         ),
         (
             "SELECT 'a  ' - 'b', 'x' || 'y', -Amount / 2 FROM Orders WHERE Customer = 'Zed'",
-            // cal01: `-` on text is NULL.
-            ",xy,-1.5",
+            // CAL-41b v1.1: `-` between texts concatenates, trailing spaces moved to the end.
+            "ab  ,xy,-1.5",
         ),
         (
             "SELECT POSITION('b' IN Name), COALESCE(Age, 0), NULLIF(City, 'Paris'), ABS(0 - 2) FROM Customers ORDER BY Name",
