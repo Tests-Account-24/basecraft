@@ -8,12 +8,13 @@
 //!   🔸 a range of one record is `n`.
 //! - `GetLayoutObjectAttribute` (§2.4): the named object of the current
 //!   layout ([`crate::Design::current_layout`]), bounds offset by
-//!   [`WINDOW_ORIGIN`]; `name` and `isFrontTabPanel` are always empty
-//!   or 0 (🔸). LAY-02 v1.3 §2.8 (🔸 unobserved): `enclosingObject` is
-//!   the nearest named object holding it (a tab or slide control or
-//!   panel, a button bar), `containedObjects` the nearest named objects
-//!   inside it, one per line; a portal neither encloses nor contains (its
-//!   field `pt` gave empty). LAY-05:
+//!   [`WINDOW_ORIGIN`]; `name` is always empty (🔸). LAY-02 v1.4 §2.9:
+//!   `isFrontTabPanel` and `isFrontPanel` are both
+//!   [`LayoutObject::front`]; `enclosingObject` is the nearest named
+//!   object holding it (a panel, a popover button, a button bar),
+//!   `containedObjects` its content as `LayoutObjectNames` lists it
+//!   (`n6¶<¶>` for a popover button); a portal neither encloses nor
+//!   contains (its field `pt` gave empty). LAY-05:
 //!   `isObjectHidden` is 1 when the object's hide calculation
 //!   ([`crate::design::LayoutObject::hide`]) is true on the current record
 //!   (a failed evaluation is false 🔸); `content` is unaffected.
@@ -341,11 +342,11 @@ pub fn layout_object_attribute(
         "containedobjects" => {
             let mut out = Vec::new();
             if !is_portal(&o) {
-                named_inside(&o.children, &mut out);
+                design::names(&o.children, &mut out);
             }
             out.join("\r")
         }
-        "isfronttabpanel" => "0".into(),
+        "isfronttabpanel" | "isfrontpanel" => u8::from(o.front).to_string(),
         _ => String::new(),
     }
 }
@@ -370,17 +371,6 @@ fn enclosing(objs: &[LayoutObject], name: &str, outer: &str) -> Option<String> {
         };
         enclosing(&o.children, name, inner)
     })
-}
-
-/// The nearest named objects among `objs` and their unnamed containers.
-fn named_inside(objs: &[LayoutObject], out: &mut Vec<String>) {
-    for o in objs {
-        if !o.name.is_empty() {
-            out.push(o.name.clone());
-        } else if !is_portal(o) {
-            named_inside(&o.children, out);
-        }
-    }
 }
 
 /// `GetLayoutObjectOwnerInfo` of an object not found (§2.5).

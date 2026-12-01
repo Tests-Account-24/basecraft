@@ -43,10 +43,16 @@
 //!   LAY-02 kind (`field`, `text`, `line`, `rectangle`, `portal`,
 //!   `button`; v1.3 §2.8, 🔸 names not in CAL-21: `tab control`, `tab
 //!   panel`, `slide control`, `slide panel`, `popover button`, `popover`,
-//!   `button bar`, `web viewer`; a segment is a `button`). §2.8: a
+//!   `button bar`, `web viewer`; a segment is a `button`; v1.4 §2.9
+//!   observed all but the two controls). §2.8: a
 //!   container's field-6 objects are its children, with absolute bounds
 //!   ([`fmstore::layouts::LayoutObjects::absolute_bounds`]), for
-//!   `enclosingObject` / `containedObjects`. Paths follow Windows (cal01's default). LAY-03: an
+//!   `enclosingObject` / `containedObjects`; v1.4 §2.9: a popover is its
+//!   button's child (17.3), panels, popover buttons, popovers and button
+//!   bars are containers even when empty, names are the file's (key `10`)
+//!   unless [`Runtime::object_names`] overrides them, and
+//!   `isFrontTabPanel` / `isFrontPanel` follow
+//!   [`fmstore::layouts::LayoutObjects::is_front`]. Paths follow Windows (cal01's default). LAY-03: an
 //!   object's format from [`Runtime::object_formats`], else its stored
 //!   key `0D` ([`fmstore::layouts::decode_format`]), `content` from the
 //!   field's stored text.
@@ -518,7 +524,8 @@ fn mdy(text: &str) -> Option<(u32, u32, i32)> {
     p.next().is_none().then_some(r)
 }
 
-/// LAY-02 §2.8: object `id` with its field-6 objects nested, at most
+/// LAY-02 §2.8: object `id` with its field-6 objects (and v1.4 §2.9 a
+/// popover button's popover) nested, at most
 /// `depth` levels (a cyclic field 6 stops there).
 fn nest(
     objs: &LayoutObjects,
@@ -529,10 +536,13 @@ fn nest(
     let o = objs.get(id)?;
     let mut v = view(o);
     if let Some(d) = depth.checked_sub(1) {
+        // v1.4 §2.9: a popover is inside its popover button.
         v.children = o
             .children
             .iter()
-            .filter_map(|&c| nest(objs, c, view, d))
+            .copied()
+            .chain(objs.popover_of(id))
+            .filter_map(|c| nest(objs, c, view, d))
             .collect();
     }
     Some(v)
@@ -1231,14 +1241,26 @@ impl Design for Live<'_> {
             let o = &o;
             let b = o.bounds;
             LayoutObject {
+                // v1.4 §2.9: the runtime's name, else the stored one.
                 name: self
                     .rt
                     .object_names
                     .get(&(layout, o.id))
+                    .or(o.name.as_ref())
                     .cloned()
                     .unwrap_or_default(),
                 field: o.field.map(|f| (f.field.occurrence, f.field.field)),
-                container: o.portal.is_some() || !o.children.is_empty(),
+                container: o.portal.is_some()
+                    || !o.children.is_empty()
+                    || matches!(
+                        o.kind,
+                        OBJ_TAB_PANEL
+                            | OBJ_SLIDE_PANEL
+                            | OBJ_POPOVER_BUTTON
+                            | OBJ_POPOVER
+                            | OBJ_BUTTON_BAR
+                    ),
+                front: objs.is_front(o.id),
                 children: Vec::new(),
                 bounds: b.map_or([0; 4], px),
                 shown: o.bounds_in(size, area).map(px),
@@ -1286,7 +1308,7 @@ impl Design for Live<'_> {
         let mut top: Vec<(u32, LayoutObject)> = order
             .iter()
             .filter(|o| !o.in_portal() || portal_of(o).is_none())
-            .filter(|o| objs.parent(o.id).is_none())
+            .filter(|o| objs.parent(o.id).is_none() && objs.button_of(o.id).is_none())
             .filter_map(|o| Some((o.id, nest(&objs, o.id, &view, objs.objects.len())?)))
             .collect();
         for o in order.iter().filter(|o| o.in_portal()) {

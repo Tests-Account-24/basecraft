@@ -185,8 +185,8 @@
 //!   and sets the layout (no error); [original layout] before any layout
 //!   is 105; by name a separator never matches; by number a separator's
 //!   position is 105;
-//! - object names are not stored in LAY-02: they come from
-//!   [`Runtime::object_names`], filled by the caller;
+//! - object names are read from the file (LAY-02 v1.4 §2.9, key `10`);
+//!   [`Runtime::object_names`], filled by the caller, overrides them;
 //! - Go to Field without a current layout accepts any field; with one, the
 //!   field must have an object (LAY-02 field index), the first by object
 //!   id; a repetition the object does not show becomes its first shown;
@@ -879,7 +879,8 @@ pub struct Runtime {
     /// Insert Current User Name (`Get ( UserName )`).
     pub user_name: String,
     /// SCR-11 §2.4: (layout, object) → the object's name (*Nom* in the
-    /// Position inspector), not stored in LAY-02.
+    /// Position inspector), overriding the name stored in the file
+    /// (LAY-02 v1.4 §2.9).
     pub object_names: BTreeMap<(u32, u32), String>,
     /// LAY-03: (layout, object) → a data format that overrides the
     /// object's stored key `0D` (§2.7); read by `GetLayoutObjectAttribute`.
@@ -3217,8 +3218,17 @@ impl Runtime {
         let w = self.window();
         w.layout
             .zip(w.active.object)
-            .and_then(|k| self.object_names.get(&k).cloned())
+            .and_then(|(l, o)| self.object_name(l, o))
             .unwrap_or_default()
+    }
+
+    /// The name of object `id` of layout `layout`: [`Runtime::object_names`],
+    /// else the stored name (LAY-02 v1.4 §2.9).
+    pub fn object_name(&self, layout: u32, id: u32) -> Option<String> {
+        self.object_names
+            .get(&(layout, id))
+            .cloned()
+            .or_else(|| read_objects(&self.file, layout).ok()?.get(id)?.name.clone())
     }
 
     /// The base table of local occurrence `occ`.
@@ -3646,12 +3656,15 @@ impl Runtime {
         let Some(layout) = self.window().layout else {
             return OBJECT_MISSING;
         };
-        let id = self
-            .object_names
-            .iter()
-            .find(|((l, _), n)| *l == layout && n.to_lowercase() == name)
-            .map(|((_, o), _)| *o);
         let objs = self.layout_objects().unwrap_or_default();
+        let id = objs
+            .objects
+            .iter()
+            .find(|o| {
+                let n = self.object_names.get(&(layout, o.id)).or(o.name.as_ref());
+                n.is_some_and(|n| n.to_lowercase() == name)
+            })
+            .map(|o| o.id);
         let Some(o) = id.and_then(|id| objs.get(id)).cloned() else {
             return OBJECT_MISSING;
         };

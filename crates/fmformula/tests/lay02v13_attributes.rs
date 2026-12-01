@@ -134,7 +134,8 @@ fn lay02v13_attributes() {
         ("f1", "enclosingObject", "p1"),
         ("p2", "enclosingObject", "tc"),
         ("tc", "enclosingObject", ""),
-        ("tc", "containedObjects", "p1\rp2"),
+        // v1.4 §2.9: the content as LayoutObjectNames lists it.
+        ("tc", "containedObjects", "p1\r<\rf1\r>\rp2\r<\r>"),
         ("p1", "containedObjects", "f1"),
         ("wv", "containedObjects", ""),
         // f1 at 10, 30 inside p1 (0, 0) inside tc (20, 100): window
