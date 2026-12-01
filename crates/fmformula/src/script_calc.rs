@@ -27,7 +27,8 @@
 //!   `LastMessageChoice` from the last Show Custom Dialog (SCR-21).
 //!   SCR-11: `ActiveFieldName`, `ActiveRepetitionNumber`,
 //!   `ActivePortalRowNumber` and `ActiveLayoutObjectName` from the front
-//!   window's [`fmstore::runtime::Active`]. The context occurrence is the
+//!   window's [`fmstore::runtime::Active`]; SCR-12: `ActiveSelectionStart`
+//!   and `ActiveSelectionSize` from its selection. The context occurrence is the
 //!   front window's layout's when it has one.
 //!
 //! - SCR-16, CAL-31, CAL-35, CAL-39: the window's position, size, zoom,
@@ -94,6 +95,8 @@ struct Schema {
     /// (table, field) → kind.
     kinds: HashMap<(u32, u32), FieldKind>,
     functions: BTreeMap<u32, fmstore::customfunctions::CustomFunction>,
+    /// layout → its occurrence (layouts proper only), for the context.
+    layouts: BTreeMap<u32, u32>,
 }
 
 fn store(e: impl std::fmt::Debug) -> Error {
@@ -107,6 +110,12 @@ impl Schema {
             tables: BTreeMap::new(),
             kinds: HashMap::new(),
             functions: fmstore::customfunctions::read_custom_functions(file).map_err(store)?,
+            layouts: read_layouts(file)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, l)| l.kind() == fmstore::layouts::Kind::Layout)
+                .filter_map(|(id, l)| Some((id, l.occurrence()?)))
+                .collect(),
         };
         let mut catalogs = BTreeMap::new();
         for (id, o) in read_occurrences(file).map_err(store)? {
@@ -264,8 +273,12 @@ impl Calc for ScriptCalc {
         let Some(schema) = self.schema.as_mut() else {
             return Err(1200);
         };
+        // Runtime::context_occurrence over the cached schema: it rereads
+        // the catalogs, which made every evaluation scan the file.
         let ctx = rt
-            .context_occurrence()
+            .window()
+            .layout
+            .and_then(|l| schema.layouts.get(&l).copied())
             .filter(|o| schema.tables.contains_key(o))
             .unwrap_or_else(|| schema.context(rt.window().record.table));
         let key = (ctx, f.source.clone(), f.exec.clone());
@@ -494,6 +507,8 @@ impl Context for Live<'_> {
             "activerepetitionnumber" => text(rt.active_repetition_number()),
             "activeportalrownumber" => text(rt.active_portal_row_number()),
             "activelayoutobjectname" => text(rt.active_layout_object_name()),
+            "activeselectionstart" => text(rt.active_selection_start()),
+            "activeselectionsize" => text(rt.active_selection_size()),
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
             "lastmessagechoice" => text(rt.last_message_choice()),

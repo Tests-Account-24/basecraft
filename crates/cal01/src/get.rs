@@ -39,6 +39,9 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("ActiveRepetitionNumber", true, ""),
     ("ActivePortalRowNumber", true, ""),
     ("ActiveLayoutObjectName", false, ""),
+    // SCR-12 (🔸 types: numbers).
+    ("ActiveSelectionStart", true, ""),
+    ("ActiveSelectionSize", true, ""),
     // SCR-16 §2.3 (🔸 types: numbers).
     ("WindowTop", true, ""),
     ("WindowLeft", true, ""),
