@@ -1,4 +1,4 @@
-//! PRN-02 v1.0: the PDF written by *Sauvegarder en PDF*.
+//! PRN-02 v1.1: the PDF written by *Sauvegarder en PDF*.
 //!
 //! - [`records_pages`]: which records are saved (§2.6);
 //! - [`draw_pages`]: PRN-01 pages + layout objects + values → [`PdfPage`];
@@ -17,6 +17,17 @@
 //! written per page (stream, length, page), then fonts, `/Pages`,
 //! `/Catalog`, `/Info`.
 //!
+//! v1.1 (§2.8) adds to the drawing model: shapes with borders and dashes
+//! ([`Shape::Path`]), styled text runs with alignment and wrapping
+//! ([`Shape::Block`]), container images ([`Shape::Image`], JPEG kept as
+//! is, PNG decoded by [`image`]), chart rasters ([`Shape::ChartImage`])
+//! and vector button icons ([`Shape::Icon`]). Images go through a Form
+//! XObject and make the page's `/Contents` an array of two streams.
+//!
+//! Conditional formatting (§2.8.7) leaves no trace of its own: the
+//! caller resolves the conditions (LAY-05) and draws the resulting style
+//! (font face, size, colour) like any other text.
+//!
 //! 🔸 `/ID` is BaseCraft's own: the MD5 of the bytes before the xref
 //! (both values equal; on append, the first is kept and the second is the
 //! MD5 of the whole new file before its xref).
@@ -33,15 +44,56 @@ use crate::paginate::{
 };
 use crate::xlsx::{deflate, inflate};
 
-/// §2.4: the subset tag, the same in every file written.
+pub mod image;
+
+use image::{decode_png, jpeg_info};
+
+/// §2.4: the subset tag of the first font of a file (or appended
+/// section); further fonts follow [`subset_tag`].
 pub const SUBSET_TAG: &str = "AAAAAB+";
 /// `/Creator`: BaseCraft's own name and version.
 pub const CREATOR: &str = concat!("BaseCraft ", env!("CARGO_PKG_VERSION"));
-/// §2.3: the only operators in a content stream.
-pub const OPERATORS: [&str; 18] = [
+/// §2.3 + §2.8: the only operators in a content stream (`f*` is used by
+/// §2.8's fills though §2.3's list leaves it out).
+pub const OPERATORS: [&str; 25] = [
     "q", "Q", "cm", "m", "l", "h", "W", "n", "f", "re", "rg", "w", "BT", "ET", "Tf", "Tm", "Tz",
-    "Tj",
+    "Tj", "c", "RG", "S", "d", "B", "Do", "f*",
 ];
+
+/// §2.8.4: the `n`-th subset tag of a file (0 → `AAAAAB+`, 1 →
+/// `AAAAAC+`…), one per font in order of first use (🔸 FileMaker's order
+/// only partly follows first use).
+pub fn subset_tag(n: usize) -> String {
+    let mut v = n + 1;
+    let mut t = [b'A'; 6];
+    for c in t.iter_mut().rev() {
+        *c = b'A' + (v % 26) as u8;
+        v /= 26;
+    }
+    format!("{}+", String::from_utf8_lossy(&t))
+}
+
+/// §2.8.4: text `Face` bits drawn here. Bold and italic are separate
+/// fonts (the caller picks the face's [`Font`]), never synthesised.
+pub const FACE_STRIKE: u16 = 1;
+pub const FACE_SUPERSCRIPT: u16 = 4;
+pub const FACE_SUBSCRIPT: u16 = 8;
+pub const FACE_WORD_UNDERLINE: u16 = 64;
+pub const FACE_DOUBLE_UNDERLINE: u16 = 128;
+pub const FACE_UNDERLINE: u16 = 1024;
+pub const FACE_HIGHLIGHT: u16 = 4096;
+pub const FACE_CONDENSED: u16 = 8192;
+pub const FACE_EXTENDED: u16 = 16384;
+
+/// §2.8.3: Bézier control-point ratio for quarter circles (the value
+/// that reproduces the spec's `13.431456` / `26.862912`).
+pub const KAPPA: f64 = 0.552_284_8;
+/// §2.8.5: line pitch / text size (15 pt for 12 pt text, 🔸 scaled).
+pub const LEADING: f64 = 1.25;
+/// §2.8.6: chart raster pixels per point.
+pub const CHART_PX_PER_PT: f64 = 4.0;
+/// §2.8.6: an icon's coordinate space (`0 0 24 24`).
+pub const ICON_VIEW: f64 = 24.0;
 /// §2.6: the record id drawn for *Enregistrement vierge* (no values).
 pub const BLANK_RECORD: RecordId = 0;
 
@@ -193,6 +245,146 @@ pub enum Shape {
         size: f64,
         rgb: [f64; 3],
     },
+    /// §2.8.3: a rectangle (rounded when `radius` > 0), an ellipse or a
+    /// line filling `bounds`. `dash` applies to stroked borders and
+    /// lines (🔸 not to the filled ring of rounded shapes).
+    Path {
+        bounds: Bounds,
+        geometry: Geometry,
+        fill: Option<[f64; 3]>,
+        stroke: Option<Stroke>,
+        dash: Dash,
+    },
+    /// §2.8.4–2.8.5: styled runs, aligned and wrapped here.
+    Block(TextBlock),
+    /// §2.8.2: a container's image file (JPEG or PNG), 1 pt per pixel,
+    /// centred in `bounds`. Unreadable data draws nothing.
+    Image {
+        bounds: Bounds,
+        data: Vec<u8>,
+    },
+    /// §2.8.6: a chart's raster (`rgba`, 4 bytes per pixel, rendered by
+    /// the caller at [`CHART_PX_PER_PT`]) from the top-left corner. The
+    /// frame is drawn by the caller as [`Shape::Path`]s.
+    ChartImage {
+        bounds: Bounds,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// §2.8.6: a button icon, `size` points square, centred; `paths` in
+    /// [`ICON_VIEW`] coordinates (y down, as SVG).
+    Icon {
+        bounds: Bounds,
+        size: f64,
+        paths: Vec<IconPath>,
+    },
+}
+
+impl Shape {
+    pub fn bounds(&self) -> &Bounds {
+        match self {
+            Shape::Fill { bounds, .. }
+            | Shape::Text { bounds, .. }
+            | Shape::Path { bounds, .. }
+            | Shape::Image { bounds, .. }
+            | Shape::ChartImage { bounds, .. }
+            | Shape::Icon { bounds, .. } => bounds,
+            Shape::Block(b) => &b.bounds,
+        }
+    }
+}
+
+/// [`Shape::Path`]'s outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Geometry {
+    Rect {
+        radius: f64,
+    },
+    Ellipse,
+    /// From the top-left to the bottom-right corner.
+    Line,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub width: f64,
+    pub rgb: [f64; 3],
+}
+
+/// `border-style` (§2.8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dash {
+    #[default]
+    Solid,
+    /// `[ 3.027374·w 3.027374·w ] 0 d`.
+    Dashed,
+    /// `[ 0.9999925·w … ] 0 d`.
+    Dotted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// A text object: runs drawn one after the other, broken into lines at
+/// `\r` / `\n` and, when `wrap`, between words to fit the width. Text
+/// past the bottom is still written and hidden by the clip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextBlock {
+    pub bounds: Bounds,
+    pub runs: Vec<Run>,
+    pub align: Align,
+    pub wrap: bool,
+}
+
+/// One style run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub text: String,
+    /// Index in the fonts given to [`write_pdf`]: one font per face.
+    pub font: usize,
+    pub size: f64,
+    pub rgb: [f64; 3],
+    /// `FACE_*` bits.
+    pub face: u16,
+    /// The colour of [`FACE_HIGHLIGHT`].
+    pub highlight: [f64; 3],
+}
+
+impl Run {
+    /// Black, plain, yellow highlight.
+    pub fn new(text: &str, font: usize, size: f64) -> Self {
+        Self {
+            text: text.into(),
+            font,
+            size,
+            rgb: [0.0; 3],
+            face: 0,
+            highlight: [1.0, 1.0, 0.0],
+        }
+    }
+}
+
+/// A path segment, in icon coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    Move(f64, f64),
+    Line(f64, f64),
+    Curve(f64, f64, f64, f64, f64, f64),
+    Close,
+}
+
+/// One icon element: filled `f*`, stroked `S`, or both `B`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IconPath {
+    pub segs: Vec<Seg>,
+    pub fill: Option<[f64; 3]>,
+    pub stroke: Option<Stroke>,
 }
 
 /// *Enregistrer* (§2.6).
@@ -504,31 +696,105 @@ fn rgb(c: &[f64; 3]) -> String {
     format!("{} {} {} rg\r\n", num(c[0]), num(c[1]), num(c[2]))
 }
 
-/// A page's content stream (§2.3) and the fonts it uses.
-fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> (String, BTreeSet<usize>) {
-    let mut s = format!("1 0 0 -1 0 {} cm\r\n", num(setup.height));
-    s += &rect(&Bounds {
+fn stroke_rgb(c: &[f64; 3]) -> String {
+    format!("{} {} {} RG\r\n", num(c[0]), num(c[1]), num(c[2]))
+}
+
+/// `x y`.
+fn pt(x: f64, y: f64) -> String {
+    format!("{} {}", num(x), num(y))
+}
+
+/// An image drawn through a Form XObject; also the key that shares one
+/// XObject between pages.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Pic {
+    /// A JPEG or PNG file.
+    File(Vec<u8>),
+    /// RGBA pixels, width, height.
+    Raster(Vec<u8>, u32, u32),
+}
+
+/// One page's content as it is built.
+#[derive(Default)]
+struct Out {
+    s: String,
+    /// Where the second stream starts (§2.8.1): the first image.
+    split: Option<usize>,
+    /// Fonts in `/FN` order (§2.8.4: per page, first use).
+    fonts: Vec<usize>,
+    /// Images in `/Fm` order.
+    pics: Vec<Pic>,
+    text: bool,
+}
+
+impl Out {
+    fn font(&mut self, f: usize) -> usize {
+        self.text = true;
+        match self.fonts.iter().position(|&x| x == f) {
+            Some(i) => i + 1,
+            None => {
+                self.fonts.push(f);
+                self.fonts.len()
+            }
+        }
+    }
+
+    /// `q <matrix> cm /Fmk Do Q`, opening the second stream at the first.
+    fn pic(&mut self, p: Pic, matrix: &str) {
+        let k = match self.pics.iter().position(|x| *x == p) {
+            Some(i) => i + 1,
+            None => {
+                self.pics.push(p);
+                self.pics.len()
+            }
+        };
+        self.split.get_or_insert(self.s.len());
+        let _ = write!(self.s, "q\r\n{matrix} cm\r\n/Fm{k} Do\r\nQ\r\n");
+    }
+}
+
+/// A page's content stream (§2.3, §2.8).
+fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
+    let mut o = Out {
+        s: format!("1 0 0 -1 0 {} cm\r\n", num(setup.height)),
+        ..Out::default()
+    };
+    o.s += &rect(&Bounds {
         top: setup.margin,
         left: setup.margin,
         bottom: setup.height - setup.margin,
         right: setup.width - setup.margin,
     });
-    let mut used = BTreeSet::new();
     for g in &page.groups {
         let b = &g.bounds;
-        s += "q\r\n";
-        s += &rect(b);
-        let _ = write!(s, "1 0 0 1 {} {} cm\r\n", num(b.left), num(b.top));
+        o.s += "q\r\n";
+        o.s += &rect(b);
+        let _ = write!(o.s, "1 0 0 1 {} {} cm\r\n", num(b.left), num(b.top));
         for shape in &g.shapes {
-            let (Shape::Fill { bounds, .. } | Shape::Text { bounds, .. }) = shape;
-            s += "q\r\n";
-            s += &rect(bounds);
-            let _ = write!(s, "1 0 0 1 {} {} cm\r\n", num(bounds.left), num(bounds.top));
+            let bounds = shape.bounds();
+            let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            // A line's stroke reaches past its bounds.
+            let pad = match shape {
+                Shape::Path {
+                    geometry: Geometry::Line,
+                    stroke: Some(s),
+                    ..
+                } => s.width,
+                _ => 0.0,
+            };
+            o.s += "q\r\n";
+            o.s += &rect(&Bounds {
+                top: bounds.top - pad,
+                left: bounds.left - pad,
+                bottom: bounds.bottom + pad,
+                right: bounds.right + pad,
+            });
+            let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
             match shape {
-                Shape::Fill { bounds: b, rgb: c } => {
-                    s += &rgb(c);
-                    let (w, h) = (b.right - b.left, b.bottom - b.top);
-                    let _ = write!(s, "0 0 {} {} re\r\nf\r\n", num(w), num(h));
+                Shape::Fill { rgb: c, .. } => {
+                    o.s += &rgb(c);
+                    let _ = write!(o.s, "0 0 {} re\r\nf\r\n", pt(w, h));
                 }
                 Shape::Text {
                     text,
@@ -536,51 +802,620 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> (String,
                     size,
                     rgb: c,
                     ..
-                } => {
-                    let Some(f) = fonts.get_mut(*font) else {
-                        s += "Q\r\n";
-                        continue;
-                    };
-                    used.insert(*font);
-                    let units = f64::from(f.tt.units);
-                    let asc = f64::from(f.tt.ascent) * size / units;
-                    let line = (f64::from(f.tt.ascent) - f64::from(f.tt.descent)
-                        + f64::from(f.tt.line_gap))
-                        * size
-                        / units;
-                    let mut base = asc;
-                    for l in text.split(['\r', '\n']) {
-                        let mut gids = String::new();
-                        for ch in l.chars().filter(|c| !c.is_control()) {
-                            let g = f.tt.glyph(ch);
-                            f.glyphs.entry(g).or_insert(ch);
-                            let _ = write!(gids, "{g:04X}");
-                        }
-                        if !gids.is_empty() {
-                            s += "BT\r\n";
-                            s += &rgb(c);
-                            s += "100 Tz\r\n";
-                            let _ = write!(
-                                s,
-                                "1 0 0 -1 0 {} Tm\r\n/FN{} {} Tf\r\n<{gids}> Tj\r\nET\r\n",
-                                num(base),
-                                font + 1,
-                                num(*size)
-                            );
-                        }
-                        base += line;
+                } => plain_text(&mut o, text, *font, *size, c, fonts),
+                Shape::Path {
+                    geometry,
+                    fill,
+                    stroke,
+                    dash,
+                    ..
+                } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
+                Shape::Block(blk) => block(&mut o, blk, fonts),
+                Shape::Image { data, .. } => {
+                    let size = jpeg_info(data)
+                        .map(|(a, b, _)| (a, b))
+                        .or_else(|| decode_png(data).map(|p| (p.width, p.height)));
+                    if let Some((pw, ph)) = size {
+                        let (pw, ph) = (f64::from(pw), f64::from(ph));
+                        let m = format!("1 0 0 -1 {}", pt((w - pw) / 2.0, (h - ph) / 2.0 + ph));
+                        o.pic(Pic::File(data.clone()), &m);
                     }
                 }
+                Shape::ChartImage {
+                    width,
+                    height,
+                    rgba,
+                    ..
+                } => {
+                    let k = 1.0 / CHART_PX_PER_PT;
+                    let m = format!(
+                        "{} 0 0 {} 0 {}",
+                        num(k),
+                        num(-k),
+                        num(f64::from(*height) * k)
+                    );
+                    o.pic(Pic::Raster(rgba.clone(), *width, *height), &m);
+                }
+                Shape::Icon { size, paths, .. } => o.s += &icon(w, h, *size, paths),
             }
-            s += "Q\r\n";
+            o.s += "Q\r\n";
         }
-        s += "Q\r\n";
+        o.s += "Q\r\n";
     }
-    (s, used)
+    o
 }
 
-/// Writes the pages (stream, length, page each), giving numbers at first
-/// reference; returns the page numbers and the parent `/Pages` number.
+/// v1.0 text: one face, one line per `\n` / `\r`.
+fn plain_text(
+    o: &mut Out,
+    text: &str,
+    font: usize,
+    size: f64,
+    c: &[f64; 3],
+    fonts: &mut [FontUse],
+) {
+    let Some(f) = fonts.get_mut(font) else {
+        return;
+    };
+    let units = f64::from(f.tt.units);
+    let asc = f64::from(f.tt.ascent) * size / units;
+    let line = (f64::from(f.tt.ascent) - f64::from(f.tt.descent) + f64::from(f.tt.line_gap)) * size
+        / units;
+    let mut base = asc;
+    for l in text.split(['\r', '\n']) {
+        let mut gids = String::new();
+        for ch in l.chars().filter(|c| !c.is_control()) {
+            let g = f.tt.glyph(ch);
+            f.glyphs.entry(g).or_insert(ch);
+            let _ = write!(gids, "{g:04X}");
+        }
+        if !gids.is_empty() {
+            let n = o.font(font);
+            o.s += "BT\r\n";
+            o.s += &rgb(c);
+            o.s += "100 Tz\r\n";
+            let _ = write!(
+                o.s,
+                "1 0 0 -1 0 {} Tm\r\n/FN{n} {} Tf\r\n<{gids}> Tj\r\nET\r\n",
+                num(base),
+                num(size)
+            );
+        }
+        base += line;
+    }
+}
+
+/// `x0 y0 x1 y1` as a closed path `m l l l l h h` (§2.8.3).
+fn box_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    format!(
+        "{} m\r\n{} l\r\n{} l\r\n{} l\r\n{} l\r\nh\r\nh\r\n",
+        pt(x0, y0),
+        pt(x1, y0),
+        pt(x1, y1),
+        pt(x0, y1),
+        pt(x0, y0)
+    )
+}
+
+/// A rounded rectangle, from the top edge clockwise, one `c` per corner.
+fn round_path(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> String {
+    let k = r * KAPPA;
+    format!(
+        "{} m\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\nh\r\n",
+        pt(x0 + r, y0),
+        pt(x1 - r, y0),
+        pt(x1 - r + k, y0),
+        pt(x1, y0 + r - k),
+        pt(x1, y0 + r),
+        pt(x1, y1 - r),
+        pt(x1, y1 - r + k),
+        pt(x1 - r + k, y1),
+        pt(x1 - r, y1),
+        pt(x0 + r, y1),
+        pt(x0 + r - k, y1),
+        pt(x0, y1 - r + k),
+        pt(x0, y1 - r),
+        pt(x0, y0 + r),
+        pt(x0, y0 + r - k),
+        pt(x0 + r - k, y0),
+        pt(x0 + r, y0),
+    )
+}
+
+/// An ellipse: 4 `c`, starting at the left end.
+fn ellipse_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (kx, ky) = ((x1 - x0) / 2.0 * KAPPA, (y1 - y0) / 2.0 * KAPPA);
+    format!(
+        "{} m\r\n{} {} {} c\r\n{} {} {} c\r\n{} {} {} c\r\n{} {} {} c\r\nh\r\n",
+        pt(x0, cy),
+        pt(x0, cy - ky),
+        pt(cx - kx, y0),
+        pt(cx, y0),
+        pt(cx + kx, y0),
+        pt(x1, cy - ky),
+        pt(x1, cy),
+        pt(x1, cy + ky),
+        pt(cx + kx, y1),
+        pt(cx, y1),
+        pt(cx - kx, y1),
+        pt(x0, cy + ky),
+        pt(x0, cy),
+    )
+}
+
+fn dash_op(dash: Dash, width: f64) -> String {
+    let k = match dash {
+        Dash::Solid => return String::new(),
+        Dash::Dashed => 3.027_374,
+        Dash::Dotted => 0.999_992_5,
+    };
+    let v = num(k * width);
+    format!("[ {v} {v} ] 0 d\r\n")
+}
+
+/// §2.8.3: a shape `w` × `h` from the origin.
+fn path(
+    g: Geometry,
+    w: f64,
+    h: f64,
+    fill: Option<[f64; 3]>,
+    stroke: Option<Stroke>,
+    dash: Dash,
+) -> String {
+    let mut s = String::new();
+    let b = stroke.map_or(0.0, |k| k.width);
+    match g {
+        Geometry::Line => {
+            let Some(k) = stroke else { return s };
+            // Extended by w/2 along the direction (|dx| + |dy| = w/2).
+            let n = (w.abs() + h.abs()).max(f64::MIN_POSITIVE);
+            let (ex, ey) = (b / 2.0 * w / n, b / 2.0 * h / n);
+            let _ = write!(
+                s,
+                "{} w\r\n{}{}{} m\r\n{} l\r\nS\r\n",
+                num(b),
+                stroke_rgb(&k.rgb),
+                dash_op(dash, b),
+                pt(-ex, -ey),
+                pt(w + ex, h + ey)
+            );
+        }
+        Geometry::Rect { radius } if radius <= 0.0 => {
+            if let Some(c) = fill {
+                s += &rgb(&c);
+                s += &box_path(b, b, w - b, h - b);
+                s += "f*\r\n";
+            }
+            if let Some(k) = stroke {
+                let d = b / 2.0;
+                s += &dash_op(dash, b);
+                for (a, z) in [
+                    ((0.0, d), (w, d)),
+                    ((0.0, h - d), (w, h - d)),
+                    ((w - d, b), (w - d, h - b)),
+                    ((d, b), (d, h - b)),
+                ] {
+                    let _ = write!(
+                        s,
+                        "{} w\r\n{}{} m\r\n{} l\r\nS\r\n",
+                        num(b),
+                        stroke_rgb(&k.rgb),
+                        pt(a.0, a.1),
+                        pt(z.0, z.1)
+                    );
+                }
+            }
+        }
+        _ => {
+            let shape = |i: f64| match g {
+                Geometry::Rect { radius } => round_path(i, i, w - i, h - i, (radius - i).max(0.0)),
+                _ => ellipse_path(i, i, w - i, h - i),
+            };
+            if let Some(c) = fill {
+                s += &rgb(&c);
+                s += &shape(b);
+                s += "f*\r\n";
+            }
+            if let Some(k) = stroke {
+                s += &rgb(&k.rgb);
+                s += &shape(0.0);
+                s += &shape(b);
+                s += "f*\r\n";
+            }
+        }
+    }
+    s
+}
+
+/// §2.8.6: an icon centred in `w` × `h`, scaled from [`ICON_VIEW`].
+fn icon(w: f64, h: f64, size: f64, paths: &[IconPath]) -> String {
+    let k = size / ICON_VIEW;
+    let v = num(ICON_VIEW);
+    let mut s = format!(
+        "q\r\n{} 0 0 {} {} cm\r\n0 0 m\r\n{v} 0 l\r\n{v} {v} l\r\n0 {v} l\r\nh\r\nW\r\nn\r\n",
+        num(k),
+        num(k),
+        pt((w - size) / 2.0, (h - size) / 2.0)
+    );
+    for p in paths {
+        if let Some(k) = p.stroke {
+            let _ = write!(s, "{} w\r\n", num(k.width));
+        }
+        if let Some(c) = p.fill {
+            s += &rgb(&c);
+        }
+        if let Some(k) = p.stroke {
+            s += &stroke_rgb(&k.rgb);
+        }
+        for seg in &p.segs {
+            let _ = match *seg {
+                Seg::Move(x, y) => write!(s, "{} m\r\n", pt(x, y)),
+                Seg::Line(x, y) => write!(s, "{} l\r\n", pt(x, y)),
+                Seg::Curve(a, b, c, d, e, f) => {
+                    write!(s, "{} {} {} c\r\n", pt(a, b), pt(c, d), pt(e, f))
+                }
+                Seg::Close => write!(s, "h\r\n"),
+            };
+        }
+        s += match (p.fill.is_some(), p.stroke.is_some()) {
+            (true, true) => "B\r\n",
+            (false, true) => "S\r\n",
+            (true, false) => "f*\r\n",
+            (false, false) => "n\r\n",
+        };
+    }
+    s + "Q\r\n"
+}
+
+/// A run's drawn size and horizontal scale.
+fn run_metrics(r: &Run) -> (f64, f64) {
+    let size = if r.face & (FACE_SUPERSCRIPT | FACE_SUBSCRIPT) != 0 {
+        r.size * 7.0 / 12.0
+    } else {
+        r.size
+    };
+    let tz = if r.face & FACE_CONDENSED != 0 {
+        90.0
+    } else if r.face & FACE_EXTENDED != 0 {
+        110.0
+    } else {
+        100.0
+    };
+    (size, tz)
+}
+
+/// `c`'s advance in run `r`, in points.
+fn advance(fonts: &[FontUse], r: &Run, c: char) -> f64 {
+    let Some(f) = fonts.get(r.font) else {
+        return 0.0;
+    };
+    let (size, tz) = run_metrics(r);
+    f64::from(f.tt.advance(f.tt.glyph(c))) * size / f64::from(f.tt.units) * tz / 100.0
+}
+
+/// §2.8.5: the lines of `b`, as (run, character), broken at `\r` / `\n`
+/// and, when wrapping, after the last space that keeps the line within
+/// the width (a word longer than the line is not split).
+fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
+    let width = b.bounds.right - b.bounds.left;
+    let mut lines: Vec<Vec<(usize, char)>> = vec![vec![]];
+    let mut w = 0.0;
+    for (ri, r) in b.runs.iter().enumerate() {
+        for c in r.text.chars() {
+            if c == '\r' || c == '\n' {
+                lines.push(vec![]);
+                w = 0.0;
+                continue;
+            }
+            if c.is_control() {
+                continue;
+            }
+            let cw = advance(fonts, r, c);
+            if let Some(line) = lines.last_mut()
+                && b.wrap
+                && c != ' '
+                && w + cw > width + 1e-9
+                && let Some(p) = line.iter().rposition(|&(_, ch)| ch == ' ')
+            {
+                let rest = line.split_off(p + 1);
+                w = rest
+                    .iter()
+                    .map(|&(i, ch)| advance(fonts, &b.runs[i], ch))
+                    .sum();
+                lines.push(rest);
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push((ri, c));
+            }
+            w += cw;
+        }
+    }
+    lines
+}
+
+/// §2.8.4–2.8.5: one `q q BT … ET Q Q` per run piece of each line.
+fn block(o: &mut Out, b: &TextBlock, fonts: &mut [FontUse]) {
+    let width = b.bounds.right - b.bounds.left;
+    let lines = lines_of(b, fonts);
+    let mut base = 0.0;
+    let mut last_size = b.runs.first().map_or(0.0, |r| r.size);
+    for (li, line) in lines.iter().enumerate() {
+        let size = line
+            .iter()
+            .map(|&(i, _)| b.runs[i].size)
+            .fold(0.0, f64::max);
+        let size = if size > 0.0 { size } else { last_size };
+        last_size = size;
+        if li == 0 {
+            base = line
+                .iter()
+                .filter_map(|&(i, _)| {
+                    let r = &b.runs[i];
+                    let f = fonts.get(r.font)?;
+                    Some(f64::from(f.tt.ascent) * r.size / f64::from(f.tt.units))
+                })
+                .fold(0.0, f64::max);
+        } else {
+            base += LEADING * size;
+        }
+        // Pieces: consecutive characters of one run.
+        let mut pieces: Vec<(usize, String)> = vec![];
+        for &(i, c) in line {
+            match pieces.last_mut() {
+                Some((j, s)) if *j == i => s.push(c),
+                _ => pieces.push((i, c.to_string())),
+            }
+        }
+        let wid = |f: &[FontUse], i: usize, s: &str| -> f64 {
+            s.chars().map(|c| advance(f, &b.runs[i], c)).sum()
+        };
+        let full: f64 = pieces.iter().map(|(i, s)| wid(fonts, *i, s)).sum();
+        let trail: f64 = line
+            .iter()
+            .rev()
+            .take_while(|x| x.1 == ' ')
+            .map(|&(i, c)| advance(fonts, &b.runs[i], c))
+            .sum();
+        let mut x = match b.align {
+            Align::Left => 0.0,
+            Align::Right => width - (full - trail),
+            Align::Center => (width - (full - trail)) / 2.0,
+        };
+        for (i, s) in &pieces {
+            let r = &b.runs[*i];
+            let pw = wid(fonts, *i, s);
+            let word = wid(fonts, *i, s.trim_end_matches(' '));
+            run(o, r, s, x, base, pw, word, fonts);
+            x += pw;
+        }
+    }
+}
+
+/// One run piece at `x` on baseline `base`, `pw` wide (`word` without
+/// its trailing spaces), with its highlight before and lines after.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    o: &mut Out,
+    r: &Run,
+    s: &str,
+    x: f64,
+    base: f64,
+    pw: f64,
+    word: f64,
+    fonts: &mut [FontUse],
+) {
+    let Some(f) = fonts.get_mut(r.font) else {
+        return;
+    };
+    let (size, tz) = run_metrics(r);
+    let y = if r.face & FACE_SUPERSCRIPT != 0 {
+        base - r.size / 2.0
+    } else if r.face & FACE_SUBSCRIPT != 0 {
+        base + r.size / 4.0
+    } else {
+        base
+    };
+    let mut gids = String::new();
+    for ch in s.chars() {
+        let g = f.tt.glyph(ch);
+        f.glyphs.entry(g).or_insert(ch);
+        let _ = write!(gids, "{g:04X}");
+    }
+    let units = f64::from(f.tt.units);
+    let (asc, desc) = (
+        f64::from(f.tt.ascent) * r.size / units,
+        f64::from(f.tt.descent) * r.size / units,
+    );
+    let n = o.font(r.font);
+    o.s += "q\r\nq\r\n";
+    if r.face & FACE_HIGHLIGHT != 0 {
+        // 🔸 the rectangle's height: the font's ascent to descent.
+        o.s += &rgb(&r.highlight);
+        let (t, bo) = (base - asc, base - desc);
+        let _ = write!(
+            o.s,
+            "{} m\r\n{} l\r\n{} l\r\n{} l\r\nh\r\nf\r\n",
+            pt(x, t),
+            pt(x + pw, t),
+            pt(x + pw, bo),
+            pt(x, bo)
+        );
+    }
+    let _ = write!(
+        o.s,
+        "BT\r\n{}{} Tz\r\n1 0 0 -1 {} Tm\r\n/FN{n} {} Tf\r\n<{gids}> Tj\r\nET\r\n",
+        rgb(&r.rgb),
+        num(tz),
+        pt(x, y),
+        num(size)
+    );
+    let mut line = |dy: f64, len: f64| {
+        let _ = write!(
+            o.s,
+            "1 w\r\n{} m\r\n{} l\r\nS\r\n",
+            pt(x, y + dy),
+            pt(x + len, y + dy)
+        );
+    };
+    if r.face & FACE_UNDERLINE != 0 {
+        line(1.0, pw);
+    }
+    if r.face & FACE_WORD_UNDERLINE != 0 {
+        line(1.0, word);
+    }
+    if r.face & FACE_DOUBLE_UNDERLINE != 0 {
+        line(1.0, pw);
+        line(3.0, pw);
+    }
+    if r.face & FACE_STRIKE != 0 {
+        // 🔸 5 pt above the baseline at 12 pt, scaled with the size.
+        line(-5.0 * r.size / 12.0, pw);
+    }
+    o.s += "Q\r\nQ\r\n";
+}
+
+impl Writer {
+    /// Stream `n` with `entries` (in order, `/Length` given as `len`),
+    /// its data already encoded, then the length object.
+    fn put(&mut self, n: u32, len: u32, entries: &[(&str, String)], encoded: &[u8]) {
+        self.offsets.insert(n, self.buf.len());
+        let head = format!("{n} 0 obj\r\n{}\r\nstream\r\n", dict(entries));
+        self.buf.extend(head.as_bytes());
+        self.buf.extend(encoded);
+        self.buf.extend(b"\r\nendstream\r\nendobj\r\n");
+        self.obj(len, &encoded.len().to_string());
+    }
+
+    /// An image XObject (§2.8.2).
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &mut self,
+        n: u32,
+        w: u32,
+        h: u32,
+        space: &str,
+        smask: Option<u32>,
+        filter: &str,
+        encoded: &[u8],
+    ) {
+        let len = self.alloc();
+        let mut e = vec![
+            ("Type", "/XObject".to_string()),
+            ("Subtype", "/Image".into()),
+            ("Width", w.to_string()),
+            ("Height", h.to_string()),
+            ("BitsPerComponent", "8".into()),
+            ("ColorSpace", space.into()),
+        ];
+        if let Some(m) = smask {
+            e.push(("SMask", r(m)));
+        }
+        e.push(("Filter", filter.into()));
+        e.push(("Length", r(len)));
+        self.put(n, len, &e, encoded);
+    }
+
+    /// Form `n` drawing image `img` (`w` × `h` px) as `/Im1`.
+    fn form(&mut self, n: u32, w: u32, h: u32, img: u32, grey: bool) {
+        let res = self.alloc();
+        let len = self.alloc();
+        let proc = if grey { "/ImageB" } else { "/ImageC" };
+        self.obj(
+            res,
+            &dict(&[
+                ("ProcSet", format!("[ {proc} /PDF ]")),
+                ("XObject", format!("<< /Im1 {} >>", r(img))),
+            ]),
+        );
+        let body = format!("q\r\n{w} 0 0 {h} 0 0 cm\r\n/Im1 Do\r\nQ\r\n");
+        let z = zlib(body.as_bytes());
+        self.put(
+            n,
+            len,
+            &[
+                ("Type", "/XObject".into()),
+                ("Subtype", "/Form".into()),
+                ("FormType", "1".into()),
+                ("BBox", format!("[ 0 0 {w} {h} ]")),
+                ("Resources", r(res)),
+                ("Filter", "/FlateDecode".into()),
+                ("Length", r(len)),
+            ],
+            &z,
+        );
+    }
+}
+
+/// §2.8.2: the Form XObject `form` and the objects behind it: the image
+/// (JPEG as is, else Flate pixels), and with alpha its `/SMask` plus the
+/// unused Form around the mask.
+fn emit_pic(w: &mut Writer, form: u32, p: &Pic) {
+    let img = w.alloc();
+    if let Pic::File(d) = p
+        && let Some((pw, ph, comps)) = jpeg_info(d)
+    {
+        let space = match comps {
+            1 => "/DeviceGray",
+            4 => "/DeviceCMYK",
+            _ => "/DeviceRGB",
+        };
+        w.image(img, pw, ph, space, None, "/DCTDecode", d);
+        w.form(form, pw, ph, img, comps == 1);
+        return;
+    }
+    let px = match p {
+        Pic::File(d) => decode_png(d),
+        Pic::Raster(rgba, pw, ph) => {
+            let n = (*pw as usize) * (*ph as usize);
+            (rgba.len() >= 4 * n).then(|| image::Pixels {
+                width: *pw,
+                height: *ph,
+                channels: 3,
+                color: rgba[..4 * n]
+                    .chunks(4)
+                    .flat_map(|c| c[..3].iter().copied())
+                    .collect(),
+                alpha: Some(rgba[..4 * n].chunks(4).map(|c| c[3]).collect()),
+            })
+        }
+    };
+    let Some(px) = px else {
+        // Keep the reserved numbers valid objects.
+        w.obj(img, "null");
+        w.obj(form, "null");
+        return;
+    };
+    let grey = px.channels == 1;
+    let space = if grey { "/DeviceGray" } else { "/DeviceRGB" };
+    let mask = px.alpha.as_ref().map(|_| w.alloc());
+    w.image(
+        img,
+        px.width,
+        px.height,
+        space,
+        mask,
+        "/FlateDecode",
+        &zlib(&px.color),
+    );
+    if let (Some(m), Some(a)) = (mask, &px.alpha) {
+        w.image(
+            m,
+            px.width,
+            px.height,
+            "/DeviceGray",
+            None,
+            "/FlateDecode",
+            &zlib(a),
+        );
+        let unused = w.alloc();
+        w.form(unused, px.width, px.height, m, true);
+    }
+    w.form(form, px.width, px.height, img, grey);
+}
+
+/// Writes the pages (stream(s), length, page each), giving numbers at
+/// first reference; returns the page numbers and the parent `/Pages`.
 fn emit_pages(
     w: &mut Writer,
     pages: &[PdfPage],
@@ -589,27 +1424,65 @@ fn emit_pages(
 ) -> (Vec<u32>, u32) {
     let mut parent = None;
     let mut kids = vec![];
+    let mut forms: BTreeMap<Pic, u32> = BTreeMap::new();
     for p in pages {
-        let (text, used) = content(p, setup, fonts);
+        let out = content(p, setup, fonts);
         let c = w.alloc();
         let l = w.alloc();
-        for &f in &used {
+        for &f in &out.fonts {
             if fonts[f].num.is_none() {
                 fonts[f].num = Some(w.alloc());
             }
         }
+        let mut new = vec![];
+        let fm: Vec<u32> = out
+            .pics
+            .iter()
+            .map(|pic| {
+                *forms.entry(pic.clone()).or_insert_with(|| {
+                    let n = w.alloc();
+                    new.push((n, pic));
+                    n
+                })
+            })
+            .collect();
         let pg = w.alloc();
         let par = match parent {
             Some(x) => x,
             None => *parent.insert(w.alloc()),
         };
-        w.stream(c, l, &[], text.as_bytes());
-        let mut res = String::from("<< /ProcSet [ /PDF /Text ]");
-        if !used.is_empty() {
+        let bytes = out.s.as_bytes();
+        let at = out.split.unwrap_or(bytes.len());
+        w.stream(c, l, &[], &bytes[..at]);
+        for (n, pic) in new {
+            emit_pic(w, n, pic);
+        }
+        let contents = match out.split {
+            Some(_) => {
+                let c2 = w.alloc();
+                let l2 = w.alloc();
+                w.stream(c2, l2, &[], &bytes[at..]);
+                format!("[ {} {} ]", r(c), r(c2))
+            }
+            None => r(c),
+        };
+        let mut res = String::from(if out.text {
+            "<< /ProcSet [ /PDF /Text ]"
+        } else {
+            "<< /ProcSet [ /PDF ]"
+        });
+        if !out.fonts.is_empty() {
             res += " /Font <<";
-            for &f in &used {
+            for (i, &f) in out.fonts.iter().enumerate() {
                 let n = fonts[f].num.unwrap_or(0);
-                let _ = write!(res, " /FN{} {}", f + 1, r(n));
+                let _ = write!(res, " /FN{} {}", i + 1, r(n));
+            }
+            res += " >>";
+        }
+        if !fm.is_empty() {
+            res += " /XObject <<";
+            for (i, n) in fm.iter().enumerate() {
+                let _ = write!(res, " /Fm{} {}", i + 1, r(*n));
             }
             res += " >>";
         }
@@ -624,7 +1497,7 @@ fn emit_pages(
                     format!("[ 0 0 {} {} ]", num(setup.width), num(setup.height)),
                 ),
                 ("Resources", res),
-                ("Contents", r(c)),
+                ("Contents", contents),
             ]),
         );
         kids.push(pg);
@@ -634,11 +1507,14 @@ fn emit_pages(
 }
 
 /// §2.4: each used font as Type0 + CIDFontType2 + descriptor + subset.
+/// v1.1: in order of first use, tagged `AAAAAB+`, `AAAAAC+`…; weight,
+/// italic angle and fixed pitch from the font (OS/2, post).
 fn emit_fonts(w: &mut Writer, fonts: &[FontUse]) {
-    for f in fonts {
-        let Some(t0) = f.num else { continue };
+    let mut used: Vec<(u32, &FontUse)> = fonts.iter().filter_map(|f| Some((f.num?, f))).collect();
+    used.sort_by_key(|u| u.0);
+    for (i, (t0, f)) in used.into_iter().enumerate() {
         let [cid, info, desc, set, set_l, file, file_l, uni, uni_l] = [(); 9].map(|()| w.alloc());
-        let name = format!("/{SUBSET_TAG}{}", f.font.name);
+        let name = format!("/{}{}", subset_tag(i), f.font.name);
         let units = f64::from(f.tt.units);
         let k = |v: i16| num((f64::from(v) * 1000.0 / units).round());
         let mut keep: BTreeSet<u16> = f.glyphs.keys().copied().collect();
@@ -690,19 +1566,23 @@ fn emit_fonts(w: &mut Writer, fonts: &[FontUse]) {
                 ("FontName", name),
                 ("FontFamily", text_string(f.font.family)),
                 ("FontStretch", "/Normal".into()),
-                ("FontWeight", "400".into()),
+                ("FontWeight", f.tt.weight.to_string()),
                 (
                     "FontBBox",
                     format!("[ {} {} {} {} ]", k(b[0]), k(b[1]), k(b[2]), k(b[3])),
                 ),
-                ("ItalicAngle", "0".into()),
+                ("ItalicAngle", num(f.tt.italic_angle)),
                 ("Ascent", k(f.tt.ascent)),
                 ("Descent", k(f.tt.descent)),
                 ("CapHeight", k(f.tt.cap_height)),
                 ("XHeight", k(f.tt.x_height)),
                 ("StemV", "80".into()),
                 ("CIDSet", r(set)),
-                ("Flags", "34".into()),
+                (
+                    "Flags",
+                    (34 + u8::from(f.tt.fixed_pitch) + 64 * u8::from(f.tt.italic_angle != 0.0))
+                        .to_string(),
+                ),
                 ("FontFile2", r(file)),
             ]),
         );
@@ -1352,6 +2232,12 @@ pub struct TrueType<'a> {
     /// xMin, yMin, xMax, yMax.
     pub bbox: [i16; 4],
     pub num_glyphs: u16,
+    /// OS/2 `usWeightClass` (400 without OS/2).
+    pub weight: u16,
+    /// post `italicAngle`, degrees.
+    pub italic_angle: f64,
+    /// post `isFixedPitch`.
+    pub fixed_pitch: bool,
     metrics: u16,
     long_loca: bool,
     /// The format 4 subtable.
@@ -1380,6 +2266,12 @@ impl<'a> TrueType<'a> {
                 ((p == 3 && e == 1 || p == 0) && be16(sub, 0)? == 4).then_some(sub)
             })
         });
+        let weight = tables.get(b"OS/2").and_then(|t| be16(t, 4)).unwrap_or(400);
+        let post = tables.get(b"post");
+        let italic_angle = post
+            .and_then(|t| be32(t, 4))
+            .map_or(0.0, |v| f64::from(v as i32) / 65536.0);
+        let fixed_pitch = post.and_then(|t| be32(t, 12)).is_some_and(|v| v != 0);
         let os2 = tables
             .get(b"OS/2")
             .filter(|t| be16(t, 0).is_some_and(|v| v >= 2));
@@ -1398,6 +2290,9 @@ impl<'a> TrueType<'a> {
             line_gap: i16at(hhea, 8)?,
             metrics: be16(hhea, 34)?,
             num_glyphs: be16(tables.get(b"maxp")?, 4)?,
+            weight,
+            italic_angle,
+            fixed_pitch,
             cap_height: os2.and_then(|t| i16at(t, 88)).unwrap_or(ascent),
             x_height: os2.and_then(|t| i16at(t, 86)).unwrap_or(ascent / 2),
             cmap,
