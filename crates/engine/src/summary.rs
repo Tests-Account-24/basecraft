@@ -69,6 +69,7 @@ impl Src<'_> {
             },
             (Some(fs::Value::Number(n)), _) => Value::Number(n),
             (Some(fs::Value::Text(t)), _) => Value::text(t),
+            (Some(fs::Value::Error), _) => Value::text("?"),
             _ => Value::empty(),
         }
     }
@@ -158,40 +159,42 @@ pub fn summarize_sorted(
         let mut per = fs::per_record(&t, &s, &ids(found), &keys(sort));
         return t.value(&s, per.swap_remove(pos));
     }
-    if s.operation == Operation::Fraction {
-        return fraction(&t, &s, group, found, sort);
+    if s.operation == Operation::Fraction && group.len() < found.len() {
+        return t.value(&s, fraction(&t, &s, group, found, sort));
     }
     t.value(&s, fs::over(&t, &s, &ids(group)))
 }
 
-/// Fraction of Total over `group`: its total over the found set's, or
-/// over the total of the groups of the second field it belongs to when
-/// subtotaled (empty when the found set is not sorted by that field).
-// fmfind's `over` gives a fraction's total (FND-06 🔸): the division over
-// a group is done here.
-fn fraction(t: &Src, s: &Summary, group: &[usize], found: &[usize], sort: &[u32]) -> Value {
-    let total = |set: &[usize]| t.value(s, fs::over(t, s, &ids(set)));
-    let whole: Vec<usize> = if s.variant {
-        let by = s.second.as_deref().unwrap_or_default();
-        let Some(gs) = fs::groups(t, &ids(found), &keys(sort), by) else {
-            return Value::empty();
-        };
-        let pos: Vec<usize> = group
-            .iter()
-            .filter_map(|r| found.iter().position(|x| x == r))
-            .collect();
-        gs.into_iter()
-            .filter(|g| pos.iter().any(|p| g.contains(p)))
-            .flat_map(|g| found[g].to_vec())
-            .collect()
-    } else {
-        found.to_vec()
+/// Fraction of Total over `group`, a part of `found` that `fmfind`
+/// divides itself: a sort group of `found` (by one of the fields `sort`)
+/// or a single record. Empty for any other part.
+// ponytail: other parts (not a sort group) have no fmfind entry point and
+// read as empty; nothing passes one today.
+fn fraction(
+    t: &Src,
+    s: &Summary,
+    group: &[usize],
+    found: &[usize],
+    sort: &[u32],
+) -> Vec<fs::Value> {
+    let Some(start) = group
+        .first()
+        .and_then(|g| found.iter().position(|r| r == g))
+        .filter(|&p| found.get(p..p + group.len()) == Some(group))
+    else {
+        return Vec::new();
     };
-    match (total(group), total(&whole)) {
-        (Value::Number(a), Value::Number(b)) => num::div(&a, &b, &num::Precision::default())
-            .map_or_else(|_| Value::empty(), Value::Number),
-        _ => Value::empty(),
-    }
+    let (records, keys) = (ids(found), keys(sort));
+    let part = start..start + group.len();
+    sort.iter()
+        .filter_map(|by| fs::sub_summaries(t, s, &records, &keys, &by.to_string()))
+        .flatten()
+        .find(|(g, _)| *g == part)
+        .map(|(_, v)| v)
+        .or_else(|| {
+            (group.len() == 1).then(|| fs::per_record(t, s, &records, &keys).swap_remove(start))
+        })
+        .unwrap_or_default()
 }
 
 /// What summary field `field` shows on the body of record `record` of a
