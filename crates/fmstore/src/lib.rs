@@ -98,6 +98,7 @@ pub mod themes;
 pub mod transactions;
 pub mod tree;
 pub mod triggers;
+pub mod undo;
 pub mod update;
 pub mod valuelists;
 pub mod windows;
