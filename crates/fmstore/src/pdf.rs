@@ -345,7 +345,7 @@ pub fn save_records_as_pdf(
 // ------------------------------------------------------------ writer
 
 /// A number with at most 6 decimals, trailing zeros removed.
-fn num(v: f64) -> String {
+pub fn num(v: f64) -> String {
     let s = format!("{v:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
@@ -371,7 +371,8 @@ fn text_string(s: &str) -> String {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+/// Upper-case hex digits.
+pub fn hex(b: &[u8]) -> String {
     b.iter().fold(String::new(), |mut s, x| {
         let _ = write!(s, "{x:02X}");
         s
