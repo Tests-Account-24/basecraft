@@ -102,6 +102,16 @@
 //! 143 points, a 17-point scroll bar when the layout is taller) fits the
 //! three measured windows; growth is never negative; no anchor on either
 //! side keeps the object in place.
+//!
+//! LAY-07 v1.0 (views): [`Views`] from key `F1` (8 bytes, big-endian in
+//! [`LayoutEntry::f1`]): byte 7 the default view (`08` Form, `0A` List,
+//! `4A` Table), byte 8 bits `02` / `04` / `08` Form / List / Table not
+//! allowed. [`set_layout_views`] writes the entry's `F1` and the catalogue
+//! copy `04/01/07/<id>/F1` together. Choices (🔸): bytes 1–6 and byte 8's
+//! other bits (`21`) are kept as found (the entry's copy, else the
+//! catalogue's); without either copy they are the test file's
+//! `0000000F18F3` and `21`; byte 7 decodes by bit (`40` Table, else `02`
+//! List, else Form), so an absent `F1` is Form with every view allowed.
 
 use std::collections::BTreeMap;
 
@@ -1015,6 +1025,96 @@ pub fn set_layout_theme(
 ) -> Result<(), ScriptError> {
     edit_layout(file, id, who, storage, |m, e| {
         m.insert(ItemKey::value(join(e, &[&[THEME]])), idv(theme)?);
+        Ok(())
+    })
+}
+
+/// LAY-07 §2.5: a layout's views (key `F1`). Views are 0 Form, 1 List,
+/// 2 Table, as `Get ( LayoutViewState )`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Views {
+    pub default: u8,
+    /// Form, List, Table.
+    pub allowed: [bool; 3],
+}
+
+/// `F1` byte 7 by view.
+const VIEW_BYTES: [u8; 3] = [0x08, 0x0A, 0x4A];
+/// `F1` byte 8: Form, List, Table not allowed.
+const VIEW_FORBIDDEN: [u8; 3] = [0x02, 0x04, 0x08];
+/// 🔸 `F1` without a stored copy: the test file's bytes 1–6, byte 8 `21`.
+const F1_BASE: u64 = 0x0000_000F_18F3_0021;
+
+impl Views {
+    /// Decodes `F1` (0 when absent: Form, all allowed).
+    pub fn decode(f1: u64) -> Self {
+        let [.., d, b] = f1.to_be_bytes();
+        let default = if d & 0x40 != 0 {
+            2
+        } else if d & 0x02 != 0 {
+            1
+        } else {
+            0
+        };
+        Self {
+            default,
+            allowed: VIEW_FORBIDDEN.map(|bit| b & bit == 0),
+        }
+    }
+
+    /// `base` with bytes 7–8 set for these views; bytes 1–6 and byte 8's
+    /// other bits are kept.
+    pub fn encode(self, base: u64) -> u64 {
+        let mut b = base.to_be_bytes();
+        b[6] = VIEW_BYTES[usize::from(self.default.min(2))];
+        b[7] &= !0x0E;
+        for (bit, ok) in VIEW_FORBIDDEN.iter().zip(self.allowed) {
+            if !ok {
+                b[7] |= bit;
+            }
+        }
+        u64::from_be_bytes(b)
+    }
+
+    /// Whether `view` (0–2) is allowed.
+    pub fn allows(self, view: u8) -> bool {
+        self.allowed
+            .get(usize::from(view))
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+impl LayoutEntry {
+    /// LAY-07: the views of key `F1`.
+    pub fn views(&self) -> Views {
+        Views::decode(self.f1)
+    }
+}
+
+/// Sets the views of layout `id` (LAY-07 §2.5): `F1` of the entry and of
+/// its catalogue summary `04/01/07/<id>`, kept equal.
+pub fn set_layout_views(
+    file: &mut Vec<u8>,
+    id: u32,
+    views: Views,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let summary = join(&base(), &[&[HEADER], &[NAMES], &knum(id)?]);
+    edit_layout(file, id, who, storage, |m, e| {
+        let stored = |at: &[Key]| {
+            get(m, join(at, &[&[0xF1]]))
+                .filter(|v| v.len() == 8)
+                .cloned()
+        };
+        let old = stored(e)
+            .or_else(|| stored(&summary))
+            .and_then(|v| Some(u64::from_be_bytes(v.try_into().ok()?)))
+            .unwrap_or(F1_BASE);
+        let v = views.encode(old).to_be_bytes().to_vec();
+        m.insert(ItemKey::value(join(e, &[&[0xF1]])), v.clone());
+        m.insert(ItemKey::value(join(&summary, &[&[0xF1]])), v);
         Ok(())
     })
 }

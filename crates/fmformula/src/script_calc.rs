@@ -949,7 +949,7 @@ impl Context for Live<'_> {
             ),
             "windowname" => text(rt.window().name.as_deref().unwrap_or(self.window_name)),
             "windowmode" => text(rt.window_mode()),
-            "pagenumber" => text(rt.page_number().unwrap_or(0)),
+            "pagenumber" => text(rt.get_page_number()),
             "lastmessagechoice" => text(rt.last_message_choice()),
             "triggerkeystroke" => text(rt.trigger_keystroke()),
             "windowtop" => text(rt.window_geometry().0),
