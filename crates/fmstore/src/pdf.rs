@@ -1120,6 +1120,17 @@ fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
 /// the width (a word longer than the line is not split). `adv` gives a
 /// character's advance in a run ([`run_advance`]).
 pub fn wrap_runs(b: &TextBlock, adv: impl Fn(&Run, char) -> f64) -> Vec<Vec<(usize, char)>> {
+    wrap_runs_split(b, adv, false)
+}
+
+/// [`wrap_runs`]; with `split_words`, a word longer than the line is also
+/// cut between two letters, after the last one that fits, with no hyphen
+/// (LAY-08 §2.6, Browse mode; the PDF does not split).
+pub fn wrap_runs_split(
+    b: &TextBlock,
+    adv: impl Fn(&Run, char) -> f64,
+    split_words: bool,
+) -> Vec<Vec<(usize, char)>> {
     let width = b.bounds.right - b.bounds.left;
     let mut lines: Vec<Vec<(usize, char)>> = vec![vec![]];
     let mut w = 0.0;
@@ -1134,15 +1145,21 @@ pub fn wrap_runs(b: &TextBlock, adv: impl Fn(&Run, char) -> f64) -> Vec<Vec<(usi
                 continue;
             }
             let cw = adv(r, c);
-            if let Some(line) = lines.last_mut()
-                && b.wrap
-                && c != ' '
-                && w + cw > width + 1e-9
-                && let Some(p) = line.iter().rposition(|&(_, ch)| ch == ' ')
-            {
-                let rest = line.split_off(p + 1);
-                w = rest.iter().map(|&(i, ch)| adv(&b.runs[i], ch)).sum();
-                lines.push(rest);
+            if b.wrap && c != ' ' && w + cw > width + 1e-9 {
+                if let Some(line) = lines.last_mut()
+                    && let Some(p) = line.iter().rposition(|&(_, ch)| ch == ' ')
+                {
+                    let rest = line.split_off(p + 1);
+                    w = rest.iter().map(|&(i, ch)| adv(&b.runs[i], ch)).sum();
+                    lines.push(rest);
+                }
+                if split_words
+                    && w + cw > width + 1e-9
+                    && lines.last().is_some_and(|l| !l.is_empty())
+                {
+                    lines.push(vec![]);
+                    w = 0.0;
+                }
             }
             if let Some(line) = lines.last_mut() {
                 line.push((ri, c));
