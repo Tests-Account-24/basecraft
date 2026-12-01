@@ -85,6 +85,9 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCR-13 / SCR-15 Fields and found-set steps | v1.0 (codes; stored sort order and stored find requests in the step; Replace Field Contents modes; insert steps) | accepted | `fmstore`: SCR-15 29/29, SCR-13 28/28, real found sets in the runtime | not yet |
 | LAY-01 Layouts and parts | v1.0 part 1 (catalogue like scripts, numbered-field property blocks, table occurrence, parts with types and heights, layout numbering) | accepted | `fmstore`: 9 passed, 1 skipped (🔸) | not yet |
 | SCR-11 Navigation steps | v1.0 (Go to Layout, Field, Portal Row, Related Record, Object: storage, behaviour, errors; active-object Get codes) | accepted | `fmstore`, `fmformula`: all vectors pass | not yet |
+| REC-04 Index keys for numbers, dates and times | v1.0 (number key nibbles, negatives inverted, date part, order, last-written repetition) | accepted | in progress (`fmstore`) | — |
+| REC-08 Containers | v1.0 (store catalogue, streams, embedded / external / reference, sharing, GetAsText) | accepted | — | — |
+| APP-02 File options | in progress | — | — | — |
 | FND-06 Summary fields | v1.0 (storage of the 9 operations and options, value rules, running values with restart, grouping by the sort comparison without expansion) | accepted | `fmfind` 72 checks, `fmstore` 48 checks: all pass | not yet |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | in progress | — | — | — |
 | LAY-02 Layout objects | v1.0 part 1 (object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: 9 passed, 2 skipped (🔸) | not yet |

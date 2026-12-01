@@ -92,7 +92,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 51 of 131 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
+**Specified: 55 of 131 milestones** (▓░░░░░░░░░░░░░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -142,6 +142,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
+| REC-04 Number and date index keys | ✅ v1.0 | 🚧 `fmstore` | — |
+| REC-08 Containers | ✅ v1.0 | — | — |
+| APP-02 File options | 🚧 | — | — |
 | FND-06 Summary fields | ✅ v1.0 | ✅ `fmfind` + `fmstore` | — |
 | CAL-31 / 35 / 39 Get functions | 🚧 | — | — |
 | LAY-02 Layout objects | ✅ v1.1 | ✅ `fmstore` | — |
