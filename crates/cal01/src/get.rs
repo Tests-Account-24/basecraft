@@ -33,6 +33,8 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("LayoutTableName", false, ""),
     ("WindowName", false, ""),
     ("WindowMode", true, ""),
+    // PRN-01 §2.2: the current page in preview (🔸 type: a number).
+    ("PageNumber", true, ""),
     // SCR-11 §2.7 (🔸 types: the count and numbers are numbers).
     ("LayoutCount", true, ""),
     ("ActiveFieldName", false, ""),

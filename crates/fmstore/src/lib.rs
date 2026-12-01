@@ -38,6 +38,7 @@
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
 //! - [`found`]: fmfind's record source over a base table (FND-01/04/05);
+//! - [`paginate`]: PRN-01 v1.1, a report split into pages (preview);
 //! - [`textio`]: IO-01, text export (tab, CSV, merge) and import;
 //! - [`editing`]: SCR-12 / SCR-19, the editing and spelling steps and the
 //!   clipboard;
@@ -59,6 +60,7 @@ pub mod merge;
 pub mod occurrences;
 pub mod options;
 pub mod pages;
+pub mod paginate;
 pub mod record;
 pub mod records;
 pub mod relations;
