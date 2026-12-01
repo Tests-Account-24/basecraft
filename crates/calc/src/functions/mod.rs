@@ -122,15 +122,15 @@ pub static FUNCTIONS: &[Func] = &[
     c("Exp", 1, 1),
     e("Factorial", 1, 2, number::factorial),
     e("Floor", 1, 1, number::floor),
-    e("FV", 3, 3, number::fv),
+    c("FV", 3, 3),
     e("Int", 1, 1, number::int_),
     c("Lg", 1, 1),
     c("Ln", 1, 1),
     c("Log", 1, 1),
     e("Mod", 2, 2, number::modulo),
     e("Pi", 0, 0, number::pi),
-    e("PMT", 3, 3, number::pmt),
-    e("PV", 3, 3, number::pv),
+    c("PMT", 3, 3),
+    c("PV", 3, 3),
     c("Radians", 1, 1),
     e("Random", 0, 0, number::random),
     e("RGB", 3, 3, number::rgb),
@@ -1051,20 +1051,12 @@ fn list(ev: &mut Evaluator, a: &[Expr]) -> R {
 }
 
 /// Sum of payment_i / (1 + rate)^i, i starting at 1.
+/// NPV over the payments' repetitions, on cal01 (CAL-14).
 fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
     field_alone(&a[..1])?;
-    let payments = expand(ev, &a[0])?;
-    let rate = ev.eval(&a[1])?.num_or_zero();
-    let w = ev.prec;
-    let base = num::add(&num::int(1), &rate)?;
-    let mut total = num::int(0);
-    let mut factor = num::int(1);
-    for p in payments.iter().filter_map(Value::to_num) {
-        factor = num::mul(&factor, &base)?;
-        let term = num::div(&p, &factor, &w).map_err(|_| EvalError::generic("division by zero"))?;
-        total = num::add(&total, &term)?;
-    }
-    Ok(Value::Number(total))
+    let mut args = expand(ev, &a[0])?;
+    args.push(ev.eval(&a[1])?);
+    cal01(ev, "NPV", &args)
 }
 
 // ---- conversion ----------------------------------------------------------------
