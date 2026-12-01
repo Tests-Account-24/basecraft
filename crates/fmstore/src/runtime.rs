@@ -262,6 +262,14 @@
 //! Excel export (IO-02, [`crate::xlsx`]) evaluates the *Options Excel*
 //! calculations (sheet, title, subject, author) and dates the file with
 //! [`Runtime::clock`]; a key `86` type code not known: 800, no file.
+//! XML import (IO-03 v1.2 §2.4, [`Runtime::import_xml`],
+//! [`crate::xmlimport`]): FMPXMLRESULT only (else 717), a file that does
+//! not parse 718 (the parser's message in the alert), both leaving the
+//! found set. COL `n` goes to the `n`-th target marked *Import*, or by
+//! name (case-insensitive, 🔸) with [`BY_NAME`], unknown names skipped.
+//! The DATA text is stored as it is (CR LF and LF as ¶), typed fields
+//! reading it with the file's locale; a plain field keeps the first DATA,
+//! a repeating field one DATA per repetition (🔸 not observed).
 //!
 //! *Sauvegarder en Excel* (IO-02 v1.1 §2.5, step 143,
 //! [`crate::textio::save_excel_step`]): the browsed records (or only the
@@ -2900,11 +2908,6 @@ impl Runtime {
                 false => COMMAND_INVALID,
             });
         };
-        // An XML import is stored only (IO-03 v1.1): as before key `86`
-        // was read, it is not run.
-        if matches!(&t, Transfer::Import(o) if matches!(o.format, Format::Xml(_))) {
-            return Ok(COMMAND_INVALID);
-        }
         let fm = matches!(&t, Transfer::Import(o) if o.format == Format::FileMaker);
         let (paths, code) = match step.parts.get(&0).and_then(|p| p.paths.as_deref()) {
             Some(lines) => self.candidates(lines, fm),
@@ -2923,6 +2926,7 @@ impl Runtime {
             Transfer::Import(o) => match paths.into_iter().find(|p| self.fs.is_file(p)) {
                 Some(p) if fm => self.import_filemaker(&p, &o),
                 Some(p) if o.format == Format::Xlsx => self.import_xlsx(&p, &o),
+                Some(p) if matches!(o.format, Format::Xml(_)) => self.import_xml(&p, &o),
                 Some(p) => self.import_records(&p, &o),
                 None => Ok(code),
             },
@@ -3212,6 +3216,79 @@ impl Runtime {
             for (v, &(f, m)) in row.into_iter().zip(&o.mapping) {
                 if let (Ok(f), Map::Import, false) = (u16::try_from(f), m, v.is_empty()) {
                     rec.fields.entry(f).or_default().insert(1, v);
+                }
+            }
+            ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);
+        }
+        self.found_as(table, ids);
+        Ok(0)
+    }
+
+    /// IO-03 v1.2 §2.4: the FMPXMLRESULT import of `path` into the front
+    /// window's table (module notes). Missing: 100; not FMPXMLRESULT: 717;
+    /// not parsed: 718; the found set unchanged on error.
+    pub fn import_xml(&mut self, path: &Path, o: &ImportOptions) -> Result<u16, RecordError> {
+        let Some(data) = self.fs.read(path) else {
+            return Ok(FILE_MISSING);
+        };
+        let x = match crate::xmlimport::read_fmpxmlresult(&data) {
+            Ok(x) => x,
+            Err(e) => {
+                // The alert text rides on the step-alert slot `finish` reads.
+                self.pdf.alert = Some(crate::pdfsteps::PdfAlert::Text(e.alert()));
+                return Ok(e.code());
+            }
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let table = self.window().record.table;
+        let fc = read_fields(&self.file, table)?;
+        let imported = |f: u32| o.mapping.iter().any(|&(m, s)| m == f && s == Map::Import);
+        // COL j → target field.
+        let targets: Vec<Option<u32>> = if o.options & BY_NAME != 0 {
+            x.fields
+                .iter()
+                .map(|n| {
+                    let n = n.to_lowercase();
+                    let same =
+                        |f: &&u32| fc.fields.get(f).is_some_and(|x| x.name.to_lowercase() == n);
+                    fc.fields
+                        .keys()
+                        .find(same)
+                        .copied()
+                        .filter(|&f| imported(f))
+                })
+                .collect()
+        } else {
+            let marked: Vec<u32> = o
+                .mapping
+                .iter()
+                .filter(|m| m.1 == Map::Import)
+                .map(|m| m.0)
+                .collect();
+            let n = x.rows.iter().map(Vec::len).max().unwrap_or(0);
+            (0..n.max(x.fields.len()))
+                .map(|j| marked.get(j).copied())
+                .collect()
+        };
+        let reps = |f: u32| {
+            let def = fc.fields.get(&f).and_then(|f| f.definition);
+            def.map_or(1, |d| d.repetitions().max(1))
+        };
+        let how = import_how(o);
+        let mut ids = vec![];
+        for row in &x.rows {
+            let mut rec = Record::default();
+            for (values, target) in row.iter().zip(&targets) {
+                let Some(f) = *target else { continue };
+                let Ok(fid) = u16::try_from(f) else { continue };
+                for (rep, v) in (1..=reps(f)).zip(values) {
+                    let v = v.replace("\r\n", "\r").replace('\n', "\r");
+                    if !v.is_empty() {
+                        rec.fields.entry(fid).or_default().insert(rep, v);
+                    }
                 }
             }
             ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);

@@ -48,8 +48,8 @@
 //! record's modification count (`FC`, [`mod_count`]). `&`, `'`, `"`, `<`,
 //! `>` are entities; CR and TAB stay raw. Key `86` (IO-03 v1.1): `XMLE
 //! 00 01`, the grammar `00 01` / `00 02`, `00 00` on export; `XML 00 01
-//! 01`, the file name (length + XOR-5A), `00` on import (read and
-//! written only: the runtime does not import XML). Choices (🔸):
+//! 01`, the file name (length + XOR-5A), `00` on import (the import
+//! itself: [`crate::xmlimport`], IO-03 v1.2). Choices (🔸):
 //! `EMPTYOK` is always `YES`, `MAXREPEAT`
 //! 1 (repetition 1 only); a container field is written `TEXT`; in
 //! FMPDSORESULT a space in a field name becomes `_`.
@@ -87,7 +87,8 @@ pub enum Format {
     Csv,
     /// *Mailing* (`.mer`), export only.
     Merge,
-    /// XML (IO-03); on import, stored only ([`ImportOptions::xml_file`]).
+    /// XML (IO-03); on import FMPXMLRESULT ([`crate::xmlimport`]), the
+    /// file named in [`ImportOptions::xml_file`].
     Xml(Grammar),
     /// A FileMaker file (IO-04), import only; key `86` `FMPR`.
     FileMaker,
