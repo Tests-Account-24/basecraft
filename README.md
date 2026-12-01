@@ -155,7 +155,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | — |
 | CAL-19 Containers and encodings | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-21 Miscellaneous functions | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-41a ExecuteSQL (part 1) | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-41a ExecuteSQL (part 1) | ✅ v1.0 | ✅ `cal01` | — |
 | IO-01 Text import and export | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
