@@ -1,4 +1,4 @@
-//! REC-08 v1.0 vectors (containers), SCH-02 v1.1 §2.8 (inline or node
+//! REC-08 v1.1 vectors (containers), SCH-02 v1.1 §2.8 (inline or node
 //! text) and SCH-06 v1.1 (option byte). Synthetic buffers only. Run with
 //! `--nocapture` for the summary.
 #![allow(clippy::panic)]
@@ -743,10 +743,42 @@ fn sch06(t: &mut Tally) {
     t.check("SCH-06 v1.1 write", ok_all, || "write".into());
 }
 
+/// REC-08 v1.1: the marker and the name encodings (C09).
+fn rec08_v11(t: &mut Tally) {
+    let marker = fmstore::text::scsu_decode(&hex("1B 68 80"));
+    t.check(
+        "v1.1 §2.2 marker U+E000",
+        containers::MARKER == '\u{E000}' && marker.as_deref() == Ok("\u{E000}"),
+        || format!("{marker:?}"),
+    );
+    let name = "\u{E9}\u{20AC}.txt";
+    let s = containers::streams_of(name, b"Hi", Some("fnd/fE/"));
+    let stream = |tag: &[u8; 4]| s.as_ref().and_then(|s| s.get(tag)).cloned();
+    let fnam_tail = hex("0006 B35C76742E222E");
+    t.check(
+        "C09 FNAM 0006 + 7 bytes",
+        stream(b"FNAM").is_some_and(|v| v.ends_with(&fnam_tail) && v.len() == 4 + 5 + 9)
+            && stream(b"FNAM").and_then(|v| parse_fnam(&v)) == Some(("file".into(), name.into())),
+        || format!("{:02X?}", stream(b"FNAM")),
+    );
+    t.check(
+        "C09 file name raw UTF-8",
+        stream(b"file").is_some_and(|v| v.ends_with(&hex("C3A9E282AC2E74787400")))
+            && stream(b"file").and_then(|v| parse_remote(&v)).map(|r| r.2) == Some(name.into()),
+        || format!("{:02X?}", stream(b"file")),
+    );
+    t.check(
+        "C09 REMO raw UTF-8",
+        stream(b"REMO") == Some([&[0u8; 8][..], b"fnd/fE/\0"].concat()),
+        || format!("{:02X?}", stream(b"REMO")),
+    );
+}
+
 #[test]
 fn rec08_sch02_sch06_vectors() {
     let mut t = Tally::default();
     rec08(&mut t);
+    rec08_v11(&mut t);
     sch02(&mut t);
     sch06(&mut t);
     t.report("REC-08 / SCH-02 §2.8 / SCH-06 v1.1");

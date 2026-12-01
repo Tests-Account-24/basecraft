@@ -1,0 +1,252 @@
+//! APP-02 v1.0: file options and file script triggers, key `18` of the
+//! file's own root node `02` (§2.1).
+//!
+//! [`FileOptions::decode`] / [`FileOptions::encode`] round-trip the value
+//! byte for byte: the fixed groups (🔸) are kept opaque, and so are the
+//! option bits not in §2.2 ([`Flags::other`]). A reference is `00` or a
+//! length byte, `01` and the identifier; an identifier above 255 is
+//! written big-endian in as many bytes as it needs (🔸 §5).
+//!
+//! The final byte is OnWindowTransaction's « Nom de rubrique », `00` when
+//! empty (🔸 deduced); anything else is kept raw in
+//! [`FileOptions::transaction_field`].
+
+use crate::stream::FileError;
+use crate::tree::{ItemKey, lookup};
+use crate::update::{Layout, UpdateError, Written, put};
+
+/// The root node and key of the value.
+pub const NODE: u8 = 0x02;
+pub const KEY: u8 = 0x18;
+
+/// Text entry (« Saisie de données », §2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEntry {
+    /// `0400`: always the current system settings.
+    System,
+    /// `0200`: ask if the settings differ.
+    Ask,
+    /// Neither: always the file's saved settings.
+    File,
+}
+
+/// The options word (§2.2). The default (`8403`) is a new file's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flags {
+    /// `8000`.
+    pub default_fields: bool,
+    /// `4000`.
+    pub hide_toolbars: bool,
+    /// `0400` / `0200`.
+    pub text_entry: TextEntry,
+    /// `0040` « Activer le modèle »: the open layout applies.
+    pub switch_layout: bool,
+    /// `0010` set means *no* special underline.
+    pub underline_questionable: bool,
+    /// `0008`.
+    pub smart_quotes: bool,
+    /// `0004`.
+    pub ime_overwrite: bool,
+    /// `0002`.
+    pub roman_line_breaking: bool,
+    /// `0001`.
+    pub asian_line_breaking: bool,
+    /// Bits not listed in §2.2, kept as read.
+    pub other: u16,
+}
+
+const KNOWN: u16 = 0xC65F;
+
+impl Default for Flags {
+    fn default() -> Self {
+        Self::from_word(0x8403)
+    }
+}
+
+impl Flags {
+    pub fn from_word(w: u16) -> Self {
+        let b = |m: u16| w & m != 0;
+        Self {
+            default_fields: b(0x8000),
+            hide_toolbars: b(0x4000),
+            text_entry: if b(0x0400) {
+                TextEntry::System
+            } else if b(0x0200) {
+                TextEntry::Ask
+            } else {
+                TextEntry::File
+            },
+            switch_layout: b(0x0040),
+            underline_questionable: !b(0x0010),
+            smart_quotes: b(0x0008),
+            ime_overwrite: b(0x0004),
+            roman_line_breaking: b(0x0002),
+            asian_line_breaking: b(0x0001),
+            other: w & !KNOWN,
+        }
+    }
+
+    pub fn word(&self) -> u16 {
+        let b = |on: bool, m: u16| if on { m } else { 0 };
+        b(self.default_fields, 0x8000)
+            | b(self.hide_toolbars, 0x4000)
+            | match self.text_entry {
+                TextEntry::System => 0x0400,
+                TextEntry::Ask => 0x0200,
+                TextEntry::File => 0,
+            }
+            | b(self.switch_layout, 0x0040)
+            | b(!self.underline_questionable, 0x0010)
+            | b(self.smart_quotes, 0x0008)
+            | b(self.ime_overwrite, 0x0004)
+            | b(self.roman_line_breaking, 0x0002)
+            | b(self.asian_line_breaking, 0x0001)
+            | (self.other & !KNOWN)
+    }
+}
+
+/// Key `02 18` decoded (§2.1). References are script ids, except
+/// [`FileOptions::open_layout`] (a layout id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileOptions {
+    /// `00 00`.
+    pub lead: [u8; 2],
+    pub flags: Flags,
+    /// `01 01` (🔸).
+    pub fixed1: [u8; 2],
+    pub on_first_window_open: Option<u32>,
+    pub on_last_window_close: Option<u32>,
+    /// Kept when [`Flags::switch_layout`] is off.
+    pub open_layout: Option<u32>,
+    /// `00 01 00 00 00 01 00 00 02 00` (🔸).
+    pub fixed2: [u8; 10],
+    pub on_window_open: Option<u32>,
+    pub on_window_close: Option<u32>,
+    /// `00 00 00 00` (🔸).
+    pub fixed3: [u8; 4],
+    pub on_file_av_player_change: Option<u32>,
+    /// `00 64 00 01` (🔸).
+    pub fixed4: [u8; 4],
+    pub on_window_transaction: Option<u32>,
+    /// OnWindowTransaction's field name, raw: `00` when empty (🔸).
+    pub transaction_field: Vec<u8>,
+}
+
+impl Default for FileOptions {
+    /// A new file's value with no open layout and no trigger.
+    fn default() -> Self {
+        Self {
+            lead: [0, 0],
+            flags: Flags::default(),
+            fixed1: [1, 1],
+            on_first_window_open: None,
+            on_last_window_close: None,
+            open_layout: None,
+            fixed2: [0, 1, 0, 0, 0, 1, 0, 0, 2, 0],
+            on_window_open: None,
+            on_window_close: None,
+            fixed3: [0; 4],
+            on_file_av_player_change: None,
+            fixed4: [0, 0x64, 0, 1],
+            on_window_transaction: None,
+            transaction_field: vec![0],
+        }
+    }
+}
+
+fn take<'a>(r: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (a, b) = r.split_at_checked(n)?;
+    *r = b;
+    Some(a)
+}
+
+fn fixed<const N: usize>(r: &mut &[u8]) -> Option<[u8; N]> {
+    take(r, N)?.try_into().ok()
+}
+
+/// A reference: `00`, or a length, `01` and the identifier.
+fn read_ref(r: &mut &[u8]) -> Option<Option<u32>> {
+    let n = usize::from(*take(r, 1)?.first()?);
+    if n == 0 {
+        return Some(None);
+    }
+    let (&tag, id) = take(r, n)?.split_first()?;
+    if tag != 1 || id.is_empty() || id.len() > 4 {
+        return None;
+    }
+    Some(Some(id.iter().fold(0, |a, &b| a << 8 | u32::from(b))))
+}
+
+fn write_ref(out: &mut Vec<u8>, id: Option<u32>) {
+    let Some(id) = id else {
+        out.push(0);
+        return;
+    };
+    let be = id.to_be_bytes();
+    let skip = be.iter().take(3).take_while(|&&b| b == 0).count();
+    out.push((5 - skip) as u8);
+    out.push(1);
+    out.extend_from_slice(&be[skip..]);
+}
+
+impl FileOptions {
+    /// Decodes key `02 18`; `None` when it does not follow §2.1.
+    pub fn decode(v: &[u8]) -> Option<Self> {
+        let r = &mut &v[..];
+        let lead = fixed(r)?;
+        let w = fixed::<2>(r)?;
+        Some(Self {
+            lead,
+            flags: Flags::from_word(u16::from_be_bytes(w)),
+            fixed1: fixed(r)?,
+            on_first_window_open: read_ref(r)?,
+            on_last_window_close: read_ref(r)?,
+            open_layout: read_ref(r)?,
+            fixed2: fixed(r)?,
+            on_window_open: read_ref(r)?,
+            on_window_close: read_ref(r)?,
+            fixed3: fixed(r)?,
+            on_file_av_player_change: read_ref(r)?,
+            fixed4: fixed(r)?,
+            on_window_transaction: read_ref(r)?,
+            transaction_field: r.to_vec(),
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = self.lead.to_vec();
+        out.extend_from_slice(&self.flags.word().to_be_bytes());
+        out.extend_from_slice(&self.fixed1);
+        write_ref(&mut out, self.on_first_window_open);
+        write_ref(&mut out, self.on_last_window_close);
+        write_ref(&mut out, self.open_layout);
+        out.extend_from_slice(&self.fixed2);
+        write_ref(&mut out, self.on_window_open);
+        write_ref(&mut out, self.on_window_close);
+        out.extend_from_slice(&self.fixed3);
+        write_ref(&mut out, self.on_file_av_player_change);
+        out.extend_from_slice(&self.fixed4);
+        write_ref(&mut out, self.on_window_transaction);
+        out.extend_from_slice(&self.transaction_field);
+        out
+    }
+}
+
+/// Reads key `02 18`: `Ok(None)` when absent or not decodable.
+pub fn read_file_options(file: &[u8]) -> Result<Option<FileOptions>, FileError> {
+    Ok(lookup(file, &[vec![NODE]], &[KEY])?.and_then(|v| FileOptions::decode(&v)))
+}
+
+/// Writes key `02 18`.
+pub fn write_file_options(
+    file: &mut Vec<u8>,
+    o: &FileOptions,
+    layout: Layout,
+) -> Result<Written, UpdateError> {
+    put(
+        file,
+        ItemKey::value(vec![vec![NODE], vec![KEY]]),
+        o.encode(),
+        layout,
+    )
+}

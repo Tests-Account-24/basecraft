@@ -78,6 +78,25 @@
 //! - the windows are a stack: a new window is in front, closing the front
 //!   one drops its uncommitted values and its locks.
 //!
+//! File triggers (APP-02 §2.3), from [`Runtime::file_options`] (key
+//! `02 18`, read by [`Runtime::new`]). Every triggered script runs at once
+//! with an empty parameter, nested: the running script's frames,
+//! transaction, error capture and last error are put aside and come back
+//! after it. [`Runtime::open_file`] applies the open layout (bit `0040`)
+//! and runs OnFirstWindowOpen then OnWindowOpen; [`Runtime::close_file`]
+//! runs OnWindowClose for each window, front first, then
+//! OnLastWindowClose before the last one goes; New Window runs
+//! OnWindowOpen in the new window, Close Window runs OnWindowClose in the
+//! closing one ([`Runtime::new_window_run`], [`Runtime::close_window_run`]
+//! and the steps). OnWindowTransaction runs after each commit: a record
+//! committed outside a block, or *Valider la transaction*. In a script it
+//! runs after the committing step; [`Runtime::run_pending`] runs the ones
+//! left by commits made outside a script. Commits made by its own script
+//! do not run it again. Choices (🔸): its « Nom de rubrique » is kept
+//! raw and its JSON parameter is not built (empty); Close Window on the
+//! last window closes nothing and runs nothing; deleting a record is not a
+//! commit; OnFileAVPlayerChange never runs (no media).
+//!
 //! Found sets (SCR-15, FND-05): each window has an [`fmfind::sort::FoundSet`]
 //! (all records at the start, a new window copies its parent's) and,
 //! in find mode, its requests ([`Window::find`]). Record steps move in it:
@@ -157,6 +176,7 @@ use fmfind::{FindError, Request, Scope};
 use fmlocale::LocaleElements;
 
 use crate::fields::{Field, Kind as FieldKind, read_fields};
+use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
 use crate::layouts::{LayoutObjects, Object, read_objects};
 use crate::occurrences::read_occurrences;
@@ -321,6 +341,9 @@ fn find_code(e: &FindError) -> u16 {
     }
 }
 
+/// How deep trigger scripts may nest.
+const MAX_FIRED: u32 = 64;
+
 type Vars = HashMap<(String, i64), Value>;
 
 struct Frame {
@@ -378,6 +401,14 @@ pub struct Runtime {
     pub object_names: BTreeMap<(u32, u32), String>,
     /// The front window's layout when [`Runtime::run`] started.
     start_layout: Option<u32>,
+    /// APP-02: key `02 18`, `None` when absent (no trigger).
+    pub file_options: Option<FileOptions>,
+    /// Commits waiting for OnWindowTransaction.
+    owt_pending: usize,
+    /// OnWindowTransaction's script is running.
+    in_owt: bool,
+    /// Trigger scripts running inside one another.
+    fired: u32,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -399,6 +430,8 @@ impl Runtime {
             .collect();
         let ids = record_ids(&file, table).map_err(|_| ScriptError::Malformed("table"))?;
         let first = ids.first().copied().unwrap_or(0);
+        let file_options =
+            read_file_options(&file).map_err(|_| ScriptError::Malformed("file options"))?;
         Ok(Self {
             file,
             storage,
@@ -428,6 +461,10 @@ impl Runtime {
             user_name: String::new(),
             object_names: BTreeMap::new(),
             start_layout: None,
+            file_options,
+            owt_pending: 0,
+            in_owt: false,
+            fired: 0,
         })
     }
 
@@ -597,8 +634,113 @@ impl Runtime {
             if let Some(code) = self.exec(step, calc)? {
                 self.finish(code)?;
             }
+            self.run_pending(calc)?;
         }
         Ok(())
+    }
+
+    // ---- APP-02: file triggers ----
+
+    fn trigger(&self, which: fn(&FileOptions) -> Option<u32>) -> Option<u32> {
+        self.file_options.as_ref().and_then(which)
+    }
+
+    /// Runs trigger script `id` (if any) now, nested: the running
+    /// script's state is put aside and comes back after it.
+    fn fire(&mut self, id: Option<u32>, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        // ponytail: a fixed nesting cap (a trigger whose script opens a
+        // window would recurse forever); FileMaker's own limit is unknown.
+        let Some(id) = id.filter(|_| self.fired < MAX_FIRED) else {
+            return Ok(());
+        };
+        self.fired += 1;
+        let frames = std::mem::take(&mut self.frames);
+        let tx = std::mem::take(&mut self.tx);
+        let saved = (
+            self.tx_owner,
+            self.capture,
+            self.user_abort,
+            self.last_error,
+            self.start_layout,
+        );
+        let r = self.run(id, Value::empty(), calc);
+        self.fired -= 1;
+        r?;
+        self.frames = frames;
+        self.tx = tx;
+        (
+            self.tx_owner,
+            self.capture,
+            self.user_abort,
+            self.last_error,
+            self.start_layout,
+        ) = saved;
+        Ok(())
+    }
+
+    /// A transaction was committed: OnWindowTransaction is due, unless its
+    /// own script made the commit.
+    fn committed(&mut self) {
+        if !self.in_owt && self.trigger(|o| o.on_window_transaction).is_some() {
+            self.owt_pending += 1;
+        }
+    }
+
+    /// Runs OnWindowTransaction once per commit not yet followed by it.
+    pub fn run_pending(&mut self, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        while self.owt_pending > 0 {
+            self.owt_pending -= 1;
+            self.in_owt = true;
+            let r = self.fire(self.trigger(|o| o.on_window_transaction), calc);
+            self.in_owt = false;
+            r?;
+        }
+        Ok(())
+    }
+
+    /// Opening the file: the open layout when « Activer le modèle » is on
+    /// (its error is returned), then OnFirstWindowOpen and OnWindowOpen.
+    pub fn open_file(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let layout = self
+            .file_options
+            .as_ref()
+            .filter(|o| o.flags.switch_layout)
+            .and_then(|o| o.open_layout);
+        let code = match layout {
+            Some(l) => self.enter_layout(l)?,
+            None => 0,
+        };
+        self.run_pending(calc)?;
+        self.fire(self.trigger(|o| o.on_first_window_open), calc)?;
+        self.fire(self.trigger(|o| o.on_window_open), calc)?;
+        Ok(code)
+    }
+
+    /// Closing the file: each window above the last runs OnWindowClose and
+    /// closes; the last runs OnWindowClose then OnLastWindowClose (and
+    /// stays, the session keeping one window).
+    pub fn close_file(&mut self, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        while self.windows.len() > 1 {
+            self.close_window_run(calc)?;
+        }
+        self.fire(self.trigger(|o| o.on_window_close), calc)?;
+        self.fire(self.trigger(|o| o.on_last_window_close), calc)
+    }
+
+    /// [`Runtime::new_window`], then OnWindowOpen in the new window.
+    pub fn new_window_run(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let c = self.new_window();
+        self.fire(self.trigger(|o| o.on_window_open), calc)?;
+        Ok(c)
+    }
+
+    /// OnWindowClose in the front window, then [`Runtime::close_window`];
+    /// nothing for the last window.
+    pub fn close_window_run(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        if self.windows.len() > 1 {
+            self.fire(self.trigger(|o| o.on_window_close), calc)?;
+        }
+        Ok(self.close_window())
     }
 
     fn push(&mut self, id: u32, param: Value) -> bool {
@@ -790,8 +932,8 @@ impl Runtime {
             REVERT_RECORD => self.revert_record()?,
             SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
             INSERT_CALC_RESULT => self.set_field(step, calc)?,
-            NEW_WINDOW => self.new_window(),
-            CLOSE_WINDOW => self.close_window(),
+            NEW_WINDOW => self.new_window_run(calc)?,
+            CLOSE_WINDOW => self.close_window_run(calc)?,
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),
@@ -835,8 +977,12 @@ impl Runtime {
             COMMIT_TRANSACTION => match self.unique_violation()? {
                 Some(c) => c,
                 None => {
+                    let any = self.tx.open_state() == 1 || self.window().record.can_revert();
                     self.with_tx(|tx, f, b, l| tx.commit(f, b, l))?;
                     self.release();
+                    if any {
+                        self.committed();
+                    }
                     0
                 }
             },
@@ -1385,8 +1531,12 @@ impl Runtime {
         if let Some(c) = self.unique_violation()? {
             return Ok(c);
         }
+        let open = self.window().record.can_revert();
         self.with_tx(|tx, f, b, l| tx.commit_record(f, b, l))?;
         self.release();
+        if open && self.tx.open_state() == 0 {
+            self.committed();
+        }
         Ok(0)
     }
 
