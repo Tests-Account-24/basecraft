@@ -117,7 +117,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | FND-02 Finds on numbers, dates and times | v1.0 (67 vectors: scientific notation, ignored characters, 400 refused vs 401 none, day names, month ranges, times past 24 h, timestamps) | accepted | done (`fmfind`) | — |
 | CAL-34 Field and object Get functions | v1.0 (10 states × 11 values: active field, object, portal row, record, selection) | accepted | done (`fmstore`, `fmformula`, `cal01`) | — |
 | PRN-02 PDF output | v1.0 (PDF form, content-stream operators, embedded subset fonts, Info and Catalog options, incremental append) | accepted | in progress (`print`) | — |
-| SCR-23 PDF script steps | in progress | — | — | — |
+| SCR-23 PDF script steps | v1.0 (6 steps 242–247, one PDF per session surviving the script, errors 829/830/833, PDF 1.7 written by Close) | accepted | waits for PRN-02 | — |
+| STO-06 Verify and Recover | in progress | — | — | — |
 | REC-05 On-disk indexes | v1.1 (split at 4 empty words, empty values in key 01, number index; counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | done (`fmstore::postings`) | — |
 | SCR-04 Layout and object triggers | v1.1 (16 event numbers, observed firing order, mode mask, 16-byte stored entries, Get(TriggerKeystroke); returning False; triggers during scripts) | accepted | `fmstore`: 35 checks pass | not yet |
 | CAL-41b ExecuteSQL, part 2 | v1.2 (FQL0025; alias.*, text + and -, missing parameters as NULL, ModCount, FileMaker_ValueLists; joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | yes: with CAL-41a; the system tables read the host's schema through a `Design` adapter in `calc` |

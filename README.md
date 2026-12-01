@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 95 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░) · started 2026-11-28
+**Specified: 96 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -181,7 +181,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | — |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | PRN-02 PDF output | ✅ v1.0 | 🚧 | — |
-| SCR-23 PDF script steps | 🚧 | — | — |
+| SCR-23 PDF script steps | ✅ v1.0 | — | — |
+| STO-06 Verify and Recover | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
