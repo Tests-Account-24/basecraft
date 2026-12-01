@@ -285,8 +285,11 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
         ),
         (
             "save_file",
-            "Write the open file with all changes. Give `path` to save a copy; omit it to overwrite the opened file.",
-            s(json!({ "path": { "type": "string" } }), &[]),
+            "Write the open file with all changes. Give `path` to save a copy; omit it to overwrite the opened file. With `kind` (copy, compacted, clone or self-contained) it is Save a Copy As to `path`: the open file is not written.",
+            s(
+                json!({ "path": { "type": "string" }, "kind": { "type": "string" } }),
+                &[],
+            ),
         ),
         (
             "remote_command",
@@ -767,7 +770,13 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Json) -> Res<Json> {
             if let Some(p) = str_of("path") {
                 args.extend(["-o".into(), p]);
             }
-            "save"
+            match str_of("kind") {
+                Some(k) => {
+                    args.extend(["--kind".into(), k]);
+                    "save-copy"
+                }
+                None => "save",
+            }
         }
         _ => return Err(format!("unknown tool {name:?}")),
     };

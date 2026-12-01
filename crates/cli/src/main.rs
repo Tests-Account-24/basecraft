@@ -166,6 +166,36 @@ impl Doc {
         json!({ "id": t.records[i].id, "fields": fields })
     }
 
+    /// Save a Copy As (STO-07, `fmstore::copies`): `kind` copy,
+    /// compacted, clone or self-contained; the open file is unchanged.
+    fn save_copy(&mut self, out: &str, kind: &str) -> Res<Json> {
+        use fmstore::copies::CopyKind;
+        let k = match kind {
+            "copy" => CopyKind::Copy,
+            "compacted" => CopyKind::Compacted,
+            "clone" => CopyKind::Clone,
+            "self-contained" => CopyKind::SelfContained,
+            _ => {
+                return Err(format!(
+                    "--kind {kind:?}: copy, compacted, clone or self-contained"
+                ));
+            }
+        };
+        let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
+        let copy = fmstore::copies::save_copy(&bytes, k).map_err(|e| e.to_string())?;
+        let disk = self.file.to_disk(copy).map_err(|e| e.to_string())?;
+        std::fs::write(out, &disk).map_err(|e| format!("{out}: {e}"))?;
+        // A clone has no records, so no container data.
+        if k != CopyKind::Clone
+            && let Some(dir) = std::path::Path::new(out).parent()
+        {
+            self.db
+                .write_external_containers(dir)
+                .map_err(|e| format!("{out}: container files: {e}"))?;
+        }
+        Ok(json!({ "saved": out, "kind": kind }))
+    }
+
     fn save(&mut self, out: &str) -> Res<Json> {
         let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
         // An encrypted file is written encrypted again (FORMAT.md §17).
@@ -489,6 +519,7 @@ struct Opts {
     answer: usize,
     out: Option<String>,
     in_place: bool,
+    kind: Option<String>,
     // export / import / print-pdf
     format: Option<String>,
     fields: Vec<String>,
@@ -534,6 +565,7 @@ fn opts(args: &[String]) -> Res<Opts> {
         answer: 1,
         out: None,
         in_place: false,
+        kind: None,
         format: None,
         fields: Vec::new(),
         formatted: false,
@@ -587,6 +619,7 @@ fn opts(args: &[String]) -> Res<Opts> {
             "--layout" => o.layout = Some(val("--layout")?),
             "--answer" => o.answer = val("--answer")?.parse().map_err(|_| "bad --answer")?,
             "--in-place" => o.in_place = true,
+            "--kind" => o.kind = Some(val("--kind")?),
             "--format" => o.format = Some(val("--format")?),
             "--field" => o.fields.push(val("--field")?),
             "--formatted" => o.formatted = true,
@@ -689,6 +722,10 @@ fn run(d: &mut Doc, cmd: &str, o: &Opts) -> Res<Json> {
             let out = o.out.clone().unwrap_or_else(|| d.path.clone());
             d.save(&out)
         }
+        "save-copy" => {
+            let out = o.out.clone().ok_or("save-copy: give -o <copy.fmp12>")?;
+            d.save_copy(&out, o.kind.as_deref().unwrap_or("copy"))
+        }
         _ => Err(format!("unknown command {cmd:?}")),
     }
 }
@@ -771,7 +808,7 @@ fn main_inner() -> Res<Json> {
         _ => args,
     };
     let [cmd, file, rest @ ..] = args.as_slice() else {
-        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|schema|session|mcp> <file.fmp12> [args] (see README)".into());
+        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|save-copy|schema|session|mcp> <file.fmp12> [args] (see README)".into());
     };
     let mut d = Doc::open(file, login.as_ref())?;
     if cmd == "session" {

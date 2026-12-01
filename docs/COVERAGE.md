@@ -207,8 +207,9 @@ and character set are used, and the source rows up to the stored field names row
 are skipped; folder and XML sources open the dialog), 36 Export Records (with no dialog and a
 stored file, the stored fields, group-by fields, formatting and character set are used;
 the type comes from the extension; Windows, DOS and Mac are written as Latin-1); 37 Save a
-Copy as (the stored path in the file's folder is used; a clone has no records; compacted
-and self-contained copies are plain copies);
+Copy as (the stored path in the file's folder is used; the copy, compacted copy, clone and
+self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy still writes
+external container data next to it; "Automatically open" and "Create email" are ignored);
 42 Print Setup (no dialog; pages are US Letter, portrait); 43 Print (no print dialog of
 its own and no stored print options, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
 picker; "store only a reference" keeps the path and the data; Insert File's storage and

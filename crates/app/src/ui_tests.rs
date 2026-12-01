@@ -157,7 +157,7 @@ fn script_workspace_flow() {
     h.state_mut().doc.as_mut().unwrap().path = Some(out.clone());
     // (the workspace's window is over the menu bar)
     let ctx = h.ctx.clone();
-    h.state_mut().save(&ctx, false);
+    h.state_mut().save(&ctx);
     h.run_steps(3);
     shot(&mut h, "17_saved");
     let app = h.state();

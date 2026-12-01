@@ -15,7 +15,6 @@ pub mod custom_functions;
 pub mod ear;
 pub mod formats;
 pub mod graph;
-pub mod index;
 pub mod layouts;
 pub mod pb;
 pub mod save;
@@ -65,6 +64,8 @@ pub enum Error {
     Security(String),
     /// A page `fmstore` could not read (STO-02 / STO-03).
     Store(fmstore::stream::FileError),
+    /// An index `fmstore` could not rebuild (REC-05).
+    Index(fmstore::index::IndexError),
 }
 
 impl std::fmt::Display for Error {
@@ -88,6 +89,7 @@ impl std::fmt::Display for Error {
             Error::Login(e) => e.fmt(f),
             Error::Security(e) => f.write_str(e),
             Error::Store(e) => e.fmt(f),
+            Error::Index(e) => e.fmt(f),
         }
     }
 }

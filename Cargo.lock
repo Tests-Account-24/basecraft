@@ -524,6 +524,7 @@ dependencies = [
  "egui_system_font_provider",
  "engine",
  "fmp12",
+ "fmstore",
  "gtk",
  "print",
  "remote",
@@ -543,6 +544,7 @@ dependencies = [
  "calc",
  "engine",
  "fmp12",
+ "fmstore",
  "print",
  "remote",
  "script",
@@ -1772,6 +1774,7 @@ name = "fmp12"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "cal02",
  "cbc",
  "fmcollate",
  "fmstore",
@@ -1783,7 +1786,6 @@ dependencies = [
  "roxmltree",
  "sha1",
  "sha2",
- "unicode-segmentation",
  "web-time",
 ]
 

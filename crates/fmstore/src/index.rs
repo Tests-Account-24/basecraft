@@ -749,3 +749,84 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
         .map(|(f, _)| f)
         .collect()
 }
+
+/// Every index of `table` rebuilt from the records in one commit: the
+/// full rebuild of REC-05 §2.4, as the application runs it when it saves.
+/// Visited: the fields with an index on disk or W4 index bits.
+/// - Number, date, time and timestamp fields (REC-04): as [`build_index`].
+/// - Text fields, in their W3 language, as [`build_index`]: only the
+///   sub-indexes W4 flags (all when none is, as [`verify_index`]).
+/// - A text field with no language (an
+///   [`crate::options::IndexLang::Other`] code) or with a value that has
+///   no key is dropped (REC-03b §2.2: subtree removed, W4 `8000` /
+///   `2000` cleared): never left stale.
+///
+/// Returns the dropped fields.
+pub fn rebuild_indexes(
+    file: &mut Vec<u8>,
+    table: u32,
+    layout: Layout,
+) -> Result<Vec<u16>, IndexError> {
+    use crate::fields::{drop_index, flagged_subs, read_fc};
+    let before = items(file)?;
+    let t = table_key(&before, table)?;
+    let fc = read_fc(&before, &t);
+    let mut fields = indexed_fields(&before, &t);
+    fields.extend(
+        fc.fields
+            .keys()
+            .filter(|&&f| !flagged_subs(&before, &t, f).is_empty())
+            .filter_map(|&f| u16::try_from(f).ok()),
+    );
+    let mut m = before.clone();
+    let mut dropped = Vec::new();
+    for f in fields {
+        let node = field_node(&t, f)?;
+        if key_type(&before, &t, f).is_some() {
+            write_to(
+                &mut m,
+                &node,
+                &rebuild(&before, &t, f, Lang::Unicode)?,
+                true,
+            );
+            continue;
+        }
+        let lang = fc
+            .fields
+            .get(&u32::from(f))
+            .and_then(|d| d.definition)
+            .and_then(|d| d.options().index_lang().lang());
+        match lang.map(|l| rebuild(&before, &t, f, l)) {
+            Some(Ok(mut idx)) => {
+                keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
+                write_to(&mut m, &node, &idx, false);
+            }
+            None | Some(Err(IndexError::Key(..))) => {
+                drop_index(&mut m, &t, u32::from(f))?;
+                dropped.push(f);
+            }
+            Some(Err(e)) => return Err(e),
+        }
+    }
+    commit(file, &before, &m, layout)?;
+    Ok(dropped)
+}
+
+/// Writes `idx` as the index of `field` in `table` with REC-05's writer
+/// (shortest record sets, counters `10` / `11`, `10` only for a REC-04
+/// field; the subtree removed when no pair is left). W4 is not touched.
+pub fn write_index(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u16,
+    idx: &Index,
+    layout: Layout,
+) -> Result<(), IndexError> {
+    let before = items(file)?;
+    let t = table_key(&before, table)?;
+    let mut m = before.clone();
+    let keyed = key_type(&before, &t, field).is_some();
+    write_to(&mut m, &field_node(&t, field)?, idx, keyed);
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}

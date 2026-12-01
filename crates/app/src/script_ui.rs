@@ -109,15 +109,15 @@ impl App {
                 Some(Answer::Continue)
             }
             // A stored path in the file's folder is used with no dialog.
-            // ponytail: compacted and self-contained copies are plain
-            // copies (BaseCraft always writes a fresh image).
             UiRequest::SaveCopy {
                 path,
                 kind,
                 folders,
             } => {
                 let target = self.stored_target(path.as_deref(), *folders);
-                self.save_to(ctx, true, target, *kind == 3, true);
+                let kind = fmstore::copies::CopyKind::from_param(*kind)
+                    .unwrap_or(fmstore::copies::CopyKind::Copy);
+                self.save_to(ctx, true, target, kind, true);
                 Some(Answer::Continue)
             }
             // An XML or ODBC source: its dialog, filled with the step's

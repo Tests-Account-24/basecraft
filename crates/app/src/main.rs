@@ -15,6 +15,7 @@ use std::rc::Rc;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use engine::{Database, Order};
 use fmp12::layouts::Layout;
+use fmstore::copies::CopyKind;
 
 mod browse;
 mod chart;
@@ -258,8 +259,9 @@ pub(crate) fn saved_bytes(
 }
 
 /// The bytes of a Save a Copy as of `d` (`bytes`: the file as saved), and
-/// the records it holds when they differ from `d.db`'s. A clone has the
-/// schema and no records. A copy with or without encryption at rest (the
+/// the records it holds when they differ from `d.db`'s. The bytes are
+/// `fmstore`'s copy of `kind` (STO-07): a clone has the schema and no
+/// records. A copy with or without encryption at rest (the
 /// file's encryption, set for the copy) carries the containers kept
 /// outside over as FMDeveloperTool does (FORMAT.md §13): new keys, and
 /// open storage, its fields included, into secure storage unless Keep
@@ -267,9 +269,10 @@ pub(crate) fn saved_bytes(
 fn copy_bytes(
     d: &Doc,
     bytes: &[u8],
-    clone: bool,
+    kind: CopyKind,
     keep_open: bool,
 ) -> Result<(Vec<u8>, Option<engine::Database>), String> {
+    let clone = kind == CopyKind::Clone;
     use fmp12::containers::{Storage, set_field_storage};
     let at_rest = d.file.encryption().is_some();
     let mut db = d.db.clone();
@@ -280,7 +283,7 @@ fn copy_bytes(
         .rekey_external_containers(at_rest, keep_open)
         .map_err(|e| format!("{} {e}", security_ui::t("Container file not found:")))?;
     let mut out = bytes.to_vec();
-    if clone || rekeyed {
+    if rekeyed {
         out = fmp12::File::from_bytes(out)
             .and_then(|f| db.save(&f))
             .map_err(|e| e.to_string())?;
@@ -293,6 +296,7 @@ fn copy_bytes(
             .and_then(|f| set_field_storage(&f, Storage::Open, secure))
             .map_err(|e| e.to_string())?;
     }
+    let out = fmstore::copies::save_copy(&out, kind).map_err(|e| e.to_string())?;
     Ok((out, (clone || rekeyed).then_some(db)))
 }
 
@@ -498,9 +502,9 @@ impl App {
         }
     }
 
-    /// Saves the records into a new `.fmp12` image. `as_copy` asks where.
-    fn save(&mut self, ctx: &egui::Context, as_copy: bool) {
-        self.save_to(ctx, as_copy, None, false, true);
+    /// Saves the records into a new `.fmp12` image.
+    fn save(&mut self, ctx: &egui::Context) {
+        self.save_to(ctx, false, None, CopyKind::Copy, true);
     }
 
     /// Save a Copy as with `enc` as the copy's encryption (`None`: plain);
@@ -515,14 +519,14 @@ impl App {
         let Some(d) = self.doc.as_mut() else { return };
         let own = d.file.encryption().cloned();
         d.file.set_encryption(enc);
-        self.save_to(ctx, true, target, false, keep_open);
+        self.save_to(ctx, true, target, CopyKind::Copy, keep_open);
         if let Some(d) = self.doc.as_mut() {
             d.file.set_encryption(own);
         }
     }
 
     /// [`Self::save`]; a copy goes to `target` when given (Save a Copy as
-    /// with a stored path), `clone` leaves the records out, and a copy
+    /// with a stored path), of `kind` ([`copy_bytes`]), and a copy
     /// with encryption at rest moves open storage into secure storage
     /// unless `keep_open` ([`copy_bytes`]).
     pub(crate) fn save_to(
@@ -530,7 +534,7 @@ impl App {
         ctx: &egui::Context,
         as_copy: bool,
         target: Option<std::path::PathBuf>,
-        clone: bool,
+        kind: CopyKind,
         keep_open: bool,
     ) {
         if self.remote_save() || !self.commit_record() {
@@ -561,7 +565,7 @@ impl App {
         // outside over as FMDeveloperTool does (new keys, open storage
         // into secure storage unless Keep Open Storage).
         let (copy, copy_db) = if as_copy {
-            match copy_bytes(d, &bytes, clone, keep_open) {
+            match copy_bytes(d, &bytes, kind, keep_open) {
                 Ok(c) => c,
                 Err(e) => {
                     self.error = Some(e);
@@ -1365,12 +1369,22 @@ impl App {
                 .clicked()
             {
                 ui.close();
-                self.save(&ui.ctx().clone(), false);
+                self.save(&ui.ctx().clone());
             }
-            if ui.button(tr("Save a Copy As…")).clicked() {
-                ui.close();
-                self.save(&ui.ctx().clone(), true);
-            }
+            // FileMaker's dialog has a Type pop-up: one item per type.
+            ui.menu_button(tr("Save a Copy As…"), |ui| {
+                for (kind, name) in [
+                    (CopyKind::Copy, "copy of current file"),
+                    (CopyKind::Compacted, "compacted copy (smaller)"),
+                    (CopyKind::Clone, "clone (no records)"),
+                    (CopyKind::SelfContained, "self-contained copy (single file)"),
+                ] {
+                    if ui.button(tr(name)).clicked() {
+                        ui.close();
+                        self.save_to(&ui.ctx().clone(), true, None, kind, true);
+                    }
+                }
+            });
             // FileMaker's Developer Utilities "Remove encryption": a
             // decrypted copy; the open file stays encrypted.
             if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted())
