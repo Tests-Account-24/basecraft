@@ -338,9 +338,12 @@
 //!   nothing;
 //! - a field entered by Go to Object or Go to Portal Row has the insertion
 //!   point at the end;
-//! - the undo history is per session, cleared by Commit Records; an entry
-//!   only applies to its record, field and repetition while that field is
-//!   active;
+//! - the undo history (APP-04, [`crate::undo`]) is the active field's:
+//!   typing (and Insert Text into the active field) is one `Frappe` step,
+//!   Cut, Paste and Clear one each; it is emptied when the field is left
+//!   (Tab, a click, Commit Records, a mode or record change), not by the
+//!   insert steps' own commit nor by Set Field (🔸, APP-04 §2.4);
+//!   [`Runtime::undo_labels`] gives the menu items;
 //! - Perform Find/Replace and the spelling steps (SCR-19) are logged in
 //!   [`Runtime::events`] by their English name (Set Dictionary with its
 //!   dictionary), error 0.
@@ -408,6 +411,7 @@ use crate::triggers::{
     ON_OBJECT_SAVE, ON_OBJECT_VALIDATE, ON_RECORD_COMMIT, ON_RECORD_LOAD, ON_RECORD_REVERT,
     Triggers, read_triggers,
 };
+use crate::undo::Action;
 use crate::update::Layout;
 use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_xlsx, source_names, xlsx_file};
 
@@ -453,17 +457,11 @@ pub struct Active {
     pub modified: bool,
 }
 
-/// One editing change, for Undo/Redo (SCR-12 §2.4): where, and the text
-/// and selection before and after.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Edit {
-    window: u32,
-    record: (u32, u32),
-    field: Option<scripts::FieldRef>,
-    repetition: u16,
-    before: (String, (u32, u32)),
-    after: (String, (u32, u32)),
-}
+/// Where an editing change was made, for Undo/Redo (SCR-12 §2.4, APP-04):
+/// window, record (table, id), field and repetition.
+type EditKey = (u32, (u32, u32), Option<scripts::FieldRef>, u16);
+/// A field's text and selection, before or after a change.
+type EditState = (String, (u32, u32));
 
 /// The dialog of *Supprimer enreg./requête* with dialog (SCR-14 §2.2),
 /// answered *Supprimer*.
@@ -968,9 +966,9 @@ pub struct Runtime {
     last_data_id: u32,
     /// SCR-12: the clipboard of Cut, Copy and Paste.
     pub clipboard: Box<dyn Clipboard>,
-    /// SCR-12: changes to undo, last on top, and undone changes to redo.
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    /// SCR-12, APP-04: the field-editing undo history ([`crate::undo`]),
+    /// of the active field only; emptied when the field is left.
+    edits: crate::undo::History<EditKey, EditState>,
     /// SCR-04: layout (object `None`) and object triggers by (layout,
     /// object), read by [`Runtime::new`].
     pub triggers: Triggers,
@@ -1049,8 +1047,7 @@ impl Runtime {
             data_files: BTreeMap::new(),
             last_data_id: 0,
             clipboard: Box::new(MemClipboard::default()),
-            undo: vec![],
-            redo: vec![],
+            edits: crate::undo::History::default(),
             triggers,
             keystroke: String::new(),
             exit_result: None,
@@ -1610,8 +1607,7 @@ impl Runtime {
             COMMIT_RECORDS => match self.leave_record(calc)? {
                 None => 0,
                 Some(c) => {
-                    self.undo.clear();
-                    self.redo.clear();
+                    self.edits.clear();
                     c
                 }
             },
@@ -2231,10 +2227,35 @@ impl Runtime {
             INSERT_CURRENT_TIME => (self.clock)().time,
             _ => self.user_name.clone(),
         };
-        let c = self.write_value(fid, &field, step.repetition.max(1), &text)?;
+        let rep = step.repetition.max(1);
+        let w = self.window();
+        let into_active = matches!(step.reference, Some(ObjRef::Field(fr))
+            if w.active.field == Some(fr) && w.active.repetition.max(1) == rep);
+        let c = match self.edit_target()?.filter(|_| into_active) {
+            // APP-04 §2.4: into the active field, at its selection (all of
+            // it with « Sélectionner tout »), undoable as typing.
+            Some(t) => {
+                let len = t.text.chars().count() as u32;
+                let sel = if selects_all(step) {
+                    (1, len)
+                } else {
+                    clamp_selection(self.window().active.selection, len)
+                };
+                let (new, at) = splice(&t.text, sel, &text);
+                let c = self.write_value(t.fid, &t.field, t.rep, &new)?;
+                if c == 0 {
+                    self.record_edit(Action::Typing, (t.text, sel), (new, (at, 0)));
+                    self.front().active.selection = (at, 0);
+                }
+                c
+            }
+            None => self.write_value(fid, &field, rep, &text)?,
+        };
         if c != 0 {
             return Ok(c);
         }
+        // SCR-13 🔸: the insert steps commit; the field stays active and
+        // its undo history is kept (APP-04 §2.4).
         self.commit_records()
     }
 
@@ -4218,13 +4239,19 @@ struct Target {
 /// `ch` typed over selection `sel` of `text`: the new text and the
 /// insertion point after `ch`.
 fn type_into(text: &str, sel: (u32, u32), ch: char) -> (String, u32) {
+    splice(text, sel, &ch.to_string())
+}
+
+/// `with` put over selection `sel` of `text`: the new text and the
+/// insertion point after it.
+fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
     let chars: Vec<char> = text.chars().collect();
     let (start, size) = clamp_selection(sel, chars.len() as u32);
     let (s, n) = ((start - 1) as usize, size as usize);
     let mut out: String = chars[..s].iter().collect();
-    out.push(ch);
+    out.push_str(with);
     out.extend(&chars[s + n..]);
-    (out, start + 1)
+    (out, start + with.chars().count() as u32)
 }
 
 /// `sel` within a text of `len` characters; (0, 0) is the end.
@@ -4373,58 +4400,86 @@ impl Runtime {
         if c != 0 {
             return Ok(c);
         }
-        let w = self.window();
-        let edit = Edit {
-            window: w.id,
-            record: (w.record.table, w.record.id),
-            field: w.active.field,
-            repetition: w.active.repetition,
-            before: (t.text, sel),
-            after: (text, after),
+        let action = match step.code {
+            CUT => Action::Cut,
+            CLEAR => Action::Clear,
+            _ => Action::Paste,
         };
-        self.undo.push(edit);
-        self.redo.clear();
+        self.record_edit(action, (t.text, sel), (text, after));
         self.front().active.selection = after;
         Ok(0)
     }
 
-    /// Undo/Redo (SCR-12 §2.4): the last change of the active field, its
-    /// text and selection; nothing to do is 0. Toggle (🔸) redoes when the
-    /// last change of the active field was undone, else undoes.
-    fn undo_redo(&mut self, action: UndoAction) -> Result<u16, RecordError> {
+    /// The active field's key for the editing history.
+    fn edit_key(&self) -> EditKey {
         let w = self.window();
-        let here = (
+        (
             w.id,
             (w.record.table, w.record.id),
             w.active.field,
             w.active.repetition,
-        );
+        )
+    }
+
+    /// Records a change of the active field (APP-04): a history left by
+    /// another field is dropped first.
+    fn record_edit(&mut self, action: Action, before: EditState, after: EditState) {
+        let here = self.edit_key();
+        if self.edits.top_key() != Some(&here) {
+            self.edits.clear();
+        }
+        self.edits.push(action, here, before, after);
+    }
+
+    /// The editing history when it belongs to the active field.
+    fn edits_here(&self) -> Option<&crate::undo::History<EditKey, EditState>> {
+        let here = self.edit_key();
+        (here.2.is_some() && self.edits.top_key() == Some(&here)).then_some(&self.edits)
+    }
+
+    /// APP-04 §2.1: *Annuler* and *Rétablir* in browse mode, `(label,
+    /// enabled)`: the active field's history, else « Impossible… ».
+    /// Layout mode uses its own [`crate::undo::LayoutHistory`]'s labels.
+    pub fn undo_labels(&self) -> [(String, bool); 2] {
+        match self.edits_here() {
+            Some(h) => h.labels(),
+            None => crate::undo::labels(None, None),
+        }
+    }
+
+    /// Undo/Redo (SCR-12 §2.4, APP-04 §2.4): the last change of the
+    /// active field, its text and selection; nothing to do is 0. Toggle
+    /// (🔸) redoes when the last operation was an undo, else undoes.
+    fn undo_redo(&mut self, action: UndoAction) -> Result<u16, RecordError> {
+        let Some(h) = self.edits_here() else {
+            return Ok(0);
+        };
         let redo = match action {
             UndoAction::Undo => false,
             UndoAction::Redo => true,
-            UndoAction::Toggle => self
-                .redo
-                .last()
-                .is_some_and(|e| here == (e.window, e.record, e.field, e.repetition)),
-        };
-        let stack = if redo { &mut self.redo } else { &mut self.undo };
-        let Some(e) = stack.pop_if(|e| here == (e.window, e.record, e.field, e.repetition)) else {
-            return Ok(0);
+            UndoAction::Toggle => h.toggle_redoes(),
         };
         let Some(t) = self.edit_target()? else {
             return Ok(0);
         };
-        let (text, sel) = if redo { &e.after } else { &e.before };
-        let c = self.write_value(t.fid, &t.field, t.rep, text)?;
+        let e = if redo {
+            self.edits.redo()
+        } else {
+            self.edits.undo()
+        };
+        let Some(e) = e else {
+            return Ok(0);
+        };
+        let (text, sel) = if redo {
+            e.after.clone()
+        } else {
+            e.before.clone()
+        };
+        let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
         if c != 0 {
             return Ok(c);
         }
-        self.front().active.selection = *sel;
-        if redo {
-            self.undo.push(e);
-        } else {
-            self.redo.push(e);
-        }
+        self.front().active.selection = sel;
         Ok(0)
     }
 }
@@ -4471,6 +4526,8 @@ impl Runtime {
 
     /// No field is active any more.
     fn leave_field(&mut self) {
+        // APP-04 §2.2: the field's undo history goes with it.
+        self.edits.clear();
         let w = self.front();
         w.active = Active::default();
         w.record.field_exit();
@@ -4703,10 +4760,12 @@ impl Runtime {
             let Some(t) = self.edit_target()? else {
                 return Ok(false);
             };
-            let (text, at) = type_into(&t.text, self.window().active.selection, ch);
+            let sel = self.window().active.selection;
+            let (text, at) = type_into(&t.text, sel, ch);
             if self.write_value(t.fid, &t.field, t.rep, &text)? != 0 {
                 return Ok(false);
             }
+            self.record_edit(Action::Typing, (t.text, sel), (text, (at, 0)));
             let a = &mut self.front().active;
             a.selection = (at, 0);
             a.modified = true;
@@ -4727,6 +4786,63 @@ impl Runtime {
         }
         self.on(ON_OBJECT_MODIFY, "", calc)?;
         Ok(true)
+    }
+
+    /// Backspace in browse mode: the selection, else the character before
+    /// the insertion point, is deleted; part of the typing step (APP-04
+    /// §2.2). `false` when nothing was deleted. Keystroke triggers are not
+    /// run (🔸).
+    pub fn user_backspace(&mut self) -> Result<bool, RecordError> {
+        if self.window().find.is_some() {
+            return Ok(false);
+        }
+        let Some(t) = self.edit_target()? else {
+            return Ok(false);
+        };
+        let len = t.text.chars().count() as u32;
+        let mut sel = clamp_selection(self.window().active.selection, len);
+        if sel.1 == 0 {
+            if sel.0 <= 1 {
+                return Ok(false);
+            }
+            sel = (sel.0 - 1, 1);
+        }
+        let (text, at) = splice(&t.text, sel, "");
+        if self.write_value(t.fid, &t.field, t.rep, &text)? != 0 {
+            return Ok(false);
+        }
+        self.record_edit(Action::Typing, (t.text, sel), (text, (at, 0)));
+        let a = &mut self.front().active;
+        a.selection = (at, 0);
+        a.modified = true;
+        Ok(true)
+    }
+
+    /// Home (`end` false) or End: the insertion point at the start or the
+    /// end of the active field; not recorded for Undo (APP-04 §2.1).
+    pub fn user_home_end(&mut self, end: bool) {
+        let len = self.active_text().map_or(0, |t| t.chars().count() as u32);
+        if self.window().active.field.is_some() {
+            self.front().active.selection = if end { (len + 1, 0) } else { (1, 0) };
+        }
+    }
+
+    /// *Edition › Couper / Copier / Coller / Effacer / Tout sélectionner*
+    /// on the active field: the SCR-12 step `code` ([`CUT`], [`COPY`],
+    /// [`PASTE`], [`CLEAR`], [`SELECT_ALL_STEP`]) on the selection.
+    pub fn user_edit(&mut self, code: u16, calc: &mut dyn Calc) -> Result<u16, RecordError> {
+        let step = Step {
+            code,
+            enabled: true,
+            ..Step::default()
+        };
+        self.edit(&step, calc)
+    }
+
+    /// *Edition › Annuler / Rétablir* (Ctrl+Z / Ctrl+Y) in browse mode;
+    /// the labels are [`Runtime::undo_labels`].
+    pub fn user_undo_redo(&mut self, action: UndoAction) -> Result<u16, RecordError> {
+        self.undo_redo(action)
     }
 
     /// Tab: the keystroke triggers with a tab character, the field is
