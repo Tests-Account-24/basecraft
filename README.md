@@ -138,7 +138,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (rules, own code) |
-| CAL-18 JSON functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc` |
+| CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.0 | ✅ `fmstore` | — |
