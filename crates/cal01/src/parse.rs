@@ -297,6 +297,7 @@ fn function(name: &str, english: bool) -> Option<(&'static str, usize, usize)> {
         .iter()
         .chain(crate::container::FUNCTIONS)
         .chain(crate::misc::FUNCTIONS)
+        .chain(crate::japanese::FUNCTIONS)
         .find(|(f, ..)| f.eq_ignore_ascii_case(name))
     {
         return Some((f, lo, hi));

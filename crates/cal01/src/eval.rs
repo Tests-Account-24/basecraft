@@ -1571,6 +1571,69 @@ impl<'c> Eval<'c> {
     }
 
     /// Functions whose parameters are plain values.
+    /// CAL-23: the Japanese functions.
+    fn japanese(&mut self, f: &str, v: &[Value]) -> R {
+        use crate::japanese as j;
+        let text = |i: usize| v[i].to_text(self.loc);
+        let date = || {
+            let ctx = cal15::Ctx {
+                locale: self.loc,
+                current_year: self.ctx.current_year(),
+            };
+            cal15::as_date(&self.plain(&v[0])?.to_c15(), &ctx)
+        };
+        Ok(Value::Text(match f {
+            "DayNameJ" => date()?.map(j::day_name_j).unwrap_or_default(),
+            "MonthNameJ" => date()?.map(j::month_name_j).unwrap_or_default(),
+            "YearName" => match date()? {
+                Some(s) => j::year_name(s, self.int(&v[1])?),
+                None => String::new(),
+            },
+            "Hiragana" => j::hiragana(&text(0)),
+            "Katakana" => j::katakana(&text(0)),
+            "KanaHankaku" => j::kana_hankaku(&text(0)),
+            "KanaZenkaku" => j::kana_zenkaku(&text(0)),
+            "RomanHankaku" => j::roman_hankaku(&text(0)),
+            "RomanZenkaku" => j::roman_zenkaku(&text(0)),
+            "KanjiNumeral" => j::kanji_numeral(&text(0)),
+            // §2.3: empty gives empty, a text without a digit is returned
+            // unchanged.
+            "NumToJText" => match self.number(&v[0])? {
+                Some(n) if !matches!(&v[0], Value::Text(t) if !t.chars().any(|c| c.is_ascii_digit())) =>
+                {
+                    let x = n.visible();
+                    let (ds, e) = x.digits();
+                    let (int, frac) = if x.is_zero() {
+                        ("0".to_string(), String::new())
+                    } else if e >= 0 {
+                        (format!("{ds}{}", "0".repeat(e as usize)), String::new())
+                    } else {
+                        let point = ds.len() as i64 + e;
+                        if point > 0 {
+                            let (a, b) = ds.split_at(point as usize);
+                            (a.to_string(), b.to_string())
+                        } else {
+                            (
+                                "0".to_string(),
+                                format!("{}{ds}", "0".repeat((-point) as usize)),
+                            )
+                        }
+                    };
+                    j::num_to_jtext(
+                        x.is_negative(),
+                        &int,
+                        &frac,
+                        self.int(&v[1])?,
+                        self.int(&v[2])?,
+                    )
+                }
+                _ => text(0),
+            },
+            // 🔸 §2.4: no IME reading is ever recorded.
+            _ => String::new(),
+        }))
+    }
+
     fn strict(&mut self, f: &str, v: &[Value]) -> R {
         let p = &self.prec;
         // CAL-12 §2.1: empty gives empty, a text without a digit is 0.
@@ -1754,6 +1817,7 @@ impl<'c> Eval<'c> {
                     r => r,
                 }
             }
+            _ if crate::japanese::is_japanese(f) => self.japanese(f, v),
             "ConvertToFileMakerPath" | "ConvertFromFileMakerPath" => {
                 let (path, kind) = (v[0].to_text(self.loc), self.int(&v[1])?);
                 let w = self.ctx.windows();
