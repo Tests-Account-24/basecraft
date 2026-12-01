@@ -41,11 +41,11 @@ pub struct Edit {
 
 #[derive(Default)]
 pub struct State {
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    pub undo: Vec<Edit>,
+    pub redo: Vec<Edit>,
     /// Record shown now and the one shown before (From Last Visited).
     now: Option<(u32, usize)>,
-    last: Option<(u32, usize)>,
+    pub last: Option<(u32, usize)>,
     /// Insert › From Index…: the field, its values, the one picked.
     index: Option<(Focus, Vec<String>, Option<usize>)>,
 }
@@ -82,7 +82,7 @@ impl App {
         self.index_dialog(ctx);
     }
 
-    fn undo_redo(&mut self, redo: bool) {
+    pub(crate) fn undo_redo(&mut self, redo: bool) {
         let e = if redo {
             self.edits.redo.pop()
         } else {
@@ -112,81 +112,14 @@ impl App {
         }
     }
 
-    /// Edit menu outside Layout mode: Undo, Redo, Find/Replace, Preferences.
-    pub fn edit_menu(&mut self, ui: &mut egui::Ui) {
-        let browse = self.mode() == Mode::Browse;
-        let (u, r) = (!self.edits.undo.is_empty(), !self.edits.redo.is_empty());
-        let undo =
-            egui::Button::new(tx(if u { "Undo" } else { "Can't Undo" })).shortcut_text("Ctrl+Z");
-        if ui.add_enabled(browse && u, undo).clicked() {
-            ui.close();
-            self.undo_redo(false);
-        }
-        let redo =
-            egui::Button::new(tx(if r { "Redo" } else { "Can't Redo" })).shortcut_text("Ctrl+Y");
-        if ui.add_enabled(browse && r, redo).clicked() {
-            ui.close();
-            self.undo_redo(true);
-        }
-        ui.separator();
-        self.edit_menu_items(ui);
-        ui.separator();
-        self.prefs_menu(ui);
-    }
-
     /// The field last edited, if it shows on the current record.
-    fn insert_target(&mut self, ctx: &egui::Context) -> Option<Focus> {
+    pub(crate) fn insert_target(&mut self, ctx: &egui::Context) -> Option<Focus> {
         let f = last_focus(ctx)?;
         let (t, rec, _) = f.record?;
         (self.mode() == Mode::Browse
             && self.table() == Some(t)
             && self.current_record() == Some(rec))
         .then_some(f)
-    }
-
-    /// Insert menu entries of Browse mode.
-    pub fn insert_menu_items(&mut self, ui: &mut egui::Ui) {
-        let on = self.insert_target(ui.ctx()).is_some();
-        ui.separator();
-        for (what, key) in [
-            ("Current Date", "Ctrl+-"),
-            ("Current Time", "Ctrl+;"),
-            ("Current User Name", "Ctrl+Shift+N"),
-        ] {
-            if ui
-                .add_enabled(on, egui::Button::new(tx(what)).shortcut_text(key))
-                .clicked()
-            {
-                ui.close();
-                self.insert_now(ui.ctx(), what);
-            }
-        }
-        ui.separator();
-        if ui
-            .add_enabled(
-                on,
-                egui::Button::new(tx("From Index…")).shortcut_text("Ctrl+I"),
-            )
-            .clicked()
-        {
-            ui.close();
-            self.open_index(ui.ctx());
-        }
-        let last = on
-            && self
-                .edits
-                .last
-                .is_some_and(|(t, _)| Some(t) == self.table());
-        if ui
-            .add_enabled(
-                last,
-                egui::Button::new(tx("From Last Visited Record")).shortcut_text("Ctrl+'"),
-            )
-            .clicked()
-        {
-            ui.close();
-            self.insert_last_visited(ui.ctx());
-        }
     }
 
     /// Inserts `text` at the cursor of the field last edited.
@@ -223,7 +156,7 @@ impl App {
     }
 
     /// Insert › Current Date, Current Time, Current User Name.
-    fn insert_now(&mut self, ctx: &egui::Context, what: &str) {
+    pub(crate) fn insert_now(&mut self, ctx: &egui::Context, what: &str) {
         let Some(f) = self.insert_target(ctx) else {
             return;
         };
@@ -241,7 +174,7 @@ impl App {
     }
 
     /// Insert › From Index…: the field's values in all records, sorted.
-    fn open_index(&mut self, ctx: &egui::Context) {
+    pub(crate) fn open_index(&mut self, ctx: &egui::Context) {
         let Some(f) = self.insert_target(ctx) else {
             return;
         };
@@ -295,7 +228,7 @@ impl App {
     }
 
     /// Insert › From Last Visited Record: the field's value there.
-    fn insert_last_visited(&mut self, ctx: &egui::Context) {
+    pub(crate) fn insert_last_visited(&mut self, ctx: &egui::Context) {
         let Some(f) = self.insert_target(ctx) else {
             return;
         };

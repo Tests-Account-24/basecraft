@@ -235,47 +235,6 @@ pub fn add_recent(p: &std::path::Path) {
 }
 
 impl App {
-    /// File › Open Recent.
-    pub fn recent_menu(&mut self, ui: &mut egui::Ui) {
-        #[cfg(not(target_arch = "wasm32"))]
-        ui.menu_button(t("Open Recent"), |ui| {
-            let mut prefs = get();
-            for r in prefs.recent.clone() {
-                let name = std::path::Path::new(&r)
-                    .file_name()
-                    .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
-                if ui.button(name).on_hover_text(&r).clicked() {
-                    ui.close();
-                    self.open_path(std::path::Path::new(&r));
-                }
-            }
-            if !prefs.recent.is_empty() {
-                ui.separator();
-            }
-            if ui
-                .add_enabled(
-                    !prefs.recent.is_empty(),
-                    egui::Button::new(t("Clear Recent")),
-                )
-                .clicked()
-            {
-                ui.close();
-                prefs.recent.clear();
-                set(prefs);
-            }
-        });
-        #[cfg(target_arch = "wasm32")]
-        let _ = ui;
-    }
-
-    /// Edit › Preferences….
-    pub fn prefs_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Preferences…")).clicked() {
-            ui.close();
-            self.prefs = Some(get());
-        }
-    }
-
     /// The Preferences dialog: OK applies and saves, Cancel drops.
     pub fn prefs_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.prefs.as_mut() else { return };

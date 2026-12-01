@@ -1,0 +1,357 @@
+== Fichier
+  Créer...
+  ----
+  Se connecter à Claris ID...
+  Favoris
+      Afficher les favoris...   [Ctrl+Alt+O]
+      ----
+      Ajouter le fichier actuel aux favoris
+  ----
+  Hôtes
+      Afficher les hôtes...   [Ctrl+Maj+O]
+      ----
+  Ouvrir...   [Ctrl+O]
+  Ouvrir rapidement...   [Ctrl+K]
+  Fermer   [Ctrl+W]
+  ----
+  ----
+  ----
+  Partage
+      Upload vers hôte...
+      ----
+      Partager avec clients FileMaker...
+      Activer ODBC/JDBC...
+      Configurer pour FileMaker WebDirect...
+  ----
+  Options de fichier...
+  Modifier mot de passe...
+  ----
+  Configuration de l'impression...
+  Imprimer...   [Ctrl+P]
+  ----
+  Importer des enregistrements
+      Fichier... (gris)
+      Dossier... (gris)
+      ----
+      Source de données XML... (gris)
+      Source de données ODBC... (gris)
+  Exporter des enregistrements... (gris)
+  Enregistrer /Envoyer en
+      Excel... (gris)
+      PDF... (gris)
+      Lien snapshot... (gris)
+  Envoyer
+      Courrier... (gris)
+      Lien...
+  Enregistrer une copie...
+  Récupérer...
+  ----
+  Quitter   [Ctrl+Q]
+== Edition
+  Impossible d'annuler   [Ctrl+Z] (gris)
+  Impossible de rétablir   [Ctrl+Y] (gris)
+  ----
+  Couper   [Ctrl+X] (gris)
+  Copier   [Ctrl+C] (gris)
+  Coller    [Ctrl+V]
+  Effacer   [Suppr] (gris)
+  ----
+  Tout sélectionner   [Ctrl+A]
+  ----
+  Rechercher et remplacer
+      Rechercher et remplacer...   [Ctrl+Maj+F]
+      ----
+      Rechercher de nouveau   [Ctrl+G] (gris)
+      Remplacer et poursuivre la recherche   [Ctrl+Alt+G] (gris)
+      Rechercher sélection   [Ctrl+Alt+H] (gris)
+  Orthographe
+      Vérifier la sélection... (gris)
+      Vérifier l'enregistrement... (gris)
+      Tout vérifier... (gris)
+      Orthographes proposées...   [Ctrl+Maj+Y] (gris)
+      ----
+      Sélectionner des dictionnaires... (gris)
+      Dictionnaire utilisateur... (gris)
+  ----
+  Exporter le contenu de la rubrique...
+  ----
+  Réglages...
+== Affichage
+  Mode Utilisation   [Ctrl+B]
+  Mode Recherche   [Ctrl+F] (coché)
+  Mode Modèle   [Ctrl+L]
+  Mode Prévisualisation   [Ctrl+U]
+  ----
+  Activer le Modèle
+      <liste dynamique : les modèles du fichier, celui en cours coché>
+  ----
+  Afficher sous forme de formulaire (coché)
+  Afficher sous forme de liste (gris)
+  Afficher sous forme de tableau (gris)
+  ----
+  Barre d’outils   [Ctrl+Alt+S] (coché)
+  Personnaliser la barre d'outils...
+  Barre de texte (gris)
+  ----
+  Règle
+  ----
+  Taille réelle (gris)
+  Agrandir   [F3]
+  Réduire   [Maj+F3]
+== Insertion
+  Image... (gris)
+  Audio/vidéo... (gris)
+  PDF... (gris)
+  Fichier... (gris)
+  ----
+  Date du jour   [Ctrl+$]
+  Heure actuelle   [Ctrl+;]
+  Nom de l'utilisateur actuel   [Ctrl+Maj+N]
+  ----
+  Index...   [Ctrl+I]
+  Du dernier enregistrement consulté   [Ctrl+Maj+*] (gris)
+== Format
+  ----
+  Taille
+      6 (gris)
+      8 (gris)
+      9 (gris)
+      10 (gris)
+      11 (gris)
+      12 (gris) (coché)
+      13 (gris)
+      14 (gris)
+      18 (gris)
+      24 (gris)
+      36 (gris)
+      48 (gris)
+      72 (gris)
+      ----
+      Agrandir la taille   [Ctrl+Maj+;] (gris)
+      Réduire la taille   [Ctrl+Maj+,] (gris)
+      ----
+      Autre... (gris)
+      16 pt (gris)
+  Style
+      Texte brut   [Ctrl+Maj+P] (gris) (coché)
+      Gras   [Ctrl+Maj+B] (gris)
+      Italique   [Ctrl+Maj+I] (gris)
+      Souligné   [Ctrl+Maj+U] (gris)
+      Mots soulignés (gris)
+      Double souligné (gris)
+      Condensé (gris)
+      Etendu (gris)
+      Barré (gris)
+      Petites Majuscules (gris)
+      ----
+      Mettre en surbrillance (gris)
+      ----
+      MAJUSCULES (gris)
+      minuscules (gris)
+      Nom propre (gris)
+      ----
+      Exposant (gris)
+      Indice (gris)
+  ----
+  Interligne
+      Simple (gris) (coché)
+      Double (gris)
+      ----
+      Autre... (gris)
+  Couleur de texte
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+      Autre couleur... (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris) (coché)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+       (gris)
+== Requêtes
+  Nouvelle requête   [Ctrl+N]
+  Dupliquer la requête   [Ctrl+D]
+  Supprimer la requête   [Ctrl+E] (gris)
+  ----
+  Activer la requête
+      Suivante   [Ctrl+Bas] (gris)
+      Précédente   [Ctrl+Haut] (gris)
+      Activer... (gris)
+  ----
+  Afficher tous les enregistrements   [Ctrl+J]
+  ----
+  Exécuter la recherche   [Entrée]
+  Restreindre l'ensemble trouvé
+  Développer l'ensemble trouvé
+  ----
+  Rétablir la requête... (gris)
+== Scripts
+  Espace de travail de script...   [Ctrl+Maj+S]
+  ----
+  <liste dynamique>
+== Outils
+  Script Debugger
+  ----
+  Visualiseur de données
+  ----
+  Menus personnalisés
+      [Menus FileMaker standard] (coché)
+      ----
+      Gérer les menus personnalisés...
+  ----
+  Enregistrer une copie au format XML...
+  Rapport sur la structure des bases de données...
+  Utilitaires Developer...
+  Marketplace des outils
+  Créer une extension... (gris)
+== Fenêtre
+  Nouvelle fenêtre
+  Afficher la fenêtre (gris)
+  Masquer la fenêtre
+  Réduire la fenêtre
+  ----
+  Juxtaposition horizontale   [Maj+F4]
+  Juxtaposition verticale
+  Superposer   [Maj+F5]
+  Premier plan
+  ----
+  <liste dynamique>
+== Aide
+  Aide FileMaker Pro   [F1]
+  Raccourcis clavier
+  ----
+  Ressources d'apprentissage
+  Documentation produit
+  Consultants et solutions
+  ----
+  Envoyer des commentaires à FileMaker
+  Rechercher les mises à jour...
+  Enregistrer FileMaker Pro
+  ----
+  Claris Community
+  Assistance technique et service clientèle
+  Acheter une licence FileMaker...
+  A propos de FileMaker Pro...

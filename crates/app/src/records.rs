@@ -533,104 +533,26 @@ impl App {
         self.fire(fmp12::triggers::event::MODE_ENTER);
     }
 
-    /// Records menu (Browse mode commands).
-    pub fn records_menu(&mut self, ui: &mut egui::Ui) {
-        let browse = self.doc.is_some() && self.mode() == Mode::Browse;
-        let item = |ui: &mut egui::Ui, label: &'static str, key: &str, on: bool| {
-            ui.add_enabled(on, egui::Button::new(t(label)).shortcut_text(key))
-                .clicked()
-        };
-        if item(ui, "New Record", "Ctrl+N", browse) {
-            self.new_record();
-            ui.close();
-        }
-        if item(ui, "Duplicate Record", "Ctrl+D", browse) {
-            self.duplicate_record();
-            ui.close();
-        }
-        if item(ui, "Delete Record…", "Ctrl+E", browse) {
-            self.m8.confirm = Some(Confirm::Delete);
-            ui.close();
-        }
-        if item(ui, "Delete All Records…", "", browse) {
-            self.m8.confirm = Some(Confirm::DeleteAll);
-            ui.close();
-        }
-        ui.separator();
-        if item(ui, "Show All Records", "Ctrl+J", browse) {
-            self.show_all();
-            ui.close();
-        }
-        if item(ui, "Show Omitted Only", "", browse) {
-            self.show_omitted();
-            ui.close();
-        }
-        if item(ui, "Omit Record", "Ctrl+T", browse) {
-            self.omit_record();
-            ui.close();
-        }
-        if item(ui, "Omit Multiple…", "Ctrl+Shift+T", browse) {
-            self.m8.omit = Some("1".into());
-            ui.close();
-        }
-        ui.separator();
-        if item(ui, "Modify Last Find", "Ctrl+R", browse) {
-            self.modify_last_find();
-            ui.close();
-        }
-        ui.separator();
-        if item(ui, "Replace Field Contents…", "Ctrl+=", browse) {
-            self.open_replace_contents();
-            ui.close();
-        }
-        self.records_menu_more(ui);
-    }
-
-    /// File menu entries: Import Records › File…, Export Records….
-    pub fn file_menu_items(&mut self, ui: &mut egui::Ui) {
-        let on = self.doc.is_some() && self.mode() == Mode::Browse;
-        ui.add_enabled_ui(on, |ui| {
-            ui.menu_button(t("Import Records"), |ui| {
-                if ui.button(t("File…")).clicked() {
-                    ui.close();
-                    self.pick_import_file(ui.ctx());
-                }
-                // No folders to read in the browser.
-                if !cfg!(target_arch = "wasm32") && ui.button(t("Folder…")).clicked() {
-                    ui.close();
-                    self.m8.folder = Some(FolderDialog {
-                        folder: Default::default(),
-                        reference: false,
-                    });
-                }
-                // XSL style sheets and URLs: desktop only.
-                if !cfg!(target_arch = "wasm32") && ui.button(t("XML Data Source…")).clicked() {
-                    ui.close();
-                    self.open_xml_import(None);
-                }
-                if engine::odbc::AVAILABLE && ui.button(t("ODBC Data Source…")).clicked() {
-                    ui.close();
-                    self.open_odbc_import(None);
-                }
-            });
+    /// Records › Delete Record… (`all`: Delete All Records…): asks first.
+    pub(crate) fn ask_delete(&mut self, all: bool) {
+        self.m8.confirm = Some(if all {
+            Confirm::DeleteAll
+        } else {
+            Confirm::Delete
         });
-        if ui
-            .add_enabled(on, egui::Button::new(t("Export Records…")))
-            .clicked()
-        {
-            ui.close();
-            self.open_export();
-        }
     }
 
-    /// Edit menu entry outside Layout mode.
-    pub fn edit_menu_items(&mut self, ui: &mut egui::Ui) {
-        let on = self.doc.is_some() && self.mode() == Mode::Browse;
-        let b = egui::Button::new(t("Find/Replace…")).shortcut_text("Ctrl+Shift+F");
-        if ui.add_enabled(on, b).clicked() {
-            self.open_find_replace();
-            ui.close();
-        }
+    /// Records › Omit Multiple…
+    pub(crate) fn ask_omit_multiple(&mut self) {
+        self.m8.omit = Some("1".into());
+    }
+
+    /// File › Import Records › Folder…
+    pub(crate) fn ask_import_folder(&mut self) {
+        self.m8.folder = Some(FolderDialog {
+            folder: Default::default(),
+            reference: false,
+        });
     }
 
     pub(crate) fn open_find_replace(&mut self) {
@@ -646,7 +568,7 @@ impl App {
         }
     }
 
-    fn open_replace_contents(&mut self) {
+    pub(crate) fn open_replace_contents(&mut self) {
         if !self.commit() {
             return;
         }

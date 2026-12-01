@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use eframe::egui;
 use fmp12::scripts::{FieldRef, SortOrder};
 
-use crate::{App, Mode, View, i18n, tr};
+use crate::{App, View, i18n, tr};
 
 /// UI strings: English keys, French as FileMaker 26 shows them.
 pub fn t(key: &'static str) -> &'static str {
@@ -102,134 +102,39 @@ pub struct Dialogs {
 }
 
 impl App {
-    /// Records menu entries added for M5.
-    pub fn records_menu_more(&mut self, ui: &mut egui::Ui) {
-        let browse = self.doc.is_some() && self.mode() == Mode::Browse;
-        ui.separator();
-        if ui
-            .add_enabled(browse, egui::Button::new(t("Sort Records…")))
-            .clicked()
-        {
-            self.open_sort(false);
-            ui.close();
-        }
-        if ui
-            .add_enabled(browse, egui::Button::new(t("Unsort Records")))
-            .clicked()
-        {
-            self.unsort();
-            ui.close();
-        }
-        if ui
-            .add_enabled(browse, egui::Button::new(t("Go to Record…")))
-            .clicked()
-        {
-            self.m5.goto = Some(String::new());
-            ui.close();
-        }
-        ui.add_enabled_ui(browse, |ui| {
-            ui.menu_button(t("Saved Finds"), |ui| self.saved_finds_items(ui));
-        });
-        let editing = self.editing.is_some();
-        if ui
-            .add_enabled(browse && editing, egui::Button::new(t("Revert Record…")))
-            .clicked()
-        {
-            self.m5.revert = true;
-            ui.close();
-        }
+    /// Records › Go to Record › Go to…
+    pub(crate) fn ask_go_to(&mut self) {
+        self.m5.goto = Some(String::new());
     }
 
-    /// Saved Finds: Save Current Find, the saved finds, Clear.
-    pub fn saved_finds_items(&mut self, ui: &mut egui::Ui) {
-        let has = !self.requests.iter().all(|r| r.0.is_empty());
-        if ui
-            .add_enabled(has, egui::Button::new(t("Save Current Find")))
-            .clicked()
-        {
-            self.m5.save_name = Some(self.find_name());
-            ui.close();
-        }
-        ui.separator();
-        let mut run = None;
-        for (i, (name, _)) in self.m5.saved.iter().enumerate() {
-            if ui.button(name).clicked() {
-                run = Some(i);
-            }
-        }
-        if let Some(i) = run {
-            self.run_saved_find(i);
-            ui.close();
-        }
-        if !self.m5.saved.is_empty() {
-            ui.separator();
-            if ui.button(t("Clear Saved Finds")).clicked() {
-                self.m5.saved.clear();
-                ui.close();
-            }
-        }
+    /// Records › Revert Record…
+    pub(crate) fn ask_revert(&mut self) {
+        self.m5.revert = true;
     }
 
-    /// View menu entries added for M5.
-    pub fn view_menu_more(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        let views = self.views_allowed();
-        for ((v, label), ok) in [
-            (View::Form, "View as Form"),
-            (View::List, "View as List"),
-            (View::Table, "View as Table"),
-        ]
-        .into_iter()
-        .zip(views)
-        {
-            let b = egui::Button::selectable(self.view == v, t(label));
-            if ui.add_enabled(ok, b).clicked() {
-                if self.view != v {
-                    self.view = v;
-                    self.fire(fmp12::triggers::event::VIEW_CHANGE);
-                }
-                ui.close();
-            }
-        }
-        ui.separator();
-        let mut on = self.win.toolbar;
-        if ui
-            .add(
-                egui::Button::new(t("Status Toolbar"))
-                    .selected(on)
-                    .shortcut_text("Ctrl+Alt+S"),
-            )
-            .clicked()
-        {
-            on = !on;
-            self.win.toolbar = on;
-            ui.close();
-        }
-        self.customize_toolbar_menu(ui);
-        ui.separator();
-        if ui
-            .add(egui::Button::new(t("Zoom In")).shortcut_text("F3"))
-            .clicked()
-        {
-            self.win.zoom = zoom_step(self.win.zoom, true);
-            self.fit_width = false;
-            ui.close();
-        }
-        if ui
-            .add(egui::Button::new(t("Zoom Out")).shortcut_text("Shift+F3"))
-            .clicked()
-        {
-            self.win.zoom = zoom_step(self.win.zoom, false);
-            self.fit_width = false;
-            ui.close();
-        }
-        if self.phone
-            && ui
-                .add(egui::Button::selectable(self.fit_width, t("Fit Width")))
-                .clicked()
-        {
-            self.fit_width = !self.fit_width;
-            ui.close();
+    /// Saved Finds › Save Current Find…: there is a find to save.
+    pub(crate) fn can_save_find(&self) -> bool {
+        !self.requests.iter().all(|r| r.0.is_empty())
+    }
+
+    pub(crate) fn ask_save_find(&mut self) {
+        self.m5.save_name = Some(self.find_name());
+    }
+
+    /// The saved finds, by name.
+    pub(crate) fn saved_find_names(&self) -> Vec<String> {
+        self.m5.saved.iter().map(|s| s.0.clone()).collect()
+    }
+
+    pub(crate) fn clear_saved_finds(&mut self) {
+        self.m5.saved.clear();
+    }
+
+    /// View › View as Form / List / Table.
+    pub(crate) fn set_view(&mut self, v: View) {
+        if self.view != v {
+            self.view = v;
+            self.fire(fmp12::triggers::event::VIEW_CHANGE);
         }
     }
 

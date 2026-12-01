@@ -1,0 +1,2420 @@
+//! The menu bar of a document window, as FileMaker's standard menus
+//! (APP-01): one table per mode, built each frame from the app's state,
+//! then drawn, and the command picked run.
+//!
+//! Browse and Preview: File, Edit, View, Insert, Format, Records,
+//! Scripts, Tools, Window, Help. Find mode has Requests in place of
+//! Records; Layout mode Layouts and Arrange. An item that does not apply
+//! is greyed, never removed, and so is an item BaseCraft cannot do yet.
+
+use eframe::egui;
+use fmstore::copies::CopyKind;
+
+use crate::design::{Align, Then, Tool};
+use crate::remote_ui::RemoteCommand;
+use crate::{
+    App, DATA_VIEWER, Mode, View, container, custom_functions, debugger, editing,
+    focus_tool_window, i18n, launch, prefs, security_ui, workspace,
+};
+
+/// State of the dialogs the menus open (`App::menus`).
+#[derive(Default)]
+pub struct State {
+    /// File › Save a Copy As…: the type chosen, while the dialog is open.
+    copy: Option<CopyKind>,
+}
+
+/// One menu of the bar.
+pub struct Menu {
+    pub label: String,
+    pub items: Vec<Node>,
+}
+
+pub enum Node {
+    Item(Item),
+    Sep,
+    Sub {
+        label: String,
+        on: bool,
+        items: Vec<Node>,
+    },
+    /// A list that depends on the file or the session (layouts, scripts,
+    /// windows…), FileMaker's dynamic lists.
+    Dyn(Vec<Node>),
+}
+
+pub struct Item {
+    pub label: String,
+    /// The shortcut, as shown after the label.
+    pub keys: String,
+    pub on: bool,
+    pub checked: bool,
+    act: Act,
+}
+
+/// What a menu item does.
+#[derive(Clone, Debug)]
+enum Act {
+    /// Nothing (the item stays as it is, as a checked radio item).
+    None,
+    Launch(launch::Tab),
+    AddFavorite,
+    Remote(RemoteCommand),
+    Open,
+    Close,
+    Save,
+    /// File › Open Recent (desktop only).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    OpenPath(String),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ClearRecent,
+    Security,
+    CustomFunctions,
+    Print,
+    ImportFile,
+    ImportFolder,
+    ImportXml,
+    ImportOdbc,
+    Export,
+    SaveAs {
+        excel: bool,
+    },
+    SaveCopy,
+    Recover,
+    Exit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Clear,
+    Duplicate,
+    SelectAll,
+    FindReplace,
+    ExportField,
+    Preferences,
+    Mode(Mode),
+    GoLayout(usize),
+    SetView(View),
+    Toolbar,
+    Customize,
+    /// `None`: actual size; `Some(true)`: zoom in.
+    Zoom(Option<bool>),
+    FitWidth,
+    Rulers,
+    Grid,
+    Snap,
+    Inspector,
+    InsertContainer,
+    InsertNow(&'static str),
+    FromIndex,
+    LastVisited,
+    Tool(Tool),
+    Part,
+    WebSetup,
+    ChartSetup,
+    Conditional,
+    NewRecord,
+    DuplicateRecord,
+    Delete {
+        all: bool,
+    },
+    Step {
+        next: bool,
+    },
+    GoTo,
+    ShowAll,
+    ShowOmitted,
+    Omit,
+    OmitMultiple,
+    ModifyLastFind,
+    SaveFind,
+    RunSavedFind(usize),
+    ClearSavedFinds,
+    Sort,
+    Unsort,
+    Replace,
+    Revert,
+    NewRequest,
+    DuplicateRequest,
+    DeleteRequest,
+    FindShowAll,
+    PerformFind,
+    Constrain,
+    Extend,
+    NewLayout,
+    DuplicateLayout,
+    DeleteLayout,
+    LayoutStep {
+        next: bool,
+    },
+    LayoutSetup,
+    TabOrder,
+    SaveLayout,
+    RevertLayout,
+    Group,
+    Ungroup,
+    Lock(bool),
+    Order {
+        front: bool,
+        all_the_way: bool,
+    },
+    Align(Align),
+    Distribute {
+        horizontal: bool,
+    },
+    ResizeTo(bool, bool, bool),
+    Workspace,
+    RunScript(u32),
+    Debugger,
+    DataViewer,
+    SaveXml,
+    DeveloperUtilities,
+    NewWindow,
+    Minimize,
+    ArrangeWindows(u8),
+    PickWindow(usize),
+}
+
+/// `fr` in French, `en` in English.
+fn l(fr: &str, en: &str) -> String {
+    if i18n::french() { fr } else { en }.to_string()
+}
+
+/// A shortcut as shown: `en` is the English form; in French Shift is Maj,
+/// the arrows and Delete and Enter have their French names, and a few
+/// keys are where a French keyboard has them (APP-01 annexes).
+fn keys(en: &str) -> String {
+    if !i18n::french() {
+        return en.to_string();
+    }
+    let en = match en {
+        "Ctrl+-" => "Ctrl+$",
+        "Ctrl+'" => "Ctrl+Shift+*",
+        "Ctrl+Shift+." => "Ctrl+Shift+;",
+        k => k,
+    };
+    en.split('+')
+        .map(|k| match k {
+            "Shift" => "Maj",
+            "Del" => "Suppr",
+            "Enter" => "Entrée",
+            "Up" => "Haut",
+            "Down" => "Bas",
+            "Left" => "Gauche",
+            "Right" => "Droite",
+            k => k,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn item(label: String, k: &str, on: bool, act: Act) -> Node {
+    Node::Item(Item {
+        label,
+        keys: keys(k),
+        on,
+        checked: false,
+        act,
+    })
+}
+
+/// An item in French and English.
+fn it(fr: &str, en: &str, k: &str, on: bool, act: Act) -> Node {
+    item(l(fr, en), k, on, act)
+}
+
+/// An item BaseCraft cannot do yet: greyed.
+fn grey(fr: &str, en: &str, k: &str) -> Node {
+    it(fr, en, k, false, Act::None)
+}
+
+fn checked(mut n: Node, c: bool) -> Node {
+    if let Node::Item(i) = &mut n {
+        i.checked = c;
+    }
+    n
+}
+
+fn sub(fr: &str, en: &str, items: Vec<Node>) -> Node {
+    sub_on(fr, en, true, items)
+}
+
+fn sub_on(fr: &str, en: &str, on: bool, items: Vec<Node>) -> Node {
+    Node::Sub {
+        label: l(fr, en),
+        on,
+        items,
+    }
+}
+
+fn menu(fr: &str, en: &str, items: Vec<Node>) -> Menu {
+    Menu {
+        label: l(fr, en),
+        items,
+    }
+}
+
+use Node::Sep;
+
+/// Draws `nodes` in a menu; the item clicked goes to `act`. Separators
+/// next to each other, or first or last, are drawn once or not at all
+/// (the model keeps them where FileMaker has them).
+fn draw(ui: &mut egui::Ui, nodes: &[Node], act: &mut Option<Act>) {
+    draw_in(ui, nodes, act, &mut false, &mut false);
+}
+
+fn draw_in(
+    ui: &mut egui::Ui,
+    nodes: &[Node],
+    act: &mut Option<Act>,
+    gap: &mut bool,
+    any: &mut bool,
+) {
+    for n in nodes {
+        match n {
+            Sep => *gap = *any,
+            Node::Dyn(v) => draw_in(ui, v, act, gap, any),
+            Node::Item(i) => {
+                if std::mem::take(gap) {
+                    ui.separator();
+                }
+                *any = true;
+                let mut b = egui::Button::new(i.label.as_str()).selected(i.checked);
+                if !i.keys.is_empty() {
+                    b = b.shortcut_text(i.keys.as_str());
+                }
+                if ui.add_enabled(i.on, b).clicked() {
+                    *act = Some(i.act.clone());
+                    ui.close();
+                }
+            }
+            Node::Sub { label, on, items } => {
+                if std::mem::take(gap) {
+                    ui.separator();
+                }
+                *any = true;
+                ui.add_enabled_ui(*on, |ui| {
+                    ui.menu_button(label.as_str(), |ui| draw(ui, items, act))
+                });
+            }
+        }
+    }
+}
+
+impl App {
+    /// The menus, in the menu bar or in the ☰ button of phone mode.
+    pub(crate) fn menus(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let bar = self.menu_bar_model(&ctx);
+        let mut act = None;
+        for m in &bar {
+            ui.menu_button(m.label.as_str(), |ui| draw(ui, &m.items, &mut act));
+        }
+        if let Some(a) = act {
+            self.run_menu(&ctx, a);
+        }
+    }
+
+    /// The menu bar of the current mode (APP-01 §2.1).
+    pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
+        let mode = self.mode();
+        let mut bar = vec![
+            menu("Fichier", "File", self.file_menu()),
+            menu("Edition", "Edit", self.edit_menu(ctx)),
+            menu("Affichage", "View", self.view_menu()),
+            menu("Insertion", "Insert", self.insert_menu(ctx)),
+            menu("Format", "Format", self.format_menu()),
+        ];
+        match mode {
+            Mode::Layout => {
+                bar.push(menu("Modèles", "Layouts", self.layouts_menu()));
+                bar.push(menu("Organiser", "Arrange", self.arrange_menu()));
+            }
+            Mode::Find => bar.push(menu("Requêtes", "Requests", self.requests_menu())),
+            _ => bar.push(menu("Enregistrements", "Records", self.records_menu())),
+        }
+        bar.push(menu("Scripts", "Scripts", self.scripts_menu()));
+        bar.push(menu("Outils", "Tools", self.tools_menu()));
+        bar.push(menu("Fenêtre", "Window", self.window_menu(ctx)));
+        bar.push(menu("Aide", "Help", help_menu()));
+        bar
+    }
+
+    fn file_menu(&self) -> Vec<Node> {
+        let doc = self.doc.is_some();
+        let desktop = cfg!(not(target_arch = "wasm32"));
+        let browse = doc && self.mode() == Mode::Browse;
+        let out = doc && matches!(self.mode(), Mode::Browse | Mode::Preview);
+        let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        let path = self.doc.as_ref().is_some_and(|d| d.path.is_some());
+        let mut hosts = vec![
+            it(
+                "Afficher les hôtes…",
+                "Show Hosts…",
+                "Ctrl+Shift+O",
+                desktop,
+                Act::Remote(RemoteCommand::Open),
+            ),
+            Sep,
+        ];
+        if self.hosted() {
+            for (k, c) in [
+                ("Perform Script on Server…", RemoteCommand::RunScript),
+                ("Refresh from Server", RemoteCommand::Refresh),
+            ] {
+                hosts.push(item(
+                    crate::remote_ui::t(k).into(),
+                    "",
+                    true,
+                    Act::Remote(c),
+                ));
+            }
+        }
+        let mut v = vec![
+            it(
+                "Créer…",
+                "Create New…",
+                "",
+                true,
+                Act::Launch(launch::Tab::Create),
+            ),
+            Sep,
+            grey("Se connecter à Claris ID…", "Sign In with Claris ID…", ""),
+            sub(
+                "Favoris",
+                "Favorites",
+                vec![
+                    it(
+                        "Afficher les favoris…",
+                        "Show Favorites…",
+                        "Ctrl+Alt+O",
+                        true,
+                        Act::Launch(launch::Tab::Favorites),
+                    ),
+                    Sep,
+                    it(
+                        "Ajouter le fichier actuel aux favoris",
+                        "Add Current File to Favorites",
+                        "",
+                        path,
+                        Act::AddFavorite,
+                    ),
+                ],
+            ),
+            Sep,
+            sub("Hôtes", "Hosts", hosts),
+            it("Ouvrir…", "Open…", "Ctrl+O", true, Act::Open),
+            it(
+                "Ouvrir rapidement…",
+                "Quick Open…",
+                "Ctrl+K",
+                true,
+                Act::Launch(launch::Tab::Recent),
+            ),
+            it("Fermer", "Close", "Ctrl+W", doc, Act::Close),
+            // BaseCraft writes the file when asked, FileMaker by itself.
+            it("Enregistrer", "Save", "", doc, Act::Save),
+            Sep,
+        ];
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let recent = prefs::get().recent;
+            let mut items: Vec<Node> = recent
+                .iter()
+                .map(|r| {
+                    let name = std::path::Path::new(r)
+                        .file_name()
+                        .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
+                    item(name, "", true, Act::OpenPath(r.clone()))
+                })
+                .collect();
+            items.push(Sep);
+            items.push(item(
+                prefs::t("Clear Recent").into(),
+                "",
+                !recent.is_empty(),
+                Act::ClearRecent,
+            ));
+            v.push(Node::Sub {
+                label: prefs::t("Open Recent").into(),
+                on: true,
+                items,
+            });
+        }
+        v.push(Sep);
+        v.push(Node::Sub {
+            label: security_ui::t("Manage").into(),
+            on: true,
+            items: vec![
+                item(security_ui::t("Security…").into(), "", full, Act::Security),
+                item(
+                    custom_functions::t("Custom Functions…").into(),
+                    "",
+                    full,
+                    Act::CustomFunctions,
+                ),
+            ],
+        });
+        let can_print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
+        v.extend([
+            Sep,
+            sub(
+                "Partage",
+                "Sharing",
+                vec![
+                    grey("Upload vers hôte…", "Upload to Host…", ""),
+                    Sep,
+                    grey(
+                        "Partager avec clients FileMaker…",
+                        "Share with FileMaker Clients…",
+                        "",
+                    ),
+                    grey("Activer ODBC/JDBC…", "Enable ODBC/JDBC…", ""),
+                    grey(
+                        "Configurer pour FileMaker WebDirect…",
+                        "Configure for FileMaker WebDirect…",
+                        "",
+                    ),
+                ],
+            ),
+            Sep,
+            grey("Options de fichier…", "File Options…", ""),
+            grey("Modifier mot de passe…", "Change Password…", ""),
+            Sep,
+            grey("Configuration de l'impression…", "Print Setup…", ""),
+            it(
+                "Imprimer…",
+                "Print…",
+                "Ctrl+P",
+                out && can_print,
+                Act::Print,
+            ),
+            Sep,
+            sub(
+                "Importer des enregistrements",
+                "Import Records",
+                vec![
+                    it("Fichier…", "File…", "", browse, Act::ImportFile),
+                    it(
+                        "Dossier…",
+                        "Folder…",
+                        "",
+                        browse && desktop,
+                        Act::ImportFolder,
+                    ),
+                    Sep,
+                    it(
+                        "Source de données XML…",
+                        "XML Data Source…",
+                        "",
+                        browse && desktop,
+                        Act::ImportXml,
+                    ),
+                    it(
+                        "Source de données ODBC…",
+                        "ODBC Data Source…",
+                        "",
+                        browse && engine::odbc::AVAILABLE,
+                        Act::ImportOdbc,
+                    ),
+                ],
+            ),
+            it(
+                "Exporter des enregistrements…",
+                "Export Records…",
+                "",
+                browse,
+                Act::Export,
+            ),
+            sub(
+                "Enregistrer /Envoyer en",
+                "Save/Send Records As",
+                vec![
+                    it("Excel…", "Excel…", "", out, Act::SaveAs { excel: true }),
+                    it("PDF…", "PDF…", "", out, Act::SaveAs { excel: false }),
+                    grey("Lien snapshot…", "Snapshot Link…", ""),
+                ],
+            ),
+            sub(
+                "Envoyer",
+                "Send",
+                vec![grey("Courrier…", "Mail…", ""), grey("Lien…", "Link…", "")],
+            ),
+            it(
+                "Enregistrer une copie…",
+                "Save a Copy As…",
+                "",
+                doc,
+                Act::SaveCopy,
+            ),
+            it("Récupérer…", "Recover…", "", desktop, Act::Recover),
+            Sep,
+            it("Quitter", "Exit", "Ctrl+Q", desktop, Act::Exit),
+        ]);
+        v
+    }
+
+    fn edit_menu(&self, ctx: &egui::Context) -> Vec<Node> {
+        let undo = |u: bool, r: bool, (cu, cr): (bool, bool)| {
+            [
+                item(
+                    editing::tx(if cu { "Undo" } else { "Can't Undo" }).into(),
+                    "Ctrl+Z",
+                    u && cu,
+                    Act::Undo,
+                ),
+                item(
+                    editing::tx(if cr { "Redo" } else { "Can't Redo" }).into(),
+                    "Ctrl+Y",
+                    r && cr,
+                    Act::Redo,
+                ),
+            ]
+        };
+        let find_replace = |on: bool| {
+            sub(
+                "Rechercher et remplacer",
+                "Find/Replace",
+                vec![
+                    it(
+                        "Rechercher et remplacer…",
+                        "Find/Replace…",
+                        "Ctrl+Shift+F",
+                        on,
+                        Act::FindReplace,
+                    ),
+                    Sep,
+                    grey("Rechercher de nouveau", "Find Again", "Ctrl+G"),
+                    grey(
+                        "Remplacer et poursuivre la recherche",
+                        "Replace & Find Again",
+                        "Ctrl+Alt+G",
+                    ),
+                    grey("Rechercher sélection", "Find Selected", "Ctrl+Alt+H"),
+                ],
+            )
+        };
+        let prefs = it("Réglages…", "Preferences…", "", true, Act::Preferences);
+        if let Some(ds) = self.designer.as_ref() {
+            let any = ds.has_selection();
+            let mut v = Vec::from(undo(true, true, (ds.can_undo(), ds.can_redo())));
+            v.extend([
+                Sep,
+                it("Couper", "Cut", "Ctrl+X", any, Act::Cut),
+                it("Copier", "Copy", "Ctrl+C", any, Act::Copy),
+                it("Coller", "Paste", "Ctrl+V", true, Act::Paste),
+                it("Effacer", "Clear", "Del", any, Act::Clear),
+                Sep,
+                grey(
+                    "Copier le style de l'objet",
+                    "Copy Object Style",
+                    "Ctrl+Alt+C",
+                ),
+                grey(
+                    "Coller le style de l'objet",
+                    "Paste Object Style",
+                    "Ctrl+Alt+V",
+                ),
+                grey("Restaurer modif. dans Style", "Revert Style Changes", ""),
+                Sep,
+                it("Dupliquer", "Duplicate", "Ctrl+D", any, Act::Duplicate),
+                it(
+                    "Tout sélectionner",
+                    "Select All",
+                    "Ctrl+A",
+                    true,
+                    Act::SelectAll,
+                ),
+                Sep,
+                find_replace(false),
+                sub(
+                    "Orthographe",
+                    "Spelling",
+                    vec![
+                        grey("Vérifier la sélection…", "Check Selection…", ""),
+                        grey("Vérifier le modèle…", "Check Layout…", ""),
+                        grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
+                        Sep,
+                        grey(
+                            "Sélectionner des dictionnaires…",
+                            "Select Dictionaries…",
+                            "",
+                        ),
+                        grey("Dictionnaire utilisateur…", "Edit User Dictionary…", ""),
+                    ],
+                ),
+                Sep,
+                prefs,
+            ]);
+            return v;
+        }
+        let browse = self.doc.is_some() && self.mode() == Mode::Browse;
+        let (cu, cr) = (!self.edits.undo.is_empty(), !self.edits.redo.is_empty());
+        let mut v = Vec::from(undo(browse, browse, (cu, cr)));
+        v.extend([
+            Sep,
+            // ponytail: Cut, Copy, Paste work by their keys in a field;
+            // the menu items wait for a field-focus model.
+            grey("Couper", "Cut", "Ctrl+X"),
+            grey("Copier", "Copy", "Ctrl+C"),
+            grey("Coller", "Paste", "Ctrl+V"),
+            grey("Effacer", "Clear", "Del"),
+            Sep,
+            grey("Tout sélectionner", "Select All", "Ctrl+A"),
+            Sep,
+            find_replace(browse),
+            sub(
+                "Orthographe",
+                "Spelling",
+                vec![
+                    grey("Vérifier la sélection…", "Check Selection…", ""),
+                    grey("Vérifier l'enregistrement…", "Check Record…", ""),
+                    grey("Tout vérifier…", "Check All…", ""),
+                    grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
+                    Sep,
+                    grey(
+                        "Sélectionner des dictionnaires…",
+                        "Select Dictionaries…",
+                        "",
+                    ),
+                    grey("Dictionnaire utilisateur…", "Edit User Dictionary…", ""),
+                ],
+            ),
+            Sep,
+            it(
+                "Exporter le contenu de la rubrique…",
+                "Export Field Contents…",
+                "",
+                browse && container::active(ctx).is_some(),
+                Act::ExportField,
+            ),
+            Sep,
+            prefs,
+        ]);
+        v
+    }
+
+    fn view_menu(&self) -> Vec<Node> {
+        let mode = self.mode();
+        let doc = self.doc.is_some();
+        let layout = mode == Mode::Layout;
+        let modes = [
+            (
+                "Mode Utilisation",
+                "Browse Mode",
+                "Ctrl+B",
+                Mode::Browse,
+                doc,
+            ),
+            (
+                "Mode Recherche",
+                "Find Mode",
+                "Ctrl+F",
+                Mode::Find,
+                doc && !layout,
+            ),
+            (
+                "Mode Modèle",
+                "Layout Mode",
+                "Ctrl+L",
+                Mode::Layout,
+                doc && !self.phone,
+            ),
+            (
+                "Mode Prévisualisation",
+                "Preview Mode",
+                "Ctrl+U",
+                Mode::Preview,
+                doc && !layout,
+            ),
+        ];
+        let mut v: Vec<Node> = modes
+            .into_iter()
+            .map(|(fr, en, k, m, on)| checked(it(fr, en, k, on, Act::Mode(m)), doc && mode == m))
+            .collect();
+        v.push(Sep);
+        let layouts: Vec<Node> = self
+            .doc
+            .iter()
+            .flat_map(|d| d.layouts.iter().enumerate())
+            .filter(|(i, l)| *i == self.layout || l.flags & fmp12::layouts::setup::HIDDEN == 0)
+            .map(|(i, l)| {
+                checked(
+                    item(l.name.clone(), "", true, Act::GoLayout(i)),
+                    i == self.layout,
+                )
+            })
+            .collect();
+        let mut go = Vec::new();
+        if layout {
+            go.extend([grey("Gérer les modèles…", "Manage Layouts…", ""), Sep]);
+        }
+        go.push(Node::Dyn(layouts));
+        v.push(sub("Activer le Modèle", "Go to Layout", go));
+        v.push(Sep);
+        let toolbar = [
+            checked(
+                it(
+                    "Barre d'outils",
+                    "Status Toolbar",
+                    "Ctrl+Alt+S",
+                    true,
+                    Act::Toolbar,
+                ),
+                self.win.toolbar,
+            ),
+            it(
+                "Personnaliser la barre d'outils…",
+                "Customize Status Toolbar…",
+                "",
+                true,
+                Act::Customize,
+            ),
+            grey("Barre de texte", "Formatting Bar", ""),
+        ];
+        let zoom = self.win.zoom;
+        let zoom = [
+            it(
+                "Taille réelle",
+                "Actual Size",
+                "",
+                zoom != 0 && zoom != 100,
+                Act::Zoom(None),
+            ),
+            it("Agrandir", "Zoom In", "F3", true, Act::Zoom(Some(true))),
+            it(
+                "Réduire",
+                "Zoom Out",
+                "Shift+F3",
+                true,
+                Act::Zoom(Some(false)),
+            ),
+        ];
+        if let Some(ds) = self.designer.as_ref() {
+            v.extend([
+                grey("Marges", "Page Margins", ""),
+                grey("Sauts de page", "Page Breaks", ""),
+                checked(
+                    it("Règles", "Rulers", "Ctrl+Alt+Shift+R", true, Act::Rulers),
+                    ds.show_rulers,
+                ),
+                sub(
+                    "Grille",
+                    "Grid",
+                    vec![
+                        checked(
+                            it(
+                                "Afficher la grille",
+                                "Show Grid",
+                                "Alt+Ctrl+Y",
+                                true,
+                                Act::Grid,
+                            ),
+                            ds.show_grid,
+                        ),
+                        checked(
+                            it(
+                                "Aligner sur la grille",
+                                "Snap to Grid",
+                                "Shift+Alt+Ctrl+Y",
+                                true,
+                                Act::Snap,
+                            ),
+                            ds.snap_grid,
+                        ),
+                    ],
+                ),
+                sub(
+                    "Guides",
+                    "Guides",
+                    vec![
+                        grey("Afficher les guides", "Show Guides", "Alt+Ctrl+X"),
+                        grey(
+                            "Aligner sur les guides",
+                            "Snap to Guides",
+                            "Shift+Alt+Ctrl+X",
+                        ),
+                    ],
+                ),
+                grey("Guides dynamiques", "Dynamic Guides", "Ctrl+Alt+B"),
+                Sep,
+                Sep,
+                Sep,
+            ]);
+            v.extend(toolbar);
+            v.extend([
+                Sep,
+                sub(
+                    "Objets",
+                    "Objects",
+                    vec![
+                        grey("Onglet Rubriques", "Fields Tab", "Ctrl+Alt+K"),
+                        grey("Onglet Objets", "Objects Tab", "Ctrl+Alt+T"),
+                        grey("Onglet Extensions", "Add-ons Tab", "Ctrl+Alt+N"),
+                    ],
+                ),
+                sub(
+                    "Inspecteurs",
+                    "Inspectors",
+                    vec![
+                        checked(
+                            it("Inspecteur", "Inspector", "Ctrl+I", true, Act::Inspector),
+                            ds.show_inspector,
+                        ),
+                        grey("Nouvel Inspecteur", "New Inspector", ""),
+                        grey("Inspecteur d'accessibilité", "Accessibility Inspector", ""),
+                    ],
+                ),
+                Sep,
+            ]);
+            v.extend(zoom);
+            return v;
+        }
+        let views = self.views_allowed();
+        let preview = mode == Mode::Preview;
+        for ((fr, en, view), ok) in [
+            (
+                "Afficher sous forme de formulaire",
+                "View as Form",
+                View::Form,
+            ),
+            ("Afficher sous forme de liste", "View as List", View::List),
+            (
+                "Afficher sous forme de tableau",
+                "View as Table",
+                View::Table,
+            ),
+        ]
+        .into_iter()
+        .zip(views)
+        {
+            let on = doc && ok && !preview;
+            v.push(checked(
+                it(fr, en, "", on, Act::SetView(view)),
+                self.view == view,
+            ));
+        }
+        v.push(Sep);
+        v.extend(toolbar);
+        v.extend([Sep, grey("Règle", "Ruler", ""), Sep]);
+        v.extend(zoom);
+        if self.phone {
+            v.push(checked(
+                item(
+                    crate::browse::t("Fit Width").into(),
+                    "",
+                    true,
+                    Act::FitWidth,
+                ),
+                self.fit_width,
+            ));
+        }
+        v
+    }
+
+    fn insert_menu(&mut self, ctx: &egui::Context) -> Vec<Node> {
+        if self.designer.is_some() {
+            let tool = |fr, en, t| it(fr, en, "", true, Act::Tool(t));
+            return vec![
+                tool("Rubrique…", "Field…", Tool::Field),
+                it("Elément…", "Part…", "", true, Act::Part),
+                Sep,
+                sub(
+                    "Objet graphique",
+                    "Graphic Object",
+                    vec![
+                        tool("Texte", "Text", Tool::Text),
+                        tool("Ligne", "Line", Tool::Line),
+                        tool("Rectangle", "Rectangle", Tool::Rect),
+                        grey("Rectangle arrondi", "Rounded Rectangle", ""),
+                        tool("Ellipse", "Oval", Tool::Oval),
+                    ],
+                ),
+                sub(
+                    "Rubrique/Contrôle",
+                    "Field/Control",
+                    vec![
+                        tool("Zone d'édition", "Edit Box", Tool::Field),
+                        grey("Liste déroulante", "Drop-down List", ""),
+                        grey("Menu local", "Pop-up Menu", ""),
+                        grey("Jeu de cases à cocher", "Checkbox Set", ""),
+                        grey("Jeu de cercles d'option", "Radio Button Set", ""),
+                        grey("Calendrier déroulant", "Drop-down Calendar", ""),
+                        grey("Zone d'édition masquée", "Concealed Edit Box", ""),
+                    ],
+                ),
+                tool("Table externe…", "Portal…", Tool::Portal),
+                tool("Panneau à onglets…", "Tab Control…", Tool::TabControl),
+                tool("Panneau à volets", "Slide Control", Tool::SlideControl),
+                tool("Web Viewer…", "Web Viewer…", Tool::WebViewer),
+                tool("Graphique…", "Chart…", Tool::Chart),
+                tool("Bouton", "Button", Tool::Button),
+                tool("Bouton popover", "Popover Button", Tool::PopoverButton),
+                tool("Barre de boutons", "Button Bar", Tool::ButtonBar),
+                Sep,
+                grey("Image…", "Picture…", ""),
+                Sep,
+                grey("Date du jour", "Current Date", "Ctrl+-"),
+                grey("Heure actuelle", "Current Time", "Ctrl+;"),
+                grey(
+                    "Nom de l'utilisateur actuel",
+                    "Current User Name",
+                    "Ctrl+Shift+N",
+                ),
+                Sep,
+                grey("Symbole de la date", "Date Symbol", ""),
+                grey("Symbole de l'heure", "Time Symbol", ""),
+                grey("Symbole du nom", "User Name Symbol", ""),
+                grey("Symbole du numéro de page", "Page Number Symbol", ""),
+                grey(
+                    "Symbole du numéro d'enregistrement",
+                    "Record Number Symbol",
+                    "",
+                ),
+                grey("Autre symbole…", "Other Symbol…", ""),
+                Sep,
+                grey("Rubrique de fusion…", "Merge Field…", "Ctrl+M"),
+                grey("Variable de fusion", "Merge Variable", ""),
+                Sep,
+                grey("Calcul du modèle…", "Layout Calculation…", ""),
+            ];
+        }
+        // The container field last clicked, the field last edited.
+        let browse = self.mode() == Mode::Browse;
+        let target = browse && container::active(ctx).is_some();
+        let field = self.insert_target(ctx).is_some();
+        let last = field
+            && self
+                .edits
+                .last
+                .is_some_and(|(t, _)| Some(t) == self.table());
+        let pick = |fr, en| it(fr, en, "", target, Act::InsertContainer);
+        let now = |fr, en, k, what| it(fr, en, k, field, Act::InsertNow(what));
+        vec![
+            pick("Image…", "Picture…"),
+            pick("Audio/vidéo…", "Audio/Video…"),
+            pick("PDF…", "PDF…"),
+            pick("Fichier…", "File…"),
+            Sep,
+            now("Date du jour", "Current Date", "Ctrl+-", "Current Date"),
+            now("Heure actuelle", "Current Time", "Ctrl+;", "Current Time"),
+            now(
+                "Nom de l'utilisateur actuel",
+                "Current User Name",
+                "Ctrl+Shift+N",
+                "Current User Name",
+            ),
+            Sep,
+            it("Index…", "From Index…", "Ctrl+I", field, Act::FromIndex),
+            it(
+                "Du dernier enregistrement consulté",
+                "From Last Visited Record",
+                "Ctrl+'",
+                last,
+                Act::LastVisited,
+            ),
+        ]
+    }
+
+    fn format_menu(&self) -> Vec<Node> {
+        // ponytail: no text formatting of a field's text in Browse mode,
+        // nor from this menu in Layout mode (the inspector does it): the
+        // text items stay greyed.
+        let sizes = [6, 8, 9, 10, 11, 12, 13, 14, 18, 24, 36, 48, 72];
+        let mut size: Vec<Node> = sizes
+            .iter()
+            .map(|s| item(s.to_string(), "", false, Act::None))
+            .collect();
+        size.extend([
+            Sep,
+            grey("Agrandir la taille", "Increase Size", "Ctrl+Shift+."),
+            grey("Réduire la taille", "Decrease Size", "Ctrl+Shift+,"),
+            Sep,
+            grey("Autre…", "Other…", ""),
+        ]);
+        let style = vec![
+            grey("Texte brut", "Plain Text", "Ctrl+Shift+P"),
+            grey("Gras", "Bold", "Ctrl+Shift+B"),
+            grey("Italique", "Italic", "Ctrl+Shift+I"),
+            grey("Souligné", "Underline", "Ctrl+Shift+U"),
+            grey("Mots soulignés", "Word Underline", ""),
+            grey("Double souligné", "Double Underline", ""),
+            grey("Condensé", "Condense", ""),
+            grey("Etendu", "Extend", ""),
+            grey("Barré", "Strikethrough", ""),
+            grey("Petites Majuscules", "Small Caps", ""),
+            Sep,
+            grey("Mettre en surbrillance", "Highlight", ""),
+            Sep,
+            grey("MAJUSCULES", "UPPERCASE", ""),
+            grey("minuscules", "lowercase", ""),
+            grey("Nom propre", "Title Case", ""),
+            Sep,
+            grey("Exposant", "Superscript", ""),
+            grey("Indice", "Subscript", ""),
+        ];
+        let mut v = vec![
+            // FileMaker's font list comes first (not read in APP-01).
+            Sep,
+            sub("Taille", "Size", size),
+            sub("Style", "Style", style),
+            Sep,
+            sub(
+                "Interligne",
+                "Line Spacing",
+                vec![
+                    grey("Simple", "Single", ""),
+                    grey("Double", "Double", ""),
+                    Sep,
+                    grey("Autre…", "Other…", ""),
+                ],
+            ),
+        ];
+        let color = sub(
+            "Couleur de texte",
+            "Text Color",
+            vec![grey("Autre couleur…", "Other Color…", "")],
+        );
+        let Some(ds) = self.designer.as_ref() else {
+            v.push(color);
+            return v;
+        };
+        v.extend([
+            sub(
+                "Orientation",
+                "Orientation",
+                vec![
+                    grey("Horizontalement", "Horizontal", ""),
+                    grey(
+                        "Transversalement (texte asiatique uniquement)",
+                        "Vertical (Asian text only)",
+                        "",
+                    ),
+                ],
+            ),
+            color,
+            Sep,
+            grey("Table externe…", "Portal Setup…", ""),
+            grey(
+                "Configuration du panneau à onglets…",
+                "Tab Control Setup…",
+                "",
+            ),
+            grey(
+                "Configuration du panneau à volets",
+                "Slide Control Setup",
+                "",
+            ),
+            it(
+                "Configuration de Web Viewer…",
+                "Web Viewer Setup…",
+                "",
+                ds.can_web_setup(),
+                Act::WebSetup,
+            ),
+            it(
+                "Configuration du graphique…",
+                "Chart Setup…",
+                "",
+                ds.can_chart_setup(),
+                Act::ChartSetup,
+            ),
+            grey("Configuration du bouton", "Button Setup", ""),
+            grey(
+                "Configuration du bouton popover",
+                "Popover Button Setup",
+                "",
+            ),
+            grey("Afficher popover", "Show Popover", ""),
+            grey(
+                "Configuration de la barre de boutons",
+                "Button Bar Setup",
+                "",
+            ),
+            Sep,
+            grey("Reproduire la mise en forme", "Format Painter", ""),
+            Sep,
+            // FileMaker's own spelling.
+            it(
+                "Mise en forme conditionelle…",
+                "Conditional Formatting…",
+                "",
+                ds.can_conditional(),
+                Act::Conditional,
+            ),
+            grey(
+                "Définir les déclencheurs de script…",
+                "Set Script Triggers…",
+                "",
+            ),
+        ]);
+        v
+    }
+
+    /// Records › Saved Finds (also the Find button's ▾ and Find mode's
+    /// Saved Finds button).
+    fn saved_finds(&self, on: bool) -> Vec<Node> {
+        let names = self.saved_find_names();
+        let list = if names.is_empty() {
+            vec![grey("<Aucun>", "<None>", "")]
+        } else {
+            let mut v: Vec<Node> = names
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| item(n, "", true, Act::RunSavedFind(i)))
+                .collect();
+            v.push(Sep);
+            v.push(item(
+                crate::browse::t("Clear Saved Finds").into(),
+                "",
+                true,
+                Act::ClearSavedFinds,
+            ));
+            vec![Node::Dyn(v)]
+        };
+        let any = !matches!(list.first(), Some(Node::Item(_)));
+        vec![
+            it(
+                "Enregistrer la recherche active…",
+                "Save Current Find…",
+                "",
+                on && self.can_save_find(),
+                Act::SaveFind,
+            ),
+            grey(
+                "Modifier les recherches enregistrées…",
+                "Edit Saved Finds…",
+                "",
+            ),
+            Sep,
+            sub_on("Recherches enregistrées", "Saved Finds", any, list),
+            // ponytail: no recent finds kept yet.
+            sub_on(
+                "Recherches récentes",
+                "Recent Finds",
+                false,
+                vec![Node::Dyn(Vec::new())],
+            ),
+            Sep,
+            grey(
+                "Effacer toutes les recherches récentes",
+                "Clear Recent Finds",
+                "",
+            ),
+        ]
+    }
+
+    /// The Find button's ▾ and Find mode's Saved Finds button.
+    pub(crate) fn saved_finds_menu(&mut self, ui: &mut egui::Ui) {
+        let nodes = self.saved_finds(self.doc.is_some());
+        let mut act = None;
+        draw(ui, &nodes, &mut act);
+        if let Some(a) = act {
+            self.run_menu(&ui.ctx().clone(), a);
+        }
+    }
+
+    /// Layout mode's Manage button: Security…, Custom Functions….
+    pub(crate) fn manage_button(&mut self, ui: &mut egui::Ui) {
+        let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        let nodes = [
+            item(security_ui::t("Security…").into(), "", full, Act::Security),
+            item(
+                custom_functions::t("Custom Functions…").into(),
+                "",
+                full,
+                Act::CustomFunctions,
+            ),
+        ];
+        let mut act = None;
+        ui.menu_button(security_ui::t("Manage"), |ui| draw(ui, &nodes, &mut act));
+        if let Some(a) = act {
+            self.run_menu(&ui.ctx().clone(), a);
+        }
+    }
+
+    fn records_menu(&self) -> Vec<Node> {
+        let doc = self.doc.is_some();
+        let mode = self.mode();
+        let browse = doc && mode == Mode::Browse;
+        let both = doc && matches!(mode, Mode::Browse | Mode::Preview);
+        let t = self.table();
+        let total = t.map_or(0, |t| self.found_or_all(t).1);
+        let found = t.map_or(0, |t| self.found_or_all(t).0);
+        let (pos, count) = match mode {
+            Mode::Preview => (self.page, self.pages.max(1)),
+            _ => (
+                t.and_then(|t| self.current.get(&t).copied()).unwrap_or(0),
+                found,
+            ),
+        };
+        let any = browse && found > 0;
+        let sorted = t.is_some_and(|t| self.sorted.get(&t).copied().unwrap_or(false));
+        vec![
+            it(
+                "Nouvel enregistrement",
+                "New Record",
+                "Ctrl+N",
+                browse,
+                Act::NewRecord,
+            ),
+            it(
+                "Dupliquer l'enregistrement",
+                "Duplicate Record",
+                "Ctrl+D",
+                any,
+                Act::DuplicateRecord,
+            ),
+            it(
+                "Supprimer l'enregistrement…",
+                "Delete Record…",
+                "Ctrl+E",
+                any,
+                Act::Delete { all: false },
+            ),
+            Sep,
+            it(
+                "Supprimer tous les enregistrements…",
+                "Delete All Records…",
+                "",
+                any,
+                Act::Delete { all: true },
+            ),
+            Sep,
+            sub(
+                "Activer l'enregistrement",
+                "Go to Record",
+                vec![
+                    it(
+                        "Suivant",
+                        "Next",
+                        "Ctrl+Down",
+                        both && pos + 1 < count,
+                        Act::Step { next: true },
+                    ),
+                    it(
+                        "Précédent",
+                        "Previous",
+                        "Ctrl+Up",
+                        both && pos > 0,
+                        Act::Step { next: false },
+                    ),
+                    it("Activer…", "Go to…", "", both && found > 0, Act::GoTo),
+                ],
+            ),
+            it(
+                "Rafraîchir fenêtre",
+                "Refresh Window",
+                "Ctrl+Shift+R",
+                self.hosted(),
+                Act::Remote(RemoteCommand::Refresh),
+            ),
+            Sep,
+            it(
+                "Afficher tous les enregistrements",
+                "Show All Records",
+                "Ctrl+J",
+                both && found < total,
+                Act::ShowAll,
+            ),
+            it(
+                "Afficher enreg. ignorés uniq.",
+                "Show Omitted Only",
+                "",
+                both,
+                Act::ShowOmitted,
+            ),
+            it(
+                "Ignorer l'enregistrement",
+                "Omit Record",
+                "Ctrl+T",
+                any,
+                Act::Omit,
+            ),
+            it(
+                "Ignorer les enregistrements…",
+                "Omit Multiple…",
+                "Ctrl+Shift+T",
+                any,
+                Act::OmitMultiple,
+            ),
+            Sep,
+            it(
+                "Modifier la recherche",
+                "Modify Last Find",
+                "Ctrl+R",
+                browse,
+                Act::ModifyLastFind,
+            ),
+            sub(
+                "Recherches enregistrées",
+                "Saved Finds",
+                self.saved_finds(browse),
+            ),
+            Sep,
+            it(
+                "Trier les enregistrements…",
+                "Sort Records…",
+                "Ctrl+S",
+                both,
+                Act::Sort,
+            ),
+            it("Annuler tri", "Unsort", "", both && sorted, Act::Unsort),
+            Sep,
+            it(
+                "Remplacer…",
+                "Replace Field Contents…",
+                "Ctrl+=",
+                // Without an active field the dialog asks which field.
+                browse,
+                Act::Replace,
+            ),
+            grey(
+                "Mettre à jour contenu rubrique",
+                "Relookup Field Contents",
+                "",
+            ),
+            Sep,
+            it(
+                "Rétablir l'enregistrement…",
+                "Revert Record…",
+                "",
+                browse && self.editing.is_some(),
+                Act::Revert,
+            ),
+        ]
+    }
+
+    /// Found count and record count of table `t`.
+    fn found_or_all(&self, t: u32) -> (usize, usize) {
+        let total = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.db.table(t))
+            .map_or(0, |x| x.records.len());
+        (self.found.get(&t).map_or(total, Vec::len), total)
+    }
+
+    fn requests_menu(&self) -> Vec<Node> {
+        let n = self.requests.len().max(self.req + 1);
+        vec![
+            it(
+                "Nouvelle requête",
+                "Add New Request",
+                "Ctrl+N",
+                true,
+                Act::NewRequest,
+            ),
+            it(
+                "Dupliquer la requête",
+                "Duplicate Request",
+                "Ctrl+D",
+                true,
+                Act::DuplicateRequest,
+            ),
+            it(
+                "Supprimer la requête",
+                "Delete Request",
+                "Ctrl+E",
+                n > 1,
+                Act::DeleteRequest,
+            ),
+            Sep,
+            sub(
+                "Activer la requête",
+                "Go to Request",
+                vec![
+                    it(
+                        "Suivante",
+                        "Next",
+                        "Ctrl+Down",
+                        self.req + 1 < n,
+                        Act::Step { next: true },
+                    ),
+                    it(
+                        "Précédente",
+                        "Previous",
+                        "Ctrl+Up",
+                        self.req > 0,
+                        Act::Step { next: false },
+                    ),
+                    grey("Activer…", "Go to…", ""),
+                ],
+            ),
+            Sep,
+            it(
+                "Afficher tous les enregistrements",
+                "Show All Records",
+                "Ctrl+J",
+                true,
+                Act::FindShowAll,
+            ),
+            Sep,
+            it(
+                "Exécuter la recherche",
+                "Perform Find",
+                "Enter",
+                true,
+                Act::PerformFind,
+            ),
+            it(
+                "Restreindre l'ensemble trouvé",
+                "Constrain Found Set",
+                "",
+                true,
+                Act::Constrain,
+            ),
+            it(
+                "Développer l'ensemble trouvé",
+                "Extend Found Set",
+                "",
+                true,
+                Act::Extend,
+            ),
+            Sep,
+            grey("Rétablir la requête…", "Revert Request…", ""),
+        ]
+    }
+
+    fn layouts_menu(&self) -> Vec<Node> {
+        let n = self.doc.as_ref().map_or(0, |d| d.layouts.len());
+        let changed = self.designer.as_ref().is_some_and(|ds| ds.changed());
+        vec![
+            it(
+                "Nouveau modèle/rapport…",
+                "New Layout/Report…",
+                "Ctrl+N",
+                true,
+                Act::NewLayout,
+            ),
+            it(
+                "Dupliquer le modèle",
+                "Duplicate Layout",
+                "",
+                true,
+                Act::DuplicateLayout,
+            ),
+            it(
+                "Supprimer le modèle…",
+                "Delete Layout…",
+                "Ctrl+E",
+                n > 1,
+                Act::DeleteLayout,
+            ),
+            Sep,
+            sub(
+                "Activer le Modèle",
+                "Go to Layout",
+                vec![
+                    it(
+                        "Suivant",
+                        "Next",
+                        "Ctrl+Down",
+                        self.layout + 1 < n,
+                        Act::LayoutStep { next: true },
+                    ),
+                    it(
+                        "Précédent",
+                        "Previous",
+                        "Ctrl+Up",
+                        self.layout > 0,
+                        Act::LayoutStep { next: false },
+                    ),
+                    grey("Activer…", "Go to…", ""),
+                ],
+            ),
+            Sep,
+            grey("Modifier le thème…", "Change Theme…", ""),
+            it(
+                "Format de modèle…",
+                "Layout Setup…",
+                "",
+                true,
+                Act::LayoutSetup,
+            ),
+            grey("Eléments…", "Part Setup…", ""),
+            Sep,
+            it(
+                "Ordre de tabulation…",
+                "Set Tab Order…",
+                "",
+                true,
+                Act::TabOrder,
+            ),
+            Sep,
+            it(
+                "Enregistrer modèle",
+                "Save Layout",
+                "Ctrl+S",
+                changed,
+                Act::SaveLayout,
+            ),
+            it(
+                "Rétablir modèle…",
+                "Revert Layout…",
+                "",
+                changed,
+                Act::RevertLayout,
+            ),
+        ]
+    }
+
+    fn arrange_menu(&self) -> Vec<Node> {
+        let Some(ds) = self.designer.as_ref() else {
+            return Vec::new();
+        };
+        let n = ds.movable_count();
+        let any = ds.has_selection();
+        let order =
+            |fr, en, k, front, all_the_way| it(fr, en, k, n > 0, Act::Order { front, all_the_way });
+        let align = |fr, en, k, a| it(fr, en, k, n > 1, Act::Align(a));
+        let resize = |fr, en, largest, w, h| it(fr, en, "", n > 1, Act::ResizeTo(largest, w, h));
+        vec![
+            it("Associer", "Group", "Ctrl+R", n > 1, Act::Group),
+            it(
+                "Dissocier",
+                "Ungroup",
+                "Ctrl+Shift+R",
+                ds.group_selected(),
+                Act::Ungroup,
+            ),
+            grey("Ajouter au groupe", "Add to Group", "Ctrl+G"),
+            grey("Supprimer du groupe", "Remove from Group", "Ctrl+Shift+G"),
+            it("Verrouiller", "Lock", "Ctrl+Alt+L", any, Act::Lock(true)),
+            it(
+                "Déverrouiller",
+                "Unlock",
+                "Ctrl+Alt+Shift+L",
+                any,
+                Act::Lock(false),
+            ),
+            Sep,
+            order("Premier plan", "Bring to Front", "Ctrl+Alt+F", true, true),
+            order(
+                "Rapprocher",
+                "Bring Forward",
+                "Ctrl+Alt+Shift+F",
+                true,
+                false,
+            ),
+            order("Arrière-plan", "Send to Back", "Ctrl+Alt+J", false, true),
+            order(
+                "Eloigner",
+                "Send Backward",
+                "Ctrl+Alt+Shift+J",
+                false,
+                false,
+            ),
+            Sep,
+            grey("Rotation", "Rotate", "Ctrl+Alt+R"),
+            Sep,
+            sub(
+                "Aligner",
+                "Align",
+                vec![
+                    align("Bords gauches", "Left Edges", "Ctrl+Alt+Left", Align::Left),
+                    align("Centré", "Centers", "", Align::HCenter),
+                    align(
+                        "Bords droits",
+                        "Right Edges",
+                        "Ctrl+Alt+Right",
+                        Align::Right,
+                    ),
+                    Sep,
+                    align("Bords supérieurs", "Top Edges", "Ctrl+Alt+Up", Align::Top),
+                    align("Milieu", "Middles", "", Align::VCenter),
+                    align(
+                        "Bords inférieurs",
+                        "Bottom Edges",
+                        "Ctrl+Alt+Down",
+                        Align::Bottom,
+                    ),
+                ],
+            ),
+            sub(
+                "Distribuer",
+                "Distribute",
+                vec![
+                    it(
+                        "Horizontalement",
+                        "Horizontally",
+                        "",
+                        n > 2,
+                        Act::Distribute { horizontal: true },
+                    ),
+                    it(
+                        "Verticalement",
+                        "Vertically",
+                        "",
+                        n > 2,
+                        Act::Distribute { horizontal: false },
+                    ),
+                ],
+            ),
+            sub(
+                "Redimensionner sur",
+                "Resize To",
+                vec![
+                    resize("Largeur minimale", "Smallest Width", false, true, false),
+                    resize("Hauteur minimale", "Smallest Height", false, false, true),
+                    resize(
+                        "Largeur et hauteur minimales",
+                        "Smallest Width and Height",
+                        false,
+                        true,
+                        true,
+                    ),
+                    Sep,
+                    resize("Largeur maximale", "Largest Width", true, true, false),
+                    resize("Hauteur maximale", "Largest Height", true, false, true),
+                    resize(
+                        "Largeur et hauteur maximales",
+                        "Largest Width and Height",
+                        true,
+                        true,
+                        true,
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    fn scripts_menu(&self) -> Vec<Node> {
+        let list: Vec<Node> = self
+            .engine
+            .iter()
+            .flat_map(|e| e.scripts.iter())
+            .filter(|s| !s.is_folder() && !s.steps.is_empty())
+            .filter(|s| {
+                self.doc
+                    .as_ref()
+                    .is_none_or(|d| d.db.script_access(s.id) != fmp12::security::NO_ACCESS)
+            })
+            .map(|s| item(s.name.clone(), "", true, Act::RunScript(s.id)))
+            .collect();
+        vec![
+            it(
+                "Espace de travail de script…",
+                "Script Workspace…",
+                "Ctrl+Shift+S",
+                self.engine.is_some(),
+                Act::Workspace,
+            ),
+            Sep,
+            Node::Dyn(list),
+        ]
+    }
+
+    fn tools_menu(&self) -> Vec<Node> {
+        let doc = self.doc.is_some();
+        let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        vec![
+            checked(
+                it(
+                    "Script Debugger",
+                    "Script Debugger",
+                    "",
+                    true,
+                    Act::Debugger,
+                ),
+                self.debugger.open,
+            ),
+            Sep,
+            it(
+                "Visualiseur de données",
+                "Data Viewer",
+                "",
+                true,
+                Act::DataViewer,
+            ),
+            Sep,
+            sub(
+                "Menus personnalisés",
+                "Custom Menus",
+                vec![
+                    // The only menu set: already chosen.
+                    checked(
+                        it(
+                            "[Menus FileMaker standard]",
+                            "[Standard FileMaker Menus]",
+                            "",
+                            self.mode() != Mode::Layout,
+                            Act::None,
+                        ),
+                        true,
+                    ),
+                    Sep,
+                    grey("Gérer les menus personnalisés…", "Manage Custom Menus…", ""),
+                ],
+            ),
+            Sep,
+            it(
+                "Enregistrer une copie au format XML…",
+                "Save a Copy as XML…",
+                "",
+                doc,
+                Act::SaveXml,
+            ),
+            grey(
+                "Rapport sur la structure des bases de données…",
+                "Database Design Report…",
+                "",
+            ),
+            // Encryption at rest: an encrypted copy, or a decrypted one.
+            it(
+                "Utilitaires Developer…",
+                "Developer Utilities…",
+                "",
+                full,
+                Act::DeveloperUtilities,
+            ),
+            grey("Marketplace des outils", "Tools Marketplace", ""),
+            grey("Créer une extension…", "Create Add-on…", ""),
+        ]
+    }
+
+    fn window_menu(&self, ctx: &egui::Context) -> Vec<Node> {
+        let new = self.doc.is_some() && self.engine.is_some() && self.designer.is_none();
+        let tile = !ctx.embed_viewports();
+        let list = self
+            .window_entries(ctx)
+            .into_iter()
+            .enumerate()
+            .map(|(k, (name, front))| checked(item(name, "", true, Act::PickWindow(k)), front))
+            .collect();
+        vec![
+            it("Nouvelle fenêtre", "New Window", "", new, Act::NewWindow),
+            grey("Afficher la fenêtre", "Show Window", ""),
+            grey("Masquer la fenêtre", "Hide Window", ""),
+            it(
+                "Réduire la fenêtre",
+                "Minimize Window",
+                "",
+                true,
+                Act::Minimize,
+            ),
+            Sep,
+            it(
+                "Juxtaposition horizontale",
+                "Tile Horizontally",
+                "Shift+F4",
+                tile,
+                Act::ArrangeWindows(0),
+            ),
+            it(
+                "Juxtaposition verticale",
+                "Tile Vertically",
+                "",
+                tile,
+                Act::ArrangeWindows(1),
+            ),
+            it(
+                "Superposer",
+                "Cascade",
+                "Shift+F5",
+                tile,
+                Act::ArrangeWindows(2),
+            ),
+            grey("Premier plan", "Bring All to Front", ""),
+            Sep,
+            Node::Dyn(list),
+        ]
+    }
+
+    /// Layout bar and View › Go to Layout: layout `i` (Browse, Find and
+    /// Preview modes).
+    pub(crate) fn go_to_layout(&mut self, i: usize) {
+        if i != self.layout && self.commit() {
+            self.fire(fmp12::triggers::event::LAYOUT_EXIT);
+            self.layout = i;
+            self.fire(fmp12::triggers::event::LAYOUT_ENTER);
+            self.fire(fmp12::triggers::event::RECORD_LOAD);
+        }
+    }
+
+    fn run_menu(&mut self, ctx: &egui::Context, a: Act) {
+        if !self.run_layout_command(&a) {
+            self.run_app(ctx, a);
+        }
+    }
+
+    /// Layout mode commands, on the layout being edited. False when `a`
+    /// is not one, or no layout is being edited.
+    fn run_layout_command(&mut self, a: &Act) -> bool {
+        let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
+            return false;
+        };
+        match a {
+            Act::Undo => ds.undo(),
+            Act::Redo => ds.redo(),
+            Act::Cut => {
+                ds.copy();
+                ds.delete_selection();
+            }
+            Act::Copy => ds.copy(),
+            Act::Paste => ds.paste(),
+            Act::Clear => ds.delete_selection(),
+            Act::Duplicate => ds.duplicate(),
+            Act::SelectAll => ds.select_all(),
+            Act::Rulers => ds.show_rulers = !ds.show_rulers,
+            Act::Grid => ds.show_grid = !ds.show_grid,
+            Act::Snap => ds.snap_grid = !ds.snap_grid,
+            Act::Inspector => ds.show_inspector = !ds.show_inspector,
+            Act::Tool(t) => ds.set_tool(*t),
+            Act::Part => ds.open_part_setup(),
+            Act::WebSetup => ds.open_web_setup_selected(d),
+            Act::ChartSetup => ds.open_chart_setup_selected(d),
+            Act::Conditional => ds.open_conditional(d),
+            Act::NewLayout => ds.open_new_layout(d),
+            Act::DuplicateLayout => ds.ask_duplicate(),
+            Act::DeleteLayout => ds.open_delete_layout(),
+            Act::LayoutSetup => ds.open_setup(),
+            Act::TabOrder => ds.open_tab_order(),
+            Act::SaveLayout => {
+                ds.apply(d);
+                self.dirty = true;
+            }
+            // "Save changes?" first; Don't Save drops the edits.
+            Act::RevertLayout => ds.ask = Some(Then::Switch(self.layout)),
+            Act::Group => ds.group(),
+            Act::Ungroup => ds.ungroup(),
+            Act::Lock(on) => ds.set_locked(*on),
+            Act::Order { front, all_the_way } => ds.arrange_z(*front, *all_the_way),
+            Act::Align(x) => ds.align(*x),
+            Act::Distribute { horizontal } => ds.distribute(*horizontal),
+            Act::ResizeTo(l, w, h) => ds.resize_to(*l, *w, *h),
+            _ => return false,
+        }
+        true
+    }
+
+    fn run_app(&mut self, ctx: &egui::Context, a: Act) {
+        let mode = self.mode();
+        match a {
+            Act::None => {}
+            Act::Launch(tab) => {
+                self.launch.tab = Some(tab);
+                self.launch.open = self.doc.is_some();
+            }
+            Act::AddFavorite => {
+                if let Some(p) = self.doc.as_ref().and_then(|d| d.path.as_ref()) {
+                    let mut pr = prefs::get();
+                    let s = p.to_string_lossy().into_owned();
+                    if !pr.favorites.contains(&s) {
+                        pr.favorites.push(s);
+                        prefs::set(pr);
+                    }
+                }
+            }
+            Act::Remote(c) => self.remote_command(c),
+            Act::Open => self.open_dialog(ctx),
+            Act::Close => self.close_window(),
+            Act::Save => self.save(ctx),
+            Act::OpenPath(p) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.open_path(std::path::Path::new(&p));
+                #[cfg(target_arch = "wasm32")]
+                let _ = p;
+            }
+            Act::ClearRecent => {
+                let mut pr = prefs::get();
+                pr.recent.clear();
+                prefs::set(pr);
+            }
+            Act::Security => self.open_security(),
+            Act::CustomFunctions => self.open_custom_functions(ctx),
+            Act::Print => self.print(ctx, true),
+            Act::ImportFile => self.pick_import_file(ctx),
+            Act::ImportFolder => self.ask_import_folder(),
+            Act::ImportXml => self.open_xml_import(None),
+            Act::ImportOdbc => self.open_odbc_import(None),
+            Act::Export => self.open_export(),
+            Act::SaveAs { excel } => self.save_records_as(ctx, excel),
+            Act::SaveCopy => self.menu_state.copy = Some(CopyKind::Copy),
+            Act::Recover => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.open_recover();
+            }
+            Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Act::Undo => self.undo_redo(false),
+            Act::Redo => self.undo_redo(true),
+            Act::FindReplace => self.open_find_replace(),
+            Act::ExportField | Act::InsertContainer => {
+                let what = if matches!(a, Act::ExportField) {
+                    container::Action::Export
+                } else {
+                    container::Action::Insert
+                };
+                if let (Some(tg), Some(d)) = (container::active(ctx), self.doc.as_mut())
+                    && container::perform(&mut d.db, what, tg)
+                {
+                    self.dirty = true;
+                }
+            }
+            Act::Preferences => self.prefs = Some(prefs::get()),
+            Act::Mode(m) => match m {
+                Mode::Browse => self.browse_mode(),
+                Mode::Find if mode != Mode::Find => self.enter_find(),
+                Mode::Layout => self.enter_layout(),
+                Mode::Preview if mode != Mode::Preview => self.toggle_preview(),
+                _ => {}
+            },
+            Act::GoLayout(i) if mode == Mode::Layout => self.leave_layout(Then::Switch(i)),
+            Act::GoLayout(i) => self.go_to_layout(i),
+            Act::SetView(v) => self.set_view(v),
+            Act::Toolbar => self.win.toolbar = !self.win.toolbar,
+            Act::Customize => self.bar.customize = true,
+            Act::Zoom(z) => {
+                self.win.zoom = z.map_or(100, |up| crate::browse::zoom_step(self.win.zoom, up));
+                self.fit_width = false;
+            }
+            Act::FitWidth => self.fit_width = !self.fit_width,
+            Act::InsertNow(what) => self.insert_now(ctx, what),
+            Act::FromIndex => self.open_index(ctx),
+            Act::LastVisited => self.insert_last_visited(ctx),
+            Act::NewRecord => self.new_record(),
+            Act::DuplicateRecord => self.duplicate_record(),
+            Act::Delete { all } => self.ask_delete(all),
+            Act::Step { next } => self.step_record(next),
+            Act::GoTo => self.ask_go_to(),
+            Act::ShowAll => self.show_all(),
+            Act::FindShowAll => {
+                self.show_all();
+                self.cancel_find();
+            }
+            Act::ShowOmitted => self.show_omitted(),
+            Act::Omit => self.omit_record(),
+            Act::OmitMultiple => self.ask_omit_multiple(),
+            Act::ModifyLastFind => self.modify_last_find(),
+            Act::SaveFind => self.ask_save_find(),
+            Act::RunSavedFind(i) => self.run_saved_find(i),
+            Act::ClearSavedFinds => self.clear_saved_finds(),
+            Act::Sort => self.open_sort(false),
+            Act::Unsort => self.unsort(),
+            Act::Replace => self.open_replace_contents(),
+            Act::Revert => self.ask_revert(),
+            Act::NewRequest => {
+                let n = self.requests.len().max(self.req + 1);
+                self.switch_request(n);
+            }
+            Act::DuplicateRequest => self.duplicate_request(),
+            Act::DeleteRequest => self.delete_request(),
+            Act::PerformFind => self.perform_find(),
+            Act::Constrain => self.find_combined(Some(false)),
+            Act::Extend => self.find_combined(Some(true)),
+            Act::LayoutStep { next } => {
+                let n = self.doc.as_ref().map_or(0, |d| d.layouts.len());
+                let i = if next {
+                    self.layout + 1
+                } else {
+                    self.layout.wrapping_sub(1)
+                };
+                if i < n {
+                    self.leave_layout(Then::Switch(i));
+                }
+            }
+            Act::Workspace => {
+                self.open_workspace();
+                focus_tool_window(ctx, workspace::KEY);
+            }
+            Act::RunScript(id) => self.pending_script = Some(id),
+            Act::Debugger => {
+                self.debugger.open = !self.debugger.open;
+                focus_tool_window(ctx, debugger::KEY);
+            }
+            Act::DataViewer => {
+                self.data_viewer = true;
+                focus_tool_window(ctx, DATA_VIEWER);
+            }
+            Act::SaveXml => self.save_xml(),
+            Act::DeveloperUtilities => {
+                if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted()) {
+                    self.save_copy_encrypted(ctx, None, true, None);
+                } else {
+                    self.open_encrypt_copy();
+                }
+            }
+            Act::NewWindow => self.new_window(),
+            Act::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            Act::ArrangeWindows(how) => self.arrange_windows(ctx, how),
+            Act::PickWindow(k) => self.pick_window(ctx, k),
+            // Layout mode commands with no layout being edited.
+            _ => {}
+        }
+    }
+
+    /// File › Save a Copy As…: the copy's type, then where.
+    pub(crate) fn copy_dialog(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.menu_state.copy else {
+            return;
+        };
+        let mut chosen = kind;
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("save_copy_as")).show(ctx, |ui| {
+            ui.heading(l("Enregistrer une copie", "Save a Copy As"));
+            ui.horizontal(|ui| {
+                ui.label(l("Type :", "Type:"));
+                let name = |k| {
+                    crate::tr(match k {
+                        CopyKind::Compacted => "compacted copy (smaller)",
+                        CopyKind::Clone => "clone (no records)",
+                        CopyKind::SelfContained => "self-contained copy (single file)",
+                        _ => "copy of current file",
+                    })
+                };
+                egui::ComboBox::from_id_salt("save_copy_kind")
+                    .selected_text(name(chosen))
+                    .show_ui(ui, |ui| {
+                        for k in [
+                            CopyKind::Copy,
+                            CopyKind::Compacted,
+                            CopyKind::Clone,
+                            CopyKind::SelfContained,
+                        ] {
+                            ui.selectable_value(&mut chosen, k, name(k));
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button(crate::tr("Cancel")).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        self.menu_state.copy = Some(chosen);
+        if let Some(save) = done {
+            self.menu_state.copy = None;
+            if save {
+                self.save_to(ctx, true, None, chosen, true);
+            }
+        }
+    }
+}
+
+/// Help: BaseCraft has no help pages or account yet; all greyed.
+fn help_menu() -> Vec<Node> {
+    vec![
+        grey("Aide FileMaker Pro", "FileMaker Pro Help", "F1"),
+        grey("Raccourcis clavier", "Keyboard Shortcuts", ""),
+        Sep,
+        grey("Ressources d'apprentissage", "Learning Resources", ""),
+        grey("Documentation produit", "Product Documentation", ""),
+        grey("Consultants et solutions", "Consultants and Solutions", ""),
+        Sep,
+        grey(
+            "Envoyer des commentaires à FileMaker",
+            "Send Feedback to FileMaker",
+            "",
+        ),
+        grey("Rechercher les mises à jour…", "Check for Updates…", ""),
+        grey("Enregistrer FileMaker Pro", "Register FileMaker Pro", ""),
+        Sep,
+        grey("Claris Community", "Claris Community", ""),
+        grey(
+            "Assistance technique et service clientèle",
+            "Customer Support",
+            "",
+        ),
+        grey(
+            "Acheter une licence FileMaker…",
+            "Buy a FileMaker License…",
+            "",
+        ),
+        grey("A propos de FileMaker Pro…", "About FileMaker Pro…", ""),
+    ]
+}
+
+/// The menu bar of each mode against APP-01's annexes A–D (the menus as
+/// FileMaker 26 shows them, file `a1`: a record shown, no field active,
+/// all records, unsorted, a form-only layout). Every difference must be
+/// listed in `tests/app01/known.tsv` with its reason, and every listed
+/// difference must still occur.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// One menu line: its path (separators numbered among their
+    /// siblings), shortcut, greyed, checked.
+    #[derive(Debug, Clone)]
+    struct Row {
+        path: String,
+        keys: String,
+        grey: bool,
+        checked: bool,
+    }
+
+    fn label(s: &str) -> String {
+        let s = s.replace('’', "'").replace('…', "...");
+        if s.starts_with("<liste dynamique") {
+            return "<liste dynamique>".into();
+        }
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Shift as Maj, modifiers in one order (the annexes mix them).
+    fn shortcut(s: &str) -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        let mut parts: Vec<&str> = s
+            .split('+')
+            .map(|p| if p == "Shift" { "Maj" } else { p })
+            .collect();
+        let key = parts.pop().unwrap();
+        parts.sort_unstable();
+        parts.push(key);
+        parts.join("+")
+    }
+
+    /// Paths of a tree, built level by level.
+    #[derive(Default)]
+    struct Paths {
+        names: Vec<String>,
+        seps: Vec<usize>,
+    }
+
+    impl Paths {
+        /// The path of `label` at `depth` (0 = a menu).
+        fn at(&mut self, depth: usize, label: &str) -> String {
+            self.names.truncate(depth);
+            self.seps.resize(depth + 1, 0);
+            let name = if label == "----" {
+                self.seps[depth] += 1;
+                format!("----#{}", self.seps[depth])
+            } else {
+                label.to_string()
+            };
+            self.names.push(name);
+            self.seps.push(0);
+            self.names.join(" > ")
+        }
+    }
+
+    /// An annex as rows. Colour swatches (no label) and the current size
+    /// item of Format › Size ("16 pt", a dynamic item) are left out.
+    fn annex(text: &str) -> Vec<Row> {
+        let mut out = Vec::new();
+        let mut paths = Paths::default();
+        for line in text.lines() {
+            if let Some(m) = line.strip_prefix("== ") {
+                paths.at(0, m.trim());
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            let depth = match indent {
+                0..=2 => 1,
+                3..=6 => 2,
+                _ => 3,
+            };
+            let mut s = line.trim().to_string();
+            let (mut grey, mut checked) = (false, false);
+            loop {
+                if let Some(x) = s.strip_suffix("(gris)") {
+                    grey = true;
+                    s = x.trim_end().to_string();
+                } else if let Some(x) = s.strip_suffix("(coché)") {
+                    checked = true;
+                    s = x.trim_end().to_string();
+                } else {
+                    break;
+                }
+            }
+            let mut keys = String::new();
+            if s.ends_with(']')
+                && let Some(i) = s.rfind("   [")
+            {
+                keys = s[i + 4..s.len() - 1].to_string();
+                s.truncate(i);
+            }
+            let l = label(&s);
+            if l.is_empty()
+                || l.strip_suffix(" pt")
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                continue;
+            }
+            out.push(Row {
+                path: paths.at(depth, &l),
+                keys: shortcut(&keys),
+                grey,
+                checked,
+            });
+        }
+        out
+    }
+
+    fn rows(bar: &[Menu]) -> Vec<Row> {
+        fn walk(nodes: &[Node], depth: usize, paths: &mut Paths, out: &mut Vec<Row>) {
+            for n in nodes {
+                let (l, keys, grey, checked, kids) = match n {
+                    Sep => ("----".to_string(), String::new(), false, false, None),
+                    Node::Dyn(_) => (
+                        "<liste dynamique>".into(),
+                        String::new(),
+                        false,
+                        false,
+                        None,
+                    ),
+                    Node::Item(i) => (label(&i.label), i.keys.clone(), !i.on, i.checked, None),
+                    Node::Sub {
+                        label: s,
+                        on,
+                        items,
+                    } => (label(s), String::new(), !on, false, Some(items)),
+                };
+                out.push(Row {
+                    path: paths.at(depth, &l),
+                    keys: shortcut(&keys),
+                    grey,
+                    checked,
+                });
+                if let Some(items) = kids {
+                    walk(items, depth + 1, paths, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut paths = Paths::default();
+        for m in bar {
+            paths.at(0, &m.label);
+            walk(&m.items, 1, &mut paths, &mut out);
+        }
+        out
+    }
+
+    /// Differences, as `path \t kind` ("grey": BaseCraft greys an item
+    /// FileMaker enables; "enabled", "checked", "unchecked", "keys …",
+    /// "missing", "extra", "order").
+    fn diff(want: &[Row], got: &[Row]) -> Vec<String> {
+        let mut out = Vec::new();
+        let find = |rows: &[Row], p: &str| rows.iter().position(|r| r.path == p);
+        for w in want {
+            let Some(g) = find(got, &w.path).map(|i| &got[i]) else {
+                out.push(format!("{}\tmissing", w.path));
+                continue;
+            };
+            if g.keys != w.keys {
+                out.push(format!("{}\tkeys {}", w.path, g.keys));
+            }
+            match (w.grey, g.grey) {
+                (false, true) => out.push(format!("{}\tgrey", w.path)),
+                (true, false) => out.push(format!("{}\tenabled", w.path)),
+                _ => {}
+            }
+            match (w.checked, g.checked) {
+                (false, true) => out.push(format!("{}\tchecked", w.path)),
+                (true, false) => out.push(format!("{}\tunchecked", w.path)),
+                _ => {}
+            }
+        }
+        // Items of BaseCraft's own: the topmost only.
+        for g in got {
+            let parent = g.path.rsplit_once(" > ").map_or("", |p| p.0);
+            let known_parent = !parent.contains(" > ") || find(want, parent).is_some();
+            if find(want, &g.path).is_none() && known_parent {
+                out.push(format!("{}\textra", g.path));
+            }
+        }
+        let common: Vec<&str> = got
+            .iter()
+            .filter(|g| find(want, &g.path).is_some())
+            .map(|g| g.path.as_str())
+            .collect();
+        let order: Vec<&str> = want
+            .iter()
+            .filter(|w| find(got, &w.path).is_some())
+            .map(|w| w.path.as_str())
+            .collect();
+        if let Some(i) = (0..common.len()).find(|i| common[*i] != order[*i]) {
+            out.push(format!("{}\torder", common[i]));
+        }
+        out
+    }
+
+    /// A file like the annexes' `a1`: one table, 77 records, a form-only
+    /// layout, the file saved on disk.
+    fn a1() -> App {
+        let bytes = fmp12::schema_edit::new_file("a1").unwrap();
+        let mut app = App::default();
+        app.open("a1".into(), bytes);
+        let d = app.doc.as_mut().unwrap();
+        d.path = Some("a1.fmp12".into());
+        d.layouts[0].options |= fmp12::layouts::setup::NO_LIST | fmp12::layouts::setup::NO_TABLE;
+        let t = app.table().unwrap();
+        let d = app.doc.as_mut().unwrap();
+        for _ in 0..77 {
+            d.db.new_record(t).unwrap();
+        }
+        app
+    }
+
+    #[test]
+    fn menu_bars_match_annexes() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut found = Vec::new();
+        for (mode, text) in [
+            ("browse", include_str!("../tests/app01/browse.txt")),
+            ("find", include_str!("../tests/app01/find.txt")),
+            ("layout", include_str!("../tests/app01/layout.txt")),
+            ("preview", include_str!("../tests/app01/preview.txt")),
+        ] {
+            let mut app = a1();
+            let t = app.table().unwrap();
+            match mode {
+                // Not on the first record: Previous is enabled.
+                "browse" => {
+                    app.current.insert(t, 1);
+                }
+                "find" => app.enter_find(),
+                "layout" => app.enter_layout(),
+                _ => {
+                    app.toggle_preview();
+                    app.pages = 77;
+                }
+            }
+            // After the preferences are read: they set the language.
+            prefs::get();
+            i18n::set_french(Some(true));
+            let bar = app.menu_bar_model(&ctx);
+            for d in diff(&annex(text), &rows(&bar)) {
+                found.push(format!("{mode}\t{d}"));
+            }
+        }
+        i18n::set_french(None);
+        let known: Vec<(String, String)> = include_str!("../tests/app01/known.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f[0].to_string(), format!("{}\t{}", f[1], f[2]))
+            })
+            .collect();
+        let hit = |m: &str, k: &str, d: &str| {
+            d.split_once('\t')
+                .is_some_and(|(dm, r)| (m == dm || m == "*") && r == k)
+        };
+        let new: Vec<&str> = found
+            .iter()
+            .filter(|d| !known.iter().any(|(m, k)| hit(m, k, d)))
+            .map(String::as_str)
+            .collect();
+        let stale: Vec<String> = known
+            .iter()
+            .filter(|(m, k)| !found.iter().any(|d| hit(m, k, d)))
+            .map(|(m, k)| format!("{m}\t{k}"))
+            .collect();
+        assert!(
+            new.is_empty() && stale.is_empty(),
+            "differences not in known.tsv:\n{}\n\nknown.tsv entries that no longer occur:\n{}",
+            new.join("\n"),
+            stale.join("\n")
+        );
+    }
+}

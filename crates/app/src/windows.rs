@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 
-use crate::{App, Mode, design, tr};
+use crate::{App, Mode, design};
 
 /// What a window keeps besides its `script::Window`: the found sets of the
 /// other tables, the find requests being edited, Layout mode.
@@ -565,83 +565,64 @@ impl App {
         }
     }
 
-    /// The Window menu, as FileMaker 26's: New Window, Minimize, Tile,
-    /// Cascade, then the open windows (the front one checked).
-    pub fn window_menu(&mut self, ui: &mut egui::Ui) {
-        let on = self.doc.is_some() && self.engine.is_some() && self.designer.is_none();
-        if ui
-            .add_enabled(on, egui::Button::new(tr("New Window")))
-            .clicked()
-        {
-            ui.close();
-            self.new_window();
-        }
-        let ctx = ui.ctx().clone();
-        if ui.button(tr("Minimize Window")).clicked() {
-            ui.close();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        ui.separator();
-        let list: Vec<Listed> = ctx.data(|d| d.get_temp(listed_id(false)).unwrap_or_default());
-        let arrange = |how: u8| {
-            let n = list.len().max(1) as f32;
-            let screen = ctx
-                .input(|i| i.viewport().monitor_size)
-                .unwrap_or(egui::vec2(1600.0, 900.0));
-            for (k, l) in list.iter().enumerate() {
-                let k = k as f32;
-                let (pos, size) = match how {
-                    // Tile horizontally: one above the other.
-                    0 => (
-                        egui::pos2(0.0, k * screen.y / n),
-                        egui::vec2(screen.x, screen.y / n - 40.0),
-                    ),
-                    // Tile vertically: side by side.
-                    1 => (
-                        egui::pos2(k * screen.x / n, 0.0),
-                        egui::vec2(screen.x / n, screen.y - 80.0),
-                    ),
-                    _ => (egui::pos2(30.0 * k, 30.0 * k), egui::vec2(1000.0, 760.0)),
-                };
-                ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::OuterPosition(pos));
-                ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::InnerSize(size));
-            }
-        };
-        for (how, label, key) in [
-            (0, "Tile Horizontally", "Shift+F4"),
-            (1, "Tile Vertically", ""),
-            (2, "Cascade", "Shift+F5"),
-        ] {
-            if ui
-                .add_enabled(
-                    !ctx.embed_viewports(),
-                    egui::Button::new(tr(label)).shortcut_text(key),
-                )
-                .clicked()
-            {
-                ui.close();
-                arrange(how);
-            }
-        }
-        ui.separator();
-        // FileMaker lists the front window first.
+    /// The Window menu's list of open windows, front first: label and
+    /// whether it is the front window of this file.
+    pub fn window_entries(&self, ctx: &egui::Context) -> Vec<(String, bool)> {
         let front = self.front_name();
-        let mut list = list.clone();
+        self.sorted_windows(ctx)
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let me = l.file == self.wins.file;
+                (format!("{} {}", k + 1, l.name), me && l.name == front)
+            })
+            .collect()
+    }
+
+    /// The listed windows, the front one first (as FileMaker lists them).
+    fn sorted_windows(&self, ctx: &egui::Context) -> Vec<Listed> {
+        let front = self.front_name();
+        let mut list: Vec<Listed> = ctx.data(|d| d.get_temp(listed_id(false)).unwrap_or_default());
         list.sort_by_key(|l| !(l.file == self.wins.file && l.name == front));
+        list
+    }
+
+    /// Window › entry `k` of [`Self::window_entries`]: brings it forward.
+    pub fn pick_window(&mut self, ctx: &egui::Context, k: usize) {
+        let Some(l) = self.sorted_windows(ctx).get(k).cloned() else {
+            return;
+        };
+        if l.file == self.wins.file {
+            self.select_window(&l.name);
+        } else {
+            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Window › Tile Horizontally (0), Tile Vertically (1), Cascade (2).
+    pub fn arrange_windows(&self, ctx: &egui::Context, how: u8) {
+        let list: Vec<Listed> = ctx.data(|d| d.get_temp(listed_id(false)).unwrap_or_default());
+        let n = list.len().max(1) as f32;
+        let screen = ctx
+            .input(|i| i.viewport().monitor_size)
+            .unwrap_or(egui::vec2(1600.0, 900.0));
         for (k, l) in list.iter().enumerate() {
-            let me = l.file == self.wins.file;
-            let label = format!("{} {}", k + 1, l.name);
-            if ui
-                .add(egui::Button::new(label).selected(me && l.name == front))
-                .clicked()
-            {
-                ui.close();
-                if me {
-                    self.select_window(&l.name);
-                } else {
-                    ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::Focus);
-                }
-            }
+            let k = k as f32;
+            let (pos, size) = match how {
+                // Tile horizontally: one above the other.
+                0 => (
+                    egui::pos2(0.0, k * screen.y / n),
+                    egui::vec2(screen.x, screen.y / n - 40.0),
+                ),
+                // Tile vertically: side by side.
+                1 => (
+                    egui::pos2(k * screen.x / n, 0.0),
+                    egui::vec2(screen.x / n, screen.y - 80.0),
+                ),
+                _ => (egui::pos2(30.0 * k, 30.0 * k), egui::vec2(1000.0, 760.0)),
+            };
+            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::OuterPosition(pos));
+            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::InnerSize(size));
         }
     }
 }

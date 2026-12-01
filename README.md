@@ -187,7 +187,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
 | IO-06 Folder import | ✅ v1.0 | 🚧 `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.1 | 🚧 `fmstore` | — |
-| APP-01 Standard windows and menus | ✅ v1.0 | — | 🚧 `app` |
+| APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
