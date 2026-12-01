@@ -208,6 +208,16 @@
 //! on an existing file keeps its content; Create without « create
 //! folders » in a missing folder, Rename onto an existing name, Get File
 //! Size of a missing file and a failed write: 100.
+//!
+//! Import / Export Records (IO-01, [`crate::textio`]): the file is the
+//! step's path list (part `0000`, as SCR-17), the other options a typed
+//! [`Transfer`] in [`Runtime::transfers`] by (script id, step index from
+//! 0) (🔸 their storage is not specified). Both commit the open record
+//! first. Export writes the front window's found set (the first path; a
+//! failed write is 100); import adds one record per line to the front
+//! window's table, with serials and auto-enter (as *Nouvel enreg.*),
+//! without validation, and the imported records become the found set.
+//! No file: 100, the found set unchanged. A step without options: 5 (🔸).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -235,24 +245,25 @@ use crate::scripts::{
     CLOSE_DATA_FILE, CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION,
     CONSTRAIN_FOUND_SET, CREATE_DATA_FILE, DELETE_FILE, DELETE_RECORD, DUPLICATE_RECORD, ELSE,
     ELSE_IF, END_IF, END_LOOP, ENTER_FIND_MODE, EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT,
-    EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION, GET_FILE_EXISTS,
-    GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD,
-    GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IF, INSERT_CALC_RESULT,
-    INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER,
-    LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW, NEWLINE_OR_FOLDERS,
-    NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE, OPEN_RECORD,
-    OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT, READ_FROM_DATA_FILE,
-    REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE, REPLACE_FIELD_CONTENTS,
-    REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW, SELECT_WINDOW,
-    SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL,
-    SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE, SET_ZOOM_LEVEL,
-    SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS,
-    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT, VIEW_AS,
-    WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
+    EXPORT_RECORDS, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION,
+    GET_FILE_EXISTS, GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW,
+    GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IF, IMPORT_RECORDS,
+    INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
+    INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW,
+    NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE,
+    OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
+    READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE,
+    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SCROLL_WINDOW,
+    SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME,
+    SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE,
+    SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER,
+    SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT,
+    VIEW_AS, WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
 };
+use crate::textio::{ExportOptions, ImportOptions, Transfer};
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
 use crate::update::Layout;
@@ -755,6 +766,8 @@ pub struct Runtime {
     pub data_files: BTreeMap<u32, DataFile>,
     /// SCR-17: the last data file id given (a new one at each open).
     last_data_id: u32,
+    /// IO-01: Import / Export Records options by (script id, step index).
+    pub transfers: BTreeMap<(u32, usize), Transfer>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -823,6 +836,7 @@ impl Runtime {
             open_files: vec![],
             data_files: BTreeMap::new(),
             last_data_id: 0,
+            transfers: BTreeMap::new(),
         })
     }
 
@@ -1500,6 +1514,7 @@ impl Runtime {
                 self.insert(step)?
             }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
+            IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step)?,
             _ => return calc.step(step, self),
         };
         Ok(Some(code))
@@ -2454,6 +2469,79 @@ impl Runtime {
             Some(lines) => self.candidates(lines, false),
             None => (vec![], FILE_MISSING),
         }
+    }
+
+    /// Import / Export Records (module notes).
+    fn transfer(&mut self, step: &Step) -> Result<u16, RecordError> {
+        let key = self
+            .frames
+            .last()
+            .map(|f| (f.script, f.pc.saturating_sub(1)));
+        let Some(t) = key.and_then(|k| self.transfers.get(&k)).cloned() else {
+            return Ok(COMMAND_INVALID);
+        };
+        let (paths, code) = self.step_paths(step);
+        match t {
+            Transfer::Export(o) => match paths.first() {
+                Some(p) => self.export_records(&p.clone(), &o),
+                None => Ok(code),
+            },
+            Transfer::Import(o) => match paths.into_iter().find(|p| self.fs.is_file(p)) {
+                Some(p) => self.import_records(&p, &o),
+                None => Ok(code),
+            },
+        }
+    }
+
+    /// IO-01 export of the front window's found set to `path` through
+    /// [`Runtime::fs`]; 100 when it cannot be written.
+    pub fn export_records(&mut self, path: &Path, o: &ExportOptions) -> Result<u16, RecordError> {
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let table = self.window().record.table;
+        let data =
+            crate::textio::export_text(&self.file, table, &self.found_ids(), o, self.locale)?;
+        Ok(if self.fs.write(path, &data) {
+            0
+        } else {
+            FILE_MISSING
+        })
+    }
+
+    /// IO-01 import of `path` into the front window's table: one new
+    /// record per line, then the found set is the new records. A missing
+    /// file is 100 and changes nothing.
+    pub fn import_records(&mut self, path: &Path, o: &ImportOptions) -> Result<u16, RecordError> {
+        let Some(data) = self.fs.read(path) else {
+            return Ok(FILE_MISSING);
+        };
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let rows = crate::textio::parse(&crate::textio::decode(&data), o.format);
+        let table = self.window().record.table;
+        let how = WriteWith {
+            auto: Some(&NO_AUTO),
+            ..WriteWith::default()
+        };
+        let mut ids = vec![];
+        for row in rows {
+            let mut rec = Record::default();
+            for (v, f) in row.into_iter().zip(&o.mapping) {
+                if let (Some(f), false) = (f.and_then(|f| u16::try_from(f).ok()), v.is_empty()) {
+                    rec.fields.entry(f).or_default().insert(1, v);
+                }
+            }
+            ids.push(self.with_tx(|tx, f, _, l| tx.create_record(f, table, &rec, how, l))?);
+        }
+        let w = self.front();
+        w.found = FoundSet::new(ids.into_iter().map(u64::from).collect());
+        w.record = Browse::go(table, 0);
+        self.follow();
+        Ok(0)
     }
 
     /// Sets the step's variable target (part `0020`), if any.
