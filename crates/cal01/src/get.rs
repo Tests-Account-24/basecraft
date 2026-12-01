@@ -1,5 +1,5 @@
-//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35 and CAL-39
-//! v1.0: the `Get` parameters of scripts, records, layouts, windows, the
+//! CAL-33 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35, CAL-39 and
+//! CAL-32 v1.0: the `Get` parameters of scripts, records, layouts, windows, the
 //! file, the system, the clock and the network. Their values come from [`crate::Context::get`];
 //! this table holds their result type and their value outside a script.
 
@@ -92,6 +92,25 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("TextRulerVisible", true, "0"),
     // SCR-04 §2.3: the key inside a keystroke trigger, else empty.
     ("TriggerKeystroke", false, ""),
+    // CAL-32 §2.2: layout and window states (🔸 types: states, sizes and
+    // counts are numbers; names, the UUID and the printer are text).
+    ("LayoutAccess", true, ""),
+    ("StatusAreaState", true, ""),
+    ("MenubarState", true, ""),
+    ("AllowFormattingBarState", true, ""),
+    ("CustomMenuSetName", false, ""),
+    ("WindowStyle", true, ""),
+    ("WindowContentHeight", true, ""),
+    ("WindowContentWidth", true, ""),
+    ("WindowDesktopHeight", true, ""),
+    ("WindowDesktopWidth", true, ""),
+    ("WindowOrientation", true, "-1"),
+    ("WindowVisible", true, ""),
+    ("WindowUUID", false, ""),
+    // Empty with no error, in Browse and Preview (🔸 while printing).
+    ("PageCount", true, ""),
+    // `name,driver,port` from the host, else empty.
+    ("PrinterName", false, ""),
 ];
 
 /// The `Get` parameters of [`PARAMS`], for the parser.
