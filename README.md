@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 81 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░) · started 2026-11-28
+**Specified: 82 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -168,7 +168,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
 | IO-03 XML export | ✅ v1.0 | 🚧 `fmstore` | — |
 | IO-04 Import between FileMaker files | ✅ v1.0 | 🚧 `fmstore` | — |
-| PRN-01 Pagination and preview | 🚧 | — | — |
+| PRN-01 Pagination and preview | ✅ v1.0 (part 1) | — | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.0 | ✅ `cal01` | — |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
