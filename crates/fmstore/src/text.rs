@@ -317,7 +317,9 @@ fn xor(bytes: &mut [u8]) {
     }
 }
 
-/// The stored bytes of `text`: [`scsu_encode`], then XOR `5A`.
+/// The stored bytes of `text`: [`scsu_encode`], then XOR `5A`. Latin-1
+/// is one byte per character (`Clé` = `43 6C E9`, LOC-02 §2.4); 🔸 LOC-02
+/// leaves other characters open, SCSU is kept for them.
 pub fn encode_text(text: &str) -> Vec<u8> {
     let mut b = scsu_encode(text);
     xor(&mut b);

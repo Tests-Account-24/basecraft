@@ -55,7 +55,8 @@ pub const FIRST_MENU: u32 = 25;
 pub const STANDARD_SET: u32 = 1;
 /// Its name as the dialogs show it.
 pub const STANDARD_SET_NAME: &str = "[Menus FileMaker standard]";
-/// The standard menus, ids 1–24 (§2.3).
+/// The standard menus, ids 1–24 (§2.3), French: the application
+/// language's names (LOC-02 §2.4, [`crate::applang`]).
 pub const STANDARD_MENUS: [&str; 24] = [
     "Format",
     "Scripts",
@@ -282,7 +283,7 @@ fn menu_at(m: &Items, id: u32, e: &[Key]) -> Result<Menu, ScriptError> {
 
 fn menus_of(m: &Items) -> Result<BTreeMap<u32, Menu>, ScriptError> {
     let mut out: BTreeMap<u32, Menu> = (1..)
-        .zip(STANDARD_MENUS)
+        .zip(crate::applang::current().standard_menus)
         .map(|(id, name)| {
             let menu = Menu {
                 id,

@@ -7,8 +7,14 @@
 //!   `Get(SystemLocaleElements)` (§2.8), see [`LocaleElements::to_json`];
 //! - Windows regional settings → elements (§2.9), see [`from_windows`];
 //! - the *Use System Formats* state (§2.2, §2.3), see [`UseSystemFormats`].
+//!
+//! And LOC-02 v1.0 (languages): the host's [`Languages`] (application and
+//! system language, never the file's), and [`default_index_language`],
+//! the file locale's default index language. Calculations take day and
+//! month names from the file locale (§2.2), so they come from the
+//! [`LocaleElements`] the evaluator is given, not from the application.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 /// Date order (`Date.DateOrderID` / `Date.DateOrderName`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +234,9 @@ fn build_en_us() -> LocaleElements {
     }
 }
 
+/// 🔸 de and ja day and month names: LOC-02 §2.2 observed `Montag` /
+/// `Februar` and `月曜日` / `2月` only; the others are the Unicode CLDR
+/// full names, not observed in FileMaker.
 fn build_de_de() -> LocaleElements {
     LocaleElements {
         day_names: strs([
@@ -347,6 +356,60 @@ pub fn ja_jp() -> &'static LocaleElements {
 /// The fr-custom file of §3.1 (French with user overrides, §1).
 pub fn fr_custom() -> &'static LocaleElements {
     &FR_CUSTOM
+}
+
+// ------------------------------------------------- Languages (LOC-02)
+
+/// The application and system languages (LOC-02 §2.1): host state, the
+/// same whatever file is open. `Get ( ApplicationLanguage )` /
+/// `Get ( SystemLanguage )` return these names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Languages {
+    /// The installation's language; it also picks the names written into
+    /// a new file (§2.4).
+    pub application: String,
+    /// Windows' language.
+    pub system: String,
+}
+
+impl Default for Languages {
+    /// BaseCraft's French UI on a French system (§2.1 G01).
+    fn default() -> Self {
+        Languages {
+            application: "French".into(),
+            system: "French".into(),
+        }
+    }
+}
+
+static LANGUAGES: LazyLock<RwLock<Languages>> = LazyLock::new(Default::default);
+
+/// The current host languages ([`Languages::default`] until set).
+pub fn languages() -> Languages {
+    LANGUAGES.read().map(|l| l.clone()).unwrap_or_default()
+}
+
+/// Sets the host languages, for the whole process.
+pub fn set_languages(l: Languages) {
+    if let Ok(mut g) = LANGUAGES.write() {
+        *g = l;
+    }
+}
+
+/// Index language codes (byte 7 of a field's definition, LOC-02 §2.3,
+/// REC-03): 2 `Unicode`, 3 `Unicode_Standard`, 21 English, 24 French,
+/// 41 Swedish; 25 German and 31 Japanese are 🔸 (read from their files,
+/// not named by an export).
+pub const INDEX_UNICODE: u16 = 2;
+
+/// The default index language of the fields a new file creates with its
+/// first table (LOC-02 §2.3): the file locale's language, never the
+/// application's. fr and fr-custom 24, de 25, ja 31 (🔸 en 21 not
+/// observed as a default). It is the locale's `LocaleID.IDNum`, which
+/// numbers languages as index languages do. The primary key takes
+/// [`INDEX_UNICODE`] instead. 🔸 A field added later uses the same rule.
+pub fn default_index_language(file: &LocaleElements) -> u16 {
+    u16::try_from(file.id_num).unwrap_or(24)
 }
 
 // ------------------------------------------------------------------ JSON
