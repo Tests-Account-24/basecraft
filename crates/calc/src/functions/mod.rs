@@ -16,7 +16,7 @@ mod text;
 pub use datetime::{builtin_get, set_user_name};
 pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, set_application_language, set_encryption_state,
-    set_page, set_use_system_formats, use_system_formats,
+    set_page, set_use_system_formats, use_system_formats, utc_offset_secs,
 };
 
 use crate::ast::Expr;

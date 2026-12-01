@@ -1250,6 +1250,27 @@ pub struct LogTime {
     pub offset_minutes: i16,
 }
 
+impl LogTime {
+    /// The local time `ms` milliseconds after 1970-01-01 00:00 UTC, at
+    /// `offset_minutes` east of UTC.
+    pub fn from_unix_millis(ms: i64, offset_minutes: i16) -> Self {
+        let local = ms + i64::from(offset_minutes) * 60_000;
+        let (days, ms) = (local.div_euclid(86_400_000), local.rem_euclid(86_400_000));
+        let (y, m, d) = cal15::cal::ymd(cal15::cal::serial(1970, 1, 1) + days);
+        let s = ms / 1000;
+        Self {
+            year: y as i32,
+            month: m as u8,
+            day: d as u8,
+            hour: (s / 3600) as u8,
+            minute: (s / 60 % 60) as u8,
+            second: (s % 60) as u8,
+            millis: (ms % 1000) as u16,
+            offset_minutes,
+        }
+    }
+}
+
 impl fmt::Display for LogTime {
     /// `YYYY-MM-DD HH:MM:SS.mmm ±HHMM`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

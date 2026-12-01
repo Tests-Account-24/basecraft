@@ -39,6 +39,8 @@ mod phone;
 mod prefs;
 mod preview;
 mod records;
+#[cfg(not(target_arch = "wasm32"))]
+mod recover_ui;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
@@ -232,6 +234,9 @@ struct App {
     seen: script::HostInfo,
     /// Content size of each window last frame (OnLayoutSizeChange).
     sizes: BTreeMap<String, egui::Vec2>,
+    /// File › Recover… (`recover_ui.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery: recover_ui::State,
     /// Phone mode (`phone.rs`): narrow or touch-first web page.
     phone: bool,
     /// View › Fit Width: the zoom follows the screen width (phone mode).
@@ -1406,6 +1411,12 @@ impl App {
             {
                 ui.close();
                 self.open_encrypt_copy();
+            }
+            // STO-06: works on a file that is not open (it may not open).
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui.button(recover_ui::t("Recover…")).clicked() {
+                ui.close();
+                self.open_recover();
             }
             let can = self.doc.as_ref().is_some_and(|d| d.db.can_print())
                 && matches!(self.mode(), Mode::Browse | Mode::Preview);
@@ -2975,6 +2986,8 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.recover_dialog(&ctx);
         self.prefs_dialog(&ctx);
         self.editing_frame(&ctx);
         let mut kept = None;

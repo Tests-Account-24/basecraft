@@ -35,6 +35,10 @@
 //! basecraft-cli functions [add|set|delete] <file> …   (File › Manage › Custom Functions;
 //!                       see `functions.rs`)
 //! basecraft-cli new-file <out.fmp12> [--table Name]
+//! basecraft-cli check   <file>    File › Recover…'s consistency check (`recover.rs`)
+//! basecraft-cli recover <file> [-o out] [--mode rebuild|logical|asis] [--no-schema]
+//!                       [--no-structure] [--no-indexes] [--indexes-later] [--keep-cache]
+//!                       [--bypass-startup]   (the source is never written)
 //! basecraft-cli session <file>     JSON-lines commands on stdin, one reply per line
 //! basecraft-cli mcp [file]         Model Context Protocol server on stdio (for AI agents)
 //! ```
@@ -58,6 +62,7 @@ mod functions;
 mod hosted;
 mod io;
 mod mcp;
+mod recover;
 mod schema;
 mod scripting;
 mod security;
@@ -800,6 +805,12 @@ fn main_inner() -> Res<Json> {
             .ok_or("usage: basecraft-cli new-file <out.fmp12> [--table Name]")?;
         return schema::new_file(out, o.table.as_deref().unwrap_or("Table"));
     }
+    // File › Recover…: the file may be too damaged to open.
+    match args.as_slice() {
+        [c, file] if c == "check" => return recover::check(file),
+        [c, file, rest @ ..] if c == "recover" => return recover::recover(file, rest),
+        _ => {}
+    }
     // `schema <sub> <file> …`: the file comes after the sub-command (also
     // `accounts` and `privileges`, whose list form is `accounts <file>`).
     let sec_sub = |s: &str| matches!(s, "add" | "set" | "delete" | "list");
@@ -814,7 +825,7 @@ fn main_inner() -> Res<Json> {
         _ => args,
     };
     let [cmd, file, rest @ ..] = args.as_slice() else {
-        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|save-copy|schema|session|mcp> <file.fmp12> [args] (see README)".into());
+        return Err("usage: basecraft-cli <info|records|eval|new|set|delete|export|import|print-pdf|scripts|run-script|save-copy|schema|check|recover|session|mcp> <file.fmp12> [args] (see README)".into());
     };
     let mut d = Doc::open(file, login.as_ref())?;
     if cmd == "session" {

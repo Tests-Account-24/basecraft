@@ -564,7 +564,7 @@ pub fn delete_layout_question(name: &str) -> String {
 mod tests {
     use crate::{
         browse, controls, custom_functions, debugger, editing, launch, layout_setup, prefs,
-        records, remote_ui, script_ui, security_ui, toolbar, views,
+        records, recover_ui, remote_ui, script_ui, security_ui, toolbar, views,
     };
 
     /// Words FileMaker's French UI spells like the English.
@@ -618,6 +618,7 @@ mod tests {
             (_, "layout_setup") => layout_setup::t,
             (_, "prefs") => prefs::t,
             (_, "records") => records::t,
+            (_, "recover_ui") => recover_ui::t,
             (_, "remote_ui") => remote_ui::t,
             (_, "script_ui") => script_ui::t,
             (_, "security_ui") => security_ui::t,
