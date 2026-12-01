@@ -1,11 +1,6 @@
-//! FND-06 §2.3–§2.5 and §3: summary fields on the file `sum` (a copy of
-//! FND-04's `srt3`): the FND-01 data (`fnd_data.tsv`, records 1–33) with
-//! FND-04's changes (record 6 `n` = 500, record 13 `n` = 600, new records
-//! 52 and 53 with `n` = 7,5) and a record 54 with `n` = 1,25 and an empty
-//! `t`. 54 is derived from the spec's results: 36 records, Σ`id` = 720
-//! (`rp` repetition 2), the empty-`t` group total 16,25 and the `k` = 0
-//! total 1578,25. `k` = `Mod ( id ; 3 )`, `rp` = 100 − id; id, `tU` and
-//! `tP` = `t`.
+//! FND-06 §2.3–§2.5 and §3: summary fields on the file `sum`, with the test
+//! data of the spec's annex A (v1.1). `k` = `Mod ( id ; 3 )`, `rp` =
+//! 100 − id and id; `tU` and `tP` = `t`.
 
 #![allow(clippy::panic, clippy::unwrap_used)]
 
@@ -15,6 +10,46 @@ use fmfind::summary::{
     Operation, Summary, Value, groups, over, per_record, sub_summaries, summary_by,
 };
 use fmfind::{FieldType, Language, MemTable, RecordId};
+
+/// Annex A: id, n, t, in creation order.
+const ANNEX_A: &[(RecordId, &str, &str)] = &[
+    (1, "", ""),
+    (2, "1", "Jean Dupont"),
+    (3, "2", "jean-pierre Martin"),
+    (4, "10", "Marie"),
+    (5, "1,5", "marié"),
+    (6, "500", "MARIE"),
+    (7, "0", "Dupont & fils"),
+    (8, "100", "l'été"),
+    (9, "1000", "abc123"),
+    (10, "12,5", "123abc"),
+    (11, "", ""),
+    (12, "20", "a b"),
+    (13, "600", "test*"),
+    (14, "3", "x?y"),
+    (15, "4", "élève"),
+    (16, "5", "Eleve"),
+    (17, "6", "café crème"),
+    (18, "7", "the quick brown fox"),
+    (19, "8", "Straße"),
+    (20, "9", "strasse"),
+    (21, "11", "o'neil"),
+    (22, "1,50", "1,5"),
+    (23, "12", "12"),
+    (24, "2", "2"),
+    (25, "10", "10"),
+    (26, "13", "@home"),
+    (27, "14", "#1"),
+    (28, "15", "e-mail"),
+    (29, "16", "a\"b"),
+    (30, "17", "Dupontel"),
+    (31, "18", "jean"),
+    (32, "19", "  espaces  "),
+    (33, "abc", "x"),
+    (52, "7,5", ""),
+    (53, "7,5", ""),
+    (54, "1,25", ""),
+];
 
 fn sum_file() -> MemTable {
     let mut t = MemTable::new(fmlocale::fr_fr());
@@ -30,21 +65,7 @@ fn sum_file() -> MemTable {
         t.add_field(name, ty, lang);
     }
     t.set_repetitions("rp", 2);
-    let mut rows: Vec<(RecordId, String, String)> = include_str!("fnd_data.tsv")
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split('\t').collect();
-            let id: RecordId = c[0].parse().ok()?;
-            (id <= 33).then(|| (id, c[1].to_string(), c[2].to_string()))
-        })
-        .collect();
-    rows[5].2 = "500".into();
-    rows[12].2 = "600".into();
-    for (id, n) in [(52, "7,5"), (53, "7,5"), (54, "1,25")] {
-        rows.push((id, String::new(), n.into()));
-    }
-    for (id, text, n) in rows {
+    for &(id, n, text) in ANNEX_A {
         let (sid, k, r1) = (
             id.to_string(),
             (id % 3).to_string(),
@@ -53,10 +74,10 @@ fn sum_file() -> MemTable {
         t.add_record(
             id,
             &[
-                ("t", &text),
-                ("tU", &text),
-                ("tP", &text),
-                ("n", &n),
+                ("t", text),
+                ("tU", text),
+                ("tP", text),
+                ("n", n),
                 ("id", &sid),
                 ("k", &k),
                 ("rp", &r1),
@@ -106,6 +127,7 @@ fn txt(v: &Value) -> String {
             s => s,
         },
         Value::Text(t) => t.clone(),
+        Value::Error => "?".into(),
     }
 }
 
@@ -458,5 +480,82 @@ fn fnd06_vectors() {
         gs(&bkt, &kkt, &cnt, "t", 4),
         "1",
         "GetSummary ( sCnt ; t ) in k",
+    );
+
+    // §3 S16–S18 (v1.1): sorted by t descending, groups of t.
+    let kd = vec![SortKey::new("t", Order::Descending)];
+    let bd = sort(&t, &(), &all, &SortSpec::new(kd.clone())).unwrap();
+    let sd = plain(Operation::StdDev, "n");
+    let wa = sm(Operation::Average, "n", |s| s.variant = true);
+    let avg = plain(Operation::Average, "n");
+    let by_t = |id| {
+        [&sd, &sdp, &wa, &wb, &avg]
+            .iter()
+            .map(|s| gs(&bd, &kd, s, "t", id))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    y.check("S16", by_t(14), "?; 0; 3; 3; 3", "x?y");
+    y.check(
+        "S17",
+        by_t(4),
+        "346,482322781408287; 245; 255; 304; 255",
+        "Marie",
+    );
+    y.check(
+        "S18",
+        by_t(1),
+        "3,608439182435161; 2,946278254943948; 5,4166666666666667; 5,3773584905660377; 5,4166666666666667",
+        "empty t",
+    );
+    // §3 S19: weighted with no weight field, over the found set.
+    y.check("S19", one(ov(&wa)), "74,3560606060606061", "sWA");
+    y.check("S19", one(ov(&avg)), "74,3560606060606061", "sAvg");
+
+    // §2.3–2.4: a fraction over a group: the group total over the found
+    // set's total, or over its break group's subtotal.
+    let f1 = plain(Operation::Fraction, "n");
+    y.check(
+        "§2.4",
+        one(summary_by(&t, &f1, &bk, &kk, "k", i3)),
+        "0,6431991849210392",
+        "GetSummary ( sF1 ; k )",
+    );
+    let fsub: Vec<String> = sub_summaries(&t, &f1, &bk, &kk, "k")
+        .unwrap()
+        .into_iter()
+        .map(|(_, v)| one(v))
+        .collect();
+    y.check("§2.4", fsub.len().to_string(), "3", "sF1 by k");
+    y.check("§2.4", one(ov(&f1)), "1", "sF1 over the found set");
+    y.check(
+        "§2.4",
+        one(summary_by(&t, &s_g3(), &bk, &kk, "k", i3)),
+        "1",
+        "GetSummary ( sG3 ; k )",
+    );
+    y.check(
+        "§2.4",
+        gs(&bkt, &kkt, &s_g3(), "t", 4),
+        "0,0145454545454545",
+        "GetSummary ( sG3 ; t ), sorted by k then t, Marie",
+    );
+    // 🔸 A group spanning several break groups, or no sort on the break
+    // field: empty.
+    y.check(
+        "§2.4",
+        gs(&bt, &kt, &s_g3(), "t", 4),
+        "",
+        "GetSummary ( sG3 ; t ), sorted by t",
+    );
+    y.check("§2.4", one(ov(&s_g3())), "", "sG3 over the found set");
+
+    // A break field listed twice: grouped at its first position.
+    let (bdup, kdup) = sorted(&t, "k t k");
+    y.check(
+        "groups",
+        format!("{:?}", groups(&t, &bdup, &kdup, "k").unwrap()),
+        format!("{:?}", groups(&t, &bk, &kk, "k").unwrap()).as_str(),
+        "k t k: groups by k = groups sorted by k",
     );
 }
