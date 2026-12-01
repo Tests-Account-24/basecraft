@@ -175,7 +175,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-07 Save a Copy As | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
-| CHT-02 Chart settings block | ✅ v1.0 | 🚧 `fmstore` | — |
+| CHT-02 Chart settings block | ✅ v1.1 | ✅ `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | 🚧 `fmstore` | — |
 | IO-07 Save a Copy as XML | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |

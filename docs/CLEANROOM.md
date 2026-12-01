@@ -111,7 +111,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCH-08 Custom menus | v1.0 (catalogue 41 menus and item table, catalogue 40 menu sets, layout link, sort-key name index, added Tools and Quit) | accepted | done (`fmstore::menus`) | — |
 | STO-07 Save a Copy As | v1.0 (step 37, page-for-page copy, compacted copy with descending chain, clone without data) | accepted | done (`fmstore::copies`) | — |
 | CHT-01 Charts | v1.0 (type-13 object with CHRT code, title/axis/data calculations, settings block: type and source bytes) | accepted | done (`fmstore::charts`; new charts need a template until CHT-02) | — |
-| CHT-02 Chart settings block | v1.0 (byte map option by option, default block with the 46 theme bytes masked, several Y series, related source) | accepted | in progress (`fmstore::charts`) | — |
+| CHT-02 Chart settings block | v1.1 (complete 2-series block in annex B; byte map option by option, default block with the 46 theme bytes masked, several Y series, related source) | accepted | done (`fmstore::charts`) | — |
 | LAY-04 Styles and themes | v1.0 (theme catalogue 06, layout theme link, object style class and local properties, font catalogue 19, save to theme; no Claris theme content) | accepted | in progress (`fmstore::themes`) | — |
 | IO-07 Save a Copy as XML | in progress | — | — | — |
 | REC-05 On-disk indexes | v1.1 (split at 4 empty words, empty values in key 01, number index; counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | done (`fmstore::postings`) | — |
