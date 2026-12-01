@@ -142,6 +142,11 @@ pub trait Design {
     fn mod_count(&self, _table: u32, _field: Option<u32>) -> u32 {
         0
     }
+    /// CAL-41b §2.7: a value list's `Source` in `FileMaker_ValueLists`:
+    /// `Custom`, `Field`, `External` or `Related` (empty when unknown).
+    fn value_list_source(&self, _id: u32) -> String {
+        String::new()
+    }
 }
 
 /// The Design functions evaluated here (`GetNextSerialValue` aside).

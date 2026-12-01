@@ -358,6 +358,14 @@ const FIELDS: &[(u32, &str, &str, &str)] = &[
     (12, "g", "StoredCalc", "Number"),
 ];
 
+/// CAL-41b §2.7: the value lists observed (id, name, source).
+const VALUE_LISTS: &[(u32, &str, &str)] = &[
+    (1, "f1", "Field"),
+    (2, "c1", "Custom"),
+    (9, "r1", "Related"),
+    (12, "e1", "External"),
+];
+
 impl Sql {
     fn new() -> Self {
         let rows = DATA
@@ -472,8 +480,28 @@ impl Design for Sql {
     fn scripts(&self) -> Vec<(u32, String)> {
         vec![]
     }
+    /// CAL-41b §2.7: 15 lists, four of them known (`c1`, `e1`, `f1`,
+    /// `r1`); `v01` … `v11` stand for the other eleven. In id order, so
+    /// `FileMaker_ValueLists` has to sort them by name.
     fn value_lists(&self) -> Vec<(u32, String)> {
-        vec![]
+        let mut v: Vec<(u32, String)> = VALUE_LISTS
+            .iter()
+            .map(|(id, n, _)| (*id, (*n).to_string()))
+            .collect();
+        let free = (3..=15).filter(|i| !VALUE_LISTS.iter().any(|l| l.0 == *i));
+        v.extend(
+            free.enumerate()
+                .map(|(k, id)| (id, format!("v{:02}", k + 1))),
+        );
+        v.sort_by_key(|l| l.0);
+        v
+    }
+    fn value_list_source(&self, id: u32) -> String {
+        VALUE_LISTS
+            .iter()
+            .find(|l| l.0 == id)
+            .map_or("Custom", |l| l.2)
+            .into()
     }
     fn value_list_items(&self, _id: u32) -> Vec<String> {
         vec![]
@@ -1297,6 +1325,188 @@ fn cal41b() -> Vec<Vector> {
     v
 }
 
+/// CAL-41b v1.1 §2.7. Record 1 has every column empty but `id` (1) and
+/// `g` (0): `SELECT *` gives `,,,,,1,0`.
+fn cal41b_27() -> Vec<Vector> {
+    use Read::*;
+    let one = |expr: &str| x(&format!("SELECT {expr} FROM fnd WHERE id = 1"), "", "");
+    let grouped = "SELECT t, COUNT(*) FROM fnd";
+    // 🔸 FQL0000 and the position (that of `t`) were not observed.
+    let not_grouped = "? ERROR: FQL0000/(1:7): All non-aggregated column references in the SELECT list and HAVING clause must be in the GROUP BY clause.";
+    let v: Vec<(&'static str, Read, String, &str)> = vec![
+        // alias.*
+        (
+            "b2.7a",
+            Calc,
+            x("SELECT * FROM fnd WHERE id = 1", "", ""),
+            ",,,,,1,0",
+        ),
+        (
+            "b2.7b",
+            Calc,
+            x("SELECT f.* FROM fnd f WHERE f.id = 1", "", ""),
+            ",,,,,1,0",
+        ),
+        (
+            "b2.7b0",
+            Error,
+            x("SELECT f.* FROM fnd f WHERE f.id = 1", "", ""),
+            "0",
+        ),
+        (
+            "b2.7c",
+            Calc,
+            x(
+                "SELECT f.*, g.id FROM fnd f JOIN fnd g ON f.id = g.id WHERE f.id = 1",
+                "",
+                "",
+            ),
+            ",,,,,1,0,1",
+        ),
+        (
+            "b2.7c2",
+            Calc,
+            x(
+                "SELECT c.id, f.* FROM fnd f JOIN C c ON c.g = f.id WHERE f.id = 3 AND c.id = 30",
+                "|",
+                "~",
+            ),
+            "30|jean-pierre Martin|2|2020-01-16|09:00:00|2020-01-16 09:00:00|3|0",
+        ),
+        // + and - between texts
+        ("b2.7d", Calc, one("t + '/' + CAST(n AS VARCHAR)"), "/"),
+        ("b2.7d0", Error, one("t + '/' + CAST(n AS VARCHAR)"), "0"),
+        ("b2.7e", Calc, one("'a' + 'b'"), "ab"),
+        ("b2.7f", Calc, one("'a  ' - 'b'"), "ab  "),
+        ("b2.7g", Calc, one("'a' - 'b'"), "ab"),
+        // aggregate without GROUP BY
+        ("b2.7h", Error, x(grouped, "", ""), "8309"),
+        ("b2.7h1", Calc, x(grouped, "", ""), "?"),
+        ("b2.7h2", Viewer, x(grouped, "", ""), not_grouped),
+        ("b2.7h3", Calc, e(grouped), not_grouped),
+        // missing arguments
+        (
+            "b2.7i",
+            Calc,
+            x("SELECT t FROM fnd WHERE t = ?", "", ""),
+            "",
+        ),
+        (
+            "b2.7i0",
+            Error,
+            x("SELECT t FROM fnd WHERE t = ?", "", ""),
+            "0",
+        ),
+        (
+            "b2.7j",
+            Calc,
+            x("SELECT COUNT(*) FROM fnd WHERE ? IS NULL", "", ""),
+            "50",
+        ),
+        (
+            "b2.7k",
+            Calc,
+            x("SELECT COUNT(*) FROM fnd WHERE t = ?", "", ""),
+            "0",
+        ),
+        (
+            "b2.7l",
+            Calc,
+            x("SELECT COUNT(*) FROM fnd WHERE t IS NULL", "", ""),
+            "7",
+        ),
+        (
+            "b2.7m",
+            Calc,
+            xa("SELECT id FROM fnd WHERE id = ? AND t = ?", "", "", &["2"]),
+            "",
+        ),
+        (
+            "b2.7m0",
+            Error,
+            xa("SELECT id FROM fnd WHERE id = ? AND t = ?", "", "", &["2"]),
+            "0",
+        ),
+        // ModCount (the spec's `sq2` is read as the file name, here `sql`)
+        (
+            "b2.7n",
+            Calc,
+            x(
+                "SELECT TableName, TableId, BaseTableName, BaseFileName, ModCount FROM FileMaker_Tables",
+                "|",
+                "~",
+            ),
+            "C|1065090|fnd|sql|21~D|1065091|fnd|sql|21~fnd|1065089|fnd|sql|21",
+        ),
+        (
+            "b2.7o",
+            Calc,
+            x(
+                "SELECT FieldName, ModCount FROM FileMaker_Fields WHERE TableName = 'fnd'",
+                "|",
+                "~",
+            ),
+            "PrimaryKey|0~CreationTimestamp|0~CreatedBy|0~ModificationTimestamp|0~ModifiedBy|0~t|1~n|1~d|1~h|1~ts|1~id|1~g|1",
+        ),
+        // FileMaker_ValueLists
+        (
+            "b2.7p",
+            Calc,
+            x(
+                "SELECT * FROM FileMaker_ValueLists WHERE ValueListName IN ('c1', 'e1', 'f1', 'r1')",
+                "|",
+                "~",
+            ),
+            "c1|2|Custom|0~e1|12|External|0~f1|1|Field|0~r1|9|Related|0",
+        ),
+        (
+            "b2.7q",
+            Calc,
+            x(
+                "SELECT ValueListName, ValueListId, Source, ModCount FROM FileMaker_ValueLists FETCH FIRST 5 ROWS ONLY",
+                "|",
+                "~",
+            ),
+            "c1|2|Custom|0~e1|12|External|0~f1|1|Field|0~r1|9|Related|0~v01|3|Custom|0",
+        ),
+        (
+            "b2.7r",
+            Calc,
+            x("SELECT COUNT(*) FROM FileMaker_ValueLists", "", ""),
+            "15",
+        ),
+        (
+            "b2.7s",
+            Calc,
+            x(
+                "SELECT COUNT(*) FROM FileMaker_Tables WHERE TableName = 'FileMaker_ValueLists'",
+                "",
+                "",
+            ),
+            "0",
+        ),
+        (
+            "b2.7t",
+            Calc,
+            x(
+                "SELECT COUNT(*) FROM FileMaker_Fields WHERE TableName = 'FileMaker_ValueLists'",
+                "",
+                "",
+            ),
+            "0",
+        ),
+        (
+            "b2.7u",
+            Calc,
+            x("SELECT COUNT(*) FROM FileMaker_Tables", "", ""),
+            "3",
+        ),
+    ];
+    v.into_iter()
+        .map(|(id, how, f, want)| (id, how, f, want.to_string()))
+        .collect()
+}
+
 fn read(how: &Read, formula: &str, ctx: &mut Sql) -> String {
     match how {
         Read::Calc => evaluate(formula, loc(), ctx).text(loc()),
@@ -1335,4 +1545,9 @@ fn cal41a_summary() {
 #[test]
 fn cal41b_summary() {
     run("CAL-41b", cal41b());
+}
+
+#[test]
+fn cal41b_27_summary() {
+    run("CAL-41b §2.7", cal41b_27());
 }
