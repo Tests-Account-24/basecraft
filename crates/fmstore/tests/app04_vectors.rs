@@ -1,4 +1,4 @@
-//! APP-04 v1.0 §3 (U01–U12) through [`fmstore::undo`] and
+//! APP-04 v1.1 §3 (U01–U14) through [`fmstore::undo`] and
 //! [`fmstore::runtime`], on a synthetic file: table `fnd` with a text
 //! field `n`; record 1 holds `1`, record 2 `xa`. The menu items are read
 //! with [`Runtime::undo_labels`] (browse mode) and
@@ -431,6 +431,101 @@ fn app04_vectors() {
     s.check("🔸 depth bounded", h.depth() == MAX_DEPTH, || {
         h.depth().to_string()
     });
+
+    // ---- U13: §2.3.1 action names, each undone then redone ----
+    let cases = [
+        (
+            "Largeur maximale",
+            Action::Resize,
+            "Redimensionner",
+            "Resize",
+        ),
+        ("Aligner bords droits", Action::Align, "Aligner", "Align"),
+        ("Associer", Action::Group, "Associer", "Group"),
+        ("Premier plan", Action::Arrange, "Réorganiser", "Arrange"),
+        ("Arrière-plan", Action::Arrange, "Réorganiser", "Arrange"),
+        ("Verrouiller", Action::Lock, "Verrouiller", "Lock"),
+        ("Rotation", Action::Format, "Formatage", "Format"),
+        (
+            "Format › Taille › 24",
+            Action::Format,
+            "Formatage",
+            "Format",
+        ),
+        (
+            "Format › Style › Gras",
+            Action::Format,
+            "Formatage",
+            "Format",
+        ),
+        (
+            "inspecteur taille 20",
+            Action::Format,
+            "Formatage",
+            "Format",
+        ),
+        ("Format de modèle", Action::Format, "Formatage", "Format"),
+        ("🔸 poignée", Action::Resize, "Redimensionner", "Resize"),
+        (
+            "🔸 hauteur de partie",
+            Action::Format,
+            "Formatage",
+            "Format",
+        ),
+        ("🔸 couleur", Action::Format, "Formatage", "Format"),
+    ];
+    for (case, action, fr, en) in cases {
+        let mut lh: LayoutHistory<u32> = History::default();
+        lh.changed(action, 1, 272, 558);
+        let after = menu(lh.labels());
+        let undone = lh.undo().map(|e| e.before);
+        let after_undo = menu(lh.labels());
+        let redone = lh.redo().map(|e| e.after);
+        let after_redo = menu(lh.labels());
+        let want_after = format!("Annuler {fr} / [Impossible de rétablir]");
+        let want_undo = format!("[Impossible d'annuler] / Rétablir {fr}");
+        s.check(
+            &format!("U13 {case}"),
+            after == want_after
+                && after_undo == want_undo
+                && after_redo == want_after
+                && undone == Some(Some(272))
+                && redone == Some(Some(558))
+                && action.english_name() == en,
+            || format!("{after} | {after_undo} | {after_redo} | {undone:?} {redone:?}"),
+        );
+    }
+
+    // ---- §2.3.1: no merging, except arrow moves ----
+    let mut lh: LayoutHistory<u32> = History::default();
+    lh.changed(Action::Format, 1, 16, 20);
+    lh.changed(Action::Format, 1, 20, 24);
+    lh.changed(Action::Align, 1, 0, 1);
+    lh.changed(Action::Align, 1, 1, 2);
+    lh.moved(1, 0, 1);
+    lh.moved(1, 1, 2);
+    s.check(
+        "§2.3.1 Formatage, Aligner do not merge",
+        lh.depth() == 5,
+        || lh.depth().to_string(),
+    );
+
+    // ---- U14: Verrouiller, Format de modèle, Undo, Undo ----
+    let mut lh: LayoutHistory<u32> = History::default();
+    lh.changed(Action::Lock, 1, 8, 10);
+    lh.changed(Action::Format, 0, 0, 1);
+    let m0 = menu(lh.labels());
+    let _ = lh.undo();
+    let m1 = menu(lh.labels());
+    let _ = lh.undo();
+    let m2 = menu(lh.labels());
+    s.check(
+        "U14 multi-level",
+        m0 == "Annuler Formatage / [Impossible de rétablir]"
+            && m1 == "Annuler Verrouiller / Rétablir Formatage"
+            && m2 == "[Impossible d'annuler] / Rétablir Verrouiller",
+        || format!("{m0} | {m1} | {m2}"),
+    );
 
     s.report("APP-04");
     assert!(s.fail.is_empty(), "{:?}", s.fail);
