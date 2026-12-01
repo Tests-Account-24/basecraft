@@ -9,7 +9,10 @@
 //! - `GetLayoutObjectAttribute` (§2.4): the named object of the current
 //!   layout ([`crate::Design::current_layout`]), bounds offset by
 //!   [`WINDOW_ORIGIN`]; `enclosingObject`, `containedObjects`, `name`,
-//!   `isFrontTabPanel` and `isObjectHidden` are always empty or 0 (🔸).
+//!   `isFrontTabPanel` are always empty or 0 (🔸). LAY-05:
+//!   `isObjectHidden` is 1 when the object's hide calculation
+//!   ([`crate::design::LayoutObject::hide`]) is true on the current record
+//!   (a failed evaluation is false 🔸); `content` is unaffected.
 //!   LAY-03: `content` of an object with a format is its displayed text
 //!   ([`crate::display`]), from the stored text when the hook gives it.
 //! - Objects, add-ons and persistent data (§2.5): the not-found results.
@@ -233,7 +236,7 @@ pub fn field_names(
 /// `GetLayoutObjectAttribute` (§2.4): empty for an unknown object or
 /// attribute.
 pub fn layout_object_attribute(
-    ctx: &dyn Context,
+    ctx: &mut dyn Context,
     object: &str,
     attr: &str,
     loc: &'static fmlocale::LocaleElements,
@@ -253,6 +256,11 @@ pub fn layout_object_attribute(
     let Some(o) = found else {
         return String::new();
     };
+    // LAY-05 §2.1: the hide calculation on the current record.
+    if attr.eq_ignore_ascii_case("isObjectHidden") {
+        let hidden = o.hide.is_some_and(|e| crate::test(&e, loc, ctx));
+        return u8::from(hidden).to_string();
+    }
     let source = || {
         let (oc, fd) = o.field?;
         let occ = d.occurrences().into_iter().find(|x| x.id == oc)?;
@@ -313,7 +321,7 @@ pub fn layout_object_attribute(
             let active = ctx.get("ActiveLayoutObjectName").to_text(loc);
             u8::from(same(&active, &o.name)).to_string()
         }
-        "isfronttabpanel" | "isobjecthidden" => "0".into(),
+        "isfronttabpanel" => "0".into(),
         _ => String::new(),
     }
 }
