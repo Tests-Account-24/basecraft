@@ -1,4 +1,4 @@
-//! CAL-41a v1.1 and CAL-41b v1.0: `ExecuteSQL` / `ExecuteSQLe`, a small
+//! CAL-41a v1.1 and CAL-41b v1.1: `ExecuteSQL` / `ExecuteSQLe`, a small
 //! SQL engine over [`crate::Context::sql_table`] and, for the system
 //! tables, [`crate::Design`].
 //!
@@ -7,7 +7,9 @@
 //! `[ORDER BY e|n [ASC|DESC], …] [OFFSET n ROW[S]] [FETCH FIRST|NEXT n
 //! ROW[S] ONLY]`. Sources: occurrences with aliases, `[INNER] JOIN … ON`,
 //! `LEFT [OUTER] JOIN … ON`, `CROSS JOIN` and the comma join; each
-//! occurrence is a table. Scalar, `IN` and `EXISTS` subqueries (correlated
+//! occurrence is a table. `*` and `alias.*`; `+` / `-` between texts
+//! (§2.7); a column next to an aggregate without `GROUP BY` is refused
+//! (8309). `FileMaker_ValueLists` from [`Design::value_lists`]. Scalar, `IN` and `EXISTS` subqueries (correlated
 //! too). `IN`, `BETWEEN`, `LIKE`, `IS [NOT] NULL`, `AND` / `OR` / `NOT`,
 //! `+ - * / ||`, aggregates, the CAL-41b §2.2 functions, `CAST`, `CASE`,
 //! `?` arguments, `DATE` / `TIME` / `TIMESTAMP '…'` literals,
@@ -483,8 +485,8 @@ struct Src {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Select {
     distinct: bool,
-    /// The items as parsed (an expression with its alias, `None` for `*`).
-    items: Vec<Option<(E, Option<String>)>>,
+    /// The items as parsed.
+    items: Vec<Item>,
     from: Vec<Src>,
     filter: Option<E>,
     group: Vec<E>,
@@ -497,6 +499,15 @@ struct Select {
     data: Vec<(usize, Vec<Vec<V>>)>,
     width: usize,
     grouped: bool,
+}
+
+/// A `SELECT` item.
+#[derive(Clone, Debug, PartialEq)]
+enum Item {
+    /// `*` or `alias.*`: the qualifier with its position, the item's position.
+    All(Option<(String, usize)>, usize),
+    /// An expression with its alias.
+    Expr(E, Option<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -720,12 +731,21 @@ impl Parser {
         s.items = self.clause(at, |p| {
             p.distinct_or_all(&mut s.distinct);
             p.list(|p| {
+                let pos = p.pos();
                 if p.sym("*") {
-                    return Ok(None);
+                    return Ok(Item::All(None, pos));
+                }
+                let star = p.toks.get(p.i + 2).map(|t| &t.tok) == Some(&Tok::Sym("*"));
+                if let Tok::Id(q, _) = p.peek().clone()
+                    && p.next_tok() == &Tok::Sym(".")
+                    && star
+                {
+                    p.i += 3;
+                    return Ok(Item::All(Some((q, pos)), pos));
                 }
                 let e = p.or()?;
                 let alias = if p.kw("AS") { Some(p.name()?) } else { None };
-                Ok(Some((e, alias)))
+                Ok(Item::Expr(e, alias))
             })
         })?;
         self.expect_kw("FROM")?;
@@ -1221,17 +1241,32 @@ impl Resolver<'_> {
             });
             s.width += t.columns.len();
         }
+        // The first column outside an aggregate, for the GROUP BY check.
+        let mut bare = None;
         for item in std::mem::take(&mut s.items) {
             match item {
-                None => {
-                    for b in &level {
+                Item::All(qual, pos) => {
+                    bare = bare.or(Some(pos));
+                    let named = |b: &&Binding| {
+                        qual.as_ref()
+                            .is_none_or(|(q, _)| b.names.iter().any(|n| n.eq_ignore_ascii_case(q)))
+                    };
+                    if let Some((q, at)) = &qual
+                        && !level.iter().any(|b| named(&b))
+                    {
+                        // 🔸 An unknown qualifier before `.*`: FQL0002 at it.
+                        let message = format!("The table named \"{q}\" does not exist.");
+                        return Err(error(*at, "FQL0002", message));
+                    }
+                    for b in level.iter().filter(named) {
                         for (i, c) in b.cols.iter().enumerate() {
                             s.exprs.push(E::Ref(0, b.offset + i));
                             s.names.push(Some(c.clone()));
                         }
                     }
                 }
-                Some((e, alias)) => {
+                Item::Expr(mut e, alias) => {
+                    bare = bare.or_else(|| bare_column(&mut e));
                     s.names.push(alias.or_else(|| match &e {
                         E::Col { name, .. } => Some(name.clone()),
                         _ => None,
@@ -1240,10 +1275,22 @@ impl Resolver<'_> {
                 }
             }
         }
+        bare = bare.or_else(|| s.having.as_mut().and_then(bare_column));
         scopes.push(level);
         let r = self.clauses(s, order, scopes);
         scopes.pop();
-        r
+        r?;
+        // CAL-41b §2.7: a column next to an aggregate without GROUP BY.
+        // 🔸 The FQL code (FQL0000 here) and the position (that of the
+        // column, or of its qualifier, or of `*`) were not observed; a
+        // correlated outer column counts too; with a GROUP BY nothing is
+        // checked.
+        match bare {
+            Some(pos) if s.grouped && s.group.is_empty() => {
+                Err(error(pos, "FQL0000", NOT_GROUPED.into()))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn clauses(
@@ -1315,6 +1362,18 @@ impl Resolver<'_> {
             agg |= self.expr(c, scopes)?;
         }
         Ok(agg)
+    }
+}
+
+const NOT_GROUPED: &str = "All non-aggregated column references in the SELECT list and HAVING clause must be in the GROUP BY clause.";
+
+/// The position of the first column of `e` outside an aggregate (its
+/// qualifier's when qualified), subqueries aside.
+fn bare_column(e: &mut E) -> Option<usize> {
+    match e {
+        E::Agg(..) => None,
+        E::Col { qual, pos, .. } => Some(qual.as_ref().map_or(*pos, |q| q.1)),
+        e => e.children().into_iter().find_map(bare_column),
     }
 }
 
@@ -1510,6 +1569,21 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
                 })
                 .collect(),
         },
+        "filemaker_valuelists" => {
+            let mut lists = d.value_lists();
+            lists.sort_by_key(|(_, n)| n.to_lowercase());
+            SqlTable {
+                columns: columns(
+                    &["ValueListName", "ValueListId", "Source", "ModCount"],
+                    &[1, 3],
+                ),
+                // 🔸 ModCount: 0 on every list observed, what it counts unknown.
+                rows: lists
+                    .iter()
+                    .map(|(id, n)| vec![text(n), num(*id), text(&d.value_list_source(*id)), num(0)])
+                    .collect(),
+            }
+        }
         _ => return None,
     })
 }
@@ -1716,6 +1790,9 @@ impl Run<'_> {
             E::Bin(Op::Cat, a, b) => V::Text(ev(a).out() + &ev(b).out()),
             E::Bin(op, a, b) => {
                 let (a, b) = (ev(a), ev(b));
+                if let Some(t) = text_arith(*op, &a, &b) {
+                    return t;
+                }
                 if a.is_null() || b.is_null() {
                     return V::Null;
                 }
@@ -1881,6 +1958,24 @@ fn divide(a: &Decimal, b: &Decimal) -> V {
     let q = Number::exact(a.clone())
         .and_then(|a| a.div(&Number::exact(b.clone())?, &cal02::Context::default()));
     q.map_or(V::Null, |n| V::Num(n.visible()))
+}
+
+/// CAL-41b §2.7: `+` between texts concatenates, `-` too but moves the
+/// left text's trailing spaces to the end; an empty value is `''` here.
+/// `None` unless one side is text and the other text or empty.
+fn text_arith(op: Op, a: &V, b: &V) -> Option<V> {
+    let texty = |v: &V| matches!(v, V::Text(_) | V::Null);
+    let one_text = matches!(a, V::Text(_)) || matches!(b, V::Text(_));
+    if !matches!(op, Op::Add | Op::Sub) || !texty(a) || !texty(b) || !one_text {
+        return None;
+    }
+    let (l, r) = (a.out(), b.out());
+    Some(V::Text(if op == Op::Add {
+        l + &r
+    } else {
+        let kept = l.trim_end_matches(' ');
+        format!("{kept}{r}{}", &l[kept.len()..])
+    }))
 }
 
 /// Date ± days, timestamp / time ± seconds, differences (CAL-41b §2.4),
