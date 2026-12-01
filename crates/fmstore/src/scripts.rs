@@ -94,6 +94,9 @@ const SORT: u8 = 0x0A;
 const REQUESTS: u8 = 0x06;
 /// SCH-05 v1.1: the data source of Open File / Close File in the step node.
 const SOURCE_REF: u8 = 0x20;
+/// IO-01 v1.1 §2.6: the Import / Export Records keys of the step node,
+/// kept raw in [`Step::raw`].
+pub const RAW_KEYS: [u8; 5] = [0x84, 0x85, 0x86, 0x87, 0xF0];
 
 /// `F0` bit: not shown in the Scripts menu.
 pub const F0_HIDDEN: u64 = 0x08;
@@ -376,7 +379,7 @@ pub enum ObjRef {
 pub const VARIABLE_REF: [u8; 10] = [0x02, 0x01, 0x00, 0x00, 0xF9, 0x7F, 0x02, 0x01, 0x20, 0x00];
 
 /// An identifier with its outer length byte (SCH-04 §2.1): `02 01 06`.
-fn length_prefixed(n: u32) -> Option<Vec<u8>> {
+pub(crate) fn length_prefixed(n: u32) -> Option<Vec<u8>> {
     let v = id_value(n)?;
     Some([&[v.len() as u8][..], &v].concat())
 }
@@ -497,6 +500,9 @@ pub struct Step {
     /// `05/<number>/20` (SCH-05 v1.1 §2.3): Open File / Close File's data
     /// source, stored `01` + the source id.
     pub source: Option<u32>,
+    /// `05/<number>/<key>` for the keys of [`RAW_KEYS`] (IO-01 v1.1 §2.6),
+    /// raw, kept as read.
+    pub raw: BTreeMap<u8, Vec<u8>>,
 }
 
 /// One stored find request (SCR-15 §2.3): criteria combined with AND.
@@ -573,6 +579,7 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
                 sort: None,
                 requests: None,
                 source: None,
+                raw: BTreeMap::new(),
             })
         })
         .collect()
@@ -1928,6 +1935,10 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
             s.sort = get(m, join(&sp, &[&[SORT]])).and_then(|v| sort_of(v));
             s.requests = requests_of(m, &sp);
             s.source = get(m, join(&sp, &[&[SOURCE_REF]])).and_then(|v| parse_id_value(v));
+            s.raw = RAW_KEYS
+                .iter()
+                .filter_map(|&k| Some((k, get(m, join(&sp, &[&[k]]))?.clone())))
+                .collect();
         }
         let s = ScriptEntry {
             id: e.id,
@@ -2090,7 +2101,11 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
         id_value(last).ok_or(TableError::NoId)?,
     );
     for s in steps.iter().filter(|s| {
-        !s.parts.is_empty() || s.sort.is_some() || s.requests.is_some() || s.source.is_some()
+        !s.parts.is_empty()
+            || s.sort.is_some()
+            || s.requests.is_some()
+            || s.source.is_some()
+            || !s.raw.is_empty()
     }) {
         let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
         let sp = join(&c, &[&sk]);
@@ -2101,6 +2116,9 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
         if let Some(src) = s.source {
             let v = id_value(src).ok_or(TableError::NoId)?;
             m.insert(ItemKey::value(join(&sp, &[&[SOURCE_REF]])), v);
+        }
+        for (k, v) in &s.raw {
+            m.insert(ItemKey::value(join(&sp, &[&[*k]])), v.clone());
         }
         for (n, p) in &s.parts {
             let pp = join(&sp, &[&n.to_be_bytes()]);

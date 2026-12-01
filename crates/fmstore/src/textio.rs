@@ -1,4 +1,13 @@
-//! IO-01 v1.0: text export (tab, CSV, merge) and import (tab, CSV).
+//! IO-01 v1.1: text export (tab, CSV, merge) and import (tab, CSV).
+//!
+//! Storage (§2.6: [`export_records_step`], [`import_records_step`],
+//! [`transfer_of`]): the path list in part `0000` key `82`, the options in
+//! the step node's keys `84` / `85` / `86` / `87` / `F0` ([`Step::raw`],
+//! kept as read, so the 🔸 bytes and flags round-trip). Only the Windows
+//! and UTF-8 character set values are read; another one makes the options
+//! unreadable (the step gives 5). The stored occurrences are not used: the
+//! steps act on the front window's table. The import character set is
+//! stored only; the text is still detected ([`decode`]).
 //!
 //! Export ([`export_text`]): one line per record of the found set, in
 //! order, each ended by CR LF (the last one too); no header for tab and
@@ -28,13 +37,20 @@
 //!   inside CSV quotes a CR LF or a CR is one ¶; an unquoted VT is ¶ too;
 //!   a quote opens a quoted CSV value only as its first character.
 
+use std::collections::BTreeMap;
+
 use cal02::Locale;
 use fmlocale::{DateOrder, LocaleElements};
 
 use crate::fields::{DataType, read_fields};
+use crate::occurrences::SourcePath;
 use crate::record::read_record;
 use crate::records::{RecordError, record_path};
 use crate::relations::{Typed, typed};
+use crate::scripts::{
+    EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part, Step, length_prefixed,
+};
+use crate::tables::parse_id_value;
 
 /// The file type (IO-01 §2.1); import takes tab and CSV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,22 +69,68 @@ pub enum Charset {
     Utf8,
 }
 
-/// Export Records' options (🔸 typed: their storage is not specified).
+/// Export Records' options, stored in the step node (IO-01 v1.1 §2.6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportOptions {
     pub format: Format,
     pub charset: Charset,
+    /// The occurrence of the exported fields (key `85`).
+    pub occurrence: u32,
     /// The fields of the current table, in order.
     pub fields: Vec<u32>,
+    /// « Formater selon le modèle actif ».
+    pub layout_formats: bool,
 }
 
-/// Import Records' options, « Ajouter » only (🔸 typed, as above).
+/// Import Records' options, « Ajouter » only, stored in the step node
+/// (§2.6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportOptions {
     /// [`Format::Tab`] or [`Format::Csv`].
     pub format: Format,
-    /// Source column `i` → a field of the current table, `None` skipped.
-    pub mapping: Vec<Option<u32>>,
+    /// The source character set (stored only: the text is detected, see
+    /// [`decode`]).
+    pub charset: Charset,
+    /// The target occurrence.
+    pub occurrence: u32,
+    /// Every field of the table in the mapping dialog's order, with
+    /// whether it is imported: source column `i` goes to entry `i` when
+    /// that entry is imported.
+    pub mapping: Vec<(u32, bool)>,
+    /// Key `F0`: each field's auto-enter option byte (🔸 `02` for the five
+    /// fields made with the table, `00` for the others).
+    pub auto_enter: Vec<(u32, u8)>,
+}
+
+impl ImportOptions {
+    /// An import of `columns` (in source column order) into a table whose
+    /// fields are `fields` (id order): the mapped fields first, then the
+    /// others not imported; `F0` in id order, `02` for ids 1–5.
+    /// ponytail: ids 1–5 are the fields `create_table` makes; a table whose
+    /// first fields were deleted would need the real list.
+    pub fn new(
+        format: Format,
+        charset: Charset,
+        occurrence: u32,
+        columns: &[u32],
+        fields: &[u32],
+    ) -> Self {
+        let others = fields.iter().filter(|f| !columns.contains(f));
+        Self {
+            format,
+            charset,
+            occurrence,
+            mapping: columns
+                .iter()
+                .map(|&f| (f, true))
+                .chain(others.map(|&f| (f, false)))
+                .collect(),
+            auto_enter: fields
+                .iter()
+                .map(|&f| (f, if f <= 5 { 2 } else { 0 }))
+                .collect(),
+        }
+    }
 }
 
 /// The options of one Import / Export Records step.
@@ -76,6 +138,189 @@ pub struct ImportOptions {
 pub enum Transfer {
     Import(ImportOptions),
     Export(ExportOptions),
+}
+
+/// Step record flags (§2.6): `8000` and `0002` 🔸 as observed,
+/// [`NO_DIALOG`], `0200` « Créer des dossiers » (export); [`HAS_PATH`]
+/// when a path is given.
+const EXPORT_FLAGS: u16 = 0x8000 | NEWLINE_OR_FOLDERS | NO_DIALOG;
+const IMPORT_FLAGS: u16 = 0x8000 | NO_DIALOG | 0x0002;
+pub const HAS_PATH: u16 = 0x0020;
+/// Key `87` in every test (🔸).
+const K87: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x53];
+/// The 10 bytes after each exported field (🔸 constant in the tests).
+const FIELD_TAIL: [u8; 10] = [0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01];
+
+fn format_code(f: Format) -> Vec<u8> {
+    let code = match f {
+        Format::Tab => b"TABS",
+        Format::Csv => b"COMS",
+        Format::Merge => b"MRGE",
+    };
+    [&code[..], &[0, 1]].concat()
+}
+
+fn format_of(v: &[u8]) -> Option<Format> {
+    match v.get(..4)? {
+        b"TABS" => Some(Format::Tab),
+        b"COMS" => Some(Format::Csv),
+        b"MRGE" => Some(Format::Merge),
+        _ => None,
+    }
+}
+
+fn path_step(code: u16, flags: u16, paths: Vec<SourcePath>) -> Step {
+    let mut s = Step {
+        code,
+        enabled: true,
+        param: u16::from(code == IMPORT_RECORDS),
+        param2: 0x0200,
+        flags,
+        ..Step::default()
+    };
+    if !paths.is_empty() {
+        s.flags |= HAS_PATH;
+        let part = Part {
+            paths: Some(paths),
+            ..Part::default()
+        };
+        s.parts.insert(0, part);
+    }
+    s
+}
+
+/// Reads a [`length_prefixed`] identifier at the start of `r`.
+fn take_lp(r: &mut &[u8]) -> Option<u32> {
+    let n = usize::from(*r.first()?);
+    parse_id_value(take(r, n + 1)?.get(1..)?)
+}
+
+fn take<'a>(r: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (v, rest) = r.split_at_checked(n)?;
+    *r = rest;
+    Some(v)
+}
+
+fn take_u16(r: &mut &[u8]) -> Option<u16> {
+    Some(u16::from_be_bytes(take(r, 2)?.try_into().ok()?))
+}
+
+fn count(n: usize) -> Option<[u8; 2]> {
+    Some(u16::try_from(n).ok()?.to_be_bytes())
+}
+
+/// Export Records [`paths`; `o`], without dialog, « Créer des dossiers »
+/// on, as the tests stored it. `None` when an id does not fit.
+pub fn export_records_step(paths: Vec<SourcePath>, o: &ExportOptions) -> Option<Step> {
+    let mut k85 = count(o.fields.len())?.to_vec();
+    for &f in &o.fields {
+        k85.extend(length_prefixed(o.occurrence)?);
+        k85.extend(length_prefixed(f)?);
+        k85.extend(FIELD_TAIL);
+    }
+    let cs = match o.charset {
+        Charset::Windows => 0,
+        Charset::Utf8 => 4,
+    };
+    k85.extend([0, 0, u8::from(o.layout_formats), cs, 1]);
+    let mut s = path_step(EXPORT_RECORDS, EXPORT_FLAGS, paths);
+    s.raw = BTreeMap::from([
+        (0x85, k85),
+        (0x86, format_code(o.format)),
+        (0x87, K87.to_vec()),
+    ]);
+    Some(s)
+}
+
+/// Import Records [`paths`; `o`], without dialog, as the tests stored it.
+pub fn import_records_step(paths: Vec<SourcePath>, o: &ImportOptions) -> Option<Step> {
+    let cs = match o.charset {
+        Charset::Windows => 0,
+        Charset::Utf8 => 5,
+    };
+    let mut k84 = length_prefixed(o.occurrence)?;
+    k84.extend([0, 2, cs]);
+    k84.extend(count(o.mapping.len())?);
+    for &(f, on) in &o.mapping {
+        k84.extend(length_prefixed(f)?);
+        k84.push(u8::from(!on));
+    }
+    let mut f0 = vec![0];
+    f0.extend(count(o.auto_enter.len())?);
+    for &(f, b) in &o.auto_enter {
+        f0.extend(length_prefixed(f)?);
+        f0.push(b);
+    }
+    let mut s = path_step(IMPORT_RECORDS, IMPORT_FLAGS, paths);
+    s.raw = BTreeMap::from([
+        (0x84, k84),
+        (0x86, format_code(o.format)),
+        (0x87, K87.to_vec()),
+        (0xF0, f0),
+    ]);
+    Some(s)
+}
+
+/// The options stored in an Import / Export Records step; `None` for
+/// another step, a missing key, or a form not read (🔸 a character set
+/// other than Windows and UTF-8).
+pub fn transfer_of(s: &Step) -> Option<Transfer> {
+    let format = format_of(s.raw.get(&0x86)?)?;
+    match s.code {
+        EXPORT_RECORDS => {
+            let mut r = s.raw.get(&0x85)?.as_slice();
+            let mut fields = vec![];
+            let mut occurrence = 0;
+            for _ in 0..take_u16(&mut r)? {
+                occurrence = take_lp(&mut r)?;
+                fields.push(take_lp(&mut r)?);
+                take(&mut r, FIELD_TAIL.len())?;
+            }
+            let [_, _, layout, cs, _] = <[u8; 5]>::try_from(r).ok()?;
+            let charset = match cs {
+                0 => Charset::Windows,
+                4 => Charset::Utf8,
+                _ => return None,
+            };
+            Some(Transfer::Export(ExportOptions {
+                format,
+                charset,
+                occurrence,
+                fields,
+                layout_formats: layout != 0,
+            }))
+        }
+        IMPORT_RECORDS => {
+            let mut r = s.raw.get(&0x84)?.as_slice();
+            let occurrence = take_lp(&mut r)?;
+            let charset = match take(&mut r, 3)?[2] {
+                0 => Charset::Windows,
+                5 => Charset::Utf8,
+                _ => return None,
+            };
+            let mut mapping = vec![];
+            for _ in 0..take_u16(&mut r)? {
+                let f = take_lp(&mut r)?;
+                mapping.push((f, take(&mut r, 1)?[0] == 0));
+            }
+            let mut auto_enter = vec![];
+            if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
+                take(&mut r, 1)?;
+                for _ in 0..take_u16(&mut r)? {
+                    let f = take_lp(&mut r)?;
+                    auto_enter.push((f, take(&mut r, 1)?[0]));
+                }
+            }
+            Some(Transfer::Import(ImportOptions {
+                format,
+                charset,
+                occurrence,
+                mapping,
+                auto_enter,
+            }))
+        }
+        _ => None,
+    }
 }
 
 const VT: char = '\u{0B}';
