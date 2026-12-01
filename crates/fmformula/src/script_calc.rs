@@ -29,7 +29,10 @@
 //!   SCR-11: `ActiveFieldName`, `ActiveRepetitionNumber`,
 //!   `ActivePortalRowNumber` and `ActiveLayoutObjectName` from the front
 //!   window's [`fmstore::runtime::Active`]; SCR-12: `ActiveSelectionStart`
-//!   and `ActiveSelectionSize` from its selection. The context occurrence is the
+//!   and `ActiveSelectionSize` from its selection. CAL-34: also
+//!   `ActiveFieldContents`, `ActiveFieldTableName` and `ActiveRecordNumber`
+//!   (`RecordNumber`); with no script running (the Data Viewer) the field
+//!   values are empty and the numbers 0. The context occurrence is the
 //!   front window's layout's when it has one.
 //!
 //! - SCR-16, CAL-31, CAL-35, CAL-39: the window's position, size, zoom,
@@ -950,7 +953,23 @@ impl Context for Live<'_> {
             "layouttablename" => text(rt.layout_table_name().unwrap_or_else(occ_name)),
             "layoutnumber" => text(rt.layout_number().unwrap_or(1)),
             "layoutcount" => text(rt.layout_count()),
+            // CAL-34 §2.2: the Data Viewer (no script) does not see the
+            // active field.
+            "activefieldcontents"
+            | "activefieldname"
+            | "activefieldtablename"
+            | "activelayoutobjectname"
+            | "activeselectionstart"
+            | "activeselectionsize"
+                if rt.depth() == 0 =>
+            {
+                text("")
+            }
+            "activerepetitionnumber" | "activeportalrownumber" if rt.depth() == 0 => text(0),
+            "activefieldcontents" => text(rt.active_field_contents()),
             "activefieldname" => text(rt.active_field_name()),
+            "activefieldtablename" => text(rt.active_field_table_name()),
+            "activerecordnumber" => text(rt.record_number()),
             "activerepetitionnumber" => text(rt.active_repetition_number()),
             "activeportalrownumber" => text(rt.active_portal_row_number()),
             "activelayoutobjectname" => text(rt.active_layout_object_name()),

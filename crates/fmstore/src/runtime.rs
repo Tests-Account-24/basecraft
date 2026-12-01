@@ -3505,13 +3505,95 @@ impl Runtime {
         self.window().active.row
     }
 
-    /// `Get ( ActiveLayoutObjectName )`: empty for an unnamed object.
+    /// `Get ( ActiveLayoutObjectName )`: empty for an unnamed object, and
+    /// for the field of a portal row (CAL-34 §2.2 🔸).
     pub fn active_layout_object_name(&self) -> String {
         let w = self.window();
+        if w.active.row > 0 && w.active.field.is_some() {
+            return String::new();
+        }
         w.layout
             .zip(w.active.object)
             .and_then(|(l, o)| self.object_name(l, o))
             .unwrap_or_default()
+    }
+
+    /// `Get ( ActiveFieldTableName )`: the active field's occurrence name
+    /// (CAL-34 §2.2), empty without an active field.
+    pub fn active_field_table_name(&self) -> String {
+        self.window()
+            .active
+            .field
+            .and_then(|f| read_occurrences(&self.file).ok()?.remove(&f.occurrence))
+            .map(|o| o.name)
+            .unwrap_or_default()
+    }
+
+    /// `Get ( ActiveFieldContents )` (CAL-34 §2.2): the active field's
+    /// text, the first request's criterion in find mode; empty without an
+    /// active field.
+    pub fn active_field_contents(&self) -> String {
+        self.active_text().unwrap_or_default()
+    }
+
+    /// The active field is a field of the window's table, outside a portal.
+    fn local_active(&self) -> bool {
+        let w = self.window();
+        w.active.portal.is_none()
+            && w.active
+                .field
+                .is_some_and(|f| self.occurrence_table(f.occurrence) == Some(w.record.table))
+    }
+
+    /// The active field's text (`None` without one): in find mode the
+    /// criterion of the first request (🔸 the current request is not
+    /// modelled); a related field's from the active portal row (its first
+    /// row at row 0), else from the first related record.
+    fn active_text(&self) -> Option<String> {
+        let w = self.window();
+        let f = w.active.field?;
+        let local = self.local_active();
+        if let Some(reqs) = &w.find {
+            let name = self.active_field_name();
+            let crit = reqs
+                .first()
+                .and_then(|r| r.criteria.iter().find(|c| local && c.0 == name));
+            return Some(crit.map(|c| c.1.clone()).unwrap_or_default());
+        }
+        if local {
+            return Some(
+                self.edit_target()
+                    .ok()
+                    .flatten()
+                    .map(|t| t.text)
+                    .unwrap_or_default(),
+            );
+        }
+        Some(self.related_text(f).unwrap_or_default())
+    }
+
+    fn related_text(&self, f: scripts::FieldRef) -> Option<String> {
+        let a = &self.window().active;
+        let portal = a
+            .portal
+            .zip(self.layout_objects())
+            .and_then(|(id, o)| o.get(id).cloned())
+            .filter(|p| p.portal.is_some_and(|p| p.occurrence == f.occurrence));
+        let id = match portal {
+            Some(p) => {
+                let rows = self.portal_rows(&p);
+                let first = Self::reachable(&p, rows.len()).0;
+                *rows.get(a.row.max(first) as usize - 1)?
+            }
+            None => *self
+                .related(f.occurrence, &[self.window().record.id])?
+                .0
+                .first()?,
+        };
+        let t = table_data(&self.file, self.occurrence_table(f.occurrence)?).ok()?;
+        let fid = u16::try_from(f.field).ok()?;
+        let rec = &t.records.iter().find(|r| r.0 == id)?.1;
+        rec.fields.get(&fid)?.get(&a.repetition.max(1)).cloned()
     }
 
     /// The name of object `id` of layout `layout`: [`Runtime::object_names`],
@@ -4018,6 +4100,18 @@ struct Target {
     text: String,
 }
 
+/// `ch` typed over selection `sel` of `text`: the new text and the
+/// insertion point after `ch`.
+fn type_into(text: &str, sel: (u32, u32), ch: char) -> (String, u32) {
+    let chars: Vec<char> = text.chars().collect();
+    let (start, size) = clamp_selection(sel, chars.len() as u32);
+    let (s, n) = ((start - 1) as usize, size as usize);
+    let mut out: String = chars[..s].iter().collect();
+    out.push(ch);
+    out.extend(&chars[s + n..]);
+    (out, start + 1)
+}
+
 /// `sel` within a text of `len` characters; (0, 0) is the end.
 fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
     if sel.0 == 0 {
@@ -4041,12 +4135,8 @@ impl Runtime {
     }
 
     fn selection_now(&self) -> Option<(u32, u32)> {
-        let a = &self.window().active;
-        a.field?;
-        Some(match self.edit_target() {
-            Ok(Some(t)) => clamp_selection(a.selection, t.text.chars().count() as u32),
-            _ => a.selection,
-        })
+        let len = self.active_text()?.chars().count() as u32;
+        Some(clamp_selection(self.window().active.selection, len))
     }
 
     /// The active field, when it is a field of the window's table.
@@ -4080,11 +4170,7 @@ impl Runtime {
 
     /// Go to Field's selection: all, or the insertion point at the end.
     fn place_cursor(&mut self, all: bool) {
-        let len = self
-            .edit_target()
-            .ok()
-            .flatten()
-            .map_or(0, |t| t.text.chars().count() as u32);
+        let len = self.active_text().map_or(0, |t| t.chars().count() as u32);
         self.front().active.selection = if all { (1, len) } else { (len + 1, 0) };
     }
 
@@ -4486,7 +4572,7 @@ impl Runtime {
     /// character replaces the selection and OnObjectModify runs. `false`
     /// when a keystroke trigger refused (nothing typed). Without an active
     /// field only OnLayoutKeystroke runs; in find mode the character is
-    /// not stored (requests are not modelled).
+    /// stored in the first request's criterion (CAL-34).
     pub fn user_type(&mut self, ch: char, calc: &mut dyn Calc) -> Result<bool, RecordError> {
         let key = ch.to_string();
         if self.window().active.field.is_none() {
@@ -4502,18 +4588,27 @@ impl Runtime {
             let Some(t) = self.edit_target()? else {
                 return Ok(false);
             };
-            let chars: Vec<char> = t.text.chars().collect();
-            let (start, size) = clamp_selection(self.window().active.selection, chars.len() as u32);
-            let (s, n) = ((start - 1) as usize, size as usize);
-            let mut text: String = chars[..s].iter().collect();
-            text.push(ch);
-            text.extend(&chars[s + n..]);
+            let (text, at) = type_into(&t.text, self.window().active.selection, ch);
             if self.write_value(t.fid, &t.field, t.rep, &text)? != 0 {
                 return Ok(false);
             }
             let a = &mut self.front().active;
-            a.selection = (start + 1, 0);
+            a.selection = (at, 0);
             a.modified = true;
+        } else if self.local_active() {
+            // CAL-34: typing in find mode writes the first request's
+            // criterion.
+            let name = self.active_field_name();
+            let old = self.active_text().unwrap_or_default();
+            let (text, at) = type_into(&old, self.window().active.selection, ch);
+            let w = self.front();
+            if let Some(r) = w.find.as_mut().and_then(|q| q.first_mut()) {
+                match r.criteria.iter_mut().find(|c| c.0 == name) {
+                    Some(c) => c.1 = text,
+                    None => r.criteria.push((name, text)),
+                }
+            }
+            w.active.selection = (at, 0);
         }
         self.on(ON_OBJECT_MODIFY, "", calc)?;
         Ok(true)
