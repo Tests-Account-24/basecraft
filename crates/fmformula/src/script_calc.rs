@@ -41,7 +41,12 @@
 //! - CAL-21: `GetRecordIDsFromFoundSet` reads the front window's found
 //!   set; `GetLayoutObjectAttribute` its layout, objects typed from their
 //!   LAY-02 kind (`field`, `text`, `line`, `rectangle`, `portal`,
-//!   `button`). Paths follow Windows (cal01's default). LAY-03: an
+//!   `button`; v1.3 §2.8, 🔸 names not in CAL-21: `tab control`, `tab
+//!   panel`, `slide control`, `slide panel`, `popover button`, `popover`,
+//!   `button bar`, `web viewer`; a segment is a `button`). §2.8: a
+//!   container's field-6 objects are its children, with absolute bounds
+//!   ([`fmstore::layouts::LayoutObjects::absolute_bounds`]), for
+//!   `enclosingObject` / `containedObjects`. Paths follow Windows (cal01's default). LAY-03: an
 //!   object's format from [`Runtime::object_formats`], else its stored
 //!   key `0D` ([`fmstore::layouts::decode_format`]), `content` from the
 //!   field's stored text.
@@ -94,9 +99,11 @@ use cal01::{BinOp, Cmp, Context, CustomFunction, Expr, LocaleElements, SqlTable,
 use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
 use fmstore::layouts::{
-    CondStyle, Condition, DEFAULT_WIDTH, DISPLAY_EDIT, Effects, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE,
-    OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, OP_BETWEEN, OP_MORE_DAYS_AFTER, decode_format,
-    display_area, read_layout_list, read_layouts, read_objects,
+    CondStyle, Condition, DEFAULT_WIDTH, DISPLAY_EDIT, Effects, LayoutObjects, OBJ_BUTTON,
+    OBJ_BUTTON_BAR, OBJ_FIELD, OBJ_LINE, OBJ_POPOVER, OBJ_POPOVER_BUTTON, OBJ_PORTAL,
+    OBJ_RECTANGLE, OBJ_SLIDE_CONTROL, OBJ_SLIDE_PANEL, OBJ_TAB_CONTROL, OBJ_TAB_PANEL, OBJ_TEXT,
+    OBJ_WEB_VIEWER, OP_BETWEEN, OP_MORE_DAYS_AFTER, decode_format, display_area, read_layout_list,
+    read_layouts, read_objects,
 };
 use fmstore::merge::{self, SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
 use fmstore::occurrences::{read_occurrences, read_sources};
@@ -509,6 +516,26 @@ fn mdy(text: &str) -> Option<(u32, u32, i32)> {
         p.next()?.parse().ok()?,
     );
     p.next().is_none().then_some(r)
+}
+
+/// LAY-02 §2.8: object `id` with its field-6 objects nested, at most
+/// `depth` levels (a cyclic field 6 stops there).
+fn nest(
+    objs: &LayoutObjects,
+    id: u32,
+    view: &dyn Fn(&fmstore::layouts::Object) -> LayoutObject,
+    depth: usize,
+) -> Option<LayoutObject> {
+    let o = objs.get(id)?;
+    let mut v = view(o);
+    if let Some(d) = depth.checked_sub(1) {
+        v.children = o
+            .children
+            .iter()
+            .filter_map(|&c| nest(objs, c, view, d))
+            .collect();
+    }
+    Some(v)
 }
 
 fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts::Object> {
@@ -1198,6 +1225,10 @@ impl Design for Live<'_> {
             [b.left, b.top, b.right, b.bottom].map(|x| x.round() as i64)
         };
         let view = |o: &fmstore::layouts::Object| {
+            // §2.8: a container's objects are stored relative to it.
+            let mut o = o.clone();
+            o.bounds = objs.absolute_bounds(o.id);
+            let o = &o;
             let b = o.bounds;
             LayoutObject {
                 name: self
@@ -1207,7 +1238,7 @@ impl Design for Live<'_> {
                     .cloned()
                     .unwrap_or_default(),
                 field: o.field.map(|f| (f.field.occurrence, f.field.field)),
-                container: o.portal.is_some(),
+                container: o.portal.is_some() || !o.children.is_empty(),
                 children: Vec::new(),
                 bounds: b.map_or([0; 4], px),
                 shown: o.bounds_in(size, area).map(px),
@@ -1229,6 +1260,14 @@ impl Design for Live<'_> {
                     OBJ_RECTANGLE => "rectangle",
                     OBJ_PORTAL => "portal",
                     OBJ_BUTTON => "button",
+                    OBJ_TAB_CONTROL => "tab control",
+                    OBJ_TAB_PANEL => "tab panel",
+                    OBJ_SLIDE_CONTROL => "slide control",
+                    OBJ_SLIDE_PANEL => "slide panel",
+                    OBJ_POPOVER_BUTTON => "popover button",
+                    OBJ_POPOVER => "popover",
+                    OBJ_BUTTON_BAR => "button bar",
+                    OBJ_WEB_VIEWER => "web viewer",
                     _ => "",
                 }
                 .into(),
@@ -1247,7 +1286,8 @@ impl Design for Live<'_> {
         let mut top: Vec<(u32, LayoutObject)> = order
             .iter()
             .filter(|o| !o.in_portal() || portal_of(o).is_none())
-            .map(|o| (o.id, view(o)))
+            .filter(|o| objs.parent(o.id).is_none())
+            .filter_map(|o| Some((o.id, nest(&objs, o.id, &view, objs.objects.len())?)))
             .collect();
         for o in order.iter().filter(|o| o.in_portal()) {
             if let Some(p) = portal_of(o)
