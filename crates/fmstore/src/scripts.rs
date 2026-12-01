@@ -81,6 +81,8 @@ const F1: u8 = 0xF1;
 const PART_NAME: u8 = 0x01;
 const PART_03: u8 = 0x03;
 const PART_TABLE: u8 = 0x11;
+/// SCR-17: a file path, as a SCH-05 path list.
+const PART_PATH: u8 = 0x82;
 const FORMULA: u8 = 0x05;
 const CONTEXT: u8 = 0x04;
 const SOURCE: u8 = 0x05;
@@ -266,6 +268,35 @@ pub const MISC_CODES: [u16; 28] = [
 /// File steps naming a data source (SCH-05 §2.3).
 pub const OPEN_FILE: u16 = 33;
 pub const CLOSE_FILE: u16 = 34;
+/// Data file steps (SCR-17 §2.1).
+pub const GET_FILE_EXISTS: u16 = 188;
+pub const GET_FILE_SIZE: u16 = 189;
+pub const CREATE_DATA_FILE: u16 = 190;
+pub const OPEN_DATA_FILE: u16 = 191;
+pub const WRITE_TO_DATA_FILE: u16 = 192;
+pub const READ_FROM_DATA_FILE: u16 = 193;
+pub const GET_DATA_FILE_POSITION: u16 = 194;
+pub const SET_DATA_FILE_POSITION: u16 = 195;
+pub const CLOSE_DATA_FILE: u16 = 196;
+pub const DELETE_FILE: u16 = 197;
+pub const RENAME_FILE: u16 = 199;
+/// The other Files steps (SCR-17 §2.1): codes only.
+pub const NEW_FILE: u16 = 82;
+pub const CONVERT_FILE: u16 = 139;
+pub const RECOVER_FILE: u16 = 95;
+pub const SAVE_A_COPY_AS: u16 = 37;
+pub const SAVE_A_COPY_AS_XML: u16 = 3;
+pub const PRINT: u16 = 43;
+pub const PRINT_SETUP: u16 = 42;
+pub const SET_MULTI_USER: u16 = 84;
+pub const SET_USE_SYSTEM_FORMATS: u16 = 94;
+/// SCR-17 §2.2 flags: Write « Ajouter un saut de ligne », Create
+/// « Créer des dossiers ».
+pub const NEWLINE_OR_FOLDERS: u16 = 0x0200;
+/// SCR-17 §2.2: Read from Data File with an amount.
+pub const HAS_AMOUNT: u16 = 0x8000;
+/// SCR-17 §2.2: the part holding a variable target's name (key `01`).
+pub const TARGET_PART: u16 = 0x0020;
 
 /// Flag bits of a step record (bytes 26–27).
 pub const HAS_CALC: u16 = 0x4000;
@@ -333,7 +364,13 @@ pub enum ObjRef {
     /// A script (Perform Script) or a layout (Go to Layout): `02 01 <id>`,
     /// a leftover byte, zeros.
     Object(u32),
+    /// A variable target (SCR-17 §2.2): [`VARIABLE_REF`], the name in
+    /// part [`TARGET_PART`].
+    Variable,
 }
+
+/// The reference of a variable target, kept as observed (🔸 its `20`).
+pub const VARIABLE_REF: [u8; 10] = [0x02, 0x01, 0x00, 0x00, 0xF9, 0x7F, 0x02, 0x01, 0x20, 0x00];
 
 /// An identifier with its outer length byte (SCH-04 §2.1): `02 01 06`.
 fn length_prefixed(n: u32) -> Option<Vec<u8>> {
@@ -348,6 +385,8 @@ pub fn encode_ref(r: Option<ObjRef>, leftover: u8) -> Result<[u8; 10], ScriptErr
     let b = match r {
         None if leftover == 0 => vec![],
         None => return Err(bad),
+        Some(ObjRef::Variable) if leftover == 0 => return Ok(VARIABLE_REF),
+        Some(ObjRef::Variable) => return Err(bad),
         Some(ObjRef::Field(f)) => {
             let (o, f) = length_prefixed(f.occurrence)
                 .zip(length_prefixed(f.field))
@@ -368,6 +407,9 @@ pub fn encode_ref(r: Option<ObjRef>, leftover: u8) -> Result<[u8; 10], ScriptErr
 pub fn decode_ref(b: &[u8; 10]) -> Result<(Option<ObjRef>, u8), ScriptError> {
     if b.iter().all(|&x| x == 0) {
         return Ok((None, 0));
+    }
+    if *b == VARIABLE_REF {
+        return Ok((Some(ObjRef::Variable), 0));
     }
     let bad = ScriptError::Malformed("object reference");
     let lp = |at: usize| -> Option<(u32, usize)> {
@@ -411,6 +453,8 @@ pub struct Part {
     /// `11` (SCR-11 §2.5): Go to Related Record's table occurrence,
     /// stored as `03` + the occurrence key.
     pub table: Option<u32>,
+    /// `82` (SCR-17 §2.2): a file path, as a SCH-05 path list.
+    pub paths: Option<Vec<crate::occurrences::SourcePath>>,
 }
 
 /// One step: its 28-byte record (§2.3) and its calculation parts.
@@ -1761,6 +1805,8 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
                 k03: get(m, join(at, &[&[PART_03]])).cloned(),
                 calc,
                 table: get(m, join(at, &[&[PART_TABLE]])).and_then(|v| parse_id_value(v)),
+                paths: get(m, join(at, &[&[PART_PATH]]))
+                    .and_then(|v| crate::occurrences::parse_paths(v)),
             },
         );
     }
@@ -2065,6 +2111,10 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             if let Some(t) = p.table {
                 let v = id_value(t).ok_or(TableError::NoId)?;
                 m.insert(ItemKey::value(join(&pp, &[&[PART_TABLE]])), v);
+            }
+            if let Some(paths) = &p.paths {
+                let v = crate::occurrences::encode_paths(paths).ok_or(TableError::NoId)?;
+                m.insert(ItemKey::value(join(&pp, &[&[PART_PATH]])), v);
             }
             if let Some(calc) = &p.calc {
                 let f = join(&pp, &[&[FORMULA]]);

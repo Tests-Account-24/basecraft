@@ -4,7 +4,9 @@
 //! relationship `fnd::id = C::g`, layouts `fnd`, `P`, `LC`, `P`'s objects
 //! `fn`, `po`, `pt`), each step followed by the §3 log line. Plus N18's
 //! stored bytes and the §2.7 `Get` codes. `scr11_summary` prints a tally
-//! per section (`--nocapture`).
+//! per section (`--nocapture`). `cal20_cal31_35_39_runtime` runs CAL-20's
+//! design functions and the CAL-31/35/39 `Get` parameters on the same file
+//! through [`ScriptCalc`], and checks their stored codes.
 #![allow(clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -932,4 +934,267 @@ fn scr11_summary() {
         "  skipped: window names (« nav - 2 ») and styles, animations other than storage: 🔸 / out of scope"
     );
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// CAL-20 through the runtime's [`cal01::Design`] hook, on `nav` with a
+/// custom value list `c1`; and the CAL-31/35/39 `Get` parameters through
+/// [`ScriptCalc`] with a fixed clock and fixed system values. Each
+/// expression is a Set Variable; returns shown as `|`.
+#[test]
+fn cal20_cal31_35_39_runtime() {
+    use fmformula::script_calc::{Clock, UNIX_EPOCH_US, file_url};
+    use fmstore::valuelists::{CUSTOM, VlDef, create_value_list};
+
+    let mut nav = Nav::new();
+    ok(create_value_list(
+        &mut nav.f,
+        "c1",
+        &VlDef::new(CUSTOM),
+        &["b", "a", "-", "Élan", "b", "10"],
+        WHO,
+        lay(),
+    ));
+    let cases: Vec<(&str, String, String)> = vec![
+        ("G01", r#"TableNames ( "" )"#.into(), "C|fnd".into()),
+        ("BaseTableNames", r#"BaseTableNames ( "" )"#.into(), "fnd|C".into()),
+        (
+            "G02",
+            r#"TableIDs ( "" )"#.into(),
+            format!("{}|{}", nav.c, nav.fnd),
+        ),
+        ("G03", r#"FieldNames ( "" ; "P" )"#.into(), "n|t|t|C::t".into()),
+        (
+            "FieldIDs",
+            r#"FieldIDs ( "" ; "P" )"#.into(),
+            format!(
+                "{}|{}|{}|{}::{}",
+                nav.fields["n"].field,
+                nav.fields["t"].field,
+                nav.fields["t"].field,
+                nav.c,
+                nav.fields["C::t"].field
+            ),
+        ),
+        (
+            "G04",
+            r#"Left ( FieldType ( "" ; "fnd::id" ) ; 16 )"#.into(),
+            "Standard Number ".into(),
+        ),
+        (
+            "G05",
+            r#"FieldBounds ( "" ; "P" ; "fnd::n" )"#.into(),
+            "10 120 200 140 0".into(),
+        ),
+        (
+            "G05 portal",
+            r#"FieldBounds ( "" ; "P" ; "C::t" )"#.into(),
+            "10 300 200 320 0".into(),
+        ),
+        (
+            "G06",
+            r#"LayoutObjectNames ( "" ; "P" )"#.into(),
+            "fn|po|<|pt|>".into(),
+        ),
+        (
+            "G07",
+            r#"RelationInfo ( "" ; "C" )"#.into(),
+            "Source:nav|Table:fnd|Options:|fnd::id = C::g".into(),
+        ),
+        (
+            "G08",
+            r#"ValueListItems ( "" ; "C1" )"#.into(),
+            "b|a|-|Élan|b|10".into(),
+        ),
+        (
+            "G09",
+            r##"FieldNames ( "" ; "zz" ) & FieldType ( "" ; "fnd::zz" ) & "#" & Get ( LastError )"##
+                .into(),
+            "#0".into(),
+        ),
+        ("FieldNames occurrence", r#"RightValues ( FieldNames ( "" ; "C" ) ; 2 )"#.into(), "t|g|".into()),
+        ("FieldStyle", r#"FieldStyle ( "" ; "P" ; "fnd::t" )"#.into(), "Standard".into()),
+        ("LayoutNames", r#"LayoutNames ( "" )"#.into(), "fnd|P|LC".into()),
+        (
+            "LayoutIDs",
+            r#"LayoutIDs ( "" )"#.into(),
+            format!("{}|{}|{}", nav.l_fnd, nav.p, nav.lc),
+        ),
+        ("ScriptNames", r#"ScriptNames ( "" )"#.into(), "T1".into()),
+        ("ValueListNames", r#"ValueListNames ( "" )"#.into(), "c1".into()),
+        ("DatabaseNames", "DatabaseNames".into(), "nav".into()),
+        ("WindowNames", r#"WindowNames ( "" )"#.into(), "nav".into()),
+        ("other file", r#"LayoutNames ( "x" )"#.into(), "".into()),
+        // SCR-16 window parameters (a new window: 0, 0, 1400 × 984 🔸 as built).
+        (
+            "Window*",
+            r#"Get ( WindowZoomLevel ) & "/" & Get ( LayoutViewState ) & "/" & Get ( TextRulerVisible )"#
+                .into(),
+            "100/0/0".into(),
+        ),
+        (
+            "WindowTop number",
+            "Get ( WindowTop ) + Get ( WindowLeft ) + 0 < Get ( WindowWidth ) + Get ( WindowHeight )".into(),
+            "1".into(),
+        ),
+        // CAL-31.
+        ("FileName", "Get ( FileName )".into(), "nav".into()),
+        ("FilePath", "Get ( FilePath )".into(), "file:/C:/db/nav.fmp12".into()),
+        ("FileSize", "Get ( FileSize ) > 0".into(), "1".into()),
+        ("system", "Get ( DocumentsPath ) & Get ( Device )".into(), "/C:/Users/u/Documents/2".into()),
+        ("SystemPlatform number", "Get ( SystemPlatform ) < -1,5".into(), "1".into()),
+        // CAL-35, 01/12/2026 00:44:51,306 local, UTC+1.
+        ("D01", "Get ( CurrentDate ) + 1".into(), "02/12/2026".into()),
+        ("D03", "GetAsNumber ( Get ( CurrentDate ) )".into(), "739951".into()),
+        ("time", "Get ( CurrentTime )".into(), "00:44:51".into()),
+        (
+            "D04",
+            "GetAsNumber ( Get ( CurrentTimestamp ) ) * 1000 - Get ( CurrentTimeUTCMilliseconds )"
+                .into(),
+            "3599694".into(),
+        ),
+        (
+            "D05",
+            "Get ( CurrentTimestamp ) - Get ( CurrentHostTimestamp )".into(),
+            "00:00:00".into(),
+        ),
+        (
+            "microseconds",
+            "Get ( CurrentTimeUTCMicroseconds ) - Get ( CurrentTimeUTCMilliseconds ) * 1000".into(),
+            "0".into(),
+        ),
+        // CAL-39.
+        (
+            "O01 O02",
+            r#"Get ( NetworkProtocol ) & "/" & Get ( UserCount ) & "/" & Get ( MultiUserState )"#
+                .into(),
+            "TCP/IP/1/0".into(),
+        ),
+        (
+            "O06",
+            r#"JSONGetElement ( Get ( FileLocaleElements ) ; "LocaleID.IDNum" )"#.into(),
+            "24".into(),
+        ),
+    ];
+    let mut f = nav.f.clone();
+    let steps: Vec<Step> = std::iter::once(set_error_capture(true))
+        .chain(
+            cases
+                .iter()
+                .enumerate()
+                .map(|(i, (_, src, _))| set_variable(&format!("$$v{i}"), nav.c(src), nav.c("1"))),
+        )
+        .collect();
+    let def = ScriptDef {
+        name: "T1".into(),
+        in_menu: true,
+        full_access: false,
+        steps,
+    };
+    let id = ok(create_script(&mut f, &def, None, WHO, lay()));
+    let mut rt = ok(Runtime::new(f, lay(), nav.fnd_table));
+    rt.path = std::path::PathBuf::from("C:/db/nav.fmp12");
+    for n in ["fn", "po", "pt"] {
+        rt.object_names.insert((nav.p, nav.obj[n]), n.into());
+    }
+    ok(rt.enter_layout(nav.p));
+    let mut sc = ScriptCalc::new(loc(), "nav");
+    // 01/12/2026 00:44:51,306 local = 23:44:51,306 UTC the day before.
+    let local_s: i128 = (739_951 - 1) * 86_400 + 2691;
+    let utc_us = (local_s - 3600) * 1_000_000 + 306_000;
+    sc.clock = Box::new(move || Clock {
+        utc_us,
+        offset_secs: 3600,
+    });
+    sc.system = vec![
+        (
+            "DocumentsPath".into(),
+            Value::Text("/C:/Users/u/Documents/".into()),
+        ),
+        ("Device".into(), Value::Text("2".into())),
+        ("SystemPlatform".into(), Value::Text("-2".into())),
+    ];
+    ok(rt.run(id, Value::empty(), &mut sc));
+    let (mut pass, mut fail) = (0, vec![]);
+    for (i, (label, src, want)) in cases.iter().enumerate() {
+        let got = rt
+            .variable(&format!("$$v{i}"), 1)
+            .to_text(loc())
+            .replace('\r', "|");
+        if got == *want {
+            pass += 1;
+        } else {
+            fail.push(format!("{label}: {src} = {got:?}, want {want:?}"));
+        }
+    }
+    // Helpers: the Unix epoch and the path form.
+    let epoch_days = UNIX_EPOCH_US / 86_400_000_000;
+    if epoch_days == 719_162
+        && file_url(std::path::Path::new("C:\\a b\\gs.fmp12")) == "file:/C:/a b/gs.fmp12"
+    {
+        pass += 1;
+    } else {
+        fail.push("helpers".into());
+    }
+    // F10, D06, O07: the stored codes (CAL-42a `9B` + code).
+    for (name, code) in [
+        ("FileName", 0x05u8),
+        ("FilePath", 0x28),
+        ("FileSize", 0x06),
+        ("DocumentsPath", 0x49),
+        ("TemporaryPath", 0x59),
+        ("DesktopPath", 0x48),
+        ("PreferencesPath", 0x4D),
+        ("FileMakerPath", 0x4A),
+        ("SystemDrive", 0x51),
+        ("ApplicationVersion", 0x01),
+        ("ApplicationArchitecture", 0x73),
+        ("SystemPlatform", 0x10),
+        ("SystemVersion", 0x1C),
+        ("SystemLanguage", 0x0C),
+        ("SystemAppearance", 0x2D),
+        ("SystemStorageAvailable", 0x89),
+        ("Device", 0x69),
+        ("ScreenWidth", 0x19),
+        ("ScreenHeight", 0x18),
+        ("InstalledFMPlugins", 0x64),
+        ("CacheFileName", 0x82),
+        ("CacheFilePath", 0x83),
+        ("OpenDataFileInfo", 0x7B),
+        ("CurrentDate", 0x02),
+        ("CurrentTime", 0x1D),
+        ("CurrentTimestamp", 0x3F),
+        ("CurrentTimeUTCMilliseconds", 0x68),
+        ("CurrentTimeUTCMicroseconds", 0x85),
+        ("CurrentHostTimestamp", 0x3C),
+        ("HostName", 0x08),
+        ("NetworkProtocol", 0x24),
+        ("UserCount", 0x1E),
+        ("MultiUserState", 0x0E),
+        ("ApplicationLanguage", 0x3B),
+        ("FileLocaleElements", 0x7F),
+        ("TextRulerVisible", 0x52),
+        ("UUID", 0x65),
+        ("UUIDNumber", 0x7A),
+        ("WindowTop", 0x33),
+        ("WindowLeft", 0x32),
+        ("WindowWidth", 0x35),
+        ("WindowHeight", 0x31),
+        ("WindowZoomLevel", 0x55),
+        ("LayoutViewState", 0x2F),
+    ] {
+        let c = compile(&format!("Get ( {name} )"), loc(), &nav.names);
+        if c.as_ref().is_ok_and(|c| c.exec == [0x9B, code]) {
+            pass += 1;
+        } else {
+            fail.push(format!("code {name}: {c:?}"));
+        }
+    }
+    println!(
+        "CAL-20/31/35/39 runtime vectors: {pass} passed, {} failed, 0 skipped",
+        fail.len()
+    );
+    for f in &fail {
+        println!("  FAILED: {f}");
+    }
+    assert!(fail.is_empty());
 }

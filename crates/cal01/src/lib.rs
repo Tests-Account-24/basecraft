@@ -19,6 +19,7 @@
 //! [`MAX_CUSTOM_DEPTH`] nested calls.
 
 mod collate;
+pub mod design;
 mod eval;
 mod get;
 mod json;
@@ -29,6 +30,7 @@ mod text;
 mod uuid;
 mod values;
 
+pub use design::Design;
 pub use fmlocale::LocaleElements;
 pub use get::get_default;
 pub use lex::Cmp;
@@ -129,6 +131,11 @@ pub trait Context {
     /// or an unknown one. `file` `""` is the current file.
     fn next_serial_value(&self, _file: &str, _field: &str) -> Value {
         Value::empty()
+    }
+    /// CAL-20: the file's design (tables, fields, layouts, …) for the
+    /// Design functions; `None` makes them empty.
+    fn design(&self) -> Option<&dyn Design> {
+        None
     }
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
