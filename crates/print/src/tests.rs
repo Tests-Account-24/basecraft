@@ -187,11 +187,94 @@ fn parts_follow_preview_order() {
 }
 
 fn page_count(pdf: &[u8]) -> usize {
-    pdf.windows(12).filter(|w| w == b"/Type /Page ").count()
+    pdf.windows(13).filter(|w| w == b"/Type /Page\r\n").count()
+}
+
+/// The PDF as text: its bytes, then each page's content streams inflated,
+/// each `<glyphs> Tj` shown as `(text) Tj` through its font's ToUnicode
+/// map (text escaped as in a PDF string).
+fn view(pdf: &[u8]) -> String {
+    use fmstore::pdf::{PdfObj, PdfReader};
+    use std::collections::HashMap;
+    let rd = PdfReader::parse(pdf).unwrap();
+    let get = |o: &PdfObj| rd.resolve(o).unwrap();
+    let mut out = String::from_utf8_lossy(pdf).into_owned();
+    for &n in rd.xref.keys() {
+        let Some(page) = rd.object(n) else { continue };
+        if page.get("Type").and_then(PdfObj::name) != Some("Page") {
+            continue;
+        }
+        let res = get(page.get("Resources").unwrap());
+        let mut fonts: HashMap<String, HashMap<String, String>> = HashMap::new();
+        if let Some(f) = res.get("Font") {
+            for (name, font) in get(f).dict().unwrap() {
+                let uni = get(get(font).get("ToUnicode").unwrap()).decoded().unwrap();
+                let uni = String::from_utf8(uni).unwrap();
+                let map = uni
+                    .lines()
+                    .filter_map(|l| {
+                        let (g, u) = l.strip_prefix('<')?.split_once("> <")?;
+                        let u: Vec<u16> = (0..u.len() - 1)
+                            .step_by(4)
+                            .map(|i| u16::from_str_radix(&u[i..i + 4], 16).unwrap())
+                            .collect();
+                        Some((g.to_string(), String::from_utf16(&u).ok()?))
+                    })
+                    .collect();
+                fonts.insert(name.clone(), map);
+            }
+        }
+        let streams = match get(page.get("Contents").unwrap()) {
+            PdfObj::Array(a) => a.iter().map(get).collect(),
+            s => vec![s],
+        };
+        let mut font = String::new();
+        for st in streams {
+            for line in String::from_utf8(st.decoded().unwrap()).unwrap().lines() {
+                out.push('\n');
+                if line.ends_with(" Tf")
+                    && let Some(f) = line.strip_prefix('/').and_then(|l| l.split(' ').next())
+                {
+                    font = f.to_string();
+                }
+                let Some(hex) = line.strip_prefix('<').and_then(|l| l.strip_suffix("> Tj")) else {
+                    out.push_str(line);
+                    continue;
+                };
+                out.push('(');
+                for i in (0..hex.len()).step_by(4) {
+                    for c in fonts[&font][&hex[i..i + 4]].chars() {
+                        if matches!(c, '(' | ')' | '\\') {
+                            out.push('\\');
+                        }
+                        out.push(c);
+                    }
+                }
+                out.push_str(") Tj");
+            }
+        }
+    }
+    out
+}
+
+/// `/BaseFont` of font resource `name` (`FN1`…) of the first page.
+fn base_font(pdf: &[u8], name: &str) -> String {
+    use fmstore::pdf::{PdfObj, PdfReader};
+    let rd = PdfReader::parse(pdf).unwrap();
+    let get = |o: &PdfObj| rd.resolve(o).unwrap();
+    let page = rd
+        .xref
+        .keys()
+        .filter_map(|&n| rd.object(n))
+        .find(|o| o.get("Type").and_then(PdfObj::name) == Some("Page"))
+        .unwrap();
+    let fonts = get(get(page.get("Resources").unwrap()).get("Font").unwrap());
+    let font = get(fonts.get(name).unwrap());
+    font.get("BaseFont").unwrap().name().unwrap().to_string()
 }
 
 fn has(pdf: &[u8], s: &str) -> bool {
-    pdf.windows(s.len()).any(|w| w == s.as_bytes())
+    view(pdf).contains(s)
 }
 
 #[test]
@@ -200,14 +283,17 @@ fn pdf_smoke() {
     let found = sorted(&db);
     let (bytes, n) = pdf(
         &db,
+        &Charts::new(),
         1,
         &found,
         &[(CITY, Order::Ascending)],
         &Paper::letter(),
+        None,
     )
     .unwrap();
-    assert!(bytes.starts_with(b"%PDF-1.4\n"));
-    assert!(bytes.ends_with(b"%%EOF\n"));
+    // PRN-02 §2.2: no options stored in a step, PDF 1.6; CR LF line ends.
+    assert!(bytes.starts_with(b"%PDF-1.6\r\n"));
+    assert!(bytes.ends_with(b"%%EOF\r\n"));
     assert_eq!((n, page_count(&bytes)), (1, 1));
     for s in [
         "(People \\(report\\)) Tj",
@@ -250,13 +336,28 @@ fn pdf_pictures_and_line_breaks() {
     l.objects.push(g);
     let found = sorted(&db);
     let paper = Paper::letter();
-    let (bytes, _) = pdf(&db, 1, &found, &[], &paper).unwrap();
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
     assert!(has(&bytes, "(Two) Tj") && has(&bytes, "(lines) Tj"));
-    // 120 × 18 at (36 + 300, 36 + 2) from the top-left corner.
-    assert!(has(&bytes, "q 120 0 0 18 336 736 cm /Im0 Do Q"));
-    assert!(has(&bytes, "/Width 1 /Height 1 /ColorSpace /DeviceRGB"));
-    let green: &[u8] = b"/Length 3 >>\nstream\n\x00\xFF\x00\nendstream";
-    assert!(bytes.windows(green.len()).any(|w| w == green));
+    // 120 × 18 at (36 + 300, 36 + 2) from the top-left corner; the
+    // 1 × 1 picture at 1 pt per pixel, centred (PRN-02 §2.8.2).
+    assert!(has(
+        &bytes,
+        "1 0 0 1 336 38 cm\nq\n1 0 0 -1 59.5 9.5 cm\n/Fm1 Do\nQ"
+    ));
+    assert!(has(
+        &bytes,
+        "/Width 1\r\n\t/Height 1\r\n\t/BitsPerComponent 8\r\n\t/ColorSpace /DeviceRGB\r\n"
+    ));
+    // Its one green pixel.
+    let rd = fmstore::pdf::PdfReader::parse(&bytes).unwrap();
+    let images: Vec<Vec<u8>> = rd
+        .xref
+        .keys()
+        .filter_map(|&n| rd.object(n))
+        .filter(|o| o.get("Subtype").and_then(|s| s.name()) == Some("Image"))
+        .map(|o| o.decoded().unwrap())
+        .collect();
+    assert_eq!(images, [vec![0, 255, 0]]);
 }
 
 /// A button's icon prints as vector outlines in the icon colour (the
@@ -286,13 +387,26 @@ fn pdf_button_icons() {
         position: icon_position::ICON_ONLY,
     });
     l.objects.push(p);
-    let (bytes, _) = pdf(&db, 1, &sorted(&db), &[], &Paper::letter()).unwrap();
-    // Black (the text colour), the minus bar's outline, even-odd.
-    assert!(has(&bytes, "0 0 0 rg "));
-    assert!(has(
-        &bytes, " h f*
-"
-    ));
+    let (bytes, _) = pdf(
+        &db,
+        &Charts::new(),
+        1,
+        &sorted(&db),
+        &[],
+        &Paper::letter(),
+        None,
+    )
+    .unwrap();
+    // An icon (PRN-02 §2.8.6: clipped to its 24 × 24 view) filled black
+    // (the text colour): the minus bar's outline, even-odd.
+    let v = view(&bytes);
+    let icon = "0 0 m\n24 0 l\n24 24 l\n0 24 l\nh\nW\nn\n0 0 0 rg\n";
+    let path = &v[v.find(icon).expect("icon") + icon.len()..];
+    let path = &path[..path.find("Q\n").unwrap()];
+    assert!(
+        path.contains(" m\n") && path.ends_with(" l\nh\nf*\n"),
+        "{path}"
+    );
     assert!(has(&bytes, "(Go) Tj"));
     assert!(!has(&bytes, "(Hidden) Tj"));
 }
@@ -344,10 +458,29 @@ fn pdf_styled_text() {
         (2, block(&[(0, 0), (9, 1)], &[vec![0; 36], centre])),
     ];
     let found = sorted(&db);
-    let (bytes, _) = pdf(&db, 1, &found, &[], &Paper::letter()).unwrap();
-    assert!(has(&bytes, "/F2 24 Tf 1 0 0 rg 1 0 0 1 "), "bold red 24 pt");
-    assert!(has(&bytes, "(Big) Tj"));
-    assert!(has(&bytes, "0 0 0 rg 1 0 0.21 1 ") && has(&bytes, "( ital) Tj"));
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &Paper::letter(), None).unwrap();
+    // Each run piece is its own text object (PRN-02 §2.8.4) in its face's
+    // font: "Big" red, 24 pt, bold; " ital" black, italic.
+    let v = view(&bytes);
+    let object = |tj: &str| {
+        let end = v.find(tj).expect(tj);
+        let start = v[..end].rfind("BT\n").unwrap();
+        let font = v[start..end].rsplit_once("/").unwrap().1;
+        let font = &font[..font.find(' ').unwrap()];
+        (v[start..end].to_string(), base_font(&bytes, font))
+    };
+    let (big, font) = object("(Big) Tj");
+    assert!(
+        big.contains("1 0 0 rg\n") && big.contains(" 24 Tf\n"),
+        "{big}"
+    );
+    assert!(font.ends_with("-Bold"), "{font}");
+    let (ital, font) = object("( ital) Tj");
+    assert!(
+        ital.contains("0 0 0 rg\n") && ital.contains(" 12 Tf\n"),
+        "{ital}"
+    );
+    assert!(font.ends_with("-Italic"), "{font}");
     assert!(has(&bytes, "(Second) Tj"));
 }
 
@@ -420,18 +553,36 @@ fn page_breaks_at_paper_size() {
     let found: Vec<usize> = (0..100).collect();
     // 720 pt minus header 40 and footer 20 leaves 33 bodies a page;
     // 100 bodies and the grand summary need 4 pages.
-    let (bytes, n) = pdf(&db, 1, &found, &[], &Paper::letter()).unwrap();
+    let (bytes, n) = pdf(&db, &Charts::new(), 1, &found, &[], &Paper::letter(), None).unwrap();
     assert_eq!((n, page_count(&bytes)), (4, 4));
     assert!(has(&bytes, "/Count 4"));
     assert!(has(&bytes, "(Page 4 of 4) Tj"));
     assert!(has(&bytes, "(P99) Tj"));
     // Landscape letter: 540 - 60 = 480, 24 a page: 5 pages.
-    let (_, n) = pdf(&db, 1, &found, &[], &Paper::letter().landscape()).unwrap();
+    let (_, n) = pdf(
+        &db,
+        &Charts::new(),
+        1,
+        &found,
+        &[],
+        &Paper::letter().landscape(),
+        None,
+    )
+    .unwrap();
     assert_eq!(n, 5);
-    let (_, n) = pdf(&db, 1, &found, &[], &Paper::a4().with_margins(0.0)).unwrap();
+    let (_, n) = pdf(
+        &db,
+        &Charts::new(),
+        1,
+        &found,
+        &[],
+        &Paper::a4().with_margins(0.0),
+        None,
+    )
+    .unwrap();
     assert_eq!(n, 3);
     // Empty found set: one page with header, grand summary and footer.
-    let (bytes, n) = pdf(&db, 1, &[], &[], &Paper::letter()).unwrap();
+    let (bytes, n) = pdf(&db, &Charts::new(), 1, &[], &[], &Paper::letter(), None).unwrap();
     assert_eq!(n, 1);
     assert!(has(&bytes, "(Grand) Tj"));
 }
@@ -460,7 +611,16 @@ fn template_list_layout() {
         .find(|l| l.name == "Asset List")
         .unwrap()
         .id;
-    let (bytes, n) = pdf(&db, layout, &[0, 1], &[], &Paper::letter().landscape()).unwrap();
+    let (bytes, n) = pdf(
+        &db,
+        &Charts::new(),
+        layout,
+        &[0, 1],
+        &[],
+        &Paper::letter().landscape(),
+        None,
+    )
+    .unwrap();
     assert_eq!((n, page_count(&bytes)), (1, 1));
     for s in [
         "(Laptop) Tj",
@@ -472,7 +632,7 @@ fn template_list_layout() {
         assert!(has(&bytes, s), "{s}");
     }
     // Themed: the body text is not plain black everywhere.
-    assert!(has(&bytes, " rg "));
+    assert!(has(&bytes, " rg\n"));
 }
 
 /// The charts of `fmp12/tests/fixtures/charts.fmp12` (made in FileMaker
@@ -492,7 +652,7 @@ fn charts_in_pdf() {
         .unwrap();
     let found: Vec<usize> = (0..t.records.len()).collect();
     let paper = Paper::letter().landscape();
-    let (bytes, _) = pdf_with_charts(&db, &charts, layout.id, &found, &[], &paper).unwrap();
+    let (bytes, _) = pdf(&db, &charts, layout.id, &found, &[], &paper, None).unwrap();
     for s in [
         "(Two series) Tj",
         "(Cost) Tj",
@@ -500,7 +660,10 @@ fn charts_in_pdf() {
         "(May) Tj",
         "(North) Tj",
         "(200) Tj",
-        " h f",
+        // Filled marks: polygons (pie slices, areas) as filled icon paths
+        // in their 24 × 24 view (PRN-02 §2.8.6).
+        "\n0 0 m\n24 0 l\n24 24 l\n0 24 l\nh\nW\nn\n",
+        " l\nh\nf*\n",
     ] {
         assert!(has(&bytes, s), "{s}");
     }
@@ -529,7 +692,7 @@ fn page_flags_while_printing() {
         height: 72.0 + 40.0 + 20.0 + 45.0,
         ..Paper::letter()
     };
-    let (bytes, n) = pdf(&db, 1, &found, &[], &paper).unwrap();
+    let (bytes, n) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
     assert_eq!(n, 3);
     for s in [
         "(Page 1 of 3) Tj",

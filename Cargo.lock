@@ -3971,9 +3971,9 @@ dependencies = [
  "calc",
  "engine",
  "fmp12",
+ "fmstore",
  "fontique",
  "image",
- "skrifa",
 ]
 
 [[package]]

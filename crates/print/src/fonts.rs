@@ -124,6 +124,55 @@ pub fn find(families: &str, bold: bool, italic: bool) -> Option<Face> {
     face
 }
 
+/// A face as a standalone TrueType (`glyf`) font file for
+/// `fmstore::pdf`, with its PostScript-style name ("Arial-Bold"): the
+/// face itself, or the face taken out of its collection. `None` for other
+/// outlines (CFF), which `fmstore::pdf` cannot subset.
+pub fn pdf_font(face: &Face, bold: bool, italic: bool) -> Option<(String, Vec<u8>)> {
+    let file = sfnt(face.data.as_ref().as_ref(), face.index)?;
+    let n = u16::from_be_bytes(file.get(4..6)?.try_into().ok()?) as usize;
+    let glyf = (0..n).any(|i| file.get(12 + 16 * i..16 + 16 * i) == Some(b"glyf"));
+    if !glyf || fmstore::pdf::TrueType::parse(&file).is_none() {
+        return None;
+    }
+    let style = match (bold && !face.fake_bold, italic && !face.fake_italic) {
+        (true, true) => "-BoldItalic",
+        (true, false) => "-Bold",
+        (false, true) => "-Italic",
+        _ => "",
+    };
+    let name: String = face
+        .family
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    Some((format!("{name}{style}"), file))
+}
+
+/// The font file of face `index` of `data`: the file itself, or the face
+/// rebuilt as a standalone file when `data` is a collection (`ttcf`).
+fn sfnt(data: &[u8], index: u32) -> Option<Vec<u8>> {
+    let be32 = |i: usize| Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?) as usize);
+    if !data.starts_with(b"ttcf") {
+        return Some(data.to_vec());
+    }
+    let off = be32(12 + 4 * index as usize)?;
+    let n = u16::from_be_bytes(data.get(off + 4..off + 6)?.try_into().ok()?) as usize;
+    let mut head = data.get(off..off + 12 + 16 * n)?.to_vec();
+    let mut body = Vec::new();
+    for i in 0..n {
+        let r = off + 12 + 16 * i;
+        let (at, len) = (be32(r + 8)?, be32(r + 12)?);
+        let new = (12 + 16 * n + body.len()) as u32;
+        head.get_mut(12 + 16 * i + 8..12 + 16 * i + 12)?
+            .copy_from_slice(&new.to_be_bytes());
+        body.extend_from_slice(data.get(at..at + len)?);
+        body.resize(body.len().next_multiple_of(4), 0);
+    }
+    head.extend(body);
+    Some(head)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +193,18 @@ mod tests {
         // A family that is not installed gets the default sans-serif font.
         let d = find("No Such Font Family", false, false).unwrap();
         assert!(!d.family.is_empty());
+    }
+
+    /// A face of a collection comes out as a standalone font file.
+    #[test]
+    fn takes_faces_out_of_collections() {
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        ttc.extend(b"\0\x01\0\0\0\x01\0\0\0\0\0\0");
+        ttc.extend(b"abcd\0\0\0\0\0\0\0\x2C\0\0\0\x03xyz");
+        let f = sfnt(&ttc, 0).unwrap();
+        assert_eq!(&f[..12], b"\0\x01\0\0\0\x01\0\0\0\0\0\0");
+        assert_eq!(&f[12..], b"abcd\0\0\0\0\0\0\0\x1C\0\0\0\x03xyz\0");
+        assert!(sfnt(&ttc, 1).is_none());
+        assert_eq!(sfnt(b"\0\x01\0\0", 0).unwrap(), b"\0\x01\0\0");
     }
 }

@@ -47,6 +47,8 @@ mod err {
     /// Append PDF with no PDF open; Create / Open PDF with one open.
     pub const NO_PDF: u32 = 829;
     pub const PDF_OPEN: u32 = 833;
+    /// Open / Append PDF of data that is not a PDF (SCR-23 §2.5).
+    pub const NOT_A_PDF: u32 = fmstore::pdfsteps::NOT_A_PDF as u32;
 }
 
 /// Option bits (record bytes 24–27).
@@ -72,8 +74,8 @@ pub struct State {
     /// session, in memory.
     // ponytail: not saved with the file; FileMaker keeps them in the file.
     pub persistent: Vec<(String, String, Value)>,
-    /// The PDF being built (Create / Open PDF): the documents appended.
-    pdf: Option<Vec<Vec<u8>>>,
+    /// The PDF being built (Create / Open PDF), SCR-23's document.
+    pdf: Option<fmstore::pdfsteps::PdfDoc>,
 }
 
 /// Whether `id` is one of the steps run here.
@@ -331,7 +333,10 @@ impl Engine {
                 if self.more.pdf.is_some() {
                     return Err(err::PDF_OPEN);
                 }
-                self.more.pdf = Some(Vec::new());
+                let date = print::pdf_date(host.db()).pdf();
+                // `D:yyyymmddhhmmss`, no offset (SCR-23 §2.6).
+                let date = date.get(..16).unwrap_or(&date).to_string();
+                self.more.pdf = Some(fmstore::pdfsteps::PdfDoc::new(date));
                 Ok(Flow::Next)
             }
             OPEN_PDF => {
@@ -339,7 +344,8 @@ impl Engine {
                     return Err(err::PDF_OPEN);
                 }
                 let doc = self.pdf_source(host, frame, s)?;
-                self.more.pdf = Some(vec![doc]);
+                let doc = fmstore::pdfsteps::PdfDoc::open(&doc, String::new());
+                self.more.pdf = Some(doc.ok_or(err::NOT_A_PDF)?);
                 Ok(Flow::Next)
             }
             APPEND_PDF => {
@@ -347,16 +353,13 @@ impl Engine {
                     return Err(err::NO_PDF);
                 }
                 let doc = self.pdf_source(host, frame, s)?;
-                print::merge::pages(&doc).map_err(|_| err::COMMAND_INVALID)?;
                 if let Some(p) = self.more.pdf.as_mut() {
-                    p.push(doc);
+                    p.append(&doc).ok_or(err::NOT_A_PDF)?;
                 }
                 Ok(Flow::Next)
             }
             CLOSE_PDF => {
-                let docs = self.more.pdf.clone().ok_or(err::COMMAND_INVALID)?;
-                let parts: Vec<&[u8]> = docs.iter().map(Vec::as_slice).collect();
-                let pdf = print::merge::merge(&parts).map_err(|_| err::COMMAND_INVALID)?;
+                let pdf = self.more.pdf.as_ref().ok_or(err::COMMAND_INVALID)?.write();
                 // Root key 139: 0 a file, 1 the target (field or variable).
                 if self.from(s) == 1 {
                     let v = Value::Container(calc::value::Container {

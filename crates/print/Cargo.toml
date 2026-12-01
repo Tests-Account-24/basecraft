@@ -10,10 +10,10 @@ repository.workspace = true
 calc = { version = "0.1.0", path = "../calc" }
 engine = { version = "0.1.0", path = "../engine" }
 fmp12 = { version = "0.1.0", path = "../fmp12" }
+fmstore = { version = "0.1.0", path = "../fmstore" }
 # Pictures (PNG, JPEG, BMP); already in the tree through eframe.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 # Font metrics for embedded fonts; already in the tree through egui.
-skrifa = { version = "0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
 
 # System font lookup (`fonts`); already in the tree through eframe's
 # system font fallback, with the same features. No system fonts on the web.

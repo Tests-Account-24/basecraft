@@ -1,6 +1,6 @@
 //! Charts: their values from the database ([`data`]) and their drawing as
 //! a list of shapes ([`shapes`]) that the app (egui) and the PDF writer
-//! both paint, so Browse, Preview and PDF look the same.
+//! both paint (`crate::pdf_page`), so Browse, Preview and PDF look the same.
 //!
 //! The look follows FileMaker Pro 26's default chart style ("Solid - Flat",
 //! colour scheme Earth, transparent background), measured on its Browse
@@ -12,7 +12,30 @@ use engine::Database;
 use fmp12::charts::{Chart, Kind, Source};
 
 use crate::look::Color;
-use crate::pdf::text_width;
+
+/// Helvetica advance widths (1/1000 em) for ' ' to '~', from the standard
+/// font metrics.
+const HELVETICA: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+/// Width of `s` in points at `size`, for laying charts out.
+/// ponytail: Helvetica's widths whatever font draws the text; bold uses
+/// the regular widths plus 5 %; non-ASCII letters use an average width.
+pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
+    let w: u32 = s
+        .chars()
+        .map(|c| match c as u32 {
+            32..=126 => HELVETICA[c as usize - 32] as u32,
+            _ => 556,
+        })
+        .sum();
+    w as f32 * size / 1000.0 * if bold { 1.05 } else { 1.0 }
+}
 
 /// A chart's values.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -543,66 +566,6 @@ fn pie(
             o.text(lp.0, lp.1, 11.0, name, 0.5);
         }
         a += sweep;
-    }
-}
-
-/// Paints shapes into the current PDF page.
-pub fn paint_pdf(out: &mut crate::pdf::Pdf, shapes: &[Shape]) {
-    for s in shapes {
-        match s {
-            Shape::Rect {
-                x,
-                y,
-                w,
-                h,
-                fill,
-                stroke,
-            } => {
-                if fill[3] > 0.0 {
-                    out.fill_rect(*x, *y, *w, *h, *fill);
-                }
-                if let Some(c) = stroke {
-                    let (x1, y1) = (x + w, y + h);
-                    for (a, b) in [
-                        ((*x, *y), (x1, *y)),
-                        ((x1, *y), (x1, y1)),
-                        ((x1, y1), (*x, y1)),
-                        ((*x, y1), (*x, *y)),
-                    ] {
-                        out.line(a, b, 0.5, *c);
-                    }
-                }
-            }
-            Shape::Line { a, b, width, color } => out.line(*a, *b, *width, *color),
-            Shape::Polygon { points, fill } => out.polygon(points, *fill),
-            Shape::Circle { c, r, fill, .. } => {
-                let pts: Vec<(f64, f64)> = (0..24)
-                    .map(|i| {
-                        let t = i as f64 / 24.0 * std::f64::consts::TAU;
-                        (c.0 + r * t.cos(), c.1 + r * t.sin())
-                    })
-                    .collect();
-                out.polygon(&pts, *fill);
-            }
-            Shape::Text {
-                x,
-                y,
-                size,
-                color,
-                text,
-            } => {
-                let w = text_width(text, *size, false) as f64;
-                out.text(
-                    *x,
-                    *y,
-                    *size,
-                    false,
-                    *color,
-                    text,
-                    (*x - 1.0, y - 20.0, w + 2.0, 30.0),
-                );
-            }
-        }
     }
 }
 
