@@ -46,7 +46,10 @@ pub fn read_rows_in(
             &text(),
             fmstore::textio::Format::Csv,
         )),
-        (Format::Merge, None) => Ok(delimited(',')),
+        (Format::Merge, None) => Ok(fmstore::textio::parse(
+            &text(),
+            fmstore::textio::Format::Merge,
+        )),
         (Format::Tab, None) => Ok(fmstore::textio::parse(
             &text(),
             fmstore::textio::Format::Tab,

@@ -28,7 +28,8 @@ pub enum Format {
     Csv,
     /// Tab-separated text (`.tab`, `.txt`).
     Tab,
-    /// Merge (`.mer`): CSV with a row of field names first.
+    /// Merge (`.mer`): a row of field names first, values separated by `;`
+    /// (IO-01).
     Merge,
     /// FMPXMLRESULT (`.xml`).
     Xml,
@@ -381,7 +382,7 @@ impl Export<'_> {
         let enc = |s: String| charset::encode(&s, self.charset);
         Ok(match format {
             Format::Csv => enc(self.text(fmstore::textio::Format::Csv)),
-            Format::Merge => enc(self.delimited(true)),
+            Format::Merge => enc(self.text(fmstore::textio::Format::Merge)),
             Format::Tab => enc(self.text(fmstore::textio::Format::Tab)),
             Format::Xml => self.xml().into_bytes(),
             Format::Json => self.json().into_bytes(),
@@ -528,22 +529,6 @@ impl Export<'_> {
         out.push_str("</TABLE></BODY></HTML>\r\n");
         // Latin-1: every char is below 0x100 here.
         out.chars().map(|c| c as u32 as u8).collect()
-    }
-
-    fn delimited(&self, header: bool) -> String {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let mut out = String::new();
-        if header {
-            let names: Vec<String> = self.columns.iter().map(|c| quote(&c.name)).collect();
-            out.push_str(&names.join(","));
-            out.push_str("\r\n");
-        }
-        for row in self.cells() {
-            let cols: Vec<String> = row.iter().map(|v| quote(&joined(v))).collect();
-            out.push_str(&cols.join(","));
-            out.push_str("\r\n");
-        }
-        out
     }
 
     /// Tab, CSV or merge text through fmstore's writer (IO-01): values
@@ -708,13 +693,6 @@ impl Export<'_> {
     }
 }
 
-/// Values of one cell joined with the group separator, returns as VT.
-fn joined(values: &[String]) -> String {
-    let s = values.join(&GROUP_SEPARATOR.to_string());
-    s.replace("\r\n", "\r")
-        .replace(['\r', '\n'], &VERTICAL_TAB.to_string())
-}
-
 pub(crate) fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -807,7 +785,8 @@ pub(crate) mod tests {
             (
                 Format::Merge,
                 &["Name", "Pets::Pet"],
-                "\"Name\",\"Pets::Pet\"\r\n\"Ada\",\"Cat\u{1d}Dog\"\r\n\"Bob \"\"B\"\"\",\"\"\r\n\"Cy\",\"Fish\"\r\n",
+                // IO-01: unquoted names, `;` between values.
+                "Name;Pets::Pet\r\n\"Ada\";\"Cat\u{1d}Dog\"\r\n\"Bob \"\"B\"\"\";\"\"\r\n\"Cy\";\"Fish\"\r\n",
             ),
         ];
         for (format, names, want) in cases {
