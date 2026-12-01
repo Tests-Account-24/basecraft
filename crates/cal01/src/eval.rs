@@ -239,6 +239,8 @@ pub(crate) struct Eval<'c> {
     /// field). An aggregate whose lone argument is one reads the field
     /// (CAL-16 v1.2 §2.1).
     field_params: Vec<(usize, String, Expr)>,
+    /// Error 102 was met inside a custom function body (CAL-40 §2.4).
+    cf_missing: bool,
     /// Parsed custom function formulas, by lower-cased name.
     bodies: HashMap<String, Rc<Body>>,
     /// The first error code met, shown by `EvaluationError` (CAL-04 §2.2).
@@ -260,6 +262,7 @@ impl<'c> Eval<'c> {
             frame: 0,
             cf_depth: 0,
             field_params: Vec::new(),
+            cf_missing: false,
             bodies: HashMap::new(),
             recorded: None,
             depth: 0,
@@ -355,13 +358,19 @@ impl<'c> Eval<'c> {
     /// Evaluates `e`, recording the code of an error value.
     pub fn eval(&mut self, e: &Expr) -> R {
         let r = self.node(e);
-        if let Err(c) = r
+        self.record(&r);
+        r
+    }
+
+    /// Records the code of an error value: the first one met stays.
+    fn record(&mut self, r: &R) {
+        if let Err(c) = *r
             && c != 0
             && !fatal(c)
         {
             self.recorded.get_or_insert(c);
+            self.cf_missing |= c == 102 && self.cf_depth > 0;
         }
-        r
     }
 
     fn node(&mut self, e: &Expr) -> R {
@@ -769,9 +778,17 @@ impl<'c> Eval<'c> {
             // Both clear the error they catch (CAL-04 §2.3).
             "EvaluationError" | "IsValid" => {
                 let saved = self.recorded.take();
+                let missing = std::mem::take(&mut self.cf_missing);
                 let r = catchable(self.eval(&args[0]))?;
                 let c = code_of(&r, self.recorded);
-                self.recorded = saved;
+                // CAL-40 §2.4: a missing field met inside a custom function
+                // stays recorded through `IsValid` (the Data Viewer shows
+                // `<Rubrique manquante>`), unlike `IsValid ( Evaluate (
+                // "nope" ) )` = 0 (CAL-04). 🔸 Observed for `IsValid` only;
+                // `EvaluationError` catches it (U05).
+                let keep = f == "IsValid" && c == 102 && self.cf_missing;
+                self.cf_missing |= missing;
+                self.recorded = if keep { saved.or(Some(102)) } else { saved };
                 let n = if f == "IsValid" {
                     i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true })))
                 } else {
