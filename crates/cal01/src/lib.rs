@@ -29,6 +29,7 @@ mod lex;
 pub mod misc;
 mod parse;
 pub mod recalc;
+pub mod sql;
 mod style;
 mod text;
 mod uuid;
@@ -40,6 +41,7 @@ pub use fmlocale::LocaleElements;
 pub use get::get_default;
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, json_constant, parse, parse_function};
+pub use sql::{SqlError, SqlTable};
 pub use style::{Format, Run};
 pub use text::serial_increment;
 pub use uuid::{uuid_bytes, uuid_number, uuid_text};
@@ -151,6 +153,12 @@ pub trait Context {
     /// CAL-20: the file's design (tables, fields, layouts, …) for the
     /// Design functions; `None` makes them empty.
     fn design(&self) -> Option<&dyn Design> {
+        None
+    }
+    /// CAL-41a: what `ExecuteSQL` reads of the table occurrence `name`
+    /// (matched without case): every record of its table, not the found
+    /// set. `None` for an unknown occurrence.
+    fn sql_table(&self, _name: &str) -> Option<SqlTable> {
         None
     }
     /// For cal15's two-digit years.
@@ -419,6 +427,8 @@ pub const TABLE_UNRELATED: &str = "<Table non liée>";
 /// - any other refused formula: blank (§2.5);
 /// - a result with error 102 (or 106) recorded: `<Rubrique manquante>`
 ///   (`<Table manquante>`) for the whole expression;
+/// - a failed `ExecuteSQL` (CAL-41a §2.7): its `ExecuteSQLe` message for
+///   the whole expression;
 /// - otherwise the result, `?` for an error value (an error inside `&`
 ///   already reads as `?`: `"x" & 1/0` is `x?`).
 pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) -> String {
@@ -429,7 +439,15 @@ pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Contex
         Err(e) if e.code == MISSING_FIELD => return FIELD_MISSING.into(),
         Err(_) => return String::new(),
     };
-    let out = eval(&expr, loc, ctx);
+    let mut ev = eval::Eval::new(ctx, loc);
+    let result = ev.eval(&expr);
+    if let Some(m) = ev.sql_message.take() {
+        return m;
+    }
+    let out = Outcome {
+        error: eval::code_of(&result, ev.recorded),
+        result,
+    };
     match out.error {
         102 => FIELD_MISSING.into(),
         106 => TABLE_MISSING.into(),

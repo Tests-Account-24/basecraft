@@ -58,7 +58,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use cal01::design::{self, BaseTable, Design, LayoutObject};
-use cal01::{Context, CustomFunction, Expr, LocaleElements, Value};
+use cal01::{Context, CustomFunction, Expr, LocaleElements, SqlTable, Value};
 use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
 use fmstore::layouts::{
@@ -521,6 +521,80 @@ impl Context for Live<'_> {
 
     fn design(&self) -> Option<&dyn Design> {
         Some(self)
+    }
+
+    /// CAL-41a: every record of the occurrence's table (not the found
+    /// set), in creation order; stored values typed by the field's (result)
+    /// type in the file's locale, text that does not convert staying text.
+    /// Unstored fields read empty. A local occurrence only.
+    fn sql_table(&self, name: &str) -> Option<SqlTable> {
+        let names = &self.schema.names;
+        let (occ, _) = names
+            .occurrences
+            .iter()
+            .find(|(_, n)| n.to_lowercase() == name.to_lowercase())?;
+        let table = *self.schema.tables.get(occ)?;
+        let data = table_data(&self.rt.file, table).ok()?;
+        let fields: Vec<(u16, &String, Option<DataType>)> = names
+            .fields
+            .iter()
+            .filter(|(o, ..)| o == occ)
+            .filter_map(|(_, f, n)| {
+                let id = u16::try_from(*f).ok()?;
+                Some((id, n, data.types.get(&id).copied()))
+            })
+            .collect();
+        let ctx = cal15::Ctx {
+            locale: self.loc,
+            current_year: self.current_year(),
+        };
+        let typed = |t: Option<DataType>, s: String| {
+            let temporal = match t {
+                Some(DataType::Date) => cal15::text::parse_date(&s, &ctx)
+                    .map(|(serial, _)| cal15::Value::Date { serial, sep: None }),
+                Some(DataType::Time) => {
+                    cal15::text::parse_time(&s, &ctx).map(|(micros, _)| cal15::Value::Time {
+                        micros,
+                        twelve_hour: false,
+                        hour_only: false,
+                    })
+                }
+                Some(DataType::Timestamp) => cal15::text::parse_timestamp(&s, &ctx)
+                    .map(|us| cal15::Value::Timestamp(us, None)),
+                _ => return self.typed((t, false), s),
+            };
+            temporal.map_or(Value::Text(s), Value::Temporal)
+        };
+        let rows = data
+            .records
+            .iter()
+            .map(|(_, rec)| {
+                fields
+                    .iter()
+                    .map(|&(id, _, t)| {
+                        let v = data
+                            .globals
+                            .get(&id)
+                            .or_else(|| rec.fields.get(&id)?.get(&1))
+                            .cloned()
+                            .unwrap_or_default();
+                        typed(t, v)
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(SqlTable {
+            columns: fields
+                .iter()
+                .map(|(_, n, t)| {
+                    (
+                        (*n).clone(),
+                        t.map_or_else(String::new, |t| format!("{t:?}")),
+                    )
+                })
+                .collect(),
+            rows,
+        })
     }
 
     /// CAL-21: the front window's found set.
