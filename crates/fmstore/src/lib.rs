@@ -49,6 +49,8 @@
 //! - [`paginate`]: PRN-01 v1.2, a report split into pages (preview), print object pass;
 //! - [`pdf`]: PRN-02 v1.0, Save Records as PDF (writer, append, reader,
 //!   TrueType subsets);
+//! - [`pdfsteps`]: SCR-23 v1.0, the PDF script steps (Create, Open,
+//!   Append, Close, Cancel, Print PDF) and the session's PDF in memory;
 //! - [`textio`]: IO-01, text export (tab, CSV, merge) and import;
 //! - [`editing`]: SCR-12 / SCR-19, the editing and spelling steps and the
 //!   clipboard;
@@ -78,6 +80,7 @@ pub mod options;
 pub mod pages;
 pub mod paginate;
 pub mod pdf;
+pub mod pdfsteps;
 pub mod postings;
 pub mod record;
 pub mod records;

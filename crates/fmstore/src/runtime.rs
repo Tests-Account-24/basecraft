@@ -971,6 +971,8 @@ pub struct Runtime {
     /// The value of the *Fin de script* that ended the last script run at
     /// the top level, `None` without one (a trigger's result).
     exit_result: Option<Value>,
+    /// SCR-23: the PDF in memory, kept across scripts.
+    pub pdf: crate::pdfsteps::PdfSession,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1044,6 +1046,7 @@ impl Runtime {
             triggers,
             keystroke: String::new(),
             exit_result: None,
+            pdf: crate::pdfsteps::PdfSession::default(),
         })
     }
 
@@ -1433,11 +1436,16 @@ impl Runtime {
     /// After a step: `Get ( LastError )`, the alert, revert on error.
     fn finish(&mut self, code: u16) -> Result<(), RecordError> {
         self.last_error = code;
-        if code != 0 && code != RECORD_MISSING && !self.capture {
+        let pdf = self.pdf.alert.take();
+        let silent = pdf == Some(crate::pdfsteps::PdfAlert::Silent);
+        if code != 0 && code != RECORD_MISSING && !self.capture && !silent {
             self.alerts.push(Alert {
                 script: self.frames.last().map_or(0, |f| f.script),
                 code,
-                text: alert_text(code),
+                text: match pdf {
+                    Some(crate::pdfsteps::PdfAlert::Text(t)) => Some(t),
+                    _ => alert_text(code),
+                },
             });
         }
         let flow = self.with_tx(|tx, f, b, l| tx.error(code, f, b, l))?;
@@ -1880,6 +1888,20 @@ impl Runtime {
                     code,
                     self.fs.as_mut(),
                 )
+            }
+            c if crate::pdfsteps::PDF_STEPS.contains(&c) => {
+                // SCR-23: *Nom de fichier* in part `0001` (module notes).
+                let name = match c {
+                    crate::pdfsteps::CLOSE_PDF => match self.text_part(step, 1, calc) {
+                        Ok(n) => n,
+                        Err(e) => return Ok(Some(e)),
+                    },
+                    _ => None,
+                };
+                match crate::pdfsteps::PdfStep::from_step(step) {
+                    Some(s) => self.pdf_step(&s, name.as_deref()),
+                    None => COMMAND_INVALID,
+                }
             }
             _ => return calc.step(step, self),
         };
@@ -2807,7 +2829,7 @@ impl Runtime {
     /// The local paths of `lines` in order, a variable line read now as
     /// path lines, and the error when none is found: 100, or 802 when a
     /// variable was empty. `.fmp12` is added to a bare name when `ext`.
-    fn candidates(&self, lines: &[SourcePath], ext: bool) -> (Vec<PathBuf>, u16) {
+    pub(crate) fn candidates(&self, lines: &[SourcePath], ext: bool) -> (Vec<PathBuf>, u16) {
         let mut code = FILE_MISSING;
         let mut out = vec![];
         for p in lines {
