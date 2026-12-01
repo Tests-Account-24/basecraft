@@ -111,7 +111,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCH-08 Custom menus | v1.0 (catalogue 41 menus and item table, catalogue 40 menu sets, layout link, sort-key name index, added Tools and Quit) | accepted | done (`fmstore::menus`) | — |
 | STO-07 Save a Copy As | v1.0 (step 37, page-for-page copy, compacted copy with descending chain, clone without data) | accepted | done (`fmstore::copies`) | — |
 | CHT-01 Charts | v1.0 (type-13 object with CHRT code, title/axis/data calculations, settings block: type and source bytes) | accepted | done (`fmstore::charts`; new charts need a template until CHT-02) | — |
-| CHT-02 Chart settings and rendering | in progress | — | — | — |
+| CHT-02 Chart settings block | v1.0 (byte map option by option, default block with the 46 theme bytes masked, several Y series, related source) | accepted | in progress (`fmstore::charts`) | — |
 | REC-05 On-disk indexes | v1.0 (counters, single entries and bit blocks, immediate update, empty-subtree removal) | accepted | done (`fmstore::postings`) | — |
 | SCR-04 Layout and object triggers | v1.1 (16 event numbers, observed firing order, mode mask, 16-byte stored entries, Get(TriggerKeystroke); returning False; triggers during scripts) | accepted | `fmstore`: 35 checks pass | not yet |
 | CAL-41b ExecuteSQL, part 2 | v1.2 (FQL0025; alias.*, text + and -, missing parameters as NULL, ModCount, FileMaker_ValueLists; joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | yes: with CAL-41a; the system tables read the host's schema through a `Design` adapter in `calc` |
