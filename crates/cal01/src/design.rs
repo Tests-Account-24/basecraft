@@ -73,6 +73,9 @@ pub struct LayoutObject {
     pub vertical: bool,
     /// The control style (`Standard`, …).
     pub style: String,
+    /// CAL-21 `objectType` (`text`, `button`, …); empty: `field` for a
+    /// field object, `portal` for a container.
+    pub kind: String,
 }
 
 /// A relationship (SCH-04): predicates `(left field, operator, right
@@ -109,6 +112,10 @@ pub trait Design {
     /// A value list's items (SCH-06).
     fn value_list_items(&self, id: u32) -> Vec<String>;
     fn relationships(&self) -> Vec<Relationship>;
+    /// CAL-21: the current window's layout, for `GetLayoutObjectAttribute`.
+    fn current_layout(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The Design functions evaluated here (`GetNextSerialValue` aside).
@@ -353,7 +360,7 @@ pub fn call(f: &str, args: &[String], d: Option<&dyn Design>) -> String {
 }
 
 /// Every object, depth first in object order.
-fn walk(objs: &[LayoutObject], f: &mut dyn FnMut(&LayoutObject)) {
+pub(crate) fn walk(objs: &[LayoutObject], f: &mut dyn FnMut(&LayoutObject)) {
     for o in objs {
         f(o);
         walk(&o.children, f);

@@ -291,7 +291,12 @@ fn function(name: &str, english: bool) -> Option<(&'static str, usize, usize)> {
         .iter()
         .find(|(fr, _)| !english && fr.eq_ignore_ascii_case(name))
         .map_or(name, |(_, en)| *en);
-    if let Some(&(f, lo, hi)) = FUNCS.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)) {
+    if let Some(&(f, lo, hi)) = FUNCS
+        .iter()
+        .chain(crate::container::FUNCTIONS)
+        .chain(crate::misc::FUNCTIONS)
+        .find(|(f, ..)| f.eq_ignore_ascii_case(name))
+    {
         return Some((f, lo, hi));
     }
     // CAL-20; `DatabaseNames` is written without parentheses ([`bare`]).
@@ -312,6 +317,7 @@ fn bare(lw: &str) -> Option<&'static str> {
     Some(match lw {
         "databasenames" => "DatabaseNames",
         "windownames" => "WindowNames",
+        "layoutobjectuuid" => "LayoutObjectUUID",
         _ => return None,
     })
 }
@@ -553,7 +559,9 @@ impl Parser<'_> {
     /// follows (`Extend`).
     fn constant(&self, lw: &str, i: usize) -> Option<i64> {
         let call = self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen);
-        json_constant(lw).or_else(|| crate::style::style_constant(lw).filter(|_| !call))
+        json_constant(lw)
+            .or_else(|| crate::misc::path_constant(lw))
+            .or_else(|| crate::style::style_constant(lw).filter(|_| !call))
     }
 
     /// Resolves a name without consuming it (for the error it would give).
@@ -794,6 +802,13 @@ impl Parser<'_> {
                 None => Ok(()),
             },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
+            // CAL-21 §2.2: a field, or `Evaluate` of one; a text or a
+            // variable is refused (🔸 the code is unobserved).
+            "GetFieldName" | "GetBaseTableName"
+                if !field(&args[0]) && !matches!(args[0], Expr::Call("Evaluate", _)) =>
+            {
+                self.err(1214, starts[0])
+            }
             // CAL-14 §2.3: a constant, a list or a text is refused. 🔸 The
             // code is unobserved.
             "NPV" if !field(&args[0]) => self.err(1214, starts[0]),

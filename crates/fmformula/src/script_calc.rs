@@ -36,6 +36,10 @@
 //!   the clock from [`ScriptCalc::clock`] (read at each call); the
 //!   machine's values (folders, versions, screen, host name …) from
 //!   [`ScriptCalc::system`], else cal01's neutral defaults.
+//! - CAL-21: `GetRecordIDsFromFoundSet` reads the front window's found
+//!   set; `GetLayoutObjectAttribute` its layout, objects typed from their
+//!   LAY-02 kind (`field`, `text`, `line`, `rectangle`, `portal`,
+//!   `button`). Paths follow Windows (cal01's default).
 //! - CAL-20: [`cal01::Design`] over the file's catalogs (tables, fields,
 //!   occurrences, relationships, layouts with their objects and
 //!   [`Runtime::object_names`], scripts, value lists with their SCH-06
@@ -57,7 +61,10 @@ use cal01::design::{self, BaseTable, Design, LayoutObject};
 use cal01::{Context, CustomFunction, Expr, LocaleElements, Value};
 use fmstore::fields::{DataType, read_fields};
 use fmstore::index::Lang;
-use fmstore::layouts::{DISPLAY_EDIT, read_layout_list, read_layouts, read_objects};
+use fmstore::layouts::{
+    DISPLAY_EDIT, OBJ_BUTTON, OBJ_FIELD, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT,
+    read_layout_list, read_layouts, read_objects,
+};
 use fmstore::occurrences::{read_occurrences, read_sources};
 use fmstore::record::read_record;
 use fmstore::records::{mod_count, read_global_rep, record_ids, record_path};
@@ -516,6 +523,11 @@ impl Context for Live<'_> {
         Some(self)
     }
 
+    /// CAL-21: the front window's found set.
+    fn found_ids(&self) -> Vec<u64> {
+        self.rt.found_ids().into_iter().map(u64::from).collect()
+    }
+
     /// The function's formula as `05` shows it, its parameters as names.
     fn custom_function(&self, name: &str) -> Option<CustomFunction> {
         let (id, _) = self.schema.names.custom_function_id(name)?;
@@ -707,6 +719,16 @@ impl Design for Live<'_> {
                     Some(DISPLAY_EDIT) => "Standard".into(),
                     _ => String::new(),
                 },
+                kind: match o.kind {
+                    OBJ_FIELD => "field",
+                    OBJ_TEXT => "text",
+                    OBJ_LINE => "line",
+                    OBJ_RECTANGLE => "rectangle",
+                    OBJ_PORTAL => "portal",
+                    OBJ_BUTTON => "button",
+                    _ => "",
+                }
+                .into(),
             }
         };
         let mut top: Vec<(u32, LayoutObject)> = order
@@ -746,6 +768,10 @@ impl Design for Live<'_> {
             .get(&id)
             .map(|l| items_of(self, l, 0))
             .unwrap_or_default()
+    }
+    /// CAL-21: the front window's layout (Go to Layout).
+    fn current_layout(&self) -> Option<u32> {
+        self.rt.window().layout
     }
     fn relationships(&self) -> Vec<design::Relationship> {
         read_relationships(&self.rt.file)

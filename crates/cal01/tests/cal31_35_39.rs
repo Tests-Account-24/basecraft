@@ -184,10 +184,11 @@ const VECTORS: &[(&str, &str, &str)] = &[
         "1",
     ),
     ("O04", "Get ( ApplicationLanguage )", "French"),
+    // The spec allows 57–58 digits: the number is random, so either passes.
     (
         "O05",
-        "Length ( Get ( UUID ) ) & \";\" & Length ( Get ( UUIDNumber ) )",
-        "36;58",
+        "Length ( Get ( UUID ) ) & \";\" & Let ( n = Length ( Get ( UUIDNumber ) ) ; n = 57 or n = 58 )",
+        "36;1",
     ),
     (
         "O06",
