@@ -38,6 +38,8 @@
 //!   block, and the data series they show;
 //! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
 //!   LAY-02 v1.2, layout objects; LAY-05 v1.1, LAY-06 anchors and tab order;
+//! - [`themes`]: LAY-04 v1.0, the theme catalogue `06`, object styles
+//!   (field 5), the font catalogue `19`, saving a custom style;
 //! - [`menus`]: SCH-08, custom menus `41`, menu sets `40`, the modelled
 //!   menu bar and `Get ( CustomMenuSetName )`;
 //! - [`merge`]: LAY-09, merge fields and symbols in text objects;
@@ -83,6 +85,7 @@ pub mod stream;
 pub mod tables;
 pub mod text;
 pub mod textio;
+pub mod themes;
 pub mod transactions;
 pub mod tree;
 pub mod triggers;

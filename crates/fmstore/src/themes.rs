@@ -1,0 +1,847 @@
+//! LAY-04 v1.0 (measurable part): themes, object styles and fonts.
+//!
+//! - [`Theme`], [`read_theme_catalogue`], [`add_theme`], [`write_theme`]:
+//!   the theme catalogue `06` (`0A` display name, `0B`, `0C` language,
+//!   `0D` family, `0E` preview streams, `0F`, `10` internal id, `16` style
+//!   data, `17` metadata, `18` previous id, `19`). Every key is kept raw,
+//!   so a Claris theme round-trips untouched.
+//! - [`basecraft_theme`]: BaseCraft's own default theme (own name, id,
+//!   family, neutral values, no preview). [`crate::layouts::create_layout`]
+//!   writes it when the file has no theme yet.
+//! - [`Style`], [`decode_styles`], [`encode_styles`]: BaseCraft's own
+//!   grammar for `16` (the spec leaves it to the implementation): field 2 =
+//!   [`STYLE_MAGIC`], repeated field 1 = one style `{1: class, 2: custom
+//!   style id, 3: property list, 4: name}`, properties as in LAY-05. A
+//!   theme whose `16` does not decode this way is not ours.
+//! - [`ObjectStyle`]: an object's field 5 (5.1 local properties, 5.2 the
+//!   `FM-` id, 5.3 class, 5.4 the name, written twice); [`style_class`];
+//!   [`set_object_style`], [`set_local_bold`].
+//! - [`Font`], [`read_fonts`], [`ensure_font`]: the font catalogue `19`.
+//! - [`save_style_to_theme`]: *Enreg. sous Nv style…* then *Enreg. modif.
+//!   dans thème*, in one operation, on our own themes only.
+//! - A layout's theme is [`crate::layouts::LayoutEntry::theme`] and
+//!   [`crate::layouts::set_layout_theme`] (key `0B` = `01` + id).
+//!
+//! Choices, each 🔸 or silent in the spec:
+//! - header `06/01`: `01/<sort key of 10>` = the id value (SCH-08's
+//!   [`name_key`]), `04` = the last id (4 bytes); a theme also gets `D8`
+//!   and its metadata; a new internal id adds its index key, the old one
+//!   stays (« gets the new entry »);
+//! - `16`, `17` and the `PNGf` stream are written as `00` = length then
+//!   1 000-byte parts (any size); other preview streams as single values;
+//! - our theme: `0B` = `00000006`, `0F` = `00000001`, language `fr`;
+//!   `19` = a copy of `0B`; `17` = `{2: magic, 1*: custom style names}`;
+//! - a file-personal theme's internal id is [`CUSTOM_ID_PREFIX`] + a GUID,
+//!   its family [`CUSTOM_FAMILY`]; a second save keeps them;
+//! - fonts: key `19/05/<2-byte id>` from `0000`; header `01/<sort key of
+//!   the face, else the name>` = `02` + the 2-byte id, `04` = the last id
+//!   (4 bytes); `02` = `0100`;
+//! - bit [`HAS_LOCAL`] (`00400000`) is set when an object has a local
+//!   property other than 613 and cleared otherwise, except on an object
+//!   with children (the same bit is LAY-02's
+//!   [`crate::layouts::HOLDS_OBJECTS`]).
+
+use std::collections::BTreeMap;
+
+use crate::containers::{PNGF, Streams};
+use crate::layouts::{
+    self, Block, OBJ_BUTTON, OBJ_BUTTON_BAR, OBJ_FIELD, OBJ_LINE, OBJ_POPOVER, OBJ_POPOVER_BUTTON,
+    OBJ_PORTAL, OBJ_RECTANGLE, OBJ_SLIDE_CONTROL, OBJ_SLIDE_PANEL, OBJ_TAB_CONTROL, OBJ_TAB_PANEL,
+    OBJ_TEXT, OBJ_WEB_VIEWER, Object, Prop, Value,
+};
+use crate::menus::name_key;
+use crate::scripts::{ScriptError, read_cut};
+use crate::stream::{FullKey, Key};
+use crate::tables::{
+    Author, ENTRIES, HEADER, Items, NAME, NAME_INDEX, TableError, commit, get, get_text, id_value,
+    items, join, key_number, marker, new_uid, parse_id_value, parse_key_number, remove_under,
+    set_text, touch,
+};
+use crate::tree::ItemKey;
+use crate::update::Layout as Storage;
+
+/// The theme catalogue `06`.
+pub const THEMES: u8 = 0x06;
+/// The font catalogue `19`.
+pub const FONTS: u8 = 0x19;
+
+const DISPLAY: u8 = 0x0A;
+const K0B: u8 = 0x0B;
+const LANGUAGE: u8 = 0x0C;
+const FAMILY: u8 = 0x0D;
+const PREVIEW: u8 = 0x0E;
+const K0F: u8 = 0x0F;
+const STYLE: u8 = 0x16;
+const META: u8 = 0x17;
+const PREVIOUS: u8 = 0x18;
+const K19: u8 = 0x19;
+const LAST: u8 = 0x04;
+const UID: u8 = 0xD8;
+const FACE: u8 = 0x03;
+const FONT_KIND: u8 = 0x02;
+const PART: usize = 1000;
+
+/// Style classes (field 5.3, §2.3; 50, 51 and 63–65 from LAY-02).
+pub const CLASS_LINE: u64 = 50;
+pub const CLASS_RECTANGLE: u64 = 51;
+pub const CLASS_FIELD: u64 = 61;
+pub const CLASS_POPUP: u64 = 63;
+pub const CLASS_CHECKBOX: u64 = 64;
+pub const CLASS_RADIO: u64 = 65;
+pub const CLASS_TEXT: u64 = 70;
+pub const CLASS_BUTTON_BAR: u64 = 78;
+pub const CLASS_SEGMENT: u64 = 79;
+/// Buttons and popover buttons.
+pub const CLASS_BUTTON: u64 = 80;
+pub const CLASS_TAB_CONTROL: u64 = 81;
+pub const CLASS_TAB_PANEL: u64 = 82;
+pub const CLASS_PORTAL: u64 = 83;
+pub const CLASS_CHART: u64 = 85;
+pub const CLASS_WEB_VIEWER: u64 = 86;
+pub const CLASS_POPOVER: u64 = 89;
+pub const CLASS_SLIDE_CONTROL: u64 = 91;
+pub const CLASS_SLIDE_PANEL: u64 = 92;
+
+/// Property 64: the font, an id in catalogue `19`.
+pub const PROP_FONT: u64 = 64;
+/// Property 613, always present (= 0) in 5.1.
+pub const PROP_ALWAYS: u64 = 613;
+/// Object flag bit: « has local overrides » (🔸).
+pub const HAS_LOCAL: u64 = 0x0040_0000;
+
+/// Field 2 of our `16` and `17`.
+pub const STYLE_MAGIC: &[u8] = b"BaseCraft styles 1";
+pub const BASECRAFT_NAME: &str = "BaseCraft";
+pub const BASECRAFT_ID: &str = "org.basecraft.theme.default";
+pub const BASECRAFT_FAMILY: &str = "BaseCraft";
+pub const CUSTOM_ID_PREFIX: &str = "org.basecraft.theme.custom.";
+pub const CUSTOM_FAMILY: &str = "BaseCraft (custom)";
+
+fn malformed(w: &'static str) -> ScriptError {
+    ScriptError::Malformed(w)
+}
+
+/// The style class of a new object of `kind` (a segment is a button:
+/// use [`CLASS_SEGMENT`]; a chart [`CLASS_CHART`]).
+pub fn style_class(kind: u64) -> Option<u64> {
+    Some(match kind {
+        OBJ_FIELD => CLASS_FIELD,
+        OBJ_TEXT => CLASS_TEXT,
+        OBJ_LINE => CLASS_LINE,
+        OBJ_RECTANGLE => CLASS_RECTANGLE,
+        OBJ_PORTAL => CLASS_PORTAL,
+        OBJ_BUTTON | OBJ_POPOVER_BUTTON => CLASS_BUTTON,
+        OBJ_TAB_CONTROL => CLASS_TAB_CONTROL,
+        OBJ_TAB_PANEL => CLASS_TAB_PANEL,
+        OBJ_WEB_VIEWER => CLASS_WEB_VIEWER,
+        OBJ_POPOVER => CLASS_POPOVER,
+        OBJ_SLIDE_CONTROL => CLASS_SLIDE_CONTROL,
+        OBJ_SLIDE_PANEL => CLASS_SLIDE_PANEL,
+        OBJ_BUTTON_BAR => CLASS_BUTTON_BAR,
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------- props
+
+/// A property list: repeated field 1 = `{1: n, 3: int}` / `{1: n, 5: colour}`.
+fn encode_props(props: &BTreeMap<u64, Prop>) -> Block {
+    Block(
+        props
+            .iter()
+            .map(|(&n, &p)| (1, layouts::prop_block(n, p)))
+            .collect(),
+    )
+}
+
+fn decode_props(b: &Block) -> Option<BTreeMap<u64, Prop>> {
+    b.all(1)
+        .map(|v| match v {
+            Value::Bytes(p) => Block::decode(p).as_ref().and_then(layouts::prop_of),
+            _ => None,
+        })
+        .collect()
+}
+
+fn nested(b: &Block) -> Value {
+    Value::Bytes(b.encode())
+}
+
+// ---------------------------------------------------------------- field 5
+
+/// An object's field 5 (§2.3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectStyle {
+    /// 5.3.
+    pub class: Option<u64>,
+    /// 5.1: `{1: {1: 1, 2: 1, 3: <list>}}`, LAY-05 numbers.
+    pub local: BTreeMap<u64, Prop>,
+    /// 5.2: `FM-` + GUID; `None` for the theme's default style.
+    pub custom: Option<String>,
+    /// 5.4: the custom style's name.
+    pub name: Option<String>,
+}
+
+impl ObjectStyle {
+    /// A new object's style: `class`, local `{613: 0}`.
+    pub fn default_for(class: u64) -> Self {
+        Self {
+            class: Some(class),
+            local: BTreeMap::from([(PROP_ALWAYS, Prop::Int(0))]),
+            custom: None,
+            name: None,
+        }
+    }
+
+    /// Field 5 of `record`; `None` without one, or when a property is not
+    /// in the LAY-05 form.
+    pub fn of(record: &Block) -> Option<Self> {
+        let f = record.block(5)?;
+        let text = |n| f.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());
+        let local = match f.block(1) {
+            Some(l) => decode_props(&l.block(1)?.block(3).unwrap_or_default())?,
+            None => BTreeMap::new(),
+        };
+        Some(Self {
+            class: f.int(3),
+            local,
+            custom: text(2),
+            name: text(4),
+        })
+    }
+
+    /// The field 5 block: 1, 2, 3, then 4 twice (🔸).
+    pub fn encode(&self) -> Block {
+        let mut b = Block::default();
+        if !self.local.is_empty() {
+            let mut g = Block(vec![(1, Value::Int(1)), (2, Value::Int(1))]);
+            g.0.push((3, nested(&encode_props(&self.local))));
+            b.0.push((1, nested(&Block(vec![(1, nested(&g))]))));
+        }
+        if let Some(c) = &self.custom {
+            b.0.push((2, Value::Bytes(c.as_bytes().to_vec())));
+        }
+        if let Some(c) = self.class {
+            b.0.push((3, Value::Int(c)));
+        }
+        if let Some(n) = &self.name {
+            for _ in 0..2 {
+                b.0.push((4, Value::Bytes(n.as_bytes().to_vec())));
+            }
+        }
+        b
+    }
+
+    /// Whether a local property other than 613 is set.
+    pub fn has_local(&self) -> bool {
+        self.local.keys().any(|&n| n != PROP_ALWAYS)
+    }
+}
+
+/// [`ObjectStyle::of`] on an object's record.
+pub fn object_style(o: &Object) -> Option<ObjectStyle> {
+    ObjectStyle::of(&o.record)
+}
+
+fn put_object_style(
+    m: &mut Items,
+    e: &[Key],
+    object: u32,
+    style: &ObjectStyle,
+) -> Result<(), ScriptError> {
+    let mut objs = layouts::objects_of(m, e)?;
+    let o = objs.get(object).ok_or(TableError::NotFound(object))?;
+    let holds = !o.children.is_empty() || o.portal.is_some();
+    let slot = layouts::record_slot(&mut objs.block, object).ok_or(TableError::NotFound(object))?;
+    let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+    r.set(5, nested(&style.encode()));
+    let flags = r.int(3).unwrap_or(layouts::OBJ_FLAGS);
+    let flags = match (style.has_local(), holds) {
+        (true, _) => flags | HAS_LOCAL,
+        (false, false) => flags & !HAS_LOCAL,
+        // The same bit is HOLDS_OBJECTS on a container: kept.
+        (false, true) => flags,
+    };
+    r.set(3, Value::Int(flags));
+    *slot = r.encode();
+    layouts::write_object_bytes(m, e, &objs.block.encode())
+}
+
+/// Writes `style` as `object`'s field 5 on layout `layout`, and
+/// [`HAS_LOCAL`] (module notes).
+pub fn set_object_style(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    style: &ObjectStyle,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    layouts::edit_layout(file, layout, who, storage, |m, e| {
+        put_object_style(m, e, object, style)
+    })
+}
+
+fn current_style(m: &Items, e: &[Key], object: u32) -> Result<ObjectStyle, ScriptError> {
+    let objs = layouts::objects_of(m, e)?;
+    let o = objs.get(object).ok_or(TableError::NotFound(object))?;
+    match o.record.get(5) {
+        Some(_) => ObjectStyle::of(&o.record).ok_or(malformed("object style")),
+        None => Ok(ObjectStyle::default_for(
+            style_class(o.kind).unwrap_or_default(),
+        )),
+    }
+}
+
+/// *Format › Style › Gras* (§2.3): with `Some((font, face))`, property
+/// 65 = 2 and 64 = the face's id in `19` ([`ensure_font`]); with `None`,
+/// both are removed. [`HAS_LOCAL`] follows.
+pub fn set_local_bold(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    face: Option<(&str, &str)>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    layouts::edit_layout(file, layout, who, storage, |m, e| {
+        let mut s = current_style(m, e, object)?;
+        match face {
+            Some((name, face)) => {
+                let id = ensure_font_in(m, name, Some(face))?;
+                s.local.insert(PROP_FONT, Prop::Int(u64::from(id)));
+                s.local.insert(layouts::PROP_BOLD, Prop::Int(2));
+            }
+            None => {
+                s.local.remove(&PROP_FONT);
+                s.local.remove(&layouts::PROP_BOLD);
+            }
+        }
+        s.local.entry(PROP_ALWAYS).or_insert(Prop::Int(0));
+        put_object_style(m, e, object, &s)
+    })
+}
+
+// ---------------------------------------------------------------- 16, 17
+
+/// One style of our `16`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Style {
+    pub class: u64,
+    /// `FM-` + GUID; `None` for the class's default style.
+    pub custom: Option<String>,
+    pub name: Option<String>,
+    pub props: BTreeMap<u64, Prop>,
+}
+
+/// Our `16` (module notes).
+pub fn encode_styles(styles: &[Style]) -> Vec<u8> {
+    let mut b = Block(vec![(2, Value::Bytes(STYLE_MAGIC.to_vec()))]);
+    for s in styles {
+        let mut r = Block(vec![(1, Value::Int(s.class))]);
+        if let Some(c) = &s.custom {
+            r.0.push((2, Value::Bytes(c.as_bytes().to_vec())));
+        }
+        r.0.push((3, nested(&encode_props(&s.props))));
+        if let Some(n) = &s.name {
+            r.0.push((4, Value::Bytes(n.as_bytes().to_vec())));
+        }
+        b.0.push((1, nested(&r)));
+    }
+    b.encode()
+}
+
+/// Reads our `16`; `None` for any other style data (a Claris theme).
+pub fn decode_styles(v: &[u8]) -> Option<Vec<Style>> {
+    let b = Block::decode(v)?;
+    (b.bytes(2)? == STYLE_MAGIC).then_some(())?;
+    let text = |r: &Block, n| r.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());
+    b.all(1)
+        .map(|v| {
+            let Value::Bytes(r) = v else { return None };
+            let r = Block::decode(r)?;
+            Some(Style {
+                class: r.int(1)?,
+                custom: text(&r, 2),
+                name: text(&r, 4),
+                props: decode_props(&r.block(3)?)?,
+            })
+        })
+        .collect()
+}
+
+/// Our `17`: the magic, then each custom style's name.
+pub fn encode_metadata(styles: &[Style]) -> Vec<u8> {
+    let mut b = Block(vec![(2, Value::Bytes(STYLE_MAGIC.to_vec()))]);
+    for n in styles.iter().filter_map(|s| s.name.as_ref()) {
+        b.0.push((1, Value::Bytes(n.as_bytes().to_vec())));
+    }
+    b.encode()
+}
+
+/// Our neutral default styles: black text, bold and italic off, a white
+/// fill on fields, none elsewhere.
+pub fn neutral_styles() -> Vec<Style> {
+    const CLASSES: [u64; 18] = [
+        CLASS_LINE,
+        CLASS_RECTANGLE,
+        CLASS_FIELD,
+        CLASS_POPUP,
+        CLASS_CHECKBOX,
+        CLASS_RADIO,
+        CLASS_TEXT,
+        CLASS_BUTTON_BAR,
+        CLASS_SEGMENT,
+        CLASS_BUTTON,
+        CLASS_TAB_CONTROL,
+        CLASS_TAB_PANEL,
+        CLASS_PORTAL,
+        CLASS_CHART,
+        CLASS_WEB_VIEWER,
+        CLASS_POPOVER,
+        CLASS_SLIDE_CONTROL,
+        CLASS_SLIDE_PANEL,
+    ];
+    CLASSES
+        .iter()
+        .map(|&class| {
+            let field = (CLASS_FIELD..=CLASS_RADIO).contains(&class);
+            let fill = if field { [1.0; 4] } else { [0.0; 4] };
+            Style {
+                class,
+                custom: None,
+                name: None,
+                props: BTreeMap::from([
+                    (layouts::PROP_FILL, Prop::Color(fill)),
+                    (layouts::PROP_BOLD, Prop::Int(1)),
+                    (layouts::PROP_ITALIC, Prop::Int(1)),
+                    (layouts::PROP_TEXT_COLOR, Prop::Color([0.0, 0.0, 0.0, 1.0])),
+                    (layouts::PROP_STRIKE, Prop::Int(0)),
+                    (layouts::PROP_UNDERLINE, Prop::Int(0)),
+                ]),
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- 06
+
+/// A theme entry `06/05/<id>` (§2.1), every key as stored.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Theme {
+    pub id: u32,
+    /// `0A`.
+    pub name: String,
+    /// `0B`, kept (🔸).
+    pub k0b: Option<Vec<u8>>,
+    /// `0C`.
+    pub language: String,
+    /// `0D`.
+    pub family: String,
+    /// `0E`: tag → bytes (`DPI_`, `FNAM`, `PNGf`, `SIZE`).
+    pub preview: Streams,
+    /// `0F`, kept (🔸).
+    pub k0f: Option<Vec<u8>>,
+    /// `10`.
+    pub internal_id: String,
+    /// `16`, raw ([`Theme::styles`]).
+    pub style: Vec<u8>,
+    /// `17`, raw.
+    pub metadata: Vec<u8>,
+    /// `18`: the base theme's internal id, on a file-personal theme.
+    pub previous_id: Option<String>,
+    /// `19`.
+    pub k19: Option<Vec<u8>>,
+}
+
+impl Theme {
+    /// `16` decoded; `None` when it is not ours.
+    pub fn styles(&self) -> Option<Vec<Style>> {
+        decode_styles(&self.style)
+    }
+
+    /// Whether the theme was changed in this file (`18` present).
+    pub fn personal(&self) -> bool {
+        self.previous_id.is_some()
+    }
+}
+
+/// BaseCraft's default theme (no preview).
+pub fn basecraft_theme() -> Theme {
+    let styles = neutral_styles();
+    Theme {
+        id: 0,
+        name: BASECRAFT_NAME.into(),
+        k0b: Some(vec![0, 0, 0, 6]),
+        language: "fr".into(),
+        family: BASECRAFT_FAMILY.into(),
+        preview: Streams::new(),
+        k0f: Some(vec![0, 0, 0, 1]),
+        internal_id: BASECRAFT_ID.into(),
+        metadata: encode_metadata(&styles),
+        style: encode_styles(&styles),
+        previous_id: None,
+        k19: None,
+    }
+}
+
+fn theme_base() -> Vec<Key> {
+    vec![vec![THEMES]]
+}
+
+fn theme_entry(id: u32) -> Result<FullKey, ScriptError> {
+    Ok(join(
+        &theme_base(),
+        &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
+    ))
+}
+
+/// `00` = 4-byte length, then 1 000-byte parts.
+fn put_long(m: &mut Items, at: &[Key], b: &[u8]) -> Result<(), ScriptError> {
+    remove_under(m, at);
+    marker(m, at);
+    let n = u32::try_from(b.len()).map_err(|_| malformed("long value"))?;
+    m.insert(ItemKey::value(join(at, &[&[0]])), n.to_be_bytes().to_vec());
+    for (i, p) in (1u32..).zip(b.chunks(PART)) {
+        let k = key_number(i).ok_or(TableError::NoId)?;
+        m.insert(ItemKey::value(join(at, &[&k])), p.to_vec());
+    }
+    Ok(())
+}
+
+/// The ids directly under `base/05`.
+fn entry_keys(m: &Items, base: &[Key]) -> Vec<Key> {
+    let e = join(base, &[&[ENTRIES]]);
+    let mut out: Vec<Key> = m
+        .keys()
+        .filter(|k| k.full.len() > e.len() && k.full.starts_with(&e))
+        .map(|k| k.full[e.len()].clone())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn theme_at(m: &Items, id: u32) -> Result<Theme, ScriptError> {
+    let e = theme_entry(id)?;
+    let raw = |k: u8| get(m, join(&e, &[&[k]])).cloned();
+    let text = |k: u8| get_text(m, &join(&e, &[&[k]]));
+    let p = join(&e, &[&[PREVIEW]]);
+    let mut preview = Streams::new();
+    for k in m
+        .keys()
+        .filter(|k| k.full.len() > p.len() && k.full.starts_with(&p))
+    {
+        if let Ok(tag) = <[u8; 4]>::try_from(k.full[p.len()].as_slice())
+            && !preview.contains_key(&tag)
+            && let Some(v) = read_cut(m, &join(&p, &[&tag]))?
+        {
+            preview.insert(tag, v);
+        }
+    }
+    Ok(Theme {
+        id,
+        name: text(DISPLAY).unwrap_or_default(),
+        k0b: raw(K0B),
+        language: text(LANGUAGE).unwrap_or_default(),
+        family: text(FAMILY).unwrap_or_default(),
+        preview,
+        k0f: raw(K0F),
+        internal_id: text(NAME).unwrap_or_default(),
+        style: read_cut(m, &join(&e, &[&[STYLE]]))?.unwrap_or_default(),
+        metadata: read_cut(m, &join(&e, &[&[META]]))?.unwrap_or_default(),
+        previous_id: text(PREVIOUS),
+        k19: raw(K19),
+    })
+}
+
+fn themes_of(m: &Items) -> Result<BTreeMap<u32, Theme>, ScriptError> {
+    entry_keys(m, &theme_base())
+        .iter()
+        .filter_map(|k| parse_key_number(k))
+        .map(|id| Ok((id, theme_at(m, id)?)))
+        .collect()
+}
+
+/// Every theme of `06`, by id.
+pub fn read_theme_catalogue(file: &[u8]) -> Result<BTreeMap<u32, Theme>, ScriptError> {
+    themes_of(&items(file)?)
+}
+
+/// Writes `t` at `06/05/<t.id>` (its old keys replaced; `D8` kept or
+/// made) and its name index key, `04`, metadata.
+fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptError> {
+    let e = theme_entry(t.id)?;
+    let h = join(&theme_base(), &[&[HEADER]]);
+    marker(m, &theme_base());
+    marker(m, &h);
+    marker(m, &join(&h, &[&[NAME_INDEX]]));
+    let idv = id_value(t.id).ok_or(TableError::NoId)?;
+    m.insert(
+        ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(&t.internal_id)])),
+        idv,
+    );
+    let last = get(m, join(&h, &[&[LAST]]))
+        .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)))
+        .unwrap_or(0)
+        .max(t.id);
+    m.insert(
+        ItemKey::value(join(&h, &[&[LAST]])),
+        last.to_be_bytes().to_vec(),
+    );
+    marker(m, &join(&theme_base(), &[&[ENTRIES]]));
+    marker(m, &e);
+    let texts = [
+        (DISPLAY, Some(&t.name)),
+        (LANGUAGE, Some(&t.language)),
+        (FAMILY, Some(&t.family)),
+        (NAME, Some(&t.internal_id)),
+        (PREVIOUS, t.previous_id.as_ref()),
+    ];
+    for (k, v) in texts {
+        set_text(m, &join(&e, &[&[k]]), v.map_or("", String::as_str)).map_err(TableError::from)?;
+    }
+    for (k, v) in [(K0B, &t.k0b), (K0F, &t.k0f), (K19, &t.k19)] {
+        let at = ItemKey::value(join(&e, &[&[k]]));
+        match v {
+            Some(v) => m.insert(at, v.clone()),
+            None => m.remove(&at),
+        };
+    }
+    let p = join(&e, &[&[PREVIEW]]);
+    remove_under(m, &p);
+    if !t.preview.is_empty() {
+        marker(m, &p);
+        for (tag, v) in &t.preview {
+            match *tag == PNGF {
+                true => put_long(m, &join(&p, &[tag]), v)?,
+                false => {
+                    m.insert(ItemKey::value(join(&p, &[tag])), v.clone());
+                }
+            }
+        }
+    }
+    put_long(m, &join(&e, &[&[STYLE]]), &t.style)?;
+    put_long(m, &join(&e, &[&[META]]), &t.metadata)?;
+    m.entry(ItemKey::value(join(&e, &[&[UID]])))
+        .or_insert_with(new_uid);
+    touch(m, &e, who).map_err(TableError::from)?;
+    Ok(())
+}
+
+fn add_theme_in(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<u32, ScriptError> {
+    let h = join(&theme_base(), &[&[HEADER], &[LAST]]);
+    let last = get(m, h).and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)));
+    let id = themes_of(m)?
+        .into_keys()
+        .chain(last)
+        .max()
+        .map_or(1, |n| n + 1);
+    put_theme(m, &Theme { id, ..t.clone() }, who)?;
+    Ok(id)
+}
+
+/// Adds `t` (its `id` ignored) as a new theme; returns its id.
+pub fn add_theme(
+    file: &mut Vec<u8>,
+    t: &Theme,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let id = add_theme_in(&mut m, t, who)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// Rewrites theme `t.id` with `t`.
+pub fn write_theme(
+    file: &mut Vec<u8>,
+    t: &Theme,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    put_theme(&mut m, t, who)?;
+    if m != before {
+        commit(file, &before, &m, storage).map_err(TableError::from)?;
+    }
+    Ok(())
+}
+
+/// The theme a new layout gets: the lowest id in `06`, or our
+/// [`basecraft_theme`] added to an empty catalogue.
+pub(crate) fn layout_theme_in(m: &mut Items, who: Author<'_>) -> Result<u32, ScriptError> {
+    match themes_of(m)?.into_keys().next() {
+        Some(id) => Ok(id),
+        None => add_theme_in(m, &basecraft_theme(), who),
+    }
+}
+
+// ---------------------------------------------------------------- 19
+
+/// A font entry `19/05/<2-byte id>` (§2.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Font {
+    pub id: u16,
+    /// `10`.
+    pub name: String,
+    /// `03`.
+    pub face: Option<String>,
+    /// `02`: `0100` / `01FE` (🔸).
+    pub kind: Option<Vec<u8>>,
+}
+
+fn fonts_of(m: &Items) -> BTreeMap<u16, Font> {
+    let base = vec![vec![FONTS]];
+    entry_keys(m, &base)
+        .into_iter()
+        .filter_map(|k| {
+            let id = u16::from_be_bytes(k.as_slice().try_into().ok()?);
+            let e = join(&base, &[&[ENTRIES], &k]);
+            let font = Font {
+                id,
+                name: get_text(m, &join(&e, &[&[NAME]]))?,
+                face: get_text(m, &join(&e, &[&[FACE]])),
+                kind: get(m, join(&e, &[&[FONT_KIND]])).cloned(),
+            };
+            Some((id, font))
+        })
+        .collect()
+}
+
+/// The font catalogue `19`, by id.
+pub fn read_fonts(file: &[u8]) -> Result<BTreeMap<u16, Font>, ScriptError> {
+    Ok(fonts_of(&items(file)?))
+}
+
+pub(crate) fn ensure_font_in(
+    m: &mut Items,
+    name: &str,
+    face: Option<&str>,
+) -> Result<u16, ScriptError> {
+    let all = fonts_of(m);
+    if let Some(f) = all
+        .values()
+        .find(|f| f.name == name && f.face.as_deref() == face)
+    {
+        return Ok(f.id);
+    }
+    let id = match all.keys().next_back() {
+        Some(&n) => n.checked_add(1).ok_or(TableError::NoId)?,
+        None => 0,
+    };
+    let base = vec![vec![FONTS]];
+    let h = join(&base, &[&[HEADER]]);
+    marker(m, &base);
+    marker(m, &h);
+    marker(m, &join(&h, &[&[NAME_INDEX]]));
+    let key = id.to_be_bytes();
+    m.insert(
+        ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(face.unwrap_or(name))])),
+        [&[2u8][..], &key].concat(),
+    );
+    m.insert(
+        ItemKey::value(join(&h, &[&[LAST]])),
+        u32::from(id).to_be_bytes().to_vec(),
+    );
+    marker(m, &join(&base, &[&[ENTRIES]]));
+    let e = join(&base, &[&[ENTRIES], &key]);
+    marker(m, &e);
+    set_text(m, &join(&e, &[&[NAME]]), name).map_err(TableError::from)?;
+    if let Some(f) = face {
+        set_text(m, &join(&e, &[&[FACE]]), f).map_err(TableError::from)?;
+    }
+    m.insert(ItemKey::value(join(&e, &[&[FONT_KIND]])), vec![1, 0]);
+    Ok(id)
+}
+
+/// The id of font `name` / `face` in `19`, added when missing.
+pub fn ensure_font(
+    file: &mut Vec<u8>,
+    name: &str,
+    face: Option<&str>,
+    storage: Storage,
+) -> Result<u16, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let id = ensure_font_in(&mut m, name, face)?;
+    if m != before {
+        commit(file, &before, &m, storage).map_err(TableError::from)?;
+    }
+    Ok(id)
+}
+
+// ---------------------------------------------------------------- §2.5
+
+/// `FM-` + a new GUID in upper case with dashes.
+pub fn new_style_id() -> String {
+    format!("FM-{}", guid())
+}
+
+fn guid() -> String {
+    let h: String = new_uid().iter().map(|b| format!("{b:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+
+/// *Enreg. sous Nv style…* `name` on `object` of layout `layout`, then
+/// *Enreg. modif. dans thème* (§2.5), on the layout's theme, which must
+/// be ours ([`decode_styles`]). The object gets 5.2 and 5.4, its local
+/// properties move into the new style (5.1 back to `{613: 0}`) and
+/// [`HAS_LOCAL`] is cleared; the theme becomes file-personal (new `10`,
+/// `18`, `19`, `0D`; first save only) with `16` / `17` rewritten; its id
+/// and `0A` are kept. Returns the style's `FM-` id.
+pub fn save_style_to_theme(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    name: &str,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<String, ScriptError> {
+    let mut out = String::new();
+    layouts::edit_layout(file, layout, who, storage, |m, e| {
+        let theme = get(m, join(e, &[&[K0B]]))
+            .and_then(|v| parse_id_value(v))
+            .ok_or(malformed("layout theme"))?;
+        let mut t = theme_at(m, theme)?;
+        let mut styles = t.styles().ok_or(malformed("not a BaseCraft theme"))?;
+        let mut s = current_style(m, e, object)?;
+        let id = new_style_id();
+        let mut props = s.local.clone();
+        props.remove(&PROP_ALWAYS);
+        styles.push(Style {
+            class: s.class.unwrap_or_default(),
+            custom: Some(id.clone()),
+            name: Some(name.to_string()),
+            props,
+        });
+        t.style = encode_styles(&styles);
+        t.metadata = encode_metadata(&styles);
+        if !t.personal() {
+            t.previous_id = Some(std::mem::replace(
+                &mut t.internal_id,
+                format!("{CUSTOM_ID_PREFIX}{}", guid()),
+            ));
+            t.k19 = Some(t.k0b.clone().unwrap_or_else(|| vec![0, 0, 0, 6]));
+            t.family = CUSTOM_FAMILY.into();
+        }
+        put_theme(m, &t, who)?;
+        s.custom = Some(id.clone());
+        s.name = Some(name.to_string());
+        s.local = ObjectStyle::default_for(0).local;
+        put_object_style(m, e, object, &s)?;
+        out = id;
+        Ok(())
+    })?;
+    Ok(out)
+}
