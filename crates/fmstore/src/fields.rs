@@ -839,6 +839,11 @@ fn definition_at(m: &Items, t: &Key, id: u32) -> Option<(ItemKey, Definition)> {
     Some((at, def))
 }
 
+/// The data type (or result type) of field `id`'s definition.
+pub(crate) fn data_type_at(m: &Items, t: &Key, id: u32) -> Option<DataType> {
+    definition_at(m, t, id)?.1.data_type()
+}
+
 /// The sub-indexes field `id`'s definition says exist (SCH-03 v1.1: W4
 /// `8000` → `00`, `2000` → `01`); empty when none is flagged.
 pub(crate) fn flagged_subs(m: &Items, t: &Key, id: u32) -> Vec<crate::index::Sub> {

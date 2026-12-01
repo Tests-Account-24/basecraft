@@ -57,6 +57,11 @@
 //!   - A flagged field with no index on disk (REC-03b I1) gets one rebuilt
 //!     from the records when the rules above allow it, else its bits are
 //!     cleared.
+//!   - Number, date, time and timestamp fields (REC-04, whatever the
+//!     language): always exact, one key per record, that of the value
+//!     written last ([`crate::index::record_keys`]); an empty field puts
+//!     the record under key `01`, so every write and every new record
+//!     is listed even when the field does not change.
 //!   - [`delete_record`] / [`duplicate_record`] need no key: the record id
 //!     is removed from, or the copy added next to its source in, every
 //!     index of the table, whatever its language (chosen: exact without
@@ -71,8 +76,8 @@ use crate::fields::{
     FieldCatalog, Kind, SideKeys, drop_index, flagged_subs, read_fc, read_fields, set_next_serial,
 };
 use crate::index::{
-    IndexError, Lang, exists, field_node, index_of, indexed_fields, keep_subs, read_from, rebuild,
-    write_to,
+    IndexError, Lang, Sub, exists, field_node, index_of, indexed_fields, keep_subs, key_type,
+    read_from, rebuild, record_keys, write_to,
 };
 use crate::options::{AutoValue, Options, next_serial};
 use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
@@ -619,11 +624,37 @@ fn reindex(
         .copied()
         .filter(|f| old.fields.get(f).unwrap_or(&none) != new.fields.get(f).unwrap_or(&none))
         .collect();
-    for f in changed {
+    // REC-04 fields are visited even when unchanged: a new record joins
+    // the empty set `01`.
+    let keyed: BTreeSet<u16> = read_fc(m, t)
+        .fields
+        .keys()
+        .filter_map(|&f| u16::try_from(f).ok())
+        .filter(|&f| key_type(m, t, f).is_some())
+        .collect();
+    for f in changed.union(&keyed).copied() {
         let node = field_node(t, f)?;
         let on_disk = exists(m, &node);
         let subs = flagged_subs(m, t, u32::from(f));
         if !on_disk && subs.is_empty() {
+            continue;
+        }
+        if let Some(ty) = key_type(m, t, f) {
+            let mut idx = if on_disk {
+                read_from(m, &node, true)?
+            } else {
+                rebuild(m, t, f, Lang::Unicode)?
+            };
+            let held = idx.values().any(|s| s.contains(&id));
+            if changed.contains(&f) || !held {
+                idx.values_mut().for_each(|s| {
+                    s.remove(&id);
+                });
+                for k in record_keys(old.fields.get(&f), new.fields.get(&f), ty) {
+                    idx.entry((Sub::Whole, k)).or_default().insert(id);
+                }
+            }
+            write_to(m, &node, &idx, true);
             continue;
         }
         let texts = new.fields.get(&f).into_iter().flat_map(|r| r.values());
@@ -636,7 +667,7 @@ fn reindex(
         // The index as it stands, or rebuilt from the other records when
         // the definition flags one that is not on disk (REC-03b I1).
         let base = match (keys.is_some(), on_disk, lang) {
-            (true, true, _) => Some(read_from(m, &node)?),
+            (true, true, _) => Some(read_from(m, &node, false)?),
             (true, false, Some(l)) => rebuild(m, t, f, l).ok(),
             _ => None,
         };
@@ -653,7 +684,7 @@ fn reindex(
         for (k, ids) in keys {
             idx.entry(k).or_default().extend(ids);
         }
-        write_to(m, &node, &idx);
+        write_to(m, &node, &idx, false);
     }
     Ok(())
 }
@@ -663,7 +694,8 @@ fn reindex(
 fn reindex_all(m: &mut Items, t: &Key, id: u32, copy: Option<u32>) -> Result<(), RecordError> {
     for f in indexed_fields(m, t) {
         let node = field_node(t, f)?;
-        let mut idx = read_from(m, &node)?;
+        let keyed = key_type(m, t, f).is_some();
+        let mut idx = read_from(m, &node, keyed)?;
         for s in idx.values_mut() {
             match copy {
                 None => {
@@ -675,7 +707,7 @@ fn reindex_all(m: &mut Items, t: &Key, id: u32, copy: Option<u32>) -> Result<(),
                 Some(_) => {}
             }
         }
-        write_to(m, &node, &idx);
+        write_to(m, &node, &idx, keyed);
     }
     Ok(())
 }
