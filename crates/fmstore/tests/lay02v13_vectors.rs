@@ -2,7 +2,8 @@
 //! control (3 panels), a popover button and its popover, a button bar (3
 //! segments) and a web viewer (`"data:text/html,hi"`), built through the
 //! API on an empty layout after one rectangle, so the ids match the
-//! sample (tab panels 3, 4; slide panels 6–8; segments 12–14). Every
+//! sample (tab panels 3, 4; slide panels 6–8; popover 9 before its button
+//! 10, v1.4 §2.9; segments 12–14). Every
 //! §2.8 byte sample is matched, and the whole object block round-trips.
 //! `lay02v13_summary` prints them (`--nocapture`).
 #![allow(clippy::panic)]
@@ -172,8 +173,8 @@ fn kinds() -> R {
         (6, OBJ_SLIDE_PANEL),
         (7, OBJ_SLIDE_PANEL),
         (8, OBJ_SLIDE_PANEL),
-        (9, OBJ_POPOVER_BUTTON),
-        (10, OBJ_POPOVER),
+        (9, OBJ_POPOVER),
+        (10, OBJ_POPOVER_BUTTON),
         (11, OBJ_BUTTON_BAR),
         (12, OBJ_SEGMENT),
         (13, OBJ_SEGMENT),
@@ -195,8 +196,8 @@ fn kind_fields() -> R {
     for id in 6..=8 {
         field(&o, id, 20, "08 00")?;
     }
-    field(&o, 9, 17, "08 00 10 02 18 09 28 10 30 00")?;
-    field(&o, 10, 18, "08 00 18 00 20 0A")?;
+    field(&o, 10, 17, "08 00 10 02 18 09 28 10 30 00")?;
+    field(&o, 9, 18, "08 00 18 00 20 0A")?;
     field(&o, 11, 21, "08 00")?;
     field(&o, 15, 11, "08 D6 84 95 BA 05 10 00 18 8D 80 02")?;
     for id in 12..=14 {
@@ -217,14 +218,14 @@ fn kind_fields() -> R {
 fn flags() -> R {
     let (_, _, o) = objs()?;
     for obj in &o.objects {
-        let button = matches!(obj.id, 9 | 12..=14);
+        let button = matches!(obj.id, 10 | 12..=14);
         let want = OBJ_FLAGS | if button { IS_BUTTON } else { 0 };
         check(obj.flags == want, || {
             format!("{}: {:#X}, want {want:#X}", obj.id, obj.flags)
         })?;
     }
     // The flag word with bit 8, as stored: `18 88 80 80 82 03`.
-    let r = o.get(9).ok_or("no 9")?.record.encode();
+    let r = o.get(10).ok_or("no 10")?.record.encode();
     check(x(&r).contains("188880808203"), || x(&r))
 }
 
@@ -234,7 +235,7 @@ fn containment() -> R {
     check(kids(2) == [3, 4], || format!("tab {:?}", kids(2)))?;
     check(kids(5) == [6, 7, 8], || format!("slide {:?}", kids(5)))?;
     check(kids(11) == [12, 13, 14], || format!("bar {:?}", kids(11)))?;
-    check(kids(9).is_empty() && kids(15).is_empty(), || "leaf".into())?;
+    check(kids(10).is_empty() && kids(15).is_empty(), || "leaf".into())?;
     // Field 6 repeated, then field 13: `30 03 30 04 6A`.
     let r = x(&o.get(2).ok_or("no 2")?.record.encode());
     check(r.contains("300330046A"), || r.clone())?;
@@ -260,7 +261,7 @@ fn containment() -> R {
         format!("absolute {abs:?}")
     })?;
     check(o.absolute_bounds(2) == rel(2), || "top level".into())?;
-    check(o.popover_of(9) == Some(10), || "popover".into())
+    check(o.popover_of(10) == Some(9), || "popover".into())
 }
 
 fn texts() -> R {
@@ -273,7 +274,7 @@ fn texts() -> R {
     is(&f, &format!("{}/02/06", n(4)), "13 04 1E 3F 2F 22 00")?;
     is(
         &f,
-        &format!("{}/02/05", n(10)),
+        &format!("{}/02/05", n(9)),
         "13 07 0A 35 2A 35 2C 3F 28 00",
     )?;
     let web = "13 11 3E 3B 2E 3B 60 2E 3F 22 2E 75 32 2E 37 36 76 32 33 00";
@@ -291,7 +292,7 @@ fn texts() -> R {
     check(l(3) == Some(x(&hex("13 02 0F 34 00"))), || {
         format!("{:?}", l(3))
     })?;
-    check(l(10).is_some(), || "popover title".into())?;
+    check(l(9).is_some(), || "popover title".into())?;
     let a = o
         .get(15)
         .and_then(|w| w.address.clone())
@@ -363,6 +364,6 @@ fn lay02v13_summary() {
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
     t.skip("fields 13, 17, 18 and the web viewer option bits: 🔸 kept as observed");
-    t.skip("popover link to its button, children in part lists, style 5.3: 🔸");
+    t.skip("children in part lists, style 5.3: 🔸");
     t.report("LAY-02 v1.3 §2.8");
 }

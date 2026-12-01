@@ -70,9 +70,16 @@
 //! (🔸): new §2.8 records have no style field 5; children join the
 //! stacking order but no part list (as a portal's object) and keep
 //! [`OBJ_FLAGS`]; slide panels fill their control as tab panels do;
-//! segments span the bar's height; a popover is in layout coordinates and
-//! belongs to the popover button before it ([`LayoutObjects::popover_of`]);
+//! segments span the bar's height; a popover is in layout coordinates;
 //! `02` and `0000/05` are read as one-byte / two-byte keys as written.
+//!
+//! LAY-02 v1.4 §2.9: [`Object::name`] (`05/<id>/10`, XOR-5A) and
+//! [`set_object_name`] (a tab or slide control names its front panel);
+//! the popover button's 17.3 is its popover, added before it
+//! ([`LayoutObjects::popover_of`], [`LayoutObjects::button_of`]); the tab
+//! control's 13.5 is its default front tab ([`LayoutObjects::front_panel`],
+//! [`LayoutObjects::is_front`], [`set_default_tab`]); [`HOLDS_OBJECTS`]
+//! is set on a container (and its containers) when an object goes in.
 //!
 //! LAY-05 v1.0 (« Masquer objet quand », conditional formatting):
 //! [`Object::hide`] (`05/<id>/8D`), [`Object::conditions`] (`05/<id>/8A`)
@@ -154,6 +161,8 @@ const HIDE: u8 = 0x8D;
 const CONDITIONS: u8 = 0x8A;
 /// LAY-06 §2.3: an object's tab-order position (2 bytes) in its node.
 const TAB_RANK: u8 = 0x07;
+/// LAY-02 v1.4 §2.9: an object's name (*Nom*), XOR-5A text.
+const OBJECT_NAME: u8 = 0x10;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -199,6 +208,10 @@ pub const WEB_DEFAULT_OPTIONS: u64 = 0x800D;
 pub const OBJ_FLAGS: u64 = 0x3040_0000;
 /// Field 3's extra bit for an object inside a portal.
 pub const IN_PORTAL: u64 = 0x0002_0000;
+/// v1.4 §2.9 (🔸): field 3 bit seen on a tab control and on the panel
+/// holding a field; set on a container (and its own containers) when an
+/// object is added into it. Part of [`OBJ_FLAGS`], so new records have it.
+pub const HOLDS_OBJECTS: u64 = 0x0040_0000;
 /// LAY-06 §2.3: the anchors, field 3's four high bits (default left +
 /// top).
 pub const ANCHOR_LEFT: u64 = 0x1000_0000;
@@ -1210,6 +1223,9 @@ pub struct Object {
     pub label: Option<Calc>,
     /// §2.8 `05/<id>/0000/05`: a web viewer's address.
     pub address: Option<Calc>,
+    /// v1.4 §2.9 `05/<id>/10`: the object's name; a tab or slide control
+    /// has none.
+    pub name: Option<String>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1329,14 +1345,44 @@ impl LayoutObjects {
         None
     }
 
-    /// §2.8 (🔸 no stored link is known): the popover of popover button
-    /// `button`, the first popover after it in record order.
+    /// v1.4 §2.9: the popover of popover button `button`, 17.3.
     pub fn popover_of(&self, button: u32) -> Option<u32> {
-        let i = self.objects.iter().position(|o| o.id == button)?;
-        self.objects[i + 1..]
+        let b = self.get(button).filter(|b| b.kind == OBJ_POPOVER_BUTTON)?;
+        let p = u32::try_from(b.record.block(17)?.int(3)?).ok()?;
+        self.get(p).filter(|p| p.kind == OBJ_POPOVER).map(|p| p.id)
+    }
+
+    /// v1.4 §2.9: the popover button whose 17.3 is `popover`.
+    pub fn button_of(&self, popover: u32) -> Option<u32> {
+        self.objects
             .iter()
-            .find(|o| o.kind == OBJ_POPOVER)
-            .map(|o| o.id)
+            .find(|b| self.popover_of(b.id) == Some(popover))
+            .map(|b| b.id)
+    }
+
+    /// v1.4 §2.9: the front panel of a tab control (13.5 when it is one of
+    /// its panels, else the first 🔸) or of a slide control (the first).
+    pub fn front_panel(&self, control: u32) -> Option<u32> {
+        let c = self.get(control)?;
+        let first = c.children.first().copied();
+        match c.kind {
+            OBJ_TAB_CONTROL => c
+                .record
+                .block(13)
+                .and_then(|t| u32::try_from(t.int(5)?).ok())
+                .filter(|d| c.children.contains(d))
+                .or(first),
+            OBJ_SLIDE_CONTROL => first,
+            _ => None,
+        }
+    }
+
+    /// v1.4 §2.9 `isFrontTabPanel` / `isFrontPanel`: `id` is its control's
+    /// front panel.
+    pub fn is_front(&self, id: u32) -> bool {
+        self.parent(id)
+            .and_then(|c| self.front_panel(c))
+            .is_some_and(|f| f == id)
     }
 }
 
@@ -1439,6 +1485,7 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             .and_then(|w| w.int(3)),
         label: calc_at(m, &join(&on, &[&[LABEL]])),
         address: calc_at(m, &join(&on, &[&[0, 0], &[0x05]])),
+        name: get_text(m, &join(&on, &[&[OBJECT_NAME]])),
         record: r,
     })
 }
@@ -1871,6 +1918,62 @@ pub fn set_object_hide(
     })
 }
 
+/// v1.4 §2.9: names `object` (*Nom*, key `10`), or with `None` or `""`
+/// removes its name. A tab or slide control has no name: its front panel
+/// ([`LayoutObjects::front_panel`]) is named instead, as the inspector
+/// does. Returns the id named.
+pub fn set_object_name(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    name: Option<&str>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let mut named = object;
+    edit_layout(file, layout, who, storage, |m, e| {
+        let objs = objects_of(m, e)?;
+        let o = objs.get(object).ok_or(TableError::NotFound(object))?;
+        if matches!(o.kind, OBJ_TAB_CONTROL | OBJ_SLIDE_CONTROL) {
+            named = objs
+                .front_panel(object)
+                .ok_or(TableError::NotFound(object))?;
+        }
+        let at = join(&object_node(m, e, named)?, &[&[OBJECT_NAME]]);
+        set_text(m, &at, name.unwrap_or(""))?;
+        Ok(())
+    })?;
+    Ok(named)
+}
+
+/// v1.4 §2.9: makes `panel` the default front tab of tab control
+/// `control` (13.5 = its id).
+pub fn set_default_tab(
+    file: &mut Vec<u8>,
+    layout: u32,
+    control: u32,
+    panel: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let mut objs = objects_of(m, e)?;
+        let ok = objs
+            .get(control)
+            .is_some_and(|c| c.kind == OBJ_TAB_CONTROL && c.children.contains(&panel));
+        if !ok {
+            return Err(TableError::NotFound(panel).into());
+        }
+        let slot = record_slot(&mut objs.block, control).ok_or(TableError::NotFound(control))?;
+        let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+        let mut t = r.block(13).unwrap_or_default();
+        t.set(5, Value::Int(u64::from(panel)));
+        r.set(13, nested(&t));
+        *slot = r.encode();
+        write_object_bytes(m, e, &objs.block.encode())
+    })
+}
+
 /// Replaces the conditional formatting of `object` on layout `layout`
 /// (§2.4, `8A`; module notes).
 pub fn set_conditions(
@@ -2132,14 +2235,14 @@ pub fn slide_panel_record(b: Bounds) -> Block {
     kind_record(OBJ_SLIDE_PANEL, b, 20, &[(1, 0)])
 }
 
-/// A popover button: [`IS_BUTTON`], 17 = `{1: 0, 2: 2, 3: 9, 5: 16,
-/// 6: 0}` (🔸).
-pub fn popover_button_record(b: Bounds) -> Block {
+/// A popover button: [`IS_BUTTON`], 17 = `{1: 0, 2: 2, 3: popover,
+/// 5: 16, 6: 0}` (v1.4 §2.9: 17.3 is its popover's id; the rest 🔸).
+pub fn popover_button_record(b: Bounds, popover: u32) -> Block {
     let mut r = kind_record(
         OBJ_POPOVER_BUTTON,
         b,
         17,
-        &[(1, 0), (2, 2), (3, 9), (5, 16), (6, 0)],
+        &[(1, 0), (2, 2), (3, u64::from(popover)), (5, 16), (6, 0)],
     );
     r.set(3, Value::Int(OBJ_FLAGS | IS_BUTTON));
     r
@@ -2254,7 +2357,9 @@ pub fn add_slide_control(
 }
 
 /// §2.8: a popover button at `b` and its popover at `popover` (🔸 layout
-/// coordinates), titled `title` (`"Popover"` by default). Returns both ids.
+/// coordinates), titled `title` (`"Popover"` by default). v1.4 §2.9: the
+/// popover is added first, the button after it with 17.3 = its id.
+/// Returns (button, popover).
 pub fn add_popover(
     file: &mut Vec<u8>,
     layout: u32,
@@ -2264,12 +2369,13 @@ pub fn add_popover(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(u32, u32), ScriptError> {
-    let button = add_object(file, layout, popover_button_record(b), place, who, storage)?;
     let p = NewObject {
         label: Some(title.map_or_else(|| text_calc("Popover"), Ok)?),
         ..NewObject::from(popover_record(popover))
     };
-    Ok((button, add_object(file, layout, p, place, who, storage)?))
+    let p = add_object(file, layout, p, place, who, storage)?;
+    let r = popover_button_record(b, p);
+    Ok((add_object(file, layout, r, place, who, storage)?, p))
 }
 
 /// §2.8: a button bar at `b` with one segment per step, side by side:
@@ -2448,6 +2554,16 @@ pub fn add_object(
         let at = cr.0.iter().rposition(|f| f.0 <= 6).map_or(0, |i| i + 1);
         cr.0.insert(at, (6, Value::Int(u64::from(new))));
         *slot = cr.encode();
+        // v1.4 §2.9 (🔸): the container and its own containers hold objects.
+        let mut up = Some(c);
+        for _ in 0..=objs.objects.len() {
+            let Some(id) = up else { break };
+            let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
+            let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+            r.set(3, Value::Int(r.int(3).unwrap_or(OBJ_FLAGS) | HOLDS_OBJECTS));
+            *slot = r.encode();
+            up = objs.parent(id);
+        }
     }
     write_object_bytes(&mut m, &e, &objs.block.encode())?;
     // 05: last id, the object's node, its text.

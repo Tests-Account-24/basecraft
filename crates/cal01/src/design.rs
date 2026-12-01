@@ -10,7 +10,10 @@
 //! occurrence (its base table's fields in hook order); `LayoutObjectNames`
 //! lists in the hook's object order (the observed list follows the
 //! stacking order, back to front), with `<` `>` around a portal's or
-//! group's content when it is named or holds a named object;
+//! group's content when it is named or holds a named object. LAY-02 v1.4
+//! §2.9: any other container (tab or slide panel, popover button,
+//! popover, button bar) gets `<` `>` only when named, even when empty;
+//! unnamed (a tab or slide control), its content is listed in its place;
 //! `FieldAnnotation` and `FieldDisplayNames` are always empty; `RelationInfo`
 //! `Options:` is always empty.
 
@@ -87,6 +90,9 @@ pub struct LayoutObject {
     /// LAY-06: the bounds in the current window (anchors applied), in
     /// layout coordinates; `None` uses [`LayoutObject::bounds`].
     pub shown: Option<[i64; 4]>,
+    /// LAY-02 v1.4 §2.9: the front panel of its tab or slide control
+    /// (`isFrontTabPanel`, `isFrontPanel`).
+    pub front: bool,
 }
 
 /// A relationship (SCH-04): predicates `(left field, operator, right
@@ -398,15 +404,20 @@ fn has_name(objs: &[LayoutObject]) -> bool {
         .any(|o| !o.name.is_empty() || has_name(&o.children))
 }
 
-fn names(objs: &[LayoutObject], out: &mut Vec<String>) {
+/// The `LayoutObjectNames` lines of `objs` (module notes).
+pub(crate) fn names(objs: &[LayoutObject], out: &mut Vec<String>) {
     for o in objs {
-        if !o.name.is_empty() {
+        let named = !o.name.is_empty();
+        if named {
             out.push(o.name.clone());
         }
-        if o.container && (!o.name.is_empty() || has_name(&o.children)) {
+        let group = o.kind.is_empty() || o.kind == "portal";
+        if o.container && (named || (group && has_name(&o.children))) {
             out.push("<".into());
             names(&o.children, out);
             out.push(">".into());
+        } else {
+            names(&o.children, out);
         }
     }
 }
