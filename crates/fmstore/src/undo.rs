@@ -1,4 +1,4 @@
-//! APP-04 v1.0 (Undo and Redo): the undo history of *Edition › Annuler*
+//! APP-04 v1.1 (Undo and Redo): the undo history of *Edition › Annuler*
 //! and *Edition › Rétablir*, without a UI, and the clipboard XML of step
 //! 45 *Annuler/Rétablir* (its binary storage is in [`crate::editing`]).
 //!
@@ -17,7 +17,11 @@
 //!   [`LayoutHistory::moved`], [`LayoutHistory::deleted`] record
 //!   `Nouveau`, `Déplacer`, `Supprimer`; consecutive moves of one object
 //!   are one step. Nothing in browse mode touches it, so it survives a
-//!   round trip to browse mode (§2.3).
+//!   round trip to browse mode (§2.3). The *Organiser* commands and every
+//!   property change are one step each (§2.3.1), recorded with
+//!   [`LayoutHistory::changed`]: `Redimensionner`, `Aligner`, `Associer`,
+//!   `Réorganiser`, `Verrouiller`, and `Formatage` for the *Format* menu,
+//!   the inspector, *Format de modèle* and rotation.
 //!
 //! Choices (🔸):
 //! - the depth is bounded by [`MAX_DEPTH`] steps per history (the spec
@@ -25,6 +29,10 @@
 //! - after an Undo or a Redo, the next typing (or move) starts a new step;
 //! - *Inverser* (toggle) redoes when the last operation on the history was
 //!   an undo, else undoes;
+//! - §2.3.1 not observed: a handle resize is `Redimensionner`
+//!   ([`Action::Resize`]); a part-height drag and an inspector colour are
+//!   `Formatage` ([`Action::Format`]);
+//! - only `Typing` and `Move` merge; every §2.3.1 action is its own step;
 //! - Set Field is not recorded and does not empty the field history
 //!   (§2.4: Undo after Set Field gave back the text before Insert Text).
 
@@ -45,6 +53,19 @@ pub enum Action {
     Move,
     /// Layout: an object deleted.
     Delete,
+    /// Layout: *Redimensionner sur* (and, 🔸, a handle resize).
+    Resize,
+    /// Layout: *Aligner*.
+    Align,
+    /// Layout: *Associer* (group).
+    Group,
+    /// Layout: *Premier plan* / *Arrière-plan* (`Réorganiser`).
+    Arrange,
+    /// Layout: *Verrouiller*.
+    Lock,
+    /// Layout: any property change — *Format* menu, inspector, *Format de
+    /// modèle*, rotation (and, 🔸, part height and colour): `Formatage`.
+    Format,
 }
 
 impl Action {
@@ -58,6 +79,31 @@ impl Action {
             Action::New => "Nouveau",
             Action::Move => "Déplacer",
             Action::Delete => "Supprimer",
+            Action::Resize => "Redimensionner",
+            Action::Align => "Aligner",
+            Action::Group => "Associer",
+            Action::Arrange => "Réorganiser",
+            Action::Lock => "Verrouiller",
+            Action::Format => "Formatage",
+        }
+    }
+
+    /// The English action name, for the app's localisation.
+    pub fn english_name(self) -> &'static str {
+        match self {
+            Action::Typing => "Typing",
+            Action::Cut => "Cut",
+            Action::Paste => "Paste",
+            Action::Clear => "Clear",
+            Action::New => "New",
+            Action::Move => "Move",
+            Action::Delete => "Delete",
+            Action::Resize => "Resize",
+            Action::Align => "Align",
+            Action::Group => "Group",
+            Action::Arrange => "Arrange",
+            Action::Lock => "Lock",
+            Action::Format => "Format",
         }
     }
 
@@ -214,6 +260,11 @@ impl<S> History<u32, Option<S>> {
     /// `Supprimer`: object `id`, which was `state`, deleted.
     pub fn deleted(&mut self, id: u32, state: S) {
         self.push(Action::Delete, id, Some(state), None);
+    }
+    /// A §2.3.1 step (`Redimensionner` … `Formatage`) on `id`: never
+    /// merged with the step before it.
+    pub fn changed(&mut self, action: Action, id: u32, before: S, after: S) {
+        self.push(action, id, Some(before), Some(after));
     }
 }
 
