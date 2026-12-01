@@ -100,6 +100,8 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
     ("Exact", 2, 2),
+    ("ExecuteSQL", 3, MANY),
+    ("ExecuteSQLe", 3, MANY),
     ("Exp", 1, 1),
     ("Extend", 1, 1),
     ("Factorial", 1, 2),

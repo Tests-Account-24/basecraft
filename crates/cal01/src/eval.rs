@@ -247,6 +247,9 @@ pub(crate) struct Eval<'c> {
     pub recorded: Option<u32>,
     /// Nested `Evaluate` calls.
     depth: u32,
+    /// The message of the first failed `ExecuteSQL`, which the Data Viewer
+    /// shows for the whole expression (CAL-41a §2.7).
+    pub sql_message: Option<String>,
     /// The `While` iteration limit (`SetRecursion`).
     max_iterations: i64,
     /// The minimum D, raised inside `SetPrecision` (CAL-02 §2.2).
@@ -266,6 +269,7 @@ impl<'c> Eval<'c> {
             bodies: HashMap::new(),
             recorded: None,
             depth: 0,
+            sql_message: None,
             max_iterations: MAX_ITERATIONS,
             prec: Precision::default(),
         }
@@ -656,6 +660,34 @@ impl<'c> Eval<'c> {
             "GetField" => {
                 let name = self.eval(&args[0])?.to_text(self.loc);
                 self.get_field(&name)
+            }
+            // CAL-41a: `?` with the FQL error's code; `ExecuteSQLe` gives
+            // its message (🔸 with the code recorded too).
+            "ExecuteSQL" | "ExecuteSQLe" => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(a)?);
+                }
+                let text = |v: &Value| v.to_text(self.loc);
+                let r = crate::sql::execute(
+                    &text(&vals[0]),
+                    &text(&vals[1]),
+                    &text(&vals[2]),
+                    &vals[3..],
+                    &*self.ctx,
+                    self.loc,
+                );
+                match r {
+                    Ok(s) => Ok(Value::Text(s)),
+                    Err(e) => {
+                        self.recorded.get_or_insert(e.code);
+                        if f == "ExecuteSQLe" {
+                            return Ok(Value::Text(e.text()));
+                        }
+                        self.sql_message.get_or_insert(e.text());
+                        Err(e.code)
+                    }
+                }
             }
             "GetNextSerialValue" => {
                 let file = self.eval(&args[0])?.to_text(self.loc);
