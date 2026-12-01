@@ -112,7 +112,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | SCR-12 / SCR-19 Editing and spelling steps | v1.1 (option bytes; 16 codes; Set Selection with inclusive end, paste, cut to the system clipboard, undo/redo, error 3 without an active field) | accepted | `fmstore`: 69 checks pass, stored option bytes, annex A replayed | not yet |
 | CAL-40 Custom function evaluation | v1.0 (arguments evaluated once in advance, lexical scope, shared $ variables, Evaluate scope, caller context, errors) | accepted | `cal01`: 26 vectors pass | not yet |
 | CAL-31 / CAL-35 / CAL-39 Remaining Get functions | v1.0 (date and time, file and system, other: codes, types, value shapes) | accepted | `cal01`: 57 checks pass | not yet |
-| LAY-02 Layout objects | v1.3 (tab controls, slide panels, popovers, button bars, web viewers; object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: v1.1 9 passed; v1.3 containers 7 passed + 11 attribute checks | not yet |
+| LAY-02 Layout objects | v1.4 (object names, popover link, default front tab, objectType names; tab controls, slide panels, popovers, button bars, web viewers; object block, stacking order, object records: field, text, line, rectangle, portal, button; field references; text content; v1.1: control styles, value lists, script buttons, portal sort and filter) | accepted | `fmstore`: v1.1 9 passed; v1.3 containers 7 passed + 11 attribute checks | not yet |
 
 ### FileMaker Server (second analyst, started 2026-11-29)
 
