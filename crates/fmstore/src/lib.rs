@@ -32,6 +32,8 @@
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
 //! - [`scripts`]: SCR-01 v1.1 (step numbers per SCR-11 §2.6), the script
 //!   catalog `11`, stored steps and the SCR-11 navigation steps;
+//! - [`charts`]: CHT-01, chart objects, their calculations and settings
+//!   block, and the data series they show;
 //! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
 //!   LAY-02 v1.2, layout objects; LAY-05 v1.1, LAY-06 anchors and tab order;
 //! - [`menus`]: SCH-08, custom menus `41`, menu sets `40`, the modelled
@@ -50,6 +52,7 @@
 //!   and SCR-04's layout and object triggers.
 //! - [`windows`]: CAL-32, a window's style, UUID, bars and content area.
 
+pub mod charts;
 pub mod containers;
 pub mod customfunctions;
 pub mod editing;

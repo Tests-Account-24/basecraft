@@ -1517,7 +1517,11 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             .filter(|w| w.int(1) == Some(WEBV))
             .and_then(|w| w.int(3)),
         label: calc_at(m, &join(&on, &[&[LABEL]])),
-        address: calc_at(m, &join(&on, &[&[0, 0], &[0x05]])),
+        // CHT-01: a chart (11.1 = `CHRT`) keeps its title in `0000`.
+        address: match r.block(11).and_then(|w| w.int(1)) {
+            Some(crate::charts::CHRT) => None,
+            _ => calc_at(m, &join(&on, &[&[0, 0], &[0x05]])),
+        },
         name: get_text(m, &join(&on, &[&[OBJECT_NAME]])),
         record: r,
     })
