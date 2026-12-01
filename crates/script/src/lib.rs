@@ -34,6 +34,14 @@ pub use triggers::CANCELED;
 
 pub use steps::{UNSUPPORTED, stored_path};
 
+/// A field being edited (APP-04): table, record index, value key (field
+/// and repetition, `engine::rep_key`).
+pub type FieldKey = (u32, usize, u32);
+/// A field's text and selection (start, size; 0-based characters).
+pub type FieldState = (String, (usize, usize));
+/// The Browse mode field-editing undo history (`fmstore::undo`).
+pub type FieldHistory = fmstore::undo::History<FieldKey, FieldState>;
+
 use calc::Value;
 use engine::replace::{
     Direction, FindReplace, Hit, ReplaceWith, find_next, replace_field_contents,
@@ -794,8 +802,9 @@ pub struct Engine {
     pub error_logging: Option<Option<Calc>>,
     /// Record committed or left last (Insert from Last Visited).
     last_visited: Option<(u32, usize)>,
-    /// Values undone by Undo/Redo (table, record, values).
-    redo: Option<(u32, usize, engine::Record)>,
+    /// APP-04: the field-editing undo history, shared with the app's
+    /// Browse mode (Undo/Redo, step 45).
+    pub edits: FieldHistory,
     /// Text of the last Cut, Copy, Copy Record (also given to
     /// [`Host::set_clipboard`]); Paste uses it when the host has none.
     pub clipboard: Option<String>,
@@ -997,7 +1006,7 @@ impl Engine {
             animation: true,
             error_logging: None,
             last_visited: None,
-            redo: None,
+            edits: FieldHistory::default(),
             clipboard: None,
             transaction: None,
             revert_on_error: true,
@@ -1718,7 +1727,7 @@ impl Engine {
             host.db().commit_record(table, r);
         }
         self.open = None;
-        self.redo = None;
+        self.edits.clear();
         self.last_visited = Some((table, r));
         Ok(())
     }
@@ -1882,7 +1891,12 @@ impl Engine {
                     }
                     (None, Some(f)) => {
                         let text = engine::stored_text(&v, &host.db().locale);
-                        self.insert(host, f, &text, select)?;
+                        let action = if s.id == id::PASTE {
+                            fmstore::undo::Action::Paste
+                        } else {
+                            fmstore::undo::Action::Typing
+                        };
+                        self.insert_as(host, f, &text, select, action)?;
                     }
                     (None, None) => return Err(error::FIELD_MISSING),
                 }
@@ -2656,12 +2670,24 @@ impl Engine {
         text: &str,
         select: bool,
     ) -> Result<(), u32> {
+        self.insert_as(host, f, text, select, fmstore::undo::Action::Typing)
+    }
+
+    /// [`Engine::insert`] recorded as `action` (Paste).
+    fn insert_as(
+        &mut self,
+        host: &mut dyn Host,
+        f: FieldRef,
+        text: &str,
+        select: bool,
+        action: fmstore::undo::Action,
+    ) -> Result<(), u32> {
         let old = if select {
             String::new()
         } else {
             self.field_value(host, f).unwrap_or_default()
         };
-        self.set_field(host, f, Value::text(format!("{old}{text}")))
+        self.edit_field(host, f, Value::text(format!("{old}{text}")), action)
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
@@ -2708,6 +2734,76 @@ impl Engine {
         let auto = self.auto_enter();
         host.db().set_values_with(tid, r, &[(key, text)], auto);
         Ok(())
+    }
+
+    /// The history key of field `f` on the current record (APP-04).
+    fn field_key(host: &mut dyn Host, f: FieldRef) -> Option<FieldKey> {
+        let (table, to, rec) = Self::context(host);
+        let db = host.db();
+        let tid = db.table_of(f.to)?.id;
+        let r = if tid == table {
+            rec?
+        } else {
+            *db.related(to, rec?, f.to).first()?
+        };
+        Some((tid, r, engine::rep_key(f.field, f.repetition.max(1) as u32)))
+    }
+
+    /// An editing step's change of field `f` (Cut, Paste, Clear, Insert):
+    /// the step goes to the field (as fmstore's SCR-12 runtime), and the
+    /// change joins the active field's undo history (APP-04).
+    fn edit_field(
+        &mut self,
+        host: &mut dyn Host,
+        f: FieldRef,
+        v: Value,
+        action: fmstore::undo::Action,
+    ) -> Result<(), u32> {
+        let before = self.field_value(host, f);
+        self.set_field(host, f, v)?;
+        let (Some(before), Some(key)) = (before, Self::field_key(host, f)) else {
+            return Ok(());
+        };
+        let after = self.field_value(host, f).unwrap_or_default();
+        let w = host.window();
+        let sel = if w.field == Some(f) {
+            w.selection
+        } else {
+            (before.chars().count(), 0)
+        };
+        w.field = Some(f);
+        w.selection = (after.chars().count(), 0);
+        if self.edits.top_key() != Some(&key) {
+            self.edits.clear();
+        }
+        self.edits
+            .push(action, key, (before, sel), (after, w.selection));
+        Ok(())
+    }
+
+    /// Undo/Redo (step 45, APP-04 §2.4): the last change of the active
+    /// field, its text and selection; `arg` 1 undo, 2 redo, 3 toggle.
+    /// Nothing to do is not an error.
+    fn undo_redo(&mut self, host: &mut dyn Host, arg: u16) {
+        let here = host.window().field.and_then(|f| Self::field_key(host, f));
+        if here.is_none() || self.edits.top_key() != here.as_ref() {
+            return;
+        }
+        let redo = match arg {
+            2 => true,
+            3 => self.edits.toggle_redoes(),
+            _ => false,
+        };
+        let e = if redo {
+            self.edits.redo()
+        } else {
+            self.edits.undo()
+        };
+        let Some(e) = e else { return };
+        let (t, r, key) = e.key;
+        let (text, sel) = if redo { &e.after } else { &e.before }.clone();
+        host.db().set_values(t, r, &[(key, text)]);
+        host.window().selection = sel;
     }
 }
 

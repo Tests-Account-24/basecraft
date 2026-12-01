@@ -528,6 +528,49 @@ fn field_commit_runs_lookups_and_validation() {
     assert_eq!(t.records.len(), 1);
 }
 
+/// APP-04 in Browse mode: typing is one « Frappe » step that Ctrl+Z and
+/// Edit › Undo take back (not egui's own undo too), Ctrl+Y redoes, and
+/// Tab empties the field's history.
+#[test]
+fn field_undo_and_redo() {
+    use fmstore::undo::Action;
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let actions = |h: &Harness<'_, App>| h.state().edits.undo.next_actions();
+    let fr = i18n::french();
+    retype(&mut h, 0, "2");
+    assert_eq!(invoices(&h, "ClientId"), ["2"]);
+    assert_eq!(actions(&h), (Some(Action::Typing), None));
+    let [undo, redo] = editing::undo_labels(actions(&h));
+    let typing = if fr { "Annuler Frappe" } else { "Undo Typing" };
+    assert_eq!(undo, (typing.to_string(), true));
+    let none = if fr {
+        "Impossible de rétablir"
+    } else {
+        "Can't Redo"
+    };
+    assert_eq!(redo, (none.to_string(), false));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(invoices(&h, "ClientId"), ["1"]);
+    assert_eq!(actions(&h), (None, Some(Action::Typing)));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run_steps(2);
+    assert_eq!(invoices(&h, "ClientId"), ["2"]);
+    // Edit › Undo Typing, the field keeping its history while the menu
+    // is open.
+    h.get_by_label(tr("Edit")).click();
+    h.run_steps(2);
+    assert_eq!(actions(&h).0, Some(Action::Typing), "menu open");
+    h.get_by_label_contains(typing).click();
+    h.run_steps(2);
+    assert_eq!(invoices(&h, "ClientId"), ["1"]);
+    // Tab leaves the field: nothing to undo or redo any more.
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(actions(&h), (None, None));
+}
+
 /// Values of an Invoices field over the found set.
 fn invoices(h: &Harness<'_, App>, field: &str) -> Vec<String> {
     let app = h.state();
@@ -830,6 +873,16 @@ fn layout_mode_flow() {
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
     assert_eq!(bounds(&h, 9).left, 367.0);
+    // APP-04: consecutive moves are one « Déplacer » step.
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert_eq!(bounds(&h, 9).left, 368.0);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(bounds(&h, 9).left, 366.0);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run_steps(2);
+    assert_eq!(bounds(&h, 9).left, 368.0);
     // Inspector tabs.
     for tab in ["Styles", "Appearance", "Data", "Position"] {
         h.get_by_label(tr(tab)).click();
@@ -910,6 +963,10 @@ fn layout_mode_flow() {
     // Layouts › New Layout/Report…: written to the file, then opened.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
     h.run_steps(3);
+    // The layout history survived Browse mode (APP-04 §2.3): the tab
+    // control drawn last is still « Nouveau ».
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert_eq!(ds.undo_steps()[0], Some(Some(fmstore::undo::Action::New)));
     h.get_by_label(tr("Layouts")).click();
     h.run_steps(2);
     h.get_by_label(tr("New Layout/Report…")).click();
@@ -1644,10 +1701,11 @@ fn control_styles_in_browse_and_find() {
     h.get_by_label("L").click();
     h.run_steps(2);
     assert_eq!(thing(&h, "Size"), "L");
-    // Edit › Undo takes the last pick back.
+    // APP-04: a pick is not typed into a field, so Undo has nothing to
+    // take back.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(2);
-    assert_eq!(thing(&h, "Size"), "M");
+    assert_eq!(thing(&h, "Size"), "L");
     // The calendar opens on the field's month: March 2026.
     click_input(&mut h, 0);
     h.get_by_label("March 2026");
