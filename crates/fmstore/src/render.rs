@@ -1,4 +1,4 @@
-//! LAY-08 v1.0 (partial): drawing a layout in Browse mode, as a display
+//! LAY-08 v1.1 (partial): drawing a layout in Browse mode, as a display
 //! list independent of any UI.
 //!
 //! [`render_layout`] turns a layout's objects and the values they show
@@ -6,45 +6,55 @@
 //! at 100 %, §2.1), in drawing order, each with its clip. The app
 //! rasterises them; the same shapes can go to [`crate::pdf`].
 //!
-//! Rules (§2.2–2.5):
+//! Rules (§2.2–2.6):
 //! - **Box.** A [`Shape::Path`] `Rect` filling the object's bounds, with
 //!   PDF's semantics (PRN-02 §2.8.3): the border lies *inside* the bounds
 //!   (pixels `left` … `right − 1`), the fill inside the border. Rounded
 //!   corners are the arc of [`RoundRect`] inscribed in the bounds; the
 //!   border is the ring between [`ring`]'s two outlines. Coverage
 //!   (antialiasing) is the rasteriser's job.
-//! - **Text.** The text area is the bounds minus the border minus the
-//!   style's margins ([`RenderStyle::margin_x`], [`RenderStyle::margin_top`],
-//!   in em). Text wraps between words to its width ([`pdf::wrap_runs`]);
-//!   one [`Shape::Block`] per shown line, `wrap` off. A line is shown when
-//!   its line box ends inside the border (the first line always, clipped):
-//!   a one-line field shows its first wrapped line, cut between words,
-//!   with no ellipsis.
-//! - 🔸 **Baseline** (from font metrics; §5 leaves it open): line pitch
-//!   `p = leading × size` (1.25, PRN-02); the line box is `p` high from
-//!   the text area's top, the font's ascent + descent centred in it
-//!   (half-leading), so `baseline = top + (p − (asc − desc)) / 2 + asc`.
-//!   Arial 12 (asc 0.905, desc 0.212 em) with a 1 pt border and a 0.25 em
-//!   top margin gives `T + 15.66`: caps (0.716 em) from `T + 7.06`,
-//!   descenders (0.21 em) to `T + 18.2`, the sample's band `T + 7 … 17`.
-//!   A block's baseline is its top + the first run's ascent (PRN-02).
-//! - **Ink.** The first glyph's ink is at the text area's left + the
-//!   glyph's left side bearing (glyf xMin, [`text_ink`]): 1 border + 6
-//!   margin (0.5 em) + ≈ 0.6 (Arial `C`) → column `L + 8`.
+//! - **Text box** (§2.6) = the bounds minus the border width minus the
+//!   padding ([`RenderStyle::pad_left`] … `pad_bottom`, points; the
+//!   inspector's default is left 6, top 3, right 6, bottom 2). Text wraps
+//!   between words to its width; a word longer than the line is cut
+//!   between two letters, no hyphen ([`pdf::wrap_runs_split`]). One
+//!   [`Shape::Block`] per shown line, `wrap` off, clipped across to the
+//!   text box (a box narrower than a glyph shows a slice of it) and down
+//!   to the inside of the border. A line is shown when its line box ends
+//!   inside the border (the first line always): a one-line field shows
+//!   its first wrapped line, with no ellipsis.
+//! - **Vertical alignment** ([`VAlign`]): the lines' block (`n × p`)
+//!   starts at the text box's top, is centred in it, or ends at its
+//!   bottom. 🔸 When it does not fit, every alignment starts at the top.
+//! - 🔸 **Baseline** (fitted from font metrics; §5 leaves it open): line
+//!   pitch `p = leading × size` (1.25, PRN-02); the line box is `p` high,
+//!   the font's ascent + descent centred in it (half-leading), so
+//!   `baseline = line top + (p − (asc − desc)) / 2 + asc`. Arial 12 (asc
+//!   0.905, desc 0.212 em) puts the caps (0.716 em) at line top + 3.07
+//!   and the descenders (0.21 em) at + 14.2: ink y = border + top
+//!   padding plus ≈ 3, as measured (§2.6: 7, 8, 10, 14 for border 1, 2,
+//!   4 and top padding 10). A block's baseline is its top + the first run's ascent
+//!   (PRN-02).
+//! - **Ink.** The first glyph's ink is at the text box's left + the
+//!   glyph's left side bearing (glyf xMin, [`text_ink`]): border + left
+//!   padding + ≈ 0.6 (Arial `C`) → `L + 8` for border 1, padding 6.
 //! - **Order.** List order; a later object covers an earlier one.
 //! - **Portal.** Its box, then `rows` row bands of `(height − 2 border) /
 //!   rows` inside the border, [`RenderStyle::alt_fill`] on rows 1, 3, 5…
 //!   (every row, with or without a related record), then its inner
 //!   objects (flag `IN_PORTAL`, within its bounds) once per related
-//!   record, moved down by the row height.
+//!   record, moved down by the row height. With
+//!   [`RenderStyle::scroll_bar`] (§2.6), inside the border at the right:
+//!   a 1 pt rule in the border colour and a 16 pt track, drawn even when
+//!   every record fits; the rows stop at the rule. 🔸 The thumb is not
+//!   drawn (track only), nor the arrows.
 //!
 //! Style values are inputs ([`RenderStyle`]); [`RenderStyle::basecraft`]
 //! gives BaseCraft's own defaults (colours from
 //! [`crate::themes::neutral_styles`]).
 //!
-//! 🔸 Not drawn: scroll bars, containers, charts, tab / slide controls'
-//! panels (drawn as boxes), repetitions, vertical alignment; a word wider
-//! than the field is not split (it is clipped).
+//! 🔸 Not drawn: scroll bar thumbs and arrows, containers, charts, tab /
+//! slide controls' panels (drawn as boxes), repetitions.
 
 use fmfind::RecordId;
 
@@ -77,15 +87,35 @@ pub struct RenderStyle {
     pub size: f64,
     pub text_rgb: [f64; 3],
     pub align: Align,
-    /// Left and right text margin, em.
-    pub margin_x: f64,
-    /// Top text margin, em.
-    pub margin_top: f64,
+    pub valign: VAlign,
+    /// Padding (the inspector's *Espacement*) inside the border, points.
+    pub pad_left: f64,
+    pub pad_top: f64,
+    pub pad_right: f64,
+    pub pad_bottom: f64,
     /// Line pitch, × size.
     pub leading: f64,
     /// A portal's alternate row fill (rows 1, 3, 5…).
     pub alt_fill: Option<[f64; 3]>,
+    /// A portal's vertical scroll bar (portal setup; its flag bit is not
+    /// specified, LAY-02 🔸, so the caller says).
+    pub scroll_bar: bool,
 }
+
+/// Vertical alignment of the text in its text box (§2.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// §2.6: a portal scroll bar's width inside the border: a 1 pt rule and
+/// a 16 pt track.
+pub const PORTAL_SCROLL_BAR: f64 = 17.0;
+/// The scroll bar's track colour (BaseCraft's own; not measured).
+pub const SCROLL_TRACK: [f64; 3] = [0.94, 0.94, 0.94];
 
 /// BaseCraft's own field border: 1 pt mid grey, radius 2.
 pub const BASECRAFT_BORDER: Stroke = Stroke {
@@ -93,9 +123,9 @@ pub const BASECRAFT_BORDER: Stroke = Stroke {
     rgb: [0.6, 0.6, 0.6],
 };
 pub const BASECRAFT_RADIUS: f64 = 2.0;
-/// BaseCraft's own text margins, em.
-pub const BASECRAFT_MARGIN_X: f64 = 0.25;
-pub const BASECRAFT_MARGIN_TOP: f64 = 0.125;
+/// BaseCraft's own padding, points: left/right, top/bottom.
+pub const BASECRAFT_PAD_X: f64 = 3.0;
+pub const BASECRAFT_PAD_Y: f64 = 1.5;
 
 impl RenderStyle {
     /// BaseCraft's default for an object of `kind`: fill and text colour
@@ -131,10 +161,14 @@ impl RenderStyle {
             size: 12.0,
             text_rgb,
             align: Align::Left,
-            margin_x: BASECRAFT_MARGIN_X,
-            margin_top: BASECRAFT_MARGIN_TOP,
+            valign: VAlign::Top,
+            pad_left: BASECRAFT_PAD_X,
+            pad_top: BASECRAFT_PAD_Y,
+            pad_right: BASECRAFT_PAD_X,
+            pad_bottom: BASECRAFT_PAD_Y,
             leading: LEADING,
             alt_fill: None,
+            scroll_bar: false,
         }
     }
 
@@ -261,12 +295,46 @@ pub fn render_layout(
         let rows = p.rows.unwrap_or(1.0).max(1.0).floor();
         let bw = st.border_width();
         let row_h = (b.bottom - b.top - 2.0 * bw) / rows;
+        let rows_right = b.right
+            - bw
+            - if st.scroll_bar {
+                PORTAL_SCROLL_BAR
+            } else {
+                0.0
+            };
         let band = |k: f64| Bounds {
             top: b.top + bw + k * row_h,
             bottom: b.top + bw + (k + 1.0) * row_h,
             left: b.left + bw,
-            right: b.right - bw,
+            right: rows_right,
         };
+        if st.scroll_bar {
+            // §2.6: rule, then track, always drawn. 🔸 Thumb: not drawn
+            // (track only); arrows not drawn.
+            let rule = st.border.map_or([0.6; 3], |s| s.rgb);
+            for (left, right, rgb) in [
+                (rows_right, rows_right + 1.0, rule),
+                (rows_right + 1.0, b.right - bw, SCROLL_TRACK),
+            ] {
+                let r = Bounds {
+                    top: b.top + bw,
+                    bottom: b.bottom - bw,
+                    left,
+                    right,
+                };
+                out.push(DisplayItem {
+                    object: o.id,
+                    clip: r,
+                    shape: Shape::Path {
+                        bounds: r,
+                        geometry: Geometry::Rect { radius: 0.0 },
+                        fill: Some(rgb),
+                        stroke: None,
+                        dash: Dash::Solid,
+                    },
+                });
+            }
+        }
         if let Some(c) = st.alt_fill {
             for k in (0..rows as usize).step_by(2) {
                 let r = band(k as f64);
@@ -335,11 +403,12 @@ fn draw_object(
     let Some(tt) = fonts.get(st.font) else { return };
     let bw = st.border_width();
     let em = st.size;
+    // §2.6: the text box = bounds − border − padding.
     let area = Bounds {
-        left: b.left + bw + st.margin_x * em,
-        right: b.right - bw - st.margin_x * em,
-        top: b.top + bw + st.margin_top * em,
-        bottom: b.bottom - bw,
+        left: b.left + bw + st.pad_left,
+        right: b.right - bw - st.pad_right,
+        top: b.top + bw + st.pad_top,
+        bottom: b.bottom - bw - st.pad_bottom,
     };
     let mut run = Run::new(&text, st.font, st.size);
     run.rgb = st.text_rgb;
@@ -355,20 +424,33 @@ fn draw_object(
         f64::from(tt.descent) * em / units,
     );
     let pitch = st.leading * em;
+    let lines = pdf::wrap_runs_split(&block, |r, c| run_advance(tt, r, c), true);
+    // Vertical alignment; 🔸 overflowing text shows from the top.
+    let free = area.bottom - area.top - lines.len() as f64 * pitch;
+    let top = area.top
+        + match st.valign {
+            _ if free < 0.0 => 0.0,
+            VAlign::Top => 0.0,
+            VAlign::Middle => free / 2.0,
+            VAlign::Bottom => free,
+        };
     // 🔸 half-leading model (module notes).
-    let first = area.top + (pitch - (asc - desc)) / 2.0 + asc;
-    for (i, line) in pdf::wrap_runs(&block, |r, c| run_advance(tt, r, c))
-        .iter()
-        .enumerate()
-    {
+    let first = top + (pitch - (asc - desc)) / 2.0 + asc;
+    // Glyphs are clipped to the text box across, to the border down.
+    let clip = Bounds {
+        top: b.top + bw,
+        bottom: b.bottom - bw,
+        ..area
+    };
+    for (i, line) in lines.iter().enumerate() {
         let fi = i as f64;
-        if i > 0 && area.top + (fi + 1.0) * pitch > area.bottom + 1e-9 {
+        if i > 0 && top + (fi + 1.0) * pitch > b.bottom - bw + 1e-9 {
             break;
         }
         let base = first + fi * pitch;
         out.push(DisplayItem {
             object: o.id,
-            clip: b,
+            clip,
             shape: Shape::Block(TextBlock {
                 bounds: Bounds {
                     top: base - asc,

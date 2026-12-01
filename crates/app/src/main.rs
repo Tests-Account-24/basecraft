@@ -753,6 +753,8 @@ impl App {
                 d.db.commit_record(t, r);
             }
             self.editing = None;
+            // APP-04 §2.2: a commit empties the field's history.
+            self.edits.undo.clear();
             self.window_transaction("Modified", t, &[r]);
             return true;
         }
@@ -885,7 +887,10 @@ impl App {
             disk,
             triggers: (!self.from_trigger).then_some(&d.triggers),
         };
+        // Step 45 works on the field history the user's typing fills.
+        engine.edits = std::mem::take(&mut self.edits.undo);
         let out = f(&mut engine, &mut host);
+        self.edits.undo = std::mem::take(&mut engine.edits);
         self.steps_ui.disk = host.disk;
         let window = host.window;
         self.engine = Some(engine);
@@ -1350,7 +1355,8 @@ impl App {
         if self.layout >= d.layouts.len() {
             return;
         }
-        self.designer = Some(design::Designer::new(d, self.layout));
+        let kept = self.edits.layout.take();
+        self.designer = Some(design::Designer::new(d, self.layout).with_history(kept));
         self.mode = Some(Mode::Layout);
     }
 
@@ -1366,7 +1372,7 @@ impl App {
     fn finish_layout(&mut self, then: design::Then) {
         match then {
             design::Then::Exit => {
-                self.designer = None;
+                self.edits.layout = self.designer.take().map(|ds| ds.into_history());
                 self.mode = Some(Mode::Browse);
             }
             design::Then::Switch(i) => {
@@ -2463,16 +2469,6 @@ fn draw_field(
                             });
                         }
                         if let Some(v) = picked {
-                            editing::record(
-                                ui.ctx(),
-                                editing::Edit {
-                                    table: t,
-                                    record: rec,
-                                    key,
-                                    before: before.clone(),
-                                    after: v.clone(),
-                                },
-                            );
                             *s = v;
                             changed = true;
                             left = true;
@@ -2489,6 +2485,7 @@ fn draw_field(
                                 Color32::from_gray(170),
                             );
                         }
+                        let sel = editing::selection(ui.ctx(), edit_id);
                         let r = match &shown {
                             Some((text, color)) => {
                                 let mut l2 = lk.clone();
@@ -2535,20 +2532,6 @@ fn draw_field(
                                 cal_over = over;
                                 if let Some(d) = pick {
                                     let v = engine::stored_text(&calc::Value::Date(d), loc);
-                                    editing::record(
-                                        ui.ctx(),
-                                        editing::Edit {
-                                            table: t,
-                                            record: rec,
-                                            key,
-                                            before: s.clone(),
-                                            after: v.clone(),
-                                        },
-                                    );
-                                    // The edit is recorded: leaving the field does not again.
-                                    ui.data_mut(|d| {
-                                        d.insert_temp(edit_id.with("before"), v.clone())
-                                    });
                                     *s = v;
                                     changed = true;
                                     left = true;
@@ -2586,21 +2569,11 @@ fn draw_field(
                             .lost_focus()
                             .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
                             .flatten();
-                        if let Some(b) = leaving.clone() {
-                            editing::record(
-                                ui.ctx(),
-                                editing::Edit {
-                                    table: t,
-                                    record: rec,
-                                    key,
-                                    before: b,
-                                    after: s.clone(),
-                                },
-                            );
-                        }
                         if r.changed() {
                             changed = true;
                             events.push((o.id, event::OBJECT_MODIFY));
+                            let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
+                            editing::record(ui.ctx(), (t, rec, key), (before.clone(), sel), after);
                         }
                         let mut over = false;
                         if !completions.is_empty() {
@@ -2620,16 +2593,6 @@ fn draw_field(
                                 });
                             over = shown.response.contains_pointer();
                             if let Some(v) = shown.inner.inner {
-                                editing::record(
-                                    ui.ctx(),
-                                    editing::Edit {
-                                        table: t,
-                                        record: rec,
-                                        key,
-                                        before: s.clone(),
-                                        after: v.clone(),
-                                    },
-                                );
                                 *s = v;
                                 changed = true;
                                 left = true;
@@ -2860,6 +2823,7 @@ impl App {
         self.data_viewer_window(&ctx);
         self.launch_window(&ctx);
         self.windows_frame(ui);
+        self.editing_end_frame(&ctx);
         self.others_frame(&ctx);
     }
 
@@ -2923,7 +2887,8 @@ impl App {
         if self.doc.is_some() && self.mode() != Mode::Layout {
             self.layout_size(ui.max_rect().size());
         }
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.edits.menu_bar = Some(bar.response.rect);
         self.remote_frame(ui);
         if self.doc.is_some() && self.win.toolbar {
             egui::Panel::top("status").show(ui, |ui| {

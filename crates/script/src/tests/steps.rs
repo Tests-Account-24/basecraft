@@ -546,13 +546,19 @@ fn editing_steps() {
         rawp(sid::UNDO_REDO, &[], 0, 1),
         var_c(&h, "$d", "People::Age"),
         rawp(sid::UNDO_REDO, &[], 0, 2),
+        var_c(&h, "$g", "People::Age"),
+        // APP-04: Toggle after a redo undoes; nothing left to undo is 0.
+        rawp(sid::UNDO_REDO, &[], 0, 3),
+        var_c(&h, "$e", "People::Age"),
+        rawp(sid::UNDO_REDO, &[], 0, 1),
+        var_c(&h, "$f", "Get ( LastError )"),
         exit_c(
             &h,
-            "People::City & \"|\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & $d & \"|\" & People::Age",
+            "People::City & \"|\" & $a & \"|\" & $b & \"|\" & $c & \"|\" & $d & \"|\" & $g & \"|\" & $e & \"|\" & $f",
         ),
     ];
     let (e, o) = go(&mut h, steps);
-    assert_eq!(o.result.to_text(), "Ann|1/3|2/2||34|");
+    assert_eq!(o.result.to_text(), "Ann|1/3|2/2||34||34|0");
     assert_eq!(e.clipboard.as_deref(), Some("Ann"));
 }
 

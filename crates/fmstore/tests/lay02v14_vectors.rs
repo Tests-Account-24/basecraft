@@ -93,7 +93,7 @@ fn built() -> Result<(Vec<u8>, u32), String> {
     let pb = (b(600.0, 20.0, 620.0, 120.0), b(630.0, 20.0, 730.0, 220.0));
     e(add_popover(&mut f, id, pb, None, at, WHO, l))?;
     let step = go_to_record(GoTo::First);
-    let bb = b(750.0, 20.0, 772.0, 319.0);
+    let bb = b(750.0, 20.0, 772.0, 320.0);
     let steps = [step.clone(), step.clone(), step];
     e(add_button_bar(&mut f, id, bb, &steps, at, WHO, l))?;
     let addr = e(text_calc("data:text/html,hi"))?;

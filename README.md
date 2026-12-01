@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 102 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · started 2026-11-28
+**Specified: 105 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -183,12 +183,15 @@ only the spec, and finally integrated into the engine. Details and rules:
 | PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | ✅ yes: File › Print, Save Records as PDF, `print-pdf` and MCP `print_pdf` draw `fmstore::pdf` shapes (paths, styled runs, images, icons) and write them with `fmstore::pdf`; the old writer is deleted. Charts are vector shapes, not `ChartImage`. Fonts: installed TrueType faces, else egui's bundled Ubuntu Light / Hack (always on the web) |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | ✅ yes: script steps 243–247 build the PDF with `fmstore::pdfsteps::PdfDoc`; not a PDF gives 830 |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
-| APP-04 Undo and Redo | ✅ v1.0 | ✅ `fmstore` | — |
+| APP-04 Undo and Redo | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer, other layout edits as whole-layout steps with a bare « Annuler » (🔸), kept over Browse; step 45 on the same history |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
-| IO-06 Folder import | ✅ v1.0 | 🚧 `fmstore` | — |
-| LAY-11 Labels and envelopes | ✅ v1.1 | 🚧 `fmstore` | — |
+| IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
+| LAY-11 Labels and envelopes | ✅ v1.1 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
-| LOC-02 Languages | 🚧 | — | — |
+| LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | — |
+| LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | — |
+| APP-03 Preferences | ✅ v1.0 | — | — |
+| CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
@@ -196,7 +199,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| LAY-02 Layout objects | ✅ v1.4 | ✅ `fmstore` | — |
+| LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected

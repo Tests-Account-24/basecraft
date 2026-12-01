@@ -36,9 +36,13 @@ pub fn uuid_text(b: &[u8; 16]) -> String {
     )
 }
 
-/// `Get ( UUIDNumber )`: `prefix` (🔸 its content is unknown; random is
-/// chosen) then the UUID bytes in text order, read as one big-endian
-/// integer below 2^192, in decimal without leading zeros.
+/// `Get ( UUIDNumber )` (CAL-37 Annex A): 64 random `prefix` bits then the
+/// UUID bytes in text order, read as one big-endian integer below 2^192,
+/// in decimal without leading zeros (so 58 digits or fewer). Text order
+/// puts the version nibble in the high half of byte 7 of the low 128
+/// bits, the GUID memory layout: bits 71–68 = `0100`, and the variant
+/// byte 8 gives bits 63–62 = `10`; the other 186 bits are random.
+/// 🔸 The order of the other bytes.
 pub fn uuid_number(prefix: [u8; 8], b: &[u8; 16]) -> String {
     let mut n: Vec<u8> = prefix.iter().chain(&text_order(b)).copied().collect();
     let mut digits = Vec::new();

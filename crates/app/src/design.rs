@@ -20,6 +20,7 @@ use fmp12::theme::{self, Length, NORMAL, ObjectStyle, PropsExt, Rgba, SELF, TEXT
 use crate::Doc;
 use crate::i18n::tr;
 use crate::look::{self, Look};
+use fmstore::undo::Action;
 
 #[cfg(test)]
 mod fms_corpus;
@@ -222,6 +223,52 @@ enum Dialog {
     DeleteLayout,
 }
 
+/// Objects of a layout-history step, with their places in the z-order.
+type Objs = Vec<(usize, LayoutObject)>;
+
+/// A layout-history state: the objects a step touched, or the whole
+/// layout for an edit APP-04 names no action for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Snap {
+    Objs(Objs),
+    Layout(Box<Layout>),
+}
+
+/// The layout-mode undo history (APP-04).
+pub type LayoutUndo = fmstore::undo::LayoutHistory<Snap>;
+
+/// 🔸 The action stored with a whole-layout step (resize, Inspector,
+/// parts, groups, z-order, Layout Setup…): one that never merges. Its
+/// label is the bare verb ([`crate::editing::step_labels`]).
+// ponytail: unobserved wording; replace by the real action names once
+// APP-04 v1.1 records them.
+const OTHER: Action = Action::Clear;
+
+/// What an edit did to the layout.
+enum Step {
+    New(Objs),
+    Delete(Objs),
+    Move(Objs, Objs),
+    Other,
+}
+
+impl Step {
+    /// Its label's action (`None`: the bare verb).
+    fn action(&self) -> Option<Action> {
+        match self {
+            Step::New(_) => Some(Action::New),
+            Step::Delete(_) => Some(Action::Delete),
+            Step::Move(..) => Some(Action::Move),
+            Step::Other => None,
+        }
+    }
+}
+
+/// A history key for object `id`.
+fn undo_key(id: u64) -> u32 {
+    u32::try_from(id).unwrap_or(u32::MAX)
+}
+
 /// Layout objects copied (Edit › Copy), shared by every layout.
 static CLIPBOARD: std::sync::Mutex<Vec<LayoutObject>> = std::sync::Mutex::new(Vec::new());
 
@@ -233,8 +280,12 @@ pub struct Designer {
     sel: BTreeSet<u64>,
     /// Part selected by a click on its label.
     sel_part: Option<usize>,
-    undo: Vec<Layout>,
-    redo: Vec<Layout>,
+    /// APP-04: Nouveau, Déplacer, Supprimer and the other edits
+    /// (`fmstore::undo`).
+    history: LayoutUndo,
+    /// The layout before the edit a checkpoint announced (recorded in
+    /// `history` by [`Designer::settle`]).
+    undo_from: Option<Layout>,
     tool: Tool,
     drag: Option<Drag>,
     tab: Tab,
@@ -426,8 +477,8 @@ impl Designer {
             layout,
             sel: BTreeSet::new(),
             sel_part: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: LayoutUndo::default(),
+            undo_from: None,
             tool: Tool::Select,
             drag: None,
             tab: Tab::Position,
@@ -533,19 +584,122 @@ impl Designer {
             self.index = l;
             self.layout = doc.layouts[l].clone();
             self.saved = self.layout.clone();
-            self.undo.clear();
-            self.redo.clear();
             self.prune_selection();
         }
     }
 
+    /// Before an edit: what it changes is recorded once it is done.
     fn checkpoint(&mut self) {
-        self.undo.push(self.layout.clone());
-        self.redo.clear();
+        self.settle();
+        self.undo_from = Some(self.layout.clone());
         self.touched = None;
     }
 
-    /// Checkpoint for an Inspector edit of `what` (coalesced).
+    /// Records the edit announced by the last checkpoint.
+    fn settle(&mut self) {
+        if let Some(before) = self.undo_from.take() {
+            self.record(before);
+        }
+    }
+
+    /// APP-04: an edit from layout `before` to the current one is
+    /// `Nouveau` (objects added), `Supprimer` (removed) or `Déplacer`
+    /// (moved, same size), one step for all the objects it touches; any
+    /// other change is a whole-layout step (🔸). `None`: no change.
+    fn classify(&self, before: &Layout) -> Option<Step> {
+        let (b, after) = (&before.objects, &self.layout.objects);
+        let pick = |from: &[LayoutObject], other: &[LayoutObject]| -> Objs {
+            from.iter()
+                .enumerate()
+                .filter(|(_, o)| !other.iter().any(|x| x.id == o.id))
+                .map(|(i, o)| (i, o.clone()))
+                .collect()
+        };
+        let (gone, added) = (pick(b, after), pick(after, b));
+        let (mut from, mut to) = (Objs::new(), Objs::new());
+        for (i, o) in b.iter().enumerate() {
+            if let Some(j) = after.iter().position(|x| x.id == o.id)
+                && after[j] != *o
+            {
+                from.push((i, o.clone()));
+                to.push((j, after[j].clone()));
+            }
+        }
+        let moved = |(_, a): &(usize, LayoutObject), (_, b): &(usize, LayoutObject)| {
+            let size = |o: &LayoutObject| {
+                (
+                    o.bounds.bottom - o.bounds.top,
+                    o.bounds.right - o.bounds.left,
+                )
+            };
+            let same = LayoutObject {
+                bounds: b.bounds.clone(),
+                ..a.clone()
+            };
+            same == *b && size(a) == size(b)
+        };
+        let rest_same = || {
+            let mut l = before.clone();
+            l.objects = after.clone();
+            l == self.layout
+        };
+        if *before == self.layout {
+            return None;
+        }
+        Some(match (gone.is_empty(), added.is_empty(), from.is_empty()) {
+            (true, false, true) if rest_same() => Step::New(added),
+            (false, true, true) if rest_same() => Step::Delete(gone),
+            (true, true, false)
+                if rest_same() && from.iter().zip(&to).all(|(a, b)| moved(a, b)) =>
+            {
+                Step::Move(from, to)
+            }
+            _ => Step::Other,
+        })
+    }
+
+    /// Records the edit from layout `before` to the current one.
+    fn record(&mut self, before: Layout) {
+        // ponytail: the step's key is its lowest object id, so moves of
+        // two selections sharing it merge.
+        let key = |v: &Objs| v.iter().map(|(_, o)| o.id).min().map_or(0, undo_key);
+        match self.classify(&before) {
+            None => {}
+            Some(Step::New(o)) => self.history.created(key(&o), Snap::Objs(o)),
+            Some(Step::Delete(o)) => self.history.deleted(key(&o), Snap::Objs(o)),
+            Some(Step::Move(a, b)) => self.history.moved(key(&a), Snap::Objs(a), Snap::Objs(b)),
+            Some(Step::Other) => {
+                let after = Snap::Layout(Box::new(self.layout.clone()));
+                let before = Snap::Layout(Box::new(before));
+                self.history.push(OTHER, 0, Some(before), Some(after));
+            }
+        }
+    }
+
+    /// Puts a state back: objects `out` leave, `back` return at their
+    /// places; a whole-layout `back` replaces the layout.
+    fn restore(&mut self, out: Option<Snap>, back: Option<Snap>) {
+        if let Some(Snap::Layout(l)) = back {
+            self.layout = *l;
+            self.prune_selection();
+            return;
+        }
+        let objs = |s: Option<Snap>| match s {
+            Some(Snap::Objs(v)) => v,
+            _ => Objs::new(),
+        };
+        let (out, back) = (objs(out), objs(back));
+        let ids: BTreeSet<u64> = out.iter().chain(&back).map(|(_, o)| o.id).collect();
+        self.layout.objects.retain(|o| !ids.contains(&o.id));
+        for (i, o) in back {
+            let i = i.min(self.layout.objects.len());
+            self.layout.objects.insert(i, o);
+        }
+        self.prune_selection();
+    }
+
+    /// Checkpoint for an Inspector edit of `what` (coalesced: recorded
+    /// when another edit, an undo or a redo comes).
     fn touch(&mut self, what: &'static str) {
         if self.touched != Some(what) {
             self.checkpoint();
@@ -555,27 +709,58 @@ impl Designer {
 
     pub fn undo(&mut self) {
         self.end_text_edit();
-        if let Some(l) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.layout, l));
-            self.prune_selection();
+        self.settle();
+        if let Some(e) = self.history.undo() {
+            let (out, back) = (e.after.clone(), e.before.clone());
+            self.restore(out, back);
         }
         self.touched = None;
     }
 
     pub fn redo(&mut self) {
-        if let Some(l) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.layout, l));
-            self.prune_selection();
+        self.settle();
+        if let Some(e) = self.history.redo() {
+            let (out, back) = (e.before.clone(), e.after.clone());
+            self.restore(out, back);
         }
         self.touched = None;
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+    /// The next undo and redo for the Edit menu: `None` nothing to do,
+    /// `Some(None)` an edit with no APP-04 action, `Some(Some(a))` action
+    /// `a` ([`crate::editing::step_labels`]).
+    pub fn undo_steps(&mut self) -> [Option<Option<Action>>; 2] {
+        // An Inspector edit in progress stays one step.
+        if self.touched.is_none() {
+            self.settle();
+        }
+        if let Some(s) = self.undo_from.as_ref().and_then(|b| self.classify(b)) {
+            return [Some(s.action()), None];
+        }
+        let named = |e: &fmstore::undo::Entry<u32, Option<Snap>>| {
+            let whole = matches!(
+                e.after.as_ref().or(e.before.as_ref()),
+                Some(Snap::Layout(_))
+            );
+            (!whole).then_some(e.action)
+        };
+        let [u, r] = self.history.next_entries();
+        [u.map(named), r.map(named)]
     }
 
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+    /// The layout id and its history, kept over a trip to Browse mode
+    /// (APP-04 §2.3).
+    pub fn into_history(mut self) -> (u32, LayoutUndo) {
+        self.settle();
+        (self.layout.id, self.history)
+    }
+
+    /// Takes back the history kept for this layout.
+    pub fn with_history(mut self, kept: Option<(u32, LayoutUndo)>) -> Self {
+        if let Some((_, h)) = kept.filter(|(id, _)| *id == self.layout.id) {
+            self.history = h;
+        }
+        self
     }
 
     fn prune_selection(&mut self) {
@@ -660,10 +845,8 @@ impl Designer {
         if ids.is_empty() {
             return;
         }
-        if self.touched != Some("nudge") {
-            self.checkpoint();
-            self.touched = Some("nudge");
-        }
+        // Consecutive moves merge into one step (APP-04).
+        self.checkpoint();
         for o in self
             .layout
             .objects
@@ -828,16 +1011,17 @@ impl Designer {
             }
         }
         ui.separator();
+        let [(undo, u), (redo, r)] = crate::editing::step_labels(self.undo_steps());
         if ui
-            .add_enabled(self.can_undo(), egui::Button::new("↶"))
-            .on_hover_text(tr("Undo"))
+            .add_enabled(u, egui::Button::new("↶"))
+            .on_hover_text(undo)
             .clicked()
         {
             self.undo();
         }
         if ui
-            .add_enabled(self.can_redo(), egui::Button::new("↷"))
-            .on_hover_text(tr("Redo"))
+            .add_enabled(r, egui::Button::new("↷"))
+            .on_hover_text(redo)
             .clicked()
         {
             self.redo();
@@ -1203,14 +1387,14 @@ impl Designer {
             Some(Drag::Move { orig, .. }) => {
                 if orig != self.layout {
                     self.reparent_moved();
-                    self.undo.push(orig);
-                    self.redo.clear();
+                    self.settle();
+                    self.record(orig);
                 }
             }
             Some(Drag::Resize { orig, .. } | Drag::Part { orig, .. }) => {
                 if orig != self.layout {
-                    self.undo.push(orig);
-                    self.redo.clear();
+                    self.settle();
+                    self.record(orig);
                 }
             }
             Some(Drag::Guide(i)) => {
@@ -3162,9 +3346,8 @@ impl Designer {
         if let Some(s) = self.setup.take().filter(|_| ok) {
             let before = self.layout.clone();
             if crate::layout_setup::apply(&mut self.layout, &s.layout) {
-                self.undo.push(before);
-                self.redo.clear();
-                self.touched = None;
+                self.settle();
+                self.record(before);
             }
         }
     }
@@ -3741,17 +3924,24 @@ pub(crate) mod tests {
         // Arrow keys: Shift moves by 10.
         ds.nudge(10.0, 0.0);
         assert_eq!(bounds(&ds, 9).1, 386.0);
-        ds.undo();
-        assert_eq!(bounds(&ds, 9).1, 376.0);
+        // APP-04: the drag and the arrow move are one « Déplacer » step.
         ds.undo();
         assert_eq!(bounds(&ds, 9), (112.0, 366.0, 156.0, 632.0));
         ds.redo();
-        assert_eq!(bounds(&ds, 9).0, 132.0);
+        assert_eq!(bounds(&ds, 9), (132.0, 386.0, 176.0, 652.0));
+        ds.nudge(-10.0, 0.0);
+        assert_eq!(bounds(&ds, 9).1, 376.0);
         // Resize from the bottom-right handle.
         let br = egui::pos2(642.0, 176.0);
         ds.press(br, false, false, None);
         ds.drag_to(br + Vec2::new(-42.0, 4.0));
         ds.release();
+        assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
+        // A resize is a whole-layout step with the bare verb (🔸).
+        assert_eq!(ds.undo_steps(), [Some(None), None]);
+        ds.undo();
+        assert_eq!(bounds(&ds, 9), (132.0, 376.0, 176.0, 642.0));
+        ds.redo();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
         // Shift-click adds field 8, marquee selects fields 10 and 12.
         ds.press(egui::pos2(700.0, 120.0), true, false, None);
@@ -3768,6 +3958,10 @@ pub(crate) mod tests {
         ds.release();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 80.0);
+        ds.undo();
+        let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
+        assert_eq!(body.height, 60.0);
+        ds.redo();
         // A rectangle drawn with the tool, deleted, then restored by undo.
         ds.tool = Tool::Rect;
         ds.press(egui::pos2(700.0, 50.0), false, false, None);

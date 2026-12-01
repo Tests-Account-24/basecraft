@@ -1,4 +1,4 @@
-//! LAY-08 v1.0 (G01–G08) through [`fmstore::render`]: the display list
+//! LAY-08 v1.1 (G01–G13) through [`fmstore::render`]: the display list
 //! checked pixel by pixel (pixel = unit square, sampled at its centre;
 //! ink rows / columns = those covered at least half). Text uses a
 //! synthetic face built as in the PRN-02 tests, with Arial-like vertical
@@ -13,9 +13,10 @@ use common::Tally;
 use fmstore::layouts::{
     Block, Bounds, IN_PORTAL, OBJ_FIELD, OBJ_PORTAL, OBJ_RECTANGLE, Object, Portal,
 };
-use fmstore::pdf::{Shape, Stroke, TextBlock, TrueType};
+use fmstore::pdf::{Shape, Stroke, TextBlock, TrueType, run_advance, wrap_runs};
 use fmstore::render::{
-    DisplayItem, RenderStyle, RoundRect, baseline, render_layout, ring, text_ink,
+    DisplayItem, RenderStyle, RoundRect, SCROLL_TRACK, VAlign, baseline, render_layout, ring,
+    text_ink,
 };
 
 // ------------------------------------------------------------ font
@@ -156,8 +157,9 @@ const LIGHT: [f64; 3] = [0.97, 0.97, 0.97];
 const GREY: [f64; 3] = [0.6, 0.6, 0.6];
 const TINT: [f64; 3] = [0.9, 0.93, 0.97];
 
-/// The test style of §2.2: border 1, radius 4, margins 0.5 em / 0.25 em
-/// (🔸 top), Arial-like 12 pt, light fill. Inputs, not theme constants.
+/// The test style of §2.2: border 1, radius 4, the inspector's default
+/// padding (§2.6: left 6, top 3, right 6, bottom 2), Arial-like 12 pt,
+/// light fill. Inputs, not theme constants.
 fn field_style() -> RenderStyle {
     RenderStyle {
         fill: Some(LIGHT),
@@ -166,8 +168,10 @@ fn field_style() -> RenderStyle {
             rgb: GREY,
         }),
         radius: 4.0,
-        margin_x: 0.5,
-        margin_top: 0.25,
+        pad_left: 6.0,
+        pad_top: 3.0,
+        pad_right: 6.0,
+        pad_bottom: 2.0,
         ..RenderStyle::basecraft(OBJ_FIELD)
     }
 }
@@ -523,6 +527,227 @@ fn lay08_vectors() {
         d.fill == Some([1.0; 3]) && d.text_rgb == BLACK && plain_portal.len() == 1,
         || format!("{d:?}"),
     );
+
+    // ---- §2.6 (v1.1): layout P, fields 180 × 40 at (100, 100 + 60 k).
+    let field = |k: u32| {
+        obj(
+            OBJ_FIELD,
+            20 + k,
+            b(
+                100.0,
+                100.0 + 60.0 * f64::from(k),
+                280.0,
+                140.0 + 60.0 * f64::from(k),
+            ),
+        )
+    };
+    let draw = |o: &Object, st: RenderStyle, text: &str| {
+        let text = text.to_string();
+        render_layout(
+            std::slice::from_ref(o),
+            &|_, _| Some(text.clone()),
+            2,
+            &|_| vec![],
+            &fonts,
+            &|_| st,
+        )
+    };
+    // First line's ink relative to the bounds: (x column, first row, last row).
+    let ink_at = |items: &[DisplayItem], o: &Object| {
+        let ob = o.bounds.unwrap_or_else(|| panic!("bounds"));
+        let l = blocks(items, o.id)[0];
+        let i = text_ink(&fonts[0], &l.runs[0], l.bounds.left, baseline(l, &fonts))
+            .unwrap_or_else(|| panic!("ink"));
+        let (r0, r1) = rows(i.top, i.bottom);
+        (
+            rows(i.left, i.right).0 - ob.left as i32,
+            r0 - ob.top as i32,
+            r1 - ob.top as i32,
+        )
+    };
+    let with_border = |w: f64| RenderStyle {
+        border: Some(Stroke {
+            width: w,
+            rgb: GREY,
+        }),
+        radius: 0.0,
+        ..field_style()
+    };
+
+    // G09: borders 2 / 4 inside the bounds, ink 9/8 and 11/10; radius 8:
+    // corner blank, arc ≈ 8 px, fill follows it.
+    let mut g09 = vec![];
+    for (k, w, ink) in [(1, 2.0, (9, 8)), (2, 4.0, (11, 10))] {
+        let f = field(k);
+        let items = draw(&f, with_border(w), "Hxg");
+        let bx = &items[0];
+        let (l, top) = (100, 100 + 60 * k as i32);
+        let wi = w as i32;
+        let ok = paint(bx, l - 1, top + 20).is_none()
+            && (0..wi).all(|d| {
+                paint(bx, l + d, top + 20) == Some(true)
+                    && paint(bx, 279 - d, top + 20) == Some(true)
+                    && paint(bx, 150, top + d) == Some(true)
+                    && paint(bx, 150, top + 39 - d) == Some(true)
+            })
+            && paint(bx, l + wi, top + 20) == Some(false)
+            && paint(bx, 280, top + 20).is_none();
+        let (x, y, _) = ink_at(&items, &f);
+        g09.push((w, ok, (x, y) == ink, (x, y)));
+    }
+    let f1 = field(3);
+    let r8 = draw(
+        &f1,
+        RenderStyle {
+            radius: 8.0,
+            ..with_border(1.0)
+        },
+        "Hxg",
+    );
+    let (l, top) = (100, 280);
+    let (x1, y1, _) = ink_at(&r8, &f1);
+    let arc = paint(&r8[0], l, top).is_none()
+        && paint(&r8[0], l + 1, top + 1).is_none()
+        && paint(&r8[0], l + 2, top + 2) == Some(true)
+        && paint(&r8[0], l + 3, top + 3) == Some(false)
+        && paint(&r8[0], l + 8, top) == Some(true)
+        && paint(&r8[0], l, top + 8) == Some(true)
+        && paint(&r8[0], l + 3, top).is_none()
+        && (x1, y1) == (8, 7);
+    t.check("G09", arc && g09.iter().all(|g| g.1 && g.2), || {
+        format!("{g09:?}, radius 8 arc {arc} ink {x1}/{y1}")
+    });
+
+    // G10: padding left 20, top 10 → ink 22 / 14.
+    let f2 = field(4);
+    let p = draw(
+        &f2,
+        RenderStyle {
+            pad_left: 20.0,
+            pad_top: 10.0,
+            ..field_style()
+        },
+        "Hxg",
+    );
+    let (x, y, _) = ink_at(&p, &f2);
+    t.check("G10", (x, y) == (22, 14), || format!("ink {x}/{y}"));
+
+    // G11: vertical alignment of one line in a 40 px field: 7–17,
+    // 16–26, 25–35; overflowing text shows from the top (🔸).
+    let f3 = field(5);
+    let mut g11 = vec![];
+    for va in [VAlign::Top, VAlign::Middle, VAlign::Bottom] {
+        let st = RenderStyle {
+            valign: va,
+            ..field_style()
+        };
+        let (_, a, z) = ink_at(&draw(&f3, st, "Hxg"), &f3);
+        let (_, oa, _) = ink_at(&draw(&f3, st, LONG), &f3);
+        g11.push((a, z, oa));
+    }
+    t.check("G11", g11 == [(7, 17, 7), (16, 26, 7), (25, 35, 7)], || {
+        format!("{g11:?}")
+    });
+
+    // G12: a word longer than the line is cut between letters after the
+    // last one that fits, no hyphen; PDF wrapping does not split; a text
+    // box 1 px wide clips its glyph to the box.
+    let word = "Anticonstitutionnellementanticonstitutionnellement";
+    let split = |st: RenderStyle| {
+        let items = draw(&f3, st, word);
+        let ls: Vec<(String, f64)> = blocks(&items, f3.id)
+            .iter()
+            .map(|l| (l.runs[0].text.clone(), l.bounds.right - l.bounds.left))
+            .collect();
+        ls
+    };
+    let adv = |s: &str| -> f64 {
+        let r = fmstore::pdf::Run::new(s, 0, 12.0);
+        s.chars().map(|c| run_advance(&fonts[0], &r, c)).sum()
+    };
+    let cut_ok = |ls: &[(String, f64)]| {
+        ls.len() == 2
+            && ls.iter().map(|l| l.0.as_str()).collect::<String>() == word
+            && !ls.iter().any(|l| l.0.contains('-'))
+            && adv(&ls[0].0) <= ls[0].1
+            && adv(&word[..ls[0].0.len() + 1]) > ls[0].1
+    };
+    let a = split(field_style());
+    let p20 = split(RenderStyle {
+        pad_left: 20.0,
+        ..field_style()
+    });
+    let pdf_lines = wrap_runs(
+        &TextBlock {
+            bounds: b(0.0, 0.0, 166.0, 40.0),
+            runs: vec![fmstore::pdf::Run::new(word, 0, 12.0)],
+            align: fmstore::pdf::Align::Left,
+            wrap: true,
+        },
+        |r, c| run_advance(&fonts[0], r, c),
+    );
+    let narrow = obj(OBJ_FIELD, 30, b(400.0, 100.0, 415.0, 122.0));
+    let n = draw(&narrow, field_style(), "Hxg");
+    let nl = blocks(&n, 30);
+    let clip = n
+        .iter()
+        .find(|i| i.object == 30 && matches!(i.shape, Shape::Block(_)))
+        .map(|i| i.clip);
+    let ink = nl
+        .first()
+        .and_then(|l| text_ink(&fonts[0], &l.runs[0], l.bounds.left, baseline(l, &fonts)));
+    let sliced = matches!((clip, ink), (Some(c), Some(i))
+        if c.left == 407.0 && c.right == 408.0 && i.left < c.right && i.right > c.right);
+    t.check(
+        "G12",
+        cut_ok(&a)
+            && cut_ok(&p20)
+            && p20[0].0.len() < a[0].0.len()
+            && pdf_lines.len() == 1
+            && sliced,
+        || {
+            format!(
+                "{a:?} / {p20:?}, pdf {} lines, clip {clip:?} ink {ink:?}",
+                pdf_lines.len()
+            )
+        },
+    );
+
+    // G13: scroll bar inside the right edge: rule at 399, track 400…415,
+    // border at 416 (portal right 417); rows stop at the rule; drawn with
+    // no related record.
+    let mut sp = obj(OBJ_PORTAL, 40, b(100.0, 500.0, 417.0, 637.0));
+    sp.portal = Some(Portal {
+        occurrence: 2,
+        flags: 0,
+        first_row: Some(1),
+        rows: Some(5.0),
+        first_object: None,
+    });
+    let sitems = render_layout(&[sp], &|_, _| None, 2, &|_| vec![], &fonts, &|_| {
+        RenderStyle {
+            fill: None,
+            border: Some(Stroke {
+                width: 1.0,
+                rgb: GREY,
+            }),
+            radius: 0.0,
+            alt_fill: Some(TINT),
+            scroll_bar: true,
+            ..RenderStyle::basecraft(OBJ_PORTAL)
+        }
+    });
+    let at = |x: i32| top_at(&sitems, x, 510);
+    let g13 = at(398) == Some(TINT)
+        && at(399) == Some(GREY)
+        && (400..416).all(|x| at(x) == Some(SCROLL_TRACK))
+        && at(416) == Some(GREY)
+        && at(417).is_none()
+        && top_at(&sitems, 405, 636) == Some(GREY)
+        && top_at(&sitems, 405, 635) == Some(SCROLL_TRACK);
+    t.check("G13", g13, || {
+        format!("{:?}", (395..418).map(at).collect::<Vec<_>>())
+    });
 
     t.report("LAY-08");
 }

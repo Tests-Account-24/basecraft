@@ -560,21 +560,12 @@ impl App {
         v
     }
 
-    fn edit_menu(&self, ctx: &egui::Context) -> Vec<Node> {
-        let undo = |u: bool, r: bool, (cu, cr): (bool, bool)| {
+    fn edit_menu(&mut self, ctx: &egui::Context) -> Vec<Node> {
+        // APP-04: the labels and states of the undo history.
+        let undo = |[(ul, u), (rl, r)]: [(String, bool); 2]| {
             [
-                item(
-                    editing::tx(if cu { "Undo" } else { "Can't Undo" }).into(),
-                    "Ctrl+Z",
-                    u && cu,
-                    Act::Undo,
-                ),
-                item(
-                    editing::tx(if cr { "Redo" } else { "Can't Redo" }).into(),
-                    "Ctrl+Y",
-                    r && cr,
-                    Act::Redo,
-                ),
+                item(ul, "Ctrl+Z", u, Act::Undo),
+                item(rl, "Ctrl+Y", r, Act::Redo),
             ]
         };
         let find_replace = |on: bool| {
@@ -601,9 +592,9 @@ impl App {
             )
         };
         let prefs = it("Réglages…", "Preferences…", "", true, Act::Preferences);
-        if let Some(ds) = self.designer.as_ref() {
+        if let Some(ds) = self.designer.as_mut() {
             let any = ds.has_selection();
-            let mut v = Vec::from(undo(true, true, (ds.can_undo(), ds.can_redo())));
+            let mut v = Vec::from(undo(editing::step_labels(ds.undo_steps())));
             v.extend([
                 Sep,
                 it("Couper", "Cut", "Ctrl+X", any, Act::Cut),
@@ -655,11 +646,10 @@ impl App {
             return v;
         }
         let browse = self.doc.is_some() && self.mode() == Mode::Browse;
-        let (cu, cr) = (!self.edits.undo.is_empty(), !self.edits.redo.is_empty());
         // A field being edited (Browse or Find mode).
         let field =
             self.menu_state.field.is_some() && matches!(self.mode(), Mode::Browse | Mode::Find);
-        let mut v = Vec::from(undo(browse, browse, (cu, cr)));
+        let mut v = Vec::from(undo(editing::undo_labels(self.edits.undo.next_actions())));
         v.extend([
             Sep,
             it("Couper", "Cut", "Ctrl+X", field, Act::Cut),
@@ -1948,8 +1938,8 @@ impl App {
                 self.open_recover();
             }
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Act::Undo => self.undo_redo(false),
-            Act::Redo => self.undo_redo(true),
+            Act::Undo => self.undo_redo(ctx, false),
+            Act::Redo => self.undo_redo(ctx, true),
             Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
                 self.edit_field(&a);
             }

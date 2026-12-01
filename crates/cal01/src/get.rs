@@ -97,6 +97,21 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("MultiUserState", true, "0"),
     ("ApplicationLanguage", false, ""),
     ("TextRulerVisible", true, "0"),
+    // CAL-37 §2.1: device and hardware. The host supplies the machine's
+    // values through `Context::get`; the defaults are a neutral desktop.
+    // ScreenWidth/ScreenHeight are logical units (physical pixels divided
+    // by ScreenScaleFactor, §2.3); a fractional factor comes as a
+    // `Value::Number` (🔸 §5). SystemNICAddress is one lowercase
+    // `hh:hh:hh:hh:hh:hh` line per interface (§2.2). ActiveModifierKeys
+    // is the sum of the keys held (🔸 §5).
+    ("ActiveModifierKeys", true, "0"),
+    ("GuidedAccessState", false, ""),
+    ("HighContrastState", true, "0"),
+    ("RegionMonitorEvents", false, ""),
+    ("ScreenDepth", true, ""),
+    ("ScreenScaleFactor", true, ""),
+    ("SystemNICAddress", false, ""),
+    ("TouchKeyboardState", true, "0"),
     // SCR-04 §2.3: the key inside a keystroke trigger, else empty.
     ("TriggerKeystroke", false, ""),
     // CAL-32 §2.2: layout and window states (🔸 types: states, sizes and
@@ -130,9 +145,15 @@ fn find(param: &str) -> Option<&'static (&'static str, bool, &'static str)> {
 }
 
 /// A parameter's value outside any script; empty for the parameters of
-/// other milestones.
+/// other milestones. `ApplicationLanguage` and `SystemLanguage` are the
+/// host's [`fmlocale::languages`] (LOC-02 §2.1), whatever the file.
 pub fn get_default(param: &str) -> Value {
-    typed(param, Value::Text(find(param).map_or("", |p| p.2).into()))
+    let lang = |f: fn(fmlocale::Languages) -> String| Value::Text(f(fmlocale::languages()));
+    match find(param).map(|p| p.0) {
+        Some("ApplicationLanguage") => lang(|l| l.application),
+        Some("SystemLanguage") => lang(|l| l.system),
+        _ => typed(param, Value::Text(find(param).map_or("", |p| p.2).into())),
+    }
 }
 
 /// A context's value with the parameter's result type: an integer given
