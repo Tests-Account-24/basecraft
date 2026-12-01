@@ -1,0 +1,409 @@
+//! STO-05 v1.0: consistent writing to an open file (§2.5).
+//!
+//! A [`Session`] is one opening of a file, over a [`PageIo`] (a real file,
+//! [`FileIo`], or memory, [`MemIo`]):
+//! - [`Session::open`] reads the file and writes nothing (§2.1). A file
+//!   left with flag `00` is checked: the counter restarts from the largest
+//!   page stamp, nothing is written, and a [`Recovery`] gives the lines
+//!   FileMaker puts in `Recuperer.log` (§2.4), as data only;
+//! - [`Session::commit`] runs an edit on a copy of the file (any of the
+//!   crate's whole-file functions: [`crate::update::put`], the record and
+//!   schema writers …) and writes at once, in place, only the pages whose
+//!   bytes changed, each with a new stamp above every stamp used so far,
+//!   in ascending key order (§2.2). Before the session's first write the
+//!   flag at 0x800 becomes `00`; page 0 is not touched otherwise, and the
+//!   header counter is not updated. An edit that fails writes nothing;
+//! - [`Session::close_with`] writes the session data (a hook, 🔸 §2.3),
+//!   restamps its pages with old stamp + (new counter − old counter), then
+//!   writes page 0 last: counter = the largest stamp, flag `AC`.
+//!
+//! No other file is ever created (§2.3). Choices where the spec is silent
+//! are marked "spec silent".
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use crate::header::{
+    FLAG_DIRTY, FLAG_OFFSET, Header, HeaderError, PAGE_SIZE, PAGE_STAMP_OFFSET, max_page_stamp,
+};
+use crate::pages::{Page, ROOT_PAGE, chain, page_count};
+
+/// Page-level access to the stored file.
+pub trait PageIo {
+    /// The whole file.
+    fn read_all(&mut self) -> io::Result<Vec<u8>>;
+    /// Writes one 4096-byte page at `number × 4096`, growing the file if
+    /// needed.
+    fn write_page(&mut self, number: u32, page: &[u8]) -> io::Result<()>;
+    /// Cuts the file to `pages` pages.
+    fn set_page_count(&mut self, pages: usize) -> io::Result<()>;
+    /// Makes the writes so far durable.
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+/// A database file on disk, opened read-write.
+pub struct FileIo(File);
+
+impl FileIo {
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map(Self)
+    }
+}
+
+impl PageIo for FileIo {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        let mut v = Vec::new();
+        self.0.seek(SeekFrom::Start(0))?;
+        self.0.read_to_end(&mut v)?;
+        Ok(v)
+    }
+    fn write_page(&mut self, number: u32, page: &[u8]) -> io::Result<()> {
+        self.0
+            .seek(SeekFrom::Start(u64::from(number) * PAGE_SIZE as u64))?;
+        self.0.write_all(page)
+    }
+    fn set_page_count(&mut self, pages: usize) -> io::Result<()> {
+        self.0.set_len((pages * PAGE_SIZE) as u64)
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync_data()
+    }
+}
+
+/// One operation seen by a [`MemIo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoOp {
+    Write(u32),
+    SetPageCount(usize),
+    Sync,
+}
+
+/// A file in memory that records every operation, for tests: the write
+/// order, and a crash (drop the session, keep the bytes).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemIo {
+    pub bytes: Vec<u8>,
+    pub log: Vec<IoOp>,
+}
+
+impl MemIo {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            log: Vec::new(),
+        }
+    }
+
+    /// The pages written, in order.
+    pub fn writes(&self) -> Vec<u32> {
+        self.log
+            .iter()
+            .filter_map(|op| match op {
+                IoOp::Write(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl PageIo for MemIo {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.bytes.clone())
+    }
+    fn write_page(&mut self, number: u32, page: &[u8]) -> io::Result<()> {
+        let o = number as usize * PAGE_SIZE;
+        if self.bytes.len() < o + page.len() {
+            self.bytes.resize(o + page.len(), 0);
+        }
+        self.bytes[o..o + page.len()].copy_from_slice(page);
+        self.log.push(IoOp::Write(number));
+        Ok(())
+    }
+    fn set_page_count(&mut self, pages: usize) -> io::Result<()> {
+        self.bytes.resize(pages * PAGE_SIZE, 0);
+        self.log.push(IoOp::SetPageCount(pages));
+        Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.log.push(IoOp::Sync);
+        Ok(())
+    }
+}
+
+/// Why a session call failed.
+#[derive(Debug)]
+pub enum SessionError<E = std::convert::Infallible> {
+    /// The file does not open ([`Header::open`]).
+    Open(HeaderError),
+    /// The edit or the session-data hook refused; nothing was written.
+    Edit(E),
+    /// Reading or writing the file failed.
+    Io(io::Error),
+}
+
+impl<E: fmt::Display> fmt::Display for SessionError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(e) => e.fmt(f),
+            Self::Edit(e) => e.fmt(f),
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for SessionError<E> {}
+
+impl<E> From<io::Error> for SessionError<E> {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// The consistency check run on a file opened with flag `00` (§2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recovery {
+    /// Pages checked: every page but page 0.
+    pub blocks: usize,
+    /// The largest page stamp, where the counter restarts.
+    pub max_stamp: u32,
+}
+
+impl Recovery {
+    /// The message column of FileMaker's `Recuperer.log` lines (§2.4).
+    /// Timestamp and file name are the caller's; no file is written.
+    pub fn log_lines(&self) -> [String; 3] {
+        let n = self.blocks;
+        [
+            format!(
+                "*** Contrôle de cohérence démarré sur un fichier incorrectement fermé, {n} bloc(s) à contrôler au total"
+            ),
+            format!(
+                "Réinitialiser numéro de séquence de bloc maximum à {}",
+                self.max_stamp
+            ),
+            format!("*** Contrôle de cohérence terminé, {n} bloc(s) contrôlé(s)"),
+        ]
+    }
+}
+
+/// One opening of a file (see the module documentation).
+pub struct Session<I: PageIo> {
+    io: I,
+    /// The file as it stands on disk, whole pages only.
+    image: Vec<u8>,
+    /// Page 0 as read at opening: the old counter.
+    header: Header,
+    /// The largest stamp used so far.
+    counter: u128,
+    recovery: Option<Recovery>,
+}
+
+impl Session<FileIo> {
+    /// [`Session::open`] on the file at `path`.
+    pub fn open_path(path: impl AsRef<Path>) -> Result<Self, SessionError> {
+        Self::open(FileIo::open(path)?)
+    }
+}
+
+impl<I: PageIo> Session<I> {
+    /// Reads the file and runs the opening checks ([`Header::open`]).
+    /// Writes nothing, also when the flag is `00` (C2 = C3).
+    pub fn open(mut io: I) -> Result<Self, SessionError> {
+        let mut image = io.read_all()?;
+        let header = Header::open(&image).map_err(SessionError::Open)?;
+        // Trailing bytes after the last full page are ignored (STO-01 M07)
+        // and left on disk until a write changes the page count.
+        image.truncate(page_count(&image) * PAGE_SIZE);
+        let recovery = (!header.closed_cleanly()).then(|| Recovery {
+            blocks: page_count(&image) - 1,
+            max_stamp: max_page_stamp(&image),
+        });
+        // Spec: reset to the largest stamp. Spec silent on a header counter
+        // above it (bits beyond 32, or no page written after a crash):
+        // the larger is kept, so no stamp is ever reused.
+        let counter = recovery.map_or(header.counter(), |r| {
+            header.counter().max(u128::from(r.max_stamp))
+        });
+        Ok(Self {
+            io,
+            image,
+            header,
+            counter,
+            recovery,
+        })
+    }
+
+    /// The file as written so far.
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+
+    /// The largest stamp used: what the header will say at close.
+    pub fn counter(&self) -> u128 {
+        self.counter
+    }
+
+    /// `Some` when the file was opened after an unclean close.
+    pub fn recovery(&self) -> Option<Recovery> {
+        self.recovery
+    }
+
+    pub fn io(&self) -> &I {
+        &self.io
+    }
+
+    /// Leaves the session without closing it: the file keeps flag `00`
+    /// and the old counter, as after a crash (§2.4).
+    pub fn abandon(self) -> I {
+        self.io
+    }
+
+    /// Runs `edit` on a copy of the file, then writes the pages it changed
+    /// (data, free count, links or kind) at once, in place, each with the
+    /// next stamp, from the lowest keys to the highest (§2.2). Pages whose
+    /// bytes differ only by their stamp keep the old one; page 0 of the
+    /// copy is ignored. When `edit` fails nothing is written. Returns
+    /// `edit`'s value.
+    ///
+    /// Spec silent (🔸 §5) on a commit that grows or shrinks the file:
+    /// new pages are written like the others, and the file is cut after
+    /// all page writes.
+    pub fn commit<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Vec<u8>) -> Result<T, E>,
+    ) -> Result<T, SessionError<E>> {
+        let mut work = self.image.clone();
+        let value = edit(&mut work).map_err(SessionError::Edit)?;
+        work.truncate(page_count(&work) * PAGE_SIZE);
+        let pages = key_order(&work, &changed(&self.image, &work));
+        let resized = work.len() != self.image.len();
+        if pages.is_empty() && !resized {
+            return Ok(value);
+        }
+        self.begin_write()?;
+        self.image.resize(work.len(), 0);
+        for p in pages {
+            self.counter += 1;
+            self.write(p, &work, self.counter as u32)?;
+        }
+        if resized {
+            self.io.set_page_count(page_count(&work))?;
+        }
+        self.io.sync()?;
+        Ok(value)
+    }
+
+    /// [`Session::close_with`] with no session data.
+    pub fn close(self) -> Result<I, SessionError> {
+        self.close_with(|_| Ok(Vec::new()))
+    }
+
+    /// Closes the file (§2.3), in this order:
+    /// 1. `session_data` edits a copy of the file (🔸 the values FileMaker
+    ///    changes: `02 08`, `02 09`, `…/07/01` `03` …) and returns pages to
+    ///    rewrite even if unchanged;
+    /// 2. those pages and the pages it changed are written, in page order,
+    ///    each with its old stamp + (new counter − old counter). The new
+    ///    counter is chosen one above the largest stamp used, so a page
+    ///    with the old counter's stamp lands above every stamp (spec
+    ///    silent on FileMaker's step);
+    /// 3. page 0, last: counter = the largest stamp of all pages, flag
+    ///    `AC`.
+    ///
+    /// A session that wrote nothing, on a file that was closed cleanly,
+    /// writes nothing at close either.
+    pub fn close_with<E>(
+        mut self,
+        session_data: impl FnOnce(&mut Vec<u8>) -> Result<Vec<u32>, E>,
+    ) -> Result<I, SessionError<E>> {
+        let mut work = self.image.clone();
+        let extra = session_data(&mut work).map_err(SessionError::Edit)?;
+        work.truncate(self.image.len());
+        let n = page_count(&work) as u32;
+        let pages: BTreeSet<u32> = changed(&self.image, &work)
+            .into_iter()
+            .chain(extra.into_iter().filter(|&p| (1..n).contains(&p)))
+            .collect();
+        if pages.is_empty() && self.image[FLAG_OFFSET] != FLAG_DIRTY {
+            return Ok(self.io);
+        }
+        self.begin_write()?;
+        let old = self.header.counter();
+        let delta = (self.counter + 1).saturating_sub(old);
+        for p in pages {
+            let stamp = u128::from(stamp_of(&self.image, p)) + delta;
+            self.write(p, &work, stamp as u32)?;
+        }
+        // ponytail: stamps are the counter's low 32 bits; past 2^32 this
+        // max is taken on those bits only.
+        let top = self.counter.max(u128::from(max_page_stamp(&self.image)));
+        self.io.sync()?;
+        let mut header = self.header.clone();
+        header.set_counter(top);
+        header.close();
+        self.io.write_page(0, header.page())?;
+        self.io.sync()?;
+        Ok(self.io)
+    }
+
+    /// Flag ← `00` on disk before the first write of the session.
+    fn begin_write(&mut self) -> io::Result<()> {
+        if self.image[FLAG_OFFSET] != FLAG_DIRTY {
+            self.image[FLAG_OFFSET] = FLAG_DIRTY;
+            self.io.write_page(0, &self.image[..PAGE_SIZE])?;
+            self.io.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Copies page `p` of `work` into the image with `stamp`, and writes it.
+    fn write(&mut self, p: u32, work: &[u8], stamp: u32) -> io::Result<()> {
+        let o = p as usize * PAGE_SIZE;
+        let page = &mut self.image[o..o + PAGE_SIZE];
+        page.copy_from_slice(&work[o..o + PAGE_SIZE]);
+        page[PAGE_STAMP_OFFSET..PAGE_STAMP_OFFSET + 4].copy_from_slice(&stamp.to_be_bytes());
+        self.io.write_page(p, &self.image[o..o + PAGE_SIZE])
+    }
+}
+
+fn stamp_of(file: &[u8], p: u32) -> u32 {
+    Page::at(file, p).map_or(0, |x| x.stamp())
+}
+
+/// Pages 1 … N−1 of `new` that are new or differ from `old` other than by
+/// their stamp.
+fn changed(old: &[u8], new: &[u8]) -> Vec<u32> {
+    let s = PAGE_STAMP_OFFSET;
+    (1..page_count(new) as u32)
+        .filter(|&p| {
+            let o = p as usize * PAGE_SIZE;
+            let n = &new[o..o + PAGE_SIZE];
+            old.get(o..o + PAGE_SIZE)
+                .is_none_or(|b| b[..s] != n[..s] || b[s + 4..] != n[s + 4..])
+        })
+        .collect()
+}
+
+/// `pages` from the lowest keys to the highest (§2.2): each level's chain
+/// in ascending order, leaves first, then the index levels, then the rest
+/// (page 1, pages on no chain) by number. Spec silent on where index
+/// pages fall among the leaves; observed commits only show leaves.
+fn key_order(file: &[u8], pages: &[u32]) -> Vec<u32> {
+    let mut left: BTreeSet<u32> = pages.iter().copied().collect();
+    let mut out = Vec::with_capacity(pages.len());
+    let top = Page::at(file, ROOT_PAGE).map_or(0, |p| p.kind());
+    for level in 0..top {
+        let mut walk: Vec<u32> = chain(file, level).map(|p| p.number()).collect();
+        walk.reverse();
+        out.extend(walk.into_iter().filter(|p| left.remove(p)));
+    }
+    out.extend(left);
+    out
+}
