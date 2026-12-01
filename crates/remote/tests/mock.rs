@@ -445,7 +445,8 @@ fn source_loads_and_syncs() {
             criteria: vec![(age, "<50".into())],
             omit: false,
         }],
-    );
+    )
+    .unwrap();
     assert_eq!(found.len(), 2);
     let mut all: Vec<usize> = (0..3).collect();
     engine::sort(&db, t, &mut all, &[(age, engine::Order::Descending)]);

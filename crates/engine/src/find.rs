@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use fmfind::sort::{FoundSet, SortKey, SortSpec};
-use fmfind::{FieldType, Language, RecordId};
+use fmfind::{FieldType, FindError, Language, RecordId};
 use fmp12::schema::DataType;
 
 use crate::{Database, Order};
@@ -143,31 +143,35 @@ fn indexes(ids: &[RecordId]) -> Vec<usize> {
     ids.iter().map(|&r| r as usize).collect()
 }
 
-/// Runs `requests` over every record of `table`; returns the found set.
+/// What a find gives: the found set, or why there is none (FND-02 §2.1:
+/// [`FindError::code`] is `Get ( LastError )`, 400 when a criterion was
+/// refused and the previous found set stays, 401 when nothing matches).
+pub type Found = Result<Vec<usize>, FindError>;
+
+/// Runs `requests` over every record of `table`.
 /// Related criteria are followed from the table's first occurrence.
-pub fn find(db: &Database, table: u32, requests: &[Request]) -> Vec<usize> {
+pub fn find(db: &Database, table: u32, requests: &[Request]) -> Found {
     let from = db.occurrences.iter().find(|o| o.base_table == table);
     run(db, table, from.map_or(0, |o| o.id), requests, Scope::New)
 }
 
 /// Runs `requests` over every record of the table of occurrence `from`
 /// (a layout's), related criteria followed from `from`.
-pub fn find_from(db: &Database, from: u32, requests: &[Request]) -> Vec<usize> {
+pub fn find_from(db: &Database, from: u32, requests: &[Request]) -> Found {
     find_in(db, from, requests, Scope::New)
 }
 
 /// [`find_from`] on the whole table, or constraining or extending a found
-/// set. The found set comes back in creation order; empty when nothing
-/// matches (the caller keeps its found set), when no request has a
-/// criterion, or when a criterion is refused (an invalid date or time).
-pub fn find_in(db: &Database, from: u32, requests: &[Request], scope: Scope<'_>) -> Vec<usize> {
+/// set. The found set comes back in creation order. No request with a
+/// criterion is error 400 ([`FindError::EmptyRequest`]).
+pub fn find_in(db: &Database, from: u32, requests: &[Request], scope: Scope<'_>) -> Found {
     match db.table_of(from) {
         Some(t) => run(db, t.id, from, requests, scope),
-        None => Vec::new(),
+        None => Err(FindError::NoRecords),
     }
 }
 
-fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<'_>) -> Vec<usize> {
+fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<'_>) -> Found {
     let mut ctx = Related {
         db,
         from,
@@ -198,7 +202,7 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
         })
         .collect();
     if reqs.is_empty() {
-        return Vec::new();
+        return Err(FindError::EmptyRequest);
     }
     let cur;
     let scope = match scope {
@@ -217,7 +221,7 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
         _ => 0,
     };
     let t = Tbl { db, table };
-    fmfind::find_related(&t, &ctx, &reqs, scope, today).map_or_else(|_| Vec::new(), |f| indexes(&f))
+    fmfind::find_related(&t, &ctx, &reqs, scope, today).map(|f| indexes(&f))
 }
 
 /// Sorts a found set (record indexes) by fields of `table`.
@@ -321,7 +325,7 @@ pub fn show_all(db: &Database, table: u32, found: &[usize], current: usize) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{AMOUNT, CITY, PETS, T, sample};
+    use crate::tests::{AMOUNT, BORN, CITY, PETS, T, sample};
 
     fn crit(f: u32, c: &str) -> Vec<Request> {
         vec![Request {
@@ -333,16 +337,27 @@ mod tests {
     #[test]
     fn finds_and_sorts_through_fmfind() {
         let db = sample();
-        assert_eq!(find(&db, T, &crit(CITY, "rome")), [0, 2, 4]);
-        assert_eq!(find(&db, T, &crit(AMOUNT, ">25")), [2, 3]);
-        assert!(find(&db, T, &crit(CITY, "nowhere")).is_empty());
-        // Requests without criteria are skipped.
-        assert!(find(&db, T, &[Request::default()]).is_empty());
+        assert_eq!(find(&db, T, &crit(CITY, "rome")), Ok(vec![0, 2, 4]));
+        assert_eq!(find(&db, T, &crit(AMOUNT, ">25")), Ok(vec![2, 3]));
+        let none = find(&db, T, &crit(CITY, "nowhere")).unwrap_err();
+        assert_eq!((none.code(), none.keeps_found_set()), (401, false));
+        // Requests without criteria are skipped; none left is 400.
+        let empty = find(&db, T, &[Request::default()]).unwrap_err();
+        assert_eq!((empty.code(), empty.keeps_found_set()), (400, true));
+        // A refused criterion is 400 too (FND-02 §2.1).
+        let bad = find(&db, T, &crit(BORN, "2/30/2021")).unwrap_err();
+        assert_eq!((bad.code(), bad.keeps_found_set()), (400, true));
         let dog = crit(related_key(PETS, 2), "dog");
-        assert_eq!(find_from(&db, T, &dog), [0]);
+        assert_eq!(find_from(&db, T, &dog), Ok(vec![0]));
         let rome = crit(CITY, "rome");
-        assert_eq!(find_in(&db, T, &rome, Scope::Constrain(&[0, 1, 2])), [0, 2]);
-        assert_eq!(find_in(&db, T, &rome, Scope::Extend(&[3])), [0, 2, 3, 4]);
+        assert_eq!(
+            find_in(&db, T, &rome, Scope::Constrain(&[0, 1, 2])),
+            Ok(vec![0, 2])
+        );
+        assert_eq!(
+            find_in(&db, T, &rome, Scope::Extend(&[3])),
+            Ok(vec![0, 2, 3, 4])
+        );
         let mut all: Vec<usize> = (0..5).collect();
         sort(&db, T, &mut all, &[(CITY, Order::Ascending)]);
         assert_eq!(all, [3, 1, 0, 2, 4]);

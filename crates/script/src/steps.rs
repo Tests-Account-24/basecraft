@@ -490,7 +490,12 @@ impl Engine {
                     })
                     .collect();
                 // No match: error 401 and an empty found set (FileMaker 26).
-                self.found(host, hits, Vec::new())
+                let hits = Some(hits).filter(|h| !h.is_empty());
+                self.found(
+                    host,
+                    hits.ok_or(engine::fmfind::FindError::NoRecords),
+                    Vec::new(),
+                )
             })(),
             // Windows.
             NEW_WINDOW => self.new_window(host, frame, s, s.inline_id().filter(|_| s.arg == 5)),
@@ -1090,11 +1095,13 @@ impl Engine {
         }
     }
 
-    /// The found set becomes `hits` (Browse mode); error 401 when empty.
-    fn found(
+    /// The found set becomes `hits` (Browse mode). FND-02 §2.1: a refused
+    /// criterion (400) keeps the previous found set; nothing found (401)
+    /// leaves the script an empty one.
+    pub(crate) fn found(
         &mut self,
         host: &mut dyn Host,
-        hits: Vec<usize>,
+        hits: engine::Found,
         reqs: Vec<Request>,
     ) -> Result<Flow, u32> {
         let w = host.window();
@@ -1103,13 +1110,18 @@ impl Engine {
         if !reqs.is_empty() {
             w.last_find = reqs;
         }
+        let hits = match hits {
+            Ok(h) => h,
+            Err(e) if e.keeps_found_set() => return Err(u32::from(e.code())),
+            Err(e) => {
+                w.found.clear();
+                return Err(u32::from(e.code()));
+            }
+        };
         w.found = hits;
         w.current = 0;
         w.sorted = false;
         w.sort.clear();
-        if w.found.is_empty() {
-            return Err(error::NO_MATCH);
-        }
         Ok(Flow::Next)
     }
 

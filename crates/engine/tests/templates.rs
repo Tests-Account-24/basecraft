@@ -59,7 +59,7 @@ fn records_find_sort_and_calculate() {
         criteria: vec![(first, "a".into())],
         omit: false,
     };
-    let mut found = find(&db, tid, &[req]);
+    let mut found = find(&db, tid, &[req]).unwrap();
     assert_eq!(found, vec![0, 1]);
     sort(&db, tid, &mut found, &[(last, Order::Descending)]);
     assert_eq!(found, vec![1, 0]);

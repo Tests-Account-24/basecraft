@@ -391,7 +391,13 @@ fn found_set(d: &Doc, t: &engine::Table, q: &Query) -> Res<Vec<usize>> {
                 omit: true,
             });
         }
-        engine::find(&d.db, t.id, &reqs)
+        // Nothing found (401) is an empty found set; a refused criterion
+        // (400) is an error.
+        match engine::find(&d.db, t.id, &reqs) {
+            Ok(f) => f,
+            Err(e) if e.keeps_found_set() => return Err(format!("{} ({e})", e.code())),
+            Err(_) => Vec::new(),
+        }
     };
     let keys = sort_keys(d, t, q)?;
     if !keys.is_empty() {
