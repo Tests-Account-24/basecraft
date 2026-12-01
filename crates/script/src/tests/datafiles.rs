@@ -505,11 +505,10 @@ fn pdf_documents_as_filemaker() {
     // Two documents of 1 and 2 pages.
     let dir = h.disk.folder.clone().unwrap();
     for (name, n) in [("a.pdf", 1), ("b.pdf", 2)] {
-        let mut p = print::pdf::Pdf::new();
-        for _ in 0..n {
-            p.page(612.0, 792.0);
-        }
-        std::fs::write(dir.join(name), p.finish()).unwrap();
+        use fmstore::pdf::{PdfOptions, PdfPage, write_pdf};
+        let pages = vec![PdfPage::default(); n];
+        let p = write_pdf(&pages, &Default::default(), &[], &PdfOptions::default()).unwrap();
+        std::fs::write(dir.join(name), p).unwrap();
     }
     assert_eq!(
         run(
@@ -532,7 +531,8 @@ fn pdf_documents_as_filemaker() {
         0
     );
     let merged = std::fs::read(dir.join("out.pdf")).unwrap();
-    assert_eq!(print::merge::pages(&merged), Ok(3));
+    let pages = |b: &[u8]| fmstore::pdfsteps::PdfDoc::open(b, String::new()).map(|d| d.pages.len());
+    assert_eq!(pages(&merged), Some(3));
     // Open PDF, append, cancel: the file stays as it was.
     assert_eq!(
         run(&mut e, &mut h, st(OPEN_PDF, 0, 0, Some(out), None, &[])),
@@ -570,10 +570,7 @@ fn pdf_documents_as_filemaker() {
         ),
         0
     );
-    assert_eq!(
-        print::merge::pages(&std::fs::read(dir.join("e.pdf")).unwrap()),
-        Ok(0)
-    );
+    assert_eq!(pages(&std::fs::read(dir.join("e.pdf")).unwrap()), Some(0));
 }
 
 #[test]

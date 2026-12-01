@@ -5,6 +5,7 @@
 //! - [`write_pdf`]: a new file (§2.2–2.5); [`append_pdf`]: an
 //!   incremental update after an existing file (§2.7);
 //! - [`save_records_as_pdf`]: the three above in one call;
+//!   [`save_drawn_pdf`]: its writing half, for pages drawn by the caller;
 //! - [`PdfReader`]: a minimal reader (xref, trailer, objects by number);
 //! - [`TrueType`]: a minimal TrueType reader and subsetter (cmap format 4,
 //!   glyf / loca, hmtx). The font bytes always come from the caller.
@@ -528,9 +529,22 @@ pub fn save_records_as_pdf(
 ) -> Result<Vec<u8>, &'static str> {
     let tt = TrueType::parse(font.data).ok_or("unreadable font")?;
     let drawn = draw_pages(pages, parts, report, objects, content, &tt, setup, opts);
+    save_drawn_pdf(&drawn, setup, &[font], opts, existing)
+}
+
+/// The writing half of [`save_records_as_pdf`], for pages the caller has
+/// drawn itself: a new file ([`write_pdf`]), or appended to `existing`
+/// ([`append_pdf`], *Ajouter au PDF existant*).
+pub fn save_drawn_pdf(
+    pages: &[PdfPage],
+    setup: &PageSetup,
+    fonts: &[Font],
+    opts: &PdfOptions,
+    existing: Option<&[u8]>,
+) -> Result<Vec<u8>, &'static str> {
     match existing {
-        Some(old) => append_pdf(old, &drawn, setup, &[font], opts),
-        None => write_pdf(&drawn, setup, &[font], opts),
+        Some(old) => append_pdf(old, pages, setup, fonts, opts),
+        None => write_pdf(pages, setup, fonts, opts),
     }
 }
 

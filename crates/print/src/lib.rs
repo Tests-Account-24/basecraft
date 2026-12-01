@@ -1,5 +1,6 @@
 //! Preview mode and printing: lays a layout's parts out on pages the way
-//! FileMaker's Preview mode does, and renders the pages to PDF.
+//! FileMaker's Preview mode does, and draws the pages as `fmstore::pdf`
+//! (PRN-02) shapes to write them as PDF.
 //!
 //! * the header (title header on page 1) and footer (title footer on
 //!   page 1) repeat on every page;
@@ -14,9 +15,7 @@ pub mod chart;
 pub mod fonts;
 pub use engine::format;
 pub mod look;
-pub mod merge;
 pub mod objects;
-pub mod pdf;
 pub mod picture;
 pub mod svg;
 
@@ -27,8 +26,9 @@ use fmp12::layouts::{Layout, LayoutObject, part};
 use fmp12::schema::FieldKind;
 use fmp12::theme::ObjectStyle;
 
+use fmstore::layouts::Bounds as PdfBounds;
+use fmstore::pdf::{self as fp, Align, Dash, Geometry, IconPath, PdfPage, Run, Seg, Shape, Stroke};
 use look::{Look, resolve};
-use pdf::Pdf;
 
 /// Paper size and margins, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -428,79 +428,404 @@ pub fn symbols(
 /// (x, y, width, height) on the page.
 type Rect = (f64, f64, f64, f64);
 
-fn paint_box(pdf: &mut Pdf, lk: &Look, r: Rect) {
-    let (x, y, w, h) = r;
-    if let Some(bg) = lk.background {
-        pdf.fill_rect(x, y, w, h, bg);
+fn bounds((x, y, w, h): Rect) -> PdfBounds {
+    PdfBounds {
+        top: y,
+        left: x,
+        bottom: y + h,
+        right: x + w,
     }
-    let [t, ri, b, le] = lk.borders;
-    let side = |pdf: &mut Pdf, s: (f32, look::Color), a: (f64, f64), z: (f64, f64)| {
-        if s.0 > 0.0 && s.1[3] > 0.0 {
-            pdf.line(a, z, s.0 as f64, s.1);
-        }
-    };
-    side(pdf, t, (x, y), (x + w, y));
-    side(pdf, ri, (x + w, y), (x + w, y + h));
-    side(pdf, b, (x, y + h), (x + w, y + h));
-    side(pdf, le, (x, y), (x, y + h));
 }
 
-fn paint_text(pdf: &mut Pdf, lk: &Look, r: Rect, text: &str) {
-    if text.is_empty() {
-        return;
+fn rgb(c: look::Color) -> [f64; 3] {
+    [c[0], c[1], c[2]].map(f64::from)
+}
+
+/// `fmstore::pdf` face bits drawn from a style run's (the same values):
+/// strike-through, super / subscript, underlines, highlight, condensed,
+/// extended. Bold and italic pick the font.
+const RUN_FACES: u16 = fp::FACE_STRIKE
+    | fp::FACE_SUPERSCRIPT
+    | fp::FACE_SUBSCRIPT
+    | fp::FACE_WORD_UNDERLINE
+    | fp::FACE_DOUBLE_UNDERLINE
+    | fp::FACE_UNDERLINE
+    | fp::FACE_HIGHLIGHT
+    | fp::FACE_CONDENSED
+    | fp::FACE_EXTENDED;
+
+/// An installed font embedded by `fmstore::pdf`.
+struct FontFile {
+    name: String,
+    family: String,
+    data: Vec<u8>,
+    /// Ascent per point of size.
+    ascent: f64,
+}
+
+/// The pages drawn as `fmstore::pdf` shapes (one group per page, in page
+/// coordinates), and the installed fonts they use.
+#[derive(Default)]
+struct Out {
+    pages: Vec<PdfPage>,
+    fonts: Vec<FontFile>,
+    /// (family list, bold, italic) → index into `fonts`.
+    keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
+}
+
+impl Out {
+    fn page(&mut self, paper: &Paper) {
+        self.pages.push(PdfPage {
+            groups: vec![fp::Group {
+                bounds: bounds((0.0, 0.0, paper.width, paper.height)),
+                shapes: Vec::new(),
+            }],
+        });
     }
-    let (x, y, w, h) = r;
-    let [pt, pr, pb, pl] = lk.padding.map(|p| p as f64);
-    let (cx, cy, cw, ch) = (
-        x + pl,
-        y + pt,
-        (w - pl - pr).max(0.0),
-        (h - pt - pb).max(0.0),
-    );
-    let size = lk.font_size.max(4.0);
-    let line_h = size as f64 * 1.2;
-    let lines: Vec<&str> = text.split(['\r', '\n']).collect();
-    let block = line_h * lines.len() as f64;
-    let top = match lk.valign {
-        0 => cy,
-        2 => cy + ch - block,
-        _ => cy + (ch - block) / 2.0,
-    };
-    for (i, line) in lines.iter().enumerate() {
-        let family = lk.family.as_deref();
-        let lw = pdf.width(family, line, size, lk.bold, lk.italic) as f64;
-        let lx = match lk.align {
-            1 => cx + (cw - lw) / 2.0,
-            2 => cx + cw - lw,
-            _ => cx,
+
+    fn shape(&mut self, s: Shape) {
+        if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
+            g.shapes.push(s);
+        }
+    }
+
+    fn fill_rect(&mut self, r: Rect, c: look::Color) {
+        self.shape(Shape::Path {
+            bounds: bounds(r),
+            geometry: Geometry::Rect { radius: 0.0 },
+            fill: Some(rgb(c)),
+            stroke: None,
+            dash: Dash::Solid,
+        });
+    }
+
+    fn line(&mut self, a: (f64, f64), b: (f64, f64), width: f64, c: look::Color) {
+        let stroke = Some(Stroke { width, rgb: rgb(c) });
+        // `Geometry::Line` runs from the top-left to the bottom-right
+        // corner; other directions go through a path.
+        if (b.0 - a.0) * (b.1 - a.1) < 0.0 {
+            return self.poly(&[a, b], false, None, stroke);
+        }
+        let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+        self.shape(Shape::Path {
+            bounds: bounds((x, y, (b.0 - a.0).abs(), (b.1 - a.1).abs())),
+            geometry: Geometry::Line,
+            fill: None,
+            stroke,
+            dash: Dash::Solid,
+        });
+    }
+
+    /// A polyline or polygon in page coordinates, as an icon path (§2.8.6)
+    /// laid over its bounding box.
+    fn poly(
+        &mut self,
+        points: &[(f64, f64)],
+        closed: bool,
+        fill: Option<[f64; 3]>,
+        stroke: Option<Stroke>,
+    ) {
+        let Some(&first) = points.first() else {
+            return;
         };
-        // Baseline at about 80 % of the line box.
-        let base = top + line_h * i as f64 + size as f64 * 0.95;
-        pdf.text_in(
-            family,
-            lx,
-            base,
+        let pad = stroke.map_or(0.0, |s| s.width);
+        let (mut x0, mut y0, mut x1, mut y1) = (first.0, first.1, first.0, first.1);
+        for &(x, y) in points {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let r = (x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
+        let size = r.2.max(r.3).max(0.01);
+        let k = size / fp::ICON_VIEW;
+        let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+        let at = |(x, y): (f64, f64)| {
+            let h = fp::ICON_VIEW / 2.0;
+            ((x - cx) / k + h, (y - cy) / k + h)
+        };
+        let mut segs: Vec<Seg> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let (x, y) = at(p);
+                if i == 0 {
+                    Seg::Move(x, y)
+                } else {
+                    Seg::Line(x, y)
+                }
+            })
+            .collect();
+        if closed {
+            segs.push(Seg::Close);
+        }
+        self.shape(Shape::Icon {
+            bounds: bounds(r),
             size,
-            lk.bold,
-            lk.italic,
-            lk.color,
-            line,
-            (x, y, w, h),
-        );
+            paths: vec![IconPath {
+                segs,
+                fill,
+                stroke: stroke.map(|s| Stroke {
+                    width: s.width / k,
+                    ..s
+                }),
+            }],
+        });
     }
+
+    /// The embedded font for font family list `family` (font catalog, e.g.
+    /// "arial,sans-serif"; `None`: the default sans-serif font), `None`
+    /// when no installed TrueType face can be found (always on the web).
+    fn font(&mut self, family: Option<&str>, bold: bool, italic: bool) -> Option<usize> {
+        let family = family.unwrap_or("sans-serif");
+        let key = (family.to_string(), bold, italic);
+        if let Some(i) = self.keys.get(&key) {
+            return *i;
+        }
+        let ttf = |list: &str| {
+            let face = fonts::find(list, bold, italic)?;
+            let (name, data) = fonts::pdf_font(&face, bold, italic)?;
+            Some((name, face.family, data))
+        };
+        // A CFF face: the default sans-serif font instead.
+        let i = ttf(family)
+            .or_else(|| ttf("sans-serif"))
+            .map(|(name, family, data)| {
+                self.fonts
+                    .iter()
+                    .position(|f| f.name == name)
+                    .unwrap_or_else(|| {
+                        let ascent = fmstore::pdf::TrueType::parse(&data)
+                            .map_or(0.8, |t| f64::from(t.ascent) / f64::from(t.units));
+                        self.fonts.push(FontFile {
+                            name,
+                            family,
+                            data,
+                            ascent,
+                        });
+                        self.fonts.len() - 1
+                    })
+            });
+        self.keys.insert(key, i);
+        i
+    }
+
+    /// A style run, `None` without a font to draw it.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        family: Option<&str>,
+        bold: bool,
+        italic: bool,
+        text: &str,
+        size: f64,
+        c: look::Color,
+        face: u16,
+    ) -> Option<Run> {
+        Some(Run {
+            rgb: rgb(c),
+            face: face & RUN_FACES,
+            ..Run::new(text, self.font(family, bold, italic)?, size)
+        })
+    }
+
+    /// Lines of runs (each with its alignment and size) in `r` less the
+    /// padding, aligned vertically as `lk` says, one text block per line.
+    fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>) {
+        let (x, y, w, h) = r;
+        let [pt, pr, pb, pl] = lk.padding.map(f64::from);
+        let (cx, cy, cw, ch) = (
+            x + pl,
+            y + pt,
+            (w - pl - pr).max(0.0),
+            (h - pt - pb).max(0.0),
+        );
+        let heights: Vec<f64> = lines.iter().map(|l| l.2 * fp::LEADING).collect();
+        let block: f64 = heights.iter().sum();
+        let mut top = match lk.valign {
+            0 => cy,
+            2 => cy + ch - block,
+            _ => cy + (ch - block) / 2.0,
+        };
+        for ((runs, align, _), lh) in lines.into_iter().zip(heights) {
+            if !runs.is_empty() {
+                self.shape(Shape::Block(fp::TextBlock {
+                    bounds: bounds((cx, top, cw, lh.max(ch))),
+                    runs,
+                    align,
+                    wrap: false,
+                }));
+            }
+            top += lh;
+        }
+    }
+
+    /// Text in `lk`'s font, size and colour, one line per `\r` / `\n`.
+    fn text(&mut self, lk: &Look, r: Rect, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let size = f64::from(lk.font_size.max(4.0));
+        let lines = text
+            .split(['\r', '\n'])
+            .map(|line| {
+                let run = self.run(
+                    lk.family.as_deref(),
+                    lk.bold,
+                    lk.italic,
+                    line,
+                    size,
+                    lk.color,
+                    0,
+                );
+                (run.into_iter().collect(), align(lk.align), size)
+            })
+            .collect();
+        self.lines(lk, r, lines);
+    }
+
+    /// One line of chart text, its baseline at `y`, in the default font.
+    fn chart_text(&mut self, x: f64, y: f64, size: f32, c: look::Color, text: &str) {
+        let size = f64::from(size);
+        let Some(run) = self.run(None, false, false, text, size, c, 0) else {
+            return;
+        };
+        let top = y - self.fonts[run.font].ascent * size;
+        // Laid out with Helvetica's widths: room for a wider font.
+        let w = 2.0 * f64::from(chart::text_width(text, size as f32, false)) + size;
+        self.shape(Shape::Block(fp::TextBlock {
+            bounds: bounds((x, top, w, 2.0 * size)),
+            runs: vec![run],
+            align: Align::Left,
+            wrap: false,
+        }));
+    }
+
+    /// A picture file, as JPEG or PNG (others converted to PNG), at 1 pt
+    /// per pixel centred in `r` (§2.8.2).
+    fn image(&mut self, data: &[u8], r: Rect) {
+        let png = |data: &[u8]| {
+            let img = picture::decode(data)?;
+            let mut out = std::io::Cursor::new(Vec::new());
+            let img = if img.pixels().all(|p| p.0[3] == 255) {
+                image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(img).to_rgb8())
+            } else {
+                image::DynamicImage::ImageRgba8(img)
+            };
+            img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+            Some(out.into_inner())
+        };
+        let kept = data.starts_with(&[0xFF, 0xD8]) || data.starts_with(b"\x89PNG");
+        let Some(data) = (if kept { Some(data.to_vec()) } else { png(data) }) else {
+            return;
+        };
+        self.shape(Shape::Image {
+            bounds: bounds(r),
+            data,
+        });
+    }
+
+    /// The chart's shapes (in page coordinates).
+    fn chart(&mut self, shapes: &[chart::Shape]) {
+        for s in shapes {
+            match s {
+                chart::Shape::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill,
+                    stroke,
+                } => self.shape(Shape::Path {
+                    bounds: bounds((*x, *y, *w, *h)),
+                    geometry: Geometry::Rect { radius: 0.0 },
+                    fill: (fill[3] > 0.0).then(|| rgb(*fill)),
+                    stroke: stroke.map(|c| Stroke {
+                        width: 0.5,
+                        rgb: rgb(c),
+                    }),
+                    dash: Dash::Solid,
+                }),
+                chart::Shape::Line { a, b, width, color } => self.line(*a, *b, *width, *color),
+                chart::Shape::Polygon { points, fill } => {
+                    self.poly(points, true, Some(rgb(*fill)), None)
+                }
+                chart::Shape::Circle { c, r, fill, .. } => self.shape(Shape::Path {
+                    bounds: bounds((c.0 - r, c.1 - r, 2.0 * r, 2.0 * r)),
+                    geometry: Geometry::Ellipse,
+                    fill: Some(rgb(*fill)),
+                    stroke: None,
+                    dash: Dash::Solid,
+                }),
+                chart::Shape::Text {
+                    x,
+                    y,
+                    size,
+                    color,
+                    text,
+                } => self.chart_text(*x, *y, *size, *color, text),
+            }
+        }
+    }
+
+    /// The PDF file (PRN-02), appended to `existing` when given.
+    fn finish(
+        self,
+        paper: &Paper,
+        opts: &fp::PdfOptions,
+        existing: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        let fonts: Vec<fp::Font> = self
+            .fonts
+            .iter()
+            .map(|f| fp::Font {
+                name: &f.name,
+                family: &f.family,
+                data: &f.data,
+            })
+            .collect();
+        let setup = fmstore::paginate::PageSetup {
+            width: paper.width,
+            height: paper.height,
+            margin: 0.0,
+        };
+        fp::save_drawn_pdf(&self.pages, &setup, &fonts, opts, existing).map_err(str::to_string)
+    }
+}
+
+fn align(a: u8) -> Align {
+    match a {
+        1 => Align::Center,
+        2 => Align::Right,
+        _ => Align::Left,
+    }
+}
+
+fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
+    let (x, y, w, h) = r;
+    if let Some(bg) = lk.background {
+        out.fill_rect(r, bg);
+    }
+    let [t, ri, b, le] = lk.borders;
+    let mut side = |s: (f32, look::Color), a: (f64, f64), z: (f64, f64)| {
+        if s.0 > 0.0 && s.1[3] > 0.0 {
+            out.line(a, z, f64::from(s.0), s.1);
+        }
+    };
+    side(t, (x, y), (x + w, y));
+    side(ri, (x + w, y), (x + w, y + h));
+    side(b, (x, y + h), (x + w, y + h));
+    side(le, (x, y), (x, y + h));
 }
 
 /// Paints a text object's text with its style runs and paragraph
 /// alignment (FORMAT.md §10), each piece of stored text passed through
 /// `f` (merge fields resolved): pieces keep their font, size, colour,
 /// bold, italic, underline and strikethrough.
-fn paint_styled(pdf: &mut Pdf, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(&str) -> String) {
+fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(&str) -> String) {
     use fmp12::layouts::{CharStyle, face};
     let text = o.text.as_deref().unwrap_or("");
     let runs = o.char_runs();
     let aligns = o.paragraph_aligns();
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
-        return paint_text(pdf, lk, r, &f(text));
+        return out.text(lk, r, &f(text));
     }
     let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
     for (piece, style) in fmp12::layouts::styled_pieces(text, &runs) {
@@ -513,15 +838,7 @@ fn paint_styled(pdf: &mut Pdf, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
             }
         }
     }
-    let (x, y, w, h) = r;
-    let [pt, pr, pb, pl] = lk.padding.map(|p| p as f64);
-    let (cx, cy, cw, ch) = (
-        x + pl,
-        y + pt,
-        (w - pl - pr).max(0.0),
-        (h - pt - pb).max(0.0),
-    );
-    let size_of = |s: &CharStyle| s.size.map_or(lk.font_size, f32::from).max(4.0) as f64;
+    let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
         s.face.unwrap_or(
             if lk.bold { face::BOLD } else { 0 } | if lk.italic { face::ITALIC } else { 0 },
@@ -532,97 +849,61 @@ fn paint_styled(pdf: &mut Pdf, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
             .and_then(|id| look::family(&lk.fonts, id as i64))
             .or_else(|| lk.family.clone())
     };
-    let line_h = |l: &[(String, CharStyle)]| {
-        l.iter()
-            .map(|p| size_of(&p.1))
-            .fold(lk.font_size.max(4.0) as f64, f64::max)
-            * 1.2
-    };
-    let block: f64 = lines.iter().map(|l| line_h(l)).sum();
-    let mut top = match lk.valign {
-        0 => cy,
-        2 => cy + ch - block,
-        _ => cy + (ch - block) / 2.0,
-    };
-    for (i, line) in lines.iter().enumerate() {
-        let lh = line_h(line);
-        let mut width = |p: &(String, CharStyle)| {
-            let fc = face_of(&p.1);
-            pdf.width(
-                family_of(&p.1).as_deref(),
-                &p.0,
-                size_of(&p.1) as f32,
-                fc & face::BOLD != 0,
-                fc & face::ITALIC != 0,
-            ) as f64
-        };
-        let widths: Vec<f64> = line.iter().map(&mut width).collect();
-        let lw: f64 = widths.iter().sum();
-        let align = match aligns.get(i).copied().unwrap_or(0) {
-            0 => lk.align,
-            2 => 1,
-            3 => 2,
-            _ => 0,
-        };
-        let mut px = match align {
-            1 => cx + (cw - lw) / 2.0,
-            2 => cx + cw - lw,
-            _ => cx,
-        };
-        let base = top + lh / 1.2 * 0.95;
-        for (p, pw) in line.iter().zip(widths) {
-            let (size, fc) = (size_of(&p.1), face_of(&p.1));
-            let color =
-                p.1.color
-                    .map_or(lk.color, |[r, g, b, _]| look::rgb([r, g, b]));
-            let on = |bit: u16| fc & bit != 0;
-            pdf.text_in(
-                family_of(&p.1).as_deref(),
-                px,
-                base,
-                size as f32,
-                on(face::BOLD),
-                on(face::ITALIC),
-                color,
-                &p.0,
-                (x, y, w, h),
-            );
-            let t = (size / 14.0).max(0.5);
-            if on(face::UNDERLINE | face::WORD_UNDERLINE | face::DOUBLE_UNDERLINE) {
-                pdf.fill_rect(px, base + size * 0.12, pw, t, color);
-            }
-            if on(face::STRIKETHROUGH) {
-                pdf.fill_rect(px, base - size * 0.3, pw, t, color);
-            }
-            px += pw;
-        }
-        top += lh;
-    }
+    let lines = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let size = line
+                .iter()
+                .map(|p| size_of(&p.1))
+                .fold(f64::from(lk.font_size.max(4.0)), f64::max);
+            let a = match aligns.get(i).copied().unwrap_or(0) {
+                0 => lk.align,
+                2 => 1,
+                3 => 2,
+                _ => 0,
+            };
+            let runs = line
+                .iter()
+                .filter(|p| !p.0.is_empty())
+                .filter_map(|(s, st)| {
+                    let fc = face_of(st);
+                    let color = st
+                        .color
+                        .map_or(lk.color, |[r, g, b, _]| look::rgb([r, g, b]));
+                    out.run(
+                        family_of(st).as_deref(),
+                        fc & face::BOLD != 0,
+                        fc & face::ITALIC != 0,
+                        s,
+                        size_of(st),
+                        color,
+                        fc,
+                    )
+                })
+                .collect();
+            (runs, align(a), size)
+        })
+        .collect();
+    out.lines(lk, r, lines);
 }
 
-/// Renders found set `found` (sorted by `sort`) on layout `layout_id` to PDF.
-/// Returns the PDF bytes and the page count.
+/// Renders found set `found` (sorted by `sort`) on layout `layout_id` to
+/// PDF with `fmstore::pdf` (PRN-02), drawing the layout's `charts` too,
+/// appended to the PDF `existing` when given (Save Records as PDF's
+/// « Append to existing PDF »). Returns the PDF bytes and the page count.
+///
+/// Text is drawn in the installed fonts the layout asks for
+/// ([`fonts::find`]), embedded as subsets; without one (the web build)
+/// text is left out.
 pub fn pdf(
-    db: &Database,
-    layout_id: u32,
-    found: &[usize],
-    sort: &[(u32, Order)],
-    paper: &Paper,
-) -> Result<(Vec<u8>, usize), String> {
-    pdf_with_charts(db, &Charts::new(), layout_id, found, sort, paper)
-}
-
-/// Charts by (layout id, object id), see [`fmp12::charts::charts`].
-pub type Charts = std::collections::BTreeMap<(u32, u64), fmp12::charts::Chart>;
-
-/// [`pdf`], drawing the layout's charts too.
-pub fn pdf_with_charts(
     db: &Database,
     charts: &Charts,
     layout_id: u32,
     found: &[usize],
     sort: &[(u32, Order)],
     paper: &Paper,
+    existing: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), String> {
     let layout = db
         .layouts
@@ -643,11 +924,11 @@ pub fn pdf_with_charts(
         .iter()
         .map(|o| resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw)))
         .collect();
-    let mut out = Pdf::new();
+    let mut out = Out::default();
     let [mt, _, _, ml] = paper.margins;
     for (n, page) in pages.iter().enumerate() {
         calc::functions::set_page(n + 1, Some(pages.len()));
-        out.page(paper.width, paper.height);
+        out.page(paper);
         for band in &page.bands {
             let p = &layout.parts[band.part];
             let group: Vec<usize> = found[band.group.clone()].to_vec();
@@ -655,7 +936,7 @@ pub fn pdf_with_charts(
             let dy = mt + band.y - p.top;
             let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
             if let Some(bg) = plook.background {
-                out.fill_rect(ml, mt + band.y, layout.width.max(1.0), p.height, bg);
+                out.fill_rect((ml, mt + band.y, layout.width.max(1.0), p.height), bg);
             }
             // Objects are stored front to back: paint them in reverse.
             for (o, lk) in layout.objects.iter().zip(&looks).rev() {
@@ -669,9 +950,9 @@ pub fn pdf_with_charts(
                     ab.right - ab.left,
                     ab.bottom - ab.top,
                 );
-                if let Some(c) = charts.get(&(layout.id, o.id)) {
+                if let Some(c) = charts.get(&(layout.id, o.id)).or(o.chart.as_deref()) {
                     let d = chart::data(db, c, layout_to(layout), found, band.record);
-                    chart::paint_pdf(&mut out, &chart::shapes(c, &d, r));
+                    out.chart(&chart::shapes(c, &d, r));
                     continue;
                 }
                 draw(&mut out, &ctx, o, lk, r, band.record, &group, body);
@@ -682,12 +963,54 @@ pub fn pdf_with_charts(
         }
     }
     calc::functions::set_page(0, None);
-    Ok((out.finish(), pages.len()))
+    let t = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
+    let opts = fp::PdfOptions {
+        date: pdf_date_in(db, t, layout_to(layout)),
+        ..Default::default()
+    };
+    Ok((out.finish(paper, &opts, existing)?, pages.len()))
 }
+
+/// The local date and time, for a PDF's `/CreationDate`.
+pub fn pdf_date(db: &Database) -> fp::PdfDate {
+    pdf_date_in(db, 0, 0)
+}
+
+fn pdf_date_in(db: &Database, table: u32, to: u32) -> fp::PdfDate {
+    let v = db.eval_source(
+        "Let ( [ t = Get ( CurrentTimestamp ) ; u = Get ( CurrentTimeUTCMilliseconds ) ] ; \
+         List ( Year ( t ) ; Month ( t ) ; Day ( t ) ; Hour ( t ) ; Minute ( t ) ; \
+         Int ( Seconds ( t ) ) ; Round ( ( GetAsNumber ( t ) - u / 1000 ) / 60 ; 0 ) ) )",
+        table,
+        to,
+        None,
+    );
+    let n: Vec<i32> = v
+        .to_text()
+        .split(['\r', '\n'])
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    let [year, month, day, hour, minute, second, offset_minutes] = n[..] else {
+        return fp::PdfDate::default();
+    };
+    let b = |x: i32| u8::try_from(x).unwrap_or(0);
+    fp::PdfDate {
+        year,
+        month: b(month),
+        day: b(day),
+        hour: b(hour),
+        minute: b(minute),
+        second: b(second),
+        offset_minutes,
+    }
+}
+
+/// Charts by (layout id, object id), see [`fmp12::charts::charts`].
+pub type Charts = std::collections::BTreeMap<(u32, u64), fmp12::charts::Chart>;
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
-    out: &mut Pdf,
+    out: &mut Out,
     ctx: &Ctx,
     o: &LayoutObject,
     lk: &Look,
@@ -723,14 +1046,14 @@ fn draw(
     if let Some(id) = o.picture
         && let Some(p) = ctx.db.pictures.get(&id)
     {
-        out.image(id as u64, p.data(), r);
+        out.image(p.data(), r);
     }
     if o.kind == fmp12::layouts::kind::EXTERNAL
         && let Some(u) = &o.url
     {
         // Web viewers print their address (no browser engine here).
         let url = ctx.db.eval_tokens(u, t, layout_to(ctx.layout), record);
-        paint_text(out, lk, r, &url.to_text());
+        out.text(lk, r, &url.to_text());
         return;
     }
     if matches!(o.kind, 10 | 14)
@@ -745,13 +1068,40 @@ fn draw(
         };
         let f = |v: f64| v as f32;
         let (ir, lr) = svg::layout((f(r.0), f(r.1), f(r.2), f(r.3)), i.size as f32, i.position);
-        let c = lk.icon_color.unwrap_or(lk.color);
-        for s in svg::shapes(data, (ir[0], ir[1], ir[2], ir[3])).unwrap_or_default() {
-            out.path(&s.rings, s.even_odd, c);
-        }
+        let c = rgb(lk.icon_color.unwrap_or(lk.color));
+        let v = fp::ICON_VIEW as f32;
+        // One icon path per SVG shape, its outlines filled even-odd.
+        let paths = svg::shapes(data, (0.0, 0.0, v, v))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| IconPath {
+                segs: s
+                    .rings
+                    .iter()
+                    .filter(|r| r.len() > 2)
+                    .flat_map(|r| {
+                        let p = |(x, y): svg::Pt| (f64::from(x), f64::from(y));
+                        let (x, y) = p(r[0]);
+                        std::iter::once(Seg::Move(x, y))
+                            .chain(r[1..].iter().map(move |&q| {
+                                let (x, y) = p(q);
+                                Seg::Line(x, y)
+                            }))
+                            .chain(std::iter::once(Seg::Close))
+                    })
+                    .collect(),
+                fill: Some(c),
+                stroke: None,
+            })
+            .collect();
+        let d = |v: f32| f64::from(v);
+        out.shape(Shape::Icon {
+            bounds: bounds((d(ir[0]), d(ir[1]), d(ir[2]), d(ir[3]))),
+            size: d(ir[2].min(ir[3])),
+            paths,
+        });
         if i.position != fmp12::layouts::icon_position::ICON_ONLY {
-            let d = |v: f32| v as f64;
-            paint_text(out, lk, (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3])), &label);
+            out.text(lk, (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3])), &label);
         }
         return;
     }
@@ -761,7 +1111,7 @@ fn draw(
                 Some((s, Some(c))) => {
                     let mut red = lk.clone();
                     red.color = look::rgb(c);
-                    paint_text(out, &red, r, &s);
+                    out.text(&red, r, &s);
                     return;
                 }
                 Some((s, None)) => s,
@@ -779,12 +1129,12 @@ fn draw(
     } else {
         return;
     };
-    paint_text(out, lk, r, &text);
+    out.text(lk, r, &text);
 }
 
 /// Portal rows: the related records of `record`, one row each.
 fn portal(
-    out: &mut Pdf,
+    out: &mut Out,
     ctx: &Ctx,
     o: &LayoutObject,
     looks: &[Look],
@@ -817,7 +1167,7 @@ fn portal(
                 let to = (to & 0xFFF) as u32;
                 if let Some(t) = ctx.db.table_of(to) {
                     let v = ctx.db.value(t.id, rr, fid as u32);
-                    paint_text(out, lk, cr, &ctx.text(&v));
+                    out.text(lk, cr, &ctx.text(&v));
                 }
             } else if c.text.is_some() {
                 paint_styled(out, lk, cr, c, str::to_string);

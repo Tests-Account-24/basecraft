@@ -416,6 +416,8 @@ pub enum UiRequest {
     SavePdf {
         path: Option<String>,
         dialog: bool,
+        /// « Append to existing PDF ».
+        append: bool,
     },
     SaveExcel {
         path: Option<String>,

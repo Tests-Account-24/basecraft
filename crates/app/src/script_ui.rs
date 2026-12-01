@@ -94,8 +94,12 @@ impl App {
                 }
                 Some(Answer::Continue)
             }
-            UiRequest::SavePdf { path, dialog } => {
-                self.save_pdf(ctx, path.as_deref(), *dialog);
+            UiRequest::SavePdf {
+                path,
+                dialog,
+                append,
+            } => {
+                self.save_pdf(ctx, path.as_deref(), *dialog, *append);
                 Some(Answer::Continue)
             }
             UiRequest::SaveExcel { path, dialog } => {
@@ -311,18 +315,21 @@ impl App {
         })
     }
 
-    /// The found set on the current layout as PDF (Print, Save Records as PDF).
-    fn pdf_bytes(&mut self) -> Option<Vec<u8>> {
+    /// The found set on the current layout as PDF (Print, Save Records as
+    /// PDF), appended to the PDF `existing` when given.
+    fn pdf_bytes(&mut self, existing: Option<&[u8]>) -> Option<Vec<u8>> {
         let t = self.table()?;
         let found = self.found(t).clone();
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
         match print::pdf(
             &d.db,
+            &print::Charts::new(),
             l.id,
             &found,
             &self.last_sort,
             &print::Paper::letter(),
+            existing,
         ) {
             Ok((b, _)) => Some(b),
             Err(e) => {
@@ -332,8 +339,23 @@ impl App {
         }
     }
 
-    fn save_pdf(&mut self, ctx: &egui::Context, path: Option<&str>, dialog: bool) {
-        if let Some(b) = self.pdf_bytes() {
+    /// Save Records as PDF; `append`: after the pages of the PDF already
+    /// at `path` (a new file when there is none).
+    fn save_pdf(&mut self, ctx: &egui::Context, path: Option<&str>, dialog: bool, append: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let existing = append
+            .then(|| {
+                let rel = path.and_then(relative_path)?;
+                let dir = self.doc.as_ref()?.path.as_ref()?.parent()?.to_path_buf();
+                std::fs::read(dir.join(rel)).ok()
+            })
+            .flatten();
+        #[cfg(target_arch = "wasm32")]
+        let existing: Option<Vec<u8>> = {
+            let _ = append;
+            None
+        };
+        if let Some(b) = self.pdf_bytes(existing.as_deref()) {
             self.write_output(ctx, path, dialog, "pdf", b);
         }
     }
@@ -347,7 +369,7 @@ impl App {
             self.error = Some(engine::DENIED_MESSAGE.into());
             return;
         }
-        let Some(bytes) = self.pdf_bytes() else {
+        let Some(bytes) = self.pdf_bytes(None) else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
