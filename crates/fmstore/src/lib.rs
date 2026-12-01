@@ -34,6 +34,8 @@
 //!   catalog `11`, stored steps and the SCR-11 navigation steps;
 //! - [`layouts`]: LAY-01 v1.3, the layout catalog `04`, parts and themes;
 //!   LAY-02 v1.2, layout objects; LAY-05 v1.1, LAY-06 anchors and tab order;
+//! - [`menus`]: SCH-08, custom menus `41`, menu sets `40`, the modelled
+//!   menu bar and `Get ( CustomMenuSetName )`;
 //! - [`merge`]: LAY-09, merge fields and symbols in text objects;
 //! - [`transactions`]: REC-07, transactions and record locks between
 //!   windows;
@@ -57,6 +59,7 @@ pub mod found;
 pub mod header;
 pub mod index;
 pub mod layouts;
+pub mod menus;
 pub mod merge;
 pub mod occurrences;
 pub mod options;
