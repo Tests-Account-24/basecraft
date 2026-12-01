@@ -370,7 +370,8 @@ fn verify(f: &[u8], table: u32, m: &Model) -> Result<(), String> {
         return Err("order".into());
     }
     let got = record_bitmap(f, table).map_err(|e| format!("{e:?}"))?;
-    let words = m.ever.iter().max().map_or(0, |&i| i as usize / 32 + 1);
+    // REC-05 §2.2: the bitmap ends at the word of the last record.
+    let words = m.recs.keys().max().map_or(0, |&i| i as usize / 32 + 1);
     let mut bits = vec![0u32; words];
     m.recs
         .keys()

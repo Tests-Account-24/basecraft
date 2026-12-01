@@ -22,9 +22,10 @@
 //!   record with a truncated key is also listed under [`TRUNCATED`]
 //!   (`FF80`). 🔸 [`Lang::Default`]: the whole key, secondaries included,
 //!   is cut at 219 bytes.
-//! - Opaque (🔸 §2.1, §5): the headers `t/01/f` keys `10` / `11` are kept
-//!   as stored and not updated; the node `t/01/f/00/01` (key `8020`) is
-//!   kept and skipped by [`read_index`].
+//! - The headers `t/01/f` keys `10` / `11` are REC-05's counters,
+//!   rewritten on every write ([`crate::postings`]); opaque (🔸 §2.1, §5):
+//!   the node `t/01/f/00/01` (key `8020`) is kept and skipped by
+//!   [`read_index`].
 //! - [`verify_index`]: a stored index against a rebuild (diagnostic only,
 //!   never called on open: REC-03b §2.1).
 //! - [`read_index`] / [`build_index`]: read, or rebuild from the records.
@@ -260,25 +261,8 @@ pub fn read_set<'a>(
     Some(out)
 }
 
-/// The entries of a record set. 🔸 How FileMaker Pro splits a set is not
-/// given; chosen: one record → its id with an empty value; more → one
-/// bitmap from the 32-multiple at or below the lowest id.
-pub fn set_entries(ids: &BTreeSet<u32>) -> Vec<(Key, Vec<u8>)> {
-    let (Some(&lo), Some(&hi)) = (ids.first(), ids.last()) else {
-        return Vec::new();
-    };
-    if lo == hi {
-        return key_number(lo)
-            .map(|k| (k, Vec::new()))
-            .into_iter()
-            .collect();
-    }
-    let base = lo / 32 * 32;
-    key_number(base)
-        .map(|k| (k, bitmap_words(base, ids)))
-        .into_iter()
-        .collect()
-}
+/// The entries of a record set: REC-05 §2.2, [`crate::postings`].
+pub use crate::postings::set_entries;
 
 /// Why an index operation failed. The file is unchanged, except after
 /// [`IndexError::Update`] (🔸 STO-05).
@@ -392,14 +376,20 @@ pub(crate) fn read_from(m: &Items, node: &[Key], keyed: bool) -> Result<Index, I
         .collect()
 }
 
-/// Replaces the key nodes of index `node` in `m` by `idx`; the headers
-/// and the opaque node (unless `keyed`, [`key_items`]) stay. Every node
-/// gets its marker.
+/// Replaces the key nodes of index `node` in `m` by `idx` and rewrites
+/// the counters `10` / `11` (REC-05, [`crate::postings`]); the opaque
+/// node (unless `keyed`, [`key_items`]) stays. With no pair left the
+/// whole subtree goes (REC-05 V8). Every node gets its marker.
 pub(crate) fn write_to(m: &mut Items, node: &[Key], idx: &Index, keyed: bool) {
+    if crate::postings::is_empty(idx) {
+        crate::tables::remove_under(m, node);
+        return;
+    }
     let doomed: Vec<ItemKey> = key_items(m, node, keyed).map(|(k, _)| k.clone()).collect();
     doomed.iter().for_each(|k| {
         m.remove(k);
     });
+    crate::postings::write_counters(m, node, idx);
     for p in 1..=node.len() {
         marker(m, &node[..p]);
     }
@@ -640,8 +630,9 @@ pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Inde
 
 /// Rebuilds the index of `field` in `table` from the records' values (every
 /// repetition), in `lang`. A value without a key ([`KeyError`]) is
-/// refused and nothing is written. The headers `10` / `11` are not
-/// updated (🔸), nor W4 (the caller's [`crate::fields::set_options`]).
+/// refused and nothing is written. The full rebuild of REC-05 §2.4: the
+/// counters `10` / `11` are rewritten, and an index left with no pair is
+/// removed; W4 is not touched (the caller's [`crate::fields::set_options`]).
 pub fn build_index(
     file: &mut Vec<u8>,
     table: u32,

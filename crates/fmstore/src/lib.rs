@@ -13,6 +13,8 @@
 //! - [`index`]: REC-03a, text index keys, languages and a field's index;
 //!   REC-03b, [`index::verify_index`] (diagnostic only); REC-04, number,
 //!   date, time and timestamp keys;
+//! - [`postings`]: REC-05, record sets (single entry or bitmap chunks),
+//!   the counters `10` / `11`, lookup;
 //! - [`records`]: REC-01 v1.1, record ids, the existence bitmap, create /
 //!   duplicate / delete, `FC` and global values, and REC-03b's writer rule
 //!   (an index is updated exactly or dropped);
@@ -67,6 +69,7 @@ pub mod occurrences;
 pub mod options;
 pub mod pages;
 pub mod paginate;
+pub mod postings;
 pub mod record;
 pub mod records;
 pub mod relations;

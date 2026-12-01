@@ -8,12 +8,15 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{Rng, Tally};
+use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
 use fmstore::index::{
     IndexKey, KeyError, Lang, Sub, TRUNCATED, bitmap_ids, bitmap_words, build_index, index_key,
     read_index, read_set, set_entries, unmaintained_indexes, value_keys, verify_index, words,
 };
+use fmstore::options::{IndexLang, Options};
 use fmstore::pages::check_links;
+use fmstore::postings::Counters;
 use fmstore::record::Record;
 use fmstore::records::{
     FieldInfo, create_record, delete_record, duplicate_record, record_bitmap, record_ids,
@@ -503,10 +506,13 @@ fn rec03a_file_vectors() {
     let before = ok(read_index(&f, T, 6));
     ok(build_index(&mut f, T, 6, Lang::French, lay));
     let m = items(&f);
+    // REC-05: the headers are the counters, rewritten by the rebuild.
+    let counted = [Sub::Whole, Sub::Words].map(|s| Counters::of(&before, s).to_bytes());
     t.check(
         "opaque kept",
-        hdr.iter()
-            .all(|(k, v)| m.get(&ItemKey::value(k.clone())) == Some(v))
+        m.get(&ItemKey::value(hdr[2].0.clone())) == Some(&hdr[2].1)
+            && m.get(&ItemKey::value(hdr[0].0.clone())) == Some(&counted[0])
+            && m.get(&ItemKey::value(hdr[1].0.clone())) == Some(&counted[1])
             && ok(read_index(&f, T, 6)) == before
             && before == fr,
         String::new,
@@ -617,7 +623,26 @@ fn index_property() {
     };
     let mut rng = Rng(0x5EED_03A0_1234_5678);
     let mut f = file_with_table();
+    // REC-05 V8: an index emptied by deletions leaves no subtree, so the
+    // fields carry W4 *Toutes* to stay indexed (REC-03b).
     for (field, lang) in [(6, Lang::Unicode), (7, Lang::Unicode), (8, Lang::French)] {
+        let options = Options::PLAIN
+            .with_value_index(true)
+            .with_word_index(true)
+            .with_index_lang(IndexLang::Known(lang));
+        let spec = NewField {
+            options,
+            ..NewField::standard(DataType::Text)
+        };
+        let (id, _) = ok(create_field(
+            &mut f,
+            T,
+            &format!("f{field}"),
+            &spec,
+            WHO,
+            lay,
+        ));
+        assert_eq!(id, u32::from(field));
         ok(build_index(&mut f, T, field, lang, lay));
     }
     let mut live: BTreeSet<u32> = BTreeSet::new();
@@ -696,7 +721,8 @@ fn index_property() {
             );
         }
         assert_eq!(bits, live, "step {step}: bitmap");
-        assert_eq!(words.len() as u32, counter / 32 + 1, "step {step}: words");
+        let last = live.last().map_or(0, |&i| i / 32 + 1);
+        assert_eq!(words.len() as u32, last, "step {step}: words");
         if let Err(e) = clean(&f) {
             panic!("step {step}: {e}");
         }

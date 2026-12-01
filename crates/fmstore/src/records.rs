@@ -5,11 +5,11 @@
 //! - A record is the node `t/05/r`, *r* = `Get ( RecordID )` as a key
 //!   number ([`record_path`]). `t` key `00` holds the last id assigned
 //!   ([`last_record_id`]); ids are never reused.
-//! - `t/0D` key `00`: one value of 4-byte big-endian words, word *j*
-//!   bit *i* set when record 32 *j* + *i* exists ([`record_bitmap`]); it
-//!   grows by a word when an id enters a new one. 🔸 Whether trailing zero
-//!   words are dropped after deletions was not observed; chosen: the value
-//!   never shrinks.
+//! - `t/0D`: the set of existing records in REC-05's form
+//!   ([`crate::postings::set_entries`]): one record → its id, empty value;
+//!   more → bitmap chunks (key `00` = base 0 for low ids, REC-01 §2.3),
+//!   ending at the word of the last record; no record → no `t/0D`
+//!   (REC-05 V8). [`record_bitmap`] gives the words from id 0.
 //! - [`record_ids`]: the nodes of `t/05` in id order, which is the creation
 //!   order and the unsorted order.
 //! - `FC` = `01` + `Get ( RecordModificationCount )` (1 byte, SCH-01 §2.4),
@@ -76,10 +76,11 @@ use crate::fields::{
     FieldCatalog, Kind, SideKeys, drop_index, flagged_subs, read_fc, read_fields, set_next_serial,
 };
 use crate::index::{
-    IndexError, Lang, Sub, exists, field_node, index_of, indexed_fields, keep_subs, key_type,
-    read_from, rebuild, record_keys, write_to,
+    IndexError, Lang, Sub, bitmap_words, exists, field_node, index_of, indexed_fields, keep_subs,
+    key_type, read_from, rebuild, record_keys, write_to,
 };
 use crate::options::{AutoValue, Options, next_serial};
+use crate::postings::{read_record_set, write_record_set};
 use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -503,32 +504,21 @@ fn counter(m: &Items, t: &Key) -> Result<u32, RecordError> {
     }
 }
 
-fn bitmap(m: &Items, t: &Key) -> Result<Vec<u8>, RecordError> {
-    let k = join(std::slice::from_ref(t), &[&[BITMAP], &[KEY_00]]);
-    match get(m, k.clone()) {
-        None => Ok(Vec::new()),
-        Some(v) if v.len().is_multiple_of(4) => Ok(v.clone()),
-        Some(_) => Err(RecordError::BadValue(k)),
-    }
+/// The record set of `t/0D` (REC-05 §2.2).
+fn existing(m: &Items, t: &Key) -> Result<BTreeSet<u32>, RecordError> {
+    let node = join(std::slice::from_ref(t), &[&[BITMAP]]);
+    read_record_set(m, &node).ok_or(RecordError::BadValue(node))
 }
 
-/// Sets (`on`) or clears the bit of `id` in `t/0D`, adding words as
-/// needed; the value never shrinks (🔸 module doc).
+/// Adds (`on`) or removes `id` in `t/0D`, rewritten in REC-05's form.
 fn set_bit(m: &mut Items, t: &Key, id: u32, on: bool) -> Result<(), RecordError> {
-    let mut bits = bitmap(m, t)?;
-    let at = (id / 32 * 4 + 3 - id % 32 / 8) as usize;
-    if at >= bits.len() {
-        bits.resize(id as usize / 32 * 4 + 4, 0);
-    }
-    let mask = 1u8 << (id % 8);
-    bits[at] = if on {
-        bits[at] | mask
+    let mut set = existing(m, t)?;
+    if on {
+        set.insert(id);
     } else {
-        bits[at] & !mask
-    };
-    let node = join(std::slice::from_ref(t), &[&[BITMAP]]);
-    marker(m, &node);
-    m.insert(ItemKey::value(join(&node, &[&[KEY_00]])), bits);
+        set.remove(&id);
+    }
+    write_record_set(m, &join(std::slice::from_ref(t), &[&[BITMAP]]), &set);
     Ok(())
 }
 
@@ -548,11 +538,12 @@ pub fn last_record_id(file: &[u8], table: u32) -> Result<u32, RecordError> {
     counter(&items(file)?, &t)
 }
 
-/// The existence bitmap (`t/0D` key `00`) as its 32-bit words, empty when
-/// absent. [`crate::index::bitmap_ids`] gives the ids.
+/// The existence bitmap (`t/0D`) as 32-bit words from id 0 up to the word
+/// of the last record, empty when there is none, whatever chunks hold it
+/// on disk. [`crate::index::bitmap_ids`] gives the ids.
 pub fn record_bitmap(file: &[u8], table: u32) -> Result<Vec<u32>, RecordError> {
     let t = table_key(file, table)?;
-    Ok(bitmap(&items(file)?, &t)?
+    Ok(bitmap_words(0, &existing(&items(file)?, &t)?)
         .as_chunks::<4>()
         .0
         .iter()
