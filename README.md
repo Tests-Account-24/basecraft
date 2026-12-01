@@ -180,7 +180,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | — |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
-| PRN-02 PDF output | ✅ v1.0 | ✅ `fmstore` | 🚫 blocked: `fmstore::pdf` only draws text and filled rectangles (no pictures, icons, charts, per-object styles). The old writer is kept |
+| PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | 🚫 blocked: `fmstore::pdf` only draws text and filled rectangles (no pictures, icons, charts, per-object styles). The old writer is kept |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key) |
