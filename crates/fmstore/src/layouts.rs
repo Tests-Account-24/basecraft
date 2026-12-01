@@ -1040,6 +1040,29 @@ pub fn set_layout_width(
     })
 }
 
+/// Sets `fields` of layout `id`'s property block (`02`) in the entry,
+/// keeping the others (LAY-11 v1.1 §2.4: 8, 10, 11, 12).
+pub fn set_layout_props(
+    file: &mut Vec<u8>,
+    id: u32,
+    fields: Vec<(u8, Value)>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, id, who, storage, |m, e| {
+        let at = ItemKey::value(join(e, &[&[PROPS]]));
+        let mut b = match m.get(&at) {
+            Some(v) => Block::decode(v).ok_or(malformed("property block"))?,
+            None => Block::default(),
+        };
+        for (n, v) in fields {
+            b.set(n, v);
+        }
+        m.insert(at, b.encode());
+        Ok(())
+    })
+}
+
 /// SCH-08 §2.3: sets field 3 of layout `id`'s property block, the menu
 /// set id (0 = the file default), in the entry and in its catalogue
 /// summary `04/01/07/<id>`; the other fields are kept.
