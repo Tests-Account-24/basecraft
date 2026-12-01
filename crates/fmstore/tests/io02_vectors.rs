@@ -763,10 +763,12 @@ fn io02_vectors() {
     let one_st = part(&one_p, "xl/styles.xml");
     let one_sh = part(&one_p, "xl/worksheets/sheet1.xml");
     t.check(
-        "§2.4 two columns (ts, t): 8 cellXfs, 6 = 172, 7 = 168",
+        "§2.4/§2.5 two columns (ts, t): 8 cellXfs, numFmts count 6, column k = 168 + k",
         one_st.contains("<cellXfs count=\"8\">")
+            && one_st.contains("<numFmts count=\"6\">")
+            && one_st.contains("<numFmt formatCode=\"dd/mm/yyyy hh:mm:ss\" numFmtId=\"168\"/><numFmt formatCode=\"@\" numFmtId=\"169\"/></numFmts>")
             && one_st.ends_with(
-                "numFmtId=\"172\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"168\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf></cellXfs></styleSheet>",
+                "numFmtId=\"168\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"169\" xfId=\"0\"><alignment horizontal=\"general\" vertical=\"top\"/></xf></cellXfs></styleSheet>",
             )
             && row(one_sh, 3)
                 == [

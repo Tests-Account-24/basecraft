@@ -277,6 +277,8 @@ pub const CLOSE_FILE: u16 = 34;
 /// IO-01 §2.1: the text import and export steps.
 pub const IMPORT_RECORDS: u16 = 35;
 pub const EXPORT_RECORDS: u16 = 36;
+/// IO-02 v1.1 §2.5: *Sauvegarder en Excel*.
+pub const SAVE_RECORDS_AS_EXCEL: u16 = 143;
 /// Data file steps (SCR-17 §2.1).
 pub const GET_FILE_EXISTS: u16 = 188;
 pub const GET_FILE_SIZE: u16 = 189;
