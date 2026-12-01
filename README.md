@@ -176,7 +176,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-07 Save a Copy As | ✅ v1.0 | ✅ `fmstore` | — |
 | CHT-01 Charts | ✅ v1.0 | 🚧 `fmstore` | — |
 | CHT-02 Chart settings and rendering | 🚧 | — | — |
-| REC-05 On-disk indexes | ✅ v1.0 | 🚧 `fmstore` | — |
+| REC-05 On-disk indexes | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | — |
