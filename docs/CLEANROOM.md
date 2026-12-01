@@ -101,7 +101,8 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | CAL-41a ExecuteSQL, part 1 | v1.0 (output format without quoting, number and date formats, parameters, case-sensitive text, ORDER BY rules, clauses, FQL errors) | accepted | `cal01` (own SQL engine) + runtime tables: 51 vectors pass | not yet |
 | LAY-03 Field data formats | v1.1 (179-byte stored format; number, date, time and timestamp display formats in fr-FR, observed through the displayed content) | accepted | `cal01::display` + `fmstore` stored format: 223 checks pass | not yet |
 | LAY-05 Conditional formatting and hiding | v1.0 (hide condition storage; 20 value operators and formula conditions; effects stack, last wins; stored effects) | accepted | in progress | — |
-| LAY-06 / LAY-09 Anchoring, tab order, merge fields and symbols | in progress | — | — | — |
+| LAY-06 / LAY-09 Anchoring, tab order, merge fields and symbols | v1.0 (anchor bits and window-size moves, tab order stored twice, merge fields and numbered symbols stored, displayed values) | accepted | — | — |
+| IO-03 / IO-04 XML export, import between FileMaker files | in progress | — | — | — |
 | SCR-04 Layout and object triggers | v1.1 (16 event numbers, observed firing order, mode mask, 16-byte stored entries, Get(TriggerKeystroke); returning False; triggers during scripts) | accepted | `fmstore`: 35 checks pass | not yet |
 | CAL-41b ExecuteSQL, part 2 | v1.0 (joins, subqueries, UNION, SQL functions, date arithmetic, FileMaker_Tables / Fields / BaseTables, write statements refused) | accepted | `cal01`: 74 vectors pass (with CAL-41a v1.1: 70) | not yet |
 | IO-01 Text import and export | v1.1 (step options storage; tab, CSV and mailing export; CR LF and VT; CSV quoting; import parsing; file-language reading; found set after import) | accepted | `fmstore`: 67 checks pass, byte-exact exports, round trips and stored step options | not yet |
