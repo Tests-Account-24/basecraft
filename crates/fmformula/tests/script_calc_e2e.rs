@@ -1034,3 +1034,28 @@ fn scr16_scr21_window_gets() {
     );
     tally.report("SCR-16 / SCR-21 Get functions");
 }
+
+#[test]
+fn scr12_selection_gets() {
+    use fmstore::editing::set_selection;
+    let mut tally = Tally::default();
+    let mut f = File::new(3, 3, |i| format!("nom {i}"));
+    let get = r#"$$L & Get ( ActiveSelectionStart ) & "/" & Get ( ActiveSelectionSize ) & ";""#;
+    let s = f.script(
+        "sel",
+        vec![
+            f.sv("$$L", get),
+            set_selection(Some(f.fr["t"]), Some(f.c("2")), Some(f.c("4"))),
+            f.sv("$$L", get),
+        ],
+    );
+    let mut rt = f.runtime();
+    run(&mut rt, s);
+    let got = var(&rt, "$$L");
+    tally.check(
+        "ActiveSelectionStart / ActiveSelectionSize",
+        got == "0/0;2/3;",
+        || got.clone(),
+    );
+    tally.report("SCR-12 Get functions");
+}
