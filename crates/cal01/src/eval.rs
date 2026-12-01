@@ -11,6 +11,7 @@ use crate::collate;
 use crate::json::{self, Json};
 use crate::lex::Cmp;
 use crate::parse::{BinOp, Expr, Target, UnOp, parse_function, parse_in};
+use crate::style;
 use crate::text;
 use crate::values;
 use crate::{Context, MISSING_FIELD, UNCATCHABLE, Value};
@@ -59,6 +60,7 @@ impl Value {
     pub(crate) fn to_c02(&self) -> cal02::Value {
         match self {
             Value::Text(t) => cal02::Value::Text(t.clone()),
+            Value::Styled(r) => cal02::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal02::Value::Text("?".into()),
             Value::Number(n) => cal02::Value::Number(n.clone()),
             Value::Temporal(v) => {
@@ -77,6 +79,7 @@ impl Value {
     pub(crate) fn to_c15(&self) -> cal15::Value {
         match self {
             Value::Text(t) => cal15::Value::Text(t.clone()),
+            Value::Styled(r) => cal15::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal15::Value::Text("?".into()),
             Value::Number(None) => cal15::Value::empty(),
             Value::Number(Some(n)) => cal15::Value::Number(n02_to_15(n)),
@@ -162,20 +165,33 @@ fn to_i64(n: &Number) -> i64 {
     })
 }
 
-/// A real function through `f64`; `None` is outside its domain (error `dom`).
-// ponytail: about 15 significant digits; move to cal02 (its decimal `ln`
-// kernel is crate-private) for full precision.
-fn via_f64(n: &Number, dom: u32, f: impl Fn(f64) -> Option<f64>) -> Result<Number, u32> {
-    let x: f64 = decimal_to_text(&n.visible(), '.')
-        .parse()
-        .map_err(|_| 14u32)?;
-    let y = f(x).ok_or(dom)?;
-    if !y.is_finite() {
-        return Err(14);
+/// 2^63: from there a sine, cosine or tangent argument is first reduced
+/// modulo 2π in decimal (CAL-13 §2.2: `Sin(1E20)` = `,993720817727796`
+/// is the sine of 1E20 mod 2·Pi; `Sin(1000)` is not reduced, CAL-02 QC17).
+/// 🔸 The threshold lies between 1000 and 1E20.
+const REDUCE_FROM: f64 = 9.223_372_036_854_776e18;
+
+/// A double-family argument (CAL-13 §2.1): beyond the double range it is 0
+/// (🔸 §2.2: `Atan(-1E400)` = 0); otherwise its stored value rounded to
+/// D + 1 decimals. 🔸 D + 1 is the one rounding that gives all of
+/// `Sin(Pi/6)`, `Cos(Pi/3)` and `Tan(Pi/4)` = `,…9999`: from the stored
+/// S = D + 2 decimals `Sin(Pi/6)` is `,5`.
+fn finite(n: Number) -> Number {
+    if !n.to_f64().is_finite() {
+        return Number::zero();
     }
-    cal02::text_to_number(&format!("{y:e}"), &cal02::Locale::EN_US)
-        .map_err(code)?
-        .ok_or(14)
+    let d = i64::from(n.display_decimals()) + 1;
+    n.round(d)
+}
+
+/// A sine, cosine or tangent argument, reduced modulo 2·Pi from
+/// [`REDUCE_FROM`].
+fn reduce(n: &Number, p: &Precision) -> Result<Number, CalcError> {
+    let n = finite(n.clone());
+    if n.to_f64().abs() < REDUCE_FROM {
+        return Ok(n);
+    }
+    Ok(finite(n.modulo(&Number::pi(p).mul(&Number::from_i64(2))?)?))
 }
 
 /// `Combination(n; k)` (CAL-12 §2.5), exact: `c ← c·(n−i)/(i+1)`, each
@@ -347,6 +363,14 @@ impl<'c> Eval<'c> {
 
     fn node(&mut self, e: &Expr) -> R {
         match e {
+            // `Pi` is the literal of the default precision (no written
+            // number is inexact); inside `SetPrecision` it has the raised
+            // precision (CAL-13 §2.1).
+            Expr::Lit(Value::Number(Some(n)))
+                if self.prec != Precision::default() && *n == Number::pi(&Precision::default()) =>
+            {
+                Ok(Value::number(Number::pi(&self.prec)))
+            }
             Expr::Lit(v) => Ok(v.clone()),
             Expr::Field { table, name } => self.ctx.field(table.as_deref(), name),
             Expr::LetRef(n) => self.lets[self.frame..]
@@ -521,9 +545,16 @@ impl<'c> Eval<'c> {
                 if b.is_err() && empty(&a) {
                     return b;
                 }
+                let (a, b) = (or_q(a), or_q(b));
+                // CAL-11 §2.1: each part keeps its runs.
+                if matches!(a, Value::Styled(_)) || matches!(b, Value::Styled(_)) {
+                    let mut r = style::runs(&a, self.loc);
+                    r.extend(style::runs(&b, self.loc));
+                    return Ok(style::value(r));
+                }
                 Ok(Value::Text(text::join(
-                    into_text(or_q(a), self.loc),
-                    &into_text(or_q(b), self.loc),
+                    into_text(a, self.loc),
+                    &into_text(b, self.loc),
                 )))
             }
             BinOp::Xor => Ok(Value::boolean(self.truth_r(a)? != self.truth_r(b)?)),
@@ -703,6 +734,20 @@ impl<'c> Eval<'c> {
                         self.ctx.lookup_next(table, name, higher)
                     }
                 }
+            }
+            // CAL-14 §2.3: each repetition is one payment, discounted by
+            // its number of periods. 🔸 An empty repetition is a payment of 0.
+            "NPV" => {
+                let Expr::Field { table, name } = &args[0] else {
+                    return Err(1214);
+                };
+                let rate = catchable(self.eval(&args[1]))??;
+                let t = table.as_deref();
+                let mut pays = Vec::new();
+                for i in 1..=self.ctx.repetitions(t, name) {
+                    pays.push(self.ctx.field_rep(t, name, i as i64)?);
+                }
+                self.npv(&pays, &rate)
             }
             "Random" => Ok(Value::number(self.random())),
             // CAL-12 §2.6: `expr` is evaluated with the raised precision;
@@ -1370,6 +1415,75 @@ impl<'c> Eval<'c> {
         })
     }
 
+    /// A finance result computed at a raised precision, stored as an
+    /// operation result of the current one (CAL-14 §2.1: the exact decimal
+    /// value, rounded to D + 2 decimals).
+    fn money(&self, n: Number) -> Number {
+        if n.is_exact() {
+            return n;
+        }
+        let d = self.prec.text_decimals.max(16);
+        Number::new_inexact(n.value().clone(), d, d + 2)
+    }
+
+    /// The working precision of the finance functions.
+    fn wide(&self) -> Precision {
+        Precision::set_precision(i64::from(self.prec.text_decimals) + 24)
+    }
+
+    /// `FV`, `PV`, `PMT` (CAL-14 §2.3). Any empty argument: empty.
+    fn finance(&self, f: &str, v: &[Value]) -> R {
+        let mut a = Vec::with_capacity(3);
+        for x in v {
+            match self.num_arg(x)? {
+                Some(n) => a.push(n),
+                None => return Ok(Value::Number(None)),
+            }
+        }
+        let (pay, rate, n) = (&a[0], &a[1], &a[2]);
+        let w = &self.wide();
+        let one = Number::from_i64(1);
+        let base = one.add(rate).map_err(code)?;
+        let r = match (f, rate.is_zero()) {
+            ("FV" | "PV", true) => pay.mul(n),
+            ("PMT", true) => pay.div(n, w),
+            ("FV", _) => base
+                .pow(n, w)
+                .and_then(|x| x.sub(&one))
+                .and_then(|x| pay.mul(&x))
+                .and_then(|x| x.div(rate, w)),
+            ("PV", _) => base
+                .pow(&n.neg(), w)
+                .and_then(|x| one.sub(&x))
+                .and_then(|x| pay.mul(&x))
+                .and_then(|x| x.div(rate, w)),
+            _ => base
+                .pow(&n.neg(), w)
+                .and_then(|x| one.sub(&x))
+                .and_then(|x| pay.mul(rate)?.div(&x, w)),
+        };
+        Ok(Value::number(self.money(r.map_err(code)?)))
+    }
+
+    /// `NPV`: Σ payment_i / (1 + rate)^i, i from 1 (CAL-14 §2.3).
+    fn npv(&self, pays: &[Value], rate: &Value) -> R {
+        let Some(rate) = self.num_arg(rate)? else {
+            return Ok(Value::Number(None));
+        };
+        let w = &self.wide();
+        let base = Number::from_i64(1).add(&rate).map_err(code)?;
+        let mut sum = Number::zero();
+        for (i, pay) in pays.iter().enumerate() {
+            let Some(pay) = self.num_arg(pay)? else {
+                continue;
+            };
+            let k = Number::from_i64(i as i64 + 1);
+            let term = base.pow(&k, w).and_then(|d| pay.div(&d, w));
+            sum = sum.add(&term.map_err(code)?).map_err(code)?;
+        }
+        Ok(Value::number(self.money(sum)))
+    }
+
     /// Functions whose parameters are plain values.
     fn strict(&self, f: &str, v: &[Value]) -> R {
         let p = &self.prec;
@@ -1378,9 +1492,6 @@ impl<'c> Eval<'c> {
             Ok(Value::Number(
                 self.num_arg(&v[0])?.map(g).transpose().map_err(code)?,
             ))
-        };
-        let trig = |g: &dyn Fn(Number) -> Result<Number, u32>| -> R {
-            Ok(Value::Number(self.number(&v[0])?.map(g).transpose()?))
         };
         // A precision (CAL-12 §2.2): truncated, empty or text as 0.
         let places = |i: usize| self.int(&v[i]).map(|n| n.clamp(-100_000, 100_000));
@@ -1440,9 +1551,96 @@ impl<'c> Eval<'c> {
             "Ln" => unary(&|n| n.ln(p)),
             "Log" => unary(&|n| n.log10(p)),
             "Lg" => unary(&|n| n.log2(p)),
-            "Asin" => trig(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.asin()))),
-            "Acos" => trig(&|n| via_f64(&n, 1218, |x| (x.abs() <= 1.0).then(|| x.acos()))),
-            "Atan" => trig(&|n| via_f64(&n, 1218, |x| Some(x.atan()))),
+            // CAL-13 §2.1: binary doubles, shown at 16 decimals.
+            "Sin" => unary(&|n| reduce(&n, p)?.sin(p)),
+            "Cos" => unary(&|n| reduce(&n, p)?.cos(p)),
+            "Tan" => unary(&|n| reduce(&n, p)?.tan(p)),
+            "Asin" => unary(&|n| finite(n).asin(p)),
+            "Acos" => unary(&|n| finite(n).acos(p)),
+            "Atan" => unary(&|n| finite(n).atan(p)),
+            "Degrees" => unary(&|n| n.mul(&Number::from_i64(180))?.div(&Number::pi(p), p)),
+            "Radians" => unary(&|n| n.mul(&Number::pi(p))?.div(&Number::from_i64(180), p)),
+            "FV" | "PV" | "PMT" => self.finance(f, v),
+            // CAL-11 §2.2: no clamping nor rounding.
+            "RGB" => {
+                let c = |i: usize, k: i64| {
+                    zero_if_empty(&v[i])?
+                        .mul(&Number::from_i64(k))
+                        .map_err(code)
+                };
+                let (r, g, b) = (c(0, 65536)?, c(1, 256)?, c(2, 1)?);
+                let n = r.add(&g).and_then(|x| x.add(&b)).map_err(code)?;
+                Ok(Value::number(n))
+            }
+            "TextColor" => {
+                let c = style::color(self.int(&v[1])?);
+                Ok(style::map(&v[0], self.loc, |f| f.color = Some(c)))
+            }
+            "TextFont" => {
+                let font = v[1].to_text(self.loc);
+                Ok(style::map(&v[0], self.loc, |f| {
+                    if !font.is_empty() {
+                        f.font = Some(font.clone());
+                    }
+                }))
+            }
+            // 🔸 Negative sizes are ignored as 0 is.
+            "TextSize" => {
+                let z = self.int(&v[1])?;
+                Ok(style::map(&v[0], self.loc, |f| {
+                    if z > 0 {
+                        f.size = Some(z);
+                    }
+                }))
+            }
+            "TextStyleAdd" => {
+                let b = self.int(&v[1])?;
+                Ok(style::map(&v[0], self.loc, |f| style::add_styles(f, b)))
+            }
+            "TextStyleRemove" => {
+                let b = self.int(&v[1])?;
+                Ok(style::map(&v[0], self.loc, |f| style::remove_styles(f, b)))
+            }
+            // With a second argument, only the runs with that value lose it.
+            "TextColorRemove" => {
+                let only = v
+                    .get(1)
+                    .map(|c| self.int(c).map(style::color))
+                    .transpose()?;
+                Ok(style::map(&v[0], self.loc, |f| {
+                    if only.is_none() || f.color == only {
+                        f.color = None;
+                    }
+                }))
+            }
+            "TextFontRemove" => {
+                let only = v.get(1).map(|x| x.to_text(self.loc));
+                Ok(style::map(&v[0], self.loc, |f| {
+                    let hit = match (&only, &f.font) {
+                        (Some(o), Some(font)) => o.eq_ignore_ascii_case(font),
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    };
+                    if hit {
+                        f.font = None;
+                    }
+                }))
+            }
+            "TextSizeRemove" => {
+                let only = v.get(1).map(|x| self.int(x)).transpose()?;
+                Ok(style::map(&v[0], self.loc, |f| {
+                    if only.is_none() || f.size == only {
+                        f.size = None;
+                    }
+                }))
+            }
+            "TextFormatRemove" => Ok(Value::Text(v[0].to_text(self.loc))),
+            "GetAsCSS" => Ok(Value::Text(style::get_as_css(&style::runs(
+                &v[0], self.loc,
+            )))),
+            "GetAsSVG" => Ok(Value::Text(style::get_as_svg(&style::runs(
+                &v[0], self.loc,
+            )))),
             // `Factorial("")` = 1 (CAL-02 §2.2): empty counts as 0.
             "Factorial" => {
                 let n = zero_if_empty(&v[0])?;

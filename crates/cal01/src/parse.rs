@@ -7,7 +7,7 @@
 
 use crate::lex::{Cmp, Tok, Token, is_keyword, lex};
 use crate::{Context, SyntaxError, Value};
-use cal02::{Context as Precision, Number, text_to_number};
+use cal02::{Number, text_to_number};
 use fmlocale::LocaleElements;
 
 /// A parsed formula.
@@ -93,7 +93,9 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Choose", 2, MANY),
     ("Code", 1, 1),
     ("Combination", 2, 2),
+    ("Cos", 1, 1),
     ("Count", 1, MANY),
+    ("Degrees", 1, 1),
     ("Div", 2, 2),
     ("Evaluate", 1, 2),
     ("EvaluationError", 1, 1),
@@ -104,8 +106,11 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("Filter", 2, 2),
     ("FilterValues", 2, 2),
     ("Floor", 1, 1),
+    ("FV", 3, 3),
     ("GetAsBoolean", 1, 1),
+    ("GetAsCSS", 1, 1),
     ("GetAsNumber", 1, 1),
+    ("GetAsSVG", 1, 1),
     ("GetAsText", 1, 1),
     ("GetAsURLEncoded", 1, 1),
     ("GetField", 1, 1),
@@ -144,11 +149,16 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("MiddleWords", 3, 3),
     ("Min", 1, MANY),
     ("Mod", 2, 2),
+    ("NPV", 2, 2),
     ("PatternCount", 2, 2),
+    ("PMT", 3, 3),
     ("Position", 4, 4),
     ("Proper", 1, 1),
+    ("PV", 3, 3),
     ("Quote", 1, 1),
+    ("Radians", 1, 1),
     ("Replace", 4, 4),
+    ("RGB", 3, 3),
     ("Right", 2, 2),
     ("RightValues", 2, 2),
     ("RightWords", 2, 2),
@@ -157,12 +167,23 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("SetPrecision", 2, 2),
     ("SetRecursion", 2, 2),
     ("Sign", 1, 1),
+    ("Sin", 1, 1),
     ("SortValues", 1, 3),
     ("Sqrt", 1, 1),
     ("StDev", 1, MANY),
     ("StDevP", 1, MANY),
     ("Substitute", 2, MANY),
     ("Sum", 1, MANY),
+    ("Tan", 1, 1),
+    ("TextColor", 2, 2),
+    ("TextColorRemove", 1, 2),
+    ("TextFont", 2, 3),
+    ("TextFontRemove", 1, 3),
+    ("TextFormatRemove", 1, 1),
+    ("TextSize", 2, 2),
+    ("TextSizeRemove", 1, 2),
+    ("TextStyleAdd", 2, 2),
+    ("TextStyleRemove", 2, 2),
     ("Trim", 1, 1),
     ("TrimAll", 3, 3),
     ("Truncate", 2, 2),
@@ -527,10 +548,22 @@ impl Parser<'_> {
         Ok(Some(Box::new(e)))
     }
 
+    /// A constant written without parentheses (the word at token `i`):
+    /// the CAL-18 types, and the CAL-11 styles and scripts unless a `(`
+    /// follows (`Extend`).
+    fn constant(&self, lw: &str, i: usize) -> Option<i64> {
+        let call = self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen);
+        json_constant(lw).or_else(|| crate::style::style_constant(lw).filter(|_| !call))
+    }
+
     /// Resolves a name without consuming it (for the error it would give).
     fn check_name(&self, w: &str, i: usize) -> P<()> {
         let lw = w.to_lowercase();
-        if self.in_scope(&lw) || lw == "pi" || json_constant(&lw).is_some() || bare(&lw).is_some() {
+        if self.in_scope(&lw)
+            || lw == "pi"
+            || self.constant(&lw, i).is_some()
+            || bare(&lw).is_some()
+        {
             return Ok(());
         }
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
@@ -556,10 +589,13 @@ impl Parser<'_> {
             return self.err(1204, i); // `AND` alone
         }
         if lw == "pi" {
-            // A constant without parentheses: `Pi()` is 1212.
-            return Ok(Expr::Lit(Value::number(Number::pi(&Precision::default()))));
+            // A constant without parentheses: `Pi()` is 1212. The evaluator
+            // widens it inside `SetPrecision` (CAL-13 §2.1).
+            return Ok(Expr::Lit(Value::number(Number::pi(
+                &cal02::Context::default(),
+            ))));
         }
-        if let Some(n) = json_constant(&lw) {
+        if let Some(n) = self.constant(&lw, i) {
             return Ok(Expr::Lit(Value::number(Number::from_i64(n))));
         }
         if lw == "random" {
@@ -758,6 +794,9 @@ impl Parser<'_> {
                 None => Ok(()),
             },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
+            // CAL-14 §2.3: a constant, a list or a text is refused. 🔸 The
+            // code is unobserved.
+            "NPV" if !field(&args[0]) => self.err(1214, starts[0]),
             // CAL-16 v1.1 §2.1: an aggregate, `Last` or `Extend` whose
             // only argument is not a field, and `GetRepetition` of anything
             // but a field (E01–E05, F01–F15).
