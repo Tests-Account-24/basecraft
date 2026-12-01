@@ -754,20 +754,14 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
 /// full rebuild of REC-05 §2.4, as the application runs it when it saves.
 /// Visited: the fields with an index on disk or W4 index bits.
 /// - Number, date, time and timestamp fields (REC-04): as [`build_index`].
-/// - Text fields, in their W3 language: only the sub-indexes W4 flags
-///   (all when none is, as [`verify_index`]), the value index keyed per
-///   line (below).
+/// - Text fields, in their W3 language, as [`build_index`]: only the
+///   sub-indexes W4 flags (all when none is, as [`verify_index`]).
 /// - A text field with no language (an
 ///   [`crate::options::IndexLang::Other`] code) or with a value that has
 ///   no key is dropped (REC-03b §2.2: subtree removed, W4 `8000` /
 ///   `2000` cleared): never left stale.
 ///
 /// Returns the dropped fields.
-///
-/// 🔸 Not in REC-03a / REC-05: FileMaker Pro keys the value index of a
-/// multi-line text once per line (keys read from indexes FileMaker built,
-/// the former `fmp12` writer's vectors); [`build_index`] keys the whole
-/// value. Both agree on single-line values.
 pub fn rebuild_indexes(
     file: &mut Vec<u8>,
     table: u32,
@@ -802,7 +796,7 @@ pub fn rebuild_indexes(
             .get(&u32::from(f))
             .and_then(|d| d.definition)
             .and_then(|d| d.options().index_lang().lang());
-        match lang.map(|l| by_line(&before, &t, f, l)) {
+        match lang.map(|l| rebuild(&before, &t, f, l)) {
             Some(Ok(mut idx)) => {
                 keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
                 write_to(&mut m, &node, &idx, false);
@@ -818,33 +812,21 @@ pub fn rebuild_indexes(
     Ok(dropped)
 }
 
-/// [`rebuild`] of a text field, its value index keyed per line of each
-/// value (empty lines skipped; a value with no line: [`EMPTY_KEY`]).
-fn by_line(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Index, IndexError> {
-    let mut idx = rebuild(m, t, field, lang)?;
-    idx.retain(|(s, _), _| *s == Sub::Words);
-    let recs = join(std::slice::from_ref(t), &[&[RECORDS]]);
-    let ids: BTreeSet<u32> = m
-        .keys()
-        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
-        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
-        .collect();
-    for id in ids {
-        let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
-        let reps = record_of(m, &path).fields.remove(&field);
-        for text in texts_or_empty(reps.as_ref()) {
-            let mut lines: Vec<&str> = text.split('\r').filter(|l| !l.is_empty()).collect();
-            if lines.is_empty() {
-                lines.push("");
-            }
-            for line in lines {
-                for k in value_keys(line, lang).map_err(|e| IndexError::Key(id, e))? {
-                    if k.0 == Sub::Whole {
-                        idx.entry(k).or_default().insert(id);
-                    }
-                }
-            }
-        }
-    }
-    Ok(idx)
+/// Writes `idx` as the index of `field` in `table` with REC-05's writer
+/// (shortest record sets, counters `10` / `11`, `10` only for a REC-04
+/// field; the subtree removed when no pair is left). W4 is not touched.
+pub fn write_index(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u16,
+    idx: &Index,
+    layout: Layout,
+) -> Result<(), IndexError> {
+    let before = items(file)?;
+    let t = table_key(&before, table)?;
+    let mut m = before.clone();
+    let keyed = key_type(&before, &t, field).is_some();
+    write_to(&mut m, &field_node(&t, field)?, idx, keyed);
+    commit(file, &before, &m, layout)?;
+    Ok(())
 }

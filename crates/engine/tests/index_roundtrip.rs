@@ -3,7 +3,8 @@
 //! counters of a fresh `fmstore::index::build_index` (REC-05), for the
 //! sub-indexes W4 flags. Fields with a multi-line value are left out: the
 //! writer keys their value index per line, as FileMaker does, where
-//! `build_index` keys the whole value (see `rebuild_indexes`).
+//! `build_index` keys the whole value (see `fmp12::save` `key_lines`,
+//! integration side, pending a REC-03a/REC-05 answer).
 //! Uses the FileMaker templates (skipped when absent).
 
 // Helpers outside #[test] functions may unwrap, expect and panic too.

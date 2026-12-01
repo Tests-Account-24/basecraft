@@ -52,7 +52,9 @@ fn keys_match_filemaker() {
         "011410143313da120f14101410126b020a138e1330123d1453"
     );
     assert_eq!(t("x1,yE+12y"), "01149712060234149c126b055012061207149c");
-    // A multi-line value: one value key per line (`rebuild_indexes`).
+    // A multi-line value: one value key per line, as FileMaker builds it;
+    // integration side (`fmp12::save` `key_lines`), pending a REC-03a/REC-05
+    // answer on multi-line values.
     assert_eq!(t("Line"), "01133012ec136d126b");
     assert_eq!(t("two"), "011433148d138e");
     // Words as FileMaker split them.
