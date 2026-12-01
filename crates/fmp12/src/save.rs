@@ -274,7 +274,7 @@ pub fn save_records_counted(
         if changed.is_empty() {
             continue;
         }
-        touched.push((t, new.clone()));
+        touched.push(t);
         let last = last_record_id(file, t)?.max(new.keys().copied().max().unwrap_or(0));
         let old_counts = schema::modification_counts(file, t)?;
         let given = counts.get(&t);
@@ -382,70 +382,11 @@ pub fn save_records_counted(
     let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
     // Indexes: rebuilt by fmstore (REC-05 §2.4), or dropped with their
     // flags cleared when a value has no key (REC-03b §2.2).
-    for (t, recs) in touched {
+    for t in touched {
         fmstore::index::rebuild_indexes(&mut out, t, fmstore::update::Layout::default())
             .map_err(Error::Index)?;
-        key_lines(&mut out, t, &recs)?;
     }
     Ok(out)
-}
-
-/// Integration side, pending a REC-03a / REC-05 answer on multi-line
-/// values: FileMaker keys the value index (`00`) of a multi-line text
-/// once per line (keys read from indexes FileMaker built,
-/// `tests/records.rs` `value_index_is_rebuilt`), where fmstore keys the
-/// whole value. Re-keys the `00` sets of the records of table `t` that
-/// hold a multi-line value, from fmstore's own keys of each line; the
-/// word index and every other record are left as fmstore wrote them.
-fn key_lines(out: &mut Vec<u8>, t: u32, recs: &Records) -> Result<(), Error> {
-    use fmstore::index::{Sub, read_index, value_keys, write_index};
-    let fc = fmstore::fields::read_fields(out, t)?;
-    for (&id, f) in &fc.fields {
-        let (Ok(f16), Some(def)) = (u16::try_from(id), f.definition) else {
-            continue;
-        };
-        let lang = def.options().index_lang().lang();
-        let (Some(lang), Some(fmstore::fields::DataType::Text)) = (lang, def.data_type()) else {
-            continue;
-        };
-        let texts = |r: &BTreeMap<u32, String>| -> Vec<String> {
-            r.iter()
-                .filter(|(k, v)| schema::split_rep_key(**k).0 == id && !v.is_empty())
-                .map(|(_, v)| v.clone())
-                .collect()
-        };
-        let multi: BTreeMap<u32, Vec<String>> = recs
-            .iter()
-            .map(|(r, v)| (*r, texts(v)))
-            .filter(|(_, ts)| ts.iter().any(|s| s.contains('\r')))
-            .collect();
-        let mut idx = read_index(out, t, f16).map_err(Error::Index)?;
-        // Dropped, or a word index only: nothing to re-key.
-        if multi.is_empty() || !idx.keys().any(|(s, _)| *s == Sub::Whole) {
-            continue;
-        }
-        for ((sub, _), ids) in idx.iter_mut() {
-            if *sub == Sub::Whole {
-                ids.retain(|r| !multi.contains_key(r));
-            }
-        }
-        for (r, ts) in &multi {
-            for line in ts
-                .iter()
-                .flat_map(|s| s.split('\r'))
-                .filter(|l| !l.is_empty())
-            {
-                let keys = value_keys(line, lang)
-                    .map_err(|e| Error::Index(fmstore::index::IndexError::Key(*r, e)))?;
-                for k in keys.into_iter().filter(|(s, _)| *s == Sub::Whole) {
-                    idx.entry(k).or_default().insert(*r);
-                }
-            }
-        }
-        idx.retain(|_, ids| !ids.is_empty());
-        write_index(out, t, f16, &idx, fmstore::update::Layout::default()).map_err(Error::Index)?;
-    }
-    Ok(())
 }
 
 /// Rebuilds `file` with new values of global fields (table id → value key

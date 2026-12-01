@@ -1,10 +1,8 @@
 //! The app's write path against fmstore's reader: in a file the engine
 //! saved, every index on disk answers `postings::lookup` and holds the
 //! counters of a fresh `fmstore::index::build_index` (REC-05), for the
-//! sub-indexes W4 flags. Fields with a multi-line value are left out: the
-//! writer keys their value index per line, as FileMaker does, where
-//! `build_index` keys the whole value (see `fmp12::save` `key_lines`,
-//! integration side, pending a REC-03a/REC-05 answer).
+//! sub-indexes W4 flags. Multi-line values are keyed once per line by
+//! fmstore itself (REC-05 v1.2), as FileMaker does.
 //! Uses the FileMaker templates (skipped when absent).
 
 // Helpers outside #[test] functions may unwrap, expect and panic too.
@@ -27,20 +25,13 @@ fn check(bytes: &[u8]) -> usize {
     let db = Database::load(&fmp12::File::from_bytes(bytes.to_vec()).unwrap()).unwrap();
     let mut n = 0;
     for t in &db.tables {
-        let multi_line = |f: u32| {
-            t.records.iter().any(|r| {
-                r.values
-                    .iter()
-                    .any(|(k, v)| fmp12::schema::split_rep_key(*k).0 == f && v.contains('\r'))
-            })
-        };
         let fc = fmstore::fields::read_fields(bytes, t.id).unwrap();
         for (&id, f) in &fc.fields {
             let (Ok(f16), Some(def)) = (u16::try_from(id), f.definition) else {
                 continue;
             };
             let saved = read_index(bytes, t.id, f16).unwrap();
-            if saved.is_empty() || multi_line(id) {
+            if saved.is_empty() {
                 continue;
             }
             let o = def.options();
@@ -83,7 +74,7 @@ fn saved_indexes_match_a_fresh_build() {
     for name in ["Contacts", "Tasks", "Inventory"] {
         let file = fmp12::File::open(d.join(name).join("en.fmp12")).unwrap();
         let mut db = Database::load(&file).unwrap();
-        // Add a record and edit one in every table, with words, a number
+        // Add a record and edit one in every table, with multi-line words, a number
         // and an empty value.
         for ti in 0..db.tables.len() {
             let t = db.tables[ti].id;
@@ -92,7 +83,7 @@ fn saved_indexes_match_a_fresh_build() {
                 .iter()
                 .filter(|f| f.calc.is_none() && !f.def.global())
                 .take(3)
-                .zip(["Café crème 12", "42", ""])
+                .zip(["Café crème\r12\r\rCafé", "42", ""])
                 .map(|(f, v)| (f.id, v.to_string()))
                 .collect();
             if let Some(r) = db.new_record(t) {
