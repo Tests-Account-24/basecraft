@@ -1530,7 +1530,7 @@ impl App {
                 self.edit_menu(ui);
                 return;
             };
-            let [(undo, u), (redo, r)] = editing::undo_labels(ds.undo_actions());
+            let [(undo, u), (redo, r)] = editing::step_labels(ds.undo_steps());
             let undo = egui::Button::new(undo).shortcut_text("Ctrl+Z");
             if ui.add_enabled(u, undo).clicked() {
                 ds.undo();

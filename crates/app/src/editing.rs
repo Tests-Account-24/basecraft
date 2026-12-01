@@ -44,6 +44,28 @@ pub fn undo_labels((undo, redo): (Option<Action>, Option<Action>)) -> [(String, 
     ]
 }
 
+/// Layout mode's Undo and Redo items ([`crate::design::Designer::undo_steps`]):
+/// as [`undo_labels`], and the bare verb for an edit APP-04 names no
+/// action for (`Some(None)`).
+pub fn step_labels([undo, redo]: [Option<Option<Action>>; 2]) -> [(String, bool); 2] {
+    let named = undo_labels((undo.flatten(), redo.flatten()));
+    // 🔸 ponytail: FileMaker's wording for resize, Inspector, parts,
+    // groups, z-order and Layout Setup steps is not observed yet; the bare
+    // « Annuler » / « Rétablir » until APP-04 v1.1 gives it.
+    let verbs = if i18n::french() {
+        ["Annuler", "Rétablir"]
+    } else {
+        [tx("Undo"), tx("Redo")]
+    };
+    let mut out = named;
+    for (i, s) in [undo, redo].into_iter().enumerate() {
+        if s == Some(None) {
+            out[i] = (verbs[i].to_string(), true);
+        }
+    }
+    out
+}
+
 fn english(a: Action) -> &'static str {
     match a {
         Action::Typing => "Typing",

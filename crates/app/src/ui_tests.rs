@@ -966,7 +966,7 @@ fn layout_mode_flow() {
     // The layout history survived Browse mode (APP-04 §2.3): the tab
     // control drawn last is still « Nouveau ».
     let ds = h.state_mut().designer.as_mut().unwrap();
-    assert_eq!(ds.undo_actions().0, Some(fmstore::undo::Action::New));
+    assert_eq!(ds.undo_steps()[0], Some(Some(fmstore::undo::Action::New)));
     h.get_by_label(tr("Layouts")).click();
     h.run_steps(2);
     h.get_by_label(tr("New Layout/Report…")).click();

@@ -225,8 +225,44 @@ enum Dialog {
 
 /// Objects of a layout-history step, with their places in the z-order.
 type Objs = Vec<(usize, LayoutObject)>;
+
+/// A layout-history state: the objects a step touched, or the whole
+/// layout for an edit APP-04 names no action for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Snap {
+    Objs(Objs),
+    Layout(Box<Layout>),
+}
+
 /// The layout-mode undo history (APP-04).
-pub type LayoutUndo = fmstore::undo::LayoutHistory<Objs>;
+pub type LayoutUndo = fmstore::undo::LayoutHistory<Snap>;
+
+/// 🔸 The action stored with a whole-layout step (resize, Inspector,
+/// parts, groups, z-order, Layout Setup…): one that never merges. Its
+/// label is the bare verb ([`crate::editing::step_labels`]).
+// ponytail: unobserved wording; replace by the real action names once
+// APP-04 v1.1 records them.
+const OTHER: Action = Action::Clear;
+
+/// What an edit did to the layout.
+enum Step {
+    New(Objs),
+    Delete(Objs),
+    Move(Objs, Objs),
+    Other,
+}
+
+impl Step {
+    /// Its label's action (`None`: the bare verb).
+    fn action(&self) -> Option<Action> {
+        match self {
+            Step::New(_) => Some(Action::New),
+            Step::Delete(_) => Some(Action::Delete),
+            Step::Move(..) => Some(Action::Move),
+            Step::Other => None,
+        }
+    }
+}
 
 /// A history key for object `id`.
 fn undo_key(id: u64) -> u32 {
@@ -244,11 +280,12 @@ pub struct Designer {
     sel: BTreeSet<u64>,
     /// Part selected by a click on its label.
     sel_part: Option<usize>,
-    /// APP-04: Nouveau, Déplacer, Supprimer (`fmstore::undo`).
+    /// APP-04: Nouveau, Déplacer, Supprimer and the other edits
+    /// (`fmstore::undo`).
     history: LayoutUndo,
-    /// The objects before the edit a checkpoint announced (recorded in
+    /// The layout before the edit a checkpoint announced (recorded in
     /// `history` by [`Designer::settle`]).
-    undo_from: Option<Vec<LayoutObject>>,
+    undo_from: Option<Layout>,
     tool: Tool,
     drag: Option<Drag>,
     tab: Tab,
@@ -551,7 +588,7 @@ impl Designer {
     /// Before an edit: what it changes is recorded once it is done.
     fn checkpoint(&mut self) {
         self.settle();
-        self.undo_from = Some(self.layout.objects.clone());
+        self.undo_from = Some(self.layout.clone());
         self.touched = None;
     }
 
@@ -562,12 +599,12 @@ impl Designer {
         }
     }
 
-    /// APP-04: an edit from objects `before` to the current ones is
+    /// APP-04: an edit from layout `before` to the current one is
     /// `Nouveau` (objects added), `Supprimer` (removed) or `Déplacer`
-    /// (moved, same size); one step for all the objects it touches.
-    /// Other layout edits have no APP-04 action and are not recorded.
-    fn record(&mut self, before: Vec<LayoutObject>) {
-        let after = &self.layout.objects;
+    /// (moved, same size), one step for all the objects it touches; any
+    /// other change is a whole-layout step (🔸). `None`: no change.
+    fn classify(&self, before: &Layout) -> Option<Step> {
+        let (b, after) = (&before.objects, &self.layout.objects);
         let pick = |from: &[LayoutObject], other: &[LayoutObject]| -> Objs {
             from.iter()
                 .enumerate()
@@ -575,9 +612,9 @@ impl Designer {
                 .map(|(i, o)| (i, o.clone()))
                 .collect()
         };
-        let (gone, added) = (pick(&before, after), pick(after, &before));
+        let (gone, added) = (pick(b, after), pick(after, b));
         let (mut from, mut to) = (Objs::new(), Objs::new());
-        for (i, o) in before.iter().enumerate() {
+        for (i, o) in b.iter().enumerate() {
             if let Some(j) = after.iter().position(|x| x.id == o.id)
                 && after[j] != *o
             {
@@ -585,9 +622,6 @@ impl Designer {
                 to.push((j, after[j].clone()));
             }
         }
-        // ponytail: the step's key is its lowest object id, so moves of
-        // two selections sharing it merge.
-        let key = |v: &Objs| v.iter().map(|(_, o)| o.id).min().map_or(0, undo_key);
         let moved = |(_, a): &(usize, LayoutObject), (_, b): &(usize, LayoutObject)| {
             let size = |o: &LayoutObject| {
                 (
@@ -601,33 +635,68 @@ impl Designer {
             };
             same == *b && size(a) == size(b)
         };
-        match (gone.is_empty(), added.is_empty(), from.is_empty()) {
-            (true, false, true) => self.history.created(key(&added), added),
-            (false, true, true) => self.history.deleted(key(&gone), gone),
-            (true, true, false) if from.iter().zip(&to).all(|(a, b)| moved(a, b)) => {
-                self.history.moved(key(&from), from, to)
+        let rest_same = || {
+            let mut l = before.clone();
+            l.objects = after.clone();
+            l == self.layout
+        };
+        if *before == self.layout {
+            return None;
+        }
+        Some(match (gone.is_empty(), added.is_empty(), from.is_empty()) {
+            (true, false, true) if rest_same() => Step::New(added),
+            (false, true, true) if rest_same() => Step::Delete(gone),
+            (true, true, false)
+                if rest_same() && from.iter().zip(&to).all(|(a, b)| moved(a, b)) =>
+            {
+                Step::Move(from, to)
             }
-            _ => {}
+            _ => Step::Other,
+        })
+    }
+
+    /// Records the edit from layout `before` to the current one.
+    fn record(&mut self, before: Layout) {
+        // ponytail: the step's key is its lowest object id, so moves of
+        // two selections sharing it merge.
+        let key = |v: &Objs| v.iter().map(|(_, o)| o.id).min().map_or(0, undo_key);
+        match self.classify(&before) {
+            None => {}
+            Some(Step::New(o)) => self.history.created(key(&o), Snap::Objs(o)),
+            Some(Step::Delete(o)) => self.history.deleted(key(&o), Snap::Objs(o)),
+            Some(Step::Move(a, b)) => self.history.moved(key(&a), Snap::Objs(a), Snap::Objs(b)),
+            Some(Step::Other) => {
+                let after = Snap::Layout(Box::new(self.layout.clone()));
+                let before = Snap::Layout(Box::new(before));
+                self.history.push(OTHER, 0, Some(before), Some(after));
+            }
         }
     }
 
-    /// Puts objects back: `out` leave, `back` return at their places.
-    fn restore(&mut self, out: Option<Objs>, back: Option<Objs>) {
-        let ids: BTreeSet<u64> = out
-            .iter()
-            .chain(&back)
-            .flatten()
-            .map(|(_, o)| o.id)
-            .collect();
+    /// Puts a state back: objects `out` leave, `back` return at their
+    /// places; a whole-layout `back` replaces the layout.
+    fn restore(&mut self, out: Option<Snap>, back: Option<Snap>) {
+        if let Some(Snap::Layout(l)) = back {
+            self.layout = *l;
+            self.prune_selection();
+            return;
+        }
+        let objs = |s: Option<Snap>| match s {
+            Some(Snap::Objs(v)) => v,
+            _ => Objs::new(),
+        };
+        let (out, back) = (objs(out), objs(back));
+        let ids: BTreeSet<u64> = out.iter().chain(&back).map(|(_, o)| o.id).collect();
         self.layout.objects.retain(|o| !ids.contains(&o.id));
-        for (i, o) in back.into_iter().flatten() {
+        for (i, o) in back {
             let i = i.min(self.layout.objects.len());
             self.layout.objects.insert(i, o);
         }
         self.prune_selection();
     }
 
-    /// Checkpoint for an Inspector edit of `what` (coalesced).
+    /// Checkpoint for an Inspector edit of `what` (coalesced: recorded
+    /// when another edit, an undo or a redo comes).
     fn touch(&mut self, what: &'static str) {
         if self.touched != Some(what) {
             self.checkpoint();
@@ -654,10 +723,26 @@ impl Designer {
         self.touched = None;
     }
 
-    /// The actions of the next undo and redo (Edit menu labels).
-    pub fn undo_actions(&mut self) -> (Option<Action>, Option<Action>) {
-        self.settle();
-        self.history.next_actions()
+    /// The next undo and redo for the Edit menu: `None` nothing to do,
+    /// `Some(None)` an edit with no APP-04 action, `Some(Some(a))` action
+    /// `a` ([`crate::editing::step_labels`]).
+    pub fn undo_steps(&mut self) -> [Option<Option<Action>>; 2] {
+        // An Inspector edit in progress stays one step.
+        if self.touched.is_none() {
+            self.settle();
+        }
+        if let Some(s) = self.undo_from.as_ref().and_then(|b| self.classify(b)) {
+            return [Some(s.action()), None];
+        }
+        let named = |e: &fmstore::undo::Entry<u32, Option<Snap>>| {
+            let whole = matches!(
+                e.after.as_ref().or(e.before.as_ref()),
+                Some(Snap::Layout(_))
+            );
+            (!whole).then_some(e.action)
+        };
+        let [u, r] = self.history.next_entries();
+        [u.map(named), r.map(named)]
     }
 
     /// The layout id and its history, kept over a trip to Browse mode
@@ -923,7 +1008,7 @@ impl Designer {
             }
         }
         ui.separator();
-        let [(undo, u), (redo, r)] = crate::editing::undo_labels(self.undo_actions());
+        let [(undo, u), (redo, r)] = crate::editing::step_labels(self.undo_steps());
         if ui
             .add_enabled(u, egui::Button::new("↶"))
             .on_hover_text(undo)
@@ -1300,10 +1385,15 @@ impl Designer {
                 if orig != self.layout {
                     self.reparent_moved();
                     self.settle();
-                    self.record(orig.objects);
+                    self.record(orig);
                 }
             }
-            Some(Drag::Resize { .. } | Drag::Part { .. }) => {}
+            Some(Drag::Resize { orig, .. } | Drag::Part { orig, .. }) => {
+                if orig != self.layout {
+                    self.settle();
+                    self.record(orig);
+                }
+            }
             Some(Drag::Guide(i)) => {
                 // A guide dragged back onto its ruler goes away.
                 if self.guides.get(i).is_some_and(|g| g.at < 0.0) {
@@ -3386,7 +3476,11 @@ impl Designer {
             return;
         };
         if let Some(s) = self.setup.take().filter(|_| ok) {
-            crate::layout_setup::apply(&mut self.layout, &s.layout);
+            let before = self.layout.clone();
+            if crate::layout_setup::apply(&mut self.layout, &s.layout) {
+                self.settle();
+                self.record(before);
+            }
         }
     }
 
@@ -3975,6 +4069,12 @@ pub(crate) mod tests {
         ds.drag_to(br + Vec2::new(-42.0, 4.0));
         ds.release();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
+        // A resize is a whole-layout step with the bare verb (🔸).
+        assert_eq!(ds.undo_steps(), [Some(None), None]);
+        ds.undo();
+        assert_eq!(bounds(&ds, 9), (132.0, 376.0, 176.0, 642.0));
+        ds.redo();
+        assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
         // Shift-click adds field 8, marquee selects fields 10 and 12.
         ds.press(egui::pos2(700.0, 120.0), true, false, None);
         ds.release();
@@ -3990,6 +4090,10 @@ pub(crate) mod tests {
         ds.release();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 80.0);
+        ds.undo();
+        let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
+        assert_eq!(body.height, 60.0);
+        ds.redo();
         // A rectangle drawn with the tool, deleted, then restored by undo.
         ds.tool = Tool::Rect;
         ds.press(egui::pos2(700.0, 50.0), false, false, None);

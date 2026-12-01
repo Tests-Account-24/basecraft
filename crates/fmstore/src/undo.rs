@@ -185,6 +185,11 @@ impl<K: PartialEq, S> History<K, S> {
         labels(u, r)
     }
 
+    /// The steps the next undo and the next redo would take back.
+    pub fn next_entries(&self) -> [Option<&Entry<K, S>>; 2] {
+        [self.undo.last(), self.redo.last()]
+    }
+
     /// The actions the next undo and the next redo would take back.
     pub fn next_actions(&self) -> (Option<Action>, Option<Action>) {
         (
