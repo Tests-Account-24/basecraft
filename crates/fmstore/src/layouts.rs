@@ -92,6 +92,8 @@ const THEME: u8 = 0x0B;
 const SORT: u8 = 0x0A;
 const FILTER: u8 = 0x25;
 const STEP_CALC: u8 = 0x11;
+/// LAY-03 §2.7: a field object's data format.
+const FORMAT: u8 = 0x0D;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -962,6 +964,9 @@ pub struct Object {
     pub filter: Option<Calc>,
     /// 9.1 of a rectangle (5) or line (4).
     pub shape: Option<u64>,
+    /// `05/<id>/0D`: the data format as stored (LAY-03 §2.7, 179 bytes),
+    /// read through [`decode_format`].
+    pub format: Option<Vec<u8>>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1085,6 +1090,7 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         sort: get(m, join(&on, &[&[SORT]])).and_then(|v| sort_of(v)),
         filter: calc_at(m, &join(&on, &[&[FILTER]])),
         shape: r.block(9).and_then(|s| s.int(1)),
+        format: get(m, join(&on, &[&[FORMAT]])).cloned(),
         record: r,
     })
 }
@@ -1166,6 +1172,92 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
         last_id: get(m, join(e, &[&[PER_OBJECT], &[0]])).and_then(|v| parse_id_value(v)),
         field_index,
         tab_order,
+    })
+}
+
+/// LAY-03 v1.1 §2.7: the data format of a key `0D` value; `None` when
+/// shorter than its byte 151. Only the identified bytes are read; the rest
+/// stays opaque in [`Object::format`]. Choices (🔸):
+/// - number type: byte 3 `20` Booléen, `10` Pourcentage; byte 2 `81`
+///   scientific, `01` Général, `02` Devise; else byte 3 bit `01` Tel que
+///   saisi (`40 05`), else Décimal;
+/// - byte 2 `20` zero hidden; byte 3 `08` fixed decimals, byte 27 their
+///   number; byte 5 the negative form (3–5 expected `<>`, CR, `▲`);
+///   bytes 6–7 the symbol. No bit is known for the thousands separator or
+///   the notation position: neither is set. Custom Boolean labels (byte 31
+///   on) are not read: `Oui` / `Non`;
+/// - byte 60: `00` as entered, `02` `25/12/24`, `04` `25 décembre 2024`,
+///   `07` `25/12/2024`, `09` system long; other numbers as entered;
+/// - byte 151: `08` as entered; else `01` / `02` / `04` hours, minutes,
+///   seconds (h:m:s, h:m, h, m:s, m, s), `10` 24 hours.
+pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
+    use cal01::display::{
+        DateFormat as D, FieldFormat, Negative, NumberFormat, NumberStyle as N, TimeFormat,
+        TimeStyle as T,
+    };
+    let t = *v.get(151)?;
+    let (b2, b3, b5) = (v[2], v[3], v[5]);
+    let style = if b3 & 0x20 != 0 {
+        N::Boolean
+    } else if b3 & 0x10 != 0 {
+        N::Percent
+    } else if b2 & 0x81 == 0x81 {
+        N::Scientific
+    } else if b2 & 0x01 != 0 {
+        N::General
+    } else if b2 & 0x02 != 0 {
+        N::Currency
+    } else if b3 & 0x01 != 0 {
+        N::AsEntered
+    } else {
+        N::Decimal
+    };
+    let negative = match b5 {
+        1 => Negative::Trailing,
+        2 => Negative::Parens,
+        3 => Negative::Angle,
+        4 => Negative::Cr,
+        5 => Negative::Triangle,
+        _ => Negative::Minus,
+    };
+    let symbol = char::from_u32(u32::from(u16::from_be_bytes([v[6], v[7]])))
+        .map(String::from)
+        .unwrap_or_default();
+    let date = match v.get(60)? {
+        2 => D::Short2,
+        4 => D::LongMonth,
+        7 => D::Short4,
+        9 => D::SystemLong,
+        _ => D::AsEntered,
+    };
+    let style_t = if t & 0x08 != 0 {
+        T::AsEntered
+    } else {
+        match t & 0x07 {
+            7 => T::Hms,
+            3 => T::Hm,
+            1 => T::H,
+            6 => T::Ms,
+            2 => T::M,
+            4 => T::S,
+            _ => T::AsEntered,
+        }
+    };
+    Some(FieldFormat {
+        number: NumberFormat {
+            style,
+            decimals: (b3 & 0x08 != 0).then(|| u32::from(v[27])),
+            hide_zero: b2 & 0x20 != 0,
+            negative,
+            symbol,
+            ..NumberFormat::default()
+        },
+        date,
+        time: TimeFormat {
+            style: style_t,
+            twelve_hour: t & 0x10 == 0,
+            ..TimeFormat::default()
+        },
     })
 }
 

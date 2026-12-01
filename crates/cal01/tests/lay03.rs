@@ -1,0 +1,371 @@
+//! LAY-03 v1.0: the §2 tables (every value × every format) and the §3
+//! vectors F01–F11, through [`cal01::display::display`] in fr-FR. Run with
+//! `--nocapture` for the summary.
+#![allow(clippy::panic)]
+
+use cal01::display::{
+    DateFormat as D, FieldFormat, Negative, Notation, NumberFormat, NumberStyle as N, TimeFormat,
+    TimeStyle as T, display,
+};
+
+fn loc() -> &'static cal01::LocaleElements {
+    fmlocale::fr_fr()
+}
+
+fn num(style: N) -> FieldFormat {
+    numf(NumberFormat {
+        style,
+        ..NumberFormat::default()
+    })
+}
+
+fn numf(number: NumberFormat) -> FieldFormat {
+    FieldFormat {
+        number,
+        ..FieldFormat::default()
+    }
+}
+
+fn date(date: D) -> FieldFormat {
+    FieldFormat {
+        date,
+        ..FieldFormat::default()
+    }
+}
+
+fn time(style: T, twelve_hour: bool) -> FieldFormat {
+    FieldFormat {
+        time: TimeFormat {
+            style,
+            twelve_hour,
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    pass: usize,
+    fails: Vec<String>,
+}
+
+impl Tally {
+    fn is(&mut self, id: &str, stored: &str, ty: &str, f: &FieldFormat, want: &str) {
+        let got = display(stored, ty, f, 2026, loc());
+        if got == want {
+            self.pass += 1;
+        } else {
+            self.fails
+                .push(format!("{id} [{stored}]: got {got:?}, want {want:?}"));
+        }
+    }
+}
+
+#[test]
+fn lay03_vectors() {
+    let mut t = Tally::default();
+
+    // §2.2: ten values × seven number formats.
+    let styles = [
+        N::AsEntered,
+        N::General,
+        N::Boolean,
+        N::Decimal,
+        N::Currency,
+        N::Percent,
+        N::Scientific,
+    ];
+    let rows: [(&str, [&str; 7]); 10] = [
+        ("1", ["1", "1", "Oui", "1", "1€", "100%", "1,0E+0"]),
+        ("10", ["10", "10", "Oui", "10", "10€", "1000%", "1,0E+1"]),
+        (
+            "1,5",
+            ["1,5", "1,5", "Oui", "1,5", "1,5€", "150%", "1,5E+0"],
+        ),
+        ("-3", ["-3", "-3", "Oui", "-3", "-3€", "-300%", "-3,0E+0"]),
+        ("0", ["0", "0", "Non", "0", "0€", "0%", "0,0E+0"]),
+        (
+            "1000",
+            ["1000", "1000", "Oui", "1000", "1000€", "100000%", "1,0E+3"],
+        ),
+        (
+            "12,5",
+            ["12,5", "12,5", "Oui", "12,5", "12,5€", "1250%", "1,25E+1"],
+        ),
+        (
+            "-0,5",
+            ["-0,5", "-0,5", "Oui", "-0,5", "-0,5€", "-50%", "-5,0E-1"],
+        ),
+        (
+            "1,50",
+            ["1,50", "1,50", "Oui", "1,5", "1,5€", "150%", "1,5E+0"],
+        ),
+        ("abc", ["abc", "abc", "", "", "", "", ""]),
+    ];
+    for (v, wants) in rows {
+        for (s, w) in styles.iter().zip(wants) {
+            t.is(&format!("2.2 {s:?}"), v, "Number", &num(*s), w);
+        }
+    }
+
+    // §2.3: Décimal options.
+    let dec = |decimals, negative, notation| {
+        numf(NumberFormat {
+            style: N::Decimal,
+            decimals,
+            negative,
+            notation,
+            symbol: "#".into(),
+            ..NumberFormat::default()
+        })
+    };
+    let d2 = dec(Some(2), Negative::Minus, Notation::None);
+    t.is("2.3 fixed", "1", "Number", &d2, "1,00");
+    t.is("2.3 fixed", "12,5", "Number", &d2, "12,50");
+    let zero = numf(NumberFormat {
+        style: N::Decimal,
+        hide_zero: true,
+        ..NumberFormat::default()
+    });
+    t.is("2.3 zero hidden", "0", "Number", &zero, "");
+    let sep = numf(NumberFormat {
+        style: N::Decimal,
+        decimals: Some(2),
+        thousands: true,
+        ..NumberFormat::default()
+    });
+    t.is("2.3 thousands", "1000", "Number", &sep, "1\u{202F}000,00");
+    let forms = [
+        (Negative::Minus, "-3,00", "-0,50", "-3,00#"),
+        (Negative::Parens, "(3,00)", "(0,50)", "(3,00#)"),
+        (Negative::Trailing, "3,00-", "0,50-", "3,00#-"),
+        (Negative::Angle, "<3,00>", "<0,50>", "<3,00#>"),
+        (Negative::Cr, "3,00 CR", "0,50 CR", "3,00# CR"),
+        (Negative::Triangle, "▲3,00", "▲0,50", "▲3,00#"),
+    ];
+    for (n, a, b, c) in forms {
+        let id = format!("2.3 {n:?}");
+        t.is(&id, "-3", "Number", &dec(Some(2), n, Notation::None), a);
+        t.is(&id, "-0,5", "Number", &dec(Some(2), n, Notation::None), b);
+        t.is(&id, "-3", "Number", &dec(Some(2), n, Notation::After), c);
+    }
+    t.is(
+        "2.3 -1234#",
+        "1",
+        "Number",
+        &dec(Some(2), Negative::Minus, Notation::After),
+        "1,00#",
+    );
+
+    // §2.4: four dates × nine formats.
+    let dfs = [
+        D::AsEntered,
+        D::Short2,
+        D::Short4,
+        D::AbbrevMonth,
+        D::LongMonth,
+        D::AbbrevWeekday,
+        D::LongWeekday,
+        D::SystemShort,
+        D::SystemLong,
+    ];
+    let dates: [(&str, [&str; 9]); 4] = [
+        (
+            "15/01/2020",
+            [
+                "15/01/2020",
+                "15/01/20",
+                "15/01/2020",
+                "15 janv. 2020",
+                "15 janvier 2020",
+                "mer. 15 janv. 2020",
+                "mercredi 15 janvier 2020",
+                "15/01/2020",
+                "mercredi 15 janvier 2020",
+            ],
+        ),
+        (
+            "01/02/2020",
+            [
+                "01/02/2020",
+                "01/02/20",
+                "01/02/2020",
+                "01 févr. 2020",
+                "01 février 2020",
+                "sam. 01 févr. 2020",
+                "samedi 01 février 2020",
+                "01/02/2020",
+                "samedi 1 février 2020",
+            ],
+        ),
+        (
+            "09/03/2020",
+            [
+                "09/03/2020",
+                "09/03/20",
+                "09/03/2020",
+                "09 mars 2020",
+                "09 mars 2020",
+                "lun. 09 mars 2020",
+                "lundi 09 mars 2020",
+                "09/03/2020",
+                "lundi 9 mars 2020",
+            ],
+        ),
+        (
+            "05/05/2023",
+            [
+                "05/05/2023",
+                "05/05/23",
+                "05/05/2023",
+                "05 mai 2023",
+                "05 mai 2023",
+                "ven. 05 mai 2023",
+                "vendredi 05 mai 2023",
+                "05/05/2023",
+                "vendredi 5 mai 2023",
+            ],
+        ),
+    ];
+    for (v, wants) in dates {
+        for (f, w) in dfs.iter().zip(wants) {
+            t.is(&format!("2.4 {f:?}"), v, "Date", &date(*f), w);
+        }
+    }
+    t.is("2.4 not a date", "abc", "Date", &date(D::LongMonth), "");
+
+    // §2.5: four times × nine formats, then 12 hours.
+    let tfs = [
+        T::AsEntered,
+        T::Hms,
+        T::Hm,
+        T::Ms,
+        T::H,
+        T::M,
+        T::S,
+        T::SystemShort,
+        T::SystemLong,
+    ];
+    let times: [(&str, [&str; 9]); 4] = [
+        (
+            "08:30:00",
+            [
+                "08:30:00", "8:30:00", "8:30", "510:00", "8", "510", "30600", "08:30", "08:30:00",
+            ],
+        ),
+        (
+            "00:00:00",
+            [
+                "00:00:00", "0:00:00", "0:00", "00:00", "0", "00", "00", "00:00", "00:00:00",
+            ],
+        ),
+        (
+            "23:59:59",
+            [
+                "23:59:59", "23:59:59", "23:59", "1439:59", "23", "1439", "86399", "23:59",
+                "23:59:59",
+            ],
+        ),
+        (
+            "25:00:00",
+            [
+                "25:00:00", "25:00:00", "25:00", "1500:00", "25", "1500", "90000", "01:00",
+                "01:00:00",
+            ],
+        ),
+    ];
+    for (v, wants) in times {
+        for (f, w) in tfs.iter().zip(wants) {
+            t.is(&format!("2.5 {f:?}"), v, "Time", &time(*f, false), w);
+        }
+    }
+    let h12 = time(T::Hms, true);
+    t.is("2.5 12h", "00:00:00", "Time", &h12, "12:00:00");
+    t.is("2.5 12h", "13:45:30", "Time", &h12, "1:45:30");
+    t.is("2.5 12h", "25:00:00", "Time", &h12, "1:00:00");
+
+    // §2.6: timestamps.
+    let ts = FieldFormat {
+        date: D::LongMonth,
+        ..time(T::Hm, false)
+    };
+    t.is(
+        "2.6",
+        "15/01/2020 08:30:00",
+        "Timestamp",
+        &ts,
+        "15 janvier 2020 8:30",
+    );
+    t.is(
+        "2.6",
+        "31/12/2019 00:00:00",
+        "Timestamp",
+        &ts,
+        "31 décembre 2019 0:00",
+    );
+
+    // §3: F01–F11.
+    let f03 = numf(NumberFormat {
+        style: N::Decimal,
+        decimals: Some(2),
+        thousands: true,
+        negative: Negative::Parens,
+        ..NumberFormat::default()
+    });
+    let vectors: [(&str, &str, &str, FieldFormat, &str); 12] = [
+        ("F01", "0", "Number", num(N::Boolean), "Non"),
+        ("F02", "-3", "Number", num(N::Currency), "-3€"),
+        ("F03", "1000", "Number", f03.clone(), "1\u{202F}000,00"),
+        ("F03", "-0,5", "Number", f03, "(0,50)"),
+        ("F04", "0", "Number", zero, ""),
+        ("F05", "12,5", "Number", num(N::Scientific), "1,25E+1"),
+        (
+            "F06",
+            "01/02/2020",
+            "Date",
+            date(D::AbbrevWeekday),
+            "sam. 01 févr. 2020",
+        ),
+        (
+            "F07",
+            "01/02/2020",
+            "Date",
+            date(D::SystemLong),
+            "samedi 1 février 2020",
+        ),
+        ("F08", "08:30:00", "Time", time(T::Ms, false), "510:00"),
+        (
+            "F09",
+            "25:00:00",
+            "Time",
+            time(T::SystemShort, false),
+            "01:00",
+        ),
+        ("F10", "13:45:30", "Time", time(T::Hms, true), "1:45:30"),
+        (
+            "F11",
+            "15/01/2020 08:30:00",
+            "Timestamp",
+            ts,
+            "15 janvier 2020 8:30",
+        ),
+    ];
+    let mut f_pass = 0;
+    for (id, v, ty, f, w) in &vectors {
+        let before = t.fails.len();
+        t.is(id, v, ty, f, w);
+        f_pass += usize::from(t.fails.len() == before);
+    }
+
+    println!(
+        "LAY-03: {} / {} checks pass (§3 F01–F11: {f_pass} / {})",
+        t.pass,
+        t.pass + t.fails.len(),
+        vectors.len()
+    );
+    for f in &t.fails {
+        println!("  FAIL {f}");
+    }
+    assert!(t.fails.is_empty(), "{:#?}", t.fails);
+}

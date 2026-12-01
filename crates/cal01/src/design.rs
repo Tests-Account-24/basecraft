@@ -76,6 +76,8 @@ pub struct LayoutObject {
     /// CAL-21 `objectType` (`text`, `button`, …); empty: `field` for a
     /// field object, `portal` for a container.
     pub kind: String,
+    /// LAY-03: the data format; `None` shows the value's own text.
+    pub format: Option<crate::display::FieldFormat>,
 }
 
 /// A relationship (SCH-04): predicates `(left field, operator, right
@@ -114,6 +116,11 @@ pub trait Design {
     fn relationships(&self) -> Vec<Relationship>;
     /// CAL-21: the current window's layout, for `GetLayoutObjectAttribute`.
     fn current_layout(&self) -> Option<u32> {
+        None
+    }
+    /// LAY-03: the stored text of `field` (of `occurrence`) on the
+    /// current record, for « Tel que saisi »; `None` uses the value's text.
+    fn field_text(&self, _occurrence: u32, _field: u32) -> Option<String> {
         None
     }
     /// CAL-41b §2.5: the `ModCount` of base table `table` (`field`

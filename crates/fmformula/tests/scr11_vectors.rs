@@ -3,7 +3,10 @@
 //! `nav` of §3 rebuilt through the API (tables `fnd` and `C`, the
 //! relationship `fnd::id = C::g`, layouts `fnd`, `P`, `LC`, `P`'s objects
 //! `fn`, `po`, `pt`), each step followed by the §3 log line. Plus N18's
-//! stored bytes and the §2.7 `Get` codes. `scr11_summary` prints a tally
+//! stored bytes and the §2.7 `Get` codes; v1.1 §2.8 (Go to Record next /
+//! previous, Enter Browse Mode): the samples' bytes and their run.
+//! `lay03_content` checks LAY-03's `GetLayoutObjectAttribute ( ; "content" )`
+//! through the runtime's object formats. `scr11_summary` prints a tally
 //! per section (`--nocapture`). `cal20_cal31_35_39_runtime` runs CAL-20's
 //! design functions and the CAL-31/35/39 `Get` parameters on the same file
 //! through [`ScriptCalc`], and checks their stored codes.
@@ -26,11 +29,12 @@ use fmstore::relations::{Criterion, Op, RelDef, create_relationship};
 use fmstore::runtime::Runtime;
 use fmstore::scripts::{
     self, FieldRef, GoTo, ObjRef, PortalRow, Related, ScriptDef, SortEntry, Step, create_script,
-    encode_step, go_to_field, go_to_layout, go_to_layout_by_name, go_to_layout_by_number,
-    go_to_object, go_to_original_layout, go_to_portal_row, go_to_record, go_to_related_record,
-    read_scripts, set_error_capture, set_variable,
+    encode_step, end_loop, enter_browse_mode, enter_find_mode, exit_loop_if, go_to_field,
+    go_to_layout, go_to_layout_by_name, go_to_layout_by_number, go_to_object,
+    go_to_original_layout, go_to_portal_row, go_to_record, go_to_related_record, link_branches,
+    loop_, read_scripts, set_error_capture, set_field, set_variable,
 };
-use fmstore::tables::{Author, create_table};
+use fmstore::tables::{Author, create_table, key_number};
 use fmstore::tree::{ItemKey, build_items, scan_items};
 use fmstore::update::Layout;
 
@@ -298,6 +302,7 @@ impl Nav {
         let mut f = self.f.clone();
         let mut all = vec![set_error_capture(true)];
         all.extend(steps);
+        link_branches(&mut all);
         let def = ScriptDef {
             name: "T1".into(),
             in_menu: true,
@@ -911,6 +916,179 @@ fn get_codes(t: &mut Tally, nav: &Nav) {
     let _ = nav.fnd;
 }
 
+fn v11(t: &mut Tally, nav: &Nav) {
+    t.section("v1.1 §2.8 storage");
+    let z = "00000000000000000000";
+    let gtr = |to| go_to_record(to);
+    let samples = [
+        ("[Premier(e)]", gtr(GoTo::First), "00010000 0082"),
+        (
+            "[Suivant(e); Sortie:Non]",
+            gtr(GoTo::Next {
+                exit_after_last: false,
+            }),
+            "00040000 0082",
+        ),
+        (
+            "[Suivant(e); Sortie:Oui]",
+            gtr(GoTo::Next {
+                exit_after_last: true,
+            }),
+            "00040000 2082",
+        ),
+        (
+            "[Précédent(e); Sortie:Non]",
+            gtr(GoTo::Previous {
+                exit_after_last: false,
+            }),
+            "00030000 0082",
+        ),
+        (
+            "[Précédent(e); Sortie:Oui]",
+            gtr(GoTo::Previous {
+                exit_after_last: true,
+            }),
+            "00030000 2082",
+        ),
+        (
+            "[Suivant(e)] with dialog",
+            Step {
+                flags: 0x0002,
+                ..gtr(GoTo::Next {
+                    exit_after_last: false,
+                })
+            },
+            "00040000 0002",
+        ),
+    ];
+    for (id, s, want) in &samples {
+        let got = rec(s);
+        let want = format!("{z} 0000 0010 {want}");
+        t.check(id, got == want, || got.clone());
+    }
+    for (id, pause, want) in [
+        ("Enter Browse Mode [Pause:Non]", false, "00000000 0000"),
+        ("Enter Browse Mode [Pause:Oui]", true, "00000100 0000"),
+    ] {
+        let got = rec(&enter_browse_mode(pause));
+        let want = format!("{z} 0000 0037 {want}");
+        t.check(id, got == want, || got.clone());
+    }
+    // The node 05/<step>: part 0000 key 03 = FFFFFFFF on all six.
+    let mut f = nav.f.clone();
+    let def = ScriptDef {
+        name: "S11".into(),
+        in_menu: true,
+        full_access: false,
+        steps: samples.iter().map(|s| s.1.clone()).collect(),
+    };
+    let id = ok(create_script(&mut f, &def, None, WHO, lay()));
+    let items: BTreeMap<_, _> = ok(scan_items(&f)).into_iter().collect();
+    for n in 1..=6u8 {
+        let key = ItemKey::value(vec![
+            vec![0x11],
+            vec![0x05],
+            vec![id as u8],
+            vec![5],
+            vec![n],
+            vec![0, 0],
+            vec![3],
+        ]);
+        let got = items.get(&key).cloned();
+        t.check(
+            &format!("step {n} 0000 03"),
+            got == Some(hex("FFFFFFFF")),
+            || format!("{:?}", got.map(|g| x(&g))),
+        );
+    }
+
+    t.section("v1.1 §2.8 run");
+    let next = |exit_after_last| go_to_record(GoTo::Next { exit_after_last });
+    let prev = |exit_after_last| go_to_record(GoTo::Previous { exit_after_last });
+    let rn = |r: u32| format!("0/P//0/0//50/{r}");
+    t.log(
+        nav,
+        "Next / Previous",
+        vec![
+            nav.go(5),
+            next(false),
+            nav.lg("a"),
+            prev(false),
+            prev(false),
+            nav.lg("b"),
+        ],
+        &(line("a", &rn(6)) + &line("b", &rn(4))),
+    );
+    t.log(
+        nav,
+        "past the ends: 101",
+        vec![
+            nav.go(50),
+            next(false),
+            nav.lg("a"),
+            nav.go(1),
+            prev(false),
+            nav.lg("b"),
+            nav.go(50),
+            next(true),
+            nav.lg("c"),
+        ],
+        &(line("a", "101/P//0/0//50/50")
+            + &line("b", "101/P//0/0//50/1")
+            + &line("c", "101/P//0/0//50/50")),
+    );
+    t.log(
+        nav,
+        "Loop: Next, exit after last",
+        vec![
+            nav.go(48),
+            loop_(),
+            next(true),
+            nav.lg("i"),
+            end_loop(),
+            nav.lg("z"),
+        ],
+        &(line("i", &rn(49)) + &line("i", &rn(50)) + &line("z", &rn(50))),
+    );
+    t.log(
+        nav,
+        "Loop: Previous, exit after last leaves the inner loop only",
+        vec![
+            nav.go(3),
+            loop_(),
+            loop_(),
+            prev(true),
+            nav.lg("i"),
+            end_loop(),
+            nav.lg("o"),
+            exit_loop_if(nav.c("1")),
+            end_loop(),
+            nav.lg("z"),
+        ],
+        &(line("i", &rn(2)) + &line("i", &rn(1)) + &line("o", &rn(1)) + &line("z", &rn(1))),
+    );
+    let mode = || {
+        set_variable(
+            "$$L",
+            nav.c(r#"$$L & Get ( WindowMode ) & ";""#),
+            nav.c("1"),
+        )
+    };
+    t.log(
+        nav,
+        "Enter Browse Mode",
+        vec![
+            enter_find_mode(),
+            mode(),
+            enter_browse_mode(false),
+            mode(),
+            enter_browse_mode(true),
+            mode(),
+        ],
+        "1;0;0;",
+    );
+}
+
 #[test]
 fn scr11_summary() {
     let nav = Nav::new();
@@ -922,6 +1100,7 @@ fn scr11_summary() {
     related(&mut t, &nav);
     storage(&mut t, &nav);
     get_codes(&mut t, &nav);
+    v11(&mut t, &nav);
     let mut failed = vec![];
     for (name, pass, fail) in &t.sections {
         println!("SCR-11 {name}: {pass}/{} pass", pass + fail.len());
@@ -1197,4 +1376,103 @@ fn cal20_cal31_35_39_runtime() {
         println!("  FAILED: {f}");
     }
     assert!(fail.is_empty());
+}
+
+/// LAY-03 §2.1 through the runtime: `fnd::n` of record 1 set to the text
+/// `1,50`, then `GetLayoutObjectAttribute ( "fn" ; "content" )` under each
+/// format of [`Runtime::object_formats`] (none: the value's own text),
+/// then from the object's stored key `0D` (v1.1 §2.7; the map wins).
+#[test]
+fn lay03_content() {
+    use cal01::display::{FieldFormat, NumberFormat, NumberStyle as N};
+    let nav = Nav::new();
+    let fmt = |style| FieldFormat {
+        number: NumberFormat {
+            style,
+            decimals: (style == N::Decimal).then_some(2),
+            ..NumberFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    // A 179-byte `0D` with type bytes 2–3 = `b2 b3` (§2.7 fixed parts).
+    let stored = |b2: u8, b3: u8| {
+        let mut v = vec![0u8; 179];
+        v[..4].copy_from_slice(&[0x00, 0x0C, b2, b3]);
+        v[6..8].copy_from_slice(&[0x20, 0xAC]);
+        v[18..22].copy_from_slice(&[0x20, 0x2F, 0x00, 0x2C]);
+        v[27] = 2;
+        v[151] = 0x9F;
+        v
+    };
+    type Case = (Option<FieldFormat>, Option<Vec<u8>>, &'static str);
+    let mut cases: Vec<Case> = [
+        (None, "1,5"),
+        (Some(fmt(N::AsEntered)), "1,50"),
+        (Some(fmt(N::General)), "1,50"),
+        (Some(fmt(N::Boolean)), "Oui"),
+        (Some(fmt(N::Decimal)), "1,50"),
+        (Some(fmt(N::Currency)), "1,5€"),
+        (Some(fmt(N::Percent)), "150%"),
+        (Some(fmt(N::Scientific)), "1,5E+0"),
+    ]
+    .into_iter()
+    .map(|(f, w)| (f, None, w))
+    .collect();
+    cases.extend([
+        (None, Some(stored(0x40, 0x14)), "150%"),
+        (None, Some(stored(0x40, 0x20)), "Oui"),
+        (None, Some(stored(0x40, 0x05)), "1,50"),
+        (None, Some(stored(0x40, 0x08)), "1,50"),
+        (Some(fmt(N::Currency)), Some(stored(0x40, 0x20)), "1,5€"),
+    ]);
+    let mut fails = vec![];
+    for (format, raw, want) in &cases {
+        let mut f = nav.f.clone();
+        if let Some(raw) = raw {
+            let k = |n: u32| ok(key_number(n).ok_or("key"));
+            let key = ItemKey::value(vec![
+                vec![0x04],
+                vec![0x05],
+                k(nav.p),
+                vec![0x05],
+                k(nav.obj["fn"]),
+                vec![0x0D],
+            ]);
+            ok(fmstore::update::put(&mut f, key, raw.clone(), lay()));
+        }
+        let def = ScriptDef {
+            name: "L3".into(),
+            in_menu: true,
+            full_access: false,
+            steps: vec![
+                set_field(nav.fields["n"], nav.c(r#""1,50""#)),
+                set_variable(
+                    "$$L",
+                    nav.c(r#"GetLayoutObjectAttribute ( "fn" ; "content" )"#),
+                    nav.c("1"),
+                ),
+            ],
+        };
+        let id = ok(create_script(&mut f, &def, None, WHO, lay()));
+        let mut rt = ok(Runtime::new(f, lay(), nav.fnd_table));
+        rt.object_names.insert((nav.p, nav.obj["fn"]), "fn".into());
+        if let Some(fm) = format {
+            rt.object_formats.insert((nav.p, nav.obj["fn"]), fm.clone());
+        }
+        ok(rt.enter_layout(nav.p));
+        ok(rt.run(id, Value::empty(), &mut ScriptCalc::new(loc(), "nav")));
+        let got = rt.variable("$$L", 1).to_text(loc());
+        if got != *want {
+            fails.push(format!(
+                "{format:?} {}: got {got:?}, want {want:?}",
+                raw.is_some()
+            ));
+        }
+    }
+    println!(
+        "LAY-03 content through the runtime: {}/{} pass",
+        cases.len() - fails.len(),
+        cases.len()
+    );
+    assert!(fails.is_empty(), "{fails:#?}");
 }

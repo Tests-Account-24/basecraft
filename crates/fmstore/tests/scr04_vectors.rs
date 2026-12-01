@@ -24,7 +24,7 @@ use fmstore::record::Record;
 use fmstore::records::{FieldInfo, RecordError, create_record};
 use fmstore::runtime::{Calc, Runtime};
 use fmstore::scripts::{
-    self, FieldRef, GoTo, ScriptDef, Step, commit_records, create_script, empty_step,
+    self, FieldRef, GoTo, ScriptDef, Step, commit_records, create_script, enter_browse_mode,
     enter_find_mode, exit_script, go_to_field, go_to_layout, go_to_record, set_field, set_variable,
 };
 use fmstore::tables::{Author, create_table, key_number};
@@ -37,9 +37,6 @@ const WHO: Author<'static> = Author {
     account: "Admin",
 };
 const T: u32 = 129;
-/// The *Enter Browse Mode* step, run by the test evaluator (its number is
-/// not in the specs).
-const BROWSE_STEP: u16 = 9999;
 
 const LAYOUT_EVENTS: [(u16, &str); 10] = [
     (tr::ON_LAYOUT_ENTER, "LE"),
@@ -151,11 +148,7 @@ impl Calc for Lg {
         let s = text(v);
         !s.is_empty() && s != "0"
     }
-    fn step(&mut self, step: &Step, rt: &mut Runtime) -> Result<Option<u16>, RecordError> {
-        if step.code == BROWSE_STEP {
-            rt.enter_browse_mode(self)?;
-            return Ok(Some(0));
-        }
+    fn step(&mut self, _step: &Step, _rt: &mut Runtime) -> Result<Option<u16>, RecordError> {
         Ok(None)
     }
 }
@@ -724,7 +717,7 @@ fn during_script(t: &mut Tally, g: &mut Trg) {
         mark(),
         enter_find_mode(),
         mark(),
-        empty_step(BROWSE_STEP),
+        enter_browse_mode(false),
         mark(),
     ];
     let main = script(&mut g.f, "S", steps);
