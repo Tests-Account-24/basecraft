@@ -802,6 +802,9 @@ pub fn encode_data(text: &str, format: u16, newline: bool) -> Vec<u8> {
     }
 }
 
+/// SEC-06: the check of [`Runtime::check_reference`].
+pub type CheckReference = Box<dyn FnMut(&Path, bool) -> Result<(), u16>>;
+
 /// A file opened through a data source (SCH-05 §2.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenFile {
@@ -1015,6 +1018,10 @@ pub struct Runtime {
     pub fs: Box<dyn FileSystem>,
     /// SCH-05: files opened through data sources, in opening order.
     pub open_files: Vec<OpenFile>,
+    /// SEC-06: checks a file about to be opened through a data source,
+    /// given its path and *Gestion erreurs*; an error refuses the opening
+    /// (see [`crate::fileaccess::check_stored`]). `None`: no check.
+    pub check_reference: Option<CheckReference>,
     /// SCR-17: the open data files, by id.
     pub data_files: BTreeMap<u32, DataFile>,
     /// SCR-17: the last data file id given (a new one at each open).
@@ -1115,6 +1122,7 @@ impl Runtime {
             path: PathBuf::new(),
             fs: Box::new(RealFs),
             open_files: vec![],
+            check_reference: None,
             data_files: BTreeMap::new(),
             last_data_id: 0,
             clipboard: Box::new(MemClipboard::default()),
@@ -3097,6 +3105,11 @@ impl Runtime {
         match self.resolve_source(id) {
             Ok(path) => {
                 if !self.open_files.iter().any(|f| f.path == path) {
+                    if let Some(check) = self.check_reference.as_mut()
+                        && let Err(c) = check(&path, self.capture)
+                    {
+                        return c;
+                    }
                     self.open_files.push(OpenFile {
                         source: id,
                         path,

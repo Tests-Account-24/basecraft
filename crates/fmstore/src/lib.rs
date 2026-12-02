@@ -31,6 +31,7 @@
 //!   external files;
 //! - [`file_options`]: APP-02, file options and file script triggers
 //!   (key `02 18`);
+//! - [`fileaccess`]: SEC-06, file access protection (envelope only);
 //! - [`customfunctions`]: SCH-07, the custom function catalog `10`;
 //! - [`scripts`]: SCR-01 v1.1 (step numbers per SCR-11 §2.6), the script
 //!   catalog `11`, stored steps and the SCR-11 navigation steps;
@@ -82,6 +83,7 @@ pub mod customfunctions;
 pub mod editing;
 pub mod fields;
 pub mod file_options;
+pub mod fileaccess;
 pub mod fmpurl;
 pub mod folderimport;
 pub mod found;

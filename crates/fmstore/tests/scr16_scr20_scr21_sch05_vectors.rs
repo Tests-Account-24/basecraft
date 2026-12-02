@@ -797,6 +797,22 @@ fn sch05_sources() {
     t.check("X04", e == 802, || format!("{e}"));
     let e = run(&mut rt, ids[4]);
     t.check("X05", e == 100, || format!("{e}"));
+    // SEC-06: the check gates Open File through a source.
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let s2 = seen.clone();
+    rt.check_reference = Some(Box::new(move |p: &Path, capture: bool| {
+        s2.borrow_mut().push((p.to_path_buf(), capture));
+        Err(825)
+    }));
+    let e = run(&mut rt, ids[0]);
+    t.check(
+        "SEC-06 hook",
+        e == 825
+            && rt.open_files.is_empty()
+            && *seen.borrow() == vec![(PathBuf::from("base/ds/dsx.fmp12"), true)],
+        || format!("{e} {:?}", seen.borrow()),
+    );
+    rt.check_reference = None;
     let dsx = Ok(PathBuf::from("base/ds/dsx.fmp12"));
     t.check(
         "§2.4 abs",
