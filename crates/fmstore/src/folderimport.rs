@@ -222,9 +222,4 @@ impl Runtime {
         self.set_alert(skipped_alert(scan.skipped, &folder));
         Ok(SKIPPED)
     }
-
-    /// The alert text of the step's error (shown when capture is off).
-    fn set_alert(&mut self, text: String) {
-        self.pdf.alert = Some(crate::pdfsteps::PdfAlert::Text(text));
-    }
 }

@@ -37,7 +37,7 @@ use cal01::Value;
 
 use crate::occurrences::SourcePath;
 use crate::pdf::{CREATOR, Dict, PdfObj, PdfReader, hex, lookup, md5, num};
-use crate::runtime::{COMMAND_INVALID, FILE_MISSING, Now, Runtime};
+use crate::runtime::{COMMAND_INVALID, FILE_MISSING, Now, Runtime, StepAlert};
 use crate::scripts::{Step, TARGET_PART};
 use crate::textio::xml_escape;
 
@@ -931,25 +931,17 @@ pub fn compact(o: &PdfObj) -> String {
 
 // ------------------------------------------------------------ the session
 
-/// The alert a step asks for, read by the runtime after the step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PdfAlert {
-    /// *Fermer le PDF* with no PDF: no alert at all.
-    Silent,
-    Text(String),
-}
-
 /// The PDF in memory of the session (§2.3).
 #[derive(Debug, Clone, Default)]
 pub struct PdfSession {
     pub doc: Option<PdfDoc>,
-    pub(crate) alert: Option<PdfAlert>,
 }
 
-type Fail = (u16, Option<PdfAlert>);
+/// A failed step: its code and its own alert (the runtime's step slot).
+type Fail = (u16, Option<StepAlert>);
 
 fn fail(code: u16, text: Option<String>) -> Fail {
-    (code, text.map(PdfAlert::Text))
+    (code, text.map(StepAlert::Text))
 }
 
 fn file_name(p: &Path) -> String {
@@ -961,11 +953,11 @@ impl Runtime {
     /// One SCR-23 step; its error code (§2.5). `name` is *Fermer le
     /// PDF*'s *Nom de fichier*, evaluated by the caller.
     pub fn pdf_step(&mut self, step: &PdfStep, name: Option<&str>) -> u16 {
-        self.pdf.alert = None;
+        self.step_alert = None;
         match self.pdf_run(step, name) {
             Ok(()) => 0,
             Err((code, alert)) => {
-                self.pdf.alert = alert;
+                self.step_alert = alert;
                 code
             }
         }
@@ -1004,7 +996,7 @@ impl Runtime {
                 ..
             } => {
                 let Some(doc) = &self.pdf.doc else {
-                    return Err((COMMAND_INVALID, Some(PdfAlert::Silent)));
+                    return Err((COMMAND_INVALID, Some(StepAlert::Silent)));
                 };
                 let bytes = doc.write();
                 match target {
