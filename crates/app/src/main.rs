@@ -34,6 +34,7 @@ mod display;
 mod editing;
 mod fmclip;
 mod fonts;
+mod fr_names;
 mod i18n;
 #[cfg(test)]
 mod journey_tests;
@@ -173,6 +174,8 @@ struct App {
     request: BTreeMap<u32, String>,
     /// Whether the request being edited omits records.
     omit: bool,
+    /// Find mode was entered: its first field takes the insertion point.
+    find_focus: bool,
     /// All find requests (the one being edited is copied in on change).
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     /// Index of the request being edited.
@@ -1452,6 +1455,7 @@ impl App {
             return;
         }
         self.mode = Some(Mode::Find);
+        self.find_focus = true;
         self.request.clear();
         self.omit = false;
         self.requests = vec![(BTreeMap::new(), false)];
@@ -1604,6 +1608,9 @@ impl App {
     /// repeated per record) or table (one row per record).
     fn content(&mut self, ui: &mut egui::Ui) {
         let Some(t) = self.table() else { return };
+        if std::mem::take(&mut self.find_focus) {
+            ui.ctx().data_mut(|d| d.insert_temp(find_focus_id(), true));
+        }
         let record = self.current_record();
         let found = self.found(t).clone();
         let pos = self.current.get(&t).copied().unwrap_or(0);
@@ -1675,17 +1682,15 @@ impl App {
             egui::Sense::hover(),
         );
         let origin = resp.rect.min;
-        let bg = if mode == Mode::Find {
-            Color32::from_rgb(235, 240, 250)
-        } else {
-            layout_look.background.unwrap_or(Color32::WHITE)
-        };
+        // Find mode keeps the layout's colours (VIS-09).
+        let bg = layout_look.background.unwrap_or(Color32::WHITE);
         painter.rect_filled(resp.rect, 0.0, bg);
         // Beyond the layout's width: FileMaker's grey; the navigation
         // parts span the window (VIS-01 §5).
         let window = ui.clip_rect();
         let beyond = resp.rect.right()..=window.right().max(resp.rect.right());
-        if mode == Mode::Browse && view == View::Form {
+        let live = matches!(mode, Mode::Browse | Mode::Find);
+        if live && view == View::Form {
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(beyond.clone(), resp.rect.y_range()),
                 0.0,
@@ -1695,7 +1700,7 @@ impl App {
         // Parts below the body move down by the extra list rows.
         let shift = |y: f64| if y >= btop + bh { y + extra } else { y };
         for p in &layout.parts {
-            if mode == Mode::Browse {
+            if live {
                 let pl = look::resolve(
                     theme.as_ref(),
                     &fmp12::theme::ObjectStyle::parse(&p.style_raw),
@@ -2683,14 +2688,22 @@ fn draw_field(
                 .map(|(to, _, _)| (to & 0xFFF) as u32)
                 .filter(|_| t != c.table)
                 .map_or(field, |to| engine::related_key(to, field));
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.0, Color32::from_gray(150)),
-                StrokeKind::Inside,
-            );
             let s = request.entry(field).or_default();
             let id = ui.scope_id().with(("find", o.id, field));
+            // VIS-09: the field with the insertion point has a blue
+            // border; an empty one shows a grey magnifier at (17, 8).
+            if ui.memory(|m| m.has_focus(id)) {
+                let radius = lk.radius;
+                painter.rect_stroke(
+                    r,
+                    radius,
+                    Stroke::new(1.0, chrome::rgb(0x0091CE)),
+                    StrokeKind::Inside,
+                );
+            } else if s.is_empty() {
+                let g = Rect::from_min_size(r.min + Vec2::new(17.0, 8.0), Vec2::splat(11.0));
+                chrome::glass(painter, g, chrome::rgb(0x979797));
+            }
             // Checkbox and radio button sets stay sets in a find request.
             if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
                 let values = doc.db.value_list_values(vl);
@@ -2702,17 +2715,25 @@ fn draw_field(
                 {
                     *s = v;
                 }
-            } else if display::put_editor(ui, display::edit_rect(o, lk, r, s), lk.edit(s).id(id))
-                .has_focus()
-            {
-                toolbar::set_focus(
-                    ui.ctx(),
-                    toolbar::Focus {
-                        id,
-                        record: None,
-                        find: Some(field),
-                    },
-                );
+            } else {
+                let e = display::put_editor(ui, display::edit_rect(o, lk, r, s), lk.edit(s).id(id));
+                if ui
+                    .ctx()
+                    .data_mut(|d| d.remove_temp::<bool>(find_focus_id()))
+                    .is_some()
+                {
+                    e.request_focus();
+                }
+                if e.has_focus() {
+                    toolbar::set_focus(
+                        ui.ctx(),
+                        toolbar::Focus {
+                            id,
+                            record: None,
+                            find: Some(field),
+                        },
+                    );
+                }
             }
         }
         (Mode::Find | Mode::Layout | Mode::Preview, _) | (Mode::Browse, None) => {}
@@ -3279,6 +3300,10 @@ impl App {
             self.dirty = true;
         }
         if let Some(id) = self.workspace.run.take() {
+            // Debug: the Script Debugger stops at the first step.
+            if std::mem::take(&mut self.workspace.debug) {
+                self.debugger.open = true;
+            }
             self.pending_script = Some(id);
         }
         if let Some((title, msg)) = self.messages.first().cloned() {
@@ -3627,6 +3652,11 @@ fn focus_tool_window(ctx: &egui::Context, key: &'static str) {
             egui::ViewportCommand::Focus,
         );
     }
+}
+
+/// Set on entering Find mode until a find field takes the focus.
+fn find_focus_id() -> egui::Id {
+    egui::Id::NULL.with("bc_find_focus")
 }
 
 /// Viewport / window key of the Data Viewer.

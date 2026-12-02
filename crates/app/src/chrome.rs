@@ -152,6 +152,7 @@ pub fn button(
     };
     let r = ui.interact(rect, ui.scope_id().with(("bc_button", label)), sense);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
     let mut fill = look.fill;
     if enabled && r.hovered() {
         fill = if fill == Color32::TRANSPARENT {

@@ -529,10 +529,10 @@ fn from_scratch_user_journey() {
     j.run(2);
     let add_step = |j: &mut J, id: u16| {
         let name = workspace::step_label(id).unwrap();
-        j.h.get_by_label(tr("Steps")).focus();
+        j.h.get_by_label(workspace::tw("Find Step")).focus();
         j.run(1);
         j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        j.h.get_by_label(tr("Steps"))
+        j.h.get_by_label(workspace::tw("Find Step"))
             .type_text(&name.to_lowercase());
         j.run(2);
         let ok = j.click(name);
@@ -629,7 +629,8 @@ fn from_scratch_user_journey() {
     };
     // The folder is after the script: the script moves down into it.
     assert!(j.click("Bouton"), "step 5: script not listed");
-    assert!(j.click("\u{25BC}"), "step 5: no move-down button");
+    // Edit › Move Down in the workspace's own menu bar.
+    workspace::click_menu(&mut j.h, "Edit", "Move Down");
     let o = order(&j);
     let f = o.iter().position(|n| n == "Outils");
     let s = o.iter().position(|n| n == "Bouton");
@@ -638,7 +639,7 @@ fn from_scratch_user_journey() {
         "step 5: script not in the folder: {o:?}"
     );
     // Save the scripts and close the workspace.
-    j.click("Save");
+    workspace::click_menu(&mut j.h, "File", "Save");
     let saved = j
         .app()
         .engine

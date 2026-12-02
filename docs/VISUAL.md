@@ -101,104 +101,89 @@ scroll bars) and captions measured as ink (« texte seul mesuré ») are not
 controls: they pass when the BaseCraft control holding them contains their
 rectangle, else the pixel score covers them; they do not gate. Fonts are
 per widget where BaseCraft records them (`fonts::note`, tests only), else
-the window's body font.
+the window's body font; a weight in parentheses, « Segoe UI* (gras) », is
+not compared. The kinds « case » and « triangle » are descriptive words
+too, and « (zone d'édition du script) » names « édition du script ». A
+widget's rectangle may run past the window's right or bottom edge (VIS-07's
+Actions rows do). The Script Workspace's steps are drawn in the installed
+Consolas (`consola.ttf`, read at run time, never bundled).
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 5 of 85 windows.
+Visually verified: 0 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
 - Pixels: mean absolute difference 1.3 / 255, 0.9% differ by more than 32 (not gating)
-- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
-- Controls: 33 of 34 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 13 of 25 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **fail**
+Status: **no sheet**
 
 ### VIS-02 — Main window, Layout mode with the Inspector (design.rs)
 
 - Pixels: mean absolute difference 3.5 / 255, 2.7% differ by more than 32 (not gating)
-- Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 108 of 126 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **fail**
+Status: **no sheet**
 
 ### VIS-03 — Manage Database (manage_db.rs)
 
-- Pixels: mean absolute difference 2.8 / 255, 2.7% differ by more than 32 (not gating)
-- Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
-- Controls: 39 of 40 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 8 inside their BaseCraft control, the rest left to the pixel score
+- Pixels: mean absolute difference 2.7 / 255, 2.7% differ by more than 32 (not gating)
+- Controls: no widget dump (run the snapshot test)
 
-Status: **fail**
+Status: **no sheet**
 
 ### VIS-04 — Field Options (manage_db.rs)
 
 - Pixels: mean absolute difference 6.5 / 255, 5.7% differ by more than 32 (not gating)
-- Window: FileMaker 456 × 537 px, BaseCraft 454 × 505 px (scale 1 / 1)
-- Controls: 28 of 28 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **pass**
+Status: **no sheet**
 
 ### VIS-05 — Manage Value Lists (value_lists_ui.rs)
 
 - Pixels: mean absolute difference 5.8 / 255, 5.3% differ by more than 32 (not gating)
-- Window: FileMaker 652 × 332 px, BaseCraft 650 × 300 px (scale 1 / 1)
-- Controls: 20 of 20 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **pass**
+Status: **no sheet**
 
 ### VIS-06 — Manage Layouts (manage_layouts.rs)
 
 - Pixels: mean absolute difference 5.1 / 255, 4.4% differ by more than 32 (not gating)
-- Window: FileMaker 441 × 413 px, BaseCraft 439 × 381 px (scale 1 / 1)
-- Controls: 23 of 23 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 5 of 14 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **pass**
+Status: **no sheet**
 
 ### VIS-07 — Script Workspace (workspace.rs)
 
-- Pixels: mean absolute difference 15.5 / 255, 11.1% differ by more than 32 (not gating)
-- Window: FileMaker 1046 × 673 px, BaseCraft 980 × 620 px (scale 1 / 1)
-- Controls: 0 of 72 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 14 inside their BaseCraft control, the rest left to the pixel score
+- Pixels: mean absolute difference 4.4 / 255, 3.5% differ by more than 32 (not gating)
+- Controls: no widget dump (run the snapshot test)
 
-Status: **fail**
+Status: **no sheet**
 
 ### VIS-08 — Sort Records (browse.rs)
 
 - Pixels: mean absolute difference 4.4 / 255, 3.6% differ by more than 32 (not gating)
-- Window: FileMaker 588 × 471 px, BaseCraft 586 × 439 px (scale 1 / 1)
-- Controls: 23 of 23 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 5 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **pass**
+Status: **no sheet**
 
 ### VIS-09 — Main window, Find mode (main.rs)
 
-- Pixels: mean absolute difference 19.6 / 255, 19.1% differ by more than 32 (not gating)
-- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
-- Controls: 15 of 31 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 1 of 21 inside their BaseCraft control, the rest left to the pixel score
+- Pixels: mean absolute difference 1.5 / 255, 1.1% differ by more than 32 (not gating)
+- Controls: no widget dump (run the snapshot test)
 
-Status: **fail**
+Status: **no sheet**
 
 ### VIS-10 — Preferences (prefs.rs)
 
 - Pixels: mean absolute difference 6.7 / 255, 6.3% differ by more than 32 (not gating)
-- Window: FileMaker 721 × 563 px, BaseCraft 719 × 531 px (scale 1 / 1)
-- Controls: 31 of 31 within ±2 px with the right label and font
-- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+- Controls: no widget dump (run the snapshot test)
 
-Status: **pass**
+Status: **no sheet**
 
 ### VIS-11 — Launch Center (launch.rs)
 

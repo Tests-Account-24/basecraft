@@ -439,10 +439,11 @@ pub(crate) fn odd_name(name: &str) -> bool {
         }
 }
 
-/// A formula typed in the active locale, as the engine reads it.
+/// A formula typed in the active locale (and the UI's function names), as
+/// the engine reads it.
 fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
     if let Some(x) = s {
-        *x = calc::lexer::delocalize(x, loc);
+        *x = calc::lexer::delocalize(&crate::fr_names::english(x), loc);
     }
 }
 
@@ -649,7 +650,14 @@ impl Dialog {
         [true, sel && changed, sel, sel, sel && !changed]
     }
 
-    fn open_options(&mut self, field: Option<u32>, spec: FieldSpec) {
+    fn open_options(&mut self, field: Option<u32>, mut spec: FieldSpec) {
+        // Formulas in the UI's language (CAL-01 §2.7); back to English on OK.
+        if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
+            *formula = crate::fr_names::display(formula);
+        }
+        if let Some(c) = &mut spec.auto_enter.calculation {
+            *c = crate::fr_names::display(c);
+        }
         let value_lists = Editor::open(&self.file)
             .map(|ed| {
                 ed.value_lists()
@@ -1802,7 +1810,7 @@ impl Dialog {
                 let loc = self.db.active_locale();
                 let mut spec = o.spec.clone();
                 if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
-                    *formula = calc::lexer::delocalize(formula, loc);
+                    *formula = calc::lexer::delocalize(&crate::fr_names::english(formula), loc);
                 }
                 delocalize(&mut spec.auto_enter.calculation, loc);
                 delocalize(&mut spec.validation.calculation, loc);
@@ -1877,11 +1885,10 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
             {
                 parts.push(lf(format!("de {}", o.name), format!("from {}", o.name)));
             }
-            // 🔸 FileMaker shows the formula in the UI's language; BaseCraft
-            // has no French function names yet.
+            // The formula in the UI's language (CAL-01 §2.7, VIS-03).
             parts.push(format!(
                 "= {}",
-                unwrap_names(f.calc.as_deref().unwrap_or_default())
+                crate::fr_names::display(&unwrap_names(f.calc.as_deref().unwrap_or_default()))
             ));
         }
         FieldKind::Summary => {

@@ -74,7 +74,11 @@ fn script_workspace_flow() {
     shot(&mut h, "11_ws_step_selected");
 
     // Add Set Variable from the palette, after the selected step.
-    h.get_by_label(step(id::SET_VARIABLE)).click();
+    // In Favorites and in Control.
+    h.get_all_by_label(step(id::SET_VARIABLE))
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
     shot(&mut h, "12_ws_step_added");
     let steps = |h: &Harness<'_, App>| -> Vec<Step> {
@@ -188,7 +192,7 @@ fn step(id: u16) -> &'static str {
 
 /// The search field of the step palette (right column of the workspace).
 fn palette_search<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
-    h.get_by_label(tr("Steps"))
+    h.get_by_label(workspace::tw("Find Step"))
 }
 
 /// Adds a script built from calculation sources to the engine.

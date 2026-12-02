@@ -29,7 +29,7 @@ pub fn tx(key: &'static str) -> &'static str {
         "Constrain Found Set" => "Restreindre l'ensemble trouvé",
         "Extend Found Set" => "Étendre l'ensemble trouvé",
         "Matching records:" => "Enregistrements concordants :",
-        "Include" => "Inclure",
+        "Include" => "Inclure(d)",
         "Insert:" => "Insérer :",
         "Operators" => "Opérateurs",
         "Quick Find" => "Recherche rapide",
@@ -52,6 +52,12 @@ pub fn tx(key: &'static str) -> &'static str {
         "Find options" => "Options de recherche",
         "Status toolbar" => "Barre d'outils d'état",
         "Record navigation" => "Navigation des enregistrements",
+        "Request navigation" => "Navigation des requêtes",
+        "Previous request" => "Requête précédente",
+        "Next request" => "Requête suivante",
+        "Request number" => "Numéro de requête",
+        "Request slider" => "Curseur des requêtes",
+        "Omit request" => "Ignorer(x)",
         "Layout bar" => "Barre de modèle",
         "Content" => "Contenu",
         "Saved Finds" => "Recherches enregistrées",
@@ -158,6 +164,18 @@ pub fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, in
     ctx.memory_mut(|m| m.request_focus(id));
 }
 
+/// Find mode's chosen Include or Omit (VIS-09 §5).
+const DARK_ON: chrome::Look = chrome::Look {
+    fill: chrome::rgb(0x333333),
+    border: Color32::BLACK,
+    ink: Color32::WHITE,
+};
+/// The view in use on a dark bar: its icon blue.
+const DARK_ON_VIEW: chrome::Look = chrome::Look {
+    ink: chrome::rgb(0x78BFFF),
+    ..DARK_ON
+};
+
 /// Toolbar icons, drawn (no font has them all).
 #[derive(Clone, Copy)]
 enum Icon {
@@ -173,6 +191,25 @@ enum Icon {
     Share,
     Page,
     Print,
+}
+
+/// Saved Finds' star (VIS-09).
+fn star(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let pts: Vec<egui::Pos2> = (0..10)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let r = if k % 2 == 0 { 8.0 } else { 3.5 };
+            c + r * egui::vec2(a.cos(), a.sin())
+        })
+        .collect();
+    for k in 0..10 {
+        p.add(egui::Shape::convex_polygon(
+            vec![c, pts[k], pts[(k + 1) % 10]],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    p.circle_filled(c, 2.0, Color32::WHITE);
 }
 
 fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
@@ -487,6 +524,8 @@ impl App {
         // FileMaker's own places when nothing is customized.
         if mode == Mode::Browse && labels && hidden.is_empty() {
             self.browse_tools(ui, o, w, found, total);
+        } else if mode == Mode::Find && labels {
+            self.find_tools(ui, o, w, count);
         } else {
             let mut ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -532,13 +571,21 @@ impl App {
     ) {
         let mode = self.mode();
         let at = |r| chrome::at(o, r);
-        chrome::region(ui, at([3.0, 9.0, 312.0, 46.0]), tx("Record navigation"));
+        // Find mode: the requests, no pie (VIS-09).
+        let find = mode == Mode::Find;
+        let k = |rec: &'static str, req: &'static str| tx(if find { req } else { rec });
+        let width = if find { 264.0 } else { 312.0 };
+        chrome::region(
+            ui,
+            at([3.0, 9.0, width, 46.0]),
+            k("Record navigation", "Request navigation"),
+        );
         let book = |on| if on { chrome::BOOK } else { chrome::BOOK_OFF };
         let prev = pos > 0;
         if chrome::button(
             ui,
             at([6.0, 9.0, 30.0, 29.0]),
-            tx("Previous record"),
+            k("Previous record", "Previous request"),
             prev,
             book(prev),
             |p, r, c| {
@@ -554,7 +601,7 @@ impl App {
         if chrome::button(
             ui,
             at([39.0, 9.0, 30.0, 29.0]),
-            tx("Next record"),
+            k("Next record", "Next request"),
             next,
             book(next),
             |p, r, c| {
@@ -591,6 +638,10 @@ impl App {
         ui.spacing_mut().interact_size.y = r;
         let r = edit;
         crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+        if find {
+            let name = tx("Request number");
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        }
         ui.painter().rect_stroke(
             rect,
             0.0,
@@ -626,7 +677,11 @@ impl App {
         };
         let r = ui.interact(rect, ui.scope_id().with("bc_record_slider"), sense);
         r.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Slider, count > 1, tx("Record slider"))
+            egui::WidgetInfo::labeled(
+                egui::Role::Slider,
+                count > 1,
+                k("Record slider", "Request slider"),
+            )
         });
         let track =
             egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 6.0), egui::vec2(73.0, 3.0));
@@ -663,6 +718,9 @@ impl App {
             ui.scope_id().with("bc_records_pie"),
             egui::Sense::hover(),
         );
+        if find {
+            return self.request_counts(ui, o, count);
+        }
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, true, tx("Records pie chart"))
         });
@@ -744,6 +802,129 @@ impl App {
                     line(ui, 24.0, 108.0, &format!("{} ({})", tr("Total"), tr(s)));
                 }
                 caption(ui, tx("Records"));
+            }
+        }
+    }
+
+    /// Find mode's counts at 158 pt (no pie): the requests, « Total », and
+    /// the caption cut where the next button starts (VIS-09).
+    fn request_counts(&self, ui: &egui::Ui, o: egui::Pos2, count: usize) {
+        for (y, s) in [(9.0, count.to_string()), (24.0, tr("Total").to_string())] {
+            chrome::text(
+                ui,
+                chrome::at(o, [158.0, y, 108.0, 15.0]),
+                &s,
+                11.0,
+                Color32::BLACK,
+            );
+        }
+        let s = tx("Find Requests");
+        let rect = chrome::at(o, [158.0, 40.0, 222.0, 18.0]);
+        let r = ui.interact(
+            rect,
+            ui.scope_id().with("bc_requests_caption"),
+            egui::Sense::hover(),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+        crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+        let p = ui
+            .painter()
+            .with_clip_rect(rect.with_max_x(o.x + 272.0).intersect(ui.clip_rect()));
+        chrome::label(
+            &p,
+            o + egui::vec2(158.0, 47.0),
+            egui::Align2::LEFT_CENTER,
+            s,
+            11.0,
+            Color32::BLACK,
+        );
+    }
+
+    /// Find mode's buttons at FileMaker's places (VIS-09 §6): New and
+    /// Delete Request, Perform and Cancel Find, Saved Finds at the right.
+    fn find_tools(&mut self, ui: &mut egui::Ui, o: egui::Pos2, w: f32, count: usize) {
+        for x in [490.0, w - 142.0] {
+            chrome::line(ui, chrome::at(o, [x, 4.0, 1.0, 51.0]), chrome::SEPARATOR);
+        }
+        // Key, icon and its box, caption's left edge and width, enabled.
+        let tools = [
+            (
+                "New Request",
+                Some(Icon::FindNew),
+                [309.0, 15.0, 17.0, 17.0],
+                274.0,
+                89.0,
+                true,
+            ),
+            (
+                "Delete Request",
+                Some(Icon::FindDelete),
+                [421.0, 18.0, 16.0, 14.0],
+                374.0,
+                109.0,
+                count > 1,
+            ),
+            (
+                "Perform Find",
+                Some(Icon::Perform),
+                [545.0, 15.0, 17.0, 18.0],
+                500.0,
+                110.0,
+                true,
+            ),
+            (
+                "Cancel Find",
+                Some(Icon::Cancel),
+                [669.0, 19.0, 8.0, 8.0],
+                620.0,
+                109.0,
+                true,
+            ),
+            (
+                "Saved Finds",
+                None,
+                [w - 80.0, 15.0, 20.0, 18.0],
+                w - 132.0,
+                125.0,
+                true,
+            ),
+        ];
+        for (key, icon, ib, cx, cw, on) in tools {
+            let ir = chrome::at(o, ib);
+            let left = ir.left().min(o.x + cx) - 3.0;
+            let right = ir.right().max(o.x + cx + cw) + 3.0;
+            let rect = egui::Rect::from_x_y_ranges(left..=right, (o.y + 9.0)..=(o.y + 55.0));
+            let text = tx(key);
+            let r = chrome::button(ui, rect, text, on, chrome::FLAT, |p, _, _| {
+                let c = if on { chrome::ICON } else { chrome::ICON_OFF };
+                match icon {
+                    Some(i) => paint_icon(p, ir.center(), i, c),
+                    None => star(p, ir.center(), c),
+                }
+                let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
+                chrome::label(
+                    p,
+                    o + egui::vec2(cx, 38.0),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    11.0,
+                    ink,
+                );
+            });
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+            let r = r.on_hover_text(text);
+            if key == "Saved Finds" {
+                egui::Popup::menu(&r).show(|ui| self.saved_finds_menu(ui));
+                continue;
+            }
+            if !r.clicked() {
+                continue;
+            }
+            match key {
+                "New Request" => self.switch_request(count),
+                "Delete Request" => self.delete_request(),
+                "Perform Find" => self.perform_find(),
+                _ => self.cancel_find(),
             }
         }
     }
@@ -1065,6 +1246,9 @@ impl App {
         };
         let names: Vec<String> = doc.layouts.iter().map(|l| l.name.clone()).collect();
         let layout_mode = self.mode() == Mode::Layout;
+        let find = self.mode() == Mode::Find;
+        // Layout and Find modes' bars are dark (VIS-02, VIS-09).
+        let dark = layout_mode || find;
         let (band, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), chrome::BAR + 1.0),
             egui::Sense::hover(),
@@ -1072,7 +1256,7 @@ impl App {
         let (o, w) = (band.min, band.width());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(band));
         let at = |r| chrome::at(o, r);
-        let (fill, ink) = if layout_mode {
+        let (fill, ink) = if dark {
             (chrome::DARK_BAR, Color32::WHITE)
         } else {
             (chrome::BAR_FILL, Color32::BLACK)
@@ -1080,7 +1264,7 @@ impl App {
         chrome::region(ui, at([0.0, 0.0, w, chrome::BAR + 1.0]), tx("Layout bar"));
         ui.painter().rect_filled(band, 0.0, fill);
         chrome::line(ui, at([0.0, chrome::BAR, w, 1.0]), chrome::BAR_LINE);
-        let button = if layout_mode {
+        let button = if dark {
             chrome::DARK_BUTTON
         } else {
             chrome::BUTTON
@@ -1110,16 +1294,9 @@ impl App {
             return;
         }
         let mut chosen = picked;
-        let find = self.mode() == Mode::Find;
         self.enforce_view();
         let views = self.views_allowed();
-        chrome::text(
-            ui,
-            at([209.0, 6.0, 93.0, 16.0]),
-            tr("View As:"),
-            11.0,
-            Color32::BLACK,
-        );
+        chrome::text(ui, at([209.0, 6.0, 93.0, 16.0]), tr("View As:"), 11.0, ink);
         for (i, ((v, label), ok)) in [
             (View::Form, "Form View"),
             (View::List, "List View"),
@@ -1135,19 +1312,24 @@ impl App {
             } else {
                 chrome::BUTTON
             };
-            let look = chrome::Look {
-                ink: if on {
-                    Color32::WHITE
-                } else {
-                    chrome::rgb(0x444444)
+            let look = match (dark, on) {
+                (true, true) => DARK_ON_VIEW,
+                (true, false) => chrome::DARK_BUTTON,
+                (false, _) => chrome::Look {
+                    ink: if on {
+                        Color32::WHITE
+                    } else {
+                        chrome::rgb(0x444444)
+                    },
+                    ..look
                 },
-                ..look
             };
             let rect = at([304.0 + 26.0 * i as f32, 4.0, 26.0, 18.0]);
             let r = chrome::button(ui, rect, tx(label), ok, look, |p, r, c| {
                 let c = if ok { c } else { chrome::ICON_OFF };
                 view_icon(p, r.center(), v, c);
             });
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
             if r.on_hover_text(tx(label)).clicked() && self.view != v {
                 self.view = v;
                 self.fire(event::VIEW_CHANGE);
@@ -1159,18 +1341,50 @@ impl App {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         if find {
-            ui.label(tx("Matching records:"));
-            ui.selectable_value(&mut self.omit, false, tx("Include"));
-            ui.selectable_value(&mut self.omit, true, tr("Omit"));
-            ui.label(tx("Insert:"));
-            ui.menu_button(format!("{} ▾", tx("Operators")), |ui| {
-                for (op, what) in OPERATORS {
-                    if ui.button(format!("{op}   {}", tx(what))).clicked() {
-                        ui.close();
-                        self.insert_operator(ui.ctx(), op);
-                    }
+            // VIS-09 §6: Include and Omit joined, Insert › Operators.
+            chrome::text(
+                &ui,
+                at([418.0, 6.0, 156.0, 16.0]),
+                tx("Matching records:"),
+                11.0,
+                ink,
+            );
+            for (omit, x, w, label) in [
+                (false, 576.0, 75.0, tx("Include")),
+                (true, 651.0, 76.0, tx("Omit request")),
+            ] {
+                let look = if self.omit == omit {
+                    DARK_ON
+                } else {
+                    chrome::DARK_BUTTON
+                };
+                if chrome::text_button(&ui, at([x, 4.0, w, 18.0]), label, true, look).clicked() {
+                    self.omit = omit;
                 }
-            });
+            }
+            chrome::text(&ui, at([737.0, 6.0, 41.0, 16.0]), tx("Insert:"), 11.0, ink);
+            let names: Vec<String> = OPERATORS
+                .iter()
+                .map(|(op, what)| format!("{op}   {}", tx(what)))
+                .collect();
+            let items: Vec<(usize, &str, bool)> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, n.as_str(), false))
+                .collect();
+            let rect = at([780.0, 4.0, 87.0, 18.0]);
+            let look = chrome::DARK_BUTTON;
+            if let Some(i) = chrome::popup(
+                &mut ui,
+                rect,
+                "find_operators",
+                tx("Operators"),
+                look,
+                &items,
+            ) {
+                let ctx = ui.ctx().clone();
+                self.insert_operator(&ctx, OPERATORS[i].0);
+            }
         } else if self.mode() == Mode::Preview {
             // Preview: Exit Preview. Browse: Preview, and at the right the
             // formatting bar toggle and Edit Layout (APP-01 §2.2).

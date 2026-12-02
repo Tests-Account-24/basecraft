@@ -483,7 +483,9 @@ fn widgets_json(
             continue;
         };
         let (x, y) = (r.x0 - fx, r.y0 - fy);
-        if x < -1.0 || y < -1.0 || x + r.width() > fw + 1.0 || y + r.height() > fh + 1.0 {
+        // Starting inside: a row may run past the window's right edge
+        // (VIS-07's Actions list), as FileMaker reports it.
+        if x < -1.0 || y < -1.0 || x >= fw || y >= fh {
             continue;
         }
         if !first {

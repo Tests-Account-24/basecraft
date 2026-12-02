@@ -351,7 +351,7 @@ fn find_mode_operators_constrain_extend() {
     h.event(egui::Event::Text("L".into()));
     h.run_steps(2);
     // Insert › Operators › "*" at the cursor: L*.
-    h.get_by_label_contains(toolbar::tx("Operators")).click();
+    h.get_by_value(toolbar::tx("Operators")).click();
     h.run_steps(2);
     shots(&mut h, "find_operators");
     h.get_by_label(&format!("*   {}", toolbar::tx("Zero or more characters")))
