@@ -28,6 +28,13 @@ impl Host for FileHost {
     fn file_read(&mut self, path: &str) -> Result<Vec<u8>, u32> {
         self.disk.read(path)
     }
+    fn folder_source(
+        &mut self,
+        path: &str,
+        o: fmstore::textio::FolderOptions,
+    ) -> Result<engine::import::FolderSource, u32> {
+        self.disk.folder(path, o)
+    }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
     }
@@ -707,6 +714,43 @@ fn stored_import_and_export() {
     assert_eq!(h.h.db.tables[0].records.len(), 7);
 }
 
+/// Import Records [No dialog; folder "file:imp/"; pictures by reference,
+/// no subfolders] (IO-06, `fmstore::folderimport`): one record per
+/// picture by name, the first two source fields on the fields marked
+/// Import, 700 for the text file; a missing folder 100.
+#[test]
+fn import_stored_folder() {
+    let mut h = host("folder");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap().join("imp");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["b.jpg", "a.png", "t.txt"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let mut imp = st(35, 0x80, crate::io::FOLDER, Some("file:imp/"), None, &[]);
+    let to = [4, 3, 0xD0, 0, (T - 128) as u8];
+    let mut b = to.to_vec();
+    // Add; UTF-8; City ← Image, Age skipped, Name ← Nom du fichier.
+    b.extend([0, 0, 5, 0, 3]);
+    b.extend([2, 1, CITY as u8, 0, 2, 1, AGE as u8, 1, 2, 1, NAME as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    imp.raw_params
+        .kv
+        .insert((vec![], 134), b"BTCH\x00\x01\x01\x01\x00".to_vec());
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 700);
+    assert_eq!(h.h.names(), ["a.png", "b.jpg"]);
+    let t = &h.h.db.tables[0];
+    let city = &t.records[h.h.win.found[0]].values[&CITY];
+    assert!(
+        city.starts_with("image:/") && city.ends_with("/imp/a.png"),
+        "{city}"
+    );
+    imp.raw_params
+        .kv
+        .insert((vec![128], 130), encode_path_list(&["file:none/"]));
+    assert_eq!(run(&mut e, &mut h, imp), 100);
+}
+
 /// Import Records [No dialog; XML data source "people.xml" through the
 /// style sheet "people.xsl"] as FileMaker 26 stored it (root key 134), no
 /// mapping stored: the columns go to the fields of the same name.
@@ -765,6 +809,14 @@ fn import_stored_xml_with_style_sheet() {
     // A style sheet that is not one: FileMaker's XSL error.
     std::fs::write(dir.join("people.xsl"), "<x/>").unwrap();
     assert_eq!(run(&mut e, &mut h, imp.clone()), crate::io::XSL_ERROR);
+    // IO-03 v1.2: a result that is not FMPXMLRESULT is 717.
+    std::fs::write(
+        dir.join("people.xsl"),
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:template match="/"><FMPDSORESULT/></xsl:template></xsl:stylesheet>"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 717);
     // An ODBC source in a build without ODBC: 1400; with ODBC, a data
     // source that does not exist: 1408.
     let mut odbc = st(35, 0x80, 5, None, None, &[]);

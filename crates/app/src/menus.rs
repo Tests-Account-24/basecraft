@@ -1852,10 +1852,14 @@ impl App {
             Act::Undo => ds.undo(),
             Act::Redo => ds.redo(),
             Act::Cut => {
+                crate::fmclip::copy_layout(ds, d, None);
                 ds.copy();
                 ds.delete_selection();
             }
-            Act::Copy => ds.copy(),
+            Act::Copy => {
+                crate::fmclip::copy_layout(ds, d, None);
+                ds.copy();
+            }
             Act::Paste => ds.paste(),
             Act::Clear => ds.delete_selection(),
             Act::Duplicate => ds.duplicate(),

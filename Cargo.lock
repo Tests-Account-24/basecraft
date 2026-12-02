@@ -1557,7 +1557,6 @@ dependencies = [
  "fmlocale",
  "fmp12",
  "fmstore",
- "image",
  "odbc-api",
  "roxmltree",
  "xrust",

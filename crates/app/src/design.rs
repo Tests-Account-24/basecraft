@@ -916,9 +916,9 @@ impl Designer {
         if all {
             self.select_all();
         }
+        // The system clipboard gets the objects' XML (`fmclip::layout_keys`).
         if copy || cut {
             self.copy();
-            ctx.copy_text(tr("BaseCraft layout objects").to_string());
         }
         if cut {
             self.delete_selection();
@@ -1916,7 +1916,27 @@ impl Designer {
         self.paste_objects(objs, 0.0);
     }
 
-    fn paste_objects(&mut self, objs: Vec<LayoutObject>, offset: f64) {
+    /// The ids Copy takes (the selection with its contents), or `None`
+    /// while a dialog or a text edit has the keys (IO-08, `fmclip`).
+    pub(crate) fn clip_ids(&self) -> Option<Vec<u32>> {
+        if self.dialog.is_some()
+            || self.setup.is_some()
+            || self.ask.is_some()
+            || self.text_edit.is_some()
+        {
+            return None;
+        }
+        let l = &self.layout;
+        let top = self.movable_or_locked();
+        Some(
+            top.iter()
+                .flat_map(|id| subtree(l, *id))
+                .map(|id| id as u32)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn paste_objects(&mut self, objs: Vec<LayoutObject>, offset: f64) {
         if objs.is_empty() {
             return;
         }

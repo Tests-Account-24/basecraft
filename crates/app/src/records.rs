@@ -16,6 +16,9 @@ use fmp12::schema::FieldKind;
 
 use crate::{App, Mode, i18n};
 
+/// The folder import dialog's introduction (IO-06 §2.1).
+const FOLDER_INTRO: &str = "You can import picture and movie files or text files from a specific folder into your database.";
+
 /// UI strings of these dialogs: English keys, French as FileMaker 26's
 /// French UI writes them; other keys go to [`i18n::tr`].
 pub fn t(key: &'static str) -> &'static str {
@@ -140,12 +143,17 @@ pub fn t(key: &'static str) -> &'static str {
         "Field delimiter:" => "Séparateur de rubriques :",
         "File Type" => "Type de fichier",
         "Folder Location" => "Emplacement du dossier",
-        "Folder of Files Import Options" => "Options d'importation de dossier",
+        "Folder of Files Import Options" => "Options d'importation de dossiers",
+        FOLDER_INTRO => {
+            "Vous pouvez importer des fichiers image et vidéo ou des fichiers texte d'un dossier spécifique dans votre base de données."
+        }
+        "<Not specified>" => "<Non défini>",
+        "folder not found" => "dossier introuvable",
         "Folder…" => "Dossier…",
         "Import only a reference to each file" => {
             "Importer uniquement une référence à chaque fichier"
         }
-        "Include all enclosed folders" => "Inclure tous les dossiers imbriqués",
+        "Include all enclosed folders" => "Inclure les sous-dossiers",
         "Keep values in the original record" => {
             "Conserver les valeurs dans l'enregistrement d'origine"
         }
@@ -218,8 +226,10 @@ struct Import {
     delimiter: Option<char>,
     /// "Split values into separate records" (repeating values).
     split: bool,
-    /// A folder import: how container fields get the files.
-    files: Option<engine::import::Files>,
+    /// A folder import's embedded pictures (IO-06).
+    pictures: BTreeMap<usize, (String, Vec<u8>)>,
+    /// A folder import's files of the other kind (error 700 after).
+    skipped_files: usize,
 }
 
 /// Specify XML and XSL Options: the XML source and the style sheet, each
@@ -273,10 +283,10 @@ impl Running {
     }
 }
 
-/// Folder of Files Import Options.
+/// Folder of Files Import Options (IO-06 §2.1).
 struct FolderDialog {
-    folder: engine::import::Folder,
-    reference: bool,
+    path: Option<std::path::PathBuf>,
+    options: fmstore::textio::FolderOptions,
 }
 
 struct Export {
@@ -550,8 +560,8 @@ impl App {
     /// File › Import Records › Folder…
     pub(crate) fn ask_import_folder(&mut self) {
         self.m8.folder = Some(FolderDialog {
-            folder: Default::default(),
-            reference: false,
+            path: None,
+            options: Default::default(),
         });
     }
 
@@ -700,7 +710,7 @@ impl App {
         };
         // Formats that retain field names.
         let header = fmp || matches!(format, Format::Merge | Format::Xml | Format::Dbf);
-        self.open_mapping(name, format, tables, rows, header, bytes, None);
+        self.open_mapping(name, format, tables, rows, header, bytes, BTreeMap::new());
     }
 
     /// Opens the field mapping dialog for rows read from a source.
@@ -713,7 +723,7 @@ impl App {
         rows: Vec<Vec<String>>,
         header: bool,
         bytes: Vec<u8>,
-        files: Option<engine::import::Files>,
+        pictures: BTreeMap<usize, (String, Vec<u8>)>,
     ) {
         let mut imp = Import {
             name,
@@ -732,14 +742,16 @@ impl App {
             charset: Charset::Utf8,
             delimiter: None,
             split: false,
-            files,
+            pictures,
+            skipped_files: 0,
         };
         self.arrange(&mut imp, !header);
         self.m8.import = Some(imp);
     }
 
-    /// Folder of Files Import Options: the folder, enclosed folders, the
-    /// file type, references only; Continue reads the folder.
+    /// Options d'importation de dossiers (IO-06 §2.1): the folder,
+    /// subfolders, pictures (by reference, checked by default) or text
+    /// files; Continue lists the folder and opens the mapping.
     fn folder_ui(&mut self, ctx: &egui::Context) {
         let Some(mut fd) = self.m8.folder.take() else {
             return;
@@ -747,65 +759,88 @@ impl App {
         let mut done = None;
         egui::Modal::new(egui::Id::NULL.with("m8_folder")).show(ctx, |ui| {
             ui.strong(t("Folder of Files Import Options"));
+            ui.label(t(FOLDER_INTRO));
             ui.horizontal(|ui| {
                 ui.label(t("Folder Location"));
                 #[cfg(not(target_arch = "wasm32"))]
                 if ui.button(t("Specify…")).clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
-                    fd.folder.path = p;
+                    fd.path = Some(p);
                 }
             });
-            ui.label(fd.folder.path.display().to_string());
-            ui.checkbox(&mut fd.folder.subfolders, t("Include all enclosed folders"));
+            ui.label(match &fd.path {
+                Some(p) => p.display().to_string(),
+                None => t("<Not specified>").to_string(),
+            });
+            ui.checkbox(
+                &mut fd.options.subfolders,
+                t("Include all enclosed folders"),
+            );
             ui.label(t("File Type"));
-            use engine::import::FolderKind;
-            ui.radio_value(
-                &mut fd.folder.kind,
-                FolderKind::Pictures,
-                t("Picture and movie files"),
-            );
+            ui.radio_value(&mut fd.options.pictures, true, t("Picture and movie files"));
             ui.add_enabled(
-                fd.folder.kind == FolderKind::Pictures,
-                egui::Checkbox::new(&mut fd.reference, t("Import only a reference to each file")),
+                fd.options.pictures,
+                egui::Checkbox::new(
+                    &mut fd.options.by_reference,
+                    t("Import only a reference to each file"),
+                ),
             );
-            ui.radio_value(&mut fd.folder.kind, FolderKind::Text, t("Text files"));
+            ui.radio_value(&mut fd.options.pictures, false, t("Text files"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if ui.button(t("Cancel")).clicked() {
                     done = Some(false);
                 }
-                let ok = fd.folder.path.is_dir();
                 if ui
-                    .add_enabled(ok, egui::Button::new(t("Continue…")))
+                    .add_enabled(fd.path.is_some(), egui::Button::new(t("Continue…")))
                     .clicked()
                 {
                     done = Some(true);
                 }
             });
         });
-        match done {
-            None => self.m8.folder = Some(fd),
-            Some(false) => {}
-            Some(true) => match engine::import::read_folder(&fd.folder, Charset::Utf8) {
-                Ok(rows) => {
-                    let name = fd.folder.path.display().to_string();
-                    let files = if fd.reference {
-                        engine::import::Files::Reference
-                    } else {
-                        engine::import::Files::Copy
-                    };
-                    self.open_mapping(
-                        name,
-                        Format::Tab,
-                        Vec::new(),
-                        rows,
-                        true,
-                        Vec::new(),
-                        Some(files),
-                    );
+        match (done, fd.path.clone()) {
+            (None, _) => self.m8.folder = Some(fd),
+            (Some(true), Some(p)) => {
+                self.start_folder_import(&fmstore::runtime::RealFs, &p, fd.options);
+            }
+            _ => {}
+        }
+    }
+
+    /// Lists folder `dir` (`fmstore::folderimport`) and opens the field
+    /// mapping, source field *n* on the *n*-th field; 100 and 708 alert.
+    pub fn start_folder_import(
+        &mut self,
+        fs: &dyn fmstore::runtime::FileSystem,
+        dir: &std::path::Path,
+        o: fmstore::textio::FolderOptions,
+    ) {
+        match engine::import::read_folder(fs, dir, o) {
+            Ok(src) => {
+                let name = dir
+                    .file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                self.open_mapping(
+                    name,
+                    Format::Tab,
+                    Vec::new(),
+                    src.rows,
+                    true,
+                    Vec::new(),
+                    src.pictures,
+                );
+                if let Some(mut imp) = self.m8.import.take() {
+                    self.arrange(&mut imp, true);
+                    imp.skipped_files = src.skipped;
+                    self.m8.import = Some(imp);
                 }
-                Err(e) => self.error = Some(e),
-            },
+            }
+            Err(fmstore::folderimport::NONE_FOUND) => {
+                let msg = fmstore::folderimport::NONE_FOUND_ALERT.to_string();
+                self.messages.push((t("Import Records").to_string(), msg));
+            }
+            Err(_) => self.error = Some(format!("{}: {}", dir.display(), t("folder not found"))),
         }
     }
 
@@ -904,7 +939,15 @@ impl App {
                 match read().and_then(|b| Ok((engine::import::read_rows(Format::Xml, &b)?, b))) {
                     Ok((rows, bytes)) => {
                         let name = xd.xml.trim().to_string();
-                        self.open_mapping(name, Format::Xml, Vec::new(), rows, true, bytes, None);
+                        self.open_mapping(
+                            name,
+                            Format::Xml,
+                            Vec::new(),
+                            rows,
+                            true,
+                            bytes,
+                            BTreeMap::new(),
+                        );
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -928,7 +971,7 @@ impl App {
                         rows,
                         true,
                         Vec::new(),
-                        None,
+                        BTreeMap::new(),
                     );
                     return;
                 }
@@ -1103,7 +1146,7 @@ impl App {
             charset: imp.charset,
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
-            container_files: imp.files,
+            pictures: imp.pictures.clone(),
             stylesheet: None,
         };
         let found = self.found(tb).clone();
@@ -1124,6 +1167,10 @@ impl App {
                         rep.skipped
                     ),
                 ));
+                if imp.skipped_files > 0 {
+                    let msg = fmstore::folderimport::skipped_alert(imp.skipped_files, &imp.name);
+                    self.messages.push((t("Import Records").to_string(), msg));
+                }
             }
             Err(e) => self.messages.push((t("Import Records").to_string(), e)),
         }
@@ -2205,8 +2252,100 @@ pub(crate) fn save_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::Running;
+    use super::*;
     use std::sync::mpsc;
+
+    fn invoices(app: &App, field: &str) -> Vec<String> {
+        let db = &app.doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let f = t.field_by_name(field).unwrap().id;
+        (0..t.records.len())
+            .map(|r| db.value(t.id, r, f).to_text())
+            .collect()
+    }
+
+    /// IO-03 v1.2 through the app: Export Records as FMPXMLRESULT, then
+    /// File › Import › that file (fmstore's reader), mapped by name; a
+    /// FMPDSORESULT file is refused with the 717 alert.
+    #[test]
+    fn xml_import_round_trip() {
+        let mut app = crate::ui_tests::shop_app();
+        app.open_export();
+        let mut ex = app.m8.export.take().unwrap();
+        let fields: Vec<(u32, u32)> = {
+            let db = &app.doc.as_ref().unwrap().db;
+            let t = db.table_of(ex.to).unwrap();
+            ["ClientId", "Size"]
+                .iter()
+                .map(|n| (ex.to, t.field_by_name(n).unwrap().id))
+                .collect()
+        };
+        ex.fields = fields;
+        ex.format = Format::Xml;
+        let (_, xml) = app.export_bytes(&ex).unwrap();
+        assert!(xml.starts_with(b"<?xml"));
+        app.start_import("back.xml".into(), xml);
+        let imp = app.m8.import.take().expect("mapping dialog");
+        assert_eq!(imp.rows[0], ["ClientId", "Size"]);
+        app.run_import(&imp);
+        assert_eq!(invoices(&app, "Size"), ["M", "M"]);
+        assert_eq!(invoices(&app, "ClientName"), ["Ada", "Ada"]);
+
+        app.start_import(
+            "d1.xml".into(),
+            b"<FMPDSORESULT><ROW/></FMPDSORESULT>".to_vec(),
+        );
+        assert!(app.m8.import.is_none());
+        assert_eq!(
+            app.error.as_deref(),
+            Some(fmstore::xmlimport::GRAMMAR_ALERT)
+        );
+        app.start_import("bad.xml".into(), b"<FMPXMLRESULT>".to_vec());
+        assert!(
+            app.error
+                .as_deref()
+                .unwrap()
+                .starts_with("Erreur d'analyse XML")
+        );
+    }
+
+    /// IO-06 through the app: a folder (in memory) of two pictures and a
+    /// text file, imported by reference: one record per picture, source
+    /// field n on field n, then the 700 alert.
+    #[test]
+    fn folder_import() {
+        let mut app = crate::ui_tests::shop_app();
+        let mut fs = fmstore::runtime::MemFs::default();
+        for p in ["/imp/b.png", "/imp/a.png", "/imp/notes.txt"] {
+            fs.files.insert(p.into(), b"\x89PNG\r\n\x1a\n".to_vec());
+        }
+        let o = fmstore::textio::FolderOptions::default();
+        app.start_folder_import(&fs, std::path::Path::new("/imp"), o);
+        let mut imp = app.m8.import.take().expect("mapping dialog");
+        assert_eq!(imp.rows[0], fmstore::folderimport::PICTURE_SOURCES);
+        assert_eq!(imp.rows[1][0], "image:/imp/a.png");
+        // Image → ClientName, Nom du fichier → Size; the rest skipped.
+        let fields = app.importable();
+        let id = |n: &str| fields.iter().find(|f| f.1 == n).map(|f| f.0);
+        imp.targets = vec![id("ClientName"), id("Size"), None, None];
+        imp.arrows = vec![Arrow::Import, Arrow::Import, Arrow::Skip, Arrow::Skip];
+        imp.auto_enter = false;
+        app.run_import(&imp);
+        assert_eq!(invoices(&app, "Size")[1..], ["a.png", "b.png"]);
+        assert_eq!(invoices(&app, "ClientName")[1], "image:/imp/a.png");
+        let last = app.messages.last().unwrap();
+        assert_eq!(last.1, fmstore::folderimport::skipped_alert(1, "imp"));
+        // Text files in a folder of pictures: 708.
+        let text = fmstore::textio::FolderOptions {
+            pictures: false,
+            ..o
+        };
+        fs.files.remove(std::path::Path::new("/imp/notes.txt"));
+        app.start_folder_import(&fs, std::path::Path::new("/imp"), text);
+        assert!(app.m8.import.is_none());
+        let last = app.messages.last().unwrap();
+        assert_eq!(last.1, fmstore::folderimport::NONE_FOUND_ALERT);
+    }
 
     /// A worker job: pending until it ends, then its result; a job that
     /// dies reports an error; an abandoned job finishes unseen.

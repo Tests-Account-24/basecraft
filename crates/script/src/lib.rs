@@ -317,6 +317,15 @@ pub trait Host {
         let _ = path;
         Err(error::UNAVAILABLE)
     }
+    /// Import Records from a folder (IO-06): [`files::Disk::folder`].
+    fn folder_source(
+        &mut self,
+        path: &str,
+        o: fmstore::textio::FolderOptions,
+    ) -> Result<engine::import::FolderSource, u32> {
+        let _ = (path, o);
+        Err(error::UNAVAILABLE)
+    }
     /// Writes (replaces) a whole file; `folders` creates missing folders.
     /// [`files::CONFIRM`] when the path leaves the file's folder and the
     /// user has not agreed yet ([`Host::file_confirm`]).
