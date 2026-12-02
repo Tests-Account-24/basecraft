@@ -166,7 +166,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | — |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
-| IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export |
+| IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export; XML import (app, Import Records step, CLI) reads FMPXMLRESULT with `fmstore::xmlimport` (717/718) |
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records option bits and map codes |
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
@@ -185,7 +185,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | APP-04 Undo and Redo | ✅ v1.2 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer and the named §2.3.1 steps (Redimensionner, Aligner, Associer, Réorganiser, Verrouiller, Formatage for every property change), kept over Browse; step 45 on the same history |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: Browse mode draws fields, text, rectangles, lines, ovals, pictures and portals from `fmstore::render`'s display list; a field's editor sits on its text box. Tab controls, popovers, slide controls, web viewers, charts, buttons and styled text keep the app's own painting |
-| IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
+| IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | ✅ File › Import Records › Folder…, the Import Records step and `basecraft-cli import <folder>` list the folder with `fmstore::folderimport` |
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
@@ -204,7 +204,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | — |
+| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`, within BaseCraft and as XML text; no exchange with FileMaker's own clipboard formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
@@ -221,6 +221,26 @@ only the spec, and finally integrated into the engine. Details and rules:
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
 results, and observed again. Next: schema and records (SCH, REC).
+
+## Clipboard
+
+Copy and Paste of custom functions (Manage Custom Functions, Ctrl+C / Ctrl+V on
+the list), scripts and steps (Script Workspace) and layout objects (Layout mode)
+use FileMaker's clipboard formats (`Mac-XMFN`, `Mac-XMSC`, `Mac-XMSS`, `Mac-XML2`:
+a length and an `fmxmlsnippet` XML document). A name already taken gets « 2 »;
+pasted formulas are read with the active locale, and one that does not parse is
+kept as a comment `/*…*/`. Fields, tables and value lists have the same Copy and
+Paste underneath, but BaseCraft has no Manage Database or Manage Value Lists
+dialog yet.
+
+What crosses the system clipboard is text only:
+* BaseCraft to BaseCraft: works (an internal clipboard keeps the format; layout
+  objects keep every kind of object).
+* BaseCraft to a text editor: Copy also puts the snippet's XML on the clipboard as text.
+* Text to BaseCraft: a `<fmxmlsnippet …>` copied as text (from an editor, or a tool
+  that converts FileMaker's formats to text) is pasted with Ctrl+V.
+* FileMaker to BaseCraft, or BaseCraft to FileMaker: no. FileMaker writes and reads
+  only its own registered formats, which BaseCraft cannot reach yet.
 
 ## ODBC import
 
@@ -392,7 +412,15 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
   validation failures are reported, and records failing a field that validates
   "always" are skipped. Like `new`, it writes only with `-o` or `--in-place`.
 * `import … feed.xml --xsl transform.xsl` applies an XSL style sheet (a file or an
-  `http(s)://` URL) to an XML source first; its result must be FMPXMLRESULT.
+  `http(s)://` URL) to an XML source first; its result must be FMPXMLRESULT
+  (another grammar, FMPDSORESULT included, is error 717; malformed XML 718).
+* `import Contacts.fmp12 Contacts photos/` imports a folder (FileMaker's folder
+  import): one record per picture, sorted by name, with the source fields
+  `Image`, `Nom du fichier`, `Chemin d'accès au fichier`, `Miniature d'image`
+  (`--map` in that order). `--reference` stores `image:/…` references instead of
+  the pictures, `--subfolders` adds the subfolders' files, `--text-files` imports
+  `.txt` files (`Texte`, name, path). `skipped_files` counts the files of the
+  other kind.
 * `import Contacts.fmp12 Contacts --odbc-dsn Sales --odbc-user me --odbc-sql "SELECT …"`
   imports an ODBC query's rows (column names map by name). The password comes from
   `BASECRAFT_ODBC_PASSWORD`, else a prompt on a terminal; it is never a command-line
