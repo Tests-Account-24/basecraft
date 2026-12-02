@@ -11,8 +11,11 @@
 //!   of the found set, or the selection of the field being edited; the
 //!   replacements are written into the records on *Fin*, dropped on
 //!   *Annuler*.
-//! - Not done: Importer / Exporter of the user dictionary (🔸 formats),
-//!   Check Layout, Correct Word, and the Spelling script steps.
+//! - The User Dictionary dialog's *Importer…* / *Exporter…* (LOC-03 v1.1
+//!   §2.5.1): a Windows-1252 word list, merged into the dialog's list and
+//!   written to the `.upr` on OK; « Importation terminée. » /
+//!   « Exportation terminée. ».
+//! - Not done: Check Layout, Correct Word, and the Spelling script steps.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -183,6 +186,8 @@ pub struct State {
     dicts: Option<(String, DictionaryMode)>,
     /// Edit User Dictionary: the box and the list being edited.
     user: Option<(String, UserDictionary)>,
+    /// « Exportation terminée. » / « Importation terminée. » over it.
+    notice: Option<&'static str>,
     /// File Options › Spelling: underline, beep.
     options: Option<(bool, bool)>,
     /// The open file's underline option (read once).
@@ -598,6 +603,8 @@ impl App {
         };
         let mut close = None;
         let mut error = None;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut notice = None;
         egui::Modal::new(egui::Id::NULL.with("spell_user")).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.heading(l("Dictionnaire utilisateur", "Edit User Dictionary"));
@@ -633,6 +640,34 @@ impl App {
                         }
                     }
                 });
+            // LOC-03 §2.5.1: the words reach the .upr only on OK.
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.horizontal(|ui| {
+                if ui.button(l("Importer…", "Import…")).clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .set_title(l("Importer", "Import"))
+                        .pick_file()
+                {
+                    match std::fs::read(&p) {
+                        Ok(b) => {
+                            import_words(user, &b);
+                            notice = Some(import_done());
+                        }
+                        Err(e) => error = Some(e.to_string()),
+                    }
+                }
+                if ui.button(l("Exporter…", "Export…")).clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .set_title(l("Exporter", "Export"))
+                        .set_file_name(l("Sans titre.txt", "Untitled.txt"))
+                        .save_file()
+                {
+                    match std::fs::write(&p, user.export()) {
+                        Ok(()) => notice = Some(export_done()),
+                        Err(e) => error = Some(e.to_string()),
+                    }
+                }
+            });
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
                     close = Some(true);
@@ -644,6 +679,18 @@ impl App {
         });
         if let Some(e) = error {
             self.error = Some(e);
+        }
+        if notice.is_some() {
+            self.spell.notice = notice;
+        }
+        if let Some(text) = self.spell.notice {
+            egui::Modal::new(egui::Id::NULL.with("spell_notice")).show(ctx, |ui| {
+                ui.label(text);
+                if ui.button("OK").clicked() {
+                    self.spell.notice = None;
+                }
+            });
+            return;
         }
         if close == Some(true)
             && let Some((_, u)) = self.spell.user.clone()
@@ -725,6 +772,27 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn export_done() -> &'static str {
+    l("Exportation terminée.", "Export complete.")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_done() -> &'static str {
+    l("Importation terminée.", "Import complete.")
+}
+
+/// *Importer…*: the file's new words into `user`, skipping those the main
+/// dictionary knows (LOC-03 §2.5.1).
+#[cfg(not(target_arch = "wasm32"))]
+fn import_words(user: &mut UserDictionary, file: &[u8]) {
+    with(|d| {
+        let none = WordList::default();
+        let main = d.main.as_ref().and_then(Option::as_ref).unwrap_or(&none);
+        user.import(file, main);
+    });
+}
+
 fn no_main() -> &'static str {
     l(
         "Aucun dictionnaire principal n'est installé : seul le dictionnaire utilisateur est utilisé.",
@@ -804,6 +872,36 @@ mod tests {
         assert!(c.walk.finished());
         assert_eq!(c.walk.questionable_count(), 0);
         assert!(with(|d| d.user.as_ref().unwrap().contains("zqx")));
+    }
+
+    /// LOC-03 S13 through the User Dictionary dialog: Importer… merges
+    /// the file's new words, « Importation terminée. », and the user
+    /// dictionary gets them only on OK.
+    #[test]
+    fn user_dictionary_import() {
+        set_main(Some(WordList::parse("maison\nepsilon\n")));
+        let mut app = notes_app("x");
+        app.open_user_dictionary();
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        let user = &mut h.state_mut().spell.user.as_mut().unwrap().1;
+        import_words(user, b"maison\r\nzqxomega\r\nepsilon\r\nzqx_under\r\n");
+        h.state_mut().spell.notice = Some(import_done());
+        h.run_steps(2);
+        assert!(h.query_by_label(import_done()).is_some());
+        assert!(h.query_by_label("zqxomega").is_some());
+        assert!(h.query_by_label("maison").is_none());
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(2);
+        assert!(h.state().spell.notice.is_none() && h.state().spell.user.is_some());
+        assert!(!with(|d| d.user.as_ref().unwrap().contains("zqxomega")));
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().spell.user.is_none());
+        assert!(with(|d| {
+            let u = d.user.as_ref().unwrap();
+            u.contains("zqxomega") && u.contains("under") && !u.contains("epsilon")
+        }));
     }
 
     /// File Options › Spelling writes the underline bit into the file, and
