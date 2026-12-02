@@ -360,8 +360,10 @@ struct Parser<'a> {
     params: usize,
 }
 
-/// Parses a formula in the file's locale (`Num.Decimal`, `Text.Sep`),
-/// resolving field names through `ctx`.
+/// Parses a formula read with `loc`'s `Num.Decimal` and `Text.Sep`,
+/// resolving field names through `ctx`. A formula typed at entry is read
+/// with the active locale (LOC-01 §2.4.1, [`fmlocale::active_locale`]);
+/// `Evaluate` reads with the file locale (CAL-01 §2.5).
 pub fn parse(src: &str, loc: &'static LocaleElements, ctx: &dyn Context) -> P<Expr> {
     parse_in(src, loc, ctx, false)
 }

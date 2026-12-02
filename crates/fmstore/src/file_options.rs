@@ -289,3 +289,78 @@ pub fn write_underline_questionable(
     let key = ItemKey::value(vec![vec![NODE], vec![KEY]]);
     put(file, key, v, layout).map(Some)
 }
+
+impl TextEntry {
+    /// The LOC-01 *Data entry* choice this stands for.
+    pub fn option(self) -> fmlocale::DataEntryOption {
+        match self {
+            TextEntry::System => fmlocale::DataEntryOption::AlwaysSystem,
+            TextEntry::Ask => fmlocale::DataEntryOption::Ask,
+            TextEntry::File => fmlocale::DataEntryOption::AlwaysFile,
+        }
+    }
+}
+
+/// LOC-01 v1.2 §2.4.1: the *Data entry* choice in the raw value, byte 2
+/// bit `04` (`84` system, `80` file's settings; `02` ask, APP-02).
+/// `None` when the value is shorter than 4 bytes.
+pub fn data_entry(v: &[u8]) -> Option<TextEntry> {
+    let w = v.get(2..4)?;
+    Some(Flags::from_word(u16::from_be_bytes([w[0], w[1]])).text_entry)
+}
+
+/// Sets the *Data entry* choice in the raw value, every other bit and
+/// byte kept. `false` when the value is shorter than 4 bytes.
+pub fn set_data_entry(v: &mut [u8], e: TextEntry) -> bool {
+    let Some(w) = v.get_mut(2..4) else {
+        return false;
+    };
+    let mut f = Flags::from_word(u16::from_be_bytes([w[0], w[1]]));
+    f.text_entry = e;
+    w.copy_from_slice(&f.word().to_be_bytes());
+    true
+}
+
+/// Reads the *Data entry* choice from key `02 18`: `Ok(None)` when absent.
+pub fn read_data_entry(file: &[u8]) -> Result<Option<TextEntry>, FileError> {
+    Ok(lookup(file, &[vec![NODE]], &[KEY])?.and_then(|v| data_entry(&v)))
+}
+
+/// Sets the *Data entry* choice in key `02 18`, every other byte kept:
+/// `Ok(None)` when the key is absent or too short (nothing written).
+/// Key `02 06` ([`set_data_entry_06`]) is left to the caller.
+pub fn write_data_entry(
+    file: &mut Vec<u8>,
+    e: TextEntry,
+    layout: Layout,
+) -> Result<Option<Written>, UpdateError> {
+    let Some(mut v) = lookup(file, &[vec![NODE]], &[KEY])? else {
+        return Ok(None);
+    };
+    if !set_data_entry(&mut v, e) {
+        return Ok(None);
+    }
+    let key = ItemKey::value(vec![vec![NODE], vec![KEY]]);
+    put(file, key, v, layout).map(Some)
+}
+
+/// Key `06` of root node `02`, which also holds the *Data entry* choice.
+pub const KEY_06: u8 = 0x06;
+
+/// LOC-01 v1.2 §2.4.1: in key `02 06`, the byte at `at` has bit `04` set
+/// for the system's settings (`05`) and clear for the file's (`01`).
+/// 🔸 The spec names neither the byte's offset nor the « Ask » value, so
+/// the caller gives `at`. `None` when the value is shorter.
+pub fn data_entry_06(v: &[u8], at: usize) -> Option<bool> {
+    v.get(at).map(|b| b & 0x04 != 0)
+}
+
+/// Sets bit `04` of byte `at` of key `02 06`'s value, every other bit and
+/// byte kept. `false` when the value is shorter.
+pub fn set_data_entry_06(v: &mut [u8], at: usize, system: bool) -> bool {
+    let Some(b) = v.get_mut(at) else {
+        return false;
+    };
+    *b = if system { *b | 0x04 } else { *b & !0x04 };
+    true
+}

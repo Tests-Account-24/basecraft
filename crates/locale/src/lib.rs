@@ -1,12 +1,14 @@
 //! LOC-01: the file locale and the system locale.
 //!
-//! Clean-room implementation of specification LOC-01 v1.1:
+//! Clean-room implementation of specification LOC-01 v1.2:
 //! - [`LocaleElements`], every element of §2.5, with the five observed
 //!   files as presets (§3.1);
 //! - the exact text of `Get(FileLocaleElements)` /
 //!   `Get(SystemLocaleElements)` (§2.8), see [`LocaleElements::to_json`];
 //! - Windows regional settings → elements (§2.9), see [`from_windows`];
-//! - the *Use System Formats* state (§2.2, §2.3), see [`UseSystemFormats`].
+//! - the *Use System Formats* state (§2.2, §2.3), see [`UseSystemFormats`];
+//! - the host's system locale ([`system_locale`]) and the active locale,
+//!   which formula syntax follows (§2.4.1), see [`active_locale`].
 //!
 //! And LOC-02 v1.0 (languages): the host's [`Languages`] (application and
 //! system language, never the file's), and [`default_index_language`],
@@ -857,8 +859,8 @@ impl UseSystemFormats {
     }
 
     /// The active locale: the system's in state 1, the file's in state 0.
-    /// Calculations always use the file locale (§2.4); this one governs
-    /// data entry, find requests and display.
+    /// Conversions always use the file locale (§2.4); this one governs
+    /// formula syntax (§2.4.1), data entry, find requests and display.
     pub fn active<'a>(
         self,
         file: &'a LocaleElements,
@@ -875,5 +877,40 @@ impl UseSystemFormats {
     /// `Get(SystemLocaleElements)`: `Misc.Active` is the state.
     pub fn system_locale_elements(self, system: &LocaleElements) -> String {
         system.to_json(self.0)
+    }
+}
+
+// ------------------------------------- System and active locale (§2.4.1)
+
+static SYSTEM: LazyLock<RwLock<&'static LocaleElements>> = LazyLock::new(|| RwLock::new(fr_fr()));
+
+/// The system locale (§2.2, §2.9): host state, the Windows regional
+/// format read at startup. [`fr_fr`] until set.
+pub fn system_locale() -> &'static LocaleElements {
+    SYSTEM.read().map_or_else(|_| fr_fr(), |l| *l)
+}
+
+/// Sets the system locale, for the whole process.
+pub fn set_system_locale(l: &'static LocaleElements) {
+    if let Ok(mut g) = SYSTEM.write() {
+        *g = l;
+    }
+}
+
+/// The active locale under the file's *Data entry* choice (§2.3,
+/// §2.4.1): the system's for "Always use current system settings", the
+/// file's for "Always use file's saved settings". Formula syntax (the
+/// decimal of number literals, the argument separator) follows it.
+///
+/// 🔸 "Ask" is taken as state 1 (the system's): the dialog's answer is
+/// session state, see [`UseSystemFormats::on_open`].
+pub fn active_locale<'a>(
+    file: &'a LocaleElements,
+    system: &'a LocaleElements,
+    setting: DataEntryOption,
+) -> &'a LocaleElements {
+    match setting {
+        DataEntryOption::AlwaysFile => file,
+        DataEntryOption::AlwaysSystem | DataEntryOption::Ask => system,
     }
 }

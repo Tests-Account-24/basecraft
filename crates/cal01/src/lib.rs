@@ -141,6 +141,13 @@ pub trait Context {
     fn get(&self, param: &str) -> Value {
         get_default(param)
     }
+    /// The file's File Options › Text › *Data entry* choice (LOC-01
+    /// §2.3): with [`fmlocale::system_locale`], it picks the active
+    /// locale a typed formula is read with (§2.4.1). Defaults to a new
+    /// file's « Always use current system settings ».
+    fn data_entry(&self) -> fmlocale::DataEntryOption {
+        fmlocale::DataEntryOption::AlwaysSystem
+    }
     /// The custom function named `name`, matched without case (SCH-07
     /// §2.3); `None` when the file has none of that name.
     fn custom_function(&self, _name: &str) -> Option<CustomFunction> {
@@ -284,6 +291,8 @@ pub struct MemoryContext {
     pub current_year: i32,
     /// A fixed `Random` seed (the state advances); `None` uses the clock.
     pub seed: Option<u64>,
+    /// [`Context::data_entry`].
+    pub data_entry: fmlocale::DataEntryOption,
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -321,6 +330,9 @@ impl Context for MemoryContext {
     }
     fn current_year(&self) -> i32 {
         self.current_year
+    }
+    fn data_entry(&self) -> fmlocale::DataEntryOption {
+        self.data_entry
     }
     /// One record per table; every other table counts as related.
     fn is_related(&self, table: &str) -> bool {
@@ -476,8 +488,13 @@ pub const TABLE_UNRELATED: &str = "<Table non liée>";
 ///   the whole expression;
 /// - otherwise the result, `?` for an error value (an error inside `&`
 ///   already reads as `?`: `"x" & 1/0` is `x?`).
+///
+/// `loc` is the file locale. The expression is read with the active
+/// locale (LOC-01 §2.4.1, [`Context::data_entry`]), and a number result
+/// is shown with its decimal; everything else follows the file locale.
 pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Context) -> String {
-    let expr = match parse(src, loc, &*ctx) {
+    let active = fmlocale::active_locale(loc, fmlocale::system_locale(), ctx.data_entry());
+    let expr = match parse(src, active, &*ctx) {
         Ok(e) => e,
         Err(e) if e.entry_code() == 106 => return TABLE_MISSING.into(),
         Err(e) if e.code == UNRELATED_TABLE => return TABLE_UNRELATED.into(),
@@ -497,6 +514,9 @@ pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Contex
         102 => FIELD_MISSING.into(),
         106 => TABLE_MISSING.into(),
         MISSING_FIELD => FIELD_MISSING.into(),
-        _ => out.text(loc),
+        _ => match &out.result {
+            Ok(v @ Value::Number(_)) => v.to_text(active),
+            _ => out.text(loc),
+        },
     }
 }
