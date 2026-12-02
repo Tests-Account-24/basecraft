@@ -67,6 +67,12 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Anchor left" => "Ancre gauche",
         "Anchor right" => "Ancre droite",
         "Anchor bottom" => "Ancre bas",
+        // The tabs as VIS-27 to VIS-29 name them.
+        "Styles" => "Style",
+        "Appearance" => "Aspect",
+        "Theme:" => "Thème :",
+        "Styles:" => "Styles :",
+        "Theme menu" => "Menu du thème",
         k => tr(k),
     }
 }
@@ -434,7 +440,7 @@ impl Designer {
             let r = at(o, [53.0 + 38.0 * i as f32, 0.0, 38.0, 34.0]);
             let on = self.tab == tab;
             let ink = if on { rgb(0x237FE1) } else { rgb(0x6A6A6A) };
-            let resp = chrome::button(ui, r, tr(name), true, chrome::FLAT, |p, r, _| {
+            let resp = chrome::button(ui, r, t(name), true, chrome::FLAT, |p, r, _| {
                 tab_icon(p, r.center() - egui::vec2(0.0, 1.0), i, ink);
                 if on {
                     p.rect_filled(
@@ -447,7 +453,7 @@ impl Designer {
                     );
                 }
             });
-            if resp.on_hover_text(tr(name)).clicked() {
+            if resp.on_hover_text(t(name)).clicked() {
                 self.tab = tab;
             }
         }
@@ -463,6 +469,8 @@ impl Designer {
                     .collect();
                 if self.tab == Tab::Position && !ids.is_empty() {
                     self.position_fm(ui, doc, &ids);
+                } else if self.tab == Tab::Styles && ids.len() == 1 {
+                    self.styles_fm(ui, doc, &ids);
                 } else {
                     egui::Frame::NONE
                         .inner_margin(egui::Margin::symmetric(8, 6))
@@ -649,6 +657,150 @@ impl Designer {
                 self.sliding(ui, ids, &obj);
                 self.position_extra(ui, doc, ids, false);
             });
+    }
+
+    /// Inspector › Styles as FileMaker lays it out (VIS-27): the theme's
+    /// name, « Styles : » and Show All, then the list of the theme's
+    /// styles for the object's type, 25 pt rows under a grey header.
+    fn styles_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        let (o, w) = (
+            ui.max_rect().min - egui::vec2(1.0, 34.0),
+            ui.max_rect().width(),
+        );
+        let Some(obj) = self.object(ids[0]).cloned() else {
+            return;
+        };
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
+        let ty = style.object_type;
+        // Named styles of the object's type (shapes share type 54), by name.
+        let mut names: Vec<(String, String)> = theme
+            .map(|t| {
+                t.styles
+                    .keys()
+                    .filter(|(t2, n)| {
+                        !n.is_empty() && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
+                    })
+                    .map(|(_, n)| {
+                        let d = self.displays.get(n).cloned().unwrap_or_else(|| n.clone());
+                        (d, n.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names.dedup();
+        names.insert(0, (tr("Default").to_string(), String::new()));
+        let rows = names.len() as f32;
+        let (_, _) = ui.allocate_exact_size(
+            egui::vec2(w, 90.0 + 23.0 + 25.0 * rows.max(28.0) - 34.0),
+            egui::Sense::hover(),
+        );
+        text(
+            ui,
+            at(o, [11.0, 40.0, 35.0, 12.0]),
+            t("Theme:"),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        text(
+            ui,
+            at(o, [51.0, 40.0, 165.0, 12.0]),
+            theme.map_or("", |t| t.name.as_str()),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        round_menu(ui, at(o, [226.0, 37.0, 16.0, 17.0]), t("Theme menu"));
+        text(
+            ui,
+            at(o, [11.0, 64.0, 35.0, 12.0]),
+            t("Styles:"),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        let key = ui.scope_id().with("bc_styles_all");
+        let mut all: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
+        if check(
+            ui,
+            at(o, [175.0, 64.0, 69.0, 15.0]),
+            tr("Show All"),
+            &mut all,
+        ) {
+            ui.data_mut(|d| d.insert_temp(key, all));
+        }
+        // The list: a white box, its header naming the object's type.
+        let list = at(o, [11.0, 90.0, 240.0, 25.0 * rows.max(28.0)]);
+        let p = ui.painter();
+        p.rect_filled(list, 0.0, Color32::WHITE);
+        p.rect_stroke(
+            list,
+            0.0,
+            Stroke::new(1.0, rgb(0x828790)),
+            egui::StrokeKind::Inside,
+        );
+        let head = at(o, [13.0, 92.0, 232.0, 18.0]);
+        p.rect_filled(head, 0.0, PANE_HEADER);
+        p.hline(
+            head.x_range(),
+            head.bottom() + 0.5,
+            Stroke::new(1.0, rgb(0xB4B4B4)),
+        );
+        let kind = type_name(obj.kind);
+        let resp = ui.interact(
+            head,
+            ui.scope_id().with("bc_styles_head"),
+            egui::Sense::hover(),
+        );
+        resp.widget_info(|| words(kind));
+        crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
+        p.text(
+            head.left_center() + egui::vec2(12.0, 0.0),
+            Align2::LEFT_CENTER,
+            kind,
+            chrome::font(9.0),
+            rgb(0x808080),
+        );
+        let mut pick = None;
+        for (i, (shown, name)) in names.iter().enumerate() {
+            let r = at(o, [13.0, 111.0 + 25.0 * i as f32, 232.0, 24.0]);
+            let on = *name == style.name;
+            let resp = ui.interact(
+                r,
+                ui.scope_id().with(("bc_style_row", i)),
+                egui::Sense::click(),
+            );
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, shown));
+            crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, if on { rgb(0x0078D7) } else { Color32::WHITE });
+            p.hline(
+                r.x_range(),
+                r.bottom() + 0.5,
+                Stroke::new(1.0, chrome::PANE),
+            );
+            p.text(
+                r.left_center() + egui::vec2(12.0, 0.0),
+                Align2::LEFT_CENTER,
+                shown,
+                chrome::font(9.0),
+                if on { Color32::WHITE } else { Color32::BLACK },
+            );
+            if on {
+                let b = Rect::from_center_size(
+                    r.right_center() - egui::vec2(14.0, 0.0),
+                    egui::vec2(16.0, 16.0),
+                );
+                p.circle_filled(b.center(), 7.5, rgb(0xFCFCFC));
+                chrome::arrow(p, b.center() + egui::vec2(0.0, 1.0), 7.0, rgb(0x787878));
+            }
+            if resp.clicked() {
+                pick = Some(name.clone());
+            }
+        }
+        if let Some(n) = pick {
+            let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
+            self.set_styles(ids, "style", |s| fmp12::theme::with_style_name(s, &n, &d));
+        }
     }
 
     /// Box `i` (left, top, right, bottom, width, height) of object `id`
@@ -992,6 +1144,85 @@ impl Designer {
             }
         }
     }
+}
+
+/// The header colour of the Inspector's lists.
+const PANE_HEADER: Color32 = chrome::PANE;
+
+/// An object's type as the Inspector's style list names it.
+fn type_name(k: u64) -> &'static str {
+    match (french(), k) {
+        // VIS-27 measures a typographic apostrophe here.
+        (true, kind::FIELD) => "Zone d\u{2019}édition",
+        (false, kind::FIELD) => "Edit Box",
+        _ => kind_name(k),
+    }
+}
+
+/// The round ▾ menu button (16 × 17) named `name`.
+fn round_menu(ui: &egui::Ui, r: Rect, name: &str) -> egui::Response {
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("bc_round_menu", name)),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let p = ui.painter();
+    p.circle(
+        r.center(),
+        7.5,
+        rgb(0xFCFCFC),
+        Stroke::new(1.0, rgb(0xC8C8C8)),
+    );
+    chrome::arrow(p, r.center() + egui::vec2(0.0, 1.0), 7.0, rgb(0x787878));
+    resp
+}
+
+/// A 9 pt check box over `r`: its 13 pt box, then the caption; whether
+/// it was toggled.
+fn check(ui: &egui::Ui, r: Rect, label: &str, on: &mut bool) -> bool {
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("bc_check", label)),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
+    let b = Rect::from_min_size(
+        egui::pos2(r.left(), (r.center().y - 6.5).floor()),
+        egui::vec2(13.0, 13.0),
+    );
+    let p = ui.painter();
+    if *on {
+        p.rect_filled(b, 2.0, rgb(0x005FB8));
+        p.line(
+            vec![
+                b.min + egui::vec2(3.0, 6.5),
+                b.min + egui::vec2(5.5, 9.0),
+                b.min + egui::vec2(10.0, 4.0),
+            ],
+            Stroke::new(1.3, Color32::WHITE),
+        );
+    } else {
+        p.rect_filled(b, 2.0, Color32::WHITE);
+        p.rect_stroke(
+            b,
+            2.0,
+            Stroke::new(1.0, rgb(0x5D5D5D)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        egui::pos2(r.left() + 17.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        chrome::font(9.0),
+        Color32::BLACK,
+    );
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp.clicked()
 }
 
 /// An unnamed object in the Objects pane: its kind.

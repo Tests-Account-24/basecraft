@@ -215,7 +215,56 @@ pub(crate) fn vis_file() -> Vec<u8> {
         options: 8,
         steps,
     };
-    saved_bytes(&d, Some(&[s])).unwrap()
+    vis_theme(saved_bytes(&d, Some(&[s])).unwrap())
+}
+
+/// The layout's theme as FileMaker names it in `vis.fmp12` (VIS-27):
+/// « Bleu sommet », with its named styles for an edit box (names only,
+/// no rules: BaseCraft's theme keeps its own look).
+fn vis_theme(mut bytes: Vec<u8>) -> Vec<u8> {
+    use fmp12::pb::{Field, MsgBuf};
+    let file = fmp12::File::from_bytes(bytes.clone()).unwrap();
+    let l = &fmp12::layouts::layouts(&file).unwrap()[0];
+    let ty = l
+        .objects
+        .iter()
+        .find(|o| o.kind == fmp12::layouts::kind::FIELD)
+        .map(|o| theme::ObjectStyle::parse(&o.style_raw).object_type)
+        .unwrap();
+    let cat = fmstore::themes::read_theme_catalogue(&bytes).unwrap();
+    let mut t = cat[&l.theme].clone();
+    t.name = "Bleu sommet".into();
+    let mut m = MsgBuf::parse(&t.style).unwrap_or_default();
+    for name in [
+        "Aligné à droite",
+        "Bas moyen droit",
+        "Bas moyen gauche",
+        "Centré",
+        "Ligne supérieure uniquement",
+        "Moyen élevé",
+        "Petit haut gauche",
+        "Rubrique Épurer",
+        "Transparent",
+        "Transparent avec bordure",
+        "Transparent centré",
+        "Transparent droit",
+    ] {
+        let named = MsgBuf(vec![
+            (1, Field::Bytes(name.as_bytes().to_vec())),
+            (2, Field::Bytes(Vec::new())),
+            (3, Field::Varint(u64::from(ty))),
+        ]);
+        m.0.push((2, Field::Bytes(named.encode())));
+    }
+    t.style = m.encode();
+    fmstore::themes::write_theme(
+        &mut bytes,
+        &t,
+        fmp12::save::AUTHOR,
+        fmstore::update::Layout::default(),
+    )
+    .unwrap();
+    bytes
 }
 
 fn rgb(hex: u32) -> Value {
@@ -269,28 +318,7 @@ const WINDOWS: &[Vis] = &[
     Vis {
         id: "VIS-02",
         crop: Crop::Frame,
-        open: |h| {
-            h.state_mut().enter_layout();
-            h.run_steps(2);
-            let ds = h.state_mut().designer.as_mut().unwrap();
-            let f = ds
-                .layout
-                .objects
-                .iter()
-                .filter(|o| o.kind == fmp12::layouts::kind::FIELD)
-                .min_by(|a, b| {
-                    ds.layout
-                        .absolute(a)
-                        .top
-                        .total_cmp(&ds.layout.absolute(b).top)
-                })
-                .map(|o| o.id);
-            ds.select(f);
-            // VIS-02 v1.1: Inspector on Position, Objects pane on Add-ons.
-            ds.show_inspector = true;
-            ds.show_objects = true;
-            ds.objects_tab = 2;
-        },
+        open: |h| inspector(h, design::Tab::Position),
     },
     Vis {
         id: "VIS-03",
@@ -505,7 +533,63 @@ const WINDOWS: &[Vis] = &[
             ds.open_conditional(d);
         },
     },
+    Vis {
+        id: "VIS-27",
+        crop: Crop::Frame,
+        open: |h| inspector(h, design::Tab::Styles),
+    },
+    Vis {
+        id: "VIS-28",
+        crop: Crop::Frame,
+        open: |h| inspector(h, design::Tab::Appearance),
+    },
+    Vis {
+        id: "VIS-29",
+        crop: Crop::Frame,
+        open: |h| inspector(h, design::Tab::Data),
+    },
+    Vis {
+        id: "VIS-32",
+        crop: Crop::Frame,
+        open: |h| h.state_mut().set_view(View::List),
+    },
+    Vis {
+        id: "VIS-33",
+        crop: Crop::Frame,
+        open: |h| h.state_mut().set_view(View::Table),
+    },
+    Vis {
+        id: "VIS-34",
+        crop: Crop::Frame,
+        open: |h| h.state_mut().toggle_preview(),
+    },
 ];
+
+/// VIS-02's state: Layout mode, field Nom (the topmost) selected, the
+/// Objects pane on Add-ons, the Inspector on `tab`.
+fn inspector(h: &mut Harness<'static, App>, tab: design::Tab) {
+    h.state_mut().enter_layout();
+    h.run_steps(2);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let f = ds
+        .layout
+        .objects
+        .iter()
+        .filter(|o| o.kind == fmp12::layouts::kind::FIELD)
+        .min_by(|a, b| {
+            ds.layout
+                .absolute(a)
+                .top
+                .total_cmp(&ds.layout.absolute(b).top)
+        })
+        .map(|o| o.id);
+    ds.select(f);
+    // VIS-02 v1.1: Inspector on Position, Objects pane on Add-ons.
+    ds.show_inspector = true;
+    ds.show_objects = true;
+    ds.objects_tab = 2;
+    ds.tab = tab;
+}
 
 /// Manage Database › Fields › `field` › Options…, then the tab `tab`.
 fn field_options(h: &mut Harness<'static, App>, field: &str, tab: Option<&str>) {

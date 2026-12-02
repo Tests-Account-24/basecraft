@@ -971,7 +971,7 @@ fn layout_mode_flow() {
     assert_eq!(bounds(&h, 9).left, 368.0);
     // Inspector tabs.
     for tab in ["Styles", "Appearance", "Data", "Position"] {
-        h.get_by_label(tr(tab)).click();
+        h.get_by_label(crate::design::panes::t(tab)).click();
         h.run_steps(2);
         shot(&mut h, &format!("l02_inspector_{}", tab.to_lowercase()));
     }
