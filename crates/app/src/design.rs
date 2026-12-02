@@ -3187,28 +3187,119 @@ impl Designer {
             Some(Dialog::Field {
                 to, field, label, ..
             }) => {
-                egui::Modal::new(egui::Id::NULL.with("specify_field")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Specify Field"));
-                    if occurrences(ui, "sf_to", to) {
-                        *field = None;
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            for (id, name) in fields_of(*to) {
-                                let r = ui.selectable_label(*field == Some(id), name);
-                                if r.clicked() {
-                                    *field = Some(id);
-                                }
-                                if r.double_clicked() {
-                                    done = true;
-                                }
+                use crate::wpf::{self, ROW_INK, at};
+                // VIS-24: « Rubrique », a 249 × 315 px client area.
+                let shut = wpf::dialog(
+                    ctx,
+                    "specify_field",
+                    tr("Specify Field"),
+                    [249.0, 315.0],
+                    |ui| {
+                        let o = wpf::origin(ui);
+                        let name = |id: u32| {
+                            if id == layout_to {
+                                format!("{} (“{}”)", tr("Current Table"), occurrence(id))
+                            } else {
+                                occurrence(id)
                             }
-                        });
-                    ui.checkbox(label, tr("Create label"));
-                    buttons(ui, field.is_some(), &mut done, &mut close);
-                });
+                        };
+                        let items: Vec<(u32, String, bool)> = doc
+                            .db
+                            .occurrences
+                            .iter()
+                            .map(|t| (t.id, name(t.id), t.id == *to))
+                            .collect();
+                        let items: Vec<_> = items
+                            .iter()
+                            .map(|(i, s, on)| (*i, s.as_str(), *on))
+                            .collect();
+                        let r = at(o, [11.0, 41.0, 229.0, 21.0]);
+                        if let Some(t) =
+                            wpf::combo_look(ui, r, "sf_to", &name(*to), true, &items, true)
+                            && t != *to
+                        {
+                            *to = t;
+                            *field = None;
+                        }
+                        wpf::list_box(
+                            ui,
+                            at(o, [11.0, 66.0, 229.0, 214.0]),
+                            crate::chrome::rgb(0xB7D9ED),
+                        );
+                        let mut rows = ui.new_child(
+                            egui::UiBuilder::new().max_rect(at(o, [12.0, 67.0, 227.0, 212.0])),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("sf_fields")
+                            .auto_shrink(false)
+                            .show(&mut rows, |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                for (id, n) in fields_of(*to) {
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(227.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let o = r.min - egui::vec2(12.0, 67.0);
+                                    if *field == Some(id) {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            0.0,
+                                            crate::chrome::rgb(0xCCE8FF),
+                                        );
+                                    }
+                                    let row = wpf::row(ui, r, id);
+                                    let t = wpf::text(ui, o, 23.0, 70.0, &n, ROW_INK);
+                                    if row.clicked() || t.clicked() {
+                                        *field = Some(id);
+                                    }
+                                    if row.double_clicked() || t.double_clicked() {
+                                        done = true;
+                                    }
+                                }
+                            });
+                        wpf::check(ui, o, 11.0, 287.0, tr("Create label"), label, true);
+                        // ponytail: opening Manage Database from here is not built: greyed.
+                        let r = at(o, [218.0, 283.0, 22.0, 22.0]);
+                        let s = if crate::i18n::french() {
+                            "Gérer la base de données"
+                        } else {
+                            "Manage Database"
+                        };
+                        wpf::button(ui, r, "", false, false);
+                        crate::chrome::region(ui, r, s);
+                        // A database: a cylinder.
+                        let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xADB2B5));
+                        let c = r.shrink2(egui::vec2(6.0, 4.0));
+                        ui.painter()
+                            .rect_stroke(c, 3.0, line, egui::StrokeKind::Inside);
+                        ui.painter().hline(c.x_range(), c.top() + 4.5, line);
+                        if wpf::button(
+                            ui,
+                            at(o, [85.0, 314.0, 75.0, 22.0]),
+                            "OK",
+                            field.is_some(),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            done = true;
+                        }
+                        if wpf::button(
+                            ui,
+                            at(o, [165.0, 314.0, 75.0, 22.0]),
+                            tr("Cancel"),
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            close = true;
+                        }
+                    },
+                );
+                if shut {
+                    close = true;
+                }
             }
             Some(Dialog::Portal {
                 to, rows, fields, ..
@@ -3804,6 +3895,13 @@ impl Designer {
 
     pub fn can_portal_setup(&self) -> bool {
         self.portal_selected().is_some()
+    }
+
+    /// Specify Field, as a click with the field tool at `at` opens it.
+    #[cfg(test)]
+    pub(crate) fn open_specify_field(&mut self, at: Pos2) {
+        self.tool = Tool::Field;
+        self.create(at, at);
     }
 
     pub fn open_portal_setup_selected(&mut self, doc: &Doc) {

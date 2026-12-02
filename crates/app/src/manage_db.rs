@@ -679,113 +679,193 @@ impl Dialog {
 
     // ---- tables -------------------------------------------------------
 
-    fn tables_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(l(
+    /// Tables at VIS-22's rectangles (capture pixels from `o`).
+    fn tables_tab(&mut self, ui: &mut egui::Ui, o: egui::Pos2) {
+        use wpf::{INK, ROW_INK, at};
+        let s = l(
             "Une table constitue un jeu unique d'enregistrements et de rubriques. Un fichier peut contenir plusieurs tables.",
             "A table is a unique set of records and fields. A file can contain multiple tables.",
-        ));
-        ui.horizontal(|ui| {
-            let n = self.db.tables.len();
-            ui.label(lf(
-                format!(
-                    "{n} table{} définie{} dans ce fichier",
-                    if n > 1 { "s" } else { "" },
-                    if n > 1 { "s" } else { "" }
-                ),
-                format!(
-                    "{n} table{} defined in this file",
-                    if n > 1 { "s" } else { "" }
-                ),
-            ));
-            ui.label(l("Afficher par :", "View by:"));
-            order_menu(
-                ui,
-                "md_table_order",
-                &mut self.table_order,
-                &[
-                    (Order::Creation, l("ordre de création", "creation order")),
-                    (Order::Name, l("nom de table", "table name")),
-                    (Order::Custom, l("tri personnalisé", "custom order")),
-                ],
-            );
-        });
+        );
+        wpf::text(ui, o, 32.0, 73.0, s, INK);
+        let n = self.db.tables.len();
+        let count = lf(
+            format!(
+                "{n} table{} définie{} dans ce fichier",
+                if n > 1 { "s" } else { "" },
+                if n > 1 { "s" } else { "" }
+            ),
+            format!(
+                "{n} table{} defined in this file",
+                if n > 1 { "s" } else { "" }
+            ),
+        );
+        wpf::text(ui, o, 32.0, 109.0, &count, INK);
+        wpf::text_right(ui, o, 554.0, 112.0, l("Afficher par :", "View by:"));
+        let orders = [
+            (Order::Creation, l("ordre de création", "creation order")),
+            (Order::Name, l("nom de table", "table name")),
+            (Order::Custom, l("tri personnalisé", "custom order")),
+        ];
+        let cur = orders
+            .iter()
+            .find(|x| x.0 == self.table_order)
+            .map_or("", |x| x.1);
+        let items: Vec<_> = orders
+            .iter()
+            .map(|&(v, s)| (v, s, v == self.table_order))
+            .collect();
+        let r = at(o, [559.0, 109.0, 125.0, 21.0]);
+        if let Some(v) = wpf::combo(ui, r, "md_table_order", cur, true, &items) {
+            self.table_order = v;
+        }
         let mut tables: Vec<&engine::Table> = self.db.tables.iter().collect();
         if self.table_order == Order::Name {
             tables.sort_by_key(|t| t.name.to_lowercase());
         }
+        // The list: a header, then 20 px rows at a 21 px pitch.
+        wpf::list_box(
+            ui,
+            at(o, [32.0, 135.0, 652.0, 255.0]),
+            chrome::rgb(0x828790),
+        );
+        chrome::region(ui, at(o, [36.0, 137.0, 644.0, 20.0]), "en-tête de colonnes");
+        let details = l(
+            "Détails/Commentaires (cliquer pour permuter)",
+            "Details/Comments (click to toggle)",
+        );
+        for (x, w, region, title) in [
+            (
+                36.0,
+                135.0,
+                l("colonne Nom", "Name column"),
+                l("Nom", "Name"),
+            ),
+            (
+                171.0,
+                100.0,
+                l("colonne Provenance", "Source column"),
+                l("Provenance", "Source"),
+            ),
+            (
+                271.0,
+                200.0,
+                l("colonne Détails/Commentaires", "Details/Comments column"),
+                details,
+            ),
+            (
+                471.0,
+                207.0,
+                l(
+                    "colonne Occurrences dans le graphe",
+                    "Occurrences in Graph column",
+                ),
+                l("Occurrences dans le graphe", "Occurrences in Graph"),
+            ),
+        ] {
+            wpf::header_cell(ui, at(o, [x, 137.0, w, 20.0]), region);
+            let tw = wpf::width(ui, title).min(w - 6.0);
+            wpf::text_in(ui, at(o, [x + 2.0, 139.0, tw, 15.0]), title, title, INK);
+        }
         let mut pick = None;
+        let mut rows =
+            ui.new_child(egui::UiBuilder::new().max_rect(at(o, [34.0, 157.0, 648.0, 231.0])));
         egui::ScrollArea::vertical()
             .id_salt("md_tables")
-            .max_height(260.0)
-            .show(ui, |ui| {
-                egui::Grid::new("md_table_list")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong(l("Nom", "Name"));
-                        ui.strong(l("Provenance", "Source"));
-                        ui.strong(l("Détails", "Details"));
-                        ui.strong(l("Occurrences dans le graphe", "Occurrences in Graph"));
-                        ui.end_row();
-                        for t in &tables {
-                            if ui
-                                .selectable_label(self.table_sel == Some(t.id), &t.name)
-                                .clicked()
-                            {
-                                pick = Some(t.id);
-                            }
-                            ui.label("FileMaker");
-                            ui.label(lf(
-                                format!(
-                                    "{} rubriques, {} enregistrements",
-                                    t.fields.len(),
-                                    t.records.len()
-                                ),
-                                format!("{} fields, {} records", t.fields.len(), t.records.len()),
-                            ));
-                            let tos: Vec<&str> = self
-                                .db
-                                .occurrences
-                                .iter()
-                                .filter(|o| o.base_table == t.id)
-                                .map(|o| o.name.as_str())
-                                .collect();
-                            ui.label(tos.join(", "));
-                            ui.end_row();
-                        }
-                    });
+            .auto_shrink(false)
+            .show(&mut rows, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for t in &tables {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(648.0, 21.0), egui::Sense::hover());
+                    let r = r.with_max_y(r.bottom() - 1.0);
+                    let o = r.min - egui::vec2(34.0, 157.0);
+                    // Selected, the list without the focus (VIS-22).
+                    if self.table_sel == Some(t.id) {
+                        ui.painter().rect_filled(r, 0.0, chrome::rgb(0xF0F0F0));
+                        ui.painter().rect_stroke(
+                            r,
+                            0.0,
+                            egui::Stroke::new(1.0, chrome::rgb(0xCFCFCF)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let mut hit = wpf::row(ui, r, t.id).clicked();
+                    wpf::handle(ui, at(o, [38.0, 159.0, 16.0, 16.0]), INK);
+                    let details = lf(
+                        format!(
+                            "{} rubriques, {} enregistrements",
+                            t.fields.len(),
+                            t.records.len()
+                        ),
+                        format!("{} fields, {} records", t.fields.len(), t.records.len()),
+                    );
+                    let tos: Vec<&str> = self
+                        .db
+                        .occurrences
+                        .iter()
+                        .filter(|x| x.base_table == t.id)
+                        .map(|x| x.name.as_str())
+                        .collect();
+                    for (x, s) in [
+                        (56.0, t.name.as_str()),
+                        (179.0, "FileMaker"),
+                        (279.0, details.as_str()),
+                        (479.0, &tos.join(", ")),
+                    ] {
+                        hit |= wpf::text(ui, o, x, 159.0, s, ROW_INK).clicked();
+                    }
+                    if hit {
+                        pick = Some(t.id);
+                    }
+                }
             });
         if let Some(t) = pick
             && Some(t) != self.table_sel
         {
             self.go(Then::Table(t));
         }
-        ui.horizontal(|ui| {
-            ui.label(l("Nom :", "Name:"));
-            ui.add(egui::TextEdit::singleline(&mut self.table_name).id_salt("md_table_name"));
-        });
+        let b = |x: f32, y: f32| at(o, [x, y, 75.0, 22.0]);
+        wpf::text_right(ui, o, 108.0, 406.0, l("Nom :", "Name:"));
+        let r = at(o, [113.0, 402.0, 328.0, 22.0]);
+        wpf::text_box(ui, r, &mut self.table_name, l("Nom", "Name"), true);
+        // Its text box ends with a space, as on Rubriques (VIS-03).
+        let s = l("Commentaire :", "Comment:");
+        let w = wpf::width(ui, s) + 3.0;
+        wpf::text_in(ui, at(o, [108.0 - w, 439.0, w, 15.0]), s, s, INK);
+        // ponytail: tables have no comment in BaseCraft; the box is inert.
+        let mut comment = String::new();
+        let r = at(o, [113.0, 435.0, 328.0, 22.0]);
+        wpf::text_box(ui, r, &mut comment, l("Commentaire", "Comment"), true);
         let sel = self.table_sel;
-        ui.horizontal(|ui| {
-            if ui.button(l("Créer", "Create")).clicked() {
-                self.create_table(false);
-            }
-            if ui
-                .add_enabled(
-                    sel.is_some() && self.table_box_changed(),
-                    egui::Button::new(l("Modifier", "Change")),
-                )
-                .clicked()
-            {
-                self.rename_table(false);
-            }
-            if ui
-                .add_enabled(sel.is_some(), egui::Button::new(l("Supprimer", "Delete")))
-                .clicked()
-                && let Some(t) = sel
-            {
-                self.ask = Some(Ask::DeleteTable(t));
-            }
-        });
+        if wpf::button(ui, b(447.0, 402.0), l("Créer", "Create"), true, false).clicked() {
+            self.create_table(false);
+        }
+        let modify = sel.is_some() && self.table_box_changed();
+        if wpf::button(ui, b(528.0, 402.0), l("Modifier", "Change"), modify, false).clicked() {
+            self.rename_table(false);
+        }
+        if wpf::button(
+            ui,
+            b(609.0, 402.0),
+            l("Supprimer", "Delete"),
+            sel.is_some(),
+            false,
+        )
+        .clicked()
+            && let Some(t) = sel
+        {
+            self.ask = Some(Ask::DeleteTable(t));
+        }
+        // ponytail: Copier, Coller and Importer... are not built: greyed
+        wpf::button(ui, b(447.0, 435.0), l("Copier", "Copy"), false, false);
+        wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), false, false);
+        wpf::button(
+            ui,
+            b(609.0, 435.0),
+            l("Importer...", "Import..."),
+            false,
+            false,
+        );
     }
 
     /// Créer: the table, its occurrence and layout, and the five standard
@@ -1992,17 +2072,6 @@ fn alert_dialog(alert: &mut Option<String>, ctx: &egui::Context) {
     }
 }
 
-fn order_menu(ui: &mut egui::Ui, id: &str, order: &mut Order, items: &[(Order, &str)]) {
-    let cur = items.iter().find(|o| o.0 == *order).map_or("", |o| o.1);
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(cur)
-        .show_ui(ui, |ui| {
-            for (o, s) in items {
-                ui.selectable_value(order, *o, *s);
-            }
-        });
-}
-
 /// The engine's `${Nom}` field names as typed: `Nom`.
 fn unwrap_names(src: &str) -> String {
     let (mut out, mut rest) = (String::new(), src);
@@ -2488,12 +2557,18 @@ fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database
         l("Fonctions de tri", "Sort functions"),
     );
     let q = opts.search.to_lowercase();
-    let mut funcs: Vec<&str> = calc::functions::REFERENCE
-        .lines()
-        .map(str::trim)
-        .filter(|f| !f.is_empty() && f.to_lowercase().contains(&q))
-        .collect();
-    funcs.sort_by_key(|f| f.to_lowercase());
+    // French: FileMaker's templates (CAL-01 §2.7), already by name.
+    let mut funcs: Vec<String> = if crate::i18n::french() {
+        crate::fr_names::templates()
+    } else {
+        let mut v: Vec<String> = calc::functions::REFERENCE
+            .lines()
+            .map(|f| f.trim().to_string())
+            .collect();
+        v.sort_by_key(|f| f.to_lowercase());
+        v
+    };
+    funcs.retain(|f| !f.is_empty() && f.to_lowercase().contains(&q));
     let list = at(o, [671.0, 100.0, 220.0, 189.0]);
     let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical()
@@ -3236,23 +3311,23 @@ impl App {
                 l("Liens", "Relationships"),
             ];
             let sel = tabs.iter().position(|t| *t == dlg.tab).unwrap_or(1);
+            wpf::tab_captions(ui, o, 13.0, 41.0, &names, sel);
             if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, sel, page)
                 && tabs[i] != dlg.tab
             {
                 dlg.go(Then::Tab(tabs[i]));
             }
-            if dlg.tab == Tab::Fields {
-                dlg.fields_tab(ui, o);
-            } else {
-                // ponytail: Tables and Liens keep egui's own layout in the
-                // page; VIS sheets measure only Rubriques.
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
-                egui::ScrollArea::vertical()
-                    .id_salt("md_page")
-                    .show(&mut child, |ui| match dlg.tab {
-                        Tab::Tables => dlg.tables_tab(ui),
-                        _ => dlg.relationships_tab(ui),
-                    });
+            match dlg.tab {
+                Tab::Fields => dlg.fields_tab(ui, o),
+                Tab::Tables => dlg.tables_tab(ui, o),
+                _ => {
+                    // ponytail: Liens keeps egui's own layout in the page.
+                    let mut child =
+                        ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
+                    egui::ScrollArea::vertical()
+                        .id_salt("md_page")
+                        .show(&mut child, |ui| dlg.relationships_tab(ui));
+                }
             }
             let b = |x: f32| wpf::at(o, [x, 483.0, 75.0, 22.0]);
             wpf::button(ui, b(11.0), l("Imprimer...", "Print..."), false, false);

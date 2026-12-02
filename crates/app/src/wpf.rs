@@ -320,6 +320,40 @@ pub fn check_lines(
     resp
 }
 
+/// `s` in the installed Segoe UI's `bold` and/or `italic` face, 12 px.
+fn styled_galley(
+    ui: &Ui,
+    s: &str,
+    ink: Color32,
+    [bold, italic]: [bool; 2],
+    wrap: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let (fam, ..) = crate::fonts::family(Some("Segoe UI"), bold, italic);
+    let fid = egui::FontId::new(PX, fam);
+    ui.painter().layout(s.to_owned(), fid, ink, wrap)
+}
+
+/// The width of `s` in [`styled`]'s face.
+pub fn styled_width(ui: &Ui, s: &str, face: [bool; 2]) -> f32 {
+    styled_galley(ui, s, INK, face, f32::INFINITY)
+        .size()
+        .x
+        .round()
+}
+
+/// `s` in Segoe UI `[bold, italic]`, wrapped in `r`, named `s`; clicks
+/// reach it.
+pub fn styled(ui: &Ui, r: Rect, s: &str, ink: Color32, face: [bool; 2]) -> Response {
+    let id = ui
+        .scope_id()
+        .with(("wpf_styled", s, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    let g = styled_galley(ui, s, ink, face, r.width() + 2.0);
+    ui.painter().galley(r.min - vec2(0.0, 1.0), g, ink);
+    resp
+}
+
 /// A push button: fill and 1 px border; the default button's border blue.
 pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Response {
     let (resp, ink) = button_face(ui, r, label, enabled, default);
@@ -500,6 +534,7 @@ pub fn combo_look<T: Copy>(
     }
     egui::ComboBox::from_id_salt(id)
         .width(r.width())
+        .truncate()
         .height(400.0)
         .icon(|ui, r, _, _| chevron(ui.painter(), r.center(), rgb(0x606060)))
         .selected_text(current)
@@ -543,6 +578,24 @@ pub fn check_in(
     } else {
         (r.center().x - 6.5).floor()
     };
+    check_box_at(ui, resp, left, r, on, enabled)
+}
+
+/// A check box over `r` named `name`, its box at the left and no caption
+/// (drawn apart, as VIS-19's are).
+pub fn check_bare(ui: &Ui, r: Rect, name: &str, on: &mut bool, enabled: bool) -> Response {
+    let resp = toggle(ui, r, name, *on, enabled, Role::CheckBox, false);
+    check_box_at(ui, resp, r.min.x, r, on, enabled)
+}
+
+fn check_box_at(
+    ui: &Ui,
+    resp: Response,
+    left: f32,
+    r: Rect,
+    on: &mut bool,
+    enabled: bool,
+) -> Response {
     let b = Rect::from_min_size(
         egui::pos2(left, (r.center().y - 6.5).floor()),
         vec2(13.0, 13.0),
@@ -593,7 +646,16 @@ pub fn radio(ui: &Ui, o: Pos2, x: f32, y: f32, label: &str, on: bool, enabled: b
 
 /// A radio button over `r` (its button at the left, vertically centred).
 pub fn radio_in(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool) -> bool {
-    let resp = toggle(ui, r, label, on, enabled, Role::RadioButton, true);
+    radio_with(ui, r, label, on, enabled, true)
+}
+
+/// [`radio_in`] named `name` with no caption (drawn apart).
+pub fn radio_bare(ui: &Ui, r: Rect, name: &str, on: bool, enabled: bool) -> bool {
+    radio_with(ui, r, name, on, enabled, false)
+}
+
+fn radio_with(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool, caption: bool) -> bool {
+    let resp = toggle(ui, r, label, on, enabled, Role::RadioButton, caption);
     let c = egui::pos2(r.min.x + 6.5, (r.center().y).floor());
     let p = ui.painter();
     let (fill, line, dot) = if enabled {

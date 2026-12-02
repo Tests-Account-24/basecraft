@@ -689,11 +689,16 @@ fn records_menu_and_m8_dialogs() {
     );
     h.run_steps(3);
     shot(&mut h, "m8_01_import_mapping");
-    // The header row names the fields: matching names map both columns.
+    // The header row names the fields: matching names map both columns
+    // (the options of the list header's drop-downs).
+    h.get_by_label("Data list").click();
+    h.run_steps(2);
     h.get_by_label(t("Don't import first record (contains field names)"))
         .click();
     h.run_steps(2);
-    h.get_by_label("▼").click();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Arrange by list").click();
     h.run_steps(2);
     h.get_by_label(t("Matching names")).click();
     h.run_steps(2);

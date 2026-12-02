@@ -124,7 +124,7 @@ pub fn t(key: &'static str) -> &'static str {
             "Sélectionnez et déplacez les rubriques à exporter. Si vous souhaitez regrouper des données, sélectionnez les rubriques d'après lesquelles le regroupement sera effectué avant de déplacer les autres rubriques."
         }
         "Current Layout" => "Modèle actif",
-        "Field export order" => "Ordre d'exportation des rubriques",
+        "Field export order" => "Ordre d’exportation des rubriques",
         "Move" => "Ajouter",
         "Move All" => "Tout ajouter",
         "Clear All" => "Tout effacer",
@@ -141,6 +141,22 @@ pub fn t(key: &'static str) -> &'static str {
         "XML" => "XML",
         "Merge" => "Fusion",
         "Character set:" => "Jeu de caractères :",
+        "Character set for the source file:" => "Jeu de caractères pour le fichier source :",
+        "Field delimiter for the source file:" => "Délimiteur de rubrique pour le fichier source :",
+        "Comma" => "Virgule",
+        "Semicolon" => "Point-virgule",
+        "Other:" => "Autre :",
+        "Data" => "Données",
+        "Last order" => "Ordre précédent",
+        "Import Options" => "Options d'importation",
+        "Examples: serial number, creation timestamp, modification timestamp, lookups." => {
+            "Exemples : numéro de série, horodatage de création, horodatage de modification, références externes."
+        }
+        "Keep external container storage" => "Conserver le stockage des conteneurs externes",
+        "Preserve numbers as exact text in Text fields" => {
+            "Préserver les numéros en tant que texte exact dans les rubriques Texte"
+        }
+        "Repeating fields:" => "Rubriques multivaluées :",
         "Continue…" => "Continuer…",
         "Execute" => "Exécuter",
         "Field delimiter:" => "Séparateur de rubriques :",
@@ -160,7 +176,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Keep values in the original record" => {
             "Conserver les valeurs dans l'enregistrement d'origine"
         }
-        "Output file character set:" => "Jeu de caractères du fichier de sortie :",
+        "Output file character set:" => "Jeu de caractères :",
         "Picture and movie files" => "Fichiers image et vidéo",
         "Space" => "Espace",
         "Specify…" => "Indiquer…",
@@ -372,6 +388,18 @@ fn format_name(f: Format) -> &'static str {
         Format::Fmp12 => "FileMaker Pro",
     }
 }
+
+/// The types Export Records writes.
+const EXPORT_FORMATS: [Format; 8] = [
+    Format::Tab,
+    Format::Csv,
+    Format::Merge,
+    Format::Html,
+    Format::Xml,
+    Format::Xlsx,
+    Format::Dbf,
+    Format::Fmp12,
+];
 
 fn extension(f: Format) -> &'static str {
     match f {
@@ -1205,9 +1233,33 @@ impl App {
         }
     }
 
-    fn write_export(&mut self, ctx: &egui::Context, ex: &Export) {
+    #[cfg(target_arch = "wasm32")]
+    fn write_export(&mut self, ctx: &egui::Context, ex: &mut Export) {
         if let Some((name, bytes)) = self.export_bytes(ex) {
             save_bytes(ctx, name, extension(ex.format), bytes, &mut self.error);
+        }
+    }
+
+    /// The save dialog offers every type; the file's extension picks it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_export(&mut self, _ctx: &egui::Context, ex: &mut Export) {
+        let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
+        let mut dlg = rfd::FileDialog::new().set_file_name(format!("{name}.csv"));
+        for f in EXPORT_FORMATS {
+            dlg = dlg.add_filter(format_name(f), &[extension(f)]);
+        }
+        let Some(p) = dlg.save_file() else { return };
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        if let Some(f) = EXPORT_FORMATS
+            .into_iter()
+            .find(|f| ext.as_deref() == Some(extension(*f)))
+        {
+            ex.format = f;
+        }
+        if let Some((_, bytes)) = self.export_bytes(ex)
+            && let Err(e) = std::fs::write(p, bytes)
+        {
+            self.error = Some(e.to_string());
         }
     }
 
@@ -1721,7 +1773,11 @@ impl App {
         }
     }
 
+    /// Définir l'ordre d'importation at VIS-19's rectangles: a 944 × 541
+    /// px WPF dialog.
     fn import_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, INK_OFF, at};
+        use egui::{Sense, Stroke, vec2};
         let Some(mut imp) = self.m8.import.take() else {
             return;
         };
@@ -1732,173 +1788,390 @@ impl App {
             .map_or(String::new(), |x| x.name.clone());
         let mut done = None;
         let mut arrange = None;
-        let green = egui::Color32::from_rgb(110, 190, 80);
-        egui::Modal::new(egui::Id::NULL.with("m8_import")).show(ctx, |ui| {
-            ui.set_width(720.0);
-            ui.strong(t("Import Field Mapping"));
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(200.0);
-                    ui.strong(t("Set the import order of the target fields."));
-                    ui.horizontal(|ui| {
-                        let total = imp.rows.len();
-                        if ui.button("◀").clicked() && imp.sample > 0 {
-                            imp.sample -= 1;
-                        }
-                        if ui.button("▶").clicked() && imp.sample + 1 < total {
-                            imp.sample += 1;
-                        }
-                        ui.label(format!("{} {} {total}", imp.sample + 1, t("of")));
-                    });
-                });
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.strong(t("SOURCE"));
-                            ui.label(&imp.name);
-                            if !imp.tables.is_empty() {
-                                let cur = imp.tables.get(imp.src_table).map_or("", |x| x.0.as_str());
-                                egui::ComboBox::from_id_salt("imp_src")
-                                    .selected_text(cur)
-                                    .show_ui(ui, |ui| {
-                                        for i in 0..imp.tables.len() {
-                                            if ui
-                                                .selectable_label(i == imp.src_table, &imp.tables[i].0)
-                                                .clicked()
-                                            {
-                                                imp.src_table = i;
-                                                imp.rows = imp.tables[i].1.clone();
-                                                arrange = Some(false);
-                                            }
-                                        }
-                                    });
-                            }
-                        });
-                        // The action, above the arrow; clicking it shows the choices.
-                        let action = match imp.action {
-                            Action::Add => t("Add"),
-                            Action::Update => t("Update"),
-                            Action::Replace => t("Replace"),
-                        };
-                        ui.vertical(|ui| {
-                            ui.menu_button(action, |ui| {
-                                ui.radio_value(&mut imp.action, Action::Add, t("Add"));
-                                ui.label(t("Add new records"));
-                                ui.radio_value(&mut imp.action, Action::Update, t("Update"));
-                                ui.label(t(
-                                    "Update matching records in the found set when match fields are equal",
-                                ));
-                                ui.radio_value(&mut imp.action, Action::Replace, t("Replace"));
-                                ui.label(t("Replace the found set's data in record order"));
-                                ui.separator();
-                                ui.add_enabled(
-                                    imp.action != Action::Add,
-                                    egui::Checkbox::new(
-                                        &mut imp.add_remaining,
-                                        t("Add remaining data as new records"),
-                                    ),
-                                );
-                            });
-                            ui.label("———▶");
-                        });
-                        ui.vertical(|ui| {
-                            ui.strong(t("TARGET"));
-                            ui.label(format!("{} (\"{target_name}\")", t("Current Table")));
-                        });
-                    });
-                });
-            });
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                egui::Grid::new("imp_grid")
-                    .striped(true)
-                    .min_col_width(150.0)
-                    .show(ui, |ui| {
-                        ui.label("");
-                        ui.strong(t("Source fields"));
-                        ui.strong(t("Mapping"));
-                        ui.horizontal(|ui| {
-                            ui.strong(t("Target fields"));
-                            ui.menu_button("▼", |ui| {
-                                if ui.button(t("Matching names")).clicked() {
-                                    arrange = Some(false);
-                                    ui.close();
-                                }
-                                if ui.button(t("Creation order")).clicked() {
-                                    arrange = Some(true);
-                                    ui.close();
-                                }
-                            });
-                        });
-                        ui.end_row();
-                        let names = imp.rows.first().cloned().unwrap_or_default();
-                        let sample = imp.rows.get(imp.sample).cloned().unwrap_or_default();
-                        for i in 0..imp.targets.len() {
-                            let name = if imp.header {
-                                names.get(i).map_or("", |s| s.as_str())
-                            } else {
-                                ""
-                            };
-                            ui.weak(name);
-                            let v = sample.get(i).map_or("", |s| s.as_str());
-                            let v: String = v.chars().take(40).collect();
-                            ui.label(v.replace(['\r', '\n'], " "));
-                            let (text, fill) = match imp.arrows[i] {
-                                Arrow::Import => (t("Import"), green),
-                                Arrow::Match => ("=", green),
-                                Arrow::Skip => (t("Don't import"), egui::Color32::from_gray(225)),
-                            };
-                            // Clicking cycles Import → (match) → Don't import.
-                            let b = egui::Button::new(text).fill(fill).min_size(egui::vec2(140.0, 0.0));
-                            if ui.add(b).clicked() {
-                                imp.arrows[i] = match (imp.arrows[i], imp.action) {
-                                    (Arrow::Import, Action::Update) => Arrow::Match,
-                                    (Arrow::Import, _) | (Arrow::Match, _) => Arrow::Skip,
-                                    (Arrow::Skip, _) => Arrow::Import,
-                                };
-                            }
-                            let name = fields
-                                .iter()
-                                .find(|f| Some(f.0) == imp.targets[i])
-                                .map_or("—", |f| f.1.as_str());
-                            egui::ComboBox::from_id_salt(("imp_t", i))
-                                .selected_text(egui::RichText::new(name).strong())
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut imp.targets[i], None, "—");
-                                    for (id, n) in &fields {
-                                        ui.selectable_value(&mut imp.targets[i], Some(*id), n);
-                                    }
-                                });
-                            ui.end_row();
-                        }
-                    });
-            });
-            ui.checkbox(
-                &mut imp.header,
-                t("Don't import first record (contains field names)"),
-            );
-            ui.checkbox(
-                &mut imp.auto_enter,
-                t("Perform auto-enter options while importing"),
-            );
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut imp.split, false, t("Keep values in the original record"));
-                ui.radio_value(&mut imp.split, true, t("Split values into separate records"));
-            });
-            // Character set and delimiter of text sources (read again on change).
-            match source_options(ui, &mut imp) {
-                Some(Ok(())) => arrange = Some(!imp.header),
-                Some(Err(e)) => self.error = Some(e),
-                None => {}
+        let mut reread = false;
+        let rgb = crate::chrome::rgb;
+        let fr = i18n::french();
+        let name = |fr_s: &'static str, en: &'static str| if fr { fr_s } else { en };
+        let title = t("Import Field Mapping");
+        let shut = wpf::dialog(ctx, "m8_import", title, [944.0, 541.0], |ui| {
+            let o = wpf::origin(ui);
+            let p = ui.painter().clone();
+            let bold = [true, false];
+            let s = t("Set the import order of the target fields.");
+            wpf::styled(ui, at(o, [11.0, 56.0, 185.0, 65.0]), s, INK, bold);
+            // The source record shown, with its arrows.
+            let total = imp.rows.len();
+            for (x, w, prev) in [(11.0, 27.0, true), (36.0, 26.0, false)] {
+                let r = at(o, [x, 126.0, w, 25.0]);
+                let on = if prev {
+                    imp.sample > 0
+                } else {
+                    imp.sample + 1 < total
+                };
+                wpf::button(ui, r, "", on, false);
+                let s = if prev {
+                    name("Enregistrement précédent", "Previous record")
+                } else {
+                    name("Enregistrement suivant", "Next record")
+                };
+                let hit = ui.interact(r, ui.scope_id().with(s), Sense::click());
+                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, s));
+                let c = r.center();
+                let d = if prev { -1.0 } else { 1.0 };
+                let ink = if on { INK } else { INK_OFF };
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        c + vec2(3.0 * d, 0.0),
+                        c + vec2(-2.0 * d, -5.0),
+                        c + vec2(-2.0 * d, 5.0),
+                    ],
+                    ink,
+                    Stroke::NONE,
+                ));
+                if on && hit.clicked() {
+                    imp.sample = if prev { imp.sample - 1 } else { imp.sample + 1 };
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
+            let s = format!("{} {} {total}", imp.sample + 1, t("of"));
+            wpf::text(ui, o, 72.0, 131.0, &s, INK);
+            // The band: the source, the action over the arrow, the target.
+            let band = at(o, [207.0, 46.0, 727.0, 104.0]);
+            p.rect_filled(band, 6.0, rgb(0xE3E3E3));
+            crate::chrome::region(ui, band, name("bandeau Source / Cible", "Source / Target"));
+            for (x, s) in [(448.0, t("SOURCE")), (655.0, t("TARGET"))] {
+                let w = wpf::styled_width(ui, s, bold);
+                wpf::styled(ui, at(o, [x, 62.0, w, 15.0]), s, INK, bold);
+            }
+            // BaseCraft's own pictures: a sheet of paper and a database.
+            let paper = at(o, [453.0, 86.0, 36.0, 54.0]);
+            p.rect_filled(paper, 2.0, egui::Color32::WHITE);
+            p.rect_stroke(
+                paper,
+                2.0,
+                Stroke::new(1.0, rgb(0x8A8A8A)),
+                egui::StrokeKind::Inside,
+            );
+            for i in 0..5 {
+                let y = paper.top() + 12.0 + 8.0 * i as f32;
+                p.hline(
+                    paper.left() + 6.0..=paper.right() - 6.0,
+                    y,
+                    Stroke::new(1.0, rgb(0xB0B0B0)),
+                );
+            }
+            let db = at(o, [649.0, 92.0, 44.0, 44.0]);
+            p.rect_filled(db, 8.0, rgb(0x5A6E85));
+            for i in 1..3 {
+                p.hline(
+                    db.x_range(),
+                    db.top() + 14.0 * i as f32,
+                    Stroke::new(1.5, rgb(0xE3E3E3)),
+                );
+            }
+            wpf::text_right(ui, o, 436.0, 106.0, &imp.name);
+            if !imp.tables.is_empty() {
+                let items: Vec<_> = imp
+                    .tables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| (i, x.0.as_str(), i == imp.src_table))
+                    .collect();
+                let cur = imp.tables.get(imp.src_table).map_or("", |x| x.0.as_str());
+                let r = at(o, [300.0, 124.0, 136.0, 22.0]);
+                if let Some(i) = wpf::combo_look(ui, r, "imp_src", cur, true, &items, true) {
+                    imp.src_table = i;
+                    imp.rows = imp.tables[i].1.clone();
+                    arrange = Some(false);
                 }
-                if ui.button(t("Import")).clicked() {
-                    done = Some(true);
-                }
+            }
+            let action = match imp.action {
+                Action::Add => t("Add"),
+                Action::Update => t("Update"),
+                Action::Replace => t("Replace"),
+            };
+            let ar = at(o, [506.0, 91.0, 130.0, 44.0]);
+            let act = ui.interact(ar, ui.scope_id().with("imp_action"), Sense::click());
+            act.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
+            let w = 128.0;
+            wpf::styled(ui, at(o, [507.0, 97.0, w, 15.0]), action, INK, bold);
+            // The blue arrow, its head on the right.
+            let blue = rgb(0x2E83D1);
+            let a = at(o, [512.0, 112.0, 118.0, 17.0]);
+            p.rect_filled(
+                a.with_max_x(a.right() - 12.0).shrink2(vec2(0.0, 5.0)),
+                0.0,
+                blue,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    a.right_center(),
+                    egui::pos2(a.right() - 13.0, a.top()),
+                    egui::pos2(a.right() - 13.0, a.bottom()),
+                ],
+                blue,
+                Stroke::NONE,
+            ));
+            egui::Popup::menu(&act).show(|ui| {
+                ui.radio_value(&mut imp.action, Action::Add, t("Add"));
+                ui.label(t("Add new records"));
+                ui.radio_value(&mut imp.action, Action::Update, t("Update"));
+                ui.label(t(
+                    "Update matching records in the found set when match fields are equal",
+                ));
+                ui.radio_value(&mut imp.action, Action::Replace, t("Replace"));
+                ui.label(t("Replace the found set's data in record order"));
+                ui.separator();
+                ui.add_enabled(
+                    imp.action != Action::Add,
+                    egui::Checkbox::new(
+                        &mut imp.add_remaining,
+                        t("Add remaining data as new records"),
+                    ),
+                );
             });
+            let cur = format!("{} (“{target_name}”)", t("Current Table"));
+            let items = [(0u8, cur.as_str(), true)];
+            wpf::combo_look(
+                ui,
+                at(o, [706.0, 102.0, 212.0, 22.0]),
+                "imp_target",
+                &cur,
+                true,
+                &items,
+                true,
+            );
+            // The mapping: a header, then 24 px rows at a 25 px pitch.
+            let lr = at(o, [11.0, 161.0, 924.0, 205.0]);
+            wpf::list_box(ui, lr, rgb(0x828790));
+            let s = name("liste de correspondance des rubriques", "Field mapping");
+            crate::chrome::region(ui, lr, s);
+            p.rect_filled(at(o, [12.0, 162.0, 185.0, 203.0]), 0.0, rgb(0xF0F0F0));
+            crate::chrome::region(ui, at(o, [15.0, 163.0, 921.0, 24.0]), "en-tête de colonnes");
+            // The header's drop-downs: the source column, the arrangement.
+            for (x, w, region, shown) in [
+                (15.0, 181.0, name("liste Données", "Data list"), t("Data")),
+                (
+                    790.0,
+                    140.0,
+                    name("liste Ordre précédent", "Arrange by list"),
+                    t("Last order"),
+                ),
+            ] {
+                let r = at(o, [x, 164.0, w, 21.0]);
+                let h = ui.interact(r, ui.scope_id().with(region), Sense::click());
+                h.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, region));
+                if h.hovered() {
+                    p.rect_filled(r, 0.0, rgb(0xE5F1FB));
+                }
+                p.galley(
+                    r.min + vec2(5.0, 2.0),
+                    ui.painter()
+                        .layout_no_wrap(shown.into(), crate::chrome::font(wpf::PX), INK),
+                    INK,
+                );
+                let c = egui::pos2(r.right() - 9.0, r.center().y);
+                let s = Stroke::new(1.0, rgb(0x606060));
+                p.line_segment([c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0)], s);
+                p.line_segment([c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)], s);
+                egui::Popup::menu(&h).show(|ui| {
+                    if x < 100.0 {
+                        let s = t("Don't import first record (contains field names)");
+                        if ui.checkbox(&mut imp.header, s).changed() {
+                            arrange = Some(!imp.header);
+                        }
+                    } else {
+                        if ui.button(t("Matching names")).clicked() {
+                            arrange = Some(false);
+                            ui.close();
+                        }
+                        if ui.button(t("Creation order")).clicked() {
+                            arrange = Some(true);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            wpf::text_right(ui, o, 499.0, 167.0, t("Source fields"));
+            wpf::text(ui, o, 507.0, 167.0, t("Mapping"), INK);
+            wpf::text(ui, o, 641.0, 167.0, t("Target fields"), INK);
+            let names = imp.rows.first().cloned().unwrap_or_default();
+            let sample = imp.rows.get(imp.sample).cloned().unwrap_or_default();
+            let mut rows =
+                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [12.0, 187.0, 922.0, 178.0])));
+            egui::ScrollArea::vertical()
+                .id_salt("imp_rows")
+                .auto_shrink(false)
+                .show(&mut rows, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for i in 0..imp.targets.len() {
+                        let (r, _) = ui.allocate_exact_size(vec2(922.0, 25.0), Sense::hover());
+                        let o = r.min - vec2(12.0, 187.0);
+                        let v = sample.get(i).map_or("", |s| s.as_str());
+                        let v: String = v.chars().take(40).collect();
+                        let v = v.replace(['\r', '\n'], " ");
+                        wpf::text_in(
+                            ui,
+                            at(o, [19.0, 191.0, wpf::width(ui, &v).min(172.0), 15.0]),
+                            &v,
+                            &v,
+                            INK_OFF,
+                        );
+                        // The source field's name, else where it comes from.
+                        match names.get(i).filter(|_| imp.header) {
+                            Some(n) => {
+                                wpf::text_right(ui, o, 497.0, 191.0, n);
+                            }
+                            None => {
+                                let s = t("From source file");
+                                let w = wpf::styled_width(ui, s, [false, true]);
+                                wpf::styled(
+                                    ui,
+                                    at(o, [497.0 - w, 191.0, w, 15.0]),
+                                    s,
+                                    INK,
+                                    [false, true],
+                                );
+                            }
+                        }
+                        let br = at(o, [510.0, 188.0, 116.0, 20.0]);
+                        let (text, fill, ink) = match imp.arrows[i] {
+                            Arrow::Import => (t("Import"), rgb(0x75BE48), egui::Color32::WHITE),
+                            Arrow::Match => ("=", rgb(0x75BE48), egui::Color32::WHITE),
+                            Arrow::Skip => (t("Don't import"), rgb(0xE1E1E1), INK),
+                        };
+                        let b =
+                            ui.interact(br, ui.scope_id().with(("imp_arrow", i)), Sense::click());
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+                        ui.painter().rect_filled(br, 3.0, fill);
+                        wpf::text(ui, o, 541.0, 191.0, text, ink);
+                        // Clicking cycles Import → (match) → Don't import.
+                        if b.clicked() {
+                            imp.arrows[i] = match (imp.arrows[i], imp.action) {
+                                (Arrow::Import, Action::Update) => Arrow::Match,
+                                (Arrow::Import, _) | (Arrow::Match, _) => Arrow::Skip,
+                                (Arrow::Skip, _) => Arrow::Import,
+                            };
+                        }
+                        let target = fields
+                            .iter()
+                            .find(|f| Some(f.0) == imp.targets[i])
+                            .map_or("—", |f| f.1.as_str());
+                        let w = wpf::styled_width(ui, target, bold);
+                        let tr = wpf::styled(ui, at(o, [641.0, 191.0, w, 15.0]), target, INK, bold);
+                        egui::Popup::menu(&tr).show(|ui| {
+                            ui.selectable_value(&mut imp.targets[i], None, "—");
+                            for (id, n) in &fields {
+                                ui.selectable_value(&mut imp.targets[i], Some(*id), n);
+                            }
+                        });
+                    }
+                });
+            // Options d'importation (always unfolded here).
+            let s = t("Import Options");
+            crate::chrome::region(ui, at(o, [13.0, 378.0, 141.0, 19.0]), s);
+            let c = o + vec2(24.0, 388.0);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(-4.0, -2.0),
+                    c + vec2(4.0, -2.0),
+                    c + vec2(0.0, 2.5),
+                ],
+                INK,
+                Stroke::NONE,
+            ));
+            wpf::text(ui, o, 36.0, 380.0, s, INK);
+            crate::chrome::line(ui, at(o, [472.0, 398.0, 1.0, 130.0]), rgb(0xD5DFE5));
+            reread = source_options(ui, o, &mut imp);
+            let s = t("Perform auto-enter options while importing");
+            wpf::check_bare(
+                ui,
+                at(o, [487.0, 403.0, 422.0, 15.0]),
+                name(
+                    "Activer les options d'entrée automatique",
+                    "Perform auto-enter options",
+                ),
+                &mut imp.auto_enter,
+                true,
+            );
+            // The caption runs under the gear button: cut at its edge.
+            let clip = ui.clip_rect().intersect(at(o, [0.0, 0.0, 913.0, 600.0]));
+            let mut cap =
+                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [507.0, 402.0, 431.0, 15.0])));
+            cap.set_clip_rect(clip);
+            wpf::text_in(&cap, at(o, [507.0, 402.0, 431.0, 15.0]), s, s, INK);
+            for (y, on) in [(403.0, true), (476.0, false)] {
+                gear(ui, at(o, [914.0, y, 20.0, 20.0]), on);
+            }
+            let s =
+                t("Examples: serial number, creation timestamp, modification timestamp, lookups.");
+            wpf::para(ui, at(o, [507.0, 418.0, 392.0, 30.0]), s);
+            // ponytail: external container storage and exact numbers do
+            // not apply to text sources: greyed, as FileMaker shows them.
+            let mut off = false;
+            for (y, w, n, s) in [
+                (
+                    456.0,
+                    447.0,
+                    name("Conserver le stockage", "Keep external storage"),
+                    t("Keep external container storage"),
+                ),
+                (
+                    476.0,
+                    422.0,
+                    name("Préserver les numéros", "Preserve numbers"),
+                    t("Preserve numbers as exact text in Text fields"),
+                ),
+            ] {
+                wpf::check_bare(ui, at(o, [487.0, y, w, 15.0]), n, &mut off, false);
+                let dy = if y < 460.0 { 455.0 } else { 476.0 };
+                wpf::text(ui, o, 507.0, dy, s, rgb(0x6D6D6D));
+            }
+            wpf::text(ui, o, 487.0, 509.0, t("Repeating fields:"), INK);
+            let keep = t("Keep values in the original record");
+            let split = t("Split values into separate records");
+            let items = [(false, keep, !imp.split), (true, split, imp.split)];
+            let r = at(o, [623.0, 506.0, 301.0, 21.0]);
+            let cur = if imp.split { split } else { keep };
+            if let Some(v) = wpf::combo(ui, r, "imp_split", cur, imp.format != Format::Csv, &items)
+            {
+                imp.split = v;
+            }
+            if wpf::button(
+                ui,
+                at(o, [775.0, 540.0, 75.0, 22.0]),
+                t("Import"),
+                true,
+                true,
+            )
+            .clicked()
+            {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [860.0, 540.0, 75.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
+        if reread {
+            match engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter) {
+                Ok(rows) => {
+                    imp.rows = rows;
+                    imp.sample = 0;
+                    arrange = Some(!imp.header);
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
         if imp.action != Action::Update {
             for a in imp.arrows.iter_mut().filter(|a| **a == Arrow::Match) {
                 *a = Arrow::Import;
@@ -1914,17 +2187,21 @@ impl App {
         }
     }
 
+    /// Ordre d'exportation des rubriques at VIS-20's rectangles: a
+    /// 582 × 380 px WPF dialog.
     fn export_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, ROW_INK, at};
         let Some(mut ex) = self.m8.export.take() else {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
+        let to0 = ex.to;
         let label = |to: u32, f: u32| -> String {
             let Some(tbl) = d.db.table_of(to) else {
                 return String::new();
             };
             let name = tbl.field(f).map_or("", |x| x.name.as_str());
-            if to == ex.to {
+            if to == to0 {
                 name.to_string()
             } else {
                 let o = d.db.occurrences.iter().find(|o| o.id == to);
@@ -1940,10 +2217,12 @@ impl App {
                 }
             }
         }
-        let layout_name = d.layouts.get(self.layout).map_or("", |l| l.name.as_str());
+        let layout = d.layouts.get(self.layout);
+        let layout_name = layout.map_or("", |l| l.name.as_str());
         let occ_name = |to: u32| {
-            if to == ex.to {
-                return format!("{} (\"{layout_name}\")", t("Current Layout"));
+            if to == to0 {
+                // As FileMaker shows it (VIS-20): two spaces, then one.
+                return format!("{} (“  {layout_name} ”)", t("Current Layout"));
             }
             d.db.occurrences
                 .iter()
@@ -1951,12 +2230,30 @@ impl App {
                 .map_or(String::new(), |o| o.name.clone())
         };
         let browse_to = ex.to_browse();
-        let available: Vec<u32> = d.db.table_of(browse_to).map_or(Vec::new(), |t| {
-            t.fields
-                .iter()
-                .filter(|f| f.data_type != fmp12::schema::DataType::Container)
-                .map(|f| f.id)
-                .collect()
+        // The current layout: the fields on it, the related ones after.
+        // 🔸 VIS-20 shows Id, Nom, NomMaj, then the portal's: by name.
+        let mut available: Vec<(u32, u32)> = if browse_to == ex.to {
+            let mut v: Vec<(u32, u32)> = layout
+                .map(|l| {
+                    l.objects
+                        .iter()
+                        .filter_map(|o| o.field)
+                        .map(|(to, f, _)| ((to & 0xFFF) as u32, f as u32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            v.sort_by_key(|&(to, f)| (to != ex.to, label(to, f).to_lowercase()));
+            v.dedup();
+            v
+        } else {
+            d.db.table_of(browse_to).map_or(Vec::new(), |t| {
+                t.fields.iter().map(|f| (browse_to, f.id)).collect()
+            })
+        };
+        available.retain(|&(to, f)| {
+            d.db.table_of(to)
+                .and_then(|t| t.field(f))
+                .is_some_and(|f| f.data_type != fmp12::schema::DataType::Container)
         });
         let sort_names: Vec<String> = self
             .last_sort
@@ -1964,164 +2261,188 @@ impl App {
             .map(|(f, _)| label(ex.to, *f))
             .collect();
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_export")).show(ctx, |ui| {
-            ui.set_width(600.0);
-            ui.strong(t("Specify Field Order for Export"));
-            ui.label(t("Select and move fields to export. To group data, select the fields to group by before moving other fields."));
-            ui.columns(3, |c| {
-                egui::ComboBox::from_id_salt("exp_to")
-                    .selected_text(occ_name(browse_to))
-                    .width(190.0)
-                    .show_ui(&mut c[0], |ui| {
-                        for &to in &tos {
-                            ui.selectable_value(&mut ex.browse, to, occ_name(to));
+        let title = t("Specify Field Order for Export");
+        let shut = wpf::dialog(ctx, "m8_export", title, [582.0, 380.0], |ui| {
+            let o = wpf::origin(ui);
+            let intro = t(
+                "Select and move fields to export. To group data, select the fields to group by before moving other fields.",
+            );
+            wpf::para(ui, at(o, [7.0, 32.0, 561.0, 30.0]), intro);
+            let items: Vec<(u32, String, bool)> = tos
+                .iter()
+                .map(|&to| (to, occ_name(to), to == browse_to))
+                .collect();
+            let items: Vec<_> = items
+                .iter()
+                .map(|(v, s, on)| (*v, s.as_str(), *on))
+                .collect();
+            let r = at(o, [8.0, 73.0, 195.0, 21.0]);
+            if let Some(to) =
+                wpf::combo_look(ui, r, "exp_to", &occ_name(browse_to), true, &items, true)
+            {
+                ex.browse = to;
+            }
+            let line = crate::chrome::rgb(0x828790);
+            // The fields: 20 px rows, names 12 px in.
+            let lr = at(o, [8.0, 97.0, 195.0, 230.0]);
+            wpf::list_box(ui, lr, line);
+            let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(lr.shrink(1.0)));
+            egui::ScrollArea::vertical()
+                .id_salt("exp_left")
+                .auto_shrink(false)
+                .show(&mut rows, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(2.0);
+                    for &k in &available {
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(lr.width() - 2.0, 20.0),
+                            egui::Sense::hover(),
+                        );
+                        if ex.pick == Some(k) {
+                            ui.painter()
+                                .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
                         }
-                    });
-                egui::Frame::group(c[0].style()).show(&mut c[0], |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("exp_left")
-                        .min_scrolled_height(220.0)
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(170.0);
-                            for &f in &available {
-                                let k = (browse_to, f);
-                                let r = ui.selectable_label(ex.pick == Some(k), label(browse_to, f));
-                                if r.clicked() {
-                                    ex.pick = Some(k);
-                                }
-                                if r.double_clicked() && !ex.fields.contains(&k) {
-                                    ex.fields.push(k);
-                                }
-                            }
-                        });
+                        let o = r.min - egui::vec2(9.0, 100.0);
+                        let row = wpf::row(ui, r, k);
+                        let s = label(k.0, k.1);
+                        let name = wpf::text(ui, o, 20.0, 101.0, &s, ROW_INK);
+                        if row.clicked() || name.clicked() {
+                            ex.pick = Some(k);
+                        }
+                        if (row.double_clicked() || name.double_clicked())
+                            && !ex.fields.contains(&k)
+                        {
+                            ex.fields.push(k);
+                        }
+                    }
                 });
-                c[1].vertical_centered(|ui| {
-                    ui.add_space(70.0);
-                    let w = egui::vec2(100.0, 0.0);
-                    let can_move = ex.pick.is_some_and(|k| !ex.fields.contains(&k));
-                    if ui
-                        .add_enabled(can_move, egui::Button::new(t("Move")).min_size(w))
-                        .clicked()
-                        && let Some(k) = ex.pick
-                    {
+            let b = |y: f32| at(o, [215.0, y, 90.0, 22.0]);
+            let can_move = ex.pick.is_some_and(|k| !ex.fields.contains(&k));
+            if wpf::button(ui, b(189.0), t("Move"), can_move, false).clicked()
+                && let Some(k) = ex.pick
+            {
+                ex.fields.push(k);
+            }
+            if wpf::button(ui, b(216.0), t("Move All"), true, false).clicked() {
+                for &k in &available {
+                    if !ex.fields.contains(&k) {
                         ex.fields.push(k);
                     }
-                    if ui.add(egui::Button::new(t("Move All")).min_size(w)).clicked() {
-                        for &f in &available {
-                            if !ex.fields.contains(&(browse_to, f)) {
-                                ex.fields.push((browse_to, f));
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            !ex.fields.is_empty(),
-                            egui::Button::new(t("Clear All")).min_size(w),
-                        )
-                        .clicked()
-                    {
-                        ex.fields.clear();
-                    }
-                });
-                c[2].label(t("Group by"));
-                egui::Frame::group(c[2].style()).show(&mut c[2], |ui| {
-                    ui.set_min_size(egui::vec2(170.0, 50.0));
-                    if sort_names.is_empty() {
-                        ui.strong(t("(Unsorted)"));
-                    }
-                    for (i, n) in sort_names.iter().enumerate() {
-                        if let Some(g) = ex.group.get_mut(i) {
-                            ui.checkbox(g, n);
-                        }
-                    }
-                });
-                c[2].label(t("Field export order"));
-                egui::Frame::group(c[2].style()).show(&mut c[2], |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("exp_right")
-                        .min_scrolled_height(130.0)
-                        .max_height(130.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(170.0);
-                            let mut swap = None;
-                            let mut remove = None;
-                            for (i, &(to, f)) in ex.fields.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("↑").clicked() && i > 0 {
-                                        swap = Some((i - 1, i));
-                                    }
-                                    if ui.small_button("↓").clicked() && i + 1 < ex.fields.len() {
-                                        swap = Some((i, i + 1));
-                                    }
-                                    // Double-click takes a field out, as in FileMaker.
-                                    if ui.selectable_label(false, label(to, f)).double_clicked() {
-                                        remove = Some(i);
-                                    }
-                                });
-                            }
-                            if let Some((a, b)) = swap {
-                                ex.fields.swap(a, b);
-                            }
-                            if let Some(i) = remove {
-                                ex.fields.remove(i);
-                            }
-                        });
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.label(t("Type:"));
-                egui::ComboBox::from_id_salt("exp_fmt")
-                    .selected_text(format_name(ex.format))
-                    .show_ui(ui, |ui| {
-                        for f in [
-                            Format::Tab,
-                            Format::Csv,
-                            Format::Merge,
-                            Format::Html,
-                            Format::Xml,
-                            Format::Xlsx,
-                            Format::Dbf,
-                            Format::Fmp12,
-                        ] {
-                            ui.selectable_value(&mut ex.format, f, format_name(f));
-                        }
-                    });
-            });
-            // FileMaker dims the formatting option for DBF (and FileMaker Pro).
-            use Format::{Csv, Dbf, Fmp12, Merge, Tab};
-            let can_format = !matches!(ex.format, Dbf | Fmp12);
-            let label = t("Apply current layout's data formatting");
-            ui.add_enabled(can_format, egui::Checkbox::new(&mut ex.formatted, label));
-            let has_charset = matches!(ex.format, Csv | Tab | Merge | Dbf);
-            ui.add_enabled_ui(has_charset, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t("Output file character set:"));
-                    egui::ComboBox::from_id_salt("exp_cs")
-                        .selected_text(ex.charset.label())
-                        .show_ui(ui, |ui| {
-                            for c in Charset::ALL {
-                                ui.selectable_value(&mut ex.charset, c, c.label());
-                            }
-                        });
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
                 }
-                if ui
-                    .add_enabled(!ex.fields.is_empty(), egui::Button::new(t("Export")))
-                    .clicked()
+            }
+            let any = !ex.fields.is_empty();
+            if wpf::button(ui, b(243.0), t("Clear All"), any, false).clicked() {
+                ex.fields.clear();
+            }
+            // Group by: the sort fields, else « (Non triées) » in bold.
+            wpf::text(ui, o, 317.0, 79.0, t("Group by"), INK);
+            let gr = at(o, [317.0, 97.0, 255.0, 61.0]);
+            wpf::list_box(ui, gr, line);
+            crate::chrome::region(ui, gr, "liste Grouper par");
+            if sort_names.is_empty() {
+                let s = t("(Unsorted)");
+                let w = wpf::styled_width(ui, s, [true, false]);
+                wpf::styled(ui, at(o, [329.0, 101.0, w, 15.0]), s, INK, [true, false]);
+            }
+            for (i, n) in sort_names.iter().enumerate().take(3) {
+                if let Some(g) = ex.group.get_mut(i) {
+                    wpf::check(ui, o, 321.0, 101.0 + 18.0 * i as f32, n, g, true);
+                }
+            }
+            // The export order: ⬍ handles drag a row up or down.
+            wpf::text(ui, o, 317.0, 167.0, t("Field export order"), INK);
+            let er = at(o, [317.0, 185.0, 255.0, 143.0]);
+            wpf::list_box(ui, er, line);
+            crate::chrome::region(ui, er, "liste Ordre d'exportation");
+            let mut remove = None;
+            let mut moved = None;
+            for (i, &(to, f)) in ex.fields.iter().enumerate().take(7) {
+                let y = 187.0 + 20.0 * i as f32;
+                let r = at(o, [318.0, y, 253.0, 20.0]);
+                let hr = at(o, [320.0, y + 2.0, 16.0, 16.0]);
+                let h = ui.interact(hr, ui.scope_id().with(("exp_drag", i)), egui::Sense::drag());
+                wpf::handle(ui, hr, INK);
+                if h.drag_stopped()
+                    && let Some(p) = h.interact_pointer_pos()
                 {
-                    done = Some(true);
+                    let j = ((p.y - er.top() - 2.0) / 20.0).floor().max(0.0) as usize;
+                    moved = Some((i, j.min(ex.fields.len() - 1)));
                 }
-            });
+                let s = label(to, f);
+                let name = wpf::text(ui, o, 340.0, y + 2.0, &s, ROW_INK);
+                // Double-click takes a field out, as in FileMaker.
+                if wpf::row(ui, r, ("exp_row", i)).double_clicked() || name.double_clicked() {
+                    remove = Some(i);
+                }
+            }
+            if let Some((i, j)) = moved {
+                let k = ex.fields.remove(i);
+                ex.fields.insert(j, k);
+            }
+            if let Some(i) = remove {
+                ex.fields.remove(i);
+            }
+            // Options: the character set and the layout's formatting.
+            wpf::group(ui, o, [8.0, 334.0, 333.0, 66.0], t("Options"), wpf::BG);
+            use Format::{Csv, Dbf, Fmp12, Merge, Tab};
+            let has_charset = matches!(ex.format, Csv | Tab | Merge | Dbf);
+            wpf::text(ui, o, 17.0, 354.0, t("Output file character set:"), INK);
+            let cs: Vec<_> = Charset::ALL
+                .iter()
+                .map(|&c| (c, c.label(), c == ex.charset))
+                .collect();
+            let r = at(o, [126.0, 351.0, 195.0, 21.0]);
+            if let Some(c) = wpf::combo(ui, r, "exp_cs", ex.charset.label(), has_charset, &cs) {
+                ex.charset = c;
+            }
+            // FileMaker dims the formatting option for DBF (and FileMaker Pro).
+            let can_format = !matches!(ex.format, Dbf | Fmp12);
+            let s = t("Apply current layout's data formatting");
+            wpf::check(ui, o, 17.0, 378.0, s, &mut ex.formatted, can_format);
+            // The type: in the save dialog on the desktop (as FileMaker
+            // asks it before); here in the browser, which has none.
+            #[cfg(target_arch = "wasm32")]
+            {
+                wpf::text(ui, o, 350.0, 354.0, t("Type:"), INK);
+                let fs: Vec<_> = EXPORT_FORMATS
+                    .iter()
+                    .map(|&f| (f, format_name(f), f == ex.format))
+                    .collect();
+                let r = at(o, [390.0, 351.0, 182.0, 21.0]);
+                if let Some(f) = wpf::combo(ui, r, "exp_fmt", format_name(ex.format), true, &fs) {
+                    ex.format = f;
+                }
+            }
+            if wpf::button(
+                ui,
+                at(o, [407.0, 378.0, 79.0, 22.0]),
+                t("Export"),
+                any,
+                true,
+            )
+            .clicked()
+            {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [493.0, 378.0, 79.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
             None => self.m8.export = Some(ex),
             Some(false) => {}
-            Some(true) => self.write_export(ctx, &ex),
+            Some(true) => self.write_export(ctx, &mut ex),
         }
     }
 }
@@ -2155,74 +2476,116 @@ fn fetch(src: &str) -> Result<Vec<u8>, String> {
     Err(format!("{src}: not available in the browser"))
 }
 
-/// Character set and field delimiter choices of a text source; the rows
-/// are read again when one changes (`Some`).
-fn source_options(ui: &mut egui::Ui, imp: &mut Import) -> Option<Result<(), String>> {
+/// The character set and field delimiter of a text source at VIS-19's
+/// rectangles (capture pixels from `o`); true when one changed (the rows
+/// are then read again).
+fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
+    use crate::wpf::{self, INK, at};
     use Format::{Csv, Dbf, Merge, Tab, Xml};
     if imp.bytes.is_empty() || !matches!(imp.format, Csv | Tab | Merge | Xml | Dbf) {
-        return None;
+        return false;
     }
     let before = (imp.charset, imp.delimiter);
-    ui.horizontal(|ui| {
-        ui.label(t("Character set:"));
-        egui::ComboBox::from_id_salt("imp_cs")
-            .selected_text(imp.charset.label())
-            .show_ui(ui, |ui| {
-                for c in Charset::ALL {
-                    ui.selectable_value(&mut imp.charset, c, c.label());
-                }
-            });
-        if !matches!(imp.format, Csv | Tab) {
-            return;
-        }
-        ui.label(t("Field delimiter:"));
+    wpf::text(
+        ui,
+        o,
+        17.0,
+        403.0,
+        t("Character set for the source file:"),
+        INK,
+    );
+    let cs: Vec<_> = Charset::ALL
+        .iter()
+        .map(|&c| (c, c.label(), c == imp.charset))
+        .collect();
+    let r = wpf::at(o, [233.0, 398.0, 221.0, 25.0]);
+    if let Some(c) = wpf::combo(ui, r, "imp_cs", imp.charset.label(), true, &cs) {
+        imp.charset = c;
+    }
+    if matches!(imp.format, Csv | Tab) {
+        wpf::text(
+            ui,
+            o,
+            17.0,
+            433.0,
+            t("Field delimiter for the source file:"),
+            INK,
+        );
         let presets = [
+            (',', t("Comma")),
             ('\t', t("Tab")),
-            (',', ","),
-            (';', ";"),
-            ('|', "|"),
+            (';', t("Semicolon")),
             (' ', t("Space")),
+            ('|', "|"),
         ];
         let current = imp
             .delimiter
             .unwrap_or(if imp.format == Tab { '\t' } else { ',' });
-        let shown = presets
+        let preset = presets.iter().find(|p| p.0 == current);
+        let fr = i18n::french();
+        let n = if fr {
+            "radio Délimiteur prédéfini"
+        } else {
+            "Preset delimiter"
+        };
+        let r = at(o, [27.0, 456.0, 416.0, 30.0]);
+        if wpf::radio_bare(ui, r, n, preset.is_some(), true) && preset.is_none() {
+            imp.delimiter = Some(',');
+        }
+        let items: Vec<_> = presets
             .iter()
-            .find(|p| p.0 == current)
-            .map_or(t("Other"), |p| p.1);
-        egui::ComboBox::from_id_salt("imp_delim")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                for (c, label) in presets {
-                    ui.selectable_value(&mut imp.delimiter, Some(c), label);
-                }
-            });
-        ui.label(t("Other"));
+            .map(|&(c, s)| (c, s, Some(&(c, s)) == preset))
+            .collect();
+        let shown = preset.map_or(presets[0].1, |p| p.1);
+        let r = at(o, [46.0, 460.0, 200.0, 21.0]);
+        if let Some(c) = wpf::combo(ui, r, "imp_delim", shown, preset.is_some(), &items) {
+            imp.delimiter = Some(c);
+        }
+        let n = if fr { "radio Autre" } else { "Other delimiter" };
+        let r = at(o, [27.0, 486.0, 411.0, 24.0]);
+        // Other: picked by typing its character (the box stays enabled).
+        wpf::radio_bare(ui, r, n, preset.is_none(), true);
+        wpf::text(ui, o, 46.0, 490.0, t("Other:"), INK);
         let mut other: String = imp
             .delimiter
-            .filter(|c| !presets.iter().any(|p| p.0 == *c))
+            .filter(|_| preset.is_none())
             .map(String::from)
             .unwrap_or_default();
-        let edit = egui::TextEdit::singleline(&mut other)
-            .desired_width(24.0)
-            .char_limit(1);
-        if ui.add(edit).changed()
-            && let Some(c) = other.chars().next()
+        let n = if fr {
+            "Autre délimiteur"
+        } else {
+            "Other delimiter character"
+        };
+        let r = at(o, [86.0, 487.0, 100.0, 22.0]);
+        if wpf::text_box(ui, r, &mut other, n, true).changed()
+            && let Some(c) = other.chars().last()
         {
             imp.delimiter = Some(c);
         }
-    });
-    if before == (imp.charset, imp.delimiter) {
-        return None;
     }
-    Some(
-        engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter).map(
-            |rows| {
-                imp.rows = rows;
-                imp.sample = 0;
-            },
-        ),
-    )
+    before != (imp.charset, imp.delimiter)
+}
+
+/// The ⚙ button beside an option (BaseCraft's own drawing), named
+/// « engrenage »; orange when it applies.
+fn gear(ui: &egui::Ui, r: egui::Rect, on: bool) {
+    // Two of them: their own ids.
+    let id = ui.scope_id().with(("gear", r.min.y as i32));
+    let resp = ui.interact(r, id, egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "engrenage"));
+    let ink = if on {
+        crate::chrome::rgb(0xE8892B)
+    } else {
+        crate::chrome::rgb(0xAEAEAE)
+    };
+    let c = r.center();
+    let p = ui.painter();
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        let v = egui::vec2(a.cos(), a.sin());
+        p.line_segment([c + v * 4.0, c + v * 7.5], egui::Stroke::new(2.5, ink));
+    }
+    p.circle_stroke(c, 4.5, egui::Stroke::new(2.0, ink));
 }
 
 #[cfg(test)]

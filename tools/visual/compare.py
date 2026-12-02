@@ -159,6 +159,13 @@ def unquote(s):
     return s
 
 
+def plain(label):
+    """« Nom (titre de colonne) » → Nom; a text shown cut, « X (affiché
+    « X cu... ») », → X (its own parentheses kept)."""
+    m = re.fullmatch(r"(.*?)\s*\(affiché «.*»\)", label.strip())
+    return m.group(1) if m else re.sub(r"\s*\([^()]*\)$", "", label)
+
+
 def described(label):
     """« (bouton Enregistrement suivant) » → (« enregistrement suivant »,
     None); « (zone Numéro, « 1 ») » → (« numéro », « 1 »). « ( ) (opérateur
@@ -207,7 +214,7 @@ def match(ctl, widgets, used):
     if desc is None:
         # « Position (en-tête de section) », « pt (après Gauche) »: the
         # words in parentheses say which one.
-        want = re.sub(r"\s*\([^()]*\)$", "", want) or want
+        want = plain(want) or want
     for test in (
         lambda w: (w["label"] or w["value"]) in (want, ctl["label"]),
         lambda w: norm(w["label"] or w["value"]) == norm(want),
@@ -273,9 +280,9 @@ def layout_score(sheet, bc):
         notes = []
         got = w["label"] or w["value"]
         desc, value = described(ctl["label"])
-        plain = re.sub(r"\s*\([^()]*\)$", "", ctl["label"])
+        bare = plain(ctl["label"])
         named = desc and (norm(got) == desc or (desc.startswith("::") and norm(got).endswith(desc)))
-        if got not in (ctl["label"], plain, value) and not named:
+        if got not in (ctl["label"], bare, value) and not named:
             notes.append(f"label « {got} »")
         if ctl.get("font") and not same_font(ctl["font"], font["family"]):
             notes.append(f"font {font['family']}")
@@ -386,6 +393,8 @@ def check():
     assert described("(bouton Enregistrement suivant)") == ("enregistrement suivant", None)
     assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
     assert described("Nom") == (None, None)
+    assert plain("Nom (titre de colonne)") == "Nom"
+    assert plain("F ( a ; b ) (affiché « F ( a... »)") == "F ( a ; b )"
     assert described("( ) (opérateur parenthèses)") == (None, None)
     assert unquote("« OK »") == "OK" and unquote("\" \" (opérateur)") == "\" \" (opérateur)"
     assert described("(liste Table, « Factures », texte sélectionné)") == ("liste table", "Factures")

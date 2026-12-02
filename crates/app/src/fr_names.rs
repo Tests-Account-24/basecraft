@@ -1,302 +1,453 @@
-//! French function names (CAL-01 v1.2 §2.7): English name, French name,
-//! whether FileMaker shows it without parentheses. 🔸 Only the pairs marked
-//! « evaluated » were checked by evaluation; the others are paired by meaning.
+//! French function names (CAL-01 v1.3 §2.7): all 368 pairs verified
+//! (English names typed, French ones shown), with the call templates of
+//! *Spécifier le calcul*'s function list.
 
-/// (English, French, no parentheses, evaluated).
-pub const FUNCTIONS: &[(&str, &str, bool, bool)] = &[
-    ("Char", "Caractere", false, false),
-    ("Code", "Code", false, false),
-    ("Exact", "EstEgal", false, false),
-    ("Filter", "Filtre", false, false),
-    ("FilterValues", "ValeursFiltre", false, false),
-    ("GetAsCSS", "ObtenirCSS", false, false),
-    ("GetAsNumber", "ObtenirNombre", false, false),
-    ("GetAsSVG", "ObtenirSVG", false, false),
-    ("GetAsText", "ObtenirTexte", false, true),
-    ("GetAsURLEncoded", "ObtenirURLCodee", false, false),
-    ("GetValue", "ObtenirValeur", false, false),
-    ("Left", "Debut", false, false),
-    ("LeftValues", "ValeursDebut", false, false),
-    ("LeftWords", "MotsDebut", false, false),
-    ("Length", "Longueur", false, true),
-    ("Lower", "Minuscule", false, false),
-    ("Middle", "Extrait", false, false),
-    ("MiddleValues", "ValeursExtraites", false, false),
-    ("MiddleWords", "MotsExtraits", false, false),
-    ("PatternCount", "Occurrences", false, false),
-    ("Position", "Position", false, false),
-    ("Proper", "NomPropre", false, false),
-    ("Quote", "Citation", false, false),
-    ("Replace", "Remplace", false, false),
-    ("Right", "Fin", false, false),
-    ("RightValues", "ValeursFin", false, false),
-    ("RightWords", "MotsFin", false, false),
-    ("SerialIncrement", "IncrementSerie", false, false),
-    ("SortValues", "SortValues", false, false),
-    ("Substitute", "Substituer", false, false),
-    ("Trim", "SupprimerEspace", false, false),
-    ("TrimAll", "SupprimerTypeEspace", false, false),
-    ("UniqueValues", "UniqueValues", false, false),
-    ("Upper", "Majuscule", false, true),
-    ("ValueCount", "DecompteValeurs", false, false),
-    ("WordCount", "NombreMots", false, false),
-    ("RGB", "RVB", false, false),
-    ("TextColor", "CouleurTexte", false, false),
-    ("TextColorRemove", "SupprimerCouleurTexte", false, false),
-    ("TextFont", "PoliceTexte", false, false),
-    ("TextFontRemove", "SupprimerPoliceTexte", false, false),
-    ("TextFormatRemove", "SupprimerFormatTexte", false, false),
-    ("TextSize", "TailleTexte", false, false),
-    ("TextSizeRemove", "SupprimerTailleTexte", false, false),
-    ("TextStyleAdd", "AjoutStyleTexte", false, false),
-    ("TextStyleRemove", "SupprimerStyleTexte", false, false),
-    ("Abs", "Abs", false, false),
-    ("Ceiling", "Plafond", false, false),
-    ("Combination", "Combinaison", false, false),
-    ("Div", "Div", false, false),
-    ("Exp", "Exp", false, false),
-    ("Factorial", "Factoriel", false, false),
-    ("Floor", "Plancher", false, false),
-    ("Int", "Ent", false, false),
-    ("Lg", "Lg", false, false),
-    ("Ln", "Ln", false, false),
-    ("Log", "Log", false, false),
-    ("Mod", "Mod", false, false),
-    ("Random", "Alea", true, false),
-    ("Round", "Arrondi", false, true),
-    ("SetPrecision", "Precision", false, false),
-    ("Sign", "Signe", false, false),
-    ("Sqrt", "Racine", false, false),
-    ("Truncate", "Tronque", false, false),
-    ("Acos", "Acos", false, false),
-    ("Asin", "Asin", false, false),
-    ("Atan", "Atan", false, false),
-    ("Cos", "Cos", false, false),
-    ("Degrees", "Degres", false, false),
-    ("Pi", "Pi", true, false),
-    ("Radians", "Radians", false, false),
-    ("Sin", "Sin", false, false),
-    ("Tan", "Tan", false, false),
-    ("FV", "Vc", false, false),
-    ("NPV", "Npv", false, false),
-    ("PMT", "Remboursement", false, false),
-    ("PV", "Va", false, false),
-    ("Date", "Date", false, false),
-    ("Day", "Jour", false, false),
-    ("DayName", "NomJour", false, false),
-    ("DayOfWeek", "JourSemaine", false, false),
-    ("DayOfYear", "JourAnnee", false, false),
-    ("GetAsDate", "ObtenirDate", false, false),
-    ("GetAsTime", "ObtenirHeure", false, false),
-    ("GetAsTimestamp", "ObtenirHorodatage", false, false),
-    ("Hour", "Heures", false, false),
-    ("Minute", "Minutes", false, false),
-    ("Month", "Mois", false, false),
-    ("MonthName", "NomMois", false, false),
-    ("Seconds", "Secondes", false, false),
-    ("Time", "Heure", false, false),
-    ("Timestamp", "Horodatage", false, false),
-    ("WeekOfYear", "SemaineAnnee", false, false),
-    ("WeekOfYearFiscal", "SemaineExercice", false, false),
-    ("Year", "Annee", false, false),
-    ("Average", "Moyenne", false, false),
-    ("Count", "Decompte", false, false),
-    ("Extend", "Multivaluee", false, false),
-    ("GetRepetition", "ObtenirRepetition", false, false),
-    ("Last", "Derniere", false, false),
-    ("List", "Liste", false, false),
-    ("Max", "Max", false, false),
-    ("Min", "Min", false, false),
-    ("StDev", "EcartType", false, false),
-    ("StDevP", "EcartTypePop", false, false),
-    ("Sum", "Somme", false, false),
-    ("Variance", "Variance", false, false),
-    ("VarianceP", "VarianceP", false, false),
-    ("Case", "Cas", false, true),
-    ("Choose", "Choisir", false, false),
-    ("Evaluate", "Evaluation", false, false),
-    ("EvaluationError", "ErreurEvaluation", false, false),
-    ("GetAsBoolean", "ObtenirCommeBooleen", false, false),
-    ("GetField", "ResultatRubrique", false, false),
-    ("GetNthRecord", "ObtenirEniemeEnreg", false, false),
-    ("GetSummary", "Recapitulatif", false, false),
-    ("If", "Si", false, true),
-    ("IsEmpty", "EstVide", false, false),
-    ("IsValid", "EstCorrect", false, false),
-    ("IsValidExpression", "EstExpressionValide", false, false),
-    ("Let", "Definir", false, false),
-    ("Lookup", "ReferenceExterne", false, false),
-    ("LookupNext", "ReferenceExterneSuivante", false, false),
-    ("Self", "Contenu", true, false),
-    ("SetRecursion", "DefinirRecursion", false, false),
-    ("While", "TantQue", false, false),
-    ("JSONDeleteElement", "JSONDeleteElement", false, false),
-    ("JSONFormatElements", "JSONFormatElements", false, false),
-    ("JSONGetElement", "JSONGetElement", false, false),
-    ("JSONGetElementType", "JSONGetElementType", false, false),
-    ("JSONListKeys", "JSONListKeys", false, false),
-    ("JSONListValues", "JSONListValues", false, false),
-    ("JSONMakeArray", "JSONMakeArray", false, false),
-    ("JSONParse", "JSONParse", false, false),
-    ("JSONParsedState", "JSONParsedState", false, false),
-    ("JSONSetElement", "JSONSetElement", false, false),
-    ("Base64Decode", "Base64Decode", false, false),
-    ("Base64Encode", "Base64Encode", false, false),
-    ("Base64EncodeRFC", "Base64EncodeRFC", false, false),
-    ("CryptAuthCode", "CryptAuthCode", false, false),
-    ("CryptDecrypt", "CryptDecrypt", false, false),
-    ("CryptDecryptBase64", "CryptDecryptBase64", false, false),
-    ("CryptDigest", "CryptDigest", false, false),
-    ("CryptEncrypt", "CryptEncrypt", false, false),
-    ("CryptEncryptBase64", "CryptEncryptBase64", false, false),
+/// (English, the French entry of the function list: its call template).
+/// The name is the template up to its first space; no parenthesis, no
+/// argument (`Alea`); `{(`, an optional one (`NomsFenetres {( nomFichier )}`).
+pub const FUNCTIONS: &[(&str, &str)] = &[
+    ("Char", "Caractere ( Nombre )"),
+    ("Code", "Code ( Texte )"),
+    ("Exact", "EstEgal ( TexteOrigine ; TexteComparaison )"),
+    ("Filter", "Filtre ( TexteAFiltrer ; TexteFiltre )"),
+    (
+        "FilterValues",
+        "ValeursFiltre ( TexteAFiltrer ; ValeursFiltre )",
+    ),
+    ("GetAsCSS", "ObtenirCSS ( Texte )"),
+    ("GetAsNumber", "ObtenirNombre ( Texte )"),
+    ("GetAsSVG", "ObtenirSVG ( Texte )"),
+    ("GetAsText", "ObtenirTexte ( Données )"),
+    ("GetAsURLEncoded", "ObtenirURLCodee ( Texte )"),
+    (
+        "GetValue",
+        "ObtenirValeur ( listeDeValeurs ; numéroValeur )",
+    ),
+    ("Left", "Debut ( Texte ; NombreCaractères )"),
+    ("LeftValues", "ValeursDebut ( Texte ; NombreValeurs )"),
+    ("LeftWords", "MotsDebut ( Texte ; NombreMots )"),
+    ("Length", "Longueur ( Texte )"),
+    ("Lower", "Minuscule ( Texte )"),
+    ("Middle", "Extrait ( Texte ; Début ; NombreCaractères )"),
+    (
+        "MiddleValues",
+        "ValeursExtraites ( Texte ; ValeurDébut ; NombreValeurs )",
+    ),
+    (
+        "MiddleWords",
+        "MotsExtraits ( Texte ; MotDébut ; NombreMots )",
+    ),
+    ("PatternCount", "Occurrences ( Texte ; ChaîneRecherchée )"),
+    (
+        "Position",
+        "Position ( Texte ; ChaîneRecherchée ; Début ; Occurrence )",
+    ),
+    ("Proper", "NomPropre ( Texte )"),
+    ("Quote", "Citation ( Texte )"),
+    (
+        "Replace",
+        "Remplace ( Texte ; Début ; NombreCaractères ; TexteRemplacement )",
+    ),
+    ("Right", "Fin ( Texte ; NombreCaractères )"),
+    ("RightValues", "ValeursFin ( Texte ; NombreValeurs )"),
+    ("RightWords", "MotsFin ( Texte ; NombreMots )"),
+    ("SerialIncrement", "IncrementSerie ( Texte ; Incrément )"),
+    (
+        "SortValues",
+        "SortValues ( valeurs {; typeDeDonnée ; locale } )",
+    ),
+    (
+        "Substitute",
+        "Substituer ( Texte ; ChaîneRecherche ; ChaîneRemplacement )",
+    ),
+    ("Trim", "SupprimerEspace ( Texte )"),
+    (
+        "TrimAll",
+        "SupprimerTypeEspace ( Texte ; SuppressionEspaces ; SuppressionType )",
+    ),
+    (
+        "UniqueValues",
+        "UniqueValues ( valeurs {; typeDeDonnée ; locale } )",
+    ),
+    ("Upper", "Majuscule ( Texte )"),
+    ("ValueCount", "DecompteValeurs ( Texte )"),
+    ("WordCount", "NombreMots ( Texte )"),
+    ("RGB", "RVB ( Rouge ; Vert ; Bleu )"),
+    (
+        "TextColor",
+        "CouleurTexte ( Texte ; Rvb ( Rouge ; Vert ; Bleu ) )",
+    ),
+    (
+        "TextColorRemove",
+        "SupprimerCouleurTexte ( texte {; RVB  ( rouge ; vert ; bleu )} )",
+    ),
+    ("TextFont", "PoliceTexte ( Texte ; Police )"),
+    (
+        "TextFontRemove",
+        "SupprimerPoliceTexte ( texte {; policeASupprimer } )",
+    ),
+    ("TextFormatRemove", "SupprimerFormatTexte ( texte )"),
+    ("TextSize", "TailleTexte ( Texte ; TaillePolice )"),
+    (
+        "TextSizeRemove",
+        "SupprimerTailleTexte ( texte {; tailleASupprimer } )",
+    ),
+    ("TextStyleAdd", "AjoutStyleTexte ( Texte ; Style )"),
+    ("TextStyleRemove", "SupprimerStyleTexte ( Texte ; Styles )"),
+    ("Abs", "Abs ( Nombre )"),
+    ("Ceiling", "Plafond ( Nombre )"),
+    ("Combination", "Combinaison ( Taille ; NombreChoix )"),
+    ("Div", "Div ( Nombre ; Diviseur )"),
+    ("Exp", "Exp ( Nombre )"),
+    ("Factorial", "Factoriel ( Nombre {; NombreFacteurs} )"),
+    ("Floor", "Plancher ( Nombre )"),
+    ("Int", "Ent ( Nombre )"),
+    ("Lg", "Lg ( Nombre )"),
+    ("Ln", "Ln ( Nombre )"),
+    ("Log", "Log ( Nombre )"),
+    ("Mod", "Mod ( Nombre ; Diviseur )"),
+    ("Random", "Alea"),
+    ("Round", "Arrondi ( Nombre ; Décimales )"),
+    ("SetPrecision", "Precision ( Expression ; Précision )"),
+    ("Sign", "Signe ( Nombre )"),
+    ("Sqrt", "Racine ( Nombre )"),
+    ("Truncate", "Tronque ( Nombre ; Décimales )"),
+    ("Acos", "Acos ( Nombre )"),
+    ("Asin", "Asin ( Nombre )"),
+    ("Atan", "Atan ( Nombre )"),
+    ("Cos", "Cos ( AngleRadians )"),
+    ("Degrees", "Degres ( AngleRadians )"),
+    ("Pi", "Pi"),
+    ("Radians", "Radians ( AngleDegrés )"),
+    ("Sin", "Sin ( AngleRadians )"),
+    ("Tan", "Tan ( AngleRadians )"),
+    ("FV", "Vc ( Versement ; TauxIntérêt ; Périodes )"),
+    ("NPV", "Npv ( Versement ; TauxIntérêt )"),
+    ("PMT", "Remboursement ( Somme ; TauxIntérêt ; Périodes )"),
+    ("PV", "Va ( Versement ; TauxIntérêt ; Périodes )"),
+    ("Date", "Date ( Mois ; Jour ; Année )"),
+    ("Day", "Jour ( Date )"),
+    ("DayName", "NomJour ( Date )"),
+    ("DayOfWeek", "JourSemaine ( Date )"),
+    ("DayOfYear", "JourAnnee ( Date )"),
+    ("GetAsDate", "ObtenirDate ( Texte )"),
+    ("GetAsTime", "ObtenirHeure ( Texte )"),
+    ("GetAsTimestamp", "ObtenirHorodatage ( Texte )"),
+    ("Hour", "Heures ( Heure )"),
+    ("Minute", "Minutes ( Heure )"),
+    ("Month", "Mois ( Date )"),
+    ("MonthName", "NomMois ( Date )"),
+    ("Seconds", "Secondes ( Heure )"),
+    ("Time", "Heure ( Heures ; Minutes ; Secondes )"),
+    ("Timestamp", "Horodatage ( Date ; Heure )"),
+    ("WeekOfYear", "SemaineAnnee ( Date )"),
+    ("WeekOfYearFiscal", "SemaineExercice ( Date ; JourDépart )"),
+    ("Year", "Annee ( Date )"),
+    ("Average", "Moyenne ( Rubrique {; Rubrique...} )"),
+    ("Count", "Decompte ( Rubrique {; Rubrique...} )"),
+    ("Extend", "Multivaluee ( RubriqueNonMultivaluée )"),
+    (
+        "GetRepetition",
+        "ObtenirRepetition ( RubriqueMultivaluée ; Nombre )",
+    ),
+    ("Last", "Derniere ( RubriqueMultivaluée )"),
+    ("List", "Liste ( Rubrique {; Rubrique...} )"),
+    ("Max", "Max ( Rubrique {; Rubrique...} )"),
+    ("Min", "Min ( Rubrique {; Rubrique...} )"),
+    ("StDev", "EcartType ( Rubrique {; Rubrique...} )"),
+    ("StDevP", "EcartTypePop ( Rubrique {; Rubrique...} )"),
+    ("Sum", "Somme ( Rubrique {; Rubrique...} )"),
+    ("Variance", "Variance ( Rubrique {; Rubrique...} )"),
+    ("VarianceP", "VarianceP ( Rubrique {; Rubrique...} )"),
+    (
+        "Case",
+        "Cas ( Test1 ; Résultat1 {; Test2 ; Résultat2 ; ... ; RésultatParDéfaut} )",
+    ),
+    (
+        "Choose",
+        "Choisir ( Test ; Résultat0 {; Résultat1 ; Résultat2...} )",
+    ),
+    (
+        "Evaluate",
+        "Evaluation ( Expression {; [Rubrique1 ; Rubrique2 ;...]} )",
+    ),
+    ("EvaluationError", "ErreurEvaluation ( Expression )"),
+    ("GetAsBoolean", "ObtenirCommeBooleen ( données )"),
+    ("GetField", "ResultatRubrique ( Rubrique )"),
+    (
+        "GetNthRecord",
+        "ObtenirEniemeEnreg ( Rubrique ; numéroEnreg )",
+    ),
+    (
+        "GetSummary",
+        "Recapitulatif ( RubriqueStatistique ; RubriqueRegroupement )",
+    ),
+    ("If", "Si ( Test ; Résultat1 {; Résultat2} )"),
+    ("IsEmpty", "EstVide ( Rubrique )"),
+    ("IsValid", "EstCorrect ( Rubrique )"),
+    ("IsValidExpression", "EstExpressionValide ( Expression )"),
+    (
+        "Let",
+        "Definir ( {[} Var1 = Expression1 {; Var2 = Expression2...]} ; Calcul )",
+    ),
+    (
+        "Lookup",
+        "ReferenceExterne ( RubriqueSource {; EchecExpression} )",
+    ),
+    (
+        "LookupNext",
+        "ReferenceExterneSuivante ( RubriqueSource ; IndicateurInférieurSupérieur )",
+    ),
+    ("Self", "Contenu"),
+    (
+        "SetRecursion",
+        "DefinirRecursion ( expression ; itérationsMax )",
+    ),
+    (
+        "While",
+        "TantQue ( [ variableInitiale ] ; condition ; [ logique ] ; résultat )",
+    ),
+    (
+        "JSONDeleteElement",
+        "JSONDeleteElement ( json ; cléOuIndexOuChemin )",
+    ),
+    ("JSONFormatElements", "JSONFormatElements ( json )"),
+    (
+        "JSONGetElement",
+        "JSONGetElement ( json ; cléOuIndexOuChemin )",
+    ),
+    (
+        "JSONGetElementType",
+        "JSONGetElementType ( json ; cléOuIndexOuChemin )",
+    ),
+    ("JSONListKeys", "JSONListKeys ( json ; cléOuIndexOuChemin )"),
+    (
+        "JSONListValues",
+        "JSONListValues ( json ; cléOuIndexOuChemin )",
+    ),
+    (
+        "JSONMakeArray",
+        "JSONMakeArray ( listeDeValeurs ; séparateur ; type )",
+    ),
+    ("JSONParse", "JSONParse ( json )"),
+    ("JSONParsedState", "JSONParsedState ( json )"),
+    (
+        "JSONSetElement",
+        "JSONSetElement ( json ; cléOuIndexOuChemin ; valeur ; type )",
+    ),
+    (
+        "Base64Decode",
+        "Base64Decode ( texte {; NomFichierAvecExtension } )",
+    ),
+    ("Base64Encode", "Base64Encode ( données )"),
+    ("Base64EncodeRFC", "Base64EncodeRFC ( NuméroRFC ; donnée )"),
+    (
+        "CryptAuthCode",
+        "CryptAuthCode ( donnée ; algorithme ; clé )",
+    ),
+    ("CryptDecrypt", "CryptDecrypt ( conteneur ; clé )"),
+    ("CryptDecryptBase64", "CryptDecryptBase64 ( texte ; clé )"),
+    ("CryptDigest", "CryptDigest ( donnée ; algorithme )"),
+    ("CryptEncrypt", "CryptEncrypt ( donnée ; clé )"),
+    ("CryptEncryptBase64", "CryptEncryptBase64 ( donnée ; clé )"),
     (
         "CryptGenerateSignature",
-        "CryptGenerateSignature",
-        false,
-        false,
+        "CryptGenerateSignature ( données ; algorithme ; cléRSAPrivée ; motDePasseClé )",
     ),
-    ("CryptVerifySignature", "CryptVerifySignature", false, false),
+    (
+        "CryptVerifySignature",
+        "CryptVerifySignature ( données ; algorithme ; cléRSAPublique ; signature )",
+    ),
     (
         "GetContainerAttribute",
-        "ObtenirAttributConteneur",
-        false,
-        false,
+        "ObtenirAttributConteneur ( Rubrique ; NomAttribut )",
     ),
-    ("GetHeight", "ObtenirHauteur", false, false),
-    ("GetLiveText", "ObtenirTexteEnDirect", false, false),
+    ("GetHeight", "ObtenirHauteur ( Rubrique )"),
+    ("GetLiveText", "ObtenirTexteEnDirect ( conteneur ; langue )"),
     (
         "GetLiveTextAsJSON",
-        "ObtenirTexteEnDirectEnJSON",
-        false,
-        false,
+        "ObtenirTexteEnDirectEnJSON ( conteneur ; langue )",
     ),
-    ("GetTextFromPDF", "ObtenirTexteDepuisPDF", false, false),
-    ("GetThumbnail", "ObtenirMiniature", false, false),
-    ("GetWidth", "ObtenirLargeur", false, false),
-    ("HexDecode", "HexDecode", false, false),
-    ("HexEncode", "HexEncode", false, false),
-    ("ReadQRCode", "LireCodeQR", false, false),
-    ("TextDecode", "TextDecode", false, false),
-    ("TextEncode", "TextEncode", false, false),
-    ("VerifyContainer", "VerifierConteneur", false, false),
-    ("BaseTableComment", "CommentaireTableDeBase", false, false),
-    ("BaseTableIDs", "IDsTablesBase", false, false),
-    ("BaseTableNames", "NomsTablesBase", false, false),
-    ("DatabaseNames", "NomsBases", true, false),
-    ("FieldAnnotation", "AnnotationRubrique", false, false),
-    ("FieldBounds", "TailleRubrique", false, false),
-    ("FieldComment", "CommentaireRubrique", false, false),
-    ("FieldDisplayNames", "NomsAffichageRubrique", false, false),
-    ("FieldIDs", "IDsRubriques", false, false),
-    ("FieldNames", "NomsRubriques", false, false),
-    ("FieldRepetitions", "ValeursRubrique", false, false),
-    ("FieldStyle", "StyleRubrique", false, false),
-    ("FieldType", "TypeRubrique", false, false),
+    ("GetTextFromPDF", "ObtenirTexteDepuisPDF ( conteneur )"),
+    (
+        "GetThumbnail",
+        "ObtenirMiniature ( Rubrique ; largeur ; hauteur )",
+    ),
+    ("GetWidth", "ObtenirLargeur ( Rubrique )"),
+    (
+        "HexDecode",
+        "HexDecode ( donnée {; nomDeFichierAvecExtension } )",
+    ),
+    ("HexEncode", "HexEncode ( donnée )"),
+    ("ReadQRCode", "LireCodeQR ( container )"),
+    ("TextDecode", "TextDecode ( conteneur ; encodage )"),
+    (
+        "TextEncode",
+        "TextEncode ( texte ; encodage ; finsDeLigne )",
+    ),
+    ("VerifyContainer", "VerifierConteneur ( Rubrique )"),
+    (
+        "BaseTableComment",
+        "CommentaireTableDeBase ( nomFichier ; nomTableDeBase )",
+    ),
+    ("BaseTableIDs", "IDsTablesBase ( NomFichier )"),
+    ("BaseTableNames", "NomsTablesBase ( NomFichier )"),
+    ("DatabaseNames", "NomsBases"),
+    (
+        "FieldAnnotation",
+        "AnnotationRubrique ( nomFichier ; nomRubrique )",
+    ),
+    (
+        "FieldBounds",
+        "TailleRubrique ( NomFichier ; NomModèle ; NomRubrique )",
+    ),
+    (
+        "FieldComment",
+        "CommentaireRubrique ( NomFichier ; NomRubrique )",
+    ),
+    (
+        "FieldDisplayNames",
+        "NomsAffichageRubrique ( nomFichier ; nomRubrique )",
+    ),
+    ("FieldIDs", "IDsRubriques ( NomFichier ; NomModèle )"),
+    ("FieldNames", "NomsRubriques ( NomFichier ; NomModèle )"),
+    (
+        "FieldRepetitions",
+        "ValeursRubrique ( NomFichier ; NomModèle ; NomRubrique )",
+    ),
+    (
+        "FieldStyle",
+        "StyleRubrique ( NomFichier ; NomModèle ; NomRubrique )",
+    ),
+    ("FieldType", "TypeRubrique ( NomFichier ; NomRubrique )"),
     (
         "GetNextSerialValue",
-        "ResultatValeurSerieSuivante",
-        false,
-        false,
+        "ResultatValeurSerieSuivante ( NomFichier ; NomRubrique )",
     ),
-    ("LayoutIDs", "IDsModeles", false, false),
-    ("LayoutNames", "NomsModeles", false, false),
-    ("LayoutObjectNames", "NomsObjetsModeles", false, false),
-    ("RelationInfo", "InfosLien", false, false),
-    ("ScriptIDs", "IDsScripts", false, false),
-    ("ScriptNames", "NomsScripts", false, false),
-    ("TableIDs", "IDsTables", false, false),
-    ("TableNames", "NomsTables", false, false),
-    ("ValueListIDs", "IDsListesValeurs", false, false),
-    ("ValueListItems", "ElementsListeValeurs", false, false),
-    ("ValueListNames", "NomsListesValeurs", false, false),
-    ("WindowNames", "NomsFenetres", false, false),
+    ("LayoutIDs", "IDsModeles ( NomFichier )"),
+    ("LayoutNames", "NomsModeles ( NomFichier )"),
+    (
+        "LayoutObjectNames",
+        "NomsObjetsModeles ( NomFichier ; NomModèle )",
+    ),
+    ("RelationInfo", "InfosLien ( NomFichier ; NomTable )"),
+    ("ScriptIDs", "IDsScripts ( NomFichier )"),
+    ("ScriptNames", "NomsScripts ( NomFichier )"),
+    ("TableIDs", "IDsTables ( NomFichier )"),
+    ("TableNames", "NomsTables ( NomFichier )"),
+    ("ValueListIDs", "IDsListesValeurs ( NomFichier )"),
+    (
+        "ValueListItems",
+        "ElementsListeValeurs ( NomFichier ; ListeValeurs )",
+    ),
+    ("ValueListNames", "NomsListesValeurs ( NomFichier )"),
+    ("WindowNames", "NomsFenetres {( nomFichier )}"),
     (
         "ConvertFromFileMakerPath",
-        "ConvertFromFileMakerPath",
-        false,
-        false,
+        "ConvertFromFileMakerPath ( Cheminfilemaker ; format )",
     ),
     (
         "ConvertToFileMakerPath",
-        "ConvertToFileMakerPath",
-        false,
-        false,
+        "ConvertToFileMakerPath ( Cheminstandard ; format )",
     ),
-    ("GetAddonInfo", "ObtenirInfoExtension", false, false),
-    ("GetBaseTableName", "ObtenirNomTableBase", false, false),
-    ("GetFieldName", "ObtenirNomRubrique", false, false),
+    ("GetAddonInfo", "ObtenirInfoExtension ( IDExtension )"),
+    ("GetBaseTableName", "ObtenirNomTableBase ( rubrique )"),
+    ("GetFieldName", "ObtenirNomRubrique ( Rubrique )"),
     (
         "GetLayoutObjectAttribute",
-        "ObtenirAttributObjetModele",
-        false,
-        false,
+        "ObtenirAttributObjetModele ( NomObjet ; NomAttribut {; NuméroValeur ; NuméroRangéeTableExterne} )",
     ),
     (
         "GetLayoutObjectOwnerInfo",
-        "ObtenirInfoProprietaireObjetModele",
-        false,
-        false,
+        "ObtenirInfoProprietaireObjetModele ( IDObjet )",
     ),
     (
         "GetPersistentData",
-        "ObtenirDonnéesPersistantes",
-        false,
-        false,
+        "ObtenirDonnéesPersistantes ( nom ; IDInstance )",
     ),
     (
         "GetRecordIDsFromFoundSet",
-        "ObtenirIDEnregistrementDansJeuTrouvé",
-        false,
-        false,
+        "ObtenirIDEnregistrementDansJeuTrouvé ( type { ; occurrenceTableOuTableExterne } )",
     ),
-    ("LayoutObjectUUID", "UUIDObjetModele", true, false),
+    ("LayoutObjectUUID", "UUIDObjetModele"),
     (
         "ListPersistentDataIDs",
-        "ListeIDDonnéesPersistantes",
-        false,
-        false,
+        "ListeIDDonnéesPersistantes ( nom )",
     ),
     (
         "GetAVPlayerAttribute",
-        "ObtenirAttributAVPlayer",
-        false,
-        false,
+        "ObtenirAttributAVPlayer ( NomAttribut )",
     ),
-    ("GetSensor", "ObtenirCapteur", false, false),
-    ("Location", "Emplacement", false, false),
-    ("LocationValues", "ValeursEmplacement", false, false),
-    ("RangeBeacons", "DetecterBeacons", false, false),
-    ("DayNameJ", "NomJourJ", false, false),
-    ("Furigana", "Furigana", false, false),
-    ("Hiragana", "Hiragana", false, false),
-    ("KanaHankaku", "KanaHankaku", false, false),
-    ("KanaZenkaku", "KanaZenkaku", false, false),
-    ("KanjiNumeral", "ChiffreKanji", false, false),
-    ("Katakana", "Katakana", false, false),
-    ("MonthNameJ", "NomMoisJ", false, false),
-    ("NumToJText", "NombreVersTexteJ", false, false),
-    ("RomanHankaku", "RomanHankaku", false, false),
-    ("RomanZenkaku", "RomanZenkaku", false, false),
-    ("YearName", "NomAnnee", false, false),
-    ("AddEmbeddings", "AddEmbeddings", false, false),
-    ("ComputeModel", "ComputeModel", false, false),
-    ("CosineSimilarity", "CosineSimilarity", false, false),
-    ("GetEmbedding", "GetEmbedding", false, false),
-    ("GetEmbeddingAsFile", "GetEmbeddingAsFile", false, false),
-    ("GetEmbeddingAsText", "GetEmbeddingAsText", false, false),
-    ("GetFieldsOnLayout", "GetFieldsOnLayout", false, false),
-    ("GetModelAttributes", "GetModelAttributes", false, false),
-    ("GetRAGSpaceInfo", "GetRAGSpaceInfo", false, false),
-    ("GetTableDDL", "GetTableDDL", false, false),
-    ("GetTokenCount", "GetTokenCount", false, false),
-    ("NormalizeEmbedding", "NormalizeEmbedding", false, false),
-    ("PredictFromModel", "PredictFromModel", false, false),
-    ("SubtractEmbeddings", "SubtractEmbeddings", false, false),
-    ("ExecuteSQL", "ExecuterSQL", false, false),
-    ("ExecuteSQLe", "ExecuterSQLe", false, false),
+    (
+        "GetSensor",
+        "ObtenirCapteur ( NomCapteur {; Option1 ; Option2 } )",
+    ),
+    ("Location", "Emplacement ( précision {; délai} )"),
+    (
+        "LocationValues",
+        "ValeursEmplacement ( précision {; délai} )",
+    ),
+    (
+        "RangeBeacons",
+        "DetecterBeacons ( UUID {; délai; majeur; mineur} )",
+    ),
+    ("DayNameJ", "NomJourJ ( Date )"),
+    ("Furigana", "Furigana ( texte {; option } )"),
+    ("Hiragana", "Hiragana ( Texte )"),
+    ("KanaHankaku", "KanaHankaku ( Texte )"),
+    ("KanaZenkaku", "KanaZenkaku ( Texte )"),
+    ("KanjiNumeral", "ChiffreKanji ( Texte )"),
+    ("Katakana", "Katakana ( Texte )"),
+    ("MonthNameJ", "NomMoisJ ( Date )"),
+    (
+        "NumToJText",
+        "NombreVersTexteJ ( Nombre ; Séparateur ; TypeCaractère )",
+    ),
+    ("RomanHankaku", "RomanHankaku ( Texte )"),
+    ("RomanZenkaku", "RomanZenkaku ( Texte )"),
+    ("YearName", "NomAnnee ( Date ; Format )"),
+    ("AddEmbeddings", "AddEmbeddings ( v1 ; v2 )"),
+    (
+        "ComputeModel",
+        "ComputeModel ( nomModèle ; nom1 ; valeur1 {nom2; valeur2;...nomN; valeurN } )",
+    ),
+    ("CosineSimilarity", "CosineSimilarity ( v1 ; v2 )"),
+    ("GetEmbedding", "GetEmbedding ( compte ; modèle ; entrée )"),
+    (
+        "GetEmbeddingAsFile",
+        "GetEmbeddingAsFile ( texte {; nomDeFichierAvecExtension } )",
+    ),
+    ("GetEmbeddingAsText", "GetEmbeddingAsText ( données )"),
+    ("GetFieldsOnLayout", "GetFieldsOnLayout ( nomModèle )"),
+    ("GetModelAttributes", "GetModelAttributes ( nomModèle )"),
+    (
+        "GetRAGSpaceInfo",
+        "GetRAGSpaceInfo ( nomCompteRAG {; IDEspace } )",
+    ),
+    (
+        "GetTableDDL",
+        "GetTableDDL ( nomsOccurrenceDeTable ; ignorerErreur )",
+    ),
+    ("GetTokenCount", "GetTokenCount ( texte )"),
+    (
+        "NormalizeEmbedding",
+        "NormalizeEmbedding ( données { ; dimension } )",
+    ),
+    ("PredictFromModel", "PredictFromModel ( nomModèle ; v1 )"),
+    ("SubtractEmbeddings", "SubtractEmbeddings ( v1 ; v2 )"),
+    (
+        "ExecuteSQL",
+        "ExecuterSQL ( RequêteSQL ; séparateurRubrique ; séparateurLigne { ; arguments... } )",
+    ),
+    (
+        "ExecuteSQLe",
+        "ExecuterSQLe ( RequêteSQL ; séparateurRubrique ; séparateurLigne { ; arguments... } )",
+    ),
 ];
 
-/// `Get` parameters: (English, French). 🔸 all paired by meaning.
+/// `Get` parameters: (English, French), verified. `SortOrder` has none:
+/// FileMaker refuses `Get ( SortOrder )` (« Ce paramètre est incorrect pour
+/// la fonction OBTENIR. »).
 pub const GET: &[(&str, &str)] = &[
     ("AccountExtendedPrivileges", "PrivilègesEtendusCompte"),
     ("AccountGroupName", "NomGroupeCompte"),
@@ -465,14 +616,70 @@ pub fn english(src: &str) -> String {
     rename(src, false)
 }
 
+/// The function list of *Spécifier le calcul* in the French UI: the 230
+/// templates and `Obtenir ( <parameter> )` for the 138 `Get` parameters,
+/// by name (368 entries).
+pub fn templates() -> Vec<String> {
+    let mut v: Vec<String> = FUNCTIONS
+        .iter()
+        .map(|&(_, t)| t.to_string())
+        .chain(GET.iter().map(|&(_, p)| format!("Obtenir ( {p} )")))
+        .collect();
+    v.sort_by_key(|t| t.to_lowercase());
+    v
+}
+
+/// The keywords of the calls whose arguments take them (CAL-01 v1.3 §2.7:
+/// `Bold` and `Lower` verified; 🔸 the other style and lookup keywords not
+/// tested, kept in English): (function, English, French).
+const KEYWORDS: &[(&str, &str, &str)] = &[
+    ("TextStyleAdd", "Bold", "Gras"),
+    ("TextStyleRemove", "Bold", "Gras"),
+    ("LookupNext", "Lower", "Inférieur"),
+];
+
+/// A template's function name, and whether it takes parentheses: `None`
+/// never, `Some(false)` optionally (`{(`), `Some(true)` always.
+fn name_of(template: &str) -> (&str, Option<bool>) {
+    match template.split_once(' ') {
+        None => (template, None),
+        Some((n, rest)) => (n, Some(!rest.starts_with('{'))),
+    }
+}
+
 fn function(name: &str, fr: bool, call: bool) -> Option<&'static str> {
     if call && name.to_lowercase() == if fr { "get" } else { "obtenir" } {
         return Some(if fr { "Obtenir" } else { "Get" });
     }
     let name = name.to_lowercase();
-    FUNCTIONS.iter().find_map(|&(en, f, bare, _)| {
+    FUNCTIONS.iter().find_map(|&(en, t)| {
+        let (f, parens) = name_of(t);
         let (from, to) = if fr { (en, f) } else { (f, en) };
-        (bare != call && from.to_lowercase() == name).then_some(to)
+        let ok = match parens {
+            None => !call,
+            Some(always) => call || !always,
+        };
+        (ok && from.to_lowercase() == name).then_some(to)
+    })
+}
+
+/// The function `f` (either name) takes keywords: its English name.
+fn keyword_call(f: &str) -> Option<&'static str> {
+    let f = f.to_lowercase();
+    KEYWORDS.iter().find_map(|&(en, ..)| {
+        let fr = FUNCTIONS
+            .iter()
+            .find(|x| x.0 == en)
+            .map(|x| name_of(x.1).0)?;
+        (en.to_lowercase() == f || fr.to_lowercase() == f).then_some(en)
+    })
+}
+
+fn keyword(call: &str, name: &str, fr: bool) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    KEYWORDS.iter().find_map(|&(c, en, f)| {
+        let (from, to) = if fr { (en, f) } else { (f, en) };
+        (c == call && from.to_lowercase() == name).then_some(to)
     })
 }
 
@@ -491,6 +698,9 @@ fn rename(src: &str, fr: bool) -> String {
     let mut i = 0;
     // Just after `Get (`: its parameter is renamed.
     let mut get_open = false;
+    // The calls open around `i`: the keyword-taking function of each.
+    let mut calls: Vec<Option<&str>> = Vec::new();
+    let mut opening = None;
     while i < c.len() {
         let ch = c[i];
         let next = c.get(i + 1).copied();
@@ -521,6 +731,13 @@ fn rename(src: &str, fr: bool) -> String {
             if !(ch.is_whitespace() || ch == '(') {
                 get_open = false;
             }
+            match ch {
+                '(' => calls.push(opening.take()),
+                ')' => {
+                    calls.pop();
+                }
+                _ => {}
+            }
             out.push(ch);
             i += 1;
             continue;
@@ -542,9 +759,12 @@ fn rename(src: &str, fr: bool) -> String {
             None
         } else if get_open {
             get_param(&w, fr)
+        } else if let (false, Some(Some(f))) = (call, calls.last()) {
+            keyword(f, &w, fr).or_else(|| function(&w, fr, call))
         } else {
             function(&w, fr, call)
         };
+        opening = if call { keyword_call(&w) } else { None };
         let lw = w.to_lowercase();
         get_open = call && (lw == "get" || lw == "obtenir");
         out.push_str(to.unwrap_or(&w));
@@ -570,5 +790,25 @@ mod tests {
             "Si ( $a ; Arrondi ( x ; 2 ) ) // Upper ("
         );
         assert_eq!(FUNCTIONS.len(), 230);
+        // Keywords inside their calls only (CAL-01 v1.3 §2.7).
+        let en = "TextStyleAdd ( Nom ; Bold ) & LookupNext ( F::Montant ; Lower ) & Bold";
+        let fr = rename(en, true);
+        assert_eq!(
+            fr,
+            "AjoutStyleTexte ( Nom ; Gras ) & ReferenceExterneSuivante ( F::Montant ; Inférieur ) & Bold"
+        );
+        assert_eq!(english(&fr), en);
+        let w = "WindowNames & WindowNames ( 1 )";
+        assert_eq!(rename(w, true), "NomsFenetres & NomsFenetres ( 1 )");
+        let t = templates();
+        assert_eq!(t.len(), 368);
+        assert_eq!(
+            t[..3],
+            [
+                "Abs ( Nombre )",
+                "Acos ( Nombre )",
+                "AddEmbeddings ( v1 ; v2 )"
+            ]
+        );
     }
 }
