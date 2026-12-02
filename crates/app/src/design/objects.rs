@@ -2802,8 +2802,8 @@ pub(crate) mod tests {
         let len = c.settings.as_ref().unwrap().bytes.len();
         assert_eq!(len, 1185 + 3 * 75);
         // The block stays in `.[8B].[00 0A]`; the fourth series' value is
-        // in `.[00 0B]` itself (CHT-01 §2.3 as `fmstore::charts` writes it;
-        // the old writer nested it in `.[00 0B].[05]`).
+        // nested in `.[00 0B].[05]`, nothing directly under `.[00 0B]`
+        // (CHT-01 v1.1 §2.3).
         let es = fmp12::write::entries(&f).unwrap();
         let under = |a: &[u8], b: &[u8]| {
             es.iter()
@@ -2813,7 +2813,7 @@ pub(crate) mod tests {
         let direct = es
             .iter()
             .any(|x| x.path.len() == 6 && x.path[5] == [0, 0x0B] && x.item[0] != 0x80);
-        assert!(direct && !under(&[0, 0x0B], &[0x05]));
+        assert!(!direct && under(&[0, 0x0B], &[0x05]));
         assert!(!under(&[0, 0x0B], &[0, 0x0A]));
         let back = fmp12::layouts::layouts(&f).unwrap();
         let o = back[i].objects.iter().find(|o| o.id == 2).unwrap();
