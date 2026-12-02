@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 52 of 79 capabilities** (✅ only; 14 🟡 partial and 13 ❌ missing count as not usable) · audited 2026-12-02
+**Usable: 54 of 79 capabilities** (✅ only; 13 🟡 partial and 12 ❌ missing count as not usable) · audited 2026-12-02
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -31,7 +31,7 @@ can do. It is checked two ways:
 | 7 | Find mode: a client by name; Show All; Sort Records (descending) | ✅ |
 | 8 | Click the button: `$$p` is set (the custom dialog's OK clicked) | ✅ |
 | 9 | File › Manage › Layouts…: duplicate the layout, delete the copy | ✅ |
-| 10 | File › Save, File › Close, reopen from Launch Center › Recent: schema, records, related records, value list, layout objects, script and folder are all there | ✅ |
+| 10 | File › Save (names the new file), File › Close (no question: written), reopen from Launch Center › Recent: schema, records, related records, value list, layout objects, script and folder are all there | ✅ |
 
 One boundary: the OS file dialog of a first Save is a native window a kittest cannot
 drive; the test gives Save the path a user would type there.
@@ -55,8 +55,8 @@ Bugs the journey found, fixed with it:
 | Create a blank file | 🟡 | Launch Center › Create › Blank | FileMaker asks for the name first; BaseCraft names the file at the first Save |
 | Create a file from CSV, tab text or Excel | ✅ | Launch Center › Create › Convert | |
 | Open a file | ✅ | File › Open…, Open Recent, Launch Center › Recent / Favorites | |
-| Save the file | ✅ | File › Save (Ctrl+S) | FileMaker saves by itself; BaseCraft writes when asked |
-| Close a file with unsaved changes | ❌ | File › Close | no “save changes?” question: unsaved changes are lost |
+| Save the file | ✅ | by itself, as FileMaker (STO-05): each commit, Manage dialog OK, layout or script save is written at once; File › Save names a new file | |
+| Close a file with unsaved changes | ✅ | File › Close, quitting | a file on disk is already written; a new, read-only or browser file asks Save / Don't Save / Cancel (🔸 wording) |
 | Save a copy (copy, compacted, clone, self-contained, encrypted) | ✅ | File › Save a Copy As… | |
 | Tables: create, rename, delete | ✅ | File › Manage › Database… › Tables | |
 | Fields: create, change, duplicate, delete, every type | ✅ | Manage Database › Fields | |
@@ -137,7 +137,7 @@ Bugs the journey found, fixed with it:
 | Run scripts (menu, buttons, triggers) | ✅ | Scripts menu, buttons, Layout Setup / File Options triggers | |
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 132 full + 28 partial of 222 steps; 62 return FileMaker's own desktop error (AI, server, plug-ins, iOS) — see COVERAGE.md |
-| Close the Script Workspace with unsaved changes | 🟡 | its window's close box | no “save changes?” question: the changes stay unsaved until Save or File › Save, and Specify Script does not list a new script until then |
+| Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
 | Custom menus | ❌ | Tools › Custom Menus (greyed) | |
 
 ### Output
@@ -164,12 +164,10 @@ Bugs the journey found, fixed with it:
 
 ## Top gaps
 
-1. **Closing a file loses unsaved changes without asking.** FileMaker saves as you go;
-   BaseCraft writes only on File › Save, and File › Close does not ask.
-2. **No object script triggers from the UI** (Format › Set Script Triggers… is greyed).
-3. **No text formatting from the menus** (Format › Size / Style, formatting bar): the
+1. **No object script triggers from the UI** (Format › Set Script Triggers… is greyed).
+2. **No text formatting from the menus** (Format › Size / Style, formatting bar): the
    Inspector only.
-4. **No relationships graph**: relationships are a list in Manage Database.
-5. **Printing is unchecked** against FileMaker, with no Print Setup.
-6. **No Change Password, External Data Sources, Manage Containers, Manage Themes,
+3. **No relationships graph**: relationships are a list in Manage Database.
+4. **Printing is unchecked** against FileMaker, with no Print Setup.
+5. **No Change Password, External Data Sources, Manage Containers, Manage Themes,
    custom menus.**

@@ -174,7 +174,16 @@ struct App {
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     /// Index of the request being edited.
     req: usize,
+    /// Changes not written to disk yet (see [`App::flush`]).
     dirty: bool,
+    /// File › Close of a file that cannot be written with changes: the
+    /// "save changes?" question is showing.
+    ask_close: bool,
+    /// The question was asked while the app was quitting.
+    quit_after: bool,
+    /// Writing to the file's own path failed (read-only): Save asks for
+    /// a path, Close asks before dropping changes.
+    write_failed: bool,
     /// Record modified since its last commit (table, record index).
     editing: Option<(u32, usize)>,
     /// Record made by New Record and not committed yet: its first commit
@@ -302,6 +311,53 @@ pub(crate) fn saved_bytes(
         Some(list) => fmp12::scripts_save::save_scripts(&fmp12::File::from_bytes(b)?, list),
         None => Ok(b),
     }
+}
+
+/// Writes `bytes` to `path` so that a crash leaves either the old file or
+/// the new one, never half of it: a temporary file next to it, flushed,
+/// then renamed over it (an atomic replace on Windows and Unix).
+#[cfg(not(target_arch = "wasm32"))]
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // A rename would replace a read-only file on Unix.
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".basecraft-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let r = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// In the browser a file is written only by File › Save (a download):
+/// closing or reloading the tab with changes asks the browser's own
+/// "leave site?" question.
+#[cfg(target_arch = "wasm32")]
+fn web_unsaved_warning(dirty: bool) {
+    use std::cell::Cell;
+    use wasm_bindgen::{JsCast, closure::Closure};
+    thread_local! {
+        static DIRTY: Cell<bool> = const { Cell::new(false) };
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    DIRTY.with(|d| d.set(dirty));
+    if INSTALLED.with(|i| i.replace(true)) {
+        return;
+    }
+    let Some(w) = web_sys::window() else { return };
+    let f = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
+        if DIRTY.with(Cell::get) {
+            e.prevent_default();
+        }
+    });
+    w.set_onbeforeunload(Some(f.as_ref().unchecked_ref()));
+    f.forget();
 }
 
 /// The bytes of a Save a Copy as of `d` (`bytes`: the file as saved), and
@@ -599,6 +655,64 @@ impl App {
             e.scripts = self.workspace.scripts.clone();
             self.workspace.dirty = false;
         }
+        let _ = ctx;
+        self.write(as_copy, target, kind, keep_open);
+        // A saved file is in Recent (a new one was not); not at each flush.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !as_copy
+            && !self.dirty
+            && let Some(p) = self.doc.as_ref().and_then(|d| d.path.as_ref())
+        {
+            prefs::add_recent(p);
+        }
+    }
+
+    /// Whether changes reach the disk by themselves: a file opened from
+    /// (or saved to) a path that could be written, on desktop. A new
+    /// file, a read-only one and the browser's need Save; a hosted file
+    /// is sent to its host.
+    fn writable(&self) -> bool {
+        cfg!(not(target_arch = "wasm32"))
+            && !self.write_failed
+            && !self.hosted()
+            && self.doc.as_ref().is_some_and(|d| d.path.is_some())
+    }
+
+    /// FileMaker saves as it goes (STO-05 §2.2: a commit is on disk before
+    /// the next user action; an open record writes nothing). Called at the
+    /// end of each frame, so a burst of commits in one frame (a script
+    /// loop, an import) is written once. Layout mode's and the Script
+    /// Workspace's unsaved edits stay out: they are written when saved.
+    /// ponytail: rewrites the whole file per flush; write only the changed
+    /// pages if large files make commits slow.
+    fn flush(&mut self) {
+        if !self.dirty
+            || self.editing.is_some()
+            || !self.writable()
+            || self.designer.as_ref().is_some_and(|ds| ds.changed())
+        {
+            return;
+        }
+        let error = self.error.take();
+        self.write(false, None, CopyKind::Copy, true);
+        if self.dirty {
+            // Not written (read-only file, full disk): Close will ask.
+            self.write_failed = true;
+        } else {
+            self.error = error;
+        }
+    }
+
+    /// Writes the file as it is (or a copy), atomically: a temporary file
+    /// next to the target, then renamed over it.
+    fn write(
+        &mut self,
+        as_copy: bool,
+        target: Option<std::path::PathBuf>,
+        kind: CopyKind,
+        keep_open: bool,
+    ) {
+        let Some(d) = self.doc.as_mut() else { return };
         let scripts = self.engine.as_ref().map(|e| e.scripts.clone());
         let bytes = match saved_bytes(d, scripts.as_deref()) {
             Ok(b) => b,
@@ -638,7 +752,8 @@ impl App {
                 if let Ok(ls) = fmp12::layouts::layouts(&d.file) {
                     d.db.layouts = ls;
                     design::reload_layouts(d);
-                    if let Some(ds) = self.designer.as_mut() {
+                    // Unsaved Layout mode edits (a flush) stay.
+                    if let Some(ds) = self.designer.as_mut().filter(|ds| !ds.changed()) {
                         ds.reloaded(d);
                     }
                 }
@@ -659,17 +774,16 @@ impl App {
         let file_name = format!("{}.fmp12", d.name);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = ctx;
             let target = match (&d.path, as_copy, target) {
                 (_, true, Some(t)) => Some(t),
-                (Some(p), false, _) => Some(p.clone()),
+                (Some(p), false, _) if !self.write_failed => Some(p.clone()),
                 _ => rfd::FileDialog::new()
                     .add_filter("FileMaker", &["fmp12"])
                     .set_file_name(&file_name)
                     .save_file(),
             };
             let Some(t) = target else { return };
-            if let Err(e) = std::fs::write(&t, &bytes) {
+            if let Err(e) = write_atomic(&t, &bytes) {
                 self.error = Some(e.to_string());
                 return;
             }
@@ -683,15 +797,14 @@ impl App {
                 return;
             }
             if !as_copy {
-                // A saved file is in Recent (a new one was not).
-                prefs::add_recent(&t);
                 d.path = Some(t);
+                self.write_failed = false;
             }
         }
         // In the browser, saving downloads the file.
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (ctx, as_copy, target, copy_db);
+            let _ = (as_copy, target, copy_db);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(h) = rfd::AsyncFileDialog::new()
                     .set_file_name(&file_name)
@@ -702,7 +815,8 @@ impl App {
                 }
             });
         }
-        self.dirty = false;
+        // A copy leaves the file's own changes to write.
+        self.dirty &= as_copy;
         self.error = None;
     }
 
@@ -2987,7 +3101,14 @@ fn commit_field(
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         windows::begin_frame(ui.ctx());
+        // Quitting: everything is written first, or asked about.
+        if ui.input(|i| i.viewport().close_requested()) && !self.quit() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.file_frame(ui);
+        #[cfg(target_arch = "wasm32")]
+        web_unsaved_warning(std::iter::once(&*self).chain(&self.others).any(|a| a.dirty));
         // Web viewers live in the main window, the first file's.
         webview::sync(ui.ctx(), frame);
         self.web_calls(ui.ctx().embed_viewports());
@@ -3162,6 +3283,8 @@ impl App {
         self.launch_window(&ctx);
         self.windows_frame(ui);
         self.editing_end_frame(&ctx);
+        self.flush();
+        self.close_question(&ctx);
         self.others_frame(&ctx);
     }
 

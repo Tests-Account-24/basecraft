@@ -215,6 +215,8 @@ pub struct Workspace {
     pub dirty: bool,
     /// Copy the working scripts into the engine (Save).
     pub save: bool,
+    /// Closing with unsaved changes: the "save changes?" question shows.
+    pub ask_close: bool,
     /// Script to run (after saving).
     pub run: Option<u32>,
     selected: Option<u32>,
@@ -352,10 +354,55 @@ impl Workspace {
                 });
                 // In the workspace's window.
                 self.calc_dialog(ui.ctx(), doc);
+                // Its OS window stays while the question is asked.
+                if self.dirty
+                    && !ui.ctx().embed_viewports()
+                    && ui.input(|i| i.viewport().close_requested())
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                self.close_question(ui.ctx());
             },
         );
         if !open {
-            self.open = false;
+            if self.dirty {
+                self.ask_close = true;
+            } else {
+                self.open = false;
+            }
+        }
+    }
+
+    /// 🔸 Closing with unsaved changes: Save, Don't Save (the edits are
+    /// dropped), Cancel (the workspace stays open).
+    fn close_question(&mut self, ctx: &egui::Context) {
+        if !self.ask_close {
+            return;
+        }
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with("ws_close_ask")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(crate::i18n::close_workspace_question());
+            ui.horizontal(|ui| {
+                if ui.button(tr("Save")).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(tr("Don't Save")).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    self.ask_close = false;
+                }
+            });
+        });
+        let Some(save) = answer else { return };
+        self.ask_close = false;
+        self.open = false;
+        if save {
+            self.save = true;
+        } else {
+            self.dirty = false;
         }
     }
 

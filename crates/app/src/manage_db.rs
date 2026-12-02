@@ -2932,6 +2932,26 @@ mod tests {
         assert!(shown(&h, l("0 rubrique", "0 field")));
     }
 
+    /// A file on disk: Manage Database's OK writes the schema at once.
+    /// The app is then dropped without closing (as if killed): the field
+    /// is in the file.
+    #[test]
+    fn ok_writes_the_file() {
+        let mut h = harness();
+        let p = std::env::temp_dir().join(format!("bc_mdb_ok_{}.fmp12", std::process::id()));
+        std::fs::write(&p, h.state().doc.as_ref().unwrap().file.bytes()).unwrap();
+        h.state_mut().doc.as_mut().unwrap().path = Some(p.clone());
+        create(&mut h, "Kept", Ty::Text);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none());
+        assert!(!h.state().dirty, "{:?}", h.state().error);
+        drop(h);
+        let file = fmp12::File::open(&p).unwrap();
+        let db = Database::load(&file).unwrap();
+        assert!(db.tables[0].field_by_name("Kept").is_some());
+        let _ = std::fs::remove_file(p);
+    }
+
     /// The task's scenario: Create › Blank, a table, fields of every
     /// kind, an auto-enter serial; OK; a record shows the serial and the
     /// calculation.
