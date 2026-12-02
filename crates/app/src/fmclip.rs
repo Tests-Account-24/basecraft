@@ -2,15 +2,13 @@
 //! tables, value lists, scripts, steps, layout objects) in FileMaker's
 //! clipboard formats, through `fmstore::clipboard`.
 //!
-//! The system clipboard: the app can only put and read text there (egui
-//! has no custom formats; the registered `Mac-XM??` formats would need a
-//! new crate or `unsafe` code). So Copy keeps the format's data (4-byte
-//! length + `fmxmlsnippet`) in an internal clipboard, for pasting within
-//! BaseCraft, and puts the snippet's XML on the system clipboard as text.
-//! Paste takes a snippet pasted as text (Ctrl+V: from a text editor, or
-//! a tool that turns FileMaker's formats into text) before the internal
-//! one. FileMaker does not read BaseCraft's copies (it reads only its own
-//! formats), and BaseCraft does not see FileMaker's copies directly.
+//! The system clipboard ([`SysClip`]): on Windows, Copy writes the
+//! registered `Mac-XM??` format (4-byte length + `fmxmlsnippet`, what
+//! FileMaker reads) and the snippet's XML as text, and Paste reads those
+//! formats first, so BaseCraft and FileMaker exchange objects. Elsewhere
+//! (egui only has text) Copy puts the XML there as text. Copy also keeps
+//! the format's data in an internal clipboard; Paste falls back to it,
+//! or to a snippet pasted as text (Ctrl+V from a text editor).
 
 use std::sync::Mutex;
 
@@ -19,6 +17,68 @@ use fmstore::clipboard::{self as fc, CalcSite, Kind, Pasted, Selection, Target};
 
 /// The last copy: its format's data (length + snippet).
 static CLIP: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// The OS clipboard's FileMaker formats.
+pub trait SysClip {
+    /// Puts `data` in `kind`'s format and `text` as text on the clipboard,
+    /// replacing it. False: not done (the caller puts the text there).
+    fn set(&self, kind: Kind, data: &[u8], text: &str) -> bool;
+    /// The data of the first `Mac-XM??` format on the clipboard, and
+    /// whether the clipboard also has text.
+    fn get(&self) -> Option<(Vec<u8>, bool)>;
+}
+
+/// No OS formats: the web build, Linux, macOS, and the tests.
+#[cfg(any(not(windows), test))]
+pub struct NoOs;
+
+#[cfg(any(not(windows), test))]
+impl SysClip for NoOs {
+    fn set(&self, _: Kind, _: &[u8], _: &str) -> bool {
+        false
+    }
+    fn get(&self) -> Option<(Vec<u8>, bool)> {
+        None
+    }
+}
+
+/// Windows' clipboard, the formats registered by name.
+#[cfg(windows)]
+pub struct Os;
+
+#[cfg(windows)]
+impl SysClip for Os {
+    fn set(&self, kind: Kind, data: &[u8], text: &str) -> bool {
+        use clipboard_win::{Clipboard, options::NoClear, raw};
+        let Some(f) = raw::register_format(kind.format_name()) else {
+            return false;
+        };
+        let Ok(_open) = Clipboard::new_attempts(10) else {
+            return false;
+        };
+        raw::set(f.get(), data).is_ok() && raw::set_string_with(text, NoClear).is_ok()
+    }
+    fn get(&self) -> Option<(Vec<u8>, bool)> {
+        use clipboard_win::{Clipboard, formats::CF_UNICODETEXT, raw};
+        let _open = Clipboard::new_attempts(10).ok()?;
+        let f = Kind::ALL
+            .iter()
+            .filter_map(|k| raw::register_format(k.format_name()))
+            .find(|f| raw::is_format_avail(f.get()))?;
+        let mut data = Vec::new();
+        raw::get_vec(f.get(), &mut data).ok()?;
+        Some((data, raw::is_format_avail(CF_UNICODETEXT)))
+    }
+}
+
+/// The clipboard the app uses: Windows' outside the tests (which must
+/// not depend on, or change, the desktop's clipboard).
+fn sys() -> &'static dyn SysClip {
+    #[cfg(all(windows, not(test)))]
+    return &Os;
+    #[cfg(any(not(windows), test))]
+    &NoOs
+}
 
 /// Copies `sel` of the file `bytes` (formulas as `fmp12`'s decompiler
 /// writes them) to the internal clipboard, and its XML to the system
@@ -36,31 +96,40 @@ pub fn copy(
     else {
         return Ok(None);
     };
-    if let Ok(mut c) = CLIP.lock() {
-        *c = Some(fc::encode(kind, &content));
+    let data = fc::encode(kind, &content);
+    let xml = fc::snippet(kind, &content);
+    // egui's copy_text would replace the clipboard after the frame.
+    if !sys().set(kind, &data, &xml)
+        && let Some(ctx) = ctx
+    {
+        ctx.copy_text(xml);
     }
-    if let Some(ctx) = ctx {
-        ctx.copy_text(fc::snippet(kind, &content));
+    if let Ok(mut c) = CLIP.lock() {
+        *c = Some(data);
     }
     Ok(Some(kind))
 }
 
-/// The snippet to paste: `text`, the system clipboard's text pasted with
-/// Ctrl+V, when it is one (other text: nothing to paste); without text
-/// (Edit › Paste), the internal clipboard's.
+/// The snippet to paste: the OS clipboard's `Mac-XM??` format when it
+/// has one; else `text`, the system clipboard's text pasted with Ctrl+V,
+/// when it is one (other text: nothing to paste); without text (Edit ›
+/// Paste), the internal clipboard's.
 pub fn snippet(text: Option<&str>) -> Option<String> {
+    if let Some((data, _)) = sys().get()
+        && let Ok((_, xml)) = fc::decode(&data)
+    {
+        return Some(xml);
+    }
     match text {
         Some(t) => t.contains("<fmxmlsnippet").then(|| t.trim().to_string()),
-        None => {
-            let data = CLIP.lock().ok()?.clone()?;
-            fc::decode(&data).ok().map(|(_, xml)| xml)
-        }
+        None => own(),
     }
 }
 
-/// Whether `text` is the XML of BaseCraft's own last copy.
-pub fn is_own(text: &str) -> bool {
-    snippet(None).is_some_and(|own| own == text.trim())
+/// The XML of BaseCraft's own last copy.
+fn own() -> Option<String> {
+    let data = CLIP.lock().ok()?.clone()?;
+    fc::decode(&data).ok().map(|(_, xml)| xml)
 }
 
 /// Whether formula `src` parses in locale `loc` as FileMaker reads a
@@ -204,6 +273,19 @@ pub fn paste_layout(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str)
     n
 }
 
+/// Layout mode's Paste of a snippet (`text` as for [`snippet`]) that is
+/// not BaseCraft's own last copy (FileMaker's, say) through `fmstore`.
+/// False: no such snippet (the canvas pastes its own object list).
+pub fn paste_foreign(ds: &mut crate::design::Designer, d: &crate::Doc, text: Option<&str>) -> bool {
+    match snippet(text) {
+        Some(xml) if Some(&xml) != own().as_ref() => {
+            paste_layout(ds, d, &xml);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Layout mode's Copy and Paste keys, before the canvas's own: Copy also
 /// writes `Mac-XML2`; a snippet pasted as text that is not BaseCraft's
 /// own copy goes through `fmstore` (texts, fields, rectangles and lines),
@@ -217,12 +299,10 @@ pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui:
     if copied {
         copy_layout(ds, d, Some(ctx));
     }
-    let Some(Some(text)) = pasted else { return };
-    if is_own(&text) {
+    let Some(text) = pasted else { return };
+    // BaseCraft's own copy: the canvas pastes its object list.
+    if !paste_foreign(ds, d, text.as_deref()) && snippet(text.as_deref()).is_some() {
         return;
-    }
-    if let Some(xml) = snippet(Some(&text)) {
-        paste_layout(ds, d, &xml);
     }
     ctx.input_mut(|i| {
         i.events.retain(|e| match e {
@@ -234,7 +314,10 @@ pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui:
 }
 
 /// The Copy, Cut and Paste of this frame when no text field has the
-/// focus: (copy, paste with the system clipboard's text).
+/// focus: (copy, paste with the system clipboard's text). egui sends no
+/// Paste when the clipboard has no text, as after FileMaker's Copy: then
+/// Ctrl+V's release is the paste (`Some(None)`), when the OS clipboard
+/// has a `Mac-XM??` format and no text.
 pub fn keys(ctx: &egui::Context) -> (bool, Option<Option<String>>) {
     if ctx.memory(|m| m.focused()).is_some() {
         return (false, None);
@@ -245,6 +328,19 @@ pub fn keys(ctx: &egui::Context) -> (bool, Option<Option<String>>) {
             match e {
                 egui::Event::Copy | egui::Event::Cut => out.0 = true,
                 egui::Event::Paste(t) => out.1 = Some(Some(t.clone())),
+                // ponytail: needs V released before Ctrl; catching the
+                // press needs a key hook (`unsafe` or another crate).
+                egui::Event::Key {
+                    key: egui::Key::V,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } if modifiers.command
+                    && out.1.is_none()
+                    && sys().get().is_some_and(|(_, text)| !text) =>
+                {
+                    out.1 = Some(None)
+                }
                 _ => {}
             }
         }
@@ -372,6 +468,25 @@ mod tests {
         assert!(before >= 3);
         assert!(paste_layout(&mut ds, d, &xml) >= 3);
         assert_eq!(fields(&ds), 2 * before);
+    }
+
+    /// IO-08 on Windows' real clipboard: a `Mac-XMSC` payload written
+    /// with its text reads back byte for byte. Ignored by default: it
+    /// replaces the desktop's clipboard, and a CI runner may have no
+    /// interactive session (`cargo test -p basecraft real_clipboard --
+    /// --ignored`).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the desktop's clipboard"]
+    fn real_clipboard() {
+        let xml = "<Script id=\"1\" name=\"S1\"></Script>";
+        let data = fc::encode(Kind::Scripts, xml);
+        let text = fc::snippet(Kind::Scripts, xml);
+        assert!(Os.set(Kind::Scripts, &data, &text));
+        assert_eq!(Os.get(), Some((data.clone(), true)));
+        assert_eq!(clipboard_win::get_clipboard_string().unwrap(), text);
+        let (t, x) = fc::decode(&data).unwrap();
+        assert_eq!((t.as_str(), x), ("FMObjectList", text));
     }
 
     /// LOC-01 v1.3 FL11: what a pasted formula reads as in fr-FR and en-US.

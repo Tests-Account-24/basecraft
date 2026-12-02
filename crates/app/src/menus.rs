@@ -1860,7 +1860,11 @@ impl App {
                 crate::fmclip::copy_layout(ds, d, None);
                 ds.copy();
             }
-            Act::Paste => ds.paste(),
+            Act::Paste => {
+                if !crate::fmclip::paste_foreign(ds, d, None) {
+                    ds.paste();
+                }
+            }
             Act::Clear => ds.delete_selection(),
             Act::Duplicate => ds.duplicate(),
             Act::SelectAll => ds.select_all(),
