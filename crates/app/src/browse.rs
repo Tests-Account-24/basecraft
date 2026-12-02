@@ -88,6 +88,20 @@ pub struct SortDialog {
     for_script: bool,
 }
 
+impl SortDialog {
+    /// A dialog on `order`, outside Sort Records (no script, no keep box).
+    pub(crate) fn new(order: Vec<Key>) -> Self {
+        SortDialog {
+            order,
+            pick: None,
+            sel: None,
+            kind: SortOrder::Ascending,
+            keep: false,
+            for_script: false,
+        }
+    }
+}
+
 /// The saved-finds manager's state.
 #[derive(Default)]
 pub struct FindsManager {
@@ -130,6 +144,106 @@ pub struct Dialogs {
     zoom: u32,
     /// Install OnTimer Script: when the timer last fired (egui time).
     timer_at: Option<f64>,
+}
+
+/// The Sort dialog's body, without its buttons: the field list, *Déplacer*
+/// / *Tout effacer*, the sort order and the order radios. Also used by
+/// *Modifier le lien*'s « Tri » (APP-05 §2.4.1).
+pub(crate) fn sort_order_ui(
+    ui: &mut egui::Ui,
+    st: &mut SortDialog,
+    fields: &[(u32, String)],
+    lists: &[(u32, String)],
+) {
+    let name = |id: u32| {
+        fields
+            .iter()
+            .find(|f| f.0 == id)
+            .map_or(String::new(), |f| f.1.clone())
+    };
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("sort_fields")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(180.0);
+                    for (id, n) in fields {
+                        let r = ui.selectable_label(st.pick == Some(*id), n);
+                        if r.clicked() {
+                            st.pick = Some(*id);
+                        }
+                        if r.double_clicked() {
+                            st.order.retain(|k| k.0 != *id);
+                            st.order.push((*id, st.kind));
+                        }
+                    }
+                });
+        });
+        ui.vertical(|ui| {
+            if ui.button(t("Move")).clicked()
+                && let Some(f) = st.pick
+            {
+                st.order.retain(|k| k.0 != f);
+                st.order.push((f, st.kind));
+            }
+            if ui.button(t("Clear All")).clicked() {
+                st.order.clear();
+                st.sel = None;
+            }
+        });
+        ui.vertical(|ui| {
+            ui.strong(t("Sort Order"));
+            ui.set_min_width(200.0);
+            for (i, (f, o)) in st.order.iter().enumerate() {
+                let arrow = match o {
+                    SortOrder::Ascending => "\u{2191}",
+                    SortOrder::Descending => "\u{2193}",
+                    SortOrder::Custom(_) => "\u{2195}",
+                };
+                if ui
+                    .selectable_label(st.sel == Some(i), format!("{arrow} {}", name(*f)))
+                    .clicked()
+                {
+                    st.sel = Some(i);
+                    st.kind = *o;
+                }
+            }
+        });
+    });
+    ui.separator();
+    let before = st.kind;
+    ui.radio_value(&mut st.kind, SortOrder::Ascending, t("Ascending order"));
+    ui.radio_value(&mut st.kind, SortOrder::Descending, t("Descending order"));
+    ui.horizontal(|ui| {
+        let custom = matches!(st.kind, SortOrder::Custom(_));
+        if ui
+            .radio(custom, t("Custom order based on value list"))
+            .clicked()
+            && !custom
+            && let Some(v) = lists.first()
+        {
+            st.kind = SortOrder::Custom(v.0);
+        }
+        if let SortOrder::Custom(cur) = st.kind {
+            let label = lists
+                .iter()
+                .find(|v| v.0 == cur)
+                .map_or("", |v| v.1.as_str());
+            egui::ComboBox::from_id_salt("sort_vl")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (id, n) in lists {
+                        ui.selectable_value(&mut st.kind, SortOrder::Custom(*id), n);
+                    }
+                });
+        }
+    });
+    if st.kind != before
+        && let Some(k) = st.sel.and_then(|i| st.order.get_mut(i))
+    {
+        k.1 = st.kind;
+    }
 }
 
 impl App {
@@ -464,100 +578,12 @@ impl App {
                 .iter()
                 .map(|v| (v.id, v.name.clone()))
                 .collect();
-        let name = |id: u32| {
-            fields
-                .iter()
-                .find(|f| f.0 == id)
-                .map_or(String::new(), |f| f.1.clone())
-        };
         // None: still open; Some(None): cancel; Some(Some(keys)): sort.
         let mut done: Option<Option<Vec<Key>>> = None;
         let mut unsort = false;
         egui::Modal::new(egui::Id::NULL.with("sort_records")).show(ctx, |ui| {
             ui.heading(t("Sort Records"));
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("sort_fields")
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(180.0);
-                            for (id, n) in &fields {
-                                let r = ui.selectable_label(st.pick == Some(*id), n);
-                                if r.clicked() {
-                                    st.pick = Some(*id);
-                                }
-                                if r.double_clicked() {
-                                    st.order.retain(|k| k.0 != *id);
-                                    st.order.push((*id, st.kind));
-                                }
-                            }
-                        });
-                });
-                ui.vertical(|ui| {
-                    if ui.button(t("Move")).clicked()
-                        && let Some(f) = st.pick
-                    {
-                        st.order.retain(|k| k.0 != f);
-                        st.order.push((f, st.kind));
-                    }
-                    if ui.button(t("Clear All")).clicked() {
-                        st.order.clear();
-                        st.sel = None;
-                    }
-                });
-                ui.vertical(|ui| {
-                    ui.strong(t("Sort Order"));
-                    ui.set_min_width(200.0);
-                    for (i, (f, o)) in st.order.iter().enumerate() {
-                        let arrow = match o {
-                            SortOrder::Ascending => "\u{2191}",
-                            SortOrder::Descending => "\u{2193}",
-                            SortOrder::Custom(_) => "\u{2195}",
-                        };
-                        if ui
-                            .selectable_label(st.sel == Some(i), format!("{arrow} {}", name(*f)))
-                            .clicked()
-                        {
-                            st.sel = Some(i);
-                            st.kind = *o;
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            let before = st.kind;
-            ui.radio_value(&mut st.kind, SortOrder::Ascending, t("Ascending order"));
-            ui.radio_value(&mut st.kind, SortOrder::Descending, t("Descending order"));
-            ui.horizontal(|ui| {
-                let custom = matches!(st.kind, SortOrder::Custom(_));
-                if ui
-                    .radio(custom, t("Custom order based on value list"))
-                    .clicked()
-                    && !custom
-                    && let Some(v) = lists.first()
-                {
-                    st.kind = SortOrder::Custom(v.0);
-                }
-                if let SortOrder::Custom(cur) = st.kind {
-                    let label = lists
-                        .iter()
-                        .find(|v| v.0 == cur)
-                        .map_or("", |v| v.1.as_str());
-                    egui::ComboBox::from_id_salt("sort_vl")
-                        .selected_text(label)
-                        .show_ui(ui, |ui| {
-                            for (id, n) in &lists {
-                                ui.selectable_value(&mut st.kind, SortOrder::Custom(*id), n);
-                            }
-                        });
-                }
-            });
-            if st.kind != before
-                && let Some(k) = st.sel.and_then(|i| st.order.get_mut(i))
-            {
-                k.1 = st.kind;
-            }
+            sort_order_ui(ui, &mut st, &fields, &lists);
             ui.checkbox(&mut st.keep, t("Keep records in sorted order"));
             ui.separator();
             ui.horizontal(|ui| {

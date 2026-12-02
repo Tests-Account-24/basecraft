@@ -9,12 +9,14 @@
 
 use eframe::egui;
 use engine::Database;
-use fmp12::graph::JoinOp;
+use fmp12::graph::{JoinOp, Predicate};
 use fmp12::schema::{AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
 use fmp12::schema_edit::{
-    EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelationshipSpec,
+    EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelSide, RelationshipSpec,
 };
+use fmp12::scripts::SortOrder;
 
+use crate::browse::SortDialog;
 use crate::{App, i18n};
 
 /// French or English, as FileMaker 26's UI writes it.
@@ -186,6 +188,141 @@ pub(crate) struct Options {
     value_lists: Vec<(u32, String)>,
 }
 
+/// The operators in the order « Modifier le lien » lists them (SCH-04 §2.3).
+const OPERATORS: [JoinOp; 7] = [
+    JoinOp::Equal,
+    JoinOp::NotEqual,
+    JoinOp::Less,
+    JoinOp::LessOrEqual,
+    JoinOp::Greater,
+    JoinOp::GreaterOrEqual,
+    JoinOp::Cartesian,
+];
+
+/// A relationship with no pair and no option yet.
+fn empty_spec(left: u32, right: u32) -> RelationshipSpec {
+    RelationshipSpec {
+        left,
+        right,
+        predicates: Vec::new(),
+        left_options: RelSide::default(),
+        right_options: RelSide::default(),
+    }
+}
+
+/// A side's sort as the Sort dialog holds it.
+fn sort_keys(sort: &[(u32, bool)]) -> Vec<(u32, SortOrder)> {
+    sort.iter()
+        .map(|(f, d)| {
+            let o = if *d {
+                SortOrder::Descending
+            } else {
+                SortOrder::Ascending
+            };
+            (*f, o)
+        })
+        .collect()
+}
+
+/// « Modifier le lien » (APP-05 §2.4.1): the relationship being edited,
+/// written into the working copy on its OK.
+pub(crate) struct RelEdit {
+    /// `None`: a new relationship, whose tables can be picked.
+    id: Option<u32>,
+    spec: RelationshipSpec,
+    /// The two field lists and the operator.
+    lf: u32,
+    op: JoinOp,
+    rf: u32,
+    /// The selected pair.
+    sel: Option<usize>,
+    /// « Tri » open for side 0 (left) or 1 (right).
+    sort: Option<(usize, SortDialog)>,
+}
+
+impl RelEdit {
+    fn new(id: Option<u32>, spec: RelationshipSpec) -> Self {
+        RelEdit {
+            id,
+            spec,
+            lf: 0,
+            op: JoinOp::Equal,
+            rf: 0,
+            sel: None,
+            sort: None,
+        }
+    }
+
+    fn side(&mut self, i: usize) -> &mut RelSide {
+        if i == 0 {
+            &mut self.spec.left_options
+        } else {
+            &mut self.spec.right_options
+        }
+    }
+
+    /// The pair the field lists and the operator show.
+    fn pair(&self) -> Predicate {
+        Predicate {
+            op: self.op,
+            left_field: self.lf,
+            right_field: self.rf,
+        }
+    }
+
+    /// *Modifier*: a pair is selected and a field or the operator changed.
+    fn can_modify(&self) -> bool {
+        self.sel
+            .and_then(|i| self.spec.predicates.get(i))
+            .is_some_and(|p| *p != self.pair())
+    }
+
+    /// « Permettre la création… »: greyed on both sides as soon as a pair
+    /// uses another operator than `=`.
+    fn can_create(&self) -> bool {
+        self.spec.predicates.iter().all(|p| p.op == JoinOp::Equal)
+    }
+
+    /// Selecting a pair loads its fields and operator.
+    fn select(&mut self, i: usize) {
+        if let Some(p) = self.spec.predicates.get(i) {
+            (self.lf, self.op, self.rf) = (p.left_field, p.op, p.right_field);
+            self.sel = Some(i);
+        }
+    }
+
+    /// *Ajouter*: appended, even when the same pair is there.
+    fn add(&mut self) {
+        if self.lf != 0 && self.rf != 0 {
+            self.spec.predicates.push(self.pair());
+            self.sel = Some(self.spec.predicates.len() - 1);
+        }
+    }
+
+    fn modify(&mut self) {
+        let p = self.pair();
+        if let Some(x) = self.sel.and_then(|i| self.spec.predicates.get_mut(i)) {
+            *x = p;
+        }
+    }
+
+    /// *Dupliquer*: a copy appended at the end.
+    fn duplicate(&mut self) {
+        if let Some(p) = self.sel.and_then(|i| self.spec.predicates.get(i)) {
+            self.spec.predicates.push(p.clone());
+        }
+    }
+
+    /// *Supprimer*: no question.
+    fn delete(&mut self) {
+        if let Some(i) = self.sel.take()
+            && i < self.spec.predicates.len()
+        {
+            self.spec.predicates.remove(i);
+        }
+    }
+}
+
 /// Manage Database while it is open.
 pub(crate) struct Dialog {
     file: fmp12::File,
@@ -211,9 +348,10 @@ pub(crate) struct Dialog {
     options: Option<Options>,
     occ_table: u32,
     occ_name: String,
-    /// Left occurrence, left field, right occurrence, right field.
-    rel: [u32; 4],
-    op: JoinOp,
+    /// The relationship selected in the list.
+    rel_sel: Option<u32>,
+    /// « Modifier le lien » while it is open.
+    rel_edit: Option<RelEdit>,
 }
 
 /// `base`, `base 2`, `base 3`… the first not in `used` (any case).
@@ -990,6 +1128,7 @@ impl Dialog {
         };
         let mut drop_to = None;
         let mut drop_rel = None;
+        let mut open_rel = None;
         egui::ScrollArea::vertical()
             .id_salt("md_rels")
             .max_height(300.0)
@@ -1029,7 +1168,16 @@ impl Dialog {
                                     )
                                 })
                                 .collect();
-                            ui.label(preds.join(l(" et ", " and ")));
+                            let row = ui.selectable_label(
+                                self.rel_sel == Some(r.id),
+                                preds.join(l(" et ", " and ")),
+                            );
+                            if row.clicked() {
+                                self.rel_sel = Some(r.id);
+                            }
+                            if row.double_clicked() {
+                                open_rel = Some(r.id);
+                            }
                             if ui.small_button("\u{2715}").clicked() {
                                 drop_rel = Some(r.id);
                             }
@@ -1074,37 +1222,26 @@ impl Dialog {
                 self.add_occurrence();
             }
         });
-        // A relationship `left::lf op right::rf`.
+        // Relationships: « Modifier le lien » (APP-05 §2.4.1).
         ui.horizontal(|ui| {
-            let [lt, lf, rt, rf] = &mut self.rel;
-            occurrence_menu(ui, "md_rel_lt", &self.db, lt);
-            field_menu(ui, "md_rel_lf", &self.db, *lt, lf);
-            egui::ComboBox::from_id_salt("md_rel_op")
-                .selected_text(self.op.symbol())
-                .show_ui(ui, |ui| {
-                    for op in [
-                        JoinOp::Equal,
-                        JoinOp::NotEqual,
-                        JoinOp::Less,
-                        JoinOp::LessOrEqual,
-                        JoinOp::Greater,
-                        JoinOp::GreaterOrEqual,
-                        JoinOp::Cartesian,
-                    ] {
-                        ui.selectable_value(&mut self.op, op, op.symbol());
-                    }
-                });
-            occurrence_menu(ui, "md_rel_rt", &self.db, rt);
-            field_menu(ui, "md_rel_rf", &self.db, *rt, rf);
+            if ui
+                .button(l("Ajouter le lien", "Add Relationship"))
+                .clicked()
+            {
+                self.new_relationship();
+            }
+            if ui
+                .add_enabled(
+                    self.rel_sel.is_some(),
+                    egui::Button::new(l("Modifier le lien…", "Edit Relationship…")),
+                )
+                .clicked()
+            {
+                open_rel = self.rel_sel;
+            }
         });
-        if ui
-            .add_enabled(
-                self.rel[1] != 0 && self.rel[3] != 0,
-                egui::Button::new(l("Ajouter le lien", "Add Relationship")),
-            )
-            .clicked()
-        {
-            self.add_relationship();
+        if let Some(r) = open_rel {
+            self.open_relationship(r);
         }
     }
 
@@ -1134,11 +1271,256 @@ impl Dialog {
         }
     }
 
-    fn add_relationship(&mut self) {
-        let [lt, lf, rt, rf] = self.rel;
-        let mut spec = RelationshipSpec::equal(lt, lf, rt, rf);
-        spec.predicates[0].op = self.op;
-        self.edit(|ed| ed.add_relationship(&spec));
+    /// « Modifier le lien » for a new relationship.
+    fn new_relationship(&mut self) {
+        let mut tos = self.db.occurrences.iter().map(|o| o.id);
+        let left = tos.next().unwrap_or(0);
+        let right = tos.next().unwrap_or(left);
+        self.rel_edit = Some(RelEdit::new(None, empty_spec(left, right)));
+    }
+
+    /// « Modifier le lien » on relationship `id`: its tables are fixed.
+    fn open_relationship(&mut self, id: u32) {
+        let spec = Editor::open(&self.file)
+            .map_err(EditError::from)
+            .and_then(|ed| ed.relationship_spec(id));
+        match spec {
+            Ok(s) => self.rel_edit = Some(RelEdit::new(Some(id), s)),
+            Err(e) => self.alert = Some(message(&e, false)),
+        }
+    }
+
+    /// « Modifier le lien » and its « Tri »; OK writes the relationship
+    /// into the working copy, without a message.
+    fn relationship_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.rel_edit.take() else {
+            return;
+        };
+        let db = &self.db;
+        let to_name = |id: u32| {
+            db.occurrences
+                .iter()
+                .find(|o| o.id == id)
+                .map_or_else(|| "<inconnu>".to_string(), |o| o.name.clone())
+        };
+        let fields = |to: u32| -> Vec<(u32, String)> {
+            db.table_of(to)
+                .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
+                .unwrap_or_default()
+        };
+        let field_name = |to: u32, f: u32| {
+            fields(to)
+                .into_iter()
+                .find(|x| x.0 == f)
+                .map_or_else(|| "?".to_string(), |x| x.1)
+        };
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("md_rel_edit")).show(ctx, |ui| {
+            ui.set_min_width(720.0);
+            ui.heading(l("Modifier le lien", "Edit Relationship"));
+            ui.label(l(
+                "Un lien définit le jeu d'enregistrements liés concordants d'une table pour chaque enregistrement d'une autre table. Indiquez la paire de rubriques désirée pour trouver les enregistrements. Pour créer des liens complexes, utilisez d'autres paires.",
+                "A relationship defines the set of matching related records in one table for each record in another table. Specify the pair of fields used to find the records. Use more pairs for complex relationships.",
+            ));
+            let (left, right) = (e.spec.left, e.spec.right);
+            ui.horizontal(|ui| {
+                let mut tos = [left, right];
+                for (i, to) in tos.iter_mut().enumerate() {
+                    if i == 1 {
+                        // The operators, between the two field lists.
+                        ui.vertical(|ui| {
+                            ui.add_space(24.0);
+                            for op in OPERATORS {
+                                ui.selectable_value(&mut e.op, op, op.symbol());
+                            }
+                        });
+                    }
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(l("Table :", "Table:"));
+                            ui.add_enabled_ui(e.id.is_none(), |ui| {
+                                occurrence_menu(ui, &format!("md_rel_to{i}"), db, to);
+                            });
+                        });
+                        let f = if i == 0 { &mut e.lf } else { &mut e.rf };
+                        egui::ScrollArea::vertical()
+                            .id_salt(("md_rel_fields", i))
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(200.0);
+                                for (id, n) in fields(*to) {
+                                    ui.selectable_value(f, id, n);
+                                }
+                            });
+                    });
+                }
+                if tos != [left, right] {
+                    // 🔸 Another table drops the pairs and sorts of the old one.
+                    e = RelEdit::new(None, empty_spec(tos[0], tos[1]));
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(l("Ajouter", "Add")).clicked() {
+                    e.add();
+                }
+                if ui
+                    .add_enabled(e.can_modify(), egui::Button::new(l("Modifier", "Change")))
+                    .clicked()
+                {
+                    e.modify();
+                }
+                let sel = e.sel.is_some();
+                if ui
+                    .add_enabled(sel, egui::Button::new(l("Dupliquer", "Duplicate")))
+                    .clicked()
+                {
+                    e.duplicate();
+                }
+                if ui
+                    .add_enabled(sel, egui::Button::new(l("Supprimer", "Delete")))
+                    .clicked()
+                {
+                    e.delete();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.strong(to_name(left));
+                ui.add_space(160.0);
+                ui.strong(to_name(right));
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("md_rel_pairs")
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    let mut pick = None;
+                    for (i, p) in e.spec.predicates.iter().enumerate() {
+                        let text = format!(
+                            "{}{} {} {}",
+                            if i == 0 { "" } else { l("ET ", "AND ") },
+                            field_name(left, p.left_field),
+                            p.op.symbol(),
+                            field_name(right, p.right_field)
+                        );
+                        if ui.selectable_label(e.sel == Some(i), text).clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                    if let Some(i) = pick {
+                        e.select(i);
+                    }
+                });
+            ui.separator();
+            let create_ok = e.can_create();
+            let mut open_sort = None;
+            ui.horizontal(|ui| {
+                for (i, to) in [left, right].into_iter().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.strong(to_name(to));
+                        let s = e.side(i);
+                        ui.add_enabled(
+                            create_ok,
+                            egui::Checkbox::new(
+                                &mut s.create,
+                                l(
+                                    "Permettre la création d'enregistrements via ce lien",
+                                    "Allow creation of records in this table via this relationship",
+                                ),
+                            ),
+                        );
+                        ui.checkbox(
+                            &mut s.delete,
+                            l(
+                                "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
+                                "Delete related records in this table when a record is deleted in the other table",
+                            ),
+                        );
+                        ui.horizontal(|ui| {
+                            let mut on = !s.sort.is_empty();
+                            if ui
+                                .checkbox(&mut on, l("Trier les enregistrements", "Sort records"))
+                                .changed()
+                            {
+                                if on {
+                                    // Opens « Tri » at once; cancelled, the box stays unchecked.
+                                    open_sort = Some((i, Vec::new()));
+                                } else {
+                                    s.sort.clear();
+                                }
+                            }
+                            if ui
+                                .add_enabled(on, egui::Button::new(l("Définir…", "Specify…")))
+                                .clicked()
+                            {
+                                open_sort = Some((i, sort_keys(&s.sort)));
+                            }
+                        });
+                    });
+                }
+            });
+            if let Some((i, order)) = open_sort {
+                e.sort = Some((i, SortDialog::new(order)));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!e.spec.predicates.is_empty(), egui::Button::new("OK"))
+                    .clicked()
+                {
+                    done = Some(true);
+                }
+                if ui.button(l("Annuler", "Cancel")).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        if let Some((i, mut st)) = e.sort.take() {
+            let to = if i == 0 { e.spec.left } else { e.spec.right };
+            let mut closed = None;
+            egui::Modal::new(egui::Id::NULL.with("md_rel_sort")).show(ctx, |ui| {
+                ui.heading(l("Tri", "Sort"));
+                // ponytail: no value lists: RelSide keeps (field,
+                // descending); a value-list order needs SortKey to carry it.
+                crate::browse::sort_order_ui(ui, &mut st, &fields(to), &[]);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        closed = Some(true);
+                    }
+                    if ui.button(l("Annuler", "Cancel")).clicked() {
+                        closed = Some(false);
+                    }
+                });
+            });
+            match closed {
+                None => e.sort = Some((i, st)),
+                Some(false) => {}
+                Some(true) => {
+                    e.side(i).sort = st
+                        .order
+                        .iter()
+                        .map(|(f, o)| (*f, *o == SortOrder::Descending))
+                        .collect();
+                }
+            }
+        }
+        match done {
+            None => self.rel_edit = Some(e),
+            Some(false) => {}
+            Some(true) => {
+                if !e.can_create() {
+                    e.spec.left_options.create = false;
+                    e.spec.right_options.create = false;
+                }
+                let spec = e.spec.clone();
+                let written = match e.id {
+                    None => self.edit(|ed| ed.add_relationship(&spec)).is_some(),
+                    Some(id) => self.edit(|ed| ed.set_relationship(id, &spec)).is_some(),
+                };
+                if !written {
+                    self.rel_edit = Some(e);
+                }
+            }
+        }
     }
 
     // ---- secondary dialogs ----------------------------------------------
@@ -1906,7 +2288,6 @@ impl App {
         // database would do once files get large.
         let db = d.db.clone();
         let first = db.tables.first().map_or(0, |t| t.id);
-        let to = db.occurrences.first().map_or(0, |o| o.id);
         let mut dlg = Dialog {
             file,
             changed: false,
@@ -1928,8 +2309,8 @@ impl App {
             options: None,
             occ_table: first,
             occ_name: String::new(),
-            rel: [to, 0, to, 0],
-            op: JoinOp::Equal,
+            rel_sel: None,
+            rel_edit: None,
             db,
         };
         dlg.select_table(first);
@@ -1980,6 +2361,7 @@ impl App {
             });
         });
         dlg.options_dialog(ctx);
+        dlg.relationship_dialog(ctx);
         dlg.ask_dialog(ctx);
         dlg.alert_dialog(ctx);
         match close {
@@ -2023,13 +2405,19 @@ mod tests {
 
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn harness() -> Harness<'static, App> {
+        harness_dt(0.25)
+    }
+
+    /// A double click needs two clicks within 0.3 s, steps included.
+    fn harness_dt(dt: f32) -> Harness<'static, App> {
         let mut app = App::default();
         app.new_blank();
         let mut h = Harness::builder()
             .with_size([1200.0, 1000.0])
+            .with_step_dt(dt)
             .with_context_setup(|ctx| {
                 ctx.add_font_provider(std::sync::Arc::new(
                     egui_system_font_provider::SystemFontProvider::new(),
@@ -2313,18 +2701,26 @@ mod tests {
             let o = d.db.occurrences.iter().find(|o| o.name == "T3").unwrap().id;
             (o, d.db.table_of(o).unwrap().fields[0].id)
         };
-        dlg(&mut h).rel = [occ2, k1, t3_to, key];
-        h.run_steps(1);
-        assert_eq!(dlg(&mut h).op, JoinOp::Equal);
         click(&mut h, l("Ajouter le lien", "Add Relationship"));
+        assert!(shown(&h, l("Modifier le lien", "Edit Relationship")));
+        assert!(disabled(&h, "OK"), "OK greyed until a pair is added");
+        {
+            let e = dlg(&mut h).rel_edit.as_mut().unwrap();
+            assert_eq!(e.op, JoinOp::Equal);
+            (e.spec.left, e.spec.right, e.lf, e.rf) = (occ2, t3_to, k1, key);
+        }
+        h.run_steps(1);
+        click(&mut h, l("Ajouter", "Add"));
+        click(&mut h, "OK");
         assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
-        assert!(shown(
-            &h,
-            &format!(
+        assert!(dlg(&mut h).rel_edit.is_none());
+        assert!(
+            h.query_by_label(&format!(
                 "{first} 2::Clé primaire = T3::{}",
                 l("Clé primaire", "PrimaryKey")
-            )
-        ));
+            ))
+            .is_some()
+        );
         // G21: OK, no question; tables, occurrences and layout at once.
         click(&mut h, "OK");
         assert!(h.state().manage_db.is_none());
@@ -2340,6 +2736,158 @@ mod tests {
         let layouts: Vec<&str> = d.layouts.iter().map(|l| l.name.as_str()).collect();
         assert!(layouts.contains(&"T3"), "{layouts:?}");
         assert!(h.state().dirty);
+    }
+
+    /// The control labelled `label` on top is greyed.
+    fn disabled(h: &Harness<'_, App>, label: &str) -> bool {
+        h.get_all_by_label(label)
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    fn rel_edit<'a>(h: &'a mut Harness<'_, App>) -> &'a mut RelEdit {
+        dlg(h).rel_edit.as_mut().unwrap()
+    }
+
+    /// G23–G28 (APP-05 v1.1 §2.4.1): « Modifier le lien » on an existing
+    /// relationship, then the flags and sort it writes (SCH-04 §2.3) and
+    /// a related record created through it.
+    #[test]
+    fn edit_relationship() {
+        let mut h = harness_dt(0.02);
+        let first = dlg(&mut h).db.tables[0].id;
+        let field = |name: &str| FieldSpec::new(name, DataType::Text);
+        let (occ2, t3_to, [k, t, k3, by]) = dlg(&mut h)
+            .edit(|ed| {
+                let k = ed.add_field(first, &field("Clé primaire"))?;
+                let t = ed.add_field(first, &field("t"))?;
+                let (t3, t3_to, _) = ed.add_table("T3")?;
+                let k3 = ed.add_field(t3, &field("Clé primaire"))?;
+                let by = ed.add_field(t3, &field("Créé par"))?;
+                let occ2 = ed.add_occurrence(first, "fnd 2")?;
+                ed.add_relationship(&RelationshipSpec::equal(occ2, k, t3_to, k3))?;
+                Ok((occ2, t3_to, [k, t, k3, by]))
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        // G23: a double-click on the relationship; both Table menus greyed.
+        let row = "fnd 2::Clé primaire = T3::Clé primaire";
+        // (Long after the last click: three quick ones make a triple click.)
+        h.run_steps(20);
+        h.get_by_label(row).click();
+        h.get_by_label(row).click();
+        h.run_steps(4);
+        assert!(shown(&h, l("Modifier le lien", "Edit Relationship")));
+        assert!(rel_edit(&mut h).id.is_some());
+        for to in ["fnd 2", "T3"] {
+            assert!(
+                h.query_all_by_value(to)
+                    .any(|n| n.accesskit_node().is_disabled()),
+                "{to} menu greyed"
+            );
+        }
+        // G24: `t ≠ Créé par` twice: « ET t ≠ Créé par » twice, no message.
+        let pair = l("ET t ≠ Créé par", "AND t ≠ Créé par");
+        {
+            let e = rel_edit(&mut h);
+            (e.lf, e.op, e.rf) = (t, JoinOp::NotEqual, by);
+        }
+        h.run_steps(1);
+        click(&mut h, l("Ajouter", "Add"));
+        click(&mut h, l("Ajouter", "Add"));
+        assert_eq!(h.query_all_by_label(pair).count(), 2);
+        assert!(alert(&mut h).is_none());
+        // G25: the first pair selected loads it; Modifier after a change.
+        click(&mut h, "Clé primaire = Clé primaire");
+        {
+            let e = rel_edit(&mut h);
+            assert_eq!((e.lf, e.op, e.rf), (k, JoinOp::Equal, k3));
+        }
+        assert!(disabled(&h, l("Modifier", "Change")));
+        rel_edit(&mut h).op = JoinOp::Less;
+        h.run_steps(1);
+        assert!(!disabled(&h, l("Modifier", "Change")));
+        click(&mut h, l("Modifier", "Change"));
+        assert!(h.query_by_label("Clé primaire < Clé primaire").is_some());
+        // G26: Dupliquer the second pair (appended), Supprimer the third.
+        h.get_all_by_label(pair).next().unwrap().click();
+        h.run_steps(4);
+        click(&mut h, l("Dupliquer", "Duplicate"));
+        assert_eq!(rel_edit(&mut h).spec.predicates.len(), 4);
+        rel_edit(&mut h).select(2);
+        h.run_steps(1);
+        click(&mut h, l("Supprimer", "Delete"));
+        let ops: Vec<JoinOp> = rel_edit(&mut h)
+            .spec
+            .predicates
+            .iter()
+            .map(|p| p.op)
+            .collect();
+        assert_eq!(ops, [JoinOp::Less, JoinOp::NotEqual, JoinOp::NotEqual]);
+        assert!(alert(&mut h).is_none() && dlg(&mut h).ask.is_none());
+        // G27: « Permettre la création… » greyed on both sides.
+        let create = l(
+            "Permettre la création d'enregistrements via ce lien",
+            "Allow creation of records in this table via this relationship",
+        );
+        let greyed: Vec<bool> = h
+            .get_all_by_label(create)
+            .map(|n| n.accesskit_node().is_disabled())
+            .collect();
+        assert_eq!(greyed, [true, true]);
+        // G28: « Trier les enregistrements » (T3) opens « Tri » at once;
+        // Annuler leaves it unchecked.
+        let sort = l("Trier les enregistrements", "Sort records");
+        h.get_all_by_label(sort).last().unwrap().click();
+        h.run_steps(4);
+        assert!(shown(&h, l("Tri", "Sort")));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert!(!shown(&h, l("Tri", "Sort")));
+        assert!(rel_edit(&mut h).spec.right_options.sort.is_empty());
+        // Checked again, a key and OK: the sort is kept.
+        h.get_all_by_label(sort).last().unwrap().click();
+        h.run_steps(4);
+        rel_edit(&mut h).sort.as_mut().unwrap().1.order = vec![(by, SortOrder::Descending)];
+        click(&mut h, "OK");
+        assert_eq!(rel_edit(&mut h).spec.right_options.sort, [(by, true)]);
+        // Back to the `=` pair only: creation and delete on T3; OK, no message.
+        {
+            let e = rel_edit(&mut h);
+            e.spec.predicates.truncate(1);
+            e.spec.predicates[0].op = JoinOp::Equal;
+            e.sel = None;
+        }
+        h.run_steps(20);
+        h.get_all_by_label(create).last().unwrap().click();
+        h.run_steps(20);
+        h.get_all_by_label(l(
+            "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
+            "Delete related records in this table when a record is deleted in the other table",
+        ))
+        .last()
+        .unwrap()
+        .click();
+        h.run_steps(4);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        assert!(dlg(&mut h).rel_edit.is_none());
+        click(&mut h, "OK");
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let r = &d.db.relationships[0];
+        assert!(r.right_cascade_create() && r.right_cascade_delete());
+        assert!(!r.left_cascade_create() && !r.left_cascade_delete());
+        assert_eq!(r.right_sort.len(), 1);
+        // SCH-04 §2.3: flags 0x01 | 0x10 | 0x40 in the definition's last byte.
+        assert_eq!(r.raw.last(), Some(&0x51));
+        // The creation flag lets a portal add a related record.
+        let rec = d.db.new_record(first).unwrap();
+        d.db.set_values(first, rec, &[(k, "7".into())]);
+        let made = d.db.new_related_record(occ2, rec, t3_to);
+        assert!(made.is_some());
+        assert_eq!(d.db.related(occ2, rec, t3_to).len(), 1);
+        assert!(d.db.new_related_record(t3_to, 0, occ2).is_none());
     }
 
     /// G14: Annuler → Supprimer discards every change; reopened, the file
