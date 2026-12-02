@@ -1320,6 +1320,18 @@ impl Runtime {
     /// Performs script `id` with `param` until the stack is empty.
     /// Storage failures abort the run.
     pub fn run(&mut self, id: u32, param: Value, calc: &mut dyn Calc) -> Result<(), RecordError> {
+        self.run_with_locals(id, param, &[], calc)
+    }
+
+    /// [`Runtime::run`] with `$` local variables (repetition 1) already
+    /// set in the script's run (NET-06 `fmp://` URLs).
+    pub fn run_with_locals(
+        &mut self,
+        id: u32,
+        param: Value,
+        locals: &[(String, Value)],
+        calc: &mut dyn Calc,
+    ) -> Result<(), RecordError> {
         self.capture = false;
         self.user_abort = true;
         self.last_error = 0;
@@ -1329,6 +1341,11 @@ impl Runtime {
         if !self.push(id, param) {
             self.last_error = SCRIPT_MISSING;
             return Ok(());
+        }
+        if let Some(f) = self.frames.last_mut() {
+            for (name, v) in locals {
+                f.locals.insert(key(name, 1), v.clone());
+            }
         }
         while let Some(f) = self.frames.last_mut() {
             let steps = Rc::clone(&f.steps);
