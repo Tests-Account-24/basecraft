@@ -1396,17 +1396,12 @@ impl Designer {
                     self.record(orig, None);
                 }
             }
-            Some(Drag::Resize { orig, .. }) => {
+            // A handle resize and a part-height drag are both
+            // Redimensionner (APP-04 v1.2 §2.3.1).
+            Some(Drag::Resize { orig, .. } | Drag::Part { orig, .. }) => {
                 if orig != self.layout {
                     self.settle();
                     self.record(orig, Some(Action::Resize));
-                }
-            }
-            // 🔸 A part-height drag is Formatage (APP-04 §2.3.1).
-            Some(Drag::Part { orig, .. }) => {
-                if orig != self.layout {
-                    self.settle();
-                    self.record(orig, Some(Action::Format));
                 }
             }
             Some(Drag::Guide(i)) => {
@@ -3970,8 +3965,8 @@ pub(crate) mod tests {
         ds.release();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 80.0);
-        // 🔸 A part-height drag is « Formatage ».
-        assert_eq!(ds.undo_steps(), (Some(Action::Format), None));
+        // A part-height drag is « Redimensionner » (APP-04 v1.2 U16).
+        assert_eq!(ds.undo_steps(), (Some(Action::Resize), None));
         ds.undo();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 60.0);

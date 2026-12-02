@@ -1,4 +1,4 @@
-//! APP-04 v1.1 (Undo and Redo): the undo history of *Edition › Annuler*
+//! APP-04 v1.2 (Undo and Redo): the undo history of *Edition › Annuler*
 //! and *Edition › Rétablir*, without a UI, and the clipboard XML of step
 //! 45 *Annuler/Rétablir* (its binary storage is in [`crate::editing`]).
 //!
@@ -20,8 +20,10 @@
 //!   round trip to browse mode (§2.3). The *Organiser* commands and every
 //!   property change are one step each (§2.3.1), recorded with
 //!   [`LayoutHistory::changed`]: `Redimensionner`, `Aligner`, `Associer`,
-//!   `Réorganiser`, `Verrouiller`, and `Formatage` for the *Format* menu,
-//!   the inspector, *Format de modèle* and rotation.
+//!   `Réorganiser`, `Verrouiller`, and `Formatage` for the *Format* menu
+//!   (text colour included), the inspector, *Format de modèle* and
+//!   rotation. A handle resize and a part-height drag (the body's objects
+//!   move with it) are `Redimensionner` too (v1.2).
 //!
 //! Choices (🔸):
 //! - the depth is bounded by [`MAX_DEPTH`] steps per history (the spec
@@ -29,9 +31,8 @@
 //! - after an Undo or a Redo, the next typing (or move) starts a new step;
 //! - *Inverser* (toggle) redoes when the last operation on the history was
 //!   an undo, else undoes;
-//! - §2.3.1 not observed: a handle resize is `Redimensionner`
-//!   ([`Action::Resize`]); a part-height drag and an inspector colour are
-//!   `Formatage` ([`Action::Format`]);
+//! - §2.3.1 not observed: the inspector's colour swatch is `Formatage`
+//!   ([`Action::Format`]), as the inspector font size is;
 //! - only `Typing` and `Move` merge; every §2.3.1 action is its own step;
 //! - Set Field is not recorded and does not empty the field history
 //!   (§2.4: Undo after Set Field gave back the text before Insert Text).
@@ -53,7 +54,7 @@ pub enum Action {
     Move,
     /// Layout: an object deleted.
     Delete,
-    /// Layout: *Redimensionner sur* (and, 🔸, a handle resize).
+    /// Layout: *Redimensionner sur*, a handle resize, a part-height drag.
     Resize,
     /// Layout: *Aligner*.
     Align,
@@ -64,7 +65,8 @@ pub enum Action {
     /// Layout: *Verrouiller*.
     Lock,
     /// Layout: any property change — *Format* menu, inspector, *Format de
-    /// modèle*, rotation (and, 🔸, part height and colour): `Formatage`.
+    /// modèle*, rotation, text colour (and, 🔸, the inspector colour
+    /// swatch): `Formatage`.
     Format,
 }
 

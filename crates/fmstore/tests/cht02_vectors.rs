@@ -1,4 +1,4 @@
-//! CHT-02 v1.2 vectors D01–D19 on the settings block, the default block
+//! CHT-02 v1.3 vectors D01–D19 on the settings block, the default block
 //! (annex A + a theme), the 2-series block of §2.3, the related source,
 //! its occurrence and sort (§2.4), the pie options (§2.5), and a write →
 //! read round trip through a file. `cht02_summary` prints them
@@ -547,7 +547,9 @@ fn d14() -> R {
 }
 
 fn d15() -> R {
-    vector(d13_pie()?, |s| e(s.set_decimals(3)), &[(549, 2, 3)])
+    vector(d13_pie()?, |s| e(s.set_decimals(3)), &[(549, 2, 3)])?;
+    // v1.3: 474 in a one-series block.
+    vector(base(), |s| e(s.set_decimals(3)), &[(474, 2, 3)])
 }
 
 fn d16() -> R {
@@ -691,6 +693,35 @@ fn d18_d19_file() -> R {
     )
 }
 
+/// v1.3 §2.4: the sort's field index key `8B/0000`, absent before any
+/// sort, `C::t` + `00 01` with it, emptied without it; not under the
+/// title's `0000/05`.
+fn sort_index_file() -> R {
+    let (mut f, id, c) = built()?;
+    let l = Layout::default();
+    let k = format!("04/05/{id:02X}/05/{c:02X}/8B/0000");
+    let sort_index = |f: &[u8]| e(read_chart(f, id, c)).map(|ch| ch.sort_index);
+    check(sort_index(&f)?.is_none(), || "absent before".into())?;
+    let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    let title = value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05"))?;
+    e(s.set_source(Source::Related))?;
+    e(s.set_related_table(Some(C)))?;
+    e(s.set_related_sort(&[SortEntry::new(C, 6, true)]))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    let want = hex("04 03 D0 00 02 02 01 06 00 01");
+    check(value(&f, &k)? == Some(want.clone()), || {
+        format!("{:02X?}", value(&f, &k))
+    })?;
+    check(sort_index(&f)? == Some(want), || "read back".into())?;
+    check(
+        value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05"))? == title,
+        || "title untouched".into(),
+    )?;
+    e(s.set_related_sort(&[]))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    check(sort_index(&f)? == Some(vec![]), || "emptied".into())
+}
+
 fn related_series() -> R {
     let (mut f, id, c) = built()?;
     let l = Layout::default();
@@ -796,6 +827,7 @@ const CHT02: &[Vector] = &[
     ("D19 sort C::t descending: 126–129 + entry, +24", d19),
     ("D18/D19 offsets after 121 and series follow", related_shift),
     ("D18/D19 key 00 04A3 / 04BB (file)", d18_d19_file),
+    ("D19 sort field index 8B/0000 (file)", sort_index_file),
     ("related series: sort applied", related_series),
 ];
 
@@ -807,8 +839,8 @@ fn cht02_summary() {
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
     t.skip("3+ Y series: 🔸 extrapolated, not checked against the spec");
-    t.skip("related sort's 10-byte sub-node 0000: 🔸 bytes not given, not written");
+    t.skip("sort field index's trailing 00 01: 🔸 meaning");
     t.skip("pie Type de données / Format: 🔸 not observed");
     t.skip("gradients, Gauche / Droite, Cadre arrondi, text roles: 🔸");
-    t.report("CHT-02 v1.2");
+    t.report("CHT-02 v1.3");
 }

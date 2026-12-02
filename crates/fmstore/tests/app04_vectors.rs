@@ -1,4 +1,4 @@
-//! APP-04 v1.1 §3 (U01–U14) through [`fmstore::undo`] and
+//! APP-04 v1.2 §3 (U01–U17) through [`fmstore::undo`] and
 //! [`fmstore::runtime`], on a synthetic file: table `fnd` with a text
 //! field `n`; record 1 holds `1`, record 2 `xa`. The menu items are read
 //! with [`Runtime::undo_labels`] (browse mode) and
@@ -465,14 +465,25 @@ fn app04_vectors() {
             "Format",
         ),
         ("Format de modèle", Action::Format, "Formatage", "Format"),
-        ("🔸 poignée", Action::Resize, "Redimensionner", "Resize"),
+        ("U15 poignée", Action::Resize, "Redimensionner", "Resize"),
         (
-            "🔸 hauteur de partie",
+            "U16 hauteur de partie",
+            Action::Resize,
+            "Redimensionner",
+            "Resize",
+        ),
+        (
+            "U17 Format › Couleur de texte",
             Action::Format,
             "Formatage",
             "Format",
         ),
-        ("🔸 couleur", Action::Format, "Formatage", "Format"),
+        (
+            "🔸 couleur inspecteur",
+            Action::Format,
+            "Formatage",
+            "Format",
+        ),
     ];
     for (case, action, fr, en) in cases {
         let mut lh: LayoutHistory<u32> = History::default();
@@ -485,7 +496,11 @@ fn app04_vectors() {
         let want_after = format!("Annuler {fr} / [Impossible de rétablir]");
         let want_undo = format!("[Impossible d'annuler] / Rétablir {fr}");
         s.check(
-            &format!("U13 {case}"),
+            &if case.starts_with('U') {
+                case.to_string()
+            } else {
+                format!("U13 {case}")
+            },
             after == want_after
                 && after_undo == want_undo
                 && after_redo == want_after

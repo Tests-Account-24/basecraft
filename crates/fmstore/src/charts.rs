@@ -1,4 +1,4 @@
-//! CHT-01 v1.0: charts, their definition and storage; CHT-02 v1.0: the
+//! CHT-01 v1.0: charts, their definition and storage; CHT-02 v1.3: the
 //! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
@@ -33,8 +33,12 @@
 //!   offset after 121 is placed from the parsed lengths, then the series
 //!   shift is `(len − 1 110 − related growth) / 75`; an unparsable part
 //!   counts as the default 7 bytes;
-//! - v1.2 §2.4's 10-byte sub-node `0000` (🔸, bytes not given) is never
-//!   written; byte 7's other bits (§2.5) are kept by every setter;
+//! - v1.3 §2.4: the related sort's first field is indexed at key `0000`
+//!   of node `8B` (beside `000A`): its field reference then `00 01`
+//!   (🔸 meaning), [`sort_index_key`]; [`update_chart`] writes it from the
+//!   block's sort, and empties a key already there when unsorted (a
+//!   missing key stays missing); byte 7's other bits (§2.5) are kept by
+//!   every setter;
 //! - [`series`] refuses [`Source::Related`]; [`series_related`] takes the
 //!   related records from the caller, sorted here by the block's sort
 //!   through the caller's per-criterion comparison.
@@ -100,6 +104,8 @@ const CALC_SUBS: [u16; 7] = [
 
 const PER_OBJECT: u8 = 0x05;
 const SETTINGS: [&[u8]; 2] = [&[0x8B], &[0x00, 0x0A]];
+/// v1.3 §2.4: the related sort's field index key, beside [`SETTINGS`].
+const SORT_INDEX: [&[u8]; 2] = [&[0x8B], &[0x00, 0x00]];
 const BYTE_KIND: usize = 11;
 const BYTE_SOURCE: usize = 120;
 const BYTE_POINTS: usize = 448;
@@ -679,8 +685,8 @@ impl Settings {
         self.set_bit(PERCENTAGES, on)
     }
 
-    /// The pie's *Nombre fixe de décimales* (§2.5 byte 549 of a
-    /// two-series block, 474 of a one-series one).
+    /// The pie's *Nombre fixe de décimales* (§2.2: byte 474 of a
+    /// one-series block; 549 in a two-series one).
     pub fn decimals(&self) -> Option<u8> {
         self.byte(BYTE_DECIMALS)
     }
@@ -909,6 +915,9 @@ pub struct Chart {
     /// Sub-node number ([`TITLE`] … [`SERIES_NAME`]) → calculation.
     pub calcs: Vec<(u16, Calc)>,
     pub settings: Option<Settings>,
+    /// `8B/0000` (v1.3 §2.4): the related sort's field index key, as
+    /// stored; `None` when absent.
+    pub sort_index: Option<Vec<u8>>,
 }
 
 impl Chart {
@@ -1078,10 +1087,12 @@ fn chart_of(m: &Items, layout: u32, object: Object) -> Result<Chart, ChartError>
         calcs.extend(pair);
     }
     let settings = settings_at(m, &join(&on, &SETTINGS));
+    let sort_index = get(m, join(&on, &SORT_INDEX)).cloned();
     Ok(Chart {
         object,
         calcs,
         settings,
+        sort_index,
     })
 }
 
@@ -1152,10 +1163,26 @@ pub fn update_chart(
     }
     if let Some(s) = settings {
         write_settings(&mut m, &join(&on, &SETTINGS), s)?;
+        let at = join(&on, &SORT_INDEX);
+        let key = sort_index_key(&s.related_sort().unwrap_or_default())
+            .ok_or(ChartError::ShortSettings)?;
+        if !key.is_empty() || get(&m, at.clone()).is_some() {
+            put(&mut m, at, key);
+        }
     }
     crate::tables::touch(&mut m, &layouts::entry_path(layout)?, who).map_err(TableError::from)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(())
+}
+
+/// v1.3 §2.4: the value of key `8B/0000` for a related sort: the first
+/// criterion's field reference (`lp` occurrence, `lp` field) then
+/// `00 01` (🔸 meaning); empty when unsorted.
+pub fn sort_index_key(sort: &[SortEntry]) -> Option<Vec<u8>> {
+    let Some(e) = sort.first() else {
+        return Some(vec![]);
+    };
+    Some([lp(e.occ)?, lp(e.field)?, vec![0x00, 0x01]].concat())
 }
 
 /// Inserts a chart whose top-left is `at`, 400 × 200 (§2.1), with
