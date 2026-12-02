@@ -5,6 +5,13 @@
 //! import [`Format::Xlsx`] / [`XlsxSource`]); IO-04: import from a FileMaker
 //! file (the options here, the run in [`crate::runtime`]).
 //!
+//! IO-02 v1.4 §2.3.1: key `85`'s entries each carry their own occurrence
+//! ([`export_order_of`], [`set_export_order`]); a related one gives one
+//! row per related record ([`related_rows`]), the same for `.xlsx` and
+//! the text formats (the run: `Runtime::export_order_to`). The step XML's
+//! `UseFieldNames` is inverted ([`names_row_of_use_field_names`]).
+//! [`ExportOptions::occurrence`] stays the last entry's occurrence.
+//!
 //! Storage (§2.6: [`export_records_step`], [`import_records_step`],
 //! [`transfer_of`]): the path list in part `0000` key `82`, the options in
 //! the step node's keys `84` / `85` / `86` / `87` / `F0` ([`Step::raw`],
@@ -511,6 +518,75 @@ pub fn export_records_step(paths: Vec<SourcePath>, o: &ExportOptions) -> Option<
     Some(s)
 }
 
+/// An export order: (occurrence, field) per entry.
+type Order = Vec<(u32, u32)>;
+
+/// Key `85`'s entries (occurrence, field) and what follows them.
+fn take_order(mut r: &[u8]) -> Option<(Order, &[u8])> {
+    let mut order = vec![];
+    for _ in 0..take_u16(&mut r)? {
+        let occ = take_lp(&mut r)?;
+        order.push((occ, take_lp(&mut r)?));
+        take(&mut r, FIELD_TAIL.len())?;
+    }
+    Some((order, r))
+}
+
+/// IO-02 v1.4 §2.3.1: the export order of an Export Records step, each
+/// field with its own occurrence (a related field has the related one).
+pub fn export_order_of(s: &Step) -> Option<Vec<(u32, u32)>> {
+    Some(take_order(s.raw.get(&0x85)?)?.0)
+}
+
+/// Rewrites `s`'s export order as `order` (occurrence, field), each entry
+/// its 18 bytes with its own occurrence; the options after it are kept.
+pub fn set_export_order(s: &mut Step, order: &[(u32, u32)]) -> Option<()> {
+    let tail = take_order(s.raw.get(&0x85)?)?.1.to_vec();
+    let mut k85 = count(order.len())?.to_vec();
+    for &(occ, f) in order {
+        k85.extend(length_prefixed(occ)?);
+        k85.extend(length_prefixed(f)?);
+        k85.extend(FIELD_TAIL);
+    }
+    k85.extend(tail);
+    s.raw.insert(0x85, k85);
+    Some(())
+}
+
+/// IO-02 v1.4 §2.3.1: the step XML's `UseFieldNames` is inverted:
+/// `state="False"` gives the name row (key `03` = `00`).
+pub fn names_row_of_use_field_names(state: bool) -> bool {
+    !state
+}
+
+/// The `UseFieldNames` state written for `names_row` (the inverse).
+pub fn use_field_names_of_names_row(names_row: bool) -> bool {
+    !names_row
+}
+
+/// IO-02 v1.4 §2.3.1: the rows of one record for an export order with
+/// related fields. `own` is the record's row (its related columns
+/// empty); `related` gives, per related column, its values in related
+/// record order. Row 0 is `own` with each column's first related value;
+/// each further related record adds a row holding only the related
+/// columns. 🔸 several related occurrences: row *i* holds the *i*-th
+/// related record of each.
+pub fn related_rows(own: Vec<String>, related: &[(usize, Vec<String>)]) -> Vec<Vec<String>> {
+    let width = own.len();
+    let mut rows = vec![own];
+    for (k, values) in related {
+        for (i, v) in values.iter().enumerate() {
+            if rows.len() <= i {
+                rows.push(vec![String::new(); width]);
+            }
+            if let Some(c) = rows[i].get_mut(*k) {
+                c.clone_from(v);
+            }
+        }
+    }
+    rows
+}
+
 /// The *Options Excel* dialog (IO-02 §2.1): part `0000` key `03` (`00`
 /// names row, `01` none) and key `05` (the sheet), parts `0001`–`0003`
 /// key `05` (title, subject, author).
@@ -662,14 +738,9 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
     };
     match s.code {
         EXPORT_RECORDS => {
-            let mut r = s.raw.get(&0x85)?.as_slice();
-            let mut fields = vec![];
-            let mut occurrence = 0;
-            for _ in 0..take_u16(&mut r)? {
-                occurrence = take_lp(&mut r)?;
-                fields.push(take_lp(&mut r)?);
-                take(&mut r, FIELD_TAIL.len())?;
-            }
+            let (order, r) = take_order(s.raw.get(&0x85)?)?;
+            let occurrence = order.last().map_or(0, |e| e.0);
+            let fields = order.iter().map(|e| e.1).collect();
             let [_, _, layout, cs, _] = <[u8; 5]>::try_from(r).ok()?;
             let charset = match cs {
                 0 => Charset::Windows,

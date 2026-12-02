@@ -412,11 +412,11 @@ fn d10_file() -> R {
         value(&f, &format!("{n}/8B/000A/00"))? == Some(hex("04A1")),
         || "key 00 = 04A1".into(),
     )?;
-    check(value(&f, &format!("{n}/0007/05"))?.is_some(), || {
+    check(value(&f, &format!("{n}/0007/05/05"))?.is_some(), || {
         "0007".into()
     })?;
     check(
-        value(&f, &format!("{n}/0008/05"))? == Some(tc("Série 2")?.source),
+        value(&f, &format!("{n}/0008/05/05"))? == Some(tc("Série 2")?.source),
         || "0008".into(),
     )?;
     let ch = e(read_chart(&f, id, c))?;
@@ -703,7 +703,7 @@ fn sort_index_file() -> R {
     let sort_index = |f: &[u8]| e(read_chart(f, id, c)).map(|ch| ch.sort_index);
     check(sort_index(&f)?.is_none(), || "absent before".into())?;
     let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
-    let title = value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05"))?;
+    let title = value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05/05"))?;
     e(s.set_source(Source::Related))?;
     e(s.set_related_table(Some(C)))?;
     e(s.set_related_sort(&[SortEntry::new(C, 6, true)]))?;
@@ -714,7 +714,7 @@ fn sort_index_file() -> R {
     })?;
     check(sort_index(&f)? == Some(want), || "read back".into())?;
     check(
-        value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05"))? == title,
+        value(&f, &format!("04/05/{id:02X}/05/{c:02X}/0000/05/05"))? == title,
         || "title untouched".into(),
     )?;
     e(s.set_related_sort(&[]))?;

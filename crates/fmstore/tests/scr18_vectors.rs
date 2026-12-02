@@ -158,7 +158,8 @@ fn xml(t: &mut Tally) {
         || r.to_xml(),
     );
 
-    // Privilege set by number or exact name; unknown → id 0, name "".
+    // Privilege set by number or UI name, any case (SEC-02 v1.1); unknown
+    // ones and the English Get names → id 0, name "".
     let refs = [
         (Some("1"), None, 1),
         (Some("2"), None, 2),
@@ -166,7 +167,10 @@ fn xml(t: &mut Tally) {
         (None, Some("[Accès intégral]"), 1),
         (None, Some("[Saisie de données uniquement]"), 2),
         (None, Some("[Accès en lecture seule]"), 3),
-        (None, Some("[accès intégral]"), 0),
+        (None, Some("[accès intégral]"), 1),
+        (None, Some("[ACCÈS EN LECTURE SEULE]"), 3),
+        (None, Some("[Full Access]"), 0),
+        (Some("9"), None, 0),
     ];
     for (id, name, want) in refs {
         t.check(

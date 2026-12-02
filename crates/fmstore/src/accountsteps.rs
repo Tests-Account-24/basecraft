@@ -22,7 +22,10 @@
 //! password kept as an opaque [`Secret`] calculation (never evaluated
 //! here, never written to XML, stored in part `0001`, a BaseCraft choice:
 //! 🔸 the part number is not specified); account names match without
-//! regard to case; a pasted `PrivilegeSet` is matched by `id` only.
+//! regard to case. SEC-02 v1.1 §2.3: a pasted `PrivilegeSet` is matched
+//! by `id`, else by its UI name without regard to case
+//! ([`privilege_set_ref`]); the written name is always the set's current
+//! one, `""` for 0.
 //!
 //! Choices (spec silent or 🔸):
 //! - 🔸 Change Password only stores and parses; running it gives 0 and
@@ -93,17 +96,21 @@ pub fn account_privilege_set_name(id: u32) -> Option<&'static str> {
     PRIVILEGE_SETS.iter().find(|s| s.0 == id).map(|s| s.2)
 }
 
-/// A pasted `PrivilegeSet` (SCR-18 §2.2): a known number, else the exact
-/// current name of a standard set; anything else → 0. The name match is
-/// case-sensitive (🔸: SCR-18 says "exact" and is silent on case).
+/// A pasted `PrivilegeSet` (SEC-02 v1.1 §2.3): a known number, else the
+/// current name of a standard set as the UI shows it, compared without
+/// regard to case; anything else (the English `Get` names included) → 0.
+/// 🔸 an unknown `id` beside a known name resolves by the name.
 pub fn privilege_set_ref(id: Option<&str>, name: Option<&str>) -> u32 {
     let by_id = id
         .and_then(|i| i.trim().parse::<u32>().ok())
         .filter(|i| PRIVILEGE_SETS.iter().any(|s| s.0 == *i));
     by_id
         .or_else(|| {
-            let n = name?;
-            PRIVILEGE_SETS.iter().find(|s| s.1 == n).map(|s| s.0)
+            let n = name?.to_lowercase();
+            PRIVILEGE_SETS
+                .iter()
+                .find(|s| s.1.to_lowercase() == n)
+                .map(|s| s.0)
         })
         .unwrap_or(0)
 }

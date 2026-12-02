@@ -1,4 +1,4 @@
-//! CHT-01 v1.0 vectors H01–H08, plus the writer's guarantees (only the
+//! CHT-01 v1.1 vectors H01–H12, plus the writer's guarantees (only the
 //! documented bytes change, `0004` and unknown keys are kept, no template
 //! = CHT-02's default block) and the data series. The settings template
 //! is a synthetic 1 110-byte block (the spec gives none); only its bytes
@@ -11,8 +11,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use fmstore::charts::{
-    CHRT, ChartDef, ChartError, ChartKind, ChartTheme, SERIES_NAME, SUB_0004, Settings, Source,
-    TITLE, Typed, X_DATA, X_TITLE, Y_DATA, Y_TITLE, add_chart, read_chart, read_charts, series,
+    CHRT, ChartDef, ChartError, ChartKind, ChartTheme, SERIES_NAME, SUB_0004, SeriesCalcs,
+    Settings, Source, TITLE, Typed, X_DATA, X_TITLE, Y_DATA, Y_TITLE, add_chart, bubble_labels,
+    bubble_radius, bubble_x, insert_series, read_chart, read_charts, series, series_calcs,
     update_chart,
 };
 use fmstore::header::Header;
@@ -269,15 +270,23 @@ fn h04_source() -> R {
 
 fn h05_title() -> R {
     let (f, id, c) = built()?;
-    is(&f, &format!("{}/0000/05", node(id, c)), "13 03 1D 28 6B 00")?;
-    is(&f, &format!("{}/0000/06", node(id, c)), "13 03 1D 28 6B 00")?;
-    is(&f, &format!("{}/0000/04", node(id, c)), "01 00")
+    is(
+        &f,
+        &format!("{}/0000/05/05", node(id, c)),
+        "13 03 1D 28 6B 00",
+    )?;
+    is(
+        &f,
+        &format!("{}/0000/05/06", node(id, c)),
+        "13 03 1D 28 6B 00",
+    )?;
+    is(&f, &format!("{}/0000/05/04", node(id, c)), "01 00")
 }
 
 fn h06_axis_titles() -> R {
     let (f, id, c) = built()?;
-    is(&f, &format!("{}/0001/05", node(id, c)), "13 02 0E 02 00")?;
-    is(&f, &format!("{}/0002/05", node(id, c)), "13 02 0E 03 00")
+    is(&f, &format!("{}/0001/05/05", node(id, c)), "13 02 0E 02 00")?;
+    is(&f, &format!("{}/0002/05/05", node(id, c)), "13 02 0E 03 00")
 }
 
 fn h07_data() -> R {
@@ -285,12 +294,12 @@ fn h07_data() -> R {
     let n = node(id, c);
     is(
         &f,
-        &format!("{n}/0003/05"),
+        &format!("{n}/0003/05/05"),
         "16 00 04 03 D00001 02 01 06 00 01",
     )?;
     is(
         &f,
-        &format!("{n}/0005/05"),
+        &format!("{n}/0005/05/05"),
         "16 00 04 03 D00001 02 01 07 00 01",
     )?;
     let ch = e(read_chart(&f, id, c))?;
@@ -329,7 +338,7 @@ fn empty_title_and_0004() -> R {
     ))?;
     // Clearing the title removes 0000; 0004 and the rest stay.
     e(update_chart(&mut f, id, c, &[(TITLE, None)], None, WHO, l))?;
-    check(value(&f, &format!("{n}/0000/05"))?.is_none(), || {
+    check(value(&f, &format!("{n}/0000/05/05"))?.is_none(), || {
         "0000 left".into()
     })?;
     let ch = e(read_chart(&f, id, c))?;
@@ -338,7 +347,7 @@ fn empty_title_and_0004() -> R {
         || "0004 kept".into(),
     )?;
     check(ch.calcs.len() == 6, || format!("{} calcs", ch.calcs.len()))?;
-    is(&f, &format!("{n}/0004/05"), "13 01 31 00")
+    is(&f, &format!("{n}/0004/05/05"), "13 01 31 00")
 }
 
 /// CHT-02: no template = the default block with BaseCraft's theme.
@@ -472,6 +481,246 @@ fn round_trip() -> R {
     })
 }
 
+/// H09: `…/<object>/0000/05` holds keys 04 = 0100, 05, 06; nothing is
+/// directly under `0000`. The pre-v1.1 flat form still reads, and is
+/// rewritten nested.
+fn h09_nested() -> R {
+    let (f, id, c) = built()?;
+    let n = node(id, c);
+    for k in ["04", "05", "06"] {
+        check(value(&f, &format!("{n}/0000/05/{k}"))?.is_some(), || {
+            format!("0000/05/{k}")
+        })?;
+        check(value(&f, &format!("{n}/0000/{k}"))?.is_none(), || {
+            format!("0000/{k} directly")
+        })?;
+    }
+    is(&f, &format!("{n}/0000/05/04"), "0100")?;
+    // The flat form BaseCraft wrote before v1.1.
+    let title = p(&format!("{n}/0000"));
+    let mut items: Vec<_> = e(scan_items(&f))?
+        .into_iter()
+        .filter(|(k, _)| !(k.full.starts_with(&title) && k.full.len() > title.len()))
+        .collect();
+    let t = tc("Gr1")?;
+    for (k, v) in [
+        ("04", hex("0100")),
+        ("05", t.source.clone()),
+        ("06", t.exec.clone()),
+    ] {
+        items.push((ItemKey::value(p(&format!("{n}/0000/{k}"))), v));
+    }
+    items.sort();
+    let l = Layout::default();
+    let mut g = e(build_items(Header::new(0x1000), &items, l))?;
+    check(e(read_chart(&g, id, c))?.calc(TITLE) == Some(&t), || {
+        "flat form read".into()
+    })?;
+    e(update_chart(
+        &mut g,
+        id,
+        c,
+        &[(TITLE, Some(t))],
+        None,
+        WHO,
+        l,
+    ))?;
+    check(value(&g, &format!("{n}/0000/05"))?.is_none(), || {
+        "flat 05 left".into()
+    })?;
+    is(&g, &format!("{n}/0000/05/05"), "13 03 1D 28 6B 00")
+}
+
+fn k(f: &[u8], at: &str, want: &Calc) -> R {
+    check(
+        value(f, &format!("{at}/05/05"))? == Some(want.source.clone()),
+        || format!("{at}: {:?}", value(f, &format!("{at}/05/05"))),
+    )
+}
+
+fn subs(f: &[u8], n: &str) -> Result<Vec<String>, String> {
+    let at = p(n);
+    let mut v: Vec<String> = e(scan_items(f))?
+        .into_iter()
+        .filter(|(k, _)| k.full.len() > at.len() && k.full.starts_with(&at))
+        .map(|(k, _)| x(&k.full[at.len()]))
+        .filter(|s| s.len() == 4)
+        .collect();
+    v.dedup();
+    Ok(v)
+}
+
+/// H10: a *Bulles* chart with 2 series, from the default block.
+fn h10_built() -> Result<(Vec<u8>, u32, u32), String> {
+    let (mut f, id, _) = built()?;
+    let l = Layout::default();
+    let def = ChartDef {
+        kind: ChartKind::Bubble,
+        source: Source::FoundSet,
+        calcs: vec![
+            (X_TITLE, tc("TX")?),
+            (Y_TITLE, tc("TY")?),
+            (X_DATA, field_ref(6)),
+        ],
+    };
+    let c = e(add_chart(
+        &mut f,
+        id,
+        (400.0, 0.0),
+        None,
+        &def,
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    let s1 = SeriesCalcs {
+        data: Some(field_ref(7)),
+        name: Some(tc("Série 1")?),
+        x: Some(tc("11")?),
+        radius: Some(tc("22")?),
+        labels: Some(tc("33")?),
+        unseen: None,
+    };
+    let calcs: Vec<_> = series_calcs(&[s1])
+        .into_iter()
+        .map(|(k, c)| (k, Some(c)))
+        .collect();
+    e(update_chart(&mut f, id, c, &calcs, None, WHO, l))?;
+    let s2 = SeriesCalcs {
+        data: Some(field_ref(1)),
+        name: Some(tc("Série 2")?),
+        x: Some(tc("44")?),
+        radius: Some(tc("55")?),
+        labels: Some(tc("66")?),
+        unseen: None,
+    };
+    let at = e(insert_series(&mut f, id, c, 1, s2, WHO, l))?;
+    check(at == 2, || format!("position {at}"))?;
+    Ok((f, id, c))
+}
+
+fn block_len(f: &[u8], id: u32, c: u32) -> Result<usize, String> {
+    Ok(e(read_chart(f, id, c))?
+        .settings
+        .ok_or("settings")?
+        .bytes
+        .len())
+}
+
+fn h10_bubble() -> R {
+    let (f, id, c) = h10_built()?;
+    let n = node(id, c);
+    let at = |s: &str| format!("{n}/{s}");
+    k(&f, &at("0005"), &field_ref(7))?;
+    k(&f, &at("0006"), &tc("Série 1")?)?;
+    k(&f, &at("0007"), &field_ref(1))?;
+    k(&f, &at("0008"), &tc("Série 2")?)?;
+    for (s, v) in [
+        ("0009", "11"),
+        ("000B", "44"),
+        ("000D", "22"),
+        ("000E", "33"),
+        ("000F", "55"),
+        ("0010", "66"),
+    ] {
+        k(&f, &at(s), &tc(v)?)?;
+    }
+    let got = subs(&f, &n)?;
+    let want = [
+        "0001", "0002", "0003", "0005", "0006", "0007", "0008", "0009", "000B", "000D", "000E",
+        "000F", "0010",
+    ];
+    check(got == want, || format!("sub-nodes {got:?}"))?;
+    check(
+        (bubble_x(2, 1), bubble_radius(2, 1), bubble_labels(2, 2)) == (0x09, 0x0D, 0x10)
+            && bubble_radius(3, 1) == 0x11,
+        || "numbering".into(),
+    )?;
+    let ch = e(read_chart(&f, id, c))?;
+    let list = ch.series_list();
+    check(list.len() == 2 && list[1].radius == Some(tc("55")?), || {
+        format!("{list:?}")
+    })?;
+    let len = block_len(&f, id, c)?;
+    check(len == 1185, || format!("block {len}"))
+}
+
+fn h11_insert() -> R {
+    let (mut f, id, c) = h10_built()?;
+    let s3 = SeriesCalcs {
+        data: Some(tc("88")?),
+        name: Some(tc("Série 3")?),
+        x: Some(tc("77")?),
+        radius: Some(tc("99")?),
+        labels: Some(tc("111")?),
+        unseen: None,
+    };
+    // « Série 1 » selected: the new one goes 2nd.
+    let pos = e(insert_series(&mut f, id, c, 1, s3, WHO, Layout::default()))?;
+    check(pos == 2, || format!("position {pos}"))?;
+    let n = node(id, c);
+    let at = |s: &str| format!("{n}/{s}");
+    k(&f, &at("0005"), &field_ref(7))?;
+    k(&f, &at("0006"), &tc("Série 1")?)?;
+    k(&f, &at("0009"), &field_ref(1))?;
+    k(&f, &at("000A"), &tc("Série 2")?)?;
+    for (s, v) in [
+        ("0007", "88"),
+        ("0008", "Série 3"),
+        ("000B", "11"),
+        ("000D", "77"),
+        ("000F", "44"),
+        ("0011", "22"),
+        ("0012", "33"),
+        ("0013", "99"),
+        ("0014", "111"),
+        ("0015", "55"),
+        ("0016", "66"),
+    ] {
+        k(&f, &at(s), &tc(v)?)?;
+    }
+    let got = subs(&f, &n)?;
+    let want = [
+        "0001", "0002", "0003", "0005", "0006", "0007", "0008", "0009", "000A", "000B", "000D",
+        "000F", "0011", "0012", "0013", "0014", "0015", "0016",
+    ];
+    check(got == want, || format!("sub-nodes {got:?}"))?;
+    let len = block_len(&f, id, c)?;
+    check(len == 1260, || format!("block {len}"))
+}
+
+fn h12_no_0004() -> R {
+    for (f, id, c) in [h10_built()?, {
+        let (mut f, id, c) = h10_built()?;
+        let s = SeriesCalcs {
+            data: Some(tc("88")?),
+            ..SeriesCalcs::default()
+        };
+        e(insert_series(&mut f, id, c, 1, s, WHO, Layout::default()))?;
+        (f, id, c)
+    }] {
+        let n = node(id, c);
+        check(value(&f, &format!("{n}/0004/05/05"))?.is_none(), || {
+            "0004".into()
+        })?;
+        k(&f, &format!("{n}/0003"), &field_ref(6))?;
+    }
+    // Switching an existing chart to Bubble keeps 0003.
+    let (mut f, id, c) = built()?;
+    let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    e(s.set_kind(ChartKind::Bubble))?;
+    e(update_chart(
+        &mut f,
+        id,
+        c,
+        &[],
+        Some(&s),
+        WHO,
+        Layout::default(),
+    ))?;
+    k(&f, &format!("{}/0003", node(id, c)), &field_ref(6))
+}
+
 type Vector = (&'static str, fn() -> R);
 
 const CHT01: &[Vector] = &[
@@ -483,6 +732,10 @@ const CHT01: &[Vector] = &[
     ("H06 axis titles 0001 / 0002", h06_axis_titles),
     ("H07 X / Y data 0003 / 0005", h07_data),
     ("H08 400 × 200", h08_default_size),
+    ("H09 calculations in <sub>/05", h09_nested),
+    ("H10 Bubble, 2 series", h10_bubble),
+    ("H11 + after Série 1 renumbers", h11_insert),
+    ("H12 no 0004, 0003 kept", h12_no_0004),
     ("empty title, 0004 kept", empty_title_and_0004),
     ("no template: CHT-02 default block", no_template),
     ("data series", data_series),
@@ -498,5 +751,5 @@ fn cht01_summary() {
     }
     t.skip("byte 872 (Bubble): 🔸 no values, never written");
     t.skip("several Y series, styles, related source: see cht02_vectors");
-    t.report("CHT-01 v1.0");
+    t.report("CHT-01 v1.1");
 }
