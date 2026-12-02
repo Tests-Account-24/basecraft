@@ -14,7 +14,7 @@ test until this page and the test are updated together.
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 234 | 200 | 34 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
-| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 100 | 8 | 31 | `cargo test -p script get_coverage -- --nocapture` |
+| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 107 | 8 | 24 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 132 | 28 | 0 (+62 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
@@ -186,16 +186,18 @@ printing"; not checked against FileMaker). Both reach calculations (a footer fie
 
 FileLocaleElements and SystemLocaleElements give the LOC-01 elements of the preset nearest
 the file's language (French, German, Japanese, else en-US; the file's own elements are not
-read yet), the system locale being the file's; UseSystemFormatsState is 1 until Set Use
-System Formats turns it off.
+read yet), the system locale being fr-FR (the OS regional settings are not read); the file's
+Data entry choice sets UseSystemFormatsState on opening, then Set Use System Formats changes it.
 
-Missing (31): PrinterName, ScreenDepth, HighContrastState, SystemAppearance,
-SystemIPAddress, SystemNICAddress, WindowDesktopHeight, WindowDesktopWidth, HostIPAddress,
-AllowFormattingBarState, CustomMenuSetName, HostApplicationVersion,
-DocumentsPathListing, WindowStyle, PersistentID, TriggerGestureInfo, WindowOrientation,
-NetworkType, ConnectionAttributes, TouchKeyboardState, RegionMonitorEvents,
-OpenDataFileInfo, InstalledFMPluginsAsJSON, SessionIdentifier, CacheFileName,
-CacheFilePath, SystemStorageAvailable, LastStepTokensUsed, GuidedAccessState,
+The window geometry, content and screen sizes, modifier keys, network addresses and the
+active field, object and portal row (CAL-32, CAL-34, CAL-37) are cal01's `Get` table with the
+window as its host (`crates/script/src/host_gets.rs`).
+
+Missing (24): PrinterName, SystemAppearance, SystemIPAddress, WindowDesktopHeight,
+WindowDesktopWidth, HostIPAddress, AllowFormattingBarState, CustomMenuSetName,
+HostApplicationVersion, DocumentsPathListing, WindowStyle, PersistentID, TriggerGestureInfo,
+NetworkType, ConnectionAttributes, OpenDataFileInfo, InstalledFMPluginsAsJSON,
+SessionIdentifier, CacheFileName, CacheFilePath, SystemStorageAvailable, LastStepTokensUsed,
 AccountPasswordDaysRemaining, WindowUUID.
 
 ## Script steps

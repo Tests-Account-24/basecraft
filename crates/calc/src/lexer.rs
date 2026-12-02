@@ -226,3 +226,42 @@ pub fn lex(src: &str, loc: Locale) -> Result<Vec<Token>, ParseError> {
     });
     Ok(out)
 }
+
+/// A formula typed in locale `loc` (LOC-01 §2.4.1, the active locale)
+/// rewritten with `.` as the decimal of its number literals, the syntax
+/// stored formulas are written and compiled in. Text that does not lex
+/// comes back as it is, for the compiler to report.
+// ponytail: an en-US literal such as `1.9`, a missing field in fr-FR
+// (CAL-15 §2.2.3), is left as it is and so stays a number.
+pub fn delocalize(src: &str, loc: Locale) -> String {
+    let dec = loc.decimal_sep;
+    let toks = match lex(src, loc) {
+        Ok(t) if dec != '.' => t,
+        _ => return src.to_string(),
+    };
+    let mut s: Vec<char> = src.chars().collect();
+    for t in toks.iter().filter(|t| matches!(t.tok, Tok::Num(_))) {
+        let mut i = t.pos;
+        while s.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+        if let Some(c) = s.get_mut(i).filter(|c| **c == dec) {
+            *c = '.';
+        }
+    }
+    s.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn delocalize() {
+        let fr = fmlocale::fr_fr();
+        assert_eq!(
+            super::delocalize("Round ( 1,5 ; 0 ) & \"1,5\" & ,25 + 2", fr),
+            "Round ( 1.5 ; 0 ) & \"1,5\" & .25 + 2"
+        );
+        assert_eq!(super::delocalize("1,5", fmlocale::en_us()), "1,5");
+        assert_eq!(super::delocalize("\"open", fr), "\"open");
+    }
+}

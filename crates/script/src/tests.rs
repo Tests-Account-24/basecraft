@@ -220,6 +220,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],
+        data_entry: Default::default(),
         access: Default::default(),
         privilege_sets: vec![],
         value_lists: vec![fmp12::valuelists::ValueList {

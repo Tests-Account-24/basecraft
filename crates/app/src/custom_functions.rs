@@ -203,6 +203,8 @@ impl App {
             return Ok(());
         };
         let before = (d.db.clone(), d.file.replaced(d.file.bytes().to_vec()));
+        // LOC-01 §2.4.1: the formulas are typed in the active locale.
+        let loc = d.db.active_locale();
         let result = (|| -> Result<(), String> {
             for id in &dlg.deleted {
                 d.db.delete_custom_function(&mut d.file, *id)
@@ -229,7 +231,9 @@ impl App {
             for round in 0..2 {
                 let mut failed = Vec::new();
                 for (id, r) in pending {
-                    if let Err(e) = d.db.set_custom_function(&mut d.file, id, &r.spec()) {
+                    let mut spec = r.spec();
+                    spec.formula = calc::lexer::delocalize(&spec.formula, loc);
+                    if let Err(e) = d.db.set_custom_function(&mut d.file, id, &spec) {
                         if round == 1 {
                             return Err(format!("{}: {e}", r.name));
                         }

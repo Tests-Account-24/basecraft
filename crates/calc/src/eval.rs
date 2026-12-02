@@ -178,11 +178,10 @@ pub trait Context {
         fmlocale::en_us()
     }
 
-    /// The system locale (`Get ( SystemLocaleElements )`).
-    // ponytail: the file's locale stands in; the computer's regional
-    // settings (fmlocale::from_windows) need a Windows API call to read.
+    /// The system locale (`Get ( SystemLocaleElements )`): the host's
+    /// [`fmlocale::system_locale`].
     fn system_locale(&self) -> Locale {
-        self.locale()
+        fmlocale::system_locale()
     }
 }
 

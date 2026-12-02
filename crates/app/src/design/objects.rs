@@ -269,7 +269,7 @@ pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
 
 pub(crate) fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
     names(doc)
-        .compile(src)
+        .compile_typed(src)
         .map(|c| c.0)
         .map_err(|e| e.to_string())
 }

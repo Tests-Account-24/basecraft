@@ -93,7 +93,10 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
             Some(id) => Value::text(format!("1\r{id}")),
             None => Value::int(0),
         }),
-        "UUIDNumber" => Value::Number(uuid_number()),
+        // CAL-37 Annex A: cal01's, its fixed version and variant bits.
+        "UUIDNumber" => super::cal01_get(flag, &mut cal01::MemoryContext::default())
+            .and_then(|v| crate::num::parse(&v.to_text()))
+            .map_or_else(Value::empty, Value::Number),
         "DesktopPath" => path(home().map(|h| h.join("Desktop"))),
         "DocumentsPath" => path(home().map(|h| h.join("Documents"))),
         "PreferencesPath" => path(preferences()),
@@ -110,23 +113,6 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
             .map_or_else(Value::empty, |n| Value::int(n as i64)),
         _ => return None,
     })
-}
-
-/// 24 random bytes as a number (FileMaker: "a unique, 24-byte (192-bit)
-/// number"), up to 58 digits.
-fn uuid_number() -> crate::num::Num {
-    use super::number::random_u64;
-    let mut b = [0u8; 24];
-    for c in b.chunks_mut(8) {
-        c.copy_from_slice(&random_u64().to_le_bytes());
-    }
-    let n = b.iter().try_fold(crate::num::int(0), |n, &d| {
-        crate::num::add(
-            &crate::num::mul(&n, &crate::num::int(256))?,
-            &crate::num::int(i64::from(d)),
-        )
-    });
-    n.unwrap_or_else(|_| crate::num::int(0))
 }
 
 fn env(name: &str) -> Option<String> {
@@ -225,6 +211,49 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
         .output()
         .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// `Get ( SystemNICAddress )` (CAL-37 §2.2): the hardware address of each
+/// network interface, one lowercase `hh:hh:hh:hh:hh:hh` line each, read
+/// once (Windows `getmac`, Linux `/sys/class/net`, macOS `ifconfig`).
+/// Empty when none is known (and in the browser).
+pub fn nic_addresses() -> String {
+    static NICS: OnceLock<String> = OnceLock::new();
+    NICS.get_or_init(|| {
+        let text = if cfg!(windows) {
+            command("getmac", &["/fo", "csv", "/nh"]).unwrap_or_default()
+        } else if cfg!(target_os = "macos") {
+            command("ifconfig", &[]).unwrap_or_default()
+        } else {
+            std::fs::read_dir("/sys/class/net")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("address")).ok())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        mac_lines(&text)
+    })
+    .clone()
+}
+
+/// The `hh?hh?hh?hh?hh?hh` words of `text` (`-` or `:` between the pairs),
+/// lowercase with `:`, one per line, all-zero ones and repeats left out.
+fn mac_lines(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split(|c: char| c.is_whitespace() || c == '"' || c == ',') {
+        let parts: Vec<&str> = w.split(['-', ':']).collect();
+        let hex = |p: &&str| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit());
+        if parts.len() != 6 || !parts.iter().all(hex) || parts.iter().all(|p| *p == "00") {
+            continue;
+        }
+        let mac = parts.join(":").to_lowercase();
+        if !out.contains(&mac) {
+            out.push(mac);
+        }
+    }
+    out.join("\r")
 }
 
 /// The computer's name (FileMaker: "the current registered computer name"
@@ -410,6 +439,15 @@ fn language_name(code: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_lines() {
+        let getmac = r#""00-15-5D-0A-1B-2C","\Device\Tcpip_{X}"
+"N/A","Disconnected""#;
+        assert_eq!(super::mac_lines(getmac), "00:15:5d:0a:1b:2c");
+        let ifconfig = "en0: flags\n\tether a4:83:E7:01:02:03\n\tether a4:83:e7:01:02:03\nlo 00:00:00:00:00:00";
+        assert_eq!(super::mac_lines(ifconfig), "a4:83:e7:01:02:03");
+    }
 
     #[test]
     fn fm_paths() {

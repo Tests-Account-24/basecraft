@@ -104,7 +104,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
-| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | ✅ |
+| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale fixed at fr-FR, no File Options dialog) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
@@ -171,7 +171,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
 | IO-02 Excel export and import | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
-| CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
+| CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not WindowStyle, WindowDesktop*, WindowUUID, menu set, printer) |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-07 Save a Copy As | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside) |
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
@@ -179,7 +179,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
 | IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: the app's Tools › Save a Copy as XML…, the script step (code 3), `basecraft-cli save-xml` and MCP `save_xml` write `fmstore::xmlcopy::save_as_xml`'s document, calculation texts from BaseCraft's formula decompiler (no options dialog in the app; the CLI's headless step writes it too) |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
-| CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
+| CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` active field, object, portal row, selection and record through `cal01` (fields a script entered) |
 | PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | ✅ yes: File › Print, Save Records as PDF, `print-pdf` and MCP `print_pdf` draw `fmstore::pdf` shapes (paths, styled runs, images, icons) and write them with `fmstore::pdf`; the old writer is deleted. Charts are vector shapes, not `ChartImage`. Fonts: installed TrueType faces, else egui's bundled Ubuntu Light / Hack (always on the web) |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | ✅ yes: script steps 243–247 build the PDF with `fmstore::pdfsteps::PdfDoc`; not a PDF gives 830 |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
@@ -188,10 +188,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
-| LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | — |
+| LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | — |
 | APP-03 Preferences | ✅ v1.0 | — | — |
-| CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `script` screen, modifier keys and NIC addresses through `cal01`; UUIDNumber from `cal01` |
 | LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
