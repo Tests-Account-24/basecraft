@@ -286,7 +286,7 @@ mod tests {
         let mut app = crate::ui_tests::shop_app();
         let i = app.layout;
         let d = app.doc.as_mut().unwrap();
-        let svg = crate::svg::icon_svg(crate::svg::ICONS[0].1).into_bytes();
+        let svg = fmstore::icons::PLACEHOLDER_SVG.as_bytes().to_vec();
         d.db.pictures
             .insert(77, fmp12::containers::Stored::new_icon("plus.svg", &svg));
         let mut l = d.layouts[i].clone();

@@ -9,7 +9,10 @@
 //! each.
 
 use engine::Database;
-use fmp12::charts::{Chart, Kind, Source};
+use fmstore::charts::{
+    Chart, ChartKind as Kind, SUB_0004, Settings, Source, TITLE, X_TITLE, Y_TITLE, series_related,
+};
+use fmstore::scripts::{Calc, SortEntry};
 
 use crate::look::Color;
 
@@ -51,82 +54,101 @@ pub struct Data {
     pub sizes: Vec<f64>,
 }
 
-fn number(v: &calc::Value) -> f64 {
-    v.to_num()
+fn number(s: &str) -> f64 {
+    calc::Value::text(s)
+        .to_num()
         .map(|n| n.to_f64())
         .filter(|f| f.is_finite())
         .unwrap_or(0.0)
 }
 
-fn lines(s: &str) -> Vec<String> {
-    s.split(['\r', '\n']).map(str::to_string).collect()
+/// The chart's type (Column when unreadable).
+pub fn kind(c: &Chart) -> Kind {
+    c.settings
+        .as_ref()
+        .and_then(Settings::kind)
+        .unwrap_or(Kind::Column)
 }
 
-/// Evaluates the chart's calculations: per record of `found` (found set),
-/// per return-separated value of `record` (current record), or per related
-/// record of `record` (related records). `to` is the layout's occurrence.
+fn horizontal(k: Kind) -> bool {
+    matches!(k, Kind::Bar | Kind::StackedBar)
+}
+
+fn stacked(k: Kind) -> bool {
+    matches!(k, Kind::StackedColumn | Kind::StackedBar)
+}
+
+/// A record for [`fmstore::charts::series_related`]: (table, occurrence,
+/// row).
+type Row = (u32, u32, usize);
+
+/// The chart's values from `fmstore::charts::series` /
+/// [`fmstore::charts::series_related`]: per record of `found` (found
+/// set), per return-separated value of `record` (current record), or per
+/// related record of `record`. `to` is the layout's occurrence. A bubble
+/// chart's size is its sub-node `0004` (🔸 CHT-01).
 pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<usize>) -> Data {
     let table = db.table_of(to).map_or(0, |t| t.id);
-    let one = |t: &Option<Vec<u8>>| {
-        t.as_ref()
-            .map(|t| db.eval_tokens(t, table, to, record).to_text())
+    let one = |sub: u16| {
+        c.calc(sub)
+            .map(|k| db.eval_tokens(&k.source, table, to, record).to_text())
             .unwrap_or_default()
     };
     let mut d = Data {
-        title: one(&c.title),
-        x_title: one(&c.x_title),
-        y_title: one(&c.y_title),
+        title: one(TITLE),
+        x_title: one(X_TITLE),
+        y_title: one(Y_TITLE),
         ..Data::default()
     };
-    let names: Vec<String> = c.y.iter().map(|s| one(&s.name)).collect();
-    let mut ys: Vec<Vec<f64>> = vec![Vec::new(); c.y.len()];
-    let rows: Option<(u32, u32, Vec<usize>)> = match c.source {
-        Source::FoundSet => Some((table, to, found.to_vec())),
-        Source::Related(rto) => {
-            let rt = db.table_of(rto).map_or(0, |t| t.id);
-            Some((
-                rt,
-                rto,
-                record.map_or(Vec::new(), |r| db.related(to, r, rto)),
-            ))
-        }
-        Source::CurrentRecord => None,
+    let source = c.settings.as_ref().and_then(Settings::source);
+    let (rows, current): (Vec<Row>, Option<usize>) = match source {
+        Some(Source::FoundSet) => (
+            found.iter().map(|&r| (table, to, r)).collect(),
+            record.and_then(|r| found.iter().position(|&x| x == r)),
+        ),
+        _ => (
+            record.map(|r| (table, to, r)).into_iter().collect(),
+            Some(0),
+        ),
     };
-    match rows {
-        Some((t, cto, rows)) => {
-            for r in rows {
-                let ev = |k: &[u8]| db.eval_tokens(k, t, cto, Some(r));
-                d.categories
-                    .push(c.x.as_deref().map(|k| ev(k).to_text()).unwrap_or_default());
-                for (i, s) in c.y.iter().enumerate() {
-                    ys[i].push(number(&ev(&s.value)));
-                }
-                if let Some(k) = &c.size {
-                    d.sizes.push(number(&ev(k)));
-                }
-            }
-        }
-        None => {
-            let list = |k: &[u8]| lines(&db.eval_tokens(k, table, to, record).to_text());
-            d.categories = c.x.as_deref().map(list).unwrap_or_default();
-            for (i, s) in c.y.iter().enumerate() {
-                ys[i] = list(&s.value)
-                    .iter()
-                    .map(|v| number(&calc::Value::text(v.as_str())))
-                    .collect();
-            }
-            if let Some(k) = &c.size {
-                d.sizes = list(k)
-                    .iter()
-                    .map(|v| number(&calc::Value::text(v.as_str())))
-                    .collect();
-            }
-            let n = ys.iter().map(Vec::len).max().unwrap_or(0);
-            d.categories
-                .resize(n.max(d.categories.len()), String::new());
-        }
-    }
-    d.series = names.into_iter().zip(ys).collect();
+    let eval = |k: &Calc, r: &Row| db.eval_tokens(&k.source, r.0, r.1, Some(r.2)).to_text();
+    // The block stores an occurrence reference (`0x104000 | id`).
+    let related = |occ: u32, r: &Row| {
+        let occ = occ & 0xFFF;
+        let t = db.table_of(occ).map_or(0, |t| t.id);
+        Some(
+            db.related(r.1, r.2, occ)
+                .into_iter()
+                .map(|x| (t, occ, x))
+                .collect(),
+        )
+    };
+    let cmp = |e: &SortEntry, a: &Row, b: &Row| {
+        calc::eval::compare(&db.value(a.0, a.2, e.field), &db.value(b.0, b.2, e.field))
+    };
+    let Ok(s) = series_related(c, &rows, current, related, cmp, eval) else {
+        return d;
+    };
+    let size = c.calc(SUB_0004).filter(|_| kind(c) == Kind::Bubble);
+    d.sizes = match (size, source) {
+        (Some(k), Some(Source::FoundSet)) => rows.iter().map(|r| number(&eval(k, r))).collect(),
+        (Some(k), _) => rows
+            .first()
+            .map(|r| eval(k, r).split(['\r', '\n']).map(number).collect())
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    let n = s.ys.iter().map(|y| y.values.len()).max().unwrap_or(0);
+    d.categories = s.categories;
+    d.categories
+        .resize(n.max(d.categories.len()), String::new());
+    d.series =
+        s.ys.into_iter()
+            .map(|y| {
+                let v = y.values.iter().map(|v| number(v)).collect();
+                (y.name.unwrap_or_default(), v)
+            })
+            .collect();
     d
 }
 
@@ -255,7 +277,11 @@ impl Out {
 /// The chart drawn in the rectangle (x, y, w, h).
 pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Shape> {
     let mut o = Out(Vec::new());
-    let colors = palette(c.scheme);
+    let st = c.settings.as_ref();
+    let k = kind(c);
+    let legend = st.and_then(Settings::legend).unwrap_or(false);
+    let data_points = st.and_then(Settings::data_labels).unwrap_or(false);
+    let colors = palette(st.and_then(Settings::colour_theme).map_or(3, u32::from));
     let color = |i: usize| colors[i % colors.len()];
     let (title_size, label_size, axis_size, legend_size) = (19.0, 12.0, 15.0, 11.0);
     let mut top = y + 4.0;
@@ -264,13 +290,13 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         top += 26.0;
     }
     // Positive/negative charts show their first series only.
-    let series: &[(String, Vec<f64>)] = if c.kind == Kind::PositiveNegative {
+    let series: &[(String, Vec<f64>)] = if k == Kind::PositiveNegativeColumn {
         &d.series[..d.series.len().min(1)]
     } else {
         &d.series
     };
-    let per_category = series.len() == 1 && !matches!(c.kind, Kind::Line | Kind::Area);
-    if c.legend && !series.is_empty() {
+    let per_category = series.len() == 1 && !matches!(k, Kind::Line | Kind::Area);
+    if legend && !series.is_empty() {
         let items: Vec<(&str, f64)> = series
             .iter()
             .map(|(n, _)| (n.as_str(), text_width(n, legend_size, false) as f64 + 16.0))
@@ -289,12 +315,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     if !d.x_title.is_empty() {
         o.text(x + w / 2.0, y + h - 6.0, axis_size, &d.x_title, 0.5);
     }
-    if c.kind == Kind::Pie {
+    if k == Kind::Pie {
         pie(&mut o, d, series, &colors, (x, top, w, bottom - top));
         return o.0;
     }
-    let horizontal = c.kind.horizontal();
-    let stacked = c.kind.stacked();
+    let horizontal = horizontal(k);
+    let stacked = stacked(k);
     let n = d.categories.len();
     // Value range.
     let (mut lo, mut hi) = (0.0f64, 0.0f64);
@@ -312,12 +338,8 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         hi = hi.max(pos);
         lo = lo.min(neg);
     }
-    let numeric_x = matches!(c.kind, Kind::Scatter | Kind::Bubble);
-    let xs: Vec<f64> = d
-        .categories
-        .iter()
-        .map(|s| number(&calc::Value::text(s.as_str())))
-        .collect();
+    let numeric_x = matches!(k, Kind::Scatter | Kind::Bubble);
+    let xs: Vec<f64> = d.categories.iter().map(|s| number(s)).collect();
     // Plot rectangle: value labels on both sides (top and bottom for bars).
     // ponytail: FileMaker turns the Y title by 90°; it is written flat here.
     let left_title = if d.y_title.is_empty() {
@@ -363,7 +385,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     if !d.y_title.is_empty() {
         o.text(x + 2.0, (py0 + py1) / 2.0 + 5.0, axis_size, &d.y_title, 0.0);
     }
-    if c.kind == Kind::PositiveNegative {
+    if k == Kind::PositiveNegativeColumn {
         let zy = py1 - (0.0 - amin) / (amax - amin) * (py1 - py0);
         o.rect(px0, py0, px1 - px0, zy - py0, rgb(0xCCCCFF), None);
         o.rect(px0, zy, px1 - px0, py1 - zy, rgb(0xFFCCCC), None);
@@ -427,7 +449,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         }
     }
     let zero = vpos(0.0f64.clamp(amin, amax));
-    match c.kind {
+    match k {
         Kind::Line | Kind::Area => {
             for (si, (_, v)) in series.iter().enumerate().rev() {
                 let col = color(si);
@@ -436,7 +458,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                     .enumerate()
                     .map(|(i, v)| (center(i), vpos(*v)))
                     .collect();
-                if c.kind == Kind::Area {
+                if k == Kind::Area {
                     // One trapezoid per segment: convex, so every painter
                     // can fill it as a triangle fan.
                     for p in pts.windows(2) {
@@ -449,7 +471,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                 for p in pts.windows(2) {
                     o.line(p[0], p[1], 1.5, edge(col));
                 }
-                if c.kind == Kind::Line {
+                if k == Kind::Line {
                     for p in &pts {
                         o.0.push(Shape::Circle {
                             c: *p,
@@ -459,7 +481,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                         });
                     }
                 }
-                if c.data_points {
+                if data_points {
                     for (p, v) in pts.iter().zip(v) {
                         o.text(p.0, p.1 - 6.0, label_size, &label(*v), 0.5);
                     }
@@ -471,7 +493,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
             for (si, (_, v)) in series.iter().enumerate() {
                 let col = color(si);
                 for (i, v) in v.iter().enumerate() {
-                    let r = match (c.kind, d.sizes.get(i)) {
+                    let r = match (k, d.sizes.get(i)) {
                         (Kind::Bubble, Some(s)) if smax > 0.0 => {
                             (s.abs() / smax).sqrt() * band.min(py1 - py0) / 3.0 + 2.0
                         }
@@ -513,7 +535,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                     } else {
                         o.rect(a, v0.min(v1), bw, (v1 - v0).abs(), col, Some(edge(col)));
                     }
-                    if c.data_points {
+                    if data_points {
                         let t = label(val);
                         if horizontal {
                             o.text(v1 + 3.0, a + bw / 2.0 + 4.0, label_size, &t, 0.0);
@@ -582,10 +604,15 @@ mod tests {
 
     #[test]
     fn columns_one_colour_per_category() {
-        let c = Chart {
-            scheme: 3,
-            ..Chart::default()
+        let mut s = Settings::default_block(&fmstore::charts::ChartTheme::basecraft_default());
+        s.set_colour_theme(3).unwrap();
+        let b = fmstore::layouts::Bounds {
+            top: 0.0,
+            left: 0.0,
+            bottom: 200.0,
+            right: 400.0,
         };
+        let c = Chart::new(b, s).unwrap();
         let d = Data {
             categories: vec!["Jan".into(), "Feb".into()],
             series: vec![("S".into(), vec![120.0, 90.0])],

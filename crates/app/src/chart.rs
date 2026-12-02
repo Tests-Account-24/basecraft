@@ -1,4 +1,5 @@
-//! Charts in Browse and Preview: the chart's values and shapes come from
+//! Charts in Browse and Preview: the values from `fmstore::charts::series`
+//! / `series_related` and the shapes from
 //! `print::chart` (shared with the PDF output); this paints them with egui.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};

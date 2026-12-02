@@ -436,6 +436,23 @@ pub fn tr(key: &'static str) -> &'static str {
         "Set data formats" => "Définir les formats de données",
         "Show data points on chart" => "Afficher les points de données sur le graphique",
         "Show legend" => "Afficher la légende",
+        "Major grid" => "Quadrillage principal",
+        "Change Theme" => "Modifier le thème",
+        "Custom themes" => "Personnalisés",
+        "Import Themes…" => "Importer thèmes…",
+        "Import Themes" => "Importer thèmes",
+        "Themes in" => "Thèmes dans",
+        "Save as New Style…" => "Enreg. sous Nv style…",
+        "Save as New Style" => "Enregistrer sous nouveau style",
+        "Style name" => "Nom du style",
+        "Only a BaseCraft theme takes new styles." => {
+            "Seul un thème BaseCraft reçoit de nouveaux styles."
+        }
+        "Values" => "Valeurs",
+        "Percentages" => "Pourcentages",
+        "Decimal places" => "Décimales",
+        "Sort related records by" => "Ordre de tri des enregistrements liés",
+        "Add Sort Field" => "Ajouter une rubrique de tri",
         "Slide control" => "Contrôle diapositive",
         "Specify a calculation for each series." => "Indiquez un calcul pour chaque série.",
         "Tab control" => "Contrôle onglet",

@@ -2224,6 +2224,20 @@ pub fn read_objects(file: &[u8], id: u32) -> Result<LayoutObjects, ScriptError> 
     objects_of(&m, &entry_path(id)?)
 }
 
+/// An object decoded from its record alone, without node parts (text,
+/// calculations): one not yet in a file.
+pub fn object_from_record(r: &Block) -> Result<Object, ScriptError> {
+    object_of(&r.encode(), &Items::new(), &[])
+}
+
+/// LAY-10 §2.3: the left edges of `n` segments across a bar `width` wide,
+/// then the last one's right edge: round(1 + k(width − 2)/n), k = 0…n.
+pub fn segment_edges(width: f64, n: usize) -> Vec<f64> {
+    (0..=n)
+        .map(|k| (1.0 + k as f64 * (width - 2.0) / n.max(1) as f64).round())
+        .collect()
+}
+
 fn common(kind: u64, b: Bounds, style: u64) -> Block {
     let mut f = Block::default();
     for (n, v) in [(1, b.top), (2, b.left), (3, b.bottom), (4, b.right)] {

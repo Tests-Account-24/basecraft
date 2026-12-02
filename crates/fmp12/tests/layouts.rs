@@ -253,12 +253,12 @@ fn graphic_objects_resolve_to_pictures() {
     assert!(seen > 0);
 }
 
-/// Icon use counts (key 18) follow the layouts' changes only: an
-/// unchanged template keeps its bytes (also Contacts' `a69_url.svg`, used
-/// twice with a stored count of 1), a removed icon takes one use off (but
-/// a picture in use keeps at least 1).
+/// Icon key `12` (18) is not a use count (LAY-10 §2.2: always 1 in files
+/// BaseCraft writes): an unchanged template keeps its bytes, and removing
+/// icons from buttons leaves every stored value as it was (it used to
+/// follow the uses, an expectation from documentation).
 #[test]
-fn picture_use_counts_follow_icon_changes() {
+fn icon_key_12_is_not_recounted() {
     let Some(dir) = template_dir() else { return };
     let path = dir.join("Contacts").join("en.fmp12");
     let Ok(file) = fmp12::File::open(&path) else {
@@ -283,12 +283,9 @@ fn picture_use_counts_follow_icon_changes() {
         fmp12::containers::layout_pictures(&fmp12::File::from_bytes(h).unwrap()).unwrap()
     };
     assert_eq!(pictures[&4].uses, 1);
-    assert_eq!(uses_after(1, 4)[&4].uses, 1);
-    assert_eq!(uses_after(2, 4)[&4].uses, 0);
-    // `a91_image.svg`: 2 uses stored, one removed.
+    assert_eq!(uses_after(2, 4)[&4].uses, 1);
     let after = uses_after(1, 2);
-    assert_eq!((pictures[&2].uses, after[&2].uses), (2, 1));
-    assert_eq!(after[&4].uses, 1);
+    assert_eq!((pictures[&2].uses, after[&2].uses), (2, 2));
 }
 
 /// Key `key` of `path` as stored (layout settings live in two places).

@@ -388,9 +388,9 @@ fn pdf_pictures_and_line_breaks() {
 fn pdf_button_icons() {
     use fmp12::layouts::{Icon, icon_position};
     let mut db = db(&PEOPLE);
-    let svg = crate::svg::icon_svg(crate::svg::ICONS[1].1).into_bytes();
+    let svg = br#"<svg viewBox="0 0 24 24"><g class="fm_fill"><path d="M3 10 L21 10 L21 14 L3 14 Z"/></g></svg>"#;
     db.pictures
-        .insert(5, fmp12::containers::Stored::new_icon("minus.svg", &svg));
+        .insert(5, fmp12::containers::Stored::new_icon("minus.svg", svg));
     let l = &mut db.layouts[0];
     let mut b = obj(20, 2.0, 300.0, None, Some("Go"));
     b.kind = 10;
@@ -666,7 +666,7 @@ fn charts_in_pdf() {
     ))
     .unwrap();
     let db = engine::Database::load(&f).unwrap();
-    let charts = fmp12::charts::charts(&f).unwrap();
+    let charts = Charts::new();
     let layout = db.layouts.iter().find(|l| l.name == "Sales").unwrap();
     let t = db
         .table_of((layout.table_occurrence & 0xFFF) as u32)

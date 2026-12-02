@@ -113,7 +113,6 @@ layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Activer...	grey	no Go to Layout dialog
-layout	Modèles > Modifier le thème...	grey	no Change Theme dialog
 layout	Modèles > Eléments...	grey	no Part Setup dialog (Insert › Part… adds parts)
 layout	Fenêtre > Nouvelle fenêtre	grey	new windows from Browse, Find and Preview modes only
 browse	Enregistrements > Remplacer...	enabled	with no field active, the Replace Field Contents dialog asks which field

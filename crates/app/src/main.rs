@@ -26,6 +26,8 @@ mod coverage_tests;
 mod custom_functions;
 mod debugger;
 mod design;
+#[cfg(test)]
+mod design_kittests;
 mod display;
 mod editing;
 mod fonts;
@@ -254,8 +256,13 @@ pub(crate) fn saved_bytes(
     scripts: Option<&[fmp12::scripts::Script]>,
 ) -> Result<Vec<u8>, fmp12::Error> {
     let b = d.db.save(&d.file)?;
-    let b = fmp12::save::save_layouts(&fmp12::File::from_bytes(b)?, &d.db.layouts)?;
-    // Button icons added in Layout mode.
+    // Button icons added in Layout mode go to the icon library first.
+    let b = fmp12::save::save_layouts_with_icons(
+        &fmp12::File::from_bytes(b)?,
+        &d.db.layouts,
+        &d.db.pictures,
+    )?;
+    // Graphics' pictures.
     let b = fmp12::containers::save_layout_pictures(
         &fmp12::File::from_bytes(b)?,
         &d.file,
@@ -1947,6 +1954,7 @@ impl App {
             return;
         };
         ds.dialogs(ctx, d, &scripts);
+        ds.theme_actions(d);
         if let Some(t) = ds.pending.take() {
             // Deleting the layout needs no "save changes?" first.
             if t == design::Then::Op(design::LayoutOp::Delete) {
@@ -2114,8 +2122,8 @@ impl script::Host for AppHost<'_> {
         &mut self.window
     }
     fn file_bytes(&mut self) -> Option<Vec<u8>> {
-        let b = self.db.save(self.file).ok()?;
-        fmp12::save::save_layouts(&fmp12::File::from_bytes(b).ok()?, &self.db.layouts).ok()
+        let b = fmp12::File::from_bytes(self.db.save(self.file).ok()?).ok()?;
+        fmp12::save::save_layouts_with_icons(&b, &self.db.layouts, &self.db.pictures).ok()
     }
     fn background_requests(&self) -> bool {
         true
