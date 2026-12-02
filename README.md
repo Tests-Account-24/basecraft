@@ -207,7 +207,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
-| SEC-02 Privilege sets (envelope) | ✅ v1.0 | 🚧 `fmstore` | — |
+| SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
