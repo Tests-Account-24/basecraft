@@ -133,6 +133,15 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("PageCount", true, ""),
     // `name,driver,port` from the host, else empty.
     ("PrinterName", false, ""),
+    // CAL-38 §2.1, a local unshared file: not connected, no host. 🔸 A
+    // hosted file's values (§4) come from the host through `Context::get`.
+    ("ConnectionState", true, "0"),
+    ("ConnectionAttributes", false, ""),
+    ("HostApplicationVersion", false, ""),
+    ("HostIPAddress", false, ""),
+    ("NetworkType", false, ""),
+    // CAL-38 §2.2: the host's addresses, filtered by [`system_ip_address`].
+    ("SystemIPAddress", false, ""),
 ];
 
 /// The `Get` parameters of [`PARAMS`], for the parser.
@@ -160,10 +169,37 @@ pub fn get_default(param: &str) -> Value {
 /// as text becomes a number for a numeric parameter.
 pub(crate) fn typed(param: &str, v: Value) -> Value {
     match (find(param), &v) {
+        (Some(("SystemIPAddress", _, _)), Value::Text(s)) => Value::Text(system_ip_address(s)),
         (Some((_, true, _)), Value::Text(s)) => match s.trim().parse::<i64>() {
             Ok(i) => Value::number(cal02::Number::from_i64(i)),
             Err(_) => v,
         },
         _ => v,
+    }
+}
+
+/// CAL-38 §2.2: the host's address list (one per line, ¶ or line feed)
+/// reduced to its IPv4 addresses, the loopback dropped, in the host's
+/// order (🔸 adapter order, not sorted), one per ¶ with no trailing ¶.
+/// 🔸 An IPv6-only machine (§4) gets an empty list.
+fn system_ip_address(list: &str) -> String {
+    list.split(['\r', '\n'])
+        .filter_map(|a| a.trim().parse::<std::net::Ipv4Addr>().ok())
+        .filter(|a| !a.is_loopback())
+        .map(|a| a.to_string())
+        .collect::<Vec<_>>()
+        .join("\r")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_ip_address as f;
+
+    #[test]
+    fn system_ip_address_rules() {
+        let host = "198.51.100.7\n127.0.0.1\nfe80::1\r192.0.2.10\r\n::1\n\n192.0.2.3\n";
+        assert_eq!(f(host), "198.51.100.7\r192.0.2.10\r192.0.2.3");
+        assert_eq!(f("127.0.0.1\r::1"), "");
+        assert_eq!(f(""), "");
     }
 }
