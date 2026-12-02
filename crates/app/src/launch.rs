@@ -1,7 +1,8 @@
 //! The Launch Center (« Centre de lancement »): shown while no file is
 //! open, and from File › Launch Center. Favorites, Recent files, and
-//! Create (a blank file, or a file converted from CSV, tab-separated text
-//! or Excel). FileMaker's starter templates are not reproduced.
+//! Create (a blank file, a file converted from CSV, tab-separated text or
+//! Excel, or one of BaseCraft's own starter templates, ADD-03; FileMaker's
+//! templates are not reproduced).
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2,
@@ -52,6 +53,8 @@ pub struct State {
     pub selected: Option<usize>,
     /// Create › Convert is selected (else Blank).
     pub convert: bool,
+    /// Create › one of [`TEMPLATES`] is selected.
+    pub template: Option<usize>,
     /// File › Launch Center while a file is open (a window of its own).
     pub open: bool,
 }
@@ -131,7 +134,145 @@ fn converted(
     Ok((stem, db, file, ids))
 }
 
+/// A starter template of BaseCraft's own (ADD-03), built by code from the
+/// blank file: one table and its layout named after the template, the
+/// fields with their labels, no records.
+pub struct Template {
+    /// French and English names (of the table and layout too).
+    names: (&'static str, &'static str),
+    about: (&'static str, &'static str),
+    /// (French, English, type).
+    fields: &'static [(&'static str, &'static str, DataType)],
+}
+
+use fmp12::schema::DataType;
+
+impl Template {
+    pub fn name(&self) -> &'static str {
+        if i18n::french() {
+            self.names.0
+        } else {
+            self.names.1
+        }
+    }
+
+    fn about(&self) -> &'static str {
+        if i18n::french() {
+            self.about.0
+        } else {
+            self.about.1
+        }
+    }
+}
+
+pub const TEMPLATES: [Template; 2] = [
+    Template {
+        names: ("Contacts", "Contacts"),
+        about: (
+            "Des personnes avec leur société, leur e-mail, leur téléphone et leur adresse.",
+            "People with their company, e-mail, phone and address.",
+        ),
+        fields: &[
+            ("Prénom", "First Name", DataType::Text),
+            ("Nom", "Last Name", DataType::Text),
+            ("Société", "Company", DataType::Text),
+            ("E-mail", "Email", DataType::Text),
+            ("Téléphone", "Phone", DataType::Text),
+            ("Adresse", "Address", DataType::Text),
+            ("Notes", "Notes", DataType::Text),
+        ],
+    },
+    Template {
+        names: ("Tâches", "Tasks"),
+        about: (
+            "Des tâches avec leur échéance, leur priorité et leur état.",
+            "Tasks with their due date, priority and status.",
+        ),
+        fields: &[
+            ("Tâche", "Task", DataType::Text),
+            ("Echéance", "Due Date", DataType::Date),
+            ("Priorité", "Priority", DataType::Number),
+            ("Etat", "Status", DataType::Text),
+            ("Notes", "Notes", DataType::Text),
+        ],
+    },
+];
+
+/// The file of template `k`: (its name, bytes). ADD-03 §2.3: the
+/// blank file's `Admin` account with no password and its locale, no
+/// records.
+pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
+    let tpl = TEMPLATES.get(k).ok_or("no template")?;
+    let name = tpl.name();
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    let bytes = fmp12::schema_edit::new_file(name).map_err(|x| e(&x))?;
+    let mut file = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
+    let mut db = Database::load(&file).map_err(|x| e(&x))?;
+    let table = db.tables.first().map(|x| x.id).ok_or("no table")?;
+    let mut ids = Vec::new();
+    for (fr, en, ty) in tpl.fields {
+        let n = if i18n::french() { fr } else { en };
+        let spec = fmp12::schema_edit::FieldSpec::new(n, *ty);
+        ids.push(db.add_field(&mut file, table, &spec).map_err(|x| e(&x))?);
+    }
+    let mut d = crate::Doc {
+        name: name.into(),
+        layouts: db.layouts.clone(),
+        db,
+        file,
+        path: None,
+        triggers: Default::default(),
+        related_cache: Default::default(),
+    };
+    let mut ds = crate::design::Designer::new(&d, 0);
+    let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+    let body = fmp12::layouts::part::BODY;
+    let mut top = ds
+        .layout
+        .parts
+        .iter()
+        .find(|p| p.kind == body)
+        .map_or(0.0, |p| p.top)
+        + 20.0;
+    for f in ids {
+        let b = fmp12::layouts::Bounds {
+            top,
+            left: 130.0,
+            bottom: top + 24.0,
+            right: 400.0,
+        };
+        ds.insert_field(&d, b, to, f, true);
+        top += 34.0;
+    }
+    ds.apply(&mut d);
+    let bytes = crate::saved_bytes(&d, None).map_err(|x| e(&x))?;
+    Ok((name.to_string(), bytes))
+}
+
 impl App {
+    /// Create › a template: asks where to save it (default name: the
+    /// template's), writes it and opens it (ADD-03 §2.3). In the browser
+    /// the file opens unsaved.
+    pub fn create_from_template(&mut self, k: usize) {
+        let (name, bytes) = match template_file(k) {
+            Ok(x) => x,
+            Err(e) => return self.error = Some(e),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("BaseCraft", &["fmp12"])
+            .set_file_name(format!("{name}.fmp12"))
+            .save_file()
+        {
+            match std::fs::write(&p, &bytes) {
+                Ok(()) => self.open_path(&p),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.open_more(name, bytes);
+    }
+
     /// Opens a CSV, tab-separated or Excel file as a new file, in Table view.
     pub fn convert(&mut self, name: String, bytes: Vec<u8>) {
         match converted(&name, &bytes) {
@@ -283,7 +424,9 @@ impl App {
             }
             Some(Act::Create) => {
                 self.launch.open = false;
-                if self.launch.convert {
+                if let Some(k) = self.launch.template {
+                    self.create_from_template(k);
+                } else if self.launch.convert {
                     self.pick_convert(ui.ctx());
                 } else {
                     self.new_blank();
@@ -390,19 +533,37 @@ impl App {
         });
     }
 
-    /// Create: Blank and Convert, with the chosen one described on the right.
+    /// Create: Blank, Convert, then BaseCraft's own templates (ADD-03),
+    /// with the chosen one described on the right.
     fn create_tab(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         let r = ui.max_rect();
+        let n = 2 + TEMPLATES.len();
+        let per_row = if self.phone {
+            ((r.width() - 16.0) / 168.0).floor().max(1.0) as usize
+        } else {
+            ((r.width() - RIGHT_W - 16.0) / 168.0).floor().max(1.0) as usize
+        };
+        let rows = n.div_ceil(per_row) as f32;
         let right = if self.phone {
-            Rect::from_min_max(pos2(r.left(), r.top() + 182.0), r.max)
+            Rect::from_min_max(pos2(r.left(), r.top() + 14.0 + rows * 168.0), r.max)
         } else {
             Rect::from_min_max(pos2(r.right() - RIGHT_W, r.top()), r.max)
         };
         let painter = ui.painter().clone();
-        let tiles = [(false, "Blank"), (true, "Convert")];
-        for (i, (convert, label)) in tiles.into_iter().enumerate() {
+        let chosen = self
+            .launch
+            .template
+            .map_or(usize::from(self.launch.convert), |k| k + 2);
+        for i in 0..n {
+            let convert = i == 1;
+            let label = match i {
+                0 => t("Blank"),
+                1 => t("Convert"),
+                k => TEMPLATES[k - 2].name(),
+            };
+            let (col, row) = ((i % per_row) as f32, (i / per_row) as f32);
             let tile = Rect::from_min_size(
-                r.min + vec2(16.0 + i as f32 * 168.0, 14.0),
+                r.min + vec2(16.0 + col * 168.0, 14.0 + row * 168.0),
                 vec2(158.0, 158.0),
             );
             let resp = ui.interact(
@@ -410,10 +571,11 @@ impl App {
                 egui::Id::NULL.with(("create_tile", i)),
                 Sense::click(),
             );
-            let sel = self.launch.convert == convert;
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, t(label)));
+            let sel = chosen == i;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
             if resp.clicked() {
                 self.launch.convert = convert;
+                self.launch.template = i.checked_sub(2);
             }
             if resp.double_clicked() {
                 *act = Some(Act::Create);
@@ -431,17 +593,17 @@ impl App {
             if convert {
                 convert_icon(&painter, icon);
             } else {
-                page(&painter, icon, Color32::WHITE, 1.0, true);
+                page(&painter, icon, Color32::WHITE, 1.0, i == 0);
             }
             let font = FontId::proportional(13.0);
             let at = tile.center_top() + vec2(0.0, 131.0);
             if sel {
-                let g = painter.layout_no_wrap(t(label).into(), font, Color32::WHITE);
+                let g = painter.layout_no_wrap(label.into(), font, Color32::WHITE);
                 let bg = Rect::from_center_size(at, g.size() + vec2(12.0, 6.0));
                 painter.rect_filled(bg, 2.0, ACCENT);
                 bold(&painter, bg.min + vec2(6.0, 3.0), g, Color32::WHITE);
             } else {
-                let g = painter.layout_no_wrap(t(label).into(), font, INK);
+                let g = painter.layout_no_wrap(label.into(), font, INK);
                 bold(&painter, at - g.size() / 2.0, g, INK);
             }
         }
@@ -460,28 +622,33 @@ impl App {
             StrokeKind::Inside,
         );
         let big = Rect::from_center_size(preview.center(), vec2(88.0, 125.0));
-        let (title, text) = if self.launch.convert {
+        let (title, text) = if let Some(k) = self.launch.template {
+            page(&painter, big, Color32::WHITE, 2.0, false);
+            (TEMPLATES[k].name(), TEMPLATES[k].about())
+        } else if self.launch.convert {
             convert_icon(&painter, big);
             (
-                "Convert",
-                "Creates an app from a CSV, tab-separated or Excel file: one field per column, one record per row.",
+                t("Convert"),
+                t(
+                    "Creates an app from a CSV, tab-separated or Excel file: one field per column, one record per row.",
+                ),
             )
         } else {
             page(&painter, big, Color32::WHITE, 2.0, true);
             (
-                "Blank",
-                "An empty app with one table and one layout, ready for your fields.",
+                t("Blank"),
+                t("An empty app with one table and one layout, ready for your fields."),
             )
         };
         let info = Rect::from_min_max(
             pos2(right.left() + 12.0, preview.bottom() + 14.0),
             pos2(right.right() - 12.0, right.bottom() - 50.0),
         );
-        let g = painter.layout_no_wrap(t(title).into(), FontId::proportional(13.0), INK);
+        let g = painter.layout_no_wrap(title.into(), FontId::proportional(13.0), INK);
         bold(&painter, info.min, g, INK);
         let info = info.with_min_y(info.top() + 24.0);
         ui.scope_builder(egui::UiBuilder::new().max_rect(info), |ui| {
-            ui.label(egui::RichText::new(t(text)).color(INK).size(12.5));
+            ui.label(egui::RichText::new(text).color(INK).size(12.5));
         });
         let button = Rect::from_min_max(
             pos2(right.left() + 12.0, right.bottom() - 40.0),
@@ -750,4 +917,36 @@ fn create_icon(p: &egui::Painter, c: Pos2) {
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     name.rsplit_once('.').map_or(name, |(s, _)| s).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// ADD-03 §2.3: a template's file keeps its table and layout names,
+    /// has the fields on its layout, no records, and `Admin` with no
+    /// password; the blank file's locale.
+    #[test]
+    fn templates_build() {
+        for k in 0..TEMPLATES.len() {
+            let (name, bytes) = template_file(k).unwrap();
+            let file = fmp12::File::from_bytes(bytes).unwrap();
+            let db = Database::load(&file).unwrap();
+            assert_eq!(db.tables.len(), 1);
+            let t = &db.tables[0];
+            assert_eq!(t.name, name);
+            assert_eq!(t.fields.len(), TEMPLATES[k].fields.len());
+            assert!(t.records.is_empty());
+            let l = db.layouts.iter().find(|l| l.name == name).unwrap();
+            // A label and a field per field.
+            assert_eq!(l.objects.len(), 2 * t.fields.len());
+            let admin = db.accounts.iter().find(|a| a.name == "Admin").unwrap();
+            assert!(admin.check_password(""));
+            let blank = fmp12::File::from_bytes(fmp12::schema_edit::new_file("x").unwrap());
+            let want = fmp12::schema::locale(&blank.unwrap()).unwrap().language;
+            assert_eq!(fmp12::schema::locale(&file).unwrap().language, want);
+        }
+    }
 }
