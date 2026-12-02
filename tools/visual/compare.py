@@ -186,8 +186,9 @@ def described(label):
         if s.lower().startswith(k + " "):
             s = s[len(k) + 1:]
             break
-    # « (zone d'édition du script) »: the edit zone « édition du script ».
-    s = re.sub(r"^d'", "", s)
+    # « (zone d'édition du script) »: the edit zone « édition du script »;
+    # « (zone du graphe) »: « graphe ».
+    s = re.sub(r"^(d'|du )", "", s)
     return norm(s), value
 
 
@@ -393,6 +394,7 @@ def check():
     assert described("(liste Table gauche, « Clients », grisée)") == ("liste table gauche", "Clients")
     assert described("(style Icône seule)") == ("icône seule", None)
     assert described("(zone d'édition du script)") == ("édition du script", None)
+    assert described("(zone du graphe)") == ("graphe", None)
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)

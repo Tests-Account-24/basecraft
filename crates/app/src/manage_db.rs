@@ -7,6 +7,8 @@
 //! asks before dropping the changes. Errors of `fmp12::schema_edit` are
 //! shown as alerts with APP-05's messages.
 
+use std::collections::BTreeMap;
+
 use eframe::egui;
 use engine::Database;
 use fmp12::graph::{JoinOp, Predicate};
@@ -356,6 +358,7 @@ pub(crate) struct Dialog {
     rel_sel: Option<u32>,
     /// « Modifier le lien » while it is open.
     rel_edit: Option<RelEdit>,
+    graph: Graph,
 }
 
 /// `base`, `base 2`, `base 3`… the first not in `used` (any case).
@@ -1175,11 +1178,141 @@ impl Dialog {
 
     // ---- relationships --------------------------------------------------
 
-    fn relationships_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(l(
-            "Le graphe de liens permet d'accéder aux données d'une table depuis une autre. Si un lien est défini entre deux tables (même par l'intermédiaire d'une autre table), les rubriques de l'une sont accessibles depuis l'autre.",
-            "The relationships graph lets you work with data from one table in another. When two tables are related (even through another table), the fields of one are available from the other.",
-        ));
+    /// VIS-23: the Liens tab as FileMaker draws it. The graph: each
+    /// occurrence a box (header, the key rows its relationships use, the
+    /// field list), each relationship a line between the key rows with
+    /// its operator box; a click selects a box or a line, a drag moves a
+    /// box, a double-click on a line opens « Modifier le lien ». The
+    /// toolbar under it adds, duplicates, edits and deletes.
+    fn relationships_tab(&mut self, ui: &mut egui::Ui, o: egui::Pos2) {
+        use egui::{Color32, Sense, Stroke, vec2};
+        use wpf::{INK, at};
+        let rgb = crate::chrome::rgb;
+        wpf::para_lines(
+            ui,
+            at(o, [32.0, 73.0, 650.0, 30.0]),
+            l(
+                "Le graphe de liens permet d'accéder aux données d'une table depuis une autre. Si un lien est défini entre deux tables (même par l'intermédiaire d'une autre table), les rubriques de l'une sont accessibles depuis l'autre.",
+                "The relationships graph lets you work with data from one table in another. When two tables are related (even through another table), the fields of one are available from the other.",
+            ),
+            l(
+                "Le graphe de liens permet d'accéder aux données d'une table depuis une autre. Si un lien est défini entre deux tables (même\npar l'intermédiaire d'une autre table), les rubriques de l'une sont accessibles depuis l'autre.",
+                "The relationships graph lets you work with data from one table in another. When two tables are related (even through\nanother table), the fields of one are available from the other.",
+            ),
+        );
+        // The graph: a white area in a dotted frame, its scroll bars inside.
+        let frame = at(o, [32.0, 125.0, 652.0, 280.0]);
+        let view = at(o, [34.0, 127.0, 631.0, 259.0]);
+        {
+            let p = ui.painter();
+            p.rect_filled(frame, 0.0, Color32::WHITE);
+            let f = frame.shrink(0.5);
+            p.extend(egui::Shape::dashed_line(
+                &[
+                    f.left_top(),
+                    f.right_top(),
+                    f.right_bottom(),
+                    f.left_bottom(),
+                    f.left_top(),
+                ],
+                Stroke::new(1.0, INK),
+                1.0,
+                1.0,
+            ));
+            scroll_bars(p, o);
+        }
+        let bg = ui.interact(frame, ui.scope_id().with("md_graph"), Sense::click());
+        bg.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, l("graphe", "graph")));
+        if bg.clicked() {
+            self.rel_sel = None;
+            self.graph.to_sel = None;
+        }
+        let g = ui.new_child(egui::UiBuilder::new().max_rect(view));
+        let mut g = g;
+        g.set_clip_rect(view);
+        // The key rows of each occurrence: the fields its relationships use.
+        let mut keys: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for r in &self.db.relationships {
+            for p in &r.predicates {
+                for (to, f) in [(r.left, p.left_field), (r.right, p.right_field)] {
+                    let k = keys.entry(to).or_default();
+                    if !k.contains(&f) {
+                        k.push(f);
+                    }
+                }
+            }
+        }
+        let mut boxes: BTreeMap<u32, egui::Rect> = BTreeMap::new();
+        for (i, to) in self.db.occurrences.iter().enumerate() {
+            let place = self.graph.at.get(&to.id).copied().unwrap_or(vec2(
+                22.0 + 188.0 * (i % 3) as f32,
+                22.0 + 140.0 * (i / 3) as f32,
+            ));
+            boxes.insert(
+                to.id,
+                egui::Rect::from_min_size(frame.min + place, GRAPH_BOX),
+            );
+        }
+        // The side of each key row's circle: towards its relationship.
+        let mut left_circle: BTreeMap<(u32, u32), bool> = BTreeMap::new();
+        for r in &self.db.relationships {
+            let (Some(a), Some(b)) = (boxes.get(&r.left), boxes.get(&r.right)) else {
+                continue;
+            };
+            let a_left = a.center().x <= b.center().x;
+            for p in &r.predicates {
+                left_circle.insert((r.left, p.left_field), !a_left);
+                left_circle.insert((r.right, p.right_field), a_left);
+            }
+        }
+        let mut drag = None;
+        for to in &self.db.occurrences {
+            let b = boxes[&to.id];
+            // Out of sight (the graph does not scroll yet): not drawn.
+            if !b.intersects(view) {
+                continue;
+            }
+            let table = self.db.table_of(to.id);
+            let field = |f: u32| table.and_then(|t| t.fields.iter().find(|x| x.id == f));
+            let k: Vec<(String, bool)> = keys
+                .get(&to.id)
+                .into_iter()
+                .flatten()
+                .map(|&f| {
+                    (
+                        field(f).map_or_else(|| "?".into(), |x| x.name.clone()),
+                        left_circle.get(&(to.id, f)).copied().unwrap_or(false),
+                    )
+                })
+                .collect();
+            let fields: Vec<(String, bool)> = table
+                .map(|t| {
+                    t.fields
+                        .iter()
+                        .map(|x| (x.name.clone(), x.kind == FieldKind::Summary))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selected = self.graph.to_sel == Some(to.id);
+            let resp = g.interact(
+                b,
+                g.scope_id().with(("md_to", to.id)),
+                Sense::click_and_drag(),
+            );
+            let name = format!("occurrence {}", to.name);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &name));
+            occurrence_box(&mut g, b, &to.name, &k, &fields, selected);
+            if resp.clicked() || resp.drag_started() {
+                self.graph.to_sel = Some(to.id);
+                self.rel_sel = None;
+            }
+            if resp.dragged() {
+                drag = Some((to.id, b.min - frame.min + resp.drag_delta()));
+            }
+        }
+        if let Some((id, at)) = drag {
+            self.graph.at.insert(id, at.round());
+        }
         let to_name = |db: &Database, id: u32| {
             db.occurrences
                 .iter()
@@ -1191,122 +1324,296 @@ impl Dialog {
                 .and_then(|t| t.fields.iter().find(|x| x.id == f))
                 .map_or_else(|| "?".to_string(), |x| x.name.clone())
         };
-        let mut drop_to = None;
-        let mut drop_rel = None;
         let mut open_rel = None;
-        // The two rows of buttons below stay in the 714 × 484 page; long
-        // relationships scroll sideways.
-        egui::ScrollArea::both()
-            .id_salt("md_rels")
-            .max_height(240.0)
-            .show(ui, |ui| {
-                ui.strong(l("Occurrences de table", "Table Occurrences"));
-                egui::Grid::new("md_tos")
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for o in &self.db.occurrences {
-                            ui.label(&o.name);
-                            let base = self.db.tables.iter().find(|t| t.id == o.base_table);
-                            ui.label(base.map_or("?", |t| t.name.as_str()));
-                            if ui.small_button("\u{2715}").clicked() {
-                                drop_to = Some(o.id);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                ui.strong(l("Liens", "Relationships"));
-                egui::Grid::new("md_rel_list")
-                    .num_columns(2)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for r in &self.db.relationships {
-                            let preds: Vec<String> = r
-                                .predicates
-                                .iter()
-                                .map(|p| {
-                                    format!(
-                                        "{}::{} {} {}::{}",
-                                        to_name(&self.db, r.left),
-                                        field_name(&self.db, r.left, p.left_field),
-                                        p.op.symbol(),
-                                        to_name(&self.db, r.right),
-                                        field_name(&self.db, r.right, p.right_field)
-                                    )
-                                })
-                                .collect();
-                            let row = ui.selectable_label(
-                                self.rel_sel == Some(r.id),
-                                preds.join(l(" et ", " and ")),
-                            );
-                            if row.clicked() {
-                                self.rel_sel = Some(r.id);
-                            }
-                            if row.double_clicked() {
-                                open_rel = Some(r.id);
-                            }
-                            if ui.small_button("\u{2715}").clicked() {
-                                drop_rel = Some(r.id);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-        if let Some(to) = drop_to {
-            self.edit(|ed| ed.delete_occurrence(to));
-        }
-        if let Some(r) = drop_rel {
-            self.edit(|ed| ed.delete_relationship(r));
-        }
-        ui.separator();
-        // A new occurrence: its name « <table> 2 » is filled when the
-        // table is picked.
-        ui.horizontal(|ui| {
-            ui.label(l("Table :", "Table:"));
-            let cur = self
-                .db
-                .tables
+        for r in &self.db.relationships {
+            let (Some(a), Some(b)) = (boxes.get(&r.left), boxes.get(&r.right)) else {
+                continue;
+            };
+            let Some(first) = r.predicates.first() else {
+                continue;
+            };
+            let row = |to: u32, f: u32| {
+                keys.get(&to)
+                    .and_then(|k| k.iter().position(|x| *x == f))
+                    .unwrap_or(0) as f32
+            };
+            let ya = a.top() + 26.5 + 14.0 * row(r.left, first.left_field);
+            let yb = b.top() + 26.5 + 14.0 * row(r.right, first.right_field);
+            let (pa, pb) = if a.center().x <= b.center().x {
+                (egui::pos2(a.right(), ya), egui::pos2(b.left(), yb))
+            } else {
+                (egui::pos2(a.left(), ya), egui::pos2(b.right(), yb))
+            };
+            let text = r
+                .predicates
                 .iter()
-                .find(|t| t.id == self.occ_table)
-                .map_or(String::new(), |t| t.name.clone());
-            let before = self.occ_table;
-            egui::ComboBox::from_id_salt("md_occ_table")
-                .selected_text(cur)
-                .show_ui(ui, |ui| {
-                    for t in &self.db.tables {
-                        ui.selectable_value(&mut self.occ_table, t.id, &t.name);
+                .map(|p| {
+                    format!(
+                        "{}::{} {} {}::{}",
+                        to_name(&self.db, r.left),
+                        field_name(&self.db, r.left, p.left_field),
+                        p.op.symbol(),
+                        to_name(&self.db, r.right),
+                        field_name(&self.db, r.right, p.right_field)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(l(" et ", " and "));
+            let mid = pa + (pb - pa) / 2.0;
+            let op = egui::Rect::from_min_size(
+                egui::pos2((mid.x - 8.5).floor(), (mid.y - 6.5).floor()),
+                vec2(17.0, 13.0),
+            );
+            let hit = egui::Rect::from_two_pos(pa, pb)
+                .expand2(vec2(0.0, 6.0))
+                .union(op);
+            let resp = g.interact(hit, g.scope_id().with(("md_rel", r.id)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+            let on = self.rel_sel == Some(r.id);
+            let ink = if on { rgb(0x0078D7) } else { rgb(0x646464) };
+            let p = g.painter();
+            p.line_segment([pa, pb], Stroke::new(1.0, ink));
+            // A crow's foot on a side whose key is not unique (FileMaker
+            // shows « many » there).
+            for (to, f, end, from) in [
+                (r.left, first.left_field, pa, pb),
+                (r.right, first.right_field, pb, pa),
+            ] {
+                let one = self
+                    .db
+                    .table_of(to)
+                    .and_then(|t| t.fields.iter().find(|x| x.id == f))
+                    .is_some_and(|x| x.def.auto_serial() || x.def.validation().unique);
+                if !one {
+                    let d = (from - end).normalized();
+                    let n = vec2(-d.y, d.x);
+                    let foot = end + d * 4.0;
+                    for s in [1.0, -1.0] {
+                        p.line_segment([foot, end + n * 4.0 * s], Stroke::new(1.0, ink));
                     }
-                });
-            if before != self.occ_table {
-                self.occ_name = self.occurrence_name();
+                }
             }
-            ui.label(l("Nom :", "Name:"));
-            ui.add(egui::TextEdit::singleline(&mut self.occ_name).id_salt("md_occ_name"));
-            if ui
-                .button(l("Ajouter une occurrence", "Add Table Occurrence"))
-                .clicked()
-            {
-                self.add_occurrence();
+            p.rect_filled(op, 0.0, Color32::WHITE);
+            p.rect_stroke(op, 0.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
+            if r.predicates.len() == 1 && first.op.symbol() == "=" {
+                for dy in [5.0, 8.0] {
+                    let y = op.top() + dy + 0.5;
+                    p.hline(op.left() + 4.0..=op.left() + 13.0, y, Stroke::new(1.0, INK));
+                }
+            } else {
+                let s = if r.predicates.len() == 1 {
+                    first.op.symbol()
+                } else {
+                    "×"
+                };
+                p.text(
+                    op.center(),
+                    egui::Align2::CENTER_CENTER,
+                    s,
+                    crate::fonts::tahoma(g.ctx(), 11.0),
+                    INK,
+                );
+            }
+            if resp.clicked() {
+                self.rel_sel = Some(r.id);
+                self.graph.to_sel = None;
+            }
+            if resp.double_clicked() {
+                open_rel = Some(r.id);
+            }
+        }
+        // The toolbar: four groups, their buttons 22 px high at y 434.
+        for (x, s) in [
+            (32.0, l("Tables / Liens", "Tables / Relationships")),
+            (215.0, l("Objet", "Object")),
+            (359.0, l("Outils", "Tools")),
+            (557.0, l("Pages", "Pages")),
+        ] {
+            wpf::text(ui, o, x, 416.0, s, INK);
+        }
+        let plain = [rgb(0xDDDDDD), rgb(0x707070)];
+        let light = [rgb(0xDDDDDD), rgb(0xD3D3D3)];
+        let b = |x: f32, w: f32| at(o, [x, 434.0, w, 22.0]);
+        let tables: Vec<(u32, String)> = self
+            .db
+            .tables
+            .iter()
+            .map(|t| (t.id, t.name.clone()))
+            .collect();
+        let add = wpf::tool_button(
+            ui,
+            b(32.0, 30.0),
+            l("Ajouter une table", "Add Table"),
+            !tables.is_empty(),
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::AddTable),
+        );
+        let mut picked = None;
+        egui::Popup::menu(&add).show(|ui| {
+            for (id, name) in &tables {
+                if ui.button(name).clicked() {
+                    picked = Some(*id);
+                }
             }
         });
-        // Relationships: « Modifier le lien » (APP-05 §2.4.1).
-        ui.horizontal(|ui| {
-            if ui
-                .button(l("Ajouter le lien", "Add Relationship"))
-                .clicked()
-            {
-                self.new_relationship();
+        if let Some(t) = picked {
+            self.occ_table = t;
+            let base = tables
+                .iter()
+                .find(|x| x.0 == t)
+                .map_or("", |x| x.1.as_str());
+            self.occ_name = unique(base, self.db.occurrences.iter().map(|o| o.name.as_str()));
+            self.add_occurrence();
+        }
+        let any = !self.db.occurrences.is_empty();
+        if wpf::tool_button(
+            ui,
+            b(65.0, 30.0),
+            l("Ajouter un lien", "Add Relationship"),
+            any,
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::AddLink),
+        )
+        .clicked()
+        {
+            self.new_relationship();
+        }
+        let to_sel = self.graph.to_sel.filter(|t| boxes.contains_key(t));
+        if wpf::tool_button(
+            ui,
+            b(98.0, 30.0),
+            l("Dupliquer", "Duplicate"),
+            to_sel.is_some(),
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::Duplicate),
+        )
+        .clicked()
+            && let Some(to) = to_sel.and_then(|t| self.db.occurrences.iter().find(|o| o.id == t))
+        {
+            self.occ_table = to.base_table;
+            self.occ_name = unique(
+                &to.name,
+                self.db.occurrences.iter().map(|o| o.name.as_str()),
+            );
+            self.add_occurrence();
+        }
+        if wpf::tool_button(
+            ui,
+            b(131.0, 30.0),
+            l("Modifier", "Edit Relationship"),
+            self.rel_sel.is_some(),
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::Edit),
+        )
+        .clicked()
+        {
+            open_rel = self.rel_sel;
+        }
+        if wpf::tool_button(
+            ui,
+            b(164.0, 30.0),
+            l("Supprimer", "Delete"),
+            self.rel_sel.is_some() || to_sel.is_some(),
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::Delete),
+        )
+        .clicked()
+        {
+            if let Some(r) = self.rel_sel.take() {
+                self.edit(|ed| ed.delete_relationship(r));
+            } else if let Some(t) = to_sel {
+                self.graph.to_sel = None;
+                self.edit(|ed| ed.delete_occurrence(t));
             }
-            if ui
-                .add_enabled(
-                    self.rel_sel.is_some(),
-                    egui::Button::new(l("Modifier le lien…", "Edit Relationship…")),
-                )
-                .clicked()
-            {
-                open_rel = self.rel_sel;
-            }
-        });
+        }
+        // ponytail: aligning and colouring need several boxes selected and
+        // a colour per box; greyed, as FileMaker shows them here.
+        for (x, name, icon) in [
+            (213.0, l("Aligner à gauche", "Align Left"), Icon::Align(0)),
+            (236.0, l("Aligner à droite", "Align Right"), Icon::Align(1)),
+            (258.0, l("Placer en haut", "Align Top"), Icon::Align(2)),
+            (281.0, l("Placer en bas", "Align Bottom"), Icon::Align(3)),
+        ] {
+            wpf::tool_button(ui, b(x, 21.0), name, false, plain, |p, r, i| {
+                graph_icon(p, r, i, icon)
+            });
+        }
+        wpf::tool_button(
+            ui,
+            b(311.0, 36.0),
+            l("Couleur", "Color"),
+            false,
+            plain,
+            |p, r, i| graph_icon(p, r, i, Icon::Colour),
+        );
+        // ponytail: the text-note tool, zoom, fit and the page tools are
+        // drawn but do nothing yet (the graph shows at 100 %).
+        let blue = [rgb(0xDDDDDD), rgb(0x0000FF)];
+        for (x, name, look, on, icon) in [
+            (
+                357.0,
+                l("Mode Pointeur", "Pointer Mode"),
+                blue,
+                true,
+                Icon::Pointer,
+            ),
+            (
+                378.0,
+                l("Mode Remarque texte", "Text Note Mode"),
+                light,
+                true,
+                Icon::Note,
+            ),
+            (
+                399.0,
+                l("Agrandir", "Zoom In"),
+                light,
+                true,
+                Icon::Zoom(true),
+            ),
+            (
+                420.0,
+                l("Réduire", "Zoom Out"),
+                light,
+                true,
+                Icon::Zoom(false),
+            ),
+            (
+                444.0,
+                l("Aligner pour ajuster", "Zoom to Fit"),
+                plain,
+                true,
+                Icon::Fit,
+            ),
+            (
+                468.0,
+                l("Table de couleurs", "Color Table"),
+                plain,
+                false,
+                Icon::Align(4),
+            ),
+            (
+                557.0,
+                l("Guides de page", "Page Guides"),
+                plain,
+                true,
+                Icon::Pages,
+            ),
+            (
+                581.0,
+                l("Mise en page", "Page Setup"),
+                plain,
+                true,
+                Icon::PageSetup,
+            ),
+        ] {
+            wpf::tool_button(ui, b(x, 21.0), name, on, look, |p, r, i| {
+                graph_icon(p, r, i, icon)
+            });
+        }
+        let mut zoom = "100".to_string();
+        wpf::text_box(ui, b(492.0, 36.0), &mut zoom, "Zoom", true);
+        wpf::text(ui, o, 533.0, 437.0, "%", INK);
         if let Some(r) = open_rel {
             self.open_relationship(r);
         }
@@ -1975,6 +2282,367 @@ impl Dialog {
                     None => self.options = Some(o),
                 }
             }
+        }
+    }
+}
+/// An occurrence box of the relationships graph (VIS-23: 131 × 113 px).
+const GRAPH_BOX: egui::Vec2 = egui::vec2(131.0, 113.0);
+
+/// The relationships graph's view state: the boxes moved by hand (top
+/// left from the graph's corner) and the occurrence selected.
+/// ponytail: positions are not written to the file; the boxes take their
+/// default places (three a row) when the dialog opens again.
+#[derive(Default)]
+pub(crate) struct Graph {
+    at: BTreeMap<u32, egui::Vec2>,
+    to_sel: Option<u32>,
+}
+
+/// The graph's scroll bars, 17 px inside its frame (`o`: the sheet's
+/// origin). ponytail: drawn only; the graph does not scroll.
+fn scroll_bars(p: &egui::Painter, o: egui::Pos2) {
+    use egui::vec2;
+    let bg = crate::chrome::rgb(0xF0F0F0);
+    let ink = crate::chrome::rgb(0xA4A4A4);
+    let v = wpf::at(o, [665.0, 127.0, 17.0, 276.0]);
+    let h = wpf::at(o, [34.0, 386.0, 631.0, 17.0]);
+    p.rect_filled(v, 0.0, bg);
+    p.rect_filled(h, 0.0, bg);
+    let tri = |c: egui::Pos2, d: egui::Vec2| {
+        let n = vec2(-d.y, d.x);
+        p.add(egui::Shape::convex_polygon(
+            vec![c + d * 2.0, c - d * 2.0 + n * 3.5, c - d * 2.0 - n * 3.5],
+            ink,
+            egui::Stroke::NONE,
+        ));
+    };
+    tri(egui::pos2(v.center().x, v.top() + 8.5), vec2(0.0, -1.0));
+    tri(egui::pos2(v.center().x, h.top() - 8.5), vec2(0.0, 1.0));
+    tri(egui::pos2(h.left() + 8.5, h.center().y), vec2(-1.0, 0.0));
+    tri(egui::pos2(h.right() - 8.5, h.center().y), vec2(1.0, 0.0));
+}
+
+/// `s` in the graph's font (the installed Tahoma, 11 px) from `x`, its
+/// baseline at `y`; a label named `s` over its ink and `with` (the
+/// header's arrow), as the sheet measures the graph's text.
+fn graph_text(
+    ui: &egui::Ui,
+    x: f32,
+    y: f32,
+    s: &str,
+    ink: egui::Color32,
+    with: Option<egui::Rect>,
+) {
+    let font = crate::fonts::tahoma(ui.ctx(), 11.0);
+    // Whole-pixel advances, no kerning: GDI's hinted Tahoma.
+    let mut job = egui::text::LayoutJob::default();
+    ui.ctx().fonts_mut(|f| {
+        let mut buf = [0; 4];
+        for c in s.chars() {
+            let adv = f.glyph_width(&font, c);
+            let fmt = egui::TextFormat {
+                font_id: font.clone(),
+                color: ink,
+                extra_letter_spacing: adv.round() - adv,
+                ..Default::default()
+            };
+            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+        }
+    });
+    let g = ui.painter().layout_job(job);
+    let base = g
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first().map(|gl| r.pos.y + gl.pos.y))
+        .unwrap_or(g.size().y);
+    let top_left = egui::pos2(x, (y - base).round());
+    let mut r = with.unwrap_or(egui::Rect::NOTHING);
+    for row in &g.rows {
+        for gl in &row.row.glyphs {
+            if !gl.uv_rect.is_nothing() {
+                let m = top_left + row.pos.to_vec2() + gl.pos.to_vec2() + gl.uv_rect.offset;
+                r = r.union(egui::Rect::from_min_size(m.round(), gl.uv_rect.size));
+            }
+        }
+    }
+    ui.painter().galley(top_left, g, ink);
+    if r.is_positive() {
+        let id = ui.scope_id().with(("md_graph_text", s, x as i32, y as i32));
+        let resp = ui.interact(r, id, egui::Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+        crate::fonts::note(ui.ctx(), resp.id, "Tahoma", 11.0);
+    }
+}
+
+/// An occurrence's box at `b` (VIS-23 §4): the grey header with its ↗
+/// and collapse button, the key rows (`keys`: name, circle on the left),
+/// a grey band, then the fields (name, summary: grey).
+fn occurrence_box(
+    ui: &mut egui::Ui,
+    b: egui::Rect,
+    name: &str,
+    keys: &[(String, bool)],
+    fields: &[(String, bool)],
+    selected: bool,
+) {
+    use egui::{Color32, Stroke, vec2};
+    let rgb = crate::chrome::rgb;
+    let p = &ui.painter().clone();
+    let x = |dx: f32, dy: f32, w: f32, h: f32| {
+        egui::Rect::from_min_size(b.min + vec2(dx, dy), vec2(w, h))
+    };
+    let line = |r: egui::Rect, c: u32| p.rect_filled(r, 0.0, rgb(c));
+    p.rect_filled(b, 4.0, rgb(0xC9C9C9));
+    wpf::gradient(p, x(3.0, 0.0, 125.0, 6.0), rgb(0xE4E4E4), rgb(0xD0D0D0));
+    line(x(0.0, 4.0, 1.0, 105.0), 0xD7D7D7);
+    line(x(2.0, 5.0, 1.0, 102.0), 0xD0D0D0);
+    line(x(128.0, 5.0, 1.0, 102.0), 0xBFBFBF);
+    line(x(129.0, 5.0, 1.0, 102.0), 0xB5B5B5);
+    line(x(130.0, 5.0, 1.0, 102.0), 0xD0D0D0);
+    // The header: ↗ then the name; the collapse button at the right.
+    let arrow = x(4.0, 9.0, 5.0, 5.0);
+    let ink = Color32::BLACK;
+    p.line_segment(
+        [
+            arrow.left_bottom() + vec2(0.5, -0.5),
+            arrow.right_top() + vec2(-0.5, 0.5),
+        ],
+        Stroke::new(1.0, ink),
+    );
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            arrow.right_top(),
+            arrow.right_top() + vec2(-4.0, 0.0),
+            arrow.right_top() + vec2(0.0, 4.0),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+    graph_text(ui, b.left() + 8.0, b.top() + 15.0, name, ink, Some(arrow));
+    let c = x(118.0, 6.0, 8.0, 7.0);
+    p.rect_filled(c.expand(1.0), 0.0, Color32::WHITE);
+    p.rect_filled(c, 0.0, rgb(0xD7D7D7));
+    p.rect_stroke(
+        c.shrink(1.0),
+        0.0,
+        Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+    p.hline(
+        c.left() + 1.0..=c.right() - 1.0,
+        c.center().y,
+        Stroke::new(1.0, ink),
+    );
+    // The inner area: its left line, the header's line, the key rows.
+    line(x(4.0, 19.0, 123.0, 1.0), 0xA1A1A1);
+    line(x(4.0, 19.0, 1.0, 88.0), 0xA1A1A1);
+    let mut top = 20.0;
+    if !keys.is_empty() {
+        p.rect_filled(
+            x(5.0, top, 122.0, 14.0 * keys.len() as f32),
+            0.0,
+            Color32::WHITE,
+        );
+        for (i, (k, left)) in keys.iter().enumerate() {
+            let y = top + 14.0 * i as f32;
+            let cx = if *left { 8.0 } else { 122.0 };
+            p.circle_stroke(
+                b.min + vec2(cx, y + 6.5),
+                1.2,
+                Stroke::new(1.0, rgb(0x848484)),
+            );
+            graph_text(
+                ui,
+                b.left() + if *left { 8.0 } else { 11.0 },
+                b.top() + y + 11.0,
+                k,
+                ink,
+                None,
+            );
+        }
+        top += 14.0 * keys.len() as f32;
+    }
+    wpf::gradient(p, x(5.0, top, 122.0, 6.0), rgb(0xD7D7D7), rgb(0xBFBFBF));
+    line(x(5.0, top + 6.0, 122.0, 1.0), 0xA1A1A1);
+    let body = x(5.0, top + 7.0, 122.0, 100.0 - top);
+    p.rect_filled(body, 0.0, Color32::WHITE);
+    wpf::gradient(p, x(4.0, 107.0, 124.0, 4.0), rgb(0xD7D7D7), rgb(0xA0A0A0));
+    line(x(4.0, 111.0, 124.0, 1.0), 0x808080);
+    line(x(4.0, 112.0, 124.0, 1.0), 0xBBBBBB);
+    // ponytail: no italics for the key fields (Tahoma has none
+    // installed); fields past the box's bottom are not shown.
+    let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    clip.set_clip_rect(body.intersect(ui.clip_rect()));
+    for (i, (f, summary)) in fields.iter().enumerate() {
+        let y = body.top() + 11.0 + 13.0 * i as f32;
+        if y - 9.0 > body.bottom() {
+            break;
+        }
+        let ink = if *summary { rgb(0x808080) } else { ink };
+        graph_text(&clip, b.left() + 11.0, y, f, ink, None);
+    }
+    if selected {
+        p.rect_stroke(
+            b,
+            4.0,
+            Stroke::new(2.0, rgb(0x0078D7)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The graph toolbar's icons.
+#[derive(Clone, Copy)]
+enum Icon {
+    AddTable,
+    AddLink,
+    Duplicate,
+    Edit,
+    Delete,
+    /// Left, right, top, bottom; 4: the colour table.
+    Align(u8),
+    Colour,
+    Pointer,
+    Note,
+    /// In (`true`) or out.
+    Zoom(bool),
+    Fit,
+    Pages,
+    PageSetup,
+}
+
+/// BaseCraft's own drawing of a graph toolbar icon in `r`.
+fn graph_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, icon: Icon) {
+    use egui::{Stroke, vec2};
+    let rgb = crate::chrome::rgb;
+    let c = r.center();
+    let s = Stroke::new(1.0, ink);
+    let green = if ink == wpf::INK { rgb(0x2E9E2E) } else { ink };
+    let plus = |at: egui::Pos2| {
+        p.rect_filled(egui::Rect::from_center_size(at, vec2(7.0, 2.0)), 0.0, green);
+        p.rect_filled(egui::Rect::from_center_size(at, vec2(2.0, 7.0)), 0.0, green);
+    };
+    let sq = |rect: egui::Rect| p.rect_stroke(rect, 0.0, s, egui::StrokeKind::Inside);
+    match icon {
+        Icon::AddTable => {
+            sq(egui::Rect::from_center_size(
+                c + vec2(-2.0, 2.0),
+                vec2(16.0, 11.0),
+            ));
+            plus(c + vec2(7.0, -4.0));
+        }
+        Icon::AddLink => {
+            sq(egui::Rect::from_center_size(
+                c + vec2(-1.0, 2.0),
+                vec2(9.0, 7.0),
+            ));
+            p.hline(c.x - 11.0..=c.x - 5.0, c.y + 2.5, s);
+            p.hline(c.x + 3.0..=c.x + 9.0, c.y + 2.5, s);
+            plus(c + vec2(5.0, -4.0));
+        }
+        Icon::Duplicate => {
+            plus(c + vec2(-3.0, 0.0));
+            plus(c + vec2(3.0, 0.0));
+        }
+        Icon::Edit => {
+            p.line_segment(
+                [c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)],
+                Stroke::new(2.0, ink),
+            );
+        }
+        Icon::Delete => {
+            sq(egui::Rect::from_center_size(
+                c + vec2(0.0, 1.0),
+                vec2(9.0, 12.0),
+            ));
+            p.hline(c.x - 6.0..=c.x + 6.0, c.y - 5.5, s);
+        }
+        Icon::Align(n) => {
+            for i in 0..2 {
+                let o = vec2(0.0, -3.0 + 6.0 * i as f32);
+                let w = if n % 2 == 0 {
+                    8.0 - 3.0 * i as f32
+                } else {
+                    5.0 + 3.0 * i as f32
+                };
+                sq(egui::Rect::from_center_size(c + o, vec2(w, 4.0)));
+            }
+        }
+        Icon::Colour => {
+            p.rect_filled(
+                egui::Rect::from_center_size(c + vec2(-5.0, 0.0), vec2(16.0, 14.0)),
+                0.0,
+                rgb(0xB5B5B5),
+            );
+            let m = c + vec2(10.0, 0.0);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    m + vec2(-3.0, -1.5),
+                    m + vec2(3.0, -1.5),
+                    m + vec2(0.0, 1.5),
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Pointer => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(-3.0, -7.0),
+                    c + vec2(4.0, 2.0),
+                    c + vec2(-3.0, 3.0),
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Note => {
+            p.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(15.0),
+                ink,
+            );
+        }
+        Icon::Zoom(inn) => {
+            p.circle_stroke(c + vec2(-1.5, -1.5), 4.5, Stroke::new(1.5, ink));
+            p.line_segment(
+                [c + vec2(2.0, 2.0), c + vec2(6.0, 6.0)],
+                Stroke::new(2.0, rgb(0x1F3F9F)),
+            );
+            p.hline(c.x - 4.0..=c.x + 1.0, c.y - 1.5, s);
+            if inn {
+                p.vline(c.x - 1.5, c.y - 4.0..=c.y + 1.0, s);
+            }
+        }
+        Icon::Fit => {
+            sq(egui::Rect::from_center_size(c, vec2(13.0, 9.0)));
+        }
+        Icon::Pages => {
+            let r = egui::Rect::from_center_size(c, vec2(11.0, 13.0));
+            p.extend(egui::Shape::dashed_line(
+                &[
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ],
+                s,
+                1.0,
+                1.0,
+            ));
+        }
+        Icon::PageSetup => {
+            sq(egui::Rect::from_min_size(
+                c + vec2(-6.0, -6.0),
+                vec2(6.0, 6.0),
+            ));
+            sq(egui::Rect::from_min_size(
+                c + vec2(0.0, 0.0),
+                vec2(6.0, 6.0),
+            ));
         }
     }
 }
@@ -3206,6 +3874,7 @@ impl App {
             occ_name: String::new(),
             rel_sel: None,
             rel_edit: None,
+            graph: Graph::default(),
             db,
         };
         dlg.select_table(first);
@@ -3236,6 +3905,7 @@ impl App {
                 l("Liens", "Relationships"),
             ];
             let sel = tabs.iter().position(|t| *t == dlg.tab).unwrap_or(1);
+            wpf::tab_captions(ui, o, 13.0, 41.0, &names, sel);
             if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, sel, page)
                 && tabs[i] != dlg.tab
             {
@@ -3243,16 +3913,14 @@ impl App {
             }
             if dlg.tab == Tab::Fields {
                 dlg.fields_tab(ui, o);
+            } else if dlg.tab == Tab::Relationships {
+                dlg.relationships_tab(ui, o);
             } else {
-                // ponytail: Tables and Liens keep egui's own layout in the
-                // page; VIS sheets measure only Rubriques.
+                // ponytail: Tables keeps egui's own layout in the page.
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
                 egui::ScrollArea::vertical()
                     .id_salt("md_page")
-                    .show(&mut child, |ui| match dlg.tab {
-                        Tab::Tables => dlg.tables_tab(ui),
-                        _ => dlg.relationships_tab(ui),
-                    });
+                    .show(&mut child, |ui| dlg.tables_tab(ui));
             }
             let b = |x: f32| wpf::at(o, [x, 483.0, 75.0, 22.0]);
             wpf::button(ui, b(11.0), l("Imprimer...", "Print..."), false, false);
@@ -3594,7 +4262,13 @@ mod tests {
         // G19: an occurrence of the first table: « <table> 2 ».
         click(&mut h, l("Liens", "Relationships"));
         assert_eq!(dlg(&mut h).occ_name, format!("{first} 2"));
-        click(&mut h, l("Ajouter une occurrence", "Add Table Occurrence"));
+        // « Ajouter une table » lists the tables; the first is picked.
+        click(&mut h, l("Ajouter une table", "Add Table"));
+        h.get_all_by_label(&first)
+            .rfind(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+            .unwrap()
+            .click();
+        h.run_steps(12);
         let occ2 = dlg(&mut h)
             .db
             .occurrences
@@ -3609,7 +4283,7 @@ mod tests {
             let o = d.db.occurrences.iter().find(|o| o.name == "T3").unwrap().id;
             (o, d.db.table_of(o).unwrap().fields[0].id)
         };
-        click(&mut h, l("Ajouter le lien", "Add Relationship"));
+        click(&mut h, l("Ajouter un lien", "Add Relationship"));
         assert!(rel_shown(&h));
         assert!(disabled(&h, "OK"), "OK greyed until a pair is added");
         {
@@ -3713,15 +4387,15 @@ mod tests {
             egui::Rect::from_min_size(md.min + egui::vec2(10.0, 30.0), egui::vec2(694.0, 407.0))
                 .shrink(10.0);
         for b in [
-            l("Ajouter une occurrence", "Add Table Occurrence"),
-            l("Ajouter le lien", "Add Relationship"),
-            l("Modifier le lien…", "Edit Relationship…"),
+            l("Ajouter une table", "Add Table"),
+            l("Ajouter un lien", "Add Relationship"),
+            l("Modifier", "Edit Relationship"),
         ] {
             all_in(&h, b, page);
         }
         dlg(&mut h).rel_sel = Some(rel);
         h.run_steps(1);
-        click(&mut h, l("Modifier le lien…", "Edit Relationship…"));
+        click(&mut h, l("Modifier", "Edit Relationship"));
         assert!(rel_shown(&h));
         let c = client(&h, "md_rel_edit");
         assert_eq!(c.size(), egui::Vec2::from(REL_SIZE));

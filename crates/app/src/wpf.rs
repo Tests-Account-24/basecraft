@@ -785,3 +785,36 @@ pub fn handle(ui: &Ui, r: Rect, ink: Color32) {
 pub fn row(ui: &Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Response {
     ui.interact(r, ui.scope_id().with(("wpf_row", salt)), Sense::click())
 }
+
+/// A toolbar button named `name`, drawn without a caption (VIS-23's graph
+/// tools): `fill` and a 1 px `border`, greyed #FAFAFA and #D6D9DA; `icon`
+/// paints its face in the ink it is given (#838383 greyed).
+pub fn tool_button(
+    ui: &Ui,
+    r: Rect,
+    name: &str,
+    enabled: bool,
+    [fill, border]: [Color32; 2],
+    icon: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui
+        .scope_id()
+        .with(("wpf_tool", name, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, name));
+    let (fill, border, ink) = match (enabled, enabled && resp.hovered()) {
+        (false, _) => (rgb(0xFAFAFA), rgb(0xD6D9DA), INK_OFF),
+        (true, true) => (rgb(0xBEE6FD), rgb(0x3C7FB1), INK),
+        (true, false) => (fill, border, INK),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, fill);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    icon(p, r, ink);
+    resp
+}

@@ -2,9 +2,9 @@
 
 BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
-[`docs/visual/windows.tsv`](visual/windows.tsv): `VIS-01` to `VIS-15` and `VIS-17`
-have a snapshot test. The ids are the analyst's: windows with a reference
-and no snapshot yet say so (`VIS-16`, `VIS-18` to `VIS-26`); BaseCraft's
+[`docs/visual/windows.tsv`](visual/windows.tsv): `VIS-01` to `VIS-17`,
+`VIS-21`, `VIS-23`, `VIS-25` and `VIS-26` have a snapshot test. The ids are
+the analyst's: windows with a reference and no snapshot yet say so; BaseCraft's
 other windows follow, listed with "no reference yet".
 
 ## Files
@@ -52,8 +52,9 @@ window size and display scale (default: 1060 × 900 logical points at scale
 client area (the capture without Windows' title bar, menu bar and border);
 BaseCraft's own menu bar is drawn above it and cropped off, so the snapshot
 is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
-Manage Database, Field Options and the calculation dialog, Manage Value
-Lists, Edit Value List, Portal Setup, Part Setup) are their own OS
+Manage Database with its Liens graph, Field Options and the calculation
+dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
+Layout Setup, Conditional Formatting) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
 Other dialogs are egui windows cropped to their own rectangle; VIS-16's
@@ -109,18 +110,21 @@ rectangle, else the pixel score covers them; they do not gate. Fonts are
 per widget where BaseCraft records them (`fonts::note`, tests only), else
 the window's body font; a weight in parentheses, « Segoe UI* (gras) », is
 not compared. The kinds « case », « triangle » and « style » are descriptive words
-too, and « (zone d'édition du script) » names « édition du script ». A
+too, « (zone d'édition du script) » names « édition du script » and
+« (zone du graphe) » « graphe ». A
 widget's rectangle may run past the window's right or bottom edge (VIS-07's
 Actions rows do). The Script Workspace's steps are drawn in the installed
 Consolas (`consola.ttf`) and its pane titles in Segoe UI Semibold
-(`seguisb.ttf`, 10 px), both read at run time, never bundled.
+(`seguisb.ttf`, 10 px), the relationships graph (VIS-23) in Tahoma 11 px
+(`tahoma.ttf`), all read at run time, never bundled. The graph's text is
+measured as ink: BaseCraft names each text over its glyphs' ink.
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 15 of 85 windows.
+Visually verified: 17 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -302,7 +306,12 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-23 — Manage Database, Relationships tab (manage_db.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 5.8 / 255, 4.6% differ by more than 32 (not gating)
+- Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
+- Controls: 41 of 45 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
 
 ### VIS-24 — Specify Field (design.rs)
 
@@ -310,11 +319,21 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-25 — Layout Setup (layout_setup.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 6.7 / 255, 6.4% differ by more than 32 (not gating)
+- Window: FileMaker 436 × 420 px, BaseCraft 434 × 388 px (scale 1 / 1)
+- Controls: 19 of 19 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-26 — Conditional Formatting (design/objects.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 6.4 / 255, 6.5% differ by more than 32 (not gating)
+- Window: FileMaker 575 × 475 px, BaseCraft 573 × 443 px (scale 1 / 1)
+- Controls: 27 of 27 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 4 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-27 — Launch Center (launch.rs)
 
@@ -369,6 +388,82 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-40 — Revert Record (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-41 — Omit Multiple (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-42 — Delete confirmation (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-43 — Replace Field Contents (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-44 — Import Folder (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-45 — XML Data Source (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-46 — ODBC Data Source (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-47 — Save a Copy As (menus.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-48 — Recover (recover_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-49 — Open Remote (remote_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-50 — Hosted script run (remote_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-51 — Check Spelling (spelling_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-52 — Select Dictionaries (spelling_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-53 — Edit User Dictionary (spelling_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-54 — File Options (spelling_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-55 — Add-ons (addons_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-56 — Uninstall add-on (addons_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-57 — Insert from Index (editing.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-58 — Open URL (objects.rs, script_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-59 — Custom Dialog (main.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 

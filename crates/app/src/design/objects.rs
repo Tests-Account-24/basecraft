@@ -14,9 +14,9 @@ use fmstore::scripts::{Calc, SortEntry};
 use fmstore::undo::Action;
 
 use super::{Designer, new_style, rgba};
-use crate::Doc;
 use crate::i18n::tr;
 use crate::look::Look;
+use crate::{Doc, wpf};
 
 /// Style types (FORMAT.md §12) of the objects added here.
 const POPOVER_BUTTON_TYPE: u8 = 80;
@@ -444,6 +444,8 @@ struct CondRow {
     bold: bool,
     italic: bool,
     underline: bool,
+    strike: bool,
+    icon: Option<Color32>,
     /// The condition as read (kept when nothing changed).
     orig: Option<Condition>,
 }
@@ -524,6 +526,13 @@ impl CondRow {
             underline: props
                 .enum_value(theme::prop::UNDERLINE)
                 .is_some_and(|u| u > 0),
+            strike: props
+                .enum_value(theme::prop::STRIKETHROUGH)
+                .is_some_and(|u| u > 0),
+            icon: rules
+                .get(&(theme::ICON, NORMAL))
+                .and_then(|p| p.color(theme::prop::ICON_COLOR))
+                .map(color32),
             orig: Some(k.clone()),
         }
     }
@@ -539,6 +548,8 @@ impl CondRow {
             bold: false,
             italic: false,
             underline: false,
+            strike: false,
+            icon: None,
             orig: None,
         }
     }
@@ -567,6 +578,19 @@ impl CondRow {
         }
         if self.underline {
             set(theme::prop::UNDERLINE, Some(theme::Value::Enum(1)));
+        }
+        if self.strike {
+            set(theme::prop::STRIKETHROUGH, Some(theme::Value::Enum(1)));
+        }
+        if let Some(c) = self.icon {
+            let v = theme::Value::Color(rgba(c));
+            style = theme::with_local_prop(
+                &style,
+                theme::ICON,
+                NORMAL,
+                theme::prop::ICON_COLOR,
+                Some(&v),
+            );
         }
         let src = if self.op == op::FORMULA {
             self.formula.clone()
@@ -1757,98 +1781,316 @@ impl Designer {
         self.chart_dialog(ctx, doc);
     }
 
+    /// VIS-26: FileMaker's WPF dialog « Mise en forme conditionnelle
+    /// pour “Nom” », 573 × 443 px; the condition and format controls
+    /// apply to the selected condition, greyed without one.
     fn conditions_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
         let Some((id, mut rows, mut at)) = self.extra.cond.take() else {
             return;
         };
         let mut done = None;
         let mut error = None;
-        egui::Window::new(tr("Conditional Formatting"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(520.0);
-                egui::Grid::new("cond_list").striped(true).show(ui, |ui| {
+        let fr = crate::i18n::french();
+        let name = self
+            .object(id)
+            .and_then(|o| o.field)
+            .and_then(|(to, f, _)| {
+                let t = doc.db.table_of(to as u32)?;
+                t.fields
+                    .iter()
+                    .find(|x| x.id == f as u32)
+                    .map(|x| x.name.clone())
+            });
+        let title = match (name, fr) {
+            (Some(n), true) => format!("Mise en forme conditionnelle pour “{n}”"),
+            (Some(n), false) => format!("Conditional Formatting for “{n}”"),
+            (None, _) => tr("Conditional Formatting").to_string(),
+        };
+        let shut = wpf::dialog(
+            ctx,
+            "conditional_formatting",
+            &title,
+            [573.0, 443.0],
+            |ui| {
+                use wpf::{INK, at as r_at};
+                let o = wpf::origin(ui);
+                let (intro, shown) = if fr {
+                    (
+                        "La mise en forme conditionnelle permet de modifier dynamiquement la mise en forme d'un objet de modèle si une ou plusieurs conditions sont remplies. (La fonction Contenu permet de faire référence au contenu de cet objet de modèle dans un calcul.)",
+                        "La mise en forme conditionnelle permet de modifier dynamiquement la mise en forme d'un objet de\nmodèle si une ou plusieurs conditions sont remplies. (La fonction Contenu permet de faire référence\nau contenu de cet objet de modèle dans un calcul.)",
+                    )
+                } else {
+                    let s = "Conditional formatting changes the formatting of a layout object dynamically when one or more conditions are met. (Use the Self function to refer to this layout object's content in a calculation.)";
+                    (s, s)
+                };
+                wpf::para_lines(ui, r_at(o, [16.0, 45.0, 530.0, 45.0]), intro, shown);
+                // The list: two columns, a 20 px row per condition.
+                let list = r_at(o, [16.0, 105.0, 540.0, 110.0]);
+                wpf::list_box(ui, list, crate::chrome::rgb(0xC7E2F1));
+                let cols = [(20.0, 300.0, tr("Condition")), (320.0, 400.0, tr("Format"))];
+                {
+                    let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+                    clip.set_clip_rect(list.shrink(1.0));
+                    for (x, w, t) in cols {
+                        wpf::header_cell(
+                            &clip,
+                            r_at(o, [x, 107.0, w, 20.0]),
+                            &format!("{} {t}", if fr { "colonne" } else { "column" }),
+                        );
+                        wpf::text(&clip, o, x + 2.0, 109.0, t, INK);
+                    }
                     for (i, r) in rows.iter().enumerate() {
+                        let y = 127.0 + 20.0 * i as f32;
+                        let rr = r_at(o, [18.0, y, 536.0, 20.0]);
+                        let resp = wpf::row(&clip, rr, ("cond_row", i));
+                        if i == at {
+                            clip.painter()
+                                .rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
+                            clip.painter().rect_stroke(
+                                rr,
+                                0.0,
+                                Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
+                                StrokeKind::Inside,
+                            );
+                        }
                         let text = match r.op {
                             op::FORMULA => format!("{} {}", tr("Formula is"), r.formula),
                             _ => {
                                 let name = OPS.iter().find(|x| x.0 == r.op).map_or("", |x| tr(x.1));
                                 format!("{name} {} {}", r.value1, r.value2)
+                                    .trim_end()
+                                    .to_string()
                             }
                         };
-                        if ui.selectable_label(i == at, text).clicked() {
-                            at = i;
-                        }
-                        ui.end_row();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Add")).clicked() {
-                        rows.push(CondRow::new());
-                        at = rows.len() - 1;
-                    }
-                    if ui
-                        .add_enabled(!rows.is_empty(), egui::Button::new(tr("Delete")))
-                        .clicked()
-                    {
-                        rows.remove(at.min(rows.len() - 1));
-                        at = at.saturating_sub(1);
-                    }
-                });
-                if let Some(r) = rows.get_mut(at) {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("cond_op")
-                            .selected_text(OPS.iter().find(|x| x.0 == r.op).map_or("", |x| tr(x.1)))
-                            .show_ui(ui, |ui| {
-                                for (v, name) in OPS {
-                                    ui.selectable_value(&mut r.op, v, tr(name));
-                                }
-                            });
-                        if r.op == op::FORMULA {
-                            ui.add(egui::TextEdit::singleline(&mut r.formula).desired_width(280.0));
-                        } else if !matches!(
-                            r.op,
-                            op::EMPTY | op::BEFORE_TODAY | op::TODAY | op::AFTER_TODAY
-                        ) {
-                            ui.add(egui::TextEdit::singleline(&mut r.value1).desired_width(120.0));
-                            if matches!(r.op, op::BETWEEN | op::NOT_BETWEEN) {
-                                ui.label(tr("and"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut r.value2).desired_width(120.0),
-                                );
+                        wpf::text_in(
+                            &clip,
+                            r_at(o, [22.0, y + 2.0, 296.0, 15.0]),
+                            &text,
+                            &text,
+                            wpf::ROW_INK,
+                        );
+                        let mut fmt = Vec::new();
+                        for (on, n) in [
+                            (r.bold, "Bold"),
+                            (r.italic, "Italic"),
+                            (r.underline, "Underline"),
+                            (r.strike, "Strikethrough"),
+                        ] {
+                            if on {
+                                fmt.push(tr(n));
                             }
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut r.bold, tr("Bold"));
-                        ui.checkbox(&mut r.italic, tr("Italic"));
-                        ui.checkbox(&mut r.underline, tr("Underline"));
-                    });
-                    ui.horizontal(|ui| {
-                        let mut on = r.color.is_some();
-                        ui.checkbox(&mut on, tr("Text color"));
-                        let mut c = r.color.unwrap_or(Color32::RED);
-                        ui.color_edit_button_srgba(&mut c);
-                        r.color = on.then_some(c);
-                        let mut on = r.fill.is_some();
-                        ui.checkbox(&mut on, tr("Fill color"));
-                        let mut c = r.fill.unwrap_or(Color32::YELLOW);
-                        ui.color_edit_button_srgba(&mut c);
-                        r.fill = on.then_some(c);
-                    });
+                        let fmt = fmt.join(", ");
+                        if !fmt.is_empty() {
+                            wpf::text_in(
+                                &clip,
+                                r_at(o, [322.0, y + 2.0, 230.0, 15.0]),
+                                &fmt,
+                                &fmt,
+                                wpf::ROW_INK,
+                            );
+                        }
+                        if resp.clicked() {
+                            at = i;
+                        }
+                    }
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(tr("OK")).clicked() {
-                        done = Some(true);
+                let b = |x: f32, y: f32| r_at(o, [x, y, 75.0, 22.0]);
+                if wpf::button(ui, b(397.0, 226.0), tr("Add"), true, false).clicked() {
+                    rows.push(CondRow::new());
+                    at = rows.len() - 1;
+                }
+                if wpf::button(ui, b(479.0, 226.0), tr("Delete"), !rows.is_empty(), false).clicked()
+                    && !rows.is_empty()
+                {
+                    rows.remove(at.min(rows.len() - 1));
+                    at = at.saturating_sub(1);
+                }
+                // The selected condition, else the defaults greyed.
+                let on = at < rows.len();
+                let mut none = CondRow {
+                    op: op::BETWEEN,
+                    color: None,
+                    ..CondRow::new()
+                };
+                let r = rows.get_mut(at).unwrap_or(&mut none);
+                let grey = crate::chrome::rgb(0x6D6D6D);
+                let ink = if on { INK } else { grey };
+                let line = Stroke::new(1.0, crate::chrome::rgb(0xA0A0A0));
+                let p = ui.painter();
+                let rule = |p: &egui::Painter, x: f32, y: f32| {
+                    p.hline(
+                        (r_at(o, [x, y, 554.0 - x, 1.0])).x_range(),
+                        o.y + y + 0.5,
+                        line,
+                    );
+                };
+                wpf::text(ui, o, 16.0, 253.0, tr("Condition"), ink);
+                rule(p, 76.0, 263.0);
+                let value = if fr { "La valeur" } else { "Value is" };
+                let formula = if fr { "La formule" } else { "Formula is" };
+                let kinds = [
+                    (false, value, r.op != op::FORMULA),
+                    (true, formula, r.op == op::FORMULA),
+                ];
+                let kind = if r.op == op::FORMULA { formula } else { value };
+                match wpf::combo(
+                    ui,
+                    r_at(o, [29.0, 277.0, 108.0, 21.0]),
+                    "cond_kind",
+                    kind,
+                    on,
+                    &kinds,
+                ) {
+                    Some(true) => r.op = op::FORMULA,
+                    Some(false) if r.op == op::FORMULA => r.op = op::BETWEEN,
+                    _ => {}
+                }
+                if r.op == op::FORMULA {
+                    // ponytail: no « Définir... » button (Specify Calculation);
+                    // the formula is typed in the box.
+                    wpf::text_box(
+                        ui,
+                        r_at(o, [142.0, 277.0, 412.0, 22.0]),
+                        &mut r.formula,
+                        if fr { "Formule" } else { "Formula" },
+                        on,
+                    );
+                } else {
+                    // « La valeur est comprise entre »: the operator is the rest.
+                    let op_name = |n: &'static str| {
+                        let s = tr(n);
+                        s.strip_prefix("La valeur ")
+                            .or(s.strip_prefix("Value is "))
+                            .unwrap_or(s)
+                    };
+                    let ops: Vec<(u64, &str, bool)> = OPS[1..]
+                        .iter()
+                        .map(|&(v, n)| (v, op_name(n), v == r.op))
+                        .collect();
+                    let cur = OPS
+                        .iter()
+                        .find(|x| x.0 == r.op)
+                        .map_or("", |x| op_name(x.1));
+                    if let Some(v) = wpf::combo(
+                        ui,
+                        r_at(o, [142.0, 277.0, 171.0, 21.0]),
+                        "cond_op",
+                        cur,
+                        on,
+                        &ops,
+                    ) {
+                        r.op = v;
                     }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
+                    let none = matches!(
+                        r.op,
+                        op::EMPTY | op::BEFORE_TODAY | op::TODAY | op::AFTER_TODAY
+                    );
+                    let two = matches!(r.op, op::BETWEEN | op::NOT_BETWEEN);
+                    if !none {
+                        let (first, second) = if fr {
+                            ("Première valeur", "Deuxième valeur")
+                        } else {
+                            ("First value", "Second value")
+                        };
+                        let w = if two { 99.0 } else { 232.0 };
+                        wpf::text_box(
+                            ui,
+                            r_at(o, [322.0, 276.0, w, 22.0]),
+                            &mut r.value1,
+                            first,
+                            on,
+                        );
+                        if two {
+                            wpf::text(ui, o, 430.0, 280.0, tr("and"), ink);
+                            wpf::text_box(
+                                ui,
+                                r_at(o, [455.0, 276.0, 99.0, 22.0]),
+                                &mut r.value2,
+                                second,
+                                on,
+                            );
+                        }
                     }
-                });
-            });
+                }
+                wpf::text(ui, o, 16.0, 309.0, tr("Format"), ink);
+                rule(ui.painter(), 60.0, 320.0);
+                for (x, y, v, n) in [
+                    (29.0, 345.0, &mut r.bold, "Bold"),
+                    (119.0, 345.0, &mut r.underline, "Underline"),
+                    (29.0, 368.0, &mut r.italic, "Italic"),
+                    (119.0, 368.0, &mut r.strike, "Strikethrough"),
+                ] {
+                    wpf::check(ui, o, x, y, tr(n), v, on);
+                }
+                let colours = [
+                    (
+                        219.0,
+                        345.0,
+                        [343.0, 343.0],
+                        "Couleur de texte :",
+                        "Text color:",
+                        &mut r.color,
+                        Color32::RED,
+                    ),
+                    (
+                        219.0,
+                        368.0,
+                        [343.0, 365.0],
+                        "Couleur de fond :",
+                        "Fill color:",
+                        &mut r.fill,
+                        Color32::YELLOW,
+                    ),
+                    (
+                        401.0,
+                        344.0,
+                        [517.0, 343.0],
+                        "Couleur d'icône :",
+                        "Icon color:",
+                        &mut r.icon,
+                        Color32::RED,
+                    ),
+                ];
+                for (x, y, [px, py], fr_n, en_n, c, default) in colours {
+                    let label = if fr { fr_n } else { en_n };
+                    let mut set = c.is_some();
+                    let w = if px > 400.0 { 110.0 } else { 112.0 };
+                    let h = if px > 400.0 { 16.0 } else { 15.0 };
+                    if wpf::check_in(ui, r_at(o, [x, y, w, h]), label, true, &mut set, on).clicked()
+                    {
+                        *c = set.then_some(c.unwrap_or(default));
+                    }
+                    let name = format!(
+                        "{} {}",
+                        if fr { "sélecteur" } else { "picker" },
+                        label.trim_end_matches([' ', ':'])
+                    );
+                    swatch(ui, r_at(o, [px, py, 37.0, 19.0]), &name, c, on && set);
+                }
+                wpf::button(
+                    ui,
+                    r_at(o, [29.0, 388.0, 196.0, 22.0]),
+                    if fr {
+                        "Plus d'options de mise en forme..."
+                    } else {
+                        "More Formatting..."
+                    },
+                    false,
+                    false,
+                );
+                rule(ui.painter(), 16.0, 424.0);
+                if wpf::button(ui, b(397.0, 437.0), "OK", true, false).clicked() {
+                    done = Some(true);
+                }
+                if wpf::button(ui, b(479.0, 437.0), tr("Cancel"), true, false).clicked() {
+                    done = Some(false);
+                }
+            },
+        );
+        if shut {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 let built: Result<Vec<Condition>, String> =
@@ -2346,6 +2588,42 @@ pub(super) fn paint(
         _ => return false,
     }
     true
+}
+
+/// A colour picker's swatch with its ▾ (VIS-26: 37 × 19, grey when
+/// off); a click opens egui's picker under it.
+fn swatch(ui: &egui::Ui, r: Rect, name: &str, c: &mut Option<Color32>, enabled: bool) {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let resp = ui.interact(r, ui.scope_id().with(("cf_swatch", name)), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, crate::chrome::rgb(0xF4F4F4));
+    let sq = Rect::from_min_size(r.min + Vec2::new(3.0, 3.0), Vec2::splat(13.0));
+    let fill = match (*c, enabled) {
+        (Some(c), true) => c,
+        _ => crate::chrome::rgb(0xB5B5B5),
+    };
+    p.rect_filled(sq, 0.0, fill);
+    let m = egui::pos2(r.right() - 10.0, r.center().y);
+    let ink = crate::chrome::rgb(if enabled { 0x000000 } else { 0x7A7A7A });
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            m + Vec2::new(-3.0, -1.5),
+            m + Vec2::new(3.0, -1.5),
+            m + Vec2::new(0.0, 1.5),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+    if let Some(col) = c.as_mut() {
+        egui::Popup::menu(&resp).show(|ui| {
+            egui::color_picker::color_picker_color32(ui, col, egui::color_picker::Alpha::Opaque);
+        });
+    }
 }
 
 #[cfg(test)]

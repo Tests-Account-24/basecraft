@@ -21,10 +21,10 @@ VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a C
 VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	reference, no snapshot yet
 VIS-21	Edit Relationship (manage_db.rs)	Manage Database › Relationships › double-click the relationship	Clients::Id = Factures::ClientId, pair Id = ClientId selected	verified
 VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	reference, no snapshot yet
-VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	reference, no snapshot yet
+VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	snapshot, fails: 41 of 45; the sheet's occurrence frames, the Factures key row and the relationship line include the line's ink (FileMaker draws the boxes 131 px wide at x 54 and 242)
 VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	reference, no snapshot yet
-VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	reference, no snapshot yet
-VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	reference, no snapshot yet
+VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	verified
+VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	verified
 VIS-27	Launch Center (launch.rs)	File › Launch Center	Recent tab	no reference yet
 VIS-28	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	no reference yet
 VIS-29	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	no reference yet
