@@ -17,6 +17,7 @@ use engine::{Database, Order};
 use fmp12::layouts::Layout;
 use fmstore::copies::CopyKind;
 
+mod addons_ui;
 mod browse;
 mod chart;
 mod container;
@@ -226,6 +227,8 @@ struct App {
     menu_state: menus::State,
     /// Edit › Spelling, File Options (`spelling_ui.rs`).
     spell: spelling_ui::State,
+    /// Tools › Add-ons… (`addons_ui.rs`).
+    addons: addons_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
     edits: editing::State,
     /// Table view columns, widths, totals (`views.rs`).
@@ -2134,6 +2137,23 @@ impl script::Host for AppHost<'_> {
         let b = self.db.save(self.file).ok()?;
         fmp12::save::save_layouts(&fmp12::File::from_bytes(b).ok()?, &self.db.layouts).ok()
     }
+    /// Step 96 (ADD-01): into BaseCraft's own extensions folder.
+    fn save_addon(&mut self, bytes: &[u8]) -> u32 {
+        let name = match self.window.host.file_name.as_str() {
+            "" => "Untitled",
+            n => n,
+        };
+        let folder = self.disk.folder.clone().unwrap_or_default();
+        let path = folder.join(format!("{name}.fmp12"));
+        let dir = addons_ui::dir();
+        let mut fs = fmstore::runtime::RealFs;
+        u32::from(fmstore::addons::run_step(
+            bytes,
+            &path,
+            dir.as_deref(),
+            &mut fs,
+        ))
+    }
     fn background_requests(&self) -> bool {
         true
     }
@@ -2802,6 +2822,7 @@ impl App {
         self.custom_functions_dialog(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
+        self.addons_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.recover_dialog(&ctx);
         self.prefs_dialog(&ctx);

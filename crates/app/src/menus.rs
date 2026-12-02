@@ -187,6 +187,8 @@ enum Act {
     DataViewer,
     SaveXml,
     DeveloperUtilities,
+    CreateAddon,
+    Addons,
     NewWindow,
     Minimize,
     ArrangeWindows(u8),
@@ -1753,6 +1755,7 @@ impl App {
     fn tools_menu(&self) -> Vec<Node> {
         let doc = self.doc.is_some();
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        let desktop = cfg!(not(target_arch = "wasm32"));
         vec![
             checked(
                 it(
@@ -1813,7 +1816,21 @@ impl App {
                 full,
                 Act::DeveloperUtilities,
             ),
-            grey("Créer une extension…", "Create Add-on…", ""),
+            it(
+                "Créer une extension…",
+                "Create Add-on…",
+                "",
+                full && desktop,
+                Act::CreateAddon,
+            ),
+            // BaseCraft's install dialog (FileMaker's: Objects › Add-ons tab).
+            it(
+                "Extensions…",
+                "Add-ons…",
+                "",
+                full && desktop && self.designer.is_none(),
+                Act::Addons,
+            ),
         ]
     }
 
@@ -2083,6 +2100,9 @@ impl App {
                 focus_tool_window(ctx, DATA_VIEWER);
             }
             Act::SaveXml => self.save_xml(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Act::CreateAddon => self.create_addon(),
+            Act::Addons => self.open_addons(),
             Act::DeveloperUtilities => {
                 if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted()) {
                     self.save_copy_encrypted(ctx, None, true, None);

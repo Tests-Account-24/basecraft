@@ -36,6 +36,8 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Fichier > Enregistrer	extra	BaseCraft writes the file when asked (Save); FileMaker saves by itself
 *	Fichier > Récent	extra	recent files (also in the Launch Center); the annex reads empty separators here
 *	Fichier > Gérer	extra	Manage › Security…, Custom Functions…; the annex reads empty separators here
+*	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
+*	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
 find	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
 layout	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
 find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
