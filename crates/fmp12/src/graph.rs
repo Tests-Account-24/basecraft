@@ -201,7 +201,7 @@ pub fn predicate_bytes(p: &Predicate) -> Vec<u8> {
 
 /// A sort order: u32 count, then per key `len TO | len 01 field | 00 01 |
 /// 02 01 00 | 02 01 00 | 00 01 | value list (00: none) | order | u32 0`.
-fn sort_bytes(keys: &[SortKey]) -> Vec<u8> {
+pub(crate) fn sort_bytes(keys: &[SortKey]) -> Vec<u8> {
     let mut b = (keys.len() as u32).to_be_bytes().to_vec();
     for k in keys {
         b.extend(len_to(k.to));
@@ -229,7 +229,7 @@ fn sort_bytes(keys: &[SortKey]) -> Vec<u8> {
 }
 
 /// Reads a sort order at the start of `b`; returns it and the rest.
-fn parse_sort(b: &[u8]) -> Option<(Vec<SortKey>, &[u8])> {
+pub(crate) fn parse_sort(b: &[u8]) -> Option<(Vec<SortKey>, &[u8])> {
     let n = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
     let mut rest = &b[4..];
     let mut keys = Vec::new();

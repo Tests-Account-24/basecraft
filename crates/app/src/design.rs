@@ -231,6 +231,19 @@ enum Dialog {
         rows: u32,
         fields: Vec<u32>,
     },
+    /// Format › Portal Setup… on a portal: related occurrence, sort,
+    /// filter (its calculation text), initial row and rows.
+    PortalSetup {
+        id: u64,
+        to: u32,
+        /// « Nombre de rangées » and « Rangée initiale » as typed.
+        rows: String,
+        first: String,
+        sort: Vec<fmp12::graph::SortKey>,
+        filter_on: bool,
+        filter: String,
+        error: Option<String>,
+    },
     /// Tab Control Setup: one tab name per line.
     TabControl {
         rect: Bounds,
@@ -2323,6 +2336,7 @@ impl Designer {
                     self.open_chart_setup(id, doc);
                 }
                 kind::BUTTON => self.open_button_setup(id, doc),
+                kind::PORTAL => self.open_portal_setup(id, doc),
                 _ => {}
             }
         }
@@ -3167,9 +3181,9 @@ impl Designer {
         let (mut r, mut f) = (rows, first);
         ui.horizontal(|ui| {
             ui.label(tr("Initial row"));
-            ui.add(egui::DragValue::new(&mut f).range(1..=10000));
+            ui.add(egui::DragValue::new(&mut f).range(1..=1000));
             ui.label(tr("Number of rows"));
-            ui.add(egui::DragValue::new(&mut r).range(1..=200));
+            ui.add(egui::DragValue::new(&mut r).range(1..=1000));
         });
         if (nt, r, f) != (t, rows, first) {
             self.touch("portal");
@@ -3292,6 +3306,144 @@ impl Designer {
                                 }
                             }
                         });
+                    buttons(ui, *to != 0, &mut done, &mut close);
+                });
+            }
+            Some(Dialog::PortalSetup {
+                to,
+                rows,
+                first,
+                sort,
+                filter_on,
+                filter,
+                error,
+                ..
+            }) => {
+                egui::Modal::new(egui::Id::NULL.with("portal_edit")).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.heading(tr("Portal Setup"));
+                    ui.label(tr("Show related records from"));
+                    egui::ComboBox::from_id_salt("pe_to")
+                        .selected_text(if *to == layout_to {
+                            format!("{} (“{}”)", tr("Current Table"), occurrence(*to))
+                        } else {
+                            occurrence(*to)
+                        })
+                        .width(240.0)
+                        .show_ui(ui, |ui| {
+                            let before = *to;
+                            let cur =
+                                format!("{} (“{}”)", tr("Current Table"), occurrence(layout_to));
+                            ui.selectable_value(to, layout_to, cur);
+                            ui.separator();
+                            let rel = related(doc, layout_to);
+                            let unrel: Vec<(u32, String)> = doc
+                                .db
+                                .occurrences
+                                .iter()
+                                .filter(|o| o.id != layout_to && !rel.iter().any(|r| r.0 == o.id))
+                                .map(|o| (o.id, o.name.clone()))
+                                .collect();
+                            for (head, list) in
+                                [(tr("Related Tables"), rel), (tr("Unrelated Tables"), unrel)]
+                            {
+                                ui.strong(head);
+                                if list.is_empty() {
+                                    ui.label(tr("<None>"));
+                                }
+                                for (id, name) in list {
+                                    ui.selectable_value(to, id, name);
+                                }
+                            }
+                            if *to != before {
+                                sort.clear();
+                            }
+                        });
+                    let mut sorted = !sort.is_empty();
+                    if ui
+                        .checkbox(&mut sorted, tr("Sort portal records"))
+                        .changed()
+                    {
+                        sort.clear();
+                        if let Some(f) = fields_of(*to).first().filter(|_| sorted) {
+                            sort.push(fmp12::graph::SortKey {
+                                to: *to,
+                                field: f.0,
+                                descending: false,
+                            });
+                        }
+                    }
+                    let fields = fields_of(*to);
+                    let mut drop = None;
+                    for (i, k) in sort.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt(("pe_sort", i))
+                                .selected_text(
+                                    fields
+                                        .iter()
+                                        .find(|f| f.0 == k.field)
+                                        .map_or("", |f| f.1.as_str()),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (id, n) in &fields {
+                                        ui.selectable_value(&mut k.field, *id, n);
+                                    }
+                                });
+                            ui.checkbox(&mut k.descending, tr("Descending order"));
+                            if ui.button("−").clicked() {
+                                drop = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = drop {
+                        sort.remove(i);
+                    }
+                    if sorted
+                        && ui.button("+").clicked()
+                        && let Some(f) = fields.first()
+                    {
+                        sort.push(fmp12::graph::SortKey {
+                            to: *to,
+                            field: f.0,
+                            descending: false,
+                        });
+                    }
+                    ui.checkbox(filter_on, tr("Filter portal records"));
+                    ui.add_enabled(
+                        *filter_on,
+                        egui::TextEdit::multiline(filter)
+                            .id_salt("pe_filter")
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                    // 🔸 Shown greyed: where these options are stored is
+                    // not known (LAY-02 §2.6).
+                    ui.add_enabled_ui(false, |ui| {
+                        let mut off = false;
+                        ui.checkbox(&mut off, tr("Allow deletion of portal records"));
+                        ui.checkbox(&mut off, tr("Show vertical scroll bar"));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Show scroll bar:"));
+                            let _ = ui.radio(true, tr("Always"));
+                            let _ = ui.radio(false, tr("When scrolling"));
+                        });
+                        ui.checkbox(&mut off, tr("Reset scroll bar when exiting record"));
+                    });
+                    ui.label(tr("Format"));
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Initial row:"));
+                        ui.add(egui::TextEdit::singleline(first).desired_width(60.0));
+                        ui.label(tr("Number of rows:"));
+                        ui.add(egui::TextEdit::singleline(rows).desired_width(60.0));
+                    });
+                    ui.add_enabled_ui(false, |ui| {
+                        let mut off = false;
+                        ui.checkbox(&mut off, tr("Use alternate row state"));
+                        ui.checkbox(&mut off, tr("Use active row state"));
+                    });
+                    if let Some(e) = error {
+                        ui.colored_label(egui::Color32::RED, e.as_str());
+                    }
                     buttons(ui, *to != 0, &mut done, &mut close);
                 });
             }
@@ -3457,6 +3609,60 @@ impl Designer {
                 rows,
                 fields,
             } => self.insert_portal(doc, rect, to, rows, &fields),
+            Dialog::PortalSetup {
+                id,
+                to,
+                rows,
+                first,
+                sort,
+                filter_on,
+                filter,
+                ..
+            } => {
+                let n = |s: &str| {
+                    s.trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=1000).contains(n))
+                };
+                let tokens = match (n(&rows), n(&first)) {
+                    (Some(_), Some(_)) => Ok(()),
+                    _ => Err(tr("The value must be between 1 and 1000 inclusive.").to_string()),
+                };
+                let tokens = tokens.and_then(|_| {
+                    if filter.trim().is_empty() {
+                        Ok(None)
+                    } else {
+                        objects::compile(doc, &filter).map(Some)
+                    }
+                });
+                let tokens = match tokens {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.dialog = Some(Dialog::PortalSetup {
+                            id,
+                            to,
+                            rows,
+                            first,
+                            sort,
+                            filter_on,
+                            filter,
+                            error: Some(e),
+                        });
+                        return;
+                    }
+                };
+                let (rows, first) = (n(&rows).unwrap_or(1), n(&first).unwrap_or(1));
+                self.set_portal(
+                    id,
+                    to,
+                    rows,
+                    first,
+                    sort,
+                    filter_on && tokens.is_some(),
+                    tokens,
+                );
+            }
             Dialog::TabControl { rect, tabs } => {
                 let names: Vec<String> = tabs
                     .lines()
@@ -3564,6 +3770,87 @@ impl Designer {
             );
         }
         self.sel = BTreeSet::from([pid]);
+    }
+
+    /// Portal Setup's OK: one « Formatage » step. The sort and filter
+    /// flags (15.3) follow the settings; a filter turned off keeps its
+    /// calculation, as FileMaker does.
+    #[allow(clippy::too_many_arguments)]
+    fn set_portal(
+        &mut self,
+        id: u64,
+        to: u32,
+        rows: u32,
+        first: u32,
+        sort: Vec<fmp12::graph::SortKey>,
+        filter_on: bool,
+        filter: Option<Vec<u8>>,
+    ) {
+        use fmp12::layouts::portal_flags as pf;
+        self.checkpoint_as(Action::Format);
+        let Some(o) = self.object_mut(id) else { return };
+        let base = if o.portal_flags == 0 {
+            pf::NEW
+        } else {
+            o.portal_flags
+        };
+        let mut flags = base & !(0x08 | pf::FILTER);
+        if !sort.is_empty() {
+            flags |= pf::SORT;
+        }
+        if filter_on {
+            flags |= pf::FILTER;
+        }
+        o.portal = Some((0x104000 | to as u64, rows.max(1), first.max(1)));
+        o.portal_sort = sort;
+        if filter.is_some() || !filter_on {
+            o.portal_filter = filter.or(o.portal_filter.take());
+        }
+        o.portal_flags = flags;
+        self.settle();
+    }
+
+    /// The one portal selected (Format › Portal Setup…).
+    fn portal_selected(&self) -> Option<u64> {
+        self.sel
+            .first()
+            .filter(|id| {
+                self.sel.len() == 1 && self.object(**id).is_some_and(|o| o.portal.is_some())
+            })
+            .copied()
+    }
+
+    pub fn can_portal_setup(&self) -> bool {
+        self.portal_selected().is_some()
+    }
+
+    pub fn open_portal_setup_selected(&mut self, doc: &Doc) {
+        if let Some(id) = self.portal_selected() {
+            self.open_portal_setup(id, doc);
+        }
+    }
+
+    /// Portal Setup on portal `id`, filled from it.
+    pub fn open_portal_setup(&mut self, id: u64, doc: &Doc) {
+        use fmp12::layouts::portal_flags as pf;
+        let Some(o) = self.object(id) else { return };
+        let Some((to, rows, first)) = o.portal else {
+            return;
+        };
+        self.dialog = Some(Dialog::PortalSetup {
+            id,
+            to: (to & 0xFFF) as u32,
+            rows: rows.to_string(),
+            first: first.to_string(),
+            sort: o.portal_sort.clone(),
+            filter_on: o.portal_flags & pf::FILTER != 0,
+            filter: o
+                .portal_filter
+                .as_ref()
+                .map(|t| objects::calc_text(doc, t))
+                .unwrap_or_default(),
+            error: None,
+        });
     }
 
     /// A tab control over `rect` with one panel per name; the first is in

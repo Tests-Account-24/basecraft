@@ -415,3 +415,430 @@ fn basecraft_theme_draws_fields() {
         "{boxes:?}"
     );
 }
+
+/// Clients (Id, Name) and Lines (ClientId, Item, Qty) related by
+/// Clients::Id = Lines::ClientId, creating Lines records; Ada (1) has
+/// lines b 2, a 5, c 1, Bob (2) x 9, Cy (3) none. With `calc_key`,
+/// Lines::ClientId is the calculation `Div ( Qty ; 10 )` (APP-07 P10)
+/// and Ada has one line, a 12. Opened on the Clients layout. Returns the
+/// app, the Lines occurrence and its fields Item and Qty.
+fn lines_app(calc_key: bool) -> (App, u32, u32, u32) {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{FieldSpec, RelationshipSpec};
+    let mut file =
+        fmp12::File::from_bytes(fmp12::schema_edit::new_file("Clients").unwrap()).unwrap();
+    let mut db = engine::Database::load(&file).unwrap();
+    let c = db.tables[0].id;
+    let num = |n: &str| FieldSpec::new(n, DataType::Number);
+    let text = |n: &str| FieldSpec::new(n, DataType::Text);
+    let id = db.add_field(&mut file, c, &num("Id")).unwrap();
+    let name = db.add_field(&mut file, c, &text("Name")).unwrap();
+    let l = db.add_table(&mut file, "Lines").unwrap();
+    let item = db.add_field(&mut file, l, &text("Item")).unwrap();
+    let qty = db.add_field(&mut file, l, &num("Qty")).unwrap();
+    let key = if calc_key {
+        FieldSpec::calculated("ClientId", DataType::Number, "Div ( Qty ; 10 )")
+    } else {
+        num("ClientId")
+    };
+    let cid = db.add_field(&mut file, l, &key).unwrap();
+    let to =
+        |db: &engine::Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (cto, lto) = (to(&db, "Clients"), to(&db, "Lines"));
+    let mut rel = RelationshipSpec::equal(cto, id, lto, cid);
+    rel.right_options.create = true;
+    db.add_relationship(&mut file, &rel).unwrap();
+    for (k, n) in [("1", "Ada"), ("2", "Bob"), ("3", "Cy")] {
+        let r = db.new_record(c).unwrap();
+        db.set_values(c, r, &[(id, k.into()), (name, n.into())]);
+    }
+    let lines: &[(&str, &str, &str)] = if calc_key {
+        &[("", "a", "12")]
+    } else {
+        &[
+            ("1", "b", "2"),
+            ("1", "a", "5"),
+            ("1", "c", "1"),
+            ("2", "x", "9"),
+        ]
+    };
+    for (k, i, q) in lines {
+        let r = db.new_record(l).unwrap();
+        db.set_values(l, r, &[(item, (*i).into()), (qty, (*q).into())]);
+        if !calc_key {
+            db.set_values(l, r, &[(cid, (*k).into())]);
+        }
+    }
+    let mut app = App::default();
+    app.open("Lines".into(), db.save(&file).unwrap());
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Clients").unwrap();
+    (app, lto, item, qty)
+}
+
+/// Layout mode: a 4-row portal on Lines (Item, Qty) below the fields, its
+/// fields 100 points wide (a gap after each), saved; still in Layout
+/// mode. Returns the portal's id and bounds.
+fn with_portal(
+    h: &mut Harness<'_, App>,
+    lto: u32,
+    fields: &[u32],
+) -> (u64, fmp12::layouts::Bounds) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
+    let top = body.top + 200.0;
+    let rect = fmp12::layouts::Bounds {
+        top,
+        left: 20.0,
+        bottom: top + 120.0,
+        right: 320.0,
+    };
+    ds.insert_portal(doc, rect.clone(), lto, 4, fields);
+    let id = ds.selection()[0];
+    for o in ds
+        .layout
+        .objects
+        .iter_mut()
+        .filter(|o| o.parent == Some(id))
+    {
+        o.bounds.right = o.bounds.left + 100.0;
+    }
+    h.run_steps(2);
+    save_layout(h);
+    (id, rect)
+}
+
+/// The rows a client's portal shows: (Item, Qty).
+fn portal_shows(h: &Harness<'_, App>, portal: u64, lto: u32, rec: usize) -> Vec<(String, String)> {
+    let app = h.state();
+    let d = app.doc.as_ref().unwrap();
+    let l = &d.layouts[app.layout];
+    let o = l.objects.iter().find(|o| o.id == portal).unwrap();
+    let from = (l.table_occurrence & 0xFFF) as u32;
+    let t = d.db.table_of(lto).unwrap();
+    let f = |n: &str| t.fields.iter().find(|f| f.name == n).unwrap().id;
+    crate::portal_rows(d, o, from, rec, lto)
+        .into_iter()
+        .map(|r| {
+            let v = |n| d.db.value(t.id, r, f(n)).to_text();
+            (v("Item"), v("Qty"))
+        })
+        .collect()
+}
+
+/// Text inputs on screen, top to bottom then left to right.
+fn text_inputs(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
+    let mut v: Vec<egui::Pos2> = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect().center())
+        .collect();
+    v.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    v
+}
+
+fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(2);
+}
+
+/// The Item box of the portal's last drawn row (the lowest inputs).
+fn last_row_item(h: &Harness<'_, App>) -> egui::Pos2 {
+    let v = text_inputs(h);
+    let low = v.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    *v.iter().find(|p| (p.y - low).abs() < 1.0).unwrap()
+}
+
+/// Lines as (ClientId, Item).
+fn lines(h: &Harness<'_, App>, lto: u32) -> Vec<(String, String)> {
+    let db = &h.state().doc.as_ref().unwrap().db;
+    let t = db.table_of(lto).unwrap();
+    let f = |n: &str| t.fields.iter().find(|f| f.name == n).unwrap().id;
+    (0..t.records.len())
+        .map(|r| {
+            (
+                db.value(t.id, r, f("ClientId")).to_text(),
+                db.value(t.id, r, f("Item")).to_text(),
+            )
+        })
+        .collect()
+}
+
+/// APP-07's texts in French.
+#[test]
+fn app07_french_texts() {
+    i18n::set_french(Some(true));
+    assert_eq!(tr("Portal Setup"), "Table externe");
+    assert_eq!(tr("Show related records from"), "Afficher enreg. de :");
+    assert_eq!(
+        tr("The value must be between 1 and 1000 inclusive."),
+        "La valeur doit être comprise entre 1 et 1000 inclus."
+    );
+    assert_eq!(
+        crate::records::t("Permanently delete this related record?"),
+        "Souhaitez-vous supprimer définitivement cet enregistrement lié ?"
+    );
+    assert_eq!(
+        tr("This operation could not be completed because the target field is not modifiable."),
+        "Impossible d'effectuer cette opération car cette rubrique n'est pas modifiable."
+    );
+    assert_eq!(
+        (tr("Always"), tr("When scrolling")),
+        ("Systématiquement", "Pendant le défilement")
+    );
+    i18n::set_french(None);
+}
+
+/// P07–P09 and the creation row: a click beside a row's fields selects
+/// it; Ctrl+E asks about the related record (Cancel keeps it, Delete
+/// deletes it, Ada stays the current record); typing in the empty last
+/// row creates a Lines record with Ada's key; Cy (no related record)
+/// gets the empty row first.
+#[test]
+fn app07_portal_rows_in_browse() {
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, _) = with_portal(&mut h, lto, &[item, qty]);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    let rows = |h: &Harness<'_, App>| portal_shows(h, portal, lto, 0);
+    assert_eq!(rows(&h).len(), 3);
+    // P07: beside Qty of the first row (b): the row is selected.
+    let qty0 = text_inputs(&h)
+        .into_iter()
+        .filter(|p| p.y > 125.0)
+        .collect::<Vec<_>>();
+    let first_low = qty0.iter().map(|p| p.y).fold(f32::MIN, f32::max) - 3.0 * 30.0;
+    let row0: Vec<egui::Pos2> = qty0
+        .iter()
+        .filter(|p| (p.y - first_low).abs() < 15.0)
+        .copied()
+        .collect();
+    let beside = *row0.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap() + egui::vec2(60.0, 0.0);
+    click_at(&mut h, beside);
+    shot(&mut h, "app07_row_selected");
+    let sel = h.state().m8.portal_row;
+    let db = &h.state().doc.as_ref().unwrap().db;
+    let lt = db.table_of(lto).unwrap();
+    let b = lt.records[0].id;
+    assert_eq!(sel, Some((lto, lt.id, b)), "{row0:?} {beside:?}");
+    // Ctrl+E: the related record question; Cancel keeps it.
+    let ask = crate::records::t("Permanently delete this related record?");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+    h.run_steps(2);
+    h.get_by_label(ask);
+    h.get_by_label(crate::records::t("Cancel")).click();
+    h.run_steps(2);
+    assert_eq!(lines(&h, lto).len(), 4);
+    // P08: Delete: b goes, Ada stays current.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+    h.run_steps(2);
+    h.get_all_by_label(crate::records::t("Delete"))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert!(!lines(&h, lto).contains(&("1".into(), "b".into())));
+    assert_eq!(lines(&h, lto).len(), 3);
+    assert_eq!(h.state_mut().current_record(), Some(0));
+    assert_eq!(rows(&h).len(), 2);
+    // The empty row after a and c: typing creates the line, the cursor
+    // follows into it.
+    let at = last_row_item(&h);
+    click_at(&mut h, at);
+    h.event(egui::Event::Text("d".into()));
+    h.run_steps(3);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    shot(&mut h, "app07_new_row");
+    let r = rows(&h);
+    assert_eq!((r.len(), r[2].0.as_str()), (3, "dx"), "{r:?}");
+    assert!(lines(&h, lto).contains(&("1".into(), "dx".into())));
+    // P09: Cy has no line: the first row takes a new one.
+    h.state_mut().go_to(2);
+    h.run_steps(3);
+    assert!(portal_shows(&h, portal, lto, 2).is_empty());
+    let at = last_row_item(&h);
+    click_at(&mut h, at);
+    h.event(egui::Event::Text("e".into()));
+    h.run_steps(3);
+    assert!(lines(&h, lto).contains(&("3".into(), "e".into())));
+}
+
+/// P10: the related match field is a calculation: typing in the
+/// creation row gives the « not modifiable » message and creates nothing.
+#[test]
+fn app07_creation_refused_on_calculated_key() {
+    let (app, lto, item, qty) = lines_app(true);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    with_portal(&mut h, lto, &[item, qty]);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    let at = last_row_item(&h);
+    click_at(&mut h, at);
+    h.event(egui::Event::Text("n".into()));
+    h.run_steps(3);
+    let msg =
+        tr("This operation could not be completed because the target field is not modifiable.");
+    assert!(h.state().messages.iter().any(|m| m.1 == msg));
+    assert_eq!(lines(&h, lto).len(), 1);
+}
+
+/// P01, P02, P04, P05 and Portal Setup's sort and filter: Format › Portal
+/// Setup… opens « Table externe »; the occurrence list; rows 0,
+/// 100000, `x` and empty are refused, 1000 accepted; sort by Item and
+/// filter `Lines::Qty > 1` give a 5, b 2 in Browse, one « Formatage »
+/// step, and the saved file holds them (read back by fmp12 and fmstore).
+#[test]
+fn app07_portal_setup() {
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, _) = with_portal(&mut h, lto, &[item, qty]);
+    h.run_steps(2);
+    // P01: Format › Portal Setup… (a double-click on the portal calls the
+    // same `open_portal_setup`; egui_kittest's synthetic double-click does
+    // not reach the canvas) shows « Table externe ».
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    ds.select([portal]);
+    assert!(ds.can_portal_setup());
+    ds.open_portal_setup_selected(doc);
+    h.run_steps(2);
+    assert!(h.get_all_by_label(tr("Portal Setup")).count() > 0);
+    // P02: Current Table, Related Tables (Lines), Unrelated Tables (<None>).
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Lines"))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.get_by_label(&format!("{} (“Clients”)", tr("Current Table")));
+    h.get_by_label(tr("Related Tables"));
+    h.get_by_label(tr("Unrelated Tables"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // P04 / P05: the number of rows.
+    let rows_box = |h: &Harness<'_, App>, v: &str| {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .rfind(|n| n.accesskit_node().value().as_deref() == Some(v))
+            .unwrap()
+            .rect()
+            .center()
+    };
+    let limit = tr("The value must be between 1 and 1000 inclusive.");
+    let mut cur = "4".to_string();
+    for bad in ["0", "100000", "x", ""] {
+        let at = rows_box(&h, &cur);
+        click_at(&mut h, at);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        if !bad.is_empty() {
+            h.event(egui::Event::Text(bad.into()));
+        }
+        h.run_steps(2);
+        h.get_all_by_label(tr("OK")).last().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label(limit);
+        cur = bad.to_string();
+    }
+    // An empty box has no value to find: retype through the label.
+    let _ = cur;
+    let empty = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .rfind(|n| {
+            n.accesskit_node()
+                .value()
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+        })
+        .unwrap()
+        .rect()
+        .center();
+    type_at(&mut h, empty, "4");
+    // Sort by Item, filter Qty > 1.
+    h.get_by_label(tr("Sort portal records")).click();
+    h.run_steps(2);
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Item"))
+        .unwrap();
+    h.get_by_label(tr("Filter portal records")).click();
+    h.run_steps(2);
+    let at = h
+        .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+        .last()
+        .unwrap()
+        .rect()
+        .center();
+    type_at(&mut h, at, "Lines::Qty > 1");
+    h.get_all_by_label(tr("OK")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.query_by_label(limit).is_none());
+    shot(&mut h, "app07_portal_setup");
+    let ds = designer(&h);
+    let o = ds.layout.objects.iter().find(|o| o.id == portal).unwrap();
+    assert_eq!(o.portal.map(|p| (p.1, p.2)), Some((4, 1)));
+    assert_eq!(o.portal_sort.len(), 1);
+    assert_eq!(o.portal_sort[0].field, item);
+    use fmp12::layouts::portal_flags as pf;
+    assert_eq!(
+        o.portal_flags & (pf::SORT | pf::FILTER),
+        pf::SORT | pf::FILTER
+    );
+    let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
+    assert_eq!(steps.0, Some(Action::Format));
+    save_layout(&mut h);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    let want = [("a", "5"), ("b", "2")].map(|(i, q)| (i.to_string(), q.to_string()));
+    assert_eq!(portal_shows(&h, portal, lto, 0), want);
+    // The saved file, read back by fmp12 and by fmstore.
+    let lid = h.state().doc.as_ref().unwrap().layouts[h.state().layout].id;
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    let f = fmp12::File::from_bytes(out.clone()).unwrap();
+    let back = fmp12::layouts::layouts(&f).unwrap();
+    let l = back.iter().find(|l| l.id == lid).unwrap();
+    let p = l.objects.iter().find(|o| o.id == portal).unwrap();
+    assert_eq!(p.portal_sort.len(), 1);
+    assert!(p.portal_filter.is_some());
+    let objs = fmstore::layouts::read_objects(&out, lid).unwrap();
+    let so = objs
+        .objects
+        .iter()
+        .find(|o| u64::from(o.id) == portal)
+        .unwrap();
+    assert!(so.portal.unwrap().filter_on());
+    assert!(so.filter.is_some());
+    let sort = so.sort.as_ref().unwrap();
+    assert_eq!((sort.len(), sort[0].field), (1, item));
+    // P05: 1000 rows are accepted.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    ds.select([portal]);
+    ds.open_portal_setup_selected(doc);
+    h.run_steps(2);
+    let at = rows_box(&h, "4");
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("1000".into()));
+    h.run_steps(2);
+    h.get_all_by_label(tr("OK")).last().unwrap().click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    let o = ds.layout.objects.iter().find(|o| o.id == portal).unwrap();
+    assert_eq!(o.portal.map(|p| p.1), Some(1000));
+}

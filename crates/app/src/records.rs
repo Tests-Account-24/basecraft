@@ -67,6 +67,9 @@ pub fn t(key: &'static str) -> &'static str {
         "Permanently delete this ENTIRE record?" => {
             "Supprimer définitivement cet enregistrement ENTIER ?"
         }
+        "Permanently delete this related record?" => {
+            "Souhaitez-vous supprimer définitivement cet enregistrement lié ?"
+        }
         "Omit Multiple…" => "Ignorer plusieurs…",
         "Omit Multiple Records" => "Ignorer plusieurs enregistrements",
         "Omit" => "Ignorer",
@@ -351,6 +354,9 @@ pub struct Dialogs {
     picked: Picked,
     /// Field object that last had the focus (Current field, Replace Field Contents).
     pub focus: Option<u64>,
+    /// The portal row worked in: its portal's occurrence, table and
+    /// record id; kept while the portal shows it.
+    pub portal_row: Option<(u32, u32, u32)>,
 }
 
 fn format_name(f: Format) -> &'static str {
@@ -1284,10 +1290,24 @@ impl App {
         }
     }
 
+    /// The portal row worked in: (table, record index).
+    pub(crate) fn portal_row(&self) -> Option<(u32, usize)> {
+        let (_, t, id) = self.m8.portal_row?;
+        let d = self.doc.as_ref()?;
+        let r = d.db.table(t)?.records.iter().position(|r| r.id == id)?;
+        Some((t, r))
+    }
+
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(c) = self.m8.confirm else { return };
         let n = self.table().map_or(0, |t| self.found(t).len());
+        // Delete Record with a portal row active deletes that row's record.
+        let row = self.portal_row().filter(|_| matches!(c, Confirm::Delete));
         let (msg, ok) = match c {
+            Confirm::Delete if row.is_some() => (
+                t("Permanently delete this related record?").to_string(),
+                t("Delete"),
+            ),
             Confirm::Delete => (
                 t("Permanently delete this ENTIRE record?").to_string(),
                 t("Delete"),
@@ -1323,6 +1343,16 @@ impl App {
         let Some(yes) = done else { return };
         self.m8.confirm = None;
         if !yes {
+            return;
+        }
+        if let Some((pt, r)) = row {
+            let ids = self.found_ids();
+            if let Some(d) = self.doc.as_mut() {
+                d.db.delete_record(pt, r);
+            }
+            self.restore_found(ids);
+            self.m8.portal_row = None;
+            self.dirty = true;
             return;
         }
         let Some(tb) = self.table() else { return };
