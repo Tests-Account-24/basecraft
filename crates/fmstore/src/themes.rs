@@ -12,7 +12,9 @@
 //!   grammar for `16` (the spec leaves it to the implementation): field 2 =
 //!   [`STYLE_MAGIC`], repeated field 1 = one style `{1: class, 2: custom
 //!   style id, 3: property list, 4: name}`, properties as in LAY-05. A
-//!   theme whose `16` does not decode this way is not ours.
+//!   theme whose `16` does not decode this way is not ours. Lengths
+//!   (border widths [`PROP_BORDER_WIDTH`]…, radii [`PROP_RADIUS`]…, font
+//!   size, padding) are whole points in field 3; no element or state.
 //! - [`ObjectStyle`]: an object's field 5 (5.1 local properties, 5.2 the
 //!   `FM-` id, 5.3 class, 5.4 the name, written twice); [`style_class`];
 //!   [`set_object_style`], [`set_local_bold`].
@@ -109,6 +111,12 @@ pub const CLASS_SLIDE_PANEL: u64 = 92;
 
 /// Property 64: the font, an id in catalogue `19`.
 pub const PROP_FONT: u64 = 64;
+/// Border colour, top; right, bottom, left follow (LAY-05 numbering).
+pub const PROP_BORDER_COLOR: u64 = 20;
+/// Border width, top, whole points; then 29–31.
+pub const PROP_BORDER_WIDTH: u64 = 28;
+/// Corner radius, top right, whole points; then 33–35.
+pub const PROP_RADIUS: u64 = 32;
 /// Property 613, always present (= 0) in 5.1.
 pub const PROP_ALWAYS: u64 = 613;
 /// Object flag bit: « has local overrides » (🔸).
@@ -388,7 +396,8 @@ pub fn encode_metadata(styles: &[Style]) -> Vec<u8> {
 }
 
 /// Our neutral default styles: black text, bold and italic off, a white
-/// fill on fields, none elsewhere.
+/// fill on fields, none elsewhere; fields and portals get a 1 pt mid grey
+/// border (fields a radius of 2), as [`crate::render::BASECRAFT_BORDER`].
 pub fn neutral_styles() -> Vec<Style> {
     const CLASSES: [u64; 18] = [
         CLASS_LINE,
@@ -415,18 +424,30 @@ pub fn neutral_styles() -> Vec<Style> {
         .map(|&class| {
             let field = (CLASS_FIELD..=CLASS_RADIO).contains(&class);
             let fill = if field { [1.0; 4] } else { [0.0; 4] };
+            let mut props = BTreeMap::from([
+                (layouts::PROP_FILL, Prop::Color(fill)),
+                (layouts::PROP_BOLD, Prop::Int(1)),
+                (layouts::PROP_ITALIC, Prop::Int(1)),
+                (layouts::PROP_TEXT_COLOR, Prop::Color([0.0, 0.0, 0.0, 1.0])),
+                (layouts::PROP_STRIKE, Prop::Int(0)),
+                (layouts::PROP_UNDERLINE, Prop::Int(0)),
+            ]);
+            if field || class == CLASS_PORTAL {
+                let grey = crate::render::BASECRAFT_BORDER.rgb;
+                for side in 0..4 {
+                    let c = Prop::Color([grey[0], grey[1], grey[2], 1.0]);
+                    props.insert(PROP_BORDER_COLOR + side, c);
+                    props.insert(PROP_BORDER_WIDTH + side, Prop::Int(1));
+                    if field {
+                        props.insert(PROP_RADIUS + side, Prop::Int(2));
+                    }
+                }
+            }
             Style {
                 class,
                 custom: None,
                 name: None,
-                props: BTreeMap::from([
-                    (layouts::PROP_FILL, Prop::Color(fill)),
-                    (layouts::PROP_BOLD, Prop::Int(1)),
-                    (layouts::PROP_ITALIC, Prop::Int(1)),
-                    (layouts::PROP_TEXT_COLOR, Prop::Color([0.0, 0.0, 0.0, 1.0])),
-                    (layouts::PROP_STRIKE, Prop::Int(0)),
-                    (layouts::PROP_UNDERLINE, Prop::Int(0)),
-                ]),
+                props,
             }
         })
         .collect()

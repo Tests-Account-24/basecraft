@@ -496,12 +496,51 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
             let blob: Vec<u8> = parts.into_values().flatten().collect();
             Theme {
                 number,
-                styles: Theme::parse_styles(&blob),
+                // BaseCraft's own themes through `fmstore::themes`; the
+                // compiled CSS of FileMaker's themes here.
+                styles: fmstore::themes::decode_styles(&blob)
+                    .map_or_else(|| Theme::parse_styles(&blob), |s| store_styles(&s)),
                 fonts: fonts.clone(),
                 ..t
             }
         })
         .collect())
+}
+
+/// Styles of a theme `fmstore::themes` reads (LAY-04, our grammar): each
+/// style one `.self:normal` rule, keyed by (class, `FM-` id or empty).
+/// Field 3 is a whole-point length on lengths, a pair on radii.
+fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
+    use fmstore::layouts::Prop;
+    let value = |id: u64, p: Prop| match p {
+        Prop::Color([r, g, b, a]) => Value::Color(Rgba {
+            r: r as f32,
+            g: g as f32,
+            b: b as f32,
+            a: a as f32,
+        }),
+        Prop::Int(v) => {
+            let pt = Length {
+                value: v as f64,
+                unit: Unit::Pt,
+            };
+            match id as u32 {
+                prop::BORDER_RADIUS..=35 => Value::Pair(pt, pt),
+                prop::BORDER_WIDTH..=31 | prop::FONT_SIZE | prop::PADDING..=110 => {
+                    Value::Length(pt)
+                }
+                _ => Value::Enum(v as i64),
+            }
+        }
+    };
+    styles
+        .iter()
+        .map(|s| {
+            let props = s.props.iter().map(|(&n, &p)| (n as u32, value(n, p)));
+            let key = (s.class as u32, s.custom.clone().unwrap_or_default());
+            (key, Rules::from([((SELF, NORMAL), props.collect())]))
+        })
+        .collect()
 }
 
 /// Font catalog `[25].[5].[id]` key 16 = family name (ids start at 128).

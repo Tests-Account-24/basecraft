@@ -505,4 +505,63 @@ mod tests {
         assert_eq!(l.borders[0].0, 0.0);
         assert_eq!(l.inner_borders, [(1.0, Color32::BLACK); 4]);
     }
+
+    /// LAY-04: a field's local fill saved as style « St1 » into
+    /// BaseCraft's theme (`save_style_to_theme`) colours another field
+    /// given that style; a third field keeps the theme's white.
+    #[test]
+    fn saved_style_reaches_other_objects() {
+        use fmstore::layouts::{self as fl, Bounds, Prop};
+        use fmstore::themes::{self as th, ObjectStyle as Store};
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let mut f = fmp12::schema_edit::new_file("T").unwrap();
+        let file = fmp12::File::from_bytes(f.clone()).unwrap();
+        let occ = fmp12::layouts::layouts(&file).unwrap()[0].table_occurrence as u32;
+        let l =
+            fl::create_layout(&mut f, "P", occ, fl::NewKind::Form, true, None, who, st).unwrap();
+        let t = th::add_theme(&mut f, &th::basecraft_theme(), who, st).unwrap();
+        fl::set_layout_theme(&mut f, l, t, who, st).unwrap();
+        let fr = fmstore::scripts::FieldRef {
+            occurrence: occ,
+            field: 1,
+        };
+        let ids: Vec<u32> = (0..3)
+            .map(|i| {
+                let top = 20.0 + 30.0 * f64::from(i);
+                let b = Bounds {
+                    top,
+                    left: 20.0,
+                    bottom: top + 20.0,
+                    right: 200.0,
+                };
+                let rec = fl::field_record(b, fr, fl::DISPLAY_EDIT, None);
+                fl::add_object(&mut f, l, rec, fl::Place::Auto, who, st).unwrap()
+            })
+            .collect();
+        let mut red = Store::default_for(th::CLASS_FIELD);
+        red.local
+            .insert(fl::PROP_FILL, Prop::Color([1.0, 0.0, 0.0, 1.0]));
+        th::set_object_style(&mut f, l, ids[0], &red, who, st).unwrap();
+        let sid = th::save_style_to_theme(&mut f, l, ids[0], "St1", who, st).unwrap();
+        let other = Store {
+            custom: Some(sid),
+            name: Some("St1".into()),
+            ..Store::default_for(th::CLASS_FIELD)
+        };
+        th::set_object_style(&mut f, l, ids[1], &other, who, st).unwrap();
+        let file = fmp12::File::from_bytes(f).unwrap();
+        let themes = fmp12::theme::themes(&file).unwrap();
+        let lay = fmp12::layouts::layouts(&file).unwrap();
+        let lay = lay.iter().find(|x| x.id == l).unwrap();
+        let theme = themes.iter().find(|x| x.number == lay.theme);
+        assert!(theme.is_some());
+        let look = |id: u32| {
+            let o = lay.objects.iter().find(|o| o.id == u64::from(id)).unwrap();
+            resolve(theme, &ObjectStyle::parse(&o.style_raw))
+        };
+        assert_eq!(look(ids[0]).background, Some(Color32::RED));
+        assert_eq!(look(ids[1]).background, Some(Color32::RED));
+        assert_eq!(look(ids[2]).background, Some(Color32::WHITE));
+        assert_eq!(look(ids[2]).borders, [(1.0, Color32::from_gray(153)); 4]);
+    }
 }
