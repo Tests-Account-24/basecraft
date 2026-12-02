@@ -8,7 +8,8 @@
 //!   form by [`crate::text`]), or the two reference lines. Callers put
 //!   [`Value::text`] into the record like any other text.
 //! - The store `t/1F` (§2.3): [`insert`] (sharing identical contents,
-//!   §2.4), [`release`], [`read`], [`get_as_text`] (§2.6).
+//!   §2.4), [`release`], [`read`], [`get_as_text`] (§2.6);
+//!   [`embed_external`] for STO-07 v1.1 §2.3.1 (self-contained copy).
 //! - External files (§2.5) go through a [`Disk`]: [`DirDisk`] on the file
 //!   system, [`MemDisk`] in memory.
 //!
@@ -23,7 +24,7 @@
 //! - header `08` values and `00` use the catalog id form (`01 01`);
 //! - an id above 99 is written with all its digits (🔸 §5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -479,6 +480,76 @@ fn put_entry(m: &mut Items, at: &[Key], e: &Entry) -> Result<(), EncodeError> {
     Ok(())
 }
 
+/// Adds a new entry with `streams` and `refs` (id above every one in
+/// use): header `00`, `04`, `07/<id>`, `08/<uid>`, and the entry.
+fn add_entry(
+    m: &mut Items,
+    base: &[Key],
+    store: &mut Store,
+    streams: Streams,
+    refs: u32,
+) -> Result<u32, ContainerError> {
+    let id = store
+        .last_id
+        .into_iter()
+        .chain(store.entries.keys().copied())
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ContainerError::NoId)?;
+    let (key, idv) = key_number(id)
+        .zip(id_value(id))
+        .ok_or(ContainerError::NoId)?;
+    let entry = Entry {
+        id,
+        directory: Vec::new(),
+        uid: new_uid(),
+        refs,
+        streams,
+    };
+    let h = join(base, &[&[HEADER]]);
+    marker(m, &h);
+    m.insert(ItemKey::value(join(&h, &[&[LAST_ID]])), idv.clone());
+    m.insert(
+        ItemKey::value(join(&h, &[&[COUNT]])),
+        (store.count + 1).to_be_bytes().to_vec(),
+    );
+    marker(m, &join(&h, &[&[PRESENT]]));
+    m.insert(ItemKey::value(join(&h, &[&[PRESENT], &key])), Vec::new());
+    marker(m, &join(&h, &[&[BY_UID]]));
+    m.insert(ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])), idv);
+    put_entry(m, &join(base, &[&[ENTRIES], &key]), &entry)?;
+    store.last_id = Some(id);
+    store.count += 1;
+    store.entries.insert(id, entry);
+    Ok(id)
+}
+
+/// Removes entry `id`, its header keys `07` / `08`, and lowers `04`.
+/// External files are not touched.
+fn drop_entry(
+    m: &mut Items,
+    base: &[Key],
+    store: &mut Store,
+    id: u32,
+) -> Result<Entry, ContainerError> {
+    let entry = store
+        .entries
+        .remove(&id)
+        .ok_or(ContainerError::NoEntry(id))?;
+    let key = key_number(id).ok_or(ContainerError::NoId)?;
+    let h = join(base, &[&[HEADER]]);
+    remove_under(m, &join(base, &[&[ENTRIES], &key]));
+    m.remove(&ItemKey::value(join(&h, &[&[PRESENT], &key])));
+    m.remove(&ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])));
+    store.count = store.count.saturating_sub(1);
+    m.insert(
+        ItemKey::value(join(&h, &[&[COUNT]])),
+        store.count.to_be_bytes().to_vec(),
+    );
+    Ok(entry)
+}
+
 /// A record value of a container field (§2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -533,7 +604,7 @@ pub fn insert(
     let base = store_base(table)?;
     let before = tables::items(file)?;
     let mut m = before.clone();
-    let store = read_store(&m, &base);
+    let mut store = read_store(&m, &base);
     let streams = streams_of(name, bytes, folder).ok_or(ContainerError::NoId)?;
     let e = join(&base, &[&[ENTRIES]]);
     if let Some(found) = store.entries.values().find(|x| x.streams == streams) {
@@ -547,36 +618,7 @@ pub fn insert(
         commit(file, &before, &m, layout)?;
         return Ok(Value::Entry(entry.id));
     }
-    let id = store
-        .last_id
-        .into_iter()
-        .chain(store.entries.keys().copied())
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or(ContainerError::NoId)?;
-    let (key, idv) = key_number(id)
-        .zip(id_value(id))
-        .ok_or(ContainerError::NoId)?;
-    let entry = Entry {
-        id,
-        directory: Vec::new(),
-        uid: new_uid(),
-        refs: 1,
-        streams,
-    };
-    let h = join(&base, &[&[HEADER]]);
-    marker(&mut m, &h);
-    m.insert(ItemKey::value(join(&h, &[&[LAST_ID]])), idv.clone());
-    m.insert(
-        ItemKey::value(join(&h, &[&[COUNT]])),
-        (store.count + 1).to_be_bytes().to_vec(),
-    );
-    marker(&mut m, &join(&h, &[&[PRESENT]]));
-    m.insert(ItemKey::value(join(&h, &[&[PRESENT], &key])), Vec::new());
-    marker(&mut m, &join(&h, &[&[BY_UID]]));
-    m.insert(ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])), idv);
-    put_entry(&mut m, &join(&e, &[&key]), &entry)?;
+    let id = add_entry(&mut m, &base, &mut store, streams, 1)?;
     if let Some(f) = folder {
         disk.write(&disk_path(f, name), bytes)?;
     }
@@ -610,29 +652,173 @@ pub fn release(
     let base = store_base(table)?;
     let before = tables::items(file)?;
     let mut m = before.clone();
-    let store = read_store(&m, &base);
-    let entry = store.entries.get(&id).ok_or(ContainerError::NoEntry(id))?;
+    let mut store = read_store(&m, &base);
+    let refs = store
+        .entries
+        .get(&id)
+        .ok_or(ContainerError::NoEntry(id))?
+        .refs;
     let key = key_number(id).ok_or(ContainerError::NoId)?;
     let at = join(&base, &[&[ENTRIES], &key]);
-    if entry.refs > 1 {
+    if refs > 1 {
         m.insert(
             ItemKey::value(join(&at, &[&[REFS]])),
-            (entry.refs - 1).to_be_bytes().to_vec(),
+            (refs - 1).to_be_bytes().to_vec(),
         );
         commit(file, &before, &m, layout)?;
         return Ok(());
     }
-    let h = join(&base, &[&[HEADER]]);
-    remove_under(&mut m, &at);
-    m.remove(&ItemKey::value(join(&h, &[&[PRESENT], &key])));
-    m.remove(&ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])));
-    m.insert(
-        ItemKey::value(join(&h, &[&[COUNT]])),
-        store.count.saturating_sub(1).to_be_bytes().to_vec(),
-    );
+    let entry = drop_entry(&mut m, &base, &mut store, id)?;
     commit(file, &before, &m, layout)?;
-    if let Some((folder, name)) = remote_of(entry).map(|(f, _, n, _)| (f, n)) {
+    if let Some((folder, name)) = remote_of(&entry).map(|(f, _, n, _)| (f, n)) {
         disk.remove(&disk_path(&folder, &name))?;
+    }
+    Ok(())
+}
+
+/// An embedded entry's content (`FILE` or `PNGf`, no `REMO`).
+fn embedded_bytes(e: &Entry) -> Option<&Vec<u8>> {
+    if e.streams.contains_key(&REMO) {
+        return None;
+    }
+    e.streams.get(&FILE).or_else(|| e.streams.get(&PNGF))
+}
+
+/// The embedded entry whose content is `bytes`, compared byte for byte
+/// (the store keeps no hash of embedded contents, §2.3).
+fn same_content(store: &Store, bytes: &[u8]) -> Option<u32> {
+    store
+        .entries
+        .values()
+        .find(|e| embedded_bytes(e).is_some_and(|b| b == bytes))
+        .map(|e| e.id)
+}
+
+/// STO-07 v1.1 §2.3.1: embeds table `table`'s external and by-reference
+/// container data, as a self-contained copy does. Files are read from
+/// `disk` (the original's folder); nothing is written there.
+/// - An open-storage entry whose file has the content of an embedded
+///   entry is dropped and its count `12` added to that entry's; record
+///   values pointing at it are rewritten. Without such an entry it
+///   becomes embedded in place: same id, `file` / `pngF` → `FILE` /
+///   `PNGf` with the bytes, `REMO` removed (chosen, 🔸 untested).
+/// - A by-reference value of a container field is embedded: merged into
+///   the embedded entry with the same content (count + 1), else a new
+///   entry (`FILE` / `PNGf`, `FNAM`, count 1 per value: 🔸 FileMaker
+///   showed 2 for one value), and the record value now points at it.
+/// - Left as they are (chosen): an external file that cannot be read or
+///   whose size / MD5 is not the stored one, a reference that cannot be
+///   read, and any entry of another form (secure storage, out of scope).
+pub fn embed_external(
+    file: &mut Vec<u8>,
+    table: u32,
+    disk: &dyn Disk,
+    layout: Layout,
+) -> Result<(), ContainerError> {
+    let base = store_base(table)?;
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let mut store = read_store(&m, &base);
+    let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut changed: BTreeSet<u32> = BTreeSet::new();
+    let externals: Vec<u32> = store
+        .entries
+        .values()
+        .filter(|e| remote_of(e).is_some())
+        .map(|e| e.id)
+        .collect();
+    for id in externals {
+        let Some((folder, size, name, hash)) = store.entries.get(&id).and_then(remote_of) else {
+            continue;
+        };
+        let Ok(bytes) = disk.read(&disk_path(&folder, &name)) else {
+            continue;
+        };
+        if bytes.len() as u64 != size || md5(&bytes) != hash {
+            continue;
+        }
+        if let Some(to) = same_content(&store, &bytes) {
+            let gone = drop_entry(&mut m, &base, &mut store, id)?;
+            if let Some(t) = store.entries.get_mut(&to) {
+                t.refs += gone.refs;
+            }
+            remap.insert(id, to);
+            changed.insert(to);
+        } else if let Some(e) = store.entries.get_mut(&id) {
+            let tag = if e.streams.remove(&swap_case(PNGF)).is_some() {
+                PNGF
+            } else {
+                e.streams.remove(&swap_case(FILE));
+                FILE
+            };
+            e.streams.remove(&REMO);
+            e.streams.insert(tag, bytes);
+            changed.insert(id);
+        }
+    }
+    let fields: BTreeSet<u16> = fields::read_fields(file, table)?
+        .fields
+        .values()
+        .filter(|f| f.definition.and_then(|d| d.data_type()) == Some(DataType::Container))
+        .filter_map(|f| u16::try_from(f.id).ok())
+        .collect();
+    let recs = join(&base[..1], &[&[crate::records::RECORDS]]);
+    let ids: BTreeSet<u32> = before
+        .keys()
+        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
+        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
+        .collect();
+    let mut rewrites = Vec::new();
+    for rid in ids.into_iter().filter(|_| !fields.is_empty()) {
+        let path = join(&recs, &[&key_number(rid).ok_or(ContainerError::NoId)?]);
+        let mut rec = crate::record::record_of(&before, &path);
+        let mut dirty = false;
+        for (_, reps) in rec.fields.iter_mut().filter(|(f, _)| fields.contains(f)) {
+            for text in reps.values_mut() {
+                let to = match Value::parse(text) {
+                    Some(Value::Entry(id)) => remap.get(&id).copied(),
+                    Some(Value::Reference { relative, .. }) => {
+                        let Ok(bytes) = disk.read(&relative) else {
+                            continue;
+                        };
+                        let id = match same_content(&store, &bytes) {
+                            Some(id) => {
+                                if let Some(e) = store.entries.get_mut(&id) {
+                                    e.refs += 1;
+                                }
+                                id
+                            }
+                            None => {
+                                let name = relative.rsplit('/').next().unwrap_or_default();
+                                let streams =
+                                    streams_of(name, &bytes, None).ok_or(ContainerError::NoId)?;
+                                add_entry(&mut m, &base, &mut store, streams, 1)?
+                            }
+                        };
+                        changed.insert(id);
+                        Some(id)
+                    }
+                    None => None,
+                };
+                if let Some(id) = to {
+                    *text = Value::Entry(id).text();
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            rewrites.push((path, rec));
+        }
+    }
+    for id in changed {
+        if let Some(e) = store.entries.get(&id) {
+            let key = key_number(id).ok_or(ContainerError::NoId)?;
+            put_entry(&mut m, &join(&base, &[&[ENTRIES], &key]), e)?;
+        }
+    }
+    commit(file, &before, &m, layout)?;
+    for (path, rec) in rewrites {
+        crate::record::write_record(file, &path, &rec, layout)?;
     }
     Ok(())
 }
