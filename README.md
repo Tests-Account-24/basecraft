@@ -99,12 +99,12 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 112 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · started 2026-11-28
+**Specified: 115 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
-| LOC-01 File locale | ✅ v1.2 | ✅ `locale`: all vectors | ✅ |
+| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | ✅ |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | — |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | — |
@@ -197,8 +197,10 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-07 Quick Find | 🟡 v1.0 partial | ✅ `fmfind`, `fmstore` | — |
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
-| FND-08 Saved and recent finds | ✅ v1.0 | 🚧 `fmstore` | — |
-| ADD-01 Add-ons | 🚧 | — | — |
+| FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | — |
+| ADD-01 Add-ons | ✅ v1.0 | 🚧 `fmstore` | — |
+| ADD-02 Theme packages | ✅ v1.0 | 🚧 `fmstore` | — |
+| ADD-03 Starter templates | ✅ v1.0 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
