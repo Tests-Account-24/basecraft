@@ -407,6 +407,40 @@ const WINDOWS: &[Vis] = &[
             h.state_mut().designer.as_mut().unwrap().open_parts();
         },
     },
+    Vis {
+        id: "VIS-19",
+        crop: Crop::Area(|| modal("m8_import")),
+        // VIS-19 §2: import.csv, UTF-8, three lines.
+        open: |h| {
+            let csv = b"Nom,Id\r\nDurand,3\r\nPetit,4\r\n".to_vec();
+            h.state_mut().start_import("import.csv".into(), csv);
+        },
+    },
+    Vis {
+        id: "VIS-20",
+        crop: Crop::Area(|| modal("m8_export")),
+        open: |h| h.state_mut().open_export(),
+    },
+    Vis {
+        id: "VIS-22",
+        crop: Crop::Area(|| modal("manage_database")),
+        open: |h| {
+            h.state_mut().open_manage_database();
+            h.run_steps(4);
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, "Tables")
+                .click();
+        },
+    },
+    Vis {
+        id: "VIS-24",
+        crop: Crop::Area(|| modal("specify_field")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let ds = h.state_mut().designer.as_mut().unwrap();
+            ds.open_specify_field(egui::pos2(20.0, 130.0));
+        },
+    },
 ];
 
 /// Manage Database › Fields › `field` › Options…, then the tab `tab`.

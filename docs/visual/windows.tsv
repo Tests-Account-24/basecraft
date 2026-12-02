@@ -11,18 +11,18 @@ VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one e
 VIS-10	Preferences (prefs.rs)	Edit › Preferences…	General (default preferences)	verified
 VIS-11	Field Options, Validation tab (manage_db.rs)	Manage Database › Fields › select Id › Options… › Validation	field Id, no validation	verified
 VIS-12	Field Options, Storage tab (manage_db.rs)	Manage Database › Fields › select Id › Options… › Autres options	field Id, storage defaults	verified
-VIS-13	Specify Calculation, calculation field (manage_db.rs)	Manage Database › Fields › select NomMaj › Options…	Upper ( Nom ), result Text	snapshot, fails: French function templates (CAL-01)
+VIS-13	Specify Calculation, calculation field (manage_db.rs)	Manage Database › Fields › select NomMaj › Options…	Upper ( Nom ), result Text	verified
 VIS-14	Edit Value List (value_lists_ui.rs)	Manage Value Lists › select Liste › Edit…	« Liste », custom values, name selected	verified
 VIS-15	Portal Setup (design.rs)	Layout mode › double-click the Factures portal	Factures, 3 rows	verified
 VIS-16	Button Setup (design/controls_ui.rs)	Layout mode › select Nom › Format › Button Setup	grouped button, no action	reference, no snapshot yet
 VIS-17	Part Setup (design/parts_ui.rs)	Layouts › Part Setup…	Top navigation and Body, none selected	verified
 VIS-18	Find/Replace (records.rs)	Edit › Find/Replace › Find/Replace…	empty	reference, no snapshot yet
-VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a CSV file	reference, no snapshot yet
-VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	reference, no snapshot yet
+VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a CSV file	verified
+VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	verified
 VIS-21	Edit Relationship (manage_db.rs)	Relationships tab › double-click the relationship	Clients::Id = Factures::ClientId	reference, no snapshot yet
-VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	reference, no snapshot yet
+VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	verified
 VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	reference, no snapshot yet
-VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	reference, no snapshot yet
+VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	verified
 VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	reference, no snapshot yet
 VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	reference, no snapshot yet
 VIS-27	Launch Center (launch.rs)	File › Launch Center	Recent tab	no reference yet

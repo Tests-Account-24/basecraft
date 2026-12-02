@@ -2,9 +2,10 @@
 
 BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
-[`docs/visual/windows.tsv`](visual/windows.tsv): `VIS-01` to `VIS-15` and `VIS-17`
-have a snapshot test. The ids are the analyst's: windows with a reference
-and no snapshot yet say so (`VIS-16`, `VIS-18` to `VIS-26`); BaseCraft's
+[`docs/visual/windows.tsv`](visual/windows.tsv): `VIS-01` to `VIS-15`, `VIS-17`, `VIS-19`,
+`VIS-20`, `VIS-22` and `VIS-24` have a snapshot test. The ids are the
+analyst's: windows with a reference and no snapshot yet say so (`VIS-16`,
+`VIS-18`, `VIS-21`, `VIS-23`, `VIS-25`, `VIS-26`); BaseCraft's
 other windows follow, listed with "no reference yet".
 
 ## Files
@@ -52,8 +53,9 @@ window size and display scale (default: 1060 × 900 logical points at scale
 client area (the capture without Windows' title bar, menu bar and border);
 BaseCraft's own menu bar is drawn above it and cropped off, so the snapshot
 is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
-Manage Database, Field Options and the calculation dialog, Manage Value
-Lists, Edit Value List, Portal Setup, Part Setup) are their own OS
+Manage Database (Tables and Rubriques), Field Options and the calculation
+dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
+Specify Field, Import Field Mapping and Export Records) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
 Other dialogs are egui windows cropped to their own rectangle. The chrome is drawn in the installed Segoe
@@ -116,7 +118,7 @@ Consolas (`consola.ttf`, read at run time, never bundled).
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 11 of 85 windows.
+Visually verified: 16 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -228,12 +230,12 @@ Status: **pass**
 
 ### VIS-13 — Specify Calculation, calculation field (manage_db.rs)
 
-- Pixels: mean absolute difference 4.6 / 255, 4.1% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 3.9 / 255, 3.8% differ by more than 32 (not gating)
 - Window: FileMaker 892 × 455 px, BaseCraft 890 × 421 px (scale 1 / 1)
-- Controls: 43 of 51 within ±2 px with the right label and font
+- Controls: 51 of 51 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 9 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-14 — Edit Value List (value_lists_ui.rs)
 
@@ -272,11 +274,21 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-19 — Import Field Mapping (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 7.1 / 255, 5.4% differ by more than 32 (not gating)
+- Window: FileMaker 946 × 573 px, BaseCraft 944 × 541 px (scale 1 / 1)
+- Controls: 51 of 51 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 5 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-20 — Export Records (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 6.5 / 255, 6.0% differ by more than 32 (not gating)
+- Window: FileMaker 584 × 412 px, BaseCraft 582 × 380 px (scale 1 / 1)
+- Controls: 21 of 21 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-21 — Edit Relationship (manage_db.rs)
 
@@ -284,7 +296,12 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-22 — Manage Database, Tables tab (manage_db.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 4.0 / 255, 3.9% differ by more than 32 (not gating)
+- Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
+- Controls: 37 of 37 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 6 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-23 — Manage Database, Relationships tab (manage_db.rs)
 
@@ -292,7 +309,12 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-24 — Specify Field (design.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 3.6 / 255, 3.1% differ by more than 32 (not gating)
+- Window: FileMaker 251 × 347 px, BaseCraft 249 × 315 px (scale 1 / 1)
+- Controls: 8 of 8 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-25 — Layout Setup (layout_setup.rs)
 
@@ -319,6 +341,74 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-31 — Manage Custom Functions (custom_functions.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-32 — Manage Security (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-33 — Login (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-34 — Encryption password (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-35 — Developer Utilities / encrypt a copy (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-36 — Go to Record (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-37 — Save Find (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-38 — Edit Saved Finds (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-39 — Save record? (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-40 — Revert Record (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-41 — Omit Multiple (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-42 — Delete confirmation (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-43 — Replace Field Contents (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-44 — Import Folder (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-45 — XML Data Source (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-46 — ODBC Data Source (records.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-47 — Save a Copy As (menus.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-48 — Recover (recover_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
