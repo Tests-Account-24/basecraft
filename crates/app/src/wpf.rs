@@ -28,22 +28,49 @@ pub fn dialog(
     key: &'static str,
     title: &str,
     size: [f32; 2],
+    add: impl FnMut(&mut Ui),
+) -> bool {
+    dialog_with(ctx, key, title, size, false, add)
+}
+
+/// A resizable, modeless window (minimise and maximise boxes; VIS-06):
+/// as [`dialog`], `size` its smallest client area; `add` gets the client
+/// area at its current size.
+pub fn window(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    add: impl FnMut(&mut Ui),
+) -> bool {
+    dialog_with(ctx, key, title, size, true, add)
+}
+
+fn dialog_with(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    resizable: bool,
     mut add: impl FnMut(&mut Ui),
 ) -> bool {
     let id = egui::Id::NULL.with(key);
     let mut closed = false;
     #[cfg(not(target_arch = "wasm32"))]
     if !ctx.embed_viewports() {
-        egui::Modal::new(id)
-            .frame(egui::Frame::NONE)
-            .backdrop_color(Color32::TRANSPARENT)
-            .show(ctx, |_| {});
+        if !resizable {
+            egui::Modal::new(id)
+                .frame(egui::Frame::NONE)
+                .backdrop_color(Color32::TRANSPARENT)
+                .show(ctx, |_| {});
+        }
         let mut b = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(size)
-            .with_resizable(false)
-            .with_minimize_button(false)
-            .with_maximize_button(false)
+            .with_min_inner_size(size)
+            .with_resizable(resizable)
+            .with_minimize_button(resizable)
+            .with_maximize_button(resizable)
             .with_app_id("basecraft");
         if let Some(i) = crate::icon() {
             b = b.with_icon(i);
@@ -56,45 +83,53 @@ pub fn dialog(
         });
         return closed;
     }
-    egui::Modal::new(id)
-        .frame(egui::Frame::NONE)
-        .show(ctx, |ui| {
-            let outer = vec2(size[0] + 2.0 * CLIENT.x, size[1] + CLIENT.y + CLIENT.x);
-            let (outer, _) = ui.allocate_exact_size(outer, Sense::hover());
-            let client = Rect::from_min_size(outer.min + CLIENT, size.into());
-            let p = ui.painter();
-            p.rect_filled(outer, 0.0, Color32::WHITE);
-            p.rect_stroke(
-                outer,
-                0.0,
-                Stroke::new(1.0, rgb(0x8C8C8C)),
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                outer.min + vec2(12.0, CLIENT.y / 2.0),
-                Align2::LEFT_CENTER,
-                title,
-                font(PX),
-                INK,
-            );
-            let x = Rect::from_min_size(
-                egui::pos2(outer.right() - 46.0, outer.top() + 1.0),
-                vec2(45.0, CLIENT.y - 1.0),
-            );
-            let xr = ui.interact(x, id.with("close"), Sense::click());
-            if xr.hovered() {
-                p.rect_filled(x, 0.0, rgb(0xE81123));
-            }
-            let (c, s) = (x.center(), Stroke::new(1.0, INK));
-            p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], s);
-            p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
-            closed = xr.clicked();
-            p.rect_filled(client, 0.0, BG);
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(id.with("client"), client));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(client));
-            add(&mut child);
-        });
+    let body = |ui: &mut Ui| {
+        let outer = vec2(size[0] + 2.0 * CLIENT.x, size[1] + CLIENT.y + CLIENT.x);
+        let (outer, _) = ui.allocate_exact_size(outer, Sense::hover());
+        let client = Rect::from_min_size(outer.min + CLIENT, size.into());
+        let p = ui.painter();
+        p.rect_filled(outer, 0.0, Color32::WHITE);
+        p.rect_stroke(
+            outer,
+            0.0,
+            Stroke::new(1.0, rgb(0x8C8C8C)),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            outer.min + vec2(12.0, CLIENT.y / 2.0),
+            Align2::LEFT_CENTER,
+            title,
+            font(PX),
+            INK,
+        );
+        let x = Rect::from_min_size(
+            egui::pos2(outer.right() - 46.0, outer.top() + 1.0),
+            vec2(45.0, CLIENT.y - 1.0),
+        );
+        let xr = ui.interact(x, id.with("close"), Sense::click());
+        if xr.hovered() {
+            p.rect_filled(x, 0.0, rgb(0xE81123));
+        }
+        let (c, s) = (x.center(), Stroke::new(1.0, INK));
+        p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], s);
+        p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
+        closed = xr.clicked();
+        p.rect_filled(client, 0.0, BG);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("client"), client));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(client));
+        add(&mut child);
+    };
+    if resizable {
+        egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, body);
+    } else {
+        egui::Modal::new(id)
+            .frame(egui::Frame::NONE)
+            .show(ctx, body);
+    }
     closed
 }
 
@@ -188,6 +223,31 @@ pub fn para(ui: &Ui, r: Rect, s: &str) {
 
 /// A push button: fill and 1 px border; the default button's border blue.
 pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Response {
+    let (resp, ink) = button_face(ui, r, label, enabled, default);
+    centred(ui, r.center(), label, ink);
+    resp
+}
+
+/// A push button with a 16 px icon (`icon` paints it in its square)
+/// `inset` px in, its caption centred on the rest less `right` px.
+pub fn icon_button(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    enabled: bool,
+    [inset, right]: [f32; 2],
+    icon: impl FnOnce(&egui::Painter, Rect),
+) -> Response {
+    let (resp, ink) = button_face(ui, r, label, enabled, false);
+    let sq = Rect::from_min_size(r.min + vec2(inset, 3.0), vec2(16.0, 16.0));
+    icon(ui.painter(), sq);
+    let rest = r.with_min_x(sq.right()).with_max_x(r.right() - right);
+    centred(ui, rest.center(), label, ink);
+    resp
+}
+
+/// A button's fill and border; its response and caption colour.
+fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (Response, Color32) {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -208,8 +268,7 @@ pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Re
     let p = ui.painter();
     p.rect_filled(r, 0.0, fill);
     p.rect_stroke(r, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    centred(ui, r.center(), label, ink);
-    resp
+    (resp, ink)
 }
 
 /// A text box over `r` named `label` (its caption beside it).
@@ -343,8 +402,29 @@ pub fn check(
     enabled: bool,
 ) -> Response {
     let r = at(o, [x, y, 20.0 + width(ui, label), 15.0]);
-    let resp = toggle(ui, r, label, *on, enabled, Role::CheckBox);
-    let b = Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(13.0, 13.0));
+    check_in(ui, r, label, true, on, enabled)
+}
+
+/// A check box over `r`: its 13 px box at the left, then its caption
+/// (`caption`), else the box alone centred in `r`.
+pub fn check_in(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    caption: bool,
+    on: &mut bool,
+    enabled: bool,
+) -> Response {
+    let resp = toggle(ui, r, label, *on, enabled, Role::CheckBox, caption);
+    let left = if caption {
+        r.min.x
+    } else {
+        (r.center().x - 6.5).floor()
+    };
+    let b = Rect::from_min_size(
+        egui::pos2(left, (r.center().y - 6.5).floor()),
+        vec2(13.0, 13.0),
+    );
     let p = ui.painter();
     p.rect_filled(
         b,
@@ -382,17 +462,30 @@ pub fn check(
 /// A radio button at `(x, y)`, 14 px high; true when clicked.
 pub fn radio(ui: &Ui, o: Pos2, x: f32, y: f32, label: &str, on: bool, enabled: bool) -> bool {
     let r = at(o, [x, y, 19.0 + width(ui, label), 14.0]);
-    let resp = toggle(ui, r, label, on, enabled, Role::RadioButton);
+    let resp = toggle(ui, r, label, on, enabled, Role::RadioButton, true);
     let c = r.min + vec2(6.5, 7.0);
     let p = ui.painter();
-    p.circle(c, 6.0, Color32::WHITE, Stroke::new(1.0, rgb(0x707070)));
+    let (fill, line, dot) = if enabled {
+        (Color32::WHITE, rgb(0x707070), rgb(0x212121))
+    } else {
+        (rgb(0xE6E6E6), rgb(0xBCBCBC), rgb(0x707070))
+    };
+    p.circle(c, 6.0, fill, Stroke::new(1.0, line));
     if on {
-        p.circle_filled(c, 3.5, rgb(0x212121));
+        p.circle_filled(c, 3.5, dot);
     }
     resp.clicked()
 }
 
-fn toggle(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool, role: Role) -> Response {
+fn toggle(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    role: Role,
+    caption: bool,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -404,8 +497,10 @@ fn toggle(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool, role: Role) ->
     let resp = ui.interact(r, id, sense);
     resp.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label));
     let ink = if enabled { INK } else { rgb(0x6D6D6D) };
-    ui.painter()
-        .galley(r.min + vec2(19.0, -1.0), galley(ui, label, ink), ink);
+    if caption {
+        ui.painter()
+            .galley(r.min + vec2(19.0, -1.0), galley(ui, label, ink), ink);
+    }
     resp
 }
 
@@ -474,6 +569,24 @@ pub fn tabs(
         }
     }
     picked
+}
+
+/// The captions of [`tabs`]' tabs as their own text boxes (as WPF exposes
+/// them; hover only, the tabs take the clicks). Call before [`tabs`].
+pub fn tab_captions(ui: &Ui, o: Pos2, x: f32, y: f32, labels: &[&str], sel: usize) {
+    let mut left = x;
+    for (i, s) in labels.iter().enumerate() {
+        let w = width(ui, s);
+        let dy = if i == sel { 3.0 } else { 4.0 };
+        let r = at(o, [left + 6.0, y + dy, w, 15.0]);
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with(("wpf_tab_caption", *s)),
+            Sense::hover(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, *s));
+        left += w + 12.0;
+    }
 }
 
 /// A list box's frame: white with a 1 px border.
