@@ -7,6 +7,12 @@
 //!   number in two digits plus [`MARKER`] (stored in the SCH-02 §2.8 node
 //!   form by [`crate::text`]), or the two reference lines. Callers put
 //!   [`Value::text`] into the record like any other text.
+//! - IO-06 §2.2: a picture imported from a folder by reference,
+//!   [`Value::Picture`], `image:` + the absolute path
+//!   (`image:/C:/…/imp/a.png`). 🔸 IO-06 gives only what `GetAsText`
+//!   begins with and the file name, not the stored form: the record text
+//!   is taken to be that text, its first line read as the path (any
+//!   further line is dropped).
 //! - The store `t/1F` (§2.3): [`insert`] (sharing identical contents,
 //!   §2.4), [`release`], [`read`], [`get_as_text`] (§2.6);
 //!   [`embed_external`] for STO-07 v1.1 §2.3.1 (self-contained copy).
@@ -557,6 +563,9 @@ pub enum Value {
     Entry(u32),
     /// By reference: `file:` and `filewin:` paths.
     Reference { relative: String, absolute: String },
+    /// A picture by reference from a folder import (IO-06): the absolute
+    /// path after `image:` (`/C:/…/a.png`).
+    Picture { path: String },
 }
 
 impl Value {
@@ -568,7 +577,29 @@ impl Value {
             Self::Reference { relative, absolute } => {
                 format!("file:{relative}\rfilewin:{absolute}")
             }
+            Self::Picture { path } => format!("image:{path}"),
         }
+    }
+
+    /// The path a reference is read from on a [`Disk`]: `file:`'s relative
+    /// path, or a picture's absolute one (`C:/…` without the `/` before a
+    /// drive letter); `None` for a store entry.
+    pub fn disk_path(&self) -> Option<&str> {
+        match self {
+            Self::Entry(_) => None,
+            Self::Reference { relative, .. } => Some(relative),
+            Self::Picture { path } => Some(
+                path.strip_prefix('/')
+                    .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+                    .unwrap_or(path),
+            ),
+        }
+    }
+
+    /// A reference's file name, its path's last part; `None` for a store
+    /// entry.
+    pub fn file_name(&self) -> Option<&str> {
+        self.disk_path()?.rsplit('/').next()
     }
 
     /// Reads a record's text.
@@ -577,6 +608,12 @@ impl Value {
             return (d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit()))
                 .then(|| d.parse().ok().map(Self::Entry))
                 .flatten();
+        }
+        if let Some(p) = text.strip_prefix("image:") {
+            let path = p.split('\r').next().unwrap_or_default();
+            return (!path.is_empty()).then(|| Self::Picture {
+                path: path.to_string(),
+            });
         }
         let (a, b) = text.split_once('\r')?;
         Some(Self::Reference {
@@ -702,7 +739,8 @@ fn same_content(store: &Store, bytes: &[u8]) -> Option<u32> {
 ///   values pointing at it are rewritten. Without such an entry it
 ///   becomes embedded in place: same id, `file` / `pngF` → `FILE` /
 ///   `PNGf` with the bytes, `REMO` removed (chosen, 🔸 untested).
-/// - A by-reference value of a container field is embedded: merged into
+/// - A by-reference value of a container field (also an IO-06
+///   [`Value::Picture`], read at its absolute path) is embedded: merged into
 ///   the embedded entry with the same content (count + 1), else a new
 ///   entry (`FILE` / `PNGf`, `FNAM`, count 1 per value: 🔸 FileMaker
 ///   showed 2 for one value), and the record value now points at it.
@@ -777,8 +815,9 @@ pub fn embed_external(
             for text in reps.values_mut() {
                 let to = match Value::parse(text) {
                     Some(Value::Entry(id)) => remap.get(&id).copied(),
-                    Some(Value::Reference { relative, .. }) => {
-                        let Ok(bytes) = disk.read(&relative) else {
+                    Some(v @ (Value::Reference { .. } | Value::Picture { .. })) => {
+                        let relative = v.disk_path().unwrap_or_default();
+                        let Ok(bytes) = disk.read(relative) else {
                             continue;
                         };
                         let id = match same_content(&store, &bytes) {
@@ -837,9 +876,21 @@ fn remote_of(e: &Entry) -> Option<(String, u64, String, [u8; 16])> {
 /// How a container value is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Storage {
-    Embedded { entry: u32 },
-    External { entry: u32, folder: String },
-    Reference { relative: String, absolute: String },
+    Embedded {
+        entry: u32,
+    },
+    External {
+        entry: u32,
+        folder: String,
+    },
+    Reference {
+        relative: String,
+        absolute: String,
+    },
+    /// A picture by reference (IO-06): the path after `image:`.
+    Picture {
+        path: String,
+    },
 }
 
 /// A container value read back.
@@ -876,7 +927,8 @@ fn image_of(e: &Entry) -> Option<(u16, u16)> {
 
 /// Reads `value` of table `table` back: its storage, name, image size and
 /// bytes (an external file read from `disk` and checked against its size
-/// and MD5; a reference read from `disk` at its relative path).
+/// and MD5; a reference read from `disk` at its relative path, an IO-06
+/// picture at its absolute one).
 pub fn read(
     file: &[u8],
     table: u32,
@@ -894,6 +946,14 @@ pub fn read(
                 name: relative.rsplit('/').next().unwrap_or_default().to_string(),
                 image: None,
                 bytes: disk.read(relative)?,
+            });
+        }
+        v @ Value::Picture { path } => {
+            return Ok(Container {
+                storage: Storage::Picture { path: path.clone() },
+                name: v.file_name().unwrap_or_default().to_string(),
+                image: None,
+                bytes: disk.read(v.disk_path().unwrap_or_default())?,
             });
         }
     };
@@ -1035,6 +1095,31 @@ pub fn external_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IO-06: `image:` + the absolute path; the first line only.
+    #[test]
+    fn picture_reference() {
+        let v = Value::parse("image:/C:/db/imp/a.png");
+        assert_eq!(
+            v,
+            Some(Value::Picture {
+                path: "/C:/db/imp/a.png".into()
+            })
+        );
+        let v = v.unwrap_or(Value::Entry(0));
+        assert_eq!(v.text(), "image:/C:/db/imp/a.png");
+        assert_eq!(v.disk_path(), Some("C:/db/imp/a.png"));
+        assert_eq!(v.file_name(), Some("a.png"));
+        let unix = Value::Picture {
+            path: "/home/u/a.png".into(),
+        };
+        assert_eq!(unix.disk_path(), Some("/home/u/a.png"));
+        assert_eq!(
+            Value::parse("image:/C:/a.png\rmore"),
+            Value::parse("image:/C:/a.png")
+        );
+        assert_eq!(Value::parse("image:"), None);
+    }
 
     fn hex(h: &[u8; 16]) -> String {
         h.iter().map(|b| format!("{b:02x}")).collect()

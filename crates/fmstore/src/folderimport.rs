@@ -16,7 +16,8 @@
 //! - names sort by code point (byte order of UTF-8), the files of a
 //!   folder first, then its subfolders in the same order, depth first;
 //! - by reference the container text is `image:` + the absolute path with
-//!   `/` (`image:/C:/…/imp/a.png`), written as the record's text;
+//!   `/` (`image:/C:/…/imp/a.png`), written as the record's text and
+//!   read back as [`crate::containers::Value::Picture`];
 //! - embedded: a file whose bytes are not a known picture signature
 //!   ([`is_picture`]) leaves the container empty; otherwise the content
 //!   goes to the table's container store ([`crate::containers::insert`])

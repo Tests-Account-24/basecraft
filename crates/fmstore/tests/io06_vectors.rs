@@ -237,6 +237,25 @@ fn io06_folder_import() {
             && got[4][2] == "file://C:/db/imp/sub/d.png",
         || format!("{r:?} {got:?}"),
     );
+    // D01, read back: a picture by reference, its path and file name.
+    let v = containers::Value::parse(&got[0][0]);
+    let disk = containers::MemDisk([("C:/db/imp/a.png".to_string(), vec![1, 2])].into());
+    let c = v
+        .as_ref()
+        .and_then(|v| containers::read(&rt.file, T, v, &disk).ok());
+    t.check(
+        "D01 reader",
+        v == Some(containers::Value::Picture {
+            path: "/C:/db/imp/a.png".to_string(),
+        }) && v.as_ref().and_then(|v| v.file_name()) == Some("a.png")
+            && v.as_ref().map(|v| v.text()).as_deref() == Some(got[0][0].as_str())
+            && c.is_some_and(|c| {
+                c.name == "a.png"
+                    && c.bytes == [1, 2]
+                    && matches!(c.storage, containers::Storage::Picture { .. })
+            }),
+        || format!("{v:?}"),
+    );
 
     // D02: embedded, no subfolders; fake.png empty.
     let r = run(&mut rt, 1);
