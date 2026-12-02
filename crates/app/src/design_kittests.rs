@@ -347,3 +347,71 @@ fn new_layout_gets_basecraft_theme() {
     assert_eq!(entries[&id].theme, Some(ours[0]));
     assert_eq!(d.layouts[i].theme, ours[0]);
 }
+
+/// LAY-04: Browse mode draws a field of a new layout (BaseCraft's theme)
+/// with the theme's white fill and 1 pt grey border
+/// (`fmstore::themes::neutral_styles`), not the defaults (neither).
+#[test]
+fn basecraft_theme_draws_fields() {
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    let occ = d.layouts[app.layout].table_occurrence as u32;
+    let to = occ & 0xFFF;
+    let op = design::LayoutOp::New {
+        name: "Fresh".into(),
+        to,
+    };
+    let i = design::run_layout_op(d, app.layout, &op).unwrap();
+    let (id, body) = (d.layouts[i].id, &d.layouts[i].parts);
+    let top = body.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    let field = d.db.table_of(to).unwrap().fields[0].id;
+    let mut bytes = d.file.bytes().to_vec();
+    let b = fmstore::layouts::Bounds {
+        top,
+        left: 20.0,
+        bottom: top + 22.0,
+        right: 200.0,
+    };
+    let fr = fmstore::scripts::FieldRef {
+        occurrence: occ,
+        field,
+    };
+    let rec = fmstore::layouts::field_record(b, fr, fmstore::layouts::DISPLAY_EDIT, None);
+    let place = fmstore::layouts::Place::Auto;
+    let st = fmstore::update::Layout::default();
+    fmstore::layouts::add_object(&mut bytes, id, rec, place, fmp12::save::AUTHOR, st).unwrap();
+    app.open("Shop".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == id).unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    shot(&mut h, "lay04_basecraft_field");
+    let input = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(crate::ui_tests::below_toolbar)
+        .unwrap()
+        .rect();
+    // The field's box: a rectangle around its editor, narrower than the page.
+    let boxes: Vec<&egui::epaint::RectShape> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.rect.contains(input.center()) && r.rect.width() < 250.0 => {
+                Some(r)
+            }
+            _ => None,
+        })
+        .collect();
+    let grey = egui::Color32::from_gray(153);
+    assert!(
+        boxes.iter().any(|r| r.fill == egui::Color32::WHITE),
+        "{boxes:?}"
+    );
+    assert!(
+        boxes
+            .iter()
+            .any(|r| r.stroke.width == 1.0 && r.stroke.color == grey),
+        "{boxes:?}"
+    );
+}
