@@ -375,7 +375,7 @@ fn window_transaction_and_view_change() {
         format!("{{\"Shop\":{{\"Invoices\":[[\"Modified\",{id},\"\"]]}}}}")
     );
     h.state_mut().view = View::Form;
-    h.get_by_label(tr("Table")).click();
+    h.get_by_label(crate::toolbar::tx("Table View")).click();
     h.run_steps(3);
     assert_eq!(global(&h, "$$view"), "1");
 }

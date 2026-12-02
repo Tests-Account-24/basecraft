@@ -81,7 +81,7 @@ def column_map(header):
 
 def parse_sheet(text):
     """Window size, scale, client-area origin and controls of a sheet."""
-    sheet = {"size": None, "scale": None, "client": (0, 0), "controls": []}
+    sheet = {"size": None, "scale": None, "client": None, "controls": [], "states": {}}
     lines = text.splitlines()
     for line in lines:
         key, _, value = line.lower().lstrip("|-* ").partition(":")
@@ -92,8 +92,9 @@ def parse_sheet(text):
             sheet["size"] = (n[0], n[1])
         elif sheet["scale"] is None and n and any(k in key for k in ("scale", "échelle", "facteur", "pixels_per_point")):
             sheet["scale"] = n[0] / 100 if n[0] > 4 else n[0]
-        elif len(n) >= 2 and any(k in key for k in ("client", "cliente")):
+        elif sheet["client"] is None and len(n) >= 2 and any(k in key for k in ("client", "cliente")):
             sheet["client"] = (n[0], n[1])
+    sheet["client"] = sheet["client"] or (0, 0)
     cols = None
     for line in lines:
         if not line.strip().startswith("|"):
@@ -102,8 +103,16 @@ def parse_sheet(text):
         row = cells(line)
         if cols is None:
             cols = column_map(row)
+            low = [c.lower() for c in row]
+            state = next((i for i, c in enumerate(low) if c in ("état", "etat", "state")), None)
+            if cols is None and state is not None:
+                cols = {"label": 0, "state": state}
             continue
         if all(set(c) <= set("-: ") for c in row):
+            continue
+        if "state" in cols:
+            if len(row) > cols["state"]:
+                sheet["states"][row[0].strip("`« »\"")] = row[cols["state"]]
             continue
         try:
             ctl = {k: row[i] for k, i in cols.items()}
@@ -122,14 +131,61 @@ def norm(s):
     return re.sub(r"[\s:…\.]+$", "", s.replace(" ", " ")).strip().casefold()
 
 
+
+def same_font(a, b):
+    """Font families, ignoring spaces and the sheets' « * » (deduced)."""
+    f = lambda s: norm(s).replace(" ", "").rstrip("*")
+    return f(a) == f(b)
+
+
+# Descriptive words of the sheets' parenthesised labels, « (bouton
+# Enregistrement suivant) »: what is left is BaseCraft's accessible name.
+KINDS = ("bouton", "icône", "zone de saisie", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet")
+
+# Parenthesised labels of what is drawn, not a control: compared by the
+# pixel score, or found inside the BaseCraft control holding them.
+DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée",
+         "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
+
+
+def described(label):
+    """« (bouton Enregistrement suivant) » → (« enregistrement suivant »,
+    None); « (zone Numéro, « 1 ») » → (« numéro », « 1 »)."""
+    m = re.fullmatch(r"\((.*)\)", label.strip())
+    if not m:
+        return None, None
+    s, value = m.group(1), None
+    q = re.search(r",?\s*«\s*(.*?)\s*»\s*$", s)
+    if q:
+        s, value = s[: q.start()], q.group(1)
+    # « (rubrique Factures::Montant, rangée 1) »: the row is where it is.
+    s = s.split(",")[0]
+    for k in KINDS:
+        if s.lower().startswith(k + " "):
+            s = s[len(k) + 1:]
+            break
+    return norm(s), value
+
+
+def decorative(ctl, states):
+    """Ink measured on the capture (icons, captions) or a drawn element."""
+    label = ctl["label"]
+    if "texte seul" in states.get(label, ""):
+        return True
+    inner = label.strip().lstrip("(").lower()
+    return label.strip().startswith("(") and inner.startswith(DECOR)
 def match(ctl, widgets, used):
     """BaseCraft's widget for a sheet control: same label, else same once
-    normalised, else one containing it; the nearest of the candidates."""
+    normalised, else one containing it, else (a parenthesised description)
+    one named as described; the nearest of the candidates."""
     want = ctl["label"]
+    desc, value = described(want)
     for test in (
         lambda w: (w["label"] or w["value"]) == want,
         lambda w: norm(w["label"] or w["value"]) == norm(want),
         lambda w: norm(want) and norm(want) in norm(w["label"] + " " + w["value"]),
+        lambda w: desc and norm(w["label"]) == desc,
+        lambda w: value and not w["label"] and w["value"] == value,
     ):
         found = [i for i, w in enumerate(widgets) if i not in used and test(w)]
         if found:
@@ -137,24 +193,59 @@ def match(ctl, widgets, used):
     return None
 
 
+def client_rect(sheet, size):
+    """The client area in the capture: from the sheet's origin, with the
+    same border width on the right and at the bottom as on the left."""
+    dx, dy = sheet["client"] if sheet else (0, 0)
+    w, h = size
+    return int(dx), int(dy), int(w - 2 * dx), int(h - dy - dx)
+
+
+def inside(r, ctl):
+    """Whether rectangle `r` holds the control's, within the tolerance."""
+    x, y, w, h = r
+    return (x - TOLERANCE <= ctl["x"] and y - TOLERANCE <= ctl["y"]
+            and ctl["x"] + ctl["w"] <= x + w + TOLERANCE and ctl["y"] + ctl["h"] <= y + h + TOLERANCE)
+
+
 def layout_score(sheet, bc):
+    """One row per sheet control in the client area. Decorative rows
+    (drawn elements, ink-measured captions and icons) pass when a matching
+    BaseCraft control holds them and are otherwise left to the pixel
+    score: `decor` is set and they do not gate."""
     widgets = bc["widgets"]
-    font = bc["font"]
     used, rows = set(), []
+    dx, dy = sheet["client"]
+    states = sheet.get("states", {})
     for ctl in sheet["controls"]:
+        # Capture pixels to client pixels; the title and menu bars (above
+        # the client area, drawn by Windows) are not compared.
+        ctl = dict(ctl, x=ctl["x"] - dx, y=ctl["y"] - dy)
+        if ctl["y"] + ctl["h"] <= 0 or ctl["x"] + ctl["w"] <= 0:
+            continue
+        if decorative(ctl, states):
+            i = match(ctl, widgets, set())
+            if i is not None and inside(widgets[i]["rect"], ctl):
+                got = widgets[i]["label"] or widgets[i]["value"]
+                rows.append({"label": ctl["label"], "err": 0, "d": (0, 0, 0, 0), "note": "", "decor": f"inside « {got} »"})
+            else:
+                rows.append({"label": ctl["label"], "err": None, "note": "", "decor": "pixels only"})
+            continue
         i = match(ctl, widgets, used)
         if i is None:
             rows.append({"label": ctl["label"], "err": None, "note": "missing in BaseCraft"})
             continue
         used.add(i)
         w = widgets[i]
+        font = w.get("font") or bc["font"]
         x, y, ww, hh = w["rect"]
         d = (x - ctl["x"], y - ctl["y"], ww - ctl["w"], hh - ctl["h"])
         notes = []
         got = w["label"] or w["value"]
-        if got != ctl["label"]:
+        desc, value = described(ctl["label"])
+        if got != ctl["label"] and norm(got) != desc and got != value:
             notes.append(f"label « {got} »")
-        if ctl.get("font") and norm(ctl["font"]) != norm(font["family"]):
+        if ctl.get("font") and not same_font(ctl["font"], font["family"]):
             notes.append(f"font {font['family']}")
         if ctl.get("size") and abs(ctl["size"] - font["size_px"]) > 0.5:
             notes.append(f"size {font['size_px']:g} px")
@@ -163,9 +254,8 @@ def layout_score(sheet, bc):
 
 
 def pixel_score(fm, bc, sheet, vis):
-    dx, dy = sheet["client"] if sheet else (0, 0)
-    if dx or dy:
-        fm = fm.crop((int(dx), int(dy), fm.width, fm.height))
+    x, y, w, h = client_rect(sheet, fm.size)
+    fm = fm.crop((x, y, x + w, y + h))
     fm = fm.convert("RGB").resize(bc.size, Image.LANCZOS)
     bc = bc.convert("RGB")
     diff = ImageChops.difference(fm, bc)
@@ -216,9 +306,16 @@ def report():
             if sheet["size"]:
                 lines.append(f"- Window: FileMaker {sheet['size'][0]:g} × {sheet['size'][1]:g} px, BaseCraft {bc['size'][0]} × {bc['size'][1]} px (scale {sheet['scale'] or 1:g} / {bc['ppp']:g})")
             rows = layout_score(sheet, bc)
+            decor = [r for r in rows if r.get("decor")]
+            rows = [r for r in rows if not r.get("decor")]
             bad = [r for r in rows if r["err"] is None or r["err"] > TOLERANCE or r["note"]]
             ok = len(rows) - len(bad)
             lines.append(f"- Controls: {ok} of {len(rows)} within ±{TOLERANCE} px with the right label and font")
+            held = sum(1 for r in decor if r["decor"] != "pixels only")
+            lines.append(f"- Drawn elements and ink-measured captions: {held} of {len(decor)} inside their BaseCraft control, the rest left to the pixel score")
+            if os.environ.get("BASECRAFT_VIS_ALL"):
+                for r in rows + decor:
+                    print(r, file=sys.stderr)
             status = "pass" if rows and not bad else "fail"
             worst = sorted(rows, key=lambda r: -1 if r["err"] is None else -r["err"])[:10]
             if worst:
@@ -248,9 +345,21 @@ def check():
         {"label": "OK", "value": "", "rect": [701, 550, 88, 26]},
         {"label": "Nom", "value": "", "rect": [10, 25, 30, 15]},
     ]}
+    sheet["client"] = (0, 0)
     rows = layout_score(sheet, bc)
     assert rows[0]["err"] == 1 and rows[0]["note"] == "", rows
     assert rows[1]["err"] == 5 and rows[1]["note"] == "label « Nom »", rows
+    assert described("(bouton Enregistrement suivant)") == ("enregistrement suivant", None)
+    assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
+    assert described("Nom") == (None, None)
+    assert same_font("Helvetica Neue*", "HelveticaNeue")
+    assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
+    assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
+    sheet["client"] = (1, 51)
+    bc["widgets"][0]["rect"] = [699, 499, 88, 26]
+    assert layout_score(sheet, bc)[0]["err"] == 0
+    sheet["controls"].append({"label": "Menu", "x": 1, "y": 31, "w": 40, "h": 19})
+    assert [r["label"] for r in layout_score(sheet, bc)] == ["OK"], "above the client area: not compared"
     print("ok")
 
 

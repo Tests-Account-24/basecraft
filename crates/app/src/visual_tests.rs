@@ -18,15 +18,19 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use fmp12::schema::{DataType, SummaryOp};
 use fmp12::schema_edit::{FieldSpec, RelationshipSpec};
 use fmp12::scripts::{Script, Step, id};
+use fmp12::theme::{self, INNER_BORDER, Length, NORMAL, Rgba, SELF, Unit, Value, prop};
 
 use super::*;
 
-/// The analyst's `vis.fmp12`, built through the engine: Clients (Nom, Id,
-/// NomMaj = Upper ( Nom )), Factures (ClientId, Montant, Total = Total of
-/// Montant), Clients::Id = Factures::ClientId, value list « Liste », a
-/// Clients layout with the three fields and a Factures portal, script « S »
-/// (3 steps), 2 client records with an invoice each.
+/// The analyst's `vis.fmp12` (VIS-00 §2): Clients (Nom, Id, NomMaj =
+/// Upper ( Nom )), Factures (ClientId, Montant, Total = Total of Montant),
+/// Clients::Id = Factures::ClientId, value list « Liste » (Un, Deux,
+/// Trois), the Clients layout (top navigation 110 pt and body, 1024 pt
+/// wide) with the three fields, their labels and a 3-row Factures portal
+/// at the sheet's coordinates, script « S » (3 steps), clients Dupont and
+/// Martin and invoices 120 and 80 of client 1.
 pub(crate) fn vis_file() -> Vec<u8> {
+    use fmp12::layouts::{Bounds, kind, part};
     let mut file =
         fmp12::File::from_bytes(fmp12::schema_edit::new_file("Clients").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
@@ -54,14 +58,17 @@ pub(crate) fn vis_file() -> Vec<u8> {
             Ok((c, f))
         })
         .unwrap();
-    let liste = fmp12::valuelists::Source::Custom("Un\rDeux\rTrois".into());
+    let liste = fmp12::valuelists::Source::Custom("Un
+Deux
+Trois".into());
     db.add_value_list(&mut file, "Liste", &liste).unwrap();
     for (i, n) in ["Dupont", "Martin"].into_iter().enumerate() {
         let r = db.new_record(clients).unwrap();
         db.set_values(clients, r, &[(nom, n.into()), (cid, (i + 1).to_string())]);
+    }
+    for amount in ["120", "80"] {
         let r = db.new_record(factures).unwrap();
-        let amount = (100 * (i + 1)).to_string();
-        db.set_values(factures, r, &[(fk, (i + 1).to_string()), (montant, amount)]);
+        db.set_values(factures, r, &[(fk, "1".into()), (montant, amount.into())]);
     }
     let mut d = Doc {
         name: "vis".into(),
@@ -73,34 +80,117 @@ pub(crate) fn vis_file() -> Vec<u8> {
         related_cache: Default::default(),
     };
     let mut ds = design::Designer::new(&d, 0);
-    let top = ds
-        .layout
-        .parts
-        .iter()
-        .find(|p| p.kind == fmp12::layouts::part::BODY)
-        .map_or(0.0, |p| p.top);
-    let b = |t: f64, l: f64, h: f64, w: f64| fmp12::layouts::Bounds {
-        top: top + t,
-        left: l,
-        bottom: top + t + h,
-        right: l + w,
-    };
-    for (i, f) in [nom, cid, nom_maj].into_iter().enumerate() {
-        ds.insert_field(
-            &d,
-            b(20.0 + 34.0 * i as f64, 130.0, 24.0, 240.0),
-            cto,
-            f,
-            true,
-        );
+    ds.layout.width = 1024.0;
+    ds.add_part(part::TOP_NAVIGATION, None);
+    for p in &mut ds.layout.parts {
+        (p.top, p.height) = match p.kind {
+            part::TOP_NAVIGATION => (0.0, 110.0),
+            _ => (110.0, 530.0),
+        };
     }
-    ds.insert_portal(&d, b(130.0, 20.0, 96.0, 350.0), fto, 3, &[fk, montant]);
-    ds.apply(&mut d);
-    let steps = vec![
-        Step::new(id::SHOW_ALL),
-        Step::new(id::NEW_RECORD),
-        Step::new(id::COMMIT),
+    // Left, top, right, bottom in layout points (VIS-00 §2.4).
+    let b = |l: f64, t: f64, r: f64, bt: f64| Bounds {
+        top: t,
+        left: l,
+        bottom: bt,
+        right: r,
+    };
+    let fields = [
+        (nom, b(89.0, 120.0, 127.0, 142.0), b(138.0, 114.0, 391.0, 146.0)),
+        (cid, b(110.0, 156.0, 127.0, 178.0), b(138.0, 150.0, 239.0, 182.0)),
+        (nom_maj, b(64.0, 192.0, 127.0, 214.0), b(138.0, 186.0, 391.0, 218.0)),
     ];
+    for (f, label, field) in fields {
+        ds.insert_field(&d, field.clone(), cto, f, true);
+        for o in &mut ds.layout.objects {
+            if o.kind == kind::TEXT && o.bounds.top == field.top {
+                o.bounds = label.clone();
+            }
+        }
+    }
+    ds.insert_portal(&d, b(138.0, 240.0, 520.0, 348.0), fto, 3, &[fk, montant]);
+    // The row fields, relative to the portal.
+    for o in &mut ds.layout.objects {
+        match o.field.map(|f| f.1 as u32) {
+            Some(f) if o.parent.is_some() && f == fk => o.bounds = b(1.0, 1.0, 161.0, 33.0),
+            Some(f) if o.parent.is_some() && f == montant => {
+                o.bounds = b(165.0, 1.0, 361.0, 33.0);
+            }
+            _ => {}
+        }
+    }
+    // The theme's look as measured (VIS-01 §5), as local styles: BaseCraft
+    // has its own theme, not Claris's.
+    let field_look = [
+        (prop::BACKGROUND_COLOR, rgb(0xF9F9F9)),
+        (prop::FONT_SIZE, pt(16.0)),
+        (prop::COLOR, rgb(0x282828)),
+        // The catalog's first font, HelveticaNeue.
+        (prop::FONT_FAMILY, Value::Enum(0)),
+    ]
+    .into_iter()
+    .chain((0..4).flat_map(|i| {
+        let r = Length {
+            value: 4.0,
+            unit: Unit::Pt,
+        };
+        [
+            (prop::BORDER_COLOR + i, rgb(0xE6E6E6)),
+            (prop::BORDER_STYLE + i, Value::Enum(5)),
+            (prop::BORDER_WIDTH + i, pt(1.0)),
+            (prop::BORDER_RADIUS + i, Value::Pair(r, r)),
+        ]
+    }))
+    .collect::<Vec<_>>();
+    let label_look = [
+        (prop::FONT_SIZE, pt(16.0)),
+        (prop::COLOR, rgb(0x282828)),
+        (prop::TEXT_ALIGN, Value::Enum(3)),
+        (prop::FONT_FAMILY, Value::Enum(0)),
+    ];
+    let portal_look = (0..4)
+        .flat_map(|i| {
+            [
+                (prop::BORDER_COLOR + i, rgb(0xE6E6E6)),
+                (prop::BORDER_STYLE + i, Value::Enum(5)),
+                (prop::BORDER_WIDTH + i, pt(1.0)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    for o in &mut ds.layout.objects {
+        let props: &[(u32, Value)] = match o.kind {
+            kind::FIELD => &field_look,
+            kind::TEXT => &label_look,
+            kind::PORTAL => &portal_look,
+            _ => &[],
+        };
+        o.style_raw = styled(&o.style_raw, props);
+        // The labels' and fields' padding (on `.inner_border`).
+        let padding = match o.kind {
+            kind::TEXT => Some([0.0, 1.0, 0.0, 1.0]),
+            kind::FIELD => Some([3.0, 6.0, 2.0, 8.0]),
+            _ => None,
+        };
+        if let Some(padding) = padding {
+            for (i, v) in padding.into_iter().enumerate() {
+                let id = prop::PADDING + i as u32;
+                o.style_raw =
+                    theme::with_local_prop(&o.style_raw, INNER_BORDER, NORMAL, id, Some(&pt(v)));
+            }
+        }
+    }
+    for p in &mut ds.layout.parts {
+        if p.kind == part::TOP_NAVIGATION {
+            p.style_raw = styled(&p.style_raw, &[(prop::BACKGROUND_COLOR, rgb(0xA7D2E8))]);
+        }
+    }
+    ds.apply(&mut d);
+    // Show All Records; Go to Record [First]; Commit Records [No dialog].
+    let mut first = Step::new(id::GO_TO_RECORD);
+    first.arg = 1;
+    let mut commit = Step::new(id::COMMIT);
+    commit.options |= fmp12::scripts::opt::NO_DIALOG;
+    let steps = vec![Step::new(id::SHOW_ALL), first, commit];
     let s = Script {
         id: 1,
         name: "S".into(),
@@ -108,6 +198,30 @@ pub(crate) fn vis_file() -> Vec<u8> {
         steps,
     };
     saved_bytes(&d, Some(&[s])).unwrap()
+}
+
+fn rgb(hex: u32) -> Value {
+    let c = |s: u32| ((hex >> s) & 0xFF) as f32 / 255.0;
+    Value::Color(Rgba {
+        r: c(16),
+        g: c(8),
+        b: c(0),
+        a: 1.0,
+    })
+}
+
+fn pt(value: f64) -> Value {
+    Value::Length(Length {
+        value,
+        unit: Unit::Pt,
+    })
+}
+
+/// `style` with local `.self` properties set.
+fn styled(style: &[u8], props: &[(u32, Value)]) -> Vec<u8> {
+    props.iter().fold(style.to_vec(), |s, (id, v)| {
+        theme::with_local_prop(&s, SELF, NORMAL, *id, Some(v))
+    })
 }
 
 /// Where a window is in the render: the whole frame, or an egui area.
@@ -228,41 +342,61 @@ fn analyse_dir() -> Option<PathBuf> {
         .find(|p| p.is_dir())
 }
 
-/// From a measurement sheet: the window's size in pixels and the display
-/// scale (`Window: 800 x 600`, `Scale: 1.25` or `150 %`; French too).
-fn sheet_size(text: &str) -> (Option<[f32; 2]>, Option<f32>) {
-    let nums = |l: &str| -> Vec<f32> {
-        l.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
-            .filter_map(|n| n.replace(',', ".").trim_matches('.').parse().ok())
-            .collect()
-    };
-    let (mut size, mut scale) = (None, None);
-    for line in text.lines() {
-        let low = line.to_lowercase();
-        let Some((key, value)) = low
-            .trim_start_matches(['|', '-', '*', ' '])
-            .split_once([':', '|'])
-        else {
-            continue;
+/// A measurement sheet's header: the capture's size in pixels, the
+/// display scale (`Window: 800 x 600`, `Scale: 1.25` or `150 %`) and where
+/// the client area starts (`Client: 8, 31`); French too.
+#[derive(Debug, Default, PartialEq)]
+struct Sheet {
+    size: Option<[f32; 2]>,
+    scale: Option<f32>,
+    client: Option<[f32; 2]>,
+}
+
+impl Sheet {
+    fn parse(text: &str) -> Self {
+        let nums = |l: &str| -> Vec<f32> {
+            l.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+                .filter_map(|n| n.replace(',', ".").trim_matches('.').parse().ok())
+                .collect()
         };
-        if size.is_none()
-            && ["window", "fenêtre", "taille"]
-                .iter()
-                .any(|k| key.contains(k))
-            && let [w, h, ..] = nums(value)[..]
-        {
-            size = Some([w, h]);
+        let mut s = Sheet::default();
+        for line in text.lines() {
+            let low = line.to_lowercase();
+            let Some((key, value)) = low
+                .trim_start_matches(['|', '-', '*', ' '])
+                .split_once([':', '|'])
+            else {
+                continue;
+            };
+            let has = |ks: &[&str]| ks.iter().any(|k| key.contains(k));
+            let n = nums(value);
+            if s.size.is_none()
+                && has(&["window", "fenêtre", "taille"])
+                && let [w, h, ..] = n[..]
+            {
+                s.size = Some([w, h]);
+            } else if s.scale.is_none()
+                && has(&["scale", "échelle", "facteur", "pixels_per_point"])
+                && let Some(&x) = n.first()
+            {
+                s.scale = Some(if x > 4.0 { x / 100.0 } else { x });
+            } else if s.client.is_none()
+                && has(&["client", "cliente"])
+                && let [x, y, ..] = n[..]
+            {
+                s.client = Some([x, y]);
+            }
         }
-        if scale.is_none()
-            && ["scale", "échelle", "facteur", "pixels_per_point"]
-                .iter()
-                .any(|k| key.contains(k))
-            && let Some(&s) = nums(value).first()
-        {
-            scale = Some(if s > 4.0 { s / 100.0 } else { s });
-        }
+        s
     }
-    (size, scale)
+
+    /// The client area's size in pixels: the capture without the frame
+    /// (as wide on the right and at the bottom as on the left).
+    fn client_size(&self) -> Option<[f32; 2]> {
+        let [w, h] = self.size?;
+        let [x, y] = self.client.unwrap_or_default();
+        Some([w - 2.0 * x, h - y - x])
+    }
 }
 
 fn json_str(s: &str) -> String {
@@ -294,6 +428,7 @@ fn widgets_json(h: &Harness<'_, App>, vis: &str, ppp: f32, crop: [u32; 4]) -> St
     )
     .unwrap();
     let mut first = true;
+    let notes = fonts::notes(&h.ctx).0;
     let (fx, fy, fw, fh) = (f64::from(x0), f64::from(y0), f64::from(w), f64::from(hgt));
     // The window's own node when there is one (not the widgets it covers).
     let root = h.root();
@@ -323,9 +458,19 @@ fn widgets_json(h: &Harness<'_, App>, vis: &str, ppp: f32, crop: [u32; 4]) -> St
             out.push(',');
         }
         first = false;
+        let font = notes
+            .iter()
+            .find(|(id, _)| id.value() == a.locate().0.0)
+            .map_or(String::new(), |(_, (f, s))| {
+                format!(
+                    ",\"font\":{{\"family\":{},\"size_px\":{}}}",
+                    json_str(f),
+                    s * ppp
+                )
+            });
         write!(
             out,
-            "\n{{\"role\":{},\"label\":{},\"value\":{},\"rect\":[{:.0},{:.0},{:.0},{:.0}]}}",
+            "\n{{\"role\":{},\"label\":{},\"value\":{},\"rect\":[{:.0},{:.0},{:.0},{:.0}]{font}}}",
             json_str(&format!("{:?}", a.role())),
             json_str(&label),
             json_str(&value),
@@ -363,14 +508,16 @@ fn visual_snapshots() {
             .as_ref()
             .and_then(|d| std::fs::read_to_string(d.join(format!("{}.md", vis.id))).ok())
             .unwrap_or_default();
-        let (size, scale) = sheet_size(&sheet);
-        let ppp = scale.unwrap_or(1.0);
-        // The sheet's size is the main window's for whole-frame windows;
+        let sheet = Sheet::parse(&sheet);
+        let ppp = sheet.scale.unwrap_or(1.0);
+        // The sheet's client area is the main window's for whole-frame
+        // windows (BaseCraft's menu bar comes on top, cropped off below);
         // dialogs keep egui's own size inside the default frame.
-        let logical = match (vis.crop, size) {
-            (Crop::Frame, Some([w, h])) => [w / ppp, h / ppp],
-            _ => [1060.0, 900.0],
+        let client = match (vis.crop, sheet.client_size()) {
+            (Crop::Frame, Some([w, h])) => Some([w / ppp, h / ppp]),
+            _ => None,
         };
+        let logical = client.unwrap_or([1060.0, 900.0]);
         let mut app = App::default();
         app.open("vis".into(), bytes.clone());
         let mut h = Harness::builder()
@@ -380,6 +527,7 @@ fn visual_snapshots() {
             .with_accessibility_check(false)
             .with_context_setup(|ctx| {
                 fonts::install_ui_font(ctx);
+                fonts::install(ctx);
                 ctx.add_font_provider(std::sync::Arc::new(
                     egui_system_font_provider::SystemFontProvider::new(),
                 ));
@@ -389,6 +537,12 @@ fn visual_snapshots() {
                 app
             });
         h.run_steps(3);
+        // The menu bar's height on top of the client area.
+        let menu = h.state().edits.menu_bar.map_or(0.0, |r| r.max.y);
+        if let Some([w, hh]) = client {
+            h.set_size(egui::vec2(w, hh + menu));
+            h.run_steps(2);
+        }
         (vis.open)(&mut h);
         // No mouse pointer in the picture.
         h.event(egui::Event::PointerGone);
@@ -396,7 +550,10 @@ fn visual_snapshots() {
         let img = h.render().expect("render");
         let (iw, ih) = img.dimensions();
         let [x, y, w, hh] = match vis.crop {
-            Crop::Frame => [0, 0, iw, ih],
+            Crop::Frame => {
+                let y = ((menu * ppp).round() as u32).min(ih - 1);
+                [0, y, iw, ih - y]
+            }
             Crop::Area(id) => {
                 let r = h
                     .ctx
@@ -423,11 +580,16 @@ fn visual_snapshots() {
 
 #[test]
 fn sheet_sizes() {
-    let s = "# VIS-03\n- Fenêtre : 812 × 590 px\n- Échelle : 125 %\n";
-    assert_eq!(sheet_size(s), (Some([812.0, 590.0]), Some(1.25)));
-    let s = "| Window | 800x600 |\nScale: 1.5\n";
-    assert_eq!(sheet_size(s), (Some([800.0, 600.0]), Some(1.5)));
-    assert_eq!(sheet_size(""), (None, None));
+    let s = Sheet::parse("# VIS-03\n- Fenêtre : 812 × 590 px\n- Échelle : 125 %\n");
+    assert_eq!((s.size, s.scale), (Some([812.0, 590.0]), Some(1.25)));
+    let s = Sheet::parse("| Window | 800x600 |\nScale: 1.5\n");
+    assert_eq!((s.size, s.scale), (Some([800.0, 600.0]), Some(1.5)));
+    assert_eq!(Sheet::parse(""), Sheet::default());
+    // The client area, first mention only; the frame is cropped off.
+    let s =
+        Sheet::parse("Fenêtre : 1266 × 793 px\nZone cliente : 1, 51\n| Client area | 1264 × 741 |");
+    assert_eq!(s.client, Some([1.0, 51.0]));
+    assert_eq!(s.client_size(), Some([1264.0, 741.0]));
 }
 
 /// The fixture opens on Clients with its 2 records, the layout has the

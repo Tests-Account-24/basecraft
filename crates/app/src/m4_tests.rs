@@ -220,7 +220,7 @@ fn status_toolbar_and_quick_find() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(pos(h.state()), 3);
-    h.get_by_label("◀").click();
+    h.get_by_label(toolbar::tx("Previous record")).click();
     h.run_steps(2);
     assert_eq!(pos(h.state()), 2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowDown);
