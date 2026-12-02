@@ -25,8 +25,8 @@ pub fn t(key: &'static str) -> &'static str {
     match key {
         "Part Setup" => "Eléments",
         "Part Definition" => "Elément",
-        "Create…" => "Créer…",
-        "Change…" => "Modifier…",
+        "Create…" => "Créer...",
+        "Change…" => "Modifier...",
         "Delete" => "Supprimer",
         "Done" => "Fin",
         "Cancel" => "Annuler",
@@ -82,6 +82,27 @@ pub(super) const KINDS: [(u64, &str); 10] = [
     (part::TITLE_FOOTER, "Title Footer"),
     (part::BOTTOM_NAVIGATION, "Bottom Navigation"),
 ];
+
+/// A padlock in its 16 px square: a part with a fixed place.
+fn padlock(p: &egui::Painter, r: egui::Rect) {
+    use egui::{pos2, vec2};
+    let ink = crate::chrome::rgb(0x6D6D6D);
+    let body = egui::Rect::from_min_size(r.min + vec2(3.0, 7.0), vec2(10.0, 8.0));
+    p.rect_filled(body, 1.0, ink);
+    let s = egui::Stroke::new(1.5, ink);
+    let (l, rr, top) = (r.left() + 5.5, r.left() + 10.5, r.top() + 2.5);
+    p.add(egui::Shape::line(
+        vec![
+            pos2(l, body.top()),
+            pos2(l, top + 1.5),
+            pos2(l + 1.5, top),
+            pos2(rr - 1.5, top),
+            pos2(rr, top + 1.5),
+            pos2(rr, body.top()),
+        ],
+        s,
+    ));
+}
 
 fn is_sub(kind: u64) -> bool {
     matches!(kind, part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY)
@@ -364,92 +385,112 @@ impl Designer {
         st.selected = self.sel_part.or(st.selected);
     }
 
+    /// *Eléments* as VIS-17 measures it: a 336 × 214 px client area, the
+    /// list (11, 42, 228 × 191), the buttons in a column at x 251.
     fn parts_list(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Parts, done: &mut bool) {
+        use crate::wpf::{self, at};
+        use egui::{Sense, Stroke};
         let n = self.layout.parts.len();
         let labels: Vec<String> = (0..n).map(|i| self.part_label(doc, i)).collect();
         let kinds: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
         let mut drop = None;
-        egui::Modal::new(egui::Id::NULL.with("parts_list")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.heading(t("Part Setup"));
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_min_width(300.0);
-                    for i in 0..n {
-                        let r = ui
-                            .horizontal(|ui| {
-                                if movable(kinds[i]) {
-                                    ui.dnd_drag_source(
-                                        egui::Id::NULL.with(("part_drag", i)),
-                                        i,
-                                        |ui| ui.label("⬍"),
-                                    );
-                                } else {
-                                    ui.label("🔒");
-                                }
-                                ui.selectable_label(st.selected == Some(i), &labels[i])
-                            })
-                            .inner;
-                        if r.clicked() {
-                            st.selected = Some(i);
-                        }
-                        if r.double_clicked() {
-                            st.edit = Some(Edit {
-                                at: Some(i),
-                                kind: kinds[i],
-                                to: self.layout.parts[i]
-                                    .break_field
-                                    .map_or((self.layout.table_occurrence & 0xFFF) as u32, |b| b.0),
-                                field: self.layout.parts[i].break_field.map(|b| b.1),
-                            });
-                        }
-                        if let Some(from) = r.dnd_release_payload::<usize>() {
-                            drop = Some((*from, i));
-                        }
-                    }
-                });
-                ui.vertical(|ui| {
-                    if ui.button(t("Create…")).clicked() {
-                        st.edit = Some(self.new_edit());
-                    }
-                    let sel = st.selected.filter(|i| *i < n);
-                    if ui
-                        .add_enabled(sel.is_some(), egui::Button::new(t("Change…")))
-                        .clicked()
-                        && let Some(i) = sel
-                    {
-                        let p = &self.layout.parts[i];
-                        st.edit = Some(Edit {
-                            at: Some(i),
-                            kind: p.kind,
-                            to: p
-                                .break_field
-                                .map_or((self.layout.table_occurrence & 0xFFF) as u32, |b| b.0),
-                            field: p.break_field.map(|b| b.1),
-                        });
-                    }
-                    if ui
-                        .add_enabled(sel.is_some() && n > 1, egui::Button::new(t("Delete")))
-                        .clicked()
-                        && let Some(i) = sel
-                    {
-                        if self.part_has_objects(i) {
-                            st.confirm = Some(i);
-                        } else {
-                            // An empty part goes without a question.
-                            self.delete_part(i);
-                            st.selected = None;
-                        }
-                    }
-                    ui.add_space(12.0);
-                    if ui.button(t("Done")).clicked() {
-                        *done = true;
-                    }
-                });
-            });
+        let shut = wpf::dialog(ctx, "parts_list", t("Part Setup"), [336.0, 214.0], |ui| {
+            let o = wpf::origin(ui);
+            wpf::list_box(
+                ui,
+                at(o, [11.0, 42.0, 228.0, 191.0]),
+                crate::chrome::rgb(0xB7D9ED),
+            );
+            for i in 0..n {
+                let y = 46.0 + 21.0 * i as f32;
+                let rr = at(o, [12.0, y - 2.0, 226.0, 20.0]);
+                if st.selected == Some(i) {
+                    let p = ui.painter();
+                    p.rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
+                    p.rect_stroke(
+                        rr,
+                        0.0,
+                        Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let row = wpf::row(ui, rr, ("part", i));
+                let icon = at(o, [17.0, y, 16.0, 16.0]);
+                if movable(kinds[i]) {
+                    ui.interact(icon, ui.scope_id().with(("part_drag", i)), Sense::drag())
+                        .dnd_set_drag_payload(i);
+                    wpf::handle(ui, icon, wpf::INK);
+                } else {
+                    padlock(ui.painter(), icon);
+                }
+                // The icon named as what it means, one per row.
+                let mark = if movable(kinds[i]) { "⬍" } else { "🔒" };
+                ui.interact(icon, ui.scope_id().with(("part_icon", i)), Sense::hover())
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, mark)
+                    });
+                let w = wpf::width(ui, &labels[i]).min(200.0);
+                let name = wpf::text_in(
+                    ui,
+                    at(o, [35.0, y, w, 15.0]),
+                    &labels[i],
+                    &labels[i],
+                    wpf::ROW_INK,
+                );
+                if row.clicked() || name.clicked() {
+                    st.selected = Some(i);
+                }
+                if row.double_clicked() || name.double_clicked() {
+                    st.edit = Some(self.edit_of(i));
+                }
+                if let Some(from) = row.dnd_release_payload::<usize>() {
+                    drop = Some((*from, i));
+                }
+            }
+            let b = |y: f32| at(o, [251.0, y, 75.0, 22.0]);
+            if wpf::button(ui, b(42.0), t("Create…"), true, false).clicked() {
+                st.edit = Some(self.new_edit());
+            }
+            let sel = st.selected.filter(|i| *i < n);
+            if wpf::button(ui, b(73.0), t("Change…"), sel.is_some(), false).clicked()
+                && let Some(i) = sel
+            {
+                st.edit = Some(self.edit_of(i));
+            }
+            let can_delete = sel.is_some() && n > 1;
+            if wpf::button(ui, b(104.0), t("Delete"), can_delete, false).clicked()
+                && let Some(i) = sel
+            {
+                if self.part_has_objects(i) {
+                    st.confirm = Some(i);
+                } else {
+                    // An empty part goes without a question.
+                    self.delete_part(i);
+                    st.selected = None;
+                }
+            }
+            if wpf::button(ui, b(135.0), t("Done"), true, true).clicked() {
+                *done = true;
+            }
         });
+        if shut {
+            *done = true;
+        }
         if let Some((from, to)) = drop {
             self.move_part(from, to);
+        }
+    }
+
+    /// *Elément* for part `i` as it is.
+    fn edit_of(&self, i: usize) -> Edit {
+        let p = &self.layout.parts[i];
+        Edit {
+            at: Some(i),
+            kind: p.kind,
+            to: p
+                .break_field
+                .map_or((self.layout.table_occurrence & 0xFFF) as u32, |b| b.0),
+            field: p.break_field.map(|b| b.1),
         }
     }
 

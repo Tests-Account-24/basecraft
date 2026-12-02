@@ -120,8 +120,13 @@ pub(crate) fn vis_file() -> Vec<u8> {
         }
     }
     ds.insert_portal(&d, b(138.0, 240.0, 520.0, 348.0), fto, 3, &[fk, montant]);
-    // The row fields, relative to the portal.
+    // The row fields, relative to the portal; the portal's options as
+    // VIS-15 shows them: no deletion, scroll bar on, not reset.
     for o in &mut ds.layout.objects {
+        if o.kind == fmp12::layouts::kind::PORTAL {
+            use fmp12::layouts::portal_flags as pf;
+            o.portal_flags = pf::SCROLL_BAR | pf::NO_RESET;
+        }
         match o.field.map(|f| f.1 as u32) {
             Some(f) if o.parent.is_some() && f == fk => o.bounds = b(1.0, 1.0, 161.0, 33.0),
             Some(f) if o.parent.is_some() && f == montant => {
@@ -348,7 +353,75 @@ const WINDOWS: &[Vis] = &[
             })
         },
     },
+    Vis {
+        id: "VIS-11",
+        crop: Crop::Area(|| modal("md_options")),
+        open: |h| field_options(h, "Id", Some("Validation")),
+    },
+    Vis {
+        id: "VIS-12",
+        crop: Crop::Area(|| modal("md_options")),
+        open: |h| field_options(h, "Id", Some("Autres options")),
+    },
+    Vis {
+        id: "VIS-13",
+        crop: Crop::Area(|| modal("md_options")),
+        open: |h| field_options(h, "NomMaj", None),
+    },
+    Vis {
+        id: "VIS-14",
+        crop: Crop::Area(|| modal("edit_value_list")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_value_lists(&ctx);
+            h.run_steps(4);
+            h.get_all_by_label("Liste").last().unwrap().click();
+            h.run_steps(2);
+            h.get_by_label("Modifier...").click();
+        },
+    },
+    Vis {
+        id: "VIS-15",
+        crop: Crop::Area(|| modal("portal_edit")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let app = h.state_mut();
+            let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+            let portal = ds
+                .layout
+                .objects
+                .iter()
+                .find(|o| o.kind == fmp12::layouts::kind::PORTAL)
+                .unwrap()
+                .id;
+            ds.open_portal_setup(portal, d);
+        },
+    },
+    Vis {
+        id: "VIS-17",
+        crop: Crop::Area(|| modal("parts_list")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().open_parts();
+        },
+    },
 ];
+
+/// Manage Database › Fields › `field` › Options…, then the tab `tab`.
+fn field_options(h: &mut Harness<'static, App>, field: &str, tab: Option<&str>) {
+    h.state_mut().open_manage_database();
+    h.run_steps(4);
+    h.get_all_by_label(field).last().unwrap().click();
+    h.run_steps(4);
+    h.get_by_label("Options...").click();
+    if let Some(tab) = tab {
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, tab)
+            .click();
+    }
+}
 
 /// The analyst's folder: `$BASECRAFT_ANALYSE`, else `basecraft-cleanroom/
 /// analyse` beside one of this checkout's parent folders.

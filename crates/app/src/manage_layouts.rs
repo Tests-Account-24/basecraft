@@ -1053,13 +1053,13 @@ pub(crate) mod tests {
         }
         h.run_steps(3);
         // M10: the list, the top navigation locked, the body movable.
-        h.get_by_label("Eléments");
+        assert!(h.state().designer.as_ref().unwrap().parts_ui.is_some());
         assert_eq!(part_labels(&h), ["Navigation de haut de page", "Corps"]);
         assert_eq!(h.query_all_by_label("🔒").count(), 1);
         assert_eq!(h.query_all_by_label("⬍").count(), 1);
         // M11: En-tête, then Pied de page; the first free kind is
         // preselected, the kinds the layout has are greyed.
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         // The layout toolbar's Element tool has the same name.
         assert!(h.query_all_by_label("Elément").count() >= 2);
         let first = h.get_by_label("En-tête initial");
@@ -1073,7 +1073,7 @@ pub(crate) mod tests {
         );
         click(&mut h, "En-tête");
         click(&mut h, "OK");
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         click(&mut h, "Pied de page");
         click(&mut h, "OK");
         assert_eq!(
@@ -1087,7 +1087,7 @@ pub(crate) mod tests {
         );
         assert_eq!(h.query_all_by_label("🔒").count(), 3);
         // M12: a sub-summary on t: OK greyed until the field; below.
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         click(&mut h, "Sous-récapitulatif après tri sur");
         assert!(h.get_by_label("OK").accesskit_node().is_disabled());
         click(&mut h, "t");
