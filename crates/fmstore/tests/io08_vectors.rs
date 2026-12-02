@@ -1,0 +1,646 @@
+//! IO-08 v1.0 (FileMaker clipboard formats): every vector (C1–C9, P1–P3)
+//! on a synthetic file, the envelope, malformed input, and a copy →
+//! encode → decode → paste round trip for each kind with the « 2 »
+//! renames. Formulas are "compiled" by a fake compiler (the text as
+//! bytes) and rendered back by a fake `calc_text`. Run with
+//! `--nocapture` for the summary.
+#![allow(clippy::panic)]
+
+mod common;
+
+use common::Tally;
+use fmstore::clipboard::{
+    self, CalcSite, ClipError, Kind, Pasted, Selection, Target, copy, decode, encode, paste,
+    paste_bytes,
+};
+use fmstore::customfunctions::{CfDef, create_custom_function, read_custom_functions};
+use fmstore::fields::{DataType, Kind as FieldKind, NewField, create_field, read_fields};
+use fmstore::header::Header;
+use fmstore::layouts::{
+    Bounds, NewKind, NewObject, OBJ_RECTANGLE, Place, add_object, create_layout, field_record,
+    read_objects, shape_record, text_record,
+};
+use fmstore::scripts::{
+    Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
+};
+use fmstore::tables::{Author, TABLES, create_table, id_value, read_catalog};
+use fmstore::tree::{ItemKey, build_items};
+use fmstore::update::Layout;
+use fmstore::valuelists::{CUSTOM, VlDef, create_value_list, read_value_lists};
+use fmstore::xmlimport::{Element, parse};
+
+const WHO: Author<'static> = Author {
+    user: "user",
+    account: "Admin",
+};
+
+fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("unexpected error: {e:?}"),
+    }
+}
+
+/// The fake stored form of a formula: its text.
+fn calc(t: &str) -> Calc {
+    Calc {
+        source: t.as_bytes().to_vec(),
+        exec: t.as_bytes().to_vec(),
+    }
+}
+
+fn calc_text(src: &[u8]) -> String {
+    String::from_utf8_lossy(src).into_owned()
+}
+
+/// Refuses text containing `!!` (so the `/*…*/` retry is exercised).
+fn compiler(text: &str, _: CalcSite<'_>) -> Option<Calc> {
+    (!text.contains("!!")).then(|| calc(text))
+}
+
+struct Fixture {
+    file: Vec<u8>,
+    table: u32,
+    t: u32,
+    cf1: u32,
+    vl1: u32,
+    s1: u32,
+    layout: u32,
+    objects: Vec<u32>,
+}
+
+/// Table `fnd` (5 default fields + 13 = 18), field `t` (text), a
+/// calculation `c` and an auto-entered `a`; `cf1(x;y) = x + y`; `vl1`
+/// = a, b; script `S1` = Set Variable, comment; layout `L` of 26 objects.
+fn fixture() -> Fixture {
+    let lay = Layout::default();
+    let f = &mut ok(build_items(Header::new(0x1000), &[], lay));
+    let tb = ok(create_table(f, "fnd", WHO, lay));
+    let t = ok(create_field(
+        f,
+        tb.id,
+        "t",
+        &NewField::standard(DataType::Text),
+        WHO,
+        lay,
+    ))
+    .0;
+    let formula = |text: &str| {
+        let c = calc(text);
+        [
+            (
+                ItemKey::value(vec![vec![0x04]]),
+                id_value(tb.occurrence).unwrap_or_default(),
+            ),
+            (ItemKey::value(vec![vec![0x05]]), c.source),
+            (ItemKey::value(vec![vec![0x06]]), c.exec),
+        ]
+        .into_iter()
+        .collect()
+    };
+    let cspec = NewField {
+        kind: FieldKind::Calculation,
+        formula: formula("t & \"x\""),
+        ..NewField::standard(DataType::Text)
+    };
+    ok(create_field(f, tb.id, "c", &cspec, WHO, lay));
+    let mut aspec = NewField::standard(DataType::Text);
+    aspec.options = aspec.options.with_auto_calc(true).with_not_empty(true);
+    aspec.formula = formula("Get ( UUID )");
+    ok(create_field(f, tb.id, "a", &aspec, WHO, lay));
+    for i in 0..10 {
+        ok(create_field(
+            f,
+            tb.id,
+            &format!("n{i}"),
+            &NewField::standard(DataType::Number),
+            WHO,
+            lay,
+        ));
+    }
+    let cf1 = ok(create_custom_function(
+        f,
+        &CfDef {
+            name: "cf1".into(),
+            params: vec!["x".into(), "y".into()],
+            source: calc("x + y").source,
+            exec: calc("x + y").exec,
+            all_accounts: true,
+        },
+        WHO,
+        lay,
+    ));
+    let vl1 = ok(create_value_list(
+        f,
+        "vl1",
+        &VlDef::new(CUSTOM),
+        &["a", "b"],
+        WHO,
+        lay,
+    ));
+    let s1 = ok(create_script(
+        f,
+        &ScriptDef {
+            name: "S1".into(),
+            in_menu: true,
+            full_access: false,
+            steps: vec![set_variable("$x", calc("1"), calc("1")), comment("note")],
+        },
+        None,
+        WHO,
+        lay,
+    ));
+    let layout = ok(create_layout(
+        f,
+        "L",
+        tb.occurrence,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+    let mut objects = vec![];
+    for i in 0..13 {
+        let top = 100.0 + 25.0 * f64::from(i);
+        let b = |l: f64, r: f64| Bounds {
+            top,
+            left: l,
+            bottom: top + 20.0,
+            right: r,
+        };
+        let o: NewObject = match i {
+            0 => shape_record(b(10.0, 60.0), OBJ_RECTANGLE).into(),
+            _ => NewObject {
+                text: Some(format!("lbl{i}")),
+                ..text_record(b(10.0, 60.0)).into()
+            },
+        };
+        objects.push(ok(add_object(f, layout, o, Place::Auto, WHO, lay)));
+        let fr = FieldRef {
+            occurrence: tb.occurrence,
+            field: t,
+        };
+        objects.push(ok(add_object(
+            f,
+            layout,
+            field_record(b(70.0, 200.0), fr, 0, None),
+            Place::Auto,
+            WHO,
+            lay,
+        )));
+    }
+    Fixture {
+        file: f.clone(),
+        table: tb.id,
+        t,
+        cf1,
+        vl1,
+        s1,
+        layout,
+        objects,
+    }
+}
+
+fn copied(file: &[u8], sel: Selection<'_>) -> (Kind, String) {
+    match ok(copy(file, sel, Some(&calc_text))) {
+        Some(c) => c,
+        None => panic!("nothing copied"),
+    }
+}
+
+fn root_of(bytes: &[u8]) -> Element {
+    let (_, xml) = ok(decode(bytes));
+    ok(parse(&xml))
+}
+
+fn count(e: &Element, name: &str) -> usize {
+    e.all(name).count()
+}
+
+fn pasted(file: &mut Vec<u8>, bytes: &[u8], target: Target) -> Pasted {
+    ok(paste_bytes(
+        file,
+        bytes,
+        target,
+        Some(&compiler),
+        WHO,
+        Layout::default(),
+    ))
+}
+
+fn names(p: &Pasted) -> Vec<String> {
+    p.created.iter().map(|c| c.2.clone()).collect()
+}
+
+#[test]
+fn io08_vectors() {
+    let mut t = Tally::default();
+    let fx = fixture();
+    let f = &fx.file;
+    let lay = Layout::default();
+
+    // Format names.
+    let all: Vec<&str> = Kind::ALL.iter().map(|k| k.format_name()).collect();
+    t.check(
+        "formats",
+        all == [
+            "Mac-XML2", "Mac-XMSS", "Mac-XMSC", "Mac-XMFD", "Mac-XMTB", "Mac-XMFN", "Mac-XMVL",
+        ] && Kind::ALL
+            .iter()
+            .all(|k| Kind::from_format_name(k.format_name()) == Some(*k))
+            && clipboard::IMAGE_FORMATS.len() == 3,
+        || format!("{all:?}"),
+    );
+
+    // C6: custom function, exact bytes.
+    let (k, c6) = copied(f, Selection::CustomFunctions(&[fx.cf1]));
+    let c6b = encode(k, &c6);
+    let want6 = "<fmxmlsnippet type=\"FMObjectList\"><CustomFunction id=\"1\" functionArity=\"2\" visible=\"True\" parameters=\"x;y\" name=\"cf1\"><Calculation><![CDATA[x + y]]></Calculation></CustomFunction></fmxmlsnippet>";
+    let (_, x6) = ok(decode(&c6b));
+    t.check(
+        "C6",
+        k == Kind::CustomFunctions
+            && x6 == want6
+            && c6b.len() == 198
+            && c6b[..4] == 194u32.to_le_bytes(),
+        || format!("{} {x6}", c6b.len()),
+    );
+
+    // C7: value list, exact bytes.
+    let (k, c7) = copied(f, Selection::ValueLists(&[fx.vl1]));
+    let c7b = encode(k, &c7);
+    let want7 = "<fmxmlsnippet type=\"FMObjectList\"><ValueList id=\"1\" name=\"vl1\"><Source value=\"Custom\"></Source><CustomValues><Text>a&#13;b</Text></CustomValues></ValueList></fmxmlsnippet>";
+    let (_, x7) = ok(decode(&c7b));
+    t.check(
+        "C7",
+        k == Kind::ValueLists
+            && x7 == want7
+            && c7b.len() == 175
+            && c7b[..4] == 171u32.to_le_bytes(),
+        || format!("{} {x7}", c7b.len()),
+    );
+
+    // C2: two steps.
+    let (k, c2) = copied(
+        f,
+        Selection::Steps {
+            script: fx.s1,
+            positions: &[0, 1],
+        },
+    );
+    let c2b = encode(k, &c2);
+    let r2 = root_of(&c2b);
+    t.check(
+        "C2",
+        k == Kind::Steps
+            && k.format_name() == "Mac-XMSS"
+            && r2.attr("type") == Some("FMObjectList")
+            && count(&r2, "Step") == 2
+            && !c2b[4..].contains(&b'\n')
+            && c2b[..4] == (c2b.len() as u32 - 4).to_le_bytes(),
+        || c2.clone(),
+    );
+
+    // C3: a script with its 2 steps.
+    let (k, c3) = copied(f, Selection::Scripts(&[fx.s1]));
+    let c3b = encode(k, &c3);
+    let r3 = root_of(&c3b);
+    let sc = r3.all("Script").next();
+    t.check(
+        "C3",
+        k == Kind::Scripts
+            && sc.is_some_and(|s| {
+                count(s, "Step") == 2
+                    && s.attr("name") == Some("S1")
+                    && s.attr("includeInMenu") == Some("True")
+                    && s.attr("SiriShortcutVisible") == Some("False")
+                    && s.attr("runFullAccess") == Some("False")
+            }),
+        || c3.clone(),
+    );
+
+    // C4: one field.
+    let (k, c4) = copied(
+        f,
+        Selection::Fields {
+            table: fx.table,
+            ids: &[fx.t],
+        },
+    );
+    let c4b = encode(k, &c4);
+    let r4 = root_of(&c4b);
+    let fe = r4.all("Field").next();
+    let tree = fe.is_some_and(|e| {
+        [
+            "Comment",
+            "AutoEnter",
+            "Validation",
+            "Storage",
+            "Annotation",
+            "DisplayNames",
+        ]
+        .iter()
+        .all(|c| count(e, c) == 1)
+            && e.attr("dataType") == Some("Text")
+            && e.attr("fieldType") == Some("Normal")
+            && e.attr("name") == Some("t")
+    });
+    t.check(
+        "C4",
+        k == Kind::Fields && count(&r4, "Field") == 1 && tree,
+        || c4.clone(),
+    );
+
+    // C5: a table with its 18 fields; formulas in the application words.
+    let (k, c5) = copied(f, Selection::Tables(&[fx.table]));
+    let c5b = encode(k, &c5);
+    let r5 = root_of(&c5b);
+    let bt = r5.all("BaseTable").next();
+    t.check(
+        "C5",
+        k == Kind::Tables
+            && bt.is_some_and(|b| count(b, "Field") == 18 && b.attr("name") == Some("fnd"))
+            && c5.contains("<![CDATA[Get ( UUID )]]>")
+            && c5.contains("<Calculation table=\"fnd\"><![CDATA[t & \"x\"]]></Calculation>"),
+        || c5.clone(),
+    );
+
+    // C1: layout objects, declaration and line breaks.
+    let (k, c1) = copied(
+        f,
+        Selection::LayoutObjects {
+            layout: fx.layout,
+            ids: &fx.objects,
+        },
+    );
+    let c1b = encode(k, &c1);
+    let (ty, x1) = ok(decode(&c1b));
+    let r1 = ok(parse(&x1));
+    let lo = r1.all("Layout").next();
+    t.check(
+        "C1",
+        k == Kind::LayoutObjects
+            && ty == "LayoutObjectList"
+            && x1.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<fmxmlsnippet type=\"LayoutObjectList\">\n")
+            && lo.is_some_and(|l| {
+                count(l, "Object") == 26
+                    && l.attr("enclosingRectTop") == Some("100")
+                    && l.attr("enclosingRectLeft") == Some("10")
+                    && l.attr("enclosingRectRight") == Some("200")
+            }),
+        || x1.chars().take(400).collect(),
+    );
+
+    // C8, C9: nothing copied.
+    let none = [
+        Selection::ManagedLayout(fx.layout),
+        Selection::Theme,
+        Selection::StandardMenuSet,
+        Selection::RelationshipGraph,
+    ]
+    .into_iter()
+    .all(|s| ok(copy(f, s, None)).is_none());
+    t.check(
+        "C8",
+        ok(copy(f, Selection::ManagedLayout(fx.layout), None)).is_none(),
+        String::new,
+    );
+    t.check("C9", none, String::new);
+
+    // P1: C6 into the same file → cf1 2.
+    let mut g = f.clone();
+    let p1 = pasted(&mut g, &c6b, Target::File);
+    let cfs = ok(read_custom_functions(&g));
+    let new = cfs.values().find(|c| c.def.name == "cf1 2");
+    t.check(
+        "P1",
+        names(&p1) == ["cf1 2"]
+            && new.is_some_and(|c| c.def.params == ["x", "y"] && c.def.source == b"x + y"),
+        || format!("{p1:?}"),
+    );
+    // Third copy (§4 🔸): cf1 3.
+    let p1b = pasted(&mut g, &c6b, Target::File);
+    t.check("P1-third", names(&p1b) == ["cf1 3"], || format!("{p1b:?}"));
+
+    // P2: hand-written cf2 with id 99.
+    let hand = "<fmxmlsnippet type=\"FMObjectList\"><CustomFunction id=\"99\" functionArity=\"1\" visible=\"True\" parameters=\"a\" name=\"cf2\"><Calculation><![CDATA[a * 2]]></Calculation></CustomFunction></fmxmlsnippet>";
+    let mut g = f.clone();
+    let p2 = pasted(&mut g, &encode_raw(hand), Target::File);
+    t.check("P2", names(&p2) == ["cf2"] && p2.created[0].1 != 99, || {
+        format!("{p2:?}")
+    });
+
+    // P3: C4 into the same table → t 2, options kept.
+    let mut g = f.clone();
+    let p3 = pasted(&mut g, &c4b, Target::Table(fx.table));
+    let fc = ok(read_fields(&g, fx.table));
+    t.check(
+        "P3",
+        names(&p3) == ["t 2"] && fc.named("t 2").is_some(),
+        || format!("{p3:?}"),
+    );
+
+    // Round trips, each kind.
+    // Fields: calculation and auto-enter re-compiled, validation kept.
+    let (_, cf) = copied(
+        f,
+        Selection::Fields {
+            table: fx.table,
+            ids: &field_ids(f, fx.table, &["c", "a"]),
+        },
+    );
+    let mut g = f.clone();
+    let p = pasted(&mut g, &encode(Kind::Fields, &cf), Target::Table(fx.table));
+    let fc = ok(read_fields(&g, fx.table));
+    let a2 = fc.named("a 2").map(|x| x.options());
+    t.check(
+        "RT-fields",
+        names(&p) == ["c 2", "a 2"]
+            && a2.is_some_and(|o| o.auto_calc() && o.not_empty())
+            && fc
+                .named("c 2")
+                .and_then(|x| x.definition)
+                .and_then(|d| d.kind())
+                == Some(FieldKind::Calculation),
+        || format!("{p:?}"),
+    );
+    // Without a compiler: the formulas are listed as skipped.
+    let mut g = f.clone();
+    let p = ok(paste_bytes(
+        &mut g,
+        &encode(Kind::Fields, &cf),
+        Target::Table(fx.table),
+        None,
+        WHO,
+        lay,
+    ));
+    t.check(
+        "RT-fields-no-compiler",
+        names(&p) == ["a 2"] && p.skipped.len() == 2,
+        || format!("{p:?}"),
+    );
+
+    // Tables: fnd 2 with 18 fields.
+    let mut g = f.clone();
+    let p = pasted(&mut g, &c5b, Target::File);
+    let tid = p.created.first().map(|c| c.1).unwrap_or_default();
+    t.check(
+        "RT-tables",
+        p.created.first().map(|c| c.2.as_str()) == Some("fnd 2")
+            && ok(read_fields(&g, tid)).fields.len() == 18
+            && ok(read_catalog(&g, &TABLES)).entries.len() == 2,
+        || format!("{p:?}"),
+    );
+
+    // Scripts: S1 2 with the same steps.
+    let mut g = f.clone();
+    let p = pasted(&mut g, &c3b, Target::File);
+    let ss = ok(read_scripts(&g));
+    let orig = &ss[&fx.s1].steps;
+    let copy2 = ss.values().find(|s| s.name == "S1 2");
+    t.check(
+        "RT-scripts",
+        names(&p) == ["S1 2"]
+            && copy2.is_some_and(|s| {
+                s.steps.len() == 2
+                    && s.steps
+                        .iter()
+                        .zip(orig)
+                        .all(|(a, b)| a.code == b.code && a.flags == b.flags && a.parts == b.parts)
+            }),
+        || format!("{p:?}"),
+    );
+
+    // Steps: inserted after step 0.
+    let mut g = f.clone();
+    pasted(
+        &mut g,
+        &c2b,
+        Target::Script {
+            id: fx.s1,
+            after: Some(0),
+        },
+    );
+    let st = &ok(read_scripts(&g))[&fx.s1].steps;
+    let codes: Vec<u16> = st.iter().map(|s| s.code).collect();
+    t.check("RT-steps", codes == [141, 141, 89, 89], || {
+        format!("{codes:?}")
+    });
+
+    // Value lists: vl1 2 = a, b.
+    let mut g = f.clone();
+    let p = pasted(&mut g, &c7b, Target::File);
+    let vls = ok(read_value_lists(&g));
+    t.check(
+        "RT-valuelists",
+        names(&p) == ["vl1 2"]
+            && vls
+                .values()
+                .any(|l| l.name == "vl1 2" && l.values == ["a", "b"]),
+        || format!("{p:?}"),
+    );
+
+    // Layout objects: 26 more, same texts.
+    let mut g = f.clone();
+    let p = pasted(&mut g, &c1b, Target::Layout(fx.layout));
+    let objs = ok(read_objects(&g, fx.layout));
+    let texts = objs
+        .objects
+        .iter()
+        .filter(|o| o.text.as_deref() == Some("lbl5"))
+        .count();
+    t.check(
+        "RT-layout",
+        p.created.len() == 26 && objs.objects.len() == 52 && texts == 2 && p.skipped.is_empty(),
+        || format!("{p:?}"),
+    );
+
+    // A formula the compiler refuses is retried as a comment (LOC-01).
+    let mut g = f.clone();
+    let bad = "<fmxmlsnippet type=\"FMObjectList\"><Step enable=\"True\" id=\"103\" name=\"x\"><Calculation><![CDATA[1 !! 2]]></Calculation></Step></fmxmlsnippet>";
+    let p = ok(paste(
+        &mut g,
+        bad,
+        Target::Script {
+            id: fx.s1,
+            after: None,
+        },
+        Some(&|t: &str, _: CalcSite<'_>| (t.starts_with("/*")).then(|| calc(t))),
+        WHO,
+        lay,
+    ));
+    let last = ok(read_scripts(&g))[&fx.s1].steps.last().cloned();
+    t.check(
+        "paste-comment",
+        p.skipped.is_empty()
+            && last.is_some_and(|s| {
+                s.code == 103
+                    && s.parts.get(&0).and_then(|p| p.calc.clone()) == Some(calc("/*1 !! 2*/"))
+            }),
+        || format!("{p:?}"),
+    );
+
+    // Malformed (🔸): errors, the file unchanged, no panic.
+    let mut g = f.clone();
+    let mut short = c6b.clone();
+    short.pop();
+    let errs = [
+        decode(&[1, 0]).err() == Some(ClipError::Short),
+        matches!(
+            decode(&short),
+            Err(ClipError::Length {
+                declared: 194,
+                actual: 193
+            })
+        ),
+        matches!(
+            decode(&encode_raw("<fmxmlsnippet><a></fmxmlsnippet>")),
+            Err(ClipError::Xml(_))
+        ),
+        matches!(decode(&encode_raw("<other/>")), Err(ClipError::Root(_))),
+        matches!(
+            decode(&[4, 0, 0, 0, 0xFF, 0xFE, 0, 0]),
+            Err(ClipError::NotUtf8)
+        ),
+        paste(&mut g, "<fmxmlsnippet><Step", Target::File, None, WHO, lay).is_err(),
+        matches!(
+            paste(&mut g, &c4, Target::File, None, WHO, lay),
+            Err(ClipError::Xml(_)) | Err(ClipError::Root(_))
+        ),
+        paste_bytes(&mut g, &c4b, Target::File, None, WHO, lay)
+            == Err(ClipError::Target("a table")),
+        paste_bytes(
+            &mut g,
+            &c2b,
+            Target::Script {
+                id: 999,
+                after: None,
+            },
+            None,
+            WHO,
+            lay,
+        )
+        .is_err(),
+    ];
+    t.check("malformed", errs.iter().all(|e| *e) && g == fx.file, || {
+        format!("{errs:?}")
+    });
+
+    t.report("IO-08");
+}
+
+/// Bytes with a correct length prefix around `xml`.
+fn encode_raw(xml: &str) -> Vec<u8> {
+    let mut b = (xml.len() as u32).to_le_bytes().to_vec();
+    b.extend_from_slice(xml.as_bytes());
+    b
+}
+
+fn field_ids(f: &[u8], table: u32, names: &[&str]) -> Vec<u32> {
+    let fc = ok(read_fields(f, table));
+    names
+        .iter()
+        .filter_map(|n| fc.named(n).map(|x| x.id))
+        .collect()
+}

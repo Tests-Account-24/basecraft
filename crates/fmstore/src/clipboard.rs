@@ -1,0 +1,1311 @@
+//! IO-08 v1.0: the FileMaker clipboard formats. Pure data: nothing here
+//! touches the system clipboard.
+//!
+//! - [`Kind`]: the seven `Mac-XM??` formats and their `fmxmlsnippet`
+//!   type; layout objects also carry [`IMAGE_FORMATS`] (🔸 no image is
+//!   produced);
+//! - [`encode`] / [`decode`]: the envelope (4-byte little-endian length,
+//!   UTF-8 XML without a BOM) around the `fmxmlsnippet` root;
+//! - [`copy`]: a selection of a file → the snippet's content; a layout
+//!   in *Gérer les modèles*, a theme, the standard menu set and the
+//!   relationship graph copy nothing (`Ok(None)`, §2.3);
+//! - [`paste`]: snippet XML → objects created with this crate's writers.
+//!   The XML's `id`s are ignored; a taken name gets « 2 » (then « 3 »…,
+//!   🔸) through the add-on rename rule; formulas are compiled by a
+//!   caller-supplied [`Compiler`]; without one they are listed in
+//!   [`Pasted::skipped`]. A failed paste leaves the file unchanged.
+//!
+//! Choices, each 🔸 or silent in the spec:
+//! - calculation text comes from a [`CalcText`] callback (the application
+//!   language's function names, LOC-01); without it formulas are empty;
+//! - fields follow §2.2's tree; `indexLanguage` is the language's
+//!   English name (ignored on paste: the target's default is kept),
+//!   `maxLength` is empty unless set, `StrictValidation` is « no user
+//!   override », `StrictDataType` is `Numeric` or `FourDigitYear`; a
+//!   summary field is copied but not pasted;
+//! - value lists: custom values joined by CR (§2.2); a list from a field
+//!   is `<Source value="Field">` with `PrimaryField` / `SecondaryField`
+//!   holding `<Field table= id= name=>`; an external list is
+//!   `<Source value="External">` and is not pasted;
+//! - steps (their per-step trees are SCR-*'s, not reproduced): the name
+//!   is IO-07's English step name (FileMaker writes the application
+//!   language's), then `<Options param= param2= repetition=>flags`, the
+//!   reference (`<Field table= id= name=>`, `<Script id= name=>`,
+//!   `<Layout id= name=>`), then each part's `<Name part=>` and
+//!   `<Calculation part=>` (CDATA). Other stored step data (sorts, find
+//!   requests, paths, raw keys) is not carried. On paste a missing
+//!   `part` takes the next number, missing `Options` give
+//!   `HAS_CALC` when a calculation is present; references are found by
+//!   name (scripts of the same paste first); If / Else positions are
+//!   recomputed. A formula the compiler refuses is retried as a comment
+//!   `/*…*/` (LOC-01 §… « pasted »), else skipped;
+//! - scripts: `SiriShortcutVisible` is always `False`;
+//! - layout objects: IO-07's `LayoutObject` tree named `Object`
+//!   ([`crate::xmlcopy::layout_objects`]) inside `<Layout enclosingRect…>`
+//!   (the union of the objects' bounds); one element per line, tabs; no
+//!   trailing line break. Pasted: texts, fields (by occurrence and field
+//!   name), rectangles and lines, at their bounds, in the part holding
+//!   their top; other objects are skipped;
+//! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+
+use crate::addons::unique;
+use crate::customfunctions::{CfDef, create_custom_function, read_custom_functions};
+use crate::fields::{
+    DataType, Field, Kind as FieldKind, NewField, create_field, delete_field, read_fields,
+};
+use crate::layouts::{self, Bounds, NewObject, Place, add_object, set_object_name};
+use crate::occurrences::OccDef;
+use crate::options::{IndexLang, Options as FieldOptions};
+use crate::scripts::{self, Calc, FieldRef, ObjRef, Part, ScriptDef, Step};
+use crate::tables::{self, Author, Catalog, create_table, id_value, parse_id_value};
+use crate::tree::ItemKey;
+use crate::update::Layout as Storage;
+use crate::valuelists::{self, VlDef, create_value_list, read_value_lists};
+use crate::xmlcopy::{self, CalcText, escape_text, step_name};
+use crate::xmlimport::{Element, ParseError, parse};
+
+/// A clipboard format of FileMaker (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    LayoutObjects,
+    Steps,
+    Scripts,
+    Fields,
+    /// Tables, each with all its fields.
+    Tables,
+    CustomFunctions,
+    ValueLists,
+}
+
+/// The image formats put beside [`Kind::LayoutObjects`] (§2.1; 🔸 not
+/// produced).
+pub const IMAGE_FORMATS: [&str; 3] = ["CF_DIB", "CF_BITMAP", "CF_DIBV5"];
+
+impl Kind {
+    pub const ALL: [Self; 7] = [
+        Self::LayoutObjects,
+        Self::Steps,
+        Self::Scripts,
+        Self::Fields,
+        Self::Tables,
+        Self::CustomFunctions,
+        Self::ValueLists,
+    ];
+
+    /// The registered Windows format name.
+    pub fn format_name(self) -> &'static str {
+        match self {
+            Self::LayoutObjects => "Mac-XML2",
+            Self::Steps => "Mac-XMSS",
+            Self::Scripts => "Mac-XMSC",
+            Self::Fields => "Mac-XMFD",
+            Self::Tables => "Mac-XMTB",
+            Self::CustomFunctions => "Mac-XMFN",
+            Self::ValueLists => "Mac-XMVL",
+        }
+    }
+
+    pub fn from_format_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.format_name() == name)
+    }
+
+    /// The root's `type`.
+    pub fn snippet_type(self) -> &'static str {
+        match self {
+            Self::LayoutObjects => "LayoutObjectList",
+            _ => "FMObjectList",
+        }
+    }
+}
+
+/// Why a decode, copy or paste failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipError {
+    /// Fewer than 4 bytes.
+    Short,
+    /// The length prefix is not the size of what follows.
+    Length {
+        declared: u32,
+        actual: usize,
+    },
+    NotUtf8,
+    Xml(ParseError),
+    /// The root is not `fmxmlsnippet`.
+    Root(String),
+    /// The paste needs this target (a table, a script, a layout).
+    Target(&'static str),
+    /// Nothing to copy at this place (an unknown id).
+    NotFound(&'static str, u32),
+    /// A reader or writer of the file failed.
+    File(String),
+}
+
+fn file_err<E: Debug>(e: E) -> ClipError {
+    ClipError::File(format!("{e:?}"))
+}
+
+// ---------------------------------------------------------------- envelope
+
+const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+
+/// The full snippet: `content` inside `<fmxmlsnippet type=…>`; layout
+/// objects with the XML declaration and line breaks (§2.1).
+pub fn snippet(kind: Kind, content: &str) -> String {
+    let t = kind.snippet_type();
+    match kind {
+        Kind::LayoutObjects => {
+            format!("{DECL}\n<fmxmlsnippet type=\"{t}\">\n{content}</fmxmlsnippet>")
+        }
+        _ => format!("<fmxmlsnippet type=\"{t}\">{content}</fmxmlsnippet>"),
+    }
+}
+
+/// The clipboard data of `kind`: the length of the XML (u32 LE), then
+/// [`snippet`] in UTF-8.
+pub fn encode(kind: Kind, content: &str) -> Vec<u8> {
+    let xml = snippet(kind, content);
+    let mut out = (xml.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(xml.as_bytes());
+    out
+}
+
+/// The root's `type` and the XML of clipboard data. The length must be
+/// the size minus 4; the root must be `fmxmlsnippet`.
+pub fn decode(bytes: &[u8]) -> Result<(String, String), ClipError> {
+    let (len, rest) = bytes.split_first_chunk::<4>().ok_or(ClipError::Short)?;
+    let declared = u32::from_le_bytes(*len);
+    if usize::try_from(declared).ok() != Some(rest.len()) {
+        return Err(ClipError::Length {
+            declared,
+            actual: rest.len(),
+        });
+    }
+    let xml = std::str::from_utf8(rest).map_err(|_| ClipError::NotUtf8)?;
+    let root = parse(xml).map_err(ClipError::Xml)?;
+    if root.name != "fmxmlsnippet" {
+        return Err(ClipError::Root(root.name));
+    }
+    Ok((
+        root.attr("type").unwrap_or_default().to_string(),
+        xml.into(),
+    ))
+}
+
+// ---------------------------------------------------------------- writer
+
+fn tf(b: bool) -> &'static str {
+    if b { "True" } else { "False" }
+}
+
+type Attrs<'a> = &'a [(&'a str, String)];
+
+macro_rules! at {
+    ($($k:literal => $v:expr),* $(,)?) => { &[$(($k, ($v).to_string())),*] };
+}
+
+/// One-line XML.
+#[derive(Default)]
+struct W(String);
+
+impl W {
+    fn el(&mut self, tag: &str, attrs: Attrs<'_>, f: impl FnOnce(&mut Self)) {
+        self.0.push('<');
+        self.0.push_str(tag);
+        for (k, v) in attrs {
+            self.0.push_str(&format!(" {k}=\"{}\"", escape_text(v)));
+        }
+        self.0.push('>');
+        f(self);
+        self.0.push_str(&format!("</{tag}>"));
+    }
+
+    fn empty(&mut self, tag: &str, attrs: Attrs<'_>) {
+        self.el(tag, attrs, |_| {});
+    }
+
+    fn text(&mut self, tag: &str, attrs: Attrs<'_>, t: &str) {
+        self.el(tag, attrs, |w| w.0.push_str(&escape_text(t)));
+    }
+
+    fn cdata(&mut self, tag: &str, attrs: Attrs<'_>, t: &str) {
+        self.el(tag, attrs, |w| {
+            w.0.push_str("<![CDATA[");
+            w.0.push_str(&t.replace("]]>", "]]]]><![CDATA[>"));
+            w.0.push_str("]]>");
+        });
+    }
+}
+
+// ---------------------------------------------------------------- copy
+
+/// What is selected when Copy is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection<'a> {
+    /// Layout mode: objects of a layout.
+    LayoutObjects {
+        layout: u32,
+        ids: &'a [u32],
+    },
+    /// Script workspace: steps of a script, by position from 0.
+    Steps {
+        script: u32,
+        positions: &'a [usize],
+    },
+    Scripts(&'a [u32]),
+    Fields {
+        table: u32,
+        ids: &'a [u32],
+    },
+    Tables(&'a [u32]),
+    CustomFunctions(&'a [u32]),
+    ValueLists(&'a [u32]),
+    /// A layout in *Gérer les modèles* (copies nothing, C8).
+    ManagedLayout(u32),
+    /// A theme (copies nothing, C9).
+    Theme,
+    /// The standard menu set (copies nothing, C9).
+    StandardMenuSet,
+    /// The relationship graph (copies nothing, C9).
+    RelationshipGraph,
+}
+
+struct Src<'a> {
+    file: &'a [u8],
+    calc_text: Option<CalcText<'a>>,
+    occs: Catalog,
+    tables: Catalog,
+    scripts: BTreeMap<u32, scripts::ScriptEntry>,
+    layouts: BTreeMap<u32, layouts::LayoutEntry>,
+}
+
+/// The English name of an index language, as IO-07 writes it.
+fn lang_name(lang: IndexLang) -> String {
+    match lang {
+        IndexLang::Known(_) if lang.code() == 2 => "Unicode".into(),
+        IndexLang::Known(l) => l.name().into(),
+        IndexLang::Other(_) => String::new(),
+    }
+}
+
+fn data_type_word(t: Option<DataType>) -> &'static str {
+    match t {
+        Some(DataType::Container) => "Binary",
+        Some(t) => t.word(),
+        None => "",
+    }
+}
+
+impl Src<'_> {
+    fn calc(&self, source: &[u8]) -> String {
+        self.calc_text.map(|f| f(source)).unwrap_or_default()
+    }
+
+    fn occ_name(&self, id: u32) -> String {
+        self.occs
+            .entries
+            .get(&id)
+            .map(|e| e.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn field_name(&self, occ: u32, id: u32) -> String {
+        self.occs
+            .entries
+            .get(&occ)
+            .and_then(|e| OccDef::parse(e.link.as_deref()?))
+            .and_then(|d| read_fields(self.file, d.table).ok())
+            .and_then(|fc| fc.fields.get(&id).map(|f| f.name.clone()))
+            .unwrap_or_default()
+    }
+
+    fn field_ref(&self, w: &mut W, occ: u32, field: u32) {
+        w.empty(
+            "Field",
+            at!["table" => self.occ_name(occ), "id" => field, "name" => self.field_name(occ, field)],
+        );
+    }
+
+    /// A field (§2.2's tree).
+    fn field(&self, w: &mut W, f: &Field) {
+        let def = f.definition;
+        let kind = def.and_then(|d| d.kind());
+        let o = f.options();
+        let field_type = match kind {
+            Some(FieldKind::Calculation) => "Calculated",
+            Some(FieldKind::Summary) => "Summary",
+            _ => "Normal",
+        };
+        let get = |k: u8| {
+            f.formula
+                .iter()
+                .find(|(i, _)| i.full == [vec![k]])
+                .map(|(_, v)| v.clone())
+        };
+        let formula = get(0x05).map(|src| {
+            let occ = get(0x04).and_then(|v| parse_id_value(&v)).unwrap_or(0);
+            (self.occ_name(occ), self.calc(&src))
+        });
+        let calc_el = |w: &mut W| {
+            if let Some((table, text)) = &formula {
+                w.cdata("Calculation", at!["table" => table], text);
+            }
+        };
+        let auto_calc = o.auto_calc() && kind == Some(FieldKind::Standard);
+        w.el(
+            "Field",
+            at![
+                "id" => f.id,
+                "dataType" => data_type_word(def.and_then(|d| d.data_type())),
+                "fieldType" => field_type,
+                "name" => f.name,
+            ],
+            |w| {
+                w.text("Comment", &[], f.comment.as_deref().unwrap_or_default());
+                let mut a: Vec<(&str, String)> = vec![
+                    ("allowEditing", tf(!o.prohibit_modification()).into()),
+                    ("constant", tf(o.auto_data()).into()),
+                    ("furigana", tf(false).into()),
+                    ("lookup", tf(false).into()),
+                    ("calculation", tf(auto_calc).into()),
+                ];
+                if auto_calc {
+                    a.push(("overwriteExistingValue", tf(o.calc_replaces()).into()));
+                    a.push(("alwaysEvaluate", tf(false).into()));
+                }
+                w.el("AutoEnter", &a, |w| {
+                    w.text("ConstantData", &[], f.side.data.as_deref().unwrap_or_default());
+                    if auto_calc {
+                        calc_el(w);
+                    }
+                });
+                let max = if o.max_chars() {
+                    o.max_length().to_string()
+                } else {
+                    String::new()
+                };
+                w.el(
+                    "Validation",
+                    at![
+                        "messageCalc" => tf(false),
+                        "message" => tf(false),
+                        "maxLength" => max,
+                        "valuelist" => "",
+                        "calculation" => tf(false),
+                        "alwaysValidateCalculation" => tf(false),
+                        "type" => if o.validate_always() { "Always" } else { "OnlyDuringDataEntry" },
+                    ],
+                    |w| {
+                        w.empty("NotEmpty", at!["value" => tf(o.not_empty())]);
+                        w.empty("Unique", at!["value" => tf(o.unique())]);
+                        w.empty("Existing", at!["value" => tf(o.existing())]);
+                        w.empty("StrictValidation", at!["value" => tf(o.no_override())]);
+                        if o.numeric_only() {
+                            w.text("StrictDataType", &[], "Numeric");
+                        } else if o.four_digit_year() {
+                            w.text("StrictDataType", &[], "FourDigitYear");
+                        }
+                    },
+                );
+                let index = if o.word_index() {
+                    "All"
+                } else if o.value_index() {
+                    "Minimal"
+                } else {
+                    "None"
+                };
+                w.empty(
+                    "Storage",
+                    at![
+                        "index" => index,
+                        "indexLanguage" => lang_name(o.index_lang()),
+                        "global" => tf(o.global()),
+                        "maxRepetition" => def.map_or(1, |d| d.repetitions()),
+                    ],
+                );
+                w.el("Annotation", &[], |w| w.text("Text", &[], ""));
+                w.empty("DisplayNames", at!["enable" => tf(false)]);
+                if kind == Some(FieldKind::Calculation) {
+                    calc_el(w);
+                }
+            },
+        );
+    }
+
+    fn step(&self, w: &mut W, s: &Step) {
+        let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
+        w.el(
+            "Step",
+            at!["enable" => tf(s.enabled), "id" => s.code, "name" => name],
+            |w| {
+                w.text(
+                    "Options",
+                    at!["param" => s.param, "param2" => s.param2, "repetition" => s.repetition],
+                    &s.flags.to_string(),
+                );
+                match s.reference {
+                    Some(ObjRef::Field(f)) => self.field_ref(w, f.occurrence, f.field),
+                    Some(ObjRef::Object(id))
+                        if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
+                    {
+                        let n = self.scripts.get(&id).map(|e| e.name.as_str());
+                        w.empty("Script", at!["id" => id, "name" => n.unwrap_or_default()]);
+                    }
+                    Some(ObjRef::Object(id)) => {
+                        let n = self.layouts.get(&id).map(|e| e.name.as_str());
+                        w.empty("Layout", at!["id" => id, "name" => n.unwrap_or_default()]);
+                    }
+                    _ => {}
+                }
+                for (n, p) in &s.parts {
+                    if let Some(name) = &p.name {
+                        w.text("Name", at!["part" => n], name);
+                    }
+                    if let Some(c) = &p.calc {
+                        w.cdata("Calculation", at!["part" => n], &self.calc(&c.source));
+                    }
+                }
+            },
+        );
+    }
+
+    fn script(&self, id: u32) -> Result<&scripts::ScriptEntry, ClipError> {
+        self.scripts
+            .get(&id)
+            .ok_or(ClipError::NotFound("script", id))
+    }
+}
+
+/// Copy (§2.2): the kind and the snippet's content (to give to
+/// [`encode`]), or `None` when the selection copies nothing (§2.3).
+pub fn copy(
+    file: &[u8],
+    sel: Selection<'_>,
+    calc_text: Option<CalcText<'_>>,
+) -> Result<Option<(Kind, String)>, ClipError> {
+    let src = Src {
+        file,
+        calc_text,
+        occs: tables::read_catalog(file, &tables::OCCURRENCES).map_err(file_err)?,
+        tables: tables::read_catalog(file, &tables::TABLES).map_err(file_err)?,
+        scripts: scripts::read_scripts(file).map_err(file_err)?,
+        layouts: layouts::read_layouts(file).map_err(file_err)?,
+    };
+    let mut w = W::default();
+    let kind = match sel {
+        Selection::ManagedLayout(_)
+        | Selection::Theme
+        | Selection::StandardMenuSet
+        | Selection::RelationshipGraph => return Ok(None),
+        Selection::LayoutObjects { layout, ids } => {
+            let objs = layouts::read_objects(file, layout).map_err(file_err)?;
+            let rect = ids
+                .iter()
+                .filter_map(|id| objs.get(*id)?.bounds)
+                .reduce(|a, b| Bounds {
+                    top: a.top.min(b.top),
+                    left: a.left.min(b.left),
+                    bottom: a.bottom.max(b.bottom),
+                    right: a.right.max(b.right),
+                })
+                .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
+            let o = xmlcopy::Options {
+                calc_text,
+                ..Default::default()
+            };
+            let body = xmlcopy::layout_objects(file, layout, ids, &o, 2).map_err(file_err)?;
+            w.0 = format!(
+                "\t<Layout enclosingRectTop=\"{}\" enclosingRectLeft=\"{}\" enclosingRectBottom=\"{}\" enclosingRectRight=\"{}\">\n{body}\t</Layout>\n",
+                rect[0], rect[1], rect[2], rect[3]
+            );
+            Kind::LayoutObjects
+        }
+        Selection::Steps { script, positions } => {
+            let s = src.script(script)?;
+            for st in positions.iter().filter_map(|&i| s.steps.get(i)) {
+                src.step(&mut w, st);
+            }
+            Kind::Steps
+        }
+        Selection::Scripts(ids) => {
+            for &id in ids {
+                let s = src.script(id)?;
+                w.el(
+                    "Script",
+                    at![
+                        "includeInMenu" => tf(s.in_menu()),
+                        "SiriShortcutVisible" => tf(false),
+                        "runFullAccess" => tf(s.full_access()),
+                        "id" => s.id,
+                        "name" => s.name,
+                    ],
+                    |w| {
+                        for st in &s.steps {
+                            src.step(w, st);
+                        }
+                    },
+                );
+            }
+            Kind::Scripts
+        }
+        Selection::Fields { table, ids } => {
+            let fc = read_fields(file, table).map_err(file_err)?;
+            for &id in ids {
+                let f = fc.fields.get(&id).ok_or(ClipError::NotFound("field", id))?;
+                src.field(&mut w, f);
+            }
+            Kind::Fields
+        }
+        Selection::Tables(ids) => {
+            for &id in ids {
+                let e = src
+                    .tables
+                    .entries
+                    .get(&id)
+                    .ok_or(ClipError::NotFound("table", id))?;
+                let fc = read_fields(file, id).map_err(file_err)?;
+                w.el("BaseTable", at!["comment" => "", "name" => e.name], |w| {
+                    for f in fc.list() {
+                        src.field(w, f);
+                    }
+                });
+            }
+            Kind::Tables
+        }
+        Selection::CustomFunctions(ids) => {
+            let all = read_custom_functions(file).map_err(file_err)?;
+            for &id in ids {
+                let f = all
+                    .get(&id)
+                    .ok_or(ClipError::NotFound("custom function", id))?;
+                w.el(
+                    "CustomFunction",
+                    at![
+                        "id" => f.id,
+                        "functionArity" => f.def.params.len(),
+                        "visible" => tf(f.def.all_accounts),
+                        "parameters" => f.def.params.join(";"),
+                        "name" => f.def.name,
+                    ],
+                    |w| w.cdata("Calculation", &[], &src.calc(&f.def.source)),
+                );
+            }
+            Kind::CustomFunctions
+        }
+        Selection::ValueLists(ids) => {
+            let all = read_value_lists(file).map_err(file_err)?;
+            for &id in ids {
+                let l = all.get(&id).ok_or(ClipError::NotFound("value list", id))?;
+                w.el("ValueList", at!["id" => l.id, "name" => l.name], |w| {
+                    let kind = l.def.as_ref().map_or(valuelists::CUSTOM, |d| d.kind);
+                    match (kind, &l.def) {
+                        (valuelists::FIELD, Some(d)) => {
+                            w.empty("Source", at!["value" => "Field"]);
+                            w.el("PrimaryField", &[], |w| {
+                                src.field_ref(w, d.first.occurrence, d.first.field)
+                            });
+                            if !d.second.is_none() {
+                                w.el("SecondaryField", &[], |w| {
+                                    src.field_ref(w, d.second.occurrence, d.second.field)
+                                });
+                            }
+                        }
+                        (valuelists::EXTERNAL, Some(_)) => {
+                            w.empty("Source", at!["value" => "External"]);
+                        }
+                        _ => {
+                            w.empty("Source", at!["value" => "Custom"]);
+                            w.el("CustomValues", &[], |w| {
+                                w.text("Text", &[], &l.values.join("\r"))
+                            });
+                        }
+                    }
+                });
+            }
+            Kind::ValueLists
+        }
+    };
+    Ok(Some((kind, w.0)))
+}
+
+// ---------------------------------------------------------------- paste
+
+/// Where a formula being pasted is evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalcSite<'a> {
+    /// A field's formula, from this table and occurrence.
+    Field {
+        table: u32,
+        occurrence: u32,
+    },
+    CustomFunction {
+        params: &'a [String],
+    },
+    /// A script step (current context).
+    Step,
+}
+
+/// Compiles formula text (the active locale's separators, the
+/// application language's names: LOC-01) into its stored forms; `None`
+/// when it does not parse.
+pub type Compiler<'a> = &'a dyn Fn(&str, CalcSite<'_>) -> Option<Calc>;
+
+/// Where Paste is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Anywhere: tables, scripts, custom functions, value lists.
+    File,
+    /// *Rubriques* of this base table: fields.
+    Table(u32),
+    /// The script workspace: steps go after the step at `after` (from 0),
+    /// or at the end.
+    Script { id: u32, after: Option<usize> },
+    /// Layout mode.
+    Layout(u32),
+}
+
+/// What a paste created.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pasted {
+    /// (element name, new id, final name).
+    pub created: Vec<(String, u32, String)>,
+    /// What could not be pasted, and why.
+    pub skipped: Vec<String>,
+}
+
+fn kids<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
+    e.all(name)
+}
+
+fn kid<'a>(e: &'a Element, name: &'a str) -> Option<&'a Element> {
+    e.all(name).next()
+}
+
+fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
+    e.attr(attr)?.trim().parse().ok()
+}
+
+fn is_true(e: Option<&Element>, attr: &str) -> bool {
+    e.and_then(|e| e.attr(attr)) == Some("True")
+}
+
+fn data_type(word: &str) -> Option<DataType> {
+    match word {
+        "Binary" => Some(DataType::Container),
+        w => DataType::ALL.into_iter().find(|t| t.word() == w),
+    }
+}
+
+struct Paster<'a> {
+    file: &'a mut Vec<u8>,
+    compile: Option<Compiler<'a>>,
+    who: Author<'a>,
+    storage: Storage,
+    out: Pasted,
+    /// Scripts created by this paste: XML name → id.
+    scripts: BTreeMap<String, u32>,
+}
+
+impl Paster<'_> {
+    fn compile(&mut self, text: &str, site: CalcSite<'_>, what: &str) -> Option<Calc> {
+        let Some(c) = self.compile else {
+            self.out
+                .skipped
+                .push(format!("{what}: formula not compiled"));
+            return None;
+        };
+        // LOC-01: a formula that does not parse is kept as a comment.
+        let r = c(text, site).or_else(|| c(&format!("/*{text}*/"), site));
+        if r.is_none() {
+            self.out.skipped.push(format!("{what}: formula refused"));
+        }
+        r
+    }
+
+    fn occurrences(&self) -> Result<Catalog, ClipError> {
+        tables::read_catalog(self.file, &tables::OCCURRENCES).map_err(file_err)
+    }
+
+    /// A `<Field table= name=>` of the target, by names.
+    fn field_ref(&self, e: &Element) -> Result<Option<FieldRef>, ClipError> {
+        let (occ, name) = (
+            e.attr("table").unwrap_or_default(),
+            e.attr("name").unwrap_or_default(),
+        );
+        let occs = self.occurrences()?;
+        let Some(o) = occs.entries.values().find(|o| o.name == occ) else {
+            return Ok(None);
+        };
+        let Some(d) = o.link.as_deref().and_then(OccDef::parse) else {
+            return Ok(None);
+        };
+        let fc = read_fields(self.file, d.table).map_err(file_err)?;
+        Ok(fc.named(name).map(|f| FieldRef {
+            occurrence: o.id,
+            field: f.id,
+        }))
+    }
+
+    /// The occurrence of base table `table` named like it, else its first.
+    fn own_occurrence(&self, table: u32) -> Result<u32, ClipError> {
+        let name = tables::read_catalog(self.file, &tables::TABLES)
+            .map_err(file_err)?
+            .entries
+            .get(&table)
+            .map(|e| e.name.clone())
+            .ok_or(ClipError::NotFound("table", table))?;
+        let occs = self.occurrences()?;
+        let of: Vec<_> = occs
+            .entries
+            .values()
+            .filter(|o| {
+                o.link
+                    .as_deref()
+                    .and_then(OccDef::parse)
+                    .is_some_and(|d| d.source == 0 && d.table == table)
+            })
+            .collect();
+        of.iter()
+            .find(|o| o.name == name)
+            .or(of.first())
+            .map(|o| o.id)
+            .ok_or(ClipError::NotFound("occurrence of table", table))
+    }
+
+    fn custom_function(&mut self, e: &Element) -> Result<(), ClipError> {
+        let given = e.attr("name").unwrap_or_default().to_string();
+        let mut taken: Vec<String> = read_custom_functions(self.file)
+            .map_err(file_err)?
+            .into_values()
+            .map(|f| f.def.name)
+            .collect();
+        let name = unique(&given, &mut taken);
+        let params: Vec<String> = e
+            .attr("parameters")
+            .unwrap_or_default()
+            .split(';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        let text = kid(e, "Calculation").map(Element::text).unwrap_or_default();
+        let what = format!("custom function {given}");
+        let Some(c) = self.compile(&text, CalcSite::CustomFunction { params: &params }, &what)
+        else {
+            return Ok(());
+        };
+        let def = CfDef {
+            name: name.clone(),
+            params,
+            source: c.source,
+            exec: c.exec,
+            all_accounts: e.attr("visible") != Some("False"),
+        };
+        let id =
+            create_custom_function(self.file, &def, self.who, self.storage).map_err(file_err)?;
+        self.out.created.push(("CustomFunction".into(), id, name));
+        Ok(())
+    }
+
+    fn value_list(&mut self, e: &Element) -> Result<(), ClipError> {
+        let given = e.attr("name").unwrap_or_default();
+        let source = kid(e, "Source").and_then(|s| s.attr("value"));
+        let mut values = vec![];
+        let def = match source.unwrap_or("Custom") {
+            "Custom" => {
+                values = kid(e, "CustomValues")
+                    .and_then(|c| kid(c, "Text"))
+                    .map(Element::text)
+                    .unwrap_or_default()
+                    .split(['\r', '\n'])
+                    .filter(|v| !v.is_empty())
+                    .map(String::from)
+                    .collect();
+                VlDef::new(valuelists::CUSTOM)
+            }
+            "Field" => {
+                let f = |tag| -> Result<Option<FieldRef>, ClipError> {
+                    match kid(e, tag).and_then(|p| kid(p, "Field")) {
+                        Some(f) => self.field_ref(f),
+                        None => Ok(None),
+                    }
+                };
+                let Some(first) = f("PrimaryField")? else {
+                    self.out
+                        .skipped
+                        .push(format!("value list {given}: unknown field"));
+                    return Ok(());
+                };
+                let mut d = VlDef::field(valuelists::FieldRef::new(first.occurrence, first.field));
+                if let Some(s) = f("SecondaryField")? {
+                    d.second = valuelists::FieldRef::new(s.occurrence, s.field);
+                }
+                d
+            }
+            s => {
+                self.out
+                    .skipped
+                    .push(format!("value list {given}: source {s}"));
+                return Ok(());
+            }
+        };
+        let mut taken: Vec<String> = read_value_lists(self.file)
+            .map_err(file_err)?
+            .into_values()
+            .map(|l| l.name)
+            .collect();
+        let name = unique(given, &mut taken);
+        let vals: Vec<&str> = values.iter().map(String::as_str).collect();
+        let id = create_value_list(self.file, &name, &def, &vals, self.who, self.storage)
+            .map_err(file_err)?;
+        self.out.created.push(("ValueList".into(), id, name));
+        Ok(())
+    }
+
+    /// A field into `table` (its occurrence `occ`).
+    fn field(&mut self, e: &Element, table: u32, occ: u32) -> Result<(), ClipError> {
+        let given = e.attr("name").unwrap_or_default();
+        let what = format!("field {given}");
+        let Some(ty) = data_type(e.attr("dataType").unwrap_or_default()) else {
+            self.out.skipped.push(format!("{what}: data type"));
+            return Ok(());
+        };
+        let kind = match e.attr("fieldType").unwrap_or("Normal") {
+            "Normal" => FieldKind::Standard,
+            "Calculated" => FieldKind::Calculation,
+            k => {
+                self.out.skipped.push(format!("{what}: {k}"));
+                return Ok(());
+            }
+        };
+        let site = CalcSite::Field {
+            table,
+            occurrence: occ,
+        };
+        let formula = |c: Calc| -> Option<BTreeMap<ItemKey, Vec<u8>>> {
+            Some(BTreeMap::from([
+                (ItemKey::value(vec![vec![0x04]]), id_value(occ)?),
+                (ItemKey::value(vec![vec![0x05]]), c.source),
+                (ItemKey::value(vec![vec![0x06]]), c.exec),
+            ]))
+        };
+        let mut spec = NewField::standard(ty);
+        spec.kind = kind;
+        let mut o: FieldOptions = spec.options;
+        let auto = kid(e, "AutoEnter");
+        o = o
+            .with_prohibit_modification(auto.and_then(|a| a.attr("allowEditing")) == Some("False"));
+        if is_true(auto, "constant") {
+            o = o.with_auto_data(true);
+            spec.side.data = auto.and_then(|a| kid(a, "ConstantData")).map(Element::text);
+        }
+        if kind == FieldKind::Standard && is_true(auto, "calculation") {
+            let text = auto
+                .and_then(|a| kid(a, "Calculation"))
+                .map(Element::text)
+                .unwrap_or_default();
+            if let Some(f) = self.compile(&text, site, &what).and_then(formula) {
+                spec.formula = f;
+                o = o
+                    .with_auto_calc(true)
+                    .with_calc_replaces(is_true(auto, "overwriteExistingValue"));
+            }
+        }
+        if kind == FieldKind::Calculation {
+            let text = kid(e, "Calculation").map(Element::text).unwrap_or_default();
+            let Some(f) = self.compile(&text, site, &what).and_then(formula) else {
+                return Ok(());
+            };
+            spec.formula = f;
+        }
+        if let Some(v) = kid(e, "Validation") {
+            let flag = |tag| is_true(kid(v, tag), "value");
+            o = o
+                .with_validate_always(v.attr("type") == Some("Always"))
+                .with_not_empty(flag("NotEmpty"))
+                .with_unique(flag("Unique"))
+                .with_existing(flag("Existing"))
+                .with_no_override(flag("StrictValidation"));
+            if let Some(n) = num::<u16>(v, "maxLength").filter(|&n| n > 0) {
+                o = o.with_max_chars(true).with_max_length(n);
+            }
+            match kid(v, "StrictDataType").map(Element::text).as_deref() {
+                Some("Numeric") => o = o.with_numeric_only(true),
+                Some("FourDigitYear") => o = o.with_four_digit_year(true),
+                _ => {}
+            }
+        }
+        if let Some(s) = kid(e, "Storage") {
+            o = o.with_global(is_true(Some(s), "global"));
+            match s.attr("index") {
+                Some("All") => o = o.with_value_index(true).with_word_index(true),
+                Some("Minimal") => o = o.with_value_index(true),
+                _ => {}
+            }
+            spec.repetitions = num(s, "maxRepetition").filter(|&n| n > 0).unwrap_or(1);
+        }
+        spec.options = o;
+        let comment = kid(e, "Comment").map(Element::text).unwrap_or_default();
+        spec.comment = (!comment.is_empty()).then_some(comment);
+        let mut taken: Vec<String> = read_fields(self.file, table)
+            .map_err(file_err)?
+            .fields
+            .into_values()
+            .map(|f| f.name)
+            .collect();
+        let name = unique(given, &mut taken);
+        let (id, _) = create_field(self.file, table, &name, &spec, self.who, self.storage)
+            .map_err(file_err)?;
+        self.out.created.push(("Field".into(), id, name));
+        Ok(())
+    }
+
+    fn table(&mut self, e: &Element) -> Result<(), ClipError> {
+        let mut taken: Vec<String> = tables::read_catalog(self.file, &tables::TABLES)
+            .map_err(file_err)?
+            .entries
+            .into_values()
+            .map(|e| e.name)
+            .collect();
+        let name = unique(e.attr("name").unwrap_or_default(), &mut taken);
+        let c = create_table(self.file, &name, self.who, self.storage).map_err(file_err)?;
+        // The pasted fields replace the default ones.
+        let defaults = read_fields(self.file, c.id).map_err(file_err)?;
+        for id in defaults.fields.keys() {
+            delete_field(self.file, c.id, *id, self.who, self.storage).map_err(file_err)?;
+        }
+        self.out.created.push(("BaseTable".into(), c.id, name));
+        for f in kids(e, "Field") {
+            self.field(f, c.id, c.occurrence)?;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, e: &Element) -> Result<Step, ClipError> {
+        let code: u16 = num(e, "id").unwrap_or(0);
+        let what = format!("step {}", e.attr("name").unwrap_or_default());
+        let mut s = Step {
+            code,
+            enabled: e.attr("enable") != Some("False"),
+            ..Step::default()
+        };
+        let opts = kid(e, "Options");
+        if let Some(f) = kid(e, "Field") {
+            match self.field_ref(f)? {
+                Some(r) => {
+                    s.reference = Some(ObjRef::Field(r));
+                    s.repetition = 1;
+                }
+                None => self.out.skipped.push(format!("{what}: unknown field")),
+            }
+        }
+        if let Some(sc) = kid(e, "Script") {
+            let n = sc.attr("name").unwrap_or_default();
+            let id = match self.scripts.get(n) {
+                Some(&id) => Some(id),
+                None => scripts::read_scripts(self.file)
+                    .map_err(file_err)?
+                    .into_values()
+                    .find(|s| s.name == n)
+                    .map(|s| s.id),
+            };
+            match id {
+                Some(id) => s.reference = Some(ObjRef::Object(id)),
+                None => self.out.skipped.push(format!("{what}: unknown script {n}")),
+            }
+        }
+        if let Some(l) = kid(e, "Layout") {
+            let n = l.attr("name").unwrap_or_default();
+            let id = layouts::read_layouts(self.file)
+                .map_err(file_err)?
+                .into_values()
+                .find(|l| l.name == n)
+                .map(|l| l.id);
+            match id {
+                Some(id) => s.reference = Some(ObjRef::Object(id)),
+                None => self.out.skipped.push(format!("{what}: unknown layout {n}")),
+            }
+        }
+        let mut next = 0u16;
+        let mut has_calc = false;
+        for c in &e.children {
+            let crate::xmlimport::Node::El(c) = c else {
+                continue;
+            };
+            if c.name != "Name" && c.name != "Calculation" {
+                continue;
+            }
+            let n = num(c, "part").unwrap_or(next);
+            next = n + 1;
+            let part: &mut Part = s.parts.entry(n).or_default();
+            if c.name == "Name" {
+                part.name = Some(c.text());
+            } else {
+                has_calc = true;
+                part.calc = self.compile(&c.text(), CalcSite::Step, &what);
+            }
+        }
+        s.parts.retain(|_, p| p.name.is_some() || p.calc.is_some());
+        match opts {
+            Some(o) => {
+                s.flags = o.text().trim().parse().unwrap_or(0);
+                s.param = num(o, "param").unwrap_or(0);
+                s.param2 = num(o, "param2").unwrap_or(0);
+                s.repetition = num(o, "repetition").unwrap_or(s.repetition);
+            }
+            None if has_calc => s.flags = scripts::HAS_CALC,
+            None => {}
+        }
+        Ok(s)
+    }
+
+    fn scripts(&mut self, list: &[&Element]) -> Result<(), ClipError> {
+        let mut taken: Vec<String> = scripts::read_scripts(self.file)
+            .map_err(file_err)?
+            .into_values()
+            .map(|s| s.name)
+            .collect();
+        let mut made = vec![];
+        // Created empty first, so steps can name any of them.
+        for e in list {
+            let given = e.attr("name").unwrap_or_default();
+            let name = unique(given, &mut taken);
+            let def = ScriptDef {
+                name: name.clone(),
+                in_menu: e.attr("includeInMenu") != Some("False"),
+                full_access: is_true(Some(e), "runFullAccess"),
+                steps: vec![],
+            };
+            let id = scripts::create_script(self.file, &def, None, self.who, self.storage)
+                .map_err(file_err)?;
+            self.scripts.entry(given.to_string()).or_insert(id);
+            self.out.created.push(("Script".into(), id, name));
+            made.push(id);
+        }
+        for (e, id) in list.iter().zip(made) {
+            let mut steps = kids(e, "Step")
+                .map(|s| self.step(s))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !steps.is_empty() {
+                scripts::link_branches(&mut steps);
+                scripts::replace_steps(self.file, id, &steps, self.who, self.storage)
+                    .map_err(file_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn steps(
+        &mut self,
+        list: &[&Element],
+        script: u32,
+        after: Option<usize>,
+    ) -> Result<(), ClipError> {
+        let new = list
+            .iter()
+            .map(|s| self.step(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut steps = scripts::read_scripts(self.file)
+            .map_err(file_err)?
+            .remove(&script)
+            .ok_or(ClipError::NotFound("script", script))?
+            .steps;
+        let at = after.map_or(steps.len(), |a| (a + 1).min(steps.len()));
+        steps.splice(at..at, new);
+        scripts::link_branches(&mut steps);
+        scripts::replace_steps(self.file, script, &steps, self.who, self.storage).map_err(file_err)
+    }
+
+    fn object(&mut self, layout: u32, o: &Element) -> Result<(), ClipError> {
+        let b = kid(o, "Bounds").map_or(
+            Bounds {
+                top: 0.0,
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+            },
+            |b| Bounds {
+                top: num(b, "top").unwrap_or(0.0),
+                left: num(b, "left").unwrap_or(0.0),
+                bottom: num(b, "bottom").unwrap_or(0.0),
+                right: num(b, "right").unwrap_or(0.0),
+            },
+        );
+        let t = o.attr("type").unwrap_or_default();
+        let kind: u64 = num(o, "kind").unwrap_or(match t {
+            "Text" => layouts::OBJ_TEXT,
+            "Line" => layouts::OBJ_LINE,
+            "Rectangle" => layouts::OBJ_RECTANGLE,
+            _ if kid(o, "Field").is_some() => layouts::OBJ_FIELD,
+            _ => 0,
+        });
+        let obj: NewObject = match kind {
+            layouts::OBJ_TEXT => {
+                let text = kid(o, "Text")
+                    .and_then(|t| kid(t, "StyledText"))
+                    .and_then(|s| kid(s, "Data"))
+                    .map(Element::text)
+                    .unwrap_or_default();
+                NewObject {
+                    text: Some(text),
+                    ..layouts::text_record(b).into()
+                }
+            }
+            layouts::OBJ_LINE | layouts::OBJ_RECTANGLE => layouts::shape_record(b, kind).into(),
+            layouts::OBJ_FIELD => {
+                let fe = kid(o, "Field");
+                let r = fe.and_then(|f| kid(f, "FieldReference"));
+                let named = r.map(|r| Element {
+                    attrs: vec![
+                        (
+                            "table".into(),
+                            kid(r, "TableOccurrenceReference")
+                                .and_then(|t| t.attr("name"))
+                                .unwrap_or_default()
+                                .into(),
+                        ),
+                        ("name".into(), r.attr("name").unwrap_or_default().into()),
+                    ],
+                    ..Element::default()
+                });
+                let Some(f) = named.map(|n| self.field_ref(&n)).transpose()?.flatten() else {
+                    self.out
+                        .skipped
+                        .push(format!("layout object {t}: unknown field"));
+                    return Ok(());
+                };
+                let display = fe
+                    .and_then(|f| kid(f, "Display"))
+                    .and_then(|d| num(d, "Style"))
+                    .unwrap_or(0);
+                layouts::field_record(b, f, display, None).into()
+            }
+            k => {
+                self.out.skipped.push(format!("layout object {t} ({k})"));
+                return Ok(());
+            }
+        };
+        let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
+            .map_err(file_err)?;
+        let given = o.attr("name").unwrap_or_default();
+        if !given.is_empty() {
+            let mut taken: Vec<String> = layouts::read_objects(self.file, layout)
+                .map_err(file_err)?
+                .objects
+                .into_iter()
+                .filter(|x| x.id != id)
+                .filter_map(|x| x.name)
+                .collect();
+            let name = unique(given, &mut taken);
+            set_object_name(self.file, layout, id, Some(&name), self.who, self.storage)
+                .map_err(file_err)?;
+        }
+        self.out.created.push(("Object".into(), id, given.into()));
+        Ok(())
+    }
+
+    fn run(&mut self, root: &Element, target: Target) -> Result<(), ClipError> {
+        for t in kids(root, "BaseTable") {
+            self.table(t)?;
+        }
+        let fields: Vec<&Element> = kids(root, "Field").collect();
+        if !fields.is_empty() {
+            let Target::Table(table) = target else {
+                return Err(ClipError::Target("a table"));
+            };
+            let occ = self.own_occurrence(table)?;
+            for f in fields {
+                self.field(f, table, occ)?;
+            }
+        }
+        for f in kids(root, "CustomFunction") {
+            self.custom_function(f)?;
+        }
+        for l in kids(root, "ValueList") {
+            self.value_list(l)?;
+        }
+        let list: Vec<&Element> = kids(root, "Script").collect();
+        self.scripts(&list)?;
+        let steps: Vec<&Element> = kids(root, "Step").collect();
+        if !steps.is_empty() {
+            let Target::Script { id, after } = target else {
+                return Err(ClipError::Target("a script"));
+            };
+            self.steps(&steps, id, after)?;
+        }
+        for l in kids(root, "Layout") {
+            let Target::Layout(layout) = target else {
+                return Err(ClipError::Target("a layout"));
+            };
+            for o in kids(l, "Object") {
+                self.object(layout, o)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Paste (§2.4) the snippet `xml` (from [`decode`], or written by hand)
+/// at `target`. On error `file` is unchanged.
+pub fn paste(
+    file: &mut Vec<u8>,
+    xml: &str,
+    target: Target,
+    compile: Option<Compiler<'_>>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<Pasted, ClipError> {
+    let root = parse(xml).map_err(ClipError::Xml)?;
+    if root.name != "fmxmlsnippet" {
+        return Err(ClipError::Root(root.name));
+    }
+    let original = file.clone();
+    let mut p = Paster {
+        file,
+        compile,
+        who,
+        storage,
+        out: Pasted::default(),
+        scripts: BTreeMap::new(),
+    };
+    let done = p.run(&root, target);
+    let out = p.out;
+    match done {
+        Ok(()) => Ok(out),
+        Err(e) => {
+            *file = original;
+            Err(e)
+        }
+    }
+}
+
+/// Clipboard data (`bytes`) straight to [`paste`].
+pub fn paste_bytes(
+    file: &mut Vec<u8>,
+    bytes: &[u8],
+    target: Target,
+    compile: Option<Compiler<'_>>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<Pasted, ClipError> {
+    let (_, xml) = decode(bytes)?;
+    paste(file, &xml, target, compile, who, storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope() {
+        let b = encode(Kind::CustomFunctions, "");
+        assert_eq!(&b[..4], &(b.len() as u32 - 4).to_le_bytes());
+        assert!(decode(&b).is_ok());
+        assert_eq!(decode(&b[..3]), Err(ClipError::Short));
+        let mut bad = b.clone();
+        bad[0] ^= 1;
+        assert!(matches!(decode(&bad), Err(ClipError::Length { .. })));
+    }
+}

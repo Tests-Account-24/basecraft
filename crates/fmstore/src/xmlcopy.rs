@@ -2641,6 +2641,52 @@ pub fn run_step(
     }
 }
 
+// ---------------------------------------------------------------- IO-08
+
+/// IO-08: XML escaping as this module writes texts and attributes.
+pub fn escape_text(v: &str) -> String {
+    escape(v)
+}
+
+/// IO-08 §2.2: objects `ids` of `layout` (unknown ids left out) in IO-07's
+/// `LayoutObject` form, the element named `Object` (🔸 the clipboard's
+/// children of `Object` are not specified), one element per line,
+/// indented by `depth` tabs.
+pub fn layout_objects(
+    file: &[u8],
+    layout: u32,
+    ids: &[u32],
+    o: &Options<'_>,
+    depth: usize,
+) -> Result<String, ScriptError> {
+    let ctx = addon_ctx(file, o, &mut |n| {
+        match n {
+            AddonName::Table(s)
+            | AddonName::Occurrence(s)
+            | AddonName::Layout(s)
+            | AddonName::LayoutObject(s)
+            | AddonName::LayoutText(s)
+            | AddonName::Script(s)
+            | AddonName::Field { name: s, .. }
+            | AddonName::FieldComment { text: s, .. } => s,
+        }
+        .to_string()
+    })?;
+    let Some(objs) = ctx.objects.get(&layout) else {
+        return Ok(String::new());
+    };
+    let mut x = X {
+        s: String::new(),
+        depth,
+    };
+    for ob in ids.iter().filter_map(|id| objs.get(*id)) {
+        ctx.object(&mut x, layout, objs, ob);
+    }
+    Ok(x.s
+        .replace("<LayoutObject ", "<Object ")
+        .replace("</LayoutObject>", "</Object>"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
