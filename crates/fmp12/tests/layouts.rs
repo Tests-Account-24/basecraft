@@ -563,3 +563,99 @@ fn cleared_field_options_are_written() {
     new.field_flags = 0;
     assert_eq!(flags(&new), None);
 }
+
+/// LAY-02 O10 (v1.6): from a portal with 15.3 = 29, one option changed
+/// at a time: deletion off 25, scroll bar off 28, « Pendant le
+/// défilement » 285, « Réinitialiser… » on 13. A new portal has 29.
+#[test]
+fn lay02_o10_portal_option_bits() {
+    use fmp12::layouts::portal_flags as pf;
+    use fmp12::pb::{Field, MsgBuf};
+    let p = Some((0x104002, 4, 1));
+    let new = fmp12::layouts::new_object(
+        None,
+        &LayoutObject {
+            id: 8,
+            kind: 9,
+            portal: p,
+            ..Default::default()
+        },
+        &[],
+    );
+    let opts = |b: &[u8]| Msg::parse(b).unwrap().msg(15).unwrap().uint(3);
+    assert_eq!(opts(&new), Some(29));
+    assert_eq!(pf::NEW, 29);
+    let mut m = MsgBuf(vec![(1, Field::Varint(9)), (2, Field::Varint(8))]);
+    m.set_msg(
+        15,
+        &MsgBuf(vec![
+            (1, Field::Varint(0)),
+            (2, Field::Varint(0x104002)),
+            (3, Field::Varint(29)),
+            (5, Field::Varint(1)),
+            (6, Field::F64(4.0)),
+            (7, Field::Varint(1)),
+        ]),
+    );
+    let raw = m.encode();
+    let old = LayoutObject {
+        id: 8,
+        kind: 9,
+        portal: p,
+        portal_flags: 29,
+        ..Default::default()
+    };
+    for (flags, want) in [
+        (29 & !pf::ALLOW_DELETE, 25),
+        (29 & !pf::SCROLL_BAR, 28),
+        (29 | pf::WHEN_SCROLLING, 285),
+        (29 & !pf::NO_RESET, 13),
+        // Every option off (reset on): 0 is written too.
+        (0, 0),
+    ] {
+        let mut o = old.clone();
+        o.portal_flags = flags;
+        let out = fmp12::layouts::patch_object(&raw, &old, &o, None);
+        assert_eq!(opts(&out), Some(want));
+    }
+}
+
+/// LAY-02 O11 (v1.6): the row states live in style 5.1.1.3, not 15.3:
+/// alternate row off removes `{610, 1}`, active row off adds `{620, 0}`.
+#[test]
+fn lay02_o11_portal_row_states() {
+    use fmp12::layouts::portal_rows;
+    use fmp12::pb::{Field, MsgBuf};
+    let entry = |id: u64, v: u64| {
+        Field::Bytes(MsgBuf(vec![(1, Field::Varint(id)), (3, Field::Varint(v))]).encode())
+    };
+    // {1: {1: {1: 1 .self, 2: 1 :normal, 3: {1: {610,1}, 1: {613,0}}}}, 3: 83}
+    let props = MsgBuf(vec![(1, entry(610, 1)), (1, entry(613, 0))]);
+    let mut rule = MsgBuf(vec![(1, Field::Varint(1)), (2, Field::Varint(1))]);
+    rule.set_msg(3, &props);
+    let rules = MsgBuf(vec![(1, Field::Bytes(rule.encode()))]);
+    let mut style = MsgBuf(vec![(1, Field::Bytes(rules.encode()))]);
+    style.set(3, Field::Varint(83));
+    let style = style.encode();
+    let entries = |b: &[u8]| -> Vec<(u64, u64)> {
+        let m = Msg::parse(b).unwrap();
+        let r = Msg::parse(m.bytes(1).unwrap()).unwrap();
+        let r = r.msg(1).unwrap();
+        r.msg(3)
+            .unwrap()
+            .msgs(1)
+            .map(|e| (e.uint(1).unwrap(), e.uint(3).unwrap()))
+            .collect()
+    };
+    assert_eq!(entries(&style), [(610, 1), (613, 0)]);
+    assert_eq!(portal_rows::get(&style), (true, true));
+    assert_eq!(portal_rows::set(&style, true, true), style);
+    let alt_off = portal_rows::set(&style, false, true);
+    assert_eq!(entries(&alt_off), [(613, 0)]);
+    assert_eq!(portal_rows::get(&alt_off), (false, true));
+    let active_off = portal_rows::set(&style, true, false);
+    assert_eq!(entries(&active_off), [(610, 1), (613, 0), (620, 0)]);
+    assert_eq!(portal_rows::get(&active_off), (true, false));
+    // Active row back on: the original bytes.
+    assert_eq!(portal_rows::set(&active_off, true, true), style);
+}

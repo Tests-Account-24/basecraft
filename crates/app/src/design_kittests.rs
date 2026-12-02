@@ -633,8 +633,26 @@ fn app07_portal_rows_in_browse() {
     let lt = db.table_of(lto).unwrap();
     let b = lt.records[0].id;
     assert_eq!(sel, Some((lto, lt.id, b)), "{row0:?} {beside:?}");
-    // Ctrl+E: the related record question; Cancel keeps it.
     let ask = crate::records::t("Permanently delete this related record?");
+    // LAY-02 §2.6: « Autoriser la suppression » off (15.3 0x04 clear):
+    // Ctrl+E does nothing (🔸).
+    let set_flags = |h: &mut Harness<'_, App>, f: u64| {
+        let st = h.state_mut();
+        let li = st.layout;
+        let l = &mut st.doc.as_mut().unwrap().layouts[li];
+        l.objects
+            .iter_mut()
+            .find(|o| o.id == portal)
+            .unwrap()
+            .portal_flags = f;
+    };
+    use fmp12::layouts::portal_flags as pf;
+    set_flags(&mut h, pf::NEW & !pf::ALLOW_DELETE);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+    h.run_steps(2);
+    assert!(h.query_by_label(ask).is_none());
+    set_flags(&mut h, pf::NEW);
+    // Ctrl+E: the related record question; Cancel keeps it.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
     h.run_steps(2);
     h.get_by_label(ask);
