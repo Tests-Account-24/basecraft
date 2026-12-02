@@ -138,7 +138,7 @@ fn dialog_with(
 /// (the browser, the tests) an egui window with no margin around the
 /// client area. `add` gets the client area; `open` goes false when the
 /// window's close box is clicked.
-pub fn window(
+pub fn tool_window(
     ctx: &egui::Context,
     key: &'static str,
     title: &str,

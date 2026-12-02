@@ -876,7 +876,7 @@ impl Workspace {
         }
         let mut open = true;
         let title = format!("{} ({})", tr("Script Workspace"), doc.name);
-        crate::wpf::window(ctx, KEY, &title, [1044.0, 641.0], &mut open, |ui| {
+        crate::wpf::tool_window(ctx, KEY, &title, [1044.0, 641.0], &mut open, |ui| {
             // Ctrl+S in the workspace's own window saves the scripts.
             if self.dirty && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
             {
