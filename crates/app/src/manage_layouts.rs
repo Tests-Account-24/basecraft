@@ -1,0 +1,1059 @@
+//! File › Manage › Layouts… (APP-08 §2.1): *Gérer les modèles*, a
+//! resizable window without OK or Cancel, every action written to the
+//! file at once: the list (layouts, folders, separators) in the catalog's
+//! display order, the menu check box, the search, the folder filter,
+//! *Nouveau* ▾ (Modèle/Rapport…, Dossier…, Séparateur, each after the
+//! selected row), *Modifier*, *Dupliquer* (« P Copie » after P),
+//! *Supprimer* (asks), *Ouvrir* (a new window) and the order (⬍ drag,
+//! ▲ ▼). Folders and separators are made by `fmstore::layouts`, the order
+//! is `fmp12::schema_edit::Editor::set_layout_order`.
+
+use eframe::egui;
+use fmp12::layouts::{Layout, setup};
+
+use crate::{App, design, i18n};
+
+/// UI strings: English keys, French as APP-08 quotes FileMaker 26.
+pub fn t(key: &'static str) -> &'static str {
+    if !i18n::french() {
+        return key;
+    }
+    match key {
+        "Layouts…" => "Modèles…",
+        "Manage Layouts" => "Gérer les modèles",
+        "Show All" => "Afficher tout",
+        "(no folders defined)" => "(aucun dossier défini)",
+        "Layout Name" => "Nom du modèle",
+        "Associated Table" => "Table associée",
+        "Menu Set" => "Jeu de menus",
+        "[File Default]" => "[Menus par défaut du fichier]",
+        "[Standard menus]" => "[Menus standard]",
+        "Include in layout menus" => "Afficher dans les menus de modèle",
+        "New" => "Nouveau",
+        "Layout/Report…" => "Modèle/Rapport…",
+        "Folder…" => "Dossier…",
+        "Separator" => "Séparateur",
+        "Edit" => "Modifier",
+        "Duplicate" => "Dupliquer",
+        "Delete" => "Supprimer",
+        "Open" => "Ouvrir",
+        "Cancel" => "Annuler",
+        "Copy" => "Copie",
+        "Move up" => "Monter",
+        "Move down" => "Descendre",
+        "Search" => "Rechercher",
+        "Edit Folder" => "Modifier le dossier",
+        "Folder Name:" => "Nom du dossier :",
+        "New Folder" => "Nouveau dossier",
+        "You must specify a name of no more than 100 characters for this item." => {
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément."
+        }
+        "A file needs at least one layout." => "Un fichier doit contenir au moins un modèle.",
+        _ => key,
+    }
+}
+
+/// « Souhaitez-vous supprimer définitivement le ou les 1 modèles
+/// sélectionnés ? (Cette action est irréversible.) »
+pub fn delete_question(n: usize) -> String {
+    if i18n::french() {
+        format!(
+            "Souhaitez-vous supprimer définitivement le ou les {n} modèles sélectionnés ? (Cette action est irréversible.)"
+        )
+    } else {
+        format!(
+            "Are you sure you want to permanently delete the {n} selected layout(s)? (This action cannot be undone.)"
+        )
+    }
+}
+
+/// What a row of the list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Layout,
+    Folder,
+    Separator,
+}
+
+fn kind(l: &Layout) -> Option<Kind> {
+    if l.flags & setup::FOLDER != 0 {
+        Some(Kind::Folder)
+    } else if l.flags & setup::FOLDER_END != 0 {
+        None
+    } else if l.is_separator() {
+        Some(Kind::Separator)
+    } else {
+        Some(Kind::Layout)
+    }
+}
+
+/// A row: its entry, nesting depth and enclosing folders.
+#[derive(Clone, Debug)]
+struct Row {
+    id: u32,
+    kind: Kind,
+    depth: usize,
+    folders: Vec<u32>,
+}
+
+/// The rows in display order (folder ends left out).
+fn rows(layouts: &[Layout]) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    for l in layouts {
+        match kind(l) {
+            None => {
+                stack.pop();
+            }
+            Some(k) => {
+                out.push(Row {
+                    id: l.id,
+                    kind: k,
+                    depth: stack.len(),
+                    folders: stack.clone(),
+                });
+                if k == Kind::Folder {
+                    stack.push(l.id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Positions `[start, end]` in `order` of entry `id` and, for a folder,
+/// its contents and end.
+fn block(layouts: &[Layout], id: u32) -> Option<(usize, usize)> {
+    let start = layouts.iter().position(|l| l.id == id)?;
+    if layouts[start].flags & setup::FOLDER == 0 {
+        return Some((start, start));
+    }
+    let mut depth = 0;
+    for (i, l) in layouts.iter().enumerate().skip(start) {
+        match kind(l) {
+            Some(Kind::Folder) => depth += 1,
+            None => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((start, i));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((start, layouts.len() - 1))
+}
+
+/// The display order with entry `id` (and its folder's contents) moved:
+/// before entry `to` (`Some`), or one step up / down (`up`).
+fn moved(layouts: &[Layout], id: u32, to: Option<u32>, up: bool) -> Option<Vec<u32>> {
+    let mut ids: Vec<u32> = layouts.iter().map(|l| l.id).collect();
+    let (a, b) = block(layouts, id)?;
+    let part: Vec<u32> = ids.drain(a..=b).collect();
+    let at = match to {
+        Some(t) if part.contains(&t) => return None,
+        Some(t) => ids.iter().position(|x| *x == t)?,
+        None if up => a.checked_sub(1)?,
+        None => {
+            if a >= ids.len() {
+                return None;
+            }
+            a + 1
+        }
+    };
+    ids.splice(at..at, part);
+    Some(ids)
+}
+
+/// Where a new entry goes: after the selected row (after a folder's end).
+fn insert_at(layouts: &[Layout], after: Option<u32>) -> usize {
+    after
+        .and_then(|id| block(layouts, id))
+        .map_or(layouts.len(), |(_, b)| b + 1)
+}
+
+/// An action of the window, written to the file at once.
+#[derive(Clone, Debug)]
+enum Op {
+    Duplicate(u32),
+    Delete(u32),
+    Separator(Option<u32>),
+    Folder(Option<u32>, String),
+    Rename(u32, String),
+    Hidden(u32, bool),
+    Order(Vec<u32>),
+}
+
+/// The window's state between frames.
+#[derive(Clone, Debug, Default)]
+struct State {
+    selected: Option<u32>,
+    search: String,
+    /// The top drop-down: one folder's rows, or all of them.
+    folder: Option<u32>,
+    /// « Modifier le dossier »: the folder renamed (`None`: a new one),
+    /// the name, the 100-character message.
+    folder_dialog: Option<(Option<u32>, String, bool)>,
+    confirm_delete: bool,
+    error: Option<String>,
+    /// *Modèle/Rapport…*: the row the new layout goes after, and the ids
+    /// present before it.
+    adopt: Option<(Option<u32>, Vec<u32>)>,
+}
+
+fn state_id() -> egui::Id {
+    egui::Id::NULL.with("manage_layouts")
+}
+
+impl App {
+    /// Opens *Gérer les modèles*, the current layout selected.
+    pub(crate) fn open_manage_layouts(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let st = State {
+            selected: d.layouts.get(self.layout).map(|l| l.id),
+            ..Default::default()
+        };
+        ctx.data_mut(|m| m.insert_temp(state_id(), st));
+    }
+
+    /// Runs `op` on the file; returns the entry to select. In Layout mode
+    /// the layout being edited is kept (its edits go into the document
+    /// first) and its designer is made again.
+    fn manage_layouts_op(&mut self, op: Op) -> Result<Option<u32>, String> {
+        let cur = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.layouts.get(self.layout))
+            .map(|l| l.id);
+        if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) {
+            ds.apply(d);
+        }
+        let Some(d) = self.doc.as_mut() else {
+            return Ok(None);
+        };
+        let order: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
+        let e = |e: &dyn std::fmt::Display| e.to_string();
+        let (user, account) = crate::author_names(d);
+        let who = fmstore::tables::Author {
+            user: &user,
+            account: &account,
+        };
+        let st = fmstore::update::Layout::default();
+        let select = match op {
+            Op::Hidden(id, hide) => {
+                for l in d.db.layouts.iter_mut().chain(d.layouts.iter_mut()) {
+                    if l.id == id {
+                        l.flags = if hide {
+                            l.flags | setup::HIDDEN
+                        } else {
+                            l.flags & !setup::HIDDEN
+                        };
+                    }
+                }
+                Some(id)
+            }
+            Op::Duplicate(id) => {
+                let base = d.db.layouts.iter().find(|l| l.id == id).ok_or("?")?;
+                let base = format!("{} {}", base.name, t("Copy"));
+                let name = std::iter::once(base.clone())
+                    .chain((2..).map(|n| format!("{base} {n}")))
+                    .find(|n| d.db.layouts.iter().all(|l| &l.name != n))
+                    .unwrap_or_default();
+                let at = insert_at(&d.db.layouts, Some(id));
+                design::write_layouts(d)?;
+                let n =
+                    d.db.edit_schema(&mut d.file, |ed| {
+                        let n = ed.duplicate_layout(id, &name)?;
+                        let mut o = order.clone();
+                        o.insert(at, n);
+                        ed.set_layout_order(&o)?;
+                        Ok(n)
+                    })
+                    .map_err(|x| e(&x))?;
+                Some(n)
+            }
+            Op::Delete(id) => {
+                let (a, b) = block(&d.db.layouts, id).ok_or("?")?;
+                let is_layout = d.db.layouts[a].is_layout();
+                if is_layout && d.db.layouts.iter().filter(|l| l.is_layout()).count() <= 1 {
+                    return Err(t("A file needs at least one layout.").into());
+                }
+                // A folder goes with its end; what it held stays.
+                let gone: Vec<u32> = if is_layout || a == b {
+                    vec![id]
+                } else {
+                    vec![id, d.db.layouts[b].id]
+                };
+                design::write_layouts(d)?;
+                d.db.edit_schema(&mut d.file, |ed| {
+                    for g in &gone {
+                        ed.delete_layout(*g)?;
+                    }
+                    Ok(())
+                })
+                .map_err(|x| e(&x))?;
+                let next = rows(&d.db.layouts);
+                order
+                    .iter()
+                    .skip(a)
+                    .chain(order.iter().take(a).rev())
+                    .find(|x| next.iter().any(|r| r.id == **x))
+                    .copied()
+            }
+            Op::Separator(after) => {
+                let at = insert_at(&d.db.layouts, after);
+                design::write_layouts(d)?;
+                let mut b = d.file.bytes().to_vec();
+                let id = fmstore::layouts::create_layout_separator(&mut b, None, who, st)
+                    .map_err(|x| format!("{x:?}"))?;
+                d.db.reload_schema(&mut d.file, b).map_err(|x| e(&x))?;
+                let mut o = order.clone();
+                o.insert(at, id);
+                d.db.edit_schema(&mut d.file, |ed| ed.set_layout_order(&o))
+                    .map_err(|x| e(&x))?;
+                Some(id)
+            }
+            Op::Folder(after, name) => {
+                let at = insert_at(&d.db.layouts, after);
+                design::write_layouts(d)?;
+                let mut b = d.file.bytes().to_vec();
+                let (id, end) =
+                    fmstore::layouts::create_layout_folder(&mut b, &name, None, who, st)
+                        .map_err(|x| format!("{x:?}"))?;
+                d.db.reload_schema(&mut d.file, b).map_err(|x| e(&x))?;
+                let mut o = order.clone();
+                o.splice(at..at, [id, end]);
+                d.db.edit_schema(&mut d.file, |ed| ed.set_layout_order(&o))
+                    .map_err(|x| e(&x))?;
+                Some(id)
+            }
+            Op::Rename(id, name) => {
+                design::write_layouts(d)?;
+                d.db.edit_schema(&mut d.file, |ed| ed.rename_layout(id, &name))
+                    .map_err(|x| e(&x))?;
+                Some(id)
+            }
+            Op::Order(o) => {
+                design::write_layouts(d)?;
+                d.db.edit_schema(&mut d.file, |ed| ed.set_layout_order(&o))
+                    .map_err(|x| e(&x))?;
+                None
+            }
+        };
+        design::reload_layouts(d);
+        let n = d.layouts.len();
+        self.layout = cur
+            .and_then(|id| d.layouts.iter().position(|l| l.id == id))
+            .unwrap_or(self.layout.min(n.saturating_sub(1)));
+        if let Some(ds) = self.designer.take() {
+            let h = ds.into_history();
+            self.designer = Some(design::Designer::new(d, self.layout).with_history(Some(h)));
+        }
+        self.dirty = true;
+        Ok(select)
+    }
+
+    /// Shows *Gérer les modèles* while it is open.
+    pub(crate) fn manage_layouts_window(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = ctx.data(|m| m.get_temp::<State>(state_id())) else {
+            return;
+        };
+        let Some(d) = self.doc.as_ref() else {
+            ctx.data_mut(|m| m.remove::<State>(state_id()));
+            return;
+        };
+        // A layout the wizard just made goes after the row selected then.
+        let mut ops: Vec<Op> = Vec::new();
+        if let Some((after, known)) = st.adopt.clone()
+            && let Some(new) = d.db.layouts.iter().find(|l| !known.contains(&l.id))
+        {
+            let mut o: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
+            o.retain(|x| *x != new.id);
+            let at = after
+                .and_then(|a| block(&d.db.layouts, a))
+                .map_or(o.len(), |(_, b)| (b + 1).min(o.len()));
+            o.insert(at, new.id);
+            st.selected = Some(new.id);
+            st.adopt = None;
+            ops.push(Op::Order(o));
+        }
+        let all = rows(&d.db.layouts);
+        let by_id = |id: u32| d.db.layouts.iter().find(|l| l.id == id);
+        let folders: Vec<&Row> = all.iter().filter(|r| r.kind == Kind::Folder).collect();
+        let q = st.search.to_lowercase();
+        let shown: Vec<&Row> = all
+            .iter()
+            .filter(|r| st.folder.is_none_or(|f| r.folders.contains(&f)))
+            .filter(|r| {
+                q.is_empty()
+                    || r.kind == Kind::Layout
+                        && by_id(r.id).is_some_and(|l| l.name.to_lowercase().contains(&q))
+            })
+            .collect();
+        let sel = st
+            .selected
+            .and_then(|id| all.iter().find(|r| r.id == id))
+            .cloned();
+        let sel_kind = sel.as_ref().map(|r| r.kind);
+        let to_name = |l: &Layout| {
+            let to = (l.table_occurrence & 0xFFF) as u32;
+            d.db.occurrences
+                .iter()
+                .find(|o| o.id == to)
+                .map_or(String::new(), |o| o.name.clone())
+        };
+        let mut open = true;
+        let mut wizard = false;
+        let mut edit_layout = None;
+        let mut open_window = None;
+        let title = format!("{} ({})", t("Manage Layouts"), d.name);
+        egui::Window::new(title)
+            .id(state_id())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([620.0, 420.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let cur = st
+                        .folder
+                        .and_then(by_id)
+                        .map_or(t("Show All").to_string(), |l| l.name.clone());
+                    egui::ComboBox::from_id_salt("ml_folder")
+                        .selected_text(cur)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut st.folder, None, t("Show All"));
+                            if folders.is_empty() {
+                                ui.add_enabled(false, egui::Label::new(t("(no folders defined)")));
+                            }
+                            for f in &folders {
+                                let name = by_id(f.id).map_or("", |l| l.name.as_str());
+                                ui.selectable_value(&mut st.folder, Some(f.id), name);
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.search)
+                            .hint_text(format!("🔍 {}", t("Search")))
+                            .desired_width(180.0),
+                    );
+                });
+                egui::ScrollArea::vertical()
+                    .max_height(ui.available_height() - 70.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new("ml_rows")
+                            .num_columns(3)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong(t("Layout Name"));
+                                ui.strong(t("Associated Table"));
+                                ui.strong(t("Menu Set"));
+                                ui.end_row();
+                                for r in &shown {
+                                    let Some(l) = by_id(r.id) else { continue };
+                                    let resp = ui
+                                        .horizontal(|ui| {
+                                            ui.add_space(r.depth as f32 * 16.0);
+                                            let mut on = l.flags & setup::HIDDEN == 0;
+                                            if ui.checkbox(&mut on, "").changed() {
+                                                ops.push(Op::Hidden(r.id, !on));
+                                            }
+                                            ui.dnd_drag_source(
+                                                egui::Id::NULL.with(("ml_drag", r.id)),
+                                                r.id,
+                                                |ui| ui.label("⬍"),
+                                            );
+                                            let text = match r.kind {
+                                                Kind::Layout => format!("▭ {}", l.name),
+                                                Kind::Folder => format!("⊞ {}", l.name),
+                                                Kind::Separator => "────────".into(),
+                                            };
+                                            ui.selectable_label(st.selected == Some(r.id), text)
+                                        })
+                                        .inner;
+                                    if resp.clicked() {
+                                        st.selected = Some(r.id);
+                                    }
+                                    if resp.double_clicked() && r.kind == Kind::Layout {
+                                        edit_layout = Some(r.id);
+                                    }
+                                    if let Some(from) = resp.dnd_release_payload::<u32>()
+                                        && *from != r.id
+                                        && let Some(o) =
+                                            moved(&d.db.layouts, *from, Some(r.id), false)
+                                    {
+                                        ops.push(Op::Order(o));
+                                    }
+                                    if r.kind == Kind::Layout {
+                                        ui.label(to_name(l));
+                                        ui.label(match l.menu_set {
+                                            0 => t("[File Default]").to_string(),
+                                            1 => t("[Standard menus]").to_string(),
+                                            n => format!("#{n}"),
+                                        });
+                                    } else {
+                                        ui.label("");
+                                        ui.label("");
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                // The selected row's menu setting.
+                let hidden = sel
+                    .as_ref()
+                    .and_then(|r| by_id(r.id))
+                    .map(|l| l.flags & setup::HIDDEN != 0);
+                let mut on = hidden == Some(false);
+                if ui
+                    .add_enabled(
+                        hidden.is_some(),
+                        egui::Checkbox::new(&mut on, t("Include in layout menus")),
+                    )
+                    .changed()
+                    && let Some(r) = &sel
+                {
+                    ops.push(Op::Hidden(r.id, !on));
+                }
+                ui.horizontal(|ui| {
+                    ui.menu_button(format!("{} ▾", t("New")), |ui| {
+                        if ui.button(t("Layout/Report…")).clicked() {
+                            wizard = true;
+                            ui.close();
+                        }
+                        if ui.button(t("Folder…")).clicked() {
+                            st.folder_dialog = Some((None, t("New Folder").into(), false));
+                            ui.close();
+                        }
+                        if ui.button(t("Separator")).clicked() {
+                            ops.push(Op::Separator(st.selected));
+                            ui.close();
+                        }
+                    });
+                    let any = sel.is_some();
+                    let layout = sel_kind == Some(Kind::Layout);
+                    let editable = layout || sel_kind == Some(Kind::Folder);
+                    if ui
+                        .add_enabled(editable, egui::Button::new(t("Edit")))
+                        .clicked()
+                        && let Some(r) = &sel
+                    {
+                        if r.kind == Kind::Folder {
+                            let name = by_id(r.id).map_or(String::new(), |l| l.name.clone());
+                            st.folder_dialog = Some((Some(r.id), name, false));
+                        } else {
+                            edit_layout = Some(r.id);
+                        }
+                    }
+                    if ui
+                        .add_enabled(layout, egui::Button::new(t("Duplicate")))
+                        .clicked()
+                        && let Some(r) = &sel
+                    {
+                        ops.push(Op::Duplicate(r.id));
+                    }
+                    if ui
+                        .add_enabled(any, egui::Button::new(t("Delete")))
+                        .clicked()
+                    {
+                        st.confirm_delete = true;
+                    }
+                    let up = sel
+                        .as_ref()
+                        .and_then(|r| moved(&d.db.layouts, r.id, None, true));
+                    let down = sel
+                        .as_ref()
+                        .and_then(|r| moved(&d.db.layouts, r.id, None, false));
+                    if ui
+                        .add_enabled(up.is_some(), egui::Button::new("▲"))
+                        .on_hover_text(t("Move up"))
+                        .clicked()
+                        && let Some(o) = up
+                    {
+                        ops.push(Op::Order(o));
+                    }
+                    if ui
+                        .add_enabled(down.is_some(), egui::Button::new("▼"))
+                        .on_hover_text(t("Move down"))
+                        .clicked()
+                        && let Some(o) = down
+                    {
+                        ops.push(Op::Order(o));
+                    }
+                    // Ouvrir: a new Browse-mode window (not from Layout mode).
+                    let can_open = layout && self.designer.is_none() && self.engine.is_some();
+                    if ui
+                        .add_enabled(can_open, egui::Button::new(t("Open")))
+                        .clicked()
+                        && let Some(r) = &sel
+                    {
+                        open_window = Some(r.id);
+                    }
+                });
+                if let Some(e) = &st.error {
+                    ui.colored_label(egui::Color32::RED, e);
+                }
+            });
+        if st.confirm_delete {
+            egui::Modal::new(state_id().with("delete")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(delete_question(1));
+                ui.horizontal(|ui| {
+                    if ui.button(t("Delete")).clicked() {
+                        st.confirm_delete = false;
+                        if let Some(id) = st.selected {
+                            ops.push(Op::Delete(id));
+                        }
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        st.confirm_delete = false;
+                    }
+                });
+            });
+        }
+        if let Some((rename, name, bad)) = st.folder_dialog.as_mut() {
+            let mut close = None;
+            egui::Modal::new(state_id().with("folder")).show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.heading(t("Edit Folder"));
+                ui.horizontal(|ui| {
+                    let l = ui.label(t("Folder Name:"));
+                    ui.text_edit_singleline(name).labelled_by(l.id);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        close = Some(true);
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        close = Some(false);
+                    }
+                });
+            });
+            if *bad {
+                egui::Modal::new(state_id().with("folder_name")).show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(t(
+                        "You must specify a name of no more than 100 characters for this item.",
+                    ));
+                    if ui.button("OK").clicked() {
+                        *bad = false;
+                    }
+                });
+            } else {
+                match close {
+                    Some(true) if name.trim().is_empty() || name.chars().count() > 100 => {
+                        *bad = true;
+                    }
+                    Some(true) => {
+                        ops.push(match rename {
+                            Some(id) => Op::Rename(*id, name.trim().to_string()),
+                            None => Op::Folder(st.selected, name.trim().to_string()),
+                        });
+                        st.folder_dialog = None;
+                    }
+                    Some(false) => st.folder_dialog = None,
+                    None => {}
+                }
+            }
+        }
+        let known: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
+        let index_of = |id: u32| d.layouts.iter().position(|l| l.id == id);
+        let edit_at = edit_layout.and_then(index_of);
+        let open_at = open_window.and_then(index_of);
+        for op in ops {
+            match self.manage_layouts_op(op) {
+                Ok(Some(id)) => {
+                    st.selected = Some(id);
+                    st.error = None;
+                }
+                Ok(None) => st.error = None,
+                Err(e) => st.error = Some(e),
+            }
+        }
+        if wizard {
+            st.adopt = Some((st.selected, known));
+            if self.designer.is_none() {
+                self.enter_layout();
+            }
+            if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
+                ds.open_new_layout(d);
+            }
+        }
+        if let Some(i) = edit_at {
+            // *Modifier*: Format de modèle, in Layout mode on that layout.
+            if self.designer.is_none() {
+                self.layout = i;
+                self.enter_layout();
+            } else if self.layout != i {
+                self.leave_layout(design::Then::Switch(i));
+            }
+            if let Some(ds) = self.designer.as_mut()
+                && ds.index == i
+            {
+                ds.open_setup();
+            }
+        }
+        if let Some(i) = open_at {
+            self.new_window();
+            self.go_to_layout(i);
+        }
+        ctx.data_mut(|m| {
+            if open {
+                m.insert_temp(state_id(), st);
+            } else {
+                m.remove::<State>(state_id());
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::ui_tests::harness_for;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use fmp12::layouts::part;
+    use fmstore::undo::Action;
+
+    /// `ml`: layouts fnd, P, LC on table fnd (with a field `t`), in French.
+    pub(crate) fn ml() -> Harness<'static, App> {
+        let mut file =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let (t, to) = (db.tables[0].id, db.occurrences[0].id);
+        let spec = fmp12::schema_edit::FieldSpec::new("t", fmp12::schema::DataType::Text);
+        db.add_field(&mut file, t, &spec).unwrap();
+        db.edit_schema(&mut file, |ed| {
+            ed.new_layout(to, "P")?;
+            ed.new_layout(to, "LC")
+        })
+        .unwrap();
+        let mut app = App::default();
+        app.open("ml".into(), file.bytes().to_vec());
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        crate::prefs::get();
+        i18n::set_french(Some(true));
+        h
+    }
+
+    fn state(h: &Harness<'_, App>) -> Option<State> {
+        h.ctx.data(|m| m.get_temp::<State>(state_id()))
+    }
+
+    fn with_state(h: &mut Harness<'_, App>, f: impl FnOnce(&mut State)) {
+        let mut st = state(h).unwrap();
+        f(&mut st);
+        h.ctx.data_mut(|m| m.insert_temp(state_id(), st));
+        h.run_steps(2);
+    }
+
+    fn select(h: &mut Harness<'_, App>, name: &str) {
+        let id = id_of(h, name);
+        with_state(h, |s| s.selected = Some(id));
+    }
+
+    fn id_of(h: &Harness<'_, App>, name: &str) -> u32 {
+        let d = h.state().doc.as_ref().unwrap();
+        d.db.layouts.iter().find(|l| l.name == name).unwrap().id
+    }
+
+    pub(crate) fn click(h: &mut Harness<'_, App>, label: &str) {
+        h.get_all_by_label(label).last().unwrap().click();
+        h.run_steps(4);
+    }
+
+    /// The list as stored: names in display order, folder ends left out.
+    fn names(h: &Harness<'_, App>) -> Vec<String> {
+        let d = h.state().doc.as_ref().unwrap();
+        d.db.layouts
+            .iter()
+            .filter(|l| l.flags & setup::FOLDER_END == 0)
+            .map(|l| l.name.clone())
+            .collect()
+    }
+
+    fn open(h: &mut Harness<'_, App>) {
+        let ctx = h.ctx.clone();
+        h.state_mut().open_manage_layouts(&ctx);
+        h.run_steps(3);
+    }
+
+    /// APP-08 M01–M09, through the window's buttons.
+    #[test]
+    fn app08_manage_layouts() {
+        let mut h = ml();
+        // M01: the window, 3 layouts, all in the menus.
+        open(&mut h);
+        h.get_by_label("Gérer les modèles (ml)");
+        for n in ["▭ fnd", "▭ P", "▭ LC"] {
+            h.get_by_label(n);
+        }
+        let d = h.state().doc.as_ref().unwrap();
+        assert!(d.layouts.iter().all(|l| l.flags & setup::HIDDEN == 0));
+        // M02: Dupliquer P gives « P Copie » after P.
+        select(&mut h, "P");
+        click(&mut h, "Dupliquer");
+        assert_eq!(names(&h), ["fnd", "P", "P Copie", "LC"]);
+        // M03: Supprimer asks, then deletes.
+        select(&mut h, "P Copie");
+        click(&mut h, "Supprimer");
+        h.get_by_label(
+            "Souhaitez-vous supprimer définitivement le ou les 1 modèles sélectionnés ? (Cette action est irréversible.)",
+        );
+        click(&mut h, "Supprimer");
+        assert_eq!(names(&h), ["fnd", "P", "LC"]);
+        // M04: Nouveau ▾.
+        click(&mut h, "Nouveau ▾");
+        for n in ["Modèle/Rapport…", "Dossier…", "Séparateur"] {
+            h.get_by_label(n);
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        // M05: a separator after P, then a folder after the separator.
+        select(&mut h, "P");
+        click(&mut h, "Nouveau ▾");
+        click(&mut h, "Séparateur");
+        assert_eq!(names(&h), ["fnd", "P", "-", "LC"]);
+        click(&mut h, "Nouveau ▾");
+        click(&mut h, "Dossier…");
+        let (_, name, _) = state(&h).unwrap().folder_dialog.unwrap();
+        assert_eq!(name, "Nouveau dossier");
+        with_state(&mut h, |s| s.folder_dialog.as_mut().unwrap().1.clear());
+        click(&mut h, "OK");
+        h.get_by_label(
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément.",
+        );
+        click(&mut h, "OK");
+        with_state(&mut h, |s| {
+            s.folder_dialog.as_mut().unwrap().1 = "D1".into()
+        });
+        click(&mut h, "OK");
+        assert_eq!(names(&h), ["fnd", "P", "-", "D1", "LC"]);
+        // M06: « Afficher dans les menus de modèle » off on P.
+        select(&mut h, "P");
+        click(&mut h, "Afficher dans les menus de modèle");
+        let d = h.state().doc.as_ref().unwrap();
+        let p = d.layouts.iter().find(|l| l.name == "P").unwrap();
+        assert_ne!(p.flags & setup::HIDDEN, 0);
+        // M07: the search.
+        with_state(&mut h, |s| s.search = "L".into());
+        h.get_by_label("▭ LC");
+        assert!(h.query_by_label("▭ fnd").is_none());
+        assert!(h.query_by_label("▭ P").is_none());
+        with_state(&mut h, |s| s.search.clear());
+        // M09: LayoutNames (a separator is `-`, the folder is left out,
+        // P is listed though not in the menus).
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let ev = |s: &str| db.eval_source(s, db.tables[0].id, 0, None).to_text();
+        assert_eq!(ev("LayoutNames ( \"\" )"), "fnd\rP\r-\rLC");
+        // The order as the file holds it.
+        let d = h.state().doc.as_ref().unwrap();
+        let back = fmp12::layouts::layouts(&d.file).unwrap();
+        let back: Vec<&str> = back.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(back, ["fnd", "P", "-", "D1", "--", "LC"]);
+        // M08: Ouvrir LC: a new window « ml - 2 » on LC, in Browse mode.
+        select(&mut h, "LC");
+        click(&mut h, "Ouvrir");
+        h.run_steps(4);
+        assert_eq!(h.state().window_names(), ["ml - 2", "ml"]);
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        assert_eq!(d.layouts[app.layout].name, "LC");
+        assert_eq!(app.mode(), crate::Mode::Browse);
+        i18n::set_french(None);
+    }
+
+    /// ▲ ▼ and Ctrl+Alt+T; the layouts the menus list follow the order.
+    #[test]
+    fn manage_layouts_reorders() {
+        let mut h = ml();
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            egui::Key::T,
+        );
+        h.run_steps(3);
+        assert!(state(&h).is_some());
+        select(&mut h, "LC");
+        h.get_by_label("▲").click();
+        h.run_steps(4);
+        assert_eq!(names(&h), ["fnd", "LC", "P"]);
+        let d = h.state().doc.as_ref().unwrap();
+        let shown: Vec<&str> = d.layouts.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(shown, ["fnd", "LC", "P"]);
+        h.get_by_label("▼").click();
+        h.run_steps(4);
+        assert_eq!(names(&h), ["fnd", "P", "LC"]);
+        i18n::set_french(None);
+    }
+
+    /// The labels of the layout's parts, top to bottom.
+    fn part_labels(h: &Harness<'_, App>) -> Vec<String> {
+        let ds = h.state().designer.as_ref().unwrap();
+        let d = h.state().doc.as_ref().unwrap();
+        (0..ds.layout.parts.len())
+            .map(|i| ds.part_label(d, i))
+            .collect()
+    }
+
+    /// APP-08 M10–M13: Part Setup on P (top navigation and body).
+    #[test]
+    fn app08_part_setup() {
+        let mut h = ml();
+        let i = {
+            let d = h.state().doc.as_ref().unwrap();
+            d.layouts.iter().position(|l| l.name == "P").unwrap()
+        };
+        h.state_mut().layout = i;
+        h.state_mut().enter_layout();
+        {
+            let ds = h.state_mut().designer.as_mut().unwrap();
+            ds.layout.parts = vec![
+                fmp12::layouts::Part {
+                    kind: part::TOP_NAVIGATION,
+                    height: 40.0,
+                    ..Default::default()
+                },
+                fmp12::layouts::Part {
+                    kind: part::BODY,
+                    top: 40.0,
+                    height: 200.0,
+                    ..Default::default()
+                },
+            ];
+            ds.layout.objects.clear();
+            ds.open_parts();
+        }
+        h.run_steps(3);
+        // M10: the list, the top navigation locked, the body movable.
+        h.get_by_label("Eléments");
+        assert_eq!(part_labels(&h), ["Navigation de haut de page", "Corps"]);
+        assert_eq!(h.query_all_by_label("🔒").count(), 1);
+        assert_eq!(h.query_all_by_label("⬍").count(), 1);
+        // M11: En-tête, then Pied de page; the first free kind is
+        // preselected, the kinds the layout has are greyed.
+        click(&mut h, "Créer…");
+        h.get_by_label("Elément");
+        let first = h.get_by_label("En-tête initial");
+        assert_eq!(
+            first.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert!(
+            h.get_all_by_label("Navigation de haut de page")
+                .any(|n| n.accesskit_node().is_disabled())
+        );
+        click(&mut h, "En-tête");
+        click(&mut h, "OK");
+        click(&mut h, "Créer…");
+        click(&mut h, "Pied de page");
+        click(&mut h, "OK");
+        assert_eq!(
+            part_labels(&h),
+            [
+                "Navigation de haut de page",
+                "En-tête",
+                "Corps",
+                "Pied de page"
+            ]
+        );
+        assert_eq!(h.query_all_by_label("🔒").count(), 3);
+        // M12: a sub-summary on t: OK greyed until the field; below.
+        click(&mut h, "Créer…");
+        click(&mut h, "Sous-récapitulatif après tri sur");
+        assert!(h.get_by_label("OK").accesskit_node().is_disabled());
+        click(&mut h, "t");
+        click(&mut h, "OK");
+        h.get_by_label(
+            "Ce récapitulatif peut être imprimé au-dessus ou au-dessous des enregistrements auxquels il s'applique.",
+        );
+        click(&mut h, "Au-dessous");
+        assert_eq!(
+            part_labels(&h),
+            [
+                "Navigation de haut de page",
+                "En-tête",
+                "Corps",
+                "Sous-récapitulatif par t (pied de page)",
+                "Pied de page"
+            ]
+        );
+        // Each change is one Formatage step.
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        assert_eq!(ds.undo_steps().0, Some(Action::Format));
+        // M13: deleting the empty sub-summary asks nothing.
+        ds.parts_ui.as_mut().unwrap().selected = Some(3);
+        h.run_steps(2);
+        click(&mut h, "Supprimer");
+        assert_eq!(
+            part_labels(&h),
+            [
+                "Navigation de haut de page",
+                "En-tête",
+                "Corps",
+                "Pied de page"
+            ]
+        );
+        // A part changed to a fixed kind goes to its place: the header
+        // becomes a title footer, after the footer.
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.change_part(1, part::TITLE_FOOTER, None);
+        assert_eq!(
+            part_labels(&h),
+            [
+                "Navigation de haut de page",
+                "Corps",
+                "Pied de page",
+                "Pied de page initial"
+            ]
+        );
+        click(&mut h, "Fin");
+        assert!(h.state().designer.as_ref().unwrap().parts_ui.is_none());
+        i18n::set_french(None);
+    }
+
+    /// The ⬍ order: a sub-summary moved above the body leads; its
+    /// objects go with it.
+    #[test]
+    fn parts_reorder() {
+        let mut h = ml();
+        h.state_mut().enter_layout();
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.layout.parts = vec![
+            fmp12::layouts::Part {
+                kind: part::BODY,
+                height: 100.0,
+                ..Default::default()
+            },
+            fmp12::layouts::Part {
+                kind: part::TRAILING_SUB_SUMMARY,
+                top: 100.0,
+                height: 30.0,
+                break_field: Some((1, 1)),
+                ..Default::default()
+            },
+        ];
+        ds.layout.objects = vec![fmp12::layouts::LayoutObject {
+            id: 99,
+            kind: 2,
+            bounds: fmp12::layouts::Bounds {
+                top: 105.0,
+                left: 0.0,
+                bottom: 120.0,
+                right: 50.0,
+            },
+            ..Default::default()
+        }];
+        ds.move_part(1, 0);
+        let kinds: Vec<u64> = ds.layout.parts.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [part::LEADING_SUB_SUMMARY, part::BODY]);
+        assert_eq!(
+            (ds.layout.parts[1].top, ds.layout.objects[0].bounds.top),
+            (30.0, 5.0)
+        );
+        i18n::set_french(None);
+    }
+}

@@ -26,6 +26,7 @@ use fmstore::undo::Action;
 #[cfg(test)]
 mod fms_corpus;
 pub(crate) mod objects;
+pub(crate) mod parts_ui;
 pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
@@ -67,18 +68,6 @@ pub(crate) const CONTROLS: [(u64, u32, &str); 7] = [
     (4, 65, "Radio button set"),
     (6, 66, "Drop-down calendar"),
     (0, 61, "Concealed edit box"),
-];
-
-/// Part kinds the Part Setup dialog adds, in FileMaker's order.
-const PART_KINDS: [u64; 8] = [
-    part::TITLE_HEADER,
-    part::HEADER,
-    part::LEADING_GRAND_SUMMARY,
-    part::LEADING_SUB_SUMMARY,
-    part::TRAILING_SUB_SUMMARY,
-    part::TRAILING_GRAND_SUMMARY,
-    part::FOOTER,
-    part::TITLE_FOOTER,
 ];
 
 /// Object kinds (field 1). Oval 7 and group 8 were checked in FileMaker's
@@ -249,12 +238,6 @@ enum Dialog {
         rect: Bounds,
         tabs: String,
     },
-    /// Part Setup: kind, and the break field of a sub-summary.
-    Part {
-        kind: u64,
-        to: u32,
-        field: Option<u32>,
-    },
     NewLayout {
         name: String,
         to: u32,
@@ -356,6 +339,8 @@ pub struct Designer {
     pub canvas_origin: Pos2,
     /// Conditional formatting, tab order, web viewer dialogs (`objects.rs`).
     extra: objects::Extra,
+    /// Part Setup and Part Definition (`parts_ui.rs`).
+    pub(crate) parts_ui: Option<parts_ui::Parts>,
 }
 
 fn rect_of(b: &Bounds) -> Rect {
@@ -540,6 +525,7 @@ impl Designer {
             guides: Vec::new(),
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
+            parts_ui: None,
         }
     }
 
@@ -1107,21 +1093,6 @@ impl Designer {
     /// Layouts › Delete Layout…: asks first.
     pub fn open_delete_layout(&mut self) {
         self.dialog = Some(Dialog::DeleteLayout);
-    }
-
-    /// Insert › Part…
-    pub fn open_part_setup(&mut self) {
-        let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
-        let kind = PART_KINDS
-            .iter()
-            .copied()
-            .find(|k| !have.contains(k))
-            .unwrap_or(part::LEADING_SUB_SUMMARY);
-        self.dialog = Some(Dialog::Part {
-            kind,
-            to: (self.layout.table_occurrence & 0xFFF) as u32,
-            field: None,
-        });
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -3200,6 +3171,7 @@ impl Designer {
             self.extra.scripts = scripts.to_vec();
         }
         self.object_dialogs(ctx, doc);
+        self.parts_dialogs(ctx, doc);
         self.theme_dialogs(ctx);
         let mut close = false;
         let mut done = false;
@@ -3457,41 +3429,6 @@ impl Designer {
                     buttons(ui, ok, &mut done, &mut close);
                 });
             }
-            Some(Dialog::Part { kind, to, field }) => {
-                egui::Modal::new(egui::Id::NULL.with("part_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Part Definition"));
-                    let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
-                    for k in PART_KINDS {
-                        let sub =
-                            matches!(k, part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY);
-                        let free = sub || !have.contains(&k);
-                        ui.add_enabled_ui(free, |ui| {
-                            ui.radio_value(kind, k, part_name(k));
-                        });
-                    }
-                    let sub = matches!(
-                        *kind,
-                        part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY
-                    );
-                    if sub {
-                        ui.label(tr("When sorted by"));
-                        if occurrences(ui, "part_to", to) {
-                            *field = None;
-                        }
-                        egui::ScrollArea::vertical()
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                for (id, name) in fields_of(*to) {
-                                    if ui.selectable_label(*field == Some(id), name).clicked() {
-                                        *field = Some(id);
-                                    }
-                                }
-                            });
-                    }
-                    buttons(ui, !sub || field.is_some(), &mut done, &mut close);
-                });
-            }
             Some(Dialog::Button {
                 label,
                 script,
@@ -3671,9 +3608,6 @@ impl Designer {
                     .map(str::to_string)
                     .collect();
                 self.insert_tab_control(rect, &names);
-            }
-            Dialog::Part { kind, to, field } => {
-                self.add_part(kind, field.map(|f| (to, f)));
             }
             Dialog::Button {
                 rect,
@@ -4273,16 +4207,14 @@ pub fn reload_layouts(d: &mut Doc) {
     d.layouts =
         d.db.layouts
             .iter()
-            .filter(|l| l.table_occurrence != 0)
+            .filter(|l| l.is_layout())
             .cloned()
             .collect();
 }
 
-/// Runs a Layouts menu command on the file: the document's layouts are
-/// written first, then the layout is added, duplicated or deleted
-/// (`fmp12::schema_edit`). Returns the index (in `Doc::layouts`) of the
-/// layout to show.
-pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
+/// Writes the document's layouts (and their pictures and print setups)
+/// into `d.file`, before a schema edit on the layout catalog.
+pub fn write_layouts(d: &mut Doc) -> Result<(), String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let bytes = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
         .map_err(|x| e(&x))?;
@@ -4292,6 +4224,16 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
         .map_err(|x| e(&x))?;
     let bytes = crate::layout_setup::write_print_setups(bytes, &d.file, d);
     d.file = d.file.replaced(bytes).map_err(|x| e(&x))?;
+    Ok(())
+}
+
+/// Runs a Layouts menu command on the file: the document's layouts are
+/// written first, then the layout is added, duplicated or deleted
+/// (`fmp12::schema_edit`). Returns the index (in `Doc::layouts`) of the
+/// layout to show.
+pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    write_layouts(d)?;
     let cur = d.layouts.get(current).cloned().ok_or("no layout")?;
     let name = |base: &str, d: &Doc| {
         std::iter::once(base.to_string())
@@ -4377,7 +4319,7 @@ pub(crate) mod tests {
         let layouts = db
             .layouts
             .iter()
-            .filter(|l| l.table_occurrence != 0)
+            .filter(|l| l.is_layout())
             .cloned()
             .collect();
         Some(Doc {

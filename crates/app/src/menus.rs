@@ -79,6 +79,8 @@ enum Act {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ClearRecent,
     ManageDatabase,
+    ManageLayouts,
+    PartSetup,
     Security,
     ValueLists,
     CustomFunctions,
@@ -802,7 +804,17 @@ impl App {
             .collect();
         let mut go = Vec::new();
         if layout {
-            go.extend([grey("Gérer les modèles…", "Manage Layouts…", ""), Sep]);
+            let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+            go.extend([
+                it(
+                    "Gérer les modèles…",
+                    "Manage Layouts…",
+                    "",
+                    full,
+                    Act::ManageLayouts,
+                ),
+                Sep,
+            ]);
         }
         go.push(Node::Dyn(layouts));
         v.push(sub("Activer le Modèle", "Go to Layout", go));
@@ -1293,7 +1305,13 @@ impl App {
                 full,
                 Act::ValueLists,
             ),
-            grey("Modèles…", "Layouts…", "Ctrl+Alt+T"),
+            it(
+                "Modèles…",
+                "Layouts…",
+                "Ctrl+Alt+T",
+                full,
+                Act::ManageLayouts,
+            ),
             it(
                 "Scripts…",
                 "Scripts…",
@@ -1632,7 +1650,7 @@ impl App {
                 true,
                 Act::LayoutSetup,
             ),
-            grey("Eléments…", "Part Setup…", ""),
+            it("Eléments…", "Part Setup…", "", true, Act::PartSetup),
             Sep,
             it(
                 "Ordre de tabulation…",
@@ -1984,6 +2002,7 @@ impl App {
             Act::Inspector => ds.show_inspector = !ds.show_inspector,
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
+            Act::PartSetup => ds.open_parts(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
             Act::ChartSetup => ds.open_chart_setup_selected(d),
@@ -2046,6 +2065,7 @@ impl App {
                 prefs::set(pr);
             }
             Act::ManageDatabase => self.open_manage_database(),
+            Act::ManageLayouts => self.open_manage_layouts(ctx),
             Act::Security => self.open_security(),
             Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),

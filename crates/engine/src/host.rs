@@ -106,7 +106,7 @@ impl Database {
             layouts: self
                 .layouts
                 .iter()
-                .filter(|l| l.table_occurrence != 0)
+                .filter(|l| !l.is_folder() && (l.is_separator() || l.table_occurrence != 0))
                 .map(|l| cs::Layout {
                     id: l.id as u64,
                     name: l.name.clone(),

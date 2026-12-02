@@ -194,15 +194,15 @@ pub fn tr(key: &'static str) -> &'static str {
         "Text" => "Texte",
         "Layout" => "Modèle",
         "Header" => "En-tête",
-        "Leading Grand Summary" => "Récapitulatif général en tête",
+        "Leading Grand Summary" => "Récapitulatif d'en-tête",
         "Sub-summary" => "Sous-récapitulatif",
         "Body" => "Corps",
-        "Trailing Grand Summary" => "Récapitulatif général en fin",
+        "Trailing Grand Summary" => "Récapitulatif de pied de page",
         "Footer" => "Pied de page",
-        "Title Header" => "En-tête de titre",
-        "Title Footer" => "Pied de page de titre",
-        "Top Navigation" => "Navigation supérieure",
-        "Bottom Navigation" => "Navigation inférieure",
+        "Title Header" => "En-tête initial",
+        "Title Footer" => "Pied de page initial",
+        "Top Navigation" => "Navigation de haut de page",
+        "Bottom Navigation" => "Navigation de bas de page",
         "Part" => "Partie",
         "Trailing Sub-summary" => "Sous-récapitulatif en fin",
         "BaseCraft layout objects" => "Objets de modèle BaseCraft",
@@ -617,8 +617,9 @@ pub fn delete_layout_question(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::{
-        browse, controls, custom_functions, debugger, editing, launch, layout_setup, prefs,
-        records, recover_ui, remote_ui, script_ui, security_ui, toolbar, value_lists_ui, views,
+        browse, controls, custom_functions, debugger, editing, launch, layout_setup,
+        manage_layouts, prefs, records, recover_ui, remote_ui, script_ui, security_ui, toolbar,
+        value_lists_ui, views,
     };
 
     /// Words FileMaker's French UI spells like the English.
@@ -651,6 +652,7 @@ mod tests {
         "SOURCE",
         "Points",
         "modifiable",
+        "occurrence(s)",
     ];
 
     type Tr = fn(&'static str) -> &'static str;
@@ -678,6 +680,8 @@ mod tests {
             (_, "script_ui") => script_ui::t,
             (_, "security_ui") => security_ui::t,
             (_, "value_lists_ui") => value_lists_ui::t,
+            (_, "manage_layouts") => manage_layouts::t,
+            (_, "parts_ui") => crate::design::parts_ui::t,
             _ => panic!("no translator for {m}::{name} in {file}"),
         }
     }

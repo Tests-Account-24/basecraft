@@ -1255,6 +1255,37 @@ impl Editor {
         Ok(())
     }
 
+    /// Manage Layouts' order: the display order `[4].[1].[3]` becomes
+    /// `ids` (layouts, folders, folder ends and separators, top to
+    /// bottom); entries left out keep their order after them.
+    pub fn set_layout_order(&mut self, ids: &[u32]) -> Res<()> {
+        let c = Self::layouts_cat();
+        let known = self.layout_ids();
+        if let Some(x) = ids.iter().find(|x| !known.contains(x)) {
+            return Err(EditError::NotFound(format!("layout {x}")));
+        }
+        let mut order: Vec<u32> = ids.to_vec();
+        for (_, i) in self.cat_order(&c) {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+        let p = c.sub(3);
+        self.entries.retain(|e| e.path != p || e.item == [0x80]);
+        self.ensure(p.clone());
+        for (n, i) in order.iter().enumerate() {
+            let key = (n as u32 + 1).to_be_bytes().to_vec();
+            self.entries.push(kvlong(p.clone(), key, c.refs.encode(*i)));
+        }
+        self.set(
+            c.header.clone(),
+            4,
+            (order.len() as u32).to_be_bytes().to_vec(),
+        );
+        self.bump(c.header.clone());
+        Ok(())
+    }
+
     fn layout_ids(&self) -> BTreeSet<u32> {
         self.entries
             .iter()
