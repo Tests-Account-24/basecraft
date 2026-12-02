@@ -65,8 +65,11 @@
 //! - [`xmlimport`]: IO-03 v1.2 §2.4, the XML reader and FMPXMLRESULT import.
 //! - [`savedfinds`]: FND-08, saved and recent finds (`02/5d/10`).
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
+//! - [`addons`]: ADD-01, add-on packages (create, install, uninstall);
+//!   [`xar`], the `.fmaddon` archive.
 
 pub mod accountsteps;
+pub mod addons;
 pub mod applang;
 pub mod charts;
 pub mod containers;
@@ -113,6 +116,7 @@ pub mod undo;
 pub mod update;
 pub mod valuelists;
 pub mod windows;
+pub mod xar;
 pub mod xlsx;
 pub mod xmlcopy;
 pub mod xmlimport;
