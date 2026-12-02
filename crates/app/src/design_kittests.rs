@@ -214,8 +214,8 @@ fn button_icon_set_and_read_back() {
 }
 
 /// A second file in memory with one personal theme, « Serein » (BaseCraft's
-/// theme saved under another identity), beside the Claris ones of the
-/// blank file.
+/// theme saved under another identity), beside the blank file's own plain
+/// theme (`org.basecraft.theme.plain`; it holds no Claris theme).
 fn theme_source() -> Vec<u8> {
     use fmstore::themes as th;
     let mut src = fmp12::schema_edit::new_file("Source").unwrap();
