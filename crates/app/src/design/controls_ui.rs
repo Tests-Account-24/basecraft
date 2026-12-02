@@ -87,6 +87,14 @@ pub fn t(key: &'static str) -> &'static str {
         "Tabs share single style" => "Les onglets partagent un seul style",
         "Specify Calculation" => "Indiquer le calcul",
         "Panels" => "Volets",
+        // The palette's style buttons, as VIS-16 names them.
+        "Label only" => "Libellé seul",
+        "Icon only" => "Icône seule",
+        "Icon on top" => "Icône au-dessus du libellé",
+        "Icon at bottom" => "Icône au-dessous du libellé",
+        "Icon at left" => "Icône à gauche du libellé",
+        "Icon at right" => "Icône à droite du libellé",
+        "Close" => "Fermer",
         _ => key,
     }
 }
@@ -255,6 +263,18 @@ impl Designer {
         self.place_inside(id);
         self.sel = BTreeSet::from([id]);
         self.controls.button = Some(id);
+    }
+
+    /// VIS-16: a new button below the Clients layout's portal, its palette.
+    #[cfg(test)]
+    pub(crate) fn vis_new_button(&mut self) {
+        let rect = Bounds {
+            top: 370.0,
+            left: 138.0,
+            bottom: 410.0,
+            right: 258.0,
+        };
+        self.insert_button(rect);
     }
 
     /// A double-click on a button, Format › Button Setup, a segment's
@@ -544,76 +564,196 @@ impl Designer {
             .is_some_and(|i| i.position != ly::icon_position::LABEL_ONLY);
         let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
         let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
-        egui::Window::new(t("Button Setup"))
-            .id(egui::Id::NULL.with("button_popover"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        // VIS-16: a 282 px palette with no OS frame, its title and × drawn
+        // inside, the controls at the sheet's rectangles; what an icon
+        // style or an action adds goes below, the palette growing.
+        let pid = egui::Id::NULL.with("button_popover");
+        let first = ctx.data_mut(|d| {
+            let k = pid.with("for");
+            let was = d.get_temp::<u64>(k);
+            d.insert_temp(k, id);
+            was != Some(id)
+        });
+        egui::Area::new(pid)
+            .order(egui::Order::Foreground)
             .default_pos(at)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, (p, name)) in super::objects::ICON_POSITIONS.iter().enumerate() {
-                        let glyph = ["Lorem", "◆", "◆\nLorem", "Lorem\n◆", "◆ Lorem", "Lorem ◆"][i];
-                        let on =
-                            *p == position && (has_icon || *p == ly::icon_position::LABEL_ONLY);
-                        let r = ui
-                            .selectable_label(on, glyph)
-                            .on_hover_text(crate::i18n::tr(name));
-                        if r.clicked() {
-                            style = Some(*p);
-                        }
-                    }
+                use crate::chrome::rgb;
+                use crate::wpf;
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let bg = ui.painter().add(egui::Shape::Noop);
+                let (top, _) =
+                    ui.allocate_exact_size(egui::vec2(282.0, 184.0), egui::Sense::hover());
+                let org = top.min;
+                let r = |x: f32, y: f32, w: f32, h: f32| wpf::at(org, [x, y, w, h]);
+                let title = t("Button Setup");
+                let tw = wpf::width(ui, title);
+                wpf::text_in(
+                    ui,
+                    r(((282.0 - tw) / 2.0).round(), 4.0, tw, 15.0),
+                    title,
+                    title,
+                    wpf::INK,
+                );
+                let close = ui.interact(
+                    r(264.0, 3.0, 13.0, 13.0),
+                    pid.with("close"),
+                    egui::Sense::click(),
+                );
+                close.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::accesskit::Role::Button,
+                        true,
+                        format!("{} ×", t("Close")),
+                    )
                 });
-                ui.horizontal(|ui| {
-                    let l = ui.label(t("Label"));
-                    ui.text_edit_singleline(&mut label).labelled_by(l.id);
-                });
-                if has_icon {
-                    self.icon_section(ui, doc, id);
+                let p = ui.painter().clone();
+                let c = close.rect.center();
+                let s = egui::Stroke::new(1.0, rgb(0xB4B4B4));
+                p.line_segment([c - egui::vec2(4.0, 4.0), c + egui::vec2(4.0, 4.0)], s);
+                p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], s);
+                if close.clicked() {
+                    open = false;
                 }
-                ui.horizontal(|ui| {
-                    ui.label(t("Action:"));
-                    let name = |a: ActionKind| match a {
-                        ActionKind::None => t("Do Nothing"),
-                        ActionKind::Single => t("Single Step"),
-                        ActionKind::Script => t("Perform Script"),
+                // Six joined style buttons, each a miniature: « Lorem » and
+                // a grey square for the icon, blue when selected.
+                let lefts = [17.0, 60.0, 101.0, 142.0, 183.0, 224.0, 266.0];
+                for (i, (pos, name)) in super::objects::ICON_POSITIONS.iter().enumerate() {
+                    let b = r(lefts[i], 41.0, lefts[i + 1] - lefts[i], 26.0);
+                    let on =
+                        *pos == position && (has_icon || *pos == ly::icon_position::LABEL_ONLY);
+                    let resp = ui.interact(b, pid.with(("style", i)), egui::Sense::click());
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::accesskit::Role::RadioButton,
+                            true,
+                            on,
+                            t(name),
+                        )
+                    });
+                    p.rect_stroke(
+                        b,
+                        0.0,
+                        egui::Stroke::new(1.0, rgb(0xC8C8C8)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let ink = if on { rgb(0x70ADFC) } else { rgb(0x797979) };
+                    // Small: 8 px alone, 6 px beside an icon.
+                    let px = if i == 0 { 8.0 } else { 6.0 };
+                    let word = p.layout_no_wrap("Lorem".into(), crate::chrome::font(px), ink);
+                    let (ww, wh) = (word.size().x, word.size().y);
+                    let side = if i == 1 { 9.0 } else { 6.0 };
+                    let sq =
+                        |c: egui::Pos2| egui::Rect::from_center_size(c, egui::vec2(side, side));
+                    let cc = b.center();
+                    let (icon, text) = match i {
+                        0 => (None, Some(cc - egui::vec2(ww, wh) / 2.0)),
+                        1 => (Some(sq(cc)), None),
+                        2 => (
+                            Some(sq(cc - egui::vec2(0.0, 4.0))),
+                            Some(cc + egui::vec2(-ww / 2.0, 0.0)),
+                        ),
+                        3 => (
+                            Some(sq(cc + egui::vec2(0.0, 4.0))),
+                            Some(cc - egui::vec2(ww / 2.0, wh)),
+                        ),
+                        4 => (
+                            Some(sq(cc - egui::vec2(ww / 2.0 + 2.0, 0.0))),
+                            Some(cc + egui::vec2(-ww / 2.0 + 4.0, -wh / 2.0)),
+                        ),
+                        _ => (
+                            Some(sq(cc + egui::vec2(ww / 2.0 + 2.0, 0.0))),
+                            Some(cc - egui::vec2(ww / 2.0 + 4.0, wh / 2.0)),
+                        ),
                     };
-                    egui::ComboBox::from_id_salt("button_action")
-                        .selected_text(name(action))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut picked,
-                                ActionKind::None,
-                                name(ActionKind::None),
-                            );
-                            ui.separator();
-                            for a in [ActionKind::Single, ActionKind::Script] {
-                                ui.selectable_value(&mut picked, a, name(a));
+                    if let Some(q) = icon {
+                        p.rect_filled(q, 0.0, ink);
+                    }
+                    if let Some(at) = text {
+                        p.galley(at.round(), word, ink);
+                    }
+                    if resp.clicked() {
+                        style = Some(*pos);
+                    }
+                }
+                let lb =
+                    wpf::text_box(ui, r(17.0, 87.0, 249.0, 26.0), &mut label, t("Label"), true);
+                if first {
+                    lb.request_focus();
+                }
+                wpf::text_in(
+                    ui,
+                    r(17.0, 133.0, 258.0, 15.0),
+                    t("Action:"),
+                    t("Action:"),
+                    wpf::INK,
+                );
+                let name = |a: ActionKind| match a {
+                    ActionKind::None => t("Do Nothing"),
+                    ActionKind::Single => t("Single Step"),
+                    ActionKind::Script => t("Perform Script"),
+                };
+                let items: Vec<_> = [ActionKind::None, ActionKind::Single, ActionKind::Script]
+                    .into_iter()
+                    .map(|a| (a, name(a), a == action))
+                    .collect();
+                if let Some(a) = wpf::combo(
+                    ui,
+                    r(17.0, 158.0, 258.0, 26.0),
+                    "button_action",
+                    name(action),
+                    true,
+                    &items,
+                ) {
+                    picked = a;
+                }
+                let perf = o.button.as_ref().filter(|_| action == ActionKind::Script);
+                let single = o.button.as_ref().filter(|_| action == ActionKind::Single);
+                if has_icon || perf.is_some() || single.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(17.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(258.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                            ui.add_space(8.0);
+                            if has_icon {
+                                self.icon_section(ui, doc, id);
+                            }
+                            if let Some(StepParams::PerformScript { script, parameter }) =
+                                perf.map(|s| &s.params)
+                            {
+                                ui.label(format!("{} {file}", t("From:")));
+                                let n = script
+                                    .and_then(|x| self.extra.scripts.iter().find(|s| s.0 == x))
+                                    .map_or("?", |s| s.1.as_str());
+                                ui.label(n);
+                                ui.label(t("Optional script parameter:"));
+                                ui.label(
+                                    parameter
+                                        .as_ref()
+                                        .map(|c| super::objects::calc_text(doc, &c.0))
+                                        .unwrap_or_default(),
+                                );
+                            } else if let Some(s) = single {
+                                let names = script::text::Names {
+                                    db: &doc.db,
+                                    scripts: &[],
+                                };
+                                ui.label(script::text::step_text_in(s, &names, i18n::french()));
                             }
                         });
-                });
-                if let Some(s) = o.button.as_ref().filter(|_| action == ActionKind::Script) {
-                    if let StepParams::PerformScript { script, parameter } = &s.params {
-                        ui.label(format!("{} {file}", t("From:")));
-                        let n = script
-                            .and_then(|x| self.extra.scripts.iter().find(|s| s.0 == x))
-                            .map_or("?", |s| s.1.as_str());
-                        ui.label(n);
-                        ui.label(t("Optional script parameter:"));
-                        ui.label(
-                            parameter
-                                .as_ref()
-                                .map(|c| super::objects::calc_text(doc, &c.0))
-                                .unwrap_or_default(),
-                        );
-                    }
-                } else if let Some(s) = o.button.as_ref().filter(|_| action == ActionKind::Single) {
-                    let names = script::text::Names {
-                        db: &doc.db,
-                        scripts: &[],
-                    };
-                    ui.label(script::text::step_text_in(s, &names, i18n::french()));
+                    });
                 }
+                // 31 px under the last control to the bottom edge.
+                ui.allocate_exact_size(egui::vec2(282.0, 31.0), egui::Sense::hover());
+                let all = ui.min_rect();
+                p.set(bg, egui::Shape::rect_filled(all, 0.0, wpf::BG));
+                p.rect_stroke(
+                    all,
+                    0.0,
+                    egui::Stroke::new(1.0, rgb(0x999999)),
+                    egui::StrokeKind::Inside,
+                );
             });
         if label != o.text.clone().unwrap_or_default() {
             self.touch("button_label");
@@ -1170,7 +1310,7 @@ mod tests {
         assert_eq!(b.button.as_ref().map(|s| s.id), Some(7));
         assert_eq!(ds(&mut h).undo_steps().0, Some(Action::Format));
         // The label and a style with an icon.
-        click(&mut h, "Lorem ◆");
+        click(&mut h, "Icône à droite du libellé");
         let b = ds_ref(&h).object(id).unwrap();
         assert_eq!(b.icon.map(|i| i.position), Some(ly::icon_position::RIGHT));
         // Format › Button Setup… for the selected button.

@@ -780,8 +780,8 @@ fn from_scratch_user_journey() {
             o.button
         );
     }
-    // Close the popover.
-    j.close_window("Button Setup");
+    // Close the palette (its × is drawn inside, VIS-16).
+    j.click("Close ×");
     if j.app().designer.as_ref().unwrap().controls.button.is_some() {
         j.missing("4", "closing the Button Setup popover");
     }

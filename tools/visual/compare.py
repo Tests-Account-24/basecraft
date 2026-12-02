@@ -141,11 +141,11 @@ def same_font(a, b):
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle")
+KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
+DECOR = ("séparateur", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -390,6 +390,8 @@ def check():
     assert unquote("« OK »") == "OK" and unquote("\" \" (opérateur)") == "\" \" (opérateur)"
     assert described("(liste Table, « Factures », texte sélectionné)") == ("liste table", "Factures")
     assert same_font("Helvetica Neue*", "HelveticaNeue") and same_font("Segoe UI* (gras)", "Segoe UI")
+    assert described("(liste Table gauche, « Clients », grisée)") == ("liste table gauche", "Clients")
+    assert described("(style Icône seule)") == ("icône seule", None)
     assert described("(zone d'édition du script)") == ("édition du script", None)
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)

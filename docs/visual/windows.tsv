@@ -4,8 +4,8 @@ VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout M
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	verified
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
-VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	verified
-VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	snapshot, awaiting reference
+VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	snapshot, fails: row check boxes unmatched since the comparator treats « case » as descriptive
+VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	verified
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	verified
 VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one empty request	verified
 VIS-10	Preferences (prefs.rs)	Edit › Preferences…	General (default preferences)	verified
@@ -14,12 +14,12 @@ VIS-12	Field Options, Storage tab (manage_db.rs)	Manage Database › Fields › 
 VIS-13	Specify Calculation, calculation field (manage_db.rs)	Manage Database › Fields › select NomMaj › Options…	Upper ( Nom ), result Text	snapshot, fails: French function templates (CAL-01)
 VIS-14	Edit Value List (value_lists_ui.rs)	Manage Value Lists › select Liste › Edit…	« Liste », custom values, name selected	verified
 VIS-15	Portal Setup (design.rs)	Layout mode › double-click the Factures portal	Factures, 3 rows	verified
-VIS-16	Button Setup (design/controls_ui.rs)	Layout mode › select Nom › Format › Button Setup	grouped button, no action	reference, no snapshot yet
+VIS-16	Button Setup palette (design/controls_ui.rs)	Layout mode › button tool › draw (not saved)	new button: Libellé seul, empty label, Aucune action	verified
 VIS-17	Part Setup (design/parts_ui.rs)	Layouts › Part Setup…	Top navigation and Body, none selected	verified
 VIS-18	Find/Replace (records.rs)	Edit › Find/Replace › Find/Replace…	empty	reference, no snapshot yet
 VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a CSV file	reference, no snapshot yet
 VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	reference, no snapshot yet
-VIS-21	Edit Relationship (manage_db.rs)	Relationships tab › double-click the relationship	Clients::Id = Factures::ClientId	reference, no snapshot yet
+VIS-21	Edit Relationship (manage_db.rs)	Manage Database › Relationships › double-click the relationship	Clients::Id = Factures::ClientId, pair Id = ClientId selected	verified
 VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	reference, no snapshot yet
 VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	reference, no snapshot yet
 VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	reference, no snapshot yet

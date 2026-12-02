@@ -200,8 +200,14 @@ pub fn at(o: Pos2, r: [f32; 4]) -> Rect {
 
 /// `s` laid out as Windows draws the dialogs' text: whole-pixel advances
 /// (hinted Segoe UI: each glyph's advance rounded), no kerning; wrapped at
-/// `wrap` if given.
-fn layout(ui: &Ui, s: &str, ink: Color32, wrap: Option<f32>) -> std::sync::Arc<egui::Galley> {
+/// `wrap` if given; lines `line_h` apart if given.
+fn layout(
+    ui: &Ui,
+    s: &str,
+    ink: Color32,
+    wrap: Option<f32>,
+    line_h: Option<f32>,
+) -> std::sync::Arc<egui::Galley> {
     let fid = font(PX);
     let mut job = egui::text::LayoutJob::default();
     ui.ctx().fonts_mut(|f| {
@@ -212,6 +218,7 @@ fn layout(ui: &Ui, s: &str, ink: Color32, wrap: Option<f32>) -> std::sync::Arc<e
                 font_id: fid.clone(),
                 color: ink,
                 extra_letter_spacing: adv.round() - adv,
+                line_height: line_h,
                 ..Default::default()
             };
             job.append(c.encode_utf8(&mut buf), 0.0, fmt);
@@ -224,7 +231,7 @@ fn layout(ui: &Ui, s: &str, ink: Color32, wrap: Option<f32>) -> std::sync::Arc<e
 }
 
 fn galley(ui: &Ui, s: &str, ink: Color32) -> std::sync::Arc<egui::Galley> {
-    layout(ui, s, ink, None)
+    layout(ui, s, ink, None, None)
 }
 
 /// `s` centred on `c`.
@@ -277,8 +284,40 @@ pub fn para_named(ui: &Ui, r: Rect, s: &str, shown: &str) {
     let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
     // (egui counts a little more than the advances when wrapping.)
-    let g = layout(ui, shown, INK, Some(r.width() + 2.0));
+    let g = layout(ui, shown, INK, Some(r.width() + 2.0), None);
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+}
+
+/// `shown` (its own line breaks, else wrapped at `r`'s width) in `r`,
+/// named `s`: the sheets' texts as displayed (VIS-21).
+pub fn para_lines(ui: &Ui, r: Rect, s: &str, shown: &str) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    let g = layout(ui, shown, INK, Some(r.width() + 2.0), Some(15.0));
+    ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+    resp
+}
+
+/// A check box over `r` whose caption `shown` takes several lines (its own
+/// breaks, else wrapped): the box beside the first line; named `label`.
+pub fn check_lines(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    shown: &str,
+    on: &mut bool,
+    enabled: bool,
+) -> Response {
+    let resp = toggle(ui, r, label, *on, enabled, Role::CheckBox, false);
+    let b = Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(13.0, 13.0));
+    check_box(ui.painter(), b, *on, enabled);
+    let ink = if enabled { INK } else { rgb(0x6D6D6D) };
+    let g = layout(ui, shown, ink, Some(r.width() - 19.0 + 2.0), Some(15.0));
+    ui.painter().galley(r.min + vec2(19.0, -1.0), g, ink);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp
 }
 
 /// A push button: fill and 1 px border; the default button's border blue.
@@ -508,7 +547,15 @@ pub fn check_in(
         egui::pos2(left, (r.center().y - 6.5).floor()),
         vec2(13.0, 13.0),
     );
-    let p = ui.painter();
+    check_box(ui.painter(), b, *on, enabled);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp
+}
+
+/// A check box's 13 px box `b`, ticked if `on`.
+fn check_box(p: &egui::Painter, b: Rect, on: bool, enabled: bool) {
     p.rect_filled(
         b,
         0.0,
@@ -524,7 +571,7 @@ pub fn check_in(
         rgb(0xBCBCBC)
     };
     p.rect_stroke(b, 0.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
-    if *on {
+    if on {
         let ink = if enabled {
             rgb(0x212121)
         } else {
@@ -536,10 +583,6 @@ pub fn check_in(
             Stroke::new(1.5, ink),
         ));
     }
-    if resp.clicked() {
-        *on = !*on;
-    }
-    resp
 }
 
 /// A radio button at `(x, y)`, 14 px high; true when clicked.

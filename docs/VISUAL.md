@@ -56,7 +56,9 @@ Manage Database, Field Options and the calculation dialog, Manage Value
 Lists, Edit Value List, Portal Setup, Part Setup) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
-Other dialogs are egui windows cropped to their own rectangle. The chrome is drawn in the installed Segoe
+Other dialogs are egui windows cropped to their own rectangle; VIS-16's
+Button Setup palette has no OS frame (its title and × drawn inside, client
+area at 0, 0). The chrome is drawn in the installed Segoe
 UI (12 px for menus and dialogs, 11 px in the toolbars, 9 px in the
 Inspector, as the sheets measure); layout objects in the file's fonts
 (HelveticaNeue is not installed: the system's sans-serif, Arial, as
@@ -98,25 +100,27 @@ share of pixels differing by more than 32 of 255) is reported, not gating.
 Matching: a sheet label is found as BaseCraft's label or value; a
 parenthesised description, « (bouton Enregistrement suivant) », by its
 words after the kind (bouton, zone, rubrique, onglet, outil…), « , « 1 » »
-being the value; « Position (en-tête de section) » by the words before the
-parentheses. Drawn elements (separators, icons, parts, rows, handles,
+being the value (a state may follow it: « (liste Table gauche, « Clients »,
+grisée) »); « Position (en-tête de section) » by the words before the
+parentheses. Drawn elements (separators, borders, icons, parts, rows, handles,
 scroll bars) and captions measured as ink (« texte seul mesuré ») are not
 controls: they pass when the BaseCraft control holding them contains their
 rectangle, else the pixel score covers them; they do not gate. Fonts are
 per widget where BaseCraft records them (`fonts::note`, tests only), else
 the window's body font; a weight in parentheses, « Segoe UI* (gras) », is
-not compared. The kinds « case » and « triangle » are descriptive words
+not compared. The kinds « case », « triangle » and « style » are descriptive words
 too, and « (zone d'édition du script) » names « édition du script ». A
 widget's rectangle may run past the window's right or bottom edge (VIS-07's
 Actions rows do). The Script Workspace's steps are drawn in the installed
-Consolas (`consola.ttf`, read at run time, never bundled).
+Consolas (`consola.ttf`) and its pane titles in Segoe UI Semibold
+(`seguisb.ttf`, 10 px), both read at run time, never bundled.
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 11 of 85 windows.
+Visually verified: 14 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -176,10 +180,10 @@ Status: **fail**
 
 - Pixels: mean absolute difference 4.4 / 255, 3.5% differ by more than 32 (not gating)
 - Window: FileMaker 1046 × 673 px, BaseCraft 1044 × 641 px (scale 1 / 1)
-- Controls: 69 of 72 within ±2 px with the right label and font
+- Controls: 72 of 72 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 6 of 14 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-08 — Sort Records (browse.rs)
 
@@ -253,9 +257,14 @@ Status: **pass**
 
 Status: **pass**
 
-### VIS-16 — Button Setup (design/controls_ui.rs)
+### VIS-16 — Button Setup palette (design/controls_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 3.7 / 255, 3.1% differ by more than 32 (not gating)
+- Window: FileMaker 282 × 215 px, BaseCraft 282 × 215 px (scale 1 / 1)
+- Controls: 11 of 11 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-17 — Part Setup (design/parts_ui.rs)
 
@@ -280,7 +289,12 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-21 — Edit Relationship (manage_db.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 7.8 / 255, 5.8% differ by more than 32 (not gating)
+- Window: FileMaker 612 × 587 px, BaseCraft 610 × 555 px (scale 1 / 1)
+- Controls: 33 of 33 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 8 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-22 — Manage Database, Tables tab (manage_db.rs)
 
@@ -319,6 +333,22 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-31 — Manage Custom Functions (custom_functions.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-32 — Manage Security (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-33 — Login (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-34 — Encryption password (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-35 — Developer Utilities / encrypt a copy (security_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
