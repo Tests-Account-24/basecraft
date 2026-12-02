@@ -11,17 +11,17 @@ layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot lin
 preview	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
 browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
-browse	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
-preview	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
+browse	Edition > Copier	grey	BaseCraft lacks it: no record copy with no field active (it copies only from a field being edited)
+preview	Edition > Copier	grey	BaseCraft lacks it: no record copy with no field active (it copies only from a field being edited)
 browse	Affichage > Barre de texte	grey	no formatting bar yet
 layout	Affichage > Barre de texte	grey	no formatting bar yet
-browse	Affichage > Règle	grey	no ruler in Browse/Find mode
-find	Affichage > Règle	grey	no ruler in Browse/Find mode
+browse	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
+find	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
 browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
 layout	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
 preview	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
-browse	Enregistrements > Rafraîchir fenêtre	grey	refreshes a hosted file only
-preview	Enregistrements > Rafraîchir fenêtre	grey	refreshes a hosted file only
+browse	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
+preview	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
 browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
@@ -40,39 +40,39 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Fichier > Gérer > Thèmes...	grey	no Manage Themes dialog
 *	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
-find	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
-layout	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
+find	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
+layout	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
 find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
 find	Edition > Tout sélectionner	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
-find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	Find/Replace in Browse mode only
-layout	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	Find/Replace in Browse mode only
-find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; Export Field Contents works on a container in Browse mode
-find	Insertion > Date du jour	grey	annex B has a find field active; Insert works in Browse mode only
-layout	Insertion > Date du jour	grey	no text insertion in Layout mode
-find	Insertion > Heure actuelle	grey	annex B has a find field active; Insert works in Browse mode only
-layout	Insertion > Heure actuelle	grey	no text insertion in Layout mode
-find	Insertion > Nom de l'utilisateur actuel	grey	annex B has a find field active; Insert works in Browse mode only
-layout	Insertion > Nom de l'utilisateur actuel	grey	no text insertion in Layout mode
-find	Insertion > Index...	grey	annex B has a find field active; Insert works in Browse mode only
+find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find or Layout mode
+layout	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find or Layout mode
+find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
+find	Insertion > Date du jour	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
+layout	Insertion > Date du jour	grey	BaseCraft lacks it: no text insertion in Layout mode
+find	Insertion > Heure actuelle	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
+layout	Insertion > Heure actuelle	grey	BaseCraft lacks it: no text insertion in Layout mode
+find	Insertion > Nom de l'utilisateur actuel	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
+layout	Insertion > Nom de l'utilisateur actuel	grey	BaseCraft lacks it: no text insertion in Layout mode
+find	Insertion > Index...	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting from the menu
-layout	Fichier > Importer des enregistrements > Fichier...	grey	imports from Browse mode only
-preview	Fichier > Importer des enregistrements > Fichier...	grey	imports from Browse mode only
-layout	Fichier > Importer des enregistrements > Dossier...	grey	imports from Browse mode only
-preview	Fichier > Importer des enregistrements > Dossier...	grey	imports from Browse mode only
-layout	Fichier > Importer des enregistrements > Source de données XML...	grey	imports from Browse mode only
-preview	Fichier > Importer des enregistrements > Source de données XML...	grey	imports from Browse mode only
-layout	Fichier > Importer des enregistrements > Source de données ODBC...	grey	imports from Browse mode only
-preview	Fichier > Importer des enregistrements > Source de données ODBC...	grey	imports from Browse mode only
-layout	Fichier > Exporter des enregistrements...	grey	exports from Browse mode only
-preview	Fichier > Exporter des enregistrements...	grey	exports from Browse mode only
-layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	Save Records As from Browse and Preview modes only
-layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	Save Records As from Browse and Preview modes only
+layout	Fichier > Importer des enregistrements > Fichier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+preview	Fichier > Importer des enregistrements > Fichier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+layout	Fichier > Importer des enregistrements > Dossier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+preview	Fichier > Importer des enregistrements > Dossier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+layout	Fichier > Importer des enregistrements > Source de données XML...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+preview	Fichier > Importer des enregistrements > Source de données XML...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+layout	Fichier > Importer des enregistrements > Source de données ODBC...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+preview	Fichier > Importer des enregistrements > Source de données ODBC...	grey	BaseCraft lacks it: no import from Layout or Preview mode
+layout	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
+preview	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
+layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	BaseCraft lacks it: no Save Records As from Layout mode
+layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	BaseCraft lacks it: no Save Records As from Layout mode
 layout	Edition > Copier le style de l'objet	grey	no object style copy
-layout	Edition > Orthographe > Vérifier le modèle...	grey	the spelling checker checks records, not layout text
-layout	Affichage > Mode Recherche	grey	Layout mode is left for Browse mode only
-layout	Affichage > Mode Prévisualisation	grey	Layout mode is left for Browse mode only
+layout	Edition > Orthographe > Vérifier le modèle...	grey	BaseCraft lacks it: no spelling check of layout text
+layout	Affichage > Mode Recherche	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
+layout	Affichage > Mode Prévisualisation	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
 layout	Affichage > Sauts de page	grey	no page break display
 layout	Affichage > Règles	checked	BaseCraft shows the rulers by default
 layout	Affichage > Grille > Afficher la grille	checked	BaseCraft shows the grid by default
@@ -85,15 +85,15 @@ layout	Affichage > Guides dynamiques	unchecked	no guides yet
 layout	Affichage > Objets > Onglet Rubriques	grey	no Objects pane
 layout	Affichage > Objets > Onglet Objets	grey	no Objects pane
 layout	Affichage > Objets > Onglet Extensions	grey	no Objects pane
-layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	one inspector only
-layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	one inspector only
+layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
+layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Insertion > Objet graphique > Rectangle arrondi	grey	no rounded rectangle tool
-layout	Insertion > Rubrique/Contrôle > Liste déroulante	grey	the field tool makes edit boxes; the control style is set in the inspector
-layout	Insertion > Rubrique/Contrôle > Menu local	grey	the field tool makes edit boxes; the control style is set in the inspector
-layout	Insertion > Rubrique/Contrôle > Jeu de cases à cocher	grey	the field tool makes edit boxes; the control style is set in the inspector
-layout	Insertion > Rubrique/Contrôle > Jeu de cercles d'option	grey	the field tool makes edit boxes; the control style is set in the inspector
-layout	Insertion > Rubrique/Contrôle > Calendrier déroulant	grey	the field tool makes edit boxes; the control style is set in the inspector
-layout	Insertion > Rubrique/Contrôle > Zone d'édition masquée	grey	the field tool makes edit boxes; the control style is set in the inspector
+layout	Insertion > Rubrique/Contrôle > Liste déroulante	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
+layout	Insertion > Rubrique/Contrôle > Menu local	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
+layout	Insertion > Rubrique/Contrôle > Jeu de cases à cocher	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
+layout	Insertion > Rubrique/Contrôle > Jeu de cercles d'option	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
+layout	Insertion > Rubrique/Contrôle > Calendrier déroulant	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
+layout	Insertion > Rubrique/Contrôle > Zone d'édition masquée	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
 layout	Insertion > Image...	grey	no picture insertion in Layout mode
 layout	Insertion > Symbole de la date	grey	no symbol insertion
 layout	Insertion > Symbole de l'heure	grey	no symbol insertion
@@ -109,7 +109,7 @@ layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Activer...	grey	no Go to Layout dialog
-layout	Fenêtre > Nouvelle fenêtre	grey	new windows from Browse, Find and Preview modes only
+layout	Fenêtre > Nouvelle fenêtre	grey	BaseCraft lacks it: no new window from Layout mode
 browse	Enregistrements > Remplacer...	enabled	with no field active, the Replace Field Contents dialog asks which field
 *	Fichier > Se connecter à Claris ID...	missing	BaseCraft product name
 *	Fichier > Partage > Partager avec clients FileMaker...	missing	BaseCraft product name

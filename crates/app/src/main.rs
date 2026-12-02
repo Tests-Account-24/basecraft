@@ -34,6 +34,8 @@ mod editing;
 mod fmclip;
 mod fonts;
 mod i18n;
+#[cfg(test)]
+mod journey_tests;
 mod launch;
 mod layout_setup;
 mod look;
@@ -681,6 +683,8 @@ impl App {
                 return;
             }
             if !as_copy {
+                // A saved file is in Recent (a new one was not).
+                prefs::add_recent(&t);
                 d.path = Some(t);
             }
         }
@@ -1965,11 +1969,13 @@ impl App {
                     _ => {
                         if let Some(step) = o.button.as_ref().filter(|_| mode == Mode::Browse) {
                             let id = ui.scope_id().with(("button", o.id, rec));
-                            if ui
-                                .interact(r, id, egui::Sense::click())
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
+                            let b = ui.interact(r, id, egui::Sense::click());
+                            // Screen readers (and UI tests) see it by its label.
+                            let label = o.text.as_deref().unwrap_or_default();
+                            b.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                            });
+                            if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.pending_step = Some(step.clone());
                             }
                         }

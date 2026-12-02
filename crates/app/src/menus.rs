@@ -2631,4 +2631,87 @@ mod tests {
             stale.join("\n")
         );
     }
+
+    /// Layout mode with a field, a portal or a button selected: every item
+    /// still greyed is listed in `greyed_with_selection.tsv` with its
+    /// reason. An item greyed anew (or no longer greyed) fails the test.
+    #[test]
+    fn greyed_with_selection() {
+        use fmp12::layouts::{Bounds, LayoutObject, kind};
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut app = crate::ui_tests::shop_app();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        let at = |top: f64| Bounds {
+            top,
+            left: 10.0,
+            bottom: top + 40.0,
+            right: 200.0,
+        };
+        for (id, k, top) in [(200, kind::PORTAL, 200.0), (201, kind::BUTTON, 260.0)] {
+            ds.layout.objects.push(LayoutObject {
+                id,
+                kind: k,
+                bounds: at(top),
+                ..Default::default()
+            });
+        }
+        prefs::get();
+        i18n::set_french(Some(false));
+        // Path → the selections it is greyed with.
+        let mut greyed: Vec<(String, Vec<&str>)> = Vec::new();
+        for (what, id) in [("field", 100), ("portal", 200), ("button", 201)] {
+            app.designer.as_mut().unwrap().select([id]);
+            for r in rows(&app.menu_bar_model(&ctx)) {
+                if r.grey && !r.path.contains("----") {
+                    match greyed.iter_mut().find(|g| g.0 == r.path) {
+                        Some(g) => g.1.push(what),
+                        None => greyed.push((r.path, vec![what])),
+                    }
+                }
+            }
+        }
+        i18n::set_french(None);
+        // `*`: greyed whichever object is selected.
+        let found: Vec<String> = greyed
+            .iter()
+            .map(|(p, w)| {
+                let w = if w.len() == 3 {
+                    "*".into()
+                } else {
+                    w.join(",")
+                };
+                format!("{w}\t{p}")
+            })
+            .collect();
+        let known: Vec<String> = include_str!("../tests/app01/greyed_with_selection.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                assert!(
+                    f.len() == 3 && !f[2].trim().is_empty(),
+                    "needs a reason: {l}"
+                );
+                format!("{}\t{}", f[0], f[1])
+            })
+            .collect();
+        let new: Vec<&str> = found
+            .iter()
+            .filter(|f| !known.contains(f))
+            .map(String::as_str)
+            .collect();
+        let stale: Vec<&str> = known
+            .iter()
+            .filter(|k| !found.contains(k))
+            .map(String::as_str)
+            .collect();
+        assert!(
+            new.is_empty() && stale.is_empty(),
+            "greyed with a selection, not in greyed_with_selection.tsv:\n{}\n\nlisted there, no longer greyed:\n{}",
+            new.join("\n"),
+            stale.join("\n")
+        );
+    }
 }
