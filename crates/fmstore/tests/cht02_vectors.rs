@@ -1,7 +1,8 @@
-//! CHT-02 v1.0 vectors D01–D12 on the settings block, the default block
+//! CHT-02 v1.2 vectors D01–D19 on the settings block, the default block
 //! (annex A + a theme), the 2-series block of §2.3, the related source,
-//! and a write → read round trip through a file. `cht02_summary` prints
-//! them (`--nocapture`).
+//! its occurrence and sort (§2.4), the pie options (§2.5), and a write →
+//! read round trip through a file. `cht02_summary` prints them
+//! (`--nocapture`).
 #![allow(clippy::panic)]
 
 mod common;
@@ -9,13 +10,15 @@ mod common;
 use std::collections::BTreeMap;
 
 use fmstore::charts::{
-    Background, ChartDef, ChartKind, ChartTheme, LegendFrame, LegendPosition, SERIES_NAME,
-    Settings, Source, TEXT_STYLES, TITLE, TextStyle, X_DATA, Y_DATA, add_chart, add_series,
-    annex_a, read_chart, remove_series, series, series_name, update_chart, y_data,
+    Background, ChartDef, ChartError, ChartKind, ChartTheme, LegendFrame, LegendPosition,
+    SERIES_NAME, Settings, Source, TEXT_STYLES, TITLE, TextStyle, X_DATA, Y_DATA, add_chart,
+    add_series, annex_a, read_chart, remove_series, series, series_name, series_related,
+    update_chart, y_data,
 };
 use fmstore::header::Header;
 use fmstore::layouts::{NewKind, Place, create_layout, text_calc};
 use fmstore::scripts::Calc;
+use fmstore::scripts::SortEntry;
 use fmstore::stream::FullKey;
 use fmstore::tables::Author;
 use fmstore::tree::{ItemKey, build_items, scan_items};
@@ -512,6 +515,257 @@ fn round_trip() -> R {
     Ok(())
 }
 
+/// The c51-like start of the v1.2 vectors (`cx`, a copy of `ch53`): two
+/// series (0x4A1 = 1 185 bytes), data labels on.
+fn cx() -> Result<Settings, String> {
+    let mut s = base();
+    e(s.add_y_series())?;
+    e(s.set_data_labels(true))?;
+    Ok(s)
+}
+
+fn d13_pie() -> Result<Settings, String> {
+    let mut s = cx()?;
+    e(s.set_kind(ChartKind::Pie))?;
+    Ok(s)
+}
+
+fn d13() -> R {
+    vector(cx()?, |s| e(s.set_kind(ChartKind::Pie)), &[(11, 0, 4)])?;
+    let s = d13_pie()?;
+    check(
+        s.data_labels() == Some(true)
+            && s.percentages() == Some(false)
+            && s.real_values() == Some(false)
+            && s.decimals() == Some(2),
+        || "pie defaults".into(),
+    )
+}
+
+fn d14() -> R {
+    vector(d13_pie()?, |s| e(s.set_percentages(true)), &[(7, 1, 5)])
+}
+
+fn d15() -> R {
+    vector(d13_pie()?, |s| e(s.set_decimals(3)), &[(549, 2, 3)])
+}
+
+fn d16() -> R {
+    let mut start = d13_pie()?;
+    e(start.set_percentages(true))?;
+    vector(
+        start,
+        |s| {
+            e(s.set_real_values(true))?;
+            check(s.real_values() == Some(true), || "getter".into())
+        },
+        &[(7, 5, 7)],
+    )
+}
+
+fn d17() -> R {
+    let mut start = d13_pie()?;
+    e(start.set_percentages(true))?;
+    e(start.set_real_values(true))?;
+    vector(
+        start,
+        |s| {
+            e(s.set_data_labels(false))?;
+            check(
+                s.data_labels() == Some(false) && s.percentages() == Some(true),
+                || "bits kept".into(),
+            )
+        },
+        &[(7, 7, 6)],
+    )
+}
+
+const C: u32 = 1_065_090;
+const REF_C: &str = "04 03 D0 00 02";
+/// LAY-02 §2.6's `C::t` descending entry, 24 bytes.
+const SORT_CT: &str = "04 03 D0 00 02 02 01 06 00 01 02 01 00 02 01 00 00 01 00 01 00 00 00 00";
+
+fn d18_start() -> Result<Settings, String> {
+    let mut s = cx()?;
+    e(s.set_source(Source::Related))?;
+    Ok(s)
+}
+
+/// `a` with `old` bytes at `at` replaced by `new`.
+fn spliced(a: &[u8], at: usize, old: usize, new: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    v.splice(at..at + old, new.iter().copied());
+    v
+}
+
+fn d18() -> R {
+    let a = d18_start()?;
+    check(
+        a.bytes[121..128] == hex("02 01 00 00 00 00 00") && a.related_table().is_none(),
+        || "default part".into(),
+    )?;
+    let mut b = a.clone();
+    e(b.set_related_table(Some(C)))?;
+    check(b.bytes.len() == 1187, || format!("{} bytes", b.bytes.len()))?;
+    check(b.bytes == spliced(&a.bytes, 121, 3, &hex(REF_C)), || {
+        "121–125 ≠ 04 03 D0 00 02, rest shifted by 2".into()
+    })?;
+    check(b.related_table() == Some(C), || "getter".into())?;
+    let mut back = b.clone();
+    e(back.set_related_table(None))?;
+    check(back == a, || "back to <inconnu>".into())
+}
+
+fn d19_block() -> Result<(Settings, Settings), String> {
+    let mut a = d18_start()?;
+    e(a.set_related_table(Some(C)))?;
+    let mut b = a.clone();
+    e(b.set_related_sort(&[SortEntry::new(C, 6, true)]))?;
+    Ok((a, b))
+}
+
+fn d19() -> R {
+    let (a, b) = d19_block()?;
+    check(b.bytes.len() == 1211, || format!("{} bytes", b.bytes.len()))?;
+    let want = [hex("00 00 00 01"), hex(SORT_CT)].concat();
+    check(b.bytes == spliced(&a.bytes, 126, 4, &want), || {
+        "126–129 count 1, the entry, rest shifted by 24".into()
+    })?;
+    check(
+        b.related_sort() == Some(vec![SortEntry::new(C, 6, true)]) && b.related_table() == Some(C),
+        || "getters".into(),
+    )?;
+    let mut back = b.clone();
+    e(back.set_related_sort(&[]))?;
+    check(back == a, || "back to unsorted".into())
+}
+
+/// After the reference and sort every getter and setter follows the 26
+/// bytes, with the series shift on top; series still add and remove.
+fn related_shift() -> R {
+    let one = d18_start()?;
+    let (_, b) = d19_block()?;
+    check(
+        b.text_styles() == one.text_styles()
+            && (0..3).all(|i| b.number_format(i) == one.number_format(i))
+            && b.grid_colours() == one.grid_colours()
+            && b.y_series() == Some(2)
+            && b.decimals() == Some(2)
+            && b.x_label_angle() == one.x_label_angle(),
+        || "getters".into(),
+    )?;
+    let mut g = b.clone();
+    e(g.set_major_grid(true))?;
+    check(diff(&b.bytes, &g.bytes) == [(398 + 75 + 26, 0, 2)], || {
+        format!("grid {:?}", diff(&b.bytes, &g.bytes))
+    })?;
+    let mut s = b.clone();
+    check(e(s.remove_y_series())? == 2, || "remove".into())?;
+    check(
+        s.bytes.len() == 1110 + 26 && s.y_series() == Some(1),
+        || "one series".into(),
+    )?;
+    check(s.related_sort() == b.related_sort(), || "sort kept".into())?;
+    e(s.add_y_series())?;
+    check(s == b, || "1 → 2 with related part".into())
+}
+
+fn d18_d19_file() -> R {
+    let (mut f, id, c) = built()?;
+    let l = Layout::default();
+    e(add_series(&mut f, id, c, field_ref(1), None, WHO, l))?;
+    let n = format!("04/05/{id:02X}/05/{c:02X}/8B/000A/00");
+    let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    e(s.set_source(Source::Related))?;
+    e(s.set_related_table(Some(C)))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    check(value(&f, &n)? == Some(hex("04A3")), || "04A3".into())?;
+    e(s.set_related_sort(&[SortEntry::new(C, 6, true)]))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    check(value(&f, &n)? == Some(hex("04BB")), || "04BB".into())?;
+    let back = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    check(back.bytes == s.bytes, || "round trip".into())?;
+    check(
+        back.related_table() == Some(C) && back.related_sort().map(|v| v.len()) == Some(1),
+        || "read back".into(),
+    )
+}
+
+fn related_series() -> R {
+    let (mut f, id, c) = built()?;
+    let l = Layout::default();
+    let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    e(s.set_source(Source::Related))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    // (x = field 6, y = field 7); record 0 is the parent.
+    let recs = [("p", "0")];
+    let kids = vec![("b", "2"), ("c", "3"), ("a", "1")];
+    let ev = |calc: &Calc, r: &(&str, &str)| match calc.source.get(9) {
+        Some(6) => r.0.to_owned(),
+        Some(7) => r.1.to_owned(),
+        _ => "name".to_owned(),
+    };
+    let cmp = |e: &SortEntry, a: &(&str, &str), b: &(&str, &str)| match e.field {
+        6 => a.0.cmp(b.0),
+        _ => a.1.cmp(b.1),
+    };
+    let ch = e(read_chart(&f, id, c))?;
+    // No table chosen: nothing to show.
+    let d = e(series_related(
+        &ch,
+        &recs,
+        Some(0),
+        |_, _| Some(kids.clone()),
+        cmp,
+        ev,
+    ))?;
+    check(d.categories.is_empty(), || format!("{d:?}"))?;
+    e(s.set_related_table(Some(C)))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    let ch = e(read_chart(&f, id, c))?;
+    check(
+        matches!(
+            series(&ch, &recs, Some(0), ev),
+            Err(ChartError::UnsupportedSource(Source::Related))
+        ),
+        || "series() refuses related records".into(),
+    )?;
+    let mut asked = 0;
+    let rel = |o: u32, p: &(&str, &str)| {
+        asked = o;
+        (p.0 == "p").then(|| kids.clone())
+    };
+    let d = e(series_related(&ch, &recs, Some(0), rel, cmp, ev))?;
+    check(
+        asked == C && d.categories == ["b", "c", "a"] && d.ys[0].values == ["2", "3", "1"],
+        || format!("unsorted {d:?}"),
+    )?;
+    e(s.set_related_sort(&[SortEntry::new(C, 6, true)]))?;
+    e(update_chart(&mut f, id, c, &[], Some(&s), WHO, l))?;
+    let ch = e(read_chart(&f, id, c))?;
+    let d = e(series_related(
+        &ch,
+        &recs,
+        Some(0),
+        |_, _| Some(kids.clone()),
+        cmp,
+        ev,
+    ))?;
+    check(
+        d.categories == ["c", "b", "a"]
+            && d.ys[0].values == ["3", "2", "1"]
+            && d.ys[0].name.as_deref() == Some("name"),
+        || format!("C::t descending {d:?}"),
+    )?;
+    check(
+        matches!(
+            series_related(&ch, &recs, Some(0), |_, _| None, cmp, ev),
+            Err(ChartError::UnsupportedSource(Source::Related))
+        ),
+        || "no records closure → unsupported".into(),
+    )
+}
+
 type Vector = (&'static str, fn() -> R);
 
 const CHT02: &[Vector] = &[
@@ -533,6 +787,16 @@ const CHT02: &[Vector] = &[
     ("setters keep other bytes", setters_local),
     ("related source stored", related),
     ("write → read round trip", round_trip),
+    ("D13 type Secteurs: 11 0 → 4", d13),
+    ("D14 Pourcentages: 7 1 → 5", d14),
+    ("D15 decimals 2 → 3: 549 (two-series block)", d15),
+    ("D16 Valeurs réelles: 7 5 → 7", d16),
+    ("D17 values off: 7 7 → 6", d17),
+    ("D18 Table liée C: 121–125, +2", d18),
+    ("D19 sort C::t descending: 126–129 + entry, +24", d19),
+    ("D18/D19 offsets after 121 and series follow", related_shift),
+    ("D18/D19 key 00 04A3 / 04BB (file)", d18_d19_file),
+    ("related series: sort applied", related_series),
 ];
 
 #[test]
@@ -543,7 +807,8 @@ fn cht02_summary() {
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
     t.skip("3+ Y series: 🔸 extrapolated, not checked against the spec");
-    t.skip("related table occurrence and sort: 🔸 not observed");
+    t.skip("related sort's 10-byte sub-node 0000: 🔸 bytes not given, not written");
+    t.skip("pie Type de données / Format: 🔸 not observed");
     t.skip("gradients, Gauche / Droite, Cadre arrondi, text roles: 🔸");
-    t.report("CHT-02 v1.0");
+    t.report("CHT-02 v1.2");
 }
