@@ -22,7 +22,9 @@
 //!   ([`crate::display`]), from the stored text when the hook gives it.
 //!   LAY-06: the bounds are [`LayoutObject::shown`] (anchors applied) when
 //!   the hook gives them. LAY-09: `content` of an object without a field
-//!   is its text through [`crate::Design::merge_text`].
+//!   is its text through [`crate::Design::merge_text`]. NET-05: a web
+//!   viewer's `source` is [`LayoutObject::text`] and its `content`
+//!   [`LayoutObject::style`], as the hook fills them.
 //! - Objects, add-ons and persistent data (§2.5): the not-found results.
 
 use crate::design::{self, Design, LayoutObject};
@@ -295,6 +297,10 @@ pub fn layout_object_attribute(
                 String::new()
             }
         }
+        // NET-05: the hook gives a web viewer's page in `text` and its
+        // DOM (from the host's engine) in `style`.
+        "source" if o.kind == "web viewer" => o.text.clone().unwrap_or_default(),
+        "content" if o.kind == "web viewer" => o.style.clone(),
         "source" => source()
             .map(|(a, b)| format!("{a}::{b}"))
             .unwrap_or_default(),

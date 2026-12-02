@@ -65,6 +65,8 @@
 //! - [`xmlimport`]: IO-03 v1.2 §2.4, the XML reader and FMPXMLRESULT import.
 //! - [`savedfinds`]: FND-08, saved and recent finds (`02/5d/10`).
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
+//! - [`webviewer`]: NET-05, the Web Viewer's options, Set Web Viewer, its
+//!   pages (`data:` served locally) and the JavaScript bridge.
 //! - [`addons`]: ADD-01, add-on packages (create, install, uninstall);
 //!   [`xar`], the `.fmaddon` archive.
 
@@ -116,6 +118,7 @@ pub mod triggers;
 pub mod undo;
 pub mod update;
 pub mod valuelists;
+pub mod webviewer;
 pub mod windows;
 pub mod xar;
 pub mod xlsx;

@@ -84,6 +84,11 @@ impl std::error::Error for UrlError {}
 /// `%XX` decoded as UTF-8 (invalid bytes become U+FFFD); `+` and a bad
 /// `%` sequence stay as they are.
 fn decode(s: &str) -> String {
+    String::from_utf8_lossy(&decode_bytes(s)).into_owned()
+}
+
+/// `%XX` decoded to bytes; `+` and a bad `%` sequence stay as they are.
+pub(crate) fn decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -103,7 +108,7 @@ fn decode(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// Parses `url` (§2.2).

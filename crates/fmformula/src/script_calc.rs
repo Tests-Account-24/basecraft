@@ -100,6 +100,9 @@
 //!   `{{1029}}` today / now from the clock at each read (CAL-35 text in
 //!   the locale); anything else as stored. Values are the stored text
 //!   (🔸 no LAY-03 format).
+//! - NET-05: a web viewer's `source` is
+//!   [`Runtime::web_viewer_source`], its `content`
+//!   [`Runtime::web_content`] (passed in the object's `text` / `style`).
 //!
 //! The schema is read once per [`ScriptCalc`] (scripts do not change it)
 //! and each decoded formula is cached, so deep call chains do not rescan
@@ -1298,7 +1301,12 @@ impl Design for Live<'_> {
                 children: Vec::new(),
                 bounds: b.map_or([0; 4], px),
                 shown: o.bounds_in(size, area).map(px),
-                text: o.text.clone(),
+                // NET-05: a web viewer's page (`source`) and DOM
+                // (`content`, in `style`).
+                text: match o.kind {
+                    OBJ_WEB_VIEWER => self.rt.web_viewer_source(layout, o.id),
+                    _ => o.text.clone(),
+                },
                 rotation: 0,
                 repetitions: o
                     .field
@@ -1307,6 +1315,7 @@ impl Design for Live<'_> {
                 vertical: true,
                 style: match o.field.map(|f| f.display.unwrap_or(DISPLAY_EDIT)) {
                     Some(DISPLAY_EDIT) => "Standard".into(),
+                    _ if o.kind == OBJ_WEB_VIEWER => (self.rt.web_content)(layout, o.id),
                     _ => String::new(),
                 },
                 kind: match o.kind {

@@ -981,6 +981,11 @@ pub struct Runtime {
     /// LAY-03: (layout, object) → a data format that overrides the
     /// object's stored key `0D` (§2.7); read by `GetLayoutObjectAttribute`.
     pub object_formats: BTreeMap<(u32, u32), cal01::display::FieldFormat>,
+    /// NET-05: (layout, object) → the web viewer's page and history.
+    pub web_viewers: BTreeMap<(u32, u32), crate::webviewer::Viewer>,
+    /// NET-05: (layout, object) → the page's DOM after its scripts ran,
+    /// from the host's browser engine (`content`); empty by default.
+    pub web_content: Box<dyn Fn(u32, u32) -> String>,
     /// The front window's layout when [`Runtime::run`] started.
     start_layout: Option<u32>,
     /// APP-02: key `02 18`, `None` when absent (no trigger).
@@ -1090,6 +1095,8 @@ impl Runtime {
             user_name: String::new(),
             object_names: BTreeMap::new(),
             object_formats: BTreeMap::new(),
+            web_viewers: BTreeMap::new(),
+            web_content: Box::new(|_, _| String::new()),
             start_layout: None,
             file_options,
             owt_pending: 0,
@@ -1914,6 +1921,7 @@ impl Runtime {
             GO_TO_PORTAL_ROW => self.go_to_portal_row(step, calc),
             GO_TO_RELATED_RECORD => self.go_to_related(step)?,
             GO_TO_OBJECT => self.go_to_object(step, calc),
+            scripts::SET_WEB_VIEWER => self.set_web_viewer_step(step, calc),
             SET_ERROR_CAPTURE => {
                 self.capture = is_on(step);
                 0
