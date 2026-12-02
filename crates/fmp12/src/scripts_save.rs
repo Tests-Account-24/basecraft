@@ -181,21 +181,6 @@ fn default_options(step: u16) -> u32 {
     }
 }
 
-/// Typed parameters of a new step.
-fn default_params(step: u16) -> StepParams {
-    let mut s = Step {
-        id: step,
-        enabled: true,
-        options: default_options(step),
-        raw: vec![0; STEP_LEN],
-        ..Default::default()
-    };
-    s.raw[20..22].copy_from_slice(&step.to_be_bytes());
-    s.raw[24..28].copy_from_slice(&s.options.to_be_bytes());
-    s.decode();
-    s.params
-}
-
 fn set_bit(o: &mut u32, bit: u32, on: bool) {
     if on {
         *o |= bit;
@@ -250,17 +235,20 @@ fn id_slot(v: u32) -> Vec<u8> {
 }
 
 impl Step {
-    /// A new step with FileMaker's default options and parameters.
+    /// A new step with FileMaker's default options and parameters. The
+    /// record carries the options, so [`Step::sync`] sees the typed
+    /// parameters as decoded from them.
     pub fn new(step: u16) -> Step {
         let mut s = Step {
             id: step,
             enabled: true,
             options: default_options(step),
             raw: vec![0; STEP_LEN],
-            params: default_params(step),
             ..Default::default()
         };
         s.raw[20..22].copy_from_slice(&step.to_be_bytes());
+        s.raw[24..28].copy_from_slice(&s.options.to_be_bytes());
+        s.decode();
         s
     }
 

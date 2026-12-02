@@ -92,15 +92,63 @@ pub const WEB_VIEWER: u64 = 0x5745_4256;
 /// Type id of a chart in object field 11.1 (`CHRT`).
 pub const CHART: u64 = 0x4348_5254;
 
-/// Portal options (field 15.3). New portals get [`portal_flags::NEW`]
-/// (the templates' value).
+/// Portal options (field 15.3, LAY-02 §2.6 v1.6). New portals get
+/// [`portal_flags::NEW`].
 pub mod portal_flags {
-    pub const NEW: u64 = 273;
-    /// LAY-02 O08–O09: `0x18` with the sort on (🔸 which bit is the sort:
-    /// turning it off clears `0x08` only).
-    pub const SORT: u64 = 0x18;
+    /// « Barre de défilement vertical ».
+    pub const SCROLL_BAR: u64 = 0x01;
+    /// « Autoriser la suppression des enregistrements de la table externe ».
+    pub const ALLOW_DELETE: u64 = 0x04;
+    /// « Trier les enregistrements de la table externe ».
+    pub const SORT: u64 = 0x08;
+    /// Inverted: set when « Réinitialiser la barre de défilement en
+    /// quittant un enregistrement » is *not* checked.
+    pub const NO_RESET: u64 = 0x10;
     /// « Filtrer les enregistrements de la table externe ».
     pub const FILTER: u64 = 0x80;
+    /// « Afficher la barre de défilement : Pendant le défilement »; clear
+    /// is « Systématiquement ».
+    pub const WHEN_SCROLLING: u64 = 0x100;
+    /// A new portal: 29, scroll bar, deletion, sort, no reset (O10's base).
+    pub const NEW: u64 = SCROLL_BAR | ALLOW_DELETE | SORT | NO_RESET;
+}
+
+/// Portal row states (LAY-02 §2.6 v1.6): local properties of the
+/// portal's `.self:normal` rule (style field 5.1.1.3), not field 15.
+pub mod portal_rows {
+    use crate::theme::{self, NORMAL, SELF, Value};
+
+    /// `-fm-portal-alt-background`: `{610, 1}`, removed when « Utiliser
+    /// l'état rangée alternée » is unchecked.
+    const ALT: u32 = 610;
+    /// `-fm-use-portal-current-row-style`: `{620, 0}`, added when
+    /// « Utiliser l'état rangée active » is unchecked.
+    const ACTIVE: u32 = 620;
+
+    /// (alternate row, active row) of a portal's style.
+    pub fn get(style_raw: &[u8]) -> (bool, bool) {
+        let s = theme::ObjectStyle::parse(style_raw);
+        let p = s.local.get(&(SELF, NORMAL));
+        let v = |id| p.and_then(|p| p.get(&id));
+        (
+            matches!(v(ALT), Some(Value::Enum(1))),
+            !matches!(v(ACTIVE), Some(Value::Enum(0))),
+        )
+    }
+
+    /// `style_raw` with the two row states set; other entries keep their bytes.
+    pub fn set(style_raw: &[u8], alt: bool, active: bool) -> Vec<u8> {
+        let (a0, c0) = get(style_raw);
+        let mut s = style_raw.to_vec();
+        if a0 != alt {
+            s = theme::with_local_prop(&s, SELF, NORMAL, ALT, alt.then_some(&Value::Enum(1)));
+        }
+        if c0 != active {
+            let v = (!active).then_some(&Value::Enum(0));
+            s = theme::with_local_prop(&s, SELF, NORMAL, ACTIVE, v);
+        }
+        s
+    }
 }
 
 /// Web viewer option bits (object field 11.3, XML `<External><Options>`),
@@ -1291,16 +1339,17 @@ fn set_front_panel(m: &mut MsgBuf, panels: &[u64]) {
 }
 
 /// Portal message (object field 15): `{1: 0, 2 TO, 3 options, 5 first row,
-/// 6 rows (double), 7: 1}`, patched over `old`.
-fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32), flags: u64) -> MsgBuf {
+/// 6 rows (double), 7: 1}`, patched over `old`. `flags` `None` keeps the
+/// old options ([`portal_flags::NEW`] on a new message).
+fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32), flags: Option<u64>) -> MsgBuf {
     let mut m = old;
     if m.0.is_empty() {
         // As in the templates' portals.
         m.set(1, Field::Varint(0));
         m.set(3, Field::Varint(portal_flags::NEW));
     }
-    if flags != 0 {
-        m.set(3, Field::Varint(flags));
+    if let Some(f) = flags {
+        m.set(3, Field::Varint(f));
     }
     m.set(2, Field::Varint(to));
     m.set(5, Field::Varint(first as u64));
@@ -1351,7 +1400,7 @@ pub fn patch_object(
     if (new.portal, new.portal_flags) != (old.portal, old.portal_flags)
         && let Some(p) = new.portal
     {
-        let pm = portal_msg(m.msg(15), p, new.portal_flags);
+        let pm = portal_msg(m.msg(15), p, Some(new.portal_flags));
         m.set_msg(15, &pm);
         changed = true;
     }
@@ -1578,7 +1627,12 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
         m.remove(8);
     }
     if let Some(p) = o.portal {
-        let pm = portal_msg(proto_portal, p, o.portal_flags);
+        // 0: the prototype's options (or NEW).
+        let pm = portal_msg(
+            proto_portal,
+            p,
+            (o.portal_flags != 0).then_some(o.portal_flags),
+        );
         m.set_msg(15, &pm);
     }
     if from_scratch {

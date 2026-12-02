@@ -403,6 +403,34 @@ fn first_script_of_a_blank_file_marks_its_nodes() {
     assert_eq!(scripts(&out).unwrap()[0].name, "Nouveau script");
 }
 
+/// New steps whose options differ from their defaults keep them through
+/// save and read: `Step::new` puts its default options in the record, so
+/// `Step::sync` sees a change (a new Set Error Capture switched Off was
+/// saved On).
+#[test]
+fn new_steps_keep_non_default_options() {
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+    assert_eq!(capture.params, StepParams::Switch(true));
+    capture.params = StepParams::Switch(false);
+    let mut abort = Step::new(id::ALLOW_USER_ABORT);
+    let on = !matches!(abort.params, StepParams::Switch(true));
+    abort.params = StepParams::Switch(on);
+    let list = vec![Script {
+        id: 1,
+        name: "S".into(),
+        options: 8,
+        steps: vec![capture, abort],
+    }];
+    let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    let back = scripts(&out).unwrap();
+    let params: Vec<&StepParams> = back[0].steps.iter().map(|s| &s.params).collect();
+    assert_eq!(
+        params,
+        [&StepParams::Switch(false), &StepParams::Switch(on)]
+    );
+}
+
 /// A script of 140 steps: step node 128 and up is spelled `80 xx`, its
 /// parameters `00 xx`, and the step record says `03 02 80 xx` (length 3,
 /// a path integer of 2 bytes), as FileMaker 26 writes them; `[S].[5]`

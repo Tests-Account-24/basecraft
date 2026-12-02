@@ -491,9 +491,32 @@ impl App {
         self.dirty = true;
     }
 
-    /// Records › Delete Record…: asks first, as FileMaker does.
+    /// Records › Delete Record…: asks first, as FileMaker does. With a
+    /// portal row selected in a portal whose « Autoriser la suppression »
+    /// is off (LAY-02 §2.6, 15.3 `0x04`) nothing happens (🔸 FileMaker's
+    /// reaction is not in the spec).
     pub fn confirm_delete(&mut self) {
+        if self.portal_row_locked() {
+            return;
+        }
         self.m8.confirm = Some(Confirm::Delete);
+    }
+
+    /// The selected portal row's portal disallows deletion.
+    /// ponytail: the first portal of the layout on the row's occurrence;
+    /// two portals on one occurrence need the portal id in `portal_row`.
+    pub(crate) fn portal_row_locked(&self) -> bool {
+        use fmp12::layouts::portal_flags as pf;
+        let Some((pto, ..)) = self.m8.portal_row else {
+            return false;
+        };
+        let Some(l) = self.doc.as_ref().and_then(|d| d.layouts.get(self.layout)) else {
+            return false;
+        };
+        l.objects
+            .iter()
+            .find(|o| o.portal.is_some_and(|p| (p.0 & 0xFFF) as u32 == pto))
+            .is_some_and(|o| o.portal_flags != 0 && o.portal_flags & pf::ALLOW_DELETE == 0)
     }
 
     /// Records › Duplicate Record: the copy follows the original in the found set.
@@ -551,11 +574,11 @@ impl App {
 
     /// Records › Delete Record… (`all`: Delete All Records…): asks first.
     pub(crate) fn ask_delete(&mut self, all: bool) {
-        self.m8.confirm = Some(if all {
-            Confirm::DeleteAll
+        if all {
+            self.m8.confirm = Some(Confirm::DeleteAll);
         } else {
-            Confirm::Delete
-        });
+            self.confirm_delete();
+        }
     }
 
     /// Records › Omit Multiple…
@@ -1278,7 +1301,7 @@ impl App {
         } else if key(M::COMMAND, Key::D) {
             self.duplicate_record();
         } else if key(M::COMMAND, Key::E) {
-            self.m8.confirm = Some(Confirm::Delete);
+            self.confirm_delete();
         } else if key(M::COMMAND, Key::J) {
             self.show_all();
         } else if key(M::COMMAND, Key::R) {

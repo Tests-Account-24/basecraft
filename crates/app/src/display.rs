@@ -111,8 +111,8 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
         pad_right: right,
         pad_bottom: bottom,
         leading: pdf::LEADING,
-        // ponytail: the theme's alternate row state and the portal's
-        // scroll bar flag are not decoded (LAY-02 🔸): neither is drawn.
+        // ponytail: the theme's alternate row state is not decoded: not
+        // drawn. The portal's scroll bar is set by [`render`].
         alt_fill: None,
         scroll_bar: false,
     }
@@ -154,7 +154,14 @@ pub fn render(
         });
     }
     let fonts: Vec<TrueType> = TrueType::parse(&f.data).into_iter().collect();
-    let st = style(lk, o.kind);
+    let mut st = style(lk, o.kind);
+    // LAY-02 §2.6: the vertical scroll bar (0x01), not when it only shows
+    // while scrolling (0x100).
+    {
+        use fmp12::layouts::portal_flags as pf;
+        let f = o.portal_flags;
+        st.scroll_bar = o.kind == PORTAL && f & pf::SCROLL_BAR != 0 && f & pf::WHEN_SCROLLING == 0;
+    }
     let mut items = render_layout(
         &[obj],
         &|_, _| text.map(str::to_string),

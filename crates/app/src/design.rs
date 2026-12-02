@@ -242,6 +242,12 @@ enum Dialog {
         sort: Vec<fmp12::graph::SortKey>,
         filter_on: bool,
         filter: String,
+        /// Field 15.3 as edited (deletion, scroll bar bits); sort and
+        /// filter are set from `sort` and `filter_on` at OK.
+        flags: u64,
+        /// Alternate and active row states (style 5.1.1.3).
+        alt_row: bool,
+        active_row: bool,
         error: Option<String>,
     },
     /// Tab Control Setup: one tab name per line.
@@ -3316,6 +3322,9 @@ impl Designer {
                 sort,
                 filter_on,
                 filter,
+                flags,
+                alt_row,
+                active_row,
                 error,
                 ..
             }) => {
@@ -3416,19 +3425,32 @@ impl Designer {
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
                     );
-                    // 🔸 Shown greyed: where these options are stored is
-                    // not known (LAY-02 §2.6).
-                    ui.add_enabled_ui(false, |ui| {
-                        let mut off = false;
-                        ui.checkbox(&mut off, tr("Allow deletion of portal records"));
-                        ui.checkbox(&mut off, tr("Show vertical scroll bar"));
-                        ui.horizontal(|ui| {
-                            ui.label(tr("Show scroll bar:"));
-                            let _ = ui.radio(true, tr("Always"));
-                            let _ = ui.radio(false, tr("When scrolling"));
+                    // LAY-02 §2.6 v1.6: field 15.3 bits.
+                    {
+                        use fmp12::layouts::portal_flags as pf;
+                        // `inv`: the box is checked when the bit is clear.
+                        let bit = |ui: &mut egui::Ui, f: &mut u64, b: u64, inv, label| {
+                            let mut on = (*f & b != 0) != inv;
+                            if ui.checkbox(&mut on, tr(label)).changed() {
+                                *f ^= b;
+                            }
+                        };
+                        let all = pf::ALLOW_DELETE;
+                        bit(ui, flags, all, false, "Allow deletion of portal records");
+                        bit(ui, flags, pf::SCROLL_BAR, false, "Show vertical scroll bar");
+                        let scroll = *flags & pf::SCROLL_BAR != 0;
+                        ui.add_enabled_ui(scroll, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Show scroll bar:"));
+                                let mut w = *flags & pf::WHEN_SCROLLING;
+                                ui.radio_value(&mut w, 0, tr("Always"));
+                                ui.radio_value(&mut w, pf::WHEN_SCROLLING, tr("When scrolling"));
+                                *flags = *flags & !pf::WHEN_SCROLLING | w;
+                            });
+                            let r = "Reset scroll bar when exiting record";
+                            bit(ui, flags, pf::NO_RESET, true, r);
                         });
-                        ui.checkbox(&mut off, tr("Reset scroll bar when exiting record"));
-                    });
+                    }
                     ui.label(tr("Format"));
                     ui.horizontal(|ui| {
                         ui.label(tr("Initial row:"));
@@ -3436,11 +3458,8 @@ impl Designer {
                         ui.label(tr("Number of rows:"));
                         ui.add(egui::TextEdit::singleline(rows).desired_width(60.0));
                     });
-                    ui.add_enabled_ui(false, |ui| {
-                        let mut off = false;
-                        ui.checkbox(&mut off, tr("Use alternate row state"));
-                        ui.checkbox(&mut off, tr("Use active row state"));
-                    });
+                    ui.checkbox(alt_row, tr("Use alternate row state"));
+                    ui.checkbox(active_row, tr("Use active row state"));
                     if let Some(e) = error {
                         ui.colored_label(egui::Color32::RED, e.as_str());
                     }
@@ -3612,11 +3631,14 @@ impl Designer {
             Dialog::PortalSetup {
                 id,
                 to,
-                rows,
-                first,
-                sort,
+                ref rows,
+                ref first,
+                ref sort,
                 filter_on,
-                filter,
+                ref filter,
+                flags,
+                alt_row,
+                active_row,
                 ..
             } => {
                 let n = |s: &str| {
@@ -3625,7 +3647,7 @@ impl Designer {
                         .ok()
                         .filter(|n| (1..=1000).contains(n))
                 };
-                let tokens = match (n(&rows), n(&first)) {
+                let tokens = match (n(rows), n(first)) {
                     (Some(_), Some(_)) => Ok(()),
                     _ => Err(tr("The value must be between 1 and 1000 inclusive.").to_string()),
                 };
@@ -3633,34 +3655,29 @@ impl Designer {
                     if filter.trim().is_empty() {
                         Ok(None)
                     } else {
-                        objects::compile(doc, &filter).map(Some)
+                        objects::compile(doc, filter).map(Some)
                     }
                 });
                 let tokens = match tokens {
                     Ok(t) => t,
                     Err(e) => {
-                        self.dialog = Some(Dialog::PortalSetup {
-                            id,
-                            to,
-                            rows,
-                            first,
-                            sort,
-                            filter_on,
-                            filter,
-                            error: Some(e),
-                        });
+                        let mut d = d;
+                        if let Dialog::PortalSetup { error, .. } = &mut d {
+                            *error = Some(e);
+                        }
+                        self.dialog = Some(d);
                         return;
                     }
                 };
-                let (rows, first) = (n(&rows).unwrap_or(1), n(&first).unwrap_or(1));
+                let (rows, first) = (n(rows).unwrap_or(1), n(first).unwrap_or(1));
+                let sort = sort.clone();
                 self.set_portal(
                     id,
-                    to,
-                    rows,
-                    first,
+                    (to, rows, first),
                     sort,
                     filter_on && tokens.is_some(),
                     tokens,
+                    (flags, alt_row, active_row),
                 );
             }
             Dialog::TabControl { rect, tabs } => {
@@ -3740,8 +3757,10 @@ impl Designer {
         let pid = self.add(LayoutObject {
             kind: kind::PORTAL,
             bounds: rect.clone(),
-            style_raw: new_style(83),
+            // Both row states on, as the spec's FileMaker portal (`{610, 1}`).
+            style_raw: fmp12::layouts::portal_rows::set(&new_style(83), true, true),
             portal: Some((0x104000 | to as u64, rows.max(1), 1)),
+            portal_flags: fmp12::layouts::portal_flags::NEW,
             ..Default::default()
         });
         let w = (rect.right - rect.left) / fields.len().max(1) as f64;
@@ -3772,29 +3791,23 @@ impl Designer {
         self.sel = BTreeSet::from([pid]);
     }
 
-    /// Portal Setup's OK: one « Formatage » step. The sort and filter
-    /// flags (15.3) follow the settings; a filter turned off keeps its
-    /// calculation, as FileMaker does.
-    #[allow(clippy::too_many_arguments)]
+    /// Portal Setup's OK: one « Formatage » step. The options (15.3) are
+    /// `flags` with the sort and filter bits from the settings; a filter
+    /// turned off keeps its calculation, as FileMaker does. The row states
+    /// go to the style (LAY-02 §2.6).
     fn set_portal(
         &mut self,
         id: u64,
-        to: u32,
-        rows: u32,
-        first: u32,
+        (to, rows, first): (u32, u32, u32),
         sort: Vec<fmp12::graph::SortKey>,
         filter_on: bool,
         filter: Option<Vec<u8>>,
+        (flags, alt_row, active_row): (u64, bool, bool),
     ) {
         use fmp12::layouts::portal_flags as pf;
         self.checkpoint_as(Action::Format);
         let Some(o) = self.object_mut(id) else { return };
-        let base = if o.portal_flags == 0 {
-            pf::NEW
-        } else {
-            o.portal_flags
-        };
-        let mut flags = base & !(0x08 | pf::FILTER);
+        let mut flags = flags & !(pf::SORT | pf::FILTER);
         if !sort.is_empty() {
             flags |= pf::SORT;
         }
@@ -3807,6 +3820,7 @@ impl Designer {
             o.portal_filter = filter.or(o.portal_filter.take());
         }
         o.portal_flags = flags;
+        o.style_raw = fmp12::layouts::portal_rows::set(&o.style_raw, alt_row, active_row);
         self.settle();
     }
 
@@ -3837,6 +3851,7 @@ impl Designer {
         let Some((to, rows, first)) = o.portal else {
             return;
         };
+        let (alt_row, active_row) = fmp12::layouts::portal_rows::get(&o.style_raw);
         self.dialog = Some(Dialog::PortalSetup {
             id,
             to: (to & 0xFFF) as u32,
@@ -3849,6 +3864,14 @@ impl Designer {
                 .as_ref()
                 .map(|t| objects::calc_text(doc, t))
                 .unwrap_or_default(),
+            // 0: an unsaved portal from elsewhere, the prototype's options.
+            flags: if o.portal_flags == 0 {
+                pf::NEW
+            } else {
+                o.portal_flags
+            },
+            alt_row,
+            active_row,
             error: None,
         });
     }

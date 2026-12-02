@@ -843,11 +843,6 @@ impl Workspace {
     fn add_step(&mut self, step: u16) {
         let at = self.step.map(|i| i + 1);
         let mut st = Step::new(step);
-        // ponytail: `Step::new` leaves the record's option bytes at zero,
-        // and `Step::sync` compares the typed parameters with them: a new
-        // Set Error Capture switched Off would be saved On. Fix it in
-        // `Step::new` (fmp12::scripts_save) when that file is open to edits.
-        st.raw[24..28].copy_from_slice(&st.options.to_be_bytes());
         // A step kept raw starts on its first choice (bytes 22–23).
         if st.params == StepParams::Other
             && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
