@@ -930,14 +930,14 @@ mod tests {
     /// password; the blank file's locale.
     #[test]
     fn templates_build() {
-        for k in 0..TEMPLATES.len() {
+        for (k, tpl) in TEMPLATES.iter().enumerate() {
             let (name, bytes) = template_file(k).unwrap();
             let file = fmp12::File::from_bytes(bytes).unwrap();
             let db = Database::load(&file).unwrap();
             assert_eq!(db.tables.len(), 1);
             let t = &db.tables[0];
             assert_eq!(t.name, name);
-            assert_eq!(t.fields.len(), TEMPLATES[k].fields.len());
+            assert_eq!(t.fields.len(), tpl.fields.len());
             assert!(t.records.is_empty());
             let l = db.layouts.iter().find(|l| l.name == name).unwrap();
             // A label and a field per field.

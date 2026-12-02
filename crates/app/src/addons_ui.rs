@@ -94,6 +94,7 @@ impl App {
     }
 
     /// Writes the open file's package into `folder`; the result is shown.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn create_addon_in(&mut self, folder: &Path, fs: &mut dyn FileSystem) {
         let Some(d) = self.doc.as_ref() else { return };
         let bytes = match crate::saved_bytes(d, None) {
@@ -166,6 +167,7 @@ impl App {
         let list = packages(&folder, &RealFs);
         let mut sel = sel.filter(|i| *i < list.len());
         let (mut install, mut uninstall, mut close) = (None, None, false);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut folder2 = folder.clone();
         egui::Modal::new(egui::Id::NULL.with("addons")).show(ctx, |ui| {
             ui.set_min_width(460.0);

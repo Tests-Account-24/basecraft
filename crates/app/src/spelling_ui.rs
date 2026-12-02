@@ -824,6 +824,6 @@ mod tests {
         h.run_steps(2);
         assert_eq!(on(h.state()), before.map(|b| !b));
         set_main(Some(WordList::parse("bonjour\n")));
-        assert_eq!(questionable("Bonjour zqx"), [8..11]);
+        assert_eq!(questionable("Bonjour zqx"), vec![(8..11)]);
     }
 }
