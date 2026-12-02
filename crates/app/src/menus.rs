@@ -594,7 +594,7 @@ impl App {
         let prefs = it("Réglages…", "Preferences…", "", true, Act::Preferences);
         if let Some(ds) = self.designer.as_mut() {
             let any = ds.has_selection();
-            let mut v = Vec::from(undo(editing::step_labels(ds.undo_steps())));
+            let mut v = Vec::from(undo(editing::undo_labels(ds.undo_steps())));
             v.extend([
                 Sep,
                 it("Couper", "Cut", "Ctrl+X", any, Act::Cut),

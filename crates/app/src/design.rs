@@ -227,7 +227,7 @@ enum Dialog {
 type Objs = Vec<(usize, LayoutObject)>;
 
 /// A layout-history state: the objects a step touched, or the whole
-/// layout for an edit APP-04 names no action for.
+/// layout for the other edits (Redimensionner … Formatage).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Snap {
     Objs(Objs),
@@ -237,29 +237,23 @@ pub enum Snap {
 /// The layout-mode undo history (APP-04).
 pub type LayoutUndo = fmstore::undo::LayoutHistory<Snap>;
 
-/// 🔸 The action stored with a whole-layout step (resize, Inspector,
-/// parts, groups, z-order, Layout Setup…): one that never merges. Its
-/// label is the bare verb ([`crate::editing::step_labels`]).
-// ponytail: unobserved wording; replace by the real action names once
-// APP-04 v1.1 records them.
-const OTHER: Action = Action::Clear;
-
 /// What an edit did to the layout.
 enum Step {
     New(Objs),
     Delete(Objs),
     Move(Objs, Objs),
-    Other,
+    /// A whole-layout step (APP-04 §2.3.1: Redimensionner … Formatage).
+    Other(Action),
 }
 
 impl Step {
-    /// Its label's action (`None`: the bare verb).
-    fn action(&self) -> Option<Action> {
+    /// Its label's action.
+    fn action(&self) -> Action {
         match self {
-            Step::New(_) => Some(Action::New),
-            Step::Delete(_) => Some(Action::Delete),
-            Step::Move(..) => Some(Action::Move),
-            Step::Other => None,
+            Step::New(_) => Action::New,
+            Step::Delete(_) => Action::Delete,
+            Step::Move(..) => Action::Move,
+            Step::Other(a) => *a,
         }
     }
 }
@@ -286,6 +280,9 @@ pub struct Designer {
     /// The layout before the edit a checkpoint announced (recorded in
     /// `history` by [`Designer::settle`]).
     undo_from: Option<Layout>,
+    /// APP-04 §2.3.1: the action that edit announced (`None`: a New,
+    /// Delete or Move found by [`Designer::classify`], else Formatage).
+    undo_as: Option<Action>,
     tool: Tool,
     drag: Option<Drag>,
     tab: Tab,
@@ -479,6 +476,7 @@ impl Designer {
             sel_part: None,
             history: LayoutUndo::default(),
             undo_from: None,
+            undo_as: None,
             tool: Tool::Select,
             drag: None,
             tab: Tab::Position,
@@ -590,23 +588,40 @@ impl Designer {
 
     /// Before an edit: what it changes is recorded once it is done.
     fn checkpoint(&mut self) {
+        self.checkpoint_for(None);
+    }
+
+    /// [`Designer::checkpoint`] for an edit APP-04 §2.3.1 names `a`.
+    fn checkpoint_as(&mut self, a: Action) {
+        self.checkpoint_for(Some(a));
+    }
+
+    fn checkpoint_for(&mut self, a: Option<Action>) {
         self.settle();
         self.undo_from = Some(self.layout.clone());
+        self.undo_as = a;
         self.touched = None;
     }
 
     /// Records the edit announced by the last checkpoint.
     fn settle(&mut self) {
         if let Some(before) = self.undo_from.take() {
-            self.record(before);
+            self.record(before, self.undo_as);
         }
     }
 
-    /// APP-04: an edit from layout `before` to the current one is
-    /// `Nouveau` (objects added), `Supprimer` (removed) or `Déplacer`
-    /// (moved, same size), one step for all the objects it touches; any
-    /// other change is a whole-layout step (🔸). `None`: no change.
-    fn classify(&self, before: &Layout) -> Option<Step> {
+    /// APP-04: an edit from layout `before` to the current one is the
+    /// whole-layout step `named`, when given; else `Nouveau` (objects
+    /// added), `Supprimer` (removed) or `Déplacer` (moved, same size), one
+    /// step for all the objects it touches, or a whole-layout `Formatage`.
+    /// `None`: no change.
+    fn classify(&self, before: &Layout, named: Option<Action>) -> Option<Step> {
+        if *before == self.layout {
+            return None;
+        }
+        if let Some(a) = named {
+            return Some(Step::Other(a));
+        }
         let (b, after) = (&before.objects, &self.layout.objects);
         let pick = |from: &[LayoutObject], other: &[LayoutObject]| -> Objs {
             from.iter()
@@ -643,9 +658,6 @@ impl Designer {
             l.objects = after.clone();
             l == self.layout
         };
-        if *before == self.layout {
-            return None;
-        }
         Some(match (gone.is_empty(), added.is_empty(), from.is_empty()) {
             (true, false, true) if rest_same() => Step::New(added),
             (false, true, true) if rest_same() => Step::Delete(gone),
@@ -654,24 +666,25 @@ impl Designer {
             {
                 Step::Move(from, to)
             }
-            _ => Step::Other,
+            _ => Step::Other(Action::Format),
         })
     }
 
-    /// Records the edit from layout `before` to the current one.
-    fn record(&mut self, before: Layout) {
+    /// Records the edit from layout `before` to the current one
+    /// ([`Designer::classify`]).
+    fn record(&mut self, before: Layout, named: Option<Action>) {
         // ponytail: the step's key is its lowest object id, so moves of
         // two selections sharing it merge.
         let key = |v: &Objs| v.iter().map(|(_, o)| o.id).min().map_or(0, undo_key);
-        match self.classify(&before) {
+        match self.classify(&before, named) {
             None => {}
             Some(Step::New(o)) => self.history.created(key(&o), Snap::Objs(o)),
             Some(Step::Delete(o)) => self.history.deleted(key(&o), Snap::Objs(o)),
             Some(Step::Move(a, b)) => self.history.moved(key(&a), Snap::Objs(a), Snap::Objs(b)),
-            Some(Step::Other) => {
+            Some(Step::Other(a)) => {
                 let after = Snap::Layout(Box::new(self.layout.clone()));
                 let before = Snap::Layout(Box::new(before));
-                self.history.push(OTHER, 0, Some(before), Some(after));
+                self.history.changed(a, 0, before, after);
             }
         }
     }
@@ -702,7 +715,8 @@ impl Designer {
     /// when another edit, an undo or a redo comes).
     fn touch(&mut self, what: &'static str) {
         if self.touched != Some(what) {
-            self.checkpoint();
+            // APP-04 §2.3.1: every Inspector change is Formatage.
+            self.checkpoint_as(Action::Format);
             self.touched = Some(what);
         }
     }
@@ -726,26 +740,17 @@ impl Designer {
         self.touched = None;
     }
 
-    /// The next undo and redo for the Edit menu: `None` nothing to do,
-    /// `Some(None)` an edit with no APP-04 action, `Some(Some(a))` action
-    /// `a` ([`crate::editing::step_labels`]).
-    pub fn undo_steps(&mut self) -> [Option<Option<Action>>; 2] {
+    /// The actions of the next undo and redo for the Edit menu
+    /// ([`crate::editing::undo_labels`]).
+    pub fn undo_steps(&mut self) -> (Option<Action>, Option<Action>) {
         // An Inspector edit in progress stays one step.
         if self.touched.is_none() {
             self.settle();
         }
-        if let Some(s) = self.undo_from.as_ref().and_then(|b| self.classify(b)) {
-            return [Some(s.action()), None];
+        if let Some(s) = (self.undo_from.as_ref()).and_then(|b| self.classify(b, self.undo_as)) {
+            return (Some(s.action()), None);
         }
-        let named = |e: &fmstore::undo::Entry<u32, Option<Snap>>| {
-            let whole = matches!(
-                e.after.as_ref().or(e.before.as_ref()),
-                Some(Snap::Layout(_))
-            );
-            (!whole).then_some(e.action)
-        };
-        let [u, r] = self.history.next_entries();
-        [u.map(named), r.map(named)]
+        self.history.next_actions()
     }
 
     /// The layout id and its history, kept over a trip to Browse mode
@@ -1011,7 +1016,7 @@ impl Designer {
             }
         }
         ui.separator();
-        let [(undo, u), (redo, r)] = crate::editing::step_labels(self.undo_steps());
+        let [(undo, u), (redo, r)] = crate::editing::undo_labels(self.undo_steps());
         if ui
             .add_enabled(u, egui::Button::new("↶"))
             .on_hover_text(undo)
@@ -1388,13 +1393,20 @@ impl Designer {
                 if orig != self.layout {
                     self.reparent_moved();
                     self.settle();
-                    self.record(orig);
+                    self.record(orig, None);
                 }
             }
-            Some(Drag::Resize { orig, .. } | Drag::Part { orig, .. }) => {
+            Some(Drag::Resize { orig, .. }) => {
                 if orig != self.layout {
                     self.settle();
-                    self.record(orig);
+                    self.record(orig, Some(Action::Resize));
+                }
+            }
+            // 🔸 A part-height drag is Formatage (APP-04 §2.3.1).
+            Some(Drag::Part { orig, .. }) => {
+                if orig != self.layout {
+                    self.settle();
+                    self.record(orig, Some(Action::Format));
                 }
             }
             Some(Drag::Guide(i)) => {
@@ -1648,7 +1660,7 @@ impl Designer {
         let Some(bb) = union(boxes.iter().map(|b| b.1.clone())) else {
             return;
         };
-        self.checkpoint();
+        self.checkpoint_as(Action::Align);
         for (id, b) in boxes {
             let (dx, dy) = match a {
                 Align::Left => (bb.left - b.left, 0.0),
@@ -1682,7 +1694,7 @@ impl Designer {
         let span = key(last) + size(last) - key(first);
         let used: f64 = boxes.iter().map(|b| size(&b.1)).sum();
         let gap = (span - used) / (boxes.len() - 1) as f64;
-        self.checkpoint();
+        self.checkpoint_as(Action::Align);
         let mut at = key(first);
         for (id, b) in boxes {
             let d = (at - key(&b)).round();
@@ -1709,7 +1721,7 @@ impl Designer {
         };
         let w = pick(boxes.iter().map(|b| b.1.right - b.1.left).collect());
         let h = pick(boxes.iter().map(|b| b.1.bottom - b.1.top).collect());
-        self.checkpoint();
+        self.checkpoint_as(Action::Resize);
         for (id, _) in boxes {
             if let Some(o) = self.object_mut(id) {
                 if width {
@@ -1730,7 +1742,7 @@ impl Designer {
         if ids.is_empty() {
             return;
         }
-        self.checkpoint();
+        self.checkpoint_as(Action::Arrange);
         for id in ids {
             let block = subtree(&self.layout, id);
             let pos = |objs: &[LayoutObject]| objs.iter().position(|o| block.contains(&o.id));
@@ -1777,7 +1789,7 @@ impl Designer {
         ) else {
             return;
         };
-        self.checkpoint();
+        self.checkpoint_as(Action::Group);
         let front = self
             .layout
             .objects
@@ -1819,7 +1831,7 @@ impl Designer {
         if groups.is_empty() {
             return;
         }
-        self.checkpoint();
+        self.checkpoint_as(Action::Group);
         for g in groups {
             let Some(go) = self.object(g).cloned() else {
                 continue;
@@ -1847,7 +1859,7 @@ impl Designer {
         if ids.is_empty() {
             return;
         }
-        self.checkpoint();
+        self.checkpoint_as(Action::Lock);
         for o in self
             .layout
             .objects
@@ -3347,7 +3359,7 @@ impl Designer {
             let before = self.layout.clone();
             if crate::layout_setup::apply(&mut self.layout, &s.layout) {
                 self.settle();
-                self.record(before);
+                self.record(before, Some(Action::Format));
             }
         }
     }
@@ -3937,8 +3949,8 @@ pub(crate) mod tests {
         ds.drag_to(br + Vec2::new(-42.0, 4.0));
         ds.release();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
-        // A resize is a whole-layout step with the bare verb (🔸).
-        assert_eq!(ds.undo_steps(), [Some(None), None]);
+        // APP-04 §2.3.1: a handle resize is « Redimensionner » (🔸).
+        assert_eq!(ds.undo_steps(), (Some(Action::Resize), None));
         ds.undo();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 176.0, 642.0));
         ds.redo();
@@ -3958,6 +3970,8 @@ pub(crate) mod tests {
         ds.release();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 80.0);
+        // 🔸 A part-height drag is « Formatage ».
+        assert_eq!(ds.undo_steps(), (Some(Action::Format), None));
         ds.undo();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
         assert_eq!(body.height, 60.0);
@@ -3999,6 +4013,9 @@ pub(crate) mod tests {
         ds.move_by(9, 0.0, 7.0);
         ds.align(Align::Top);
         assert_eq!(bounds(&ds, 9).0, 112.0);
+        // APP-04 §2.3.1: each Arrange command is one named step.
+        let named = |ds: &mut Designer| ds.undo_steps().0;
+        assert_eq!(named(&mut ds), Some(Action::Align));
         ds.align(Align::Left);
         assert!([8, 9, 10].iter().all(|i| bounds(&ds, *i).1 == 96.0));
         ds.undo();
@@ -4014,10 +4031,12 @@ pub(crate) mod tests {
         };
         assert_eq!(w(10), 340.0);
         assert_eq!(w(9), 340.0);
+        assert_eq!(named(&mut ds), Some(Action::Resize));
         // Z-order: send 8 to the back, bring it to the front.
         ds.sel = BTreeSet::from([8]);
         ds.arrange_z(false, true);
         assert_eq!(ds.layout.objects.last().unwrap().id, 8);
+        assert_eq!(named(&mut ds), Some(Action::Arrange));
         ds.arrange_z(true, true);
         assert_eq!(ds.layout.objects[0].id, 8);
         // Group then ungroup: members keep their place.
@@ -4026,6 +4045,7 @@ pub(crate) mod tests {
         ds.group();
         let g = *ds.sel.iter().next().unwrap();
         assert_eq!(ds.object(g).unwrap().kind, kind::GROUP);
+        assert_eq!(named(&mut ds), Some(Action::Group));
         assert_eq!(ds.object(9).unwrap().parent, Some(g));
         assert_eq!(ds.layout.absolute(ds.object(9).unwrap()), before.0);
         // A click on a member selects the group.
@@ -4034,10 +4054,12 @@ pub(crate) mod tests {
         assert_eq!(ds.sel, BTreeSet::from([g]));
         ds.ungroup();
         assert!(ds.object(g).is_none());
+        assert_eq!(named(&mut ds), Some(Action::Group));
         assert_eq!(bounds(&ds, 10), before.1);
         // Lock: a locked object neither moves nor goes away.
         ds.sel = BTreeSet::from([10]);
         ds.set_locked(true);
+        assert_eq!(named(&mut ds), Some(Action::Lock));
         ds.nudge(5.0, 0.0);
         ds.delete_selection();
         assert_eq!(bounds(&ds, 10), before.1);

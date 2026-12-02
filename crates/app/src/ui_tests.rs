@@ -572,6 +572,38 @@ fn field_undo_and_redo() {
     assert_eq!(actions(&h), (None, None));
 }
 
+/// APP-04 §2.3.1: an Inspector change in Layout mode is one
+/// « Formatage » step in Edit › Undo, and undoing it restores the value.
+#[test]
+fn inspector_change_undoes_as_format() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Position")).click();
+    h.run_steps(2);
+    let hidden = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == 100);
+        o.unwrap().options & fmp12::layouts::HIDE_WHEN_PRINTING != 0
+    };
+    assert!(!hidden(&h));
+    h.get_by_label(tr("Hide when printing")).click();
+    h.run_steps(2);
+    assert!(hidden(&h));
+    let format = if i18n::french() {
+        "Annuler Formatage"
+    } else {
+        "Undo Format"
+    };
+    h.get_by_label(tr("Edit")).click();
+    h.run_steps(2);
+    h.get_by_label_contains(format).click();
+    h.run_steps(2);
+    assert!(!hidden(&h), "Undo restores the value");
+}
+
 /// Values of an Invoices field over the found set.
 fn invoices(h: &Harness<'_, App>, field: &str) -> Vec<String> {
     let app = h.state();
@@ -975,7 +1007,7 @@ fn layout_mode_flow() {
     // The layout history survived Browse mode (APP-04 §2.3): the tab
     // control drawn last is still « Nouveau ».
     let ds = h.state_mut().designer.as_mut().unwrap();
-    assert_eq!(ds.undo_steps()[0], Some(Some(fmstore::undo::Action::New)));
+    assert_eq!(ds.undo_steps().0, Some(fmstore::undo::Action::New));
     h.get_by_label(tr("Layouts")).click();
     h.run_steps(2);
     // Its shortcut is Ctrl+N (APP-01 annex C).
