@@ -2587,3 +2587,189 @@ fn save_and_rerun_saved_find() {
     h.run_steps(2);
     assert!(h.state().m5.finds_manager.is_none());
 }
+
+/// A fresh temporary folder for the saving tests.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bc_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The Invoices sizes of the file on disk at `p`.
+fn sizes_on_disk(p: &std::path::Path) -> Vec<String> {
+    let mut a = App::default();
+    a.open_path(p);
+    let db = &a.doc.as_ref().expect("reopened").db;
+    let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+    let f = t.field_by_name("Size").unwrap().id;
+    (0..t.records.len())
+        .map(|r| db.value(t.id, r, f).to_text())
+        .collect()
+}
+
+/// STO-05 §2.2: a file opened from disk is written at each commit, with
+/// no Save; an open record writes nothing; File › Close writes the
+/// record it commits and asks nothing.
+#[test]
+fn commits_reach_the_disk_without_save() {
+    let dir = temp_dir("autosave");
+    let p = dir.join("Shop.fmp12");
+    let shop = shop_app();
+    let d = shop.doc.as_ref().unwrap();
+    std::fs::write(&p, saved_bytes(d, None).unwrap()).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    // Typed, not committed: nothing written.
+    retype(&mut h, 2, "S");
+    h.run_steps(2);
+    assert!(h.state().editing.is_some());
+    assert_eq!(sizes_on_disk(&p), ["M"]);
+    // Committed: on disk at once.
+    assert!(h.state_mut().commit_record());
+    h.run_steps(2);
+    assert!(!h.state().dirty, "{:?}", h.state().error);
+    assert_eq!(sizes_on_disk(&p), ["S"]);
+    // Edited again, then File › Close: no question, the edit is kept.
+    retype(&mut h, 2, "L");
+    h.run_steps(2);
+    menu(&mut h, "File", "Close");
+    h.run_steps(2);
+    assert!(h.state().doc.is_none(), "closed without a question");
+    assert_eq!(sizes_on_disk(&p), ["L"]);
+    // No temporary file left next to it.
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A file that was never saved cannot be written by itself: File › Close
+/// asks (🔸 Save / Don't Save / Cancel).
+#[test]
+fn closing_a_new_file_asks() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    h.run_steps(2);
+    menu(&mut h, "File", "Close");
+    h.run_steps(2);
+    assert!(
+        h.state().doc.is_some(),
+        "a new file's changes are not dropped"
+    );
+    assert!(h.state().ask_close);
+    h.get_by_label(&i18n::close_file_question("Shop"));
+    // Cancel: the file stays open with its changes.
+    h.get_all_by_label(tr("Cancel")).last().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().doc.is_some());
+    assert!(h.state().dirty);
+    // Again, Don't Save: closed.
+    menu(&mut h, "File", "Close");
+    h.run_steps(2);
+    h.get_by_label(tr("Don't Save")).click();
+    h.run_steps(2);
+    assert!(h.state().doc.is_none());
+}
+
+/// A read-only file is not overwritten: the commit's write fails, and
+/// File › Close asks instead of dropping the edit.
+#[test]
+fn read_only_file_asks_on_close() {
+    let dir = temp_dir("readonly");
+    let p = dir.join("Shop.fmp12");
+    let shop = shop_app();
+    let bytes = saved_bytes(shop.doc.as_ref().unwrap(), None).unwrap();
+    std::fs::write(&p, &bytes).unwrap();
+    let mut perm = std::fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&p, perm.clone()).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    assert!(h.state_mut().commit_record());
+    h.run_steps(2);
+    assert!(h.state().write_failed);
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+    menu(&mut h, "File", "Close");
+    h.run_steps(2);
+    assert!(h.state().ask_close);
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&p, perm).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The close box of the embedded window titled `title`.
+fn close_box(h: &mut Harness<'_, App>, title: &str) {
+    let r = h
+        .get_all_by_role(egui::accesskit::Role::Window)
+        .find(|w| {
+            w.accesskit_node()
+                .label()
+                .is_some_and(|l| l.contains(title))
+        })
+        .unwrap()
+        .rect();
+    let at = egui::pos2(r.right() - 14.0, r.top() + 14.0);
+    h.hover_at(at);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+/// 🔸 Closing the Script Workspace with unsaved changes asks: Cancel
+/// keeps it open, Don't Save drops the new script, Save keeps it, and it
+/// is at once in Specify Script's list (the engine's scripts).
+#[test]
+fn closing_the_workspace_asks() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let open_new_script = |h: &mut Harness<'_, App>| {
+        h.state_mut().open_workspace();
+        h.run_steps(3);
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().workspace.dirty);
+    };
+    let engine_has = |h: &Harness<'_, App>| {
+        let e = h.state().engine.as_ref().unwrap();
+        e.scripts.iter().any(|s| s.name == tr("New Script"))
+    };
+    open_new_script(&mut h);
+    close_box(&mut h, tr("Script Workspace"));
+    assert!(h.state().workspace.open, "still open while asked");
+    h.get_by_label(i18n::close_workspace_question());
+    h.get_all_by_label(tr("Cancel")).last().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().workspace.open && h.state().workspace.dirty);
+    close_box(&mut h, tr("Script Workspace"));
+    h.get_by_label(tr("Don't Save")).click();
+    h.run_steps(2);
+    assert!(!h.state().workspace.open);
+    assert!(!engine_has(&h));
+    // Reopened, a new script again, saved this time.
+    open_new_script(&mut h);
+    close_box(&mut h, tr("Script Workspace"));
+    h.get_all_by_label(tr("Save")).last().unwrap().click();
+    h.run_steps(2);
+    assert!(!h.state().workspace.open);
+    assert!(engine_has(&h));
+    assert!(h.state().dirty, "the new file now asks on close");
+}

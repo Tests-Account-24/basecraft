@@ -605,6 +605,31 @@ pub fn save_layout_question(name: &str) -> String {
     }
 }
 
+/// 🔸 Closing a file whose changes could not be written by themselves (a
+/// new file never saved, a read-only file, the browser). FileMaker names a
+/// file when it is created and writes as it goes, so it has no such
+/// question; worded after the layout question above.
+pub fn close_file_question(name: &str) -> String {
+    if french() {
+        format!(
+            "Enregistrer les modifications apportées au fichier « {name} » avant de le fermer ?"
+        )
+    } else {
+        format!("Save changes to the file \u{201C}{name}\u{201D} before closing?")
+    }
+}
+
+/// 🔸 Closing the Script Workspace with unsaved scripts (no spec gives
+/// FileMaker's text; REC-07 §2.1 gives a similar question when a script is
+/// run).
+pub fn close_workspace_question() -> &'static str {
+    if french() {
+        "Enregistrer les modifications apportées aux scripts avant de fermer l'espace de travail des scripts ?"
+    } else {
+        "Save changes to the scripts before closing the Script Workspace?"
+    }
+}
+
 /// Layouts › Delete Layout's question.
 pub fn delete_layout_question(name: &str) -> String {
     if french() {

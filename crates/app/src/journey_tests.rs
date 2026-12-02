@@ -945,6 +945,8 @@ fn from_scratch_user_journey() {
     let out = std::env::temp_dir().join(format!("journey_{}.fmp12", std::process::id()));
     // The OS save dialog's answer (see the module comment).
     j.h.state_mut().doc.as_mut().unwrap().path = Some(out.clone());
+    // The first Save names the new file; from then on it is written by
+    // itself (STO-05), so Close asks nothing.
     assert!(j.menu(&["File", "Save"]), "step 10: File › Save");
     assert!(
         out.exists(),
@@ -953,6 +955,9 @@ fn from_scratch_user_journey() {
     );
     assert!(j.menu(&["File", "Close"]), "step 10: File › Close");
     j.run(3);
+    if j.app().ask_close {
+        j.missing("10", "Close asked to save a file already written");
+    }
     if j.app().doc.is_some() {
         j.click("Don't Save");
         j.click("Save");

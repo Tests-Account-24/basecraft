@@ -270,8 +270,26 @@ impl App {
         }
     }
 
-    /// Closes the file. The next open file, if any, takes its place.
+    /// Closes the file. Its changes are written first (FileMaker saves as
+    /// it goes); a file that cannot be written asks before dropping them
+    /// ([`App::close_question`]).
     pub fn close_file(&mut self) {
+        // Unsaved scripts: the workspace's question first.
+        if self.workspace.dirty {
+            self.workspace.open = true;
+            self.workspace.ask_close = true;
+            return;
+        }
+        self.flush();
+        if self.dirty && self.doc.is_some() && !self.hosted() {
+            self.ask_close = true;
+            return;
+        }
+        self.close_now();
+    }
+
+    /// Closes the file as it is. The next open file, if any, takes its place.
+    pub fn close_now(&mut self) {
         let mut others = std::mem::take(&mut self.others);
         let incoming = self.incoming.clone();
         *self = if others.is_empty() {
@@ -553,6 +571,86 @@ impl App {
             a.busy()
         });
         self.others.append(&mut more);
+    }
+
+    /// "Save changes?" for [`App::close_file`]: Save (the first Save's
+    /// file dialog for a new file), Don't Save, Cancel. After an answer the
+    /// app goes on closing if it was quitting ([`App::quit`]).
+    pub fn close_question(&mut self, ctx: &egui::Context) {
+        if !self.ask_close {
+            return;
+        }
+        let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with(("bc_close_ask", self.wins.file))).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(crate::i18n::close_file_question(&name));
+            ui.horizontal(|ui| {
+                if ui.button(crate::tr("Save")).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(crate::tr("Don't Save")).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(crate::tr("Cancel")).clicked() {
+                    self.ask_close = false;
+                    self.quit_after = false;
+                }
+            });
+        });
+        let Some(save) = answer else { return };
+        self.ask_close = false;
+        if save {
+            self.save(ctx);
+            if self.dirty {
+                // The file dialog was cancelled or the write failed.
+                self.quit_after = false;
+                return;
+            }
+        }
+        let quit = self.quit_after;
+        self.close_now();
+        if quit {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The app is closing (Ctrl+Q, the main window's close box): every open
+    /// file commits its record and writes its changes. True when nothing
+    /// is left to ask. Else the questions show (a modified layout, a
+    /// record with automatic saving off, a file that cannot be written);
+    /// after the last [`App::close_question`] answer the app closes.
+    pub fn quit(&mut self) -> bool {
+        let mut ok = self.quit_file();
+        for a in &mut self.others {
+            ok = a.quit_file() && ok;
+        }
+        ok
+    }
+
+    fn quit_file(&mut self) -> bool {
+        if self.doc.is_none() {
+            return true;
+        }
+        if self.designer.as_ref().is_some_and(|ds| ds.changed()) {
+            self.leave_layout(design::Then::Exit);
+            return false;
+        }
+        if self.workspace.dirty {
+            self.workspace.open = true;
+            self.workspace.ask_close = true;
+            return false;
+        }
+        if !self.commit() {
+            return false;
+        }
+        self.flush();
+        if self.dirty && !self.hosted() {
+            self.ask_close = true;
+            self.quit_after = true;
+            return false;
+        }
+        true
     }
 
     /// Closes all the windows of the file.
