@@ -3257,6 +3257,8 @@ impl Designer {
                     ui.label(tr("Fields in the portal"));
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
+                        // Else only the first rows showed, Montant hidden below.
+                        .min_scrolled_height(220.0)
                         .show(ui, |ui| {
                             for (id, name) in fields_of(*to) {
                                 let mut on = fields.contains(&id);

@@ -166,6 +166,8 @@ pub(crate) fn sort_order_ui(
             egui::ScrollArea::vertical()
                 .id_salt("sort_fields")
                 .max_height(220.0)
+                // In a row as tall as one line, only three fields showed.
+                .min_scrolled_height(220.0)
                 .show(ui, |ui| {
                     ui.set_min_width(180.0);
                     for (id, n) in fields {
@@ -186,6 +188,9 @@ pub(crate) fn sort_order_ui(
             {
                 st.order.retain(|k| k.0 != f);
                 st.order.push((f, st.kind));
+                // As in FileMaker, the moved field is selected: the order
+                // buttons then apply to it.
+                st.sel = Some(st.order.len() - 1);
             }
             if ui.button(t("Clear All")).clicked() {
                 st.order.clear();

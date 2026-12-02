@@ -1346,6 +1346,9 @@ impl Dialog {
                         egui::ScrollArea::vertical()
                             .id_salt(("md_rel_fields", i))
                             .max_height(160.0)
+                            // The first list sat in a row as tall as one
+                            // line: only three fields showed.
+                            .min_scrolled_height(160.0)
                             .show(ui, |ui| {
                                 ui.set_min_width(200.0);
                                 for (id, n) in fields(*to) {
