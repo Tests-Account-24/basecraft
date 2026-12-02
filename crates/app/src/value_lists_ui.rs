@@ -234,7 +234,7 @@ impl Dialog {
     }
 }
 
-fn dialog_id() -> egui::Id {
+pub(crate) fn dialog_id() -> egui::Id {
     egui::Id::NULL.with("manage_value_lists")
 }
 

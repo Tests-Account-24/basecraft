@@ -1,0 +1,274 @@
+"""Compares BaseCraft's window snapshots with FileMaker's (docs/VISUAL.md).
+
+    python -I tools/visual/compare.py           (--check: parser self-test)
+
+Reads, per VIS id of docs/visual/windows.tsv:
+  - crates/app/tests/visual/bc/VIS-xx.png   BaseCraft's snapshot (ours)
+  - target/visual/bc/VIS-xx.json            its labelled widgets' rectangles
+  - <analyse>/visual/fm/VIS-xx.png           FileMaker's capture (local only)
+  - <analyse>/spec/visual/VIS-xx.md          the measurement sheet
+where <analyse> is $BASECRAFT_ANALYSE, else basecraft-cleanroom/analyse
+beside a parent folder of this checkout.
+
+Writes target/visual/VIS-xx-side.png (FileMaker | BaseCraft | differences;
+it holds FileMaker pixels: never commit it), the report section of
+docs/VISUAL.md and the « Visually verified » line of README.md.
+"""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+ROOT = Path(__file__).resolve().parents[2]
+BC_PNG = ROOT / "crates" / "app" / "tests" / "visual" / "bc"
+BC_JSON = ROOT / "target" / "visual" / "bc"
+OUT = ROOT / "target" / "visual"
+DOC = ROOT / "docs" / "VISUAL.md"
+README = ROOT / "README.md"
+TSV = ROOT / "docs" / "visual" / "windows.tsv"
+START, END = "<!-- report:start -->", "<!-- report:end -->"
+
+# A pixel differs when a channel differs by more than this (0-255).
+THRESHOLD = 32
+# Pass: rectangles within this many pixels.
+TOLERANCE = 2
+
+
+def analyse_dir():
+    if os.environ.get("BASECRAFT_ANALYSE"):
+        return Path(os.environ["BASECRAFT_ANALYSE"])
+    for a in ROOT.parents:
+        p = a / "basecraft-cleanroom" / "analyse"
+        if p.is_dir():
+            return p
+    return None
+
+
+def nums(s):
+    return [float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", s)]
+
+
+def cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+# Column names of the sheet's control table, English or French.
+COLUMNS = {
+    "label": ("label", "libellé", "libelle", "texte", "text", "nom", "contrôle", "control"),
+    "x": ("x", "left", "gauche"),
+    "y": ("y", "top", "haut"),
+    "w": ("w", "width", "largeur", "l"),
+    "h": ("h", "height", "hauteur"),
+    "font": ("font", "police", "famille"),
+    "size": ("size", "taille", "pt", "px"),
+}
+
+
+def column_map(header):
+    out = {}
+    for i, name in enumerate(header):
+        n = name.lower().strip(" *`()")
+        for key, names in COLUMNS.items():
+            if key not in out and (n in names or n.split(" ")[0] in names):
+                out[key] = i
+                break
+    return out if {"label", "x", "y", "w", "h"} <= out.keys() else None
+
+
+def parse_sheet(text):
+    """Window size, scale, client-area origin and controls of a sheet."""
+    sheet = {"size": None, "scale": None, "client": (0, 0), "controls": []}
+    lines = text.splitlines()
+    for line in lines:
+        key, _, value = line.lower().lstrip("|-* ").partition(":")
+        if not value:
+            key, _, value = line.lower().lstrip("|-* ").partition("|")
+        n = nums(value)
+        if sheet["size"] is None and len(n) >= 2 and any(k in key for k in ("window", "fenêtre", "taille")):
+            sheet["size"] = (n[0], n[1])
+        elif sheet["scale"] is None and n and any(k in key for k in ("scale", "échelle", "facteur", "pixels_per_point")):
+            sheet["scale"] = n[0] / 100 if n[0] > 4 else n[0]
+        elif len(n) >= 2 and any(k in key for k in ("client", "cliente")):
+            sheet["client"] = (n[0], n[1])
+    cols = None
+    for line in lines:
+        if not line.strip().startswith("|"):
+            cols = None
+            continue
+        row = cells(line)
+        if cols is None:
+            cols = column_map(row)
+            continue
+        if all(set(c) <= set("-: ") for c in row):
+            continue
+        try:
+            ctl = {k: row[i] for k, i in cols.items()}
+            for k in ("x", "y", "w", "h"):
+                ctl[k] = nums(ctl[k])[0]
+        except (IndexError, ValueError):
+            continue
+        ctl["label"] = ctl["label"].strip("`« »\"")
+        if "size" in ctl:
+            ctl["size"] = (nums(ctl["size"]) or [None])[0]
+        sheet["controls"].append(ctl)
+    return sheet
+
+
+def norm(s):
+    return re.sub(r"[\s:…\.]+$", "", s.replace(" ", " ")).strip().casefold()
+
+
+def match(ctl, widgets, used):
+    """BaseCraft's widget for a sheet control: same label, else same once
+    normalised, else one containing it; the nearest of the candidates."""
+    want = ctl["label"]
+    for test in (
+        lambda w: (w["label"] or w["value"]) == want,
+        lambda w: norm(w["label"] or w["value"]) == norm(want),
+        lambda w: norm(want) and norm(want) in norm(w["label"] + " " + w["value"]),
+    ):
+        found = [i for i, w in enumerate(widgets) if i not in used and test(w)]
+        if found:
+            return min(found, key=lambda i: abs(widgets[i]["rect"][0] - ctl["x"]) + abs(widgets[i]["rect"][1] - ctl["y"]))
+    return None
+
+
+def layout_score(sheet, bc):
+    widgets = bc["widgets"]
+    font = bc["font"]
+    used, rows = set(), []
+    for ctl in sheet["controls"]:
+        i = match(ctl, widgets, used)
+        if i is None:
+            rows.append({"label": ctl["label"], "err": None, "note": "missing in BaseCraft"})
+            continue
+        used.add(i)
+        w = widgets[i]
+        x, y, ww, hh = w["rect"]
+        d = (x - ctl["x"], y - ctl["y"], ww - ctl["w"], hh - ctl["h"])
+        notes = []
+        got = w["label"] or w["value"]
+        if got != ctl["label"]:
+            notes.append(f"label « {got} »")
+        if ctl.get("font") and norm(ctl["font"]) != norm(font["family"]):
+            notes.append(f"font {font['family']}")
+        if ctl.get("size") and abs(ctl["size"] - font["size_px"]) > 0.5:
+            notes.append(f"size {font['size_px']:g} px")
+        rows.append({"label": ctl["label"], "err": max(map(abs, d)), "d": d, "note": ", ".join(notes)})
+    return rows
+
+
+def pixel_score(fm, bc, sheet, vis):
+    dx, dy = sheet["client"] if sheet else (0, 0)
+    if dx or dy:
+        fm = fm.crop((int(dx), int(dy), fm.width, fm.height))
+    fm = fm.convert("RGB").resize(bc.size, Image.LANCZOS)
+    bc = bc.convert("RGB")
+    diff = ImageChops.difference(fm, bc)
+    hist = diff.convert("L").histogram()
+    total = bc.width * bc.height
+    mad = sum(sum(diff.getchannel(c).histogram()[v] * v for v in range(256)) for c in range(3)) / (3 * total)
+    mask = diff.convert("L").point(lambda v: 255 if v > THRESHOLD else 0)
+    share = sum(hist[THRESHOLD + 1:]) / total
+    marked = Image.blend(bc, Image.new("RGB", bc.size, "white"), 0.6)
+    marked.paste(Image.new("RGB", bc.size, (230, 0, 0)), mask=mask)
+    side = Image.new("RGB", (bc.width * 3, bc.height), "white")
+    for i, im in enumerate((fm, bc, marked)):
+        side.paste(im, (i * bc.width, 0))
+    OUT.mkdir(parents=True, exist_ok=True)
+    side.save(OUT / f"{vis}-side.png")
+    return mad, share
+
+
+def windows():
+    rows = [line.split("\t") for line in TSV.read_text(encoding="utf-8").splitlines()[1:] if line.strip()]
+    return [(r[0], r[1]) for r in rows]
+
+
+def report():
+    analyse = analyse_dir()
+    out, passed = [], 0
+    for vis, name in windows():
+        fm_png = analyse / "visual" / "fm" / f"{vis}.png" if analyse else None
+        sheet_md = analyse / "spec" / "visual" / f"{vis}.md" if analyse else None
+        bc_png, bc_json = BC_PNG / f"{vis}.png", BC_JSON / f"{vis}.json"
+        has_ref = fm_png is not None and fm_png.exists()
+        sheet = parse_sheet(sheet_md.read_text(encoding="utf-8")) if sheet_md and sheet_md.exists() else None
+        if not has_ref and sheet is None:
+            continue
+        lines = [f"### {vis} — {name}", ""]
+        if not bc_png.exists():
+            lines += ["Status: **no BaseCraft snapshot** (run the snapshot test).", ""]
+            out.append(lines)
+            continue
+        if has_ref:
+            mad, share = pixel_score(Image.open(fm_png), Image.open(bc_png), sheet, vis)
+            lines.append(f"- Pixels: mean absolute difference {mad:.1f} / 255, {share:.1%} differ by more than {THRESHOLD} (not gating)")
+        else:
+            lines.append("- Pixels: no FileMaker capture yet")
+        status = "no sheet"
+        if sheet is not None and bc_json.exists():
+            bc = json.loads(bc_json.read_text(encoding="utf-8"))
+            if sheet["size"]:
+                lines.append(f"- Window: FileMaker {sheet['size'][0]:g} × {sheet['size'][1]:g} px, BaseCraft {bc['size'][0]} × {bc['size'][1]} px (scale {sheet['scale'] or 1:g} / {bc['ppp']:g})")
+            rows = layout_score(sheet, bc)
+            bad = [r for r in rows if r["err"] is None or r["err"] > TOLERANCE or r["note"]]
+            ok = len(rows) - len(bad)
+            lines.append(f"- Controls: {ok} of {len(rows)} within ±{TOLERANCE} px with the right label and font")
+            status = "pass" if rows and not bad else "fail"
+            worst = sorted(rows, key=lambda r: -1 if r["err"] is None else -r["err"])[:10]
+            if worst:
+                lines += ["", "| Control | Error px | Δx | Δy | Δw | Δh | Note |", "|---|--:|--:|--:|--:|--:|---|"]
+                for r in worst:
+                    if r["err"] is None:
+                        lines.append(f"| {r['label']} | — | | | | | {r['note']} |")
+                    else:
+                        lines.append(f"| {r['label']} | {r['err']:.0f} | " + " | ".join(f"{v:+.0f}" for v in r["d"]) + f" | {r['note']} |")
+        elif sheet is not None:
+            lines.append("- Controls: no widget dump (run the snapshot test)")
+        passed += status == "pass"
+        lines += ["", f"Status: **{status}**", ""]
+        out.append(lines)
+    return out, passed, len(windows())
+
+
+def check():
+    sheet = parse_sheet(
+        "- Fenêtre : 812 × 590 px\n- Échelle : 125 %\n- Zone cliente : 8, 31\n\n"
+        "| Contrôle | x | y | largeur | hauteur | Police | Taille |\n|---|---|---|---|---|---|---|\n"
+        "| « OK » | 700 | 550 | 88 | 26 | Segoe UI | 12 px |\n| Nom : | 10 | 20 | 30 | 15 | Segoe UI | 12 |\n"
+    )
+    assert sheet["size"] == (812, 590) and sheet["scale"] == 1.25 and sheet["client"] == (8, 31), sheet
+    assert [c["label"] for c in sheet["controls"]] == ["OK", "Nom :"], sheet
+    bc = {"font": {"family": "Segoe UI", "size_px": 12}, "widgets": [
+        {"label": "OK", "value": "", "rect": [701, 550, 88, 26]},
+        {"label": "Nom", "value": "", "rect": [10, 25, 30, 15]},
+    ]}
+    rows = layout_score(sheet, bc)
+    assert rows[0]["err"] == 1 and rows[0]["note"] == "", rows
+    assert rows[1]["err"] == 5 and rows[1]["note"] == "label « Nom »", rows
+    print("ok")
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--check"]:
+        return check()
+    sections, passed, total = report()
+    body = "\n".join(line for s in sections for line in s) or "No FileMaker reference or measurement sheet yet.\n"
+    summary = f"Visually verified: {passed} of {total} windows"
+    doc = DOC.read_text(encoding="utf-8")
+    a, b = doc.index(START) + len(START), doc.index(END)
+    DOC.write_text(doc[:a] + f"\n{summary}.\n\n" + body + "\n" + doc[b:], encoding="utf-8", newline="\n")
+    readme = README.read_text(encoding="utf-8")
+    README.write_text(re.sub(r"Visually verified: \d+ of \d+ windows", summary, readme), encoding="utf-8", newline="\n")
+    print(summary)
+    print(body)
+
+
+if __name__ == "__main__":
+    main()

@@ -70,3 +70,5 @@ workspace = true
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["eframe", "wgpu", "snapshot"] }
 egui_system_font_provider = "0.37.0"
+# Crops the visual snapshots (already in the build through egui_kittest).
+image = { version = "0.25.10", default-features = false, features = ["png"] }

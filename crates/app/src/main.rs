@@ -62,6 +62,8 @@ mod triggers;
 mod ui_tests;
 mod value_lists_ui;
 mod views;
+#[cfg(test)]
+mod visual_tests;
 mod webview;
 mod windows;
 mod workspace;
@@ -3428,6 +3430,7 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
     Box::new(|cc| {
         // FileMaker's desktop UI is light (Preferences › Theme).
         prefs::visuals(&cc.egui_ctx);
+        fonts::install_ui_font(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
         Ok(Box::new(app))
     })
