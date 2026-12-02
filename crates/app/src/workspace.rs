@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eframe::egui::{self, Color32, RichText};
 use fmp12::scripts::{
     Calc, DialogButton, FieldRef, FindRequest, LayoutDest, RecordDest, Script, SortOrder, Step,
-    StepParams, Target, id, step_name,
+    StepParams, Target, id, opt, step_name,
 };
 use script::text::{self, Names};
 
@@ -97,10 +97,17 @@ enum Slot {
     Repetition,
     Title,
     Message,
+    /// The path list of a step kept raw (its text field's buffer).
+    Path,
+    /// Parameter *p* of a step kept raw ([`StepParams::Other`]).
+    Param(u32),
 }
 
-fn slot_calc(p: &StepParams, slot: Slot) -> Option<&Calc> {
-    match (p, slot) {
+fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
+    if let Slot::Param(p) = slot {
+        return st.raw_params.calc(p);
+    }
+    match (&st.params, slot) {
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
         | (StepParams::Pause(c), Slot::Main)
@@ -111,7 +118,7 @@ fn slot_calc(p: &StepParams, slot: Slot) -> Option<&Calc> {
         | (StepParams::GoToObject { name: c, .. }, Slot::Main)
         | (StepParams::SetVariable { repetition: c, .. }, Slot::Repetition)
         | (StepParams::ShowCustomDialog { title: c, .. }, Slot::Title)
-        | (StepParams::ShowCustomDialog { message: c, .. }, Slot::Message) => c.as_ref(),
+        | (StepParams::ShowCustomDialog { message: c, .. }, Slot::Message) => c.clone(),
         (
             StepParams::GoToLayout {
                 dest: LayoutDest::NameByCalc(c) | LayoutDest::NumberByCalc(c),
@@ -125,13 +132,24 @@ fn slot_calc(p: &StepParams, slot: Slot) -> Option<&Calc> {
                 ..
             },
             Slot::Main,
-        ) => Some(c),
+        ) => Some(c.clone()),
         _ => None,
     }
 }
 
-fn set_slot(p: &mut StepParams, slot: Slot, v: Option<Calc>) {
-    match (p, slot) {
+fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
+    if let Slot::Param(p) = slot {
+        let p0 = v.is_some() && p == 0;
+        st.raw_params.set_calc(p, v.as_ref());
+        // Go to Portal Row by calculation: `[128]` key 3 = `FFFFFFFF`.
+        if p0 && st.id == id::GO_TO_PORTAL_ROW {
+            st.raw_params.put(&[128], 3, vec![0xFF; 4]);
+        }
+        let any = (0..16).any(|q| st.raw_params.calc(q).is_some());
+        st.options = (st.options & !opt::CALC) | if any { opt::CALC } else { 0 };
+        return;
+    }
+    match (&mut st.params, slot) {
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
         | (StepParams::Pause(c), Slot::Main)
@@ -395,31 +413,31 @@ impl Workspace {
         self.changed();
     }
 
+    /// The last index of the entry at `i`: a folder's end marker, else `i`.
+    fn block_end(&self, i: usize) -> usize {
+        if !self.scripts[i].is_folder() {
+            return i;
+        }
+        let mut depth = 0;
+        for (j, s) in self.scripts.iter().enumerate().skip(i) {
+            if s.is_folder() {
+                depth += 1;
+            } else if s.options & 2 != 0 {
+                depth -= 1;
+                if depth == 0 {
+                    return j;
+                }
+            }
+        }
+        self.scripts.len() - 1
+    }
+
     fn delete_script(&mut self) {
         let Some(id) = self.selected else { return };
         let Some(i) = self.scripts.iter().position(|s| s.id == id) else {
             return;
         };
-        // A folder goes with its contents, up to its end marker.
-        let end = if self.scripts[i].is_folder() {
-            let mut depth = 0;
-            let mut j = i;
-            while j < self.scripts.len() {
-                let s = &self.scripts[j];
-                if s.is_folder() {
-                    depth += 1;
-                } else if s.options & 2 != 0 {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                j += 1;
-            }
-            j.min(self.scripts.len() - 1)
-        } else {
-            i
-        };
+        let end = self.block_end(i);
         self.scripts.drain(i..=end);
         self.selected = None;
         self.select_step(None);
@@ -758,6 +776,17 @@ impl Workspace {
     fn add_step(&mut self, step: u16) {
         let at = self.step.map(|i| i + 1);
         let mut st = Step::new(step);
+        // ponytail: `Step::new` leaves the record's option bytes at zero,
+        // and `Step::sync` compares the typed parameters with them: a new
+        // Set Error Capture switched Off would be saved On. Fix it in
+        // `Step::new` (fmp12::scripts_save) when that file is open to edits.
+        st.raw[24..28].copy_from_slice(&st.options.to_be_bytes());
+        // A step kept raw starts on its first choice (bytes 22–23).
+        if st.params == StepParams::Other
+            && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
+        {
+            st.arg = a.0;
+        }
         if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
             *buttons = vec![
                 DialogButton {
@@ -841,7 +870,7 @@ impl Workspace {
         slot: Slot,
         names: &Names,
     ) {
-        let current = slot_calc(&st.params, slot).map(|c| names.calc(c));
+        let current = slot_calc(st, slot).map(|c| names.calc(&c));
         let buf = self
             .bufs
             .entry(slot)
@@ -879,13 +908,13 @@ impl Workspace {
 
     fn apply_calc(&mut self, st: &mut Step, slot: Slot, src: &str, names: &Names) {
         if src.trim().is_empty() {
-            set_slot(&mut st.params, slot, None);
+            set_slot(st, slot, None);
             self.errors.remove(&slot);
             return;
         }
         match names.compile_typed(src) {
             Ok(c) => {
-                set_slot(&mut st.params, slot, Some(c));
+                set_slot(st, slot, Some(c));
                 self.errors.remove(&slot);
             }
             Err(e) => {
@@ -903,6 +932,15 @@ impl Workspace {
         doc: &Doc,
         scripts: &[(u32, String)],
     ) -> Vec<(&'static str, Slot)> {
+        if st.params == StepParams::Other {
+            return match shape(st.id) {
+                Some(sh) => raw_edit(ui, st, &sh, doc, scripts, &mut self.bufs),
+                None => {
+                    stored_params(ui, st, names);
+                    Vec::new()
+                }
+            };
+        }
         let step_id = st.id;
         let mut calcs = Vec::new();
         match &mut st.params {
@@ -1111,8 +1149,9 @@ impl Workspace {
                 );
                 for (i, b) in buttons.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(format!("{} {}:", tr("Button"), i + 1));
-                        if ui.text_edit_singleline(&mut labels[i]).changed() {
+                        let l = ui.label(format!("{} {}:", tr("Button"), i + 1));
+                        let r = ui.text_edit_singleline(&mut labels[i]).labelled_by(l.id);
+                        if r.changed() {
                             b.label = (!labels[i].is_empty())
                                 .then(|| Calc(fmp12::save::text_literal_tokens(&labels[i])));
                         }
@@ -1221,49 +1260,7 @@ impl Workspace {
                     ui.checkbox(pause, tr("Pause"));
                 }
                 ui.checkbox(restore, tr("Specify find requests"));
-                let mut remove = None;
-                for (r, q) in requests.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} {}", tr("Request"), r + 1));
-                        ui.checkbox(&mut q.omit, tr("Omit"));
-                        if ui.small_button("\u{2715}").clicked() {
-                            remove = Some(r);
-                        }
-                    });
-                    let mut drop = None;
-                    for (k, (f, t)) in q.criteria.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(16.0);
-                            let mut ff = Some(*f);
-                            field_picker(ui, ("find", r, k), doc, &mut ff);
-                            if let Some(x) = ff {
-                                *f = x;
-                            }
-                            ui.text_edit_singleline(t);
-                            if ui.small_button("\u{2715}").clicked() {
-                                drop = Some(k);
-                            }
-                        });
-                    }
-                    if let Some(k) = drop {
-                        q.criteria.remove(k);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        if ui.small_button(tr("Add criterion")).clicked()
-                            && let Some(f) = first_field(doc)
-                        {
-                            q.criteria.push((f, String::new()));
-                        }
-                    });
-                }
-                if let Some(r) = remove {
-                    requests.remove(r);
-                }
-                if ui.button(tr("New Request")).clicked() {
-                    requests.push(FindRequest::default());
-                    *restore = true;
-                }
+                find_requests_ui(ui, doc, requests, restore);
             }
             StepParams::RefreshWindow {
                 flush_joins,
@@ -1275,12 +1272,7 @@ impl Workspace {
             StepParams::None => {
                 ui.label(RichText::new(tr("This step has no options")).color(Color32::GRAY));
             }
-            StepParams::Other => {
-                ui.label(
-                    RichText::new(tr("Editing this step's options is not supported yet"))
-                        .color(Color32::GRAY),
-                );
-            }
+            StepParams::Other => {}
         }
         calcs
     }
@@ -1339,6 +1331,701 @@ impl Workspace {
             Some(false) => self.calc = None,
             None => {}
         }
+    }
+}
+
+/// [`tr`] with the labels of the editors of steps kept raw and of folders
+/// (FileMaker's French wording).
+fn tw(key: &'static str) -> &'static str {
+    if !french() {
+        return key;
+    }
+    match key {
+        "Create folders" => "Créer des dossiers",
+        "Automatically open" => "Ouvrir automatiquement",
+        "Current file only" => "Fichier actif uniquement",
+        "Show" => "Afficher",
+        "Hide" => "Masquer",
+        "Toggle" => "Inverser",
+        "Current Window" => "Fenêtre active",
+        "Window Name" => "Nom de la fenêtre",
+        "Window Name:" => "Nom de la fenêtre :",
+        "Height:" => "Hauteur :",
+        "Width:" => "Largeur :",
+        "Top:" => "Haut :",
+        "Left:" => "Gauche :",
+        "Cycle" => "Alterner",
+        "Zoom In" => "Zoom avant",
+        "Zoom Out" => "Zoom arrière",
+        "Resize to Fit" => "Redimensionner",
+        "Maximize" => "Agrandir",
+        "Minimize" => "Réduire",
+        "Restore" => "Restaurer",
+        "Cascade Window" => "Fenêtres en cascade",
+        "Bring All to Front" => "Tout ramener au premier plan",
+        "Home" => "Début",
+        "End" => "Fin",
+        "Page Up" => "Page précédente",
+        "Page Down" => "Page suivante",
+        "To Selection" => "Jusqu'à la sélection",
+        "Skip auto-enter options" => "Ignorer les options d'entrée automatique",
+        "cURL options:" => "Options cURL :",
+        "New name:" => "Nouveau nom :",
+        "Request:" => "Requête :",
+        "Custom debug info:" => "Informations de débogage :",
+        "URL:" => "URL :",
+        "Target field name:" => "Nom de la rubrique cible :",
+        "Search:" => "Rechercher :",
+        "Text:" => "Texte :",
+        "Phone number:" => "Numéro de téléphone :",
+        "To:" => "À :",
+        "CC:" => "Cc :",
+        "BCC:" => "Cci :",
+        "Subject:" => "Objet :",
+        "File ID:" => "ID de fichier :",
+        "Condition" => "Condition",
+        "Error code" => "Code d'erreur",
+        "Condition:" => "Condition :",
+        "Error code:" => "Code d'erreur :",
+        "Error message:" => "Message d'erreur :",
+        "Reset" => "Réinitialiser",
+        "Reload" => "Recharger",
+        "Go Forward" => "Avancer",
+        "Go Back" => "Reculer",
+        "Go to URL" => "Aller à l'URL",
+        "Allow folder creation" => "Autoriser la création de dossiers",
+        "Target variable:" => "Variable cible :",
+        "Dialog title:" => "Titre de la boîte de dialogue :",
+        "Default location:" => "Emplacement par défaut :",
+        "Interval (seconds):" => "Intervalle (secondes) :",
+        "Paste without style" => "Coller sans style",
+        "Calculated result:" => "Résultat calculé :",
+        "Start:" => "Début :",
+        "End:" => "Fin :",
+        "Verify SSL Certificates" => "Vérifier les certificats SSL",
+        "Do not automatically encode URL" => "Ne pas encoder automatiquement l'URL",
+        "Current Layout" => "Modèle actif",
+        "New title:" => "Nouveau titre :",
+        "Copy of current file" => "Copie du fichier actif",
+        "Compacted copy (smaller)" => "Copie compactée (plus petite)",
+        "Clone (no records)" => "Clone (sans enregistrements)",
+        "Self-contained copy (single file)" => "Copie autonome (fichier unique)",
+        "Other options are kept as stored." => "Les autres options restent telles quelles.",
+        "Specify import order" => "Définir l'ordre d'importation",
+        "Specify export order" => "Définir l'ordre d'exportation",
+        "The source and the field mapping are kept as stored." => {
+            "La source et la correspondance des rubriques restent telles quelles."
+        }
+        "The export order is kept as stored." => "L'ordre d'exportation reste tel quel.",
+        "File (one path per line):" => "Fichier (un chemin par ligne) :",
+        "BaseCraft keeps this step's options as stored:" => {
+            "BaseCraft conserve les options de ce pas telles quelles :"
+        }
+        _ => tr(key),
+    }
+}
+
+/// Target of a step kept raw: none, an inline field, or a field or a
+/// variable (`[160]` key 1, as Insert Text).
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tgt {
+    #[default]
+    None,
+    Field,
+    FieldOrVariable,
+}
+
+/// What a step kept raw ([`StepParams::Other`]) stores, by shape
+/// (FORMAT.md §8, "Parameters of the M5 steps"). Labels are English keys
+/// of [`tr`].
+#[derive(Default)]
+struct Shape {
+    /// Bytes 22–23: one of these choices.
+    args: &'static [(u16, &'static str)],
+    /// Option bits; `true` when the box shows the bit off ("With dialog").
+    flags: &'static [(u32, &'static str, bool)],
+    /// Calculations (position, label); position 0 only shows with
+    /// bytes 22–23 = `arg0` when set (by name, by calculation).
+    calcs: &'static [(u32, &'static str)],
+    arg0: Option<u16>,
+    /// Text parameters (position, label).
+    texts: &'static [(u32, &'static str)],
+    target: Tgt,
+    /// An inline layout (with bytes 22–23 = 5), an inline script.
+    layout: bool,
+    script: bool,
+    /// The path list (`[128]` key 130) and the option bit it sets.
+    path: Option<u32>,
+    /// Stored find requests (`[6].[6]`, as Perform Find).
+    find: bool,
+    /// What the editor leaves as stored.
+    note: Option<&'static str>,
+}
+
+const DIALOG: (u32, &str, bool) = (opt::NO_DIALOG, "With dialog", true);
+const SELECT: (u32, &str, bool) = (opt::SELECT, "Select entire contents", false);
+const FOLDERS: (u32, &str, bool) = (0x200, "Create folders", false);
+const AUTO_OPEN: (u32, &str, bool) = (0x2000_0000, "Automatically open", false);
+const LOCK: (u32, &str, bool) = (0x8_0000, "Lock", false);
+const CURRENT_FILE: (u32, &str, bool) = (0x8000_0000, "Current file only", false);
+const SHOW_HIDE: &[(u16, &str)] = &[(1, "Show"), (2, "Hide"), (3, "Toggle")];
+const WINDOW: &[(u16, &str)] = &[(0, "Current Window"), (1, "Window Name")];
+const GEOMETRY: &[(u32, &str)] = &[
+    (0, "Window Name:"),
+    (1, "Height:"),
+    (2, "Width:"),
+    (3, "Top:"),
+    (4, "Left:"),
+];
+
+/// The editor shape of a step kept raw, `None` for the steps whose
+/// parameters BaseCraft cannot write (they are listed as stored).
+fn shape(step: u16) -> Option<Shape> {
+    let s = Shape::default();
+    Some(match step {
+        // On/off and one-of-a-list steps.
+        29 | 166 => Shape {
+            args: SHOW_HIDE,
+            flags: &[LOCK],
+            ..s
+        },
+        92 => Shape {
+            args: SHOW_HIDE,
+            ..s
+        },
+        30 => Shape {
+            args: &[(1, "Form"), (2, "List"), (3, "Table"), (4, "Cycle")],
+            ..s
+        },
+        97 => Shape {
+            args: &[
+                (1, "25%"),
+                (2, "50%"),
+                (3, "75%"),
+                (4, "100%"),
+                (5, "150%"),
+                (6, "200%"),
+                (7, "300%"),
+                (8, "400%"),
+                (9, "Zoom In"),
+                (10, "Zoom Out"),
+            ],
+            flags: &[LOCK],
+            ..s
+        },
+        31 => Shape {
+            args: &[
+                (1, "Resize to Fit"),
+                (2, "Maximize"),
+                (3, "Minimize"),
+                (4, "Restore"),
+                (5, "Hide"),
+            ],
+            ..s
+        },
+        120 => Shape {
+            args: &[
+                (1, "Tile Horizontally"),
+                (2, "Tile Vertically"),
+                (3, "Cascade Window"),
+                (4, "Bring All to Front"),
+            ],
+            ..s
+        },
+        81 => Shape {
+            args: &[
+                (1, "Home"),
+                (2, "End"),
+                (3, "Page Up"),
+                (4, "Page Down"),
+                (5, "To Selection"),
+            ],
+            ..s
+        },
+        45 => Shape {
+            args: &[(1, "Undo"), (2, "Redo"), (3, "Toggle")],
+            ..s
+        },
+        168 => Shape {
+            flags: &[(opt::ON, "On", false)],
+            ..s
+        },
+        205 => Shape {
+            flags: &[
+                (0x1000, "Skip auto-enter options", false),
+                (0x100, "Skip data entry validation", false),
+                (0x200, "Override ESS locking conflicts", false),
+            ],
+            ..s
+        },
+        42 | 43 => Shape {
+            flags: &[DIALOG],
+            ..s
+        },
+        // A calculation.
+        200 => Shape {
+            flags: &[(opt::ON, "On", false)],
+            calcs: &[(0, "Custom debug info:")],
+            ..s
+        },
+        111 => Shape {
+            flags: &[DIALOG],
+            calcs: &[(0, "URL:")],
+            ..s
+        },
+        147 => Shape {
+            calcs: &[(0, "Target field name:"), (1, "Value:")],
+            ..s
+        },
+        150 => Shape {
+            calcs: &[(0, "Search:")],
+            ..s
+        },
+        66 => Shape {
+            calcs: &[(0, "Text:")],
+            ..s
+        },
+        65 => Shape {
+            flags: &[DIALOG],
+            calcs: &[(0, "Phone number:")],
+            ..s
+        },
+        63 => Shape {
+            flags: &[DIALOG],
+            calcs: &[
+                (0, "To:"),
+                (1, "CC:"),
+                (2, "BCC:"),
+                (3, "Subject:"),
+                (4, "Message:"),
+            ],
+            ..s
+        },
+        196 => Shape {
+            calcs: &[(0, "File ID:")],
+            ..s
+        },
+        207 => Shape {
+            flags: &[(0x100, "Condition", false), (0x200, "Error code", false)],
+            calcs: &[(0, "Condition:"), (1, "Error code:"), (2, "Error message:")],
+            ..s
+        },
+        146 => Shape {
+            args: &[
+                (1, "Reset"),
+                (2, "Reload"),
+                (3, "Go Forward"),
+                (4, "Go Back"),
+                (5, "Go to URL"),
+            ],
+            calcs: &[(0, "Object Name:"), (1, "URL:")],
+            ..s
+        },
+        181 => Shape {
+            flags: &[(0x100, "Allow folder creation", false)],
+            texts: &[(0, "Target variable:")],
+            calcs: &[(3, "Dialog title:"), (4, "Default location:")],
+            ..s
+        },
+        148 => Shape {
+            script: true,
+            calcs: &[(0, "Parameter:"), (1, "Interval (seconds):")],
+            ..s
+        },
+        // A target field (and a calculation).
+        11 | 12 | 46 | 47 | 49 => Shape {
+            flags: &[SELECT],
+            target: Tgt::Field,
+            ..s
+        },
+        48 => Shape {
+            flags: &[SELECT, (0x200, "Paste without style", false)],
+            target: Tgt::Field,
+            ..s
+        },
+        13 | 14 | 60 => Shape {
+            flags: &[SELECT],
+            target: Tgt::FieldOrVariable,
+            ..s
+        },
+        77 => Shape {
+            flags: &[SELECT],
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "Calculated result:")],
+            ..s
+        },
+        116 => Shape {
+            target: Tgt::Field,
+            calcs: &[(0, "Value:")],
+            ..s
+        },
+        130 => Shape {
+            target: Tgt::Field,
+            calcs: &[(0, "Start:"), (1, "End:")],
+            ..s
+        },
+        160 => Shape {
+            flags: &[
+                SELECT,
+                DIALOG,
+                (0x1000_0000, "Verify SSL Certificates", false),
+                (0x100, "Do not automatically encode URL", false),
+            ],
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "URL:"), (1, "cURL options:")],
+            ..s
+        },
+        // Layout, record and window choices.
+        99 => Shape {
+            args: &[
+                (1, "First"),
+                (2, "Last"),
+                (3, "Previous"),
+                (4, "Next"),
+                (5, "By Calculation"),
+            ],
+            flags: &[
+                SELECT,
+                (opt::EXIT_AFTER_LAST, "Exit after last", false),
+                DIALOG,
+            ],
+            calcs: &[(0, "Calculation:")],
+            arg0: Some(5),
+            ..s
+        },
+        122 => Shape {
+            args: &[(1, "Current Layout"), (5, "Layout")],
+            layout: true,
+            calcs: GEOMETRY,
+            ..s
+        },
+        121 | 123 => Shape {
+            args: WINDOW,
+            flags: &[CURRENT_FILE],
+            calcs: &[(0, "Window Name:")],
+            arg0: Some(1),
+            ..s
+        },
+        119 => Shape {
+            args: WINDOW,
+            flags: &[CURRENT_FILE],
+            calcs: GEOMETRY,
+            arg0: Some(1),
+            ..s
+        },
+        124 => Shape {
+            args: WINDOW,
+            flags: &[CURRENT_FILE],
+            calcs: &[(0, "Window Name:"), (1, "New title:")],
+            arg0: Some(1),
+            ..s
+        },
+        126 | 127 => Shape {
+            flags: &[(opt::RESTORE, "Specify find requests", false)],
+            find: true,
+            ..s
+        },
+        // Files and dialogs.
+        37 => Shape {
+            args: &[
+                (1, "Copy of current file"),
+                (2, "Compacted copy (smaller)"),
+                (3, "Clone (no records)"),
+                (4, "Self-contained copy (single file)"),
+            ],
+            flags: &[AUTO_OPEN, FOLDERS],
+            path: Some(0),
+            ..s
+        },
+        143 | 144 => Shape {
+            flags: &[DIALOG, FOLDERS],
+            path: Some(0),
+            note: Some("Other options are kept as stored."),
+            ..s
+        },
+        132 => Shape {
+            flags: &[FOLDERS, AUTO_OPEN],
+            target: Tgt::Field,
+            path: Some(0),
+            ..s
+        },
+        35 => Shape {
+            flags: &[
+                DIALOG,
+                (opt::RESTORE, "Specify import order", false),
+                (0x1000_0000, "Verify SSL Certificates", false),
+            ],
+            path: Some(0),
+            note: Some("The source and the field mapping are kept as stored."),
+            ..s
+        },
+        36 => Shape {
+            flags: &[
+                DIALOG,
+                (opt::RESTORE, "Specify export order", false),
+                FOLDERS,
+                AUTO_OPEN,
+            ],
+            path: Some(0),
+            note: Some("The export order is kept as stored."),
+            ..s
+        },
+        188 | 189 | 191 => Shape {
+            target: Tgt::FieldOrVariable,
+            path: Some(0x20),
+            ..s
+        },
+        199 => Shape {
+            path: Some(0x20),
+            calcs: &[(0, "New name:")],
+            ..s
+        },
+        203 => Shape {
+            flags: &[SELECT],
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "Request:")],
+            ..s
+        },
+        190 | 197 => Shape {
+            flags: &[FOLDERS],
+            path: Some(0x20),
+            ..s
+        },
+        _ => return None,
+    })
+}
+
+fn set_bit(o: &mut u32, bit: u32, on: bool) {
+    *o = if on { *o | bit } else { *o & !bit };
+}
+
+/// Bytes 6–19 of `st` (its inline references) as `fmp12` writes them for
+/// step `tmp` with `params`.
+fn inline_from(st: &mut Step, tmp: u16, params: StepParams) {
+    let mut t = Step::new(tmp);
+    t.params = params;
+    t.rewrite();
+    // A step record is 28 bytes (the last one read may be trimmed).
+    if st.raw.len() < 28 {
+        st.raw.resize(28, 0);
+    }
+    st.raw[6..20].copy_from_slice(&t.raw[6..20]);
+}
+
+/// The editor of a step kept raw: writes bytes 22–23, the option bits,
+/// the inline references and the parameter tree through `fmp12`'s
+/// encoders. Returns the calculations to edit.
+fn raw_edit(
+    ui: &mut egui::Ui,
+    st: &mut Step,
+    sh: &Shape,
+    doc: &Doc,
+    scripts: &[(u32, String)],
+    bufs: &mut BTreeMap<Slot, String>,
+) -> Vec<(&'static str, Slot)> {
+    if !sh.args.is_empty() {
+        let cur = sh
+            .args
+            .iter()
+            .find(|a| a.0 == st.arg)
+            .map_or("?", |a| tw(a.1));
+        egui::ComboBox::from_id_salt("raw_arg")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for (v, n) in sh.args {
+                    ui.selectable_value(&mut st.arg, *v, tw(n));
+                }
+            });
+    }
+    for (bit, label, off) in sh.flags {
+        let mut on = (st.options & bit != 0) != *off;
+        if ui.checkbox(&mut on, tw(label)).changed() {
+            set_bit(&mut st.options, *bit, on != *off);
+        }
+    }
+    if sh.target != Tgt::None {
+        target_ui(ui, st, doc, sh.target == Tgt::FieldOrVariable);
+    }
+    if sh.layout && st.arg == 5 {
+        let mut l = st.inline_id();
+        let cur = l
+            .and_then(|l| doc.db.layouts.iter().find(|x| x.id == l))
+            .map_or("?", |x| x.name.as_str());
+        egui::ComboBox::from_id_salt("raw_layout")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for x in &doc.layouts {
+                    ui.selectable_value(&mut l, Some(x.id), &x.name);
+                }
+            });
+        if l != st.inline_id()
+            && let Some(l) = l
+        {
+            let dest = LayoutDest::Layout(l);
+            let params = StepParams::GoToLayout { dest, animation: 0 };
+            inline_from(st, id::GO_TO_LAYOUT, params);
+        }
+    }
+    if sh.script {
+        let mut script = st.inline_id();
+        ui.horizontal(|ui| {
+            ui.label(tr("Script:"));
+            let cur = script
+                .and_then(|s| scripts.iter().find(|x| x.0 == s))
+                .map_or("?", |x| x.1.as_str());
+            egui::ComboBox::from_id_salt("raw_script")
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (sid, n) in scripts {
+                        ui.selectable_value(&mut script, Some(*sid), n);
+                    }
+                });
+        });
+        if script != st.inline_id() {
+            let parameter = None;
+            let params = StepParams::PerformScript { script, parameter };
+            inline_from(st, id::PERFORM_SCRIPT, params);
+            st.options |= 0x40;
+        }
+    }
+    if let Some(bit) = sh.path {
+        path_ui(ui, st, bit, bufs);
+    }
+    for (p, label) in sh.texts {
+        let mut t = st.raw_params.text(*p).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let l = ui.label(tw(label));
+            if ui.text_edit_singleline(&mut t).labelled_by(l.id).changed() {
+                let v = (!t.is_empty()).then_some(t.as_str());
+                st.raw_params.set_text(*p, v);
+            }
+        });
+    }
+    if sh.find {
+        let before = fmp12::scripts::find_requests(&st.raw_params);
+        let mut requests = before.clone();
+        let mut restore = st.options & opt::RESTORE != 0;
+        find_requests_ui(ui, doc, &mut requests, &mut restore);
+        set_bit(&mut st.options, opt::RESTORE, restore);
+        if requests != before {
+            // Written as Perform Find writes its requests.
+            let mut t = Step::new(id::PERFORM_FIND);
+            t.raw_params = std::mem::take(&mut st.raw_params);
+            t.params = StepParams::Find {
+                pause: false,
+                restore,
+                requests,
+            };
+            t.rewrite();
+            st.raw_params = t.raw_params;
+        }
+    }
+    if let Some(n) = sh.note {
+        ui.label(RichText::new(tw(n)).color(Color32::GRAY));
+    }
+    sh.calcs
+        .iter()
+        .filter(|(p, _)| *p != 0 || sh.arg0.is_none_or(|a| a == st.arg))
+        .map(|(p, l)| (tw(l), Slot::Param(*p)))
+        .collect()
+}
+
+/// A target field, or a variable (`[160]` key 1) when `var`: written as
+/// Insert Text writes its target (option `0x1` a target, `0x4` a variable).
+fn target_ui(ui: &mut egui::Ui, st: &mut Step, doc: &Doc, var: bool) {
+    let v0 = st.raw_params.text(32).filter(|_| var).unwrap_or_default();
+    let f0 = st.inline_field().filter(|_| v0.is_empty());
+    let (mut f, mut v) = (f0, v0.clone());
+    ui.horizontal(|ui| {
+        ui.label(tr("Field:"));
+        field_picker(ui, "raw_field", doc, &mut f);
+        if f.is_some() && ui.small_button("\u{2715}").clicked() {
+            f = None;
+        }
+        if var {
+            let l = ui.label(tr("or variable:"));
+            ui.text_edit_singleline(&mut v).labelled_by(l.id);
+        }
+    });
+    if f != f0 && f.is_some() {
+        v.clear();
+    }
+    if f == f0 && v == v0 {
+        return;
+    }
+    let target = match (f, v.is_empty()) {
+        (_, false) => Target::Variable(v.clone()),
+        (Some(f), true) => Target::Field(f),
+        (None, true) => Target::None,
+    };
+    let any = target != Target::None;
+    let params = StepParams::InsertText {
+        target,
+        text: String::new(),
+        select: false,
+    };
+    inline_from(st, id::INSERT_TEXT, params);
+    st.raw_params
+        .set_text(32, (!v.is_empty()).then_some(v.as_str()));
+    set_bit(&mut st.options, 0x1, any);
+    set_bit(&mut st.options, 0x4, !v.is_empty());
+}
+
+/// The path list (`[128]` key 130), one path per line; `bit` is the
+/// option the step sets when it has one.
+fn path_ui(ui: &mut egui::Ui, st: &mut Step, bit: u32, bufs: &mut BTreeMap<Slot, String>) {
+    let buf = bufs.entry(Slot::Path).or_insert_with(|| {
+        st.raw_params
+            .get(&[128], 130)
+            .map(|b| script::files::decode_path_list(&b).join("\n"))
+            .unwrap_or_default()
+    });
+    let l = ui.label(tw("File (one path per line):"));
+    let r = ui
+        .add(egui::TextEdit::multiline(buf).desired_rows(2))
+        .labelled_by(l.id);
+    if !r.changed() {
+        return;
+    }
+    let paths: Vec<&str> = buf
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    // ponytail: an emptied list leaves an empty `[128]` node behind.
+    if paths.is_empty() {
+        st.raw_params.kv.remove(&(vec![128], 130));
+    } else {
+        let b = script::files::encode_path_list(&paths);
+        st.raw_params.put(&[128], 130, b);
+    }
+    set_bit(&mut st.options, bit, !paths.is_empty());
+}
+
+/// A step whose parameters BaseCraft cannot write: its parameters as
+/// text, left as stored.
+fn stored_params(ui: &mut egui::Ui, st: &Step, names: &Names) {
+    let p = &st.raw_params;
+    // Keys 216/217 of the node: the step's UUIDs.
+    let bare = p.long.is_empty()
+        && p.kv
+            .keys()
+            .all(|(path, k)| path.is_empty() && matches!(k, 216 | 217));
+    if bare && st.arg == 0 && st.options & !opt::CALC == 0 {
+        ui.label(RichText::new(tr("This step has no options")).color(Color32::GRAY));
+        return;
+    }
+    ui.label(
+        RichText::new(tw("BaseCraft keeps this step's options as stored:")).color(Color32::GRAY),
+    );
+    ui.label(RichText::new(text::step_text_in(st, names, french())).monospace());
+    for q in 0..64 {
+        let v = match (p.calc(q), p.text(q)) {
+            (Some(c), _) => names.calc(&c),
+            (None, Some(t)) => format!("\"{t}\""),
+            _ => continue,
+        };
+        ui.label(RichText::new(format!("{q}: {v}")).monospace());
     }
 }
 
@@ -1431,6 +2118,59 @@ fn literal(src: &str) -> String {
         .map_or_else(|| src.to_string(), str::to_string)
 }
 
+/// The stored find requests of Perform Find, Enter Find Mode and
+/// Constrain / Extend Found Set.
+fn find_requests_ui(
+    ui: &mut egui::Ui,
+    doc: &Doc,
+    requests: &mut Vec<FindRequest>,
+    restore: &mut bool,
+) {
+    let mut remove = None;
+    for (r, q) in requests.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} {}", tr("Request"), r + 1));
+            ui.checkbox(&mut q.omit, tr("Omit"));
+            if ui.small_button("\u{2715}").clicked() {
+                remove = Some(r);
+            }
+        });
+        let mut drop = None;
+        for (k, (f, t)) in q.criteria.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                let mut ff = Some(*f);
+                field_picker(ui, ("find", r, k), doc, &mut ff);
+                if let Some(x) = ff {
+                    *f = x;
+                }
+                ui.text_edit_singleline(t);
+                if ui.small_button("\u{2715}").clicked() {
+                    drop = Some(k);
+                }
+            });
+        }
+        if let Some(k) = drop {
+            q.criteria.remove(k);
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            if ui.small_button(tr("Add criterion")).clicked()
+                && let Some(f) = first_field(doc)
+            {
+                q.criteria.push((f, String::new()));
+            }
+        });
+    }
+    if let Some(r) = remove {
+        requests.remove(r);
+    }
+    if ui.button(tr("New Request")).clicked() {
+        requests.push(FindRequest::default());
+        *restore = true;
+    }
+}
+
 /// The first field of the first table occurrence (new sort keys, criteria).
 fn first_field(doc: &Doc) -> Option<FieldRef> {
     let l = doc.layouts.first()?;
@@ -1490,4 +2230,194 @@ fn field_picker(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod kittests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    use super::*;
+    use crate::App;
+
+    /// Tasks with the Script Workspace open.
+    fn workspace() -> Option<Harness<'static, App>> {
+        let mut app = crate::tests::template("Tasks")?;
+        app.doc.as_mut()?.path = None;
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(3);
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::S,
+        );
+        h.run_steps(3);
+        assert!(h.state().workspace.open);
+        Some(h)
+    }
+
+    /// Adds step `id` from the palette (searched by name).
+    fn add(h: &mut Harness<'_, App>, id: u16) {
+        h.state_mut().workspace.search.clear();
+        h.run_steps(1);
+        h.get_by_label(tr("Steps")).focus();
+        h.run_steps(1);
+        h.get_by_label(tr("Steps"))
+            .type_text(&step_label(id).unwrap().to_lowercase());
+        h.run_steps(2);
+        h.get_by_label(step_label(id).unwrap()).click();
+        h.run_steps(2);
+    }
+
+    /// Replaces the text of the field labelled `label`, then leaves it.
+    fn retype(h: &mut Harness<'_, App>, label: &str, text: &str) {
+        h.get_by_label(label).focus();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_label(label).type_text(text);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+
+    fn steps(h: &Harness<'_, App>, name: &str) -> Vec<Step> {
+        let ws = &h.state().workspace;
+        let s = ws.scripts.iter().find(|s| s.name == name).unwrap();
+        s.steps.clone()
+    }
+
+    /// The workspace's scripts saved (as its Save does), then File › Save
+    /// to a copy, read back from the file.
+    fn save_and_read(h: &mut Harness<'_, App>, file: &str) -> Vec<Script> {
+        h.state_mut().workspace.save = true;
+        h.run_steps(2);
+        let out = std::env::temp_dir().join(file);
+        h.state_mut().doc.as_mut().unwrap().path = Some(out.clone());
+        let ctx = h.ctx.clone();
+        h.state_mut().save(&ctx);
+        h.run_steps(3);
+        assert!(h.state().messages.is_empty(), "{:?}", h.state().messages);
+        let back = fmp12::scripts::scripts(&fmp12::File::open(&out).unwrap()).unwrap();
+        let _ = std::fs::remove_file(out);
+        back
+    }
+
+    fn calc_text(h: &Harness<'_, App>, c: Option<&Calc>) -> String {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let names = Names { db, scripts: &[] };
+        c.map(|c| names.calc(c)).unwrap_or_default()
+    }
+
+    /// Set Error Capture [Off], Show Custom Dialog (title, message, two
+    /// buttons), Go to Record [Next; Exit after last] and Open URL [No
+    /// dialog; URL] edited in the parameter panel, saved, read back.
+    #[test]
+    fn step_options_edited_and_saved() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let name = tr("New Script");
+
+        add(&mut h, id::SET_ERROR_CAPTURE);
+        assert_eq!(steps(&h, name)[0].params, StepParams::Switch(true));
+        h.get_by_label(tr("On")).click();
+        h.run_steps(2);
+        assert_eq!(steps(&h, name)[0].params, StepParams::Switch(false));
+
+        add(&mut h, id::SHOW_CUSTOM_DIALOG);
+        retype(&mut h, tr("Title:"), "\"Hello\"");
+        retype(&mut h, tr("Message:"), "\"Continue?\"");
+        retype(&mut h, &format!("{} 1:", tr("Button")), "Yes");
+        retype(&mut h, &format!("{} 2:", tr("Button")), "No");
+        crate::ui_tests::shot(&mut h, "ws_raw_custom_dialog");
+
+        add(&mut h, id::GO_TO_RECORD);
+        for (cur, pick) in [("Next", "First"), ("First", "Next")] {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(tr(cur)))
+                .unwrap()
+                .click();
+            h.run_steps(2);
+            h.get_all_by_label(tr(pick)).last().unwrap().click();
+            h.run_steps(2);
+        }
+        h.get_by_label(tr("Exit after last")).click();
+        h.run_steps(2);
+
+        add(&mut h, 111);
+        h.get_by_label(tr("With dialog")).click();
+        h.run_steps(1);
+        retype(&mut h, tw("URL:"), "\"https://example.com\"");
+        crate::ui_tests::shot(&mut h, "ws_raw_open_url");
+
+        let check = |h: &Harness<'_, App>, st: &[Step]| {
+            assert_eq!(st.len(), 4);
+            assert_eq!(st[0].params, StepParams::Switch(false));
+            let StepParams::ShowCustomDialog {
+                title,
+                message,
+                buttons,
+                ..
+            } = &st[1].params
+            else {
+                panic!("{:?}", st[1].params)
+            };
+            assert_eq!(calc_text(h, title.as_ref()), "\"Hello\"");
+            assert_eq!(calc_text(h, message.as_ref()), "\"Continue?\"");
+            let labels: Vec<String> = buttons
+                .iter()
+                .filter_map(|b| b.label.as_ref())
+                .map(|l| calc_text(h, Some(l)))
+                .collect();
+            assert_eq!(labels, ["\"Yes\"", "\"No\""]);
+            let StepParams::GoToRecord {
+                dest,
+                exit_after_last,
+                ..
+            } = &st[2].params
+            else {
+                panic!("{:?}", st[2].params)
+            };
+            assert_eq!((dest, *exit_after_last), (&RecordDest::Next, true));
+            assert_eq!(st[3].id, 111);
+            assert_eq!(st[3].options & opt::NO_DIALOG, opt::NO_DIALOG);
+            assert_eq!(
+                calc_text(h, st[3].raw_params.calc(0).as_ref()),
+                "\"https://example.com\""
+            );
+            assert_ne!(st[3].options & opt::CALC, 0);
+        };
+        check(&h, &steps(&h, name));
+        let back = save_and_read(&mut h, "basecraft_ws_raw_steps.fmp12");
+        let s = back.iter().find(|s| s.name == name).unwrap();
+        check(&h, &s.steps);
+    }
+
+    /// Every label of the editors of steps kept raw has its French.
+    #[test]
+    fn raw_shapes_have_french() {
+        crate::i18n::set_french(Some(true));
+        let mut missing = Vec::new();
+        for sh in (1..=247).filter_map(shape) {
+            let labels = sh.args.iter().map(|a| a.1);
+            let labels = labels
+                .chain(sh.flags.iter().map(|f| f.1))
+                .chain(sh.calcs.iter().map(|c| c.1))
+                .chain(sh.texts.iter().map(|t| t.1))
+                .chain(sh.note);
+            for l in labels {
+                if l.chars().any(char::is_alphabetic) && l != "Condition" && tw(l) == l {
+                    missing.push(l);
+                }
+            }
+        }
+        crate::i18n::set_french(None);
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 }
