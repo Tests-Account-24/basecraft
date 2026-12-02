@@ -26,6 +26,7 @@ mod coverage_tests;
 mod custom_functions;
 mod debugger;
 mod design;
+mod display;
 mod editing;
 mod fonts;
 mod i18n;
@@ -1699,6 +1700,9 @@ impl App {
                     lk
                 };
                 match o.kind {
+                    // Popovers, slide controls, web viewers, charts and
+                    // buttons: the app's own painting (not in LAY-08's
+                    // display list yet).
                     14 => objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
                     15 => objects::popover(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
                     16 => objects::slide_control(ui, &painter, &layout, o, lk, r, &mut self.tabs),
@@ -1717,7 +1721,8 @@ impl App {
                                     .is_some_and(|e| e.1 & fmp12::layouts::web::FIND_MODE != 0))
                         .then_some((layout.id, o.id, dy as i64)),
                     ) => {}
-                    // Tab control: one clickable tab per panel.
+                    // Tab control: one clickable tab per panel. The app's own
+                    // painting: tab panels are not in LAY-08's display list.
                     11 => {
                         lk.paint_box(&painter, r);
                         let active = front(o, &self.tabs);
@@ -1769,9 +1774,10 @@ impl App {
                             x = tab.right();
                         }
                     }
-                    // Portal: one row per related record.
+                    // Portal (LAY-08 §2.6): its box and row bands from the
+                    // display list, then one row per related record.
                     9 => {
-                        lk.paint_box(&painter, r);
+                        display::draw(&painter, o, lk, r, None, true);
                         let Some((pto, nrows, first)) = o.portal else {
                             continue;
                         };
@@ -1784,7 +1790,9 @@ impl App {
                             _ => Vec::new(),
                         };
                         let nrows = nrows.max(1) as usize;
-                        let row_h = (o.bounds.bottom - o.bounds.top) / nrows as f64;
+                        // Equal rows inside the border.
+                        let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
+                        let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
                         let children: Vec<usize> = layout
                             .objects
                             .iter()
@@ -1796,12 +1804,6 @@ impl App {
                             let related_rec =
                                 related.get(first.saturating_sub(1) as usize + row).copied();
                             let y0 = r.top() + (row as f64 * row_h) as f32;
-                            if row > 0 {
-                                painter.line_segment(
-                                    [egui::pos2(r.left(), y0), egui::pos2(r.right(), y0)],
-                                    Stroke::new(0.5, Color32::from_gray(220)),
-                                );
-                            }
                             // Find mode: the first row takes criteria.
                             let rr = match related_rec {
                                 Some(rr) => Some(rr),
@@ -1824,8 +1826,7 @@ impl App {
                                 if c.text.as_ref().is_some_and(|x| x.contains("<<"))
                                     || !c.text_runs.is_empty()
                                 {
-                                    looks[ci].paint_box(&painter, cr);
-                                    looks[ci].paint_styled(&painter, cr, c, |s| {
+                                    draw_text(&painter, c, &looks[ci], cr, |s| {
                                         merge_fields(doc, &globals, s, ptable, pto, rr)
                                     });
                                     continue;
@@ -1885,8 +1886,7 @@ impl App {
                         if o.text.as_ref().is_some_and(|x| x.contains("<<"))
                             || !o.text_runs.is_empty()
                         {
-                            lk.paint_box(&painter, r);
-                            lk.paint_styled(&painter, r, o, |s| {
+                            draw_text(&painter, o, lk, r, |s| {
                                 merge_fields(doc, &globals, s, t, layout_to, rec)
                             });
                             continue;
@@ -1979,6 +1979,25 @@ impl App {
             }
             self.finish_layout(then);
         }
+    }
+}
+
+/// A text object, its text passed through `f`: from LAY-08's display
+/// list, or with the app's own painting when it has style runs or
+/// paragraph alignments (not in the display list yet).
+fn draw_text(
+    painter: &egui::Painter,
+    o: &fmp12::layouts::LayoutObject,
+    lk: &Look,
+    r: Rect,
+    f: impl Fn(&str) -> String,
+) {
+    if o.char_runs().is_empty() && o.paragraph_aligns().iter().all(|a| *a == 0) {
+        let text = o.text.as_deref().map(&f);
+        display::draw(painter, o, lk, r, text.as_deref(), true);
+    } else {
+        lk.paint_box(painter, r);
+        lk.paint_styled(painter, r, o, f);
     }
 }
 
@@ -2174,16 +2193,21 @@ fn draw_object(
     dirty: &mut bool,
     events: &mut Vec<(u64, u16)>,
 ) {
-    if !(c.plain && o.kind == 1) {
-        lk.paint_shape(painter, r, o.kind);
-    }
-    if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
-        container::picture(ui.ctx(), painter, r, p.data());
-    }
+    // LAY-08: fields, text, rectangles, lines, ovals and pictures from
+    // the display list.
     if o.kind != 1 {
         if o.text.is_some() {
-            lk.paint_styled(painter, r, o, str::to_string);
+            draw_text(painter, o, lk, r, str::to_string);
+        } else {
+            display::draw(painter, o, lk, r, None, true);
         }
+    } else if !c.plain {
+        display::draw(painter, o, lk, r, None, true);
+    }
+    if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
+        display::image(painter, o, r, p.data());
+    }
+    if o.kind != 1 {
         return;
     }
     let (Some((_, field, first)), Some((t, record))) = (o.field, owner) else {
@@ -2239,7 +2263,11 @@ fn draw_field(
     let def = doc.db.table(t).and_then(|x| x.field(field));
     let is_calc = def.is_some_and(|f| f.calc.is_some());
     let is_container = def.is_some_and(|f| f.data_type == fmp12::schema::DataType::Container);
-    let inner = lk.content_rect(r);
+    // LAY-08 §2.6: the text box; field text is drawn from the display list.
+    let inner = display::text_box(lk, o.kind, r);
+    let text = |painter: &egui::Painter, s: &str, lk: &Look| {
+        display::draw(painter, o, lk, r, Some(s), false);
+    };
     match (c.mode, record) {
         (Mode::Find, _) if rep == 1 => {
             // Related fields: criteria keyed by their occurrence.
@@ -2267,8 +2295,7 @@ fn draw_field(
                 {
                     *s = v;
                 }
-            } else if ui
-                .put(lk.edit_rect(ui.ctx(), inner), lk.edit(s).id(id))
+            } else if display::put_editor(ui, display::edit_rect(o, lk, r, s), lk.edit(s).id(id))
                 .has_focus()
             {
                 toolbar::set_focus(
@@ -2284,7 +2311,7 @@ fn draw_field(
         (Mode::Find | Mode::Layout | Mode::Preview, _) | (Mode::Browse, None) => {}
         // FileMaker draws <No Access> for a field the account cannot see.
         (Mode::Browse, Some(rec)) if !doc.db.can_see(t, rec, field) => {
-            lk.paint_text(painter, r, "<No Access>");
+            text(painter, "<No Access>", lk);
         }
         (Mode::Browse, Some(rec)) if is_container => {
             let v = doc.db.value_rep(t, rec, field, rep);
@@ -2304,16 +2331,16 @@ fn draw_field(
             let value = doc.db.value_rep(t, rec, field, rep);
             if controls::concealed(o) {
                 let n = value.to_text().chars().count();
-                lk.paint_text(painter, r, &"\u{2022}".repeat(n));
+                text(painter, &"\u{2022}".repeat(n), lk);
                 return;
             }
             match objects::formatted(doc, o, &value) {
                 Some((s, color)) => {
                     let mut l2 = lk.clone();
                     l2.color = color.unwrap_or(lk.color);
-                    l2.paint_text(painter, r, &s);
+                    text(painter, &s, &l2);
                 }
-                None => lk.paint_text(painter, r, &value.to_text().replace('\r', " ")),
+                None => text(painter, &value.to_text(), lk),
             }
         }
         (Mode::Browse, Some(rec)) => {
@@ -2500,21 +2527,18 @@ fn draw_field(
                         }
                     }
                     None => {
+                        let focused = ui.memory(|m| m.has_focus(edit_id));
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
-                            painter.text(
-                                inner.left_center(),
-                                egui::Align2::LEFT_CENTER,
-                                ph,
-                                lk.font(),
-                                Color32::from_gray(170),
-                            );
+                            let mut l2 = lk.clone();
+                            l2.color = Color32::from_gray(170);
+                            text(painter, ph, &l2);
                         }
                         let sel = editing::selection(ui.ctx(), edit_id);
                         let r = match &shown {
-                            Some((text, color)) => {
+                            Some((shown, color)) => {
                                 let mut l2 = lk.clone();
                                 l2.color = color.unwrap_or(lk.color);
-                                l2.paint_text(painter, inner, text);
+                                text(painter, shown, &l2);
                                 let click = ui.interact(
                                     inner,
                                     edit_id.with("formatted"),
@@ -2525,10 +2549,21 @@ fn draw_field(
                                 }
                                 click
                             }
-                            None => ui.put(
-                                lk.edit_rect(ui.ctx(), inner),
-                                lk.edit(s).id(edit_id).password(controls::concealed(o)),
-                            ),
+                            // The display list draws the text; the editor
+                            // shows its own only while it has the focus.
+                            None => {
+                                let concealed = controls::concealed(o);
+                                if !focused {
+                                    let bullets = "\u{2022}".repeat(s.chars().count());
+                                    text(painter, if concealed { &bullets } else { s }, lk);
+                                }
+                                let at = display::edit_rect(o, lk, r, s);
+                                let mut ed = lk.edit(s).id(edit_id).password(concealed);
+                                if !focused {
+                                    ed = ed.text_color(Color32::TRANSPARENT);
+                                }
+                                display::put_editor(ui, at, ed)
+                            }
                         };
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
