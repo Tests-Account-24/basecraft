@@ -199,7 +199,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | — |
 | ADD-01 Add-ons | ✅ v1.0 | 🚧 `fmstore` | — |
-| ADD-02 Theme packages | ✅ v1.0 | 🚧 `fmstore` | — |
+| ADD-02 Theme packages | ✅ v1.0 | ✅ `fmstore` | — |
 | ADD-03 Starter templates | ✅ v1.0 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
