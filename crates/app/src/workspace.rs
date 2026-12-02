@@ -1295,76 +1295,7 @@ impl Workspace {
         egui::Modal::new(egui::Id::NULL.with("ws_calc")).show(ctx, |ui| {
             ui.set_min_width(640.0);
             ui.heading(tr("Specify Calculation"));
-            ui.columns(2, |cols| {
-                // Fields of a table occurrence.
-                let ui = &mut cols[0];
-                let cur = doc
-                    .db
-                    .occurrences
-                    .iter()
-                    .find(|o| o.id == d.to)
-                    .map_or("?", |o| o.name.as_str());
-                egui::ComboBox::from_id_salt("calc_to")
-                    .selected_text(cur)
-                    .show_ui(ui, |ui| {
-                        for o in &doc.db.occurrences {
-                            ui.selectable_value(&mut d.to, o.id, &o.name);
-                        }
-                    });
-                let to_name = cur.to_string();
-                egui::ScrollArea::vertical()
-                    .id_salt("calc_fields")
-                    .max_height(150.0)
-                    .show(ui, |ui| {
-                        for f in doc
-                            .db
-                            .table_of(d.to)
-                            .map(|t| t.fields.as_slice())
-                            .unwrap_or_default()
-                        {
-                            if ui.selectable_label(false, &f.name).double_clicked() {
-                                d.text.push_str(&format!("{to_name}::{}", f.name));
-                            }
-                        }
-                    });
-                // Functions and Get flags.
-                let ui = &mut cols[1];
-                ui.add(egui::TextEdit::singleline(&mut d.search).hint_text(tr("Search functions")));
-                let (funcs, flags) = fmp12::calc::function_names();
-                let q = d.search.to_lowercase();
-                egui::ScrollArea::vertical()
-                    .id_salt("calc_funcs")
-                    .max_height(150.0)
-                    .show(ui, |ui| {
-                        for f in funcs.iter().filter(|f| f.to_lowercase().contains(&q)) {
-                            if ui.selectable_label(false, *f).double_clicked() {
-                                d.text.push_str(&format!("{f} ( )"));
-                            }
-                        }
-                        for f in flags.iter().filter(|f| f.to_lowercase().contains(&q)) {
-                            let g = format!("Get ( {f} )");
-                            if ui.selectable_label(false, &g).double_clicked() {
-                                d.text.push_str(&g);
-                            }
-                        }
-                    });
-            });
-            ui.horizontal_wrapped(|ui| {
-                for op in [
-                    "+", "-", "*", "/", "^", "&", "=", "\u{2260}", "<", ">", "\u{2264}",
-                    "\u{2265}", "and", "or", "not", "\"\"", "\u{B6}", "( )",
-                ] {
-                    if ui.small_button(op).clicked() {
-                        d.text.push_str(&format!(" {op} "));
-                    }
-                }
-            });
-            ui.add(
-                egui::TextEdit::multiline(&mut d.text)
-                    .code_editor()
-                    .desired_rows(6)
-                    .desired_width(f32::INFINITY),
-            );
+            calc_editor(ui, &doc.db, &mut d.to, &mut d.search, &mut d.text);
             if let Some(e) = &d.error {
                 ui.colored_label(Color32::RED, e);
             }
@@ -1409,6 +1340,86 @@ impl Workspace {
             None => {}
         }
     }
+}
+
+/// Specify Calculation's body: the fields of a table occurrence, the
+/// functions and `Get` flags, the operators and the formula (Script
+/// Workspace, Manage Database).
+pub(crate) fn calc_editor(
+    ui: &mut egui::Ui,
+    db: &engine::Database,
+    to: &mut u32,
+    search: &mut String,
+    text: &mut String,
+) {
+    ui.columns(2, |cols| {
+        // Fields of a table occurrence.
+        let ui = &mut cols[0];
+        let cur = db
+            .occurrences
+            .iter()
+            .find(|o| o.id == *to)
+            .map_or("?", |o| o.name.as_str());
+        egui::ComboBox::from_id_salt("calc_to")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for o in &db.occurrences {
+                    ui.selectable_value(to, o.id, &o.name);
+                }
+            });
+        let to_name = cur.to_string();
+        egui::ScrollArea::vertical()
+            .id_salt("calc_fields")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                for f in db
+                    .table_of(*to)
+                    .map(|t| t.fields.as_slice())
+                    .unwrap_or_default()
+                {
+                    if ui.selectable_label(false, &f.name).double_clicked() {
+                        text.push_str(&format!("{to_name}::{}", f.name));
+                    }
+                }
+            });
+        // Functions and Get flags.
+        let ui = &mut cols[1];
+        ui.add(egui::TextEdit::singleline(search).hint_text(tr("Search functions")));
+        let (funcs, flags) = fmp12::calc::function_names();
+        let q = search.to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("calc_funcs")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                for f in funcs.iter().filter(|f| f.to_lowercase().contains(&q)) {
+                    if ui.selectable_label(false, *f).double_clicked() {
+                        text.push_str(&format!("{f} ( )"));
+                    }
+                }
+                for f in flags.iter().filter(|f| f.to_lowercase().contains(&q)) {
+                    let g = format!("Get ( {f} )");
+                    if ui.selectable_label(false, &g).double_clicked() {
+                        text.push_str(&g);
+                    }
+                }
+            });
+    });
+    ui.horizontal_wrapped(|ui| {
+        for op in [
+            "+", "-", "*", "/", "^", "&", "=", "\u{2260}", "<", ">", "\u{2264}", "\u{2265}", "and",
+            "or", "not", "\"\"", "\u{B6}", "( )",
+        ] {
+            if ui.small_button(op).clicked() {
+                text.push_str(&format!(" {op} "));
+            }
+        }
+    });
+    ui.add(
+        egui::TextEdit::multiline(text)
+            .code_editor()
+            .desired_rows(6)
+            .desired_width(f32::INFINITY),
+    );
 }
 
 /// The text of a calculation that is one text literal, unquoted (else the

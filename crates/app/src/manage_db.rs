@@ -1,0 +1,2556 @@
+//! File › Manage › Database… (« Gérer la base de données », APP-05):
+//! tables, fields and their options, table occurrences and relationships.
+//!
+//! Every edit goes to a working copy of the file (`edit_schema` on a clone
+//! of the database): nothing reaches the file before OK, which commits the
+//! copy through `reload_schema` (records kept) without a question. Annuler
+//! asks before dropping the changes. Errors of `fmp12::schema_edit` are
+//! shown as alerts with APP-05's messages.
+
+use eframe::egui;
+use engine::Database;
+use fmp12::graph::JoinOp;
+use fmp12::schema::{AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
+use fmp12::schema_edit::{
+    EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelationshipSpec,
+};
+
+use crate::{App, i18n};
+
+/// French or English, as FileMaker 26's UI writes it.
+fn l(fr: &'static str, en: &'static str) -> &'static str {
+    if i18n::french() { fr } else { en }
+}
+
+/// French or English, formatted.
+fn lf(fr: String, en: String) -> String {
+    if i18n::french() { fr } else { en }
+}
+
+/// A field type as the Type menu lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ty {
+    Text,
+    Number,
+    Date,
+    Time,
+    Timestamp,
+    Container,
+    Calc,
+    Summary,
+}
+
+const TYPES: [Ty; 8] = [
+    Ty::Text,
+    Ty::Number,
+    Ty::Date,
+    Ty::Time,
+    Ty::Timestamp,
+    Ty::Container,
+    Ty::Calc,
+    Ty::Summary,
+];
+
+impl Ty {
+    fn label(self) -> &'static str {
+        match self {
+            Ty::Text => l("Texte", "Text"),
+            Ty::Number => l("Nombre", "Number"),
+            Ty::Date => "Date",
+            Ty::Time => l("Heure", "Time"),
+            Ty::Timestamp => l("Horodatage", "Timestamp"),
+            Ty::Container => l("Conteneur", "Container"),
+            Ty::Calc => l("Calcul", "Calculation"),
+            Ty::Summary => l("Statistique", "Summary"),
+        }
+    }
+
+    /// APP-05 §2.2: Ctrl+T, N, D, I, M, R, L, S.
+    fn key(self) -> egui::Key {
+        use egui::Key;
+        match self {
+            Ty::Text => Key::T,
+            Ty::Number => Key::N,
+            Ty::Date => Key::D,
+            Ty::Time => Key::I,
+            Ty::Timestamp => Key::M,
+            Ty::Container => Key::R,
+            Ty::Calc => Key::L,
+            Ty::Summary => Key::S,
+        }
+    }
+
+    /// Data type of a normal field of this type (Text otherwise).
+    fn data(self) -> DataType {
+        match self {
+            Ty::Number => DataType::Number,
+            Ty::Date => DataType::Date,
+            Ty::Time => DataType::Time,
+            Ty::Timestamp => DataType::Timestamp,
+            Ty::Container => DataType::Container,
+            _ => DataType::Text,
+        }
+    }
+
+    fn of_data(d: DataType) -> Ty {
+        match d {
+            DataType::Number => Ty::Number,
+            DataType::Date => Ty::Date,
+            DataType::Time => Ty::Time,
+            DataType::Timestamp => Ty::Timestamp,
+            DataType::Container => Ty::Container,
+            _ => Ty::Text,
+        }
+    }
+
+    fn of(f: &engine::Field) -> Ty {
+        match f.kind {
+            FieldKind::Calculated => Ty::Calc,
+            FieldKind::Summary => Ty::Summary,
+            _ => Ty::of_data(f.data_type),
+        }
+    }
+}
+
+/// The Type column: « Calcul - Nombre » for a calculation.
+fn type_column(f: &engine::Field) -> String {
+    match Ty::of(f) {
+        Ty::Calc => format!(
+            "{} - {}",
+            Ty::Calc.label(),
+            Ty::of_data(f.data_type).label()
+        ),
+        t => t.label().to_string(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Tables,
+    Fields,
+    Relationships,
+}
+
+/// « Afficher par » (tables have no « type »). 🔸 Custom order is the
+/// creation order: there are no handles to reorder yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Creation,
+    Name,
+    Type,
+    Custom,
+}
+
+/// What a name check stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    CreateField,
+    ModifyField,
+    CreateTable,
+    RenameTable,
+}
+
+/// What to do once the boxes' changes are saved or dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Field(u32),
+    Table(u32),
+    Tab(Tab),
+}
+
+/// A question before an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    DeleteTable(u32),
+    DeleteField(u32),
+    /// The name is awkward in formulas: continue anyway?
+    OddName(Target),
+    /// A field becoming Date or Timestamp.
+    DateSwitch,
+    /// « Enregistrer d'abord les modifications apportées à … ? »
+    SaveFirst(Then),
+    /// Annuler with changes.
+    CancelAll,
+}
+
+/// Options for Field: a definition being edited, written on OK.
+pub(crate) struct Options {
+    /// `None`: a new field, added on OK.
+    field: Option<u32>,
+    spec: FieldSpec,
+    /// Normal field: 0 auto-enter, 1 validation, 2 storage.
+    page: u8,
+    /// Calculation editor: occurrence and function search.
+    to: u32,
+    search: String,
+    value_lists: Vec<(u32, String)>,
+}
+
+/// Manage Database while it is open.
+pub(crate) struct Dialog {
+    file: fmp12::File,
+    db: Database,
+    changed: bool,
+    /// Annuler confirmed: close without applying.
+    discard: bool,
+    tab: Tab,
+    alert: Option<String>,
+    ask: Option<Ask>,
+    table_sel: Option<u32>,
+    table_name: String,
+    table_order: Order,
+    /// Fields tab's table.
+    table: u32,
+    field_sel: Option<u32>,
+    order: Order,
+    /// Third column: 0 options, 1 comments, 2 advanced.
+    column: u8,
+    name: String,
+    ty: Ty,
+    comment: String,
+    options: Option<Options>,
+    occ_table: u32,
+    occ_name: String,
+    /// Left occurrence, left field, right occurrence, right field.
+    rel: [u32; 4],
+    op: JoinOp,
+}
+
+/// `base`, `base 2`, `base 3`… the first not in `used` (any case).
+fn unique<'a>(base: &str, used: impl Iterator<Item = &'a str> + Clone) -> String {
+    std::iter::once(base.to_string())
+        .chain((2..).map(|n| format!("{base} {n}")))
+        .find(|n| !used.clone().any(|u| u.eq_ignore_ascii_case(n)))
+        .unwrap_or_default()
+}
+
+pub(crate) fn empty_name_message() -> &'static str {
+    l(
+        "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément.",
+        "You must specify a name of no more than 100 characters for this item.",
+    )
+}
+
+/// An engine error as APP-05 words it; `table`: the Tables tab's (no
+/// quoted name).
+fn message(e: &EditError, table: bool) -> String {
+    match e {
+        EditError::Exists(_) if table => l(
+            "Ce nom est déjà utilisé. Veuillez indiquer un nom unique.",
+            "This name is already in use. Please enter a unique name.",
+        )
+        .into(),
+        EditError::Exists(n) => lf(
+            format!("Le nom “{n}” est déjà utilisé. Veuillez indiquer un nom unique."),
+            format!("The name “{n}” is already in use. Please enter a unique name."),
+        ),
+        EditError::Invalid(s) if s == "empty name" => empty_name_message().into(),
+        e => e.to_string(),
+    }
+}
+
+fn odd_name_message() -> &'static str {
+    l(
+        "Le nom sélectionné n'est pas aisément utilisable dans une formule de calcul car il\n\
+         • contient : + - * / ^ & = ≠ < > ≤ ≥ ( , ; ) [ ] \" : $ }\n\
+         • contient AND, OR, XOR, NOT\n\
+         • commence par un chiffre ou un point\n\
+         • porte le même nom qu'une fonction, un paramètre ou un mot-clé.\n\
+         Continuer quand même ?",
+        "The selected name cannot be easily used in a calculation formula because it\n\
+         • contains: + - * / ^ & = ≠ < > ≤ ≥ ( , ; ) [ ] \" : $ }\n\
+         • contains AND, OR, XOR, NOT\n\
+         • begins with a digit or a period\n\
+         • has the same name as a function, a parameter or a keyword.\n\
+         Continue anyway?",
+    )
+}
+
+fn date_message() -> &'static str {
+    // The product's name in place of FileMaker's (APP-01).
+    l(
+        "Si la rubrique acquiert le type Date ou Horodatage, BaseCraft étendra les dates partielles au format année à quatre chiffres. Poursuivre malgré tout ?",
+        "If the field becomes a Date or Timestamp field, BaseCraft will expand partial dates to four-digit years. Continue anyway?",
+    )
+}
+
+fn cancel_all_message() -> &'static str {
+    l(
+        "Souhaitez-vous supprimer TOUTES les modifications apportées dans cette boîte de dialogue aux tables, aux rubriques et aux liens ?",
+        "Do you want to discard ALL changes made in this dialog to tables, fields and relationships?",
+    )
+}
+
+/// APP-05 §2.2: a name awkward in calculation formulas.
+pub(crate) fn odd_name(name: &str) -> bool {
+    let n = name.trim();
+    n.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        || n.contains(|c| "+-*/^&=≠<>≤≥(,;)[]\":$}".contains(c))
+        || n.split_whitespace().any(|w| {
+            ["and", "or", "xor", "not"]
+                .iter()
+                .any(|r| w.eq_ignore_ascii_case(r))
+        })
+        || {
+            let (f, g) = fmp12::calc::function_names();
+            f.iter().chain(g.iter()).any(|x| x.eq_ignore_ascii_case(n))
+        }
+}
+
+/// A formula typed in the active locale, as the engine reads it.
+fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
+    if let Some(x) = s {
+        *x = calc::lexer::delocalize(x, loc);
+    }
+}
+
+/// The five fields a new table gets (APP-05 §2.3). 🔸 Their options are
+/// FileMaker's usual ones (UUID key, creation and modification stamps);
+/// their comments are not known.
+fn standard_fields() -> Vec<FieldSpec> {
+    let mut key = FieldSpec::new(l("Clé primaire", "PrimaryKey"), DataType::Text);
+    key.auto_enter.calculation = Some("Get ( UUID )".into());
+    key.auto_enter.prohibit_modification = true;
+    key.validation.not_empty = true;
+    key.validation.unique = true;
+    key.validation.always = true;
+    key.validation.allow_override = false;
+    let stamp = |n: &str, d: DataType, s: AutoStamp| {
+        let mut f = FieldSpec::new(n, d);
+        f.auto_enter.stamp = Some(s);
+        f.auto_enter.prohibit_modification = true;
+        f
+    };
+    vec![
+        key,
+        stamp(
+            l("Horodatage de création", "CreationTimestamp"),
+            DataType::Timestamp,
+            AutoStamp::CreationTimestamp,
+        ),
+        stamp(
+            l("Créé par", "CreatedBy"),
+            DataType::Text,
+            AutoStamp::CreationAccountName,
+        ),
+        stamp(
+            l("Horodatage de modification", "ModificationTimestamp"),
+            DataType::Timestamp,
+            AutoStamp::ModificationTimestamp,
+        ),
+        stamp(
+            l("Modifié par", "ModifiedBy"),
+            DataType::Text,
+            AutoStamp::ModificationAccountName,
+        ),
+    ]
+}
+
+impl Dialog {
+    /// Applies `edit` to the working copy; an error becomes the alert.
+    fn edit<T>(&mut self, edit: impl FnOnce(&mut Editor) -> Result<T, EditError>) -> Option<T> {
+        let table = self.tab == Tab::Tables;
+        match self.db.edit_schema(&mut self.file, edit) {
+            Ok(v) => {
+                self.changed = true;
+                Some(v)
+            }
+            Err(e) => {
+                self.alert = Some(message(&e, table));
+                None
+            }
+        }
+    }
+
+    /// The engine's answer to an edit, without applying it.
+    fn try_edit<T>(&mut self, edit: impl FnOnce(&mut Editor) -> Result<T, EditError>) -> bool {
+        let table = self.tab == Tab::Tables;
+        let r = Editor::open(&self.file)
+            .map_err(EditError::from)
+            .and_then(|mut ed| edit(&mut ed));
+        if let Err(e) = r {
+            self.alert = Some(message(&e, table));
+            return false;
+        }
+        true
+    }
+
+    /// The name checks of APP-05 §2.2 before `target`: the 100-character
+    /// rule, the engine's (empty, used), then the formula warning.
+    fn check_name(&mut self, name: &str, target: Target, warned: bool) -> bool {
+        if name.trim().is_empty() || name.chars().count() > 100 {
+            self.alert = Some(empty_name_message().into());
+            return false;
+        }
+        let t = self.table;
+        let sel_t = self.table_sel.unwrap_or(0);
+        let sel_f = self.field_sel.unwrap_or(0);
+        let ok = match target {
+            Target::CreateField => {
+                self.try_edit(|ed| ed.add_field(t, &FieldSpec::new(name, DataType::Text)))
+            }
+            Target::ModifyField => self.try_edit(|ed| ed.rename_field(t, sel_f, name)),
+            Target::CreateTable => self.try_edit(|ed| ed.add_table(name)),
+            Target::RenameTable => self.try_edit(|ed| ed.rename_table(sel_t, name)),
+        };
+        if !ok {
+            return false;
+        }
+        if !warned && odd_name(name) {
+            self.ask = Some(Ask::OddName(target));
+            return false;
+        }
+        true
+    }
+
+    fn spec(&mut self, f: u32) -> Option<FieldSpec> {
+        let t = self.table;
+        let r = Editor::open(&self.file)
+            .map_err(EditError::from)
+            .and_then(|ed| ed.field_spec(t, f));
+        r.map_err(|e| self.alert = Some(message(&e, false))).ok()
+    }
+
+    /// The occurrence calculations of table `t` start from.
+    fn context(&self, t: u32) -> u32 {
+        self.db
+            .occurrences
+            .iter()
+            .find(|o| o.base_table == t)
+            .map_or(0, |o| o.id)
+    }
+
+    fn field(&self, f: u32) -> Option<&engine::Field> {
+        self.db
+            .tables
+            .iter()
+            .find(|t| t.id == self.table)
+            .and_then(|t| t.fields.iter().find(|x| x.id == f))
+    }
+
+    /// Selecting a field fills Nom, Type and Commentaire.
+    fn select_field(&mut self, f: u32) {
+        let Some(x) = self.field(f) else { return };
+        let (name, ty, comment) = (x.name.clone(), Ty::of(x), x.def.comment.clone());
+        self.field_sel = Some(f);
+        self.name = name;
+        self.ty = ty;
+        self.comment = comment;
+    }
+
+    fn select_table(&mut self, t: u32) {
+        if let Some(x) = self.db.tables.iter().find(|x| x.id == t) {
+            self.table_sel = Some(t);
+            self.table_name = x.name.clone();
+        }
+    }
+
+    /// Nom, Type or Commentaire differ from the selected field.
+    fn field_boxes_changed(&self) -> bool {
+        self.field_sel.and_then(|f| self.field(f)).is_some_and(|x| {
+            x.name != self.name || Ty::of(x) != self.ty || x.def.comment != self.comment
+        })
+    }
+
+    fn table_box_changed(&self) -> bool {
+        self.table_sel
+            .and_then(|t| self.db.tables.iter().find(|x| x.id == t))
+            .is_some_and(|x| x.name != self.table_name)
+    }
+
+    /// The name changes are about (the selected field or table).
+    fn pending(&self) -> Option<String> {
+        match self.tab {
+            Tab::Fields if self.field_boxes_changed() => self
+                .field_sel
+                .and_then(|f| self.field(f))
+                .map(|x| x.name.clone()),
+            Tab::Tables if self.table_box_changed() => self
+                .table_sel
+                .and_then(|t| self.db.tables.iter().find(|x| x.id == t))
+                .map(|x| x.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// Goes to `then`, asking first when the boxes hold changes.
+    fn go(&mut self, then: Then) {
+        if self.pending().is_some() {
+            self.ask = Some(Ask::SaveFirst(then));
+        } else {
+            self.then(then);
+        }
+    }
+
+    fn then(&mut self, then: Then) {
+        match then {
+            Then::Field(f) => self.select_field(f),
+            Then::Table(t) => self.select_table(t),
+            Then::Tab(t) => {
+                // The boxes go back to the selection's values.
+                if let Some(f) = self.field_sel {
+                    self.select_field(f);
+                }
+                if let Some(x) = self.table_sel {
+                    self.select_table(x);
+                }
+                self.tab = t;
+            }
+        }
+    }
+
+    /// Créer, Modifier, Dupliquer, Supprimer, Options… enabled (APP-05
+    /// §2.2's table).
+    pub(crate) fn field_buttons(&self) -> [bool; 5] {
+        let sel = self.field_sel.is_some();
+        let changed = self.field_boxes_changed();
+        [true, sel && changed, sel, sel, sel && !changed]
+    }
+
+    fn open_options(&mut self, field: Option<u32>, spec: FieldSpec) {
+        let value_lists = Editor::open(&self.file)
+            .map(|ed| {
+                ed.value_lists()
+                    .into_iter()
+                    .map(|v| (v.id, v.name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.options = Some(Options {
+            field,
+            spec,
+            page: 0,
+            to: self.context(self.table),
+            search: String::new(),
+            value_lists,
+        });
+    }
+
+    // ---- tables -------------------------------------------------------
+
+    fn tables_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(l(
+            "Une table constitue un jeu unique d'enregistrements et de rubriques. Un fichier peut contenir plusieurs tables.",
+            "A table is a unique set of records and fields. A file can contain multiple tables.",
+        ));
+        ui.horizontal(|ui| {
+            let n = self.db.tables.len();
+            ui.label(lf(
+                format!(
+                    "{n} table{} définie{} dans ce fichier",
+                    if n > 1 { "s" } else { "" },
+                    if n > 1 { "s" } else { "" }
+                ),
+                format!(
+                    "{n} table{} defined in this file",
+                    if n > 1 { "s" } else { "" }
+                ),
+            ));
+            ui.label(l("Afficher par :", "View by:"));
+            order_menu(
+                ui,
+                "md_table_order",
+                &mut self.table_order,
+                &[
+                    (Order::Creation, l("ordre de création", "creation order")),
+                    (Order::Name, l("nom de table", "table name")),
+                    (Order::Custom, l("tri personnalisé", "custom order")),
+                ],
+            );
+        });
+        let mut tables: Vec<&engine::Table> = self.db.tables.iter().collect();
+        if self.table_order == Order::Name {
+            tables.sort_by_key(|t| t.name.to_lowercase());
+        }
+        let mut pick = None;
+        egui::ScrollArea::vertical()
+            .id_salt("md_tables")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                egui::Grid::new("md_table_list")
+                    .num_columns(4)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong(l("Nom", "Name"));
+                        ui.strong(l("Provenance", "Source"));
+                        ui.strong(l("Détails", "Details"));
+                        ui.strong(l("Occurrences dans le graphe", "Occurrences in Graph"));
+                        ui.end_row();
+                        for t in &tables {
+                            if ui
+                                .selectable_label(self.table_sel == Some(t.id), &t.name)
+                                .clicked()
+                            {
+                                pick = Some(t.id);
+                            }
+                            ui.label("FileMaker");
+                            ui.label(lf(
+                                format!(
+                                    "{} rubriques, {} enregistrements",
+                                    t.fields.len(),
+                                    t.records.len()
+                                ),
+                                format!("{} fields, {} records", t.fields.len(), t.records.len()),
+                            ));
+                            let tos: Vec<&str> = self
+                                .db
+                                .occurrences
+                                .iter()
+                                .filter(|o| o.base_table == t.id)
+                                .map(|o| o.name.as_str())
+                                .collect();
+                            ui.label(tos.join(", "));
+                            ui.end_row();
+                        }
+                    });
+            });
+        if let Some(t) = pick
+            && Some(t) != self.table_sel
+        {
+            self.go(Then::Table(t));
+        }
+        ui.horizontal(|ui| {
+            ui.label(l("Nom :", "Name:"));
+            ui.add(egui::TextEdit::singleline(&mut self.table_name).id_salt("md_table_name"));
+        });
+        let sel = self.table_sel;
+        ui.horizontal(|ui| {
+            if ui.button(l("Créer", "Create")).clicked() {
+                self.create_table(false);
+            }
+            if ui
+                .add_enabled(
+                    sel.is_some() && self.table_box_changed(),
+                    egui::Button::new(l("Modifier", "Change")),
+                )
+                .clicked()
+            {
+                self.rename_table(false);
+            }
+            if ui
+                .add_enabled(sel.is_some(), egui::Button::new(l("Supprimer", "Delete")))
+                .clicked()
+                && let Some(t) = sel
+            {
+                self.ask = Some(Ask::DeleteTable(t));
+            }
+        });
+    }
+
+    /// Créer: the table, its occurrence and layout, and the five standard
+    /// fields.
+    fn create_table(&mut self, warned: bool) {
+        let name = self.table_name.trim().to_string();
+        if !self.check_name(&name, Target::CreateTable, warned) {
+            return;
+        }
+        let made = self.edit(|ed| {
+            let (t, _, _) = ed.add_table(&name)?;
+            for f in standard_fields() {
+                ed.add_field(t, &f)?;
+            }
+            Ok(t)
+        });
+        if let Some(t) = made {
+            self.select_table(t);
+        }
+    }
+
+    fn rename_table(&mut self, warned: bool) -> bool {
+        let Some(t) = self.table_sel else {
+            return false;
+        };
+        let name = self.table_name.trim().to_string();
+        if !self.check_name(&name, Target::RenameTable, warned) {
+            return false;
+        }
+        self.edit(|ed| ed.rename_table(t, &name)).is_some()
+    }
+
+    // ---- fields -------------------------------------------------------
+
+    /// The table's fields in the « Afficher par » order.
+    fn listed(&self) -> Vec<&engine::Field> {
+        let mut fields: Vec<&engine::Field> = self
+            .db
+            .tables
+            .iter()
+            .find(|t| t.id == self.table)
+            .map(|t| t.fields.iter().collect())
+            .unwrap_or_default();
+        match self.order {
+            Order::Creation | Order::Custom => fields.sort_by_key(|f| f.id),
+            Order::Name => fields.sort_by_key(|f| f.name.to_lowercase()),
+            Order::Type => {
+                fields.sort_by_key(|f| (TYPES.iter().position(|t| *t == Ty::of(f)), f.id))
+            }
+        }
+        fields
+    }
+
+    fn fields_tab(&mut self, ui: &mut egui::Ui) {
+        let tname = self
+            .db
+            .tables
+            .iter()
+            .find(|t| t.id == self.table)
+            .map_or(String::new(), |t| t.name.clone());
+        let fields = self.listed();
+        let n = fields.len();
+        let mut pick = None;
+        let mut table = self.table;
+        let mut column = self.column;
+        let mut order = self.order;
+        ui.horizontal(|ui| {
+            ui.label(l("Table :", "Table:"));
+            egui::ComboBox::from_id_salt("md_field_table")
+                .selected_text(tname)
+                .show_ui(ui, |ui| {
+                    for t in &self.db.tables {
+                        ui.selectable_value(&mut table, t.id, &t.name);
+                    }
+                });
+            ui.label(lf(
+                format!("{n} rubrique{}", if n > 1 { "s" } else { "" }),
+                format!("{n} field{}", if n > 1 { "s" } else { "" }),
+            ));
+            ui.label(l("Afficher par :", "View by:"));
+            order_menu(
+                ui,
+                "md_order",
+                &mut order,
+                &[
+                    (Order::Creation, l("ordre de création", "creation order")),
+                    (Order::Name, l("nom de rubrique", "field name")),
+                    (Order::Type, l("type de rubrique", "field type")),
+                    (Order::Custom, l("tri personnalisé", "custom order")),
+                ],
+            );
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("md_fields")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                egui::Grid::new("md_field_list")
+                    .num_columns(3)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong(l("Nom", "Name"));
+                        ui.strong("Type");
+                        if ui
+                            .button(l(
+                                "Options / Commentaires / Avancé   (cliquer pour permuter)",
+                                "Options / Comments / Advanced   (click to toggle)",
+                            ))
+                            .clicked()
+                        {
+                            column = (column + 1) % 3;
+                        }
+                        ui.end_row();
+                        for f in &fields {
+                            if ui
+                                .selectable_label(self.field_sel == Some(f.id), &f.name)
+                                .clicked()
+                            {
+                                pick = Some(f.id);
+                            }
+                            ui.label(type_column(f));
+                            ui.label(match column {
+                                0 => describe(f, &fields, &self.db),
+                                1 => f.def.comment.clone(),
+                                _ => advanced(f),
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.column = column;
+        self.order = order;
+        if table != self.table {
+            self.table = table;
+            self.field_sel = None;
+            self.name.clear();
+            self.comment.clear();
+            self.ty = Ty::Text;
+        }
+        if let Some(f) = pick
+            && Some(f) != self.field_sel
+        {
+            self.go(Then::Field(f));
+        }
+        egui::Grid::new("md_field_edit")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(l("Nom :", "Name:"));
+                ui.add(egui::TextEdit::singleline(&mut self.name).id_salt("md_field_name"));
+                ui.end_row();
+                ui.label(l("Type :", "Type:"));
+                egui::ComboBox::from_id_salt("md_field_type")
+                    .selected_text(self.ty.label())
+                    .show_ui(ui, |ui| {
+                        for t in TYPES {
+                            ui.selectable_value(&mut self.ty, t, t.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label(l("Commentaire :", "Comment:"));
+                ui.add(egui::TextEdit::singleline(&mut self.comment).id_salt("md_field_comment"));
+                ui.end_row();
+            });
+        let [create, modify, duplicate, delete, options] = self.field_buttons();
+        let sel = self.field_sel;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(create, egui::Button::new(l("Créer", "Create")))
+                .clicked()
+            {
+                self.create_field(false);
+            }
+            if ui
+                .add_enabled(modify, egui::Button::new(l("Modifier", "Change")))
+                .clicked()
+            {
+                self.modify_field(false, false);
+            }
+            if ui
+                .add_enabled(duplicate, egui::Button::new(l("Dupliquer", "Duplicate")))
+                .clicked()
+                && let Some(f) = sel
+            {
+                self.duplicate_field(f);
+            }
+            if ui
+                .add_enabled(delete, egui::Button::new(l("Supprimer", "Delete")))
+                .clicked()
+                && let Some(f) = sel
+            {
+                self.ask = Some(Ask::DeleteField(f));
+            }
+            if ui
+                .add_enabled(options, egui::Button::new(l("Options…", "Options…")))
+                .clicked()
+                && let Some(f) = sel
+                && let Some(spec) = self.spec(f)
+            {
+                self.open_options(Some(f), spec);
+            }
+        });
+    }
+
+    /// Ctrl+T, N, D, I, M, R, L, S pick the type (Fields tab).
+    fn type_keys(&mut self, ctx: &egui::Context) {
+        if self.tab != Tab::Fields || self.options.is_some() || self.ask.is_some() {
+            return;
+        }
+        for t in TYPES {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, t.key())) {
+                self.ty = t;
+            }
+        }
+    }
+
+    /// Créer: a normal field at once, appended and selected (the boxes
+    /// keep their values); a calculation or a summary opens its options
+    /// first, added on their OK.
+    fn create_field(&mut self, warned: bool) {
+        let name = self.name.trim().to_string();
+        if !self.check_name(&name, Target::CreateField, warned) {
+            return;
+        }
+        let t = self.table;
+        let mut spec = FieldSpec::new(&name, self.ty.data());
+        spec.comment = self.comment.clone();
+        match self.ty {
+            Ty::Calc => {
+                spec.field_type = FieldType::Calculated {
+                    formula: String::new(),
+                    stored: true,
+                };
+                self.open_options(None, spec);
+            }
+            Ty::Summary => {
+                spec.data_type = DataType::Number;
+                spec.field_type = FieldType::Summary {
+                    op: SummaryOp::Total,
+                    field: self.first_field(None),
+                    running: false,
+                    by: None,
+                };
+                self.open_options(None, spec);
+            }
+            _ => {
+                if let Some(f) = self.edit(|ed| ed.add_field(t, &spec)) {
+                    self.select_field(f);
+                }
+            }
+        }
+    }
+
+    /// The first field of the table but `but` (0 if none).
+    fn first_field(&self, but: Option<u32>) -> u32 {
+        self.db
+            .tables
+            .iter()
+            .find(|t| t.id == self.table)
+            .and_then(|t| t.fields.iter().find(|f| Some(f.id) != but))
+            .map_or(0, |f| f.id)
+    }
+
+    /// Modifier: the name, type and comment of the selected field. A
+    /// field becoming a calculation or a summary gets its options first.
+    /// Returns whether it was written.
+    fn modify_field(&mut self, warned: bool, date_ok: bool) -> bool {
+        let Some(f) = self.field_sel else {
+            return false;
+        };
+        let Some(mut spec) = self.spec(f) else {
+            return false;
+        };
+        let name = self.name.trim().to_string();
+        if name != spec.name && !self.check_name(&name, Target::ModifyField, warned) {
+            return false;
+        }
+        let old = self.field(f).map(Ty::of);
+        if !date_ok && matches!(self.ty, Ty::Date | Ty::Timestamp) && old != Some(self.ty) {
+            self.ask = Some(Ask::DateSwitch);
+            return false;
+        }
+        spec.name = name;
+        spec.comment = self.comment.clone();
+        let t = self.table;
+        match (self.ty, &spec.field_type) {
+            (Ty::Calc, FieldType::Calculated { .. }) | (Ty::Summary, FieldType::Summary { .. }) => {
+            }
+            (Ty::Calc, _) => {
+                spec.field_type = FieldType::Calculated {
+                    formula: String::new(),
+                    stored: true,
+                };
+                spec.data_type = DataType::Text;
+                self.open_options(Some(f), spec);
+                return false;
+            }
+            (Ty::Summary, _) => {
+                spec.field_type = FieldType::Summary {
+                    op: SummaryOp::Total,
+                    field: self.first_field(Some(f)),
+                    running: false,
+                    by: None,
+                };
+                spec.data_type = DataType::Number;
+                self.open_options(Some(f), spec);
+                return false;
+            }
+            (ty, _) => {
+                spec.field_type = FieldType::Normal;
+                spec.data_type = ty.data();
+            }
+        }
+        self.edit(|ed| ed.set_field(t, f, &spec)).is_some()
+    }
+
+    /// Dupliquer: « <name> Copie », appended and selected.
+    fn duplicate_field(&mut self, f: u32) {
+        let Some(mut spec) = self.spec(f) else { return };
+        let names: Vec<String> = self
+            .db
+            .tables
+            .iter()
+            .find(|t| t.id == self.table)
+            .map(|t| t.fields.iter().map(|x| x.name.clone()).collect())
+            .unwrap_or_default();
+        // 🔸 FileMaker's name when « <name> Copie » is taken.
+        spec.name = unique(
+            &format!("{} {}", spec.name, l("Copie", "Copy")),
+            names.iter().map(String::as_str),
+        );
+        let t = self.table;
+        if let Some(n) = self.edit(|ed| ed.add_field(t, &spec)) {
+            self.select_field(n);
+        }
+    }
+
+    // ---- relationships --------------------------------------------------
+
+    fn relationships_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(l(
+            "Le graphe de liens permet d'accéder aux données d'une table depuis une autre. Si un lien est défini entre deux tables (même par l'intermédiaire d'une autre table), les rubriques de l'une sont accessibles depuis l'autre.",
+            "The relationships graph lets you work with data from one table in another. When two tables are related (even through another table), the fields of one are available from the other.",
+        ));
+        let to_name = |db: &Database, id: u32| {
+            db.occurrences
+                .iter()
+                .find(|o| o.id == id)
+                .map_or_else(|| "?".to_string(), |o| o.name.clone())
+        };
+        let field_name = |db: &Database, to: u32, f: u32| {
+            db.table_of(to)
+                .and_then(|t| t.fields.iter().find(|x| x.id == f))
+                .map_or_else(|| "?".to_string(), |x| x.name.clone())
+        };
+        let mut drop_to = None;
+        let mut drop_rel = None;
+        egui::ScrollArea::vertical()
+            .id_salt("md_rels")
+            .max_height(300.0)
+            .show(ui, |ui| {
+                ui.strong(l("Occurrences de table", "Table Occurrences"));
+                egui::Grid::new("md_tos")
+                    .num_columns(3)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for o in &self.db.occurrences {
+                            ui.label(&o.name);
+                            let base = self.db.tables.iter().find(|t| t.id == o.base_table);
+                            ui.label(base.map_or("?", |t| t.name.as_str()));
+                            if ui.small_button("\u{2715}").clicked() {
+                                drop_to = Some(o.id);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.strong(l("Liens", "Relationships"));
+                egui::Grid::new("md_rel_list")
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for r in &self.db.relationships {
+                            let preds: Vec<String> = r
+                                .predicates
+                                .iter()
+                                .map(|p| {
+                                    format!(
+                                        "{}::{} {} {}::{}",
+                                        to_name(&self.db, r.left),
+                                        field_name(&self.db, r.left, p.left_field),
+                                        p.op.symbol(),
+                                        to_name(&self.db, r.right),
+                                        field_name(&self.db, r.right, p.right_field)
+                                    )
+                                })
+                                .collect();
+                            ui.label(preds.join(l(" et ", " and ")));
+                            if ui.small_button("\u{2715}").clicked() {
+                                drop_rel = Some(r.id);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        if let Some(to) = drop_to {
+            self.edit(|ed| ed.delete_occurrence(to));
+        }
+        if let Some(r) = drop_rel {
+            self.edit(|ed| ed.delete_relationship(r));
+        }
+        ui.separator();
+        // A new occurrence: its name « <table> 2 » is filled when the
+        // table is picked.
+        ui.horizontal(|ui| {
+            ui.label(l("Table :", "Table:"));
+            let cur = self
+                .db
+                .tables
+                .iter()
+                .find(|t| t.id == self.occ_table)
+                .map_or(String::new(), |t| t.name.clone());
+            let before = self.occ_table;
+            egui::ComboBox::from_id_salt("md_occ_table")
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for t in &self.db.tables {
+                        ui.selectable_value(&mut self.occ_table, t.id, &t.name);
+                    }
+                });
+            if before != self.occ_table {
+                self.occ_name = self.occurrence_name();
+            }
+            ui.label(l("Nom :", "Name:"));
+            ui.add(egui::TextEdit::singleline(&mut self.occ_name).id_salt("md_occ_name"));
+            if ui
+                .button(l("Ajouter une occurrence", "Add Table Occurrence"))
+                .clicked()
+            {
+                self.add_occurrence();
+            }
+        });
+        // A relationship `left::lf op right::rf`.
+        ui.horizontal(|ui| {
+            let [lt, lf, rt, rf] = &mut self.rel;
+            occurrence_menu(ui, "md_rel_lt", &self.db, lt);
+            field_menu(ui, "md_rel_lf", &self.db, *lt, lf);
+            egui::ComboBox::from_id_salt("md_rel_op")
+                .selected_text(self.op.symbol())
+                .show_ui(ui, |ui| {
+                    for op in [
+                        JoinOp::Equal,
+                        JoinOp::NotEqual,
+                        JoinOp::Less,
+                        JoinOp::LessOrEqual,
+                        JoinOp::Greater,
+                        JoinOp::GreaterOrEqual,
+                        JoinOp::Cartesian,
+                    ] {
+                        ui.selectable_value(&mut self.op, op, op.symbol());
+                    }
+                });
+            occurrence_menu(ui, "md_rel_rt", &self.db, rt);
+            field_menu(ui, "md_rel_rf", &self.db, *rt, rf);
+        });
+        if ui
+            .add_enabled(
+                self.rel[1] != 0 && self.rel[3] != 0,
+                egui::Button::new(l("Ajouter le lien", "Add Relationship")),
+            )
+            .clicked()
+        {
+            self.add_relationship();
+        }
+    }
+
+    /// « <table> 2 » (the next free number).
+    fn occurrence_name(&self) -> String {
+        let base = self
+            .db
+            .tables
+            .iter()
+            .find(|x| x.id == self.occ_table)
+            .map_or(String::new(), |x| x.name.clone());
+        let used = self.db.occurrences.iter().map(|o| o.name.as_str());
+        (2..)
+            .map(|n| format!("{base} {n}"))
+            .find(|n| !used.clone().any(|u| u.eq_ignore_ascii_case(n)))
+            .unwrap_or_default()
+    }
+
+    fn add_occurrence(&mut self) {
+        let t = self.occ_table;
+        let name = match self.occ_name.trim() {
+            "" => self.occurrence_name(),
+            n => n.to_string(),
+        };
+        if self.edit(|ed| ed.add_occurrence(t, &name)).is_some() {
+            self.occ_name = self.occurrence_name();
+        }
+    }
+
+    fn add_relationship(&mut self) {
+        let [lt, lf, rt, rf] = self.rel;
+        let mut spec = RelationshipSpec::equal(lt, lf, rt, rf);
+        spec.predicates[0].op = self.op;
+        self.edit(|ed| ed.add_relationship(&spec));
+    }
+
+    // ---- secondary dialogs ----------------------------------------------
+
+    fn alert_dialog(&mut self, ctx: &egui::Context) {
+        let Some(text) = &self.alert else { return };
+        let mut ok = false;
+        egui::Modal::new(egui::Id::NULL.with("md_alert")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(text);
+            ok = ui.button("OK").clicked();
+        });
+        if ok {
+            self.alert = None;
+        }
+    }
+
+    /// The question's title, text and buttons (the last one goes ahead).
+    fn ask_text(&self, ask: Ask) -> (Option<&'static str>, String, Vec<&'static str>) {
+        let cancel = l("Annuler", "Cancel");
+        let delete = l("Supprimer", "Delete");
+        match ask {
+            Ask::DeleteTable(_) => (
+                Some(l("Supprimer des tables", "Delete Tables")),
+                l(
+                    "Souhaitez-vous supprimer définitivement la(les) 1 table(s) FileMaker sélectionnée(s) ainsi que toutes les rubriques et données d'enregistrement associées?",
+                    "Are you sure you want to permanently delete the 1 selected FileMaker table(s) and all their fields and record data?",
+                )
+                .into(),
+                vec![cancel, delete],
+            ),
+            Ask::DeleteField(_) => (
+                None,
+                l(
+                    "Souhaitez-vous supprimer définitivement la(les) 1 rubrique(s) sélectionnée(s) ainsi que TOUTES les données de rubriques associées?",
+                    "Are you sure you want to permanently delete the 1 selected field(s) and ALL their field data?",
+                )
+                .into(),
+                vec![cancel, delete],
+            ),
+            Ask::OddName(_) => (None, odd_name_message().into(), vec![cancel, "OK"]),
+            Ask::DateSwitch => (None, date_message().into(), vec![cancel, "OK"]),
+            Ask::SaveFirst(_) => (
+                None,
+                {
+                    let n = self.pending().unwrap_or_default();
+                    lf(
+                        format!("Enregistrer d'abord les modifications apportées à “{n}” ?"),
+                        format!("Save changes to “{n}” first?"),
+                    )
+                },
+                vec![
+                    l("Ne pas enregistrer", "Don't Save"),
+                    l("Enregistrer", "Save"),
+                    cancel,
+                ],
+            ),
+            Ask::CancelAll => (None, cancel_all_message().into(), vec![cancel, delete]),
+        }
+    }
+
+    fn ask_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.ask else { return };
+        let (title, text, buttons) = self.ask_text(ask);
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with("md_ask")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            if let Some(t) = title {
+                ui.heading(t);
+            }
+            ui.label(text);
+            if let Ask::DeleteTable(_) = ask {
+                // ponytail: the engine always deletes the table's
+                // occurrences; FileMaker can keep them (unchecked there).
+                let mut on = true;
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(
+                        &mut on,
+                        l(
+                            "Supprimer également les occurrences de ces tables dans le graphique",
+                            "Also delete occurrences of these tables in the graph",
+                        ),
+                    ),
+                );
+            }
+            ui.horizontal(|ui| {
+                for (i, b) in buttons.iter().enumerate() {
+                    if ui.button(*b).clicked() {
+                        answer = Some(i);
+                    }
+                }
+            });
+        });
+        let Some(i) = answer else { return };
+        self.ask = None;
+        let go = i + 1 == buttons.len();
+        match ask {
+            Ask::SaveFirst(then) => match i {
+                0 => self.then(then),
+                2 => {}
+                _ => {
+                    let saved = match self.tab {
+                        Tab::Fields => self.modify_field(false, false),
+                        _ => self.rename_table(false),
+                    };
+                    if saved {
+                        self.then(then);
+                    }
+                }
+            },
+            _ if !go => {}
+            Ask::DeleteTable(t) => {
+                if self.edit(|ed| ed.delete_table(t)).is_some() {
+                    let first = self.db.tables.first().map_or(0, |x| x.id);
+                    self.table_sel = None;
+                    self.table_name.clear();
+                    if first != 0 {
+                        self.select_table(first);
+                    }
+                    if self.table == t {
+                        self.table = first;
+                        self.field_sel = None;
+                    }
+                }
+            }
+            Ask::DeleteField(f) => {
+                let list: Vec<u32> = self.listed().iter().map(|x| x.id).collect();
+                let before = list
+                    .iter()
+                    .position(|x| *x == f)
+                    .and_then(|i| i.checked_sub(1).map(|i| list[i]))
+                    .or_else(|| list.iter().copied().find(|x| *x != f));
+                let t = self.table;
+                if self.edit(|ed| ed.delete_field(t, f)).is_some() {
+                    self.field_sel = None;
+                    self.name.clear();
+                    self.comment.clear();
+                    if let Some(b) = before {
+                        self.select_field(b);
+                    }
+                }
+            }
+            Ask::OddName(Target::CreateField) => self.create_field(true),
+            Ask::OddName(Target::ModifyField) => {
+                self.modify_field(true, false);
+            }
+            Ask::OddName(Target::CreateTable) => self.create_table(true),
+            Ask::OddName(Target::RenameTable) => {
+                self.rename_table(true);
+            }
+            Ask::DateSwitch => {
+                self.modify_field(true, true);
+            }
+            Ask::CancelAll => self.discard = true,
+        }
+    }
+
+    /// Options for Field; OK writes the definition into the working copy.
+    fn options_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut o) = self.options.take() else {
+            return;
+        };
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("md_options")).show(ctx, |ui| {
+            ui.set_min_width(640.0);
+            ui.heading(lf(
+                format!("Options de la rubrique « {} »", o.spec.name),
+                format!("Options for Field “{}”", o.spec.name),
+            ));
+            options_ui(ui, &mut o, &self.db, self.table);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(l("Annuler", "Cancel")).clicked() {
+                    done = Some(false);
+                }
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            None => self.options = Some(o),
+            Some(false) => {}
+            Some(true) => {
+                let loc = self.db.active_locale();
+                let mut spec = o.spec.clone();
+                if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
+                    *formula = calc::lexer::delocalize(formula, loc);
+                }
+                delocalize(&mut spec.auto_enter.calculation, loc);
+                delocalize(&mut spec.validation.calculation, loc);
+                delocalize(&mut spec.validation.message, loc);
+                let t = self.table;
+                let written = match o.field {
+                    None => self.edit(|ed| ed.add_field(t, &spec)),
+                    Some(f) => self.edit(|ed| ed.set_field(t, f, &spec)).map(|_| f),
+                };
+                match written {
+                    Some(f) => self.select_field(f),
+                    None => self.options = Some(o),
+                }
+            }
+        }
+    }
+}
+
+fn order_menu(ui: &mut egui::Ui, id: &str, order: &mut Order, items: &[(Order, &str)]) {
+    let cur = items.iter().find(|o| o.0 == *order).map_or("", |o| o.1);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(cur)
+        .show_ui(ui, |ui| {
+            for (o, s) in items {
+                ui.selectable_value(order, *o, *s);
+            }
+        });
+}
+
+/// The Options column (APP-05 §2.2: `Indexé`, `Non mémorisé, de fnd, = t`).
+fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> String {
+    let d = &f.def;
+    let mut parts: Vec<String> = Vec::new();
+    if d.indexing() != Indexing::None {
+        parts.push(l("Indexé", "Indexed").into());
+    }
+    match f.kind {
+        FieldKind::Calculated => {
+            if !d.stored() {
+                parts.push(l("Non mémorisé", "Unstored").into());
+            }
+            if let Some(o) = db.occurrences.iter().find(|o| o.id == f.context) {
+                parts.push(lf(format!("de {}", o.name), format!("from {}", o.name)));
+            }
+            // 🔸 FileMaker shows the formula in the UI's language.
+            parts.push(format!("= {}", f.calc.as_deref().unwrap_or_default()));
+        }
+        FieldKind::Summary => {
+            if let Some(s) = d.summary() {
+                let of = fields
+                    .iter()
+                    .find(|x| x.id == s.field)
+                    .map_or("?", |x| x.name.as_str());
+                parts.push(format!("= {} {of}", op_label(s.op)));
+            }
+        }
+        _ => {
+            if d.auto_serial() {
+                parts.push(l("Numéro de série", "Serial").into());
+            }
+            if d.auto_stamp().is_some() {
+                parts.push(l("Création/Modification", "Creation/Modification").into());
+            }
+            if d.auto_calculation() {
+                parts.push(l("Calcul auto", "Auto-calc").into());
+            }
+            if d.auto_lookup() {
+                parts.push(l("Référence", "Lookup").into());
+            }
+        }
+    }
+    if d.global() {
+        parts.push(l("Global", "Global").into());
+    }
+    parts.join(", ")
+}
+
+/// 🔸 The Advanced view's content is not specified: BaseCraft shows the
+/// field's id and repetitions.
+fn advanced(f: &engine::Field) -> String {
+    format!(
+        "id {}, {} {}",
+        f.id,
+        f.def.max_repetitions().max(1),
+        l("répétition(s)", "repetition(s)")
+    )
+}
+
+fn op_label(op: SummaryOp) -> &'static str {
+    match op {
+        SummaryOp::Total => l("Total de", "Total of"),
+        SummaryOp::Average => l("Moyenne de", "Average of"),
+        SummaryOp::Count => l("Nombre de", "Count of"),
+        SummaryOp::Minimum => l("Minimum de", "Minimum of"),
+        SummaryOp::Maximum => l("Maximum de", "Maximum of"),
+        SummaryOp::StandardDeviation => l("Écart type de", "Standard Deviation of"),
+        SummaryOp::FractionOfTotal => l("Fraction du total de", "Fraction of Total of"),
+        SummaryOp::List => l("Liste de", "List of"),
+    }
+}
+
+fn stamp_label(s: AutoStamp) -> &'static str {
+    use AutoStamp::*;
+    match s {
+        CreationDate => l("Date de création", "Creation Date"),
+        CreationTime => l("Heure de création", "Creation Time"),
+        CreationTimestamp => l("Horodatage de création", "Creation Timestamp"),
+        CreationName => l("Nom du créateur", "Creation Name"),
+        CreationAccountName => l("Nom du compte (création)", "Creation Account Name"),
+        ModificationDate => l("Date de modification", "Modification Date"),
+        ModificationTime => l("Heure de modification", "Modification Time"),
+        ModificationTimestamp => l("Horodatage de modification", "Modification Timestamp"),
+        ModificationName => l("Nom du modificateur", "Modification Name"),
+        ModificationAccountName => l("Nom du compte (modification)", "Modification Account Name"),
+    }
+}
+
+fn occurrence_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: &mut u32) {
+    let cur = db
+        .occurrences
+        .iter()
+        .find(|o| o.id == *to)
+        .map_or(String::new(), |o| o.name.clone());
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(cur)
+        .show_ui(ui, |ui| {
+            for o in &db.occurrences {
+                ui.selectable_value(to, o.id, &o.name);
+            }
+        });
+}
+
+fn field_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: u32, f: &mut u32) {
+    let fields = db
+        .table_of(to)
+        .map(|t| t.fields.as_slice())
+        .unwrap_or_default();
+    let cur = fields
+        .iter()
+        .find(|x| x.id == *f)
+        .map_or(String::new(), |x| x.name.clone());
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(cur)
+        .show_ui(ui, |ui| {
+            for x in fields {
+                ui.selectable_value(f, x.id, &x.name);
+            }
+        });
+}
+
+/// A checkbox turning an optional text on, and its text box.
+fn opt_text(ui: &mut egui::Ui, v: &mut Option<String>, label: &str, id: &str) {
+    ui.horizontal(|ui| {
+        let mut on = v.is_some();
+        if ui.checkbox(&mut on, label).changed() {
+            *v = on.then(String::new);
+        }
+        if let Some(s) = v {
+            ui.add(
+                egui::TextEdit::singleline(s)
+                    .id_salt(id)
+                    .desired_width(360.0),
+            );
+        }
+    });
+}
+
+fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
+    let fields: Vec<(u32, String)> = db
+        .tables
+        .iter()
+        .find(|t| t.id == table)
+        .map(|t| {
+            t.fields
+                .iter()
+                .filter(|f| Some(f.id) != o.field)
+                .map(|f| (f.id, f.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let pick = |ui: &mut egui::Ui, id: &str, f: &mut u32| {
+        let cur = fields
+            .iter()
+            .find(|x| x.0 == *f)
+            .map_or("", |x| x.1.as_str());
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for (i, n) in &fields {
+                    ui.selectable_value(f, *i, n);
+                }
+            });
+    };
+    let spec = &mut o.spec;
+    match &mut spec.field_type {
+        FieldType::Calculated { formula, stored } => {
+            ui.label(l("Indiquez le calcul :", "Specify Calculation:"));
+            crate::workspace::calc_editor(ui, db, &mut o.to, &mut o.search, formula);
+            ui.horizontal(|ui| {
+                ui.label(l("Type de résultat du calcul :", "Calculation result is:"));
+                let cur = Ty::of_data(spec.data_type).label();
+                egui::ComboBox::from_id_salt("md_calc_result")
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        for t in &TYPES[..6] {
+                            ui.selectable_value(&mut spec.data_type, t.data(), t.label());
+                        }
+                    });
+                ui.label(l("Nombre de répétitions :", "Number of repetitions:"));
+                ui.add(egui::DragValue::new(&mut spec.storage.repetitions).range(1..=32000));
+            });
+            let mut unstored = !*stored;
+            ui.checkbox(
+                &mut unstored,
+                l(
+                    "Ne pas stocker les résultats du calcul",
+                    "Do not store calculation results",
+                ),
+            );
+            *stored = !unstored;
+            ui.checkbox(
+                &mut spec.storage.global,
+                l("Utiliser le stockage global", "Use global storage"),
+            );
+        }
+        FieldType::Summary {
+            op,
+            field,
+            running,
+            by,
+        } => {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    for x in [
+                        SummaryOp::Total,
+                        SummaryOp::Average,
+                        SummaryOp::Count,
+                        SummaryOp::Minimum,
+                        SummaryOp::Maximum,
+                        SummaryOp::StandardDeviation,
+                        SummaryOp::FractionOfTotal,
+                        SummaryOp::List,
+                    ] {
+                        ui.radio_value(op, x, op_label(x));
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.label(l("Rubrique à synthétiser :", "Field to summarize:"));
+                    pick(ui, "md_sum_field", field);
+                    ui.checkbox(
+                        running,
+                        l("Cumul / par population", "Running / by population"),
+                    );
+                    let mut has_by = by.is_some();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .checkbox(&mut has_by, l("Second champ :", "Second field:"))
+                            .changed()
+                        {
+                            *by = has_by.then(|| fields.first().map_or(0, |x| x.0));
+                        }
+                        if let Some(b) = by {
+                            pick(ui, "md_sum_by", b);
+                        }
+                    });
+                });
+            });
+        }
+        FieldType::Normal => {
+            ui.horizontal(|ui| {
+                for (i, s) in [
+                    l("Entrée auto", "Auto-Enter"),
+                    l("Contrôle", "Validation"),
+                    l("Stockage", "Storage"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.selectable_value(&mut o.page, i as u8, s);
+                }
+            });
+            ui.separator();
+            match o.page {
+                0 => auto_enter_ui(ui, spec, db, table),
+                1 => validation_ui(ui, spec, &o.value_lists),
+                _ => storage_ui(ui, spec),
+            }
+        }
+    }
+}
+
+fn auto_enter_ui(ui: &mut egui::Ui, spec: &mut FieldSpec, db: &Database, table: u32) {
+    let a = &mut spec.auto_enter;
+    ui.horizontal(|ui| {
+        let mut on = a.stamp.is_some();
+        if ui
+            .checkbox(
+                &mut on,
+                l("Création / Modification :", "Creation / Modification:"),
+            )
+            .changed()
+        {
+            a.stamp = on.then_some(AutoStamp::CreationDate);
+        }
+        if let Some(s) = &mut a.stamp {
+            use AutoStamp::*;
+            egui::ComboBox::from_id_salt("md_stamp")
+                .selected_text(stamp_label(*s))
+                .show_ui(ui, |ui| {
+                    for x in [
+                        CreationDate,
+                        CreationTime,
+                        CreationTimestamp,
+                        CreationName,
+                        CreationAccountName,
+                        ModificationDate,
+                        ModificationTime,
+                        ModificationTimestamp,
+                        ModificationName,
+                        ModificationAccountName,
+                    ] {
+                        ui.selectable_value(s, x, stamp_label(x));
+                    }
+                });
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut on = a.serial.is_some();
+        if ui
+            .checkbox(&mut on, l("Numéro de série", "Serial number"))
+            .changed()
+        {
+            a.serial = on.then(|| "1".into());
+        }
+        if let Some(s) = &mut a.serial {
+            ui.label(l("valeur suivante", "next value"));
+            ui.add(
+                egui::TextEdit::singleline(s)
+                    .id_salt("md_serial")
+                    .desired_width(80.0),
+            );
+            ui.label(l("incrément", "increment"));
+            ui.add(egui::DragValue::new(&mut a.serial_increment).range(1..=u32::MAX));
+        }
+    });
+    opt_text(ui, &mut a.constant, l("Donnée :", "Data:"), "md_constant");
+    opt_text(
+        ui,
+        &mut a.calculation,
+        l("Valeur calculée :", "Calculated value:"),
+        "md_auto_calc",
+    );
+    if a.calculation.is_some() {
+        let mut keep = !a.replace_existing;
+        ui.checkbox(
+            &mut keep,
+            l(
+                "Ne pas remplacer la valeur existante de la rubrique (le cas échéant)",
+                "Do not replace existing value of field (if any)",
+            ),
+        );
+        a.replace_existing = !keep;
+    }
+    // Looked-up value: from an occurrence related to the table's first.
+    let context = db
+        .occurrences
+        .iter()
+        .find(|o| o.base_table == table)
+        .map_or(0, |o| o.id);
+    ui.horizontal(|ui| {
+        let mut on = a.lookup.is_some();
+        if ui
+            .checkbox(&mut on, l("Valeur de référence :", "Looked-up value:"))
+            .changed()
+        {
+            a.lookup = on.then(|| {
+                let from = db
+                    .occurrences
+                    .iter()
+                    .find(|o| o.id != context)
+                    .map_or(0, |o| o.id);
+                Lookup {
+                    context,
+                    from,
+                    field: db
+                        .table_of(from)
+                        .and_then(|t| t.fields.first())
+                        .map_or(0, |f| f.id),
+                    no_match: NoMatch::DontCopy,
+                    copy_empty: false,
+                }
+            });
+        }
+        if let Some(lk) = &mut a.lookup {
+            ui.label(l("copier depuis", "copy from"));
+            occurrence_menu(ui, "md_lookup_to", db, &mut lk.from);
+            field_menu(ui, "md_lookup_field", db, lk.from, &mut lk.field);
+            let opts = [
+                (NoMatch::DontCopy, l("ne rien copier", "don't copy")),
+                (NoMatch::Lower, l("valeur inférieure", "next lower value")),
+                (NoMatch::Higher, l("valeur supérieure", "next higher value")),
+            ];
+            let cur = opts.iter().find(|x| x.0 == lk.no_match).map_or("", |x| x.1);
+            egui::ComboBox::from_id_salt("md_lookup_nomatch")
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (v, s) in opts {
+                        ui.selectable_value(&mut lk.no_match, v, s);
+                    }
+                });
+        }
+    });
+    ui.checkbox(
+        &mut a.prohibit_modification,
+        l(
+            "Interdire la modification de la valeur lors de la saisie",
+            "Prohibit modification of value during data entry",
+        ),
+    );
+}
+
+fn validation_ui(ui: &mut egui::Ui, spec: &mut FieldSpec, lists: &[(u32, String)]) {
+    let v = &mut spec.validation;
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut v.always, true, l("Toujours", "Always"));
+        ui.radio_value(
+            &mut v.always,
+            false,
+            l("Uniquement lors de la saisie", "Only during data entry"),
+        );
+    });
+    ui.checkbox(
+        &mut v.allow_override,
+        l(
+            "Autoriser l'utilisateur à ignorer le contrôle",
+            "Allow user to override during data entry",
+        ),
+    );
+    ui.checkbox(&mut v.not_empty, l("Non vide", "Not empty"));
+    ui.checkbox(&mut v.unique, l("Valeur unique", "Unique value"));
+    ui.checkbox(&mut v.existing, l("Valeur existante", "Existing value"));
+    ui.horizontal(|ui| {
+        let mut on = v.value_list.is_some();
+        if ui
+            .add_enabled(
+                !lists.is_empty(),
+                egui::Checkbox::new(
+                    &mut on,
+                    l("Membre de la liste de valeurs :", "Member of value list:"),
+                ),
+            )
+            .changed()
+        {
+            v.value_list = if on { lists.first().map(|x| x.0) } else { None };
+        }
+        if let Some(id) = &mut v.value_list {
+            let cur = lists
+                .iter()
+                .find(|x| x.0 == *id)
+                .map_or("", |x| x.1.as_str());
+            egui::ComboBox::from_id_salt("md_vl")
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (i, n) in lists {
+                        ui.selectable_value(id, *i, n);
+                    }
+                });
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut on = v.range.is_some();
+        if ui
+            .checkbox(&mut on, l("Dans l'intervalle :", "In range:"))
+            .changed()
+        {
+            v.range = on.then(Default::default);
+        }
+        if let Some((lo, hi)) = &mut v.range {
+            ui.add(
+                egui::TextEdit::singleline(lo)
+                    .id_salt("md_lo")
+                    .desired_width(100.0),
+            );
+            ui.label(l("à", "to"));
+            ui.add(
+                egui::TextEdit::singleline(hi)
+                    .id_salt("md_hi")
+                    .desired_width(100.0),
+            );
+        }
+    });
+    opt_text(
+        ui,
+        &mut v.calculation,
+        l("Contrôlé par calcul :", "Validated by calculation:"),
+        "md_vcalc",
+    );
+    ui.horizontal(|ui| {
+        let mut on = v.max_chars.is_some();
+        if ui
+            .checkbox(
+                &mut on,
+                l(
+                    "Nombre maximal de caractères :",
+                    "Maximum number of characters:",
+                ),
+            )
+            .changed()
+        {
+            v.max_chars = on.then_some(1);
+        }
+        if let Some(n) = &mut v.max_chars {
+            ui.add(egui::DragValue::new(n).range(1..=u32::MAX));
+        }
+    });
+    opt_text(
+        ui,
+        &mut v.message,
+        l(
+            "Message personnalisé (calcul) :",
+            "Custom message (calculation):",
+        ),
+        "md_vmsg",
+    );
+}
+
+fn storage_ui(ui: &mut egui::Ui, spec: &mut FieldSpec) {
+    let s = &mut spec.storage;
+    ui.checkbox(
+        &mut s.global,
+        l(
+            "Utiliser le stockage global (une valeur pour tous les enregistrements)",
+            "Use global storage (one value for all records)",
+        ),
+    );
+    ui.horizontal(|ui| {
+        ui.label(l(
+            "Nombre maximal de répétitions :",
+            "Maximum number of repetitions:",
+        ));
+        ui.add(egui::DragValue::new(&mut s.repetitions).range(1..=32000));
+    });
+    ui.horizontal(|ui| {
+        ui.label(l("Indexation :", "Indexing:"));
+        ui.radio_value(&mut s.indexing, Indexing::None, l("Aucune", "None"));
+        ui.radio_value(&mut s.indexing, Indexing::Minimal, l("Minimale", "Minimal"));
+        ui.radio_value(&mut s.indexing, Indexing::All, l("Complète", "All"));
+    });
+    ui.checkbox(
+        &mut s.auto_index,
+        l(
+            "Créer automatiquement les index si nécessaire",
+            "Automatically create indexes as needed",
+        ),
+    );
+}
+
+impl App {
+    /// File › Manage › Database…: the open record is committed first
+    /// (APP-05 §2.5, 🔸 when FileMaker does it), then a working copy of
+    /// the file with the layouts and records as they are in memory.
+    pub(crate) fn open_manage_database(&mut self) {
+        if !self.commit_record() {
+            return;
+        }
+        let table = self.table();
+        let Some(d) = self.doc.as_ref() else { return };
+        let file = match crate::saved_bytes(d, None).and_then(|b| d.file.replaced(b)) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        // ponytail: the working copy clones every record; a schema-only
+        // database would do once files get large.
+        let db = d.db.clone();
+        let first = db.tables.first().map_or(0, |t| t.id);
+        let to = db.occurrences.first().map_or(0, |o| o.id);
+        let mut dlg = Dialog {
+            file,
+            changed: false,
+            discard: false,
+            // 🔸 FileMaker opened on Rubriques in the tests.
+            tab: Tab::Fields,
+            alert: None,
+            ask: None,
+            table_sel: None,
+            table_name: String::new(),
+            table_order: Order::Creation,
+            table: table.unwrap_or(first),
+            field_sel: None,
+            order: Order::Creation,
+            column: 0,
+            name: String::new(),
+            ty: Ty::Text,
+            comment: String::new(),
+            options: None,
+            occ_table: first,
+            occ_name: String::new(),
+            rel: [to, 0, to, 0],
+            op: JoinOp::Equal,
+            db,
+        };
+        dlg.select_table(first);
+        dlg.occ_name = dlg.occurrence_name();
+        self.manage_db = Some(Box::new(dlg));
+    }
+
+    /// Shows Manage Database while it is open.
+    pub(crate) fn manage_database_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.manage_db.take() else {
+            return;
+        };
+        let file = self.doc.as_ref().map_or("", |d| d.name.as_str());
+        let title = lf(
+            format!("Gérer la base de données pour “{file}”"),
+            format!("Manage Database for “{file}”"),
+        );
+        dlg.type_keys(ctx);
+        let mut close = None;
+        egui::Modal::new(egui::Id::NULL.with("manage_database")).show(ctx, |ui| {
+            ui.set_min_width(760.0);
+            ui.heading(title);
+            ui.horizontal(|ui| {
+                for (t, s) in [
+                    (Tab::Tables, l("Tables", "Tables")),
+                    (Tab::Fields, l("Rubriques", "Fields")),
+                    (Tab::Relationships, l("Liens", "Relationships")),
+                ] {
+                    if ui.selectable_label(dlg.tab == t, s).clicked() && dlg.tab != t {
+                        dlg.go(Then::Tab(t));
+                    }
+                }
+            });
+            ui.separator();
+            match dlg.tab {
+                Tab::Tables => dlg.tables_tab(ui),
+                Tab::Fields => dlg.fields_tab(ui),
+                Tab::Relationships => dlg.relationships_tab(ui),
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    close = Some(true);
+                }
+                if ui.button(l("Annuler", "Cancel")).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        dlg.options_dialog(ctx);
+        dlg.ask_dialog(ctx);
+        dlg.alert_dialog(ctx);
+        match close {
+            Some(true) => {
+                if let Err(e) = self.commit_manage_database(&dlg) {
+                    dlg.alert = Some(e);
+                    self.manage_db = Some(dlg);
+                }
+            }
+            Some(false) if dlg.changed => {
+                dlg.ask = Some(Ask::CancelAll);
+                self.manage_db = Some(dlg);
+            }
+            Some(false) => {}
+            None if dlg.discard => {}
+            None => self.manage_db = Some(dlg),
+        }
+    }
+
+    /// OK: the working copy's schema replaces the file's; records stay.
+    fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+        if !dlg.changed {
+            return Ok(());
+        }
+        let d = self.doc.as_mut().ok_or("no file")?;
+        d.db.reload_schema(&mut d.file, dlg.file.bytes().to_vec())
+            .map_err(|e| e.to_string())?;
+        crate::design::reload_layouts(d);
+        self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+/// APP-05's vectors G01–G22 that the app can run (G08 and G09's paste
+/// need Copier / Coller, not built yet), on a blank file (one table, no
+/// fields) in the French UI.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn harness() -> Harness<'static, App> {
+        let mut app = App::default();
+        app.new_blank();
+        let mut h = Harness::builder()
+            .with_size([1200.0, 1000.0])
+            .with_context_setup(|ctx| {
+                ctx.add_font_provider(std::sync::Arc::new(
+                    egui_system_font_provider::SystemFontProvider::new(),
+                ));
+            })
+            .build_eframe(move |cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::light());
+                app
+            });
+        h.run_steps(2);
+        h.state_mut().open_manage_database();
+        h.run_steps(12);
+        h
+    }
+
+    /// A label's text is shown.
+    fn shown(h: &Harness<'_, App>, text: &str) -> bool {
+        h.query_all_by_value(text).next().is_some()
+    }
+
+    fn dlg<'a>(h: &'a mut Harness<'_, App>) -> &'a mut Dialog {
+        h.state_mut().manage_db.as_mut().unwrap()
+    }
+
+    /// Clicks `label` in the dialog on top (drawn last).
+    fn click(h: &mut Harness<'_, App>, label: &str) {
+        h.get_all_by_label(label).last().unwrap().click();
+        h.run_steps(12);
+    }
+
+    /// Types into Nom (the state egui's text edit writes) and picks Type.
+    fn boxes(h: &mut Harness<'_, App>, name: &str, ty: Ty) {
+        let d = dlg(h);
+        d.name = name.into();
+        d.ty = ty;
+        h.run_steps(1);
+    }
+
+    fn create(h: &mut Harness<'_, App>, name: &str, ty: Ty) {
+        boxes(h, name, ty);
+        click(h, l("Créer", "Create"));
+    }
+
+    fn alert(h: &mut Harness<'_, App>) -> Option<String> {
+        dlg(h).alert.clone()
+    }
+
+    fn names(h: &mut Harness<'_, App>) -> Vec<String> {
+        dlg(h).listed().iter().map(|f| f.name.clone()).collect()
+    }
+
+    fn selected(h: &mut Harness<'_, App>) -> Option<String> {
+        let d = dlg(h);
+        d.field_sel.and_then(|f| d.field(f)).map(|f| f.name.clone())
+    }
+
+    /// G01–G07, G10–G13: the Rubriques tab.
+    #[test]
+    fn fields_tab() {
+        let mut h = harness();
+        // G01: Rubriques, Nom empty, Texte, only Créer.
+        assert_eq!(dlg(&mut h).tab, Tab::Fields);
+        assert!(dlg(&mut h).name.is_empty());
+        assert_eq!(dlg(&mut h).ty, Ty::Text);
+        assert_eq!(
+            dlg(&mut h).field_buttons(),
+            [true, false, false, false, false]
+        );
+        assert!(shown(&h, l("0 rubrique", "0 field")));
+        // G02: empty name.
+        create(&mut h, "", Ty::Text);
+        assert_eq!(alert(&mut h).as_deref(), Some(empty_name_message()));
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none());
+        create(&mut h, "t", Ty::Text);
+        // G03: appended, selected, the count; the boxes keep their values.
+        create(&mut h, "nf1", Ty::Text);
+        assert_eq!(names(&mut h), ["t", "nf1"]);
+        assert_eq!(selected(&mut h).as_deref(), Some("nf1"));
+        assert_eq!(dlg(&mut h).name, "nf1");
+        assert!(shown(&h, l("2 rubriques", "2 fields")));
+        assert_eq!(dlg(&mut h).field_buttons(), [true, false, true, true, true]);
+        // G04: Dupliquer.
+        click(&mut h, l("Dupliquer", "Duplicate"));
+        assert_eq!(
+            names(&mut h),
+            ["t", "nf1", &format!("nf1 {}", l("Copie", "Copy"))]
+        );
+        assert_eq!(
+            selected(&mut h).as_deref(),
+            Some(format!("nf1 {}", l("Copie", "Copy")).as_str())
+        );
+        // G05: select nf1, Nom nf2, Modifier (Options… off meanwhile).
+        click(&mut h, "nf1");
+        boxes(&mut h, "nf2", Ty::Text);
+        assert_eq!(dlg(&mut h).field_buttons(), [true, true, true, true, false]);
+        click(&mut h, l("Modifier", "Change"));
+        assert_eq!(
+            names(&mut h),
+            ["t", "nf2", &format!("nf1 {}", l("Copie", "Copy"))]
+        );
+        // G06: a used name, any case.
+        create(&mut h, "T", Ty::Text);
+        assert_eq!(
+            alert(&mut h).as_deref(),
+            Some(message(&EditError::Exists("T".into()), false).as_str())
+        );
+        click(&mut h, "OK");
+        // G07: AND → the formula warning; Annuler creates nothing.
+        create(&mut h, "AND", Ty::Text);
+        assert_eq!(dlg(&mut h).ask, Some(Ask::OddName(Target::CreateField)));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert_eq!(names(&mut h).len(), 3);
+        // … and OK creates it.
+        create(&mut h, "a::b", Ty::Text);
+        click(&mut h, "OK");
+        assert_eq!(names(&mut h).last().map(String::as_str), Some("a::b"));
+        // G10: nf2 Texte → Nombre with Ctrl+N: no message.
+        click(&mut h, "nf2");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.run_steps(1);
+        assert_eq!(dlg(&mut h).ty, Ty::Number);
+        click(&mut h, l("Modifier", "Change"));
+        assert!(dlg(&mut h).ask.is_none() && alert(&mut h).is_none());
+        let nf2 = dlg(&mut h).field_by("nf2");
+        assert_eq!(dlg(&mut h).field(nf2).unwrap().data_type, DataType::Number);
+        // G11: t Texte → Date with Ctrl+D: the message; Annuler keeps Texte.
+        click(&mut h, "t");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::D);
+        h.run_steps(1);
+        click(&mut h, l("Modifier", "Change"));
+        assert_eq!(dlg(&mut h).ask, Some(Ask::DateSwitch));
+        assert!(shown(&h, date_message()));
+        click(&mut h, l("Annuler", "Cancel"));
+        let t = dlg(&mut h).field_sel.unwrap();
+        assert_eq!(dlg(&mut h).field(t).unwrap().data_type, DataType::Text);
+        dlg(&mut h).ty = Ty::Text;
+        // G12: the third column's header cycles.
+        let header = l(
+            "Options / Commentaires / Avancé   (cliquer pour permuter)",
+            "Options / Comments / Advanced   (click to toggle)",
+        );
+        for want in [1, 2, 0] {
+            click(&mut h, header);
+            assert_eq!(dlg(&mut h).column, want);
+        }
+        // G13: Supprimer nf1 Copie → confirmation, then nf2 (before it).
+        click(&mut h, &format!("nf1 {}", l("Copie", "Copy")));
+        click(&mut h, l("Supprimer", "Delete"));
+        let copy = dlg(&mut h).field_by(&format!("nf1 {}", l("Copie", "Copy")));
+        assert_eq!(dlg(&mut h).ask, Some(Ask::DeleteField(copy)));
+        click(&mut h, l("Supprimer", "Delete"));
+        assert_eq!(names(&mut h), ["t", "nf2", "a::b"]);
+        assert_eq!(selected(&mut h).as_deref(), Some("nf2"));
+    }
+
+    /// G09's question: an unsaved Nom, then another field picked.
+    #[test]
+    fn save_first() {
+        let mut h = harness();
+        create(&mut h, "a", Ty::Text);
+        create(&mut h, "b", Ty::Text);
+        click(&mut h, "a");
+        boxes(&mut h, "a2", Ty::Text);
+        let b = dlg(&mut h).field_by("b");
+        click(&mut h, "b");
+        assert_eq!(dlg(&mut h).ask, Some(Ask::SaveFirst(Then::Field(b))));
+        assert!(shown(
+            &h,
+            &lf(
+                "Enregistrer d'abord les modifications apportées à “a” ?".into(),
+                "Save changes to “a” first?".into()
+            )
+        ));
+        click(&mut h, l("Enregistrer", "Save"));
+        assert_eq!(names(&mut h), ["a2", "b"]);
+        assert_eq!(selected(&mut h).as_deref(), Some("b"));
+        // Ne pas enregistrer drops the change.
+        boxes(&mut h, "b2", Ty::Text);
+        click(&mut h, "a2");
+        click(&mut h, l("Ne pas enregistrer", "Don't Save"));
+        assert_eq!(names(&mut h), ["a2", "b"]);
+        assert_eq!(selected(&mut h).as_deref(), Some("a2"));
+    }
+
+    /// G15–G21: tables, occurrences, a relationship, OK.
+    #[test]
+    fn tables_relationships_ok() {
+        let mut h = harness();
+        create(&mut h, "Clé primaire", Ty::Text);
+        let k1 = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, "Tables");
+        let first = dlg(&mut h).db.tables[0].name.clone();
+        // The first table is selected; Créer with its name: G17.
+        assert_eq!(dlg(&mut h).table_name, first);
+        click(&mut h, l("Créer", "Create"));
+        assert_eq!(
+            alert(&mut h).as_deref(),
+            Some(message(&EditError::Exists(String::new()), true).as_str())
+        );
+        click(&mut h, "OK");
+        dlg(&mut h).table_name.clear();
+        h.run_steps(1);
+        click(&mut h, l("Créer", "Create"));
+        assert_eq!(alert(&mut h).as_deref(), Some(empty_name_message()));
+        click(&mut h, "OK");
+        // G15: T2 with its five fields and occurrence.
+        dlg(&mut h).table_name = "T2".into();
+        h.run_steps(1);
+        click(&mut h, l("Créer", "Create"));
+        assert!(shown(
+            &h,
+            l("5 rubriques, 0 enregistrements", "5 fields, 0 records")
+        ));
+        assert!(shown(
+            &h,
+            l(
+                "2 tables définies dans ce fichier",
+                "2 tables defined in this file"
+            )
+        ));
+        let t2 = dlg(&mut h).table_sel.unwrap();
+        let fields: Vec<String> = dlg(&mut h)
+            .db
+            .tables
+            .iter()
+            .find(|t| t.id == t2)
+            .unwrap()
+            .fields
+            .iter()
+            .map(|f| f.name.clone())
+            .collect();
+        assert_eq!(
+            fields,
+            standard_fields()
+                .iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>()
+        );
+        // G16: T2 → T3 renames its occurrence too.
+        dlg(&mut h).table_name = "T3".into();
+        h.run_steps(1);
+        click(&mut h, l("Modifier", "Change"));
+        let tos: Vec<String> = dlg(&mut h)
+            .db
+            .occurrences
+            .iter()
+            .map(|o| o.name.clone())
+            .collect();
+        assert!(
+            tos.contains(&"T3".to_string()) && !tos.contains(&"T2".to_string()),
+            "{tos:?}"
+        );
+        // G18: Supprimer opens « Supprimer des tables »; cancelled.
+        click(&mut h, l("Supprimer", "Delete"));
+        assert!(shown(&h, l("Supprimer des tables", "Delete Tables")));
+        assert!(
+            h.query_by_label(l(
+                "Supprimer également les occurrences de ces tables dans le graphique",
+                "Also delete occurrences of these tables in the graph"
+            ))
+            .is_some()
+        );
+        click(&mut h, l("Annuler", "Cancel"));
+        assert_eq!(dlg(&mut h).db.tables.len(), 2);
+        // G19: an occurrence of the first table: « <table> 2 ».
+        click(&mut h, l("Liens", "Relationships"));
+        assert_eq!(dlg(&mut h).occ_name, format!("{first} 2"));
+        click(&mut h, l("Ajouter une occurrence", "Add Table Occurrence"));
+        let occ2 = dlg(&mut h)
+            .db
+            .occurrences
+            .iter()
+            .find(|o| o.name == format!("{first} 2"))
+            .unwrap()
+            .id;
+        // G20: « <table> 2::Clé primaire = T3::Clé primaire » (the menus'
+        // picks set directly).
+        let (t3_to, key) = {
+            let d = dlg(&mut h);
+            let o = d.db.occurrences.iter().find(|o| o.name == "T3").unwrap().id;
+            (o, d.db.table_of(o).unwrap().fields[0].id)
+        };
+        dlg(&mut h).rel = [occ2, k1, t3_to, key];
+        h.run_steps(1);
+        assert_eq!(dlg(&mut h).op, JoinOp::Equal);
+        click(&mut h, l("Ajouter le lien", "Add Relationship"));
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        assert!(shown(
+            &h,
+            &format!(
+                "{first} 2::Clé primaire = T3::{}",
+                l("Clé primaire", "PrimaryKey")
+            )
+        ));
+        // G21: OK, no question; tables, occurrences and layout at once.
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        let tables: Vec<&str> = d.db.tables.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tables, [first.as_str(), "T3"]);
+        assert!(
+            d.db.occurrences
+                .iter()
+                .any(|o| o.name == format!("{first} 2"))
+        );
+        assert_eq!(d.db.relationships.len(), 1);
+        let layouts: Vec<&str> = d.layouts.iter().map(|l| l.name.as_str()).collect();
+        assert!(layouts.contains(&"T3"), "{layouts:?}");
+        assert!(h.state().dirty);
+    }
+
+    /// G14: Annuler → Supprimer discards every change; reopened, the file
+    /// is as it was.
+    #[test]
+    fn cancel_discards() {
+        let mut h = harness();
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        create(&mut h, "x", Ty::Text);
+        click(&mut h, "Tables");
+        dlg(&mut h).table_name = "T2".into();
+        h.run_steps(1);
+        click(&mut h, l("Créer", "Create"));
+        assert_eq!(dlg(&mut h).db.tables.len(), 2);
+        // The dialog's own Annuler (the first one drawn).
+        h.get_all_by_label(l("Annuler", "Cancel"))
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(12);
+        assert_eq!(dlg(&mut h).ask, Some(Ask::CancelAll));
+        assert!(shown(&h, cancel_all_message()));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert!(h.state().manage_db.is_some());
+        h.get_all_by_label(l("Annuler", "Cancel"))
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(12);
+        click(&mut h, l("Supprimer", "Delete"));
+        assert!(h.state().manage_db.is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        assert_eq!(d.db.tables.len(), 1);
+        assert!(d.db.tables[0].fields.is_empty());
+        assert_eq!(d.file.bytes(), bytes.as_slice());
+        assert!(!h.state().dirty);
+        h.state_mut().open_manage_database();
+        h.run_steps(2);
+        assert!(shown(&h, l("0 rubrique", "0 field")));
+    }
+
+    /// The task's scenario: Create › Blank, a table, fields of every
+    /// kind, an auto-enter serial; OK; a record shows the serial and the
+    /// calculation.
+    #[test]
+    fn create_table_and_fields() {
+        let mut h = harness();
+        click(&mut h, "Tables");
+        dlg(&mut h).table_name = "Invoices".into();
+        h.run_steps(1);
+        click(&mut h, l("Créer", "Create"));
+        assert!(alert(&mut h).is_none());
+        let tid = dlg(&mut h).table_sel.unwrap();
+        click(&mut h, l("Rubriques", "Fields"));
+        dlg(&mut h).table = tid;
+        h.run_steps(1);
+        create(&mut h, "Label", Ty::Text);
+        create(&mut h, "Amount", Ty::Number);
+        create(&mut h, "Due", Ty::Date);
+        create(&mut h, "Id", Ty::Number);
+        // Id: auto-enter serial through Options….
+        let id = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, "Options…");
+        click(&mut h, l("Numéro de série", "Serial number"));
+        assert_eq!(
+            dlg(&mut h)
+                .options
+                .as_ref()
+                .unwrap()
+                .spec
+                .auto_enter
+                .serial
+                .as_deref(),
+            Some("1")
+        );
+        click(&mut h, "OK");
+        assert!(dlg(&mut h).options.is_none());
+        // A calculation: Créer opens its options.
+        create(&mut h, "Double", Ty::Calc);
+        {
+            let o = dlg(&mut h).options.as_mut().unwrap();
+            o.spec.field_type = FieldType::Calculated {
+                formula: "Amount * 2".into(),
+                stored: true,
+            };
+            o.spec.data_type = DataType::Number;
+        }
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        assert!(shown(&h, l("Calcul - Nombre", "Calculation - Number")));
+        // A summary: Total of Amount.
+        let amount = dlg(&mut h).field_by("Amount");
+        create(&mut h, "SumAmount", Ty::Summary);
+        if let Some(FieldType::Summary { field, .. }) =
+            dlg(&mut h).options.as_mut().map(|o| &mut o.spec.field_type)
+        {
+            *field = amount;
+        }
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        click(&mut h, "OK");
+        let left = h
+            .state()
+            .manage_db
+            .as_ref()
+            .map(|d| (d.alert.clone(), d.ask, d.options.is_some()));
+        assert!(left.is_none(), "{left:?}");
+
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.id == tid).unwrap();
+        let kinds: Vec<(&str, FieldKind, DataType)> = t
+            .fields
+            .iter()
+            .skip(5)
+            .map(|f| (f.name.as_str(), f.kind, f.data_type))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("Label", FieldKind::Normal, DataType::Text),
+                ("Amount", FieldKind::Normal, DataType::Number),
+                ("Due", FieldKind::Normal, DataType::Date),
+                ("Id", FieldKind::Normal, DataType::Number),
+                ("Double", FieldKind::Calculated, DataType::Number),
+                ("SumAmount", FieldKind::Summary, DataType::Number),
+            ]
+        );
+        let double = t.fields.iter().find(|f| f.name == "Double").unwrap().id;
+        let key = t.fields[0].id;
+        let r = d.db.new_record(tid).unwrap();
+        d.db.set_values(tid, r, &[(amount, "21".into())]);
+        assert_eq!(d.db.value(tid, r, id).to_text(), "1");
+        assert_eq!(d.db.value(tid, r, double).to_text(), "42");
+        assert_eq!(d.db.value(tid, r, key).to_text().len(), 36, "UUID key");
+    }
+
+    /// G22: an open record is committed when the dialog opens, its value
+    /// kept.
+    #[test]
+    fn open_record_committed() {
+        let mut h = harness();
+        create(&mut h, "n", Ty::Text);
+        click(&mut h, "OK");
+        let app = h.state_mut();
+        let t = app.table().unwrap();
+        let d = app.doc.as_mut().unwrap();
+        let f = d.db.tables.iter().find(|x| x.id == t).unwrap().fields[0].id;
+        let r = d.db.new_record(t).unwrap();
+        d.db.set_values(t, r, &[(f, "v".into())]);
+        app.editing = Some((t, r));
+        app.open_manage_database();
+        assert!(app.editing.is_none());
+        assert!(app.manage_db.is_some());
+        app.manage_db = None;
+        let d = app.doc.as_ref().unwrap();
+        assert_eq!(d.db.value(t, r, f).to_text(), "v");
+    }
+
+    /// APP-05's French texts, word for word.
+    #[test]
+    fn french_messages() {
+        i18n::set_french(Some(true));
+        assert_eq!(
+            empty_name_message(),
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément."
+        );
+        assert_eq!(
+            message(&EditError::Exists("t".into()), false),
+            "Le nom “t” est déjà utilisé. Veuillez indiquer un nom unique."
+        );
+        assert_eq!(
+            message(&EditError::Exists("T2".into()), true),
+            "Ce nom est déjà utilisé. Veuillez indiquer un nom unique."
+        );
+        assert_eq!(
+            cancel_all_message(),
+            "Souhaitez-vous supprimer TOUTES les modifications apportées dans cette boîte de dialogue aux tables, aux rubriques et aux liens ?"
+        );
+        let names: Vec<String> = standard_fields().into_iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Clé primaire",
+                "Horodatage de création",
+                "Créé par",
+                "Horodatage de modification",
+                "Modifié par"
+            ]
+        );
+        i18n::set_french(None);
+    }
+
+    #[test]
+    fn odd_names() {
+        assert!(odd_name("a+b"));
+        assert!(odd_name("x AND y"));
+        assert!(odd_name("a::b"));
+        assert!(odd_name("1abc"));
+        assert!(odd_name(".a"));
+        assert!(odd_name("Left"));
+        assert!(!odd_name("Horodatage de création"));
+    }
+
+    impl Dialog {
+        fn field_by(&self, name: &str) -> u32 {
+            self.listed()
+                .iter()
+                .find(|f| f.name == name)
+                .map_or(0, |f| f.id)
+        }
+    }
+}

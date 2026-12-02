@@ -78,6 +78,7 @@ enum Act {
     OpenPath(String),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ClearRecent,
+    ManageDatabase,
     Security,
     CustomFunctions,
     Print,
@@ -466,15 +467,7 @@ impl App {
         v.push(Node::Sub {
             label: security_ui::t("Manage").into(),
             on: true,
-            items: vec![
-                item(security_ui::t("Security…").into(), "", full, Act::Security),
-                item(
-                    custom_functions::t("Custom Functions…").into(),
-                    "",
-                    full,
-                    Act::CustomFunctions,
-                ),
-            ],
+            items: self.manage_items(full),
         });
         let can_print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
         v.extend([
@@ -1262,18 +1255,44 @@ impl App {
         }
     }
 
-    /// Layout mode's Manage button: Security…, Custom Functions….
-    pub(crate) fn manage_button(&mut self, ui: &mut egui::Ui) {
-        let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
-        let nodes = [
+    /// File › Manage, in FileMaker's order; what BaseCraft has no dialog
+    /// for is greyed (APP-01 known.tsv).
+    fn manage_items(&self, full: bool) -> Vec<Node> {
+        vec![
+            it(
+                "Base de données…",
+                "Database…",
+                "Ctrl+Shift+D",
+                full,
+                Act::ManageDatabase,
+            ),
             item(security_ui::t("Security…").into(), "", full, Act::Security),
+            grey("Listes de valeurs…", "Value Lists…", ""),
+            grey("Modèles…", "Layouts…", ""),
+            it(
+                "Scripts…",
+                "Scripts…",
+                "Ctrl+Shift+S",
+                self.engine.is_some(),
+                Act::Workspace,
+            ),
+            grey("Sources de données externes…", "External Data Sources…", ""),
+            grey("Conteneurs…", "Containers…", ""),
             item(
                 custom_functions::t("Custom Functions…").into(),
                 "",
                 full,
                 Act::CustomFunctions,
             ),
-        ];
+            grey("Menus personnalisés…", "Custom Menus…", ""),
+            grey("Thèmes…", "Themes…", ""),
+        ]
+    }
+
+    /// Layout mode's Manage button: File › Manage's items.
+    pub(crate) fn manage_button(&mut self, ui: &mut egui::Ui) {
+        let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        let nodes = self.manage_items(full);
         let mut act = None;
         ui.menu_button(security_ui::t("Manage"), |ui| draw(ui, &nodes, &mut act));
         if let Some(a) = act {
@@ -1998,6 +2017,7 @@ impl App {
                 pr.recent.clear();
                 prefs::set(pr);
             }
+            Act::ManageDatabase => self.open_manage_database(),
             Act::Security => self.open_security(),
             Act::CustomFunctions => self.open_custom_functions(ctx),
             Act::Print => self.print(ctx, true),
