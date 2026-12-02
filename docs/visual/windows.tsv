@@ -4,7 +4,7 @@ VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout M
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	verified
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
-VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	snapshot, fails: row check boxes unmatched since the comparator treats « case » as descriptive
+VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	verified
 VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	verified
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	verified
 VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one empty request	verified

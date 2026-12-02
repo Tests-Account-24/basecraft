@@ -120,7 +120,7 @@ Consolas (`consola.ttf`) and its pane titles in Segoe UI Semibold
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 14 of 85 windows.
+Visually verified: 15 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -171,10 +171,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 5.1 / 255, 4.4% differ by more than 32 (not gating)
 - Window: FileMaker 441 × 413 px, BaseCraft 439 × 381 px (scale 1 / 1)
-- Controls: 21 of 23 within ±2 px with the right label and font
+- Controls: 23 of 23 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 5 of 14 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-07 — Script Workspace (workspace.rs)
 
@@ -349,6 +349,26 @@ Status: **no BaseCraft snapshot** (run the snapshot test).
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-35 — Developer Utilities / encrypt a copy (security_ui.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-36 — Go to Record (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-37 — Save Find (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-38 — Edit Saved Finds (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-39 — Save record? (browse.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-40 — Revert Record (browse.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
