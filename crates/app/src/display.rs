@@ -161,6 +161,8 @@ pub fn render(
         use fmp12::layouts::portal_flags as pf;
         let f = o.portal_flags;
         st.scroll_bar = o.kind == PORTAL && f & pf::SCROLL_BAR != 0 && f & pf::WHEN_SCROLLING == 0;
+        // On screen, Windows' own (`chrome::portal_bar`).
+        st.scroll_bar = false;
     }
     let mut items = render_layout(
         &[obj],

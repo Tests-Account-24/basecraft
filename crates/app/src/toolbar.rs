@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, Color32};
 use fmp12::triggers::event;
 
-use crate::{App, Mode, View, design, i18n, tr};
+use crate::{App, Mode, View, chrome, design, i18n, tr};
 
 pub fn tx(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -41,6 +41,19 @@ pub fn tx(key: &'static str) -> &'static str {
             "Le partage d'un fichier demande FileMaker Server."
         }
         "Record number" => "Numéro d'enregistrement",
+        "Previous record" => "Enregistrement précédent",
+        "Next record" => "Enregistrement suivant",
+        "Record slider" => "Curseur des enregistrements",
+        "Records pie chart" => "Graphique circulaire des enregistrements",
+        "Form View" => "Afficher en formulaire",
+        "List View" => "Afficher en liste",
+        "Table View" => "Afficher en tableau",
+        "Quick Find magnifier" => "Loupe de recherche rapide",
+        "Find options" => "Options de recherche",
+        "Status toolbar" => "Barre d'outils d'état",
+        "Record navigation" => "Navigation des enregistrements",
+        "Layout bar" => "Barre de modèle",
+        "Content" => "Contenu",
         "Saved Finds" => "Recherches enregistrées",
         "Pages" => "Pages",
         "Save as Excel" => "Enregistrer au format Excel",
@@ -182,14 +195,19 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
     };
     match icon {
         Icon::ShowAll => {
-            for d in [vec2(-2.0, -2.0), vec2(2.0, 2.0)] {
+            for d in [vec2(-3.0, -3.0), vec2(-1.5, -1.5)] {
                 p.rect_stroke(
-                    Rect::from_center_size(c + d, vec2(10.0, 10.0)),
-                    1.0,
-                    s,
+                    Rect::from_center_size(c + d, vec2(11.0, 11.0)),
+                    0.0,
+                    Stroke::new(1.0, color),
                     egui::StrokeKind::Inside,
                 );
             }
+            p.rect_filled(
+                Rect::from_center_size(c + vec2(1.5, 1.5), vec2(11.0, 11.0)),
+                0.0,
+                color,
+            );
         }
         Icon::New | Icon::Delete => {
             square(p);
@@ -217,13 +235,26 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
             p.line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], s);
         }
         Icon::Sort => {
-            p.line_segment([c + vec2(-3.0, -6.0), c + vec2(-3.0, 6.0)], s);
-            p.line_segment([c + vec2(-6.0, 3.0), c + vec2(-3.0, 6.0)], s);
-            p.line_segment([c + vec2(0.0, 3.0), c + vec2(-3.0, 6.0)], s);
-            for (i, w) in [2.0, 4.0, 6.0].into_iter().enumerate() {
-                let y = c.y - 5.0 + i as f32 * 4.0;
-                p.line_segment([pos2(c.x + 2.0, y), pos2(c.x + 2.0 + w, y)], s);
-            }
+            let s = Stroke::new(1.0, color);
+            p.line_segment([c + vec2(-3.5, -6.0), c + vec2(-3.5, 6.0)], s);
+            p.line_segment([c + vec2(-6.5, 3.0), c + vec2(-3.5, 6.0)], s);
+            p.line_segment([c + vec2(-0.5, 3.0), c + vec2(-3.5, 6.0)], s);
+            let small = egui::FontId::proportional(7.0);
+            p.text(
+                c + vec2(3.0, -3.5),
+                egui::Align2::CENTER_CENTER,
+                "a",
+                small.clone(),
+                color,
+            );
+            p.text(
+                c + vec2(3.0, 3.0),
+                egui::Align2::CENTER_CENTER,
+                "z",
+                small,
+                color,
+            );
+            let _ = pos2;
         }
         Icon::Page => {
             p.rect_stroke(
@@ -262,6 +293,52 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
             p.line_segment([c + vec2(3.0, -4.0), c + vec2(0.0, -7.0)], s);
         }
     }
+}
+
+/// The layout bar's View As icons, 14 × 10 around `c`.
+fn view_icon(p: &egui::Painter, c: egui::Pos2, v: View, color: Color32) {
+    use egui::{Rect, Stroke, vec2};
+    let r = Rect::from_center_size(c, vec2(14.0, 10.0));
+    let s = Stroke::new(1.0, color);
+    match v {
+        View::Form => {
+            p.rect_stroke(r, 0.0, s, egui::StrokeKind::Inside);
+            p.hline(r.x_range(), r.top() + 4.5, s);
+        }
+        View::List => {
+            for i in 0..5 {
+                p.hline(r.x_range(), r.top() + 0.5 + 2.0 * i as f32, s);
+            }
+        }
+        View::Table => {
+            p.rect_stroke(r, 0.0, s, egui::StrokeKind::Inside);
+            for i in 1..3 {
+                p.hline(r.x_range(), r.top() + 0.5 + 3.0 * i as f32, s);
+            }
+            for i in 1..4 {
+                p.vline(r.left() + 0.5 + 3.5 * i as f32, r.y_range(), s);
+            }
+        }
+    }
+}
+
+/// The formatting bar's « Aa »: a capital and a small raised a.
+fn aa_glyph(p: &egui::Painter, r: egui::Rect, color: Color32) {
+    let c = r.center();
+    p.text(
+        c + egui::vec2(-2.5, 1.0),
+        egui::Align2::CENTER_CENTER,
+        "A",
+        chrome::font(10.0),
+        color,
+    );
+    p.text(
+        c + egui::vec2(3.5, -1.5),
+        egui::Align2::CENTER_CENTER,
+        "a",
+        chrome::font(8.0),
+        color,
+    );
 }
 
 /// A toolbar button: icon above, label below (FileMaker's look).
@@ -357,243 +434,589 @@ impl App {
         }
     }
 
-    /// Status toolbar: Browse, Find and Preview modes (Layout mode shows
-    /// the designer's tools).
+    /// Status toolbar (58 pt and a line, VIS-01 §4): the record book, the
+    /// counts, then the mode's buttons; Layout mode shows the designer's
+    /// tools.
     pub fn status_toolbar(&mut self, ui: &mut egui::Ui) {
-        if matches!(
-            self.active.as_ref().map(|a| &a.wait),
-            Some(script::Suspend::Pause(_))
-        ) {
-            let now = ui.input(|i| i.time);
-            ui.horizontal(|ui| {
-                ui.colored_label(Color32::from_rgb(0, 90, 180), tr("Script paused"));
-                if ui.button(tr("Continue")).clicked() {
-                    self.answer(script::Answer::Continue, now);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    self.answer(script::Answer::Cancel, now);
-                }
-            });
-            ui.separator();
-        }
+        let (band, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), chrome::TOOLBAR + 1.0),
+            egui::Sense::hover(),
+        );
+        let o = band.min;
+        let w = band.width();
+        // Placed widgets move the cursor: they go in a child.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(band));
+        let name = if self.designer.is_some() {
+            if crate::i18n::french() {
+                "Barre d'outils de modèle"
+            } else {
+                "Layout toolbar"
+            }
+        } else {
+            tx("Status toolbar")
+        };
+        chrome::region(
+            ui,
+            chrome::at(o, [0.0, 0.0, w, chrome::TOOLBAR + 1.0]),
+            name,
+        );
+        ui.painter().rect_filled(band, 0.0, egui::Color32::WHITE);
+        chrome::line(
+            ui,
+            chrome::at(o, [0.0, chrome::TOOLBAR, w, 1.0]),
+            chrome::TOOLBAR_LINE,
+        );
         // Layout mode: the tools, New Layout/Report; at the right Manage
         // and the inspector (APP-01 §2.2).
         if self.designer.is_some() {
-            ui.horizontal(|ui| {
-                let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) else {
-                    return;
-                };
-                ds.tools(ui);
-                ui.separator();
-                if ui.button(tr("New Layout/Report")).clicked() {
-                    ds.open_new_layout(d);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(ds) = self.designer.as_mut() {
-                        ui.toggle_value(&mut ds.show_inspector, tr("Inspector"));
-                    }
-                    self.manage_button(ui);
-                });
-            });
+            self.layout_toolbar(ui, o, w);
             return;
         }
         let Some(t) = self.table() else { return };
         let total = self.total(t);
         let found = self.found(t).len();
         let mode = self.mode();
-        let labels = !self.bar.no_labels;
         let (pos, count) = match mode {
             Mode::Find => (self.req, self.requests.len().max(self.req + 1)),
             Mode::Preview => (self.page, self.pages.max(1)),
             _ => (*self.current.get(&t).unwrap_or(&0), found),
         };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // The book: previous, next.
-            if ui
-                .add_enabled(pos > 0, egui::Button::new("◀"))
-                .on_hover_text(tr("Previous"))
-                .clicked()
-            {
-                self.step_record(false);
+        self.record_book(ui, o, pos, count, found, total);
+        let labels = !self.bar.no_labels;
+        let hidden = self.bar.hidden.clone();
+        // FileMaker's own places when nothing is customized.
+        if mode == Mode::Browse && labels && hidden.is_empty() {
+            self.browse_tools(ui, o, w, found, total);
+        } else {
+            let mut ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(chrome::at(o, [322.0, 9.0, w - 326.0, 46.0]))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            self.flow_tools(&mut ui, mode, count, found, total, labels, &hidden);
+        }
+        // A paused script's Continue / Cancel, and the unsaved mark.
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(chrome::at(o, [900.0, 9.0, (w - 1100.0).max(160.0), 46.0]))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if matches!(
+            self.active.as_ref().map(|a| &a.wait),
+            Some(script::Suspend::Pause(_))
+        ) {
+            let now = ui.input(|i| i.time);
+            ui.colored_label(Color32::from_rgb(0, 90, 180), tr("Script paused"));
+            if ui.button(tr("Continue")).clicked() {
+                self.answer(script::Answer::Continue, now);
             }
-            if ui
-                .add_enabled(pos + 1 < count, egui::Button::new("▶"))
-                .on_hover_text(tr("Next"))
-                .clicked()
-            {
-                self.step_record(true);
+            if ui.button(tr("Cancel")).clicked() {
+                self.answer(script::Answer::Cancel, now);
             }
-            // Record number (Enter goes there) above the slider.
-            ui.vertical(|ui| {
-                let shown = if count == 0 { 0 } else { pos + 1 };
-                let s = self.bar.goto.get_or_insert_with(|| shown.to_string());
-                let r = ui.add(
-                    egui::TextEdit::singleline(s)
-                        .desired_width(56.0)
-                        .id_salt("bc_record_number"),
-                );
-                let r = r.on_hover_text(tx("Record number"));
-                if r.lost_focus() {
-                    let n = s.trim().parse::<usize>().ok();
-                    self.bar.goto = None;
-                    if let Some(n) =
-                        n.filter(|n| *n >= 1 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    {
-                        match mode {
-                            Mode::Find => self.switch_request((n - 1).min(count - 1)),
-                            Mode::Preview => self.page = (n - 1).min(count - 1),
-                            _ => self.go_to(n - 1),
-                        }
-                    }
-                } else if !r.has_focus() {
-                    self.bar.goto = None;
-                }
-                if count > 1 {
-                    let mut v = pos + 1;
-                    let slider = egui::Slider::new(&mut v, 1..=count)
-                        .show_value(false)
-                        .trailing_fill(true);
-                    if ui.add_sized([56.0, 12.0], slider).changed() {
-                        match mode {
-                            Mode::Find => self.switch_request(v - 1),
-                            Mode::Preview => self.page = v - 1,
-                            _ => self.go_to(v - 1),
-                        }
-                    }
-                }
-            });
-            // Counts: found, total (Sorted / Unsorted).
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let small = |s: String| egui::RichText::new(s).size(11.0);
+        }
+        if self.dirty {
+            ui.colored_label(Color32::from_rgb(180, 90, 0), tr("Unsaved changes"));
+        }
+    }
+
+    /// The book (previous, next, record number over the slider), the
+    /// found-set pie and the counts, at FileMaker's places.
+    fn record_book(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: egui::Pos2,
+        pos: usize,
+        count: usize,
+        found: usize,
+        total: usize,
+    ) {
+        let mode = self.mode();
+        let at = |r| chrome::at(o, r);
+        chrome::region(ui, at([3.0, 9.0, 312.0, 46.0]), tx("Record navigation"));
+        let book = |on| if on { chrome::BOOK } else { chrome::BOOK_OFF };
+        let prev = pos > 0;
+        if chrome::button(
+            ui,
+            at([6.0, 9.0, 30.0, 29.0]),
+            tx("Previous record"),
+            prev,
+            book(prev),
+            |p, r, c| {
+                chrome::chevron(p, r, false, c);
+            },
+        )
+        .on_hover_text(tr("Previous"))
+        .clicked()
+        {
+            self.step_record(false);
+        }
+        let next = pos + 1 < count;
+        if chrome::button(
+            ui,
+            at([39.0, 9.0, 30.0, 29.0]),
+            tx("Next record"),
+            next,
+            book(next),
+            |p, r, c| {
+                chrome::chevron(p, r, true, c);
+            },
+        )
+        .on_hover_text(tr("Next"))
+        .clicked()
+        {
+            self.step_record(true);
+        }
+        // Record number (Enter goes there) above the slider.
+        let shown = if count == 0 { 0 } else { pos + 1 };
+        let s = self.bar.goto.get_or_insert_with(|| shown.to_string());
+        let rect = at([78.0, 9.0, 71.0, 16.0]);
+        let r = ui.spacing_mut().interact_size.y;
+        ui.spacing_mut().interact_size.y = rect.height();
+        let edit = ui.put(
+            rect,
+            egui::TextEdit::singleline(s)
+                .id_salt("bc_record_number")
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin {
+                    left: 6,
+                    right: 2,
+                    top: 0,
+                    bottom: 0,
+                })
+                .font(chrome::font(11.0))
+                .align(egui::Align2::LEFT_CENTER)
+                .min_size(rect.size())
+                .desired_width(rect.width() - 8.0),
+        );
+        ui.spacing_mut().interact_size.y = r;
+        let r = edit;
+        crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, chrome::BOX_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        chrome::line(
+            ui,
+            egui::Rect::from_min_max(rect.left_bottom() - egui::vec2(0.0, 1.0), rect.max),
+            chrome::rgb(0xA0A0A0),
+        );
+        let r = r.on_hover_text(tx("Record number"));
+        if r.lost_focus() {
+            let n = s.trim().parse::<usize>().ok();
+            self.bar.goto = None;
+            if let Some(n) = n.filter(|n| *n >= 1 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 match mode {
-                    Mode::Find => {
-                        ui.label(small(count.to_string()).strong());
-                        ui.label(small(tr("Total").into()));
-                        caption(ui, small(tx("Find Requests").into()));
-                    }
-                    // "?" until the pages are counted (APP-01 §2.2).
-                    Mode::Preview => {
-                        let n = if self.pages == 0 {
-                            "?".to_string()
-                        } else {
-                            count.to_string()
-                        };
-                        ui.label(small(n).strong());
-                        ui.label(small(tr("Total").into()));
-                        caption(ui, small(tx("Pages").into()));
-                    }
-                    _ => {
-                        let s = if self.sorted.get(&t).copied().unwrap_or(false) {
-                            "Sorted"
-                        } else {
-                            "Unsorted"
-                        };
-                        if found < total {
-                            ui.label(small(format!("{found} {}", tx("Found"))).strong());
-                            ui.label(small(format!("{total} {} ({})", tr("Total"), tr(s))));
-                        } else {
-                            ui.label(small(total.to_string()).strong());
-                            ui.label(small(format!("{} ({})", tr("Total"), tr(s))));
-                        }
-                        caption(ui, small(tx("Records").into()));
-                    }
+                    Mode::Find => self.switch_request((n - 1).min(count - 1)),
+                    Mode::Preview => self.page = (n - 1).min(count - 1),
+                    _ => self.go_to(n - 1),
                 }
+            }
+        } else if !r.has_focus() {
+            self.bar.goto = None;
+        }
+        // The slider: a grey track, the blue thumb at the record.
+        let rect = at([75.0, 27.0, 78.0, 16.0]);
+        let sense = if count > 1 {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let r = ui.interact(rect, ui.scope_id().with("bc_record_slider"), sense);
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Slider, count > 1, tx("Record slider"))
+        });
+        let track =
+            egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 6.0), egui::vec2(73.0, 3.0));
+        ui.painter().rect_filled(track, 0.0, chrome::rgb(0xE6E6E6));
+        let span = track.width() - 3.0;
+        let frac = if count > 1 {
+            pos as f32 / (count - 1) as f32
+        } else {
+            0.0
+        };
+        let thumb = egui::Rect::from_min_size(
+            egui::pos2(track.left() + 4.0 + frac * (span - 4.0), rect.top() + 4.0),
+            egui::vec2(3.0, 6.0),
+        );
+        ui.painter().rect_filled(thumb, 0.0, chrome::BLUE);
+        if count > 1
+            && (r.dragged() || r.clicked())
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let f = ((p.x - track.left()) / span).clamp(0.0, 1.0);
+            let v = (f * (count - 1) as f32).round() as usize;
+            if v != pos {
+                match mode {
+                    Mode::Find => self.switch_request(v),
+                    Mode::Preview => self.page = v,
+                    _ => self.go_to(v),
+                }
+            }
+        }
+        // The pie: the found set's share of the table.
+        let rect = at([158.0, 5.0, 32.0, 32.0]);
+        let r = ui.interact(
+            rect,
+            ui.scope_id().with("bc_records_pie"),
+            egui::Sense::hover(),
+        );
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Image, true, tx("Records pie chart"))
+        });
+        let pie = chrome::rgb(0xA0B8FF);
+        let (c, rad) = (rect.center() + egui::vec2(0.0, 1.0), 10.0);
+        if found < total && total > 0 {
+            let n = 48;
+            let end = found as f32 / total as f32 * std::f32::consts::TAU;
+            let mut pts = vec![c];
+            for i in 0..=n {
+                let a = -std::f32::consts::FRAC_PI_2 + end * i as f32 / n as f32;
+                pts.push(c + rad * egui::vec2(a.cos(), a.sin()));
+            }
+            ui.painter()
+                .add(egui::Shape::convex_polygon(pts, pie, egui::Stroke::NONE));
+            ui.painter()
+                .circle_stroke(c, rad, egui::Stroke::new(1.0, pie));
+        } else {
+            ui.painter()
+                .circle_stroke(c, rad, egui::Stroke::new(3.0, pie));
+        }
+        // Counts: found, total (Sorted / Unsorted), and the caption.
+        let line = |ui: &egui::Ui, y: f32, w: f32, s: &str| {
+            chrome::text(
+                ui,
+                chrome::at(o, [194.0, y, w, 15.0]),
+                s,
+                11.0,
+                Color32::BLACK,
+            );
+        };
+        let caption = |ui: &egui::Ui, s: &str| {
+            // Painted only: the Records menu is the one "Records" for the
+            // tests and screen readers.
+            let at = o + egui::vec2(194.0, 47.0);
+            chrome::label(
+                ui.painter(),
+                at,
+                egui::Align2::LEFT_CENTER,
+                s,
+                11.0,
+                Color32::BLACK,
+            );
+        };
+        match mode {
+            Mode::Find => {
+                line(ui, 9.0, 108.0, &count.to_string());
+                line(ui, 24.0, 108.0, tr("Total"));
+                caption(ui, tx("Find Requests"));
+            }
+            // "?" until the pages are counted (APP-01 §2.2).
+            Mode::Preview => {
+                let n = if self.pages == 0 {
+                    "?".to_string()
+                } else {
+                    count.to_string()
+                };
+                line(ui, 9.0, 108.0, &n);
+                line(ui, 24.0, 108.0, tr("Total"));
+                caption(ui, tx("Pages"));
+            }
+            _ => {
+                let t = self.table().unwrap_or_default();
+                let s = if self.sorted.get(&t).copied().unwrap_or(false) {
+                    "Sorted"
+                } else {
+                    "Unsorted"
+                };
+                if found < total {
+                    line(ui, 9.0, 108.0, &format!("{found} {}", tx("Found")));
+                    line(
+                        ui,
+                        24.0,
+                        108.0,
+                        &format!("{total} {} ({})", tr("Total"), tr(s)),
+                    );
+                } else {
+                    line(ui, 9.0, 108.0, &total.to_string());
+                    line(ui, 24.0, 108.0, &format!("{} ({})", tr("Total"), tr(s)));
+                }
+                caption(ui, tx("Records"));
+            }
+        }
+    }
+
+    /// Browse mode's buttons at FileMaker's places (VIS-01 §4): icon above
+    /// caption, the separators, Quick Find at the right.
+    fn browse_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: egui::Pos2,
+        w: f32,
+        found: usize,
+        total: usize,
+    ) {
+        for x in [395.0, 686.0, 825.0] {
+            chrome::line(ui, chrome::at(o, [x, 9.0, 1.0, 46.0]), chrome::SEPARATOR);
+        }
+        // Key, icon and its box, caption's left edge and width, enabled.
+        let tools = [
+            (
+                "Show All",
+                Icon::ShowAll,
+                [346.0, 14.0, 16.0, 16.0],
+                321.0,
+                67.0,
+                found < total,
+            ),
+            (
+                "New Record",
+                Icon::New,
+                [457.0, 17.0, 13.0, 13.0],
+                405.0,
+                120.0,
+                true,
+            ),
+            (
+                "Delete Record",
+                Icon::Delete,
+                [601.0, 17.0, 13.0, 13.0],
+                535.0,
+                144.0,
+                found > 0,
+            ),
+            (
+                "Find",
+                Icon::Find,
+                [716.0, 15.0, 17.0, 17.0],
+                696.0,
+                58.0,
+                true,
+            ),
+            (
+                "Sort",
+                Icon::Sort,
+                [789.0, 17.0, 13.0, 13.0],
+                784.0,
+                23.0,
+                found > 0,
+            ),
+            (
+                "Share",
+                Icon::Share,
+                [851.0, 14.0, 11.0, 16.0],
+                835.0,
+                43.0,
+                true,
+            ),
+        ];
+        for (key, icon, ib, cx, cw, on) in tools {
+            let ir = chrome::at(o, ib);
+            let left = ir.left().min(o.x + cx) - 3.0;
+            let right = ir.right().max(o.x + cx + cw) + 3.0;
+            let rect = egui::Rect::from_x_y_ranges(left..=right, (o.y + 9.0)..=(o.y + 55.0));
+            let text = tx(key);
+            let r = chrome::button(ui, rect, text, on, chrome::FLAT, |p, _, _| {
+                let c = if on { chrome::ICON } else { chrome::ICON_OFF };
+                paint_icon(p, ir.center(), icon, c);
+                let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
+                chrome::label(
+                    p,
+                    o + egui::vec2(cx, 38.0),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    11.0,
+                    ink,
+                );
             });
-            ui.separator();
-            let hidden = self.bar.hidden.clone();
-            let shown = |k: &str| !hidden.contains(&k);
-            match mode {
-                Mode::Browse => {
-                    if shown("Show All")
-                        && tool(ui, Icon::ShowAll, "Show All", found < total, labels)
-                    {
-                        self.show_all();
-                    }
-                    if shown("New Record") && tool(ui, Icon::New, "New Record", true, labels) {
-                        self.new_record();
-                    }
-                    if shown("Delete Record")
-                        && tool(ui, Icon::Delete, "Delete Record", found > 0, labels)
-                    {
-                        self.confirm_delete();
-                    }
-                    ui.separator();
-                    if shown("Find") {
-                        if tool(ui, Icon::Find, "Find", true, labels) {
-                            self.enter_find();
-                        }
-                        // Saved and recent finds, as FileMaker's ▾.
-                        ui.menu_button("▾", |ui| self.saved_finds_menu(ui));
-                    }
-                    if shown("Sort") && tool(ui, Icon::Sort, "Sort", found > 0, labels) {
-                        self.open_sort(false);
-                    }
-                    ui.separator();
-                    if shown("Share") && tool(ui, Icon::Share, "Share", true, labels) {
-                        self.messages.push((
-                            String::new(),
-                            tx("Sharing a file needs FileMaker Server.").into(),
-                        ));
-                    }
-                    // FND-07 §2.5: the box shows only on a layout with
-                    // « Activer la recherche rapide » on.
-                    if self.quick_find_enabled() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.bar.quick)
-                                    .hint_text(tx("Quick Find"))
-                                    .desired_width(180.0)
-                                    .id_salt("bc_quick_find"),
-                            );
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                let q = self.bar.quick.clone();
-                                self.quick_find(&q);
-                            }
-                        });
-                    }
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+            if !r.on_hover_text(text).clicked() {
+                continue;
+            }
+            match key {
+                "Show All" => self.show_all(),
+                "New Record" => self.new_record(),
+                "Delete Record" => self.confirm_delete(),
+                "Find" => self.enter_find(),
+                "Sort" => self.open_sort(false),
+                _ => self.messages.push((
+                    String::new(),
+                    tx("Sharing a file needs FileMaker Server.").into(),
+                )),
+            }
+        }
+        // Saved and recent finds: FileMaker's ▾ beside Find.
+        let rect = chrome::at(o, [757.0, 20.0, 14.0, 20.0]);
+        let r = chrome::button(
+            ui,
+            rect,
+            tx("Find options"),
+            true,
+            chrome::FLAT,
+            |p, r, _| {
+                chrome::arrow(p, r.center(), 7.0, chrome::rgb(0x282828));
+            },
+        );
+        egui::Popup::menu(&r).show(|ui| self.saved_finds_menu(ui));
+        // FND-07 §2.5: the box shows only on a layout with « Activer la
+        // recherche rapide » on.
+        if self.quick_find_enabled() {
+            chrome::region(
+                ui,
+                chrome::at(o, [w - 194.0, 8.0, 191.0, 46.0]),
+                tx("Quick Find"),
+            );
+            let glass = chrome::at(o, [w - 194.0, 18.0, 23.0, 20.0]);
+            let look = chrome::Look {
+                fill: Color32::WHITE,
+                border: chrome::rgb(0x777777),
+                ink: chrome::rgb(0x626262),
+            };
+            let g = chrome::button(
+                ui,
+                glass,
+                tx("Quick Find magnifier"),
+                true,
+                look,
+                |p, r, c| {
+                    chrome::glass(
+                        p,
+                        egui::Rect::from_min_size(
+                            r.min + egui::vec2(4.0, 3.0),
+                            egui::vec2(13.0, 13.0),
+                        ),
+                        c,
+                    );
+                    chrome::arrow(p, r.min + egui::vec2(18.0, 13.0), 4.0, c);
+                },
+            );
+            let rect = chrome::at(o, [w - 171.0, 18.0, 168.0, 20.0]);
+            let r = ui.put(
+                rect,
+                egui::TextEdit::singleline(&mut self.bar.quick)
+                    .id_salt("bc_quick_find")
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::symmetric(4, 2))
+                    .font(chrome::font(11.0))
+                    .min_size(rect.size())
+                    .desired_width(rect.width() - 8.0),
+            );
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+            let r = r.on_hover_text(tx("Quick Find"));
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, chrome::BOX_BORDER),
+                egui::StrokeKind::Inside,
+            );
+            if g.clicked() {
+                r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let q = self.bar.quick.clone();
+                self.quick_find(&q);
+            }
+        }
+    }
+
+    /// The mode's buttons in a row: Find and Preview modes, and Browse
+    /// mode once customized.
+    #[allow(clippy::too_many_arguments)]
+    fn flow_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        mode: Mode,
+        count: usize,
+        found: usize,
+        total: usize,
+        labels: bool,
+        hidden: &[&'static str],
+    ) {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let shown = |k: &str| !hidden.contains(&k);
+        match mode {
+            Mode::Browse => {
+                if shown("Show All") && tool(ui, Icon::ShowAll, "Show All", found < total, labels) {
+                    self.show_all();
                 }
-                Mode::Find => {
-                    if tool(ui, Icon::FindNew, "New Request", true, labels) {
-                        self.switch_request(count);
+                if shown("New Record") && tool(ui, Icon::New, "New Record", true, labels) {
+                    self.new_record();
+                }
+                if shown("Delete Record")
+                    && tool(ui, Icon::Delete, "Delete Record", found > 0, labels)
+                {
+                    self.confirm_delete();
+                }
+                ui.separator();
+                if shown("Find") {
+                    if tool(ui, Icon::Find, "Find", true, labels) {
+                        self.enter_find();
                     }
-                    if tool(ui, Icon::FindDelete, "Delete Request", count > 1, labels) {
-                        self.delete_request();
-                    }
-                    ui.separator();
-                    if tool(ui, Icon::Perform, "Perform Find", true, labels) {
-                        self.perform_find();
-                    }
-                    if tool(ui, Icon::Cancel, "Cancel Find", true, labels) {
-                        self.cancel_find();
-                    }
+                    ui.menu_button("▾", |ui| self.saved_finds_menu(ui));
+                }
+                if shown("Sort") && tool(ui, Icon::Sort, "Sort", found > 0, labels) {
+                    self.open_sort(false);
+                }
+                ui.separator();
+                if shown("Share") && tool(ui, Icon::Share, "Share", true, labels) {
+                    self.messages.push((
+                        String::new(),
+                        tx("Sharing a file needs FileMaker Server.").into(),
+                    ));
+                }
+                if self.quick_find_enabled() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button(tx("Saved Finds"), |ui| self.saved_finds_menu(ui));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.bar.quick)
+                                .hint_text(tx("Quick Find"))
+                                .desired_width(180.0)
+                                .id_salt("bc_quick_find"),
+                        );
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let q = self.bar.quick.clone();
+                            self.quick_find(&q);
+                        }
                     });
                 }
-                // Save as Excel / PDF, Print, Print Setup (APP-01 §2.2).
-                Mode::Preview => {
-                    let ctx = ui.ctx().clone();
-                    if tool(ui, Icon::Page, "Save as Excel", true, labels) {
-                        self.save_records_as(&ctx, true);
-                    }
-                    if tool(ui, Icon::Page, "Save as PDF", true, labels) {
-                        self.save_records_as(&ctx, false);
-                    }
-                    let print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
-                    if tool(ui, Icon::Print, "Print", print, labels) {
-                        self.print(&ctx, true);
-                    }
-                    // ponytail: no Print Setup dialog yet (US Letter).
-                    tool(ui, Icon::Print, "Print Setup", false, labels);
+            }
+            Mode::Find => {
+                if tool(ui, Icon::FindNew, "New Request", true, labels) {
+                    self.switch_request(count);
                 }
-                Mode::Layout => {}
+                if tool(ui, Icon::FindDelete, "Delete Request", count > 1, labels) {
+                    self.delete_request();
+                }
+                ui.separator();
+                if tool(ui, Icon::Perform, "Perform Find", true, labels) {
+                    self.perform_find();
+                }
+                if tool(ui, Icon::Cancel, "Cancel Find", true, labels) {
+                    self.cancel_find();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(tx("Saved Finds"), |ui| self.saved_finds_menu(ui));
+                });
             }
-            if self.dirty {
-                ui.colored_label(Color32::from_rgb(180, 90, 0), tr("Unsaved changes"));
+            // Save as Excel / PDF, Print, Print Setup (APP-01 §2.2).
+            Mode::Preview => {
+                let ctx = ui.ctx().clone();
+                if tool(ui, Icon::Page, "Save as Excel", true, labels) {
+                    self.save_records_as(&ctx, true);
+                }
+                if tool(ui, Icon::Page, "Save as PDF", true, labels) {
+                    self.save_records_as(&ctx, false);
+                }
+                let print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
+                if tool(ui, Icon::Print, "Print", print, labels) {
+                    self.print(&ctx, true);
+                }
+                // ponytail: no Print Setup dialog yet (US Letter).
+                tool(ui, Icon::Print, "Print Setup", false, labels);
             }
-        });
+            Mode::Layout => {}
+        }
     }
 
     /// View › Customize Status Toolbar…: the buttons shown, their labels.
@@ -633,149 +1056,230 @@ impl App {
         self.bar.customize &= open;
     }
 
-    /// Layout bar: layout pop-up, View As, Preview, Edit Layout; in Find
-    /// mode Include / Omit and Insert › Operators.
+    /// Layout bar (24 pt and a line, VIS-01 §4): layout pop-up, View As,
+    /// Preview, Edit Layout; in Find mode Include / Omit and Insert ›
+    /// Operators. Layout mode's is dark (VIS-02).
     pub fn layout_bar(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.doc else {
             return;
         };
         let names: Vec<String> = doc.layouts.iter().map(|l| l.name.clone()).collect();
-        let mut chosen = None;
-        if self.mode() == Mode::Layout {
-            let mut then = None;
-            ui.horizontal(|ui| {
-                ui.label(tr("Layout:"));
-                let current = names.get(self.layout).map_or("", |n| n.as_str());
-                egui::ComboBox::from_id_salt("layout")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (i, n) in names.iter().enumerate() {
-                            if ui.selectable_label(i == self.layout, n).clicked()
-                                && i != self.layout
-                            {
-                                then = Some(design::Then::Switch(i));
-                            }
-                        }
-                    });
-                // The layout's own view in Layout mode: shown, not chosen.
-                ui.label(tr("View As:"));
-                for (v, label) in [
-                    (View::Form, "Form"),
-                    (View::List, "List"),
-                    (View::Table, "Table"),
-                ] {
-                    ui.add_enabled(false, egui::Button::selectable(self.view == v, tr(label)));
-                }
-                if let Some(l) = doc.layouts.get(self.layout) {
-                    let to = (l.table_occurrence & 0xFFF) as u32;
-                    let table = doc.db.occurrences.iter().find(|o| o.id == to);
-                    let theme = doc.db.themes.iter().find(|x| x.number == l.theme);
-                    ui.separator();
-                    ui.label(format!(
-                        "{} {}",
-                        tx("Table:"),
-                        table.map_or("", |o| o.name.as_str())
-                    ));
-                    ui.label(format!(
-                        "{} {}",
-                        tx("Theme:"),
-                        theme.map_or("", |x| x.name.as_str())
-                    ));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("Exit Layout")).clicked() {
-                        then = Some(design::Then::Exit);
-                    }
-                });
-            });
-            if let Some(t) = then {
-                self.leave_layout(t);
-            }
+        let layout_mode = self.mode() == Mode::Layout;
+        let (band, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), chrome::BAR + 1.0),
+            egui::Sense::hover(),
+        );
+        let (o, w) = (band.min, band.width());
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(band));
+        let at = |r| chrome::at(o, r);
+        let (fill, ink) = if layout_mode {
+            (chrome::DARK_BAR, Color32::WHITE)
+        } else {
+            (chrome::BAR_FILL, Color32::BLACK)
+        };
+        chrome::region(ui, at([0.0, 0.0, w, chrome::BAR + 1.0]), tx("Layout bar"));
+        ui.painter().rect_filled(band, 0.0, fill);
+        chrome::line(ui, at([0.0, chrome::BAR, w, 1.0]), chrome::BAR_LINE);
+        let button = if layout_mode {
+            chrome::DARK_BUTTON
+        } else {
+            chrome::BUTTON
+        };
+        chrome::text(ui, at([5.0, 6.0, 45.0, 16.0]), tr("Layout:"), 11.0, ink);
+        // Layout Setup › "Include in layout menus" off: not listed.
+        let items: Vec<(usize, &str, bool)> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                *i == self.layout || doc.layouts[*i].flags & fmp12::layouts::setup::HIDDEN == 0
+            })
+            .map(|(i, n)| (i, n.as_str(), i == self.layout))
+            .collect();
+        let current = names.get(self.layout).map_or("", |n| n.as_str());
+        let picked = chrome::popup(
+            ui,
+            at([52.0, 4.0, 142.0, 18.0]),
+            "layout",
+            current,
+            button,
+            &items,
+        );
+        if layout_mode {
+            self.layout_bar_buttons(ui, o, w);
+            self.layout_mode_bar(ui, o, w, picked);
             return;
         }
+        let mut chosen = picked;
         let find = self.mode() == Mode::Find;
         self.enforce_view();
         let views = self.views_allowed();
-        let Some(doc) = &self.doc else {
-            return;
-        };
-        // Layout Setup › "Include in layout menus" off: not listed.
-        let hidden: Vec<bool> = doc
-            .layouts
-            .iter()
-            .map(|l| l.flags & fmp12::layouts::setup::HIDDEN != 0)
-            .collect();
-        ui.horizontal(|ui| {
-            ui.label(tr("Layout:"));
-            let current = names.get(self.layout).map_or("", |n| n.as_str());
-            egui::ComboBox::from_id_salt("layout")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        if hidden.get(i) == Some(&true) && i != self.layout {
-                            continue;
-                        }
-                        if ui.selectable_label(i == self.layout, n).clicked() {
-                            chosen = Some(i);
-                        }
+        chrome::text(
+            ui,
+            at([209.0, 6.0, 93.0, 16.0]),
+            tr("View As:"),
+            11.0,
+            Color32::BLACK,
+        );
+        for (i, ((v, label), ok)) in [
+            (View::Form, "Form View"),
+            (View::List, "List View"),
+            (View::Table, "Table View"),
+        ]
+        .into_iter()
+        .zip(views)
+        .enumerate()
+        {
+            let on = self.view == v;
+            let look = if on {
+                chrome::BUTTON_ON
+            } else {
+                chrome::BUTTON
+            };
+            let look = chrome::Look {
+                ink: if on {
+                    Color32::WHITE
+                } else {
+                    chrome::rgb(0x444444)
+                },
+                ..look
+            };
+            let rect = at([304.0 + 26.0 * i as f32, 4.0, 26.0, 18.0]);
+            let r = chrome::button(ui, rect, tx(label), ok, look, |p, r, c| {
+                let c = if ok { c } else { chrome::ICON_OFF };
+                view_icon(p, r.center(), v, c);
+            });
+            if r.on_hover_text(tx(label)).clicked() && self.view != v {
+                self.view = v;
+                self.fire(event::VIEW_CHANGE);
+            }
+        }
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(at([397.0, 4.0, w - 397.0 - 150.0, 18.0]))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if find {
+            ui.label(tx("Matching records:"));
+            ui.selectable_value(&mut self.omit, false, tx("Include"));
+            ui.selectable_value(&mut self.omit, true, tr("Omit"));
+            ui.label(tx("Insert:"));
+            ui.menu_button(format!("{} ▾", tx("Operators")), |ui| {
+                for (op, what) in OPERATORS {
+                    if ui.button(format!("{op}   {}", tx(what))).clicked() {
+                        ui.close();
+                        self.insert_operator(ui.ctx(), op);
                     }
-                });
-            ui.label(tr("View As:"));
-            for ((v, label), ok) in [
-                (View::Form, "Form"),
-                (View::List, "List"),
-                (View::Table, "Table"),
-            ]
-            .into_iter()
-            .zip(views)
-            {
-                let b = egui::Button::selectable(self.view == v, tr(label));
-                if ui.add_enabled(ok, b).clicked() && self.view != v {
-                    self.view = v;
-                    self.fire(event::VIEW_CHANGE);
                 }
-            }
-            if find {
-                ui.separator();
-                ui.label(tx("Matching records:"));
-                ui.selectable_value(&mut self.omit, false, tx("Include"));
-                ui.selectable_value(&mut self.omit, true, tr("Omit"));
-                ui.label(tx("Insert:"));
-                ui.menu_button(format!("{} ▾", tx("Operators")), |ui| {
-                    for (op, what) in OPERATORS {
-                        if ui.button(format!("{op}   {}", tx(what))).clicked() {
-                            ui.close();
-                            self.insert_operator(ui.ctx(), op);
-                        }
-                    }
-                });
-                return;
-            }
+            });
+        } else if self.mode() == Mode::Preview {
             // Preview: Exit Preview. Browse: Preview, and at the right the
             // formatting bar toggle and Edit Layout (APP-01 §2.2).
-            if self.mode() == Mode::Preview {
-                if ui.button(tr("Exit Preview")).clicked() {
-                    self.browse_mode();
-                }
-                return;
+            if chrome::text_button(
+                &ui,
+                at([397.0, 4.0, 98.0, 18.0]),
+                tr("Exit Preview"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
+            {
+                self.browse_mode();
             }
-            if ui.button(tr("Preview")).clicked() {
+        } else {
+            if chrome::text_button(
+                &ui,
+                at([397.0, 4.0, 98.0, 18.0]),
+                tr("Preview"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
+            {
                 self.toggle_preview();
             }
-            let mut edit = false;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                edit = ui.button(tr("Edit Layout")).clicked();
-                // ponytail: no formatting bar yet; the toggle stays greyed.
-                ui.add_enabled(false, egui::Button::new("Aa"))
-                    .on_disabled_hover_text(tx("Formatting Bar"));
-            });
-            if edit {
+            // ponytail: no formatting bar yet; the toggle stays greyed.
+            let aa = chrome::Look {
+                ink: chrome::rgb(0x272727),
+                ..chrome::BUTTON
+            };
+            let r = chrome::button(
+                &ui,
+                at([w - 140.0, 4.0, 22.0, 18.0]),
+                "Aa",
+                false,
+                aa,
+                |p, r, _| {
+                    aa_glyph(p, r, chrome::ICON_OFF);
+                },
+            );
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+            r.on_disabled_hover_text(tx("Formatting Bar"));
+            if chrome::text_button(
+                &ui,
+                at([w - 108.0, 4.0, 103.0, 18.0]),
+                tr("Edit Layout"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
+            {
                 chosen = None;
                 self.enter_layout();
             }
-        });
+        }
         if let Some(i) = chosen {
             self.go_to_layout(i);
+        }
+    }
+
+    /// Layout mode's layout bar after the pop-up: Table, Theme, Exit Layout.
+    fn layout_mode_bar(&mut self, ui: &mut egui::Ui, o: egui::Pos2, w: f32, picked: Option<usize>) {
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        let at = |r| chrome::at(o, r);
+        let mut then = picked
+            .filter(|i| *i != self.layout)
+            .map(design::Then::Switch);
+        if let Some(l) = doc.layouts.get(self.layout) {
+            let to = (l.table_occurrence & 0xFFF) as u32;
+            let table = doc.db.occurrences.iter().find(|o| o.id == to);
+            let theme = doc.db.themes.iter().find(|x| x.number == l.theme);
+            chrome::text(
+                ui,
+                at([231.0, 6.0, 33.0, 16.0]),
+                tx("Table:"),
+                11.0,
+                Color32::WHITE,
+            );
+            chrome::text(
+                ui,
+                at([266.0, 6.0, (w - 266.0 - 362.0).max(40.0), 16.0]),
+                table.map_or("", |o| o.name.as_str()),
+                11.0,
+                Color32::WHITE,
+            );
+            chrome::text(
+                ui,
+                at([w - 362.0, 6.0, 142.0, 16.0]),
+                &format!("{} {}", tx("Theme:"), theme.map_or("", |x| x.name.as_str())),
+                11.0,
+                Color32::WHITE,
+            );
+        }
+        if chrome::text_button(
+            ui,
+            at([w - 108.0, 4.0, 103.0, 18.0]),
+            tr("Exit Layout"),
+            true,
+            chrome::DARK_BUTTON,
+        )
+        .clicked()
+        {
+            then = Some(design::Then::Exit);
+        }
+        if let Some(t) = then {
+            self.leave_layout(t);
         }
     }
 
@@ -984,17 +1488,4 @@ impl App {
             }
         }
     }
-}
-
-/// Text drawn without a widget (not one more "Records" for the tests and
-/// screen readers, which have the menu's).
-fn caption(ui: &mut egui::Ui, text: egui::RichText) {
-    let g = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    );
-    let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
-    ui.painter().galley(r.min, g, ui.visuals().text_color());
 }

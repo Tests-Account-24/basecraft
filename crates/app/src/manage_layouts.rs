@@ -936,7 +936,8 @@ pub(crate) mod tests {
         // M11: En-tête, then Pied de page; the first free kind is
         // preselected, the kinds the layout has are greyed.
         click(&mut h, "Créer…");
-        h.get_by_label("Elément");
+        // The layout toolbar's Element tool has the same name.
+        assert!(h.query_all_by_label("Elément").count() >= 2);
         let first = h.get_by_label("En-tête initial");
         assert_eq!(
             first.accesskit_node().toggled(),

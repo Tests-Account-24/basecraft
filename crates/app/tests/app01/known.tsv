@@ -74,8 +74,6 @@ layout	Edition > Orthographe > Vérifier le modèle...	grey	BaseCraft lacks it: 
 layout	Affichage > Mode Recherche	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
 layout	Affichage > Mode Prévisualisation	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
 layout	Affichage > Sauts de page	grey	no page break display
-layout	Affichage > Règles	checked	BaseCraft shows the rulers by default
-layout	Affichage > Grille > Afficher la grille	checked	BaseCraft shows the grid by default
 layout	Affichage > Guides > Afficher les guides	grey	no guides yet
 layout	Affichage > Guides > Afficher les guides	unchecked	no guides yet
 layout	Affichage > Guides > Aligner sur les guides	grey	no guides yet

@@ -92,7 +92,7 @@ fn pick_kind(h: &mut Harness<'_, App>, from: &'static str, kind: &'static str) {
 #[test]
 fn chart_created_retyped_and_saved() {
     let mut h = layout_mode();
-    h.get_by_label("[▥]").click();
+    h.get_by_label(tr("Chart tool")).click();
     h.run_steps(2);
     drag_canvas(&mut h, (20.0, 140.0), (380.0, 380.0));
     h.run_steps(4);
@@ -160,7 +160,7 @@ fn save_layout(h: &mut Harness<'_, App>) {
 #[test]
 fn button_icon_set_and_read_back() {
     let mut h = layout_mode();
-    h.get_by_label("[|||]").click();
+    h.get_by_label(tr("Button bar tool")).click();
     h.run_steps(2);
     drag_canvas(&mut h, (20.0, 140.0), (306.0, 170.0));
     h.run_steps(2);

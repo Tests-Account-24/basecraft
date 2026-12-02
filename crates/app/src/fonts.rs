@@ -66,6 +66,32 @@ pub fn ui_font_name() -> &'static str {
     "egui default"
 }
 
+/// The visual tests' record of the font each widget was drawn with:
+/// widget id → (family, size in points). Nothing outside the tests.
+#[cfg(test)]
+pub fn note(ctx: &egui::Context, id: egui::Id, family: &str, size: f32) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Notes>(egui::Id::NULL.with("bc_font_notes"))
+            .0
+            .insert(id, (family.to_string(), size));
+    });
+}
+
+#[cfg(not(test))]
+#[inline]
+pub fn note(_: &egui::Context, _: egui::Id, _: &str, _: f32) {}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct Notes(pub std::collections::HashMap<egui::Id, (String, f32)>);
+
+/// What [`note`] recorded.
+#[cfg(test)]
+pub fn notes(ctx: &egui::Context) -> Notes {
+    ctx.data(|d| d.get_temp(egui::Id::NULL.with("bc_font_notes")))
+        .unwrap_or_default()
+}
+
 /// The egui family for font family list `family` in the given weight and
 /// slant, and whether bold and italic must still be faked (the family has
 /// no such face, or the text falls back to egui's font).

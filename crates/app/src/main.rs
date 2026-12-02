@@ -20,6 +20,7 @@ use fmstore::copies::CopyKind;
 mod addons_ui;
 mod browse;
 mod chart;
+mod chrome;
 mod container;
 mod controls;
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod i18n;
 mod journey_tests;
 mod launch;
 mod layout_setup;
+mod layout_toolbar;
 mod look;
 #[cfg(test)]
 mod m4_tests;
@@ -1678,6 +1680,17 @@ impl App {
             layout_look.background.unwrap_or(Color32::WHITE)
         };
         painter.rect_filled(resp.rect, 0.0, bg);
+        // Beyond the layout's width: FileMaker's grey; the navigation
+        // parts span the window (VIS-01 §5).
+        let window = ui.clip_rect();
+        let beyond = resp.rect.right()..=window.right().max(resp.rect.right());
+        if mode == Mode::Browse && view == View::Form {
+            ui.painter().rect_filled(
+                Rect::from_x_y_ranges(beyond.clone(), resp.rect.y_range()),
+                0.0,
+                chrome::rgb(0xE6E6E6),
+            );
+        }
         // Parts below the body move down by the extra list rows.
         let shift = |y: f64| if y >= btop + bh { y + extra } else { y };
         for p in &layout.parts {
@@ -1692,14 +1705,19 @@ impl App {
                     } else {
                         (shift(p.top), shift(p.top + p.height))
                     };
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            origin + Vec2::new(0.0, top as f32),
-                            origin + Vec2::new(layout.width as f32, bottom as f32),
-                        ),
-                        0.0,
-                        c,
+                    let r = Rect::from_min_max(
+                        origin + Vec2::new(0.0, top as f32),
+                        origin + Vec2::new(layout.width as f32, bottom as f32),
                     );
+                    painter.rect_filled(r, 0.0, c);
+                    if matches!(
+                        p.kind,
+                        fmp12::layouts::part::TOP_NAVIGATION
+                            | fmp12::layouts::part::BOTTOM_NAVIGATION
+                    ) {
+                        let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
+                        ui.painter().rect_filled(r, 0.0, c);
+                    }
                 }
             }
             let y = origin.y + shift(p.top + p.height) as f32;
@@ -1941,6 +1959,7 @@ impl App {
                     // Portal (LAY-08 §2.6): its box and row bands from the
                     // display list, then one row per related record.
                     9 => {
+                        chrome::object_node(ui, doc, o, lk, r);
                         display::draw(&painter, o, lk, r, None, true);
                         let Some((pto, nrows, first)) = o.portal else {
                             continue;
@@ -1965,6 +1984,13 @@ impl App {
                         // Equal rows inside the border.
                         let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
                         let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
+                        // Windows' scroll column; the rows' fields are cut
+                        // at its edge (VIS-01 §6).
+                        let rows_right = chrome::portal_bar(&painter, o, r, bw as f32);
+                        let painter = painter.with_clip_rect(Rect::from_x_y_ranges(
+                            r.left()..=rows_right,
+                            r.y_range(),
+                        ));
                         let children: Vec<usize> = layout
                             .objects
                             .iter()
@@ -1974,11 +2000,12 @@ impl App {
                             .collect();
                         for row in 0..nrows {
                             let related_rec = related.get(skip + row).copied();
-                            let y0 = r.top() + (row as f64 * row_h) as f32;
+                            // Rows start inside the border, their objects too.
+                            let y0 = r.top() + (bw + row as f64 * row_h) as f32;
                             let child_rect = |c: &fmp12::layouts::LayoutObject| {
                                 Rect::from_min_size(
                                     egui::pos2(
-                                        r.left() + c.bounds.left as f32,
+                                        r.left() + (bw + c.bounds.left) as f32,
                                         y0 + c.bounds.top as f32,
                                     ),
                                     Vec2::new(
@@ -2495,6 +2522,7 @@ fn draw_object(
     dirty: &mut bool,
     events: &mut Vec<(u64, u16)>,
 ) {
+    chrome::object_node(ui, doc, o, lk, r);
     // LAY-08: fields, text, rectangles, lines, ovals and pictures from
     // the display list.
     if o.kind != 1 {
@@ -3364,7 +3392,12 @@ impl App {
         self.edits.menu_bar = Some(bar.response.rect);
         self.remote_frame(ui);
         if self.doc.is_some() && self.win.toolbar {
-            egui::Panel::top("status").show(ui, |ui| {
+            let status = egui::Panel::top("status")
+                .frame(egui::Frame::NONE)
+                .exact_size(chrome::TOOLBAR + chrome::BAR + 2.0)
+                .show_separator_line(false);
+            status.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 if self.phone {
                     // Wider than a phone: scrolled sideways.
                     egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -3379,20 +3412,42 @@ impl App {
         }
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
             // View › Inspectors › Inspector.
-            if ds.show_inspector {
-                egui::Panel::right("inspector")
-                    .default_size(270.0)
-                    .resizable(true)
-                    .show(ui, |ui| {
-                        ui.heading(tr("Inspector"));
-                        ds.inspector(ui, d);
-                    });
+            // The Objects pane and the Inspector at FileMaker's widths.
+            let pane = |id: &str, left: bool, w: f32| {
+                let p = if left {
+                    egui::Panel::left(id.to_owned())
+                } else {
+                    egui::Panel::right(id.to_owned())
+                };
+                p.exact_size(w)
+                    .resizable(false)
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+            };
+            if ds.show_objects {
+                pane("objects", true, design::panes::OBJECTS_W)
+                    .show(ui, |ui| ds.objects_pane(ui, d));
             }
-            egui::CentralPanel::default().show(ui, |ui| {
+            if ds.show_inspector {
+                pane("inspector", false, design::panes::INSPECTOR_W)
+                    .show(ui, |ui| ds.inspector_pane(ui, d));
+            }
+            let canvas = egui::Frame::NONE.fill(chrome::rgb(0xD8D8D8));
+            egui::CentralPanel::default().frame(canvas).show(ui, |ui| {
+                chrome::region(ui, ui.max_rect(), toolbar::tx("Content"));
                 if let Some(e) = &self.error {
                     ui.colored_label(Color32::RED, e);
                 }
-                egui::ScrollArea::both().show(ui, |ui| ds.canvas(ui, d));
+                ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                    bar_width: 17.0,
+                    bar_inner_margin: 0.0,
+                    bar_outer_margin: 0.0,
+                    ..egui::style::ScrollStyle::solid()
+                };
+                egui::ScrollArea::both()
+                    .auto_shrink(false)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| ds.canvas(ui, d));
             });
             if keys {
                 fmclip::layout_keys(ds, d, &ctx);
@@ -3414,7 +3469,9 @@ impl App {
             return;
         }
         let full = ui.max_rect().size();
-        egui::CentralPanel::default().show(ui, |ui| {
+        let page = egui::Frame::NONE.fill(Color32::WHITE);
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            chrome::region(ui, ui.max_rect(), toolbar::tx("Content"));
             let content = ui.max_rect().size();
             self.wins.chrome = Some(full - content);
             let (screen, m) = ui.input(|i| (i.viewport().monitor_size, i.modifiers));
@@ -3437,13 +3494,32 @@ impl App {
             }
             let was_dirty = self.dirty;
             self.dirty = false;
-            egui::ScrollArea::both().show(ui, |ui| {
-                if self.phone {
-                    self.zoomed_content(ui);
-                } else {
-                    self.content(ui);
-                }
-            });
+            // Windows' scroll bar: 17 pt, always there (VIS-01 §3).
+            ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                bar_width: 17.0,
+                bar_inner_margin: 0.0,
+                bar_outer_margin: 0.0,
+                ..egui::style::ScrollStyle::solid()
+            };
+            let wide = self
+                .doc
+                .as_ref()
+                .and_then(|d| d.layouts.get(self.layout))
+                .is_some_and(|l| l.width as f32 + 17.0 > ui.available_width());
+            let area = if wide {
+                egui::ScrollArea::both()
+            } else {
+                egui::ScrollArea::vertical()
+            };
+            area.auto_shrink(false)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    if self.phone {
+                        self.zoomed_content(ui);
+                    } else {
+                        self.content(ui);
+                    }
+                });
             if self.dirty
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())

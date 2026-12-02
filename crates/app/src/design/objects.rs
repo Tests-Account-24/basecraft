@@ -1195,7 +1195,7 @@ impl Designer {
 
     /// A calculation of the object, edited as text and compiled as it is
     /// typed (`slot` names it; `get`/`set` read and write the tokens).
-    fn calc_field(
+    pub(super) fn calc_field(
         &mut self,
         ui: &mut egui::Ui,
         doc: &Doc,
@@ -1228,8 +1228,14 @@ impl Designer {
     }
 
     /// Inspector › Position additions: tooltip and the sliding options.
-    pub(super) fn position_extra(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        if let [id] = ids {
+    pub(super) fn position_extra(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Doc,
+        ids: &[u64],
+        tooltip: bool,
+    ) {
+        if let ([id], true) = (ids, tooltip) {
             ui.label(tr("Tooltip"));
             self.calc_field(
                 ui,

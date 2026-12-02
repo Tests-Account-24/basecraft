@@ -27,15 +27,16 @@ pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
 pub(crate) mod objects;
+pub(crate) mod panes;
 pub(crate) mod parts_ui;
 pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
-/// Left margin holding the part labels.
-const GUTTER: f32 = 96.0;
+/// Left margin holding the part labels (VIS-02: 20 pt, vertical text).
+const GUTTER: f32 = 20.0;
 /// Grid spacing (points), FileMaker's default major grid / 6.
 const GRID: f32 = 12.0;
-const HANDLE: f32 = 6.0;
+const HANDLE: f32 = 8.0;
 /// Distance (points) within which edges snap to guides.
 const SNAP: f64 = 5.0;
 
@@ -328,6 +329,9 @@ pub struct Designer {
     pub show_rulers: bool,
     /// View › Inspectors › Inspector.
     pub show_inspector: bool,
+    /// The Objects pane, and its tab: 0 Fields, 1 Objects, 2 Add-ons.
+    pub show_objects: bool,
+    pub objects_tab: u8,
     pub guides: Vec<Guide>,
     /// Screen position of the layout's (0, 0) in the last frame.
     pub canvas_origin: Pos2,
@@ -514,10 +518,13 @@ impl Designer {
             displays,
             fonts,
             next_id,
-            show_grid: true,
+            // FileMaker's defaults: no grid, no rulers (VIS-02).
+            show_grid: false,
             snap_grid: false,
-            show_rulers: true,
+            show_rulers: false,
             show_inspector: true,
+            show_objects: true,
+            objects_tab: 0,
             guides: Vec::new(),
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
@@ -1015,52 +1022,9 @@ impl Designer {
         self.tool = t;
     }
 
-    /// Tool palette and view toggles shown in the status toolbar.
-    pub fn tools(&mut self, ui: &mut egui::Ui) {
-        for (t, icon, tip) in [
-            (Tool::Select, "↖", "Selection tool"),
-            (Tool::Text, "T", "Text tool"),
-            (Tool::Line, "╱", "Line tool"),
-            (Tool::Rect, "▭", "Rectangle tool"),
-            (Tool::Oval, "( )", "Oval tool"),
-            (Tool::Field, "[F]", "Field tool"),
-            (Tool::Button, "(B)", "Button tool"),
-            (Tool::Portal, "[P]", "Portal tool"),
-            (Tool::TabControl, "[Tab]", "Tab control tool"),
-            (Tool::PopoverButton, "[▾]", "Popover button tool"),
-            (Tool::SlideControl, "[•••]", "Slide control tool"),
-            (Tool::ButtonBar, "[|||]", "Button bar tool"),
-            (Tool::WebViewer, "[www]", "Web viewer tool"),
-            (Tool::Chart, "[▥]", "Chart tool"),
-        ] {
-            if ui
-                .selectable_label(self.tool == t, icon)
-                .on_hover_text(tr(tip))
-                .clicked()
-            {
-                self.set_tool(t);
-            }
-        }
-        ui.separator();
-        let [(undo, u), (redo, r)] = crate::editing::undo_labels(self.undo_steps());
-        if ui
-            .add_enabled(u, egui::Button::new("↶"))
-            .on_hover_text(undo)
-            .clicked()
-        {
-            self.undo();
-        }
-        if ui
-            .add_enabled(r, egui::Button::new("↷"))
-            .on_hover_text(redo)
-            .clicked()
-        {
-            self.redo();
-        }
-        ui.separator();
-        ui.checkbox(&mut self.show_rulers, tr("Rulers"));
-        ui.checkbox(&mut self.show_grid, tr("Grid"));
-        ui.checkbox(&mut self.snap_grid, tr("Snap to grid"));
+    /// The tool in use.
+    pub fn current_tool(&self) -> Tool {
+        self.tool
     }
 
     pub fn open_setup(&mut self) {
@@ -2078,7 +2042,8 @@ impl Designer {
         let l = self.layout.clone();
         let total = l.parts.iter().map(|p| p.top + p.height).fold(0.0, f64::max) as f32;
         let ruler = if self.show_rulers { RULER } else { 0.0 };
-        let size = Vec2::new(ruler + GUTTER + l.width as f32 + 60.0, ruler + total + 60.0);
+        let size = Vec2::new(ruler + GUTTER + l.width as f32 + 60.0, ruler + total + 60.0)
+            .max(ui.available_size());
         let (resp, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
         let o0 = resp.rect.min + Vec2::new(ruler + GUTTER, ruler);
         self.canvas_origin = o0;
@@ -2086,7 +2051,7 @@ impl Designer {
         let page = Rect::from_min_size(o0, Vec2::new(l.width as f32, total));
         let theme = doc.db.themes.iter().find(|t| t.number == l.theme);
         // Outside the layout: grey, like FileMaker's pasteboard.
-        painter.rect_filled(resp.rect, 0.0, Color32::from_gray(200));
+        painter.rect_filled(resp.rect, 0.0, crate::chrome::rgb(0xD8D8D8));
         let bg = look::resolve(theme, &ObjectStyle::of_layout(&l))
             .background
             .unwrap_or(Color32::WHITE);
@@ -2136,50 +2101,68 @@ impl Designer {
             let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
             let r = to_screen(rect_of(&l.absolute(o)));
             let pics = [&doc.db.pictures, &self.extra.pictures];
+            // A portal's fields stop at its scroll column.
+            let clip = o
+                .parent
+                .and_then(|p| {
+                    l.objects
+                        .iter()
+                        .find(|x| x.id == p && x.kind == kind::PORTAL)
+                })
+                .map(|p| {
+                    let pr = to_screen(rect_of(&l.absolute(p)));
+                    Rect::from_x_y_ranges(pr.left()..=(pr.right() - 31.0), pr.y_range())
+                });
+            let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
             paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
+            crate::chrome::object_node(ui, doc, o, &lk, r);
         }
-        // Part boundaries and labels.
-        let font = egui::FontId::proportional(11.0);
+        // Part boundaries and labels: a 20 pt column, the name upright.
+        let font = egui::FontId::proportional(9.0);
         for (i, p) in l.parts.iter().enumerate() {
             let yb = o0.y + (p.top + p.height) as f32;
             painter.hline(
-                (o0.x - GUTTER)..=(o0.x + l.width as f32),
-                yb,
+                o0.x..=(o0.x + l.width as f32),
+                yb - 0.5,
                 Stroke::new(1.0, Color32::from_gray(120)),
             );
             let label = Rect::from_min_max(
-                egui::pos2(o0.x - GUTTER + 2.0, o0.y + p.top as f32 + 1.0),
-                egui::pos2(
-                    o0.x - 2.0,
-                    (o0.y + p.top as f32 + 18.0)
-                        .min(yb - 1.0)
-                        .max(o0.y + p.top as f32 + 6.0),
-                ),
+                egui::pos2(o0.x - GUTTER, o0.y + p.top as f32),
+                egui::pos2(o0.x, yb),
             );
             let active = matches!(&self.drag, Some(Drag::Part { index, .. }) if *index == i)
                 || self.sel_part == Some(i);
             painter.rect_filled(
                 label,
-                3.0,
+                0.0,
                 if active {
                     Color32::from_rgb(200, 220, 250)
                 } else {
-                    Color32::from_gray(232)
+                    crate::chrome::rgb(0xE3E3E2)
                 },
             );
             painter.rect_stroke(
                 label,
-                3.0,
-                Stroke::new(0.5, Color32::from_gray(150)),
+                0.0,
+                Stroke::new(1.0, crate::chrome::rgb(0x747373)),
                 StrokeKind::Inside,
             );
-            painter.with_clip_rect(label).text(
-                label.left_center() + Vec2::new(4.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                part_name(p.kind),
-                font.clone(),
-                Color32::from_gray(40),
+            // Read from the bottom up, centred.
+            let g =
+                painter.layout_no_wrap(part_name(p.kind).to_string(), font.clone(), Color32::BLACK);
+            let (w, h) = (g.size().x.min(label.height() - 4.0), g.size().y);
+            let at = egui::pos2(label.center().x - h / 2.0, label.center().y + w / 2.0);
+            painter.with_clip_rect(label).add(
+                egui::epaint::TextShape::new(at, g, Color32::BLACK)
+                    .with_angle(-std::f32::consts::FRAC_PI_2),
             );
+            let r = ui.interact(
+                label,
+                ui.scope_id().with(("part_label", i)),
+                egui::Sense::hover(),
+            );
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, part_name(p.kind)));
+            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 9.0);
         }
         // Right edge of the layout.
         painter.vline(
@@ -2207,15 +2190,21 @@ impl Designer {
                 continue;
             };
             let r = to_screen(rect_of(&l.absolute(o)));
-            let c = if Self::locked(o) {
-                Color32::from_gray(140)
+            let (frame, c) = if Self::locked(o) {
+                (Color32::from_gray(140), Color32::from_gray(140))
             } else {
-                blue
+                (crate::chrome::rgb(0xA9CDF8), crate::chrome::rgb(0x525252))
             };
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, c), StrokeKind::Outside);
-            for h in handles(r) {
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, frame), StrokeKind::Outside);
+            // Corners white, middles light blue (VIS-02 §5).
+            for (i, h) in handles(r).into_iter().enumerate() {
                 let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
-                painter.rect_filled(hr, 0.0, Color32::WHITE);
+                let fill = if i % 2 == 0 {
+                    Color32::WHITE
+                } else {
+                    crate::chrome::rgb(0xD4E6FB)
+                };
+                painter.rect_filled(hr, 0.0, fill);
                 painter.rect_stroke(hr, 0.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
@@ -2415,18 +2404,8 @@ impl Designer {
     }
 
     /// The Inspector: Position, Styles, Appearance and Data tabs.
-    pub fn inspector(&mut self, ui: &mut egui::Ui, doc: &Doc) {
-        ui.horizontal(|ui| {
-            for (t, name) in [
-                (Tab::Position, "Position"),
-                (Tab::Styles, "Styles"),
-                (Tab::Appearance, "Appearance"),
-                (Tab::Data, "Data"),
-            ] {
-                ui.selectable_value(&mut self.tab, t, tr(name));
-            }
-        });
-        ui.separator();
+    /// The Inspector's tab below its tab icons (`panes::inspector_pane`).
+    fn inspector_body(&mut self, ui: &mut egui::Ui, doc: &Doc) {
         let ids: Vec<u64> = self
             .layout
             .objects
@@ -2461,7 +2440,7 @@ impl Designer {
         match self.tab {
             Tab::Position => {
                 self.position_tab(ui, &ids);
-                self.position_extra(ui, doc, &ids);
+                self.position_extra(ui, doc, &ids, true);
             }
             Tab::Styles => self.styles_tab(ui, doc, &ids),
             Tab::Appearance => self.appearance_tab(ui, doc, &ids),
@@ -3920,6 +3899,15 @@ fn paint_object(
                 })
                 .unwrap_or_else(|| "<?>".into());
             lk.paint_text(painter, r, &name);
+            // The field's baseline, dotted (FileMaker's Layout mode).
+            let c = lk.content_rect(r);
+            let y = (c.center().y + lk.font_size * 0.42).round() + 0.5;
+            painter.extend(egui::Shape::dotted_line(
+                &[egui::pos2(c.left(), y), egui::pos2(c.right(), y)],
+                crate::chrome::rgb(0x282828),
+                2.0,
+                0.5,
+            ));
             // Control styles: an arrow for lists and menus, a box for
             // checkboxes, a circle for radio buttons, a calendar mark.
             let c = lk.content_rect(r);
@@ -3977,12 +3965,35 @@ fn paint_object(
             }
         }
         // Portal: rows; tab control: tabs.
+        // FileMaker's look (VIS-02 §5): the first row holds the fields,
+        // the others are grey with « Occurrence [first..rows+] »; the
+        // scroll column at the right.
         kind::PORTAL => {
-            let rows = o.portal.map_or(1, |p| p.1.max(1));
-            let h = r.height() / rows as f32;
-            for i in 1..rows {
-                painter.hline(r.x_range(), r.top() + h * i as f32, thin);
+            let (to, rows, first) = o.portal.unwrap_or((0, 1, 1));
+            let rows = rows.max(1);
+            let bw = lk.borders[0].0;
+            let right = crate::chrome::portal_bar(painter, o, r, bw);
+            let h = (r.height() - 2.0 * bw) / rows as f32;
+            if rows > 1 {
+                let grey = Rect::from_x_y_ranges(
+                    (r.left() + bw)..=right,
+                    (r.top() + bw + h)..=(r.bottom() - bw),
+                );
+                painter.rect_filled(grey, 0.0, crate::chrome::rgb(0xDCDCDC));
             }
+            let name = doc
+                .db
+                .occurrences
+                .iter()
+                .find(|x| x.id == (to & 0xFFF) as u32)
+                .map_or("", |x| x.name.as_str());
+            painter.text(
+                egui::pos2(r.left() + bw + 4.0, r.bottom() - bw - 3.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{name} [{first}..{rows}+]"),
+                egui::FontId::proportional(11.0),
+                crate::chrome::rgb(0x282828),
+            );
             if !boxed {
                 painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
             }
