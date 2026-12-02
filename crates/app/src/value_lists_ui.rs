@@ -12,7 +12,7 @@
 use eframe::egui;
 use fmp12::valuelists::Source;
 
-use crate::{App, i18n};
+use crate::{App, chrome, i18n, wpf};
 
 /// UI strings: English keys, French as APP-06 quotes FileMaker 26.
 pub fn t(key: &'static str) -> &'static str {
@@ -39,8 +39,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Fields:" => "Rubriques :",
         "Field:" => "Rubrique :",
         "and" => "et",
-        "New…" => "Créer…",
-        "Edit…" => "Modifier…",
+        "New…" => "Créer...",
+        "Edit…" => "Modifier...",
         "Duplicate" => "Dupliquer",
         "Delete" => "Supprimer",
         "OK" => "OK",
@@ -314,7 +314,6 @@ impl App {
             .get(self.layout)
             .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32);
         let dlg = Dialog {
-            selected: (!rows.is_empty()).then_some(0),
             rows,
             active_to,
             ..Default::default()
@@ -334,119 +333,164 @@ impl App {
         let db = &d.db;
         let title = format!("{} \"{}\"", t("Manage Value Lists for"), d.name);
         let mut close = None;
-        egui::Modal::new(dialog_id()).show(ctx, |ui| {
-            ui.set_min_width(680.0);
-            ui.heading(&title);
-            ui.label(t("Value lists provide predefined values for entering, validating and organizing data. You can show them as checkboxes, drop-down lists and more."));
-            ui.horizontal(|ui| {
-                ui.label(format!("{} {}", dlg.rows.len(), t("item(s)")));
-                ui.label(t("View by:"));
-                let views = [
-                    (View::Creation, t("creation order")),
-                    (View::Name, t("value list name")),
-                    (View::Source, t("source")),
-                    (View::Custom, t("custom order")),
-                ];
-                let cur = views.iter().find(|v| v.0 == dlg.view).map_or("", |v| v.1);
-                egui::ComboBox::from_id_salt("vl_view")
-                    .selected_text(cur)
-                    .show_ui(ui, |ui| {
-                        for (v, n) in views {
-                            ui.selectable_value(&mut dlg.view, v, n);
-                        }
-                    });
-            });
+        // VIS-05: 650 × 300 px; buttons 72 × 22.
+        let shut = wpf::dialog(ctx, "manage_value_lists", &title, [650.0, 300.0], |ui| {
+            use wpf::{INK, ROW_INK, at};
+            let o = wpf::origin(ui);
+            let intro = t(
+                "Value lists provide predefined values for entering, validating and organizing data. You can show them as checkboxes, drop-down lists and more.",
+            );
+            let r = at(o, [11.0, 41.0, 598.0, 30.0]);
+            wpf::para(ui, r, intro);
+            wpf::text(
+                ui,
+                o,
+                11.0,
+                84.0,
+                &format!("{} {}", dlg.rows.len(), t("item(s)")),
+                INK,
+            );
+            wpf::text_right(ui, o, 509.0, 84.0, t("View by:"));
+            let views = [
+                (View::Creation, t("creation order")),
+                (View::Name, t("value list name")),
+                (View::Source, t("source")),
+                (View::Custom, t("custom order")),
+            ];
+            let cur = views.iter().find(|v| v.0 == dlg.view).map_or("", |v| v.1);
+            let items: Vec<_> = views.iter().map(|&(v, n)| (v, n, v == dlg.view)).collect();
+            let r = at(o, [514.0, 81.0, 127.0, 21.0]);
+            if let Some(v) = wpf::combo(ui, r, "vl_view", cur, true, &items) {
+                dlg.view = v;
+            }
+            wpf::list_box(
+                ui,
+                at(o, [11.0, 107.0, 630.0, 180.0]),
+                chrome::rgb(0xB7D9ED),
+            );
+            chrome::region(ui, at(o, [15.0, 109.0, 622.0, 20.0]), "en-tête de colonnes");
+            for (x, w, title) in [
+                (15.0, 195.0, t("Value List Name")),
+                (210.0, 120.0, t("Source")),
+                (330.0, 305.0, t("Values")),
+            ] {
+                wpf::header_cell(ui, at(o, [x, 109.0, w, 20.0]), &format!("colonne {title}"));
+                wpf::text(ui, o, x + 2.0, 111.0, title, INK);
+            }
+            let mut rows =
+                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [13.0, 129.0, 626.0, 156.0])));
             egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("value_list_list")
-                        .num_columns(3)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            ui.strong(t("Value List Name"));
-                            ui.strong(t("Source"));
-                            ui.strong(t("Values"));
-                            ui.end_row();
-                            for i in dlg.order() {
-                                let r = &dlg.rows[i];
-                                let l = ui.selectable_label(dlg.selected == Some(i), &r.name);
-                                if l.clicked() {
-                                    dlg.selected = Some(i);
-                                }
-                                if l.double_clicked() {
-                                    dlg.edit = Some(Edit::of(Some(i), r));
-                                }
-                                ui.label(match r.source {
-                                    Source::Field { .. } => t("Field"),
-                                    _ => t("Custom Values"),
-                                });
-                                ui.label(values_text(db, &r.source));
-                                ui.end_row();
-                            }
-                        });
+                .id_salt("vl_rows")
+                .auto_shrink(false)
+                .show(&mut rows, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for i in dlg.order() {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(626.0, 21.0), egui::Sense::hover());
+                        let r = r.with_max_y(r.bottom() - 1.0);
+                        let o = r.min - egui::vec2(13.0, 129.0);
+                        if dlg.selected == Some(i) {
+                            ui.painter().rect_filled(r, 0.0, chrome::rgb(0xCCE8FF));
+                        }
+                        let row = &dlg.rows[i];
+                        let source = match row.source {
+                            Source::Field { .. } => t("Field"),
+                            _ => t("Custom Values"),
+                        };
+                        let values = values_text(db, &row.source);
+                        let mut hits = vec![wpf::row(ui, r, i)];
+                        wpf::handle(ui, at(o, [17.0, 131.0, 16.0, 16.0]), INK);
+                        hits.push(wpf::text(ui, o, 35.0, 131.0, &row.name, ROW_INK));
+                        let w = wpf::width(ui, source).min(104.0);
+                        hits.push(wpf::text_in(
+                            ui,
+                            at(o, [218.0, 131.0, w, 15.0]),
+                            source,
+                            source,
+                            ROW_INK,
+                        ));
+                        if !values.is_empty() {
+                            let w = wpf::width(ui, &values).min(295.0);
+                            hits.push(wpf::text_in(
+                                ui,
+                                at(o, [338.0, 131.0, w, 15.0]),
+                                &values,
+                                &values,
+                                ROW_INK,
+                            ));
+                        }
+                        if hits.iter().any(|h| h.clicked()) {
+                            dlg.selected = Some(i);
+                        }
+                        if hits.iter().any(|h| h.double_clicked()) {
+                            dlg.edit = Some(Edit::of(Some(i), row));
+                        }
+                    }
                 });
             let sel = dlg.selected.filter(|i| *i < dlg.rows.len());
-            ui.horizontal(|ui| {
-                if ui.button(t("New…")).clicked() {
-                    let r = Row {
-                        id: None,
-                        name: free_name(&dlg.rows, t("New Value List")),
-                        source: Source::Custom(String::new()),
-                        changed: true,
-                    };
-                    dlg.edit = Some(Edit::of(None, &r));
-                }
-                if ui
-                    .add_enabled(sel.is_some(), egui::Button::new(t("Edit…")))
-                    .clicked()
-                    && let Some(i) = sel
-                {
-                    dlg.edit = Some(Edit::of(Some(i), &dlg.rows[i]));
-                }
-                if ui
-                    .add_enabled(sel.is_some(), egui::Button::new(t("Duplicate")))
-                    .clicked()
-                    && let Some(i) = sel
-                {
-                    let mut r = dlg.rows[i].clone();
-                    r.name = free_name(&dlg.rows, &format!("{} {}", r.name, t("Copy")));
-                    r.id = None;
-                    r.changed = true;
-                    dlg.rows.push(r);
-                    dlg.selected = Some(dlg.rows.len() - 1);
-                }
-                // 🔸 a list in use is deleted without a question too.
-                if ui
-                    .add_enabled(sel.is_some(), egui::Button::new(t("Delete")))
-                    .clicked()
-                    && let Some(i) = sel
-                {
-                    let r = dlg.rows.remove(i);
-                    dlg.deleted.extend(r.id);
-                    dlg.selected = (!dlg.rows.is_empty()).then(|| i.min(dlg.rows.len() - 1));
-                }
-            });
-            if let Some(e) = &dlg.error {
-                ui.colored_label(egui::Color32::RED, e);
+            let b = |x: f32| at(o, [x, 297.0, 72.0, 22.0]);
+            if wpf::button(ui, b(11.0), t("New…"), true, true).clicked() {
+                let r = Row {
+                    id: None,
+                    name: free_name(&dlg.rows, t("New Value List")),
+                    source: Source::Custom(String::new()),
+                    changed: true,
+                };
+                dlg.edit = Some(Edit::of(None, &r));
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(t("OK")).clicked() {
-                    close = Some(true);
+            if wpf::button(ui, b(88.0), t("Edit…"), sel.is_some(), false).clicked()
+                && let Some(i) = sel
+            {
+                dlg.edit = Some(Edit::of(Some(i), &dlg.rows[i]));
+            }
+            if wpf::button(ui, b(164.0), t("Duplicate"), sel.is_some(), false).clicked()
+                && let Some(i) = sel
+            {
+                let mut r = dlg.rows[i].clone();
+                r.name = free_name(&dlg.rows, &format!("{} {}", r.name, t("Copy")));
+                r.id = None;
+                r.changed = true;
+                dlg.rows.push(r);
+                dlg.selected = Some(dlg.rows.len() - 1);
+            }
+            // 🔸 a list in use is deleted without a question too.
+            if wpf::button(ui, b(241.0), t("Delete"), sel.is_some(), false).clicked()
+                && let Some(i) = sel
+            {
+                let r = dlg.rows.remove(i);
+                dlg.deleted.extend(r.id);
+                dlg.selected = (!dlg.rows.is_empty()).then(|| i.min(dlg.rows.len() - 1));
+            }
+            if let Some(e) = &dlg.error {
+                ui.painter().text(
+                    at(o, [320.0, 308.0, 0.0, 0.0]).min,
+                    egui::Align2::LEFT_CENTER,
+                    e,
+                    chrome::font(wpf::PX),
+                    egui::Color32::RED,
+                );
+            }
+            if wpf::button(ui, b(492.0), t("OK"), true, false).clicked() {
+                close = Some(true);
+            }
+            if wpf::button(ui, b(569.0), t("Cancel"), true, false).clicked() {
+                if dlg.changed() {
+                    dlg.discard = true;
+                } else {
+                    close = Some(false);
                 }
-                if ui.button(t("Cancel")).clicked() {
-                    if dlg.changed() {
-                        dlg.discard = true;
-                    } else {
-                        close = Some(false);
-                    }
-                }
-            });
+            }
+            if dlg.edit.is_some() {
+                editor(ui.ctx(), db, &mut dlg);
+            }
+            if dlg.discard {
+                discard(ui.ctx(), &mut dlg, &mut close);
+            }
         });
-        if dlg.edit.is_some() {
-            editor(ctx, db, &mut dlg);
+        if shut {
+            close = Some(false);
         }
-        if dlg.discard {
+        fn discard(ctx: &egui::Context, dlg: &mut Dialog, close: &mut Option<bool>) {
             egui::Modal::new(dialog_id().with("discard")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.label(t(
@@ -454,7 +498,7 @@ impl App {
                 ));
                 ui.horizontal(|ui| {
                     if ui.button(t("Delete")).clicked() {
-                        close = Some(false);
+                        *close = Some(false);
                     }
                     if ui.button(t("Cancel")).clicked() {
                         dlg.discard = false;
@@ -824,12 +868,12 @@ mod tests {
         let mut h = empty();
         // V01: no list, only Créer… enabled.
         h.get_by_label("0 élément(s)");
-        assert!(enabled(&h, "Créer…"));
-        for b in ["Modifier…", "Dupliquer", "Supprimer"] {
+        assert!(enabled(&h, "Créer..."));
+        for b in ["Modifier...", "Dupliquer", "Supprimer"] {
             assert!(!enabled(&h, b), "{b}");
         }
         // V02, V03: the default name and source; OK at once: `“”`.
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         let e = dialog(&h).unwrap().edit.unwrap();
         assert_eq!(
             (e.name.as_str(), e.custom),
@@ -839,7 +883,7 @@ mod tests {
         assert!(dialog(&h).unwrap().edit.is_none());
         h.get_by_label("“”");
         // V04: the next default name.
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         assert_eq!(
             dialog(&h).unwrap().edit.unwrap().name,
             "Nouvelle liste de valeurs 2"
@@ -889,7 +933,7 @@ mod tests {
     #[test]
     fn app06_cancel_discards() {
         let mut h = empty();
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         click(&mut h, "OK");
         click(&mut h, "Annuler");
         h.get_by_label(
@@ -910,7 +954,7 @@ mod tests {
     #[test]
     fn app06_field_source() {
         let mut h = empty();
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         click(&mut h, "Utiliser les valeurs de :");
         let e = dialog(&h).unwrap().edit.unwrap();
         assert!(e.choosing.is_some());
@@ -936,7 +980,7 @@ mod tests {
         let fnum = FieldSpec::new("n", DataType::Number);
         let fnum = d.db.add_field(&mut d.file, tb, &fnum).unwrap();
         h.run_steps(2);
-        click(&mut h, "Créer…");
+        click(&mut h, "Créer...");
         click(&mut h, "Utiliser les valeurs de :");
         let mut dlg = dialog(&h).unwrap();
         let f = dlg.edit.as_mut().unwrap().choosing.as_mut().unwrap();

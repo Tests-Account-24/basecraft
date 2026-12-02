@@ -2,8 +2,8 @@ VIS id	BaseCraft window	How to open it in the app	Reference state	Status
 VIS-01	Main window, Browse mode (main.rs)	Open vis.fmp12	Clients layout, Form view, record 1 of 2	snapshot, awaiting reference
 VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout Mode	Clients layout, field Nom selected, Inspector on Position	snapshot, awaiting reference
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	snapshot, awaiting reference
-VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Nom › Options…	Auto-Enter tab	snapshot, awaiting reference
-VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	snapshot, awaiting reference
+VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
+VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
 VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	snapshot, awaiting reference
 VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	snapshot, awaiting reference
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	snapshot, awaiting reference

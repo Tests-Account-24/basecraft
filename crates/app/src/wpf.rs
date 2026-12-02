@@ -1,0 +1,517 @@
+//! FileMaker's WPF dialogs on Windows as measured (`docs/VISUAL.md`,
+//! VIS-03 to VIS-05): a dialog window titled by the OS, its controls at
+//! the sheets' rectangles (capture pixels, 1 pt = 1 px at 100 %) in
+//! Segoe UI 12 px. Drawn by BaseCraft: no FileMaker artwork.
+
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Response, Role, Sense, Stroke, Ui, vec2};
+
+use crate::chrome::{font, rgb};
+
+pub const BG: Color32 = rgb(0xF0F0F0);
+pub const INK: Color32 = Color32::BLACK;
+pub const INK_OFF: Color32 = rgb(0x838383);
+/// List rows' text.
+pub const ROW_INK: Color32 = rgb(0x042271);
+pub const TAB_LINE: Color32 = rgb(0xACACAC);
+pub const PX: f32 = 12.0;
+/// The client area's origin in the sheets' captures (Windows' frame and
+/// title bar above and left of it).
+pub const CLIENT: egui::Vec2 = vec2(1.0, 31.0);
+
+/// A modal dialog titled `title` with a `size` client area. On the desktop
+/// it is its own OS window (an egui viewport) and the main window waits
+/// behind it; where viewports are embedded (the browser, the tests) it is
+/// drawn in the main window under a title strip. `add` gets the client
+/// area. Whether the window's close box was clicked.
+pub fn dialog(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    mut add: impl FnMut(&mut Ui),
+) -> bool {
+    let id = egui::Id::NULL.with(key);
+    let mut closed = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if !ctx.embed_viewports() {
+        egui::Modal::new(id)
+            .frame(egui::Frame::NONE)
+            .backdrop_color(Color32::TRANSPARENT)
+            .show(ctx, |_| {});
+        let mut b = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false)
+            .with_app_id("basecraft");
+        if let Some(i) = crate::icon() {
+            b = b.with_icon(i);
+        }
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ui, _| {
+            closed = ui.input(|i| i.viewport().close_requested());
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG))
+                .show(ui, |ui| add(ui));
+        });
+        return closed;
+    }
+    egui::Modal::new(id)
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            let outer = vec2(size[0] + 2.0 * CLIENT.x, size[1] + CLIENT.y + CLIENT.x);
+            let (outer, _) = ui.allocate_exact_size(outer, Sense::hover());
+            let client = Rect::from_min_size(outer.min + CLIENT, size.into());
+            let p = ui.painter();
+            p.rect_filled(outer, 0.0, Color32::WHITE);
+            p.rect_stroke(
+                outer,
+                0.0,
+                Stroke::new(1.0, rgb(0x8C8C8C)),
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                outer.min + vec2(12.0, CLIENT.y / 2.0),
+                Align2::LEFT_CENTER,
+                title,
+                font(PX),
+                INK,
+            );
+            let x = Rect::from_min_size(
+                egui::pos2(outer.right() - 46.0, outer.top() + 1.0),
+                vec2(45.0, CLIENT.y - 1.0),
+            );
+            let xr = ui.interact(x, id.with("close"), Sense::click());
+            if xr.hovered() {
+                p.rect_filled(x, 0.0, rgb(0xE81123));
+            }
+            let (c, s) = (x.center(), Stroke::new(1.0, INK));
+            p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], s);
+            p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
+            closed = xr.clicked();
+            p.rect_filled(client, 0.0, BG);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(id.with("client"), client));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(client));
+            add(&mut child);
+        });
+    closed
+}
+
+/// The sheets' capture origin for a dialog's client `ui`.
+pub fn origin(ui: &Ui) -> Pos2 {
+    ui.max_rect().min - CLIENT
+}
+
+/// `[x, y, w, h]` in capture pixels from origin `o`.
+pub fn at(o: Pos2, r: [f32; 4]) -> Rect {
+    crate::chrome::at(o, r)
+}
+
+/// `s` laid out as Windows draws the dialogs' text: whole-pixel advances
+/// (hinted Segoe UI: each glyph's advance rounded), no kerning; wrapped at
+/// `wrap` if given.
+fn layout(ui: &Ui, s: &str, ink: Color32, wrap: Option<f32>) -> std::sync::Arc<egui::Galley> {
+    let fid = font(PX);
+    let mut job = egui::text::LayoutJob::default();
+    ui.ctx().fonts_mut(|f| {
+        let mut buf = [0; 4];
+        for c in s.chars() {
+            let adv = f.glyph_width(&fid, c);
+            let fmt = egui::TextFormat {
+                font_id: fid.clone(),
+                color: ink,
+                extra_letter_spacing: adv.round() - adv,
+                ..Default::default()
+            };
+            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+        }
+    });
+    if let Some(w) = wrap {
+        job.wrap.max_width = w;
+    }
+    ui.painter().layout_job(job)
+}
+
+fn galley(ui: &Ui, s: &str, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    layout(ui, s, ink, None)
+}
+
+/// `s` centred on `c`.
+fn centred(ui: &Ui, c: Pos2, s: &str, ink: Color32) {
+    let g = galley(ui, s, ink);
+    let at = Align2::CENTER_CENTER.anchor_size(c, g.size()).min.round();
+    ui.painter().galley(at, g, ink);
+}
+
+/// The width of `s` in the dialogs' font.
+pub fn width(ui: &Ui, s: &str) -> f32 {
+    galley(ui, s, INK).size().x.round()
+}
+
+/// `s` with its top-left at `(x, y)`: a 15 px high text box; clicks reach it.
+pub fn text(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) -> Response {
+    let r = at(o, [x, y, width(ui, s), 15.0]);
+    text_in(ui, r, s, s, ink)
+}
+
+/// `s` ending at `right`.
+pub fn text_right(ui: &Ui, o: Pos2, right: f32, y: f32, s: &str) -> Response {
+    let w = width(ui, s);
+    text(ui, o, right - w, y, s, INK)
+}
+
+/// `shown` (cut to `r` with « ... » if longer) in `r`, named `s`.
+pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response {
+    let id = ui
+        .scope_id()
+        .with(("wpf_text", s, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    let mut shown = shown.to_owned();
+    let mut g = galley(ui, &shown, ink);
+    while g.size().x > r.width() + 2.0 && shown.pop().is_some() {
+        g = galley(ui, &format!("{}...", shown.trim_end()), ink);
+    }
+    ui.painter().galley(r.min - vec2(0.0, 1.0), g, ink);
+    resp
+}
+
+/// `s` wrapped in `r`, named `s`.
+pub fn para(ui: &Ui, r: Rect, s: &str) {
+    let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    // (egui counts a little more than the advances when wrapping.)
+    let g = layout(ui, s, INK, Some(r.width() + 2.0));
+    ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+}
+
+/// A push button: fill and 1 px border; the default button's border blue.
+pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui
+        .scope_id()
+        .with(("wpf_button", label, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    let hot = enabled && resp.hovered();
+    let (fill, border, ink) = match (enabled, hot, default) {
+        (false, ..) => (rgb(0xF4F4F4), rgb(0xADB2B5), INK_OFF),
+        (true, true, _) => (rgb(0xBEE6FD), rgb(0x3C7FB1), INK),
+        (true, false, true) => (rgb(0xDDDDDD), rgb(0x0078D7), INK),
+        (true, false, false) => (rgb(0xDDDDDD), rgb(0x707070), INK),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, fill);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    centred(ui, r.center(), label, ink);
+    resp
+}
+
+/// A text box over `r` named `label` (its caption beside it).
+pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool) -> Response {
+    let id = ui.scope_id().with(("wpf_box", label));
+    let focused = ui.memory(|m| m.has_focus(id));
+    let border = match (enabled, focused) {
+        (false, _) => rgb(0xD0D1D4),
+        (true, true) => rgb(0x569DE5),
+        (true, false) => rgb(0xABADB3),
+    };
+    let multiline = r.height() > 30.0;
+    let edit = if multiline {
+        egui::TextEdit::multiline(s).desired_rows(1)
+    } else {
+        egui::TextEdit::singleline(s)
+    };
+    let edit = edit
+        .id(id)
+        .font(font(PX))
+        .text_color(INK)
+        .frame(
+            egui::Frame::NONE
+                .fill(Color32::WHITE)
+                .stroke(Stroke::new(1.0, border))
+                .inner_margin(egui::Margin::symmetric(3, 2)),
+        )
+        .desired_width(r.width())
+        .min_size(r.size());
+    let resp = ui.add_enabled_ui(enabled, |ui| ui.put(r, edit)).inner;
+    let name = label.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_label(name));
+    resp
+}
+
+/// A vertical gradient over `r`.
+fn gradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
+    let mut m = egui::Mesh::default();
+    for (pos, c) in [
+        (r.left_top(), top),
+        (r.right_top(), top),
+        (r.left_bottom(), bottom),
+        (r.right_bottom(), bottom),
+    ] {
+        m.colored_vertex(pos, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 3, 2);
+    p.add(m);
+}
+
+/// A ⌄ chevron centred at `c`.
+fn chevron(p: &egui::Painter, c: Pos2, ink: Color32) {
+    let s = Stroke::new(1.0, ink);
+    p.line_segment([c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0)], s);
+    p.line_segment([c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)], s);
+}
+
+/// A drop-down list over `r` showing `current`; the menu lists `items`
+/// (value, name, ticked). The value picked, if any.
+pub fn combo<T: Copy>(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    current: &str,
+    enabled: bool,
+    items: &[(T, &str, bool)],
+) -> Option<T> {
+    gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6));
+    let mut picked = None;
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(r)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if !enabled {
+        child.disable();
+    }
+    {
+        let st = child.style_mut();
+        st.spacing.interact_size.y = r.height();
+        st.spacing.button_padding = vec2(5.0, 0.0);
+        st.override_font_id = Some(font(PX));
+        let w = &mut st.visuals.widgets;
+        for (i, v) in [
+            &mut w.inactive,
+            &mut w.hovered,
+            &mut w.active,
+            &mut w.open,
+            &mut w.noninteractive,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            v.bg_fill = if i == 1 {
+                rgb(0xE5F1FB)
+            } else {
+                Color32::TRANSPARENT
+            };
+            v.weak_bg_fill = v.bg_fill;
+            v.bg_stroke = Stroke::new(1.0, if i == 1 { rgb(0x7EB4EA) } else { TAB_LINE });
+            v.fg_stroke.color = INK;
+            v.corner_radius = egui::CornerRadius::ZERO;
+            v.expansion = 0.0;
+        }
+    }
+    egui::ComboBox::from_id_salt(id)
+        .width(r.width())
+        .height(400.0)
+        .icon(|ui, r, _, _| chevron(ui.painter(), r.center(), rgb(0x606060)))
+        .selected_text(current)
+        .show_ui(&mut child, |ui| {
+            for &(v, name, on) in items {
+                if ui.selectable_label(on, name).clicked() {
+                    picked = Some(v);
+                }
+            }
+        });
+    picked
+}
+
+/// A check box at `(x, y)`: the 13 px box, then its caption 18 px in.
+pub fn check(
+    ui: &Ui,
+    o: Pos2,
+    x: f32,
+    y: f32,
+    label: &str,
+    on: &mut bool,
+    enabled: bool,
+) -> Response {
+    let r = at(o, [x, y, 20.0 + width(ui, label), 15.0]);
+    let resp = toggle(ui, r, label, *on, enabled, Role::CheckBox);
+    let b = Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(13.0, 13.0));
+    let p = ui.painter();
+    p.rect_filled(
+        b,
+        0.0,
+        if enabled {
+            Color32::WHITE
+        } else {
+            rgb(0xE6E6E6)
+        },
+    );
+    let line = if enabled {
+        rgb(0x707070)
+    } else {
+        rgb(0xBCBCBC)
+    };
+    p.rect_stroke(b, 0.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    if *on {
+        let ink = if enabled {
+            rgb(0x212121)
+        } else {
+            rgb(0x707070)
+        };
+        let m = b.min;
+        p.add(egui::Shape::line(
+            vec![m + vec2(3.0, 6.5), m + vec2(5.5, 9.0), m + vec2(10.0, 3.5)],
+            Stroke::new(1.5, ink),
+        ));
+    }
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp
+}
+
+/// A radio button at `(x, y)`, 14 px high; true when clicked.
+pub fn radio(ui: &Ui, o: Pos2, x: f32, y: f32, label: &str, on: bool, enabled: bool) -> bool {
+    let r = at(o, [x, y, 19.0 + width(ui, label), 14.0]);
+    let resp = toggle(ui, r, label, on, enabled, Role::RadioButton);
+    let c = r.min + vec2(6.5, 7.0);
+    let p = ui.painter();
+    p.circle(c, 6.0, Color32::WHITE, Stroke::new(1.0, rgb(0x707070)));
+    if on {
+        p.circle_filled(c, 3.5, rgb(0x212121));
+    }
+    resp.clicked()
+}
+
+fn toggle(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool, role: Role) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui
+        .scope_id()
+        .with(("wpf_toggle", label, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label));
+    let ink = if enabled { INK } else { rgb(0x6D6D6D) };
+    ui.painter()
+        .galley(r.min + vec2(19.0, -1.0), galley(ui, label, ink), ink);
+    resp
+}
+
+/// A tab control: its tabs from `(x, y)` (each its caption plus 6 px a
+/// side; the selected one 2 px larger all round but the bottom) over the
+/// white page `page`. The tab clicked, if any.
+pub fn tabs(
+    ui: &Ui,
+    o: Pos2,
+    x: f32,
+    y: f32,
+    labels: &[&str],
+    sel: usize,
+    page: Rect,
+) -> Option<usize> {
+    let p = ui.painter();
+    let line = Stroke::new(1.0, TAB_LINE);
+    p.rect_filled(page, 0.0, Color32::WHITE);
+    p.rect_stroke(page, 0.0, line, egui::StrokeKind::Inside);
+    let mut picked = None;
+    let mut left = x;
+    for (i, s) in labels.iter().enumerate() {
+        let w = width(ui, s) + 12.0;
+        let on = i == sel;
+        let r = if on {
+            at(o, [left - 2.0, y, w + 4.0, 21.0])
+        } else {
+            at(o, [left, y + 2.0, w, 19.0])
+        };
+        left += w;
+        let id = ui.scope_id().with(("wpf_tab", *s));
+        let resp = ui.interact(r, id, Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, on, *s));
+        // Down to the page's top line (the selected tab over it).
+        let fill_r = r.with_max_y(page.top() + 1.0);
+        let fill = match (on, resp.hovered()) {
+            (true, _) => Color32::WHITE,
+            (false, true) => rgb(0xDCECFC),
+            (false, false) => rgb(0xEEEEEE),
+        };
+        p.rect_filled(fill_r, 0.0, fill);
+        let (a, b) = (fill_r.left_bottom(), fill_r.right_bottom());
+        p.line_segment(
+            [a + vec2(0.5, 0.0), fill_r.left_top() + vec2(0.5, 0.0)],
+            line,
+        );
+        p.line_segment(
+            [fill_r.left_top(), fill_r.right_top()].map(|q| q + vec2(0.0, 0.5)),
+            line,
+        );
+        p.line_segment(
+            [b - vec2(0.5, 0.0), fill_r.right_top() - vec2(0.5, 0.0)],
+            line,
+        );
+        if !on {
+            p.line_segment([a, b].map(|q| q - vec2(0.0, 0.5)), line);
+        }
+        centred(
+            ui,
+            r.center() - vec2(0.0, if on { 1.0 } else { 0.0 }),
+            s,
+            INK,
+        );
+        if resp.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// A list box's frame: white with a 1 px border.
+pub fn list_box(ui: &Ui, r: Rect, border: Color32) {
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, Color32::WHITE);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+}
+
+/// A list's column header cell named `name`: its 1 px separator on the right.
+pub fn header_cell(ui: &Ui, r: Rect, name: &str) {
+    crate::chrome::region(ui, r, name);
+    let p = ui.painter();
+    let x = r.right() - 0.5;
+    p.line_segment(
+        [egui::pos2(x, r.top()), egui::pos2(x, r.bottom())],
+        Stroke::new(1.0, rgb(0xE5E5E5)),
+    );
+}
+
+/// The ⬍ handle that reorders a list row, in its 16 px square at `r`.
+pub fn handle(ui: &Ui, r: Rect, ink: Color32) {
+    let c = r.center();
+    let p = ui.painter();
+    for d in [-1.0, 1.0] {
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(0.0, 4.0 * d),
+                c + vec2(-2.5, 1.0 * d),
+                c + vec2(2.5, 1.0 * d),
+            ],
+            ink,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// A list row: clicks anywhere on it.
+pub fn row(ui: &Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Response {
+    ui.interact(r, ui.scope_id().with(("wpf_row", salt)), Sense::click())
+}
