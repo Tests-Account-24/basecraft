@@ -173,6 +173,16 @@ impl Disk {
         std::fs::read(p).map_err(|_| FILE_MISSING)
     }
 
+    /// A folder import's source (IO-06): 100 missing, 708 none of the kind.
+    pub fn folder(
+        &self,
+        fm: &str,
+        o: fmstore::textio::FolderOptions,
+    ) -> Result<engine::import::FolderSource, u32> {
+        let (p, _) = self.path(fm)?;
+        engine::import::read_folder(&fmstore::runtime::RealFs, &p, o).map_err(u32::from)
+    }
+
     pub fn write(&self, fm: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         let p = self.writable(fm)?;
         if folders && let Some(dir) = p.parent() {

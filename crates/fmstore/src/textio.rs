@@ -361,6 +361,15 @@ pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
     }
 }
 
+/// The [`FolderOptions`] of a folder import's key `86` (IO-06 §2.5);
+/// `None` for another source.
+pub fn folder_options(k86: &[u8]) -> Option<FolderOptions> {
+    match format_of(k86)? {
+        Format::Folder(o) => Some(o),
+        _ => None,
+    }
+}
+
 /// Key `86` of an XML import from file `name`, no XSL (IO-03 v1.1 §2.1):
 /// `XML `, `00 01`, `01` (🔸 the source kind *Fichier*), the name
 /// (length + XOR-5A), `00` (🔸 no XSL).

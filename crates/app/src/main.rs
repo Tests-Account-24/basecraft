@@ -2154,6 +2154,13 @@ impl script::Host for AppHost<'_> {
     fn file_read(&mut self, path: &str) -> Result<Vec<u8>, u32> {
         self.disk.read(path)
     }
+    fn folder_source(
+        &mut self,
+        path: &str,
+        o: fmstore::textio::FolderOptions,
+    ) -> Result<engine::import::FolderSource, u32> {
+        self.disk.folder(path, o)
+    }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
     }

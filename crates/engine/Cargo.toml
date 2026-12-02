@@ -15,10 +15,6 @@ fmlocale = { path = "../locale" }
 fmstore = { path = "../fmstore" }
 # The .xlsx export date in the web build (no system clock there).
 cal15 = { path = "../cal15" }
-# FMPXMLRESULT / FMPDSORESULT import. Pure Rust, already in the lock file.
-roxmltree = "0.21.2"
-# Folder import thumbnails; already in the tree through eframe and print.
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 
 # Import Records › XML with an XSL style sheet: xrust, a pure-Rust XPath /
 # XSLT processor (Apache-2.0). Not in the web build: its stacker / psm
@@ -34,3 +30,7 @@ odbc = ["dep:odbc-api"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Checks that exported XML parses.
+roxmltree = "0.21.2"

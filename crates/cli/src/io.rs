@@ -149,19 +149,28 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         )),
         None => None,
     };
+    // A folder (IO-06): its pictures and the files of the other kind.
+    let mut pictures = Default::default();
+    let mut skipped_files = 0;
     let rows = if let Some(rows) = rows {
         rows
     } else if folder {
-        let f = engine::import::Folder {
-            path: source.into(),
+        let f = fmstore::textio::FolderOptions {
             subfolders: o.subfolders,
-            kind: if o.text_files {
-                engine::import::FolderKind::Text
-            } else {
-                engine::import::FolderKind::Pictures
-            },
+            pictures: !o.text_files,
+            by_reference: o.reference,
         };
-        engine::import::read_folder(&f, cs)?
+        let src =
+            engine::import::read_folder(&fmstore::runtime::RealFs, std::path::Path::new(source), f)
+                .map_err(|code| match code {
+                    fmstore::folderimport::NONE_FOUND => {
+                        format!("{} (error {code})", fmstore::folderimport::NONE_FOUND_ALERT)
+                    }
+                    _ => format!("{source}: folder not found (error {code})"),
+                })?;
+        pictures = src.pictures;
+        skipped_files = src.skipped;
+        src.rows
     } else {
         let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
         if format == Format::Fmp12 {
@@ -214,11 +223,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         charset: cs,
         delimiter: o.delimiter,
         split_repetitions: o.split_repetitions,
-        container_files: folder.then_some(if o.reference {
-            engine::import::Files::Reference
-        } else {
-            engine::import::Files::Copy
-        }),
+        pictures,
         stylesheet: None,
     };
     let r = import(&mut d.db, tid, &found, rows, &opts)?;
@@ -228,6 +233,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         "added": r.added.len(),
         "updated": r.updated.len(),
         "skipped": r.skipped,
+        "skipped_files": skipped_files,
         "added_ids": r.added,
         "updated_ids": r.updated,
         "validation_errors": r.errors.iter().map(|e| json!({

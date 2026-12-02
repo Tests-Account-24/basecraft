@@ -1,5 +1,5 @@
 //! Import Records from comma-separated text, tab-separated text, custom-
-//! separated text, Merge, Excel `.xlsx`, FMPXMLRESULT and FMPDSORESULT XML, dBASE DBF,
+//! separated text, Merge, Excel `.xlsx`, FMPXMLRESULT XML, dBASE DBF,
 //! another FileMaker file or a folder of files: map source columns to fields
 //! by name or by order, then add records, update matching records, or
 //! replace the found set's data.
@@ -9,7 +9,12 @@
 //! target field's repetitions, or into separate records with
 //! [`Options::split_repetitions`].
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use fmp12::schema::{DataType, FieldKind};
+use fmstore::runtime::FileSystem;
+use fmstore::textio::FolderOptions;
 
 use crate::charset::{self, Charset};
 use crate::export::{Format, GROUP_SEPARATOR, VERTICAL_TAB};
@@ -72,7 +77,7 @@ pub fn read_rows_in(
                 })
                 .collect())
         }
-        (Format::Xml, _) => xml_rows(&text()),
+        (Format::Xml, _) => xml_rows(bytes).map_err(|e| e.alert()),
         (Format::Dbf, _) => crate::dbf::read(bytes, cs),
         (Format::Json | Format::Html | Format::Fmp12, _) => Err(format!(
             "importing {format:?} is not supported here (FileMaker files: fmp12_source)"
@@ -80,231 +85,70 @@ pub fn read_rows_in(
     }
 }
 
-/// Rows of an FMPXMLRESULT document: the `METADATA` field names, then one
-/// row per `ROW`, a `COL`'s `DATA` elements joined with the group separator.
-/// FMPDSORESULT documents are read too (field names from the elements).
-// ponytail: dates and times are taken as written; the DATABASE element's
-// DATEFORMAT / TIMEFORMAT are not used to convert them.
-fn xml_rows(s: &str) -> Result<Vec<Vec<String>>, String> {
-    let doc = roxmltree::Document::parse(s).map_err(|e| e.to_string())?;
-    let root = doc.root_element();
-    fn child<'a, 'i>(
-        n: roxmltree::Node<'a, 'i>,
-        name: &'static str,
-    ) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
-        n.children()
-            .filter(move |c| c.is_element() && c.tag_name().name() == name)
-    }
-    // A value's DATA elements (repetitions), joined with the group
-    // separator; an empty COL's single DATA gives no trailing separators.
-    let data = |n: roxmltree::Node| {
-        let data: Vec<&str> = child(n, "DATA").map(|d| d.text().unwrap_or("")).collect();
+/// Rows of an FMPXMLRESULT document (IO-03 v1.2 §2.4, read by
+/// [`fmstore::xmlimport`]): the `METADATA` field names, then one row per
+/// `ROW`, a `COL`'s `DATA` texts joined with the group separator. The
+/// text is kept as written (no conversion); CR LF and LF become returns.
+/// Another grammar is 717, a document that does not parse 718.
+pub fn xml_rows(bytes: &[u8]) -> Result<Vec<Vec<String>>, fmstore::xmlimport::XmlImportError> {
+    let doc = fmstore::xmlimport::read_fmpxmlresult(bytes)?;
+    let cell = |data: Vec<String>| {
         let mut v = data.join(&GROUP_SEPARATOR.to_string());
         v.truncate(v.trim_end_matches(GROUP_SEPARATOR).len());
-        // IO-03 writes a return as a raw CR, which XML reads as LF.
-        v.replace('\n', "\r")
+        v.replace("\r\n", "\r").replace('\n', "\r")
     };
-    match root.tag_name().name() {
-        "FMPXMLRESULT" => {}
-        // FMPDSORESULT (Claris's other export grammar): one element per
-        // field in each ROW, named after the field (spaces as `_`); the
-        // first row lists the names in order of first appearance.
-        "FMPDSORESULT" => {
-            let records: Vec<_> = child(root, "ROW").collect();
-            let mut names: Vec<&str> = Vec::new();
-            for f in records.iter().flat_map(|r| r.children()) {
-                let n = f.tag_name().name();
-                if f.is_element() && !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-            if names.is_empty() {
-                return Err("FMPDSORESULT without fields".into());
-            }
-            let mut rows = vec![names.iter().map(|n| n.to_string()).collect::<Vec<_>>()];
-            for r in records {
-                rows.push(
-                    names
-                        .iter()
-                        .map(|n| {
-                            r.children()
-                                .find(|c| c.is_element() && c.tag_name().name() == *n)
-                                .map(|f| match child(f, "DATA").next() {
-                                    Some(_) => data(f),
-                                    None => f.text().unwrap_or("").to_string(),
-                                })
-                                .unwrap_or_default()
-                        })
-                        .collect(),
-                );
-            }
-            return Ok(rows);
-        }
-        _ => return Err("only the FMPXMLRESULT and FMPDSORESULT grammars can be imported".into()),
-    }
-    let mut rows = Vec::new();
-    let names: Vec<String> = child(root, "METADATA")
-        .flat_map(|m| child(m, "FIELD"))
-        .map(|f| f.attribute("NAME").unwrap_or("").to_string())
-        .collect();
-    if names.is_empty() {
-        return Err("FMPXMLRESULT without METADATA fields".into());
-    }
-    rows.push(names);
-    for row in child(root, "RESULTSET").flat_map(|r| child(r, "ROW")) {
-        rows.push(child(row, "COL").map(data).collect());
-    }
+    let mut rows = vec![doc.fields];
+    rows.extend(
+        doc.rows
+            .into_iter()
+            .map(|r| r.into_iter().map(cell).collect()),
+    );
     Ok(rows)
 }
 
-/// What a folder import reads: "Picture and movie files" or "Text files".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FolderKind {
-    #[default]
-    Pictures,
-    Text,
+/// A folder source (IO-06, listed by [`fmstore::folderimport::scan`]): a
+/// row of the source field names, then one row per file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FolderSource {
+    pub rows: Vec<Vec<String>>,
+    /// The embedded pictures (name, bytes) by source line (the names row
+    /// is line 1); give them to [`Options::pictures`]. Their cell holds
+    /// the file name.
+    pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
+    /// Files of the other kind, not imported (error 700).
+    pub skipped: usize,
 }
 
-/// Folder of Files Import Options.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Folder {
-    pub path: std::path::PathBuf,
-    /// "Include all enclosed folders" (100 levels at most, as FileMaker).
-    pub subfolders: bool,
-    pub kind: FolderKind,
-}
-
-/// Prefix of an "Image Thumbnail" cell of a folder import: the file whose
-/// thumbnail goes into the container field.
-pub const THUMBNAIL: &str = "thumbnail:";
-
-const PICTURES: [&str; 15] = [
-    "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "pdf", "mov", "mp4", "m4v",
-    "avi", "mpg",
-];
-/// Text files FileMaker's folder import reads (Claris documentation).
-const TEXTS: [&str; 10] = [
-    "csv", "json", "log", "mer", "tab", "tsv", "txt", "xml", "xsl", "xslt",
-];
-
-/// Rows of a folder import: a row of source field names, as FileMaker's
-/// field mapping shows them, then one row per file in path order.
-/// Pictures: `Image` (the file's path), `File Name`, `File Path`, `Image
-/// Thumbnail` ([`THUMBNAIL`] and the path). Text files: `Text Content` (in
-/// `cs`), `File Name`, `File Path`. Import with
-/// [`Options::container_files`] set, so container fields get the files.
-pub fn read_folder(f: &Folder, cs: Charset) -> Result<Vec<Vec<String>>, String> {
-    fn walk(dir: &std::path::Path, deep: u32, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                if deep > 0 {
-                    walk(&p, deep - 1, out);
+/// Reads folder `dir` with IO-06's options: 100 when it is missing, 708
+/// when it holds no file of the kind.
+pub fn read_folder(fs: &dyn FileSystem, dir: &Path, o: FolderOptions) -> Result<FolderSource, u16> {
+    use fmstore::folderimport::{Cell, PICTURE_SOURCES, TEXT_SOURCES, scan};
+    let scan = scan(fs, dir, o)?;
+    let names: &[&str] = if o.pictures {
+        &PICTURE_SOURCES
+    } else {
+        &TEXT_SOURCES
+    };
+    let mut src = FolderSource {
+        rows: vec![names.iter().map(|s| s.to_string()).collect()],
+        skipped: scan.skipped,
+        ..Default::default()
+    };
+    for row in scan.rows {
+        let line = src.rows.len() + 1;
+        let mut cells = Vec::new();
+        for c in row {
+            cells.push(match c {
+                Cell::Text(t) => t,
+                Cell::Embed { name, bytes } => {
+                    src.pictures.insert(line, (name.clone(), bytes));
+                    name
                 }
-            } else {
-                out.push(p);
-            }
+            });
         }
+        src.rows.push(cells);
     }
-    if !f.path.is_dir() {
-        return Err(format!("{} is not a folder", f.path.display()));
-    }
-    let mut files = Vec::new();
-    walk(&f.path, if f.subfolders { 100 } else { 0 }, &mut files);
-    files.sort();
-    let kinds: &[&str] = match f.kind {
-        FolderKind::Pictures => &PICTURES,
-        FolderKind::Text => &TEXTS,
-    };
-    files.retain(|p| {
-        p.extension()
-            .is_some_and(|e| kinds.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
-    });
-    let header: &[&str] = match f.kind {
-        FolderKind::Pictures => &["Image", "File Name", "File Path", "Image Thumbnail"],
-        FolderKind::Text => &["Text Content", "File Name", "File Path"],
-    };
-    let mut rows = vec![header.iter().map(|s| s.to_string()).collect()];
-    for p in files {
-        let name = p
-            .file_name()
-            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        let path = calc::functions::fm_path(&p);
-        let abs = p.to_string_lossy().into_owned();
-        rows.push(match f.kind {
-            FolderKind::Pictures => vec![abs.clone(), name, path, format!("{THUMBNAIL}{abs}")],
-            FolderKind::Text => {
-                let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                vec![charset::decode(&bytes, cs), name, path]
-            }
-        });
-    }
-    Ok(rows)
-}
-
-/// How a folder import puts files into container fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Files {
-    /// A copy of each file (embedded, or externally stored as the field's
-    /// storage options say).
-    Copy,
-    /// "Import only a reference to each file".
-    Reference,
-}
-
-/// Longest side of an "Image Thumbnail", in pixels.
-// ponytail: FileMaker's thumbnail size is not documented; 256 px, as PNG.
-const THUMB_SIZE: u32 = 256;
-
-/// A container value for the file at `cell` (a folder import's path).
-fn file_value(cell: &str, files: Files) -> calc::Value {
-    use calc::value::Container;
-    let (thumb, path) = match cell.strip_prefix(THUMBNAIL) {
-        Some(p) => (true, p),
-        None => (false, cell),
-    };
-    let p = std::path::Path::new(path);
-    if files == Files::Reference && !thumb {
-        return calc::Value::Container(Container {
-            path: format!("file:{}", calc::functions::fm_path(p)),
-            ..Default::default()
-        });
-    }
-    let Ok(data) = std::fs::read(p) else {
-        return calc::Value::empty();
-    };
-    let name = p
-        .file_name()
-        .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-    if !thumb {
-        return calc::Value::Container(Container {
-            name,
-            data,
-            path: String::new(),
-        });
-    }
-    let Ok(img) = image::load_from_memory(&data) else {
-        return calc::Value::empty();
-    };
-    let mut png = std::io::Cursor::new(Vec::new());
-    if img
-        .thumbnail(THUMB_SIZE, THUMB_SIZE)
-        .write_to(&mut png, image::ImageFormat::Png)
-        .is_err()
-    {
-        return calc::Value::empty();
-    }
-    let stem = p
-        .file_stem()
-        .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-    calc::Value::Container(Container {
-        name: format!("{stem}.png"),
-        data: png.into_inner(),
-        path: String::new(),
-    })
+    Ok(src)
 }
 
 /// A table of a FileMaker import source: its name and rows.
@@ -439,8 +283,10 @@ pub struct Options {
     /// become one record each (the other fields repeated in each), instead
     /// of "Keep values in the original record" (into the field's repetitions).
     pub split_repetitions: bool,
-    /// A folder import: container fields get the files the cells name.
-    pub container_files: Option<Files>,
+    /// A folder import's embedded pictures ([`FolderSource::pictures`]):
+    /// the first column of their line goes into a container field as the
+    /// picture, into another field as its name.
+    pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// XML source: the XSL style sheet applied before reading (its text).
     pub stylesheet: Option<String>,
 }
@@ -449,7 +295,8 @@ pub struct Options {
 /// An XML source with a style sheet is transformed first.
 pub fn read_source(opts: &Options, bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
     if let (Format::Xml, Some(xsl)) = (opts.format, &opts.stylesheet) {
-        return xml_rows(&xslt(&charset::decode(bytes, opts.charset), xsl)?);
+        let out = xslt(&charset::decode(bytes, opts.charset), xsl)?;
+        return xml_rows(out.as_bytes()).map_err(|e| e.alert());
     }
     read_rows_in(opts.format, bytes, opts.charset, opts.delimiter)
 }
@@ -627,20 +474,24 @@ pub fn import(
         let line = lines[k];
         // (field, repetitions, stored text per repetition)
         let mut values: Vec<(u32, u32, Vec<String>)> = Vec::new();
-        for (tg, v) in targets.iter().zip(row) {
+        for (col, (tg, v)) in targets.iter().zip(row).enumerate() {
             let Some((f, dt, reps)) = *tg else { continue };
+            let picture = opts
+                .pictures
+                .get(&line)
+                .filter(|_| col == 0 && dt == DataType::Container);
             let mut texts = Vec::new();
             for p in v.split(GROUP_SEPARATOR).take(reps as usize) {
-                texts.push(match (dt, opts.container_files) {
-                    (DataType::Container, Some(files)) if !p.is_empty() => {
-                        let val = file_value(p, files);
-                        if val.is_empty() {
-                            String::new()
-                        } else {
-                            db.store_value(table, f, &val)
-                        }
+                texts.push(match picture {
+                    Some((name, data)) => {
+                        let c = calc::value::Container {
+                            name: name.clone(),
+                            data: data.clone(),
+                            path: String::new(),
+                        };
+                        db.store_value(table, f, &calc::Value::Container(c))
                     }
-                    _ => convert(p, dt, opts.format, &loc),
+                    None => convert(p, dt, opts.format, &loc),
                 });
             }
             values.push((f, reps, texts));
@@ -1045,70 +896,64 @@ mod tests {
         assert_eq!((r.updated.len(), r.skipped), (0, 1));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// IO-06 through `fmstore::folderimport` on an in-memory folder:
+    /// pictures by name then subfolders, the other kind skipped, embedded
+    /// or by reference.
     #[test]
     fn folder_of_files() {
-        let dir = std::env::temp_dir().join(format!("basecraft_folder_{}", std::process::id()));
-        let sub = dir.join("sub");
-        std::fs::create_dir_all(&sub).unwrap();
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbImage::new(600, 300)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        std::fs::write(dir.join("a.png"), png.get_ref()).unwrap();
-        std::fs::write(sub.join("b.txt"), "hello").unwrap();
-        std::fs::write(dir.join("skip.exe"), "x").unwrap();
-        let mut f = Folder {
-            path: dir.clone(),
-            subfolders: false,
-            kind: FolderKind::Pictures,
+        use fmstore::runtime::MemFs;
+        let dir = Path::new("/imp");
+        let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
+        let mut fs = MemFs::default();
+        for (p, b) in [
+            ("/imp/b.png", png.clone()),
+            ("/imp/a.png", png.clone()),
+            ("/imp/t.txt", b"l1\r\nl2".to_vec()),
+            ("/imp/sub/c.png", png.clone()),
+        ] {
+            fs.files.insert(p.into(), b);
+        }
+        let mut o = FolderOptions {
+            subfolders: true,
+            pictures: true,
+            by_reference: false,
         };
-        let rows = read_folder(&f, Charset::Utf8).unwrap();
-        assert_eq!(
-            rows[0],
-            ["Image", "File Name", "File Path", "Image Thumbnail"]
-        );
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1][1], "a.png");
-        f.kind = FolderKind::Text;
-        assert_eq!(read_folder(&f, Charset::Utf8).unwrap().len(), 1);
-        f.subfolders = true;
-        let text = read_folder(&f, Charset::Utf8).unwrap();
-        assert_eq!(text[1][..2], ["hello", "b.txt"]);
+        let src = read_folder(&fs, dir, o).unwrap();
+        assert_eq!(src.rows[0], fmstore::folderimport::PICTURE_SOURCES);
+        let names: Vec<&str> = src.rows[1..].iter().map(|r| r[1].as_str()).collect();
+        assert_eq!(names, ["a.png", "b.png", "c.png"]);
+        assert_eq!((src.skipped, src.pictures.len()), (1, 3));
+        assert_eq!(src.rows[1][2], "file://imp/a.png");
 
-        // Image and thumbnail into container fields; name and path as text.
+        // The picture into a container field, the name and path as text.
         let mut db = sample();
         db.tables[0].fields[4] = crate::tests::field(NOTE, "Photo", 1, 6);
-        db.tables[0].fields[3] = crate::tests::field(4, "Thumb", 1, 6);
-        let mut o = opts(Format::Tab, Mode::Add);
-        o.mapping = Mapping::ByOrder(vec![
-            "Photo".into(),
-            "Name".into(),
-            "City".into(),
-            "Thumb".into(),
-        ]);
-        o.container_files = Some(Files::Copy);
-        let r = import(&mut db, T, &[], rows.clone(), &o).unwrap();
+        let mut io = opts(Format::Tab, Mode::Add);
+        io.mapping = Mapping::ByOrder(vec!["Photo".into(), "Name".into(), "City".into()]);
+        io.pictures = src.pictures.clone();
+        let r = import(&mut db, T, &[], src.rows.clone(), &io).unwrap();
+        assert_eq!(r.added.len(), 3);
         let rec = r.found[0];
-        let photo = db.value(T, rec, NOTE);
-        let thumb = db.value(T, rec, 4);
-        let (calc::Value::Container(p), calc::Value::Container(t)) = (&photo, &thumb) else {
-            panic!("{photo:?} {thumb:?}");
+        let calc::Value::Container(p) = db.value(T, rec, NOTE) else {
+            panic!("not a container");
         };
-        assert_eq!(
-            (p.name.as_str(), p.data.len()),
-            ("a.png", png.get_ref().len())
-        );
-        let small = image::load_from_memory(&t.data).unwrap();
-        assert_eq!((small.width(), small.height()), (256, 128));
+        assert_eq!((p.name.as_str(), p.data.as_slice()), ("a.png", &png[..]));
         assert_eq!(db.tables[0].records[rec].values[&NAME], "a.png");
-        assert!(db.tables[0].records[rec].values[&CITY].ends_with("/a.png"));
-        // Only a reference.
-        o.container_files = Some(Files::Reference);
-        let r = import(&mut db, T, &[], rows, &o).unwrap();
-        let v = &db.tables[0].records[r.found[0]].values[&NOTE];
-        assert!(v.starts_with("file:") && v.ends_with("/a.png"), "{v}");
-        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Only a reference: `image:/` and the path.
+        o.by_reference = true;
+        let src = read_folder(&fs, dir, o).unwrap();
+        assert!(src.pictures.is_empty());
+        assert_eq!(src.rows[1][0], "image:/imp/a.png");
+
+        // Text files; none in the subfolder (708); a missing folder (100).
+        o.pictures = false;
+        let src = read_folder(&fs, dir, o).unwrap();
+        assert_eq!(src.rows[0], fmstore::folderimport::TEXT_SOURCES);
+        assert_eq!(src.rows[1][..2], ["l1\rl2", "t.txt"]);
+        assert_eq!(src.skipped, 3);
+        assert_eq!(read_folder(&fs, Path::new("/imp/sub"), o), Err(708));
+        assert_eq!(read_folder(&fs, Path::new("/nope"), o), Err(100));
     }
 
     #[test]
@@ -1171,43 +1016,32 @@ mod tests {
         assert!(read_source(&o, xml.as_bytes()).is_err());
     }
 
-    /// FMPDSORESULT as Claris documents it: one element per field, a
-    /// repeating field's values in DATA elements, a field missing from a
-    /// row is empty.
+    /// IO-03 v1.2 §2.4 (M04–M08): only FMPXMLRESULT is read. FMPDSORESULT
+    /// and other vocabularies are 717, a malformed document 718 with the
+    /// parser's line and column; values are kept as written; a COL with
+    /// several DATA keeps them as repetitions.
     #[test]
-    fn fmpdsoresult() {
-        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<FMPDSORESULT xmlns="http://www.filemaker.com/fmpdsoresult">
-  <ERRORCODE>0</ERRORCODE>
-  <DATABASE>People.fmp12</DATABASE>
-  <LAYOUT></LAYOUT>
-  <ROW MODID="1" RECORDID="1">
-    <Name>Ann</Name>
-    <Phone><DATA>111</DATA><DATA>222</DATA></Phone>
-  </ROW>
-  <ROW MODID="3" RECORDID="2">
-    <Name>Bob</Name>
-    <City>Lyon</City>
-  </ROW>
-</FMPDSORESULT>"#;
-        let rows = read_rows(Format::Xml, xml.as_bytes()).unwrap();
-        assert_eq!(
-            rows,
-            vec![
-                vec!["Name", "Phone", "City"],
-                vec!["Ann", "111\u{1d}222", ""],
-                vec!["Bob", "", "Lyon"],
-            ]
-        );
-        let mut db = sample();
-        let o = opts(Format::Xml, Mode::Add);
-        assert_eq!(import(&mut db, T, &[], rows, &o).unwrap().added.len(), 2);
+    fn xml_grammar_and_errors() {
+        let dso = br#"<FMPDSORESULT><ROW><Name>Ann</Name></ROW></FMPDSORESULT>"#;
+        assert_eq!(xml_rows(dso).unwrap_err().code(), 717);
+        assert_eq!(xml_rows(b"<root><item/></root>").unwrap_err().code(), 717);
+        let bad = "<FMPXMLRESULT><METADATA><FIELD NAME=\"t\">\n</METADATA></FMPXMLRESULT>";
+        let e = xml_rows(bad.as_bytes()).unwrap_err();
+        assert_eq!(e.code(), 718);
         assert!(
-            read_rows(
-                Format::Xml,
-                b"<FMPDSORESULT><ERRORCODE>0</ERRORCODE></FMPDSORESULT>"
-            )
-            .is_err()
+            e.alert().starts_with("Erreur d'analyse XML : "),
+            "{}",
+            e.alert()
         );
+        assert_eq!(xml_rows(b"").unwrap_err().code(), 718);
+        assert_eq!(
+            read_rows(Format::Xml, dso).unwrap_err(),
+            fmstore::xmlimport::GRAMMAR_ALERT
+        );
+        let ok = "<FMPXMLRESULT><METADATA><FIELD NAME=\"zz\"/><FIELD NAME=\"Amount\"/></METADATA>\
+            <RESULTSET><ROW><COL><DATA>A</DATA><DATA>r2</DATA></COL><COL><DATA>1.5</DATA></COL></ROW>\
+            </RESULTSET></FMPXMLRESULT>";
+        let rows = xml_rows(ok.as_bytes()).unwrap();
+        assert_eq!(rows, [vec!["zz", "Amount"], vec!["A\u{1d}r2", "1.5"]]);
     }
 }

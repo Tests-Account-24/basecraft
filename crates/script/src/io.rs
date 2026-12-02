@@ -32,11 +32,12 @@ pub const REFERENCE: u32 = 0x800;
 /// Import Records: verify SSL certificates (HTTP sources).
 pub const VERIFY_SSL: u32 = 0x1000_0000;
 /// Import Records' sources (bytes 22–23).
+pub const FOLDER: u16 = 2;
 pub const XML: u16 = 4;
 pub const ODBC: u16 = 5;
-/// FileMaker's error codes: XML parsing, XSL transformation, ODBC client
-/// driver initialization (no ODBC in this build), ODBC extended error.
-pub const XML_ERROR: u32 = 719;
+/// FileMaker's error codes: XSL transformation, ODBC client driver
+/// initialization (no ODBC in this build), ODBC extended error. XML
+/// sources: IO-03's 717 / 718 ([`fmstore::xmlimport`]).
 pub const XSL_ERROR: u32 = 720;
 pub const ODBC_UNAVAILABLE: u32 = 1400;
 pub const ODBC_ERROR: u32 = 1408;
@@ -343,6 +344,9 @@ impl Engine {
         if matches!(s.arg, XML | ODBC) {
             return self.import_xml_odbc(host, frame, s);
         }
+        if s.arg == FOLDER {
+            return self.import_folder(host, frame, s);
+        }
         if s.arg != 1 {
             return None;
         }
@@ -355,6 +359,10 @@ impl Engine {
         };
         Some((|| {
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
+            if format == Format::Xml {
+                let rows = engine::import::xml_rows(&bytes?).map_err(|e| u32::from(e.code()))?;
+                return self.import_rows(host, Some(&spec), rows, format, true, Default::default());
+            }
             let o = engine::import::Options {
                 format,
                 charset: step_charset(spec.charset),
@@ -365,8 +373,42 @@ impl Engine {
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
             let names = spec.field_name_row.is_some();
-            self.import_rows(host, Some(&spec), rows, format, names)
+            self.import_rows(host, Some(&spec), rows, format, names, Default::default())
         })())
+    }
+
+    /// Import Records with no dialog from a stored folder (IO-06, through
+    /// `fmstore::folderimport`): the first line of the path list that
+    /// exists; source field *n* goes to the *n*-th field marked Import.
+    /// 700 after importing when files of the other kind were skipped.
+    fn import_folder(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Option<Result<Flow, u32>> {
+        let k86 = s.raw_params.get(&[], 134)?;
+        let o = fmstore::textio::folder_options(&k86)?;
+        let mut spec = import_spec(&s.raw_params)?;
+        spec.map.retain(|m| m.1 != Map::Skip as u8);
+        let mut src = Err(crate::files::FILE_MISSING);
+        for p in self.paths(frame, s) {
+            src = host.folder_source(&p, o);
+            if src != Err(crate::files::FILE_MISSING) {
+                break;
+            }
+        }
+        if src == Err(error::UNAVAILABLE) {
+            return None;
+        }
+        Some(src.and_then(|src| {
+            let flow =
+                self.import_rows(host, Some(&spec), src.rows, Format::Tab, true, src.pictures)?;
+            match src.skipped {
+                0 => Ok(flow),
+                _ => Err(u32::from(fmstore::folderimport::SKIPPED)),
+            }
+        }))
     }
 
     /// The stored XML or ODBC source with its calculations evaluated and
@@ -443,15 +485,17 @@ impl Engine {
         let rows = match src {
             ImportSource::Xml { xml, xsl } => (|| {
                 let text = |b: Vec<u8>| engine::charset::decode(&b, engine::charset::Charset::Utf8);
-                let xml = text(read_source(host, &xml, verify)?);
+                let xml = read_source(host, &xml, verify)?;
                 let xml = match xsl {
                     Some(x) => {
                         let xsl = text(read_source(host, &x, verify)?);
-                        engine::import::xslt(&xml, &xsl).map_err(|_| XSL_ERROR)?
+                        engine::import::xslt(&text(xml), &xsl)
+                            .map_err(|_| XSL_ERROR)?
+                            .into_bytes()
                     }
                     None => xml,
                 };
-                engine::import::read_rows(Format::Xml, xml.as_bytes()).map_err(|_| XML_ERROR)
+                engine::import::xml_rows(&xml).map_err(|e| u32::from(e.code()))
             })(),
             ImportSource::Odbc { .. } if !engine::odbc::AVAILABLE => Err(ODBC_UNAVAILABLE),
             ImportSource::Odbc {
@@ -470,13 +514,21 @@ impl Engine {
             Err(e) => Err(e),
             Ok(rows) => {
                 let spec = import_spec(&s.raw_params);
-                self.import_rows(host, spec.as_ref(), rows, Format::Xml, true)
+                self.import_rows(
+                    host,
+                    spec.as_ref(),
+                    rows,
+                    Format::Xml,
+                    true,
+                    Default::default(),
+                )
             }
         })
     }
 
     /// Imports `rows` with the stored mapping, or (none stored) into the
-    /// current table by field names.
+    /// current table by field names. IO-03: a stored "match field names"
+    /// maps a source with a names row by name. `pictures`: a folder's.
     fn import_rows(
         &mut self,
         host: &mut dyn Host,
@@ -484,6 +536,7 @@ impl Engine {
         rows: Vec<Vec<String>>,
         format: Format,
         first_row_names: bool,
+        pictures: std::collections::BTreeMap<usize, (String, Vec<u8>)>,
     ) -> Result<Flow, u32> {
         self.commit(host)?;
         let (table, layout_to, _) = Self::context(host);
@@ -525,10 +578,14 @@ impl Engine {
                     },
                     _ => engine::import::Mode::Add,
                 };
+                let by_name = format == Format::Xml && spec.options & import_opt::MATCH_NAMES != 0;
                 engine::import::Options {
                     format,
                     first_row_names,
-                    mapping: engine::import::Mapping::ByOrder(names),
+                    mapping: match by_name {
+                        true => engine::import::Mapping::ByName,
+                        false => engine::import::Mapping::ByOrder(names),
+                    },
                     mode,
                     auto_enter: spec.options & import_opt::AUTO_ENTER != 0 && auto_enter,
                     charset: step_charset(spec.charset),
@@ -537,6 +594,7 @@ impl Engine {
                 }
             }
         };
+        let opts = engine::import::Options { pictures, ..opts };
         let found = if tid == table {
             host.window().found.clone()
         } else {
