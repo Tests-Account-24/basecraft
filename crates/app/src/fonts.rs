@@ -27,6 +27,21 @@ pub fn install(ctx: &egui::Context) {
 pub fn install_ui_font(ctx: &egui::Context) {
     #[cfg(windows)]
     {
+        // The Script Workspace's step text (Consolas) and the WPF windows'
+        // bold titles: installed fonts read at run time, never bundled.
+        for (name, file) in [(MONO, "consola.ttf"), (BOLD, "segoeuib.ttf")] {
+            if let Ok(data) = std::fs::read(fonts_dir().join(file)) {
+                ctx.add_font(FontInsert::new(
+                    name,
+                    FontData::from_owned(data),
+                    vec![egui::epaint::text::InsertFontFamily {
+                        family: FontFamily::Name(name.into()),
+                        priority: egui::FontPriority::Highest,
+                    }],
+                ));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(name), true));
+            }
+        }
         let Ok(data) = std::fs::read(segoe_ui()) else {
             return;
         };
@@ -51,9 +66,44 @@ pub fn install_ui_font(ctx: &egui::Context) {
 }
 
 #[cfg(windows)]
-fn segoe_ui() -> std::path::PathBuf {
+fn fonts_dir() -> std::path::PathBuf {
     let dir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-    std::path::Path::new(&dir).join(r"Fonts\segoeui.ttf")
+    std::path::Path::new(&dir).join("Fonts")
+}
+
+#[cfg(windows)]
+fn segoe_ui() -> std::path::PathBuf {
+    fonts_dir().join("segoeui.ttf")
+}
+
+const MONO: &str = "Consolas";
+const BOLD: &str = "Segoe UI Bold";
+
+/// `name`'s font at `px` where [`install_ui_font`] found it, else `or`.
+fn installed(ctx: &egui::Context, name: &'static str, px: f32, or: FontFamily) -> egui::FontId {
+    let on = ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::NULL.with(name))
+            .unwrap_or(false)
+    });
+    egui::FontId::new(
+        px,
+        if on {
+            FontFamily::Name(name.into())
+        } else {
+            or
+        },
+    )
+}
+
+/// FileMaker's script text font: the installed Consolas, else egui's
+/// monospace font.
+pub fn mono(ctx: &egui::Context, px: f32) -> egui::FontId {
+    installed(ctx, MONO, px, FontFamily::Monospace)
+}
+
+/// The chrome's bold font: the installed Segoe UI Bold, else the regular one.
+pub fn bold(ctx: &egui::Context, px: f32) -> egui::FontId {
+    installed(ctx, BOLD, px, FontFamily::Proportional)
 }
 
 /// The chrome's font family, for the visual reports.

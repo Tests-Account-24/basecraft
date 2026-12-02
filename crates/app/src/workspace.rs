@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, vec2};
 use fmp12::scripts::{
     Calc, DialogButton, FieldRef, FindRequest, LayoutDest, RecordDest, Script, SortOrder, Step,
     StepParams, Target, id, opt, step_name,
@@ -42,7 +42,7 @@ const CATEGORIES: &[(&str, &[u16])] = &[
         "Control",
         &[
             1, 164, 210, 62, 103, 90, 68, 125, 69, 70, 71, 72, 73, 85, 86, 141, 148, 142, 205, 206,
-            207, 223,
+            207, 223, 200, 168, 201, 238, 185, 187, 211,
         ],
     ),
     (
@@ -84,7 +84,7 @@ const CATEGORIES: &[(&str, &[u16])] = &[
     (
         "Miscellaneous",
         &[
-            89, 87, 93, 66, 63, 111, 224, 117, 175, 146, 237, 57, 67, 102, 44, 200, 239,
+            89, 87, 93, 66, 63, 111, 224, 117, 175, 146, 237, 57, 67, 102, 44, 239,
         ],
     ),
 ];
@@ -231,6 +231,18 @@ pub struct Workspace {
     /// Breakpoints (script id, step index), kept for the session: the
     /// Script Debugger stops before these steps.
     pub breakpoints: BTreeSet<(u32, usize)>,
+    /// Run in the Script Debugger (the toolbar's Debug).
+    pub debug: bool,
+    hide_list: bool,
+    hide_steps: bool,
+    /// The pane with the focus: script list, editor, Actions.
+    focus: u8,
+    /// The Actions sorted A–Z without groups.
+    flat: bool,
+    /// Groups opened or closed against their default (Favorites and
+    /// Control open).
+    toggled: BTreeSet<&'static str>,
+    script_search: String,
 }
 
 impl Workspace {
@@ -308,72 +320,6 @@ impl Workspace {
         }
     }
 
-    /// Draws the workspace window (its own OS window on desktop).
-    pub fn ui(&mut self, ctx: &egui::Context, doc: &Doc) {
-        if !self.open {
-            return;
-        }
-        let mut open = true;
-        crate::tool_window(
-            ctx,
-            KEY,
-            tr("Script Workspace"),
-            [980.0, 620.0],
-            None,
-            &mut open,
-            |ui| {
-                // Ctrl+S in the workspace's own window saves the scripts.
-                if self.dirty
-                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
-                {
-                    self.save = true;
-                }
-                self.clipboard(ui.ctx(), doc);
-                self.toolbar(ui);
-                ui.separator();
-                egui::Panel::left("ws_scripts")
-                    .resizable(true)
-                    .default_size(220.0)
-                    .show(ui, |ui| self.script_list(ui));
-                egui::Panel::right("ws_palette")
-                    .resizable(true)
-                    .default_size(220.0)
-                    .show(ui, |ui| self.palette(ui));
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let names = Names {
-                        db: &doc.db,
-                        scripts: &self.scripts,
-                    };
-                    let texts = self.step_texts(&names);
-                    egui::Panel::bottom("ws_params")
-                        .resizable(true)
-                        .default_size(220.0)
-                        .min_size(160.0)
-                        .show(ui, |ui| self.params(ui, doc));
-                    egui::CentralPanel::default().show(ui, |ui| self.steps(ui, &texts));
-                });
-                // In the workspace's window.
-                self.calc_dialog(ui.ctx(), doc);
-                // Its OS window stays while the question is asked.
-                if self.dirty
-                    && !ui.ctx().embed_viewports()
-                    && ui.input(|i| i.viewport().close_requested())
-                {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
-                self.close_question(ui.ctx());
-            },
-        );
-        if !open {
-            if self.dirty {
-                self.ask_close = true;
-            } else {
-                self.open = false;
-            }
-        }
-    }
-
     /// 🔸 Closing with unsaved changes: Save, Don't Save (the edits are
     /// dropped), Cancel (the workspace stays open).
     fn close_question(&mut self, ctx: &egui::Context) {
@@ -404,61 +350,6 @@ impl Workspace {
         } else {
             self.dirty = false;
         }
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button(tr("New Script")).clicked() {
-                self.new_script();
-            }
-            if ui.button(tw("New Folder")).clicked() {
-                self.new_folder();
-            }
-            let has = self.selected.is_some();
-            if ui
-                .add_enabled(has, egui::Button::new("\u{25B2}"))
-                .on_hover_text(tr("Move Up"))
-                .clicked()
-            {
-                self.move_script(true);
-            }
-            if ui
-                .add_enabled(has, egui::Button::new("\u{25BC}"))
-                .on_hover_text(tr("Move Down"))
-                .clicked()
-            {
-                self.move_script(false);
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(tr("Rename")))
-                .clicked()
-                && let Some(s) = self.script_mut()
-            {
-                let r = (s.id, s.name.clone());
-                self.rename = Some(r);
-                self.rename_focus = true;
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(tr("Delete Script")))
-                .clicked()
-            {
-                self.delete_script();
-            }
-            ui.separator();
-            if ui
-                .add_enabled(self.dirty, egui::Button::new(tr("Save")))
-                .clicked()
-            {
-                self.save = true;
-            }
-            if ui.add_enabled(has, egui::Button::new(tr("Run"))).clicked() {
-                self.save = self.dirty;
-                self.run = self.selected;
-            }
-            if self.dirty {
-                ui.colored_label(Color32::from_rgb(180, 90, 0), tr("Unsaved changes"));
-            }
-        });
     }
 
     fn new_script(&mut self) {
@@ -558,101 +449,6 @@ impl Workspace {
         self.changed();
     }
 
-    fn script_list(&mut self, ui: &mut egui::Ui) {
-        ui.strong(tr("Scripts"));
-        egui::ScrollArea::vertical()
-            .id_salt("ws_script_list")
-            .show(ui, |ui| {
-                let mut depth = 0usize;
-                // Folders whose contents are hidden, innermost last.
-                let mut hidden_from: Option<usize> = None;
-                let mut pick = None;
-                let mut toggle = None;
-                let mut renamed = None;
-                for s in &self.scripts {
-                    if s.options & 2 != 0 && !s.is_folder() {
-                        depth = depth.saturating_sub(1);
-                        if hidden_from == Some(depth) {
-                            hidden_from = None;
-                        }
-                        continue;
-                    }
-                    if hidden_from.is_some() {
-                        if s.is_folder() {
-                            depth += 1;
-                        }
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(depth as f32 * 14.0);
-                        if let Some((rid, buf)) = self.rename.as_mut().filter(|r| r.0 == s.id) {
-                            let r = ui.text_edit_singleline(buf);
-                            if std::mem::take(&mut self.rename_focus) {
-                                r.request_focus();
-                            }
-                            if r.lost_focus() {
-                                renamed = Some((*rid, buf.clone()));
-                            }
-                            return;
-                        }
-                        if s.name == "-" {
-                            ui.separator();
-                            return;
-                        }
-                        let selected = self.selected == Some(s.id);
-                        let label = if s.is_folder() {
-                            let open = !self.collapsed.contains(&s.id);
-                            let arrow = if open { "\u{25BE}" } else { "\u{25B8}" };
-                            if ui.small_button(arrow).clicked() {
-                                toggle = Some(s.id);
-                            }
-                            RichText::new(&s.name).strong()
-                        } else {
-                            RichText::new(&s.name)
-                        };
-                        let r = ui.selectable_label(selected, label);
-                        if r.clicked() {
-                            pick = Some(s.id);
-                        }
-                        if r.double_clicked() && !s.is_folder() {
-                            // Like Run: the edited version runs.
-                            self.save = self.dirty;
-                            self.run = Some(s.id);
-                        }
-                    });
-                    if s.is_folder() {
-                        if self.collapsed.contains(&s.id) {
-                            hidden_from = Some(depth);
-                        }
-                        depth += 1;
-                    }
-                }
-                if let Some(id) = toggle
-                    && !self.collapsed.remove(&id)
-                {
-                    self.collapsed.insert(id);
-                }
-                if let Some(id) = pick {
-                    if self.selected != Some(id) {
-                        self.step = None;
-                        self.select_step(None);
-                    }
-                    self.selected = Some(id);
-                }
-                if let Some((id, name)) = renamed {
-                    self.rename = None;
-                    let name = name.trim().to_string();
-                    if let Some(s) = self.scripts.iter_mut().find(|s| s.id == id)
-                        && !name.is_empty()
-                        && s.name != name
-                    {
-                        s.name = name;
-                        self.dirty = true;
-                    }
-                }
-            });
-    }
-
     fn step_texts(&self, names: &Names) -> Vec<(usize, String, bool, bool)> {
         let Some(s) = self
             .selected
@@ -666,148 +462,12 @@ impl Workspace {
             .map(|(st, i)| {
                 (
                     i,
-                    text::step_text_in(st, names, french()),
+                    crate::fr_names::display(&text::step_text_in(st, names, french())),
                     st.enabled,
                     st.id == id::COMMENT,
                 )
             })
             .collect()
-    }
-
-    fn steps(&mut self, ui: &mut egui::Ui, texts: &[(usize, String, bool, bool)]) {
-        let Some(sel) = self.selected else {
-            ui.label(tr("No script selected"));
-            return;
-        };
-        if self
-            .scripts
-            .iter()
-            .find(|s| s.id == sel)
-            .is_some_and(|s| s.is_folder())
-        {
-            ui.label(tr("Folder"));
-            return;
-        }
-        let n = texts.len();
-        let cur = self.step.filter(|i| *i < n);
-        ui.horizontal(|ui| {
-            let has = cur.is_some();
-            if ui
-                .add_enabled(has && cur > Some(0), egui::Button::new("\u{2191}"))
-                .on_hover_text(tr("Move Up"))
-                .clicked()
-                && let Some(i) = cur
-            {
-                self.move_step(i, i - 1);
-            }
-            if ui
-                .add_enabled(
-                    has && cur.is_some_and(|i| i + 1 < n),
-                    egui::Button::new("\u{2193}"),
-                )
-                .on_hover_text(tr("Move Down"))
-                .clicked()
-                && let Some(i) = cur
-            {
-                self.move_step(i, i + 1);
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(tr("Duplicate")))
-                .clicked()
-                && let Some(i) = cur
-                && let Some(s) = self.script_mut()
-            {
-                let st = s.steps[i].clone();
-                s.steps.insert(i + 1, st);
-                self.select_step(Some(i + 1));
-                self.changed();
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(tr("Disable/Enable")))
-                .clicked()
-                && let Some(i) = cur
-                && let Some(s) = self.script_mut()
-            {
-                s.steps[i].enabled = !s.steps[i].enabled;
-                self.changed();
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(tr("Delete")))
-                .clicked()
-                && let Some(i) = cur
-            {
-                self.delete_step(i);
-            }
-        });
-        if ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && !ui.ctx().egui_wants_keyboard_input()
-            && let Some(i) = cur
-        {
-            self.delete_step(i);
-        }
-        ui.separator();
-        let mut moved = None;
-        let mut clicked = None;
-        egui::ScrollArea::both()
-            .id_salt("ws_steps")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (i, (indent, t, enabled, comment)) in texts.iter().enumerate() {
-                    let mut text = RichText::new(format!("{}{t}", "    ".repeat(*indent)))
-                        .family(egui::FontFamily::Monospace);
-                    if !enabled {
-                        text = text.color(Color32::from_gray(160));
-                    } else if *comment {
-                        text = text.color(Color32::from_rgb(40, 120, 40));
-                    }
-                    let id = egui::Id::NULL.with(("ws_step", sel, i));
-                    // The click lands on the button inside; the drag source
-                    // around it only senses drags. The gutter on the left
-                    // sets and clears breakpoints, as in FileMaker.
-                    let egui::InnerResponse { inner, response: r } = ui
-                        .horizontal(|ui| {
-                            let on = self.breakpoints.contains(&(sel, i));
-                            let dot = RichText::new(if on { "\u{25CF}" } else { "\u{25CB}" })
-                                .color(if on {
-                                    Color32::from_rgb(200, 30, 30)
-                                } else {
-                                    Color32::from_gray(200)
-                                });
-                            if ui
-                                .add(egui::Button::new(dot).frame(false))
-                                .on_hover_text(tr("Breakpoint"))
-                                .clicked()
-                                && !self.breakpoints.remove(&(sel, i))
-                            {
-                                self.breakpoints.insert((sel, i));
-                            }
-                            ui.dnd_drag_source(id, i, |ui| {
-                                ui.add(egui::Button::selectable(cur == Some(i), text))
-                            })
-                        })
-                        .inner;
-                    if inner.clicked() {
-                        clicked = Some(i);
-                    }
-                    if let Some(from) = r.dnd_release_payload::<usize>() {
-                        moved = Some((*from, i));
-                    }
-                }
-                if texts.is_empty() {
-                    ui.label(
-                        RichText::new(tr("Add steps from the list on the right"))
-                            .color(Color32::from_gray(140)),
-                    );
-                }
-            });
-        if let Some(i) = clicked {
-            self.select_step(Some(i));
-        }
-        if let Some((from, to)) = moved
-            && from != to
-        {
-            self.move_step(from, to);
-        }
     }
 
     fn move_step(&mut self, from: usize, to: usize) {
@@ -828,62 +488,6 @@ impl Workspace {
             let n = s.steps.len();
             self.select_step(if n == 0 { None } else { Some(i.min(n - 1)) });
             self.changed();
-        }
-    }
-
-    fn palette(&mut self, ui: &mut egui::Ui) {
-        let l = ui.strong(tr("Steps"));
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search")))
-            .labelled_by(l.id);
-        let q = self.search.to_lowercase();
-        let mut add = None;
-        let listed: BTreeSet<u16> = CATEGORIES
-            .iter()
-            .flat_map(|c| c.1.iter().copied())
-            .collect();
-        egui::ScrollArea::vertical()
-            .id_salt("ws_palette")
-            .show(ui, |ui| {
-                let mut show = |ui: &mut egui::Ui, ids: &mut dyn Iterator<Item = u16>| {
-                    for i in ids {
-                        let Some(n) = step_label(i) else { continue };
-                        if !q.is_empty() && !n.to_lowercase().contains(&q) {
-                            continue;
-                        }
-                        if ui.selectable_label(false, n).clicked() {
-                            add = Some(i);
-                        }
-                    }
-                };
-                for (cat, ids) in CATEGORIES {
-                    let has = ids
-                        .iter()
-                        .filter_map(|i| step_label(*i))
-                        .any(|n| q.is_empty() || n.to_lowercase().contains(&q));
-                    if !has {
-                        continue;
-                    }
-                    egui::CollapsingHeader::new(tr(cat))
-                        .default_open(!q.is_empty() || *cat == "Control")
-                        .open((!q.is_empty()).then_some(true))
-                        .show(ui, |ui| show(ui, &mut ids.iter().copied()));
-                }
-                let rest: Vec<u16> = (1..=247u16)
-                    .filter(|i| !listed.contains(i))
-                    .filter(|i| {
-                        step_label(*i)
-                            .is_some_and(|n| q.is_empty() || n.to_lowercase().contains(&q))
-                    })
-                    .collect();
-                if rest.is_empty() {
-                    return;
-                }
-                egui::CollapsingHeader::new(tr("Other"))
-                    .open((!q.is_empty()).then_some(true))
-                    .show(ui, |ui| show(ui, &mut rest.iter().copied()));
-            });
-        if let Some(i) = add {
-            self.add_step(i);
         }
     }
 
@@ -991,6 +595,1462 @@ impl Workspace {
     }
 }
 
+// ---- The window as FileMaker draws it on Windows (VIS-07) --------------
+//
+// Client coordinates in pixels (1 pt = 1 px at 100 %): a 17 px menu bar,
+// the 54 px toolbar and its line, then the panes under 24 px headers: the
+// script list (216 px), a 4 px splitter, the editor, a splitter and the
+// Actions pane (348 px, shown once a script is selected) with its
+// Description area at the bottom. Drawn by BaseCraft: no FileMaker artwork.
+
+const WIN: Color32 = rgb(0xF1F1F1);
+const LINE: Color32 = rgb(0xC0C0C0);
+const TITLE_INK: Color32 = rgb(0x474747);
+const GLYPH: Color32 = rgb(0x6D6E71);
+const PANE_ON: Color32 = rgb(0x2E83D1);
+const PICK: Color32 = rgb(0xC0DDEB);
+const PICK_LINE: Color32 = rgb(0x26A0DA);
+const LIST_W: f32 = 216.0;
+const SPLIT: f32 = 4.0;
+const STEPS_W: f32 = 348.0;
+/// The toolbar's end; the panes' headers start below its line.
+const PANES_Y: f32 = 72.0;
+/// A step line, and Consolas 13 px's whole-pixel advance.
+const LINE_H: f32 = 17.0;
+const ADV: f32 = 7.0;
+/// The editor's line-number gutter.
+const GUTTER: f32 = 48.0;
+/// The Description area under the Actions list.
+const DESC_H: f32 = 97.0;
+/// Toolbar captions and pane titles. 🔸 VIS-07 deduces Segoe UI 11 px,
+/// but its measured caption widths are 10 px Segoe UI's (11 px is about
+/// 10 % wider), and so is the capture's text.
+const CAPTION_PX: f32 = 10.0;
+/// Rows of the script and action lists.
+const ROW_H: f32 = 21.0;
+
+/// FileMaker's palette group of favourite steps (Comment, If, Set Field,
+/// Set Variable), shown first.
+const FAVORITES: &[u16] = &[89, 68, 76, 141];
+
+const fn rgb(hex: u32) -> Color32 {
+    crate::chrome::rgb(hex)
+}
+
+/// A font and its family name for the visual tests.
+type Font = (egui::FontId, &'static str);
+
+fn segoe(px: f32) -> Font {
+    (crate::chrome::font(px), "Segoe UI")
+}
+
+fn bold(ctx: &egui::Context, px: f32) -> Font {
+    (crate::fonts::bold(ctx, px), "Segoe UI")
+}
+
+fn mono(ctx: &egui::Context, px: f32) -> Font {
+    (crate::fonts::mono(ctx, px), "Consolas")
+}
+
+/// `s` laid out as the window draws it: `adv` per character for the
+/// fixed-pitch script font; 12 px text with whole-pixel advances, smaller
+/// text with the font's own (WPF's layout, VIS-07's captions).
+fn galley(
+    ui: &egui::Ui,
+    s: &str,
+    font: &egui::FontId,
+    ink: Color32,
+    adv: Option<f32>,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    ui.ctx().fonts_mut(|f| {
+        let mut buf = [0; 4];
+        for c in s.chars() {
+            let w = f.glyph_width(font, c);
+            let fmt = egui::TextFormat {
+                font_id: font.clone(),
+                color: ink,
+                extra_letter_spacing: adv
+                    .or((font.size >= 12.0).then_some(w.round()))
+                    .map_or(0.0, |a| a - w),
+                ..Default::default()
+            };
+            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+        }
+    });
+    ui.painter().layout_job(job)
+}
+
+fn text_width(ui: &egui::Ui, s: &str, font: &Font) -> f32 {
+    galley(ui, s, &font.0, Color32::BLACK, None)
+        .size()
+        .x
+        .round()
+}
+
+/// `s` drawn in `r` (vertically centred) and named for screen readers and
+/// the visual tests: a `Role::Label` run carries it as its value, other
+/// roles as their label (what the tests click).
+fn run(
+    ui: &egui::Ui,
+    r: Rect,
+    s: &str,
+    font: &Font,
+    ink: Color32,
+    adv: Option<f32>,
+    role: egui::accesskit::Role,
+) -> egui::Response {
+    let id = ui
+        .scope_id()
+        .with(("ws_run", s, r.min.x as i32, r.min.y as i32));
+    let sense = if role == egui::accesskit::Role::Label {
+        Sense::hover()
+    } else {
+        Sense::click_and_drag()
+    };
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| {
+        if role == egui::accesskit::Role::Label {
+            // A value only (a label's text would also be its name).
+            let mut i = egui::WidgetInfo::new(egui::accesskit::Role::Paragraph);
+            i.current_text_value = Some(s.to_owned());
+            i
+        } else {
+            egui::WidgetInfo::labeled(role, true, s)
+        }
+    });
+    let g = galley(ui, s, &font.0, ink, adv);
+    let at = egui::pos2(r.left(), r.center().y - g.size().y / 2.0).round();
+    ui.painter().galley(at, g, ink);
+    crate::fonts::note(ui.ctx(), resp.id, font.1, font.0.size);
+    resp
+}
+
+/// A 1 px horizontal line.
+fn hline(p: &egui::Painter, x: impl Into<egui::Rangef>, y: f32, c: Color32) {
+    p.rect_filled(Rect::from_x_y_ranges(x, y..=y + 1.0), 0.0, c);
+}
+
+/// A pane's 24 px header: the gradient, its line below, the title at 5 px
+/// in bold 11 px, a region named `name` (95 px, as FileMaker's).
+fn header(ui: &egui::Ui, r: Rect, title: &str, name: &str, dark: bool) {
+    let p = ui.painter();
+    let (top, bottom) = if dark {
+        (rgb(0xFEFEFE), rgb(0xE1E1E1))
+    } else {
+        (Color32::WHITE, WIN)
+    };
+    crate::wpf::gradient(p, r.with_max_y(r.bottom() - 1.0), top, bottom);
+    hline(p, r.x_range(), r.bottom() - 1.0, LINE);
+    crate::chrome::region(ui, Rect::from_min_size(r.min, vec2(95.0, 24.0)), name);
+    let t = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(0.0, 12.0));
+    let f = bold(ui.ctx(), CAPTION_PX);
+    let t = t.with_max_x(t.left() + text_width(ui, title, &f));
+    run(
+        ui,
+        t,
+        title,
+        &f,
+        TITLE_INK,
+        None,
+        egui::accesskit::Role::Label,
+    );
+}
+
+/// A 16 px header button named `name`, drawn by `paint`.
+fn small_button(
+    ui: &egui::Ui,
+    r: Rect,
+    name: &str,
+    enabled: bool,
+    paint: impl FnOnce(&egui::Painter, Rect),
+) -> bool {
+    let look = crate::chrome::FLAT;
+    crate::chrome::button(ui, r, name, enabled, look, |p, r, _| paint(p, r))
+        .on_hover_text(name)
+        .clicked()
+}
+
+/// A search box: its frame from `frame`, the magnifier, the text at `edit`.
+fn search_box(ui: &mut egui::Ui, frame: Rect, edit: Rect, s: &mut String, name: &str) {
+    let p = ui.painter();
+    p.rect_filled(frame, 0.0, Color32::WHITE);
+    p.rect_stroke(
+        frame,
+        0.0,
+        Stroke::new(1.0, rgb(0xABADB3)),
+        egui::StrokeKind::Inside,
+    );
+    let glass = Rect::from_min_size(
+        egui::pos2(edit.left() - 15.0, edit.top() + 3.0),
+        vec2(12.0, 12.0),
+    );
+    crate::chrome::glass(p, glass, rgb(0x666666));
+    let id = ui.scope_id().with(("ws_search", name));
+    let r = ui.put(
+        edit,
+        egui::TextEdit::singleline(s)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::symmetric(2, 1))
+            .font(crate::chrome::font(12.0))
+            .text_color(Color32::BLACK)
+            .min_size(edit.size())
+            .desired_width(edit.width() - 4.0),
+    );
+    let label = name.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(r.id, |n| n.set_label(label));
+    crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 12.0);
+}
+
+/// A ◢ (open) or ▷ (closed) group triangle in `r`.
+fn triangle(p: &egui::Painter, r: Rect, open: bool) {
+    let ink = rgb(0x949494);
+    let pts = if open {
+        vec![
+            r.right_top() + vec2(-2.0, 2.0),
+            r.right_bottom() - vec2(2.0, 2.0),
+            r.left_bottom() + vec2(2.0, -2.0),
+        ]
+    } else {
+        vec![
+            r.left_top() + vec2(3.0, 1.0),
+            r.left_bottom() + vec2(3.0, -1.0),
+            egui::pos2(r.right() - 2.0, r.center().y),
+        ]
+    };
+    p.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
+}
+
+/// The toolbar's 24 px icons.
+fn tool_icon(p: &egui::Painter, key: &str, r: Rect, ink: Color32) {
+    let c = r.center();
+    let s = Stroke::new(1.0, ink);
+    match key {
+        "New Script" => {
+            p.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], s);
+            p.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], s);
+        }
+        "Run" => {
+            let pts = vec![
+                c + vec2(-4.0, -6.0),
+                c + vec2(6.0, 0.0),
+                c + vec2(-4.0, 6.0),
+            ];
+            p.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
+        }
+        "Debug" => {
+            p.circle_filled(c + vec2(0.0, 1.5), 4.0, ink);
+            p.circle_filled(c + vec2(0.0, -4.0), 2.5, ink);
+            for dy in [-1.0, 2.0, 5.0] {
+                p.line_segment([c + vec2(-7.0, dy), c + vec2(7.0, dy)], s);
+            }
+        }
+        "Compatibility" => {
+            let a = Rect::from_min_size(c + vec2(-7.0, -7.0), vec2(10.0, 10.0));
+            let b = a.translate(vec2(4.0, 4.0));
+            p.rect_filled(a, 0.0, ink);
+            p.rect_filled(b, 0.0, WIN);
+            p.rect_stroke(b, 0.0, s, egui::StrokeKind::Inside);
+        }
+        _ => {
+            // The two pane toggles: a window with its left or right pane.
+            let f = Rect::from_center_size(c, vec2(18.0, 16.0));
+            p.rect_stroke(f, 0.0, Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+            let pane = if key == "Scripts" {
+                f.with_max_x(f.left() + 6.0)
+            } else {
+                f.with_min_x(f.right() - 6.0)
+            };
+            p.rect_filled(pane, 0.0, ink);
+        }
+    }
+}
+
+impl Workspace {
+    /// Draws the workspace window (its own OS window on desktop).
+    pub fn ui(&mut self, ctx: &egui::Context, doc: &Doc) {
+        if !self.open {
+            return;
+        }
+        let mut open = true;
+        let title = format!("{} ({})", tr("Script Workspace"), doc.name);
+        crate::wpf::window(ctx, KEY, &title, [1044.0, 641.0], &mut open, |ui| {
+            // Ctrl+S in the workspace's own window saves the scripts.
+            if self.dirty && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+            {
+                self.save = true;
+            }
+            self.clipboard(ui.ctx(), doc);
+            self.window(ui, doc);
+            // In the workspace's window.
+            self.calc_dialog(ui.ctx(), doc);
+            // Its OS window stays while the question is asked.
+            if self.dirty
+                && !ui.ctx().embed_viewports()
+                && ui.input(|i| i.viewport().close_requested())
+            {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            self.close_question(ui.ctx());
+        });
+        if !open {
+            if self.dirty {
+                self.ask_close = true;
+            } else {
+                self.open = false;
+            }
+        }
+    }
+
+    fn window(&mut self, ui: &mut egui::Ui, doc: &Doc) {
+        let c = ui.max_rect();
+        let (o, w, h) = (c.min, c.width(), c.height());
+        let at = |r: [f32; 4]| crate::chrome::at(o, r);
+        ui.painter().rect_filled(c, 0.0, WIN);
+        self.menu_bar(ui, o);
+        self.toolbar(ui, o, w);
+        let script = self.selected.is_some();
+        let list = !self.hide_list;
+        let steps = !self.hide_steps && script;
+        let left = if list { LIST_W + SPLIT } else { 0.0 };
+        let right = if steps { STEPS_W + SPLIT } else { 0.0 };
+        let p = ui.painter().clone();
+        if list {
+            p.rect_filled(at([LIST_W, PANES_Y, SPLIT, h - PANES_Y]), 0.0, LINE);
+        }
+        if steps {
+            p.rect_filled(at([w - right, PANES_Y, SPLIT, h - PANES_Y]), 0.0, LINE);
+        }
+        // The pane clicked in has the focus (its header is darker).
+        let panes = [
+            (list, at([0.0, PANES_Y, LIST_W, h - PANES_Y])),
+            (true, at([left, PANES_Y, w - left - right, h - PANES_Y])),
+            (steps, at([w - STEPS_W, PANES_Y, STEPS_W, h - PANES_Y])),
+        ];
+        if let Some(pos) =
+            ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+            && let Some(i) = panes.iter().position(|(on, r)| *on && r.contains(pos))
+        {
+            self.focus = i as u8;
+        }
+        if list {
+            self.script_list(ui, panes[0].1);
+        }
+        self.editor(ui, panes[1].1, doc);
+        if steps {
+            self.palette(ui, panes[2].1);
+        }
+    }
+
+    /// The window's own menu bar (17 px): Fichier, Edition, Affichage,
+    /// Fenêtre, Aide, each its caption plus 6 px a side.
+    fn menu_bar(&mut self, ui: &mut egui::Ui, o: egui::Pos2) {
+        let w = ui.max_rect().width();
+        ui.painter().rect_filled(
+            crate::chrome::at(o, [0.0, 0.0, w, 17.0]),
+            0.0,
+            Color32::WHITE,
+        );
+        let font = segoe(12.0);
+        let mut x = 0.0;
+        for (i, key) in ["File", "Edit", "View", "Window", "Help"]
+            .into_iter()
+            .enumerate()
+        {
+            let s = tw(key);
+            let r = crate::chrome::at(o, [x, 0.0, text_width(ui, s, &font) + 14.0, 17.0]);
+            x += r.width();
+            let resp = ui.interact(r, ui.scope_id().with(("ws_menu", key)), Sense::click());
+            // The caption as the menu's value: the main window's menus
+            // have the same names.
+            resp.widget_info(|| {
+                let mut i = egui::WidgetInfo::new(egui::accesskit::Role::MenuItem);
+                i.current_text_value = Some(s.to_owned());
+                i
+            });
+            crate::fonts::note(ui.ctx(), resp.id, font.1, 12.0);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 0.0, rgb(0xE5F3FF));
+            }
+            let g = galley(ui, s, &font.0, rgb(0x212121), None);
+            let at = egui::pos2(r.left() + 7.0, r.center().y - g.size().y / 2.0).round();
+            ui.painter().galley(at, g, rgb(0x212121));
+            egui::Popup::menu(&resp).show(|ui| match i {
+                0 => self.file_menu(ui),
+                1 => self.edit_menu(ui),
+                2 => {
+                    ui.checkbox(&mut self.hide_list, tw("Hide Scripts Pane"));
+                    ui.checkbox(&mut self.hide_steps, tw("Hide Steps Pane"));
+                }
+                _ => {
+                    ui.label(tr("Script Workspace"));
+                }
+            });
+        }
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button(tr("New Script")).clicked() {
+            self.new_script();
+        }
+        if ui.button(tw("New Folder")).clicked() {
+            self.new_folder();
+        }
+        if ui
+            .add_enabled(self.dirty, egui::Button::new(tr("Save")))
+            .clicked()
+        {
+            self.save = true;
+        }
+        if ui
+            .add_enabled(self.selected.is_some(), egui::Button::new(tr("Run")))
+            .clicked()
+        {
+            self.save = self.dirty;
+            self.run = self.selected;
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        let has = self.selected.is_some();
+        if ui
+            .add_enabled(has, egui::Button::new(tr("Rename")))
+            .clicked()
+            && let Some(s) = self.script_mut()
+        {
+            let r = (s.id, s.name.clone());
+            self.rename = Some(r);
+            self.rename_focus = true;
+        }
+        if ui
+            .add_enabled(has, egui::Button::new(tr("Delete Script")))
+            .clicked()
+        {
+            self.delete_script();
+        }
+        if ui
+            .add_enabled(has, egui::Button::new(tr("Move Up")))
+            .clicked()
+        {
+            self.move_script(true);
+        }
+        if ui
+            .add_enabled(has, egui::Button::new(tr("Move Down")))
+            .clicked()
+        {
+            self.move_script(false);
+        }
+    }
+
+    /// New Script, Run and Debug at the left; Compatibility and the two
+    /// pane toggles at the right, 10 px from the edge: 70 px buttons (the
+    /// first 76), the icon above an 11 px caption.
+    fn toolbar(&mut self, ui: &mut egui::Ui, o: egui::Pos2, w: f32) {
+        hline(ui.painter(), o.x..=o.x + w, o.y + PANES_Y - 1.0, LINE);
+        let has = self.selected.is_some();
+        let tools = [
+            ("New Script", 10.0, 76.0, true, false),
+            ("Run", 90.0, 70.0, has, false),
+            ("Debug", 165.0, 70.0, has, false),
+            ("Compatibility", w - 220.0, 70.0, true, false),
+            ("Scripts", w - 150.0, 70.0, true, !self.hide_list),
+            ("Steps", w - 80.0, 70.0, true, !self.hide_steps),
+        ];
+        let font = segoe(CAPTION_PX);
+        for (key, x, bw, enabled, on) in tools {
+            let r = crate::chrome::at(o, [x, 25.0, bw, 40.0]);
+            let name = tw(key);
+            let ink = if on {
+                PANE_ON
+            } else if enabled {
+                GLYPH
+            } else {
+                rgb(0xB4B4B4)
+            };
+            let icon = Rect::from_min_size(
+                egui::pos2(r.center().x - 12.0, r.top() + 1.0),
+                vec2(24.0, 24.0),
+            );
+            let resp =
+                crate::chrome::button(ui, r, name, enabled, crate::chrome::FLAT, |p, _, _| {
+                    tool_icon(p, key, icon, ink);
+                });
+            let cw = text_width(ui, name, &font);
+            let cap = Rect::from_min_size(
+                egui::pos2((r.center().x - cw / 2.0).round(), r.top() + 25.0),
+                vec2(cw, 12.0),
+            );
+            let ink = if enabled {
+                Color32::BLACK
+            } else {
+                rgb(0x838383)
+            };
+            run(
+                ui,
+                cap,
+                name,
+                &font,
+                ink,
+                None,
+                egui::accesskit::Role::Label,
+            );
+            if !resp.on_hover_text(name).clicked() {
+                continue;
+            }
+            match key {
+                "New Script" => self.new_script(),
+                "Run" | "Debug" => {
+                    self.save = self.dirty;
+                    self.run = self.selected;
+                    self.debug = key == "Debug";
+                }
+                "Scripts" => self.hide_list = !self.hide_list,
+                "Steps" => self.hide_steps = !self.hide_steps,
+                // ponytail: no compatibility view (every step is shown as
+                // available on Windows).
+                _ => {}
+            }
+        }
+    }
+
+    /// The script list: header with Include in Menu, New Folder and New
+    /// Separator; the search box; rows of 21 px.
+    fn script_list(&mut self, ui: &mut egui::Ui, pane: Rect) {
+        let o = pane.min;
+        let at = |r: [f32; 4]| crate::chrome::at(o, r);
+        let w = pane.width();
+        header(
+            ui,
+            at([0.0, 0.0, w, 24.0]),
+            if french() { "Script" } else { "Scripts" },
+            tw("Scripts pane header"),
+            self.focus == 0,
+        );
+        small_button(
+            ui,
+            at([147.0, 4.0, 16.0, 16.0]),
+            tw("Include in Menu"),
+            true,
+            |p, r| {
+                let d = r.shrink(2.0);
+                p.rect_filled(d, 0.0, rgb(0x2786EA));
+                for k in 0..3 {
+                    hline(
+                        p,
+                        d.left() + 2.0..=d.right() - 2.0,
+                        d.top() + 3.0 + 3.0 * k as f32,
+                        rgb(0xF3F3F3),
+                    );
+                }
+            },
+        );
+        if small_button(
+            ui,
+            at([172.0, 4.0, 16.0, 16.0]),
+            tw("New Folder"),
+            true,
+            |p, r| {
+                let d = r.shrink(2.0);
+                p.rect_stroke(d, 0.0, Stroke::new(1.0, GLYPH), egui::StrokeKind::Inside);
+                let c = d.center() + vec2(0.0, 1.0);
+                let s = Stroke::new(1.0, GLYPH);
+                p.line_segment([c - vec2(3.0, 0.0), c + vec2(3.0, 0.0)], s);
+                p.line_segment([c - vec2(0.0, 3.0), c + vec2(0.0, 3.0)], s);
+            },
+        ) {
+            self.new_folder();
+        }
+        if small_button(
+            ui,
+            at([197.0, 4.0, 16.0, 16.0]),
+            tw("New Separator"),
+            true,
+            |p, r| {
+                for k in 0..3 {
+                    hline(
+                        p,
+                        r.left() + 1.0..=r.right() - 1.0,
+                        r.top() + 3.0 + 4.0 * k as f32,
+                        GLYPH,
+                    );
+                }
+            },
+        ) {
+            self.new_separator();
+        }
+        let mut q = std::mem::take(&mut self.script_search);
+        search_box(
+            ui,
+            at([6.0, 30.0, w - 11.0, 23.0]),
+            at([27.0, 33.0, w - 48.0, 19.0]),
+            &mut q,
+            tw("Search Scripts"),
+        );
+        self.script_search = q;
+        let list = at([0.0, 57.0, w, pane.height() - 57.0]);
+        let q = self.script_search.to_lowercase();
+        // Visible rows: (depth, index); folders' end markers and the
+        // contents of closed folders are not rows.
+        let mut rows = Vec::new();
+        let mut depth = 0usize;
+        let mut hidden_from: Option<usize> = None;
+        for (i, s) in self.scripts.iter().enumerate() {
+            if s.options & 2 != 0 && !s.is_folder() && s.name != "-" {
+                depth = depth.saturating_sub(1);
+                if hidden_from == Some(depth) {
+                    hidden_from = None;
+                }
+                continue;
+            }
+            if hidden_from.is_none() && (q.is_empty() || s.name.to_lowercase().contains(&q)) {
+                rows.push((depth, i));
+            }
+            if s.is_folder() {
+                if hidden_from.is_none() && self.collapsed.contains(&s.id) {
+                    hidden_from = Some(depth);
+                }
+                depth += 1;
+            }
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        child.set_clip_rect(list.intersect(ui.clip_rect()));
+        let (mut pick, mut toggle, mut renamed, mut run_id, mut rename) =
+            (None, None, None, None, None);
+        egui::ScrollArea::vertical()
+            .id_salt("ws_script_list")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                let (all, _) = ui.allocate_exact_size(
+                    vec2(list.width(), 2.0 + ROW_H * rows.len() as f32),
+                    Sense::hover(),
+                );
+                let font = segoe(12.0);
+                for (k, &(depth, i)) in rows.iter().enumerate() {
+                    let s = &self.scripts[i];
+                    let row = Rect::from_min_size(
+                        all.min + vec2(1.0, 1.0 + ROW_H * k as f32),
+                        vec2(list.width() - 2.0, ROW_H),
+                    );
+                    let x = row.left() + 14.0 * depth as f32;
+                    if s.name == "-" && !s.is_folder() {
+                        hline(
+                            ui.painter(),
+                            x + 10.0..=row.right() - 6.0,
+                            row.center().y,
+                            LINE,
+                        );
+                        let r =
+                            ui.interact(row, ui.scope_id().with(("ws_sep", s.id)), Sense::click());
+                        if r.clicked() {
+                            pick = Some(s.id);
+                        }
+                        continue;
+                    }
+                    let selected = self.selected == Some(s.id);
+                    if selected {
+                        ui.painter().rect_filled(row, 0.0, PICK);
+                        ui.painter().rect_stroke(
+                            row,
+                            0.0,
+                            Stroke::new(1.0, PICK_LINE),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let whole =
+                        ui.interact(row, ui.scope_id().with(("ws_row", s.id)), Sense::click());
+                    let name_r = Rect::from_min_max(
+                        egui::pos2(x + 60.0, row.top() + 3.0),
+                        egui::pos2(row.right() - 5.0, row.top() + 18.0),
+                    );
+                    if s.is_folder() {
+                        let open = !self.collapsed.contains(&s.id);
+                        let tr_r = Rect::from_min_size(
+                            egui::pos2(x + 12.0, row.top() + 6.0),
+                            vec2(10.0, 10.0),
+                        );
+                        triangle(ui.painter(), tr_r, open);
+                        let f = Rect::from_min_size(
+                            egui::pos2(x + 42.0, row.top() + 5.0),
+                            vec2(14.0, 11.0),
+                        );
+                        ui.painter().rect_stroke(
+                            f,
+                            1.0,
+                            Stroke::new(1.0, rgb(0x878888)),
+                            egui::StrokeKind::Inside,
+                        );
+                        let t = ui.interact(
+                            tr_r.expand(3.0),
+                            ui.scope_id().with(("ws_fold", s.id)),
+                            Sense::click(),
+                        );
+                        if t.clicked() {
+                            toggle = Some(s.id);
+                        }
+                    } else {
+                        // Include in Menu (shown on; ponytail: the flag's bit
+                        // in the file is not known, so it is not stored).
+                        let b = Rect::from_min_size(
+                            egui::pos2(x + 10.0, row.top() + 3.0),
+                            vec2(16.0, 15.0),
+                        );
+                        crate::chrome::region(ui, b, tw("Include in Menu box"));
+                        let bx = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(13.0, 13.0));
+                        ui.painter().rect_filled(bx, 0.0, Color32::WHITE);
+                        ui.painter().rect_stroke(
+                            bx,
+                            0.0,
+                            Stroke::new(1.0, rgb(0x333333)),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                bx.min + vec2(3.0, 6.5),
+                                bx.min + vec2(5.5, 9.0),
+                                bx.min + vec2(10.0, 3.5),
+                            ],
+                            Stroke::new(1.5, rgb(0x212121)),
+                        ));
+                        let ic = Rect::from_min_size(
+                            egui::pos2(x + 42.0, row.top() + 3.0),
+                            vec2(16.0, 16.0),
+                        );
+                        let st = Stroke::new(1.5, rgb(0x878888));
+                        ui.painter().line_segment(
+                            [
+                                ic.left_bottom() + vec2(4.0, -3.0),
+                                ic.right_top() + vec2(-4.0, 3.0),
+                            ],
+                            st,
+                        );
+                        ui.painter().line_segment(
+                            [
+                                ic.left_bottom() + vec2(8.0, -3.0),
+                                ic.right_top() + vec2(0.0, 3.0),
+                            ],
+                            st,
+                        );
+                    }
+                    if let Some((rid, buf)) = self.rename.as_mut().filter(|r| r.0 == s.id) {
+                        let r = ui.put(
+                            name_r.expand2(vec2(2.0, 2.0)),
+                            egui::TextEdit::singleline(buf).font(crate::chrome::font(12.0)),
+                        );
+                        if std::mem::take(&mut self.rename_focus) {
+                            r.request_focus();
+                        }
+                        if r.lost_focus() {
+                            renamed = Some((*rid, buf.clone()));
+                        }
+                        continue;
+                    }
+                    let f = if s.is_folder() {
+                        bold(ui.ctx(), 12.0)
+                    } else {
+                        font.clone()
+                    };
+                    let r = run(
+                        ui,
+                        name_r,
+                        &s.name,
+                        &f,
+                        Color32::BLACK,
+                        None,
+                        egui::accesskit::Role::Button,
+                    );
+                    if r.clicked() || whole.clicked() {
+                        pick = Some(s.id);
+                    }
+                    if r.double_clicked() || whole.double_clicked() {
+                        rename = Some((s.id, s.name.clone()));
+                    }
+                    if !s.is_folder() {
+                        whole.union(r).context_menu(|ui| {
+                            if ui.button(tr("Run")).clicked() {
+                                run_id = Some(s.id);
+                            }
+                        });
+                    }
+                }
+            });
+        if let Some(id) = toggle
+            && !self.collapsed.remove(&id)
+        {
+            self.collapsed.insert(id);
+        }
+        if let Some(id) = pick {
+            if self.selected != Some(id) {
+                self.select_step(None);
+            }
+            self.selected = Some(id);
+        }
+        if let Some(r) = rename {
+            self.rename = Some(r);
+            self.rename_focus = true;
+        }
+        if let Some(id) = run_id {
+            // Like Run: the edited version runs.
+            self.save = self.dirty;
+            self.run = Some(id);
+        }
+        if let Some((id, name)) = renamed {
+            self.rename = None;
+            let name = name.trim().to_string();
+            if let Some(s) = self.scripts.iter_mut().find(|s| s.id == id)
+                && !name.is_empty()
+                && s.name != name
+            {
+                s.name = name;
+                self.dirty = true;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete))
+            && self.focus == 0
+            && self.rename.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            self.delete_script();
+        }
+    }
+
+    /// A separator « - » after the selection.
+    fn new_separator(&mut self) {
+        let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let at = self
+            .selected
+            .and_then(|s| self.scripts.iter().position(|x| x.id == s))
+            .map_or(self.scripts.len(), |i| self.block_end(i) + 1);
+        self.scripts.insert(
+            at,
+            Script {
+                id,
+                name: "-".into(),
+                options: 8,
+                steps: Vec::new(),
+            },
+        );
+        self.changed();
+    }
+
+    /// The editor: the script's tab, its numbered step lines (17 px,
+    /// Consolas 13 px, text 7 px after the 48 px gutter), and below them
+    /// the selected step's options.
+    fn editor(&mut self, ui: &mut egui::Ui, pane: Rect, doc: &Doc) {
+        let p = ui.painter().clone();
+        let o = pane.min;
+        let at = |r: [f32; 4]| crate::chrome::at(o, r);
+        let w = pane.width();
+        let tab = at([0.0, 0.0, w, 24.0]);
+        crate::wpf::gradient(
+            &p,
+            tab.with_max_y(tab.bottom() - 1.0),
+            rgb(0xDDDDDD),
+            rgb(0xD1D1D1),
+        );
+        hline(&p, tab.x_range(), tab.bottom() - 1.0, LINE);
+        crate::chrome::region(ui, tab, tw("Script tab bar"));
+        let body = at([0.0, 24.0, w, pane.height() - 24.0]);
+        crate::chrome::region(ui, body, tw("Script editing area"));
+        let Some(sel) = self.selected else {
+            p.rect_filled(body, 0.0, rgb(0xE6E6E6));
+            let f = segoe(12.0);
+            let s = tr("No script selected");
+            let tw_ = text_width(ui, s, &f);
+            let r = Rect::from_center_size(body.center(), vec2(tw_, 15.0));
+            run(
+                ui,
+                r,
+                s,
+                &f,
+                rgb(0x838383),
+                None,
+                egui::accesskit::Role::Label,
+            );
+            return;
+        };
+        let Some(script) = self.scripts.iter().find(|s| s.id == sel) else {
+            return;
+        };
+        let names = Names {
+            db: &doc.db,
+            scripts: &self.scripts,
+        };
+        let texts = self.step_texts(&names);
+        // The tab: the eye (preview) and the script's name.
+        let eye = at([5.0, 5.0, 15.0, 15.0]);
+        small_button(ui, eye, tw("Eye"), true, |p, r| {
+            let c = r.center();
+            p.add(egui::Shape::ellipse_filled(
+                c,
+                vec2(6.5, 4.0),
+                rgb(0x525252),
+            ));
+            p.circle_filled(c, 2.0, rgb(0xD4D4D4));
+        });
+        let name = format!("{}{}", script.name, if self.dirty { "*" } else { "" });
+        let folder = script.is_folder();
+        run(
+            ui,
+            at([25.0, 4.0, w - 42.0, 15.0]),
+            &name,
+            &segoe(12.0),
+            Color32::BLACK,
+            None,
+            egui::accesskit::Role::Label,
+        );
+        let params = self.step.is_some_and(|i| i < texts.len());
+        let params_h = if params { 230.0 } else { 0.0 };
+        let lines = body.with_max_y(body.bottom() - params_h);
+        p.rect_filled(lines, 0.0, Color32::WHITE);
+        p.rect_filled(
+            lines.with_max_x(lines.left() + GUTTER - 1.0),
+            0.0,
+            rgb(0xF0F0F0),
+        );
+        if folder {
+            return;
+        }
+        let n = texts.len();
+        let cur = self.step.filter(|i| *i < n);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lines));
+        child.set_clip_rect(lines.intersect(ui.clip_rect()));
+        let (mut clicked, mut moved, mut bp) = (None, None, None);
+        let ctx = ui.ctx().clone();
+        let (step_font, num_font) = (mono(&ctx, 13.0), mono(&ctx, 11.0));
+        egui::ScrollArea::both()
+            .id_salt("ws_steps")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                let longest = texts
+                    .iter()
+                    .map(|t| t.1.chars().count() + 4 * t.0)
+                    .max()
+                    .unwrap_or(0);
+                let (all, _) = ui.allocate_exact_size(
+                    vec2(
+                        lines.width().max(GUTTER + ADV * (longest + 4) as f32),
+                        LINE_H * (n as f32 + 1.0),
+                    ),
+                    Sense::hover(),
+                );
+                for (i, (indent, t, enabled, comment)) in texts.iter().enumerate() {
+                    let y = all.top() + LINE_H * i as f32;
+                    let line =
+                        Rect::from_min_size(egui::pos2(all.left(), y), vec2(all.width(), LINE_H));
+                    let lr = ui.interact(
+                        line,
+                        ui.scope_id().with(("ws_line", sel, i)),
+                        Sense::click_and_drag(),
+                    );
+                    lr.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::Row,
+                            true,
+                            format!("{} {}", tw("Line"), i + 1),
+                        )
+                    });
+                    if cur == Some(i) {
+                        ui.painter()
+                            .rect_filled(line.with_min_x(line.left() + GUTTER), 0.0, PICK);
+                    }
+                    // The gutter: a click sets or clears a breakpoint.
+                    let gut = Rect::from_min_size(
+                        egui::pos2(line.left() - 2.0, y + 1.0),
+                        vec2(28.0, 13.0),
+                    );
+                    let g = ui.interact(
+                        gut,
+                        ui.scope_id().with(("ws_gutter", sel, i)),
+                        Sense::click(),
+                    );
+                    g.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::Button,
+                            true,
+                            tw("Line number gutter"),
+                        )
+                    });
+                    if self.breakpoints.contains(&(sel, i)) {
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                egui::pos2(line.left() + 4.0, y + 1.0),
+                                egui::pos2(line.left() + GUTTER - 4.0, y + 15.0),
+                            ),
+                            2.0,
+                            rgb(0xD83B3B),
+                        );
+                    }
+                    if g.clicked() {
+                        bp = Some(i);
+                    }
+                    let num = (i + 1).to_string();
+                    let nw = num.chars().count() as f32 * 6.0;
+                    run(
+                        ui,
+                        Rect::from_min_size(
+                            egui::pos2(line.left() + 26.0 - nw, y + 1.0),
+                            vec2(nw, 13.0),
+                        ),
+                        &num,
+                        &num_font,
+                        rgb(0x666666),
+                        Some(6.0),
+                        egui::accesskit::Role::Label,
+                    );
+                    let ink = if !enabled {
+                        rgb(0xA0A0A0)
+                    } else if *comment {
+                        rgb(0x287828)
+                    } else {
+                        Color32::BLACK
+                    };
+                    let x0 = line.left() + GUTTER + ADV * (4 * indent) as f32;
+                    let chars = t.chars().count();
+                    let tr_ = Rect::from_min_size(
+                        egui::pos2(x0, y),
+                        vec2(ADV * (chars + 2) as f32, LINE_H),
+                    );
+                    let resp = ui.interact(
+                        tr_,
+                        ui.scope_id().with(("ws_step", sel, i)),
+                        Sense::click_and_drag(),
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, t)
+                    });
+                    crate::fonts::note(ui.ctx(), resp.id, step_font.1, 13.0);
+                    let gl = galley(ui, t, &step_font.0, ink, Some(ADV));
+                    let ty = (y + (LINE_H - gl.size().y) / 2.0).round();
+                    ui.painter().galley(egui::pos2(x0 + ADV, ty), gl, ink);
+                    // The options' values are links: after « : », else the
+                    // whole bracketed option.
+                    for (a, b) in links(t) {
+                        let s: String = t.chars().skip(a).take(b - a).collect();
+                        let r = Rect::from_min_size(
+                            egui::pos2(x0 + ADV * (a + 1) as f32, y),
+                            vec2(ADV * (b - a) as f32, 15.0),
+                        );
+                        let l = ui.interact(
+                            r,
+                            ui.scope_id().with(("ws_link", sel, i, a)),
+                            Sense::click(),
+                        );
+                        l.widget_info(|| {
+                            let mut w = egui::WidgetInfo::new(egui::accesskit::Role::Link);
+                            w.current_text_value = Some(s.clone());
+                            w
+                        });
+                        crate::fonts::note(ui.ctx(), l.id, step_font.1, 13.0);
+                        if l.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    for r in [&lr, &resp] {
+                        if r.clicked() {
+                            clicked = Some(i);
+                        }
+                        if r.drag_started() {
+                            r.dnd_set_drag_payload(i);
+                        }
+                        if let Some(from) = r.dnd_release_payload::<usize>() {
+                            moved = Some((*from, i));
+                        }
+                    }
+                }
+                if texts.is_empty() {
+                    let f = segoe(12.0);
+                    let s = tr("Add steps from the list on the right");
+                    let r = Rect::from_min_size(
+                        all.min + vec2(GUTTER + ADV, 1.0),
+                        vec2(text_width(ui, s, &f), 15.0),
+                    );
+                    run(
+                        ui,
+                        r,
+                        s,
+                        &f,
+                        rgb(0x8C8C8C),
+                        None,
+                        egui::accesskit::Role::Label,
+                    );
+                }
+            });
+        if let Some(i) = bp
+            && !self.breakpoints.remove(&(sel, i))
+        {
+            self.breakpoints.insert((sel, i));
+        }
+        if let Some(i) = clicked {
+            self.select_step(Some(i));
+        }
+        if let Some((from, to)) = moved
+            && from != to
+        {
+            self.move_step(from, to);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete))
+            && self.focus == 1
+            && !ui.ctx().egui_wants_keyboard_input()
+            && let Some(i) = cur
+        {
+            self.delete_step(i);
+        }
+        if params {
+            let r = body.with_min_y(body.bottom() - params_h);
+            hline(&p, r.x_range(), r.top(), LINE);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(6.0)));
+            child.set_clip_rect(r.intersect(ui.clip_rect()));
+            self.step_tools(&mut child, n);
+            self.params(&mut child, doc);
+        }
+    }
+
+    /// The selected step's buttons, above its options.
+    fn step_tools(&mut self, ui: &mut egui::Ui, n: usize) {
+        let Some(i) = self.step.filter(|i| *i < n) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(i > 0, egui::Button::new("\u{2191}"))
+                .on_hover_text(tr("Move Up"))
+                .clicked()
+            {
+                self.move_step(i, i - 1);
+            }
+            if ui
+                .add_enabled(i + 1 < n, egui::Button::new("\u{2193}"))
+                .on_hover_text(tr("Move Down"))
+                .clicked()
+            {
+                self.move_step(i, i + 1);
+            }
+            if ui.button(tr("Duplicate")).clicked()
+                && let Some(s) = self.script_mut()
+            {
+                let st = s.steps[i].clone();
+                s.steps.insert(i + 1, st);
+                self.select_step(Some(i + 1));
+                self.changed();
+            }
+            if ui.button(tr("Disable/Enable")).clicked()
+                && let Some(s) = self.script_mut()
+            {
+                s.steps[i].enabled = !s.steps[i].enabled;
+                self.changed();
+            }
+            if ui.button(tr("Delete")).clicked() {
+                self.delete_step(i);
+            }
+        });
+    }
+
+    /// The Actions pane: header with Favorites and the A–Z sort, the
+    /// search box, the steps by group (21 px rows, the list clipped by
+    /// the Description area), then Description.
+    fn palette(&mut self, ui: &mut egui::Ui, pane: Rect) {
+        let o = pane.min;
+        let at = |r: [f32; 4]| crate::chrome::at(o, r);
+        let (w, h) = (pane.width(), pane.height());
+        header(
+            ui,
+            at([0.0, 0.0, w, 24.0]),
+            tr("Steps"),
+            tw("Steps pane header"),
+            self.focus == 2,
+        );
+        small_button(
+            ui,
+            at([w - 42.0, 4.0, 16.0, 16.0]),
+            tw("Favorites"),
+            true,
+            |p, r| {
+                let c = r.center();
+                let pts: Vec<egui::Pos2> = (0..10)
+                    .map(|k| {
+                        let a =
+                            -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                        let rad = if k % 2 == 0 { 7.0 } else { 3.0 };
+                        c + rad * vec2(a.cos(), a.sin())
+                    })
+                    .collect();
+                for k in 0..10 {
+                    p.add(egui::Shape::convex_polygon(
+                        vec![c, pts[k], pts[(k + 1) % 10]],
+                        rgb(0xCBCBCB),
+                        Stroke::NONE,
+                    ));
+                }
+            },
+        );
+        if small_button(
+            ui,
+            at([w - 20.0, 4.0, 16.0, 16.0]),
+            tw("Sort Steps"),
+            true,
+            |p, r| {
+                let s = Stroke::new(1.0, rgb(0x757575));
+                let x = r.left() + 4.0;
+                p.line_segment(
+                    [
+                        egui::pos2(x, r.top() + 2.0),
+                        egui::pos2(x, r.bottom() - 2.0),
+                    ],
+                    s,
+                );
+                p.line_segment(
+                    [
+                        egui::pos2(x - 3.0, r.bottom() - 5.0),
+                        egui::pos2(x, r.bottom() - 2.0),
+                    ],
+                    s,
+                );
+                p.line_segment(
+                    [
+                        egui::pos2(x + 3.0, r.bottom() - 5.0),
+                        egui::pos2(x, r.bottom() - 2.0),
+                    ],
+                    s,
+                );
+                for (k, c) in ["a", "z"].iter().enumerate() {
+                    p.text(
+                        egui::pos2(r.right() - 4.0, r.top() + 4.0 + 7.0 * k as f32),
+                        egui::Align2::CENTER_CENTER,
+                        c,
+                        egui::FontId::proportional(8.0),
+                        rgb(0x757575),
+                    );
+                }
+            },
+        ) {
+            self.flat = !self.flat;
+        }
+        let mut q = std::mem::take(&mut self.search);
+        search_box(
+            ui,
+            at([4.0, 30.0, w - 9.0, 23.0]),
+            at([25.0, 33.0, 298.0f32.min(w - 50.0), 19.0]),
+            &mut q,
+            tw("Find Step"),
+        );
+        self.search = q;
+        let desc = h - DESC_H;
+        let list = at([0.0, 57.0, w, desc - 57.0]);
+        let q = self.search.to_lowercase();
+        let found =
+            |i: &u16| step_label(*i).is_some_and(|n| q.is_empty() || n.to_lowercase().contains(&q));
+        // Groups: Favorites, FileMaker's categories, then the rest.
+        let listed: BTreeSet<u16> = CATEGORIES
+            .iter()
+            .flat_map(|c| c.1.iter().copied())
+            .collect();
+        let rest: Vec<u16> = (1..=247u16).filter(|i| !listed.contains(i)).collect();
+        let mut groups: Vec<(&'static str, Vec<u16>)> = vec![("Favorites", FAVORITES.to_vec())];
+        groups.extend(CATEGORIES.iter().map(|(c, ids)| (*c, ids.to_vec())));
+        groups.push(("Other", rest));
+        if self.flat {
+            let mut all: Vec<u16> = (1..=247u16).filter(|i| step_label(*i).is_some()).collect();
+            all.sort_by_key(|i| sort_key(step_label(*i).unwrap_or_default()));
+            groups = vec![("", all)];
+        }
+        let mut rows: Vec<(Option<&'static str>, u16)> = Vec::new();
+        for (g, mut ids) in groups {
+            ids.retain(found);
+            if ids.is_empty() {
+                continue;
+            }
+            // Favorites keep their order.
+            if g != "Favorites" {
+                ids.sort_by_key(|i| sort_key(step_label(*i).unwrap_or_default()));
+            }
+            let open = !q.is_empty()
+                || g.is_empty()
+                || (matches!(g, "Favorites" | "Control") != self.toggled.contains(g));
+            if !g.is_empty() {
+                rows.push((Some(g), 0));
+            }
+            if open {
+                rows.extend(ids.into_iter().map(|i| (None, i)));
+            }
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        child.set_clip_rect(list.intersect(ui.clip_rect()));
+        {
+            let s = &mut child.style_mut().spacing.scroll;
+            *s = egui::style::ScrollStyle::solid();
+            s.bar_width = 17.0;
+            s.bar_inner_margin = 0.0;
+            s.bar_outer_margin = 0.0;
+        }
+        let (mut add, mut toggle) = (None, None);
+        egui::ScrollArea::vertical()
+            .id_salt("ws_palette")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                let (all, _) = ui.allocate_exact_size(
+                    vec2(list.width() - 17.0, 2.0 + ROW_H * rows.len() as f32),
+                    Sense::hover(),
+                );
+                let font = segoe(12.0);
+                let visible = ui.clip_rect();
+                for (k, (g, i)) in rows.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        all.min + vec2(0.0, 2.0 + ROW_H * k as f32),
+                        vec2(all.width(), ROW_H),
+                    );
+                    if !visible.intersects(row) {
+                        continue;
+                    }
+                    if let Some(g) = g {
+                        let name = tw(g);
+                        let whole = ui.interact(
+                            row,
+                            ui.scope_id().with(("ws_group_row", *g)),
+                            Sense::click(),
+                        );
+                        let open = rows.get(k + 1).is_some_and(|r| r.0.is_none());
+                        let t = Rect::from_min_size(row.min + vec2(6.0, 5.0), vec2(10.0, 10.0));
+                        triangle(ui.painter(), t, open);
+                        let b =
+                            ui.interact(t, ui.scope_id().with(("ws_group", *g)), Sense::click());
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
+                        });
+                        let r = run(
+                            ui,
+                            Rect::from_min_size(row.min + vec2(18.0, 3.0), vec2(348.0, 15.0)),
+                            name,
+                            &font,
+                            Color32::BLACK,
+                            None,
+                            egui::accesskit::Role::Label,
+                        );
+                        if b.clicked() || r.clicked() || whole.clicked() {
+                            toggle = Some(*g);
+                        }
+                        continue;
+                    }
+                    let Some(n) = step_label(*i) else { continue };
+                    let x = if self.flat { 18.0 } else { 32.0 };
+                    let r = run(
+                        ui,
+                        Rect::from_min_size(row.min + vec2(x, 3.0), vec2(320.0, 15.0)),
+                        n,
+                        &font,
+                        Color32::BLACK,
+                        None,
+                        egui::accesskit::Role::Button,
+                    );
+                    if r.hovered() {
+                        ui.painter()
+                            .rect_filled(row, 0.0, rgb(0xE5F3FB).gamma_multiply(0.5));
+                    }
+                    if r.clicked() {
+                        add = Some(*i);
+                    }
+                }
+            });
+        if let Some(g) = toggle
+            && !self.toggled.remove(g)
+        {
+            self.toggled.insert(g);
+        }
+        if let Some(i) = add {
+            self.add_step(i);
+        }
+        // Description: no text for the steps yet.
+        header(
+            ui,
+            at([0.0, desc, w, 24.0]),
+            tw("Description"),
+            tw("Description pane header"),
+            false,
+        );
+        small_button(
+            ui,
+            at([w - 20.0, desc + 4.0, 16.0, 16.0]),
+            tw("Step Help"),
+            false,
+            |p, r| {
+                p.circle_filled(r.center(), 7.0, rgb(0xADADAD));
+                p.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "?",
+                    egui::FontId::proportional(10.0),
+                    Color32::WHITE,
+                );
+            },
+        );
+        let area = at([0.0, desc + 24.0, w, DESC_H - 24.0]);
+        ui.painter().rect_filled(area, 0.0, rgb(0xF0F0F0));
+        let f = segoe(12.0);
+        let s = tw("No description");
+        let r = Rect::from_center_size(area.center(), vec2(text_width(ui, s, &f), 15.0));
+        run(
+            ui,
+            r,
+            s,
+            &f,
+            rgb(0xCECFD9),
+            None,
+            egui::accesskit::Role::Label,
+        );
+    }
+}
+
+/// The option values of a step's text that FileMaker draws as links
+/// (char ranges): in each bracket, each « ; » option's value after its
+/// last « : », else the whole option.
+fn links(t: &str) -> Vec<(usize, usize)> {
+    let c: Vec<char> = t.chars().collect();
+    let mut out = Vec::new();
+    let Some(open) = c.iter().position(|&x| x == '[') else {
+        return out;
+    };
+    let Some(close) = c.iter().rposition(|&x| x == ']') else {
+        return out;
+    };
+    let mut start = open + 1;
+    for k in open + 1..=close {
+        if k == close || c[k] == ';' {
+            let part = &c[start..k];
+            let from = part.iter().rposition(|&x| x == ':').map_or(0, |p| p + 1);
+            let a = start
+                + from
+                + part[from..]
+                    .iter()
+                    .take_while(|x| x.is_whitespace())
+                    .count();
+            let b =
+                start + part.len() - part.iter().rev().take_while(|x| x.is_whitespace()).count();
+            if a < b {
+                out.push((a, b));
+            }
+            start = k + 1;
+        }
+    }
+    out
+}
+
+/// A step name's sort key: FileMaker sorts by name without accents and case.
+fn sort_key(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' => 'e',
+            'à' | 'â' | 'À' => 'a',
+            'î' | 'ï' => 'i',
+            'ô' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
 /// The options editor of one step, as the Script Workspace shows it below
 /// the steps; « Bouton Action » edits a button's step with it.
 #[derive(Clone, Debug, Default)]
@@ -1040,7 +2100,7 @@ impl StepEditor {
         slot: Slot,
         names: &Names,
     ) {
-        let current = slot_calc(st, slot).map(|c| names.calc(&c));
+        let current = slot_calc(st, slot).map(|c| crate::fr_names::display(&names.calc(&c)));
         let buf = self
             .bufs
             .entry(slot)
@@ -1082,7 +2142,7 @@ impl StepEditor {
             self.errors.remove(&slot);
             return;
         }
-        match names.compile_typed(src) {
+        match names.compile_typed(&crate::fr_names::english(src)) {
             Ok(c) => {
                 set_slot(st, slot, Some(c));
                 self.errors.remove(&slot);
@@ -1500,7 +2560,7 @@ impl StepEditor {
 
 /// [`tr`] with the labels of the editors of steps kept raw and of folders
 /// (FileMaker's French wording).
-fn tw(key: &'static str) -> &'static str {
+pub(crate) fn tw(key: &'static str) -> &'static str {
     if !french() {
         return key;
     }
@@ -1582,6 +2642,32 @@ fn tw(key: &'static str) -> &'static str {
         }
         "The export order is kept as stored." => "L'ordre d'exportation reste tel quel.",
         "New Folder" => "Nouveau dossier",
+        "File" => "Fichier",
+        "Edit" => "Edition",
+        "View" => "Affichage",
+        "Window" => "Fenêtre",
+        "Help" => "Aide",
+        "Hide Scripts Pane" => "Masquer le volet de scripts",
+        "Hide Steps Pane" => "Masquer le volet Actions",
+        "Debug" => "Mise au point",
+        "Compatibility" => "Compatibilité",
+        "Scripts pane header" => "En-tête du volet Script",
+        "Steps pane header" => "En-tête du volet Actions",
+        "Description pane header" => "En-tête du volet Description",
+        "Include in Menu" => "Afficher le script dans le menu Scripts",
+        "Include in Menu box" => "Afficher dans le menu",
+        "New Separator" => "Nouveau séparateur",
+        "Search Scripts" => "Chercher script",
+        "Script editing area" => "Édition du script",
+        "Eye" => "œil",
+        "Line" => "Ligne",
+        "Script tab bar" => "Barre d'onglets de script",
+        "Line number gutter" => "Gouttière des numéros de ligne",
+        "Favorites" => "Favoris",
+        "Sort Steps" => "Trier les actions",
+        "Find Step" => "Trouver l'action",
+        "Step Help" => "Aide sur l'action",
+        "No description" => "Aucune description",
         "File (one path per line):" => "Fichier (un chemin par ligne) :",
         "BaseCraft keeps this step's options as stored:" => {
             "BaseCraft conserve les options de ce pas telles quelles :"
@@ -2397,6 +3483,20 @@ fn field_picker(
         });
 }
 
+/// The tests' click on `item` of the workspace's own menu `menu`.
+#[cfg(test)]
+pub(crate) fn click_menu(
+    h: &mut egui_kittest::Harness<'_, crate::App>,
+    menu: &'static str,
+    item: &str,
+) {
+    use egui_kittest::kittest::Queryable;
+    h.get_all_by_value(tw(menu)).last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label(item).click();
+    h.run_steps(2);
+}
+
 #[cfg(test)]
 mod kittests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -2426,12 +3526,16 @@ mod kittests {
     fn add(h: &mut Harness<'_, App>, id: u16) {
         h.state_mut().workspace.search.clear();
         h.run_steps(1);
-        h.get_by_label(tr("Steps")).focus();
+        h.get_by_label(tw("Find Step")).focus();
         h.run_steps(1);
-        h.get_by_label(tr("Steps"))
+        h.get_by_label(tw("Find Step"))
             .type_text(&step_label(id).unwrap().to_lowercase());
         h.run_steps(2);
-        h.get_by_label(step_label(id).unwrap()).click();
+        // Favorites and its category list some steps twice.
+        h.get_all_by_label(step_label(id).unwrap())
+            .next()
+            .unwrap()
+            .click();
         h.run_steps(2);
     }
 
@@ -2615,8 +3719,7 @@ mod kittests {
         // Into the folder: ▼ past its start.
         h.get_by_label("Sort by Name").click();
         h.run_steps(2);
-        h.get_by_label("\u{25BC}").click();
-        h.run_steps(2);
+        super::click_menu(&mut h, "Edit", tr("Move Down"));
         assert_eq!(order(&h)[f - 1..f + 2], ["Utils", "Sort by Name", "--"]);
         crate::ui_tests::shot(&mut h, "ws_folder");
 
@@ -2627,15 +3730,13 @@ mod kittests {
         assert_eq!((back[i + 2].name.as_str(), back[i + 2].options), ("--", 2));
 
         // Out again: ▲ past its start, then the folder deleted.
-        h.get_by_label("\u{25B2}").click();
-        h.run_steps(2);
+        super::click_menu(&mut h, "Edit", tr("Move Up"));
         assert_eq!(order(&h)[f - 1..f + 2], ["Sort by Name", "Utils", "--"]);
         let ends = |h: &Harness<'_, App>| order(h).iter().filter(|n| *n == "--").count();
         let n = ends(&h);
         h.get_by_label("Utils").click();
         h.run_steps(2);
-        h.get_by_label(tr("Delete Script")).click();
-        h.run_steps(2);
+        super::click_menu(&mut h, "Edit", tr("Delete Script"));
         assert!(!order(&h).iter().any(|n| n == "Utils"));
         assert_eq!(ends(&h), n - 1);
         assert!(order(&h).iter().any(|n| n == "Sort by Name"));

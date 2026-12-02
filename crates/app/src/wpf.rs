@@ -98,6 +98,58 @@ pub fn dialog(
     closed
 }
 
+/// A tool window (not modal) titled `title` with a `size` client area: on
+/// the desktop its own resizable OS window; where viewports are embedded
+/// (the browser, the tests) an egui window with no margin around the
+/// client area. `add` gets the client area; `open` goes false when the
+/// window's close box is clicked.
+pub fn window(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    open: &mut bool,
+    mut add: impl FnMut(&mut Ui),
+) {
+    let id = egui::Id::NULL.with(key);
+    #[cfg(not(target_arch = "wasm32"))]
+    if !ctx.embed_viewports() {
+        let mut b = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size)
+            .with_min_inner_size([640.0, 400.0])
+            .with_app_id("basecraft");
+        if let Some(i) = crate::icon() {
+            b = b.with_icon(i);
+        }
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ui, _| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                *open = false;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG))
+                .show(ui, |ui| add(ui));
+        });
+        return;
+    }
+    let frame = egui::Frame::window(&ctx.global_style()).inner_margin(0);
+    egui::Window::new(title)
+        .id(id)
+        .open(open)
+        .frame(frame)
+        .default_pos([8.0, 24.0])
+        .resizable(false)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            let (client, _) = ui.allocate_exact_size(size.into(), Sense::hover());
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(id.with("client"), client));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(client));
+            child.set_clip_rect(client);
+            add(&mut child);
+        });
+}
+
 /// The sheets' capture origin for a dialog's client `ui`.
 pub fn origin(ui: &Ui) -> Pos2 {
     ui.max_rect().min - CLIENT
@@ -247,7 +299,7 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
 }
 
 /// A vertical gradient over `r`.
-fn gradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
+pub fn gradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
     let mut m = egui::Mesh::default();
     for (pos, c) in [
         (r.left_top(), top),

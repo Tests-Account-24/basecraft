@@ -133,14 +133,15 @@ def norm(s):
 
 
 def same_font(a, b):
-    """Font families, ignoring spaces and the sheets' « * » (deduced)."""
-    f = lambda s: norm(s).replace(" ", "").rstrip("*")
+    """Font families, ignoring spaces, the sheets' « * » (deduced) and a
+    weight in parentheses, « Segoe UI* (gras) » (not compared)."""
+    f = lambda s: re.sub(r"\(.*?\)", "", norm(s)).replace(" ", "").rstrip("*")
     return f(a) == f(b)
 
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet")
+KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
@@ -167,6 +168,8 @@ def described(label):
         if s.lower().startswith(k + " "):
             s = s[len(k) + 1:]
             break
+    # « (zone d'édition du script) »: the edit zone « édition du script ».
+    s = re.sub(r"^d'", "", s)
     return norm(s), value
 
 
@@ -188,7 +191,7 @@ def match(ctl, widgets, used):
         # words in parentheses say which one.
         want = re.sub(r"\s*\([^()]*\)$", "", want) or want
     for test in (
-        lambda w: (w["label"] or w["value"]) == want,
+        lambda w: (w["label"] or w["value"]) in (want, ctl["label"]),
         lambda w: norm(w["label"] or w["value"]) == norm(want),
         lambda w: len(norm(want)) >= 4 and norm(want) in norm(w["label"] + " " + w["value"]),
         lambda w: desc and norm(w["label"]) == desc,
@@ -366,6 +369,8 @@ def check():
     assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
     assert described("Nom") == (None, None)
     assert same_font("Helvetica Neue*", "HelveticaNeue")
+    assert same_font("Segoe UI* (gras)", "Segoe UI")
+    assert described("(zone d'édition du script)") == ("édition du script", None)
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)

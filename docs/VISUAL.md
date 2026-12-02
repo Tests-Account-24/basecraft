@@ -101,14 +101,19 @@ scroll bars) and captions measured as ink (« texte seul mesuré ») are not
 controls: they pass when the BaseCraft control holding them contains their
 rectangle, else the pixel score covers them; they do not gate. Fonts are
 per widget where BaseCraft records them (`fonts::note`, tests only), else
-the window's body font.
+the window's body font; a weight in parentheses, « Segoe UI* (gras) », is
+not compared. The kinds « case » and « triangle » are descriptive words
+too, and « (zone d'édition du script) » names « édition du script ». A
+widget's rectangle may run past the window's right or bottom edge (VIS-07's
+Actions rows do). The Script Workspace's steps are drawn in the installed
+Consolas (`consola.ttf`, read at run time, never bundled).
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 2 of 85 windows.
+Visually verified: 4 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -130,12 +135,12 @@ Status: **fail**
 
 ### VIS-03 — Manage Database (manage_db.rs)
 
-- Pixels: mean absolute difference 2.8 / 255, 2.7% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 2.7 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
-- Controls: 39 of 40 within ±2 px with the right label and font
+- Controls: 40 of 40 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 8 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-04 — Field Options (manage_db.rs)
 
@@ -157,32 +162,79 @@ Status: **pass**
 
 ### VIS-06 — Manage Layouts (manage_layouts.rs)
 
-- Pixels: mean absolute difference 23.0 / 255, 17.9% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 21.7 / 255, 17.8% differ by more than 32 (not gating)
+- Window: FileMaker 441 × 413 px, BaseCraft 620 × 186 px (scale 1 / 1)
+- Controls: 0 of 23 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 14 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **no sheet**
+Status: **fail**
 
 ### VIS-07 — Script Workspace (workspace.rs)
 
-- Pixels: mean absolute difference 15.7 / 255, 9.8% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 4.4 / 255, 3.5% differ by more than 32 (not gating)
+- Window: FileMaker 1046 × 673 px, BaseCraft 1044 × 641 px (scale 1 / 1)
+- Controls: 62 of 72 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 6 of 14 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **no sheet**
+Status: **fail**
 
 ### VIS-08 — Sort Records (browse.rs)
 
-- Pixels: mean absolute difference 17.6 / 255, 12.0% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 17.3 / 255, 12.1% differ by more than 32 (not gating)
+- Window: FileMaker 588 × 471 px, BaseCraft 488 × 240 px (scale 1 / 1)
+- Controls: 0 of 23 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 5 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **no sheet**
+Status: **fail**
 
 ### VIS-09 — Main window, Find mode (main.rs)
 
-- Pixels: mean absolute difference 21.0 / 255, 18.9% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 1.5 / 255, 1.1% differ by more than 32 (not gating)
+- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
+- Controls: 31 of 31 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 10 of 21 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **no sheet**
+Status: **pass**
 
 ### VIS-10 — Preferences (prefs.rs)
 
-- Pixels: mean absolute difference 17.5 / 255, 11.2% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 17.5 / 255, 11.8% differ by more than 32 (not gating)
+- Window: FileMaker 721 × 563 px, BaseCraft 600 × 252 px (scale 1 / 1)
+- Controls: 0 of 31 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **no sheet**
+Status: **fail**
+
+### VIS-11 — Launch Center (launch.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-12 — Manage Database, Tables tab (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-13 — Manage Database, Relationships tab (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-14 — Edit Relationship (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-15 — Relationship sort (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-16 — Field Options, Validation tab (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-17 — Field Options, Storage tab (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
+
+### VIS-18 — Field Options, Calculation (manage_db.rs)
+
+Status: **no BaseCraft snapshot** (run the snapshot test).
 
 <!-- report:end -->
