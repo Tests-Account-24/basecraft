@@ -475,7 +475,7 @@ fn id_of(e: Option<&Element>) -> u32 {
 }
 
 /// `name`, or `name 2`, `name 3`… not in `taken` (case ignored); taken.
-fn unique(name: &str, taken: &mut Vec<String>) -> String {
+pub(crate) fn unique(name: &str, taken: &mut Vec<String>) -> String {
     let free = |n: &str| !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase());
     let n = (1..)
         .map(|i| match i {

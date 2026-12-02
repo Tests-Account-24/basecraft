@@ -67,6 +67,7 @@
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
 //! - [`webviewer`]: NET-05, the Web Viewer's options, Set Web Viewer, its
 //!   pages (`data:` served locally) and the JavaScript bridge.
+//! - [`clipboard`]: IO-08, the FileMaker clipboard formats (copy, paste).
 //! - [`addons`]: ADD-01, add-on packages (create, install, uninstall);
 //!   [`xar`], the `.fmaddon` archive.
 
@@ -74,6 +75,7 @@ pub mod accountsteps;
 pub mod addons;
 pub mod applang;
 pub mod charts;
+pub mod clipboard;
 pub mod containers;
 pub mod copies;
 pub mod customfunctions;
