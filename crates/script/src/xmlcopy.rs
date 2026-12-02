@@ -29,7 +29,7 @@ pub fn save_as_xml(
 
 /// A source form as text, line breaks as LF like the document's other
 /// multi-line texts (IO-07 §2.2); unreadable forms are empty.
-fn calc_text(src: &[u8], names: &FileNames) -> String {
+pub fn calc_text(src: &[u8], names: &FileNames) -> String {
     // ponytail: the callback gets no context occurrence; an unqualified
     // reference is always one of the context's fields (the `04` flag marks
     // `TO::Field` as typed), so the first one names it. Pass the context

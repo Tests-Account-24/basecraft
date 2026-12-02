@@ -234,6 +234,49 @@ impl Workspace {
         self.dirty = true;
     }
 
+    /// IO-08: Ctrl+C copies the selected step (`Mac-XMSS`) or, with no
+    /// step selected, the selected script (`Mac-XMSC`); Ctrl+V pastes
+    /// steps after the selected step (or at the end), and scripts into the
+    /// list (« 2 » for a taken name). Both work on the working copy.
+    fn clipboard(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let (copied, pasted) = crate::fmclip::keys(ctx);
+        if !copied && pasted.is_none() {
+            return;
+        }
+        let Ok(mut bytes) = fmp12::scripts_save::save_scripts(&doc.file, &self.scripts) else {
+            return;
+        };
+        if copied && let Some(id) = self.selected {
+            use fmstore::clipboard::Selection;
+            let step = self.step.map(|s| [s]);
+            let sel = match &step {
+                Some(p) => Selection::Steps {
+                    script: id,
+                    positions: p,
+                },
+                None => Selection::Scripts(&[id]),
+            };
+            let _ = crate::fmclip::copy(Some(ctx), &bytes, sel);
+        }
+        let Some(xml) = pasted.and_then(|t| crate::fmclip::snippet(t.as_deref())) else {
+            return;
+        };
+        let target = match self.selected {
+            Some(id) => fmstore::clipboard::Target::Script {
+                id,
+                after: self.step,
+            },
+            None => fmstore::clipboard::Target::File,
+        };
+        if crate::fmclip::paste(&mut bytes, &xml, target, &doc.db).is_ok()
+            && let Ok(scripts) =
+                fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
+        {
+            self.scripts = scripts;
+            self.changed();
+        }
+    }
+
     /// Draws the workspace window (its own OS window on desktop).
     pub fn ui(&mut self, ctx: &egui::Context, doc: &Doc) {
         if !self.open {
@@ -254,6 +297,7 @@ impl Workspace {
                 {
                     self.save = true;
                 }
+                self.clipboard(ui.ctx(), doc);
                 self.toolbar(ui);
                 ui.separator();
                 egui::Panel::left("ws_scripts")

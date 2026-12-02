@@ -1,0 +1,388 @@
+//! IO-08: Copy and Paste of FileMaker objects (custom functions, fields,
+//! tables, value lists, scripts, steps, layout objects) in FileMaker's
+//! clipboard formats, through `fmstore::clipboard`.
+//!
+//! The system clipboard: the app can only put and read text there (egui
+//! has no custom formats; the registered `Mac-XM??` formats would need a
+//! new crate or `unsafe` code). So Copy keeps the format's data (4-byte
+//! length + `fmxmlsnippet`) in an internal clipboard, for pasting within
+//! BaseCraft, and puts the snippet's XML on the system clipboard as text.
+//! Paste takes a snippet pasted as text (Ctrl+V: from a text editor, or
+//! a tool that turns FileMaker's formats into text) before the internal
+//! one. FileMaker does not read BaseCraft's copies (it reads only its own
+//! formats), and BaseCraft does not see FileMaker's copies directly.
+
+use std::sync::Mutex;
+
+use eframe::egui;
+use fmstore::clipboard::{self as fc, CalcSite, Kind, Pasted, Selection, Target};
+
+/// The last copy: its format's data (length + snippet).
+static CLIP: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// Copies `sel` of the file `bytes` (formulas as `fmp12`'s decompiler
+/// writes them) to the internal clipboard, and its XML to the system
+/// clipboard as text when `ctx` is given. `Ok(None)`: nothing to copy
+/// (IO-08 §2.3).
+pub fn copy(
+    ctx: Option<&egui::Context>,
+    bytes: &[u8],
+    sel: Selection<'_>,
+) -> Result<Option<Kind>, String> {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let names = fmp12::calc::FileNames::load(&file).map_err(|e| e.to_string())?;
+    let text = |src: &[u8]| script::xmlcopy::calc_text(src, &names);
+    let Some((kind, content)) = fc::copy(bytes, sel, Some(&text)).map_err(|e| format!("{e:?}"))?
+    else {
+        return Ok(None);
+    };
+    if let Ok(mut c) = CLIP.lock() {
+        *c = Some(fc::encode(kind, &content));
+    }
+    if let Some(ctx) = ctx {
+        ctx.copy_text(fc::snippet(kind, &content));
+    }
+    Ok(Some(kind))
+}
+
+/// The snippet to paste: `text`, the system clipboard's text pasted with
+/// Ctrl+V, when it is one (other text: nothing to paste); without text
+/// (Edit › Paste), the internal clipboard's.
+pub fn snippet(text: Option<&str>) -> Option<String> {
+    match text {
+        Some(t) => t.contains("<fmxmlsnippet").then(|| t.trim().to_string()),
+        None => {
+            let data = CLIP.lock().ok()?.clone()?;
+            fc::decode(&data).ok().map(|(_, xml)| xml)
+        }
+    }
+}
+
+/// Whether `text` is the XML of BaseCraft's own last copy.
+pub fn is_own(text: &str) -> bool {
+    snippet(None).is_some_and(|own| own == text.trim())
+}
+
+/// Whether formula `src` parses in locale `loc` as FileMaker reads a
+/// pasted one (LOC-01 v1.3): where the decimal mark is `,`, a number
+/// written with `.` and a `,` between parameters do not.
+fn parses_in(src: &str, loc: calc::Locale) -> bool {
+    use calc::lexer::Tok;
+    // A comment alone: what `fmstore` keeps of one that does not parse.
+    if calc::lexer::lex(src, loc).is_ok_and(|t| t.iter().all(|t| matches!(t.tok, Tok::Eof))) {
+        return true;
+    }
+    // Unknown function names may be custom functions.
+    let (Ok(toks), Ok(_)) = (
+        calc::lexer::lex(src, loc),
+        calc::parser::parse_in(src, &|_| true, loc),
+    ) else {
+        return false;
+    };
+    if loc.decimal_sep == '.' {
+        return true;
+    }
+    // The lexer reads `1.5` there as a field name, and `,` as `;`.
+    let s: Vec<char> = src.chars().collect();
+    toks.iter().all(|t| match &t.tok {
+        Tok::Ident { name, quoted: true } => !name.starts_with(|c: char| c.is_ascii_digit()),
+        Tok::Sym(";") => s.get(t.pos) != Some(&','),
+        _ => true,
+    })
+}
+
+/// Pastes `xml` into the file `bytes` at `target`. Formulas are compiled
+/// by the app's compiler (`fmp12::calc`) after being read with the active
+/// locale (LOC-01 v1.3: `1,5` in fr-FR); one that does not parse there
+/// is kept as a comment `/*…*/` by `fmstore`.
+pub fn paste(
+    bytes: &mut Vec<u8>,
+    xml: &str,
+    target: Target,
+    db: &engine::Database,
+) -> Result<Pasted, String> {
+    let names = script::text::Names { db, scripts: &[] };
+    let loc = db.active_locale();
+    let compile = |src: &str, site: CalcSite<'_>| -> Option<fmstore::scripts::Calc> {
+        if !parses_in(src, loc) {
+            return None;
+        }
+        let src = calc::lexer::delocalize(src, loc);
+        let c = match site {
+            CalcSite::Field { occurrence, .. } => fmp12::calc::compile(&src, occurrence, &names),
+            CalcSite::CustomFunction { params } => {
+                fmp12::calc::compile_function(&src, params, &names)
+            }
+            CalcSite::Step => fmp12::calc::compile(&src, 0, &names),
+        };
+        let c = c.ok()?;
+        Some(fmstore::scripts::Calc {
+            source: c.tokens,
+            exec: c.compiled,
+        })
+    };
+    let account = db
+        .session()
+        .map_or("Admin", |s| s.account_name())
+        .to_string();
+    let who = fmstore::tables::Author {
+        user: &account,
+        account: &account,
+    };
+    let storage = fmstore::update::Layout::default();
+    fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| format!("{e:?}"))
+}
+
+/// Pastes the clipboard (`text`: what Ctrl+V brought) into the open
+/// file's schema (fields of `table`, or tables, custom functions, value
+/// lists) and reloads it. `Ok(None)`: nothing to paste.
+pub fn paste_schema(
+    d: &mut crate::Doc,
+    text: Option<&str>,
+    target: Target,
+) -> Result<Option<Pasted>, String> {
+    let Some(xml) = snippet(text) else {
+        return Ok(None);
+    };
+    let mut bytes = d.file.bytes().to_vec();
+    let out = paste(&mut bytes, &xml, target, &d.db)?;
+    d.db.reload_schema(&mut d.file, bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(out))
+}
+
+/// The file with the layout being edited written in.
+fn layout_bytes(ds: &crate::design::Designer, d: &crate::Doc) -> Option<Vec<u8>> {
+    let mut layouts = d.db.layouts.clone();
+    match layouts.iter_mut().find(|l| l.id == ds.layout.id) {
+        Some(l) => *l = ds.layout.clone(),
+        None => layouts.push(ds.layout.clone()),
+    }
+    fmp12::save::save_layouts(&d.file, &layouts).ok()
+}
+
+/// Layout mode's Copy: the selected objects as `Mac-XML2` too (the
+/// internal object list stays what BaseCraft pastes, every kind of
+/// object included).
+pub fn copy_layout(ds: &crate::design::Designer, d: &crate::Doc, ctx: Option<&egui::Context>) {
+    let Some(ids) = ds.clip_ids().filter(|i| !i.is_empty()) else {
+        return;
+    };
+    if let Some(bytes) = layout_bytes(ds, d) {
+        let sel = Selection::LayoutObjects {
+            layout: ds.layout.id,
+            ids: &ids,
+        };
+        let _ = copy(ctx, &bytes, sel);
+    }
+}
+
+/// Pastes a `Mac-XML2` snippet onto the layout being edited: the objects
+/// `fmstore` creates join it as new objects, selected. The number pasted.
+pub fn paste_layout(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> usize {
+    let Some(mut bytes) = layout_bytes(ds, d) else {
+        return 0;
+    };
+    let id = ds.layout.id;
+    if paste(&mut bytes, xml, Target::Layout(id), &d.db).is_err() {
+        return 0;
+    }
+    let Some(l) = fmp12::File::from_bytes(bytes)
+        .and_then(|f| fmp12::layouts::layouts(&f))
+        .ok()
+        .and_then(|all| all.into_iter().find(|l| l.id == id))
+    else {
+        return 0;
+    };
+    let new: Vec<_> = l
+        .objects
+        .into_iter()
+        .filter(|o| !ds.layout.objects.iter().any(|x| x.id == o.id))
+        .collect();
+    let n = new.len();
+    ds.paste_objects(new, 0.0);
+    n
+}
+
+/// Layout mode's Copy and Paste keys, before the canvas's own: Copy also
+/// writes `Mac-XML2`; a snippet pasted as text that is not BaseCraft's
+/// own copy goes through `fmstore` (texts, fields, rectangles and lines),
+/// and the paste is then consumed so the internal clipboard is not
+/// pasted too.
+pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui::Context) {
+    if ds.clip_ids().is_none() {
+        return;
+    }
+    let (copied, pasted) = keys(ctx);
+    if copied {
+        copy_layout(ds, d, Some(ctx));
+    }
+    let Some(Some(text)) = pasted else { return };
+    if is_own(&text) {
+        return;
+    }
+    if let Some(xml) = snippet(Some(&text)) {
+        paste_layout(ds, d, &xml);
+    }
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Paste(_) => false,
+            egui::Event::Key { key, modifiers, .. } => !(*key == egui::Key::V && modifiers.command),
+            _ => true,
+        })
+    });
+}
+
+/// The Copy, Cut and Paste of this frame when no text field has the
+/// focus: (copy, paste with the system clipboard's text).
+pub fn keys(ctx: &egui::Context) -> (bool, Option<Option<String>>) {
+    if ctx.memory(|m| m.focused()).is_some() {
+        return (false, None);
+    }
+    ctx.input(|i| {
+        let mut out = (false, None);
+        for e in &i.events {
+            match e {
+                egui::Event::Copy | egui::Event::Cut => out.0 = true,
+                egui::Event::Paste(t) => out.1 = Some(Some(t.clone())),
+                _ => {}
+            }
+        }
+        out
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fmstore::clipboard::Selection;
+
+    /// The clipboard is one for the process: one test at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// IO-08 P1/P3: a field copied and pasted into its own table, and a
+    /// script copied and pasted into the same file, get « 2 » names;
+    /// formulas go through the app's compiler in the active locale.
+    #[test]
+    fn copy_paste_field_and_script() {
+        let _one = ONE.lock();
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let (tid, size) = (t.id, t.field_by_name("Size").unwrap().id);
+        let kind = copy(
+            None,
+            d.file.bytes(),
+            Selection::Fields {
+                table: tid,
+                ids: &[size],
+            },
+        )
+        .unwrap();
+        assert_eq!(kind, Some(Kind::Fields));
+        let p = paste_schema(d, None, Target::Table(tid)).unwrap().unwrap();
+        assert_eq!(p.created.len(), 1, "{p:?}");
+        let t = d.db.tables.iter().find(|t| t.id == tid).unwrap();
+        assert!(t.field_by_name("Size 2").is_some());
+        // Pasting a snippet typed as text: the text wins.
+        let xml = "<fmxmlsnippet type=\"FMObjectList\"><CustomFunction id=\"99\" functionArity=\"1\" \
+            visible=\"True\" parameters=\"x\" name=\"cf2\"><Calculation><![CDATA[x * 2]]></Calculation>\
+            </CustomFunction></fmxmlsnippet>";
+        paste_schema(d, Some(xml), Target::File).unwrap().unwrap();
+        assert!(d.db.custom_functions.list.iter().any(|f| f.name == "cf2"));
+        assert!(
+            paste_schema(d, Some("plain text"), Target::File)
+                .unwrap()
+                .is_none()
+        );
+
+        // A script with a Set Variable step, copied then pasted.
+        let s = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        }
+        .compile("1 + 2")
+        .unwrap();
+        let mut sc = fmp12::scripts::Script {
+            id: 1,
+            name: "S1".into(),
+            ..Default::default()
+        };
+        let mut step = fmp12::scripts::Step::new(fmp12::scripts::id::SET_VARIABLE);
+        step.params = fmp12::scripts::StepParams::SetVariable {
+            name: "$x".into(),
+            value: Some(s),
+            repetition: None,
+        };
+        sc.steps.push(step);
+        let mut bytes = fmp12::scripts_save::save_scripts(&d.file, &[sc]).unwrap();
+        copy(None, &bytes, Selection::Scripts(&[1]))
+            .unwrap()
+            .unwrap();
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains("name=\"S1\""), "{xml}");
+        let p = paste(&mut bytes, &xml, Target::File, &d.db).unwrap();
+        assert!(p.skipped.is_empty(), "{p:?}");
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let scripts = fmp12::scripts::scripts(&file).unwrap();
+        let names: Vec<&str> = scripts.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["S1", "S1 2"]);
+        assert_eq!(scripts[1].steps.len(), 1);
+
+        // LOC-01 v1.3: a pasted formula is read with the active locale;
+        // one that does not parse there is kept as a comment.
+        let bad = match d.db.active_locale().decimal_sep {
+            ',' => "1.5 + 0",
+            _ => "1,5 + 0",
+        };
+        let xml = xml.replace("1 + 2", bad);
+        let mut bytes = file.bytes().to_vec();
+        paste(&mut bytes, &xml, Target::File, &d.db).unwrap();
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let scripts = fmp12::scripts::scripts(&file).unwrap();
+        let n = script::text::Names {
+            db: &d.db,
+            scripts: &scripts,
+        };
+        let fmp12::scripts::StepParams::SetVariable { value, .. } = &scripts[2].steps[0].params
+        else {
+            panic!("not Set Variable");
+        };
+        assert_eq!(n.calc(value.as_ref().unwrap()), format!("/*{bad}*/"));
+    }
+
+    /// Layout mode: Copy writes the selected objects as `Mac-XML2`; that
+    /// snippet pasted through `fmstore` adds the fields again.
+    #[test]
+    fn layout_objects() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        ds.select_all();
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(
+            xml.starts_with("<?xml") && xml.contains("LayoutObjectList"),
+            "{xml}"
+        );
+        let fields =
+            |ds: &crate::design::Designer| ds.layout.objects.iter().filter(|o| o.kind == 1).count();
+        let before = fields(&ds);
+        assert!(before >= 3);
+        assert!(paste_layout(&mut ds, d, &xml) >= 3);
+        assert_eq!(fields(&ds), 2 * before);
+    }
+
+    /// LOC-01 v1.3 FL11: what a pasted formula reads as in fr-FR and en-US.
+    #[test]
+    fn pasted_formulas_in_the_active_locale() {
+        let (fr, en) = (calc::value::preset(24), calc::value::preset(0));
+        assert!(parses_in("1,5 + 0", fr));
+        assert!(parses_in("Date ( 1 ; 2 ; 2019 )", fr));
+        assert!(!parses_in("1.5 + 0", fr));
+        assert!(!parses_in("Date ( 1 , 2 , 2019 )", fr));
+        assert!(parses_in("1.5 + 0", en));
+        assert!(!parses_in("1,5 + 0", en));
+    }
+}

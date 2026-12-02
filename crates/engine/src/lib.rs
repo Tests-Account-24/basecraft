@@ -433,7 +433,19 @@ impl Database {
     ) -> Result<T, EditError> {
         let mut ed = Editor::open(file)?;
         let out = edit(&mut ed)?;
-        let new = file.replaced(ed.finish())?;
+        self.reload_schema(file, ed.finish())?;
+        Ok(out)
+    }
+
+    /// Replaces `file` with `bytes`, the same file with its schema changed
+    /// (a schema edit, or a paste through `fmstore::clipboard`), and
+    /// reloads the schema as [`Database::edit_schema`] does.
+    pub fn reload_schema(
+        &mut self,
+        file: &mut fmp12::File,
+        bytes: Vec<u8>,
+    ) -> Result<(), EditError> {
+        let new = file.replaced(bytes)?;
         let mut fresh = Database::load_with(&new, self.access.session.clone())?;
         for t in fresh.tables.iter_mut() {
             let Some(old) = self.tables.iter_mut().find(|o| o.id == t.id) else {
@@ -449,7 +461,7 @@ impl Database {
         }
         *self = fresh;
         *file = new;
-        Ok(out)
+        Ok(())
     }
 
     /// Adds a custom function; returns its id.

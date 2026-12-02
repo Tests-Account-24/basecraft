@@ -28,6 +28,7 @@ mod debugger;
 mod design;
 mod display;
 mod editing;
+mod fmclip;
 mod fonts;
 mod i18n;
 mod launch;
@@ -2990,6 +2991,7 @@ impl App {
                 egui::ScrollArea::both().show(ui, |ui| ds.canvas(ui, d));
             });
             if keys {
+                fmclip::layout_keys(ds, d, &ctx);
                 ds.keys(&ctx);
             }
             return;

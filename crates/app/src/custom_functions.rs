@@ -175,6 +175,7 @@ impl App {
                 }
             });
         });
+        self.custom_function_clipboard(ctx, &mut dlg);
         let done = match close {
             Some(false) => true,
             Some(true) => match self.apply_custom_functions(&dlg) {
@@ -193,6 +194,43 @@ impl App {
                 m.insert_temp(dialog_id(), dlg);
             }
         });
+    }
+
+    /// Ctrl+C on the selected function (one already in the file) writes
+    /// `Mac-XMFN`; Ctrl+V pastes one into the file at once (IO-08: a taken
+    /// name gets « 2 »), listed in the dialog.
+    fn custom_function_clipboard(&mut self, ctx: &egui::Context, dlg: &mut Dialog) {
+        let (copied, pasted) = crate::fmclip::keys(ctx);
+        let Some(d) = self.doc.as_mut() else { return };
+        let selected = dlg.selected.and_then(|i| dlg.rows.get(i)?.id);
+        if copied && let Some(id) = selected {
+            let sel = fmstore::clipboard::Selection::CustomFunctions(&[id]);
+            if let Err(e) = crate::fmclip::copy(Some(ctx), d.file.bytes(), sel) {
+                dlg.error = Some(e);
+            }
+        }
+        let Some(text) = pasted else { return };
+        match crate::fmclip::paste_schema(d, text.as_deref(), fmstore::clipboard::Target::File) {
+            Ok(Some(p)) => {
+                self.dirty = true;
+                let cf = &d.db.custom_functions;
+                for (_, id, _) in p.created.iter().filter(|c| c.0 == "CustomFunction") {
+                    if let Some(f) = cf.list.iter().find(|f| f.id == *id) {
+                        dlg.rows.push(Row {
+                            id: Some(f.id),
+                            name: f.name.clone(),
+                            params: f.params.join(" ; "),
+                            formula: cf.formulas.get(&f.id).cloned().unwrap_or_default(),
+                            full_access_only: f.full_access_only,
+                            ..Default::default()
+                        });
+                        dlg.selected = Some(dlg.rows.len() - 1);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => dlg.error = Some(e),
+        }
     }
 
     /// Writes the dialog's changes: deletions, then new functions, then
