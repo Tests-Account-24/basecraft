@@ -1,13 +1,15 @@
 //! Records and View menu commands added for M5: the Sort Records dialog
 //! (field list; ascending, descending or custom order by value list;
-//! keep records in sorted order), Unsort, Go to Record…, Saved Finds
-//! (kept for the session), Revert Record…, View as Form / List / Table,
+//! keep records in sorted order), Unsort, Go to Record…, saved and recent
+//! finds (FND-08, kept in the file by `fmstore::savedfinds`), Revert Record…, View as Form / List / Table,
 //! Zoom In / Out and the status toolbar.
 
 use std::collections::BTreeMap;
 
 use eframe::egui;
 use fmp12::scripts::{FieldRef, SortOrder};
+use fmstore::savedfinds as sf;
+use fmstore::scripts::StoredRequest;
 
 use crate::{App, View, i18n, tr};
 
@@ -25,8 +27,19 @@ pub fn t(key: &'static str) -> &'static str {
         "Go to Record" => "Atteindre l'enregistrement",
         "Go to record number:" => "Atteindre l'enregistrement n° :",
         "Saved Finds" => "Recherches enregistrées",
-        "Save Current Find" => "Enregistrer la recherche actuelle",
-        "Clear Saved Finds" => "Effacer les recherches enregistrées",
+        "Specify Options for the Saved Find" => sf::SAVE_TITLE,
+        "Edit Saved Finds" => sf::MANAGER_TITLE,
+        "View by:" => "Afficher par :",
+        "name" => "nom",
+        "creation order" => "ordre de création",
+        "custom order" => "tri personnalisé",
+        "Name" => "Nom",
+        "Find Request Criteria (Summary)" => "Critères de requête de recherche (récapitulatif)",
+        "New…" => "Nouveau…",
+        "Edit…" => "Modifier…",
+        "Duplicate" => "Dupliquer",
+        "Delete" => "Supprimer",
+        "Advanced…" => "Avancées…",
         "Name:" => "Nom :",
         "Revert Record…" => "Rétablir l'enregistrement…",
         "Revert record to last saved version?" => {
@@ -75,6 +88,15 @@ pub struct SortDialog {
     for_script: bool,
 }
 
+/// The saved-finds manager's state.
+#[derive(Default)]
+pub struct FindsManager {
+    order: sf::ManagerOrder,
+    sel: Option<u32>,
+    /// Deleted with *Supprimer*, written on OK.
+    deleted: Vec<u32>,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     pub sort: Option<SortDialog>,
@@ -82,9 +104,18 @@ pub struct Dialogs {
     revert: bool,
     /// "Save record changes automatically" off: Save / Don't Save / Cancel.
     pub ask_save: bool,
-    /// Saved Finds of the session: name and requests.
-    saved: Vec<(String, Requests)>,
-    save_name: Option<String>,
+    /// FND-08 « Spécifier les options de la recherche enregistrée »: the
+    /// name being typed.
+    pub save_name: Option<String>,
+    /// FND-08 « Modifier les recherches enregistrées » (step 149, Records ›
+    /// Saved Finds).
+    pub finds_manager: Option<FindsManager>,
+    /// *Effacer toutes les recherches récentes*: this session only.
+    /// ponytail: one session for every file opened in this window.
+    find_session: sf::FindSession,
+    /// The finds of the open file, read once per version of its bytes
+    /// (the menu bar is built every frame).
+    finds_cache: std::cell::RefCell<Option<((usize, usize), sf::Finds)>>,
     /// Last sort (Sort Records dialog), re-applied when "keep records in
     /// sorted order" is on.
     sort_keys: Vec<Key>,
@@ -117,17 +148,166 @@ impl App {
         !self.requests.iter().all(|r| r.0.is_empty())
     }
 
+    /// *Enregistrer la recherche active…*: the name proposed is the
+    /// find's recent-find label (FND-08 §2.3).
     pub(crate) fn ask_save_find(&mut self) {
-        self.m5.save_name = Some(self.find_name());
+        let reqs = self.stored(&self.app_requests());
+        self.m5.save_name = Some(sf::criteria_label(&sf::normalize(&reqs)));
     }
 
-    /// The saved finds, by name.
-    pub(crate) fn saved_find_names(&self) -> Vec<String> {
-        self.m5.saved.iter().map(|s| s.0.clone()).collect()
+    /// FND-08: the finds stored in the open file (node `02/5d/10`).
+    pub(crate) fn finds(&self) -> sf::Finds {
+        let Some(d) = self.doc.as_ref() else {
+            return sf::Finds::default();
+        };
+        let b = d.file.bytes();
+        let key = (b.as_ptr() as usize, b.len());
+        let mut c = self.m5.finds_cache.borrow_mut();
+        match c.as_ref() {
+            Some((k, f)) if *k == key => f.clone(),
+            _ => {
+                let f = sf::read_finds(b).unwrap_or_default();
+                *c = Some((key, f.clone()));
+                f
+            }
+        }
     }
 
-    pub(crate) fn clear_saved_finds(&mut self) {
-        self.m5.saved.clear();
+    /// Changes the finds stored in the open file; `None` when the file
+    /// refuses the change.
+    fn edit_finds<T>(
+        &mut self,
+        f: impl FnOnce(&mut Vec<u8>) -> Result<T, fmstore::update::UpdateError>,
+    ) -> Option<T> {
+        let d = self.doc.as_mut()?;
+        let mut b = d.file.bytes().to_vec();
+        let out = f(&mut b).ok()?;
+        d.file = d.file.replaced(b).ok()?;
+        Some(out)
+    }
+
+    /// The current layout's occurrence, as the file stores it.
+    fn layout_occurrence(&self) -> u32 {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.layouts.get(self.layout))
+            .map_or(0, |l| l.table_occurrence as u32)
+    }
+
+    /// The app's requests as stored ones: a criterion's occurrence is the
+    /// layout's, or the related one of its key ([`engine::related_key`]).
+    fn stored(&self, reqs: &[engine::Request]) -> Vec<StoredRequest> {
+        let occ = self.layout_occurrence();
+        reqs.iter()
+            .map(|r| StoredRequest {
+                omit: r.omit,
+                criteria: r
+                    .criteria
+                    .iter()
+                    .map(|(k, text)| {
+                        let to = k >> 16;
+                        let occurrence = if to == 0 { occ } else { 0x104000 | to };
+                        let field = k & 0xFFFF;
+                        (
+                            fmstore::scripts::FieldRef { occurrence, field },
+                            text.clone(),
+                        )
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Stored requests as the app's, on the current layout.
+    fn unstored(&self, reqs: &[StoredRequest]) -> Requests {
+        let occ = self.layout_occurrence();
+        reqs.iter()
+            .map(|r| {
+                let c = r.criteria.iter().map(|(f, text)| {
+                    let key = if f.occurrence == occ {
+                        f.field
+                    } else {
+                        engine::related_key(f.occurrence & 0xFFF, f.field)
+                    };
+                    (key, text.clone())
+                });
+                (c.collect(), r.omit)
+            })
+            .collect()
+    }
+
+    /// The Find mode requests, as performed.
+    fn app_requests(&self) -> Vec<engine::Request> {
+        self.requests
+            .iter()
+            .map(|(c, omit)| engine::Request {
+                criteria: c.iter().map(|(k, v)| (*k, v.clone())).collect(),
+                omit: *omit,
+            })
+            .collect()
+    }
+
+    /// FND-08 §2.2: a find performed with `reqs` that found `found`
+    /// records joins the recent finds at the top (an identical one moves
+    /// there); saved find `saved` moves there itself.
+    pub(crate) fn remember_find(
+        &mut self,
+        saved: Option<u32>,
+        reqs: &[engine::Request],
+        found: usize,
+    ) {
+        let stored = self.stored(reqs);
+        if saved.is_none() && sf::normalize(&stored).is_empty() {
+            return;
+        }
+        let n = u32::try_from(found).unwrap_or(u32::MAX);
+        let lay = fmstore::update::Layout::default();
+        let id = self.edit_finds(|b| match saved {
+            Some(id) => sf::run_saved_find(b, id, n, lay).map(|_| id),
+            None => sf::record_find(b, &stored, n, lay),
+        });
+        if let Some(id) = id {
+            self.m5.find_session.shown(id);
+        }
+    }
+
+    /// Records › Saved Finds › a saved or recent find: performed again.
+    pub fn run_find(&mut self, id: u32) {
+        let Some(f) = self.finds().finds.remove(&id) else {
+            return;
+        };
+        let reqs = self.unstored(&f.requests);
+        if reqs.is_empty() || !self.commit() {
+            return;
+        }
+        self.requests = reqs;
+        self.req = 0;
+        (self.request, self.omit) = self.requests[0].clone();
+        self.perform_find_as(f.name.is_some().then_some(id));
+    }
+
+    /// *Effacer toutes les recherches récentes* (the file is not changed).
+    pub(crate) fn clear_recent_finds(&mut self) {
+        let f = self.finds();
+        self.m5.find_session.clear_recent(&f);
+    }
+
+    /// The Saved Finds menu (§2.1) in this session.
+    pub(crate) fn finds_menu(&self) -> sf::Menu {
+        sf::menu(&self.finds(), &self.m5.find_session)
+    }
+
+    /// *Modifier les recherches enregistrées…* and step 149.
+    pub(crate) fn open_finds_manager(&mut self) {
+        self.m5.finds_manager = Some(FindsManager::default());
+    }
+
+    /// Saves the current find under `name` (tests).
+    #[cfg(test)]
+    pub fn save_find(&mut self, name: &str) {
+        let reqs = self.stored(&self.app_requests());
+        let lay = fmstore::update::Layout::default();
+        self.edit_finds(|b| sf::save_find(b, &reqs, 0, name, lay));
     }
 
     /// View › View as Form / List / Table.
@@ -194,6 +374,7 @@ impl App {
         self.sort_ui(ctx);
         self.goto_ui(ctx);
         self.saved_find_ui(ctx);
+        self.finds_manager_ui(ctx);
         self.revert_ui(ctx);
         self.save_ui(ctx);
         self.debugger_window(ctx);
@@ -451,36 +632,105 @@ impl App {
         }
     }
 
-    /// Default name of a saved find: its first criteria, as FileMaker does.
-    fn find_name(&self) -> String {
-        let Some(d) = self.doc.as_ref() else {
-            return String::new();
-        };
-        let tbl = self.table().and_then(|t| d.db.table(t));
-        self.requests
-            .iter()
-            .flat_map(|(c, _)| c.iter())
-            .filter(|(_, v)| !v.trim().is_empty())
-            .map(|(f, v)| {
-                let (to, f) = (*f >> 16, *f & 0xFFFF);
-                let t = if to == 0 { tbl } else { d.db.table_of(to) };
-                let n = t.and_then(|x| x.field(f)).map_or("", |x| x.name.as_str());
-                format!("{n}: {v}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
+    /// « Spécifier les options de la recherche enregistrée »: *Nom :*,
+    /// *Avancées…* (greyed: no request editor), *Enregistrer*, *Annuler*.
     fn saved_find_ui(&mut self, ctx: &egui::Context) {
         let Some(mut name) = self.m5.save_name.take() else {
             return;
         };
         let mut done = None;
         egui::Modal::new(egui::Id::NULL.with("save_find")).show(ctx, |ui| {
-            ui.heading(t("Save Current Find"));
+            ui.heading(t("Specify Options for the Saved Find"));
             ui.horizontal(|ui| {
                 ui.label(t("Name:"));
                 ui.text_edit_singleline(&mut name);
+            });
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Button::new(t("Advanced…")));
+                let ok = !name.trim().is_empty();
+                if ui.add_enabled(ok, egui::Button::new(t("Save"))).clicked() {
+                    done = Some(true);
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        match done {
+            None => self.m5.save_name = Some(name),
+            Some(true) => {
+                let reqs = self.stored(&self.app_requests());
+                let found = self.table().map_or(0, |t| self.found(t).len());
+                let found = u32::try_from(found).unwrap_or(u32::MAX);
+                let name = name.trim().to_string();
+                let lay = fmstore::update::Layout::default();
+                self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
+            }
+            Some(false) => {}
+        }
+    }
+
+    /// « Modifier les recherches enregistrées »: *Afficher par :*, the
+    /// list (*Nom*, *Critères de requête de recherche (récapitulatif)*),
+    /// *Supprimer* (written on OK), *OK* and *Annuler*. ponytail: no
+    /// request editor, so *Nouveau…*, *Modifier…* and *Dupliquer* are
+    /// greyed, and *tri personnalisé* keeps creation order (no dragging).
+    fn finds_manager_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut m) = self.m5.finds_manager.take() else {
+            return;
+        };
+        let rows = self
+            .doc
+            .as_ref()
+            .and_then(|d| sf::manager(d.file.bytes(), &m.order).ok())
+            .unwrap_or_default();
+        let mut done = None;
+        egui::Modal::new(egui::Id::NULL.with("saved_finds_manager")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.heading(t("Edit Saved Finds"));
+            ui.horizontal(|ui| {
+                ui.label(t("View by:"));
+                let label = |o: &sf::ManagerOrder| match o {
+                    sf::ManagerOrder::Name => t("name"),
+                    sf::ManagerOrder::Creation => t("creation order"),
+                    sf::ManagerOrder::Custom(_) => t("custom order"),
+                };
+                egui::ComboBox::from_id_salt("finds_order")
+                    .selected_text(label(&m.order))
+                    .show_ui(ui, |ui| {
+                        for o in [
+                            sf::ManagerOrder::Name,
+                            sf::ManagerOrder::Creation,
+                            sf::ManagerOrder::Custom(Vec::new()),
+                        ] {
+                            let l = label(&o);
+                            ui.selectable_value(&mut m.order, o, l);
+                        }
+                    });
+            });
+            egui::Grid::new("finds_rows").striped(true).show(ui, |ui| {
+                ui.strong(t("Name"));
+                ui.strong(t("Find Request Criteria (Summary)"));
+                ui.end_row();
+                for r in rows.iter().filter(|r| !m.deleted.contains(&r.id)) {
+                    if ui.selectable_label(m.sel == Some(r.id), &r.name).clicked() {
+                        m.sel = Some(r.id);
+                    }
+                    ui.label(&r.summary);
+                    ui.end_row();
+                }
+            });
+            ui.horizontal(|ui| {
+                for b in ["New…", "Edit…", "Duplicate"] {
+                    ui.add_enabled(false, egui::Button::new(t(b)));
+                }
+                let sel = m.sel.filter(|s| !m.deleted.contains(s));
+                if ui
+                    .add_enabled(sel.is_some(), egui::Button::new(t("Delete")))
+                    .clicked()
+                {
+                    m.deleted.extend(sel);
+                }
             });
             ui.horizontal(|ui| {
                 if ui.button(t("OK")).clicked() {
@@ -492,35 +742,15 @@ impl App {
             });
         });
         match done {
-            None => self.m5.save_name = Some(name),
+            None => self.m5.finds_manager = Some(m),
             Some(true) => {
-                let reqs = self.requests.clone();
-                self.m5.saved.retain(|s| s.0 != name);
-                self.m5.saved.push((name, reqs));
+                let lay = fmstore::update::Layout::default();
+                for id in m.deleted {
+                    self.edit_finds(|b| sf::delete_saved_find(b, id, lay));
+                }
             }
             Some(false) => {}
         }
-    }
-
-    /// Records › Saved Finds › a saved find: performs it again.
-    pub fn run_saved_find(&mut self, i: usize) {
-        let Some((_, reqs)) = self.m5.saved.get(i).cloned() else {
-            return;
-        };
-        if reqs.is_empty() || !self.commit() {
-            return;
-        }
-        self.requests = reqs;
-        self.req = 0;
-        (self.request, self.omit) = self.requests[0].clone();
-        self.perform_find();
-    }
-
-    /// Saves the current find under `name` (tests).
-    #[cfg(test)]
-    pub fn save_find(&mut self, name: &str) {
-        let reqs = self.requests.clone();
-        self.m5.saved.push((name.to_string(), reqs));
     }
 
     /// Layout Setup › "Save record changes automatically" (on unless the

@@ -30,9 +30,8 @@ preview	Format > Interligne > Autre...	unchecked	check marks of the active text 
 browse	Enregistrements > Rafraîchir fenêtre	grey	refreshes a hosted file only
 preview	Enregistrements > Rafraîchir fenêtre	grey	refreshes a hosted file only
 browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
-browse	Enregistrements > Recherches enregistrées > Modifier les recherches enregistrées...	grey	no Edit Saved Finds dialog
-browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	no recent finds kept
-preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	no recent finds kept
+browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
+preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 *	Outils > Menus personnalisés > Gérer les menus personnalisés...	grey	no custom menus (SCH-08)
 *	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
 *	Fenêtre > Masquer la fenêtre	grey	no hidden windows from the menu

@@ -147,7 +147,7 @@ fn step_coverage() {
     // Every step runs; none is left to `Host::other` (PROGRESS.md M5).
     assert_eq!(
         (runs.len(), stub.len(), host.len()),
-        (159, 63, 0),
+        (160, 62, 0),
         "{host:?}"
     );
 }
@@ -681,7 +681,8 @@ fn found_set_steps() {
         ),
     ];
     let (_, o) = go(&mut h, steps);
-    assert_eq!(o.result.to_text(), "2|1Dee|1|1Bob|4010");
+    // FND-07 §2.4: 401 keeps the found set (Bob).
+    assert_eq!(o.result.to_text(), "2|1Dee|1|1Bob|4011");
     // Quick Find skips a field whose "Include field for Quick Find" is off.
     for o in h.db.layouts.iter_mut().flat_map(|l| &mut l.objects) {
         if o.field.is_some_and(|f| f.1 == CITY as u64) {
@@ -1142,6 +1143,7 @@ fn dialog_steps() {
     for (id, d) in [
         (sid::OPEN_SETTINGS, AppDialog::Preferences),
         (sid::OPEN_FIND_REPLACE, AppDialog::FindReplace),
+        (sid::OPEN_EDIT_SAVED_FINDS, AppDialog::EditSavedFinds),
     ] {
         assert_eq!(first(&mut h, rawp(id, &[], 0, 0)), dialog(d));
         assert_eq!(err(&mut h, id), "0");

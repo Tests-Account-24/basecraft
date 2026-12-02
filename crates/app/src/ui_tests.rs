@@ -2204,3 +2204,329 @@ fn edit_menu_acts_on_the_field_being_edited() {
     assert!(h.state_mut().commit());
     assert_eq!(invoices(&h, "ClientId"), [""]);
 }
+
+// ---- FND-07 Quick Find and FND-08 saved and recent finds ----
+
+/// People (Name, Job), four records; the People layout shows Name
+/// (object 100) and Job (object 101).
+fn people_app() -> App {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let mut file =
+        fmp12::File::from_bytes(fmp12::schema_edit::new_file("People").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let text = |n: &str| FieldSpec::new(n, DataType::Text);
+    let name = db.add_field(&mut file, t, &text("Name")).unwrap();
+    let job = db.add_field(&mut file, t, &text("Job")).unwrap();
+    for (n, j) in [
+        ("Ada Lovelace", "Mathematician"),
+        ("Alan Turing", "Professor"),
+        ("Grace Hopper", "Admiral"),
+        ("Barbara Liskov", "Professor"),
+    ] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(name, n.into()), (job, j.into())]);
+    }
+    let to = db
+        .occurrences
+        .iter()
+        .find(|o| o.name == "People")
+        .unwrap()
+        .id;
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+    let lay = layouts.iter_mut().find(|l| l.name == "People").unwrap();
+    let top = lay.parts.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    for (n, f) in [name, job].into_iter().enumerate() {
+        let left = 10.0 + 200.0 * n as f64;
+        lay.objects.push(fmp12::layouts::LayoutObject {
+            id: 100 + n as u64,
+            kind: 1,
+            bounds: fmp12::layouts::Bounds {
+                top,
+                left,
+                bottom: top + 22.0,
+                right: left + 190.0,
+            },
+            field: Some((0x104000 | to as u64, f as u64, 1)),
+            ..Default::default()
+        });
+    }
+    let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
+    let mut app = App::default();
+    app.open("People".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "People").unwrap();
+    app
+}
+
+/// The Name of each record of the found set.
+fn people(h: &mut Harness<'_, App>) -> Vec<String> {
+    let app = h.state_mut();
+    let t = app.table().unwrap();
+    let found = app.found(t).clone();
+    let d = app.doc.as_ref().unwrap();
+    let f = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
+    found
+        .iter()
+        .map(|&r| d.db.value(t, r, f).to_text())
+        .collect()
+}
+
+/// A field id of People.
+fn people_field(h: &Harness<'_, App>, name: &str) -> u32 {
+    let app = h.state();
+    let d = app.doc.as_ref().unwrap();
+    let t = app.table().unwrap();
+    d.db.table(t).unwrap().field_by_name(name).unwrap().id
+}
+
+/// The text inputs of the status toolbar (record number, Quick Find),
+/// left to right.
+fn toolbar_inputs(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
+    let mut v: Vec<egui::Pos2> = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|n| !below_toolbar(n))
+        .map(|n| n.rect().center())
+        .collect();
+    v.sort_by(|a, b| a.x.total_cmp(&b.x));
+    v
+}
+
+fn fr_en(fr: &'static str, en: &'static str) -> &'static str {
+    if i18n::french() { fr } else { en }
+}
+
+/// FND-07: the Browse toolbar's Quick Find box searches the layout's
+/// fields (word starts, every word); 401 keeps the found set and shows
+/// the no-records alert; a layout with Quick Find off has no box.
+#[test]
+fn quick_find_in_toolbar() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let boxes = toolbar_inputs(&h);
+    assert_eq!(boxes.len(), 2, "record number and Quick Find");
+    h.hover_at(boxes[1]);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: boxes[1],
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    h.event(egui::Event::Text("prof".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(people(&mut h), ["Alan Turing", "Barbara Liskov"]);
+    shot(&mut h, "fnd07_quick_find");
+    // Every word must match, in any field: "prof bar" is Liskov only.
+    h.state_mut().quick_find("prof bar");
+    h.run_steps(2);
+    assert_eq!(people(&mut h), ["Barbara Liskov"]);
+    // No match: the alert, and the found set stays.
+    h.state_mut().quick_find("zzz");
+    h.run_steps(2);
+    assert_eq!(people(&mut h), ["Barbara Liskov"]);
+    assert_eq!(h.state().messages.len(), 1);
+    h.state_mut().messages.clear();
+    // Empty text (400): nothing changes, no alert.
+    h.state_mut().quick_find("  ");
+    assert_eq!(people(&mut h), ["Barbara Liskov"]);
+    assert!(h.state().messages.is_empty());
+    // « Activer la recherche rapide » off: the box goes.
+    {
+        let a = h.state_mut();
+        let li = a.layout;
+        a.doc.as_mut().unwrap().layouts[li].options |= fmp12::layouts::setup::NO_QUICK_FIND;
+    }
+    h.run_steps(2);
+    assert_eq!(toolbar_inputs(&h).len(), 1);
+}
+
+/// FND-07 §2.1, §2.5: Inspector › Data › Behavior « Include field for
+/// Quick Find » cleared on Job (stored as 8.1 bit 8000 and object flag
+/// 00400000, one « Formatage » undo step), « Reset Quick Find » with its
+/// question; once saved, "prof" no longer finds the professors.
+#[test]
+fn quick_find_excluded_field() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    h.state_mut().quick_find("prof");
+    assert_eq!(people(&mut h).len(), 2);
+    h.state_mut().show_all();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    h.state_mut().designer.as_mut().unwrap().select([101]);
+    h.run_steps(2);
+    h.get_by_label(tr("Data")).click();
+    h.run_steps(2);
+    let job = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == 101);
+        let o = o.unwrap();
+        (o.field_flags & 0x8000 != 0, o.options & 0x0040_0000 != 0)
+    };
+    let include = layout_setup::t("Include field for Quick Find");
+    h.get_by_label(include).click();
+    h.run_steps(2);
+    assert_eq!(job(&h), (true, true));
+    shot(&mut h, "fnd07_inspector_behavior");
+    // One « Formatage » step (APP-04).
+    let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
+    assert_eq!(steps, (Some(fmstore::undo::Action::Format), None));
+    // Reset Quick Find: the question, Yes includes Job again.
+    h.get_by_label(layout_setup::t("Reset Quick Find")).click();
+    h.run_steps(2);
+    h.get_by_label(fr_en(
+        fmstore::runtime::quickfind::RESET_PROMPT,
+        "Reset the Quick Find setting of all fields on this layout to the default? (Locked fields cannot be reset.)",
+    ));
+    h.get_by_label(layout_setup::t("Yes")).click();
+    h.run_steps(2);
+    assert_eq!(job(&h), (false, false));
+    // Excluded again, and saved.
+    h.get_by_label(include).click();
+    h.run_steps(2);
+    h.get_by_label(tr("Exit Layout")).click();
+    h.run_steps(6);
+    h.get_by_label(tr("Save")).click();
+    h.run_steps(3);
+    assert!(h.state().designer.is_none());
+    h.state_mut().quick_find("prof");
+    h.run_steps(2);
+    assert_eq!(people(&mut h).len(), 4, "401: the found set stays");
+    assert_eq!(h.state().messages.len(), 1);
+    h.state_mut().quick_find("alan");
+    assert_eq!(people(&mut h), ["Alan Turing"]);
+}
+
+/// Find mode on Name = `text`, performed.
+fn find_name(h: &mut Harness<'_, App>, text: &str) {
+    let name = people_field(h, "Name");
+    let app = h.state_mut();
+    app.enter_find();
+    app.request = [(name, text.to_string())].into_iter().collect();
+    app.perform_find();
+    h.run_steps(2);
+}
+
+/// Opens Records › Saved Finds.
+fn saved_finds_menu(h: &mut Harness<'_, App>) {
+    h.get_by_label(tr("Records")).click();
+    h.run_steps(2);
+    h.get_by_label(browse::t("Saved Finds")).click();
+    h.run_steps(2);
+}
+
+/// Opens Records › Saved Finds and its submenu `sub`.
+fn saved_finds_sub(h: &mut Harness<'_, App>, sub: &str) {
+    saved_finds_menu(h);
+    h.get_all_by_label(sub)
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+}
+
+/// FND-08: finds go to Records › Saved Finds › Recent Finds (in the
+/// file, newest first); one runs again from there; « Clear Recent
+/// Finds » empties the menu for the session only.
+#[test]
+fn find_appears_in_recent_finds() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    find_name(&mut h, "ada");
+    find_name(&mut h, "grace");
+    assert_eq!(people(&mut h), ["Grace Hopper"]);
+    let finds = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        fmstore::savedfinds::read_finds(d.file.bytes()).unwrap()
+    };
+    assert_eq!(finds(&h).recent.len(), 2);
+    saved_finds_sub(&mut h, fr_en("Recherches récentes", "Recent Finds"));
+    shot(&mut h, "fnd08_recent_finds");
+    let ada = h.get_by_label("ada").rect().top();
+    assert!(h.get_by_label("grace").rect().top() < ada, "newest first");
+    h.get_by_label("ada").click();
+    h.run_steps(3);
+    assert_eq!(people(&mut h), ["Ada Lovelace"]);
+    assert_eq!(h.state().finds_menu().recent[0].1, "ada");
+    assert_eq!(finds(&h).finds.len(), 2, "not duplicated");
+    // Clear Recent Finds: the menu empties, the file keeps them.
+    let before = finds(&h);
+    saved_finds_menu(&mut h);
+    h.get_by_label(fr_en(
+        "Effacer toutes les recherches récentes",
+        "Clear Recent Finds",
+    ))
+    .click();
+    h.run_steps(2);
+    assert!(h.state().finds_menu().recent.is_empty());
+    assert_eq!(finds(&h), before);
+    // Kept by File › Save (the bytes written).
+    let bytes = saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    let back = fmstore::savedfinds::read_finds(&bytes).unwrap();
+    assert_eq!(back.recent, before.recent);
+}
+
+/// FND-08 §2.3: Save Current Find… proposes the find's label as the
+/// name; the saved find runs again from the menu (its entry moves to the
+/// top of the recent finds) and shows in Edit Saved Finds.
+#[test]
+fn save_and_rerun_saved_find() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    let job = people_field(&h, "Job");
+    {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, "a".to_string()), (job, "prof".to_string())]
+            .into_iter()
+            .collect();
+        app.perform_find();
+    }
+    h.run_steps(2);
+    assert_eq!(people(&mut h), ["Alan Turing"]);
+    saved_finds_menu(&mut h);
+    h.get_by_label(fr_en(
+        "Enregistrer la recherche active…",
+        "Save Current Find…",
+    ))
+    .click();
+    h.run_steps(3);
+    assert_eq!(h.state().m5.save_name.as_deref(), Some("a ET prof"));
+    shot(&mut h, "fnd08_save_dialog");
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(2);
+    h.state_mut().show_all();
+    h.run_steps(2);
+    saved_finds_sub(&mut h, browse::t("Saved Finds"));
+    h.get_by_label("a ET prof").click();
+    h.run_steps(3);
+    assert_eq!(people(&mut h), ["Alan Turing"]);
+    let d = h.state().doc.as_ref().unwrap();
+    let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+    let saved = f.saved().next().unwrap().id;
+    assert_eq!(
+        f.recent.last(),
+        Some(&saved),
+        "moved to the top, not copied"
+    );
+    assert_eq!(f.finds.len(), 2);
+    // Edit Saved Finds…: the row and its summary.
+    saved_finds_menu(&mut h);
+    h.get_by_label(fr_en(
+        "Modifier les recherches enregistrées…",
+        "Edit Saved Finds…",
+    ))
+    .click();
+    h.run_steps(3);
+    h.get_by_label("People::Name: [ a ] ET Job: [ prof ]");
+    shot(&mut h, "fnd08_manager");
+    h.get_by_label(browse::t("OK")).click();
+    h.run_steps(2);
+    assert!(h.state().m5.finds_manager.is_none());
+}

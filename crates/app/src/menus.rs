@@ -138,8 +138,10 @@ enum Act {
     OmitMultiple,
     ModifyLastFind,
     SaveFind,
-    RunSavedFind(usize),
-    ClearSavedFinds,
+    /// FND-08: a saved or recent find, by its entry id.
+    RunFind(u32),
+    EditSavedFinds,
+    ClearRecentFinds,
     Sort,
     Unsort,
     Replace,
@@ -1155,27 +1157,24 @@ impl App {
     }
 
     /// Records › Saved Finds (also the Find button's ▾ and Find mode's
-    /// Saved Finds button).
+    /// Saved Finds button), FND-08 §2.1: the saved finds by name, then up
+    /// to 10 recent finds, most recent first, by their labels.
     fn saved_finds(&self, on: bool) -> Vec<Node> {
-        let names = self.saved_find_names();
-        let list = if names.is_empty() {
+        let m = self.finds_menu();
+        let saved = if m.saved.is_empty() {
             vec![grey("<Aucun>", "<None>", "")]
         } else {
-            let mut v: Vec<Node> = names
-                .into_iter()
-                .enumerate()
-                .map(|(i, n)| item(n, "", true, Act::RunSavedFind(i)))
-                .collect();
-            v.push(Sep);
-            v.push(item(
-                crate::browse::t("Clear Saved Finds").into(),
-                "",
-                true,
-                Act::ClearSavedFinds,
-            ));
-            vec![Node::Dyn(v)]
+            let v = m.saved.into_iter();
+            vec![Node::Dyn(
+                v.map(|(id, n)| item(n, "", on, Act::RunFind(id))).collect(),
+            )]
         };
-        let any = !matches!(list.first(), Some(Node::Item(_)));
+        let any = !matches!(saved.first(), Some(Node::Item(_)));
+        let recent: Vec<Node> = m
+            .recent
+            .into_iter()
+            .map(|(id, label)| item(label, "", on, Act::RunFind(id)))
+            .collect();
         vec![
             it(
                 "Enregistrer la recherche active…",
@@ -1184,25 +1183,28 @@ impl App {
                 on && self.can_save_find(),
                 Act::SaveFind,
             ),
-            grey(
+            it(
                 "Modifier les recherches enregistrées…",
                 "Edit Saved Finds…",
                 "",
+                on,
+                Act::EditSavedFinds,
             ),
             Sep,
-            sub_on("Recherches enregistrées", "Saved Finds", any, list),
-            // ponytail: no recent finds kept yet.
+            sub_on("Recherches enregistrées", "Saved Finds", any, saved),
             sub_on(
                 "Recherches récentes",
                 "Recent Finds",
-                false,
-                vec![Node::Dyn(Vec::new())],
+                !recent.is_empty(),
+                vec![Node::Dyn(recent)],
             ),
             Sep,
-            grey(
+            it(
                 "Effacer toutes les recherches récentes",
                 "Clear Recent Finds",
                 "",
+                m.can_clear,
+                Act::ClearRecentFinds,
             ),
         ]
     }
@@ -1992,8 +1994,9 @@ impl App {
             Act::OmitMultiple => self.ask_omit_multiple(),
             Act::ModifyLastFind => self.modify_last_find(),
             Act::SaveFind => self.ask_save_find(),
-            Act::RunSavedFind(i) => self.run_saved_find(i),
-            Act::ClearSavedFinds => self.clear_saved_finds(),
+            Act::RunFind(id) => self.run_find(id),
+            Act::EditSavedFinds => self.open_finds_manager(),
+            Act::ClearRecentFinds => self.clear_recent_finds(),
             Act::Sort => self.open_sort(false),
             Act::Unsort => self.unsort(),
             Act::Replace => self.open_replace_contents(),
@@ -2005,8 +2008,12 @@ impl App {
             Act::DuplicateRequest => self.duplicate_request(),
             Act::DeleteRequest => self.delete_request(),
             Act::PerformFind => self.perform_find(),
-            Act::Constrain => self.find_combined(Some(false)),
-            Act::Extend => self.find_combined(Some(true)),
+            Act::Constrain => {
+                self.find_combined(Some(false));
+            }
+            Act::Extend => {
+                self.find_combined(Some(true));
+            }
             Act::LayoutStep { next } => {
                 let n = self.doc.as_ref().map_or(0, |d| d.layouts.len());
                 let i = if next {

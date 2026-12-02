@@ -885,6 +885,7 @@ impl App {
             file: &d.file,
             window,
             disk,
+            finds: Vec::new(),
             triggers: (!self.from_trigger).then_some(&d.triggers),
         };
         // Step 45 works on the field history the user's typing fills.
@@ -892,6 +893,7 @@ impl App {
         let out = f(&mut engine, &mut host);
         self.edits.undo = std::mem::take(&mut engine.edits);
         self.steps_ui.disk = host.disk;
+        let finds = host.finds;
         let window = host.window;
         self.engine = Some(engine);
         self.view = window.view;
@@ -916,6 +918,11 @@ impl App {
             self.found.insert(t2, window.found);
             self.current.insert(t2, window.current);
             self.sorted.insert(t2, window.sorted);
+        }
+        // FND-08: the script's Perform Finds join the recent finds (🔸
+        // §5; fmstore's runtime records them too), on the layout now front.
+        for (reqs, n) in finds {
+            self.remember_find(None, &reqs, n);
         }
         // Only data changes need saving; a sort or a find does not.
         if self
@@ -1143,6 +1150,7 @@ impl App {
                     file: &d.file,
                     window,
                     disk: Default::default(),
+                    finds: Vec::new(),
                     triggers: None,
                 };
                 self.watches
@@ -1309,8 +1317,18 @@ impl App {
     }
 
     fn perform_find(&mut self) {
-        if self.commit() {
-            self.find_combined(None);
+        self.perform_find_as(None);
+    }
+
+    /// Perform Find, recorded in the file's recent finds (FND-08 §2.2);
+    /// `saved`: the saved find being run, which moves to the top.
+    pub(crate) fn perform_find_as(&mut self, saved: Option<u32>) {
+        if !self.commit() {
+            return;
+        }
+        let reqs = self.requests_now();
+        if let Some(n) = self.find_combined(None) {
+            self.remember_find(saved, &reqs, n);
         }
     }
 
@@ -2059,6 +2077,9 @@ struct AppHost<'a> {
     window: script::Window,
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
+    /// Perform Find steps that found records, for the recent finds
+    /// (FND-08): requests and found count.
+    finds: Vec<(Vec<engine::Request>, usize)>,
     /// The file's script triggers, fired by steps (`None` in a triggered
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
@@ -2077,6 +2098,9 @@ impl script::Host for AppHost<'_> {
     }
     fn background_requests(&self) -> bool {
         true
+    }
+    fn find_performed(&mut self, _to: u32, requests: &[engine::Request], found: usize) {
+        self.finds.push((requests.to_vec(), found));
     }
     fn trigger(
         &mut self,

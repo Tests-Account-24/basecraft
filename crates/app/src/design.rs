@@ -19,6 +19,7 @@ use fmp12::theme::{self, Length, NORMAL, ObjectStyle, PropsExt, Rgba, SELF, TEXT
 
 use crate::Doc;
 use crate::i18n::tr;
+use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
 use fmstore::undo::Action;
 
@@ -3058,6 +3059,29 @@ impl Designer {
                     x.value_list = vl;
                 }
             }
+        }
+        // FND-07 §2.1: Behavior › « Inclure la rubrique dans la recherche
+        // rapide » and « Réinitialiser la recherche rapide »; Formatage.
+        ui.separator();
+        ui.label(setup_t("Behavior"));
+        let mut qf = crate::layout_setup::in_quick_find(&o);
+        if ui
+            .checkbox(&mut qf, setup_t("Include field for Quick Find"))
+            .changed()
+        {
+            self.touch("quickfind");
+            for x in self
+                .layout
+                .objects
+                .iter_mut()
+                .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
+            {
+                crate::layout_setup::set_quick_find(x, qf);
+            }
+        }
+        if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
+            self.touch("quickfind_reset");
+            crate::layout_setup::reset_quick_find(&mut self.layout.objects);
         }
         ui.separator();
         self.data_extra(ui, doc, ids);

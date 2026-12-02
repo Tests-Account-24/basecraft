@@ -216,12 +216,57 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
             fmfind::Scope::Extend(&cur)
         }
     };
-    let today = match calc::functions::builtin_get("CurrentDate") {
+    let t = Tbl { db, table };
+    fmfind::find_related(&t, &ctx, &reqs, scope, today()).map(|f| indexes(&f))
+}
+
+/// The current date as a day serial (partial dates in criteria).
+fn today() -> i64 {
+    match calc::functions::builtin_get("CurrentDate") {
         Some(calc::Value::Date(d)) => d,
         _ => 0,
+    }
+}
+
+/// FND-07 Quick Find of `text` over the whole table of `layout`, through
+/// its field objects left in Quick Find (`fmstore`'s field 8.1 bit
+/// [`fmstore::runtime::quickfind::QF_EXCLUDED`]); fields of other
+/// occurrences are followed as related fields from the layout's
+/// occurrence. The setting « Activer la recherche rapide » is not read:
+/// a layout with Quick Find off still searches (§2.5). Empty text is 400,
+/// no match 401; both keep the found set.
+pub fn quick_find(db: &Database, layout: &fmp12::layouts::Layout, text: &str) -> Found {
+    use fmstore::runtime::quickfind::QF_EXCLUDED;
+    let from = (layout.table_occurrence & 0xFFF) as u32;
+    let Some(table) = db.table_of(from).map(|t| t.id) else {
+        return Err(FindError::NoRecords);
     };
+    let mut ctx = Related {
+        db,
+        from,
+        occurrences: HashMap::new(),
+    };
+    let mut fields = Vec::new();
+    for o in &layout.objects {
+        let Some((to, f, _)) = o.field.filter(|_| o.field_flags & QF_EXCLUDED == 0) else {
+            continue;
+        };
+        let to = (to & 0xFFF) as u32;
+        let name = if to == from {
+            f.to_string()
+        } else {
+            let Some(t) = db.table_of(to) else { continue };
+            ctx.occurrences
+                .insert(to.to_string(), Tbl { db, table: t.id });
+            format!("{to}::{f}")
+        };
+        if !fields.contains(&name) {
+            fields.push(name);
+        }
+    }
+    let names: Vec<&str> = fields.iter().map(String::as_str).collect();
     let t = Tbl { db, table };
-    fmfind::find_related(&t, &ctx, &reqs, scope, today).map(|f| indexes(&f))
+    fmfind::quick_find(&t, &ctx, &names, text, today()).map(|f| indexes(&f))
 }
 
 /// Sorts a found set (record indexes) by fields of `table`.

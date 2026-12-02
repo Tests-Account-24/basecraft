@@ -313,6 +313,20 @@ fn fnd08_vectors() {
             && by(&custom) == ["Alpha", "SF_Test"],
         || format!("{:?}", by(&ManagerOrder::Name)),
     );
+    // Supprimer (🔸): an unrun saved find goes; the list keeps the others.
+    let mut g = f.clone();
+    let gone = ok(sf::delete_saved_find(&mut g, saved + 1, lay()));
+    let left: Vec<String> = ok(sf::manager(&g, &ManagerOrder::default()))
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    t.check(
+        "M03 delete a saved find",
+        gone && left == ["SF_Test"]
+            && !ok(read_finds(&g)).finds.contains_key(&(saved + 1))
+            && !ok(sf::delete_saved_find(&mut g, saved + 1, lay())),
+        || format!("{left:?}"),
+    );
 
     // ---- R07: close and reopen ----
     let before = ok(read_finds(&f));
