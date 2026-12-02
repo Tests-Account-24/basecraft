@@ -4,7 +4,7 @@ VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout M
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	verified
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
-VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	snapshot, fails: row check boxes unmatched since the comparator treats « case » as descriptive
+VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	verified
 VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	verified
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	verified
 VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one empty request	verified
@@ -21,10 +21,10 @@ VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a C
 VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	verified
 VIS-21	Edit Relationship (manage_db.rs)	Manage Database › Relationships › double-click the relationship	Clients::Id = Factures::ClientId, pair Id = ClientId selected	verified
 VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	verified
-VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	reference, no snapshot yet
+VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	snapshot, fails: 41 of 45; the sheet's occurrence frames, the Factures key row and the relationship line include the line's ink (FileMaker draws the boxes 131 px wide at x 54 and 242)
 VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	verified
-VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	reference, no snapshot yet
-VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	reference, no snapshot yet
+VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	verified
+VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	verified
 VIS-27	Launch Center (launch.rs)	File › Launch Center	Recent tab	no reference yet
 VIS-28	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	no reference yet
 VIS-29	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	no reference yet

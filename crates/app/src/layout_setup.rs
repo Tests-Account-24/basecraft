@@ -15,7 +15,7 @@ use fmstore::runtime::quickfind::{QF_EXCLUDED, RESET_PROMPT};
 use fmp12::triggers::{Trigger, event as ev, mode};
 use script::View;
 
-use crate::{App, Doc, i18n};
+use crate::{App, Doc, i18n, wpf};
 
 pub fn t(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -154,6 +154,8 @@ pub struct Setup {
     event: u16,
     /// Parameter calculations being typed, per event.
     params: std::collections::BTreeMap<u16, String>,
+    /// The name box has had its first focus (VIS-25: name selected).
+    focused: bool,
 }
 
 impl Setup {
@@ -163,6 +165,7 @@ impl Setup {
             tab: Tab::General,
             event: EVENTS[0],
             params: Default::default(),
+            focused: false,
         }
     }
 
@@ -174,128 +177,172 @@ impl Setup {
         scripts: &[(u32, String)],
     ) -> Option<bool> {
         let mut out = None;
-        egui::Modal::new(egui::Id::NULL.with("layout_setup")).show(ctx, |ui| {
-            ui.set_width(430.0);
-            ui.heading(t("Layout Setup"));
-            ui.horizontal(|ui| {
-                for (tab, name) in [
-                    (Tab::General, "General"),
-                    (Tab::Views, "Views"),
-                    (Tab::Printing, "Printing"),
-                    (Tab::Triggers, "Script Triggers"),
-                ] {
-                    ui.selectable_value(&mut self.tab, tab, t(name));
+        // VIS-25: FileMaker's WPF dialog, 434 × 388 px; the tab control
+        // 10 px in, OK and Annuler under it.
+        let ok = !self.layout.name.trim().is_empty() && self.layout.views().contains(&true);
+        let shut = wpf::dialog(
+            ctx,
+            "layout_setup",
+            t("Layout Setup"),
+            [434.0, 388.0],
+            |ui| {
+                let o = wpf::origin(ui);
+                let page = wpf::at(o, [11.0, 61.0, 414.0, 311.0]);
+                let tabs = [Tab::General, Tab::Views, Tab::Printing, Tab::Triggers];
+                let names = ["General", "Views", "Printing", "Script Triggers"].map(t);
+                let sel = tabs.iter().position(|x| *x == self.tab).unwrap_or(0);
+                wpf::tab_captions(ui, o, 13.0, 41.0, &names, sel);
+                if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, sel, page) {
+                    self.tab = tabs[i];
                 }
-            });
-            ui.separator();
-            match self.tab {
-                Tab::General => self.general(ui, doc),
-                Tab::Views => self.views(ui),
-                Tab::Printing => self.printing(ui),
-                Tab::Triggers => self.triggers(ui, doc, scripts),
-            }
-            ui.separator();
-            let ok = !self.layout.name.trim().is_empty() && self.layout.views().contains(&true);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    out = Some(false);
+                if self.tab == Tab::General {
+                    self.general(ui, o, doc);
+                } else {
+                    // ponytail: the other tabs keep egui's own layout in the
+                    // page; VIS-25 measures Général only.
+                    let mut child =
+                        ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
+                    egui::ScrollArea::vertical()
+                        .id_salt("setup_page")
+                        .show(&mut child, |ui| match self.tab {
+                            Tab::Views => self.views(ui),
+                            Tab::Printing => self.printing(ui),
+                            _ => self.triggers(ui, doc, scripts),
+                        });
                 }
-                if ui.add_enabled(ok, egui::Button::new("OK")).clicked() {
+                let b = |x: f32| wpf::at(o, [x, 387.0, 75.0, 22.0]);
+                if wpf::button(ui, b(270.0), "OK", ok, true).clicked() {
                     self.layout.name = self.layout.name.trim().to_string();
                     out = Some(true);
                 }
-            });
-        });
+                if wpf::button(ui, b(350.0), t("Cancel"), true, false).clicked() {
+                    out = Some(false);
+                }
+            },
+        );
+        if shut {
+            out = Some(false);
+        }
         out
     }
 
-    fn general(&mut self, ui: &mut egui::Ui, doc: &Doc) {
+    /// VIS-25's Général tab at the sheet's rectangles.
+    fn general(&mut self, ui: &mut egui::Ui, o: egui::Pos2, doc: &Doc) {
+        use wpf::{INK, at};
         let l = &mut self.layout;
-        ui.label(t("Layout Name"));
-        ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY));
-        flag(
+        wpf::text(ui, o, 36.0, 76.0, t("Layout Name"), INK);
+        // Opens with the name selected and the focus in its box.
+        let r = wpf::text_box(
             ui,
+            at(o, [35.0, 95.0, 370.0, 22.0]),
+            &mut l.name,
+            t("Layout Name"),
+            true,
+        );
+        if !self.focused {
+            self.focused = true;
+            r.request_focus();
+            let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(l.name.chars().count()),
+            );
+            st.cursor.set_char_range(Some(all));
+            st.store(ui.ctx(), r.id);
+        }
+        let check =
+            |ui: &egui::Ui, y: f32, v: &mut u64, bit: u64, inverted: bool, label: &'static str| {
+                let mut on = (*v & bit != 0) != inverted;
+                if wpf::check(ui, o, 35.0, y, t(label), &mut on, true).clicked() {
+                    set(v, bit, on != inverted);
+                }
+            };
+        check(
+            ui,
+            123.0,
             &mut l.flags,
             setup::HIDDEN,
             true,
             "Include in layout menus",
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(t("Show records from:"));
-            let cur = (l.table_occurrence & 0xFFF) as u32;
-            let name = doc.db.occurrences.iter().find(|o| o.id == cur);
-            egui::ComboBox::from_id_salt("setup_to")
-                .selected_text(name.map_or("?", |o| o.name.as_str()))
-                .show_ui(ui, |ui| {
-                    for o in &doc.db.occurrences {
-                        if ui.selectable_label(o.id == cur, &o.name).clicked() {
-                            l.table_occurrence = 0x104000 | o.id as u64;
-                        }
-                    }
-                });
-        });
-        flag(
-            ui,
-            &mut l.options,
-            setup::NO_AUTO_SAVE,
-            true,
-            "Save record changes automatically",
-        );
-        flag(
-            ui,
-            &mut l.options,
-            setup::FIELD_FRAMES,
-            false,
-            "Show field frames when record is active",
-        );
-        flag(
-            ui,
-            &mut l.options,
-            setup::DELINEATE,
-            false,
-            "Delineate fields on current row only",
-        );
-        flag(
-            ui,
-            &mut l.options,
-            setup::NO_RECORD_INDICATOR,
-            true,
-            "Show current record indicator in List view",
-        );
-        ui.horizontal(|ui| {
-            ui.label(t("Menu Set:"));
-            let name = |id: u64| match id {
-                0 => t("[File Default]").to_string(),
-                1 => t("[Standard FileMaker Menus]").to_string(),
-                // ponytail: custom menu sets are not decoded; their id only.
-                n => format!("{} {n}", t("Menu set")),
-            };
-            egui::ComboBox::from_id_salt("setup_menu_set")
-                .selected_text(name(l.menu_set))
-                .show_ui(ui, |ui| {
-                    let mut ids = vec![1, 0];
-                    if l.menu_set > 1 {
-                        ids.push(l.menu_set);
-                    }
-                    for id in ids {
-                        ui.selectable_value(&mut l.menu_set, id, name(id));
-                    }
-                });
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            flag(
-                ui,
-                &mut l.options,
-                setup::NO_QUICK_FIND,
+        wpf::text(ui, o, 35.0, 161.0, t("Show records from:"), INK);
+        let cur = (l.table_occurrence & 0xFFF) as u32;
+        let name = doc.db.occurrences.iter().find(|o| o.id == cur);
+        let items: Vec<(u32, &str, bool)> = doc
+            .db
+            .occurrences
+            .iter()
+            .map(|o| (o.id, o.name.as_str(), o.id == cur))
+            .collect();
+        let r = at(o, [215.0, 157.0, 190.0, 21.0]);
+        let shown = name.map_or("?", |o| o.name.as_str());
+        if let Some(id) = wpf::combo_look(ui, r, "setup_to", shown, true, &items, true) {
+            l.table_occurrence = 0x104000 | u64::from(id);
+        }
+        for (y, bit, inverted, label) in [
+            (
+                183.0,
+                setup::NO_AUTO_SAVE,
                 true,
-                "Enable Quick Find",
-            );
-            if reset_quick_find_button(ui, &l.objects) {
-                reset_quick_find(&mut l.objects);
-            }
-        });
+                "Save record changes automatically",
+            ),
+            (
+                206.0,
+                setup::FIELD_FRAMES,
+                false,
+                "Show field frames when record is active",
+            ),
+            (
+                229.0,
+                setup::DELINEATE,
+                false,
+                "Delineate fields on current row only",
+            ),
+            (
+                251.0,
+                setup::NO_RECORD_INDICATOR,
+                true,
+                "Show current record indicator in List view",
+            ),
+        ] {
+            check(ui, y, &mut l.options, bit, inverted, label);
+        }
+        wpf::text(ui, o, 35.0, 278.0, t("Menu Set:"), INK);
+        let set_name = |id: u64| match id {
+            0 => t("[File Default]").to_string(),
+            1 => t("[Standard FileMaker Menus]").to_string(),
+            // ponytail: custom menu sets are not decoded; their id only.
+            n => format!("{} {n}", t("Menu set")),
+        };
+        let mut ids = vec![1, 0];
+        if l.menu_set > 1 {
+            ids.push(l.menu_set);
+        }
+        let names: Vec<(u64, String)> = ids.iter().map(|&i| (i, set_name(i))).collect();
+        let items: Vec<(u64, &str, bool)> = names
+            .iter()
+            .map(|(i, n)| (*i, n.as_str(), *i == l.menu_set))
+            .collect();
+        let r = at(o, [126.0, 274.0, 279.0, 21.0]);
+        if let Some(id) = wpf::combo(ui, r, "setup_menu_set", &set_name(l.menu_set), true, &items) {
+            l.menu_set = id;
+        }
+        check(
+            ui,
+            324.0,
+            &mut l.options,
+            setup::NO_QUICK_FIND,
+            true,
+            "Enable Quick Find",
+        );
+        let on = l.objects.iter().any(|o| !in_quick_find(o));
+        let r = at(o, [210.0, 318.0, 195.0, 22.0]);
+        if wpf::button(ui, r, t("Reset Quick Find"), on, false).clicked() {
+            ask_reset(ui);
+        }
+        if reset_answer(ui) {
+            reset_quick_find(&mut l.objects);
+        }
     }
 
     fn views(&mut self, ui: &mut egui::Ui) {
@@ -664,14 +711,27 @@ pub fn reset_quick_find(objects: &mut [LayoutObject]) {
 /// object of `objects` is excluded, then FileMaker's question
 /// ([`RESET_PROMPT`], *Oui* / *Non*). `true` once answered *Oui*.
 pub fn reset_quick_find_button(ui: &mut egui::Ui, objects: &[LayoutObject]) -> bool {
-    let id = egui::Id::NULL.with("bc_reset_quick_find");
     let on = objects.iter().any(|o| !in_quick_find(o));
     if ui
         .add_enabled(on, egui::Button::new(t("Reset Quick Find")))
         .clicked()
     {
-        ui.data_mut(|d| d.insert_temp(id, true));
+        ask_reset(ui);
     }
+    reset_answer(ui)
+}
+
+const RESET_ID: &str = "bc_reset_quick_find";
+
+/// Asks FileMaker's question of [`reset_quick_find_button`].
+fn ask_reset(ui: &egui::Ui) {
+    ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with(RESET_ID), true));
+}
+
+/// The question asked by [`ask_reset`], while it is: `true` once
+/// answered *Oui*.
+fn reset_answer(ui: &egui::Ui) -> bool {
+    let id = egui::Id::NULL.with(RESET_ID);
     if !ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         return false;
     }
@@ -850,7 +910,9 @@ mod tests {
         h.get_by_label(t("Enable Quick Find")).click();
         h.run_steps(2);
         for tab in ["Views", "Script Triggers", "Printing"] {
-            h.get_by_label(t(tab)).click();
+            // (Its caption is labelled too, as WPF exposes it.)
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, t(tab))
+                .click();
             h.run_steps(2);
             shot(&mut h, &format!("setup_{tab}"));
         }

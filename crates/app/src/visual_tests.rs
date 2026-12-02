@@ -80,6 +80,8 @@ pub(crate) fn vis_file() -> Vec<u8> {
     };
     let mut ds = design::Designer::new(&d, 0);
     ds.layout.width = 1024.0;
+    // VIS-25: « Afficher indicateur enreg. actif dans la vue Liste » on.
+    ds.layout.options &= !fmp12::layouts::setup::NO_RECORD_INDICATOR;
     ds.add_part(part::TOP_NAVIGATION, None);
     for p in &mut ds.layout.parts {
         (p.top, p.height) = match p.kind {
@@ -455,6 +457,16 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-23",
+        crop: Crop::Area(|| modal("manage_database")),
+        open: |h| {
+            h.state_mut().open_manage_database();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, "Liens")
+                .click();
+        },
+    },
+    Vis {
         id: "VIS-24",
         crop: Crop::Area(|| modal("specify_field")),
         open: |h| {
@@ -462,6 +474,35 @@ const WINDOWS: &[Vis] = &[
             h.run_steps(2);
             let ds = h.state_mut().designer.as_mut().unwrap();
             ds.open_specify_field(egui::pos2(20.0, 130.0));
+        },
+    },
+    Vis {
+        id: "VIS-25",
+        crop: Crop::Area(|| modal("layout_setup")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().open_setup();
+        },
+    },
+    Vis {
+        id: "VIS-26",
+        crop: Crop::Area(|| modal("conditional_formatting")),
+        // The field Nom (the topmost), no condition.
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let app = h.state_mut();
+            let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+            let nom = ds
+                .layout
+                .objects
+                .iter()
+                .filter(|o| o.kind == fmp12::layouts::kind::FIELD)
+                .min_by(|a, b| a.bounds.top.total_cmp(&b.bounds.top))
+                .map(|o| o.id);
+            ds.select(nom);
+            ds.open_conditional(d);
         },
     },
 ];
