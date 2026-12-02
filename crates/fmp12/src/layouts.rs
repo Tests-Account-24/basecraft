@@ -92,6 +92,17 @@ pub const WEB_VIEWER: u64 = 0x5745_4256;
 /// Type id of a chart in object field 11.1 (`CHRT`).
 pub const CHART: u64 = 0x4348_5254;
 
+/// Portal options (field 15.3). New portals get [`portal_flags::NEW`]
+/// (the templates' value).
+pub mod portal_flags {
+    pub const NEW: u64 = 273;
+    /// LAY-02 O08–O09: `0x18` with the sort on (🔸 which bit is the sort:
+    /// turning it off clears `0x08` only).
+    pub const SORT: u64 = 0x18;
+    /// « Filtrer les enregistrements de la table externe ».
+    pub const FILTER: u64 = 0x80;
+}
+
 /// Web viewer option bits (object field 11.3, XML `<External><Options>`),
 /// the checkboxes of FileMaker's Web Viewer Setup. Each was toggled in
 /// FileMaker Pro 26's Web Viewer Setup on a copy of Contacts (`0x8003`) and
@@ -403,6 +414,14 @@ pub struct LayoutObject {
     pub label: Option<Vec<u8>>,
     /// Portal: (table occurrence as in XML, rows shown, first row).
     pub portal: Option<(u64, u32, u32)>,
+    /// Portal options (field 15.3), see [`portal_flags`].
+    pub portal_flags: u64,
+    /// Portal Setup › Sort portal records (node key 10, the stored sort
+    /// order of [`crate::graph`]); empty: the relationship's order.
+    pub portal_sort: Vec<crate::graph::SortKey>,
+    /// Portal Setup › Filter portal records (node `.[37]`), kept when the
+    /// filter is off ([`portal_flags::FILTER`]).
+    pub portal_filter: Option<Vec<u8>>,
     /// Tab panel: offset and width of its tab (field 14, fields 2 and 3).
     pub tab: Option<(u32, u32)>,
     /// Raw button message (field 16), see [`crate::scripts::button_action`].
@@ -875,6 +894,7 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
                 p.uint(5).unwrap_or(1) as u32,
             )
         }),
+        portal_flags: m.msg(15).and_then(|p| p.uint(3)).unwrap_or(0),
         tab: m
             .msg(14)
             .and_then(|t| Some((t.uint(2)? as u32, t.uint(3)? as u32))),
@@ -959,6 +979,16 @@ impl LayoutObject {
         self.tooltip = calc(&[3]);
         self.placeholder = calc(&[6]);
         self.hide = calc(&[141]);
+        if self.portal.is_some() {
+            self.portal_filter = calc(&[37]);
+            self.portal_sort = r
+                .keys
+                .get(&id)
+                .and_then(|k| k.get(&10))
+                .and_then(|b| crate::graph::parse_sort(b))
+                .map(|s| s.0)
+                .unwrap_or_default();
+        }
         if self.external.is_some_and(|e| e.0 == WEB_VIEWER) {
             self.url = calc(&[128, 5]);
         }
@@ -1060,7 +1090,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                     raw.entry(*l).or_default().tabs.insert(*key, id as u64);
                 }
             }
-            [4, 5, l, 5, obj] if matches!(key, 7 | 13) => {
+            [4, 5, l, 5, obj] if matches!(key, 7 | 10 | 13) => {
                 raw.entry(*l)
                     .or_default()
                     .keys
@@ -1262,12 +1292,15 @@ fn set_front_panel(m: &mut MsgBuf, panels: &[u64]) {
 
 /// Portal message (object field 15): `{1: 0, 2 TO, 3 options, 5 first row,
 /// 6 rows (double), 7: 1}`, patched over `old`.
-fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32)) -> MsgBuf {
+fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32), flags: u64) -> MsgBuf {
     let mut m = old;
     if m.0.is_empty() {
         // As in the templates' portals.
         m.set(1, Field::Varint(0));
-        m.set(3, Field::Varint(273));
+        m.set(3, Field::Varint(portal_flags::NEW));
+    }
+    if flags != 0 {
+        m.set(3, Field::Varint(flags));
     }
     m.set(2, Field::Varint(to));
     m.set(5, Field::Varint(first as u64));
@@ -1315,10 +1348,10 @@ pub fn patch_object(
         m.set_msg(14, &t);
         changed = true;
     }
-    if new.portal != old.portal
+    if (new.portal, new.portal_flags) != (old.portal, old.portal_flags)
         && let Some(p) = new.portal
     {
-        let pm = portal_msg(m.msg(15), p);
+        let pm = portal_msg(m.msg(15), p, new.portal_flags);
         m.set_msg(15, &pm);
         changed = true;
     }
@@ -1545,7 +1578,7 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
         m.remove(8);
     }
     if let Some(p) = o.portal {
-        let pm = portal_msg(proto_portal, p);
+        let pm = portal_msg(proto_portal, p, o.portal_flags);
         m.set_msg(15, &pm);
     }
     if from_scratch {

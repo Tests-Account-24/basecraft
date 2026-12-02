@@ -59,6 +59,7 @@ mod trigger_tests;
 mod triggers;
 #[cfg(test)]
 mod ui_tests;
+mod value_lists_ui;
 mod views;
 mod webview;
 mod windows;
@@ -1675,6 +1676,16 @@ impl App {
             })
         };
         let mut clicked_tab = None;
+        // Portal rows drawn: (occurrence, table, record id).
+        let mut rows_shown: Vec<(u32, u32, u32)> = Vec::new();
+        // A field of the layout's own record entered: no portal row is active.
+        if toolbar::last_focus(ui.ctx())
+            .filter(|f| ui.memory(|m| m.has_focus(f.id)))
+            .and_then(|f| f.record)
+            .is_some_and(|f| f.0 == t)
+        {
+            self.m8.portal_row = None;
+        }
         let tabs_before = self.tabs.clone();
         let browse = mode == Mode::Browse;
         if browse {
@@ -1819,10 +1830,18 @@ impl App {
                             continue;
                         };
                         let related = match (mode, rec) {
-                            (Mode::Browse, Some(rr)) => doc.related(layout_to, rr, pto),
+                            (Mode::Browse, Some(rr)) => portal_rows(doc, o, layout_to, rr, pto),
                             _ => Vec::new(),
                         };
                         let nrows = nrows.max(1) as usize;
+                        let skip = first.saturating_sub(1) as usize;
+                        // The empty last row of a relationship that creates
+                        // records: typing in it creates one.
+                        let new_row = rec
+                            .filter(|_| mode == Mode::Browse)
+                            .filter(|_| doc.db.creates_related(layout_to, pto).is_some())
+                            .map(|_| related.len().saturating_sub(skip))
+                            .filter(|n| *n < nrows);
                         // Equal rows inside the border.
                         let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
                         let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
@@ -1834,18 +1853,10 @@ impl App {
                             .map(|(i, _)| i)
                             .collect();
                         for row in 0..nrows {
-                            let related_rec =
-                                related.get(first.saturating_sub(1) as usize + row).copied();
+                            let related_rec = related.get(skip + row).copied();
                             let y0 = r.top() + (row as f64 * row_h) as f32;
-                            // Find mode: the first row takes criteria.
-                            let rr = match related_rec {
-                                Some(rr) => Some(rr),
-                                None if mode == Mode::Find && row == 0 => None,
-                                None => continue,
-                            };
-                            for &ci in &children {
-                                let c = &layout.objects[ci];
-                                let cr = Rect::from_min_size(
+                            let child_rect = |c: &fmp12::layouts::LayoutObject| {
+                                Rect::from_min_size(
                                     egui::pos2(
                                         r.left() + c.bounds.left as f32,
                                         y0 + c.bounds.top as f32,
@@ -1854,7 +1865,63 @@ impl App {
                                         (c.bounds.right - c.bounds.left) as f32,
                                         (c.bounds.bottom - c.bounds.top) as f32,
                                     ),
+                                )
+                            };
+                            // Find mode: the first row takes criteria.
+                            let rr = match (related_rec, rec) {
+                                (Some(rr), _) => Some(rr),
+                                (None, _) if mode == Mode::Find && row == 0 => None,
+                                (None, Some(from)) if new_row == Some(row) => {
+                                    for &ci in &children {
+                                        let c = &layout.objects[ci];
+                                        let made = new_portal_row(
+                                            ui,
+                                            doc,
+                                            c,
+                                            &looks[ci],
+                                            child_rect(c),
+                                            (o.id, layout_to, from, pto),
+                                        );
+                                        match made {
+                                            Some(true) => self.dirty = true,
+                                            Some(false) => self.messages.push((
+                                                String::new(),
+                                                tr("This operation could not be completed because the target field is not modifiable.")
+                                                    .to_string(),
+                                            )),
+                                            None => {}
+                                        }
+                                    }
+                                    continue;
+                                }
+                                (None, _) => continue,
+                            };
+                            // APP-07 §2.2: a click outside the row's fields selects it.
+                            let rid =
+                                rr.and_then(|x| Some(doc.db.table(ptable)?.records.get(x)?.id));
+                            if let Some(id) = rid.filter(|_| mode == Mode::Browse) {
+                                let band = Rect::from_min_size(
+                                    egui::pos2(r.left(), y0),
+                                    Vec2::new(r.width(), row_h as f32),
                                 );
+                                if self.m8.portal_row == Some((pto, ptable, id)) {
+                                    let tint = Color32::from_rgba_unmultiplied(0, 90, 180, 40);
+                                    painter.rect_filled(band, 0.0, tint);
+                                }
+                                let sense = egui::Sense::click();
+                                let key = ui.scope_id().with(("portal_row", o.id, id));
+                                if ui.interact(band, key, sense).clicked() {
+                                    ui.memory_mut(|m| {
+                                        if let Some(f) = m.focused() {
+                                            m.surrender_focus(f);
+                                        }
+                                    });
+                                    self.m8.portal_row = Some((pto, ptable, id));
+                                }
+                            }
+                            for &ci in &children {
+                                let c = &layout.objects[ci];
+                                let cr = child_rect(c);
                                 // Merge fields show the row's record.
                                 if c.text.as_ref().is_some_and(|x| x.contains("<<"))
                                     || !c.text_runs.is_empty()
@@ -1877,6 +1944,18 @@ impl App {
                                     &mut self.dirty,
                                     &mut self.obj_events,
                                 );
+                            }
+                            // The row whose field has the focus is the active one.
+                            let id = rid;
+                            let focused = toolbar::last_focus(ui.ctx())
+                                .filter(|f| ui.memory(|m| m.has_focus(f.id)))
+                                .and_then(|f| f.record)
+                                .is_some_and(|f| f.0 == ptable && Some(f.1) == rr);
+                            if let Some(id) = id {
+                                if focused {
+                                    self.m8.portal_row = Some((pto, ptable, id));
+                                }
+                                rows_shown.push((pto, ptable, id));
                             }
                         }
                     }
@@ -1947,6 +2026,9 @@ impl App {
         }
         if let Some((tc, p)) = clicked_tab {
             self.tabs.insert(tc, p);
+        }
+        if self.m8.portal_row.is_some_and(|p| !rows_shown.contains(&p)) {
+            self.m8.portal_row = None;
         }
         self.panel_switches(&tabs_before);
         if browse {
@@ -2300,6 +2382,82 @@ fn draw_object(
             StrokeKind::Inside,
         );
     }
+}
+
+/// A portal's rows: the related records, through its filter when it is
+/// on, in its sort (else the relationship's). ponytail: evaluated each
+/// frame, on top of the cached related set.
+fn portal_rows(
+    doc: &Doc,
+    o: &fmp12::layouts::LayoutObject,
+    from: u32,
+    record: usize,
+    to: u32,
+) -> Vec<usize> {
+    use fmp12::layouts::portal_flags;
+    let mut v = doc.related(from, record, to);
+    let Some(t) = doc.db.table_of(to).map(|t| t.id) else {
+        return v;
+    };
+    if o.portal_flags & portal_flags::FILTER != 0
+        && let Some(f) = &o.portal_filter
+    {
+        v.retain(|&r| doc.db.eval_tokens(f, t, to, Some(r)).truth());
+    }
+    if !o.portal_sort.is_empty() {
+        let keys: Vec<(u32, engine::Order)> = o
+            .portal_sort
+            .iter()
+            .map(|k| {
+                let o = if k.descending {
+                    engine::Order::Descending
+                } else {
+                    engine::Order::Ascending
+                };
+                (k.field, o)
+            })
+            .collect();
+        engine::sort(&doc.db, t, &mut v, &keys);
+    }
+    v
+}
+
+/// Field `c` in a portal's empty last row: typing in it creates the
+/// related record (its match fields set) holding the text, and moves the
+/// cursor into that record's field. `Some(true)` when a record was
+/// created, `Some(false)` when the relationship's match field cannot take
+/// the key (APP-07 P10), `None` when nothing was typed.
+fn new_portal_row(
+    ui: &mut egui::Ui,
+    doc: &mut Doc,
+    c: &fmp12::layouts::LayoutObject,
+    lk: &Look,
+    r: Rect,
+    (portal, from, record, to): (u64, u32, usize, u32),
+) -> Option<bool> {
+    let (_, field, rep) = c.field.filter(|f| (f.0 & 0xFFF) as u32 == to)?;
+    let field = field as u32;
+    let id = ui.scope_id().with(("portal_new", portal, c.id));
+    let mut s = String::new();
+    display::put_editor(ui, display::edit_rect(c, lk, r, &s), lk.edit(&mut s).id(id));
+    if s.is_empty() {
+        return None;
+    }
+    if !doc.db.related_keys_settable(from, to) {
+        return Some(false);
+    }
+    let nr = doc.db.new_related_record(from, record, to)?;
+    let t = doc.db.table_of(to)?.id;
+    doc.db.set_values(t, nr, &[(field, s.clone())]);
+    // The new row's field (as `draw_field` names it), the cursor after the text.
+    let to_id = ui.scope_id().with(("field", c.id, nr, (rep as u32).max(1)));
+    let mut st = egui::TextEdit::load_state(ui.ctx(), to_id).unwrap_or_default();
+    let end = egui::text::CCursor::new(s.chars().count());
+    st.cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+    st.store(ui.ctx(), to_id);
+    ui.memory_mut(|m| m.request_focus(to_id));
+    Some(true)
 }
 
 /// One repetition of a field object.
@@ -2840,6 +2998,7 @@ impl App {
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
         self.manage_database_dialog(&ctx);
+        self.value_lists_dialog(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.addons_dialog(&ctx);

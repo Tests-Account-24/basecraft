@@ -286,12 +286,38 @@ pub fn tr(key: &'static str) -> &'static str {
         "As entered (formats are kept, not edited yet)" => {
             "Tel que saisi (les formats sont conservés, pas encore modifiables)"
         }
-        "Show related records from" => "Afficher les enregistrements liés de",
+        "Show related records from" => "Afficher enreg. de :",
         "Initial row" => "Rangée initiale",
         "Number of rows" => "Nombre de rangées",
         "<Select>" => "<Sélectionner>",
         "Fields in the portal" => "Rubriques du tableau externe",
-        "Portal Setup" => "Configuration du tableau externe",
+        "Portal Setup" => "Table externe",
+        "Current Table" => "Table active",
+        "Related Tables" => "Tables liées",
+        "Unrelated Tables" => "Tables non liées",
+        "Allow deletion of portal records" => {
+            "Autoriser la suppression des enregistrements de la table externe"
+        }
+        "Show vertical scroll bar" => "Barre de défilement vertical",
+        "Show scroll bar:" => "Afficher la barre de défilement :",
+        "Always" => "Systématiquement",
+        "When scrolling" => "Pendant le défilement",
+        "Reset scroll bar when exiting record" => {
+            "Réinitialiser la barre de défilement en quittant un enregistrement"
+        }
+        "Initial row:" => "Rangée initiale :",
+        "Number of rows:" => "Nombre de rangées :",
+        "Use alternate row state" => "Utiliser l'état rangée alternée",
+        "Use active row state" => "Utiliser l'état rangée active",
+        "The value must be between 1 and 1000 inclusive." => {
+            "La valeur doit être comprise entre 1 et 1000 inclus."
+        }
+        "This operation could not be completed because the target field is not modifiable." => {
+            "Impossible d'effectuer cette opération car cette rubrique n'est pas modifiable."
+        }
+        "Sort portal records" => "Trier les enregistrements de la table externe",
+        "Descending order" => "Ordre décroissant",
+        "Filter portal records" => "Filtrer les enregistrements de la table externe",
         "Tab Control Setup" => "Configuration du contrôle onglet",
         "Tabs (one per line)" => "Onglets (un par ligne)",
         "Part Definition" => "Définition de la partie",
@@ -592,7 +618,7 @@ pub fn delete_layout_question(name: &str) -> String {
 mod tests {
     use crate::{
         browse, controls, custom_functions, debugger, editing, launch, layout_setup, prefs,
-        records, recover_ui, remote_ui, script_ui, security_ui, toolbar, views,
+        records, recover_ui, remote_ui, script_ui, security_ui, toolbar, value_lists_ui, views,
     };
 
     /// Words FileMaker's French UI spells like the English.
@@ -651,6 +677,7 @@ mod tests {
             (_, "remote_ui") => remote_ui::t,
             (_, "script_ui") => script_ui::t,
             (_, "security_ui") => security_ui::t,
+            (_, "value_lists_ui") => value_lists_ui::t,
             _ => panic!("no translator for {m}::{name} in {file}"),
         }
     }

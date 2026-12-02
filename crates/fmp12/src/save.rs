@@ -586,8 +586,9 @@ fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
 }
 
 /// Sub-nodes of an object node holding calculations (label, tooltip, hide
-/// condition, placeholder, web address) or conditional formats (138).
-const NODE_CALCS: [u32; 6] = [2, 3, 6, 128, 138, 141];
+/// condition, placeholder, portal filter, web address) or conditional
+/// formats (138).
+const NODE_CALCS: [u32; 7] = [2, 3, 6, 37, 128, 138, 141];
 
 #[derive(PartialEq)]
 enum NodeCalc<'a> {
@@ -604,6 +605,7 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
         3 => NodeCalc::Calc(o.tooltip.as_ref()),
         141 => NodeCalc::Calc(o.hide.as_ref()),
         6 => NodeCalc::Calc(o.placeholder.as_ref()),
+        37 if o.portal.is_some() => NodeCalc::Calc(o.portal_filter.as_ref()),
         128 if o.external.is_some_and(|e| e.0 == WEB_VIEWER) => NodeCalc::Calc(o.url.as_ref()),
         138 => NodeCalc::Conditions(&o.conditions),
         _ => return None,
@@ -823,6 +825,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                     Some(1) => o.text == n.text,
                     Some(16) => o.name == n.name,
                     Some(13) => o.format == n.format,
+                    Some(10) if n.portal.is_some() => o.portal_sort == n.portal_sort,
                     _ => true,
                 },
                 // Text with merge references or style runs.
@@ -880,6 +883,12 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 && let Some(f) = &n.format
             {
                 out.push(kv_entry(&node(n.id), 13, f.encode()));
+            }
+            // ponytail: the sort fields do not join the field index `[L].[1]`
+            // (`fmstore::layouts::add_object` enters them for a new portal).
+            if o.is_none_or(|o| o.portal_sort != n.portal_sort) && !n.portal_sort.is_empty() {
+                let b = crate::graph::sort_bytes(&n.portal_sort);
+                out.push(kv_entry(&node(n.id), 10, b));
             }
             out
         };

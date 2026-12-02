@@ -80,6 +80,7 @@ enum Act {
     ClearRecent,
     ManageDatabase,
     Security,
+    ValueLists,
     CustomFunctions,
     Print,
     ImportFile,
@@ -128,6 +129,7 @@ enum Act {
     Tool(Tool),
     Part,
     WebSetup,
+    PortalSetup,
     ChartSetup,
     ChangeTheme,
     Conditional,
@@ -1135,7 +1137,13 @@ impl App {
             ),
             color,
             Sep,
-            grey("Table externe…", "Portal Setup…", ""),
+            it(
+                "Table externe…",
+                "Portal Setup…",
+                "",
+                ds.can_portal_setup(),
+                Act::PortalSetup,
+            ),
             grey(
                 "Configuration du panneau à onglets…",
                 "Tab Control Setup…",
@@ -1267,7 +1275,12 @@ impl App {
                 Act::ManageDatabase,
             ),
             item(security_ui::t("Security…").into(), "", full, Act::Security),
-            grey("Listes de valeurs…", "Value Lists…", ""),
+            item(
+                crate::value_lists_ui::t("Value Lists…").into(),
+                "",
+                full,
+                Act::ValueLists,
+            ),
             grey("Modèles…", "Layouts…", ""),
             it(
                 "Scripts…",
@@ -1317,19 +1330,21 @@ impl App {
         };
         let any = browse && found > 0;
         let sorted = t.is_some_and(|t| self.sorted.get(&t).copied().unwrap_or(false));
+        // APP-07 §2.2: a portal row selected greys New and Duplicate.
+        let row = self.m8.portal_row.is_some();
         vec![
             it(
                 "Nouvel enregistrement",
                 "New Record",
                 "Ctrl+N",
-                browse,
+                browse && !row,
                 Act::NewRecord,
             ),
             it(
                 "Dupliquer l'enregistrement",
                 "Duplicate Record",
                 "Ctrl+D",
-                any,
+                any && !row,
                 Act::DuplicateRecord,
             ),
             it(
@@ -1958,6 +1973,7 @@ impl App {
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
             Act::WebSetup => ds.open_web_setup_selected(d),
+            Act::PortalSetup => ds.open_portal_setup_selected(d),
             Act::ChartSetup => ds.open_chart_setup_selected(d),
             Act::ChangeTheme => ds.open_change_theme(d),
             Act::Conditional => ds.open_conditional(d),
@@ -2019,6 +2035,7 @@ impl App {
             }
             Act::ManageDatabase => self.open_manage_database(),
             Act::Security => self.open_security(),
+            Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),
             Act::Print => self.print(ctx, true),
             Act::ImportFile => self.pick_import_file(ctx),

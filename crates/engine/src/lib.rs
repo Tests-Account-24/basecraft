@@ -1902,6 +1902,69 @@ impl Database {
         from != to && self.path(from, to).is_some()
     }
 
+    /// The relationship joining `from` to `to` directly when it allows
+    /// creating `to`'s records through it.
+    pub fn creates_related(&self, from: u32, to: u32) -> Option<&fmp12::graph::Relationship> {
+        self.relationships.iter().find(|r| {
+            r.left == from && r.right == to && r.right_cascade_create()
+                || r.right == from && r.left == to && r.left_cascade_create()
+        })
+    }
+
+    /// Whether the `=` match fields on `to`'s side of the relationship
+    /// creating its records can take a value (APP-07 §2.3: a calculation
+    /// cannot). False when no relationship creates `to`'s records.
+    pub fn related_keys_settable(&self, from: u32, to: u32) -> bool {
+        let (Some(rel), Some(t)) = (self.creates_related(from, to), self.table_of(to)) else {
+            return false;
+        };
+        rel.predicates
+            .iter()
+            .filter(|p| p.op == fmp12::graph::JoinOp::Equal)
+            .map(|p| {
+                if rel.left == from {
+                    p.right_field
+                } else {
+                    p.left_field
+                }
+            })
+            .all(|f| t.field(f).is_some_and(|f| f.kind == FieldKind::Normal))
+    }
+
+    /// A record of `to`'s table created through a relationship that allows
+    /// it, related to `record` of `from`: each `=` match field takes the
+    /// record's value, as FileMaker does when data is entered in a
+    /// portal's last row. `None` when the relationship does not allow it
+    /// or a match value is empty. ponytail: one relationship between the
+    /// two occurrences, not a longer path.
+    pub fn new_related_record(&mut self, from: u32, record: usize, to: u32) -> Option<usize> {
+        if !self.related_keys_settable(from, to) {
+            return None;
+        }
+        let rel = self.creates_related(from, to)?.clone();
+        let (ta, tb) = (self.table_of(from)?.id, self.table_of(to)?.id);
+        let forward = rel.left == from;
+        let keys: Vec<(u32, String)> = rel
+            .predicates
+            .iter()
+            .filter(|p| p.op == fmp12::graph::JoinOp::Equal)
+            .map(|p| {
+                let (a, b) = if forward {
+                    (p.left_field, p.right_field)
+                } else {
+                    (p.right_field, p.left_field)
+                };
+                (b, self.stored(ta, record, a))
+            })
+            .collect();
+        if keys.is_empty() || keys.iter().any(|k| k.1.is_empty()) {
+            return None;
+        }
+        let r = self.new_record(tb)?;
+        self.set_values(tb, r, &keys);
+        Some(r)
+    }
+
     /// The relationships from occurrence `from` to `to`: (a, b, index in
     /// `relationships`) per hop. `None` when they are not related.
     fn path(&self, from: u32, to: u32) -> Option<Vec<(u32, u32, usize)>> {

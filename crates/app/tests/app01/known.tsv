@@ -38,7 +38,6 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft writes the file when asked (Save); FileMaker saves by itself
 *	Fichier > Récent	extra	recent files (also in the Launch Center); the annex reads empty separators here
-*	Fichier > Gérer > Listes de valeurs...	grey	no Manage Value Lists dialog (the engine writes value lists; no UI yet)
 *	Fichier > Gérer > Modèles...	grey	no Manage Layouts dialog
 *	Fichier > Gérer > Sources de données externes...	grey	no external data sources (no other files or ODBC sources in the graph)
 *	Fichier > Gérer > Conteneurs...	grey	no Manage Containers dialog (external storage settings, thumbnails)
