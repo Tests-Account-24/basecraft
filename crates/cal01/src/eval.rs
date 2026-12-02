@@ -1818,6 +1818,9 @@ impl<'c> Eval<'c> {
                 }
             }
             _ if crate::japanese::is_japanese(f) => self.japanese(f, v),
+            _ if crate::mobile::is_mobile(f) => {
+                crate::mobile::call(f, &v[0].to_text(self.loc)).map(Value::Text)
+            }
             "ConvertToFileMakerPath" | "ConvertFromFileMakerPath" => {
                 let (path, kind) = (v[0].to_text(self.loc), self.int(&v[1])?);
                 let w = self.ctx.windows();

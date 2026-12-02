@@ -29,6 +29,7 @@ pub mod japanese;
 mod json;
 mod lex;
 pub mod misc;
+pub mod mobile;
 mod parse;
 pub mod recalc;
 pub mod sql;
