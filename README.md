@@ -101,6 +101,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 
 **Specified: 123 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
 
+**Usable: 52 of 79 capabilities** through the UI, checked by a from-scratch user
+journey test: [docs/USABILITY.md](docs/USABILITY.md)
+
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |

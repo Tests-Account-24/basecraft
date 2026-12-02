@@ -1,2 +1,158 @@
-# Layout mode with an object selected: items still greyed (menus::tests::greyed_with_selection).
+# Layout mode with one object selected (menus::tests::greyed_with_selection):
+# every menu item still greyed, and why. selection: field, portal, button,
+# or * for all three. "BaseCraft lacks it" is a missing feature; "state"
+# is greyed as FileMaker greys it; "fixture" comes from the test file.
 # selection	menu path	reason
+*	File > Favorites > Add Current File to Favorites	fixture: the test file was never saved, so it has no path to add
+*	File > Manage > External Data Sources...	BaseCraft lacks it: no External Data Sources dialog
+*	File > Manage > Containers...	BaseCraft lacks it: no Manage Containers dialog
+*	File > Manage > Custom Menus...	BaseCraft lacks it: no custom menus
+*	File > Manage > Themes...	BaseCraft lacks it: no Manage Themes dialog
+*	File > Sharing > Upload to Host...	BaseCraft lacks it: no sharing or hosting
+*	File > Sharing > Share with Other Users...	BaseCraft lacks it: no sharing or hosting
+*	File > Sharing > Enable ODBC/JDBC...	BaseCraft lacks it: no sharing or hosting
+*	File > Sharing > Configure for the Web...	BaseCraft lacks it: no sharing or hosting
+*	File > Change Password...	BaseCraft lacks it: no Change Password dialog
+*	File > Print Setup...	BaseCraft lacks it: no Print Setup dialog
+*	File > Print...	BaseCraft lacks it: no printing from Layout mode
+*	File > Import Records > File...	BaseCraft lacks it: no import from Layout mode
+*	File > Import Records > Folder...	BaseCraft lacks it: no import from Layout mode
+*	File > Import Records > XML Data Source...	BaseCraft lacks it: no import from Layout mode
+*	File > Import Records > ODBC Data Source...	BaseCraft lacks it: no import from Layout mode
+*	File > Export Records...	BaseCraft lacks it: no export from Layout mode
+*	File > Save/Send Records As > Excel...	BaseCraft lacks it: no Save Records As from Layout mode
+*	File > Save/Send Records As > PDF...	BaseCraft lacks it: no Save Records As from Layout mode
+*	File > Save/Send Records As > Snapshot Link...	BaseCraft lacks it: no snapshot links
+*	File > Send > Mail...	BaseCraft lacks it: no mail or link sending
+*	File > Send > Link...	BaseCraft lacks it: no mail or link sending
+*	Edit > Can't Undo	state: nothing to undo yet
+*	Edit > Can't Redo	state: nothing to redo yet
+*	Edit > Copy Object Style	BaseCraft lacks it: no object style copy and paste
+*	Edit > Paste Object Style	BaseCraft lacks it: no object style copy and paste
+*	Edit > Revert Style Changes	BaseCraft lacks it: no Revert Style Changes
+*	Edit > Find/Replace > Find/Replace...	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
+*	Edit > Find/Replace > Find Again	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
+*	Edit > Find/Replace > Replace & Find Again	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
+*	Edit > Find/Replace > Find Selected	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
+*	Edit > Spelling > Check Selection...	BaseCraft lacks it: no spelling check of layout text
+*	Edit > Spelling > Check Layout...	BaseCraft lacks it: no spelling check of layout text
+*	Edit > Spelling > Correct Word...	BaseCraft lacks it: no spelling check of layout text
+*	View > Find Mode	BaseCraft lacks it: Layout mode cannot go straight to Find mode (Browse first)
+*	View > Preview Mode	BaseCraft lacks it: Layout mode cannot go straight to Preview mode (Browse first)
+*	View > Page Margins	BaseCraft lacks it: no page margins display
+*	View > Page Breaks	BaseCraft lacks it: no page breaks display
+*	View > Guides > Show Guides	BaseCraft lacks it: no guides
+*	View > Guides > Snap to Guides	BaseCraft lacks it: no guides
+*	View > Dynamic Guides	BaseCraft lacks it: no guides
+*	View > Formatting Bar	BaseCraft lacks it: no formatting bar
+*	View > Objects > Fields Tab	BaseCraft lacks it: no Objects pane
+*	View > Objects > Objects Tab	BaseCraft lacks it: no Objects pane
+*	View > Objects > Add-ons Tab	BaseCraft lacks it: no Objects pane
+*	View > Inspectors > New Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
+*	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
+*	View > Actual Size	state: the zoom is already 100 %
+*	Insert > Graphic Object > Rounded Rectangle	BaseCraft lacks it: no rounded rectangle tool
+*	Insert > Field/Control > Drop-down List	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Field/Control > Pop-up Menu	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Field/Control > Checkbox Set	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Field/Control > Radio Button Set	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Field/Control > Drop-down Calendar	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Field/Control > Concealed Edit Box	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
+*	Insert > Picture...	BaseCraft lacks it: no picture insertion in Layout mode
+*	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
+*	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode
+*	Insert > Current User Name	BaseCraft lacks it: no text insertion in Layout mode
+*	Insert > Date Symbol	BaseCraft lacks it: no symbol insertion
+*	Insert > Time Symbol	BaseCraft lacks it: no symbol insertion
+*	Insert > User Name Symbol	BaseCraft lacks it: no symbol insertion
+*	Insert > Page Number Symbol	BaseCraft lacks it: no symbol insertion
+*	Insert > Record Number Symbol	BaseCraft lacks it: no symbol insertion
+*	Insert > Other Symbol...	BaseCraft lacks it: no symbol insertion
+*	Insert > Merge Field...	BaseCraft lacks it: no Merge Field dialog
+*	Insert > Merge Variable	BaseCraft lacks it: no merge variable insertion
+*	Insert > Layout Calculation...	BaseCraft lacks it: no layout calculations
+*	Format > Size > 6	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 8	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 9	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 10	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 11	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 12	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 13	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 14	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 18	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 24	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 36	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 48	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > 72	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > Increase Size	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > Decrease Size	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Size > Other...	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Plain Text	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Bold	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Italic	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Word Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Double Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Condense	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Extend	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Strikethrough	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Small Caps	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Highlight	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > UPPERCASE	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > lowercase	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Title Case	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Superscript	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Style > Subscript	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Line Spacing > Single	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Line Spacing > Double	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Line Spacing > Other...	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Format > Orientation > Horizontal	BaseCraft lacks it: no vertical text
+*	Format > Orientation > Vertical (Asian text only)	BaseCraft lacks it: no vertical text
+*	Format > Text Color > Other Color...	BaseCraft lacks it: no colour picker from the menu
+*	Format > Portal Setup...	state: the selection is not a portal
+*	Format > Tab Control Setup...	state: the selection is not a tab control
+*	Format > Slide Control Setup	state: the selection is not a slide control
+*	Format > Web Viewer Setup...	state: the selection is not a web viewer
+*	Format > Chart Setup...	state: the selection is not a chart
+field,portal	Format > Button Setup	state: the selection is not a button
+*	Format > Popover Button Setup	BaseCraft lacks it: no Popover Button Setup from the menu
+*	Format > Show Popover	BaseCraft lacks it: no Show Popover from the menu
+*	Format > Button Bar Setup	BaseCraft lacks it: no Button Bar Setup from the menu
+*	Format > Format Painter	BaseCraft lacks it: no format painter
+*	Format > Set Script Triggers...	BaseCraft lacks it: object script triggers cannot be set (they run when read from a file)
+*	Layouts > Go to Layout > Next	state: the last layout is shown
+*	Layouts > Go to Layout > Go to...	BaseCraft lacks it: no Go to Layout dialog
+*	Arrange > Group	state: one object selected (needs two)
+*	Arrange > Ungroup	state: the selection is not a group
+*	Arrange > Add to Group	BaseCraft lacks it: no Add to Group
+*	Arrange > Remove from Group	BaseCraft lacks it: no Remove from Group
+*	Arrange > Rotate	BaseCraft lacks it: no rotation
+*	Arrange > Align > Left Edges	state: one object selected (needs two)
+*	Arrange > Align > Centers	state: one object selected (needs two)
+*	Arrange > Align > Right Edges	state: one object selected (needs two)
+*	Arrange > Align > Top Edges	state: one object selected (needs two)
+*	Arrange > Align > Middles	state: one object selected (needs two)
+*	Arrange > Align > Bottom Edges	state: one object selected (needs two)
+*	Arrange > Distribute > Horizontally	state: one object selected (needs three)
+*	Arrange > Distribute > Vertically	state: one object selected (needs three)
+*	Arrange > Resize To > Smallest Width	state: one object selected (needs two)
+*	Arrange > Resize To > Smallest Height	state: one object selected (needs two)
+*	Arrange > Resize To > Smallest Width and Height	state: one object selected (needs two)
+*	Arrange > Resize To > Largest Width	state: one object selected (needs two)
+*	Arrange > Resize To > Largest Height	state: one object selected (needs two)
+*	Arrange > Resize To > Largest Width and Height	state: one object selected (needs two)
+*	Tools > Custom Menus > [Standard Menus]	BaseCraft lacks it: no custom menus
+*	Tools > Custom Menus > Manage Custom Menus...	BaseCraft lacks it: no custom menus
+*	Tools > Database Design Report...	BaseCraft lacks it: no Database Design Report
+*	Tools > Add-ons...	BaseCraft lacks it: no Add-ons dialog in Layout mode
+*	Window > New Window	BaseCraft lacks it: no new window from Layout mode
+*	Window > Show Window	BaseCraft lacks it: no hidden windows
+*	Window > Hide Window	BaseCraft lacks it: no hidden windows
+*	Window > Bring All to Front	BaseCraft lacks it: no Bring All to Front
+*	Help > BaseCraft Help	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Keyboard Shortcuts	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Learning Resources	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Product Documentation	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Send Feedback	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Check for Updates...	BaseCraft lacks it: no help pages, update check or about box
+*	Help > About BaseCraft...	BaseCraft lacks it: no help pages, update check or about box

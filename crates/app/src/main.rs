@@ -1971,7 +1971,7 @@ impl App {
                             // Screen readers (and UI tests) see it by its label.
                             let label = o.text.as_deref().unwrap_or_default();
                             b.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
                             });
                             if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.pending_step = Some(step.clone());

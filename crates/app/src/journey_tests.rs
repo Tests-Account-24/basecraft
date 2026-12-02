@@ -2,10 +2,12 @@
 //! and used ONLY through the UI — menus, dialogs, clicks and typing, as a
 //! user would. Engine state is read only to check results.
 //!
-//! A step the UI cannot do is recorded with [`J::missing`], naming the
-//! capability; the test fails at the end listing every gap. Steps that
-//! depend on a missing one are reported as blocked, never done through
-//! an API call instead.
+//! A step the UI cannot do fails: an `assert!` naming the capability when
+//! later steps need it, else [`J::missing`], which records the gap and
+//! lets the journey go on; the test fails at the end listing every gap.
+//! A gap is never worked around with an API call. If a gap cannot be
+//! closed, mark the test `#[ignore = "journey: N gaps, see
+//! docs/USABILITY.md"]`.
 //!
 //! One boundary: the OS file dialogs (File › Save of a new file, File ›
 //! Open) are native windows a kittest cannot drive. The test gives Save
@@ -57,8 +59,7 @@ impl J {
         let n = self
             .h
             .query_all_by_label(label)
-            .filter(|n| !n.accesskit_node().is_disabled())
-            .last();
+            .rfind(|n| !n.accesskit_node().is_disabled());
         let Some(n) = n else { return false };
         n.click();
         self.run(4);
@@ -80,8 +81,7 @@ impl J {
         let n = self
             .h
             .query_all_by_label_contains(part)
-            .filter(|n| !n.accesskit_node().is_disabled())
-            .last();
+            .rfind(|n| !n.accesskit_node().is_disabled());
         let Some(n) = n else { return false };
         n.click();
         self.run(4);
@@ -151,8 +151,7 @@ impl J {
         let own = self
             .h
             .query_all_by_role(Role::TextInput)
-            .filter(|n| n.accesskit_node().label().as_deref() == Some(label))
-            .last()
+            .rfind(|n| n.accesskit_node().label().as_deref() == Some(label))
             .map(|n| n.rect().center());
         let Some(at) = own.or_else(|| self.input_right_of(label)) else {
             return false;
@@ -165,7 +164,7 @@ impl J {
     fn lowest_input(&self) -> Option<egui::Pos2> {
         self.h
             .query_all_by_role(Role::MultilineTextInput)
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
     }
 
@@ -175,8 +174,7 @@ impl J {
         let n = self
             .h
             .query_all_by_role(Role::ComboBox)
-            .filter(|n| n.accesskit_node().value().as_deref() == Some(value))
-            .last();
+            .rfind(|n| n.accesskit_node().value().as_deref() == Some(value));
         let Some(n) = n else { return false };
         n.click();
         self.run(3);
@@ -207,12 +205,11 @@ impl J {
         self.h
             .root()
             .query_all(egui_kittest::kittest::by())
-            .filter(|n| {
+            .rfind(|n| {
                 let a = n.accesskit_node();
                 a.label().as_deref() == Some(text)
                     || (a.role() == Role::Label && a.value().as_deref() == Some(text))
             })
-            .last()
             .map(|n| n.rect())
     }
 
@@ -542,14 +539,17 @@ fn from_scratch_user_journey() {
         assert!(ok, "step 5: step {name} not in the palette");
     };
     let retype = |j: &mut J, label: &str, text: &str| -> bool {
-        let Some(n) = j.h.query_all_by_label(label).last() else {
+        let Some(n) = j.h.query_all_by_label(label).next_back() else {
             return false;
         };
         n.focus();
         j.run(1);
         j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         j.run(1);
-        j.h.get_all_by_label(label).last().unwrap().type_text(text);
+        j.h.get_all_by_label(label)
+            .next_back()
+            .unwrap()
+            .type_text(text);
         j.run(1);
         j.h.key_press(egui::Key::Enter);
         j.run(2);
