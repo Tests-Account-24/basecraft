@@ -91,6 +91,7 @@ impl App {
                     }
                     script::AppDialog::Preferences => self.prefs = Some(crate::prefs::get()),
                     script::AppDialog::FindReplace => self.open_find_replace(),
+                    script::AppDialog::EditSavedFinds => self.open_finds_manager(),
                 }
                 Some(Answer::Continue)
             }

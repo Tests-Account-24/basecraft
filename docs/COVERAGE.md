@@ -15,7 +15,7 @@ test until this page and the test are updated together.
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 234 | 200 | 34 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
 | `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 100 | 8 | 31 | `cargo test -p script get_coverage -- --nocapture` |
-| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 131 | 28 | 0 (+63 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
+| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 132 | 28 | 0 (+62 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |

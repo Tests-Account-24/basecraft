@@ -537,20 +537,22 @@ impl App {
                             tx("Sharing a file needs FileMaker Server.").into(),
                         ));
                     }
-                    let quick = self.quick_find_enabled();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let r = ui.add_enabled(
-                            quick,
-                            egui::TextEdit::singleline(&mut self.bar.quick)
-                                .hint_text(tx("Quick Find"))
-                                .desired_width(180.0)
-                                .id_salt("bc_quick_find"),
-                        );
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let q = self.bar.quick.clone();
-                            self.quick_find(&q);
-                        }
-                    });
+                    // FND-07 §2.5: the box shows only on a layout with
+                    // « Activer la recherche rapide » on.
+                    if self.quick_find_enabled() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.bar.quick)
+                                    .hint_text(tx("Quick Find"))
+                                    .desired_width(180.0)
+                                    .id_salt("bc_quick_find"),
+                            );
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                let q = self.bar.quick.clone();
+                                self.quick_find(&q);
+                            }
+                        });
+                    }
                 }
                 Mode::Find => {
                     if tool(ui, Icon::FindNew, "New Request", true, labels) {
@@ -837,14 +839,13 @@ impl App {
     /// Set (`Some(true)`). No match (401) or a refused criterion (400):
     /// FileMaker's alert, Find mode and the previous found set stay
     /// (FND-02 §2.1).
-    pub fn find_combined(&mut self, extend: Option<bool>) {
-        let Some(t) = self.table() else { return };
+    /// Returns the found count when the find was performed.
+    pub fn find_combined(&mut self, extend: Option<bool>) -> Option<usize> {
+        let t = self.table()?;
         let before = self.found(t).clone();
         let reqs = self.requests_now();
-        let Some(d) = self.doc.as_ref() else { return };
-        let Some(l) = d.layouts.get(self.layout) else {
-            return;
-        };
+        let d = self.doc.as_ref()?;
+        let l = d.layouts.get(self.layout)?;
         let scope = match extend {
             None => engine::FindScope::New,
             Some(false) => engine::FindScope::Constrain(&before),
@@ -856,26 +857,28 @@ impl App {
             Err(engine::fmfind::FindError::NoRecords) => {
                 let msg = tx("No records match this find criteria.");
                 self.messages.push((String::new(), msg.into()));
-                return;
+                return None;
             }
             Err(e) => {
                 self.messages.push((String::new(), e.to_string()));
-                return;
+                return None;
             }
         };
         if !self.mode_exit() {
-            return;
+            return None;
         }
+        let n = found.len();
         self.found.insert(t, found);
         self.sorted.insert(t, false);
         self.current.insert(t, 0);
         self.mode = Some(Mode::Browse);
         self.fire(event::MODE_ENTER);
         self.fire(event::RECORD_LOAD);
+        Some(n)
     }
 
     /// The requests of Find mode, the one being edited included.
-    fn requests_now(&mut self) -> Vec<engine::Request> {
+    pub(crate) fn requests_now(&mut self) -> Vec<engine::Request> {
         self.switch_request(self.req);
         self.requests
             .iter()
@@ -890,12 +893,12 @@ impl App {
             .collect()
     }
 
-    /// Quick Find: records where every word starts a word of one of the
-    /// layout's fields (the layout's table), as FileMaker's search box.
-    /// Fields whose "Include field for Quick Find" is off are skipped.
+    /// Quick Find (FND-07, `engine::quick_find` on fmfind): every word of
+    /// `text` matches one of the layout's quick-find fields, over the
+    /// whole table. Empty text (400) and no match (401) keep the found
+    /// set; 401 shows the no-records alert.
     pub fn quick_find(&mut self, text: &str) {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-        if words.is_empty() || !self.commit() {
+        if !self.commit() {
             return;
         }
         let Some(t) = self.table() else { return };
@@ -903,41 +906,17 @@ impl App {
         let Some(l) = d.layouts.get(self.layout) else {
             return;
         };
-        let mut fields: Vec<u32> = l
-            .objects
-            .iter()
-            .filter(|o| {
-                o.kind == 1 && o.field_flags & fmp12::layouts::field_flags::NO_QUICK_FIND == 0
-            })
-            .filter_map(|o| {
-                let (to, f, _) = o.field?;
-                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some(f as u32)
-            })
-            .collect();
-        fields.sort_unstable();
-        fields.dedup();
-        let hits: Vec<usize> = (0..self.total(t))
-            .filter(|&r| {
-                let all: Vec<String> = fields
-                    .iter()
-                    .map(|f| d.db.value(t, r, *f).to_text().to_lowercase())
-                    .collect();
-                words.iter().all(|w| {
-                    all.iter().any(|v| {
-                        v.split(|c: char| !c.is_alphanumeric())
-                            .any(|x| x.starts_with(w.as_str()))
-                            || v.contains(w.as_str()) && !w.chars().all(char::is_alphanumeric)
-                    })
-                })
-            })
-            .collect();
-        if hits.is_empty() {
-            self.messages.push((
-                String::new(),
-                tx("No records match this find criteria.").into(),
-            ));
-            return;
-        }
+        let hits = match engine::quick_find(&d.db, l, text) {
+            Ok(h) => h,
+            Err(engine::fmfind::FindError::NoRecords) => {
+                self.messages.push((
+                    String::new(),
+                    tx("No records match this find criteria.").into(),
+                ));
+                return;
+            }
+            Err(_) => return,
+        };
         self.found.insert(t, hits);
         self.sorted.insert(t, false);
         self.current.insert(t, 0);

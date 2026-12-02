@@ -270,6 +270,11 @@ pub trait Host {
         None
     }
     fn refresh(&mut self) {}
+    /// Perform Find found `found` records with `requests` on occurrence
+    /// `to`: FND-08 records it in the recent finds (the host's file).
+    fn find_performed(&mut self, to: u32, requests: &[Request], found: usize) {
+        let _ = (to, requests, found);
+    }
     fn freeze(&mut self) {}
     fn beep(&mut self) {}
     /// An error while Set Error Capture is off: FileMaker shows it and lets
@@ -488,6 +493,8 @@ pub enum AppDialog {
     ScriptWorkspace,
     Preferences,
     FindReplace,
+    /// Open Edit Saved Finds (step 149, FND-08).
+    EditSavedFinds,
 }
 
 /// A file or folder seen by [`Host::file_stat`].
@@ -2409,6 +2416,9 @@ impl Engine {
                     return Err(error::NO_CRITERIA);
                 }
                 let found = engine::find_from(host.db(), to, &reqs);
+                if let Ok(f) = &found {
+                    host.find_performed(to, &reqs, f.len());
+                }
                 self.found(host, found, reqs)?;
             }
             (_, id::SHOW_ALL) => {

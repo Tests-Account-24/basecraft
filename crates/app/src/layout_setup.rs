@@ -7,7 +7,8 @@
 //! layout bar).
 
 use eframe::egui;
-use fmp12::layouts::{Layout, setup};
+use fmp12::layouts::{Layout, LayoutObject, setup};
+use fmstore::runtime::quickfind::{QF_EXCLUDED, RESET_PROMPT};
 // `ev`, not `event`: coverage_tests counts `event::` uses as triggers
 // the app fires; this module only lists them.
 use fmp12::triggers::{Trigger, event as ev, mode};
@@ -42,6 +43,10 @@ pub fn t(key: &'static str) -> &'static str {
         "Menu set" => "Jeu de menus",
         "Enable Quick Find" => "Activer la recherche rapide",
         "Reset Quick Find" => "Réinitialiser la recherche rapide",
+        "Behavior" => "Comportement",
+        "Include field for Quick Find" => "Inclure la rubrique dans la recherche rapide",
+        "Yes" => "Oui",
+        "No" => "Non",
         "Views available in Browse and Find mode:" => {
             "Vues disponibles en mode Utilisation et mode Recherche :"
         }
@@ -286,9 +291,9 @@ impl Setup {
                 true,
                 "Enable Quick Find",
             );
-            // ponytail: FileMaker enables it once fields were excluded
-            // from Quick Find on this layout; BaseCraft has nothing to reset.
-            ui.add_enabled(false, egui::Button::new(t("Reset Quick Find")));
+            if reset_quick_find_button(ui, &l.objects) {
+                reset_quick_find(&mut l.objects);
+            }
         });
     }
 
@@ -553,7 +558,100 @@ pub fn apply(to: &mut Layout, from: &Layout) -> bool {
         to.margins = from.margins;
         to.triggers.clone_from(&from.triggers);
     }
-    !same
+    // « Réinitialiser la recherche rapide » in the dialog.
+    let mut reset = false;
+    for (o, f) in to.objects.iter_mut().zip(&from.objects) {
+        if o.id == f.id && (o.field_flags, o.options) != (f.field_flags, f.options) {
+            (o.field_flags, o.options) = (f.field_flags, f.options);
+            reset = true;
+        }
+    }
+    !same || reset
+}
+
+/// Object flag bit set with a Quick Find exclusion (FND-07 §2.1; LAY-04's
+/// « has local properties »).
+const HAS_LOCAL: u64 = 0x0040_0000;
+
+/// FND-07: field object `o` is searched by Quick Find.
+pub fn in_quick_find(o: &LayoutObject) -> bool {
+    o.field_flags & QF_EXCLUDED == 0
+}
+
+/// Inspector › Data › Behavior « Inclure la rubrique dans la recherche
+/// rapide », stored as `fmstore::runtime::quickfind` does: field 8.1 bit
+/// `8000` (from its default 32) and object flag `00400000`, which stays
+/// while the object has local style rules, children or a portal.
+pub fn set_quick_find(o: &mut LayoutObject, include: bool) {
+    if include {
+        o.field_flags &= !QF_EXCLUDED;
+        let local = !fmp12::theme::ObjectStyle::parse(&o.style_raw)
+            .local
+            .is_empty()
+            || o.active_child.is_some()
+            || o.portal.is_some();
+        if !local {
+            o.options &= !HAS_LOCAL;
+        }
+    } else {
+        if o.field_flags == 0 {
+            o.field_flags = 32;
+        }
+        o.field_flags |= QF_EXCLUDED;
+        o.options |= HAS_LOCAL;
+    }
+}
+
+/// *Réinitialiser la recherche rapide*, answered *Oui*: every excluded
+/// field object is included again, except the locked ones.
+pub fn reset_quick_find(objects: &mut [LayoutObject]) {
+    for o in objects
+        .iter_mut()
+        .filter(|o| !in_quick_find(o) && o.options & fmp12::layouts::LOCKED == 0)
+    {
+        set_quick_find(o, true);
+    }
+}
+
+/// The *Réinitialiser la recherche rapide* button, enabled when a field
+/// object of `objects` is excluded, then FileMaker's question
+/// ([`RESET_PROMPT`], *Oui* / *Non*). `true` once answered *Oui*.
+pub fn reset_quick_find_button(ui: &mut egui::Ui, objects: &[LayoutObject]) -> bool {
+    let id = egui::Id::NULL.with("bc_reset_quick_find");
+    let on = objects.iter().any(|o| !in_quick_find(o));
+    if ui
+        .add_enabled(on, egui::Button::new(t("Reset Quick Find")))
+        .clicked()
+    {
+        ui.data_mut(|d| d.insert_temp(id, true));
+    }
+    if !ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        return false;
+    }
+    let prompt = if i18n::french() {
+        RESET_PROMPT
+    } else {
+        "Reset the Quick Find setting of all fields on this layout to the default? (Locked fields cannot be reset.)"
+    };
+    let mut answer = None;
+    egui::Modal::new(id.with("ask")).show(ui.ctx(), |ui| {
+        ui.label(prompt);
+        ui.horizontal(|ui| {
+            if ui.button(t("Yes")).clicked() {
+                answer = Some(true);
+            }
+            if ui.button(t("No")).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    match answer {
+        Some(a) => {
+            ui.data_mut(|d| d.remove::<bool>(id));
+            a
+        }
+        None => false,
+    }
 }
 
 /// Browse mode's Layout Setup effects on the fields of record `rec`:

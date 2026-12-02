@@ -370,6 +370,24 @@ pub fn save_find(
     })
 }
 
+/// *Supprimer* in the manager (🔸 not observed): the name `03/<id>`
+/// goes, and the entry too unless it is in the recent order (it stays a
+/// recent find). `false` when `id` is not a saved find.
+pub fn delete_saved_find(file: &mut Vec<u8>, id: u32, layout: Layout) -> Result<bool, UpdateError> {
+    edit(file, layout, |m| {
+        let f = finds_of(m);
+        if f.finds.get(&id).is_none_or(|e| e.name.is_none()) {
+            return false;
+        }
+        let name = at(&[&[NAMES], &key_number(id).unwrap_or_default()]);
+        m.remove(&ItemKey::value(name));
+        if !f.recent.contains(&id) {
+            crate::tables::remove_under(m, &entry(id));
+        }
+        true
+    })
+}
+
 /// The criteria label (§2.2): ` ET ` within a request, `; OU ` between
 /// requests. 🔸 omit requests and ranges are not marked.
 pub fn criteria_label(requests: &[StoredRequest]) -> String {

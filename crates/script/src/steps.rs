@@ -91,6 +91,7 @@ pub mod sid {
     pub const OPEN_SCRIPT_WORKSPACE: u16 = 88;
     pub const OPEN_SETTINGS: u16 = 105;
     pub const OPEN_FIND_REPLACE: u16 = 129;
+    pub const OPEN_EDIT_SAVED_FINDS: u16 = 149;
 }
 
 /// FileMaker's design dialogs BaseCraft has no equivalent of (Manage
@@ -104,13 +105,13 @@ pub const DESIGN_DIALOGS: [u16; 8] = [38, 112, 113, 114, 140, 151, 156, 165];
 /// server-only, plug-ins, AI, macOS-only, transactions over a host: they
 /// return [`error::UNAVAILABLE`] as FileMaker does on Windows (FORMAT.md
 /// §8). Also FileMaker's dialogs BaseCraft does not have (Open Help, the
-/// design dialogs of [`DESIGN_DIALOGS`], Edit Saved Finds, Hosts, Upload
+/// design dialogs of [`DESIGN_DIALOGS`], Hosts, Upload
 /// to Host, Favorites, Starter Solution): FileMaker opens them, BaseCraft
 /// returns 3.
 pub const UNSUPPORTED: &[u16] = &[
-    32, 38, 57, 59, 64, 67, 96, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 142, 149,
-    151, 152, 156, 157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213,
-    214, 215, 216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
+    32, 38, 57, 59, 64, 67, 96, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 142, 151,
+    152, 156, 157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214,
+    215, 216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
@@ -449,50 +450,19 @@ impl Engine {
                     Some(c) => self.eval(host, frame, &c)?.to_text(),
                     None => String::new(),
                 };
-                let (table, _, _) = Self::context(host);
-                // The layout's fields with "Include field for Quick Find" on.
+                // FND-07: the front layout's quick-find fields, even with
+                // Quick Find off on the layout; 400 and 401 keep the
+                // found set (§2.4).
                 let layout = host.window().layout;
                 let db = host.db();
-                let fields: Vec<u32> = db
-                    .layouts
-                    .iter()
-                    .filter(|l| l.id == layout)
-                    .flat_map(|l| &l.objects)
-                    .filter(|o| {
-                        o.kind == 1
-                            && o.field_flags & fmp12::layouts::field_flags::NO_QUICK_FIND == 0
-                    })
-                    .filter_map(|o| o.field)
-                    .filter(|(to, _, _)| {
-                        db.table_of((to & 0xFFF) as u32)
-                            .is_some_and(|t| t.id == table)
-                    })
-                    .map(|(_, f, _)| f as u32)
-                    .collect();
-                let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-                if words.is_empty() {
-                    return Err(error::NO_CRITERIA);
+                let hits = match db.layouts.iter().find(|l| l.id == layout) {
+                    Some(l) => engine::quick_find(db, l, &text),
+                    None => Err(engine::fmfind::FindError::NoRecords),
+                };
+                match hits {
+                    Ok(h) => self.found(host, Ok(h), Vec::new()),
+                    Err(e) => Err(u32::from(e.code())),
                 }
-                let db = host.db();
-                let n = db.table(table).map_or(0, |t| t.records.len());
-                let hits: Vec<usize> = (0..n)
-                    .filter(|&r| {
-                        let all: Vec<String> = fields
-                            .iter()
-                            .map(|f| db.value(table, r, *f).to_text().to_lowercase())
-                            .collect();
-                        words
-                            .iter()
-                            .all(|w| all.iter().any(|v| v.contains(w.as_str())))
-                    })
-                    .collect();
-                // No match: error 401 and an empty found set (FileMaker 26).
-                let hits = Some(hits).filter(|h| !h.is_empty());
-                self.found(
-                    host,
-                    hits.ok_or(engine::fmfind::FindError::NoRecords),
-                    Vec::new(),
-                )
             })(),
             // Windows.
             NEW_WINDOW => self.new_window(host, frame, s, s.inline_id().filter(|_| s.arg == 5)),
@@ -848,6 +818,7 @@ impl Engine {
             )),
             OPEN_SETTINGS => ui(UiRequest::Dialog(crate::AppDialog::Preferences)),
             OPEN_FIND_REPLACE => ui(UiRequest::Dialog(crate::AppDialog::FindReplace)),
+            OPEN_EDIT_SAVED_FINDS => ui(UiRequest::Dialog(crate::AppDialog::EditSavedFinds)),
             id if DESIGN_DIALOGS.contains(&id) && !host.db().full_access() => {
                 Err(engine::PRIVILEGES)
             }
