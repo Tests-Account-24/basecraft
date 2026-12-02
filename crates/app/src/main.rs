@@ -39,6 +39,7 @@ mod layout_setup;
 mod look;
 #[cfg(test)]
 mod m4_tests;
+mod manage_db;
 mod menus;
 mod objects;
 mod phone;
@@ -230,6 +231,8 @@ struct App {
     menu_state: menus::State,
     /// Edit › Spelling, File Options (`spelling_ui.rs`).
     spell: spelling_ui::State,
+    /// File › Manage › Database… (`manage_db.rs`).
+    manage_db: Option<Box<manage_db::Dialog>>,
     /// Tools › Add-ons… (`addons_ui.rs`).
     addons: addons_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
@@ -2836,6 +2839,7 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        self.manage_database_dialog(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.addons_dialog(&ctx);
@@ -2961,6 +2965,12 @@ impl App {
             self.open_workspace();
             focus_tool_window(ctx, workspace::KEY);
         }
+        // File › Manage › Database… (before Ctrl+D takes it).
+        if self.doc.as_ref().is_some_and(|d| d.db.full_access())
+            && key(M::COMMAND | M::SHIFT, Key::D)
+        {
+            self.open_manage_database();
+        }
         // File › Hosts › Show Hosts…, Favorites › Show Favorites…, Quick
         // Open… (APP-01).
         if key(M::COMMAND | M::SHIFT, Key::O) {
@@ -3006,7 +3016,8 @@ impl App {
     /// layout (or Layout mode). `keys`: this window takes the keyboard.
     fn window_ui(&mut self, ui: &mut egui::Ui, keys: bool) {
         let ctx = ui.ctx().clone();
-        if keys {
+        // Manage Database takes the keys (its type shortcuts) while open.
+        if keys && self.manage_db.is_none() {
             self.window_keys(&ctx);
             self.keystrokes(&ctx);
         }
