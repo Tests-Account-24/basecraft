@@ -1338,6 +1338,14 @@ impl Dialog {
         }
     }
 
+    /// VIS-21: « Modifier le lien » on the first relationship.
+    #[cfg(test)]
+    pub(crate) fn open_first_relationship(&mut self) {
+        if let Some(r) = self.db.relationships.first() {
+            self.open_relationship(r.id);
+        }
+    }
+
     /// « Modifier le lien » for a new relationship.
     fn new_relationship(&mut self) {
         let mut tos = self.db.occurrences.iter().map(|o| o.id);
@@ -1352,7 +1360,12 @@ impl Dialog {
             .map_err(EditError::from)
             .and_then(|ed| ed.relationship_spec(id));
         match spec {
-            Ok(s) => self.rel_edit = Some(RelEdit::new(Some(id), s)),
+            Ok(s) => {
+                // Its first pair selected (VIS-21).
+                let mut e = RelEdit::new(Some(id), s);
+                e.select(0);
+                self.rel_edit = Some(e);
+            }
             Err(e) => self.alert = Some(message(&e, false)),
         }
     }
@@ -1385,163 +1398,279 @@ impl Dialog {
         let mut done = None;
         let title = l("Modifier le lien", "Edit Relationship");
         let shut = wpf::dialog(ctx, "md_rel_edit", title, REL_SIZE, |ui| {
-            let mut body = footed_body(ui);
-            egui::ScrollArea::vertical()
-                .id_salt("md_rel_body")
-                .auto_shrink(false)
-                .show(&mut body, |ui| {
-            ui.label(l(
-                "Un lien définit le jeu d'enregistrements liés concordants d'une table pour chaque enregistrement d'une autre table. Indiquez la paire de rubriques désirée pour trouver les enregistrements. Pour créer des liens complexes, utilisez d'autres paires.",
+            // VIS-21: every control at the sheet's rectangle.
+            use chrome::rgb;
+            use wpf::{INK, ROW_INK, at};
+            let o = wpf::origin(ui);
+            let p = ui.painter().clone();
+            let fr = i18n::french();
+            let intro = l(
+                "Un lien définit le jeu d'enregistrements liés concordants d'une table pour chaque enregistrement d'une autre table. Indiquez la paire de rubriques désirée pour trouver les enregistrements. Pour créer des liens complexes, utilisez d’autres paires.",
                 "A relationship defines the set of matching related records in one table for each record in another table. Specify the pair of fields used to find the records. Use more pairs for complex relationships.",
-            ));
+            );
+            let shown = if fr {
+                "Un lien définit le jeu d'enregistrements liés concordants d'une table pour chaque enregistrement d'une autre\ntable. Indiquez la paire de rubriques désirée pour trouver les enregistrements. Pour créer des liens complexes,\nutilisez d’autres paires."
+            } else {
+                intro
+            };
+            wpf::para_lines(ui, at(o, [8.0, 39.0, 571.0, 45.0]), intro, shown);
             let (left, right) = (e.spec.left, e.spec.right);
-            // The two field lists share the width left by the operators.
-            let gap = ui.spacing().item_spacing.x;
-            let list_w = ((ui.available_width() - 40.0 - 2.0 * gap) / 2.0).max(120.0);
-            ui.horizontal(|ui| {
-                let mut tos = [left, right];
-                for (i, to) in tos.iter_mut().enumerate() {
-                    if i == 1 {
-                        // The operators, between the two field lists.
-                        ui.vertical(|ui| {
-                            ui.set_width(40.0);
-                            ui.add_space(24.0);
-                            for op in OPERATORS {
-                                ui.selectable_value(&mut e.op, op, op.symbol());
+            let mut tos = [left, right];
+            // (The operator first: the two Table menus are the last drop-downs.)
+            let ops: Vec<(JoinOp, &str, bool)> = OPERATORS
+                .iter()
+                .map(|&op| (op, op.symbol(), op == e.op))
+                .collect();
+            let r = at(o, [255.0, 157.0, 61.0, 21.0]);
+            if let Some(op) = wpf::combo(ui, r, "md_rel_op", e.op.symbol(), true, &ops) {
+                e.op = op;
+            }
+            // The tables and their field lists (rows 20 px, names 12 px in).
+            let lists = [(8.0, 242.0, rgb(0xB7D9ED)), (321.0, 282.0, rgb(0x828790))];
+            for (i, (x, w, border)) in lists.into_iter().enumerate() {
+                wpf::text(ui, o, [8.0, 320.0][i], 99.0, l("Table :", "Table:"), INK);
+                let items: Vec<(u32, &str, bool)> = db
+                    .occurrences
+                    .iter()
+                    .map(|oc| (oc.id, oc.name.as_str(), oc.id == tos[i]))
+                    .collect();
+                let r = at(o, [[53.0, 366.0][i], 95.0, [198.0, 237.0][i], 21.0]);
+                let id = format!("md_rel_to{i}");
+                if let Some(v) = wpf::combo(ui, r, &id, &to_name(tos[i]), e.id.is_none(), &items) {
+                    tos[i] = v;
+                }
+                wpf::list_box(ui, at(o, [x, 121.0, w, 136.0]), border);
+                let fs: Vec<_> = db
+                    .table_of(tos[i])
+                    .map(|t| {
+                        t.fields
+                            .iter()
+                            .map(|f| (f.id, f.name.clone(), f.kind == FieldKind::Summary))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new().max_rect(at(o, [x + 1.0, 122.0, w - 2.0, 134.0])),
+                );
+                let sel = if i == 0 { e.lf } else { e.rf };
+                let mut pick = None;
+                egui::ScrollArea::vertical()
+                    .id_salt(("md_rel_fields", i))
+                    .auto_shrink(false)
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(1.0);
+                        for (id, n, off) in &fs {
+                            let (rr, _) = ui.allocate_exact_size(
+                                egui::vec2(w - 2.0, 20.0),
+                                egui::Sense::hover(),
+                            );
+                            let o = rr.min - egui::vec2(x + 1.0, 123.0);
+                            let hl = at(o, [x + 2.0, 123.0, w - 4.0, 19.0]);
+                            if *id == sel {
+                                // The left list has the focus.
+                                let (fill, line) = if i == 0 {
+                                    (rgb(0xDCF5FE), rgb(0x98DDFB))
+                                } else {
+                                    (rgb(0xEFEFEF), rgb(0xCFCFCF))
+                                };
+                                let p = ui.painter();
+                                p.rect_filled(hl, 0.0, fill);
+                                p.rect_stroke(
+                                    hl,
+                                    0.0,
+                                    egui::Stroke::new(1.0, line),
+                                    egui::StrokeKind::Inside,
+                                );
                             }
-                        });
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(list_w);
-                        ui.horizontal(|ui| {
-                            ui.label(l("Table :", "Table:"));
-                            ui.add_enabled_ui(e.id.is_none(), |ui| {
-                                occurrence_menu(ui, &format!("md_rel_to{i}"), db, to);
-                            });
-                        });
-                        let f = if i == 0 { &mut e.lf } else { &mut e.rf };
-                        egui::ScrollArea::vertical()
-                            .id_salt(("md_rel_fields", i))
-                            .auto_shrink([false, true])
-                            .max_height(200.0)
-                            // The first list sat in a row as tall as one
-                            // line: only three fields showed.
-                            .min_scrolled_height(200.0)
-                            .show(ui, |ui| {
-                                for (id, n) in fields(*to) {
-                                    ui.selectable_value(f, id, n);
-                                }
-                            });
+                            // A summary field cannot be matched: greyed.
+                            let ink = if *off { rgb(0x6D6D6D) } else { ROW_INK };
+                            let tr =
+                                at(o, [x + 12.0, 125.0, wpf::width(ui, n).min(w - 20.0), 15.0]);
+                            let hits = [
+                                wpf::row(ui, hl, ("md_rel_field", i, *id)),
+                                wpf::text_in(ui, tr, n, n, ink),
+                            ];
+                            if !off && hits.iter().any(|h| h.clicked()) {
+                                pick = Some(*id);
+                            }
+                        }
                     });
+                if let Some(f) = pick {
+                    *(if i == 0 { &mut e.lf } else { &mut e.rf }) = f;
                 }
-                if tos != [left, right] {
-                    // 🔸 Another table drops the pairs and sorts of the old one.
-                    e = RelEdit::new(None, empty_spec(tos[0], tos[1]));
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button(l("Ajouter", "Add")).clicked() {
-                    e.add();
-                }
-                if ui
-                    .add_enabled(e.can_modify(), egui::Button::new(l("Modifier", "Change")))
-                    .clicked()
-                {
-                    e.modify();
-                }
-                let sel = e.sel.is_some();
-                if ui
-                    .add_enabled(sel, egui::Button::new(l("Dupliquer", "Duplicate")))
-                    .clicked()
-                {
-                    e.duplicate();
-                }
-                if ui
-                    .add_enabled(sel, egui::Button::new(l("Supprimer", "Delete")))
-                    .clicked()
-                {
-                    e.delete();
-                }
-            });
-            ui.columns(2, |c| {
-                c[0].strong(to_name(left));
-                c[1].strong(to_name(right));
-            });
+            }
+            if tos != [left, right] {
+                // 🔸 Another table drops the pairs and sorts of the old one.
+                e = RelEdit::new(None, empty_spec(tos[0], tos[1]));
+            }
+            // The pairs: their buttons, column titles and list.
+            let b = |x: f32, y: f32| at(o, [x, y, 75.0, 22.0]);
+            if wpf::button(ui, b(448.0, 265.0), l("Ajouter", "Add"), true, false).clicked() {
+                e.add();
+            }
+            if wpf::button(
+                ui,
+                b(528.0, 265.0),
+                l("Modifier", "Change"),
+                e.can_modify(),
+                false,
+            )
+            .clicked()
+            {
+                e.modify();
+            }
+            let sel = e.sel.is_some();
+            if wpf::button(ui, b(448.0, 403.0), l("Dupliquer", "Duplicate"), sel, false).clicked() {
+                e.duplicate();
+            }
+            if wpf::button(ui, b(528.0, 403.0), l("Supprimer", "Delete"), sel, false).clicked() {
+                e.delete();
+            }
+            let (ln, rn) = (to_name(left), to_name(right));
+            wpf::text_in(ui, at(o, [65.0, 289.0, 214.0, 16.0]), &ln, &ln, INK);
+            wpf::text_in(ui, at(o, [304.0, 289.0, 274.0, 16.0]), &rn, &rn, INK);
+            wpf::list_box(ui, at(o, [8.0, 308.0, 595.0, 87.0]), rgb(0x828790));
+            let mut child =
+                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [9.0, 309.0, 593.0, 85.0])));
+            let mut pick = None;
             egui::ScrollArea::vertical()
                 .id_salt("md_rel_pairs")
-                .auto_shrink([false, true])
-                .max_height(100.0)
-                .min_scrolled_height(100.0)
-                .show(ui, |ui| {
-                    let mut pick = None;
-                    for (i, p) in e.spec.predicates.iter().enumerate() {
-                        let text = format!(
-                            "{}{} {} {}",
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(1.0);
+                    for (i, pr) in e.spec.predicates.iter().enumerate() {
+                        let (rr, _) =
+                            ui.allocate_exact_size(egui::vec2(593.0, 20.0), egui::Sense::hover());
+                        let o = rr.min - egui::vec2(9.0, 310.0);
+                        let hl = at(o, [10.0, 310.0, 591.0, 19.0]);
+                        if e.sel == Some(i) {
+                            let p = ui.painter();
+                            p.rect_filled(hl, 0.0, rgb(0xEFEFEF));
+                            p.rect_stroke(
+                                hl,
+                                0.0,
+                                egui::Stroke::new(1.0, rgb(0xCFCFCF)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let lname = format!(
+                            "{}{}",
                             if i == 0 { "" } else { l("ET ", "AND ") },
-                            field_name(left, p.left_field),
-                            p.op.symbol(),
-                            field_name(right, p.right_field)
+                            field_name(left, pr.left_field)
                         );
-                        if ui.selectable_label(e.sel == Some(i), text).clicked() {
+                        let rname = field_name(right, pr.right_field);
+                        let text = format!("{lname} {} {rname}", pr.op.symbol());
+                        let row = wpf::row(ui, hl, ("md_rel_pair", i));
+                        row.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::accesskit::Role::Row,
+                                true,
+                                e.sel == Some(i),
+                                &text,
+                            )
+                        });
+                        let w = |s: &str| wpf::width(ui, s);
+                        let hits = [
+                            row,
+                            wpf::text_in(
+                                ui,
+                                at(o, [70.0, 312.0, w(&lname).min(210.0), 15.0]),
+                                &lname,
+                                &lname,
+                                ROW_INK,
+                            ),
+                            wpf::text_in(
+                                ui,
+                                at(o, [288.0, 312.0, 14.0, 15.0]),
+                                pr.op.symbol(),
+                                pr.op.symbol(),
+                                ROW_INK,
+                            ),
+                            wpf::text_in(
+                                ui,
+                                at(o, [310.0, 312.0, w(&rname).min(280.0), 15.0]),
+                                &rname,
+                                &rname,
+                                ROW_INK,
+                            ),
+                        ];
+                        if hits.iter().any(|h| h.clicked()) {
                             pick = Some(i);
                         }
                     }
-                    if let Some(i) = pick {
-                        e.select(i);
-                    }
                 });
-            ui.separator();
+            if let Some(i) = pick {
+                e.select(i);
+            }
+            // The options, a column per table, each under its title and line.
             let create_ok = e.can_create();
             let mut open_sort = None;
-            // Side by side, each column wraps its long labels.
-            ui.columns(2, |c| {
-                for (i, (ui, to)) in c.iter_mut().zip([left, right]).enumerate() {
-                    ui.strong(to_name(to));
-                    let s = e.side(i);
-                    ui.add_enabled(
-                        create_ok,
-                        egui::Checkbox::new(
-                            &mut s.create,
-                            l(
-                                "Permettre la création d'enregistrements via ce lien",
-                                "Allow creation of records in this table via this relationship",
-                            ),
-                        ),
-                    );
-                    ui.checkbox(
-                        &mut s.delete,
-                        l(
-                            "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
-                            "Delete related records in this table when a record is deleted in the other table",
-                        ),
-                    );
-                    ui.horizontal(|ui| {
-                        let mut on = !s.sort.is_empty();
-                        if ui
-                            .checkbox(&mut on, l("Trier les enregistrements", "Sort records"))
-                            .changed()
-                        {
-                            if on {
-                                // Opens « Tri » at once; cancelled, the box stays unchecked.
-                                open_sort = Some((i, Vec::new()));
-                            } else {
-                                s.sort.clear();
-                            }
-                        }
-                        if ui
-                            .add_enabled(on, egui::Button::new(l("Définir…", "Specify…")))
-                            .clicked()
-                        {
-                            open_sort = Some((i, sort_keys(&s.sort)));
-                        }
-                    });
+            for (i, (x, line)) in [(8.0, 275.0), (321.0, 280.0)].into_iter().enumerate() {
+                let name = to_name([left, right][i]);
+                wpf::text_in(
+                    ui,
+                    at(o, [x, 430.0, [290.0, 282.0][i], 16.0]),
+                    &name,
+                    &name,
+                    INK,
+                );
+                p.rect_filled(at(o, [x, 448.0, line, 1.0]), 0.0, rgb(0xA0A0A0));
+                let s = e.side(i);
+                let create = l(
+                    "Permettre la création d'enregistrements via ce lien",
+                    "Allow creation of records in this table via this relationship",
+                );
+                let shown = if fr {
+                    "Permettre la création d'enregistrements via ce\nlien"
+                } else {
+                    create
+                };
+                let r = at(o, [x, 459.0, 280.0, 29.0]);
+                wpf::check_lines(ui, r, create, shown, &mut s.create, create_ok);
+                let delete = l(
+                    "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
+                    "Delete related records in this table when a record is deleted in the other table",
+                );
+                let shown = if fr {
+                    "Supprimer les enreg. liés de cette table quand un\nenreg. est supprimé de l'autre table"
+                } else {
+                    delete
+                };
+                let r = at(o, [x, 493.0, 280.0, 29.0]);
+                wpf::check_lines(ui, r, delete, shown, &mut s.delete, true);
+                let mut on = !s.sort.is_empty();
+                let sort = l("Trier les enregistrements", "Sort records");
+                // (WPF's box is wider than its caption: 163 px.)
+                let r = at(o, [x, 527.0, 163.0, 15.0]);
+                if wpf::check_in(ui, r, sort, true, &mut on, true).clicked() {
+                    if on {
+                        // Opens « Tri » at once; cancelled, the box stays unchecked.
+                        open_sort = Some((i, Vec::new()));
+                    } else {
+                        s.sort.clear();
+                    }
                 }
-            });
+                let define = l("Définir...", "Specify...");
+                if wpf::button(ui, b([206.0, 528.0][i], 523.0), define, on, false).clicked() {
+                    open_sort = Some((i, sort_keys(&s.sort)));
+                }
+            }
             if let Some((i, order)) = open_sort {
                 e.sort = Some((i, SortDialog::new(order)));
             }
-                });
-            done = footer(ui, !e.spec.predicates.is_empty());
+            let ok = wpf::button(
+                ui,
+                b(448.0, 555.0),
+                "OK",
+                !e.spec.predicates.is_empty(),
+                true,
+            )
+            .clicked();
+            let cancel =
+                wpf::button(ui, b(528.0, 555.0), l("Annuler", "Cancel"), true, false).clicked();
+            done = (ok || cancel).then_some(ok);
             // « Tri » over « Modifier le lien » (nested in its window).
             if let Some((i, mut st)) = e.sort.take() {
                 let to = if i == 0 { e.spec.left } else { e.spec.right };
@@ -1957,9 +2086,9 @@ fn op_label(op: SummaryOp) -> &'static str {
     }
 }
 
-/// « Modifier le lien »'s and « Tri »'s client areas: their content fits
-/// without scrolling (`rel_dialog_fits`).
-const REL_SIZE: [f32; 2] = [640.0, 560.0];
+/// « Modifier le lien »'s client area (VIS-21) and « Tri »'s: their
+/// content fits without scrolling (`rel_dialog_fits`).
+const REL_SIZE: [f32; 2] = [610.0, 555.0];
 const SORT_SIZE: [f32; 2] = [560.0, 380.0];
 
 /// The client area of `ui`, 10 px in, above [`footer`]'s row.

@@ -141,11 +141,11 @@ def same_font(a, b):
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle")
+KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
+DECOR = ("séparateur", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -156,7 +156,8 @@ def described(label):
     if not m:
         return None, None
     s, value = m.group(1), None
-    q = re.search(r",?\s*«\s*(.*?)\s*»\s*$", s)
+    # « (liste Table gauche, « Clients », grisée) »: a state may follow.
+    q = re.search(r",?\s*«\s*(.*?)\s*»(,[^«»]*)?\s*$", s)
     if q:
         s, value = s[: q.start()], q.group(1)
     # « (rubrique Factures::Montant, rangée 1) »: the row is where it is,
@@ -368,6 +369,8 @@ def check():
     assert described("(bouton Enregistrement suivant)") == ("enregistrement suivant", None)
     assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
     assert described("Nom") == (None, None)
+    assert described("(liste Table gauche, « Clients », grisée)") == ("liste table gauche", "Clients")
+    assert described("(style Icône seule)") == ("icône seule", None)
     assert same_font("Helvetica Neue*", "HelveticaNeue")
     assert same_font("Segoe UI* (gras)", "Segoe UI")
     assert described("(zone d'édition du script)") == ("édition du script", None)

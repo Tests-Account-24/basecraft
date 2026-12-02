@@ -648,6 +648,10 @@ fn bold(ctx: &egui::Context, px: f32) -> Font {
     (crate::fonts::bold(ctx, px), "Segoe UI")
 }
 
+fn semibold(ctx: &egui::Context, px: f32) -> Font {
+    (crate::fonts::semibold(ctx, px), crate::fonts::SEMIBOLD)
+}
+
 fn mono(ctx: &egui::Context, px: f32) -> Font {
     (crate::fonts::mono(ctx, px), "Consolas")
 }
@@ -732,7 +736,7 @@ fn hline(p: &egui::Painter, x: impl Into<egui::Rangef>, y: f32, c: Color32) {
 }
 
 /// A pane's 24 px header: the gradient, its line below, the title at 5 px
-/// in bold 11 px, a region named `name` (95 px, as FileMaker's).
+/// in Semibold 10 px, a region named `name` (95 px, as FileMaker's).
 fn header(ui: &egui::Ui, r: Rect, title: &str, name: &str, dark: bool) {
     let p = ui.painter();
     let (top, bottom) = if dark {
@@ -744,7 +748,7 @@ fn header(ui: &egui::Ui, r: Rect, title: &str, name: &str, dark: bool) {
     hline(p, r.x_range(), r.bottom() - 1.0, LINE);
     crate::chrome::region(ui, Rect::from_min_size(r.min, vec2(95.0, 24.0)), name);
     let t = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(0.0, 12.0));
-    let f = bold(ui.ctx(), CAPTION_PX);
+    let f = semibold(ui.ctx(), CAPTION_PX);
     let t = t.with_max_x(t.left() + text_width(ui, title, &f));
     run(
         ui,

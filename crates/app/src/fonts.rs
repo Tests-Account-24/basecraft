@@ -28,8 +28,13 @@ pub fn install_ui_font(ctx: &egui::Context) {
     #[cfg(windows)]
     {
         // The Script Workspace's step text (Consolas) and the WPF windows'
-        // bold titles: installed fonts read at run time, never bundled.
-        for (name, file) in [(MONO, "consola.ttf"), (BOLD, "segoeuib.ttf")] {
+        // bold titles, its pane titles (Semibold): installed fonts read at
+        // run time, never bundled.
+        for (name, file) in [
+            (MONO, "consola.ttf"),
+            (BOLD, "segoeuib.ttf"),
+            (SEMIBOLD, "seguisb.ttf"),
+        ] {
             if let Ok(data) = std::fs::read(fonts_dir().join(file)) {
                 ctx.add_font(FontInsert::new(
                     name,
@@ -78,6 +83,7 @@ fn segoe_ui() -> std::path::PathBuf {
 
 const MONO: &str = "Consolas";
 const BOLD: &str = "Segoe UI Bold";
+pub const SEMIBOLD: &str = "Segoe UI Semibold";
 
 /// `name`'s font at `px` where [`install_ui_font`] found it, else `or`.
 fn installed(ctx: &egui::Context, name: &'static str, px: f32, or: FontFamily) -> egui::FontId {
@@ -104,6 +110,11 @@ pub fn mono(ctx: &egui::Context, px: f32) -> egui::FontId {
 /// The chrome's bold font: the installed Segoe UI Bold, else the regular one.
 pub fn bold(ctx: &egui::Context, px: f32) -> egui::FontId {
     installed(ctx, BOLD, px, FontFamily::Proportional)
+}
+
+/// The installed Segoe UI Semibold (VIS-07's pane titles), else the bold.
+pub fn semibold(ctx: &egui::Context, px: f32) -> egui::FontId {
+    installed(ctx, SEMIBOLD, px, bold(ctx, px).family)
 }
 
 /// The chrome's font family, for the visual reports.

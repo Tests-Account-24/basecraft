@@ -348,6 +348,29 @@ const WINDOWS: &[Vis] = &[
             })
         },
     },
+    Vis {
+        id: "VIS-16",
+        crop: Crop::Area(|| modal("button_popover")),
+        // A new button in the body, below the portal (not saved).
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().vis_new_button();
+        },
+    },
+    Vis {
+        id: "VIS-21",
+        crop: Crop::Area(|| modal("md_rel_edit")),
+        open: |h| {
+            h.state_mut().open_manage_database();
+            h.run_steps(2);
+            h.state_mut()
+                .manage_db
+                .as_mut()
+                .unwrap()
+                .open_first_relationship();
+        },
+    },
 ];
 
 /// The analyst's folder: `$BASECRAFT_ANALYSE`, else `basecraft-cleanroom/
