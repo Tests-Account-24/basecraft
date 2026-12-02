@@ -408,8 +408,8 @@ pub use crate::scripts::{
 };
 use crate::textio::{
     ADD_REMAINING, AUTO_ENTER, BY_NAME, ExportOptions, Format, ImportOptions, Map, Method,
-    Transfer, XmlMeta, excel_options_of, export_fields, export_xml, format_of, save_excel_of,
-    transfer_of,
+    Transfer, XmlMeta, display, encode, excel_options_of, export_fields, export_order_of,
+    export_xml, format_of, related_rows, save_excel_of, transfer_of, write_text,
 };
 pub use crate::transactions::{FIELD_NOT_MODIFIABLE, RECORD_LOCKED, RECORD_MISSING};
 use crate::transactions::{Flow, Locks, Transaction};
@@ -3199,15 +3199,28 @@ impl Runtime {
             None => (vec![], FILE_MISSING),
         };
         match t {
-            Transfer::Export(o) => match paths.first() {
-                Some(p) if o.format == Format::Excel => {
-                    let names_row = excel_options_of(step).names_row;
-                    let meta = self.excel_meta(step, calc, names_row, [0, 1, 2, 3]);
-                    self.export_to(&p.clone(), &o, &meta)
+            Transfer::Export(o) => {
+                let order = self.related_order(step);
+                match (paths.first(), order) {
+                    (Some(p), order) if o.format == Format::Excel => {
+                        let names_row = excel_options_of(step).names_row;
+                        let meta = self.excel_meta(step, calc, names_row, [0, 1, 2, 3]);
+                        match order {
+                            Some(order) => self.export_order_to(&p.clone(), &o, &order, &meta),
+                            None => self.export_to(&p.clone(), &o, &meta),
+                        }
+                    }
+                    (Some(p), Some(order)) => {
+                        let meta = XlsxMeta {
+                            utc: self.utc_now(),
+                            ..XlsxMeta::default()
+                        };
+                        self.export_order_to(&p.clone(), &o, &order, &meta)
+                    }
+                    (Some(p), None) => self.export_records(&p.clone(), &o),
+                    (None, _) => Ok(code),
                 }
-                Some(p) => self.export_records(&p.clone(), &o),
-                None => Ok(code),
-            },
+            }
             Transfer::Import(o) if matches!(o.format, Format::Folder(_)) => {
                 match paths.into_iter().find(|p| self.fs.list_dir(p).is_some()) {
                     Some(p) => self.import_folder(&p, &o),
@@ -3497,6 +3510,138 @@ impl Runtime {
             }
             Format::Excel => export_xlsx(&self.file, table, &ids, o, self.locale, meta)?,
             _ => crate::textio::export_text(&self.file, table, &ids, o, self.locale)?,
+        };
+        Ok(if self.fs.write(path, &data) {
+            0
+        } else {
+            FILE_MISSING
+        })
+    }
+
+    /// IO-02 v1.4 §2.3.1: `step`'s export order when one of its fields is
+    /// related (an occurrence other than the window's, with a route to
+    /// it); `None` otherwise, the order then read as plain field ids.
+    fn related_order(&self, step: &Step) -> Option<Vec<(u32, u32)>> {
+        let order = export_order_of(step)?;
+        let ctx = self.context_occurrence();
+        let related = |occ: u32| Some(occ) != ctx && self.hops(occ).is_some();
+        order.iter().any(|e| related(e.0)).then_some(order)
+    }
+
+    /// IO-02 v1.4 §2.3.1: the columns (name, type) and rows of export order
+    /// `order` (occurrence, field) over records `ids`: a related field is
+    /// named `occurrence::field` and gives one row per related record
+    /// ([`related_rows`]), in the order the relationship gives (🔸 its
+    /// sort is not applied). An occurrence that is the window's or has no
+    /// route to it reads the record's own field.
+    #[allow(clippy::type_complexity)]
+    fn order_rows(
+        &self,
+        ids: &[u32],
+        order: &[(u32, u32)],
+    ) -> Result<(Vec<(String, DataType)>, Vec<Vec<String>>), RecordError> {
+        let table = self.window().record.table;
+        let ctx = self.context_occurrence();
+        let occs = read_occurrences(&self.file).unwrap_or_default();
+        let mut routes: HashMap<u32, Hops> = HashMap::new();
+        // (occurrence, field, related) per column.
+        let mut cols: Vec<(u32, u16, bool)> = vec![];
+        let mut heads = vec![];
+        for &(occ, f) in order {
+            if Some(occ) != ctx
+                && !routes.contains_key(&occ)
+                && let Some(h) = self.hops(occ)
+            {
+                routes.insert(occ, h);
+            }
+            let related = Some(occ) != ctx && routes.contains_key(&occ);
+            let t = match related {
+                true => self.occurrence_table(occ).ok_or(RecordError::NoField(f))?,
+                false => table,
+            };
+            let (fid, name, ty) = export_fields(&self.file, t, &[f])?
+                .pop()
+                .ok_or(RecordError::NoField(f))?;
+            let head = match related {
+                true => {
+                    let o = occs.get(&occ).map_or("", |o| o.name.as_str());
+                    format!("{o}::{name}")
+                }
+                false => name,
+            };
+            cols.push((occ, fid, related));
+            heads.push((head, ty));
+        }
+        let value = |rec: &Record, fid: u16| {
+            let v = rec.fields.get(&fid).and_then(|r| r.get(&1));
+            v.cloned().unwrap_or_default()
+        };
+        let mut rows = vec![];
+        for &id in ids {
+            let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+            let rec = read_record(&self.file, &path)?;
+            let mut own = vec![String::new(); cols.len()];
+            let mut rel = vec![];
+            for (k, &(occ, fid, related)) in cols.iter().enumerate() {
+                if !related {
+                    own[k] = value(&rec, fid);
+                    continue;
+                }
+                let Some(h) = routes.get(&occ) else {
+                    continue;
+                };
+                let (Some(all), Some(data)) = (self.follow_hops(h, &[id]), h.owned.get(&occ))
+                else {
+                    continue;
+                };
+                let values = all
+                    .iter()
+                    .map(|rid| {
+                        let r = data.records.iter().find(|r| r.0 == *rid);
+                        r.map_or(String::new(), |r| value(&r.1, fid))
+                    })
+                    .collect();
+                rel.push((k, values));
+            }
+            rows.extend(related_rows(own, &rel));
+        }
+        Ok((heads, rows))
+    }
+
+    /// [`Runtime::export_to`] for an export order with related fields
+    /// (IO-02 v1.4 §2.3.1): Excel and the text formats get the same rows
+    /// ([`Runtime::order_rows`]); XML ignores the occurrences (🔸).
+    pub fn export_order_to(
+        &mut self,
+        path: &Path,
+        o: &ExportOptions,
+        order: &[(u32, u32)],
+        meta: &XlsxMeta,
+    ) -> Result<u16, RecordError> {
+        if matches!(o.format, Format::Xml(_)) {
+            return self.export_to(path, o, meta);
+        }
+        let c = self.commit_records()?;
+        if c != 0 {
+            return Ok(c);
+        }
+        let ids = self.found_ids();
+        let (heads, rows) = self.order_rows(&ids, order)?;
+        let data = match o.format {
+            Format::Excel => xlsx_file(&heads, &rows, self.locale, meta),
+            _ => {
+                let names: Vec<String> = heads.iter().map(|h| h.0.clone()).collect();
+                let shown: Vec<Vec<String>> = rows
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .zip(&heads)
+                            .map(|(v, h)| display(v, h.1, self.locale))
+                            .collect()
+                    })
+                    .collect();
+                encode(&write_text(&names, &shown, o.format), o.charset)
+            }
         };
         Ok(if self.fs.write(path, &data) {
             0

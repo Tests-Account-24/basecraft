@@ -1,13 +1,16 @@
-//! CHT-01 v1.0: charts, their definition and storage; CHT-02 v1.3: the
+//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.3: the
 //! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
 //!   `CHRT` ([`CHRT`]); [`Object::type_code`] / [`Object::typed`] tell
 //!   the two apart.
-//! - Its calculations are the sub-nodes `0000`–`0006` of the object's node
-//!   `05/<object>` ([`TITLE`] … [`SERIES_NAME`]), each in the CAL-42a form
-//!   (keys `04`, `05`, `06`); an empty one has no sub-node. Y series *k*
-//!   is [`y_data`]`(k)` / [`series_name`]`(k)` (CHT-02 §2.3).
+//! - Its calculations are the numbered sub-nodes of the object's node
+//!   `05/<object>` ([`TITLE`] … [`SERIES_NAME`] …), each one level down in
+//!   `<sub>/05` with the CAL-42a keys `04`, `05`, `06`; an empty one has
+//!   no sub-node. The series at list position *p* of *n* (§2.4):
+//!   [`y_data`]`(p)`, [`series_name`]`(p)`, and for *Bulles*
+//!   [`bubble_x`], [`bubble_radius`], [`bubble_labels`]; [`insert_series`]
+//!   renumbers them all from the final list ([`series_calcs`]).
 //! - Its settings block is `8B/000A`: key `00` = the length, keys `01`,
 //!   `02`, … the parts ([`Settings`]), with typed accessors for every byte
 //!   of CHT-02 §2.2; every setter keeps all other bytes.
@@ -45,10 +48,16 @@
 //!
 //! CHT-01 choices, each 🔸 or silent in the spec:
 //! Choices, each 🔸 or silent in the spec:
-//! - a calculation is read from `<sub>/{04,05,06}` (the table's wording)
-//!   or, failing that, `<sub>/05/{04,05,06}` (the web viewer's form,
-//!   LAY-02 §2.8); it is written in the first form; key `04` is kept when
-//!   present, else written `01 00` as LAY-02's other calculations;
+//! - v1.1: a calculation is read from `<sub>/05/{04,05,06}` or, failing
+//!   that, the flat `<sub>/{04,05,06}` BaseCraft wrote before v1.1; it is
+//!   always written in the first form; key `04` is kept when present,
+//!   else written `01 00`;
+//! - v1.1 §2.4: *n* is the block's series count from its length
+//!   ([`Settings::series_count`]), or without a block the consecutive Y
+//!   pairs; the unseen slot `0006 + 2n + 2(p − 1)` (🔸) moves with its
+//!   series; an inserted series still appends its 75 block bytes at the
+//!   end, numbered *n + 1* (🔸 the block's order for a series inserted in
+//!   the middle is not observed);
 //! - the settings length key keeps the width it was read with (`0456`
 //!   was 2 bytes); a copied block keeps the template's piece sizes; a
 //!   block read as a single value is written back as one;
@@ -88,19 +97,10 @@ pub const TITLE: u16 = 0x0000;
 pub const X_TITLE: u16 = 0x0001;
 pub const Y_TITLE: u16 = 0x0002;
 pub const X_DATA: u16 = 0x0003;
-/// 🔸 not seen (Bubble's second data or another series): kept as found.
+/// Never seen (v1.1 §2.3, not the bubble size): kept as found.
 pub const SUB_0004: u16 = 0x0004;
 pub const Y_DATA: u16 = 0x0005;
 pub const SERIES_NAME: u16 = 0x0006;
-const CALC_SUBS: [u16; 7] = [
-    TITLE,
-    X_TITLE,
-    Y_TITLE,
-    X_DATA,
-    SUB_0004,
-    Y_DATA,
-    SERIES_NAME,
-];
 
 const PER_OBJECT: u8 = 0x05;
 const SETTINGS: [&[u8]; 2] = [&[0x8B], &[0x00, 0x0A]];
@@ -218,6 +218,80 @@ pub fn y_data(k: u16) -> u16 {
 /// Name sub-node of Y series `k` (from 1): `0006 + 2(k − 1)`.
 pub fn series_name(k: u16) -> u16 {
     SERIES_NAME + 2 * k.saturating_sub(1)
+}
+
+/// v1.1 §2.4, *Bulles*: X data of the series at position `p` of `n`,
+/// `0005 + 2n + 2(p − 1)`.
+pub fn bubble_x(n: u16, p: u16) -> u16 {
+    y_data(p) + 2 * n
+}
+
+/// 🔸 the unseen slot after each *Bulles* X data, `0006 + 2n + 2(p − 1)`.
+pub fn bubble_unseen(n: u16, p: u16) -> u16 {
+    series_name(p) + 2 * n
+}
+
+/// *Bulles* radius (*Données du rayon*), `0005 + 4n + 2(p − 1)`.
+pub fn bubble_radius(n: u16, p: u16) -> u16 {
+    y_data(p) + 4 * n
+}
+
+/// *Bulles* labels (*Données des étiquettes*), `0006 + 4n + 2(p − 1)`.
+pub fn bubble_labels(n: u16, p: u16) -> u16 {
+    series_name(p) + 4 * n
+}
+
+/// v1.1 §2.4: the calculations of one series, by position in the list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeriesCalcs {
+    pub data: Option<Calc>,
+    pub name: Option<Calc>,
+    /// *Bulles* X data, radius and labels.
+    pub x: Option<Calc>,
+    pub radius: Option<Calc>,
+    pub labels: Option<Calc>,
+    /// 🔸 [`bubble_unseen`], kept with its series.
+    pub unseen: Option<Calc>,
+}
+
+impl SeriesCalcs {
+    fn slots(n: u16, p: u16) -> [u16; 6] {
+        [
+            y_data(p),
+            series_name(p),
+            bubble_x(n, p),
+            bubble_unseen(n, p),
+            bubble_radius(n, p),
+            bubble_labels(n, p),
+        ]
+    }
+
+    fn calcs(&self) -> [&Option<Calc>; 6] {
+        [
+            &self.data,
+            &self.name,
+            &self.x,
+            &self.unseen,
+            &self.radius,
+            &self.labels,
+        ]
+    }
+}
+
+/// Every series sub-node of `list` (§2.4), numbered from the whole list.
+pub fn series_calcs(list: &[SeriesCalcs]) -> Vec<(u16, Calc)> {
+    let n = u16::try_from(list.len()).unwrap_or(u16::MAX);
+    let mut v: Vec<(u16, Calc)> = (1u16..)
+        .zip(list)
+        .flat_map(|(p, s)| {
+            SeriesCalcs::slots(n, p)
+                .into_iter()
+                .zip(s.calcs())
+                .filter_map(|(k, c)| Some((k, c.clone()?)))
+        })
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v
 }
 
 /// The 46 bytes of a default block that come from the layout theme
@@ -806,6 +880,11 @@ impl Settings {
         self.put(BYTE_ANGLE, a)
     }
 
+    /// v1.1 §2.4's *n*: 1 + the extra series the block's length gives.
+    pub fn series_count(&self) -> u16 {
+        u16::try_from(1 + self.extra(self.grow())).unwrap_or(u16::MAX)
+    }
+
     /// Byte 299: the number of Y series.
     pub fn y_series(&self) -> Option<u8> {
         self.byte(BYTE_SERIES)
@@ -924,6 +1003,36 @@ impl Chart {
     pub fn calc(&self, sub: u16) -> Option<&Calc> {
         self.calcs.iter().find(|c| c.0 == sub).map(|c| &c.1)
     }
+
+    /// §2.4's *n*: the block's count, else the consecutive Y pairs.
+    pub fn series_count(&self) -> u16 {
+        match &self.settings {
+            Some(s) => s.series_count(),
+            None => (2u16..)
+                .take_while(|&k| self.calc(y_data(k)).or(self.calc(series_name(k))).is_some())
+                .last()
+                .unwrap_or(1),
+        }
+    }
+
+    /// The series in list order (§2.4).
+    pub fn series_list(&self) -> Vec<SeriesCalcs> {
+        let n = self.series_count();
+        (1..=n)
+            .map(|p| {
+                let [data, name, x, unseen, radius, labels] =
+                    SeriesCalcs::slots(n, p).map(|k| self.calc(k).cloned());
+                SeriesCalcs {
+                    data,
+                    name,
+                    x,
+                    radius,
+                    labels,
+                    unseen,
+                }
+            })
+            .collect()
+    }
 }
 
 impl Chart {
@@ -1003,7 +1112,7 @@ fn node(layout: u32, object: u32) -> Result<FullKey, ChartError> {
     Ok(join(&layouts::entry_path(layout)?, &[&[PER_OBJECT], &o]))
 }
 
-/// A calculation at `at/{05,06}`, else `at/05/{05,06}` (module notes).
+/// A calculation at `at/05/{05,06}`, else the pre-v1.1 `at/{05,06}`.
 fn calc_at(m: &Items, at: &[Key]) -> Option<Calc> {
     let direct = |at: &[Key]| {
         Some(Calc {
@@ -1011,7 +1120,7 @@ fn calc_at(m: &Items, at: &[Key]) -> Option<Calc> {
             exec: get(m, join(at, &[&[0x06]])).cloned().unwrap_or_default(),
         })
     };
-    direct(at).or_else(|| direct(&join(at, &[&[0x05]])))
+    direct(&join(at, &[&[0x05]])).or_else(|| direct(at))
 }
 
 fn settings_at(m: &Items, at: &[Key]) -> Option<Settings> {
@@ -1080,13 +1189,17 @@ fn write_settings(m: &mut Items, at: &[Key], s: &Settings) -> Result<(), ChartEr
     Ok(())
 }
 
+/// v1.1: the calculation in `at/05`, nothing directly under `at`.
 fn put_calc(m: &mut Items, at: &[Key], c: Option<&Calc>) {
-    let k04 = get(m, join(at, &[&[0x04]])).cloned();
+    let inner = join(at, &[&[0x05]]);
+    let k04 = get(m, join(&inner, &[&[0x04]]))
+        .or_else(|| get(m, join(at, &[&[0x04]])))
+        .cloned();
     remove_under(m, at);
     if let Some(c) = c {
-        put(m, join(at, &[&[0x04]]), k04.unwrap_or(vec![0x01, 0x00]));
-        put(m, join(at, &[&[0x05]]), c.source.clone());
-        put(m, join(at, &[&[0x06]]), c.exec.clone());
+        put(m, join(&inner, &[&[0x04]]), k04.unwrap_or(vec![0x01, 0x00]));
+        put(m, join(&inner, &[&[0x05]]), c.source.clone());
+        put(m, join(&inner, &[&[0x06]]), c.exec.clone());
     }
 }
 
@@ -1095,19 +1208,17 @@ fn chart_of(m: &Items, layout: u32, object: Object) -> Result<Chart, ChartError>
         return Err(ChartError::NotAChart(object.id));
     }
     let on = node(layout, object.id)?;
-    let at = |s: u16| Some((s, calc_at(m, &join(&on, &[&sub_key(s)]))?));
-    let mut calcs: Vec<_> = CALC_SUBS.iter().filter_map(|&s| at(s)).collect();
-    // Y series 2, 3, … until one has neither data nor name.
-    for k in 2u16.. {
-        let pair: Vec<_> = [y_data(k), series_name(k)]
-            .into_iter()
-            .filter_map(at)
-            .collect();
-        if pair.is_empty() {
-            break;
-        }
-        calcs.extend(pair);
-    }
+    // Every 2-byte child of the node is a calculation sub-node (§2.4).
+    let subs: std::collections::BTreeSet<u16> = m
+        .keys()
+        .filter(|k| k.full.len() > on.len() && k.full.starts_with(&on))
+        .filter_map(|k| <[u8; 2]>::try_from(k.full[on.len()].as_slice()).ok())
+        .map(u16::from_be_bytes)
+        .collect();
+    let calcs: Vec<_> = subs
+        .into_iter()
+        .filter_map(|s| Some((s, calc_at(m, &join(&on, &[&sub_key(s)]))?)))
+        .collect();
     let settings = settings_at(m, &join(&on, &SETTINGS));
     let sort_index = get(m, join(&on, &SORT_INDEX)).cloned();
     Ok(Chart {
@@ -1253,8 +1364,8 @@ pub fn add_chart(
     Ok(id)
 }
 
-/// CHT-02 §2.3: adds Y series *n + 1* to chart `object` (block bytes,
-/// byte 299, sub-nodes `data` and `name`); returns its number.
+/// CHT-02 §2.3: adds Y series *n + 1* at the end of chart `object`'s list
+/// ([`insert_series`] after the last); returns its number.
 #[allow(clippy::too_many_arguments)]
 pub fn add_series(
     file: &mut Vec<u8>,
@@ -1265,16 +1376,42 @@ pub fn add_series(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<u16, ChartError> {
-    let ch = read_chart(file, layout, object)?;
-    let mut s = ch.settings.ok_or(ChartError::ShortSettings)?;
-    let k = s.add_y_series()?;
-    let calcs = [(y_data(k), Some(data)), (series_name(k), name)];
-    update_chart(file, layout, object, &calcs, Some(&s), who, storage)?;
-    Ok(k)
+    let after = read_chart(file, layout, object)?.series_count();
+    let s = SeriesCalcs {
+        data: Some(data),
+        name,
+        ..SeriesCalcs::default()
+    };
+    insert_series(file, layout, object, after, s, who, storage)
 }
 
-/// Removes chart `object`'s last Y series (block bytes, byte 299, its two
-/// sub-nodes); returns its number. Series 1 is never removed.
+/// v1.1 §2.4, the **+** button: inserts `new` after the series at list
+/// position `after` (0 = first), grows the block (CHT-02 §2.3) and
+/// renumbers every series sub-node from the final list; returns the new
+/// series' position.
+#[allow(clippy::too_many_arguments)]
+pub fn insert_series(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    after: u16,
+    new: SeriesCalcs,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u16, ChartError> {
+    let ch = read_chart(file, layout, object)?;
+    let mut s = ch.settings.clone().ok_or(ChartError::ShortSettings)?;
+    let mut list = ch.series_list();
+    let p = after.min(u16::try_from(list.len()).unwrap_or(u16::MAX));
+    list.insert(usize::from(p), new);
+    s.add_y_series()?;
+    rewrite_series(file, layout, object, &ch, &list, &s, who, storage)?;
+    Ok(p + 1)
+}
+
+/// Removes chart `object`'s last Y series (block bytes, byte 299, its
+/// sub-nodes, the others renumbered); returns its number. Series 1 is
+/// never removed.
 pub fn remove_series(
     file: &mut Vec<u8>,
     layout: u32,
@@ -1283,11 +1420,34 @@ pub fn remove_series(
     storage: Storage,
 ) -> Result<u16, ChartError> {
     let ch = read_chart(file, layout, object)?;
-    let mut s = ch.settings.ok_or(ChartError::ShortSettings)?;
+    let mut s = ch.settings.clone().ok_or(ChartError::ShortSettings)?;
     let k = s.remove_y_series()?;
-    let calcs = [(y_data(k), None), (series_name(k), None)];
-    update_chart(file, layout, object, &calcs, Some(&s), who, storage)?;
+    let mut list = ch.series_list();
+    list.truncate(usize::from(k - 1));
+    rewrite_series(file, layout, object, &ch, &list, &s, who, storage)?;
     Ok(k)
+}
+
+/// Replaces `ch`'s series sub-nodes (as numbered by its current list)
+/// with `list`'s, and its block with `s`.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_series(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    ch: &Chart,
+    list: &[SeriesCalcs],
+    s: &Settings,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ChartError> {
+    let n = ch.series_count();
+    let old = (1..=n)
+        .flat_map(|p| SeriesCalcs::slots(n, p))
+        .map(|k| (k, None));
+    let new = series_calcs(list).into_iter().map(|(k, c)| (k, Some(c)));
+    let calcs: Vec<_> = old.chain(new).collect();
+    update_chart(file, layout, object, &calcs, Some(s), who, storage)
 }
 
 /// One Y series of [`Series`].
@@ -1308,8 +1468,8 @@ pub struct Series {
 /// The series of `chart` over `records` (the found set, in order) with
 /// `current` the current record's index; `eval` evaluates a calculation
 /// on one record. Found set: X and each Y per record. Current record: X
-/// and each Y once, split at returns. Y series 1, 2, … up to the last
-/// with a data or name sub-node (series 1 always).
+/// and each Y once, split at returns. Y series 1 … *n*
+/// ([`Chart::series_count`]).
 pub fn series<R>(
     chart: &Chart,
     records: &[R],
@@ -1352,8 +1512,7 @@ pub fn series_related<R>(
         (Some(c), Some(r)) => eval(c, r),
         _ => String::new(),
     };
-    let has = |k: u16| chart.calc(y_data(k)).is_some() || chart.calc(series_name(k)).is_some();
-    let n = (1u16..).take_while(|&k| has(k)).last().unwrap_or(1);
+    let n = chart.series_count();
     let split = |s: String| -> Vec<String> {
         match s.is_empty() {
             true => vec![],

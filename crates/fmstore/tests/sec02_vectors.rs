@@ -1,4 +1,4 @@
-//! SEC-02 v1.0 §3 (S1–S9), the §2.1 standard sets, the §2.2 new set and
+//! SEC-02 v1.1 §3 (S1–S13), the §2.1 standard sets, the §2.2 new set and
 //! the §2.3 step XML, through [`fmstore::privileges`],
 //! [`fmstore::accountsteps`] and [`fmstore::runtime`] on a synthetic file
 //! (table `fnd`, 50 records, a text field `t` and a global `g`) with the
@@ -192,25 +192,33 @@ fn xml(t: &mut Tally) {
             == add(r#"<PrivilegeSet id="2" name="[Saisie de données uniquement]"></PrivilegeSet>"#),
         || by_id.to_xml(),
     );
-    // Without id, only the exact name of a standard set resolves (SCR-18
-    // §2.2); "[Lecture seule]" is not one, so it is lost.
-    for (name, want) in [
-        ("[Lecture seule]", r#"id="0" name="""#),
+    // v1.1: without id, the UI name in any case; "[Lecture seule]" and the
+    // English Get name are lost; an id alone takes the current name.
+    let set2 = r#"id="2" name="[Saisie de données uniquement]""#;
+    let lost = r#"id="0" name="""#;
+    for (what, attrs, want) in [
+        ("§2.3 unknown name", r#"name="[Lecture seule]""#, lost),
         (
-            "[Saisie de données uniquement]",
-            r#"id="2" name="[Saisie de données uniquement]""#,
+            "S10 UI name",
+            r#"name="[Saisie de données uniquement]""#,
+            set2,
         ),
+        (
+            "S11 lower case",
+            r#"name="[saisie de données uniquement]""#,
+            set2,
+        ),
+        ("S12 Get name lost", r#"name="[Data Entry Only]""#, lost),
+        ("S13 id, no name", r#"id="2""#, set2),
     ] {
-        let no_id = some(
-            AccountStep::from_xml(&add(&format!(
-                r#"<PrivilegeSet name="{name}"></PrivilegeSet>"#
-            ))),
-            "add no id",
+        let s = some(
+            AccountStep::from_xml(&add(&format!("<PrivilegeSet {attrs}></PrivilegeSet>"))),
+            what,
         );
         t.check(
-            &format!("§2.3 PrivilegeSet without id, name {name}"),
-            no_id.to_xml() == add(&format!("<PrivilegeSet {want}></PrivilegeSet>")),
-            || no_id.to_xml(),
+            what,
+            s.to_xml() == add(&format!("<PrivilegeSet {want}></PrivilegeSet>")),
+            || s.to_xml(),
         );
     }
 
@@ -473,5 +481,5 @@ fn sec02_vectors() {
     );
     t.check("no alert (capture on)", rt.alerts.is_empty(), String::new);
 
-    t.report("SEC-02");
+    t.report("SEC-02 v1.1");
 }
