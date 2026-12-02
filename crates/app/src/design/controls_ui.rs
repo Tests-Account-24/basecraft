@@ -6,13 +6,19 @@
 //! layout change is one step of the layout history: a new object
 //! `Nouveau`, a change `Formatage` (APP-04).
 //!
-//! Limits (reported): *Bouton Action* lists the steps and their text but
-//! has none of the Script Workspace's step editors (they are not public),
-//! so a step gets FileMaker's default parameters, and « Convertir en
-//! script… » is greyed; a script parameter is kept in memory but the
-//! layout writer does not store it; the tab control's justification,
-//! width and shared style are applied to the tabs' places and widths
-//! (which the file holds), not remembered as settings (🔸 their storage).
+//! *Bouton Action* edits the step's options with the Script Workspace's
+//! editor ([`crate::workspace::StepEditor`]); « Convertir en script… »
+//! makes a new script holding the step and sets the button to perform it.
+//! *Définir le script*'s + makes a new script, − deletes the selected one
+//! (as the Script Workspace's *Supprimer le script*, without a question);
+//! both go through [`ScriptOp`], which the app applies to its scripts.
+//!
+//! Limits (reported): the options button of *Définir le script* is greyed
+//! (APP-09 does not describe it); the name of a converted script is the
+//! Workspace's « Nouveau script » (🔸 FileMaker's not seen); the tab
+//! control's justification, width and shared style are applied to the
+//! tabs' places and widths (which the file holds), not remembered as
+//! settings (🔸 their storage).
 
 use std::collections::BTreeSet;
 
@@ -55,6 +61,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Steps" => "Actions",
         "Sort by name" => "Trier par nom",
         "Convert to Script…" => "Convertir en script…",
+        "New Script" => "Nouveau script",
+        "Delete Script" => "Supprimer le script",
         "Tab Control Setup" => "Configuration du panneau à onglets",
         "Tabs" => "Onglets",
         "Tab Name" => "Nom d'onglet",
@@ -121,6 +129,21 @@ pub(crate) struct StepDlg {
     typed: String,
     pub(crate) step: Option<u16>,
     by_name: bool,
+    /// The chosen step with its options, as the editor changed them.
+    pub(crate) st: Option<Step>,
+    ed: crate::workspace::StepEditor,
+}
+
+/// A change to the file's scripts asked from Layout mode, applied by the
+/// app ([`Designer::script_created`] gets a new script's id).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ScriptOp {
+    /// A new script holding `steps`; `button`: set it to perform it.
+    New {
+        steps: Vec<Step>,
+        button: Option<u64>,
+    },
+    Delete(u32),
 }
 
 /// *Configuration du panneau à onglets*.
@@ -152,6 +175,8 @@ pub(crate) struct Controls {
     pub(crate) script: Option<ScriptDlg>,
     pub(crate) step: Option<StepDlg>,
     pub(crate) tabs: Option<TabDlg>,
+    /// Script changes for the app to apply.
+    pub(crate) script_ops: Vec<ScriptOp>,
 }
 
 /// A tab label as its calculation: `"Un"`.
@@ -236,6 +261,22 @@ impl Designer {
     /// Action…: the popover.
     pub(super) fn open_button_setup(&mut self, id: u64, _doc: &Doc) {
         self.controls.button = Some(id);
+    }
+
+    /// Script `id` was made for a [`ScriptOp::New`]: the button performs
+    /// it, or *Définir le script* selects it.
+    pub(crate) fn script_created(&mut self, id: u32, button: Option<u64>) {
+        match button {
+            Some(b) => {
+                let step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, id);
+                self.set_action(b, Some(step));
+            }
+            None => {
+                if let Some(d) = self.controls.script.as_mut() {
+                    d.script = Some(id);
+                }
+            }
+        }
     }
 
     /// The one selected object, if it is of one of `kinds`.
@@ -610,9 +651,11 @@ impl Designer {
                     })
                 }
                 ActionKind::Single => {
+                    let st = o.button.clone().filter(|s| s.id != 0);
                     self.controls.step = Some(StepDlg {
                         id,
-                        step: o.button.as_ref().map(|s| s.id).filter(|s| *s != 0),
+                        step: st.as_ref().map(|s| s.id),
+                        st,
                         ..Default::default()
                     })
                 }
@@ -665,10 +708,22 @@ impl Designer {
                         }
                     }
                 });
-            // 🔸 new scripts and their options come from the Script Workspace.
             ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new("+"));
-                ui.add_enabled(false, egui::Button::new("−"));
+                if ui.button("+").on_hover_text(t("New Script")).clicked() {
+                    self.controls.script_ops.push(ScriptOp::New {
+                        steps: Vec::new(),
+                        button: None,
+                    });
+                }
+                if ui
+                    .add_enabled(d.script.is_some(), egui::Button::new("−"))
+                    .on_hover_text(t("Delete Script"))
+                    .clicked()
+                    && let Some(s) = d.script.take()
+                {
+                    self.controls.script_ops.push(ScriptOp::Delete(s));
+                }
+                // 🔸 APP-09 names an options button but not what it does.
                 ui.add_enabled(false, egui::Button::new("⚙"));
             });
             ui.label(t("Optional script parameter:"));
@@ -730,7 +785,9 @@ impl Designer {
             return;
         };
         let mut close = None;
+        let mut convert = false;
         let fr = i18n::french();
+        let scripts = self.extra.scripts.clone();
         let mut steps: Vec<(u16, &'static str)> = (1..=255u16)
             .filter_map(|i| Some((i, crate::workspace::step_label(i)?)))
             .collect();
@@ -756,12 +813,19 @@ impl Designer {
                     {
                         d.step = Some(s.0);
                     }
-                    if let Some(id) = d.step {
+                    // A step chosen anew starts with its default options.
+                    if d.st.as_ref().map(|s| s.id) != d.step {
+                        d.st = d.step.map(Step::new);
+                        d.ed.reset();
+                    }
+                    if let Some(st) = d.st.as_mut() {
                         let names = script::text::Names {
                             db: &doc.db,
                             scripts: &[],
                         };
-                        ui.label(script::text::step_text_in(&Step::new(id), &names, fr));
+                        ui.label(script::text::step_text_in(st, &names, fr));
+                        ui.separator();
+                        d.ed.ui(ui, st, doc, &scripts);
                     }
                 });
                 ui.vertical(|ui| {
@@ -787,7 +851,9 @@ impl Designer {
                 });
             });
             ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new(t("Convert to Script…")));
+                convert = ui
+                    .add_enabled(d.st.is_some(), egui::Button::new(t("Convert to Script…")))
+                    .clicked();
                 if ui
                     .add_enabled(d.step.is_some(), egui::Button::new("OK"))
                     .clicked()
@@ -799,10 +865,20 @@ impl Designer {
                 }
             });
         });
+        if let Some(st) = d.st.as_mut() {
+            d.ed.calc_dialog(ctx, doc, st);
+        }
+        if convert && let Some(st) = d.st.take() {
+            self.controls.script_ops.push(ScriptOp::New {
+                steps: vec![st],
+                button: Some(d.id),
+            });
+            return;
+        }
         match close {
             Some(true) => {
-                if let Some(s) = d.step {
-                    self.set_action(d.id, Some(Step::new(s)));
+                if d.st.is_some() {
+                    self.set_action(d.id, d.st);
                 }
             }
             Some(false) => {}
@@ -1102,6 +1178,187 @@ mod tests {
         assert!(ds_ref(&h).can_button_setup());
         ds(&mut h).open_button_setup_selected();
         assert_eq!(ds_ref(&h).controls.button, Some(id));
+        i18n::set_french(None);
+    }
+
+    /// File › Save's bytes, opened again.
+    fn reopened(h: &mut Harness<'_, App>) -> Harness<'static, App> {
+        let app = h.state_mut();
+        if let (Some(ds), Some(d)) = (app.designer.as_mut(), app.doc.as_mut()) {
+            ds.apply(d);
+        }
+        let scripts = app.engine.as_ref().map(|e| e.scripts.clone());
+        let b = crate::saved_bytes(app.doc.as_ref().unwrap(), scripts.as_deref()).unwrap();
+        let mut back = App::default();
+        back.open("ml".into(), b);
+        let mut h = crate::ui_tests::harness_for(back);
+        h.run_steps(3);
+        h
+    }
+
+    /// The button `id` of the layout the designer shows, as `h` holds it.
+    fn button_of(h: &Harness<'_, App>, layout: u32, id: u64) -> Step {
+        let d = h.state().doc.as_ref().unwrap();
+        let l = d.db.layouts.iter().find(|l| l.id == layout).unwrap();
+        let o = l.objects.iter().find(|o| o.id == id).unwrap();
+        o.button.clone().unwrap()
+    }
+
+    /// *Définir le script*: + makes a script and selects it; a parameter;
+    /// saved, reopened, the button runs the script with it. − deletes.
+    #[test]
+    fn script_button_parameter_is_saved_and_runs() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::Button);
+        let id = ds_ref(&h).controls.button.unwrap();
+        let layout = ds_ref(&h).layout.id;
+        combo(&mut h, "Aucune action");
+        click(&mut h, "Exécuter script");
+        assert!(!enabled(&h, "−"));
+        click(&mut h, "+");
+        let sid = ds_ref(&h).controls.script.as_ref().unwrap().script.unwrap();
+        h.run_steps(2);
+        h.get_by_label("Nouveau script");
+        assert!(enabled(&h, "−"));
+        // The script sets $$p to its parameter.
+        let doc = h.state().doc.as_ref().unwrap();
+        let get = crate::design::objects::compile(doc, "Get ( ScriptParameter )").unwrap();
+        let mut sv = Step::new(step_id::SET_VARIABLE);
+        sv.params = StepParams::SetVariable {
+            name: "$$p".into(),
+            value: Some(fmp12::scripts::Calc(get)),
+            repetition: None,
+        };
+        let e = h.state_mut().engine.as_mut().unwrap();
+        e.scripts.iter_mut().find(|s| s.id == sid).unwrap().steps = vec![sv];
+        ds(&mut h).controls.script.as_mut().unwrap().param = "\"abc\"".into();
+        click(&mut h, "OK");
+        let step = ds_ref(&h).object(id).unwrap().button.clone().unwrap();
+        assert!(matches!(
+            step.params,
+            StepParams::PerformScript {
+                script: Some(s),
+                parameter: Some(_),
+            } if s == sid
+        ));
+
+        let mut back = reopened(&mut h);
+        let step = button_of(&back, layout, id);
+        let StepParams::PerformScript {
+            script: Some(s),
+            parameter: Some(p),
+        } = &step.params
+        else {
+            panic!("{:?}", step.params);
+        };
+        assert_eq!(*s, sid);
+        let doc = back.state().doc.as_ref().unwrap();
+        assert_eq!(crate::design::objects::calc_text(doc, &p.0), "\"abc\"");
+        back.state_mut()
+            .start_run(false, |e, host| e.start_step(host, &step));
+        back.run_steps(2);
+        let g = &back.state().engine.as_ref().unwrap().globals;
+        assert_eq!(
+            g.get(&("$$p".into(), 1)).map(|v| v.to_text()),
+            Some("abc".into())
+        );
+
+        // −: the selected script goes.
+        ds(&mut h).controls.script = Some(ScriptDlg {
+            id,
+            script: Some(sid),
+            ..Default::default()
+        });
+        h.run_steps(2);
+        click(&mut h, "−");
+        let e = h.state().engine.as_ref().unwrap();
+        assert!(e.scripts.iter().all(|s| s.id != sid));
+        assert!(
+            ds_ref(&h)
+                .controls
+                .script
+                .as_ref()
+                .unwrap()
+                .script
+                .is_none()
+        );
+        i18n::set_french(None);
+    }
+
+    /// Opens « Bouton Action » on button `id` and picks Go to Record.
+    fn go_to_record(h: &mut Harness<'_, App>) {
+        combo(h, "Aucune action");
+        click(h, "Action unique");
+        // The list scrolls; the step as a click on it would choose it.
+        ds(h).controls.step.as_mut().unwrap().step = Some(step_id::GO_TO_RECORD);
+        h.run_steps(3);
+    }
+
+    /// « Bouton Action » edits the step's options with the Script
+    /// Workspace's editor: Go to Record [Next; exit after last] is kept,
+    /// and saved.
+    #[test]
+    fn button_action_step_options_are_kept() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::Button);
+        let id = ds_ref(&h).controls.button.unwrap();
+        let layout = ds_ref(&h).layout.id;
+        go_to_record(&mut h);
+        let tr = crate::i18n::tr;
+        for (cur, pick) in [("Next", "First"), ("First", "Next")] {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(tr(cur)))
+                .unwrap()
+                .click();
+            h.run_steps(3);
+            click(&mut h, tr(pick));
+        }
+        click(&mut h, tr("Exit after last"));
+        click(&mut h, "OK");
+        let want = |s: &Step| {
+            assert_eq!(s.id, step_id::GO_TO_RECORD);
+            assert_eq!(
+                s.params,
+                StepParams::GoToRecord {
+                    dest: fmp12::scripts::RecordDest::Next,
+                    exit_after_last: true,
+                    // A new Go to Record's default.
+                    dialog: true,
+                }
+            );
+        };
+        want(ds_ref(&h).object(id).unwrap().button.as_ref().unwrap());
+        let back = reopened(&mut h);
+        want(&button_of(&back, layout, id));
+        i18n::set_french(None);
+    }
+
+    /// « Convertir en script… »: a new script holding the step; the button
+    /// performs it.
+    #[test]
+    fn convert_to_script() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::Button);
+        let id = ds_ref(&h).controls.button.unwrap();
+        go_to_record(&mut h);
+        assert!(enabled(&h, "Convertir en script…"));
+        click(&mut h, "Convertir en script…");
+        assert!(ds_ref(&h).controls.step.is_none());
+        let e = h.state().engine.as_ref().unwrap();
+        let s = e.scripts.last().unwrap();
+        assert_eq!(s.name, "Nouveau script");
+        assert_eq!(s.steps.len(), 1);
+        assert_eq!(s.steps[0].id, step_id::GO_TO_RECORD);
+        let sid = s.id;
+        let b = ds_ref(&h).object(id).unwrap().button.clone().unwrap();
+        assert!(matches!(
+            b.params,
+            StepParams::PerformScript {
+                script: Some(x),
+                parameter: None,
+            } if x == sid
+        ));
+        assert!(h.state().dirty);
         i18n::set_french(None);
     }
 

@@ -2043,6 +2043,41 @@ impl App {
 }
 
 impl App {
+    /// Script changes from Layout mode (*Définir le script*'s + and −,
+    /// « Convertir en script… »), on the engine's scripts and the Script
+    /// Workspace's copy; a new script's id goes back to the designer.
+    fn layout_script_ops(&mut self, ops: Vec<design::controls_ui::ScriptOp>) {
+        use design::controls_ui::ScriptOp;
+        for op in ops {
+            let Some(e) = self.engine.as_mut() else {
+                return;
+            };
+            let ws = &mut self.workspace;
+            match op {
+                ScriptOp::New { steps, button } => {
+                    let id = e.scripts.iter().chain(&ws.scripts).map(|s| s.id).max();
+                    let id = id.unwrap_or(0) + 1;
+                    let s = workspace::fresh_script(&e.scripts, id, steps);
+                    e.scripts.push(s.clone());
+                    if ws.dirty {
+                        ws.scripts.push(s);
+                    }
+                    if let Some(ds) = self.designer.as_mut() {
+                        ds.script_created(id, button);
+                    }
+                }
+                ScriptOp::Delete(id) => {
+                    e.scripts.retain(|s| s.id != id);
+                    ws.scripts.retain(|s| s.id != id);
+                }
+            }
+            if !self.workspace.dirty {
+                self.workspace.scripts = e.scripts.clone();
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Layout mode dialogs: the designer's own, and "save changes?".
     fn layout_dialogs(&mut self, ctx: &egui::Context) {
         let scripts: Vec<(u32, String)> = self
@@ -2051,7 +2086,7 @@ impl App {
             .map(|e| {
                 e.scripts
                     .iter()
-                    .filter(|s| !s.is_folder() && !s.steps.is_empty())
+                    .filter(|s| !s.is_folder() && !s.is_separator())
                     .map(|s| (s.id, s.name.clone()))
                     .collect()
             })
@@ -2060,6 +2095,11 @@ impl App {
             return;
         };
         ds.dialogs(ctx, d, &scripts);
+        let ops = std::mem::take(&mut ds.controls.script_ops);
+        self.layout_script_ops(ops);
+        let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
+            return;
+        };
         ds.theme_actions(d);
         if let Some(t) = ds.pending.take() {
             // Deleting the layout needs no "save changes?" first.
