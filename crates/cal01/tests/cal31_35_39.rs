@@ -134,6 +134,22 @@ const VECTORS: &[(&str, &str, &str)] = &[
     ),
     ("SystemAppearance empty", "Get ( SystemAppearance )", ""),
     ("InstalledFMPlugins empty", "Get ( InstalledFMPlugins )", ""),
+    // PLG-02 G2 (§2.3): tab-indented, ¶ line breaks.
+    (
+        "PLG-02 G2",
+        "Get ( InstalledFMPluginsAsJSON )",
+        "{\r\t\"APIVers\" : 2,\r\t\"environment\" : \r\t{\r\t\t\"architecture\" : \"x86_64\",\r\t\t\"platform\" : -2,\r\t\t\"version\" : \"10.0\"\r\t},\r\t\"plugins\" : null\r}",
+    ),
+    (
+        "PLG-02 G2 parsed",
+        "JSONGetElement ( Get ( InstalledFMPluginsAsJSON ) ; \"environment.platform\" ) & JSONGetElement ( Get ( InstalledFMPluginsAsJSON ) ; \"plugins\" )",
+        "-2",
+    ),
+    (
+        "PLG-02 G1",
+        "\"[\" & Get ( InstalledFMPlugins ) & \"]\"",
+        "[]",
+    ),
     ("OpenDataFileInfo empty", "Get ( OpenDataFileInfo )", ""),
     (
         "CacheFileName",

@@ -98,6 +98,7 @@ pub mod pages;
 pub mod paginate;
 pub mod pdf;
 pub mod pdfsteps;
+pub mod plugins;
 pub mod postings;
 pub mod record;
 pub mod records;
