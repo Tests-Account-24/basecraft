@@ -1186,9 +1186,11 @@ impl Dialog {
         let mut drop_to = None;
         let mut drop_rel = None;
         let mut open_rel = None;
-        egui::ScrollArea::vertical()
+        // The two rows of buttons below stay in the 714 × 484 page; long
+        // relationships scroll sideways.
+        egui::ScrollArea::both()
             .id_salt("md_rels")
-            .max_height(300.0)
+            .max_height(240.0)
             .show(ui, |ui| {
                 ui.strong(l("Occurrences de table", "Table Occurrences"));
                 egui::Grid::new("md_tos")
@@ -1348,7 +1350,8 @@ impl Dialog {
     }
 
     /// « Modifier le lien » and its « Tri »; OK writes the relationship
-    /// into the working copy, without a message.
+    /// into the working copy, without a message. Each is its own titled
+    /// dialog window, its OK / Annuler pinned under a scrolling body.
     fn relationship_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.rel_edit.take() else {
             return;
@@ -1372,20 +1375,28 @@ impl Dialog {
                 .map_or_else(|| "?".to_string(), |x| x.1)
         };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("md_rel_edit")).show(ctx, |ui| {
-            ui.set_min_width(720.0);
-            ui.heading(l("Modifier le lien", "Edit Relationship"));
+        let title = l("Modifier le lien", "Edit Relationship");
+        let shut = wpf::dialog(ctx, "md_rel_edit", title, REL_SIZE, |ui| {
+            let mut body = footed_body(ui);
+            egui::ScrollArea::vertical()
+                .id_salt("md_rel_body")
+                .auto_shrink(false)
+                .show(&mut body, |ui| {
             ui.label(l(
                 "Un lien définit le jeu d'enregistrements liés concordants d'une table pour chaque enregistrement d'une autre table. Indiquez la paire de rubriques désirée pour trouver les enregistrements. Pour créer des liens complexes, utilisez d'autres paires.",
                 "A relationship defines the set of matching related records in one table for each record in another table. Specify the pair of fields used to find the records. Use more pairs for complex relationships.",
             ));
             let (left, right) = (e.spec.left, e.spec.right);
+            // The two field lists share the width left by the operators.
+            let gap = ui.spacing().item_spacing.x;
+            let list_w = ((ui.available_width() - 40.0 - 2.0 * gap) / 2.0).max(120.0);
             ui.horizontal(|ui| {
                 let mut tos = [left, right];
                 for (i, to) in tos.iter_mut().enumerate() {
                     if i == 1 {
                         // The operators, between the two field lists.
                         ui.vertical(|ui| {
+                            ui.set_width(40.0);
                             ui.add_space(24.0);
                             for op in OPERATORS {
                                 ui.selectable_value(&mut e.op, op, op.symbol());
@@ -1393,6 +1404,7 @@ impl Dialog {
                         });
                     }
                     ui.vertical(|ui| {
+                        ui.set_width(list_w);
                         ui.horizontal(|ui| {
                             ui.label(l("Table :", "Table:"));
                             ui.add_enabled_ui(e.id.is_none(), |ui| {
@@ -1402,12 +1414,12 @@ impl Dialog {
                         let f = if i == 0 { &mut e.lf } else { &mut e.rf };
                         egui::ScrollArea::vertical()
                             .id_salt(("md_rel_fields", i))
-                            .max_height(160.0)
+                            .auto_shrink([false, true])
+                            .max_height(200.0)
                             // The first list sat in a row as tall as one
                             // line: only three fields showed.
-                            .min_scrolled_height(160.0)
+                            .min_scrolled_height(200.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(200.0);
                                 for (id, n) in fields(*to) {
                                     ui.selectable_value(f, id, n);
                                 }
@@ -1443,14 +1455,15 @@ impl Dialog {
                     e.delete();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.strong(to_name(left));
-                ui.add_space(160.0);
-                ui.strong(to_name(right));
+            ui.columns(2, |c| {
+                c[0].strong(to_name(left));
+                c[1].strong(to_name(right));
             });
             egui::ScrollArea::vertical()
                 .id_salt("md_rel_pairs")
-                .max_height(120.0)
+                .auto_shrink([false, true])
+                .max_height(100.0)
+                .min_scrolled_height(100.0)
                 .show(ui, |ui| {
                     let mut pick = None;
                     for (i, p) in e.spec.predicates.iter().enumerate() {
@@ -1472,96 +1485,87 @@ impl Dialog {
             ui.separator();
             let create_ok = e.can_create();
             let mut open_sort = None;
-            ui.horizontal(|ui| {
-                for (i, to) in [left, right].into_iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.strong(to_name(to));
-                        let s = e.side(i);
-                        ui.add_enabled(
-                            create_ok,
-                            egui::Checkbox::new(
-                                &mut s.create,
-                                l(
-                                    "Permettre la création d'enregistrements via ce lien",
-                                    "Allow creation of records in this table via this relationship",
-                                ),
-                            ),
-                        );
-                        ui.checkbox(
-                            &mut s.delete,
+            // Side by side, each column wraps its long labels.
+            ui.columns(2, |c| {
+                for (i, (ui, to)) in c.iter_mut().zip([left, right]).enumerate() {
+                    ui.strong(to_name(to));
+                    let s = e.side(i);
+                    ui.add_enabled(
+                        create_ok,
+                        egui::Checkbox::new(
+                            &mut s.create,
                             l(
-                                "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
-                                "Delete related records in this table when a record is deleted in the other table",
+                                "Permettre la création d'enregistrements via ce lien",
+                                "Allow creation of records in this table via this relationship",
                             ),
-                        );
-                        ui.horizontal(|ui| {
-                            let mut on = !s.sort.is_empty();
-                            if ui
-                                .checkbox(&mut on, l("Trier les enregistrements", "Sort records"))
-                                .changed()
-                            {
-                                if on {
-                                    // Opens « Tri » at once; cancelled, the box stays unchecked.
-                                    open_sort = Some((i, Vec::new()));
-                                } else {
-                                    s.sort.clear();
-                                }
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut s.delete,
+                        l(
+                            "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
+                            "Delete related records in this table when a record is deleted in the other table",
+                        ),
+                    );
+                    ui.horizontal(|ui| {
+                        let mut on = !s.sort.is_empty();
+                        if ui
+                            .checkbox(&mut on, l("Trier les enregistrements", "Sort records"))
+                            .changed()
+                        {
+                            if on {
+                                // Opens « Tri » at once; cancelled, the box stays unchecked.
+                                open_sort = Some((i, Vec::new()));
+                            } else {
+                                s.sort.clear();
                             }
-                            if ui
-                                .add_enabled(on, egui::Button::new(l("Définir…", "Specify…")))
-                                .clicked()
-                            {
-                                open_sort = Some((i, sort_keys(&s.sort)));
-                            }
-                        });
+                        }
+                        if ui
+                            .add_enabled(on, egui::Button::new(l("Définir…", "Specify…")))
+                            .clicked()
+                        {
+                            open_sort = Some((i, sort_keys(&s.sort)));
+                        }
                     });
                 }
             });
             if let Some((i, order)) = open_sort {
                 e.sort = Some((i, SortDialog::new(order)));
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!e.spec.predicates.is_empty(), egui::Button::new("OK"))
-                    .clicked()
-                {
-                    done = Some(true);
-                }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
-        });
-        if let Some((i, mut st)) = e.sort.take() {
-            let to = if i == 0 { e.spec.left } else { e.spec.right };
-            let mut closed = None;
-            egui::Modal::new(egui::Id::NULL.with("md_rel_sort")).show(ctx, |ui| {
-                ui.heading(l("Tri", "Sort"));
-                // ponytail: no value lists: RelSide keeps (field,
-                // descending); a value-list order needs SortKey to carry it.
-                crate::browse::sort_order_ui(ui, &mut st, &fields(to), &[]);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        closed = Some(true);
-                    }
-                    if ui.button(l("Annuler", "Cancel")).clicked() {
-                        closed = Some(false);
-                    }
                 });
-            });
-            match closed {
-                None => e.sort = Some((i, st)),
-                Some(false) => {}
-                Some(true) => {
-                    e.side(i).sort = st
-                        .order
-                        .iter()
-                        .map(|(f, o)| (*f, *o == SortOrder::Descending))
-                        .collect();
+            done = footer(ui, !e.spec.predicates.is_empty());
+            // « Tri » over « Modifier le lien » (nested in its window).
+            if let Some((i, mut st)) = e.sort.take() {
+                let to = if i == 0 { e.spec.left } else { e.spec.right };
+                let mut closed = None;
+                let shut =
+                    wpf::dialog(ui.ctx(), "md_rel_sort", l("Tri", "Sort"), SORT_SIZE, |ui| {
+                        let mut body = footed_body(ui);
+                        egui::ScrollArea::vertical()
+                            .id_salt("md_rel_sort_body")
+                            .auto_shrink(false)
+                            .show(&mut body, |ui| {
+                                // ponytail: no value lists: RelSide keeps (field,
+                                // descending); a value-list order needs SortKey to carry it.
+                                crate::browse::sort_order_ui(ui, &mut st, &fields(to), &[]);
+                            });
+                        closed = footer(ui, true);
+                    });
+                match closed.or(shut.then_some(false)) {
+                    None => e.sort = Some((i, st)),
+                    Some(false) => {}
+                    Some(true) => {
+                        e.side(i).sort = st
+                            .order
+                            .iter()
+                            .map(|(f, o)| (*f, *o == SortOrder::Descending))
+                            .collect();
+                    }
                 }
             }
+        });
+        if shut {
+            done = Some(false);
         }
         match done {
             None => self.rel_edit = Some(e),
@@ -1944,6 +1948,36 @@ fn op_label(op: SummaryOp) -> &'static str {
         SummaryOp::FractionOfTotal => l("Fraction du total de", "Fraction of Total of"),
         SummaryOp::List => l("Liste de", "List of"),
     }
+}
+
+/// « Modifier le lien »'s and « Tri »'s client areas: their content fits
+/// without scrolling (`rel_dialog_fits`).
+const REL_SIZE: [f32; 2] = [640.0, 560.0];
+const SORT_SIZE: [f32; 2] = [560.0, 380.0];
+
+/// The client area of `ui`, 10 px in, above [`footer`]'s row.
+fn footed_body(ui: &mut egui::Ui) -> egui::Ui {
+    let c = ui.max_rect();
+    let r = egui::Rect::from_min_max(
+        c.min + egui::vec2(10.0, 10.0),
+        egui::pos2(c.right() - 10.0, c.bottom() - 44.0),
+    );
+    ui.new_child(egui::UiBuilder::new().max_rect(r))
+}
+
+/// OK (the default, `ok` enabled) and Annuler at the client area's bottom
+/// right: whether OK or Annuler was clicked.
+fn footer(ui: &egui::Ui, ok: bool) -> Option<bool> {
+    let c = ui.max_rect();
+    let b = |x: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(c.right() - x, c.bottom() - 33.0),
+            egui::vec2(75.0, 22.0),
+        )
+    };
+    let ok = wpf::button(ui, b(170.0), "OK", ok, true).clicked();
+    let cancel = wpf::button(ui, b(87.0), l("Annuler", "Cancel"), true, false).clicked();
+    (ok || cancel).then_some(ok)
 }
 
 fn occurrence_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: &mut u32) {
@@ -2933,7 +2967,7 @@ mod tests {
             (o, d.db.table_of(o).unwrap().fields[0].id)
         };
         click(&mut h, l("Ajouter le lien", "Add Relationship"));
-        assert!(shown(&h, l("Modifier le lien", "Edit Relationship")));
+        assert!(rel_shown(&h));
         assert!(disabled(&h, "OK"), "OK greyed until a pair is added");
         {
             let e = dlg(&mut h).rel_edit.as_mut().unwrap();
@@ -2978,6 +3012,120 @@ mod tests {
             .is_disabled()
     }
 
+    /// « Modifier le lien » is up: its two « Trier » boxes are shown.
+    fn rel_shown(h: &Harness<'_, App>) -> bool {
+        h.query_all_by_label(l("Trier les enregistrements", "Sort records"))
+            .count()
+            == 2
+    }
+
+    /// The client area `wpf::dialog` drew for `key` (embedded).
+    fn client(h: &Harness<'_, App>, key: &str) -> egui::Rect {
+        h.ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::NULL.with(key).with("client")))
+            .unwrap()
+    }
+
+    /// Every control labelled `label` lies in `r`.
+    fn all_in(h: &Harness<'_, App>, label: &str, r: egui::Rect) -> Vec<egui::Rect> {
+        let v: Vec<egui::Rect> = h.get_all_by_label(label).map(|n| n.rect()).collect();
+        for x in &v {
+            assert!(r.contains_rect(*x), "{label}: {x:?} outside {r:?}");
+        }
+        v
+    }
+
+    /// The Liens tab at Manage Database's 714 × 484 size, « Modifier le
+    /// lien » at its own (OK, the pairs, both field lists, both option
+    /// columns side by side, nothing scrolled away) and its « Tri ».
+    #[test]
+    fn rel_dialog_fits() {
+        for fr in [true, false] {
+            i18n::set_french(Some(fr));
+            rel_dialog_fits_in();
+        }
+        i18n::set_french(None);
+    }
+
+    fn rel_dialog_fits_in() {
+        let mut h = harness();
+        let first = dlg(&mut h).db.tables[0].id;
+        let field = |name: &str| FieldSpec::new(name, DataType::Text);
+        let rel = dlg(&mut h)
+            .edit(|ed| {
+                let k = ed.add_field(first, &field("Clé primaire"))?;
+                let (t3, t3_to, _) = ed.add_table("T3")?;
+                let by = ed.add_field(t3, &field("Créé par"))?;
+                let occ2 = ed.add_occurrence(first, "fnd 2")?;
+                for i in 0..15 {
+                    ed.add_occurrence(first, &format!("o{i}"))?;
+                }
+                ed.add_relationship(&RelationshipSpec::equal(occ2, k, t3_to, by))
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        // The page (VIS-03 [11, 61, 694, 407], 10 px in) shows the buttons.
+        let md = client(&h, "manage_database");
+        let page =
+            egui::Rect::from_min_size(md.min + egui::vec2(10.0, 30.0), egui::vec2(694.0, 407.0))
+                .shrink(10.0);
+        for b in [
+            l("Ajouter une occurrence", "Add Table Occurrence"),
+            l("Ajouter le lien", "Add Relationship"),
+            l("Modifier le lien…", "Edit Relationship…"),
+        ] {
+            all_in(&h, b, page);
+        }
+        dlg(&mut h).rel_sel = Some(rel);
+        h.run_steps(1);
+        click(&mut h, l("Modifier le lien…", "Edit Relationship…"));
+        assert!(rel_shown(&h));
+        let c = client(&h, "md_rel_edit");
+        assert_eq!(c.size(), egui::Vec2::from(REL_SIZE));
+        let ok = h.get_all_by_label("OK").last().unwrap().rect();
+        assert!(c.contains_rect(ok), "OK {ok:?} outside {c:?}");
+        let body = egui::Rect::from_min_max(c.min, egui::pos2(c.right(), ok.top()));
+        all_in(&h, "Clé primaire = Créé par", body);
+        all_in(&h, "Clé primaire", body);
+        all_in(&h, "Créé par", body);
+        for label in [
+            l(
+                "Permettre la création d'enregistrements via ce lien",
+                "Allow creation of records in this table via this relationship",
+            ),
+            l(
+                "Supprimer les enreg. liés de cette table quand un enreg. est supprimé de l'autre table",
+                "Delete related records in this table when a record is deleted in the other table",
+            ),
+            l("Trier les enregistrements", "Sort records"),
+        ] {
+            let v = all_in(&h, label, body);
+            assert_eq!(v.len(), 2, "{label}");
+            assert!(v[0].right() < v[1].left(), "{label}: side by side");
+        }
+        // « Tri ».
+        h.get_all_by_label(l("Trier les enregistrements", "Sort records"))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        let c = client(&h, "md_rel_sort");
+        let ok = h.get_all_by_label("OK").last().unwrap().rect();
+        assert!(c.contains_rect(ok), "Tri OK {ok:?} outside {c:?}");
+        let body = egui::Rect::from_min_max(c.min, egui::pos2(c.right(), ok.top()));
+        for label in [
+            "Créé par",
+            crate::browse::t("Move"),
+            crate::browse::t("Descending order"),
+        ] {
+            assert!(
+                h.get_all_by_label(label)
+                    .any(|n| body.contains_rect(n.rect())),
+                "Tri: {label}"
+            );
+        }
+    }
+
     fn rel_edit<'a>(h: &'a mut Harness<'_, App>) -> &'a mut RelEdit {
         dlg(h).rel_edit.as_mut().unwrap()
     }
@@ -3010,7 +3158,7 @@ mod tests {
         h.get_by_label(row).click();
         h.get_by_label(row).click();
         h.run_steps(4);
-        assert!(shown(&h, l("Modifier le lien", "Edit Relationship")));
+        assert!(rel_shown(&h));
         assert!(rel_edit(&mut h).id.is_some());
         for to in ["fnd 2", "T3"] {
             assert!(
@@ -3073,9 +3221,9 @@ mod tests {
         let sort = l("Trier les enregistrements", "Sort records");
         h.get_all_by_label(sort).last().unwrap().click();
         h.run_steps(4);
-        assert!(shown(&h, l("Tri", "Sort")));
+        assert!(shown(&h, crate::browse::t("Sort Order")));
         click(&mut h, l("Annuler", "Cancel"));
-        assert!(!shown(&h, l("Tri", "Sort")));
+        assert!(!shown(&h, crate::browse::t("Sort Order")));
         assert!(rel_edit(&mut h).spec.right_options.sort.is_empty());
         // Checked again, a key and OK: the sort is kept.
         h.get_all_by_label(sort).last().unwrap().click();
