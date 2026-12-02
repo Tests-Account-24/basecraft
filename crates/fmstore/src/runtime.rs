@@ -1016,15 +1016,12 @@ pub struct Runtime {
     exit_result: Option<Value>,
     /// SCR-23: the PDF in memory, kept across scripts.
     pub pdf: crate::pdfsteps::PdfSession,
-<<<<<<< HEAD
     /// SCR-18: the account catalogue the account steps act on (empty
     /// [`crate::accountsteps::MemAccounts`] by default).
     pub accounts: Box<dyn crate::accountsteps::AccountStore>,
-=======
     /// FND-07 (🔸): (layout, object) pairs left out of Quick Find, in
     /// memory only ([`quickfind`]).
     pub quick_find_excluded: BTreeSet<(u32, u32)>,
->>>>>>> worktree-agent-a71dfe4d5dbe73925
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1098,11 +1095,8 @@ impl Runtime {
             keystroke: String::new(),
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
-<<<<<<< HEAD
             accounts: Box::new(crate::accountsteps::MemAccounts::default()),
-=======
             quick_find_excluded: BTreeSet::new(),
->>>>>>> worktree-agent-a71dfe4d5dbe73925
         })
     }
 
