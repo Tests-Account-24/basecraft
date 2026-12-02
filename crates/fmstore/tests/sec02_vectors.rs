@@ -192,17 +192,27 @@ fn xml(t: &mut Tally) {
             == add(r#"<PrivilegeSet id="2" name="[Saisie de données uniquement]"></PrivilegeSet>"#),
         || by_id.to_xml(),
     );
-    let no_id = some(
-        AccountStep::from_xml(&add(
-            r#"<PrivilegeSet name="[Accès intégral]"></PrivilegeSet>"#,
-        )),
-        "add no id",
-    );
-    t.check(
-        "§2.3 PrivilegeSet without id is lost",
-        no_id.to_xml() == add(r#"<PrivilegeSet id="0" name=""></PrivilegeSet>"#),
-        || no_id.to_xml(),
-    );
+    // Without id, only the exact name of a standard set resolves (SCR-18
+    // §2.2); "[Lecture seule]" is not one, so it is lost.
+    for (name, want) in [
+        ("[Lecture seule]", r#"id="0" name="""#),
+        (
+            "[Saisie de données uniquement]",
+            r#"id="2" name="[Saisie de données uniquement]""#,
+        ),
+    ] {
+        let no_id = some(
+            AccountStep::from_xml(&add(&format!(
+                r#"<PrivilegeSet name="{name}"></PrivilegeSet>"#
+            ))),
+            "add no id",
+        );
+        t.check(
+            &format!("§2.3 PrivilegeSet without id, name {name}"),
+            no_id.to_xml() == add(&format!("<PrivilegeSet {want}></PrivilegeSet>")),
+            || no_id.to_xml(),
+        );
+    }
 
     let rl = r#"<Step enable="True" id="138" name="Reconnexion"><NoInteract state="True"></NoInteract><DisableStepCollapsed state="False"></DisableStepCollapsed><AccountName><Calculation><![CDATA["u3"]]></Calculation></AccountName><Password><Calculation><![CDATA["<mot de passe fictif>"]]></Calculation></Password></Step>"#;
     let r = some(AccountStep::from_xml(rl), "re-login");

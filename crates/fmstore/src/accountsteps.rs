@@ -93,12 +93,18 @@ pub fn account_privilege_set_name(id: u32) -> Option<&'static str> {
     PRIVILEGE_SETS.iter().find(|s| s.0 == id).map(|s| s.2)
 }
 
-/// A pasted `PrivilegeSet`, matched by number (SEC-02 §2.3; the name is
-/// rewritten from it); no or unknown number → 0. SCR-18 §2.2 also matched
-/// an exact name; SEC-02 says a set without `id` is lost, and wins.
-pub fn privilege_set_ref(id: Option<&str>, _name: Option<&str>) -> u32 {
-    id.and_then(|i| i.trim().parse::<u32>().ok())
-        .filter(|i| PRIVILEGE_SETS.iter().any(|s| s.0 == *i))
+/// A pasted `PrivilegeSet` (SCR-18 §2.2): a known number, else the exact
+/// current name of a standard set; anything else → 0. The name match is
+/// case-sensitive (🔸: SCR-18 says "exact" and is silent on case).
+pub fn privilege_set_ref(id: Option<&str>, name: Option<&str>) -> u32 {
+    let by_id = id
+        .and_then(|i| i.trim().parse::<u32>().ok())
+        .filter(|i| PRIVILEGE_SETS.iter().any(|s| s.0 == *i));
+    by_id
+        .or_else(|| {
+            let n = name?;
+            PRIVILEGE_SETS.iter().find(|s| s.1 == n).map(|s| s.0)
+        })
         .unwrap_or(0)
 }
 
