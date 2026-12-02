@@ -65,6 +65,7 @@
 //! - [`xmlimport`]: IO-03 v1.2 §2.4, the XML reader and FMPXMLRESULT import.
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
 
+pub mod accountsteps;
 pub mod applang;
 pub mod charts;
 pub mod containers;

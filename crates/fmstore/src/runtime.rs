@@ -1012,6 +1012,9 @@ pub struct Runtime {
     exit_result: Option<Value>,
     /// SCR-23: the PDF in memory, kept across scripts.
     pub pdf: crate::pdfsteps::PdfSession,
+    /// SCR-18: the account catalogue the account steps act on (empty
+    /// [`crate::accountsteps::MemAccounts`] by default).
+    pub accounts: Box<dyn crate::accountsteps::AccountStore>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1085,6 +1088,7 @@ impl Runtime {
             keystroke: String::new(),
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
+            accounts: Box::new(crate::accountsteps::MemAccounts::default()),
         })
     }
 
@@ -1937,6 +1941,22 @@ impl Runtime {
                 };
                 match crate::pdfsteps::PdfStep::from_step(step) {
                     Some(s) => self.pdf_step(&s, name.as_deref()),
+                    None => COMMAND_INVALID,
+                }
+            }
+            c if crate::accountsteps::ACCOUNT_STEPS.contains(&c) => {
+                use crate::accountsteps::{AccountStep, CHANGE_PASSWORD, RE_LOGIN, run};
+                // SCR-18: the name (part `0000`) only; passwords are never
+                // evaluated, and 83 / 138 evaluate nothing (🔸).
+                let name = match c {
+                    CHANGE_PASSWORD | RE_LOGIN => None,
+                    _ => match self.text_part(step, 0, calc) {
+                        Ok(n) => n,
+                        Err(e) => return Ok(Some(e)),
+                    },
+                };
+                match AccountStep::from_step(step) {
+                    Some(s) => run(&s.action, name.as_deref(), self.accounts.as_mut()),
                     None => COMMAND_INVALID,
                 }
             }
