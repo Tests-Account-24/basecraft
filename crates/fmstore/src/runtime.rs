@@ -348,7 +348,7 @@
 //!   [`Runtime::events`] by their English name (Set Dictionary with its
 //!   dictionary), error 0.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -1019,9 +1019,6 @@ pub struct Runtime {
     /// SCR-18: the account catalogue the account steps act on (empty
     /// [`crate::accountsteps::MemAccounts`] by default).
     pub accounts: Box<dyn crate::accountsteps::AccountStore>,
-    /// FND-07 (🔸): (layout, object) pairs left out of Quick Find, in
-    /// memory only ([`quickfind`]).
-    pub quick_find_excluded: BTreeSet<(u32, u32)>,
     /// FND-08: the recent finds hidden for this session.
     pub find_session: crate::savedfinds::FindSession,
     /// FND-08 🔸: Perform Find steps set to a saved find, (script, step
@@ -1103,7 +1100,6 @@ impl Runtime {
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
             accounts: Box::new(crate::accountsteps::MemAccounts::default()),
-            quick_find_excluded: BTreeSet::new(),
             find_session: crate::savedfinds::FindSession::default(),
             saved_find_steps: BTreeMap::new(),
             saved_finds_manager: None,

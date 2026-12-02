@@ -43,7 +43,8 @@
 //! - bit [`HAS_LOCAL`] (`00400000`) is set when an object has a local
 //!   property other than 613 and cleared otherwise, except on an object
 //!   with children (the same bit is LAY-02's
-//!   [`crate::layouts::HOLDS_OBJECTS`]).
+//!   [`crate::layouts::HOLDS_OBJECTS`]) and on a field object left out of
+//!   Quick Find (FND-07 §2.1, [`crate::runtime::quickfind`]).
 
 use std::collections::BTreeMap;
 
@@ -255,7 +256,10 @@ fn put_object_style(
 ) -> Result<(), ScriptError> {
     let mut objs = layouts::objects_of(m, e)?;
     let o = objs.get(object).ok_or(TableError::NotFound(object))?;
-    let holds = !o.children.is_empty() || o.portal.is_some();
+    // FND-07 §2.1: a field left out of Quick Find needs the bit too.
+    let holds = !o.children.is_empty()
+        || o.portal.is_some()
+        || !crate::runtime::quickfind::field_quick_find(o);
     let slot = layouts::record_slot(&mut objs.block, object).ok_or(TableError::NotFound(object))?;
     let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
     r.set(5, nested(&style.encode()));

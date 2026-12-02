@@ -301,8 +301,8 @@ impl TextEntry {
     }
 }
 
-/// LOC-01 v1.2 §2.4.1: the *Data entry* choice in the raw value, byte 2
-/// bit `04` (`84` system, `80` file's settings; `02` ask, APP-02).
+/// LOC-01 v1.3 §2.4.1: the *Data entry* choice in the raw value, byte 2:
+/// bit `04` system (`84`), bit `02` ask (`82`), neither file (`80`).
 /// `None` when the value is shorter than 4 bytes.
 pub fn data_entry(v: &[u8]) -> Option<TextEntry> {
     let w = v.get(2..4)?;
@@ -328,7 +328,7 @@ pub fn read_data_entry(file: &[u8]) -> Result<Option<TextEntry>, FileError> {
 
 /// Sets the *Data entry* choice in key `02 18`, every other byte kept:
 /// `Ok(None)` when the key is absent or too short (nothing written).
-/// Key `02 06` ([`set_data_entry_06`]) is left to the caller.
+/// Key `02 06` is left alone: [`set_data_entry_choice`] writes both.
 pub fn write_data_entry(
     file: &mut Vec<u8>,
     e: TextEntry,
@@ -347,20 +347,47 @@ pub fn write_data_entry(
 /// Key `06` of root node `02`, which also holds the *Data entry* choice.
 pub const KEY_06: u8 = 0x06;
 
-/// LOC-01 v1.2 §2.4.1: in key `02 06`, the byte at `at` has bit `04` set
-/// for the system's settings (`05`) and clear for the file's (`01`).
-/// 🔸 The spec names neither the byte's offset nor the « Ask » value, so
-/// the caller gives `at`. `None` when the value is shorter.
-pub fn data_entry_06(v: &[u8], at: usize) -> Option<bool> {
-    v.get(at).map(|b| b & 0x04 != 0)
+/// LOC-01 v1.3 §2.4.1: byte 17 (from 0) of key `02 06` (46 bytes).
+pub const DATA_ENTRY_06_AT: usize = 17;
+
+/// LOC-01 v1.3 §2.4.1: byte 17 of key `02 06` has bit `04` set (`05`) for
+/// the system's settings *and* for « Ask », clear (`01`) for the file's.
+/// 🔸 It likely reflects the effective state, so only « file » clears it.
+/// `None` when the value is shorter than 18 bytes.
+pub fn data_entry_06(v: &[u8]) -> Option<bool> {
+    v.get(DATA_ENTRY_06_AT).map(|b| b & 0x04 != 0)
 }
 
-/// Sets bit `04` of byte `at` of key `02 06`'s value, every other bit and
-/// byte kept. `false` when the value is shorter.
-pub fn set_data_entry_06(v: &mut [u8], at: usize, system: bool) -> bool {
-    let Some(b) = v.get_mut(at) else {
+/// Sets bit `04` of byte 17 of key `02 06`'s value, every other bit and
+/// byte kept. `false` when the value is shorter than 18 bytes.
+pub fn set_data_entry_06(v: &mut [u8], system: bool) -> bool {
+    let Some(b) = v.get_mut(DATA_ENTRY_06_AT) else {
         return false;
     };
     *b = if system { *b | 0x04 } else { *b & !0x04 };
     true
+}
+
+/// LOC-01 v1.3 §2.4.1: writes the *Data entry* choice consistently in both
+/// places: key `02 18` byte 2 (`84` / `80` / `82`) and key `02 06` byte 17
+/// (`05` / `01` / `05`), every other byte kept. A key that is absent or
+/// too short is skipped; `Ok(false)` when nothing could be written.
+pub fn set_data_entry_choice(
+    file: &mut Vec<u8>,
+    e: TextEntry,
+    layout: Layout,
+) -> Result<bool, UpdateError> {
+    let mut done = write_data_entry(file, e, layout)?.is_some();
+    if let Some(mut v) = lookup(file, &[vec![NODE]], &[KEY_06])?
+        && set_data_entry_06(&mut v, e != TextEntry::File)
+    {
+        put(
+            file,
+            ItemKey::value(vec![vec![NODE], vec![KEY_06]]),
+            v,
+            layout,
+        )?;
+        done = true;
+    }
+    Ok(done)
 }

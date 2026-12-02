@@ -1139,8 +1139,9 @@ impl Views {
     /// other bits are kept.
     pub fn encode(self, base: u64) -> u64 {
         let mut b = base.to_be_bytes();
-        // Bit `80` is FND-07's Quick Find off: kept.
-        b[6] = VIEW_BYTES[usize::from(self.default.min(2))] | (b[6] & 0x80);
+        // Only the view bits (`4A`) change: FND-07's Quick Find off (`80`)
+        // and LAY-11's columns (`04`) and direction (`01`) are kept.
+        b[6] = VIEW_BYTES[usize::from(self.default.min(2))] | (b[6] & !0x4A);
         b[7] &= !0x0E;
         for (bit, ok) in VIEW_FORBIDDEN.iter().zip(self.allowed) {
             if !ok {
@@ -1175,6 +1176,20 @@ pub fn set_layout_views(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
+    edit_f1(file, id, who, storage, |old| views.encode(old))
+}
+
+/// Rewrites layout `id`'s `F1` as `f(old)`, in the entry and in its
+/// catalogue summary `04/01/07/<id>` together. `old` is the entry's copy,
+/// else the summary's, else [`F1_BASE`] (🔸). Shared by LAY-07's views,
+/// FND-07's Quick Find bit and LAY-11's print bits, which are independent.
+pub(crate) fn edit_f1(
+    file: &mut Vec<u8>,
+    id: u32,
+    who: Author<'_>,
+    storage: Storage,
+    f: impl FnOnce(u64) -> u64,
+) -> Result<(), ScriptError> {
     let summary = join(&base(), &[&[HEADER], &[NAMES], &knum(id)?]);
     edit_layout(file, id, who, storage, |m, e| {
         let stored = |at: &[Key]| {
@@ -1186,7 +1201,7 @@ pub fn set_layout_views(
             .or_else(|| stored(&summary))
             .and_then(|v| Some(u64::from_be_bytes(v.try_into().ok()?)))
             .unwrap_or(F1_BASE);
-        let v = views.encode(old).to_be_bytes().to_vec();
+        let v = f(old).to_be_bytes().to_vec();
         m.insert(ItemKey::value(join(e, &[&[0xF1]])), v.clone());
         m.insert(ItemKey::value(join(&summary, &[&[0xF1]])), v);
         Ok(())

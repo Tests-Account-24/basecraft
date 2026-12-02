@@ -1,4 +1,4 @@
-//! LAY-11 v1.1: the label and envelope layouts of *Nouveau modèle/rapport
+//! LAY-11 v1.2: the label and envelope layouts of *Nouveau modèle/rapport
 //! › Imprimante › Etiquettes / Enveloppes*.
 //!
 //! Built on [`crate::layouts`]: the layout, its header and body (LAY-01;
@@ -13,10 +13,23 @@
 //!   right, kept (12 pt) when unchecked. 🔸 its inner field numbers were
 //!   not given: written as doubles 1–4, like an object's bounds.
 //!
-//! **Not stored (🔸 §2.4):** the two check boxes and *Sens vertical*; the
-//! 16 pt font size (no style property number known). They are returned in
-//! [`PrintSettings`] and [`WizardLayout::font_size`]. Fields 9, 13–17 are
-//! not written.
+//! **v1.2 §2.4.1, key `F1`:** the two check boxes, *Sens vertical* and
+//! *Recto verso* are [`PrintFlags`] (byte 6 `04` columns, `01` vertical;
+//! byte 7 `40` fixed margins, `80` duplex), independent of LAY-07's views
+//! and FND-07's Quick Find bit; the wizards write them
+//! ([`set_print_flags`]). [`set_print_setup`] is the *Impression* tab's
+//! *OK*: the bits, field 11, field 12 = the dialog's margins (even with
+//! the box off), and field 10 = (page − left − right) / n with columns on,
+//! else 0 (E11: 285,5).
+//!
+//! **Column width.** That formula does not give the wizard's observed 189
+//! for `J8159` ((595 − 18 − 18) / 3 = 186,3; with 12 pt sides 190,3), so
+//! the label wizard keeps the v1.1 rule, label width −
+//! [`STORED_COLUMN_SHORTFALL`] (E08), 🔸.
+//!
+//! **Not stored:** the 16 pt font size (no style property number known),
+//! returned in [`WizardLayout::font_size`]. Fields 9, 13–17 are not
+//! written.
 //!
 //! **Sizes (§2.5).** Lengths cm → pt at 72 per inch, rounded, except the
 //! label height, at [`LABEL_HEIGHT_UNITS_PER_INCH`] = 96 as observed (🔸
@@ -39,7 +52,7 @@
 
 use crate::layouts::{
     Block, Bounds, NewKind, NewObject, PART_BODY, PART_HEADER, Part, Place, Value, add_object,
-    create_layout, read_layouts, set_layout_props, set_parts, text_record,
+    create_layout, edit_f1, read_layouts, set_layout_props, set_parts, text_record,
 };
 use crate::scripts::ScriptError;
 use crate::tables::Author;
@@ -329,6 +342,7 @@ fn make(
     )?;
     set_parts(file, id, &plan.parts, who, storage)?;
     set_layout_props(file, id, plan.stored.fields(), who, storage)?;
+    set_print_flags(file, id, PrintFlags::of(&plan.print), who, storage)?;
     let obj = NewObject {
         text: Some(merge_text(content)),
         ..text_record(plan.bounds).into()
@@ -389,6 +403,112 @@ pub fn create_envelope_layout(
         who,
         storage,
     )
+}
+
+/// v1.2 §2.4.1: `F1` byte 6 bit `04`, *Imprimer sur n colonne(s)*.
+pub const F1_COLUMNS: u64 = 0x04 << 8;
+/// `F1` byte 6 bit `01`, *Sens vertical* (clear: *Sens horizontal*).
+pub const F1_VERTICAL: u64 = 0x01 << 8;
+/// `F1` byte 7 bit `40`, *Utiliser des marges de page fixes*.
+pub const F1_FIXED_MARGINS: u64 = 0x40;
+/// `F1` byte 7 bit `80`, *Recto verso* (*Gauche* / *Droite* read
+/// *Intérieure* / *Extérieure*).
+pub const F1_DUPLEX: u64 = 0x80;
+const F1_PRINT: u64 = F1_COLUMNS | F1_VERTICAL | F1_FIXED_MARGINS | F1_DUPLEX;
+
+/// The check boxes and direction of *Format de modèle › Impression*, as
+/// stored in `F1` (§2.4.1); each bit is independent of the others and of
+/// the views and Quick Find bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrintFlags {
+    pub columns: bool,
+    pub vertical: bool,
+    pub fixed_margins: bool,
+    pub duplex: bool,
+}
+
+impl PrintFlags {
+    pub fn decode(f1: u64) -> Self {
+        Self {
+            columns: f1 & F1_COLUMNS != 0,
+            vertical: f1 & F1_VERTICAL != 0,
+            fixed_margins: f1 & F1_FIXED_MARGINS != 0,
+            duplex: f1 & F1_DUPLEX != 0,
+        }
+    }
+
+    /// `f1` with these four bits, every other bit kept.
+    pub fn encode(self, f1: u64) -> u64 {
+        let b = |on: bool, m: u64| if on { m } else { 0 };
+        f1 & !F1_PRINT
+            | b(self.columns, F1_COLUMNS)
+            | b(self.vertical, F1_VERTICAL)
+            | b(self.fixed_margins, F1_FIXED_MARGINS)
+            | b(self.duplex, F1_DUPLEX)
+    }
+
+    fn of(p: &PrintSettings) -> Self {
+        Self {
+            columns: p.columns.is_some(),
+            vertical: p
+                .columns
+                .is_some_and(|c| c.direction == Direction::Vertical),
+            fixed_margins: p.fixed_margins.is_some(),
+            duplex: false,
+        }
+    }
+}
+
+/// The print flags of layout `id`'s `F1`; `None` for an unknown layout.
+pub fn read_print_flags(file: &[u8], id: u32) -> Result<Option<PrintFlags>, ScriptError> {
+    Ok(read_layouts(file)?
+        .get(&id)
+        .map(|l| PrintFlags::decode(l.f1)))
+}
+
+/// Writes `flags` into layout `id`'s `F1` (entry and catalogue copy),
+/// every other bit kept.
+pub fn set_print_flags(
+    file: &mut Vec<u8>,
+    id: u32,
+    flags: PrintFlags,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_f1(file, id, who, storage, |old| flags.encode(old))
+}
+
+/// *Format de modèle › Impression* answered *OK* (§2.4.1): `F1`'s bits,
+/// and in key `02` field 11 = `count`, field 12 = the dialog's `margins`
+/// (pt, written even with the fixed-margin box off) and field 10 = the
+/// column width, ([`PAGE_WIDTH`] − left − right) / `count` with columns
+/// on (A4, 2 columns, 12 pt: 285,5), else 0.
+pub fn set_print_setup(
+    file: &mut Vec<u8>,
+    id: u32,
+    flags: PrintFlags,
+    count: u32,
+    margins: Margins,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let column_width = if flags.columns && count > 0 {
+        (PAGE_WIDTH - margins.left - margins.right) / f64::from(count)
+    } else {
+        0.0
+    };
+    let fields = StoredPrint {
+        layout_width: 0.0,
+        column_width,
+        columns: count,
+        margins,
+    }
+    .fields()
+    .into_iter()
+    .filter(|(n, _)| *n != 8)
+    .collect();
+    set_layout_props(file, id, fields, who, storage)?;
+    set_print_flags(file, id, flags, who, storage)
 }
 
 /// The §2.4 print setup of layout `id`; `None` without one.
