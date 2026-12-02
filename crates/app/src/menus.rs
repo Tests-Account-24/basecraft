@@ -79,6 +79,11 @@ enum Act {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ClearRecent,
     ManageDatabase,
+    ManageLayouts,
+    PartSetup,
+    TabSetup,
+    SlideSetup,
+    ButtonSetup,
     Security,
     ValueLists,
     CustomFunctions,
@@ -425,7 +430,45 @@ impl App {
                     ),
                 ],
             ),
-            Sep,
+        ];
+        // APP-01 v1.1: Récent after Favoris (no recent files on the web).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let recent = prefs::get().recent;
+            let files: Vec<Node> = recent
+                .iter()
+                .map(|r| {
+                    let name = std::path::Path::new(r)
+                        .file_name()
+                        .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
+                    item(name, "", true, Act::OpenPath(r.clone()))
+                })
+                .collect();
+            v.push(sub(
+                "Récent",
+                "Recent",
+                vec![
+                    it(
+                        "Afficher Récent…",
+                        "Show Recent…",
+                        "",
+                        true,
+                        Act::Launch(launch::Tab::Recent),
+                    ),
+                    Sep,
+                    Node::Dyn(files),
+                    Sep,
+                    it(
+                        "Effacer les fichiers récents",
+                        "Clear Recent Files",
+                        "",
+                        true,
+                        Act::ClearRecent,
+                    ),
+                ],
+            ));
+        }
+        v.extend([
             sub("Hôtes", "Hosts", hosts),
             it("Ouvrir…", "Open…", "Ctrl+O", true, Act::Open),
             it(
@@ -439,33 +482,7 @@ impl App {
             // BaseCraft writes the file when asked, FileMaker by itself.
             it("Enregistrer", "Save", "", doc, Act::Save),
             Sep,
-        ];
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let recent = prefs::get().recent;
-            let mut items: Vec<Node> = recent
-                .iter()
-                .map(|r| {
-                    let name = std::path::Path::new(r)
-                        .file_name()
-                        .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
-                    item(name, "", true, Act::OpenPath(r.clone()))
-                })
-                .collect();
-            items.push(Sep);
-            items.push(item(
-                prefs::t("Clear Recent").into(),
-                "",
-                !recent.is_empty(),
-                Act::ClearRecent,
-            ));
-            v.push(Node::Sub {
-                label: prefs::t("Open Recent").into(),
-                on: true,
-                items,
-            });
-        }
-        v.push(Sep);
+        ]);
         v.push(Node::Sub {
             label: security_ui::t("Manage").into(),
             on: true,
@@ -790,7 +807,17 @@ impl App {
             .collect();
         let mut go = Vec::new();
         if layout {
-            go.extend([grey("Gérer les modèles…", "Manage Layouts…", ""), Sep]);
+            let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+            go.extend([
+                it(
+                    "Gérer les modèles…",
+                    "Manage Layouts…",
+                    "",
+                    full,
+                    Act::ManageLayouts,
+                ),
+                Sep,
+            ]);
         }
         go.push(Node::Dyn(layouts));
         v.push(sub("Activer le Modèle", "Go to Layout", go));
@@ -1144,15 +1171,19 @@ impl App {
                 ds.can_portal_setup(),
                 Act::PortalSetup,
             ),
-            grey(
+            it(
                 "Configuration du panneau à onglets…",
                 "Tab Control Setup…",
                 "",
+                ds.can_tab_setup(),
+                Act::TabSetup,
             ),
-            grey(
+            it(
                 "Configuration du panneau à volets",
                 "Slide Control Setup",
                 "",
+                ds.can_slide_setup(),
+                Act::SlideSetup,
             ),
             it(
                 "Configuration de Web Viewer…",
@@ -1168,7 +1199,13 @@ impl App {
                 ds.can_chart_setup(),
                 Act::ChartSetup,
             ),
-            grey("Configuration du bouton", "Button Setup", ""),
+            it(
+                "Configuration du bouton",
+                "Button Setup",
+                "",
+                ds.can_button_setup(),
+                Act::ButtonSetup,
+            ),
             grey(
                 "Configuration du bouton popover",
                 "Popover Button Setup",
@@ -1281,7 +1318,13 @@ impl App {
                 full,
                 Act::ValueLists,
             ),
-            grey("Modèles…", "Layouts…", ""),
+            it(
+                "Modèles…",
+                "Layouts…",
+                "Ctrl+Alt+T",
+                full,
+                Act::ManageLayouts,
+            ),
             it(
                 "Scripts…",
                 "Scripts…",
@@ -1620,7 +1663,7 @@ impl App {
                 true,
                 Act::LayoutSetup,
             ),
-            grey("Eléments…", "Part Setup…", ""),
+            it("Eléments…", "Part Setup…", "", true, Act::PartSetup),
             Sep,
             it(
                 "Ordre de tabulation…",
@@ -1972,6 +2015,10 @@ impl App {
             Act::Inspector => ds.show_inspector = !ds.show_inspector,
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
+            Act::PartSetup => ds.open_parts(),
+            Act::TabSetup => ds.open_tab_setup_selected(),
+            Act::SlideSetup => ds.open_slide_setup(),
+            Act::ButtonSetup => ds.open_button_setup_selected(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
             Act::ChartSetup => ds.open_chart_setup_selected(d),
@@ -2034,6 +2081,7 @@ impl App {
                 prefs::set(pr);
             }
             Act::ManageDatabase => self.open_manage_database(),
+            Act::ManageLayouts => self.open_manage_layouts(ctx),
             Act::Security => self.open_security(),
             Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),

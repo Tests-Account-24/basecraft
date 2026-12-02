@@ -111,7 +111,7 @@ const SLIDE_OPTIONS: [(u64, &str); 3] = [
 ];
 
 /// Label positions of a button icon (Button Setup).
-const ICON_POSITIONS: [(u32, &str); 6] = [
+pub(super) const ICON_POSITIONS: [(u32, &str); 6] = [
     (ly::icon_position::LABEL_ONLY, "Label only"),
     (ly::icon_position::ICON_ONLY, "Icon only"),
     (ly::icon_position::TOP, "Icon on top"),
@@ -673,7 +673,7 @@ fn char_edit(ui: &mut egui::Ui, c: &mut char) -> bool {
 impl Designer {
     /// Inserts `o` as the last child of `parent` (after the container and
     /// its other children in the object list, as FileMaker stores them).
-    fn add_child(&mut self, parent: u64, mut o: LayoutObject) -> u64 {
+    pub(super) fn add_child(&mut self, parent: u64, mut o: LayoutObject) -> u64 {
         o.id = self.alloc_id();
         o.parent = Some(parent);
         if o.options == 0 {
@@ -1293,6 +1293,16 @@ impl Designer {
                         flags ^= bit;
                     }
                 }
+                // APP-09 🔸: the number of panels (FileMaker's Inspector).
+                let count = self.slide_panels(id).len();
+                let mut n = count;
+                ui.horizontal(|ui| {
+                    ui.label(super::controls_ui::t("Panels"));
+                    ui.add(egui::DragValue::new(&mut n).range(1..=20));
+                });
+                if n != count {
+                    self.set_slide_panels(id, n);
+                }
                 if flags != o.flags {
                     self.touch("slide_options");
                     if let Some(x) = self.object_mut(id) {
@@ -1470,7 +1480,7 @@ impl Designer {
 
     /// The store id of an icon with this SVG: one the file (or this
     /// session) already holds, else a new one.
-    fn icon_picture(&mut self, doc: &Doc, name: &str, svg: &[u8]) -> u32 {
+    pub(super) fn icon_picture(&mut self, doc: &Doc, name: &str, svg: &[u8]) -> u32 {
         let found = doc
             .db
             .pictures
@@ -1509,7 +1519,7 @@ impl Designer {
     /// Inspector › Data of a button or button bar segment: its icon (none,
     /// the file's icons, BaseCraft's own, or an SVG file), size and label
     /// position (Button Setup's icon choices in FileMaker).
-    fn icon_section(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+    pub(super) fn icon_section(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
         let Some(o) = self.object(id).cloned() else {
             return;
         };

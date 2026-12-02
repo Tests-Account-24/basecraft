@@ -23,9 +23,11 @@ use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
 use fmstore::undo::Action;
 
+pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
 pub(crate) mod objects;
+pub(crate) mod parts_ui;
 pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
@@ -67,18 +69,6 @@ pub(crate) const CONTROLS: [(u64, u32, &str); 7] = [
     (4, 65, "Radio button set"),
     (6, 66, "Drop-down calendar"),
     (0, 61, "Concealed edit box"),
-];
-
-/// Part kinds the Part Setup dialog adds, in FileMaker's order.
-const PART_KINDS: [u64; 8] = [
-    part::TITLE_HEADER,
-    part::HEADER,
-    part::LEADING_GRAND_SUMMARY,
-    part::LEADING_SUB_SUMMARY,
-    part::TRAILING_SUB_SUMMARY,
-    part::TRAILING_GRAND_SUMMARY,
-    part::FOOTER,
-    part::TITLE_FOOTER,
 ];
 
 /// Object kinds (field 1). Oval 7 and group 8 were checked in FileMaker's
@@ -216,14 +206,6 @@ enum Dialog {
         field: Option<u32>,
         label: bool,
     },
-    /// Button Setup: rectangle (or the button edited), label, action.
-    Button {
-        rect: Bounds,
-        edit: Option<u64>,
-        label: String,
-        script: bool,
-        target: u32,
-    },
     /// Portal Setup: related occurrence, rows, fields to place in the row.
     Portal {
         rect: Bounds,
@@ -249,17 +231,6 @@ enum Dialog {
         alt_row: bool,
         active_row: bool,
         error: Option<String>,
-    },
-    /// Tab Control Setup: one tab name per line.
-    TabControl {
-        rect: Bounds,
-        tabs: String,
-    },
-    /// Part Setup: kind, and the break field of a sub-summary.
-    Part {
-        kind: u64,
-        to: u32,
-        field: Option<u32>,
     },
     NewLayout {
         name: String,
@@ -362,6 +333,10 @@ pub struct Designer {
     pub canvas_origin: Pos2,
     /// Conditional formatting, tab order, web viewer dialogs (`objects.rs`).
     extra: objects::Extra,
+    /// Part Setup and Part Definition (`parts_ui.rs`).
+    pub(crate) parts_ui: Option<parts_ui::Parts>,
+    /// Button, Script, Button Action and Tab Control dialogs (`controls_ui.rs`).
+    pub(crate) controls: controls_ui::Controls,
 }
 
 fn rect_of(b: &Bounds) -> Rect {
@@ -546,6 +521,8 @@ impl Designer {
             guides: Vec::new(),
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
+            parts_ui: None,
+            controls: Default::default(),
         }
     }
 
@@ -1115,21 +1092,6 @@ impl Designer {
         self.dialog = Some(Dialog::DeleteLayout);
     }
 
-    /// Insert › Part…
-    pub fn open_part_setup(&mut self) {
-        let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
-        let kind = PART_KINDS
-            .iter()
-            .copied()
-            .find(|k| !have.contains(k))
-            .unwrap_or(part::LEADING_SUB_SUMMARY);
-        self.dialog = Some(Dialog::Part {
-            kind,
-            to: (self.layout.table_occurrence & 0xFFF) as u32,
-            field: None,
-        });
-    }
-
     fn alloc_id(&mut self) -> u64 {
         let max = self.layout.objects.iter().map(|o| o.id).max().unwrap_or(0);
         self.next_id = self.next_id.max(max + 1);
@@ -1639,15 +1601,7 @@ impl Designer {
                     label: true,
                 })
             }
-            Tool::Button => {
-                self.dialog = Some(Dialog::Button {
-                    rect,
-                    edit: None,
-                    label: tr("Button").to_string(),
-                    script: false,
-                    target: self.layout.id,
-                })
-            }
+            Tool::Button => self.insert_button(rect),
             Tool::Portal => {
                 self.dialog = Some(Dialog::Portal {
                     rect,
@@ -1656,12 +1610,7 @@ impl Designer {
                     fields: Vec::new(),
                 })
             }
-            Tool::TabControl => {
-                self.dialog = Some(Dialog::TabControl {
-                    rect,
-                    tabs: format!("{}\n{}", tr("Tab 1"), tr("Tab 2")),
-                })
-            }
+            Tool::TabControl => self.open_tab_setup(None, rect),
             Tool::PopoverButton => self.insert_popover_button(rect),
             Tool::SlideControl => self.insert_slide_control(rect),
             Tool::ButtonBar => self.insert_button_bar(rect),
@@ -2342,6 +2291,12 @@ impl Designer {
                     self.open_chart_setup(id, doc);
                 }
                 kind::BUTTON => self.open_button_setup(id, doc),
+                kind::TAB_CONTROL => self.open_tab_setup(Some(id), Bounds::default()),
+                kind::TAB_PANEL => {
+                    if let Some(c) = o.parent {
+                        self.open_tab_setup(Some(c), Bounds::default());
+                    }
+                }
                 kind::PORTAL => self.open_portal_setup(id, doc),
                 _ => {}
             }
@@ -3206,6 +3161,8 @@ impl Designer {
             self.extra.scripts = scripts.to_vec();
         }
         self.object_dialogs(ctx, doc);
+        self.parts_dialogs(ctx, doc);
+        self.controls_dialogs(ctx, doc);
         self.theme_dialogs(ctx);
         let mut close = false;
         let mut done = false;
@@ -3466,96 +3423,6 @@ impl Designer {
                     buttons(ui, *to != 0, &mut done, &mut close);
                 });
             }
-            Some(Dialog::TabControl { tabs, .. }) => {
-                egui::Modal::new(egui::Id::NULL.with("tab_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Tab Control Setup"));
-                    ui.label(tr("Tabs (one per line)"));
-                    ui.add(egui::TextEdit::multiline(tabs).desired_rows(4));
-                    let ok = tabs.lines().any(|l| !l.trim().is_empty());
-                    buttons(ui, ok, &mut done, &mut close);
-                });
-            }
-            Some(Dialog::Part { kind, to, field }) => {
-                egui::Modal::new(egui::Id::NULL.with("part_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Part Definition"));
-                    let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
-                    for k in PART_KINDS {
-                        let sub =
-                            matches!(k, part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY);
-                        let free = sub || !have.contains(&k);
-                        ui.add_enabled_ui(free, |ui| {
-                            ui.radio_value(kind, k, part_name(k));
-                        });
-                    }
-                    let sub = matches!(
-                        *kind,
-                        part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY
-                    );
-                    if sub {
-                        ui.label(tr("When sorted by"));
-                        if occurrences(ui, "part_to", to) {
-                            *field = None;
-                        }
-                        egui::ScrollArea::vertical()
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                for (id, name) in fields_of(*to) {
-                                    if ui.selectable_label(*field == Some(id), name).clicked() {
-                                        *field = Some(id);
-                                    }
-                                }
-                            });
-                    }
-                    buttons(ui, !sub || field.is_some(), &mut done, &mut close);
-                });
-            }
-            Some(Dialog::Button {
-                label,
-                script,
-                target,
-                ..
-            }) => {
-                egui::Modal::new(egui::Id::NULL.with("button_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Button Setup"));
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Label"));
-                        ui.text_edit_singleline(label);
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.radio(!*script, tr("Go to Layout")).clicked() && *script {
-                            *script = false;
-                            *target = doc.layouts.first().map_or(0, |l| l.id);
-                        }
-                        if ui.radio(*script, tr("Perform Script")).clicked() && !*script {
-                            *script = true;
-                            *target = scripts.first().map_or(0, |s| s.0);
-                        }
-                    });
-                    let items: Vec<(u32, String)> = if *script {
-                        scripts.to_vec()
-                    } else {
-                        doc.layouts.iter().map(|l| (l.id, l.name.clone())).collect()
-                    };
-                    egui::ComboBox::from_id_salt("bs_target")
-                        .selected_text(
-                            items
-                                .iter()
-                                .find(|i| i.0 == *target)
-                                .map_or("", |i| i.1.as_str()),
-                        )
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            for (id, n) in &items {
-                                ui.selectable_value(target, *id, n);
-                            }
-                        });
-                    let ok = items.iter().any(|i| i.0 == *target);
-                    buttons(ui, ok, &mut done, &mut close);
-                });
-            }
             Some(Dialog::NewLayout { name, to, kind }) => {
                 egui::Modal::new(egui::Id::NULL.with("new_layout")).show(ctx, |ui| {
                     ui.set_min_width(320.0);
@@ -3680,25 +3547,6 @@ impl Designer {
                     (flags, alt_row, active_row),
                 );
             }
-            Dialog::TabControl { rect, tabs } => {
-                let names: Vec<String> = tabs
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                self.insert_tab_control(rect, &names);
-            }
-            Dialog::Part { kind, to, field } => {
-                self.add_part(kind, field.map(|f| (to, f)));
-            }
-            Dialog::Button {
-                rect,
-                edit,
-                label,
-                script,
-                target,
-            } => self.set_button(rect, edit, &label, script, target),
             Dialog::NewLayout { name, to, kind } => {
                 let name = name.trim().to_string();
                 self.pending = Some(Then::Op(match kind {
@@ -3931,35 +3779,7 @@ impl Designer {
         self.sel = BTreeSet::from([tc]);
     }
 
-    /// Button Setup for an existing button or button bar segment.
-    fn open_button_setup(&mut self, id: u64, doc: &Doc) {
-        let Some(o) = self.object(id) else { return };
-        let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
-        let table = doc.db.table_of(layout_to).map(|t| t.id).unwrap_or(0);
-        let label = o
-            .label
-            .as_ref()
-            .map(|t| doc.db.eval_tokens(t, table, layout_to, None).to_text())
-            .unwrap_or_default();
-        let (script, target) = match o.button.as_ref().map(|s| &s.params) {
-            Some(fmp12::scripts::StepParams::PerformScript { script, .. }) => {
-                (true, script.unwrap_or(0))
-            }
-            Some(fmp12::scripts::StepParams::GoToLayout {
-                dest: fmp12::scripts::LayoutDest::Layout(t),
-                ..
-            }) => (false, *t),
-            _ => (false, self.layout.id),
-        };
-        self.dialog = Some(Dialog::Button {
-            rect: o.bounds.clone(),
-            edit: Some(id),
-            label,
-            script,
-            target,
-        });
-    }
-
+    #[cfg(test)]
     fn set_button(
         &mut self,
         rect: Bounds,
@@ -4296,16 +4116,14 @@ pub fn reload_layouts(d: &mut Doc) {
     d.layouts =
         d.db.layouts
             .iter()
-            .filter(|l| l.table_occurrence != 0)
+            .filter(|l| l.is_layout())
             .cloned()
             .collect();
 }
 
-/// Runs a Layouts menu command on the file: the document's layouts are
-/// written first, then the layout is added, duplicated or deleted
-/// (`fmp12::schema_edit`). Returns the index (in `Doc::layouts`) of the
-/// layout to show.
-pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
+/// Writes the document's layouts (and their pictures and print setups)
+/// into `d.file`, before a schema edit on the layout catalog.
+pub fn write_layouts(d: &mut Doc) -> Result<(), String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let bytes = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
         .map_err(|x| e(&x))?;
@@ -4315,6 +4133,16 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
         .map_err(|x| e(&x))?;
     let bytes = crate::layout_setup::write_print_setups(bytes, &d.file, d);
     d.file = d.file.replaced(bytes).map_err(|x| e(&x))?;
+    Ok(())
+}
+
+/// Runs a Layouts menu command on the file: the document's layouts are
+/// written first, then the layout is added, duplicated or deleted
+/// (`fmp12::schema_edit`). Returns the index (in `Doc::layouts`) of the
+/// layout to show.
+pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    write_layouts(d)?;
     let cur = d.layouts.get(current).cloned().ok_or("no layout")?;
     let name = |base: &str, d: &Doc| {
         std::iter::once(base.to_string())
@@ -4400,7 +4228,7 @@ pub(crate) mod tests {
         let layouts = db
             .layouts
             .iter()
-            .filter(|l| l.table_occurrence != 0)
+            .filter(|l| l.is_layout())
             .cloned()
             .collect();
         Some(Doc {

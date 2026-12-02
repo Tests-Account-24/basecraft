@@ -40,6 +40,7 @@ mod look;
 #[cfg(test)]
 mod m4_tests;
 mod manage_db;
+mod manage_layouts;
 mod menus;
 mod objects;
 mod phone;
@@ -498,8 +499,7 @@ impl App {
                     .layouts
                     .iter()
                     .filter(|l| {
-                        l.table_occurrence != 0
-                            && db.layout_access(l.id) != fmp12::security::NO_ACCESS
+                        l.is_layout() && db.layout_access(l.id) != fmp12::security::NO_ACCESS
                     })
                     .cloned()
                     .collect();
@@ -2999,6 +2999,7 @@ impl App {
         self.custom_functions_dialog(&ctx);
         self.manage_database_dialog(&ctx);
         self.value_lists_dialog(&ctx);
+        self.manage_layouts_window(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.addons_dialog(&ctx);
@@ -3129,6 +3130,11 @@ impl App {
             && key(M::COMMAND | M::SHIFT, Key::D)
         {
             self.open_manage_database();
+        }
+        // File › Manage › Layouts… (APP-01 v1.1).
+        if self.doc.as_ref().is_some_and(|d| d.db.full_access()) && key(M::COMMAND | M::ALT, Key::T)
+        {
+            self.open_manage_layouts(ctx);
         }
         // File › Hosts › Show Hosts…, Favorites › Show Favorites…, Quick
         // Open… (APP-01).

@@ -634,13 +634,29 @@ pub mod setup {
     pub const NO_RECORD_INDICATOR: u64 = 0x1000_0000;
     /// [`super::Layout::flags`]: a folder of the layout list.
     pub const FOLDER: u64 = 0x1;
-    /// A separator of the layout list.
-    pub const SEPARATOR: u64 = 0x2;
+    /// The end of a folder (`--`, LAY-01 §2.1); a separator has no flag:
+    /// it is a `-` entry without parts ([`super::Layout::is_separator`]).
+    pub const FOLDER_END: u64 = 0x2;
     /// "Include in layout menus" off.
     pub const HIDDEN: u64 = 0x8;
 }
 
 impl Layout {
+    /// A folder or a folder end of the layout list.
+    pub fn is_folder(&self) -> bool {
+        self.flags & (setup::FOLDER | setup::FOLDER_END) != 0
+    }
+
+    /// A separator of the layout list: `-` without parts (LAY-01 §2.1).
+    pub fn is_separator(&self) -> bool {
+        !self.is_folder() && self.name == "-" && self.parts.is_empty()
+    }
+
+    /// A layout proper (not a folder or a separator).
+    pub fn is_layout(&self) -> bool {
+        !self.is_folder() && !self.is_separator() && self.table_occurrence != 0
+    }
+
     /// Views available in Browse and Find mode: form, list, table.
     pub fn views(&self) -> [bool; 3] {
         [setup::NO_FORM, setup::NO_LIST, setup::NO_TABLE].map(|b| self.options & b == 0)
@@ -1070,9 +1086,20 @@ impl LayoutObject {
     }
 }
 
+/// The layouts, folders and separators in the catalog's display order
+/// (`[4].[1].[3]`: 4-byte position → id); entries missing from it follow
+/// by id.
 pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
     let mut raw: BTreeMap<u32, Raw> = BTreeMap::new();
+    let mut order: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
     file.walk(|path, c| {
+        if let (Chunk::KvLong { key, data }, [a, b, c3]) = (c, path)
+            && (*a, *b, *c3) == (&[4][..], &[1][..], &[3][..])
+            && let Some(id) = crate::save::read_id_ref(data)
+        {
+            order.insert(key.to_vec(), id);
+            return;
+        }
         let Some(p) = int_path(path) else { return };
         if let [4, 5, l, 5, obj, 17, rest @ ..] = p.as_slice() {
             let a = raw.entry(*l).or_default().actions.entry(*obj).or_default();
@@ -1242,6 +1269,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             }
         })
         .collect();
+    let rank: BTreeMap<u32, usize> = order.values().enumerate().map(|(i, id)| (*id, i)).collect();
+    out.sort_by_key(|l| (rank.get(&l.id).copied().unwrap_or(usize::MAX), l.id));
     // Charts (CHT-01, CHT-02) through `fmstore::charts`.
     for l in &mut out {
         if !l

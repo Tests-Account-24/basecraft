@@ -34,8 +34,6 @@ pub fn t(key: &'static str) -> &'static str {
         "Dark" => "Sombre",
         "OK" => "OK",
         "Cancel" => "Annuler",
-        "Open Recent" => "Récent",
-        "Clear Recent" => "Effacer la liste",
         _ => key,
     }
 }
