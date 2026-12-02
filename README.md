@@ -196,7 +196,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-07 Quick Find | 🟡 v1.0 partial | 🚧 | — |
-| CAL-22 Mobile functions (desktop) | ✅ v1.0 | 🚧 `cal01` | — |
+| CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
