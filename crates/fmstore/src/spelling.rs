@@ -1,8 +1,10 @@
-//! LOC-03 v1.0: the spell checker.
+//! LOC-03 v1.1: the spell checker.
 //!
 //! - [`UserDictionary`]: the `.upr` user dictionary (§2.5), read and written
 //!   byte for byte: a fixed header line, then `#word#0` CR LF lines in
-//!   Windows-1252, sorted by byte value. The `0` (🔸) is kept as read.
+//!   Windows-1252, in [`upr_order`]. The `0` (🔸) is kept as read. Its
+//!   *Exporter…* / *Importer…* files (§2.5.1): [`UserDictionary::export`],
+//!   [`UserDictionary::import`].
 //! - [`words`]: the checker's word splitting (§2.3).
 //! - [`check`] → [`SpellReport`], and [`SpellCheck`], the *Orthographe*
 //!   dialog's walk with its counters and status texts.
@@ -18,6 +20,7 @@
 //! - dictionaries and *Ignorer tout* match the exact word, case included;
 //! - a user word holding `#`, CR or LF is refused (it would break the line).
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
@@ -300,6 +303,39 @@ pub fn decode_cp1252(b: &[u8]) -> String {
         .collect()
 }
 
+/// The order of the `.upr` file and of the dialog's list (§2.5, v1.1):
+/// ASCII letters compared without their case, other bytes by value (so
+/// the accented letters, `C0` and up, come last); two words differing only
+/// by case put the lowercase one first.
+///
+/// 🔸 Folded to lowercase: the spec leaves open whether it is upper or
+/// lower, which decides where `[` … `` ` `` fall.
+pub fn upr_order(a: &[u8], b: &[u8]) -> Ordering {
+    let fold = |w: &[u8]| -> Vec<u8> { w.to_ascii_lowercase() };
+    // Lowercase first on ties: swapping the case makes it the smaller byte.
+    let swap = |w: &[u8]| -> Vec<u8> {
+        w.iter()
+            .map(|c| match c {
+                b'a'..=b'z' => c.to_ascii_uppercase(),
+                b'A'..=b'Z' => c.to_ascii_lowercase(),
+                _ => *c,
+            })
+            .collect()
+    };
+    fold(a).cmp(&fold(b)).then_with(|| swap(a).cmp(&swap(b)))
+}
+
+/// Where *Importer…* splits a line into words (§2.5.1): line ends,
+/// spaces, commas, tabs and `_`; not hyphens.
+fn import_separator(c: char) -> bool {
+    matches!(c, '\r' | '\n' | ' ' | ',' | '\t' | '_')
+}
+
+/// 🔸 « A word in capitals only »: it has a letter and no lowercase one.
+fn all_capitals(w: &str) -> bool {
+    w.chars().any(char::is_alphabetic) && !w.chars().any(char::is_lowercase)
+}
+
 /// A `.upr` user dictionary: word bytes → the field after it (`0`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UserDictionary {
@@ -329,10 +365,17 @@ impl UserDictionary {
         Ok(Self { entries })
     }
 
-    /// The file's bytes, words sorted by byte value.
+    /// The entries in [`upr_order`].
+    fn sorted(&self) -> Vec<(&Vec<u8>, &Vec<u8>)> {
+        let mut v: Vec<_> = self.entries.iter().collect();
+        v.sort_by(|a, b| upr_order(a.0, b.0));
+        v
+    }
+
+    /// The file's bytes, words in [`upr_order`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = UPR_HEADER.to_vec();
-        for (w, tail) in &self.entries {
+        for (w, tail) in self.sorted() {
             out.push(b'#');
             out.extend_from_slice(w);
             out.push(b'#');
@@ -342,9 +385,39 @@ impl UserDictionary {
         out
     }
 
-    /// The words, in file order.
+    /// The words, in file order (also the dialog's list).
     pub fn words(&self) -> Vec<String> {
-        self.entries.keys().map(|w| decode_cp1252(w)).collect()
+        self.sorted()
+            .into_iter()
+            .map(|(w, _)| decode_cp1252(w))
+            .collect()
+    }
+
+    /// *Exporter…* (§2.5.1): the words in list order, Windows-1252, each
+    /// followed by CR LF (the last too); no header, no `#`.
+    pub fn export(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (w, _) in self.sorted() {
+            out.extend_from_slice(w);
+            out.extend_from_slice(b"\r\n");
+        }
+        out
+    }
+
+    /// *Importer…* (§2.5.1): `file` read as Windows-1252, one byte per
+    /// character (a UTF-8 byte-order mark sticks to the first word), cut
+    /// at line ends (CR, LF, CR LF), spaces, commas, tabs and `_`, not at
+    /// hyphens; digits kept. Skipped: empty pieces, words `main` knows,
+    /// words in capitals only, words already listed (case variants are
+    /// other words), and words a `.upr` line cannot hold. Returns the
+    /// words added, in file order.
+    pub fn import(&mut self, file: &[u8], main: &dyn Dictionary) -> Vec<String> {
+        decode_cp1252(file)
+            .split(import_separator)
+            .filter(|w| !w.is_empty() && !main.contains(w) && !all_capitals(w))
+            .filter(|w| self.add_word(w) == Ok(true))
+            .map(str::to_string)
+            .collect()
     }
 
     /// `Ok(false)` when already there.
@@ -456,6 +529,81 @@ impl Dictionary for WordList {
 #[cfg(test)]
 mod word_list_tests {
     use super::*;
+
+    /// LOC-03 v1.1 S09–S13 (§2.5, §2.5.1): the `.upr` order, *Exporter…*
+    /// and three *Importer…* files, in the order of the test session.
+    #[test]
+    fn upr_import_export() {
+        // S09: a new dictionary is the 47-byte header only.
+        let mut d = UserDictionary::default();
+        assert_eq!(d.to_bytes(), UPR_HEADER);
+        assert_eq!(UPR_HEADER.len(), 47);
+        // S10: Exporter…: list order, Windows-1252, CR LF after each word.
+        for w in ["zqxalpha", "Zqxbeta", "Élanzqé", "zqx-gamma"] {
+            assert_eq!(d.add_word(w), Ok(true));
+        }
+        let s10 = [
+            0x7A, 0x71, 0x78, 0x2D, 0x67, 0x61, 0x6D, 0x6D, 0x61, 0x0D, 0x0A, 0x7A, 0x71, 0x78,
+            0x61, 0x6C, 0x70, 0x68, 0x61, 0x0D, 0x0A, 0x5A, 0x71, 0x78, 0x62, 0x65, 0x74, 0x61,
+            0x0D, 0x0A, 0xC9, 0x6C, 0x61, 0x6E, 0x7A, 0x71, 0xE9, 0x0D, 0x0A,
+        ];
+        assert_eq!(d.export(), s10);
+        let main = WordList::parse("maison\nepsilon\n");
+        // S11: a Windows-1252 file; the last word has no line end.
+        let s11 = b"zqxdelta\r\nzqx epsilon\r\nzqxeta,zqxtheta\r\nzqxiota\tzqxkappa\r\n\r\n\
+                    zqxalpha\r\nZQXALPHA\r\n  zqxmu  \r\nzqx123\r\nzqxlambda";
+        assert_eq!(
+            d.import(s11, &main),
+            [
+                "zqxdelta",
+                "zqx",
+                "zqxeta",
+                "zqxtheta",
+                "zqxiota",
+                "zqxkappa",
+                "zqxmu",
+                "zqx123",
+                "zqxlambda"
+            ]
+        );
+        // S12: UTF-8 with a BOM is not decoded; CR, LF and CR LF end words.
+        let s12 = [
+            0xEF, 0xBB, 0xBF, 0xC3, 0x9C, b'n', b'z', b'q', b'x', 0x0D, 0x0A, 0xC3, 0xA7, b'z',
+            b'q', b'x', 0x0A, b'z', b'q', b'x', b'n', b'u', 0x0D, b'z', b'q', b'x', b'x', b'i',
+            0x0D, 0x0A,
+        ];
+        assert_eq!(
+            d.import(&s12, &main),
+            ["ï»¿Ãœnzqx", "Ã§zqx", "zqxnu", "zqxxi"]
+        );
+        // S13: a case variant is another word; `_` splits.
+        assert_eq!(
+            d.import(
+                b"maison\r\nzqxomega\r\nepsilon\r\nzqxbeta\r\nzqx_under\r\n",
+                &main
+            ),
+            ["zqxomega", "zqxbeta", "under"]
+        );
+        // §2.5 v1.1: case-insensitive, lowercase first, accented last.
+        let words = d.words();
+        assert_eq!(
+            words[..8],
+            [
+                "under",
+                "zqx",
+                "zqx-gamma",
+                "zqx123",
+                "zqxalpha",
+                "zqxbeta",
+                "Zqxbeta",
+                "zqxdelta"
+            ]
+        );
+        assert_eq!(words[words.len() - 3..], ["Ã§zqx", "Élanzqé", "ï»¿Ãœnzqx"]);
+        // The file and the export follow the same order.
+        let back = UserDictionary::parse(&d.to_bytes()).unwrap_or_default();
+        assert_eq!(back.words(), words);
+    }
 
     #[test]
     fn word_list() {
