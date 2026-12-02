@@ -513,6 +513,15 @@ pub struct Alert {
     pub text: Option<String>,
 }
 
+/// The alert a step asks for in place of its code's [`alert_text`], read
+/// by the runtime after the step (`finish`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StepAlert {
+    /// No alert at all (SCR-23 *Fermer le PDF* with no PDF).
+    Silent,
+    Text(String),
+}
+
 /// The alert text of `code`, when known (FND-01 §2.8, SCR-03 §2.3).
 pub fn alert_text(code: u16) -> Option<String> {
     match code {
@@ -1020,6 +1029,8 @@ pub struct Runtime {
     exit_result: Option<Value>,
     /// SCR-23: the PDF in memory, kept across scripts.
     pub pdf: crate::pdfsteps::PdfSession,
+    /// The current step's own alert ([`StepAlert`]), taken by `finish`.
+    pub(crate) step_alert: Option<StepAlert>,
     /// SCR-18: the account catalogue the account steps act on (empty
     /// [`crate::accountsteps::MemAccounts`] by default).
     pub accounts: Box<dyn crate::accountsteps::AccountStore>,
@@ -1103,6 +1114,7 @@ impl Runtime {
             keystroke: String::new(),
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
+            step_alert: None,
             accounts: Box::new(crate::accountsteps::MemAccounts::default()),
             find_session: crate::savedfinds::FindSession::default(),
             saved_find_steps: BTreeMap::new(),
@@ -1493,17 +1505,23 @@ impl Runtime {
         Ok(())
     }
 
+    /// The alert text of the current step's error (shown when capture is
+    /// off), in place of its code's [`alert_text`].
+    pub(crate) fn set_alert(&mut self, text: String) {
+        self.step_alert = Some(StepAlert::Text(text));
+    }
+
     /// After a step: `Get ( LastError )`, the alert, revert on error.
     fn finish(&mut self, code: u16) -> Result<(), RecordError> {
         self.last_error = code;
-        let pdf = self.pdf.alert.take();
-        let silent = pdf == Some(crate::pdfsteps::PdfAlert::Silent);
+        let own = self.step_alert.take();
+        let silent = own == Some(StepAlert::Silent);
         if code != 0 && code != RECORD_MISSING && !self.capture && !silent {
             self.alerts.push(Alert {
                 script: self.frames.last().map_or(0, |f| f.script),
                 code,
-                text: match pdf {
-                    Some(crate::pdfsteps::PdfAlert::Text(t)) => Some(t),
+                text: match own {
+                    Some(StepAlert::Text(t)) => Some(t),
                     _ => alert_text(code),
                 },
             });
@@ -3422,8 +3440,7 @@ impl Runtime {
         let x = match crate::xmlimport::read_fmpxmlresult(&data) {
             Ok(x) => x,
             Err(e) => {
-                // The alert text rides on the step-alert slot `finish` reads.
-                self.pdf.alert = Some(crate::pdfsteps::PdfAlert::Text(e.alert()));
+                self.set_alert(e.alert());
                 return Ok(e.code());
             }
         };
