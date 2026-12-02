@@ -99,7 +99,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 111 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · started 2026-11-28
+**Specified: 112 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · started 2026-11-28
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -197,7 +197,8 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-07 Quick Find | 🟡 v1.0 partial | 🚧 | — |
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
-| FND-08 Saved and recent finds | 🚧 | — | — |
+| FND-08 Saved and recent finds | ✅ v1.0 | 🚧 `fmstore` | — |
+| ADD-01 Add-ons | 🚧 | — | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
