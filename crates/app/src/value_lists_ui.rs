@@ -53,7 +53,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Value List Name:" => "Nom de la liste :",
         "New Value List" => "Nouvelle liste de valeurs",
         "Use values from field:" => "Utiliser les valeurs de :",
-        "Specify Fields…" => "Rubriques…",
+        "Specify Fields…" => "Rubriques...",
         "Use value list from another file:" => "Utiliser la liste d'un autre fichier :",
         "Value List:" => "Liste de valeurs :",
         "<unknown>" => "<inconnu>",
@@ -142,6 +142,8 @@ struct Edit {
     /// The field dialog, open, with the choice it falls back to.
     choosing: Option<Fields>,
     alert: Option<&'static str>,
+    /// The name was selected (on open).
+    named: bool,
 }
 
 impl Edit {
@@ -153,6 +155,7 @@ impl Edit {
             values: String::new(),
             fields: Fields::default(),
             choosing: None,
+            named: false,
             alert: None,
         };
         match &r.source {
@@ -555,70 +558,106 @@ impl App {
 
 /// *Modifier la liste*, and *Rubriques pour la liste de valeurs* over it.
 fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
+    use wpf::{INK, at};
     let active_to = dlg.active_to;
     let rows = dlg.rows.clone();
     let Some(e) = dlg.edit.as_mut() else { return };
     let mut close = None;
-    egui::Modal::new(dialog_id().with("edit")).show(ctx, |ui| {
-        ui.set_min_width(520.0);
-        ui.heading(t("Edit Value List"));
-        ui.horizontal(|ui| {
-            ui.label(t("Value List Name:"));
-            ui.add(egui::TextEdit::singleline(&mut e.name).id_salt("vl_name"));
-        });
-        ui.separator();
-        ui.label(t("Values"));
-        ui.horizontal(|ui| {
-            if ui.radio(!e.custom, t("Use values from field:")).clicked() && e.custom {
-                e.choosing = Some(e.fields.clone());
-                e.custom = false;
-            }
-            if ui
-                .add_enabled(!e.custom, egui::Button::new(t("Specify Fields…")))
-                .clicked()
-            {
-                e.choosing = Some(e.fields.clone());
-            }
-        });
+    // VIS-14: a 463 × 349 px client area.
+    let title = t("Edit Value List");
+    let shut = wpf::dialog(ctx, "edit_value_list", title, [463.0, 349.0], |ui| {
+        let o = wpf::origin(ui);
+        let grey = chrome::rgb(0x6D6D6D);
+        wpf::text_right(ui, o, 111.0, 46.0, t("Value List Name:"));
+        // The name selected on open, focus there.
+        ui.visuals_mut().selection.bg_fill = chrome::rgb(0x99C9EF);
+        ui.visuals_mut().selection.stroke.color = INK;
+        let name_r = at(o, [116.0, 42.0, 337.0, 22.0]);
+        let name = wpf::text_box(ui, name_r, &mut e.name, t("Value List Name:"), true);
+        // (Until the focus holds: the dialog is not on top in its first frame.)
+        if !e.named {
+            e.named = name.has_focus();
+            name.request_focus();
+            let mut st = egui::TextEdit::load_state(ui.ctx(), name.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(e.name.chars().count()),
+            );
+            st.cursor.set_char_range(Some(all));
+            st.store(ui.ctx(), name.id);
+        }
+        wpf::group(ui, o, [11.0, 74.0, 442.0, 266.0], t("Values"), wpf::BG);
+        let r = at(o, [20.0, 94.0, 140.0, 16.0]);
+        if wpf::radio_in(ui, r, t("Use values from field:"), !e.custom, true) && e.custom {
+            e.choosing = Some(e.fields.clone());
+            e.custom = false;
+        }
+        let r = at(o, [218.0, 90.0, 99.0, 22.0]);
+        if wpf::button(ui, r, t("Specify Fields…"), !e.custom, false).clicked() {
+            e.choosing = Some(e.fields.clone());
+        }
         let shown = match e.fields.source() {
             Some(s) => fields_text(db, &s),
             None => format!("“{}”", t("<Undefined>")),
         };
-        ui.label(shown);
-        ui.add_enabled_ui(false, |ui| {
-            ui.horizontal(|ui| {
-                let _ = ui.radio(false, t("Use value list from another file:"));
-                egui::ComboBox::from_id_salt("vl_file")
-                    .selected_text(t("<unknown>"))
-                    .show_ui(ui, |_| {});
-                ui.label(t("Value List:"));
-                egui::ComboBox::from_id_salt("vl_other")
-                    .selected_text(t("<unknown>"))
-                    .show_ui(ui, |_| {});
-            });
-        });
-        if ui.radio(e.custom, t("Use custom values")).clicked() {
+        let ink = if e.custom { grey } else { INK };
+        wpf::text_in(ui, at(o, [40.0, 115.0, 402.0, 16.0]), &shown, &shown, ink);
+        // 🔸 greyed: `Source` cannot hold a list from another file.
+        let other = t("Use value list from another file:");
+        wpf::radio_in(ui, at(o, [20.0, 138.0, 198.0, 16.0]), other, false, false);
+        let unknown = t("<unknown>");
+        let none: [(u8, &str, bool); 0] = [];
+        for (y, id) in [(135.0, "vl_file"), (161.0, "vl_other")] {
+            let r = at(o, [218.0, y, 224.0, 21.0]);
+            wpf::combo_look(ui, r, id, unknown, false, &none, true);
+        }
+        let s = t("Value List:");
+        wpf::text(ui, o, 211.0 - wpf::width(ui, s), 165.0, s, grey);
+        let r = at(o, [20.0, 190.0, 200.0, 16.0]);
+        if wpf::radio_in(ui, r, t("Use custom values"), e.custom, true) {
             e.custom = true;
         }
-        ui.add_enabled(
-            e.custom,
-            egui::TextEdit::multiline(&mut e.values)
-                .id_salt("vl_values")
-                .desired_rows(8)
-                .desired_width(f32::INFINITY),
+        let r = at(o, [38.0, 210.0, 246.0, 115.0]);
+        wpf::text_box(ui, r, &mut e.values, t("Custom Values"), e.custom);
+        // Its scroll bar, greyed while the values fit.
+        let bar = at(o, [266.0, 211.0, 17.0, 113.0]);
+        ui.painter().rect_filled(bar, 0.0, wpf::BG);
+        for (y, d) in [(bar.top() + 8.0, -1.0), (bar.bottom() - 8.0, 1.0)] {
+            let c = egui::pos2(bar.center().x, y);
+            let s = egui::Stroke::new(1.0, chrome::rgb(0xBFBFBF));
+            ui.painter().line_segment(
+                [c + egui::vec2(-3.5, -1.5 * d), c + egui::vec2(0.0, 1.5 * d)],
+                s,
+            );
+            ui.painter().line_segment(
+                [c + egui::vec2(0.0, 1.5 * d), c + egui::vec2(3.5, -1.5 * d)],
+                s,
+            );
+        }
+        let (a, b) = (
+            t("Enter a return after each value."),
+            t("Enter a dash \"-\" to create a divider in the list."),
         );
-        ui.label(t("Enter a return after each value."));
-        ui.label(t("Enter a dash \"-\" to create a divider in the list."));
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button(t("OK")).clicked() {
-                close = Some(true);
-            }
-            if ui.button(t("Cancel")).clicked() {
-                close = Some(false);
-            }
-        });
+        let r = at(o, [296.0, 200.0, 146.0, 124.0]);
+        wpf::para_named(ui, r, &format!("{a} / {b}"), &format!("{a}\n\n{b}"));
+        if wpf::button(ui, at(o, [298.0, 346.0, 75.0, 22.0]), t("OK"), true, true).clicked() {
+            close = Some(true);
+        }
+        if wpf::button(
+            ui,
+            at(o, [379.0, 346.0, 75.0, 22.0]),
+            t("Cancel"),
+            true,
+            false,
+        )
+        .clicked()
+        {
+            close = Some(false);
+        }
     });
+    if shut {
+        close = Some(false);
+    }
     if e.choosing.is_some() {
         fields_dialog(ctx, db, e, active_to);
     }

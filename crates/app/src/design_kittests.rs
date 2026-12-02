@@ -792,6 +792,9 @@ fn app07_portal_setup() {
     h.get_all_by_role(egui::accesskit::Role::ComboBox)
         .find(|n| n.accesskit_node().value().as_deref() == Some("Item"))
         .unwrap();
+    // The check box opened the sort order over the dialog: its OK.
+    h.get_all_by_label(tr("OK")).last().unwrap().click();
+    h.run_steps(2);
     h.get_by_label(tr("Filter portal records")).click();
     h.run_steps(2);
     let at = h
@@ -801,8 +804,11 @@ fn app07_portal_setup() {
         .rect()
         .center();
     type_at(&mut h, at, "Lines::Qty > 1");
-    h.get_all_by_label(tr("OK")).last().unwrap().click();
-    h.run_steps(3);
+    // The filter's OK, then the dialog's.
+    for _ in 0..2 {
+        h.get_all_by_label(tr("OK")).last().unwrap().click();
+        h.run_steps(3);
+    }
     assert!(h.query_by_label(limit).is_none());
     shot(&mut h, "app07_portal_setup");
     let ds = designer(&h);

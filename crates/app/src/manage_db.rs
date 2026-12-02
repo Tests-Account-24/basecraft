@@ -1754,20 +1754,16 @@ impl Dialog {
                     l("Autres options", "Storage"),
                     "Furigana",
                 ];
+                wpf::tab_captions(ui, o_, 13.0, 41.0, &names, o.page.into());
                 if let Some(i) = wpf::tabs(ui, o_, 13.0, 41.0, &names, o.page.into(), page) {
                     o.page = i as u8;
                 }
-                if o.page == 0 {
-                    auto_enter_page(ui, o_, &mut o, db, table);
-                } else {
-                    let mut child =
-                        ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(12.0)));
-                    match o.page {
-                        1 => validation_ui(&mut child, &mut o.spec, &o.value_lists),
-                        2 => storage_ui(&mut child, &mut o.spec),
-                        // ponytail: no Japanese text, nothing to set.
-                        _ => {}
-                    }
+                match o.page {
+                    0 => auto_enter_page(ui, o_, &mut o, db, table),
+                    1 => validation_page(ui, o_, &mut o),
+                    2 => storage_page(ui, o_, &mut o.spec),
+                    // ponytail: no Japanese text, nothing to set.
+                    _ => {}
                 }
             } else {
                 let r = ui.max_rect().shrink(12.0);
@@ -1784,7 +1780,7 @@ impl Dialog {
                     egui::vec2(75.0, 22.0),
                 )
             };
-            if wpf::button(ui, b(w - 165.0), "OK", true, false).clicked() {
+            if wpf::button(ui, b(w - 165.0), "OK", true, true).clicked() {
                 done = Some(true);
             }
             if wpf::button(ui, b(w - 85.0), l("Annuler", "Cancel"), true, false).clicked() {
@@ -1977,23 +1973,6 @@ fn field_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: u32, f: &mut u32) 
                 ui.selectable_value(f, x.id, &x.name);
             }
         });
-}
-
-/// A checkbox turning an optional text on, and its text box.
-fn opt_text(ui: &mut egui::Ui, v: &mut Option<String>, label: &str, id: &str) {
-    ui.horizontal(|ui| {
-        let mut on = v.is_some();
-        if ui.checkbox(&mut on, label).changed() {
-            *v = on.then(String::new);
-        }
-        if let Some(s) = v {
-            ui.add(
-                egui::TextEdit::singleline(s)
-                    .id_salt(id)
-                    .desired_width(360.0),
-            );
-        }
-    });
 }
 
 fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
@@ -2348,140 +2327,318 @@ fn lookup_no_match(ui: &mut egui::Ui, lk: &mut Lookup) {
         });
 }
 
-fn validation_ui(ui: &mut egui::Ui, spec: &mut FieldSpec, lists: &[(u32, String)]) {
-    let v = &mut spec.validation;
-    ui.horizontal(|ui| {
-        ui.radio_value(&mut v.always, true, l("Toujours", "Always"));
-        ui.radio_value(
-            &mut v.always,
-            false,
-            l("Uniquement lors de la saisie", "Only during data entry"),
-        );
-    });
-    ui.checkbox(
-        &mut v.allow_override,
-        l(
-            "Autoriser l'utilisateur à ignorer le contrôle",
-            "Allow user to override during data entry",
-        ),
+/// Validation at VIS-11's rectangles (capture pixels from `o`).
+fn validation_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options) {
+    use wpf::{INK, at, check, check_in};
+    let grey = chrome::rgb(0x6D6D6D);
+    let lists = &opts.value_lists;
+    let v = &mut opts.spec.validation;
+    let s = l(
+        "Valider les données de cette rubrique :",
+        "Validate data in this field:",
     );
-    ui.checkbox(&mut v.not_empty, l("Non vide", "Not empty"));
-    ui.checkbox(&mut v.unique, l("Valeur unique", "Unique value"));
-    ui.checkbox(&mut v.existing, l("Valeur existante", "Existing value"));
-    ui.horizontal(|ui| {
-        let mut on = v.value_list.is_some();
-        if ui
-            .add_enabled(
-                !lists.is_empty(),
-                egui::Checkbox::new(
-                    &mut on,
-                    l("Membre de la liste de valeurs :", "Member of value list:"),
-                ),
-            )
-            .changed()
-        {
-            v.value_list = if on { lists.first().map(|x| x.0) } else { None };
-        }
-        if let Some(id) = &mut v.value_list {
-            let cur = lists
-                .iter()
-                .find(|x| x.0 == *id)
-                .map_or("", |x| x.1.as_str());
-            egui::ComboBox::from_id_salt("md_vl")
-                .selected_text(cur)
-                .show_ui(ui, |ui| {
-                    for (i, n) in lists {
-                        ui.selectable_value(id, *i, n);
-                    }
-                });
-        }
-    });
-    ui.horizontal(|ui| {
-        let mut on = v.range.is_some();
-        if ui
-            .checkbox(&mut on, l("Dans l'intervalle :", "In range:"))
-            .changed()
-        {
-            v.range = on.then(Default::default);
-        }
-        if let Some((lo, hi)) = &mut v.range {
-            ui.add(
-                egui::TextEdit::singleline(lo)
-                    .id_salt("md_lo")
-                    .desired_width(100.0),
-            );
-            ui.label(l("à", "to"));
-            ui.add(
-                egui::TextEdit::singleline(hi)
-                    .id_salt("md_hi")
-                    .desired_width(100.0),
-            );
-        }
-    });
-    opt_text(
+    wpf::text(ui, o, 35.0, 78.0, s, INK);
+    if wpf::radio(
         ui,
-        &mut v.calculation,
-        l("Contrôlé par calcul :", "Validated by calculation:"),
-        "md_vcalc",
+        o,
+        33.0,
+        102.0,
+        l("Systématiquement", "Always"),
+        v.always,
+        true,
+    ) {
+        v.always = true;
+    }
+    let s = l(
+        "Uniquement lors de la saisie des données",
+        "Only during data entry",
     );
-    ui.horizontal(|ui| {
-        let mut on = v.max_chars.is_some();
-        if ui
-            .checkbox(
-                &mut on,
-                l(
-                    "Nombre maximal de caractères :",
-                    "Maximum number of characters:",
-                ),
-            )
-            .changed()
-        {
-            v.max_chars = on.then_some(1);
-        }
-        if let Some(n) = &mut v.max_chars {
-            ui.add(egui::DragValue::new(n).range(1..=u32::MAX));
-        }
-    });
-    opt_text(
+    if wpf::radio(ui, o, 168.0, 102.0, s, !v.always, true) {
+        v.always = false;
+    }
+    let s = l(
+        "Autoriser les modifications utilisateur",
+        "Allow user to override during data entry",
+    );
+    check(ui, o, 33.0, 123.0, s, &mut v.allow_override, true);
+    let sep = chrome::rgb(0xA0A0A0);
+    chrome::line(ui, at(o, [35.0, 149.0, 386.0, 1.0]), sep);
+    wpf::text(ui, o, 35.0, 156.0, l("Requérir :", "Require:"), INK);
+    // ponytail: the strict data type is not in the field definition
+    // BaseCraft writes; inert.
+    let mut strict = false;
+    let s = l("De type :", "Strict data type:");
+    check_in(
         ui,
-        &mut v.message,
-        l(
-            "Message personnalisé (calcul) :",
-            "Custom message (calculation):",
-        ),
-        "md_vmsg",
+        at(o, [47.0, 170.0, 66.0, 22.0]),
+        s,
+        true,
+        &mut strict,
+        true,
     );
+    let numeric = l("Numérique uniquement", "Numeric Only");
+    let items = [
+        (0, numeric, true),
+        (1, l("Année à 4 chiffres", "4-Digit Year Date"), false),
+        (2, l("Heure", "Time of Day"), false),
+    ];
+    wpf::combo(
+        ui,
+        at(o, [158.0, 170.0, 180.0, 21.0]),
+        "md_strict",
+        numeric,
+        true,
+        &items,
+    );
+    check(
+        ui,
+        o,
+        47.0,
+        204.0,
+        l("Non vide", "Not empty"),
+        &mut v.not_empty,
+        true,
+    );
+    check(
+        ui,
+        o,
+        147.0,
+        204.0,
+        l("Valeur unique", "Unique value"),
+        &mut v.unique,
+        true,
+    );
+    let s = l("Valeur existante", "Existing value");
+    check(ui, o, 263.0, 204.0, s, &mut v.existing, true);
+    let mut on = v.value_list.is_some();
+    let s = l("Elément de la liste :", "Member of value list:");
+    if check_in(
+        ui,
+        at(o, [47.0, 229.0, 121.0, 22.0]),
+        s,
+        true,
+        &mut on,
+        true,
+    )
+    .clicked()
+    {
+        v.value_list = if on { lists.first().map(|x| x.0) } else { None };
+    }
+    let cur = v
+        .value_list
+        .and_then(|id| lists.iter().find(|x| x.0 == id))
+        .map_or(l("<inconnu>", "<unknown>"), |x| x.1.as_str());
+    let items: Vec<_> = lists
+        .iter()
+        .map(|(id, n)| (*id, n.as_str(), v.value_list == Some(*id)))
+        .collect();
+    let r = at(o, [183.0, 229.0, 243.0, 21.0]);
+    if let Some(id) = wpf::combo_look(ui, r, "md_vl", cur, true, &items, true) {
+        v.value_list = Some(id);
+    }
+    let mut on = v.range.is_some();
+    let s = l("Entre :", "In range:");
+    if check_in(ui, at(o, [47.0, 262.0, 53.0, 22.0]), s, true, &mut on, true).clicked() {
+        v.range = on.then(Default::default);
+    }
+    let ranged = v.range.is_some();
+    let (mut lo, mut hi) = v.range.clone().unwrap_or_default();
+    wpf::text_box(
+        ui,
+        at(o, [117.0, 262.0, 114.0, 22.0]),
+        &mut lo,
+        l("Entre", "In range"),
+        ranged,
+    );
+    let et = if ranged { INK } else { grey };
+    wpf::text(ui, o, 242.0, 266.0, l("et", "to"), et);
+    wpf::text_box(
+        ui,
+        at(o, [263.0, 262.0, 159.0, 22.0]),
+        &mut hi,
+        l("Entre", "In range"),
+        ranged,
+    );
+    if ranged {
+        v.range = Some((lo, hi));
+    }
+    let mut on = v.calculation.is_some();
+    let s = l("Validée par le calcul", "Validated by calculation");
+    if check(ui, o, 47.0, 299.0, s, &mut on, true).clicked() {
+        v.calculation = on.then(String::new);
+    }
+    let define = l("Définir...", "Specify...");
+    if wpf::button(ui, at(o, [197.0, 295.0, 79.0, 22.0]), define, true, false).clicked() {
+        v.calculation.get_or_insert_with(String::new);
+        opts.define = Some(2);
+    }
+    let mut on = v.max_chars.is_some();
+    let s = l(
+        "Nombre maximal de caractères :",
+        "Maximum number of characters:",
+    );
+    if check(ui, o, 47.0, 333.0, s, &mut on, true).clicked() {
+        v.max_chars = on.then_some(1);
+    }
+    let mut n = v.max_chars.unwrap_or(1).to_string();
+    let s = l("Nombre maximal", "Maximum number of characters");
+    wpf::text_box(
+        ui,
+        at(o, [245.0, 329.0, 58.0, 22.0]),
+        &mut n,
+        s,
+        v.max_chars.is_some(),
+    );
+    if let (Some(m), Ok(x)) = (v.max_chars.as_mut(), n.trim().parse::<u32>()) {
+        *m = x.max(1);
+    }
+    chrome::line(ui, at(o, [35.0, 367.0, 386.0, 1.0]), sep);
+    // The message goes with a requirement.
+    let any = v.not_empty
+        || v.unique
+        || v.existing
+        || v.value_list.is_some()
+        || ranged
+        || v.calculation.is_some()
+        || v.max_chars.is_some();
+    let mut on = v.message.is_some();
+    let s = l(
+        "Message en cas de non-respect des critères",
+        "Display custom message if validation fails",
+    );
+    if check(ui, o, 47.0, 375.0, s, &mut on, any).clicked() {
+        v.message = on.then(String::new);
+    }
+    let msg = any && v.message.is_some();
+    wpf::button(ui, at(o, [342.0, 373.0, 79.0, 22.0]), define, msg, false);
+    let mut none = String::new();
+    let text = v.message.as_mut().unwrap_or(&mut none);
+    let s = l("Message", "Message");
+    wpf::text_box(ui, at(o, [47.0, 404.0, 375.0, 71.0]), text, s, msg);
+    if opts.define != Some(2) {
+        return;
+    }
+    let mut close = false;
+    egui::Modal::new(egui::Id::NULL.with("md_define")).show(ui.ctx(), |ui| {
+        ui.set_max_width(480.0);
+        ui.label(l("Indiquez le calcul :", "Specify Calculation:"));
+        if let Some(c) = opts.spec.validation.calculation.as_mut() {
+            ui.add(egui::TextEdit::multiline(c).id_salt("md_valid_calc"));
+        }
+        close = ui.button("OK").clicked();
+    });
+    if close {
+        opts.define = None;
+    }
 }
 
-fn storage_ui(ui: &mut egui::Ui, spec: &mut FieldSpec) {
+/// Autres options (storage) at VIS-12's rectangles.
+fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, spec: &mut FieldSpec) {
+    use egui::Color32;
+    use wpf::{INK, at, check_in};
+    let text = spec.data_type == DataType::Text;
     let s = &mut spec.storage;
-    ui.checkbox(
+    let w = Color32::WHITE;
+    wpf::group(
+        ui,
+        o,
+        [30.0, 75.0, 396.0, 110.0],
+        l("Stockage global", "Global Storage"),
+        w,
+    );
+    let t = l(
+        "Une répétition utilisant le stockage global ne contient qu'une seule valeur partagée par tous les enregistrements. Une répétition de type Global peut également être utilisée comme emplacement de stockage temporaire (par exemple, dans les scripts).",
+        "A field that uses global storage contains only one value that is shared across all records. A global field can also be used as a temporary storage location (for example, in scripts).",
+    );
+    wpf::para(ui, at(o, [45.0, 93.0, 369.0, 60.0]), t);
+    let t = l(
+        "Utiliser le stockage global (une seule val. pour tous les enreg.)",
+        "Use global storage (one value for all records)",
+    );
+    check_in(
+        ui,
+        at(o, [45.0, 162.0, 350.0, 15.0]),
+        t,
+        true,
         &mut s.global,
-        l(
-            "Utiliser le stockage global (une valeur pour tous les enregistrements)",
-            "Use global storage (one value for all records)",
-        ),
+        true,
     );
-    ui.horizontal(|ui| {
-        ui.label(l(
-            "Nombre maximal de répétitions :",
-            "Maximum number of repetitions:",
-        ));
-        ui.add(egui::DragValue::new(&mut s.repetitions).range(1..=32000));
-    });
-    ui.horizontal(|ui| {
-        ui.label(l("Indexation :", "Indexing:"));
-        ui.radio_value(&mut s.indexing, Indexing::None, l("Aucune", "None"));
-        ui.radio_value(&mut s.indexing, Indexing::Minimal, l("Minimale", "Minimal"));
-        ui.radio_value(&mut s.indexing, Indexing::All, l("Complète", "All"));
-    });
-    ui.checkbox(
+    wpf::group(
+        ui,
+        o,
+        [30.0, 195.0, 396.0, 61.0],
+        l("Répétition", "Repetition"),
+        w,
+    );
+    let t = l(
+        "Nombre maximal de répétitions :",
+        "Maximum number of repetitions:",
+    );
+    wpf::text(ui, o, 45.0, 220.0, t, INK);
+    let mut n = s.repetitions.to_string();
+    wpf::text_box(ui, at(o, [232.0, 216.0, 44.0, 22.0]), &mut n, t, true);
+    if let Ok(x) = n.trim().parse::<u16>() {
+        s.repetitions = x.clamp(1, 32000);
+    }
+    wpf::group(
+        ui,
+        o,
+        [30.0, 265.0, 396.0, 208.0],
+        l("Indexation", "Indexing"),
+        w,
+    );
+    let t = l(
+        "L'indexation accélère certaines opérations telles que la recherche et prend en charge des fonctionnalités de liens relationnels et d'unicité de valeur de rubrique, au prix d'une taille de fichier plus importante et du temps nécessaire à l'indexation.",
+        "Indexing improves performance for some operations like finds and supports functionality like relational joins and field value uniqueness, at the cost of increased file size and time spent indexing.",
+    );
+    wpf::para(ui, at(o, [45.0, 287.0, 366.0, 60.0]), t);
+    wpf::text(ui, o, 45.0, 356.0, l("Indexation :", "Indexing:"), INK);
+    for (x, w, kind, label, enabled) in [
+        (112.0, 73.0, Indexing::None, l("Aucun", "None"), true),
+        (
+            196.0,
+            73.0,
+            Indexing::Minimal,
+            l("Minimal", "Minimal"),
+            text,
+        ),
+        (290.0, 55.0, Indexing::All, l("Toutes", "All"), true),
+    ] {
+        let r = at(o, [x, 357.0, w, 16.0]);
+        if wpf::radio_in(ui, r, label, s.indexing == kind, enabled) {
+            s.indexing = kind;
+        }
+    }
+    let t = l(
+        "Indexation automatique si nécessaire",
+        "Automatically create indexes as needed",
+    );
+    check_in(
+        ui,
+        at(o, [112.0, 380.0, 252.0, 16.0]),
+        t,
+        true,
         &mut s.auto_index,
-        l(
-            "Créer automatiquement les index si nécessaire",
-            "Automatically create indexes as needed",
-        ),
+        true,
     );
+    wpf::text(
+        ui,
+        o,
+        45.0,
+        409.0,
+        l("Langue par défaut :", "Default language:"),
+        INK,
+    );
+    // ponytail: the index language is not in the field definition
+    // BaseCraft writes; French (or English) shown, inert.
+    let lang = l("Français", "English");
+    let r = at(o, [155.0, 405.0, 165.0, 21.0]);
+    wpf::combo(ui, r, "md_language", lang, true, &[(0, lang, true)]);
+    let t = l(
+        "S'applique à l'indexation de texte, au tri et à la police d'affichage par défaut.",
+        "Applies to text indexing, sorting and the default display font.",
+    );
+    wpf::para(ui, at(o, [45.0, 435.0, 358.0, 30.0]), t);
 }
 
 impl App {

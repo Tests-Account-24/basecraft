@@ -292,6 +292,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "<Select>" => "<Sélectionner>",
         "Fields in the portal" => "Rubriques du tableau externe",
         "Portal Setup" => "Table externe",
+        "Specify…" => "Définir...",
         "Current Table" => "Table active",
         "Related Tables" => "Tables liées",
         "Unrelated Tables" => "Tables non liées",

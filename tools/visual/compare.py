@@ -155,7 +155,8 @@ def described(label):
     if not m:
         return None, None
     s, value = m.group(1), None
-    q = re.search(r",?\s*«\s*(.*?)\s*»\s*$", s)
+    # « (liste X, « Factures », texte sélectionné) »: a state after the value.
+    q = re.search(r",?\s*«\s*(.*?)\s*»(?:,[^«»]*)?\s*$", s)
     if q:
         s, value = s[: q.start()], q.group(1)
     # « (rubrique Factures::Montant, rangée 1) »: the row is where it is,
@@ -365,6 +366,7 @@ def check():
     assert described("(bouton Enregistrement suivant)") == ("enregistrement suivant", None)
     assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
     assert described("Nom") == (None, None)
+    assert described("(liste Table, « Factures », texte sélectionné)") == ("liste table", "Factures")
     assert same_font("Helvetica Neue*", "HelveticaNeue")
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)

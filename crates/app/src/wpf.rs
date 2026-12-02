@@ -95,13 +95,16 @@ fn dialog_with(
             Stroke::new(1.0, rgb(0x8C8C8C)),
             egui::StrokeKind::Inside,
         );
-        p.text(
+        let t = p.text(
             outer.min + vec2(12.0, CLIENT.y / 2.0),
             Align2::LEFT_CENTER,
             title,
             font(PX),
             INK,
         );
+        // Named, as the OS names the window.
+        ui.interact(t, id.with("title"), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, title));
         let x = Rect::from_min_size(
             egui::pos2(outer.right() - 46.0, outer.top() + 1.0),
             vec2(45.0, CLIENT.y - 1.0),
@@ -214,10 +217,15 @@ pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response
 
 /// `s` wrapped in `r`, named `s`.
 pub fn para(ui: &Ui, r: Rect, s: &str) {
+    para_named(ui, r, s, s);
+}
+
+/// `shown` wrapped in `r`, named `s`.
+pub fn para_named(ui: &Ui, r: Rect, s: &str, shown: &str) {
     let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
     // (egui counts a little more than the advances when wrapping.)
-    let g = layout(ui, s, INK, Some(r.width() + 2.0));
+    let g = layout(ui, shown, INK, Some(r.width() + 2.0));
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
 }
 
@@ -273,7 +281,9 @@ fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (
 
 /// A text box over `r` named `label` (its caption beside it).
 pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool) -> Response {
-    let id = ui.scope_id().with(("wpf_box", label));
+    let id = ui
+        .scope_id()
+        .with(("wpf_box", label, r.min.x as i32, r.min.y as i32));
     let focused = ui.memory(|m| m.has_focus(id));
     let border = match (enabled, focused) {
         (false, _) => rgb(0xD0D1D4),
@@ -338,7 +348,30 @@ pub fn combo<T: Copy>(
     enabled: bool,
     items: &[(T, &str, bool)],
 ) -> Option<T> {
-    gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6));
+    combo_look(ui, r, id, current, enabled, items, false)
+}
+
+/// [`combo`] with the editable look (`white`): a white box with a text
+/// box's border (#ABADB3, greyed #BFBFBF) instead of the grey gradient.
+pub fn combo_look<T: Copy>(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    current: &str,
+    enabled: bool,
+    items: &[(T, &str, bool)],
+    white: bool,
+) -> Option<T> {
+    let line = match (white, enabled) {
+        (false, _) => TAB_LINE,
+        (true, true) => rgb(0xABADB3),
+        (true, false) => rgb(0xBFBFBF),
+    };
+    if white {
+        ui.painter().rect_filled(r, 0.0, Color32::WHITE);
+    } else {
+        gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6));
+    }
     let mut picked = None;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -370,7 +403,7 @@ pub fn combo<T: Copy>(
                 Color32::TRANSPARENT
             };
             v.weak_bg_fill = v.bg_fill;
-            v.bg_stroke = Stroke::new(1.0, if i == 1 { rgb(0x7EB4EA) } else { TAB_LINE });
+            v.bg_stroke = Stroke::new(1.0, if i == 1 { rgb(0x7EB4EA) } else { line });
             v.fg_stroke.color = INK;
             v.corner_radius = egui::CornerRadius::ZERO;
             v.expansion = 0.0;
@@ -462,8 +495,13 @@ pub fn check_in(
 /// A radio button at `(x, y)`, 14 px high; true when clicked.
 pub fn radio(ui: &Ui, o: Pos2, x: f32, y: f32, label: &str, on: bool, enabled: bool) -> bool {
     let r = at(o, [x, y, 19.0 + width(ui, label), 14.0]);
+    radio_in(ui, r, label, on, enabled)
+}
+
+/// A radio button over `r` (its button at the left, vertically centred).
+pub fn radio_in(ui: &Ui, r: Rect, label: &str, on: bool, enabled: bool) -> bool {
     let resp = toggle(ui, r, label, on, enabled, Role::RadioButton, true);
-    let c = r.min + vec2(6.5, 7.0);
+    let c = egui::pos2(r.min.x + 6.5, (r.center().y).floor());
     let p = ui.painter();
     let (fill, line, dot) = if enabled {
         (Color32::WHITE, rgb(0x707070), rgb(0x212121))
@@ -498,8 +536,10 @@ fn toggle(
     resp.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label));
     let ink = if enabled { INK } else { rgb(0x6D6D6D) };
     if caption {
+        // Centred on a row taller than the caption (VIS-11's 22 px rows).
+        let dy = ((r.height() - 15.0) / 2.0).max(0.0).floor() - 1.0;
         ui.painter()
-            .galley(r.min + vec2(19.0, -1.0), galley(ui, label, ink), ink);
+            .galley(r.min + vec2(19.0, dy), galley(ui, label, ink), ink);
     }
     resp
 }
@@ -594,6 +634,30 @@ pub fn list_box(ui: &Ui, r: Rect, border: Color32) {
     let p = ui.painter();
     p.rect_filled(r, 0.0, Color32::WHITE);
     p.rect_stroke(r, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+}
+
+/// A group box over `r` (capture pixels from `o`) on a `bg` surface: a
+/// #D5DFE5 frame with a white line inside it from the title's middle
+/// down, the title on the frame 9 px in.
+pub fn group(ui: &Ui, o: Pos2, r: [f32; 4], title: &str, bg: Color32) -> Response {
+    let [x, y, w, h] = r;
+    let frame = at(o, [x, y + 7.0, w, h - 7.0]);
+    let p = ui.painter();
+    p.rect_stroke(
+        frame.shrink(1.0),
+        2.0,
+        Stroke::new(1.0, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
+    p.rect_stroke(
+        frame,
+        2.0,
+        Stroke::new(1.0, rgb(0xD5DFE5)),
+        egui::StrokeKind::Inside,
+    );
+    let tw = width(ui, title);
+    p.rect_filled(at(o, [x + 7.0, y, tw + 4.0, 15.0]), 0.0, bg);
+    text(ui, o, x + 9.0, y + 1.0, title, INK)
 }
 
 /// A list's column header cell named `name`: its 1 px separator on the right.

@@ -232,6 +232,8 @@ enum Dialog {
         alt_row: bool,
         active_row: bool,
         error: Option<String>,
+        /// Open over it: 1 the sort order, 2 the filter.
+        sub: u8,
     },
     NewLayout {
         name: String,
@@ -3264,145 +3266,282 @@ impl Designer {
                 alt_row,
                 active_row,
                 error,
+                sub,
                 ..
             }) => {
-                egui::Modal::new(egui::Id::NULL.with("portal_edit")).show(ctx, |ui| {
-                    ui.set_min_width(420.0);
-                    ui.heading(tr("Portal Setup"));
-                    ui.label(tr("Show related records from"));
-                    egui::ComboBox::from_id_salt("pe_to")
-                        .selected_text(if *to == layout_to {
-                            format!("{} (“{}”)", tr("Current Table"), occurrence(*to))
+                use crate::wpf::{self, INK, at};
+                use fmp12::layouts::portal_flags as pf;
+                // VIS-15: « Table externe », a 440 × 314 px client area.
+                let shut = wpf::dialog(
+                    ctx,
+                    "portal_edit",
+                    tr("Portal Setup"),
+                    [440.0, 314.0],
+                    |ui| {
+                        let o = wpf::origin(ui);
+                        wpf::text(ui, o, 13.0, 46.0, tr("Show related records from"), INK);
+                        // Current Table, then the related and unrelated ones
+                        // under their headings (`None`: a heading).
+                        let cur = format!("{} (“{}”)", tr("Current Table"), occurrence(layout_to));
+                        let rel = related(doc, layout_to);
+                        let unrel: Vec<(u32, String)> = doc
+                            .db
+                            .occurrences
+                            .iter()
+                            .filter(|o| o.id != layout_to && !rel.iter().any(|r| r.0 == o.id))
+                            .map(|o| (o.id, o.name.clone()))
+                            .collect();
+                        let mut items = vec![(Some(layout_to), cur.clone(), *to == layout_to)];
+                        for (head, list) in [
+                            (tr("Related Tables"), &rel),
+                            (tr("Unrelated Tables"), &unrel),
+                        ] {
+                            items.push((None, head.to_string(), false));
+                            if list.is_empty() {
+                                items.push((None, tr("<None>").to_string(), false));
+                            }
+                            for (id, name) in list {
+                                items.push((Some(*id), name.clone(), *to == *id));
+                            }
+                        }
+                        let shown = if *to == layout_to {
+                            cur
                         } else {
                             occurrence(*to)
-                        })
-                        .width(240.0)
-                        .show_ui(ui, |ui| {
-                            let before = *to;
-                            let cur =
-                                format!("{} (“{}”)", tr("Current Table"), occurrence(layout_to));
-                            ui.selectable_value(to, layout_to, cur);
-                            ui.separator();
-                            let rel = related(doc, layout_to);
-                            let unrel: Vec<(u32, String)> = doc
-                                .db
-                                .occurrences
-                                .iter()
-                                .filter(|o| o.id != layout_to && !rel.iter().any(|r| r.0 == o.id))
-                                .map(|o| (o.id, o.name.clone()))
-                                .collect();
-                            for (head, list) in
-                                [(tr("Related Tables"), rel), (tr("Unrelated Tables"), unrel)]
-                            {
-                                ui.strong(head);
-                                if list.is_empty() {
-                                    ui.label(tr("<None>"));
-                                }
-                                for (id, name) in list {
-                                    ui.selectable_value(to, id, name);
-                                }
-                            }
-                            if *to != before {
-                                sort.clear();
-                            }
-                        });
-                    let mut sorted = !sort.is_empty();
-                    if ui
-                        .checkbox(&mut sorted, tr("Sort portal records"))
-                        .changed()
-                    {
-                        sort.clear();
-                        if let Some(f) = fields_of(*to).first().filter(|_| sorted) {
-                            sort.push(fmp12::graph::SortKey {
-                                to: *to,
-                                field: f.0,
-                                descending: false,
-                            });
-                        }
-                    }
-                    let fields = fields_of(*to);
-                    let mut drop = None;
-                    for (i, k) in sort.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt(("pe_sort", i))
-                                .selected_text(
-                                    fields
-                                        .iter()
-                                        .find(|f| f.0 == k.field)
-                                        .map_or("", |f| f.1.as_str()),
-                                )
-                                .show_ui(ui, |ui| {
-                                    for (id, n) in &fields {
-                                        ui.selectable_value(&mut k.field, *id, n);
-                                    }
-                                });
-                            ui.checkbox(&mut k.descending, tr("Descending order"));
-                            if ui.button("−").clicked() {
-                                drop = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = drop {
-                        sort.remove(i);
-                    }
-                    if sorted
-                        && ui.button("+").clicked()
-                        && let Some(f) = fields.first()
-                    {
-                        sort.push(fmp12::graph::SortKey {
-                            to: *to,
-                            field: f.0,
-                            descending: false,
-                        });
-                    }
-                    ui.checkbox(filter_on, tr("Filter portal records"));
-                    ui.add_enabled(
-                        *filter_on,
-                        egui::TextEdit::multiline(filter)
-                            .id_salt("pe_filter")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    );
-                    // LAY-02 §2.6 v1.6: field 15.3 bits.
-                    {
-                        use fmp12::layouts::portal_flags as pf;
-                        // `inv`: the box is checked when the bit is clear.
-                        let bit = |ui: &mut egui::Ui, f: &mut u64, b: u64, inv, label| {
-                            let mut on = (*f & b != 0) != inv;
-                            if ui.checkbox(&mut on, tr(label)).changed() {
-                                *f ^= b;
-                            }
                         };
-                        let all = pf::ALLOW_DELETE;
-                        bit(ui, flags, all, false, "Allow deletion of portal records");
-                        bit(ui, flags, pf::SCROLL_BAR, false, "Show vertical scroll bar");
+                        let items: Vec<_> = items
+                            .iter()
+                            .map(|(v, n, on)| (*v, n.as_str(), *on))
+                            .collect();
+                        let r = at(o, [120.0, 42.0, 287.0, 21.0]);
+                        if let Some(Some(id)) =
+                            wpf::combo_look(ui, r, "pe_to", &shown, true, &items, true)
+                            && id != *to
+                        {
+                            *to = id;
+                            sort.clear();
+                        }
+                        // Sort and filter: their check box opens their dialog
+                        // when turned on, Définir... any time.
+                        let define = tr("Specify…");
+                        let mut sorted = !sort.is_empty();
+                        let r = at(o, [23.0, 75.0, 260.0, 19.0]);
+                        if wpf::check_in(ui, r, tr("Sort portal records"), true, &mut sorted, true)
+                            .clicked()
+                        {
+                            sort.clear();
+                            if sorted && let Some(f) = fields_of(*to).first() {
+                                sort.push(fmp12::graph::SortKey {
+                                    to: *to,
+                                    field: f.0,
+                                    descending: false,
+                                });
+                                *sub = 1;
+                            }
+                        }
+                        if wpf::button(ui, at(o, [296.0, 73.0, 91.0, 22.0]), define, true, false)
+                            .clicked()
+                        {
+                            if sort.is_empty()
+                                && let Some(f) = fields_of(*to).first()
+                            {
+                                sort.push(fmp12::graph::SortKey {
+                                    to: *to,
+                                    field: f.0,
+                                    descending: false,
+                                });
+                            }
+                            *sub = 1;
+                        }
+                        let r = at(o, [23.0, 101.0, 265.0, 19.0]);
+                        if wpf::check_in(ui, r, tr("Filter portal records"), true, filter_on, true)
+                            .clicked()
+                            && *filter_on
+                        {
+                            *sub = 2;
+                        }
+                        let r = at(o, [296.0, 99.0, 91.0, 22.0]);
+                        if wpf::button(ui, r, define, true, false).clicked() {
+                            *filter_on = true;
+                            *sub = 2;
+                        }
+                        // LAY-02 §2.6 v1.6: field 15.3 bits; `inv`: the box is
+                        // checked when the bit is clear.
+                        let bit =
+                            |ui: &egui::Ui, f: &mut u64, r: [f32; 4], b: u64, inv, label, on| {
+                                let mut v = (*f & b != 0) != inv;
+                                if wpf::check_in(ui, at(o, r), tr(label), true, &mut v, on)
+                                    .clicked()
+                                {
+                                    *f ^= b;
+                                }
+                            };
+                        let r = [23.0, 127.0, 365.0, 19.0];
+                        bit(
+                            ui,
+                            flags,
+                            r,
+                            pf::ALLOW_DELETE,
+                            false,
+                            "Allow deletion of portal records",
+                            true,
+                        );
+                        let r = [23.0, 150.0, 226.0, 19.0];
+                        bit(
+                            ui,
+                            flags,
+                            r,
+                            pf::SCROLL_BAR,
+                            false,
+                            "Show vertical scroll bar",
+                            true,
+                        );
                         let scroll = *flags & pf::SCROLL_BAR != 0;
-                        ui.add_enabled_ui(scroll, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Show scroll bar:"));
-                                let mut w = *flags & pf::WHEN_SCROLLING;
-                                ui.radio_value(&mut w, 0, tr("Always"));
-                                ui.radio_value(&mut w, pf::WHEN_SCROLLING, tr("When scrolling"));
-                                *flags = *flags & !pf::WHEN_SCROLLING | w;
-                            });
-                            let r = "Reset scroll bar when exiting record";
-                            bit(ui, flags, pf::NO_RESET, true, r);
-                        });
-                    }
-                    ui.label(tr("Format"));
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Initial row:"));
-                        ui.add(egui::TextEdit::singleline(first).desired_width(60.0));
-                        ui.label(tr("Number of rows:"));
-                        ui.add(egui::TextEdit::singleline(rows).desired_width(60.0));
-                    });
-                    ui.checkbox(alt_row, tr("Use alternate row state"));
-                    ui.checkbox(active_row, tr("Use active row state"));
-                    if let Some(e) = error {
-                        ui.colored_label(egui::Color32::RED, e.as_str());
-                    }
-                    buttons(ui, *to != 0, &mut done, &mut close);
-                });
+                        let ink = if scroll {
+                            INK
+                        } else {
+                            crate::chrome::rgb(0x6D6D6D)
+                        };
+                        wpf::text(ui, o, 42.0, 173.0, tr("Show scroll bar:"), ink);
+                        let w = *flags & pf::WHEN_SCROLLING;
+                        let ways = [
+                            (0, tr("Always"), w == 0),
+                            (pf::WHEN_SCROLLING, tr("When scrolling"), w != 0),
+                        ];
+                        let cur = if w == 0 { ways[0].1 } else { ways[1].1 };
+                        let r = at(o, [221.0, 169.0, 150.0, 21.0]);
+                        if let Some(w) = wpf::combo(ui, r, "pe_scroll", cur, scroll, &ways) {
+                            *flags = *flags & !pf::WHEN_SCROLLING | w;
+                        }
+                        let r = [42.0, 192.0, 385.0, 19.0];
+                        let reset = "Reset scroll bar when exiting record";
+                        bit(ui, flags, r, pf::NO_RESET, true, reset, scroll);
+                        wpf::group(ui, o, [13.0, 209.0, 418.0, 86.0], tr("Format"), wpf::BG);
+                        wpf::text(ui, o, 23.0, 235.0, tr("Initial row:"), INK);
+                        wpf::text_box(
+                            ui,
+                            at(o, [121.0, 231.0, 40.0, 22.0]),
+                            first,
+                            tr("Initial row:"),
+                            true,
+                        );
+                        wpf::text(ui, o, 226.0, 235.0, tr("Number of rows:"), INK);
+                        wpf::text_box(
+                            ui,
+                            at(o, [351.0, 231.0, 40.0, 22.0]),
+                            rows,
+                            tr("Number of rows:"),
+                            true,
+                        );
+                        let r = at(o, [23.0, 253.0, 182.0, 19.0]);
+                        wpf::check_in(ui, r, tr("Use alternate row state"), true, alt_row, true);
+                        let r = at(o, [23.0, 272.0, 172.0, 19.0]);
+                        wpf::check_in(ui, r, tr("Use active row state"), true, active_row, true);
+                        if let Some(e) = error {
+                            wpf::text(ui, o, 13.0, 308.0, e, Color32::RED);
+                        }
+                        if wpf::button(
+                            ui,
+                            at(o, [302.0, 305.0, 60.0, 22.0]),
+                            tr("OK"),
+                            *to != 0,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            done = true;
+                        }
+                        if wpf::button(
+                            ui,
+                            at(o, [369.0, 305.0, 60.0, 22.0]),
+                            tr("Cancel"),
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            close = true;
+                        }
+                        // Its sort order or its filter, over it.
+                        let fields = fields_of(*to);
+                        let mut ok = false;
+                        match *sub {
+                            1 => {
+                                egui::Modal::new(egui::Id::NULL.with("portal_sort")).show(
+                                    ui.ctx(),
+                                    |ui| {
+                                        ui.set_min_width(360.0);
+                                        ui.heading(tr("Sort portal records"));
+                                        let mut drop = None;
+                                        for (i, k) in sort.iter_mut().enumerate() {
+                                            ui.horizontal(|ui| {
+                                                egui::ComboBox::from_id_salt(("pe_sort", i))
+                                                    .selected_text(
+                                                        fields
+                                                            .iter()
+                                                            .find(|f| f.0 == k.field)
+                                                            .map_or("", |f| f.1.as_str()),
+                                                    )
+                                                    .show_ui(ui, |ui| {
+                                                        for (id, n) in &fields {
+                                                            ui.selectable_value(
+                                                                &mut k.field,
+                                                                *id,
+                                                                n,
+                                                            );
+                                                        }
+                                                    });
+                                                ui.checkbox(
+                                                    &mut k.descending,
+                                                    tr("Descending order"),
+                                                );
+                                                if ui.button("−").clicked() {
+                                                    drop = Some(i);
+                                                }
+                                            });
+                                        }
+                                        if let Some(i) = drop {
+                                            sort.remove(i);
+                                        }
+                                        if ui.button("+").clicked()
+                                            && let Some(f) = fields.first()
+                                        {
+                                            sort.push(fmp12::graph::SortKey {
+                                                to: *to,
+                                                field: f.0,
+                                                descending: false,
+                                            });
+                                        }
+                                        ok = ui.button(tr("OK")).clicked();
+                                    },
+                                );
+                            }
+                            2 => {
+                                egui::Modal::new(egui::Id::NULL.with("portal_filter")).show(
+                                    ui.ctx(),
+                                    |ui| {
+                                        ui.set_min_width(420.0);
+                                        ui.heading(tr("Filter portal records"));
+                                        ui.add(
+                                            egui::TextEdit::multiline(filter)
+                                                .id_salt("pe_filter")
+                                                .desired_rows(4)
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        ok = ui.button(tr("OK")).clicked();
+                                    },
+                                );
+                            }
+                            _ => {}
+                        }
+                        if ok {
+                            *sub = 0;
+                        }
+                    },
+                );
+                if shut {
+                    close = true;
+                }
             }
             Some(Dialog::NewLayout { name, to, kind }) => {
                 egui::Modal::new(egui::Id::NULL.with("new_layout")).show(ctx, |ui| {
@@ -3702,6 +3841,7 @@ impl Designer {
             alt_row,
             active_row,
             error: None,
+            sub: 0,
         });
     }
 
