@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 calc = { version = "0.1.0", path = "../calc" }
+# CAL-32/34/37 window, field and device `Get` values (`host_gets.rs`).
+cal01 = { path = "../cal01" }
 engine = { version = "0.1.0", path = "../engine" }
 fmp12 = { version = "0.1.0", path = "../fmp12" }
 # Import Records' stored option bits and map codes (IO-04).

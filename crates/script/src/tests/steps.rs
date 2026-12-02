@@ -224,7 +224,7 @@ fn get_coverage() {
     assert_eq!(flags.len(), 139);
     assert_eq!(
         (answered.len(), PARTIAL_GET.len(), missing.len()),
-        (100, 8, 31)
+        (107, 8, 24)
     );
 }
 
@@ -560,6 +560,31 @@ fn editing_steps() {
     let (e, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "Ann|1/3|2/2||34||34|0");
     assert_eq!(e.clipboard.as_deref(), Some("Ann"));
+}
+
+/// CAL-34 §2.1 and CAL-37 through cal01 (`host_gets.rs`): no active
+/// field, no selection; the screen in logical units, its scale a number;
+/// the neutral defaults without a host value.
+#[test]
+fn host_gets_through_cal01() {
+    let mut h = TestHost::new(PEOPLE);
+    h.win.host.scale = Some(1.25);
+    h.win.host.screen = Some((1536.0, 864.0));
+    let gets = [
+        "ActiveSelectionStart",
+        "ActiveSelectionSize",
+        "ActiveRepetitionNumber",
+        "ScreenScaleFactor",
+        "ScreenWidth",
+        "ActiveModifierKeys",
+        "WindowOrientation",
+    ]
+    .map(|g| format!("Get ( {g} )"))
+    .join(" & \"|\" & ");
+    let src = format!("{gets} & \"|\" & ( Get ( ScreenScaleFactor ) > 1.2 )");
+    let exit = exit_c(&h, &src);
+    let (_, o) = go(&mut h, vec![exit]);
+    assert_eq!(o.result.to_text(), "||0|1.25|1536|0|-1|1");
 }
 
 /// LOC-01 §2.4.1: a typed formula is read with the active locale, the

@@ -23,6 +23,7 @@ use std::collections::HashMap;
 mod accounts;
 pub mod datafiles;
 pub mod files;
+mod host_gets;
 mod hostfns;
 pub mod io;
 mod net;
@@ -974,7 +975,8 @@ impl engine::Env for ScriptEnv<'_> {
         vars.insert((name.to_lowercase(), repetition), value);
     }
     fn get(&mut self, flag: &str) -> Option<Value> {
-        self.flags.get(flag.to_lowercase().as_str()).cloned()
+        host_gets::get(&mut self.seen, flag)
+            .or_else(|| self.flags.get(flag.to_lowercase().as_str()).cloned())
     }
     fn host_function(
         &mut self,
@@ -1438,82 +1440,7 @@ impl Engine {
         );
         flags.insert("scriptanimationstate", num(self.animation as usize));
         flags.insert("windowname", Value::text(&w.name));
-        flags.insert("windowtop", num(w.top.max(0.0) as usize));
-        flags.insert("windowleft", num(w.left.max(0.0) as usize));
-        flags.insert("windowwidth", num(w.width.max(0.0) as usize));
-        flags.insert("windowheight", num(w.height.max(0.0) as usize));
-        flags.insert("windowvisible", num(!w.hidden as usize));
-        flags.insert("windowzoomlevel", num(w.zoom as usize));
-        flags.insert(
-            "layoutviewstate",
-            num(match w.view {
-                View::Form => 0,
-                View::List => 1,
-                View::Table => 2,
-            }),
-        );
-        flags.insert("statusareastate", num(w.toolbar as usize));
-        flags.insert("activeportalrownumber", num(w.portal_row));
-        flags.insert("activeselectionstart", num(w.selection.0 + 1));
-        flags.insert("activeselectionsize", num(w.selection.1));
-        // No active field: empty (FileMaker 26), repetition 0.
-        for f in [
-            "activefieldname",
-            "activefieldtablename",
-            "activefieldcontents",
-        ] {
-            flags.insert(f, Value::empty());
-        }
-        flags.insert(
-            "activerepetitionnumber",
-            num(w.field.map_or(0, |f| f.repetition.max(1) as usize)),
-        );
-        // The Go to Object name, else the name of the active field's object.
-        let object = match (&w.object, w.field) {
-            (o, _) if !o.is_empty() => o.clone(),
-            (_, Some(f)) => layout
-                .and_then(|l| {
-                    l.objects.iter().find(|o| {
-                        o.field.is_some_and(|(t, x, _)| {
-                            (t & 0xFFF) as u32 == f.to && x as u32 == f.field
-                        })
-                    })
-                })
-                .map(|o| o.name.clone())
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
-        flags.insert("activelayoutobjectname", Value::text(object));
-        if let Some(f) = w.field {
-            let fname = db
-                .table_of(f.to)
-                .and_then(|t| t.field(f.field))
-                .map(|x| x.name.clone())
-                .unwrap_or_default();
-            flags.insert("activefieldname", Value::text(fname));
-            let tname = db
-                .occurrences
-                .iter()
-                .find(|o| o.id == f.to)
-                .map(|o| o.name.clone())
-                .unwrap_or_default();
-            flags.insert("activefieldtablename", Value::text(tname));
-            let rep = f.repetition.max(1) as u32;
-            if let (Some(t), Some(r)) = (db.table_of(f.to), record) {
-                // A related field: its first related record.
-                let own = (t.id == table).then_some(r);
-                let at = own.or_else(|| db.related(to, r, f.to).first().copied());
-                if let Some(at) = at {
-                    flags.insert("activefieldcontents", db.value_rep(t.id, at, f.field, rep));
-                }
-            }
-        }
-        flags.insert(
-            "activerecordnumber",
-            num(if record.is_some() { w.current + 1 } else { 0 }),
-        );
         flags.insert("textrulervisible", num(w.ruler as usize));
-        flags.insert("menubarstate", num(w.menubar as usize));
         flags.insert(
             "requestomitstate",
             num(
@@ -1528,28 +1455,8 @@ impl Engine {
             flags.insert("filename", Value::text(&h.file_name));
             flags.insert("filepath", Value::text(&h.file_path));
         }
-        let pts = |x: f64| Value::int(x.round() as i64);
-        let pairs = [
-            ("filesize", h.file_size.map(|s| Value::int(s as i64))),
-            ("windowcontentwidth", h.content.map(|c| pts(c.0))),
-            ("windowcontentheight", h.content.map(|c| pts(c.1))),
-            ("screenwidth", h.screen.map(|c| pts(c.0))),
-            ("screenheight", h.screen.map(|c| pts(c.1))),
-            (
-                "screenscalefactor",
-                h.scale
-                    .and_then(|s| calc::num::from_f64(s).map(|n| n.round(2)))
-                    .map(Value::Number),
-            ),
-            (
-                "activemodifierkeys",
-                h.modifier_keys.map(|k| Value::int(k as i64)),
-            ),
-        ];
-        for (k, v) in pairs {
-            if let Some(v) = v {
-                flags.insert(k, v);
-            }
+        if let Some(s) = h.file_size {
+            flags.insert("filesize", Value::int(s as i64));
         }
         flags.insert("triggerkeystroke", Value::text(&self.trigger.keystroke));
         flags.insert(

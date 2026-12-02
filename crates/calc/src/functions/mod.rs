@@ -14,9 +14,10 @@ mod system;
 mod text;
 
 pub use datetime::{builtin_get, set_user_name};
+pub use json::to_cal01;
 pub use system::{
-    APPLICATION_VERSION, fm_folder, fm_path, set_application_language, set_encryption_state,
-    set_page, set_use_system_formats, use_system_formats, utc_offset_secs,
+    APPLICATION_VERSION, fm_folder, fm_path, nic_addresses, set_application_language,
+    set_encryption_state, set_page, set_use_system_formats, use_system_formats, utc_offset_secs,
 };
 
 use crate::ast::Expr;
@@ -467,18 +468,38 @@ fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
         ev.sticky.get_or_insert(EvalError::new(out.error, name));
     }
     match out.result {
-        Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
-        Ok(cal01::Value::Container { name, bytes }) => Ok(Value::Container(Container {
+        Ok(v) => Ok(from_cal01(v, loc)),
+        Err(c) => Err(EvalError::new(c, name)),
+    }
+}
+
+/// A cal01 value as this engine's: numbers, containers and styled text
+/// keep their kind, anything else is its text in `loc`.
+pub fn from_cal01(v: cal01::Value, loc: crate::Locale) -> Value {
+    match v {
+        cal01::Value::Number(Some(n)) => Value::Number(n),
+        cal01::Value::Container { name, bytes } => Value::Container(Container {
             name,
             data: bytes,
             ..Default::default()
-        })),
-        Ok(cal01::Value::Styled(runs)) => Ok(Value::Styled {
+        }),
+        cal01::Value::Styled(runs) => Value::Styled {
             text: runs.iter().map(|r| r.text.as_str()).collect(),
             runs,
-        }),
-        Ok(v) => Ok(Value::Text(v.to_text(loc))),
-        Err(c) => Err(EvalError::new(c, name)),
+        },
+        v => Value::Text(v.to_text(loc)),
+    }
+}
+
+/// `Get ( param )` answered by cal01 (CAL-32, CAL-34, CAL-37): its result
+/// type and its value without a host, `host` giving the machine's and the
+/// window's values. `None` when cal01 does not know `param`.
+pub fn cal01_get(param: &str, host: &mut dyn cal01::Context) -> Option<Value> {
+    let loc = crate::value::current_locale();
+    let out = cal01::evaluate(&format!("Get ( {param} )"), loc, host);
+    match out.result.ok()? {
+        cal01::Value::Temporal(t) => crate::value::from_cal(t, loc).ok(),
+        v => Some(from_cal01(v, loc)),
     }
 }
 

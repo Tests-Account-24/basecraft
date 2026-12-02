@@ -39,7 +39,7 @@ fn cal01(name: &str, a: &[Value]) -> R {
     }
 }
 
-pub(super) fn to_cal01(v: &Value) -> cal01::Value {
+pub fn to_cal01(v: &Value) -> cal01::Value {
     match v {
         Value::Number(n) => cal01::Value::number(n.clone()),
         Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => cal01::Value::Temporal(to_cal(v)),
