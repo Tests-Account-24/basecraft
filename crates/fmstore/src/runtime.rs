@@ -1046,6 +1046,8 @@ pub struct Runtime {
     pub saved_find_steps: BTreeMap<(u32, u16), u32>,
     /// FND-08: the rows of the manager last opened by step 149.
     pub saved_finds_manager: Option<Vec<crate::savedfinds::ManagerRow>>,
+    /// PLG-02: the plug-in setting, folder, loader and prompt answer.
+    pub plugins: crate::plugins::PluginHost,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1126,6 +1128,7 @@ impl Runtime {
             find_session: crate::savedfinds::FindSession::default(),
             saved_find_steps: BTreeMap::new(),
             saved_finds_manager: None,
+            plugins: crate::plugins::PluginHost::default(),
         })
     }
 
@@ -1828,6 +1831,23 @@ impl Runtime {
                 }
                 w.chrome.adjust(step.param);
                 0
+            }
+            scripts::INSTALL_PLUGIN_FILE => {
+                use crate::plugins::{NOT_ALLOWED, container, install};
+                let target = self.field_of(step)?;
+                let text = self.field_text(target.as_ref(), step.repetition.max(1))?;
+                let dir = self.path.parent().unwrap_or(Path::new("")).to_path_buf();
+                let table = self.window().record.table;
+                let c = container(&self.file, table, &text, self.fs.as_ref(), &dir);
+                let c = c.as_ref().map(|(n, b)| (n.as_str(), b.as_slice()));
+                let r = install(&mut self.plugins, c, self.capture, self.fs.as_mut());
+                self.dialogs.extend(r.prompt.map(|p| p.title));
+                self.step_alert = match r.alert {
+                    Some(t) => Some(StepAlert::Text(t)),
+                    None if r.code == NOT_ALLOWED => Some(StepAlert::Silent),
+                    None => None,
+                };
+                r.code
             }
             scripts::INSTALL_MENU_SET => {
                 self.front().chrome.menu_set.clear();

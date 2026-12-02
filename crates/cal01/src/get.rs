@@ -5,6 +5,9 @@
 
 use crate::Value;
 
+/// `Get ( InstalledFMPluginsAsJSON )` with no plug-in (PLG-02 §2.3).
+const NO_PLUGINS_JSON: &str = "{\r\t\"APIVers\" : 2,\r\t\"environment\" : \r\t{\r\t\t\"architecture\" : \"x86_64\",\r\t\t\"platform\" : -2,\r\t\t\"version\" : \"10.0\"\r\t},\r\t\"plugins\" : null\r}";
+
 /// `(name, numeric, default)`. `RecordNumber` and `RecordID` are observed
 /// numbers (CAL-33 v1.1 §5, CAL-16 T01). 🔸 The other result types were
 /// not observed (CAL-33 §5, CAL-36 §5): counts, numbers, states and ids are numbers,
@@ -87,6 +90,9 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("ScreenWidth", true, ""),
     ("ScreenHeight", true, ""),
     ("InstalledFMPlugins", false, ""),
+    // PLG-02 §2.3: no plug-in loaded (BaseCraft runs none); the host
+    // supplies its own machine values through `Context::get`.
+    ("InstalledFMPluginsAsJSON", false, NO_PLUGINS_JSON),
     ("CacheFileName", false, ""),
     ("CacheFilePath", false, ""),
     ("OpenDataFileInfo", false, ""),
