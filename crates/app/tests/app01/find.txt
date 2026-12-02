@@ -6,7 +6,12 @@
       Afficher les favoris...   [Ctrl+Alt+O]
       ----
       Ajouter le fichier actuel aux favoris
-  ----
+  Récent
+      Afficher Récent...
+      ----
+      <liste dynamique : les fichiers récents>
+      ----
+      Effacer les fichiers récents
   Hôtes
       Afficher les hôtes...   [Ctrl+Maj+O]
       ----
@@ -14,12 +19,11 @@
   Ouvrir rapidement...   [Ctrl+K]
   Fermer   [Ctrl+W]
   ----
-  ----
   Gérer
       Base de données...   [Ctrl+Maj+D]
       Sécurité...
       Listes de valeurs...
-      Modèles...
+      Modèles...   [Ctrl+Alt+T]
       Scripts...   [Ctrl+Maj+S]
       Sources de données externes...
       Conteneurs...

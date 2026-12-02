@@ -2,9 +2,6 @@
 # mode (* = every mode)	path	difference	reason
 # grey: BaseCraft greys an item FileMaker enables (the feature is missing or
 # works in other modes); extra: an item of BaseCraft's own.
-# Fichier > Gérer: the captures read that submenu as an empty separator;
-# its items were added to the annexes by hand from FileMaker 26's Manage
-# submenu (not re-captured yet).
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
 *	Fichier > Modifier mot de passe...	grey	no Change Password dialog yet
@@ -37,7 +34,6 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Aide > Documentation produit	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft writes the file when asked (Save); FileMaker saves by itself
-*	Fichier > Récent	extra	recent files (also in the Launch Center); the annex reads empty separators here
 *	Fichier > Gérer > Modèles...	grey	no Manage Layouts dialog
 *	Fichier > Gérer > Sources de données externes...	grey	no external data sources (no other files or ODBC sources in the graph)
 *	Fichier > Gérer > Conteneurs...	grey	no Manage Containers dialog (external storage settings, thumbnails)

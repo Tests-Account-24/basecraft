@@ -425,7 +425,45 @@ impl App {
                     ),
                 ],
             ),
-            Sep,
+        ];
+        // APP-01 v1.1: Récent after Favoris (no recent files on the web).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let recent = prefs::get().recent;
+            let files: Vec<Node> = recent
+                .iter()
+                .map(|r| {
+                    let name = std::path::Path::new(r)
+                        .file_name()
+                        .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
+                    item(name, "", true, Act::OpenPath(r.clone()))
+                })
+                .collect();
+            v.push(sub(
+                "Récent",
+                "Recent",
+                vec![
+                    it(
+                        "Afficher Récent…",
+                        "Show Recent…",
+                        "",
+                        true,
+                        Act::Launch(launch::Tab::Recent),
+                    ),
+                    Sep,
+                    Node::Dyn(files),
+                    Sep,
+                    it(
+                        "Effacer les fichiers récents",
+                        "Clear Recent Files",
+                        "",
+                        true,
+                        Act::ClearRecent,
+                    ),
+                ],
+            ));
+        }
+        v.extend([
             sub("Hôtes", "Hosts", hosts),
             it("Ouvrir…", "Open…", "Ctrl+O", true, Act::Open),
             it(
@@ -439,33 +477,7 @@ impl App {
             // BaseCraft writes the file when asked, FileMaker by itself.
             it("Enregistrer", "Save", "", doc, Act::Save),
             Sep,
-        ];
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let recent = prefs::get().recent;
-            let mut items: Vec<Node> = recent
-                .iter()
-                .map(|r| {
-                    let name = std::path::Path::new(r)
-                        .file_name()
-                        .map_or(r.clone(), |n| n.to_string_lossy().into_owned());
-                    item(name, "", true, Act::OpenPath(r.clone()))
-                })
-                .collect();
-            items.push(Sep);
-            items.push(item(
-                prefs::t("Clear Recent").into(),
-                "",
-                !recent.is_empty(),
-                Act::ClearRecent,
-            ));
-            v.push(Node::Sub {
-                label: prefs::t("Open Recent").into(),
-                on: true,
-                items,
-            });
-        }
-        v.push(Sep);
+        ]);
         v.push(Node::Sub {
             label: security_ui::t("Manage").into(),
             on: true,
@@ -1281,7 +1293,7 @@ impl App {
                 full,
                 Act::ValueLists,
             ),
-            grey("Modèles…", "Layouts…", ""),
+            grey("Modèles…", "Layouts…", "Ctrl+Alt+T"),
             it(
                 "Scripts…",
                 "Scripts…",
