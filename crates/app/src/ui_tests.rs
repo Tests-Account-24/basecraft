@@ -1022,6 +1022,19 @@ fn layout_mode_flow() {
     drag_canvas(&mut h, (150.0, 172.0), (450.0, 232.0));
     h.run_steps(4);
     shot(&mut h, "l05_tab_dialog");
+    // APP-09: the list starts empty (OK greyed); one tab, then OK.
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .controls
+        .tabs
+        .as_mut()
+        .unwrap()
+        .name = "Tab 1".into();
+    h.run_steps(1);
+    h.get_by_label(design::controls_ui::t("Create")).click();
+    h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
     let tc = designer(&h).selection()[0];

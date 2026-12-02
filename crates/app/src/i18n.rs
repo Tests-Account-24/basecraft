@@ -682,6 +682,7 @@ mod tests {
             (_, "value_lists_ui") => value_lists_ui::t,
             (_, "manage_layouts") => manage_layouts::t,
             (_, "parts_ui") => crate::design::parts_ui::t,
+            (_, "controls_ui") => crate::design::controls_ui::t,
             _ => panic!("no translator for {m}::{name} in {file}"),
         }
     }

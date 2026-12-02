@@ -23,6 +23,7 @@ use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
 use fmstore::undo::Action;
 
+pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
 pub(crate) mod objects;
@@ -205,14 +206,6 @@ enum Dialog {
         field: Option<u32>,
         label: bool,
     },
-    /// Button Setup: rectangle (or the button edited), label, action.
-    Button {
-        rect: Bounds,
-        edit: Option<u64>,
-        label: String,
-        script: bool,
-        target: u32,
-    },
     /// Portal Setup: related occurrence, rows, fields to place in the row.
     Portal {
         rect: Bounds,
@@ -232,11 +225,6 @@ enum Dialog {
         filter_on: bool,
         filter: String,
         error: Option<String>,
-    },
-    /// Tab Control Setup: one tab name per line.
-    TabControl {
-        rect: Bounds,
-        tabs: String,
     },
     NewLayout {
         name: String,
@@ -341,6 +329,8 @@ pub struct Designer {
     extra: objects::Extra,
     /// Part Setup and Part Definition (`parts_ui.rs`).
     pub(crate) parts_ui: Option<parts_ui::Parts>,
+    /// Button, Script, Button Action and Tab Control dialogs (`controls_ui.rs`).
+    pub(crate) controls: controls_ui::Controls,
 }
 
 fn rect_of(b: &Bounds) -> Rect {
@@ -526,6 +516,7 @@ impl Designer {
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
             parts_ui: None,
+            controls: Default::default(),
         }
     }
 
@@ -1604,15 +1595,7 @@ impl Designer {
                     label: true,
                 })
             }
-            Tool::Button => {
-                self.dialog = Some(Dialog::Button {
-                    rect,
-                    edit: None,
-                    label: tr("Button").to_string(),
-                    script: false,
-                    target: self.layout.id,
-                })
-            }
+            Tool::Button => self.insert_button(rect),
             Tool::Portal => {
                 self.dialog = Some(Dialog::Portal {
                     rect,
@@ -1621,12 +1604,7 @@ impl Designer {
                     fields: Vec::new(),
                 })
             }
-            Tool::TabControl => {
-                self.dialog = Some(Dialog::TabControl {
-                    rect,
-                    tabs: format!("{}\n{}", tr("Tab 1"), tr("Tab 2")),
-                })
-            }
+            Tool::TabControl => self.open_tab_setup(None, rect),
             Tool::PopoverButton => self.insert_popover_button(rect),
             Tool::SlideControl => self.insert_slide_control(rect),
             Tool::ButtonBar => self.insert_button_bar(rect),
@@ -2307,6 +2285,12 @@ impl Designer {
                     self.open_chart_setup(id, doc);
                 }
                 kind::BUTTON => self.open_button_setup(id, doc),
+                kind::TAB_CONTROL => self.open_tab_setup(Some(id), Bounds::default()),
+                kind::TAB_PANEL => {
+                    if let Some(c) = o.parent {
+                        self.open_tab_setup(Some(c), Bounds::default());
+                    }
+                }
                 kind::PORTAL => self.open_portal_setup(id, doc),
                 _ => {}
             }
@@ -3172,6 +3156,7 @@ impl Designer {
         }
         self.object_dialogs(ctx, doc);
         self.parts_dialogs(ctx, doc);
+        self.controls_dialogs(ctx, doc);
         self.theme_dialogs(ctx);
         let mut close = false;
         let mut done = false;
@@ -3419,61 +3404,6 @@ impl Designer {
                     buttons(ui, *to != 0, &mut done, &mut close);
                 });
             }
-            Some(Dialog::TabControl { tabs, .. }) => {
-                egui::Modal::new(egui::Id::NULL.with("tab_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Tab Control Setup"));
-                    ui.label(tr("Tabs (one per line)"));
-                    ui.add(egui::TextEdit::multiline(tabs).desired_rows(4));
-                    let ok = tabs.lines().any(|l| !l.trim().is_empty());
-                    buttons(ui, ok, &mut done, &mut close);
-                });
-            }
-            Some(Dialog::Button {
-                label,
-                script,
-                target,
-                ..
-            }) => {
-                egui::Modal::new(egui::Id::NULL.with("button_setup")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("Button Setup"));
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Label"));
-                        ui.text_edit_singleline(label);
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.radio(!*script, tr("Go to Layout")).clicked() && *script {
-                            *script = false;
-                            *target = doc.layouts.first().map_or(0, |l| l.id);
-                        }
-                        if ui.radio(*script, tr("Perform Script")).clicked() && !*script {
-                            *script = true;
-                            *target = scripts.first().map_or(0, |s| s.0);
-                        }
-                    });
-                    let items: Vec<(u32, String)> = if *script {
-                        scripts.to_vec()
-                    } else {
-                        doc.layouts.iter().map(|l| (l.id, l.name.clone())).collect()
-                    };
-                    egui::ComboBox::from_id_salt("bs_target")
-                        .selected_text(
-                            items
-                                .iter()
-                                .find(|i| i.0 == *target)
-                                .map_or("", |i| i.1.as_str()),
-                        )
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            for (id, n) in &items {
-                                ui.selectable_value(target, *id, n);
-                            }
-                        });
-                    let ok = items.iter().any(|i| i.0 == *target);
-                    buttons(ui, ok, &mut done, &mut close);
-                });
-            }
             Some(Dialog::NewLayout { name, to, kind }) => {
                 egui::Modal::new(egui::Id::NULL.with("new_layout")).show(ctx, |ui| {
                     ui.set_min_width(320.0);
@@ -3600,22 +3530,6 @@ impl Designer {
                     tokens,
                 );
             }
-            Dialog::TabControl { rect, tabs } => {
-                let names: Vec<String> = tabs
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                self.insert_tab_control(rect, &names);
-            }
-            Dialog::Button {
-                rect,
-                edit,
-                label,
-                script,
-                target,
-            } => self.set_button(rect, edit, &label, script, target),
             Dialog::NewLayout { name, to, kind } => {
                 let name = name.trim().to_string();
                 self.pending = Some(Then::Op(match kind {
@@ -3842,35 +3756,7 @@ impl Designer {
         self.sel = BTreeSet::from([tc]);
     }
 
-    /// Button Setup for an existing button or button bar segment.
-    fn open_button_setup(&mut self, id: u64, doc: &Doc) {
-        let Some(o) = self.object(id) else { return };
-        let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
-        let table = doc.db.table_of(layout_to).map(|t| t.id).unwrap_or(0);
-        let label = o
-            .label
-            .as_ref()
-            .map(|t| doc.db.eval_tokens(t, table, layout_to, None).to_text())
-            .unwrap_or_default();
-        let (script, target) = match o.button.as_ref().map(|s| &s.params) {
-            Some(fmp12::scripts::StepParams::PerformScript { script, .. }) => {
-                (true, script.unwrap_or(0))
-            }
-            Some(fmp12::scripts::StepParams::GoToLayout {
-                dest: fmp12::scripts::LayoutDest::Layout(t),
-                ..
-            }) => (false, *t),
-            _ => (false, self.layout.id),
-        };
-        self.dialog = Some(Dialog::Button {
-            rect: o.bounds.clone(),
-            edit: Some(id),
-            label,
-            script,
-            target,
-        });
-    }
-
+    #[cfg(test)]
     fn set_button(
         &mut self,
         rect: Bounds,

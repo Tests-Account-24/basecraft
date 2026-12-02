@@ -81,6 +81,9 @@ enum Act {
     ManageDatabase,
     ManageLayouts,
     PartSetup,
+    TabSetup,
+    SlideSetup,
+    ButtonSetup,
     Security,
     ValueLists,
     CustomFunctions,
@@ -1168,15 +1171,19 @@ impl App {
                 ds.can_portal_setup(),
                 Act::PortalSetup,
             ),
-            grey(
+            it(
                 "Configuration du panneau à onglets…",
                 "Tab Control Setup…",
                 "",
+                ds.can_tab_setup(),
+                Act::TabSetup,
             ),
-            grey(
+            it(
                 "Configuration du panneau à volets",
                 "Slide Control Setup",
                 "",
+                ds.can_slide_setup(),
+                Act::SlideSetup,
             ),
             it(
                 "Configuration de Web Viewer…",
@@ -1192,7 +1199,13 @@ impl App {
                 ds.can_chart_setup(),
                 Act::ChartSetup,
             ),
-            grey("Configuration du bouton", "Button Setup", ""),
+            it(
+                "Configuration du bouton",
+                "Button Setup",
+                "",
+                ds.can_button_setup(),
+                Act::ButtonSetup,
+            ),
             grey(
                 "Configuration du bouton popover",
                 "Popover Button Setup",
@@ -2003,6 +2016,9 @@ impl App {
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
             Act::PartSetup => ds.open_parts(),
+            Act::TabSetup => ds.open_tab_setup_selected(),
+            Act::SlideSetup => ds.open_slide_setup(),
+            Act::ButtonSetup => ds.open_button_setup_selected(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
             Act::ChartSetup => ds.open_chart_setup_selected(d),

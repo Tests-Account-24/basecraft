@@ -1,0 +1,1243 @@
+//! APP-09: *Configuration du bouton* (a popover beside the button, no
+//! OK: display style, label, icon, *Action :* none / single step /
+//! Perform Script), *Définir le script*, *Bouton Action* (one step), and
+//! *Configuration du panneau à onglets* (tabs as calculations, create /
+//! rename / delete, default front tab, justification and width). Every
+//! layout change is one step of the layout history: a new object
+//! `Nouveau`, a change `Formatage` (APP-04).
+//!
+//! Limits (reported): *Bouton Action* lists the steps and their text but
+//! has none of the Script Workspace's step editors (they are not public),
+//! so a step gets FileMaker's default parameters, and « Convertir en
+//! script… » is greyed; a script parameter is kept in memory but the
+//! layout writer does not store it; the tab control's justification,
+//! width and shared style are applied to the tabs' places and widths
+//! (which the file holds), not remembered as settings (🔸 their storage).
+
+use std::collections::BTreeSet;
+
+use eframe::egui;
+use fmp12::layouts::{self as ly, Bounds, LayoutObject, kind};
+use fmp12::scripts::{Step, StepParams, id as step_id};
+use fmstore::undo::Action;
+
+use super::{Designer, new_style, subtree};
+use crate::Doc;
+use crate::i18n;
+
+/// UI strings: English keys, French as APP-09 quotes FileMaker 26.
+pub fn t(key: &'static str) -> &'static str {
+    if !i18n::french() {
+        return key;
+    }
+    match key {
+        "Button Setup" => "Configuration du bouton",
+        "Action:" => "Action :",
+        "Do Nothing" => "Aucune action",
+        "Single Step" => "Action unique",
+        "Perform Script" => "Exécuter script",
+        "Label" => "Libellé",
+        "From:" => "De :",
+        "Current File" => "Fichier actif",
+        "Optional script parameter:" => "Paramètre de script facultatif :",
+        "Specify Script" => "Définir le script",
+        "Select a script to perform in this file or in another specified file." => {
+            "Sélectionnez un script à exécuter dans ce fichier ou dans un autre fichier spécifié."
+        }
+        "Show All" => "Afficher tout",
+        "Search" => "Rechercher",
+        "Edit…" => "Modifier…",
+        "Cancel" => "Annuler",
+        "Button Action" => "Bouton Action",
+        "Type a step or choose one from the list." => {
+            "Ecrivez une étape ou choisissez depuis la liste."
+        }
+        "Steps" => "Actions",
+        "Sort by name" => "Trier par nom",
+        "Convert to Script…" => "Convertir en script…",
+        "Tab Control Setup" => "Configuration du panneau à onglets",
+        "Tabs" => "Onglets",
+        "Tab Name" => "Nom d'onglet",
+        "Specify…" => "Définir…",
+        "Create" => "Créer",
+        "Rename" => "Renommer",
+        "Delete" => "Supprimer",
+        "Default Front Tab" => "Onglet avant par défaut",
+        "Tab Justification" => "Justification des onglets",
+        "Left" => "A gauche",
+        "Center" => "Centrer",
+        "Right" => "A droite",
+        "Full" => "Justifié",
+        "Tab Width" => "Largeur d'onglet",
+        "Label Width" => "Largeur de titre",
+        "Label Width + Margin of:" => "Largeur de titre + marge de :",
+        "Width of Widest Label" => "Largeur du titre le plus large",
+        "Minimum of:" => "Minimum de :",
+        "Fixed Width of:" => "Largeur fixe de :",
+        "Inches" => "Pouces",
+        "Centimeters" => "Centimètres",
+        "Tabs share single style" => "Les onglets partagent un seul style",
+        "Specify Calculation" => "Indiquer le calcul",
+        "Panels" => "Volets",
+        _ => key,
+    }
+}
+
+/// *Action :* of a button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionKind {
+    None,
+    Single,
+    Script,
+}
+
+fn action_of(o: &LayoutObject) -> ActionKind {
+    match o.button.as_ref() {
+        None => ActionKind::None,
+        Some(s) if s.id == 0 => ActionKind::None,
+        Some(s) if s.id == step_id::PERFORM_SCRIPT => ActionKind::Script,
+        Some(_) => ActionKind::Single,
+    }
+}
+
+/// A calculation dialog over a text box: (text, occurrence, search).
+type CalcEdit = (String, u32, String);
+
+/// *Définir le script* for button `id`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScriptDlg {
+    id: u64,
+    pub(crate) script: Option<u32>,
+    param: String,
+    search: String,
+    calc: Option<CalcEdit>,
+    error: Option<String>,
+}
+
+/// *Bouton Action* for button `id`: one step.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StepDlg {
+    id: u64,
+    typed: String,
+    pub(crate) step: Option<u16>,
+    by_name: bool,
+}
+
+/// *Configuration du panneau à onglets*.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TabDlg {
+    rect: Bounds,
+    /// The tab control changed (`None`: a new one).
+    edit: Option<u64>,
+    /// (panel, label as stored): a typed `Un` is the calculation `"Un"`.
+    pub(crate) tabs: Vec<(Option<u64>, String)>,
+    pub(crate) sel: Option<usize>,
+    /// *Nom d'onglet* (calculation text) and what it showed when filled.
+    pub(crate) name: String,
+    shown: String,
+    front: usize,
+    justify: usize,
+    width: usize,
+    value: String,
+    unit: usize,
+    share: bool,
+    calc: Option<CalcEdit>,
+}
+
+/// The dialogs' state.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Controls {
+    /// The button whose popover is open.
+    pub(crate) button: Option<u64>,
+    pub(crate) script: Option<ScriptDlg>,
+    pub(crate) step: Option<StepDlg>,
+    pub(crate) tabs: Option<TabDlg>,
+}
+
+/// A tab label as its calculation: `"Un"`.
+fn as_calc(label: &str) -> String {
+    format!("\"{}\"", label.replace('"', "\\\""))
+}
+
+/// The label of a typed name: a text constant's text, else what was typed.
+fn from_calc(text: &str) -> String {
+    let s = text.trim();
+    match s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        Some(inner) if s.len() >= 2 => inner.replace("\\\"", "\""),
+        _ => s.to_string(),
+    }
+}
+
+/// A tab's title width (points), as BaseCraft draws tab labels.
+fn title_width(label: &str) -> f64 {
+    f64::from((label.chars().count() as u32 * 8 + 32).max(60))
+}
+
+/// Points per unit of the width box: points, inches, centimeters.
+const UNITS: [(&str, f64); 3] = [
+    ("Points", 1.0),
+    ("Inches", 72.0),
+    ("Centimeters", 72.0 / 2.54),
+];
+
+impl TabDlg {
+    /// Tab (offset, width) pairs for a control `w` wide.
+    fn places(&self, w: f64) -> Vec<(u32, u32)> {
+        let v = self.value.replace(',', ".").parse::<f64>().unwrap_or(0.0) * UNITS[self.unit].1;
+        let titles: Vec<f64> = self.tabs.iter().map(|t| title_width(&t.1)).collect();
+        let widest = titles.iter().copied().fold(0.0, f64::max);
+        let mut ws: Vec<f64> = titles
+            .iter()
+            .map(|tw| match self.width {
+                1 => tw + v,
+                2 => widest,
+                3 => tw.max(v),
+                4 => v.max(1.0),
+                _ => *tw,
+            })
+            .collect();
+        let total: f64 = ws.iter().sum();
+        let mut x = match self.justify {
+            1 => ((w - total) / 2.0).max(0.0),
+            2 => (w - total).max(0.0),
+            _ => 0.0,
+        };
+        if self.justify == 3 && total > 0.0 {
+            for x in ws.iter_mut() {
+                *x *= w / total;
+            }
+        }
+        ws.iter()
+            .map(|tw| {
+                let p = (x.round() as u32, tw.round() as u32);
+                x += tw;
+                p
+            })
+            .collect()
+    }
+}
+
+impl Designer {
+    /// Insert › Button: the button at once (no action), then its popover.
+    pub(super) fn insert_button(&mut self, rect: Bounds) {
+        self.checkpoint();
+        let id = self.add(LayoutObject {
+            kind: kind::BUTTON,
+            bounds: rect,
+            style_raw: new_style(80),
+            ..Default::default()
+        });
+        self.place_inside(id);
+        self.sel = BTreeSet::from([id]);
+        self.controls.button = Some(id);
+    }
+
+    /// A double-click on a button, Format › Button Setup, a segment's
+    /// Action…: the popover.
+    pub(super) fn open_button_setup(&mut self, id: u64, _doc: &Doc) {
+        self.controls.button = Some(id);
+    }
+
+    /// The one selected object, if it is of one of `kinds`.
+    fn one_selected(&self, kinds: &[u64]) -> Option<u64> {
+        let [id] = self.sel.iter().copied().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        self.object(id)
+            .filter(|o| kinds.contains(&o.kind))
+            .map(|o| o.id)
+    }
+
+    pub fn can_button_setup(&self) -> bool {
+        self.one_selected(&[kind::BUTTON]).is_some()
+    }
+
+    pub fn open_button_setup_selected(&mut self) {
+        self.controls.button = self.one_selected(&[kind::BUTTON]);
+    }
+
+    /// The tab control selected (or the one of a selected tab panel).
+    fn tab_control_selected(&self) -> Option<u64> {
+        let id = self.one_selected(&[kind::TAB_CONTROL, kind::TAB_PANEL])?;
+        let o = self.object(id)?;
+        if o.kind == kind::TAB_PANEL {
+            o.parent
+        } else {
+            Some(id)
+        }
+    }
+
+    pub fn can_tab_setup(&self) -> bool {
+        self.tab_control_selected().is_some()
+    }
+
+    pub fn open_tab_setup_selected(&mut self) {
+        if let Some(id) = self.tab_control_selected() {
+            self.open_tab_setup(Some(id), Bounds::default());
+        }
+    }
+
+    pub fn can_slide_setup(&self) -> bool {
+        self.one_selected(&[kind::SLIDE_CONTROL]).is_some()
+    }
+
+    /// Format › Slide Control Setup: its settings are in the Inspector.
+    pub fn open_slide_setup(&mut self) {
+        self.show_inspector = true;
+    }
+
+    /// The panels of slide control `c`, in order.
+    pub(super) fn slide_panels(&self, c: u64) -> Vec<u64> {
+        self.layout
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(c) && o.kind == kind::SLIDE_PANEL)
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// The Inspector's panel count: panels added after the last (like
+    /// it), or the last ones removed while they are empty (🔸 a panel
+    /// holding objects stays). One `Formatage` step.
+    pub(crate) fn set_slide_panels(&mut self, c: u64, n: usize) {
+        let panels = self.slide_panels(c);
+        let Some(last) = panels.last().and_then(|p| self.object(*p)).cloned() else {
+            return;
+        };
+        self.touch("slide_panels");
+        for _ in panels.len()..n {
+            self.add_child(
+                c,
+                LayoutObject {
+                    kind: kind::SLIDE_PANEL,
+                    bounds: last.bounds.clone(),
+                    options: last.options,
+                    style_raw: last.style_raw.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        for p in panels.iter().skip(n.max(1)).rev() {
+            if self.layout.objects.iter().any(|o| o.parent == Some(*p)) {
+                break;
+            }
+            self.layout.objects.retain(|o| o.id != *p);
+            if let Some(o) = self.object_mut(c)
+                && o.active_child == Some(*p)
+            {
+                o.active_child = panels.first().copied();
+            }
+        }
+    }
+
+    /// The tab control dialog: for a new control over `rect`, or for
+    /// control `edit` (its tabs in order, the front one).
+    pub(super) fn open_tab_setup(&mut self, edit: Option<u64>, rect: Bounds) {
+        let mut d = TabDlg {
+            rect,
+            edit,
+            share: true,
+            value: "0".into(),
+            ..Default::default()
+        };
+        if let Some(c) = edit.and_then(|c| self.object(c)).cloned() {
+            d.rect = c.bounds.clone();
+            let panels: Vec<&LayoutObject> = self
+                .layout
+                .objects
+                .iter()
+                .filter(|o| o.parent == Some(c.id) && o.kind == kind::TAB_PANEL)
+                .collect();
+            d.tabs = panels
+                .iter()
+                .map(|p| (Some(p.id), p.text.clone().unwrap_or_default()))
+                .collect();
+            d.front = panels
+                .iter()
+                .position(|p| Some(p.id) == c.active_child)
+                .unwrap_or(0);
+        }
+        self.controls.tabs = Some(d);
+    }
+
+    /// The tab panels of control `c`, in their order.
+    fn panels_of(&self, c: u64) -> Vec<u64> {
+        self.layout
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(c) && o.kind == kind::TAB_PANEL)
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// OK of the tab control dialog: one `Nouveau` step for a new control,
+    /// one `Formatage` step for a change.
+    pub(crate) fn apply_tabs(&mut self, d: &TabDlg) {
+        let labels: Vec<String> = d.tabs.iter().map(|t| t.1.clone()).collect();
+        let c = match d.edit {
+            None => {
+                self.insert_tab_control(d.rect.clone(), &labels);
+                let Some(c) = self.sel.iter().next().copied() else {
+                    return;
+                };
+                // Labels as typed (an empty one too).
+                for (p, l) in self.panels_of(c).into_iter().zip(&labels) {
+                    if let Some(o) = self.object_mut(p) {
+                        o.text = Some(l.clone());
+                    }
+                }
+                c
+            }
+            Some(c) => {
+                self.checkpoint_as(Action::Format);
+                let old = self.panels_of(c);
+                let kept: Vec<u64> = d.tabs.iter().filter_map(|t| t.0).collect();
+                // 🔸 a tab holding objects goes with them.
+                let gone: BTreeSet<u64> = old
+                    .iter()
+                    .filter(|p| !kept.contains(p))
+                    .flat_map(|p| subtree(&self.layout, *p))
+                    .collect();
+                self.layout.objects.retain(|o| !gone.contains(&o.id));
+                let (w, h) = (d.rect.right - d.rect.left, d.rect.bottom - d.rect.top);
+                let mut ids = Vec::new();
+                for (p, l) in &d.tabs {
+                    let id = match p {
+                        Some(p) => *p,
+                        None => self.add_child(
+                            c,
+                            LayoutObject {
+                                kind: kind::TAB_PANEL,
+                                options: ly::anchor::ALL,
+                                bounds: Bounds {
+                                    top: 0.0,
+                                    left: 0.0,
+                                    bottom: h,
+                                    right: w,
+                                },
+                                style_raw: new_style(82),
+                                ..Default::default()
+                            },
+                        ),
+                    };
+                    if let Some(o) = self.object_mut(id) {
+                        o.text = Some(l.clone());
+                    }
+                    ids.push(id);
+                }
+                // The panels take their slots in the object list in order.
+                let slots: Vec<usize> = self
+                    .layout
+                    .objects
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| ids.contains(&o.id))
+                    .map(|(i, _)| i)
+                    .collect();
+                let objs: Vec<LayoutObject> = ids
+                    .iter()
+                    .filter_map(|id| self.object(*id).cloned())
+                    .collect();
+                for (slot, o) in slots.into_iter().zip(objs) {
+                    self.layout.objects[slot] = o;
+                }
+                self.sel = BTreeSet::from([c]);
+                c
+            }
+        };
+        let panels = self.panels_of(c);
+        let w = d.rect.right - d.rect.left;
+        for (p, place) in panels.iter().zip(d.places(w)) {
+            if let Some(o) = self.object_mut(*p) {
+                o.tab = Some(place);
+            }
+        }
+        let front = panels.get(d.front).or(panels.first()).copied();
+        if let Some(o) = self.object_mut(c) {
+            o.active_child = front;
+        }
+    }
+
+    /// The popover, *Définir le script*, *Bouton Action* and the tab
+    /// control dialog, while open.
+    pub(super) fn controls_dialogs(&mut self, ctx: &egui::Context, doc: &Doc) {
+        self.button_popover(ctx, doc);
+        self.script_dialog(ctx, doc);
+        self.step_dialog(ctx, doc);
+        self.tab_dialog(ctx, doc);
+    }
+
+    fn set_action(&mut self, id: u64, step: Option<Step>) {
+        if self.object(id).map(|o| &o.button) == Some(&step) {
+            return;
+        }
+        self.checkpoint_as(Action::Format);
+        if let Some(o) = self.object_mut(id) {
+            o.button = step;
+        }
+    }
+
+    fn button_popover(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(id) = self.controls.button else {
+            return;
+        };
+        let Some(o) = self.object(id).cloned() else {
+            self.controls.button = None;
+            return;
+        };
+        let b = self.layout.absolute(&o);
+        let at = self.canvas_origin + egui::vec2(b.right as f32 + 12.0, b.top as f32);
+        let mut open = true;
+        let mut label = o.text.clone().unwrap_or_default();
+        let action = if self.controls.script.is_some() {
+            ActionKind::Script
+        } else if self.controls.step.is_some() {
+            ActionKind::Single
+        } else {
+            action_of(&o)
+        };
+        let mut picked = action;
+        let mut style = None;
+        let has_icon = o
+            .icon
+            .is_some_and(|i| i.position != ly::icon_position::LABEL_ONLY);
+        let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
+        let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
+        egui::Window::new(t("Button Setup"))
+            .id(egui::Id::NULL.with("button_popover"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(at)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, (p, name)) in super::objects::ICON_POSITIONS.iter().enumerate() {
+                        let glyph = ["Lorem", "◆", "◆\nLorem", "Lorem\n◆", "◆ Lorem", "Lorem ◆"][i];
+                        let on =
+                            *p == position && (has_icon || *p == ly::icon_position::LABEL_ONLY);
+                        let r = ui
+                            .selectable_label(on, glyph)
+                            .on_hover_text(crate::i18n::tr(name));
+                        if r.clicked() {
+                            style = Some(*p);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let l = ui.label(t("Label"));
+                    ui.text_edit_singleline(&mut label).labelled_by(l.id);
+                });
+                if has_icon {
+                    self.icon_section(ui, doc, id);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(t("Action:"));
+                    let name = |a: ActionKind| match a {
+                        ActionKind::None => t("Do Nothing"),
+                        ActionKind::Single => t("Single Step"),
+                        ActionKind::Script => t("Perform Script"),
+                    };
+                    egui::ComboBox::from_id_salt("button_action")
+                        .selected_text(name(action))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut picked,
+                                ActionKind::None,
+                                name(ActionKind::None),
+                            );
+                            ui.separator();
+                            for a in [ActionKind::Single, ActionKind::Script] {
+                                ui.selectable_value(&mut picked, a, name(a));
+                            }
+                        });
+                });
+                if let Some(s) = o.button.as_ref().filter(|_| action == ActionKind::Script) {
+                    if let StepParams::PerformScript { script, parameter } = &s.params {
+                        ui.label(format!("{} {file}", t("From:")));
+                        let n = script
+                            .and_then(|x| self.extra.scripts.iter().find(|s| s.0 == x))
+                            .map_or("?", |s| s.1.as_str());
+                        ui.label(n);
+                        ui.label(t("Optional script parameter:"));
+                        ui.label(
+                            parameter
+                                .as_ref()
+                                .map(|c| super::objects::calc_text(doc, &c.0))
+                                .unwrap_or_default(),
+                        );
+                    }
+                } else if let Some(s) = o.button.as_ref().filter(|_| action == ActionKind::Single) {
+                    let names = script::text::Names {
+                        db: &doc.db,
+                        scripts: &[],
+                    };
+                    ui.label(script::text::step_text_in(s, &names, i18n::french()));
+                }
+            });
+        if label != o.text.clone().unwrap_or_default() {
+            self.touch("button_label");
+            if let Some(x) = self.object_mut(id) {
+                x.label = (!label.is_empty()).then(|| fmp12::save::text_literal_tokens(&label));
+                x.text = (!label.is_empty()).then_some(label);
+            }
+        }
+        if let Some(p) = style {
+            let icon = match (p, o.icon) {
+                (ly::icon_position::LABEL_ONLY, _) => None,
+                (p, Some(i)) => Some(ly::Icon { position: p, ..i }),
+                (p, None) => {
+                    let svg =
+                        fmstore::icons::import_svg(fmstore::icons::PLACEHOLDER_SVG).into_bytes();
+                    let picture = self.icon_picture(doc, fmstore::icons::DEFAULT_ICON_NAME, &svg);
+                    Some(ly::Icon {
+                        picture,
+                        size: 16,
+                        position: p,
+                    })
+                }
+            };
+            self.set_icon(id, icon);
+        }
+        if picked != action {
+            self.controls.script = None;
+            self.controls.step = None;
+            match picked {
+                ActionKind::None => self.set_action(id, None),
+                ActionKind::Script => {
+                    self.controls.script = Some(ScriptDlg {
+                        id,
+                        ..Default::default()
+                    })
+                }
+                ActionKind::Single => {
+                    self.controls.step = Some(StepDlg {
+                        id,
+                        step: o.button.as_ref().map(|s| s.id).filter(|s| *s != 0),
+                        ..Default::default()
+                    })
+                }
+            }
+        }
+        if !open {
+            self.controls.button = None;
+        }
+    }
+
+    fn script_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(mut d) = self.controls.script.take() else {
+            return;
+        };
+        let mut close = None;
+        let scripts = self.extra.scripts.clone();
+        egui::Modal::new(egui::Id::NULL.with("specify_script")).show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            ui.set_max_width(520.0);
+            ui.heading(t("Specify Script"));
+            ui.label(t(
+                "Select a script to perform in this file or in another specified file.",
+            ));
+            ui.horizontal(|ui| {
+                let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
+                egui::ComboBox::from_id_salt("ss_file")
+                    .selected_text(&file)
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(true, &file);
+                    });
+                egui::ComboBox::from_id_salt("ss_filter")
+                    .selected_text(t("Show All"))
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(true, t("Show All"));
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.search)
+                        .hint_text(format!("🔍 {}", t("Search")))
+                        .desired_width(120.0),
+                );
+            });
+            let q = d.search.to_lowercase();
+            egui::ScrollArea::vertical()
+                .id_salt("ss_list")
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    for (sid, name) in scripts.iter().filter(|s| s.1.to_lowercase().contains(&q)) {
+                        if ui.selectable_label(d.script == Some(*sid), name).clicked() {
+                            d.script = Some(*sid);
+                        }
+                    }
+                });
+            // 🔸 new scripts and their options come from the Script Workspace.
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Button::new("+"));
+                ui.add_enabled(false, egui::Button::new("−"));
+                ui.add_enabled(false, egui::Button::new("⚙"));
+            });
+            ui.label(t("Optional script parameter:"));
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut d.param);
+                if ui.button(t("Edit…")).clicked() {
+                    let to = (self.layout.table_occurrence & 0xFFF) as u32;
+                    d.calc = Some((d.param.clone(), to, String::new()));
+                }
+            });
+            if let Some(e) = &d.error {
+                ui.colored_label(egui::Color32::RED, e);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(d.script.is_some(), egui::Button::new("OK"))
+                    .clicked()
+                {
+                    close = Some(true);
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        if let Some(text) = calc_dialog(ctx, doc, &mut d.calc) {
+            d.param = text;
+        }
+        match close {
+            Some(true) => {
+                let Some(s) = d.script else { return };
+                let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, s);
+                let parameter = if d.param.trim().is_empty() {
+                    None
+                } else {
+                    match super::objects::compile(doc, &d.param) {
+                        Ok(c) => Some(fmp12::scripts::Calc(c)),
+                        Err(e) => {
+                            d.error = Some(e);
+                            self.controls.script = Some(d);
+                            return;
+                        }
+                    }
+                };
+                step.params = StepParams::PerformScript {
+                    script: Some(s),
+                    parameter,
+                };
+                self.set_action(d.id, Some(step));
+            }
+            // Annuler: the action goes back to none.
+            Some(false) => self.set_action(d.id, None),
+            None => self.controls.script = Some(d),
+        }
+    }
+
+    fn step_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(mut d) = self.controls.step.take() else {
+            return;
+        };
+        let mut close = None;
+        let fr = i18n::french();
+        let mut steps: Vec<(u16, &'static str)> = (1..=255u16)
+            .filter_map(|i| Some((i, crate::workspace::step_label(i)?)))
+            .collect();
+        if d.by_name {
+            steps.sort_by_key(|s| s.1.to_lowercase());
+        }
+        egui::Modal::new(egui::Id::NULL.with("button_action")).show(ctx, |ui| {
+            ui.set_min_width(560.0);
+            ui.set_max_width(640.0);
+            ui.heading(t("Button Action"));
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(300.0);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut d.typed)
+                            .hint_text(t("Type a step or choose one from the list."))
+                            .desired_width(280.0),
+                    );
+                    if r.changed()
+                        && let Some(s) = steps
+                            .iter()
+                            .find(|s| s.1.eq_ignore_ascii_case(d.typed.trim()))
+                    {
+                        d.step = Some(s.0);
+                    }
+                    if let Some(id) = d.step {
+                        let names = script::text::Names {
+                            db: &doc.db,
+                            scripts: &[],
+                        };
+                        ui.label(script::text::step_text_in(&Step::new(id), &names, fr));
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(t("Steps"));
+                        ui.toggle_value(&mut d.by_name, "A→Z")
+                            .on_hover_text(t("Sort by name"));
+                    });
+                    let q = d.typed.trim().to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .id_salt("ba_steps")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for (id, name) in steps
+                                .iter()
+                                .filter(|s| q.is_empty() || s.1.to_lowercase().contains(&q))
+                            {
+                                if ui.selectable_label(d.step == Some(*id), *name).clicked() {
+                                    d.step = Some(*id);
+                                }
+                            }
+                        });
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Button::new(t("Convert to Script…")));
+                if ui
+                    .add_enabled(d.step.is_some(), egui::Button::new("OK"))
+                    .clicked()
+                {
+                    close = Some(true);
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        match close {
+            Some(true) => {
+                if let Some(s) = d.step {
+                    self.set_action(d.id, Some(Step::new(s)));
+                }
+            }
+            Some(false) => {}
+            None => self.controls.step = Some(d),
+        }
+    }
+
+    fn tab_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(mut d) = self.controls.tabs.take() else {
+            return;
+        };
+        let mut close = None;
+        let mut drop = None;
+        egui::Modal::new(egui::Id::NULL.with("tab_setup")).show(ctx, |ui| {
+            ui.set_min_width(480.0);
+            ui.set_max_width(560.0);
+            ui.heading(t("Tab Control Setup"));
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(220.0);
+                    ui.strong(t("Tabs"));
+                    egui::ScrollArea::vertical()
+                        .id_salt("tab_list")
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for i in 0..d.tabs.len() {
+                                let shown = as_calc(&d.tabs[i].1);
+                                let r = ui
+                                    .horizontal(|ui| {
+                                        ui.dnd_drag_source(
+                                            egui::Id::NULL.with(("tab_drag", i)),
+                                            i,
+                                            |ui| ui.label("⬍"),
+                                        );
+                                        ui.selectable_label(d.sel == Some(i), &shown)
+                                    })
+                                    .inner;
+                                if r.clicked() {
+                                    d.sel = Some(i);
+                                    d.name = shown.clone();
+                                    d.shown = shown;
+                                }
+                                if let Some(from) = r.dnd_release_payload::<usize>() {
+                                    drop = Some((*from, i));
+                                }
+                            }
+                        });
+                    ui.label(t("Tab Name"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                        if ui.button(t("Specify…")).clicked() {
+                            let to = (self.layout.table_occurrence & 0xFFF) as u32;
+                            d.calc = Some((d.name.clone(), to, String::new()));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Create")).clicked() {
+                            d.tabs.push((None, from_calc(&d.name)));
+                            d.sel = Some(d.tabs.len() - 1);
+                            d.shown = d.name.clone();
+                        }
+                        let renamable = d.sel.is_some() && d.name != d.shown;
+                        if ui
+                            .add_enabled(renamable, egui::Button::new(t("Rename")))
+                            .clicked()
+                            && let Some(i) = d.sel
+                        {
+                            d.tabs[i].1 = from_calc(&d.name);
+                            d.shown = d.name.clone();
+                        }
+                        // 🔸 a tab holding objects goes without a question too.
+                        if ui
+                            .add_enabled(d.sel.is_some(), egui::Button::new(t("Delete")))
+                            .clicked()
+                            && let Some(i) = d.sel
+                        {
+                            d.tabs.remove(i);
+                            d.sel = None;
+                            d.front = d.front.min(d.tabs.len().saturating_sub(1));
+                        }
+                    });
+                });
+                ui.vertical(|ui| {
+                    ui.label(t("Default Front Tab"));
+                    ui.add_enabled_ui(!d.tabs.is_empty(), |ui| {
+                        let cur = d
+                            .tabs
+                            .get(d.front)
+                            .map(|x| as_calc(&x.1))
+                            .unwrap_or_default();
+                        egui::ComboBox::from_id_salt("tab_front")
+                            .selected_text(cur)
+                            .show_ui(ui, |ui| {
+                                for (i, x) in d.tabs.iter().enumerate() {
+                                    ui.selectable_value(&mut d.front, i, as_calc(&x.1));
+                                }
+                            });
+                    });
+                    ui.label(t("Tab Justification"));
+                    for (i, n) in ["Left", "Center", "Right", "Full"].into_iter().enumerate() {
+                        ui.radio_value(&mut d.justify, i, t(n));
+                    }
+                    ui.label(t("Tab Width"));
+                    for (i, n) in [
+                        "Label Width",
+                        "Label Width + Margin of:",
+                        "Width of Widest Label",
+                        "Minimum of:",
+                        "Fixed Width of:",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        ui.radio_value(&mut d.width, i, t(n));
+                    }
+                    if matches!(d.width, 1 | 3 | 4) {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut d.value).desired_width(50.0));
+                            egui::ComboBox::from_id_salt("tab_unit")
+                                .selected_text(t(UNITS[d.unit].0))
+                                .show_ui(ui, |ui| {
+                                    for (i, u) in UNITS.iter().enumerate() {
+                                        ui.selectable_value(&mut d.unit, i, t(u.0));
+                                    }
+                                });
+                        });
+                    }
+                    ui.checkbox(&mut d.share, t("Tabs share single style"));
+                });
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!d.tabs.is_empty(), egui::Button::new("OK"))
+                    .clicked()
+                {
+                    close = Some(true);
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        if let Some((from, to)) = drop
+            && from != to
+            && from < d.tabs.len()
+        {
+            let x = d.tabs.remove(from);
+            d.tabs.insert(to.min(d.tabs.len()), x);
+            d.sel = Some(to.min(d.tabs.len() - 1));
+        }
+        if let Some(text) = calc_dialog(ctx, doc, &mut d.calc) {
+            d.name = text;
+        }
+        match close {
+            Some(true) => self.apply_tabs(&d),
+            Some(false) => {}
+            None => self.controls.tabs = Some(d),
+        }
+    }
+}
+
+/// *Indiquer le calcul* over a text box (the Script Workspace's
+/// calculation editor); the text when OK was pressed.
+fn calc_dialog(ctx: &egui::Context, doc: &Doc, c: &mut Option<CalcEdit>) -> Option<String> {
+    let (text, to, search) = c.as_mut()?;
+    let mut close = None;
+    egui::Modal::new(egui::Id::NULL.with("controls_calc")).show(ctx, |ui| {
+        ui.set_min_width(560.0);
+        ui.set_max_width(640.0);
+        ui.heading(t("Specify Calculation"));
+        crate::workspace::calc_editor(ui, &doc.db, to, search, text);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    match close {
+        Some(true) => c.take().map(|x| x.0),
+        Some(false) => {
+            *c = None;
+            None
+        }
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::App;
+    use crate::design::Tool;
+    use crate::manage_layouts::tests::{click, ml};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// `ml` in Layout mode on fnd, in French.
+    fn layout_mode() -> Harness<'static, App> {
+        let mut h = ml();
+        h.state_mut().enter_layout();
+        h.run_steps(3);
+        h
+    }
+
+    fn ds<'a>(h: &'a mut Harness<'_, App>) -> &'a mut Designer {
+        h.state_mut().designer.as_mut().unwrap()
+    }
+
+    fn ds_ref<'a>(h: &'a Harness<'_, App>) -> &'a Designer {
+        h.state().designer.as_ref().unwrap()
+    }
+
+    /// Draws `tool` over a rectangle, as a drag on the layout would.
+    fn draw(h: &mut Harness<'_, App>, tool: Tool) {
+        let d = ds(h);
+        d.tool = tool;
+        d.create(egui::pos2(40.0, 60.0), egui::pos2(400.0, 280.0));
+        h.run_steps(3);
+    }
+
+    fn has_combo(h: &Harness<'_, App>, value: &str) -> bool {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .any(|n| n.accesskit_node().value().as_deref() == Some(value))
+    }
+
+    /// Opens the drop-down showing `value`.
+    fn combo(h: &mut Harness<'_, App>, value: &str) {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some(value))
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    }
+
+    fn enabled(h: &Harness<'_, App>, label: &str) -> bool {
+        !h.get_all_by_label(label)
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    fn tab_dlg<'a>(h: &'a mut Harness<'_, App>) -> &'a mut TabDlg {
+        ds(h).controls.tabs.as_mut().unwrap()
+    }
+
+    /// APP-09 B01–B04: the button popover, Définir le script, Bouton Action.
+    #[test]
+    fn app09_button_setup() {
+        let mut h = layout_mode();
+        // B01: the button at once, no action, its popover.
+        draw(&mut h, Tool::Button);
+        let id = ds_ref(&h).controls.button.unwrap();
+        let b = ds_ref(&h).object(id).unwrap();
+        assert_eq!((b.kind, b.button.is_none()), (kind::BUTTON, true));
+        h.get_by_label("Configuration du bouton");
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::New));
+        // B02: the Action list.
+        combo(&mut h, "Aucune action");
+        for n in ["Aucune action", "Action unique", "Exécuter script"] {
+            h.get_all_by_label(n).next().unwrap();
+        }
+        // B03: Exécuter script: OK greyed (no script); Annuler: no action.
+        click(&mut h, "Exécuter script");
+        h.get_by_label("Définir le script");
+        h.get_by_label(
+            "Sélectionnez un script à exécuter dans ce fichier ou dans un autre fichier spécifié.",
+        );
+        h.get_by_label("Paramètre de script facultatif :");
+        assert!(!enabled(&h, "OK"));
+        click(&mut h, "Annuler");
+        assert!(ds_ref(&h).controls.script.is_none());
+        assert!(ds_ref(&h).object(id).unwrap().button.is_none());
+        assert!(has_combo(&h, "Aucune action"));
+        // B04: Action unique: one step from the Actions list.
+        combo(&mut h, "Aucune action");
+        click(&mut h, "Action unique");
+        h.get_by_label("Bouton Action");
+        h.get_by_label("Actions");
+        assert!(!enabled(&h, "Convertir en script…"));
+        click(&mut h, "Nouvel enreg./requête");
+        click(&mut h, "OK");
+        let b = ds_ref(&h).object(id).unwrap();
+        assert_eq!(b.button.as_ref().map(|s| s.id), Some(7));
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::Format));
+        // The label and a style with an icon.
+        click(&mut h, "Lorem ◆");
+        let b = ds_ref(&h).object(id).unwrap();
+        assert_eq!(b.icon.map(|i| i.position), Some(ly::icon_position::RIGHT));
+        // Format › Button Setup… for the selected button.
+        ds(&mut h).controls.button = None;
+        assert!(ds_ref(&h).can_button_setup());
+        ds(&mut h).open_button_setup_selected();
+        assert_eq!(ds_ref(&h).controls.button, Some(id));
+        i18n::set_french(None);
+    }
+
+    fn labels(h: &Harness<'_, App>, c: u64) -> Vec<String> {
+        let d = ds_ref(h);
+        d.panels_of(c)
+            .iter()
+            .map(|p| d.object(*p).unwrap().text.clone().unwrap_or_default())
+            .collect()
+    }
+
+    /// APP-09 T01–T06: the tab control dialog, at insertion and after.
+    #[test]
+    fn app09_tab_control_setup() {
+        let mut h = layout_mode();
+        // T01: no tab, OK greyed.
+        draw(&mut h, Tool::TabControl);
+        h.get_by_label("Configuration du panneau à onglets");
+        assert!(tab_dlg(&mut h).tabs.is_empty());
+        assert!(!enabled(&h, "OK"));
+        // T02: justification and width.
+        for n in [
+            "A gauche",
+            "Centrer",
+            "A droite",
+            "Justifié",
+            "Largeur de titre",
+            "Largeur de titre + marge de :",
+            "Largeur du titre le plus large",
+            "Minimum de :",
+            "Largeur fixe de :",
+            "Les onglets partagent un seul style",
+        ] {
+            h.get_by_label(n);
+        }
+        click(&mut h, "Largeur fixe de :");
+        assert!(has_combo(&h, "Points"));
+        click(&mut h, "Largeur de titre");
+        // T03: an empty name, then Un, Deux, Un: no message.
+        click(&mut h, "Créer");
+        for n in ["Un", "Deux", "Un"] {
+            tab_dlg(&mut h).name = n.into();
+            h.run_steps(2);
+            click(&mut h, "Créer");
+        }
+        let names: Vec<String> = tab_dlg(&mut h).tabs.iter().map(|t| t.1.clone()).collect();
+        assert_eq!(names, ["", "Un", "Deux", "Un"]);
+        h.get_by_label("\"\"");
+        assert_eq!(h.query_all_by_label("\"Un\"").count(), 2);
+        assert!(!enabled(&h, "Renommer"));
+        // T04: the empty tab goes without a question.
+        click(&mut h, "\"\"");
+        click(&mut h, "Supprimer");
+        assert_eq!(tab_dlg(&mut h).tabs.len(), 3);
+        assert!(!enabled(&h, "Supprimer"));
+        // T05: the last "Un" renamed Trois.
+        h.get_all_by_label("\"Un\"").last().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(tab_dlg(&mut h).name, "\"Un\"");
+        assert!(!enabled(&h, "Renommer"));
+        tab_dlg(&mut h).name = "Trois".into();
+        h.run_steps(2);
+        assert!(enabled(&h, "Renommer"));
+        click(&mut h, "Renommer");
+        click(&mut h, "OK");
+        let c = *ds_ref(&h).sel.iter().next().unwrap();
+        assert_eq!(labels(&h, c), ["Un", "Deux", "Trois"]);
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::New));
+        // T06: Format › Tab Control Setup… (as a double-click) reopens it.
+        assert!(ds_ref(&h).can_tab_setup());
+        ds(&mut h).open_tab_setup_selected();
+        h.run_steps(3);
+        for n in ["\"Un\"", "\"Deux\"", "\"Trois\""] {
+            h.get_by_label(n);
+        }
+        tab_dlg(&mut h).name = "Quatre".into();
+        h.run_steps(2);
+        click(&mut h, "Créer");
+        click(&mut h, "\"Un\"");
+        tab_dlg(&mut h).name = "Premier".into();
+        h.run_steps(2);
+        click(&mut h, "Renommer");
+        click(&mut h, "\"Deux\"");
+        click(&mut h, "Supprimer");
+        click(&mut h, "OK");
+        assert_eq!(labels(&h, c), ["Premier", "Trois", "Quatre"]);
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::Format));
+        // The tabs follow one another; the first is in front.
+        let d = ds_ref(&h);
+        let tabs: Vec<(u32, u32)> = d
+            .panels_of(c)
+            .iter()
+            .map(|p| d.object(*p).unwrap().tab.unwrap())
+            .collect();
+        assert_eq!(tabs[1].0, tabs[0].0 + tabs[0].1);
+        assert_eq!(
+            d.object(c).unwrap().active_child,
+            d.panels_of(c).first().copied()
+        );
+        i18n::set_french(None);
+    }
+
+    /// The width and justification choices place the tabs.
+    #[test]
+    fn tab_places() {
+        let mut d = TabDlg {
+            tabs: vec![(None, "Un".into()), (None, "Deux".into())],
+            ..Default::default()
+        };
+        assert_eq!(d.places(400.0), [(0, 60), (60, 64)]);
+        d.width = 4;
+        d.value = "1".into();
+        d.unit = 1;
+        d.justify = 2;
+        assert_eq!(d.places(400.0), [(256, 72), (328, 72)]);
+        d.width = 2;
+        d.justify = 3;
+        assert_eq!(d.places(400.0), [(0, 200), (200, 200)]);
+    }
+
+    /// APP-09 S01: three panels, no window; the Inspector's panel count.
+    #[test]
+    fn app09_slide_control() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::SlideControl);
+        let d = ds_ref(&h);
+        let sc = *d.sel.iter().next().unwrap();
+        assert_eq!(d.slide_panels(sc).len(), 3);
+        assert!(d.controls.button.is_none() && d.controls.tabs.is_none());
+        assert!(d.dialog.is_none() && d.parts_ui.is_none());
+        assert!(d.can_slide_setup());
+        ds(&mut h).set_slide_panels(sc, 4);
+        assert_eq!(ds_ref(&h).slide_panels(sc).len(), 4);
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::Format));
+        ds(&mut h).set_slide_panels(sc, 2);
+        assert_eq!(ds_ref(&h).slide_panels(sc).len(), 2);
+        i18n::set_french(None);
+    }
+}
