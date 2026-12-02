@@ -2,8 +2,9 @@
 //! file (records 1-33 of FND-01 §3.1 with `t`, `n`, `d`, `id`, `g` =
 //! `Div ( id ; 10 )`, the occurrence `C` related by `id = C::g`), a layout
 //! with the field objects `t n d id C::t C::n`, and the layout's `F1`
-//! bit (S02). The runtime has no unstored calculations, so terms that
-//! need `un` / `uR` (Q06) are checked against the stored fields only.
+//! bits (S02, S07), stored field exclusion and *Réinitialiser* (S03–S06).
+//! The runtime has no unstored calculations, so terms that need `un` /
+//! `uR` (Q06, Q20, S03, S04) are checked against the stored fields only.
 //! Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -16,21 +17,23 @@ use common::Tally;
 use fmstore::fields::{DataType, NewField, create_field};
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, NewKind, Place, Views, add_object, create_layout, field_record, read_layout_header,
-    read_layouts, set_layout_views,
+    Bounds, NewKind, Place, Value as BlockValue, Views, add_object, create_layout, field_record,
+    read_layout_header, read_layouts, read_objects, set_layout_views,
 };
 use fmstore::occurrences::{OccDef, create_occurrence};
 use fmstore::record::Record;
 use fmstore::records::{FieldInfo, create_record};
 use fmstore::relations::{Criterion, Op, RelDef, create_relationship};
 use fmstore::runtime::quickfind::{
-    PERFORM_QUICK_FIND, perform_quick_find, quick_find_enabled, set_quick_find,
+    PERFORM_QUICK_FIND, RESET_PROMPT, field_quick_find, perform_quick_find, quick_find_enabled,
+    quick_find_reset_enabled, reset_quick_find, set_field_quick_find, set_quick_find,
 };
 use fmstore::runtime::{Calc, Runtime};
 use fmstore::scripts::{
     self, FieldRef, ScriptDef, create_script, read_scripts, set_error_capture, show_all,
 };
 use fmstore::tables::{Author, create_table};
+use fmstore::themes::set_local_bold;
 use fmstore::update::Layout;
 
 const WHO: Author<'static> = Author {
@@ -240,6 +243,8 @@ fn fnd07_runtime() {
         ("Q16", "strasse", 0, "1 2 19 20".into()),
         ("Q17", "", 400, all.clone()),
         ("Q19", "jean martin", 0, "3".into()),
+        // Q20 without `un` (record 20).
+        ("Q20", "18", 0, "3 18 31".into()),
         ("Q21", "Dupontel", 0, "3 30".into()),
         ("Q23", "2020", 0, y2020),
         ("S01a", "jean", 0, "2 3 31".into()),
@@ -269,6 +274,7 @@ fn fnd07_runtime() {
         Some(&c("jean"))
     );
 
+    let q20 = terms.iter().position(|t| t.0 == "Q20").unwrap_or_default();
     let mut rt = ok(Runtime::new(q.file.clone(), Layout::default(), q.table));
     ok(rt.enter_layout(q.layout));
     let mut tally = Tally::default();
@@ -279,11 +285,134 @@ fn fnd07_runtime() {
         });
     }
 
-    // Excluding `t` (in memory): `jean` is found through C::t only.
-    rt.quick_find_excluded.insert((q.layout, q.objects["t"]));
+    // Excluding `t` (stored): `jean` is found through C::t only.
+    let x = |rt: &mut Runtime, key: &str, include: bool| {
+        let lay = Layout::default();
+        ok(set_field_quick_find(
+            &mut rt.file,
+            q.layout,
+            q.objects[key],
+            include,
+            WHO,
+            lay,
+        ));
+    };
+    x(&mut rt, "t", false);
     let got = run(&mut rt, sids[0]);
     tally.check("X01", got == (0, "3".into()), || format!("{got:?}"));
-    rt.quick_find_excluded.clear();
+    x(&mut rt, "t", true);
+
+    // S05: excluding `n` from 32 / 30000000 (BaseCraft's new objects carry
+    // 00400000; putting `n` back in first clears it, as nothing keeps it).
+    let obj = |f: &[u8], key: &str| {
+        let objs = ok(read_objects(f, q.layout));
+        objs.objects
+            .into_iter()
+            .find(|o| o.id == q.objects[key])
+            .unwrap_or_else(|| panic!("no object {key}"))
+    };
+    x(&mut rt, "n", true);
+    let a = obj(&rt.file, "n");
+    tally.check(
+        "S05in",
+        field_quick_find(&a)
+            && a.flags == 0x3000_0000
+            && a.field.as_ref().and_then(|f| f.flags) == Some(32),
+        || format!("{:#X}", a.flags),
+    );
+    let objs = ok(read_objects(&rt.file, q.layout)).objects;
+    tally.check("S06grey", !quick_find_reset_enabled(&objs), String::new);
+    x(&mut rt, "n", false);
+    let b = obj(&rt.file, "n");
+    tally.check(
+        "S05",
+        !field_quick_find(&b)
+            && b.flags == 0x3040_0000
+            && b.field.as_ref().and_then(|f| f.flags) == Some(32800)
+            && {
+                // Nothing else in the record changed.
+                let mut r = b.record.clone();
+                r.set(3, BlockValue::Int(a.flags));
+                r.set(8, a.record.get(8).cloned().unwrap_or(BlockValue::Int(0)));
+                r == a.record
+            },
+        || format!("{:#X} {:?}", b.flags, b.field),
+    );
+    // S03 / S04 (without `un`, `uR`): record 4 (n = 10) and 31 (n = 18)
+    // are no longer found; `C::n` still is searched.
+    for (id, sid, want) in [("S03", sids[5], "2 10 25"), ("S04", sids[q20], "3 18")] {
+        let got = run(&mut rt, sid);
+        tally.check(id, got == (0, want.into()), || format!("{got:?}"));
+    }
+    // LAY-04: a local style keeps 00400000 once `n` is back in; removing
+    // the style while `n` is excluded keeps it too.
+    ok(set_local_bold(
+        &mut rt.file,
+        q.layout,
+        q.objects["n"],
+        None,
+        WHO,
+        Layout::default(),
+    ));
+    let c1 = obj(&rt.file, "n").flags;
+    // S06: *Réinitialiser* is enabled, *Oui* puts every field back; a
+    // locked object is skipped.
+    x(&mut rt, "t", false);
+    let objs = ok(read_objects(&rt.file, q.layout)).objects;
+    let enabled = quick_find_reset_enabled(&objs);
+    ok(reset_quick_find(
+        &mut rt.file,
+        q.layout,
+        &[q.objects["t"]],
+        WHO,
+        Layout::default(),
+    ));
+    let objs = ok(read_objects(&rt.file, q.layout)).objects;
+    let left: Vec<u32> = objs
+        .iter()
+        .filter(|o| !field_quick_find(o))
+        .map(|o| o.id)
+        .collect();
+    ok(reset_quick_find(
+        &mut rt.file,
+        q.layout,
+        &[],
+        WHO,
+        Layout::default(),
+    ));
+    let objs = ok(read_objects(&rt.file, q.layout)).objects;
+    let n = obj(&rt.file, "n");
+    tally.check(
+        "S06",
+        c1 & 0x0040_0000 != 0
+            && enabled
+            && left == [q.objects["t"]]
+            && objs.iter().all(field_quick_find)
+            && !quick_find_reset_enabled(&objs)
+            && n.flags == 0x3000_0000,
+        || format!("{c1:#X} {left:?} {:#X}", n.flags),
+    );
+    ok(set_local_bold(
+        &mut rt.file,
+        q.layout,
+        q.objects["n"],
+        Some(("Arial", "Bold")),
+        WHO,
+        Layout::default(),
+    ));
+    x(&mut rt, "n", false);
+    x(&mut rt, "n", true);
+    let n = obj(&rt.file, "n");
+    tally.check(
+        "LAY04",
+        n.flags & 0x0040_0000 != 0 && field_quick_find(&n),
+        || format!("{:#X}", n.flags),
+    );
+    tally.check(
+        "RESET_PROMPT",
+        RESET_PROMPT.starts_with("Rétablir") && RESET_PROMPT.ends_with("rétablies.)"),
+        String::new,
+    );
 
     // S02: Quick Find off, F1 byte 6 08 → 88, entry and index alike (a
     // stored F1 first: Form view, as the test layout).
@@ -342,11 +471,11 @@ fn fnd07_runtime() {
         !quick_find_enabled(&e) && e.views() == v,
         || format!("{:016X}", e.f1),
     );
-    // 🔸 A disabled layout: 400, found set unchanged.
+    // S07: a disabled layout still searches (error 0).
     let mut rt2 = ok(Runtime::new(f.clone(), Layout::default(), q.table));
     ok(rt2.enter_layout(q.layout));
     let got = run(&mut rt2, sids[0]);
-    tally.check("S02off", got == (400, all.clone()), || format!("{got:?}"));
+    tally.check("S07", got == (0, "2 3 31".into()), || format!("{got:?}"));
     // Back on.
     ok(set_quick_find(
         &mut f,
