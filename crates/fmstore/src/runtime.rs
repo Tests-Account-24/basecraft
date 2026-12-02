@@ -348,11 +348,15 @@
 //!   [`Runtime::events`] by their English name (Set Dictionary with its
 //!   dictionary), error 0.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use cal01::Value;
+
+/// FND-07: Quick Find (step 150, the layout setting).
+#[path = "quickfind.rs"]
+pub mod quickfind;
 use fmfind::sort::stored::DESCENDING;
 use fmfind::sort::{FoundSet, Order, SortKey, SortSpec};
 use fmfind::{FindError, Request, Scope};
@@ -1012,9 +1016,15 @@ pub struct Runtime {
     exit_result: Option<Value>,
     /// SCR-23: the PDF in memory, kept across scripts.
     pub pdf: crate::pdfsteps::PdfSession,
+<<<<<<< HEAD
     /// SCR-18: the account catalogue the account steps act on (empty
     /// [`crate::accountsteps::MemAccounts`] by default).
     pub accounts: Box<dyn crate::accountsteps::AccountStore>,
+=======
+    /// FND-07 (🔸): (layout, object) pairs left out of Quick Find, in
+    /// memory only ([`quickfind`]).
+    pub quick_find_excluded: BTreeSet<(u32, u32)>,
+>>>>>>> worktree-agent-a71dfe4d5dbe73925
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1088,7 +1098,11 @@ impl Runtime {
             keystroke: String::new(),
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
+<<<<<<< HEAD
             accounts: Box::new(crate::accountsteps::MemAccounts::default()),
+=======
+            quick_find_excluded: BTreeSet::new(),
+>>>>>>> worktree-agent-a71dfe4d5dbe73925
         })
     }
 
@@ -1908,6 +1922,7 @@ impl Runtime {
             SHOW_ALL | SHOW_OMITTED | OMIT_RECORD | OMIT_MULTIPLE | SORT_RECORDS | UNSORT
             | MODIFY_LAST_FIND | ENTER_FIND_MODE | PERFORM_FIND | CONSTRAIN_FOUND_SET
             | EXTEND_FOUND_SET => self.found_step(step, calc)?,
+            quickfind::PERFORM_QUICK_FIND => self.quick_find(step, calc)?,
             INSERT_TEXT | INSERT_CURRENT_DATE | INSERT_CURRENT_TIME | INSERT_CURRENT_USER => {
                 self.insert(step)?
             }

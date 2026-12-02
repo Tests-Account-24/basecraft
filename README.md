@@ -195,7 +195,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
-| FND-07 Quick Find | 🟡 v1.0 partial | 🚧 | — |
+| FND-07 Quick Find | 🟡 v1.0 partial | ✅ `fmfind`, `fmstore` | — |
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | ✅ v1.0 | 🚧 `fmstore` | — |
 | ADD-01 Add-ons | 🚧 | — | — |

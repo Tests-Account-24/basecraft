@@ -131,7 +131,7 @@ ledger of 905 public items (calculation functions, script steps, error codes,
 | LOC-03 Spelling | v1.0 (file option bit, Spelling dialog counters, word splitting, user dictionary .upr format) | accepted | done (`fmstore::spelling`; no dictionary shipped) | — |
 | CAL-23 Japanese functions | v1.0 (YearName eras and 元, NumToJText table, KanjiNumeral, kana and width conversions, Furigana empty) | accepted | done (`cal01::japanese`; literal decimal in ja files pending) | — |
 | SCR-18 Account script steps (non-sensitive envelope) | v1.0 (codes, step storage, observable errors 12/5/212/217; no credential storage) | accepted | done (`fmstore::accountsteps`) | — |
-| FND-07 Quick Find | v1.0 partial (step 150, word AND, start-of-word matching, whole table, 400/401 keep the found set, layout F1 bit) | accepted | in progress (`fmfind::quick`) | — |
+| FND-07 Quick Find | v1.0 partial (step 150, word AND, start-of-word matching, whole table, 400/401 keep the found set, layout F1 bit) | accepted | done (`fmfind::quick`, `fmstore::quickfind`) | — |
 | CAL-22 Mobile functions (desktop) | v1.0 (empty without error, unchecked arguments, GetSensor 9 names and error 1208) | accepted | done (`cal01::mobile`) | — |
 | FND-08 Saved and recent finds | v1.0 (stored in the file under 02/5d/10, recent order capped at 24, 10 shown, saved = named entry, session-only clearing, steps 28/149) | accepted | in progress (`fmstore::savedfinds`) | — |
 | ADD-01 Add-ons | in progress | — | — | — |
