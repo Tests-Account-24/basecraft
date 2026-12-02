@@ -133,6 +133,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         themes: vec![],
         value_lists: vec![],
         accounts: vec![],
+        data_entry: Default::default(),
         access: Default::default(),
         privilege_sets: vec![],
         locale: Default::default(),

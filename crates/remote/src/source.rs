@@ -431,6 +431,7 @@ impl Remote {
                 pm: String::new(),
                 ..Default::default()
             },
+            data_entry: Default::default(),
             access: Default::default(),
             custom_functions: Default::default(),
             base_directories: Vec::new(),

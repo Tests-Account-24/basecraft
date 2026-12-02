@@ -147,6 +147,8 @@ pub struct Database {
     pub privilege_sets: Vec<fmp12::security::PrivilegeSet>,
     /// Formats the file stores dates, times and numbers in.
     pub locale: fmp12::schema::Locale,
+    /// File Options › Text › *Data entry* (LOC-01 v1.3 §2.4.1, key 02/18).
+    pub data_entry: fmlocale::DataEntryOption,
     /// The logged-in account and the last action its privileges refused.
     pub access: Access,
     /// File › Manage › Custom Functions.
@@ -372,6 +374,11 @@ impl Database {
             accounts: fmp12::security::accounts(file)?,
             privilege_sets: fmp12::security::privilege_sets(file)?,
             locale: fmp12::schema::locale(file)?,
+            data_entry: fmstore::file_options::read_data_entry(file.bytes())
+                .ok()
+                .flatten()
+                .map(fmstore::file_options::TextEntry::option)
+                .unwrap_or_default(),
             occurrences,
             custom_functions,
             base_directories: fmp12::containers::base_directories(file)?,
@@ -388,6 +395,31 @@ impl Database {
 
     pub fn table(&self, id: u32) -> Option<&Table> {
         self.tables.iter().find(|t| t.id == id)
+    }
+
+    /// The file locale (LOC-01): the preset nearest the file's language.
+    /// Conversions and `Evaluate` follow it.
+    pub fn file_locale(&self) -> calc::Locale {
+        calc::value::preset(self.locale.language)
+    }
+
+    /// The Use System Formats state on opening the file (LOC-01 §2.3):
+    /// from its *Data entry* choice.
+    // ponytail: « Ask » shows no dialog and takes the system's settings,
+    // as `fmlocale::active_locale` does.
+    pub fn system_formats_on_open(&self) -> bool {
+        let system = fmlocale::system_locale();
+        fmlocale::UseSystemFormats::on_open(self.data_entry, self.file_locale(), system, || {
+            fmlocale::AskChoice::System
+        })
+        .0
+    }
+
+    /// The active locale (LOC-01 §2.4.1): the system's in Use System
+    /// Formats state 1, the file's in state 0. A formula the user types is
+    /// read with it (its decimal separator).
+    pub fn active_locale(&self) -> calc::Locale {
+        calc::functions::use_system_formats().active(self.file_locale(), fmlocale::system_locale())
     }
 
     /// Applies a schema edit ("Manage Database") to `file`, which must be
@@ -2715,6 +2747,7 @@ pub(crate) mod tests {
             access: Default::default(),
             privilege_sets: vec![],
             locale: Locale::default(),
+            data_entry: Default::default(),
             custom_functions: Default::default(),
             base_directories: vec![],
             encrypted_at_rest: false,

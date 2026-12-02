@@ -562,6 +562,36 @@ fn editing_steps() {
     assert_eq!(e.clipboard.as_deref(), Some("Ann"));
 }
 
+/// LOC-01 §2.4.1: a typed formula is read with the active locale, the
+/// system's (fr-FR) in Use System Formats state 1, the file's (en-US
+/// here) in state 0.
+#[test]
+fn typed_formula_active_locale() {
+    let mut h = TestHost::new(PEOPLE);
+    let typed = |h: &TestHost, src: &str| {
+        let names = text::Names {
+            db: &h.db,
+            scripts: &[],
+        };
+        names.compile_typed(src)
+    };
+    calc::functions::set_use_system_formats(true);
+    let c = typed(&h, "Round ( 1,25 ; 1 ) + ,5").unwrap();
+    let (_, o) = go(
+        &mut h,
+        vec![step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(c)))],
+    );
+    assert_eq!(o.result.to_text(), "1.8");
+    calc::functions::set_use_system_formats(false);
+    let c = typed(&h, "Round ( 1.25 ; 1 ) + .5").unwrap();
+    calc::functions::set_use_system_formats(true);
+    let (_, o) = go(
+        &mut h,
+        vec![step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(c)))],
+    );
+    assert_eq!(o.result.to_text(), "1.8");
+}
+
 #[test]
 fn field_steps() {
     let mut h = TestHost::new(PEOPLE);

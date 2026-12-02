@@ -456,6 +456,8 @@ impl App {
 
     /// Shows a file once it is loaded (and its account logged in).
     fn opened(&mut self, name: String, db: Database, file: fmp12::File) {
+        // LOC-01 §2.3: the file's Data entry choice sets Use System Formats.
+        calc::functions::set_use_system_formats(db.system_formats_on_open());
         {
             {
                 // Layouts the account has no access to are not listed.
@@ -1152,7 +1154,7 @@ impl App {
                             db: host.db,
                             scripts: &e.scripts,
                         };
-                        match names.compile(w) {
+                        match names.compile_typed(w) {
                             Ok(c) => e.evaluate(&mut host, &c).map_or_else(
                                 |code| format!("{} {code}", tr("Error")),
                                 |v| v.to_text(),

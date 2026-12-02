@@ -839,7 +839,7 @@ impl Workspace {
             self.errors.remove(&slot);
             return;
         }
-        match names.compile(src) {
+        match names.compile_typed(src) {
             Ok(c) => {
                 set_slot(&mut st.params, slot, Some(c));
                 self.errors.remove(&slot);
@@ -1337,7 +1337,7 @@ impl Workspace {
             Some(true) => {
                 let src = d.text.clone();
                 if !src.trim().is_empty()
-                    && let Err(e) = names.compile(&src)
+                    && let Err(e) = names.compile_typed(&src)
                 {
                     d.error = Some(e.to_string());
                     return;

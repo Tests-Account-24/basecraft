@@ -80,6 +80,12 @@ impl Names<'_> {
     pub fn compile(&self, src: &str) -> Result<Calc, fmp12::calc::CompileError> {
         fmp12::calc::compile(src, 0, self).map(|c| Calc(c.tokens))
     }
+
+    /// [`Names::compile`] for a formula the user typed: read with the
+    /// file's active locale (LOC-01 §2.4.1), so `1,5` is a number in fr-FR.
+    pub fn compile_typed(&self, src: &str) -> Result<Calc, fmp12::calc::CompileError> {
+        self.compile(&calc::lexer::delocalize(src, self.db.active_locale()))
+    }
 }
 
 /// The step as one line of FileMaker step text (no indentation).

@@ -595,7 +595,9 @@ fn evaluate(ev: &mut Evaluator, a: &[Expr]) -> R {
     // Text that does not parse evaluates to "?" (not empty), the error
     // left for EvaluationError: IsEmpty ( Evaluate ( "1 +" ) ) is 0.
     let custom = |n: &str| ctx.custom_function(n).is_some();
-    let expr = match crate::parser::parse_in(&src, &custom, ctx.formula_locale()) {
+    // LOC-01 §2.4: the text is read with the file locale, not the one the
+    // formula itself is written in.
+    let expr = match crate::parser::parse_in(&src, &custom, ctx.locale()) {
         Ok(e) => e,
         Err(e) => return absorb(ev, e.into()).map(|_| Value::text("?")),
     };
@@ -669,7 +671,7 @@ fn is_valid(ev: &mut Evaluator, a: &[Expr]) -> R {
 /// Valid when it parses and every field it names exists (Let and While
 /// variables aside).
 fn is_valid_expression(ev: &mut Evaluator, a: &[Value]) -> R {
-    let loc = ev.ctx.formula_locale();
+    let loc = ev.ctx.locale();
     let Ok(e) = crate::parser::parse_in(&txt(a, 0), &|_| false, loc) else {
         return Ok(Value::bool(false));
     };
