@@ -142,6 +142,12 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("NetworkType", false, ""),
     // CAL-38 §2.2: the host's addresses, filtered by [`system_ip_address`].
     ("SystemIPAddress", false, ""),
+    // SEC-02 §2.1, §2.3: the session account, from the host; the standard
+    // sets' names in English even in the French application (text).
+    ("AccountName", false, ""),
+    ("AccountPrivilegeSetName", false, ""),
+    ("CurrentPrivilegeSetName", false, ""),
+    ("AccountExtendedPrivileges", false, ""),
 ];
 
 /// The `Get` parameters of [`PARAMS`], for the parser.

@@ -158,14 +158,15 @@ fn xml(t: &mut Tally) {
         || r.to_xml(),
     );
 
-    // Privilege set by number or exact name; unknown → id 0, name "".
+    // Privilege set by number; unknown → id 0, name "". SEC-02 §2.3
+    // supersedes the match by exact name: without `id` the set is lost.
     let refs = [
         (Some("1"), None, 1),
         (Some("2"), None, 2),
         (Some("3"), None, 3),
-        (None, Some("[Accès intégral]"), 1),
-        (None, Some("[Saisie de données uniquement]"), 2),
-        (None, Some("[Accès en lecture seule]"), 3),
+        (None, Some("[Accès intégral]"), 0),
+        (None, Some("[Saisie de données uniquement]"), 0),
+        (None, Some("[Accès en lecture seule]"), 0),
         (None, Some("[accès intégral]"), 0),
     ];
     for (id, name, want) in refs {
@@ -347,9 +348,15 @@ fn scr18_vectors() {
             stored(AccountAction::ChangePassword, None, false, true),
             0,
         ),
+        // SEC-02 §2.3: Re-Login runs; acc_t1 is gone by now.
         (
-            "re-login (🔸 not run)",
+            "re-login deleted acc_t1",
             stored(AccountAction::ReLogin, Some("acc_t1"), false, true),
+            212,
+        ),
+        (
+            "re-login current Admin",
+            stored(AccountAction::ReLogin, Some("Admin"), false, true),
             0,
         ),
         ("deactivate current Admin", deact("Admin"), 217),

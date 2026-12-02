@@ -99,6 +99,7 @@ pub mod paginate;
 pub mod pdf;
 pub mod pdfsteps;
 pub mod postings;
+pub mod privileges;
 pub mod record;
 pub mod records;
 pub mod recover;
