@@ -1015,6 +1015,13 @@ pub struct Runtime {
     /// SCR-18: the account catalogue the account steps act on (empty
     /// [`crate::accountsteps::MemAccounts`] by default).
     pub accounts: Box<dyn crate::accountsteps::AccountStore>,
+    /// FND-08: the recent finds hidden for this session.
+    pub find_session: crate::savedfinds::FindSession,
+    /// FND-08 🔸: Perform Find steps set to a saved find, (script, step
+    /// number) → find id; in memory only (the stored form is unknown).
+    pub saved_find_steps: BTreeMap<(u32, u16), u32>,
+    /// FND-08: the rows of the manager last opened by step 149.
+    pub saved_finds_manager: Option<Vec<crate::savedfinds::ManagerRow>>,
 }
 
 fn key(name: &str, rep: i64) -> (String, i64) {
@@ -1089,6 +1096,9 @@ impl Runtime {
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
             accounts: Box::new(crate::accountsteps::MemAccounts::default()),
+            find_session: crate::savedfinds::FindSession::default(),
+            saved_find_steps: BTreeMap::new(),
+            saved_finds_manager: None,
         })
     }
 
@@ -1821,6 +1831,10 @@ impl Runtime {
             c if scripts::OPEN_MENU_ITEMS.iter().any(|m| m.0 == c) => {
                 let name = scripts::OPEN_MENU_ITEMS.iter().find(|m| m.0 == c);
                 self.dialogs.push(name.map_or("", |m| m.1).into());
+                if c == crate::savedfinds::OPEN_EDIT_SAVED_FINDS {
+                    self.saved_finds_manager =
+                        Some(crate::savedfinds::manager(&self.file, &Default::default())?);
+                }
                 0
             }
             PERFORM_SCRIPT => {
@@ -2152,6 +2166,45 @@ impl Runtime {
         Ok(Ok(out))
     }
 
+    /// FND-08 🔸: the saved find this Perform Find is set to.
+    fn saved_find_ref(&self, step: &Step) -> Option<u32> {
+        let script = self.frames.last()?.script;
+        (step.code == PERFORM_FIND)
+            .then(|| self.saved_find_steps.get(&(script, step.number)).copied())
+            .flatten()
+    }
+
+    /// FND-08 §2.2: a performed find joins the recent finds (a saved find
+    /// moves). 🔸 finds run by scripts are recorded (§5 leaves it open).
+    fn remember_find(
+        &mut self,
+        saved: Option<u32>,
+        stored: Option<&Vec<scripts::StoredRequest>>,
+        reqs: &[Request],
+        found: usize,
+    ) -> Result<(), RecordError> {
+        use crate::savedfinds as sf;
+        let found = u32::try_from(found).unwrap_or(u32::MAX);
+        let id = match saved {
+            Some(id) if sf::run_saved_find(&mut self.file, id, found, self.storage)? => id,
+            _ => {
+                let stored = match (stored, self.context_occurrence()) {
+                    (Some(s), _) => s.clone(),
+                    (None, Some(occ)) => {
+                        sf::by_name(&self.file, occ, self.window().record.table, reqs)?
+                    }
+                    (None, None) => return Ok(()),
+                };
+                if sf::normalize(&stored).is_empty() {
+                    return Ok(());
+                }
+                sf::record_find(&mut self.file, &stored, found, self.storage)?
+            }
+        };
+        self.find_session.shown(id);
+        Ok(())
+    }
+
     /// The name of field `field` of occurrence `occ` when `occ` is the
     /// front window's table.
     fn local_name(
@@ -2236,7 +2289,15 @@ impl Runtime {
             }
             _ => {
                 let mode = self.windows[n].find.take();
-                let reqs = match &step.requests {
+                let saved = self.saved_find_ref(step);
+                let from_saved = match saved {
+                    Some(id) => crate::savedfinds::read_finds(&self.file)?
+                        .finds
+                        .remove(&id)
+                        .map(|f| f.requests),
+                    None => None,
+                };
+                let reqs = match from_saved.as_ref().or(step.requests.as_ref()) {
                     Some(stored) => match self.requests(&st, stored)? {
                         Ok(r) => r,
                         Err(c) => return Ok(c),
@@ -2251,9 +2312,16 @@ impl Runtime {
                     EXTEND_FOUND_SET => Scope::Extend(&f.records),
                     _ => Scope::New,
                 };
-                match fmfind::find(&st, &reqs, scope, today) {
-                    Ok(ids) => f.replace(ids),
+                let found = match fmfind::find(&st, &reqs, scope, today) {
+                    Ok(ids) => {
+                        let c = ids.len();
+                        f.replace(ids);
+                        c
+                    }
                     Err(e) => return Ok(find_code(&e)),
+                };
+                if step.code == PERFORM_FIND {
+                    self.remember_find(saved, step.requests.as_ref(), &reqs, found)?;
                 }
             }
         }

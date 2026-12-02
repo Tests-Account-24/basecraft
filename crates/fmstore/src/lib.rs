@@ -63,6 +63,7 @@
 //! - [`copies`]: STO-07, Save a Copy As (copy, compacted, clone).
 //! - [`xmlcopy`]: IO-07, Save a Copy as XML (structure).
 //! - [`xmlimport`]: IO-03 v1.2 §2.4, the XML reader and FMPXMLRESULT import.
+//! - [`savedfinds`]: FND-08, saved and recent finds (`02/5d/10`).
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
 
 pub mod accountsteps;
@@ -96,6 +97,7 @@ pub mod recover;
 pub mod relations;
 pub mod render;
 pub mod runtime;
+pub mod savedfinds;
 pub mod scripts;
 pub mod session;
 pub mod spelling;
