@@ -923,18 +923,48 @@ pub fn save_layout_pictures(
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
 }
 
-/// Uses of each layout picture: graphics' pictures, buttons' and popover
-/// buttons' icons.
+/// Uses of each layout picture: graphics' pictures. Button icons have no
+/// count (LAY-10: key `12` is always 1, [`save_icons`]).
 fn layout_uses(file: &File) -> Result<BTreeMap<u32, u32>, Error> {
     let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
     for l in crate::layouts::layouts(file)? {
-        for o in &l.objects {
-            for id in o.picture.into_iter().chain(o.icon.map(|i| i.picture)) {
-                *uses.entry(id).or_default() += 1;
-            }
+        for id in l.objects.iter().filter_map(|o| o.picture) {
+            *uses.entry(id).or_default() += 1;
         }
     }
     Ok(uses)
+}
+
+/// LAY-10: the button icons of `pictures` (store id → a picture with an
+/// `SVG ` stream) that some object uses (`used`) and the file's icon
+/// library lacks, added through `fmstore::icons::add_icon` (its import
+/// rewrite, the next number, an icon of the same name and SVG reused).
+/// Returns the bytes and every id the library numbered otherwise (id →
+/// library number), for the objects to follow.
+pub fn save_icons(
+    mut bytes: Vec<u8>,
+    pictures: &BTreeMap<u32, Stored>,
+    used: &std::collections::BTreeSet<u32>,
+) -> Result<(Vec<u8>, BTreeMap<u32, u32>), Error> {
+    let err = |e: fmstore::tables::TableError| Error::Layout(format!("{e:?}"));
+    let have = fmstore::icons::read_icons(&bytes).map_err(err)?;
+    let mut renumbered = BTreeMap::new();
+    for (id, p) in pictures {
+        let Some(svg) = p.streams.get(b"SVG ") else {
+            continue;
+        };
+        if have.contains_key(id) || !used.contains(id) {
+            continue;
+        }
+        let svg = String::from_utf8_lossy(svg);
+        let storage = fmstore::update::Layout::default();
+        let n = fmstore::icons::add_icon(&mut bytes, &svg, &p.name, crate::save::AUTHOR, storage)
+            .map_err(err)?;
+        if n != *id {
+            renumbered.insert(*id, n);
+        }
+    }
+    Ok((bytes, renumbered))
 }
 
 /// `file` with its container fields of external storage `from` set to

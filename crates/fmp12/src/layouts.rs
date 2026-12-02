@@ -433,8 +433,10 @@ pub struct LayoutObject {
     pub flags: u64,
     /// Button bar: the active segment (field 21.2).
     pub selected: Option<u64>,
-    /// Chart settings (external object `CHRT`), see [`crate::charts`].
-    pub chart: Option<Box<crate::charts::Chart>>,
+    /// A chart (external object `CHRT`) as `fmstore::charts` reads and
+    /// writes it; its `object` is the record as read (a new chart's, its
+    /// first bounds), the layout object's fields win.
+    pub chart: Option<Box<fmstore::charts::Chart>>,
     /// Button icon (field 16.4–6); `None`: a label only.
     pub icon: Option<Icon>,
     /// Object script triggers (node `.[48]`, [`crate::triggers`]).
@@ -637,8 +639,6 @@ struct Raw {
     tabs: BTreeMap<u32, u64>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
-    /// Chart settings records `.[139].[138]`: object → chunk key → bytes.
-    charts: BTreeMap<u32, BTreeMap<u32, Vec<u8>>>,
 }
 
 /// Occurrence and field id of a merge field as FileMaker stores it in a
@@ -962,17 +962,6 @@ impl LayoutObject {
         if self.external.is_some_and(|e| e.0 == WEB_VIEWER) {
             self.url = calc(&[128, 5]);
         }
-        if let Some(rec) = r.charts.get(&id)
-            && self.external.is_some_and(|e| e.0 == CHART)
-        {
-            let rec = rec
-                .range(1..)
-                .flat_map(|(_, v)| v.iter().copied())
-                .collect();
-            self.chart = Some(Box::new(crate::charts::Chart::from_node(rec, |k| {
-                calc(&[k, 5])
-            })));
-        }
         let keys = r.keys.get(&id);
         self.format = keys
             .and_then(|k| k.get(&13))
@@ -1043,14 +1032,9 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                     .objects
                     .insert(*key, data.to_vec());
             }
-            [4, 5, l, 5, obj, 139, 138] if *key >= 1 => {
-                raw.entry(*l)
-                    .or_default()
-                    .charts
-                    .entry(*obj)
-                    .or_default()
-                    .insert(*key, data.to_vec());
-            }
+            // A chart's two-byte sub-nodes `00 0A`, `00 0B`, `00 0D` read
+            // as the one-byte `8A`, `8B`, `8D`: `fmstore::charts` reads them.
+            [4, 5, _, 5, _, 138 | 139 | 141, ..] if path[5].len() == 2 => {}
             // Calculations under an object's node: token stream (`crate::calc`).
             [4, 5, l, 5, obj, sub @ ..] if *key == 5 && !sub.is_empty() => {
                 raw.entry(*l)
@@ -1109,7 +1093,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
     })?;
     let all = crate::triggers::triggers(file)?;
     let (mut triggers, mut object_triggers) = (all.layouts, all.objects);
-    Ok(raw
+    let mut out: Vec<Layout> = raw
         .into_iter()
         .map(|(id, r)| {
             let header = Msg::parse(&r.header).unwrap_or_default();
@@ -1179,7 +1163,27 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                 triggers: triggers.remove(&id).unwrap_or_default(),
             }
         })
-        .collect())
+        .collect();
+    // Charts (CHT-01, CHT-02) through `fmstore::charts`.
+    for l in &mut out {
+        if !l
+            .objects
+            .iter()
+            .any(|o| o.external.is_some_and(|e| e.0 == CHART))
+        {
+            continue;
+        }
+        for c in fmstore::charts::read_charts(file.bytes(), l.id).unwrap_or_default() {
+            if let Some(o) = l
+                .objects
+                .iter_mut()
+                .find(|o| o.id == u64::from(c.object.id))
+            {
+                o.chart = Some(Box::new(c));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Bounds message `{1 top, 2 left, 3 bottom, 4 right}` (doubles), patched
@@ -1357,15 +1361,11 @@ pub fn patch_object(
         }
         changed = true;
     }
-    let icon_field = if new.kind == kind::POPOVER_BUTTON {
-        17
-    } else {
-        16
-    };
-    if new.icon != old.icon && m.get(icon_field).is_some() {
-        let mut b = m.msg(icon_field);
+    // A button's (field 16) is written by `fmstore` ([`crate::save`]).
+    if new.kind == kind::POPOVER_BUTTON && new.icon != old.icon && m.get(17).is_some() {
+        let mut b = m.msg(17);
         icon_fields(&mut b, new.icon.as_ref());
-        m.set_msg(icon_field, &b);
+        m.set_msg(17, &b);
         changed = true;
     }
     if new.kind == 2 && new.text != old.text {
@@ -1374,11 +1374,11 @@ pub fn patch_object(
     if changed { m.encode() } else { raw.to_vec() }
 }
 
-/// Button fields 16.4–6 (popover buttons: 17.4–6, FileMaker Server's XML
-/// prints 17.6 as the popover button's `IconData type`) ([`Icon`]):
-/// picture, size and label position; a
-/// button without an icon keeps its size and gets position 0. Fields stay
-/// in ascending order, as FileMaker writes them.
+/// Popover button fields 17.4–6 (FileMaker Server's XML prints 17.6 as
+/// the popover button's `IconData type`) ([`Icon`]): picture, size and
+/// label position; without an icon the size stays and the position is 0.
+/// Fields stay in ascending order, as FileMaker writes them. A button's
+/// 16.4–6 go through `fmstore::layouts::set_button_icon` (LAY-10).
 fn icon_fields(b: &mut MsgBuf, icon: Option<&Icon>) {
     match icon {
         Some(i) => {
@@ -1602,14 +1602,9 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
             let mut b = MsgBuf(vec![(1, Field::Varint(0)), (2, Field::Varint(2))]);
             b.set_msg(3, &step);
             b.set(5, Field::Varint(12));
-            icon_fields(&mut b, o.icon.as_ref());
             m.set_msg(16, &b);
         }
-        None if o.kind == kind::BUTTON => {
-            let mut b = m.msg(16);
-            icon_fields(&mut b, o.icon.as_ref());
-            m.set_msg(16, &b);
-        }
+        None if o.kind == kind::BUTTON => {}
         Some(s) => {
             let mut b = m.msg(16);
             if b.0.is_empty() {
@@ -1622,8 +1617,6 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
             if b.get(5).is_none() {
                 b.set(5, Field::Varint(16));
             }
-            // Its own icon, not the prototype's.
-            icon_fields(&mut b, o.icon.as_ref());
             m.set_msg(16, &b);
         }
         None => m.remove(16),

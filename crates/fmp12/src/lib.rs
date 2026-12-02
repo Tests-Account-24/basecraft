@@ -7,7 +7,6 @@
 pub mod calc;
 mod calc_compile;
 mod calc_tables;
-pub mod charts;
 pub mod chunk;
 pub mod collate;
 pub mod containers;
@@ -66,6 +65,8 @@ pub enum Error {
     Store(fmstore::stream::FileError),
     /// An index `fmstore` could not rebuild (REC-05).
     Index(fmstore::index::IndexError),
+    /// A layout part `fmstore` refused to write (a chart, an icon).
+    Layout(String),
 }
 
 impl std::fmt::Display for Error {
@@ -90,6 +91,7 @@ impl std::fmt::Display for Error {
             Error::Security(e) => f.write_str(e),
             Error::Store(e) => e.fmt(f),
             Error::Index(e) => e.fmt(f),
+            Error::Layout(e) => f.write_str(e),
         }
     }
 }

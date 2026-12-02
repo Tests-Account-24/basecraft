@@ -6,11 +6,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fmp12::charts::{Chart, Kind, Series, Source};
 use fmp12::layouts::{Bounds, Icon, LayoutObject, icon_position, kind};
 use fmp12::save::text_literal_tokens;
 use fmp12::scripts::{Calc, Script, Step, id};
 use fmp12::triggers::{Trigger, event, mode};
+use fmstore::charts::{self as ch, Chart, ChartKind as Kind, Settings, Source};
 
 /// A local style of object type `t`, as Layout mode writes it.
 fn style(t: u8) -> Vec<u8> {
@@ -47,16 +47,25 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
         fmp12::File::from_bytes(fmp12::scripts_save::save_scripts(&blank, &list).unwrap()).unwrap();
     let mut layouts = fmp12::layouts::layouts(&f).unwrap();
     let l = &mut layouts[0];
-    let mut chart = Chart::new_default();
-    chart.kind = Kind::Bar;
-    chart.title = Some(text_literal_tokens("Sales"));
-    chart.x = Some(text_literal_tokens("a¶b"));
-    chart.y = vec![Series {
-        value: text_literal_tokens("1¶2"),
-        name: Some(text_literal_tokens("Count")),
-    }];
-    chart.source = Source::CurrentRecord;
-    chart.record = chart.encode_record();
+    let mut s = Settings::default_block(&ch::ChartTheme::basecraft_default());
+    s.set_kind(Kind::Bar).unwrap();
+    s.set_source(Source::CurrentRecord).unwrap();
+    let at = fmstore::layouts::Bounds {
+        top: 0.0,
+        left: 0.0,
+        bottom: 200.0,
+        right: 400.0,
+    };
+    let mut chart = Chart::new(at, s).unwrap();
+    let calc = |s: &str| {
+        let t = text_literal_tokens(s);
+        let exec = fmp12::calc::compiled(&t).unwrap();
+        Some(fmstore::scripts::Calc { source: t, exec })
+    };
+    chart.set_calc(ch::TITLE, calc("Sales"));
+    chart.set_calc(ch::X_DATA, calc("a¶b"));
+    chart.set_calc(ch::y_data(1), calc("1¶2"));
+    chart.set_calc(ch::series_name(1), calc("Count"));
     let icon = Icon {
         picture: 1,
         size: 20,
@@ -127,33 +136,32 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
             ..Default::default()
         },
     );
-    let out = fmp12::save::save_layouts(&f, &layouts).unwrap();
     let mut pictures = std::collections::BTreeMap::new();
     pictures.insert(
         1,
         fmp12::containers::Stored::new_icon("plus.svg", SVG.as_bytes()),
     );
-    let out = fmp12::containers::save_layout_pictures(
-        &fmp12::File::from_bytes(out).unwrap(),
-        &f,
-        &pictures,
-    )
-    .unwrap();
+    // The icon goes into the library (LAY-10), then the layouts.
+    let out = fmp12::save::save_layouts_with_icons(&f, &layouts, &pictures).unwrap();
     if let Ok(p) = std::env::var("BASECRAFT_TOOLS_DEMO") {
         std::fs::write(p, &out).unwrap();
     }
     let g = fmp12::File::from_bytes(out).unwrap();
     // The chart, as written.
-    let charts = fmp12::charts::charts(&g).unwrap();
-    assert_eq!(charts[&(1, 1)], chart);
+    let back = ch::read_chart(g.bytes(), 1, 1).unwrap();
+    let bytes = |c: &Chart| c.settings.as_ref().map(|s| s.bytes.clone());
+    assert_eq!((&back.calcs, bytes(&back)), (&chart.calcs, bytes(&chart)));
     // The button's icon and its picture.
     let back = fmp12::layouts::layouts(&g).unwrap();
     let o = back[0].objects.iter().find(|o| o.id == 2).unwrap();
     assert_eq!(o.icon, Some(icon));
     assert_eq!(o.triggers, triggers);
-    let pics = fmp12::containers::layout_pictures(&g).unwrap();
-    assert_eq!(pics[&1].streams[b"SVG "], SVG.as_bytes());
-    assert_eq!((pics[&1].uses, pics[&1].name.as_str()), (2, "plus.svg"));
+    let lib = fmstore::icons::read_icons(g.bytes()).unwrap();
+    assert_eq!(lib[&1].svg, fmstore::icons::import_svg(SVG));
+    assert_eq!(lib[&1].name, "plus.svg");
+    let seg = fmstore::layouts::read_objects(g.bytes(), back[0].id).unwrap();
+    let b = seg.objects.iter().find(|o| o.id == 2).unwrap();
+    assert_eq!(b.button_icon().unwrap().icon, Some(1));
     let pop = back[0].objects.iter().find(|o| o.id == 3).unwrap();
     assert_eq!(pop.icon.map(|i| (i.picture, i.position)), Some((1, 1)));
     let t = fmp12::triggers::triggers(&g).unwrap();
@@ -164,12 +172,12 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
     o.triggers.clear();
     o.icon = None;
     let h = fmp12::File::from_bytes(fmp12::save::save_layouts(&g, &again).unwrap()).unwrap();
-    // One use left: the stored count follows.
-    let h = fmp12::File::from_bytes(
-        fmp12::containers::save_layout_pictures(&h, &g, &pictures).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(fmp12::containers::layout_pictures(&h).unwrap()[&1].uses, 1);
+    // The icon stays in the library (LAY-10: nothing removes one).
+    assert!(
+        fmstore::icons::read_icons(h.bytes())
+            .unwrap()
+            .contains_key(&1)
+    );
     let back = fmp12::layouts::layouts(&h).unwrap();
     let o = back[0].objects.iter().find(|o| o.id == 2).unwrap();
     assert!(o.triggers.is_empty() && o.icon.is_none());

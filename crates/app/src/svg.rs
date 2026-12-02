@@ -1,13 +1,14 @@
-//! Button icons on screen (`docs/FORMAT.md` §10, "Buttons"): the icons
-//! of buttons and popover buttons, rasterized by [`print::svg`] (which also
-//! draws them in PDF) into textures tinted in the button's icon colour.
+//! Button icons on screen (LAY-10): the icons of buttons and popover
+//! buttons, their outlines from `fmstore::icons::svg_icon_paths`
+//! rasterized by [`print::svg::raster`] (PDF draws the same outlines) into
+//! textures in the button's icon colour.
 
 use eframe::egui::{self, Color32, Rect};
 
-pub use print::svg::{ICONS, Pictures, button_icon, coverage, icon_svg};
+pub use print::svg::{Pictures, button_icon, raster};
 
-/// Draws icon `svg` in `r` in `color` (a texture per content, size and
-/// colour, made once).
+/// Draws icon `svg` in `r`, `color` inside its `fm_fill` group (a texture
+/// per content, size and colour, made once).
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, r: Rect, svg: &[u8], color: Color32) {
     let ppp = ctx.pixels_per_point();
     let (w, h) = (
@@ -18,10 +19,10 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, r: Rect, svg: &[u8], 
     let tex = match ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         Some(t) => t,
         None => {
-            let t = coverage(svg, w, h).map(|a| {
+            let t = raster(svg, w, h, [color.r(), color.g(), color.b()]).map(|a| {
                 let px: Vec<Color32> = a
                     .iter()
-                    .map(|a| Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), *a))
+                    .map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
                     .collect();
                 let img = egui::ColorImage::new([w, h], px);
                 ctx.load_texture("icon", img, egui::TextureOptions::LINEAR)

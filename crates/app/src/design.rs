@@ -26,6 +26,7 @@ use fmstore::undo::Action;
 #[cfg(test)]
 mod fms_corpus;
 pub(crate) mod objects;
+pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
 /// Left margin holding the part labels.
@@ -296,6 +297,8 @@ pub struct Designer {
     setup: Option<crate::layout_setup::Setup>,
     /// Pending "save changes?" question.
     pub ask: Option<Then>,
+    /// Change Theme, Import Themes, Save as New Style (`themes`).
+    themes: themes::Themes,
     /// A request for the app: leave the layout, or run a Layouts command.
     pub pending: Option<Then>,
     /// Inspector property last edited: consecutive edits make one undo step.
@@ -486,6 +489,7 @@ impl Designer {
             dialog: None,
             setup: None,
             ask: None,
+            themes: Default::default(),
             pending: None,
             touched: None,
             displays,
@@ -2710,6 +2714,10 @@ impl Designer {
             let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
             self.set_styles(ids, "style", |s| theme::with_style_name(s, &n, &d));
         }
+        // LAY-04 §2.5: the object's look as a new style of the theme.
+        if ids.len() == 1 && ui.button(tr("Save as New Style…")).clicked() {
+            self.open_save_style(ids[0]);
+        }
         if !style.local.is_empty()
             && ui
                 .button(tr("Clear local changes"))
@@ -3149,6 +3157,7 @@ impl Designer {
             self.extra.scripts = scripts.to_vec();
         }
         self.object_dialogs(ctx, doc);
+        self.theme_dialogs(ctx);
         let mut close = false;
         let mut done = false;
         let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
@@ -3867,8 +3876,9 @@ pub fn reload_layouts(d: &mut Doc) {
 /// layout to show.
 pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
-    let bytes = fmp12::save::save_layouts(&d.file, &d.db.layouts).map_err(|x| e(&x))?;
-    // Icons and their use counts go with the layouts that use them.
+    let bytes = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
+        .map_err(|x| e(&x))?;
+    // Graphics' pictures and their use counts go with the layouts.
     let written = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
     let bytes = fmp12::containers::save_layout_pictures(&written, &d.file, &d.db.pictures)
         .map_err(|x| e(&x))?;
@@ -3886,6 +3896,8 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             let id =
                 d.db.edit_schema(&mut d.file, |ed| ed.new_layout(*to, &n))
                     .map_err(|x| e(&x))?;
+            // LAY-04: a new layout gets BaseCraft's own theme.
+            themes::theme_new_layout(d, id)?;
             Some(id)
         }
         LayoutOp::Duplicate => {

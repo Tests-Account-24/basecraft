@@ -471,15 +471,11 @@ pub(crate) fn spelled(p: &[u32]) -> Vec<Vec<u8>> {
         .enumerate()
         .map(|(i, x)| match *x {
             x if !node || i < 5 || x < 0x80 => path_elem(x),
-            // A chart's calculation slot that shares its number with a
-            // one-byte sub-node ([`chart_slot`]): `00 i`.
-            x if x >= SLOT && i == 5 => vec![0, (x - SLOT - 0x80) as u8],
             // Sub-nodes of a layout object node, as FileMaker spells them:
             // `.[138]` conditions and `.[141]` hide condition in one byte,
             // indexed slots (conditions `128 + i`, a web viewer's `128`)
             // as `00 i`.
-            // A chart's settings record `.[139]` too (`8B`).
-            x @ (138 | 139 | 141) if i == 5 => vec![x as u8],
+            x @ (138 | 141) if i == 5 => vec![x as u8],
             // A text's style runs `.[1].[255]` (FileMaker Pro 26's files).
             255 if i == 6 && p[5] == 1 => vec![0xFF],
             x => {
@@ -593,32 +589,6 @@ fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
 /// condition, placeholder, web address) or conditional formats (138).
 const NODE_CALCS: [u32; 6] = [2, 3, 6, 128, 138, 141];
 
-/// Chart calculation slots are spelled `00 i` (128 + i); slots 138, 139
-/// and 141 (a third series' name, its value, a fourth series' value) read
-/// as the same integers as the one-byte sub-nodes `8A` (conditional
-/// formats), `8B` (chart settings) and `8D` (hide condition). In integer
-/// paths of an object node they are `SLOT + k` ([`chart_slot`], [`opath`]).
-const SLOT: u32 = 0x1_0000;
-
-/// The integer path element of chart calculation slot `k`.
-fn chart_slot(k: u32) -> u32 {
-    if matches!(k, 138 | 139 | 141) {
-        SLOT + k
-    } else {
-        k
-    }
-}
-
-/// [`ipath`] where an object node's two-byte sub-node 138, 139 or 141 (a
-/// chart slot) reads as `SLOT + k`.
-fn opath(e: &Entry) -> Option<Vec<u32>> {
-    let mut p = ipath(e)?;
-    if p.len() > 5 && p[..2] == [4, 5] && p[3] == 5 && e.path[5].len() == 2 {
-        p[5] = chart_slot(p[5]);
-    }
-    Some(p)
-}
-
 #[derive(PartialEq)]
 enum NodeCalc<'a> {
     Calc(Option<&'a Vec<u8>>),
@@ -636,13 +606,6 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
         6 => NodeCalc::Calc(o.placeholder.as_ref()),
         128 if o.external.is_some_and(|e| e.0 == WEB_VIEWER) => NodeCalc::Calc(o.url.as_ref()),
         138 => NodeCalc::Conditions(&o.conditions),
-        // Chart slots (`SLOT + k` for 138, 139, 141; 139 alone is the
-        // settings record).
-        k if (128..=200).contains(&(k % SLOT)) && k != 139 && o.chart.is_some() => NodeCalc::Calc(
-            o.chart
-                .as_ref()
-                .and_then(|c| c.calcs().into_iter().find(|x| x.0 == k % SLOT).map(|x| x.1)),
-        ),
         _ => return None,
     })
 }
@@ -686,6 +649,34 @@ fn indexed_kind(kind: u64) -> bool {
     matches!(kind, 1 | 10 | 11 | 13 | 14 | 16 | 18)
 }
 
+/// [`save_layouts`] after the button icons the layouts use are added to
+/// the file's icon library from `pictures` ([`crate::containers::save_icons`]);
+/// an icon the library numbered otherwise is renumbered in the objects.
+pub fn save_layouts_with_icons(
+    file: &File,
+    layouts: &[crate::layouts::Layout],
+    pictures: &BTreeMap<u32, crate::containers::Stored>,
+) -> Result<Vec<u8>, Error> {
+    let icon = |o: &crate::layouts::LayoutObject| o.icon.map(|i| i.picture);
+    let used: BTreeSet<u32> = layouts
+        .iter()
+        .flat_map(|l| l.objects.iter().filter_map(icon))
+        .collect();
+    let (bytes, renumbered) =
+        crate::containers::save_icons(file.bytes().to_vec(), pictures, &used)?;
+    let mut layouts = std::borrow::Cow::Borrowed(layouts);
+    if !renumbered.is_empty() {
+        for o in layouts.to_mut().iter_mut().flat_map(|l| &mut l.objects) {
+            if let Some(i) = &mut o.icon
+                && let Some(n) = renumbered.get(&i.picture)
+            {
+                i.picture = *n;
+            }
+        }
+    }
+    save_layouts(&File::from_bytes(bytes)?, &layouts)
+}
+
 /// Rebuilds `file` with edited layouts. Each layout of `layouts` that
 /// differs from the file's is re-encoded: object list (patched messages,
 /// new objects built on a prototype of the same kind, deleted ones
@@ -723,6 +714,11 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             .collect()
     };
     let mut renamed = Vec::new();
+    // Charts and buttons added or changed: (layout, new, old).
+    let mut charts: Vec<(u32, &LayoutObject, Option<&LayoutObject>)> = Vec::new();
+    let mut buttons: Vec<(u32, &LayoutObject)> = Vec::new();
+    // Layouts given another theme (LAY-04).
+    let mut themes: Vec<(u32, u32)> = Vec::new();
     for new in layouts {
         let Some(old) = old_all.iter().find(|l| l.id == new.id) else {
             continue;
@@ -810,7 +806,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         // edited ones, created for new ones.
         let node = |id: u64| [4, 5, l, 5, id as u32];
         entries.retain(|e| {
-            let Some(p) = opath(e) else { return true };
+            let Some(p) = ipath(e) else { return true };
             if p.len() < 5 || p[..4] != [4, 5, l, 5] {
                 return true;
             }
@@ -833,13 +829,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 _ if p[5] == 1 => o.text == n.text && o.text_runs == n.text_runs,
                 // Tab label calculation of a panel.
                 _ if p[5] == 2 && n.kind == 12 => o.text == n.text,
-                // A chart's settings record.
-                _ if p[5] == 139 && n.chart.is_some() => {
-                    p.len() == 6
-                        || entry_kv(e).is_none()
-                        || o.chart.as_ref().map(|c| c.encode_record())
-                            == n.chart.as_ref().map(|c| c.encode_record())
-                }
+                // A chart's calculations (two-byte sub-nodes) and
+                // settings (`8B`): `fmstore::charts` rewrites them.
+                _ if n.chart.is_some() && (e.path[5].len() == 2 || p[5] == 139) => true,
                 _ if p[5] == 17 => {
                     o.button.as_ref().map(|s| s.id) == n.button.as_ref().map(|s| s.id)
                 }
@@ -866,35 +858,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         // Calculations and conditions of an object (all of them for a new one).
         let node_entries = |n: &LayoutObject, o: Option<&LayoutObject>| -> Vec<Entry> {
             let mut out = Vec::new();
-            if let Some(ch) = &n.chart {
-                for (k, t) in ch.calcs() {
-                    let k = chart_slot(k);
-                    if o.and_then(|o| node_calc(o, k)) != Some(NodeCalc::Calc(Some(t))) {
-                        out.extend(calc_entries(n.id, &[k, 5], t));
-                    }
-                }
-                let rec = ch.encode_record();
-                if o.is_none_or(|o| {
-                    o.chart.as_ref().map(|c| c.encode_record()) != Some(rec.clone())
-                }) && !rec.is_empty()
-                {
-                    let p = [4, 5, l, 5, n.id as u32, 139];
-                    out.push(marker(&p));
-                    if o.is_none() {
-                        out.push(kv_entry(&p, 0, Vec::new()));
-                    }
-                    let p = [4, 5, l, 5, n.id as u32, 139, 138];
-                    out.push(marker(&p));
-                    out.push(kv_entry(&p, 0, (rec.len() as u32).to_be_bytes().to_vec()));
-                    for (i, c) in rec.chunks(INLINE_MAX).enumerate() {
-                        out.push(kv_entry(&p, i as u32 + 1, c.to_vec()));
-                    }
-                }
-            }
             for sub in NODE_CALCS {
-                if sub == 128 && n.chart.is_some() {
-                    continue;
-                }
                 let Some(NodeCalc::Calc(new_calc)) = node_calc(n, sub) else {
                     if sub == 138 && o.is_none_or(|o| o.conditions != n.conditions) {
                         out.extend(condition_entries(l, n, &calc_entries));
@@ -1262,22 +1226,123 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         if old.name != new.name {
             renamed.push((l, new.name.clone()));
         }
+        for n in new.objects.iter().filter(|n| n.chart.is_some()) {
+            let o = olds.get(&n.id).copied();
+            if o.is_none_or(|o| o.chart != n.chart) {
+                charts.push((l, n, o));
+            }
+        }
+        if old.theme != new.theme {
+            themes.push((l, new.theme));
+        }
+        // A new button may carry its prototype's icon: every one is set.
+        for n in new.objects.iter().filter(|n| n.kind == ly::kind::BUTTON) {
+            if olds.get(&n.id).is_none_or(|o| o.icon != n.icon) {
+                buttons.push((l, n));
+            }
+        }
         entries.extend(add);
     }
     write::sort(&mut entries);
     // Node markers written twice (a sub-node's levels) once.
     entries.dedup_by(|a, b| a.item == [0x80] && a.path == b.path && a.item == b.item);
-    let out = write::build(&file.bytes()[..crate::SECTOR], &entries);
-    if renamed.is_empty() {
-        return Ok(out);
+    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
+    if !renamed.is_empty() {
+        // Names: both name keys and the collation-keyed name index.
+        let mut ed = crate::schema_edit::Editor::open(&File::from_bytes(out)?)?;
+        for (l, name) in renamed {
+            // An empty name is refused by the editor and kept as it was.
+            let _ = ed.rename_layout(l, &name);
+        }
+        out = ed.finish();
     }
-    // Names: both name keys and the collation-keyed name index.
-    let mut ed = crate::schema_edit::Editor::open(&File::from_bytes(out)?)?;
-    for (l, name) in renamed {
-        // An empty name is refused by the editor and kept as it was.
-        let _ = ed.rename_layout(l, &name);
+    for (l, n, o) in charts {
+        write_chart(&mut out, l, n, o)?;
     }
-    Ok(ed.finish())
+    for (l, n) in buttons {
+        write_button_icon(&mut out, l, n)?;
+    }
+    for (l, t) in themes {
+        let storage = fmstore::update::Layout::default();
+        fmstore::layouts::set_layout_theme(&mut out, l, t, AUTHOR, storage)
+            .map_err(|e| Error::Layout(e.to_string()))?;
+    }
+    Ok(out)
+}
+
+/// LAY-10 §2.3: button (or segment) `n`'s 16.4–16.6 through
+/// `fmstore::layouts::set_button_icon`; without an icon the size stays and
+/// the display is « label only ». Its icon must be in the library
+/// (`crate::containers::save_icons`).
+fn write_button_icon(
+    out: &mut Vec<u8>,
+    l: u32,
+    n: &crate::layouts::LayoutObject,
+) -> Result<(), Error> {
+    use fmstore::layouts::{BUTTON_LABEL_ONLY, ButtonIcon};
+    let err = |e: &dyn std::fmt::Display| Error::Layout(e.to_string());
+    let objs = fmstore::layouts::read_objects(out, l).map_err(|e| err(&e))?;
+    let Some(cur) = objs
+        .objects
+        .iter()
+        .find(|o| u64::from(o.id) == n.id)
+        .and_then(|o| o.button_icon())
+    else {
+        return Ok(());
+    };
+    let want = match n.icon {
+        Some(i) => ButtonIcon {
+            icon: Some(i.picture),
+            size: u64::from(i.size),
+            display: u64::from(i.position),
+        },
+        None => ButtonIcon {
+            icon: None,
+            display: BUTTON_LABEL_ONLY,
+            ..cur
+        },
+    };
+    if want == cur {
+        return Ok(());
+    }
+    let storage = fmstore::update::Layout::default();
+    fmstore::layouts::set_button_icon(out, l, n.id as u32, want, AUTHOR, storage)
+        .map_err(|e| err(&e))
+}
+
+/// Who `fmstore` records as the last to change a layout.
+pub const AUTHOR: fmstore::tables::Author<'static> = fmstore::tables::Author {
+    user: "BaseCraft",
+    account: "BaseCraft",
+};
+
+/// Writes chart `n` (old version `o`) through `fmstore::charts`: every
+/// calculation sub-node either holds (`Some`) or loses (`None`), then the
+/// settings block.
+fn write_chart(
+    out: &mut Vec<u8>,
+    l: u32,
+    n: &crate::layouts::LayoutObject,
+    o: Option<&crate::layouts::LayoutObject>,
+) -> Result<(), Error> {
+    let Some(c) = n.chart.as_deref() else {
+        return Ok(());
+    };
+    let mut subs: BTreeSet<u16> = c.calcs.iter().map(|x| x.0).collect();
+    if let Some(old) = o.and_then(|o| o.chart.as_deref()) {
+        subs.extend(old.calcs.iter().map(|x| x.0));
+    }
+    let calcs: Vec<_> = subs.into_iter().map(|k| (k, c.calc(k).cloned())).collect();
+    fmstore::charts::update_chart(
+        out,
+        l,
+        n.id as u32,
+        &calcs,
+        c.settings.as_ref(),
+        AUTHOR,
+        fmstore::update::Layout::default(),
+    )
+    .map_err(|e| Error::Layout(e.to_string()))
 }
 
 /// Rewrites the script triggers of a layout (`owner` = `[4].[5].[L]`) or

@@ -174,9 +174,9 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not WindowStyle, WindowDesktop*, WindowUUID, menu set, printer) |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-07 Save a Copy As | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside) |
-| CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
-| CHT-02 Chart settings block | ✅ v1.3 | ✅ `fmstore` | — |
-| LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
+| CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Chart tool and Chart Setup through `fmstore::charts` (default block, type, source, titles, series, legend, grid, pie options, related table and sort); Browse, Preview and PDF from `series_related` |
+| CHT-02 Chart settings block | ✅ v1.3 | ✅ `fmstore` | ✅ yes: with CHT-01; text styles, colours and number formats kept, not edited |
+| LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: BaseCraft's theme on new layouts, Save as New Style through `save_style_to_theme`; drawing still reads themes through `fmp12::theme` |
 | IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: the app's Tools › Save a Copy as XML…, the script step (code 3), `basecraft-cli save-xml` and MCP `save_xml` write `fmstore::xmlcopy::save_as_xml`'s document, calculation texts from BaseCraft's formula decompiler (no options dialog in the app; the CLI's headless step writes it too) |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` active field, object, portal row, selection and record through `cal01` (fields a script entered) |
@@ -189,7 +189,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
-| LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | — |
+| LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | ✅ yes: icon library and field 16 written through `fmstore`, segment edges, icons drawn from `svg_icon_paths`; `PLACEHOLDER_SVG` and the user's SVGs only |
 | APP-03 Preferences | ✅ v1.0 | — | — |
 | CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `script` screen, modifier keys and NIC addresses through `cal01`; UUIDNumber from `cal01` |
 | LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | — |
@@ -199,7 +199,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: finds performed in the app and by Perform Find are recorded in the file (`02/5d/10`) with `fmstore::savedfinds`; Records › Saved Finds lists saved finds and the 10 newest recent finds by label, runs them (a saved find moves to the top), clears the recent list for the session; Save Current Find… proposes the label as name; Edit Saved Finds… (menu and step 149) lists, orders and deletes. Gaps: no request editor (Advanced…, New…, Edit…, Duplicate greyed); recent finds reach the disk with the next File › Save |
 | ADD-01 Add-ons | ✅ v1.0 | ✅ `fmstore` | — |
-| ADD-02 Theme packages | ✅ v1.0 | ✅ `fmstore` | — |
+| ADD-02 Theme packages | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Change Theme… with Import Themes… (personal themes only; Cancel undoes, OK applies) |
 | ADD-03 Starter templates | ✅ v1.0 | — | — |
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |

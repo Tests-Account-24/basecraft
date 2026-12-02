@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
-use fmp12::charts::{Chart, Kind, Series, Source};
 use fmp12::formats::{Format, num, time};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
 use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
+use fmstore::charts::{self as ch, Chart, ChartKind as Kind, Source};
+use fmstore::scripts::{Calc, SortEntry};
+use fmstore::undo::Action;
 
 use super::{Designer, new_style, rgba};
 use crate::Doc;
@@ -55,7 +57,9 @@ pub(super) struct Extra {
     pub(super) pictures: BTreeMap<u32, fmp12::containers::Stored>,
 }
 
-/// Chart Setup's fields: the calculations as text, the rest as read.
+/// Chart Setup's fields: the calculations as text; the type, source,
+/// legend, grid and pie options straight in the chart's settings block
+/// (`fmstore::charts::Settings`).
 struct ChartEdit {
     id: u64,
     /// A new chart (the Chart tool): where it goes.
@@ -67,6 +71,8 @@ struct ChartEdit {
     x: String,
     /// (value, name) per Y series.
     series: Vec<(String, String)>,
+    /// The number of Y series of the block as read.
+    blocks: usize,
     size: String,
     error: Option<String>,
 }
@@ -77,7 +83,7 @@ const CHART_KINDS: [(Kind, &str); 10] = [
     (Kind::Line, "Line"),
     (Kind::Area, "Area"),
     (Kind::Pie, "Pie"),
-    (Kind::PositiveNegative, "Positive/Negative"),
+    (Kind::PositiveNegativeColumn, "Positive/Negative"),
     (Kind::StackedColumn, "Stacked Column"),
     (Kind::StackedBar, "Stacked Bar"),
     (Kind::Bubble, "Bubble"),
@@ -159,60 +165,271 @@ const WEB_OPTIONS: [(u64, &str); 6] = [
 
 impl ChartEdit {
     fn read(doc: &Doc, id: u64, c: &Chart) -> ChartEdit {
-        let t = |x: &Option<Vec<u8>>| x.as_ref().map(|t| calc_text(doc, t)).unwrap_or_default();
+        let t = |sub: u16| {
+            c.calc(sub)
+                .map(|k| calc_text(doc, &k.source))
+                .unwrap_or_default()
+        };
+        let has = |k: u16| c.calc(ch::y_data(k)).is_some() || c.calc(ch::series_name(k)).is_some();
+        let n = (1u16..).take_while(|&k| has(k)).last().unwrap_or(1);
         ChartEdit {
             id,
             rect: None,
             chart: c.clone(),
-            title: t(&c.title),
-            x_title: t(&c.x_title),
-            y_title: t(&c.y_title),
-            x: t(&c.x),
-            series: c
-                .y
-                .iter()
-                .map(|s| (calc_text(doc, &s.value), t(&s.name)))
+            title: t(ch::TITLE),
+            x_title: t(ch::X_TITLE),
+            y_title: t(ch::Y_TITLE),
+            x: t(ch::X_DATA),
+            series: (1..=n)
+                .map(|k| (t(ch::y_data(k)), t(ch::series_name(k))))
                 .collect(),
-            size: t(&c.size),
+            blocks: usize::from(n),
+            size: t(ch::SUB_0004),
             error: None,
         }
     }
 
-    /// The chart with the calculations compiled (an empty one is removed;
-    /// series values and a bubble's size are required).
-    fn build(&self, doc: &Doc) -> Result<Chart, String> {
-        let opt = |s: &str| -> Result<Option<Vec<u8>>, String> {
-            if s.trim().is_empty() {
-                Ok(None)
-            } else {
-                compile(doc, s).map(Some)
-            }
+    /// A new chart in `rect`: CHT-02's default block with BaseCraft's
+    /// chart theme, one series to fill in.
+    fn new(rect: Bounds) -> Option<ChartEdit> {
+        let s = ch::Settings::default_block(&ch::ChartTheme::basecraft_default());
+        let b = fmstore::layouts::Bounds {
+            top: rect.top,
+            left: rect.left,
+            bottom: rect.bottom,
+            right: rect.right,
         };
-        let req = |s: &str| -> Result<Vec<u8>, String> {
+        Some(ChartEdit {
+            id: 0,
+            rect: Some(rect),
+            chart: Chart::new(b, s).ok()?,
+            title: String::new(),
+            x_title: String::new(),
+            y_title: String::new(),
+            x: String::new(),
+            series: vec![(String::new(), String::new())],
+            blocks: 1,
+            size: String::new(),
+            error: None,
+        })
+    }
+
+    fn settings(&mut self) -> Option<&mut ch::Settings> {
+        self.chart.settings.as_mut()
+    }
+
+    fn kind(&self) -> Kind {
+        print::chart::kind(&self.chart)
+    }
+
+    /// The chart with the calculations compiled (an empty one is removed;
+    /// series values and a bubble's size are required) and the block's
+    /// series as many as the dialog's.
+    fn build(&self, doc: &Doc) -> Result<Chart, String> {
+        let opt = |s: &str| -> Result<Option<Calc>, String> {
+            if s.trim().is_empty() {
+                return Ok(None);
+            }
+            let source = compile(doc, s)?;
+            let exec = fmp12::calc::compiled(&source).unwrap_or_else(|_| source.clone());
+            Ok(Some(Calc { source, exec }))
+        };
+        let req = |s: &str| -> Result<Calc, String> {
             opt(s)?.ok_or_else(|| tr("Specify a calculation for each series.").to_string())
         };
         let mut c = self.chart.clone();
-        c.title = opt(&self.title)?;
-        c.x_title = opt(&self.x_title)?;
-        c.y_title = opt(&self.y_title)?;
-        c.x = opt(&self.x)?;
-        c.y = self
-            .series
-            .iter()
-            .map(|(v, n)| {
-                Ok(Series {
-                    value: req(v)?,
-                    name: opt(n)?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        if c.size.is_some() {
-            c.size = Some(req(&self.size)?);
+        for (sub, text) in [
+            (ch::TITLE, &self.title),
+            (ch::X_TITLE, &self.x_title),
+            (ch::Y_TITLE, &self.y_title),
+            (ch::X_DATA, &self.x),
+        ] {
+            c.set_calc(sub, opt(text)?);
         }
-        // The record as it will be written (type, source, series lists).
-        c.record = c.encode_record();
+        let last = self.series.len().max(self.blocks);
+        for k in 1..=last as u16 {
+            let (v, n) = match self.series.get(usize::from(k) - 1) {
+                Some((v, n)) => (Some(req(v)?), opt(n)?),
+                None => (None, None),
+            };
+            c.set_calc(ch::y_data(k), v);
+            c.set_calc(ch::series_name(k), n);
+        }
+        let size = match self.kind() {
+            Kind::Bubble => Some(req(&self.size)?),
+            _ => None,
+        };
+        c.set_calc(ch::SUB_0004, size);
+        let err = |e: ch::ChartError| e.to_string();
+        let s = c.settings.as_mut().ok_or("no chart settings")?;
+        for _ in self.blocks..self.series.len() {
+            s.add_y_series().map_err(err)?;
+        }
+        for _ in self.series.len()..self.blocks {
+            s.remove_y_series().map_err(err)?;
+        }
         Ok(c)
     }
+}
+
+/// How a chart block refers to table occurrence `id`: `OCC_REF | id`.
+const OCC_REF: u32 = 0x10_4000;
+
+/// Chart Setup's data source rows: found set, current record or related
+/// records of a table (`related`: occurrence, name) sorted by its fields.
+fn chart_source_rows(ui: &mut egui::Ui, doc: &Doc, e: &mut ChartEdit, related: &[(u32, String)]) {
+    let Some(s) = e.settings() else {
+        return;
+    };
+    ui.label(tr("Data source"));
+    let source = s.source().unwrap_or(Source::FoundSet);
+    let mut src = source;
+    // The block refers to occurrence `id` as `0x104000 | id`.
+    let table = s.related_table().map(|t| t & 0xFFF);
+    let mut sort = s.related_sort().unwrap_or_default();
+    let before = (table, sort.clone());
+    let mut to = table.or(related.first().map(|r| r.0));
+    ui.vertical(|ui| {
+        ui.radio_value(&mut src, Source::FoundSet, tr("Current Found Set"));
+        ui.radio_value(
+            &mut src,
+            Source::CurrentRecord,
+            tr("Current Record (delimited data)"),
+        );
+        ui.add_enabled_ui(!related.is_empty(), |ui| {
+            ui.radio_value(&mut src, Source::Related, tr("Related Records"));
+        });
+        if src != Source::Related {
+            return;
+        }
+        egui::ComboBox::from_id_salt("chart_to")
+            .selected_text(
+                related
+                    .iter()
+                    .find(|r| Some(r.0) == to)
+                    .map_or("", |r| r.1.as_str()),
+            )
+            .show_ui(ui, |ui| {
+                for (id, n) in related {
+                    ui.selectable_value(&mut to, Some(*id), n);
+                }
+            });
+        // The related sort: one row per criterion.
+        let fields: Vec<(u32, String)> = to
+            .and_then(|o| doc.db.table_of(o))
+            .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
+            .unwrap_or_default();
+        ui.label(tr("Sort related records by"));
+        let mut drop = None;
+        for (i, k) in sort.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("chart_sort", i))
+                    .selected_text(
+                        fields
+                            .iter()
+                            .find(|f| f.0 == k.field)
+                            .map_or("", |f| f.1.as_str()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, n) in &fields {
+                            ui.selectable_value(&mut k.field, *id, n);
+                        }
+                    });
+                let mut desc = k.direction == fmstore::relations::DESCENDING;
+                if ui.checkbox(&mut desc, tr("Descending")).changed() {
+                    *k = SortEntry::new(k.occ, k.field, desc);
+                }
+                if ui.button("−").clicked() {
+                    drop = Some(i);
+                }
+            });
+        }
+        if let Some(i) = drop {
+            sort.remove(i);
+        }
+        if let (Some(o), Some(f)) = (to, fields.first())
+            && ui.button(tr("Add Sort Field")).clicked()
+        {
+            sort.push(SortEntry::new(OCC_REF | o, f.0, false));
+        }
+    });
+    ui.end_row();
+    let Some(s) = e.settings() else {
+        return;
+    };
+    // A setter refuses only an unreadable block: then nothing changes.
+    if src != source {
+        let _ = s.set_source(src);
+    }
+    if src == Source::Related {
+        // Another table drops the sort on the previous one.
+        if to != before.0 {
+            sort.retain(|k| Some(k.occ & 0xFFF) == to);
+            let _ = s.set_related_table(to.map(|o| OCC_REF | o));
+        }
+        if sort != before.1 {
+            let _ = s.set_related_sort(&sort);
+        }
+    }
+}
+
+/// Chart Setup's options in the block: legend, data points, and the
+/// pie's labels or the other types' major grid. A setter refuses only an
+/// unreadable block: then nothing changes.
+fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
+    let mut check =
+        |ui: &mut egui::Ui,
+         label: &'static str,
+         get: fn(&ch::Settings) -> Option<bool>,
+         set: fn(&mut ch::Settings, bool) -> Result<(), ch::ChartError>| {
+            let mut on = get(s).unwrap_or(false);
+            if ui.checkbox(&mut on, tr(label)).changed() {
+                let _ = set(s, on);
+            }
+        };
+    check(
+        ui,
+        "Show legend",
+        ch::Settings::legend,
+        ch::Settings::set_legend,
+    );
+    check(
+        ui,
+        "Show data points on chart",
+        ch::Settings::data_labels,
+        ch::Settings::set_data_labels,
+    );
+    if kind != Kind::Pie {
+        check(
+            ui,
+            "Major grid",
+            ch::Settings::major_grid,
+            ch::Settings::set_major_grid,
+        );
+        return;
+    }
+    check(
+        ui,
+        "Values",
+        ch::Settings::real_values,
+        ch::Settings::set_real_values,
+    );
+    check(
+        ui,
+        "Percentages",
+        ch::Settings::percentages,
+        ch::Settings::set_percentages,
+    );
+    let mut dec = s.decimals().unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.label(tr("Decimal places"));
+        if ui
+            .add(egui::DragValue::new(&mut dec).range(0..=10))
+            .changed()
+        {
+            let _ = s.set_decimals(dec);
+        }
+    });
 }
 
 /// A condition as the dialog edits it.
@@ -545,7 +762,7 @@ impl Designer {
             style_raw: new_style(BAR_TYPE),
             ..Default::default()
         });
-        let w = (rect.right - rect.left) / 3.0;
+        let edges = fmstore::layouts::segment_edges(rect.right - rect.left, 3);
         for i in 0..3 {
             let label = format!("{} {}", tr("Button"), i + 1);
             self.add_child(
@@ -554,9 +771,9 @@ impl Designer {
                     kind: kind::BUTTON,
                     bounds: Bounds {
                         top: 0.0,
-                        left: w * i as f64,
+                        left: edges[i],
                         bottom: rect.bottom - rect.top,
-                        right: w * (i + 1) as f64,
+                        right: edges[i + 1],
                     },
                     options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
                     style_raw: new_style(SEGMENT_TYPE),
@@ -608,20 +825,11 @@ impl Designer {
     /// The Chart tool / Insert › Chart…: Chart Setup for a new chart in
     /// `rect` (one series to fill in); OK inserts it.
     pub(super) fn new_chart_setup(&mut self, rect: Bounds) {
-        self.extra.chart = Some(ChartEdit {
-            id: 0,
-            rect: Some(rect),
-            chart: Chart::new_default(),
-            title: String::new(),
-            x_title: String::new(),
-            y_title: String::new(),
-            x: String::new(),
-            series: vec![(String::new(), String::new())],
-            size: String::new(),
-            error: None,
-        });
+        self.extra.chart = ChartEdit::new(rect);
     }
 
+    /// Adds chart `c` in `rect` (one `Nouveau` step); `fmp12::save` writes
+    /// its calculations and block through `fmstore::charts`.
     fn insert_chart(&mut self, rect: Bounds, c: Chart) -> u64 {
         self.checkpoint();
         let id = self.add(LayoutObject {
@@ -648,20 +856,21 @@ impl Designer {
         s.iter().map(|o| o.id).collect()
     }
 
-    /// Segments share the bar's width equally, as FileMaker lays them out.
+    /// Segments share the bar's width equally, inset by 1 pt (LAY-10
+    /// §2.3, `fmstore::layouts::segment_edges`).
     fn relayout_bar(&mut self, bar: u64) {
         let Some(b) = self.object(bar).map(|o| o.bounds.clone()) else {
             return;
         };
         let segs = self.segments(bar);
-        let w = (b.right - b.left) / segs.len().max(1) as f64;
+        let edges = fmstore::layouts::segment_edges(b.right - b.left, segs.len());
         for (i, id) in segs.into_iter().enumerate() {
             if let Some(o) = self.object_mut(id) {
                 o.bounds = Bounds {
                     top: 0.0,
-                    left: (w * i as f64).round(),
+                    left: edges[i],
                     bottom: b.bottom - b.top,
-                    right: (w * (i + 1) as f64).round(),
+                    right: edges[i + 1],
                 };
             }
         }
@@ -806,11 +1015,13 @@ impl Designer {
         let mut done = None;
         let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
         let related = super::related(doc, layout_to);
+        // A setter refuses only an unreadable block: then nothing changes.
+        let ok = |r: Result<(), ch::ChartError>| r.is_ok();
         egui::Window::new(tr("Chart Setup"))
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.set_min_width(420.0);
-                let bubble = e.chart.kind == Kind::Bubble;
+                let kind = e.kind();
                 egui::Grid::new("chart_setup")
                     .num_columns(2)
                     .show(ui, |ui| {
@@ -821,16 +1032,19 @@ impl Designer {
                                 .find(|x| x.0 == k)
                                 .map_or("", |x| chart_kind_tr(x.1))
                         };
+                        let mut k = kind;
                         egui::ComboBox::from_id_salt("chart_kind")
-                            .selected_text(kind_name(e.chart.kind))
+                            .selected_text(kind_name(kind))
                             .show_ui(ui, |ui| {
-                                // A bubble chart's size series has no other use.
-                                for (k, n) in CHART_KINDS {
-                                    if (k == Kind::Bubble) == bubble {
-                                        ui.selectable_value(&mut e.chart.kind, k, chart_kind_tr(n));
-                                    }
+                                for (x, n) in CHART_KINDS {
+                                    ui.selectable_value(&mut k, x, chart_kind_tr(n));
                                 }
                             });
+                        if k != kind
+                            && let Some(s) = e.settings()
+                        {
+                            ok(s.set_kind(k));
+                        }
                         ui.end_row();
                         for (label, s) in [
                             ("Title", &mut e.title),
@@ -866,51 +1080,16 @@ impl Designer {
                             e.series.push((String::new(), String::new()));
                         }
                         ui.end_row();
-                        if bubble {
+                        if kind == Kind::Bubble {
                             ui.label(tr("Bubble size"));
                             ui.add(egui::TextEdit::singleline(&mut e.size).desired_width(300.0));
                             ui.end_row();
                         }
-                        ui.label(tr("Data source"));
-                        let mut src = match e.chart.source {
-                            Source::FoundSet => 0,
-                            Source::CurrentRecord => 1,
-                            Source::Related(_) => 2,
-                        };
-                        ui.vertical(|ui| {
-                            ui.radio_value(&mut src, 0, tr("Current Found Set"));
-                            ui.radio_value(&mut src, 1, tr("Current Record (delimited data)"));
-                            ui.add_enabled_ui(!related.is_empty(), |ui| {
-                                ui.radio_value(&mut src, 2, tr("Related Records"));
-                            });
-                            let mut to = match e.chart.source {
-                                Source::Related(t) => t,
-                                _ => related.first().map_or(0, |r| r.0),
-                            };
-                            if src == 2 {
-                                egui::ComboBox::from_id_salt("chart_to")
-                                    .selected_text(
-                                        related
-                                            .iter()
-                                            .find(|r| r.0 == to)
-                                            .map_or("", |r| r.1.as_str()),
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        for (id, n) in &related {
-                                            ui.selectable_value(&mut to, *id, n);
-                                        }
-                                    });
-                            }
-                            e.chart.source = match src {
-                                0 => Source::FoundSet,
-                                1 => Source::CurrentRecord,
-                                _ => Source::Related(to),
-                            };
-                        });
-                        ui.end_row();
+                        chart_source_rows(ui, doc, &mut e, &related);
                     });
-                ui.checkbox(&mut e.chart.legend, tr("Show legend"));
-                ui.checkbox(&mut e.chart.data_points, tr("Show data points on chart"));
+                if let Some(s) = e.settings() {
+                    chart_options(ui, s, kind);
+                }
                 if let Some(err) = &e.error {
                     ui.colored_label(Color32::from_rgb(190, 40, 40), err);
                 }
@@ -923,6 +1102,7 @@ impl Designer {
                     }
                 });
             });
+
         match done {
             Some(true) => match e.build(doc) {
                 Ok(c) => match e.rect.take() {
@@ -941,16 +1121,17 @@ impl Designer {
         }
     }
 
-    /// Replaces the chart settings of object `id` (one undo step).
+    /// Replaces the chart of object `id` (one `Formatage` step).
     fn set_chart(&mut self, id: u64, c: Chart) {
         if self.object(id).and_then(|o| o.chart.as_deref()) == Some(&c) {
             return;
         }
-        self.checkpoint();
+        self.checkpoint_as(Action::Format);
         if let Some(o) = self.object_mut(id) {
             o.chart = Some(Box::new(c));
         }
     }
+
     /// Format › Conditional Formatting…: one object selected.
     pub fn can_conditional(&self) -> bool {
         self.sel.len() == 1
@@ -1346,11 +1527,11 @@ impl Designer {
                 Some((Some(*id), p.name.clone(), p.streams.get(b"SVG ")?.clone()))
             })
             .collect();
-        for (name, d) in crate::svg::ICONS {
-            let svg = crate::svg::icon_svg(d).into_bytes();
-            if !choices.iter().any(|c| c.2 == svg) {
-                choices.push((None, format!("basecraft-{name}.svg"), svg));
-            }
+        // BaseCraft's one built-in icon (LAY-10: no FileMaker drawings).
+        let svg = fmstore::icons::import_svg(fmstore::icons::PLACEHOLDER_SVG).into_bytes();
+        if !choices.iter().any(|c| c.2 == svg) {
+            let name = fmstore::icons::DEFAULT_ICON_NAME.to_string();
+            choices.push((None, name, svg));
         }
         let current = o.icon.map(|i| i.picture);
         let size = o.icon.map_or(16, |i| i.size);
@@ -1374,6 +1555,7 @@ impl Designer {
             }
             for c in &choices {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.1));
                 let on = c.0.is_some() && c.0 == current;
                 if on || resp.hovered() {
                     ui.painter()
@@ -1393,7 +1575,7 @@ impl Designer {
             if ui.button(tr("SVG file…")).clicked()
                 && let Some((name, data)) = crate::container::pick_file(false)
             {
-                if crate::svg::coverage(&data, 16, 16).is_some() {
+                if crate::svg::raster(&data, 16, 16, [0; 3]).is_some() {
                     picked = Some(Some((None, name, data)));
                 } else {
                     bad_file = true;
@@ -2460,15 +2642,18 @@ pub(crate) mod tests {
         ds.add_segment(bar);
         let segs = ds.segments(bar);
         assert_eq!(segs.len(), 4);
-        // Equal widths over the bar (360 pt).
-        let w: Vec<f64> = segs
+        // LAY-10 §2.3 edges over the bar (360 pt): round(1 + k × 358 / 4).
+        let w: Vec<(f64, f64)> = segs
             .iter()
             .map(|id| {
                 ds.object(*id)
-                    .map_or(0.0, |o| o.bounds.right - o.bounds.left)
+                    .map_or((0.0, 0.0), |o| (o.bounds.left, o.bounds.right))
             })
             .collect();
-        assert_eq!(w, [90.0; 4]);
+        assert_eq!(
+            w,
+            [(1.0, 91.0), (91.0, 180.0), (180.0, 270.0), (270.0, 359.0)]
+        );
         ds.object_mut(bar).unwrap().selected = Some(segs[1]);
         ds.delete_segment(bar, segs[1]);
         assert_eq!(ds.object(bar).unwrap().selected, Some(segs[0]));
@@ -2545,23 +2730,28 @@ pub(crate) mod tests {
         e.title = "\"Sales \" & Get ( FoundCount )".into();
         e.series[1].1 = "\"Costs\"".into();
         e.x_title.clear();
-        e.chart.kind = Kind::Area;
-        e.chart.source = Source::CurrentRecord;
+        let s = e.settings().unwrap();
+        s.set_kind(Kind::Area).unwrap();
+        s.set_source(Source::CurrentRecord).unwrap();
+        s.set_major_grid(true).unwrap();
         let c = e.build(&d).unwrap();
-        ds.set_chart(2, c);
+        ds.set_chart(2, c.clone());
         assert!(ds.changed());
+        assert_eq!(ds.undo_steps().0, Some(Action::Format));
         ds.apply(&mut d);
         let out = fmp12::save::save_layouts(&d.file, &d.db.layouts).unwrap();
-        let f = fmp12::File::from_bytes(out).unwrap();
-        let back = fmp12::charts::charts(&f).unwrap();
-        let c = &back[&(1, 2)];
+        let c2 = ch::read_chart(&out, 1, 2).unwrap();
+        let text = |sub: u16| calc_text(&d, &c2.calc(sub).unwrap().source);
+        assert_eq!(text(ch::TITLE), "\"Sales \" & Get ( FoundCount )");
+        assert_eq!(text(ch::series_name(2)), "\"Costs\"");
+        let s = c2.settings.as_ref().unwrap();
         assert_eq!(
-            calc_text(&d, c.title.as_ref().unwrap()),
-            "\"Sales \" & Get ( FoundCount )"
+            (s.kind(), s.source(), s.major_grid()),
+            (Some(Kind::Area), Some(Source::CurrentRecord), Some(true))
         );
-        assert_eq!(calc_text(&d, c.y[1].name.as_ref().unwrap()), "\"Costs\"");
-        assert_eq!((c.kind, c.source), (Kind::Area, Source::CurrentRecord));
-        assert!(c.x_title.is_none());
+        assert!(c2.calc(ch::X_TITLE).is_none());
+        let bytes = |c: &Chart| c.settings.as_ref().map(|s| s.bytes.clone());
+        assert_eq!((&c2.calcs, bytes(&c2)), (&c.calcs, bytes(&c)));
     }
 
     /// Chart Setup adds series (five: the third's name, fourth's and
@@ -2603,24 +2793,27 @@ pub(crate) mod tests {
         let hide = compile(&d, "Get ( FoundCount ) = 0").unwrap();
         ds.object_mut(2).unwrap().hide = Some(hide.clone());
         let f = save(&mut d, &mut ds);
-        let c = &fmp12::charts::charts(&f).unwrap()[&(1, 2)];
-        assert_eq!(c.y.len(), 5);
-        let names: Vec<String> = c.y[2..]
-            .iter()
-            .map(|s| calc_text(&d, s.name.as_ref().unwrap()))
-            .collect();
+        let c = ch::read_chart(f.bytes(), 1, 2).unwrap();
+        let text = |sub: u16| calc_text(&d, &c.calc(sub).unwrap().source);
+        let names: Vec<String> = (3..=5).map(|k| text(ch::series_name(k))).collect();
         assert_eq!(names, ["\"S3\"", "\"S4\"", "\"S5\""]);
-        assert_eq!(calc_text(&d, &c.y[4].value), "5");
-        assert_eq!(c.record.len(), 1185 + 3 * 75);
-        // The record stays in `.[8B].[00 0A]` (FileMaker ignores it
-        // elsewhere); the fourth series' value is `.[00 0B]`.
+        assert_eq!(text(ch::y_data(5)), "5");
+        assert!(c.calc(ch::y_data(6)).is_none());
+        let len = c.settings.as_ref().unwrap().bytes.len();
+        assert_eq!(len, 1185 + 3 * 75);
+        // The block stays in `.[8B].[00 0A]`; the fourth series' value is
+        // in `.[00 0B]` itself (CHT-01 §2.3 as `fmstore::charts` writes it;
+        // the old writer nested it in `.[00 0B].[05]`).
         let es = fmp12::write::entries(&f).unwrap();
         let under = |a: &[u8], b: &[u8]| {
             es.iter()
                 .any(|x| x.path.len() == 7 && x.path[5] == a && x.path[6] == b && x.item[0] != 0x80)
         };
         assert!(under(&[0x8B], &[0, 0x0A]));
-        assert!(under(&[0, 0x0B], &[0x05]));
+        let direct = es
+            .iter()
+            .any(|x| x.path.len() == 6 && x.path[5] == [0, 0x0B] && x.item[0] != 0x80);
+        assert!(direct && !under(&[0, 0x0B], &[0x05]));
         assert!(!under(&[0, 0x0B], &[0, 0x0A]));
         let back = fmp12::layouts::layouts(&f).unwrap();
         let o = back[i].objects.iter().find(|o| o.id == 2).unwrap();
@@ -2637,8 +2830,9 @@ pub(crate) mod tests {
         e.series.truncate(1);
         ds.set_chart(2, e.build(&d).unwrap());
         let f = save(&mut d, &mut ds);
-        let c = &fmp12::charts::charts(&f).unwrap()[&(1, 2)];
-        assert_eq!((c.y.len(), c.record.len()), (1, 1110));
+        let c = ch::read_chart(f.bytes(), 1, 2).unwrap();
+        let len = c.settings.as_ref().unwrap().bytes.len();
+        assert_eq!((c.calc(ch::y_data(2)).is_none(), len), (true, 1110));
         let back = fmp12::layouts::layouts(&f).unwrap();
         let o = back[i].objects.iter().find(|o| o.id == 2).unwrap();
         assert_eq!(o.hide.as_ref(), Some(&hide));
@@ -2924,7 +3118,10 @@ pub(crate) mod tests {
         e.title = "\"Names\"".into();
         e.x = "\"a¶b¶c\"".into();
         e.series[0] = ("\"1¶2¶3\"".into(), "\"Count\"".into());
-        e.chart.source = Source::CurrentRecord;
+        e.settings()
+            .unwrap()
+            .set_source(Source::CurrentRecord)
+            .unwrap();
         let c = e.build(&d).unwrap();
         let chart = ds.insert_chart(e.rect.unwrap(), c.clone());
         // A field with OnObjectEnter (parameter) and OnObjectModify.
@@ -2956,7 +3153,7 @@ pub(crate) mod tests {
         ds.insert_button_bar(b(y + 310.0, 20.0, y + 340.0, 320.0));
         let bar = last(&ds);
         let seg = ds.segments(bar)[0];
-        let svg = crate::svg::icon_svg(crate::svg::ICONS[0].1).into_bytes();
+        let svg = fmstore::icons::import_svg(fmstore::icons::PLACEHOLDER_SVG).into_bytes();
         let pic = ds.icon_picture(&d, "basecraft-plus.svg", &svg);
         assert_eq!(ds.icon_picture(&d, "again.svg", &svg), pic);
         let left = ly::Icon {
@@ -3019,12 +3216,20 @@ pub(crate) mod tests {
         let back = fmp12::layouts::layouts(&g).unwrap();
         let l = back.iter().find(|l| l.id == lid).unwrap();
         let get = |id: u64| l.objects.iter().find(|o| o.id == id).unwrap();
-        assert_eq!(get(chart).chart.as_deref(), Some(&c));
+        let back_chart = get(chart).chart.clone().unwrap();
+        let bytes = |c: &Chart| c.settings.as_ref().map(|s| s.bytes.clone());
+        assert_eq!(
+            (&back_chart.calcs, bytes(&back_chart)),
+            (&c.calcs, bytes(&c))
+        );
         assert_eq!(get(field).triggers, triggers);
         assert_eq!((get(seg).icon, get(button).icon), (Some(left), Some(only)));
+        // LAY-10 through fmstore: one library entry, key 12 always 1.
+        let lib = fmstore::icons::read_icons(g.bytes()).unwrap();
+        assert_eq!(lib[&pic].svg.as_bytes(), svg);
+        assert_eq!(lib[&pic].name, "basecraft-plus.svg");
         let pics = fmp12::containers::layout_pictures(&g).unwrap();
-        assert_eq!(pics[&pic].streams[b"SVG "], svg);
-        assert_eq!(pics[&pic].uses, 3);
+        assert_eq!(pics[&pic].uses, 1);
         assert_eq!(get(pb).icon, Some(top));
         assert!(get(pop).label.is_none());
         assert_eq!(get(sc).flags, ly::slide::NO_DOTS | ly::slide::NO_SWIPE);

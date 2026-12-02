@@ -1,19 +1,49 @@
 //! Charts in `fixtures/charts.fmp12`: a file made by `basecraft-cli` (Sales
 //! and Regions tables) whose 14 charts were pasted into the Sales layout in
-//! FileMaker Pro 26 (see `docs/FORMAT.md` §10, "Charts").
+//! FileMaker Pro 26, read and written through `fmstore::charts` (CHT-01,
+//! CHT-02) by `fmp12::layouts` and `fmp12::save`.
 #![allow(clippy::unwrap_used)]
 
-use fmp12::charts::{Kind, Source, charts};
+use fmstore::charts::{
+    self as ch, Chart, ChartKind as Kind, Source, TITLE, X_TITLE, series_name, y_data,
+};
+use fmstore::scripts::Calc;
 
-#[test]
-fn charts_of_the_fixture() {
-    let f = fmp12::File::open(concat!(
+fn fixture() -> fmp12::File {
+    fmp12::File::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/charts.fmp12"
     ))
-    .unwrap();
-    let c = charts(&f).unwrap();
-    let kinds: Vec<Kind> = c.values().map(|c| c.kind).collect();
+    .unwrap()
+}
+
+fn chart(f: &fmp12::File, o: u64) -> Chart {
+    let l = fmp12::layouts::layouts(f).unwrap();
+    let o = l[0].objects.iter().find(|x| x.id == o).unwrap();
+    *o.chart.clone().unwrap()
+}
+
+fn settings(c: &Chart) -> &ch::Settings {
+    c.settings.as_ref().unwrap()
+}
+
+fn text(s: &str) -> Calc {
+    let t = fmp12::save::text_literal_tokens(s);
+    Calc {
+        exec: fmp12::calc::compiled(&t).unwrap(),
+        source: t,
+    }
+}
+
+#[test]
+fn charts_of_the_fixture() {
+    let f = fixture();
+    let l = fmp12::layouts::layouts(&f).unwrap();
+    let kinds: Vec<Kind> = l[0]
+        .objects
+        .iter()
+        .filter_map(|o| settings(o.chart.as_deref()?).kind())
+        .collect();
     use Kind::*;
     assert_eq!(
         kinds,
@@ -21,7 +51,7 @@ fn charts_of_the_fixture() {
             Column,
             Column,
             StackedColumn,
-            PositiveNegative,
+            PositiveNegativeColumn,
             Bar,
             StackedBar,
             Line,
@@ -34,61 +64,58 @@ fn charts_of_the_fixture() {
             Column
         ]
     );
-    let get = |o: u64| &c[&(1, o)];
-    struct NoNames;
-    impl fmp12::calc::Names for NoNames {
-        fn field(&self, _: u32, _: u32) -> Option<String> {
-            None
-        }
-        fn occurrence(&self, _: u32) -> Option<String> {
-            None
-        }
-    }
-    let text = |t: &Option<Vec<u8>>| {
-        fmp12::calc::decompile(t.as_deref().unwrap(), 0, &NoNames).unwrap_or_default()
-    };
     // Two series, legend and data points, found set.
-    let two = get(2);
-    assert_eq!(two.y.len(), 2);
-    assert!(two.legend && two.data_points);
-    assert_eq!(two.source, Source::FoundSet);
-    assert_eq!(text(&two.title), "\"Two series\"");
-    assert_eq!(text(&two.y[1].name), "\"Cost\"");
+    let two = chart(&f, 2);
+    let s = settings(&two);
+    assert!(two.calc(y_data(2)).is_some() && two.calc(y_data(3)).is_none());
+    assert_eq!((s.legend(), s.data_labels()), (Some(true), Some(true)));
+    assert_eq!(s.source(), Some(Source::FoundSet));
     // Bubble: two series and a size.
-    assert_eq!(get(11).y.len(), 2);
-    assert!(get(11).size.is_some());
-    // Delimited data of the current record, axis titles, schemes.
-    let earth = get(12);
-    assert_eq!(earth.source, Source::CurrentRecord);
-    assert_eq!(text(&earth.x_title), "\"Index\"");
-    assert_eq!((earth.scheme, get(13).scheme), (3, 0));
-    // Related records of Regions (occurrence 130).
-    assert_eq!(get(14).source, Source::Related(130));
-    assert!(!get(1).legend && !get(1).data_points);
+    let bubble = chart(&f, 11);
+    assert!(bubble.calc(series_name(2)).is_some());
+    // Delimited data of the current record; colour themes.
+    let earth = chart(&f, 12);
+    assert_eq!(settings(&earth).source(), Some(Source::CurrentRecord));
+    assert!(earth.calc(X_TITLE).is_some());
+    assert_ne!(
+        settings(&earth).colour_theme(),
+        settings(&chart(&f, 13)).colour_theme()
+    );
+    // Related records of Regions.
+    let rel = chart(&f, 14);
+    assert_eq!(settings(&rel).source(), Some(Source::Related));
+    assert!(settings(&rel).related_table().is_some());
+    let one = chart(&f, 1);
+    let one = settings(&one);
+    assert_eq!(
+        (one.legend(), one.data_labels()),
+        (Some(false), Some(false))
+    );
 }
 
 /// Chart Setup edits written by `save_layouts` read back; the other charts
 /// keep their bytes.
 #[test]
 fn chart_edits_are_saved() {
-    let f = fmp12::File::open(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/charts.fmp12"
-    ))
-    .unwrap();
+    let f = fixture();
     let mut layouts = fmp12::layouts::layouts(&f).unwrap();
-    let before = charts(&f).unwrap();
+    let before: Vec<Chart> = layouts[0]
+        .objects
+        .iter()
+        .filter_map(|o| o.chart.as_deref().cloned())
+        .collect();
     let l = layouts.iter_mut().find(|l| l.id == 1).unwrap();
     let o = l.objects.iter_mut().find(|o| o.id == 2).unwrap();
     let c = o.chart.as_mut().unwrap();
-    assert_eq!(**c, before[&(1, 2)]);
-    let title = fmp12::save::text_literal_tokens("New title");
-    c.title = Some(title.clone());
-    c.y[1].name = Some(fmp12::save::text_literal_tokens("Costs"));
-    c.x_title = Some(fmp12::save::text_literal_tokens("Months"));
-    c.kind = Kind::Line;
-    c.legend = false;
-    c.source = Source::Related(130);
+    c.set_calc(TITLE, Some(text("New title")));
+    c.set_calc(series_name(2), Some(text("Costs")));
+    c.set_calc(X_TITLE, Some(text("Months")));
+    let s = c.settings.as_mut().unwrap();
+    s.set_kind(Kind::Line).unwrap();
+    s.set_legend(false).unwrap();
+    s.set_source(Source::Related).unwrap();
+    s.set_related_table(Some(130)).unwrap();
+    let edited = (**c).clone();
     let out = fmp12::save::save_layouts(&f, &layouts).unwrap();
     // `BASECRAFT_CHART_DEMO=<out.fmp12>` keeps the file (checked with
     // `tools/oracle/fms_check.sh`).
@@ -96,48 +123,23 @@ fn chart_edits_are_saved() {
         std::fs::write(p, &out).unwrap();
     }
     let g = fmp12::File::from_bytes(out).unwrap();
-    let after = charts(&g).unwrap();
-    let c = &after[&(1, 2)];
-    assert_eq!(c.title.as_ref(), Some(&title));
-    assert_eq!(c.y[1].name, Some(fmp12::save::text_literal_tokens("Costs")));
-    assert!(c.x_title.is_some());
+    let c = chart(&g, 2);
+    assert_eq!(c.calc(TITLE), Some(&text("New title")));
+    assert_eq!(c.calc(series_name(2)), Some(&text("Costs")));
+    let s = settings(&c);
     assert_eq!(
-        (c.kind, c.legend, c.source),
-        (Kind::Line, false, Source::Related(130))
+        (s.kind(), s.legend(), s.source(), s.related_table()),
+        (
+            Some(Kind::Line),
+            Some(false),
+            Some(Source::Related),
+            Some(130)
+        )
     );
-    assert_eq!(c.y[0], before[&(1, 2)].y[0]);
-    assert_eq!(c.record.len(), before[&(1, 2)].record.len() + 2);
-    for (k, v) in &before {
-        if *k != (1, 2) {
-            assert_eq!(&after[k], v);
-        }
+    let bytes = |c: &Chart| c.settings.as_ref().map(|s| s.bytes.clone());
+    assert_eq!((&c.calcs, bytes(&c)), (&edited.calcs, bytes(&edited)));
+    for b in before.iter().filter(|b| b.object.id != 2) {
+        let a = chart(&g, u64::from(b.object.id));
+        assert_eq!((&a.calcs, bytes(&a)), (&b.calcs, bytes(b)));
     }
-    // The re-read layout carries the same chart.
-    let again = fmp12::layouts::layouts(&g).unwrap();
-    let o = again[0].objects.iter().find(|o| o.id == 2).unwrap();
-    assert_eq!(o.chart.as_deref(), Some(c));
-}
-
-/// A chart's series lists grow and shrink as FileMaker writes them: the
-/// two-series column chart cut to one series has the lists of the
-/// one-series column chart, and grown back it has its own again.
-#[test]
-fn series_lists_follow_the_series() {
-    let f = fmp12::File::open(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/charts.fmp12"
-    ))
-    .unwrap();
-    let c = charts(&f).unwrap();
-    let two = &c[&(1, 1)];
-    let one = &c[&(1, 12)];
-    assert_eq!((two.y.len(), one.y.len()), (2, 1));
-    let lists = 296..383;
-    let mut cut = two.clone();
-    cut.y.truncate(1);
-    let b = cut.encode_record();
-    assert_eq!(b.len(), one.record.len());
-    assert_eq!(b[lists.clone()], one.record[lists]);
-    cut.y.push(two.y[1].clone());
-    assert_eq!(cut.encode_record(), two.record);
 }

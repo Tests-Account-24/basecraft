@@ -1011,8 +1011,9 @@ fn pdf_date_in(db: &Database, table: u32, to: u32) -> fp::PdfDate {
     }
 }
 
-/// Charts by (layout id, object id), see [`fmp12::charts::charts`].
-pub type Charts = std::collections::BTreeMap<(u32, u64), fmp12::charts::Chart>;
+/// Charts by (layout id, object id) drawn instead of the layout's own
+/// (`LayoutObject::chart`, read through `fmstore::charts`).
+pub type Charts = std::collections::BTreeMap<(u32, u64), fmstore::charts::Chart>;
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -1074,32 +1075,8 @@ fn draw(
         };
         let f = |v: f64| v as f32;
         let (ir, lr) = svg::layout((f(r.0), f(r.1), f(r.2), f(r.3)), i.size as f32, i.position);
-        let c = rgb(lk.icon_color.unwrap_or(lk.color));
-        let v = fp::ICON_VIEW as f32;
-        // One icon path per SVG shape, its outlines filled even-odd.
-        let paths = svg::shapes(data, (0.0, 0.0, v, v))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| IconPath {
-                segs: s
-                    .rings
-                    .iter()
-                    .filter(|r| r.len() > 2)
-                    .flat_map(|r| {
-                        let p = |(x, y): svg::Pt| (f64::from(x), f64::from(y));
-                        let (x, y) = p(r[0]);
-                        std::iter::once(Seg::Move(x, y))
-                            .chain(r[1..].iter().map(move |&q| {
-                                let (x, y) = p(q);
-                                Seg::Line(x, y)
-                            }))
-                            .chain(std::iter::once(Seg::Close))
-                    })
-                    .collect(),
-                fill: Some(c),
-                stroke: None,
-            })
-            .collect();
+        // LAY-10: the SVG's outlines, the icon colour inside `fm_fill`.
+        let paths = svg::icon_paths(data, rgb(lk.icon_color.unwrap_or(lk.color)));
         let d = |v: f32| f64::from(v);
         out.shape(Shape::Icon {
             bounds: bounds((d(ir[0]), d(ir[1]), d(ir[2]), d(ir[3]))),

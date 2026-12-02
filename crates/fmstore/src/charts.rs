@@ -926,6 +926,28 @@ impl Chart {
     }
 }
 
+impl Chart {
+    /// A chart not yet in a file at `b`: [`chart_record`], no
+    /// calculations, `settings`.
+    pub fn new(b: Bounds, settings: Settings) -> Result<Self, ChartError> {
+        Ok(Self {
+            object: layouts::object_from_record(&chart_record(b))?,
+            calcs: vec![],
+            settings: Some(settings),
+            sort_index: None,
+        })
+    }
+
+    /// Sets or removes (`None`) the calculation of sub-node `sub`.
+    pub fn set_calc(&mut self, sub: u16, c: Option<Calc>) {
+        self.calcs.retain(|x| x.0 != sub);
+        if let Some(c) = c {
+            self.calcs.push((sub, c));
+            self.calcs.sort_by_key(|x| x.0);
+        }
+    }
+}
+
 /// What [`add_chart`] writes besides the template's block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartDef {
