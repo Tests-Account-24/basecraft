@@ -118,9 +118,9 @@ Status: **fail**
 
 ### VIS-02 — Main window, Layout mode with the Inspector (design.rs)
 
-- Pixels: mean absolute difference 3.5 / 255, 2.8% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 3.5 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 107 of 126 within ±2 px with the right label and font
+- Controls: 108 of 126 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**

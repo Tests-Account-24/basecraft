@@ -479,9 +479,9 @@ impl Designer {
             ui.max_rect().min - egui::vec2(1.0, 34.0),
             ui.max_rect().width(),
         );
-        // The fixed part, down to the fourth header, in a child: placed
-        // widgets move the cursor.
-        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 586.0), egui::Sense::hover());
+        // The fixed part, down to the fourth header (583 pt and the item
+        // spacing), in a child: placed widgets move the cursor.
+        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 583.0), egui::Sense::hover());
         let outer = ui;
         let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
         let id = ids[0];
