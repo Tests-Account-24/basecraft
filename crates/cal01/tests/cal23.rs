@@ -162,8 +162,9 @@ const RULES: &[(&str, &str)] = &[
     ("Furigana ( \"ｶﾀｶﾅ\" ; -1 )", ""),
 ];
 
-/// Decimals, written `1,5` in the observed file: tested in the fr file,
-/// whose formula decimal is `,` in cal01 (see the note on literals).
+/// Decimals, written `1,5` in the observed ja-JP file: a typed formula
+/// follows the active locale, the French system's in state 1 (LOC-01
+/// v1.2 §2.4.1), whatever the file's `Num.Decimal`.
 const DECIMALS: &[(&str, &str)] = &[
     ("NumToJText ( 1,5 ; 0 ; 0 )", "1.5"),
     ("NumToJText ( 1,5 ; 3 ; 2 )", "一.五"),
@@ -186,7 +187,7 @@ fn cal23_vectors() {
             }
         }
     }
-    let rules = check(RULES, ja) + check(DECIMALS, fmlocale::fr_fr());
+    let rules = check(RULES, ja) + check(DECIMALS, ja);
     println!(
         "CAL-23 vectors: {n} expressions, {cells}/16 NumToJText cells (1 unobserved), \
          {rules} rules: all passed"
