@@ -89,6 +89,22 @@ const CATEGORIES: &[(&str, &[u16])] = &[
     ),
 ];
 
+/// A new script « Nouveau script » (« Nouveau script 2 »… when the name
+/// is taken) holding `steps`.
+pub(crate) fn fresh_script(scripts: &[Script], id: u32, steps: Vec<Step>) -> Script {
+    let base = tr("New Script");
+    let name = std::iter::once(base.to_string())
+        .chain((2..).map(|n| format!("{base} {n}")))
+        .find(|n| scripts.iter().all(|s| &s.name != n))
+        .unwrap_or_default();
+    Script {
+        id,
+        name,
+        options: 8,
+        steps,
+    }
+}
+
 /// A calculation of the selected step that the editors can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
@@ -180,6 +196,7 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
 }
 
 /// The calculation editor dialog.
+#[derive(Clone, Debug)]
 struct CalcDialog {
     slot: Slot,
     text: String,
@@ -207,12 +224,8 @@ pub struct Workspace {
     /// The rename field takes the focus once, when renaming starts.
     rename_focus: bool,
     collapsed: BTreeSet<u32>,
-    /// Text of each calculation field of the selected step, and errors.
-    bufs: BTreeMap<Slot, String>,
-    errors: BTreeMap<Slot, String>,
-    calc: Option<CalcDialog>,
-    /// Button labels and the input label of a Show Custom Dialog step.
-    labels: Option<[String; 4]>,
+    /// The selected step's options editor.
+    ed: StepEditor,
     /// Breakpoints (script id, step index), kept for the session: the
     /// Script Debugger stops before these steps.
     pub breakpoints: BTreeSet<(u32, usize)>,
@@ -242,9 +255,7 @@ impl Workspace {
     fn select_step(&mut self, i: Option<usize>) {
         if self.step != i {
             self.step = i;
-            self.bufs.clear();
-            self.errors.clear();
-            self.labels = None;
+            self.ed.reset();
         }
     }
 
@@ -405,24 +416,13 @@ impl Workspace {
 
     fn new_script(&mut self) {
         let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let base = tr("New Script");
-        let name = std::iter::once(base.to_string())
-            .chain((2..).map(|n| format!("{base} {n}")))
-            .find(|n| self.scripts.iter().all(|s| &s.name != n))
-            .unwrap_or_default();
+        let script = fresh_script(&self.scripts, id, Vec::new());
+        let name = script.name.clone();
         let at = self
             .selected
             .and_then(|s| self.scripts.iter().position(|x| x.id == s))
             .map_or(self.scripts.len(), |i| i + 1);
-        self.scripts.insert(
-            at,
-            Script {
-                id,
-                name: name.clone(),
-                options: 8,
-                steps: Vec::new(),
-            },
-        );
+        self.scripts.insert(at, script);
         self.selected = Some(id);
         self.select_step(None);
         self.rename = Some((id, name));
@@ -882,10 +882,6 @@ impl Workspace {
 
     /// The parameter editor of the selected step.
     fn params(&mut self, ui: &mut egui::Ui, doc: &Doc) {
-        let names = Names {
-            db: &doc.db,
-            scripts: &[],
-        };
         let script_list: Vec<(u32, String)> = self
             .scripts
             .iter()
@@ -909,9 +905,7 @@ impl Workspace {
         egui::ScrollArea::vertical()
             .id_salt("ws_params_scroll")
             .show(ui, |ui| {
-                for (label, slot) in self.edit(ui, &mut st, &names, doc, &script_list) {
-                    self.calc_field(ui, label, &mut st, slot, &names);
-                }
+                self.ed.ui(ui, &mut st, doc, &script_list);
             });
         if st != before
             && let Some(s) = self.script_mut()
@@ -919,6 +913,73 @@ impl Workspace {
         {
             *x = st;
             self.changed();
+        }
+    }
+
+    /// The calculation dialog of the selected step's editor.
+    fn calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        if self.ed.calc.is_none() {
+            return;
+        }
+        let Some(i) = self.step else {
+            self.ed.calc = None;
+            return;
+        };
+        let Some(mut st) = self
+            .selected
+            .and_then(|id| self.scripts.iter().find(|s| s.id == id))
+            .and_then(|s| s.steps.get(i))
+            .cloned()
+        else {
+            self.ed.calc = None;
+            return;
+        };
+        if self.ed.calc_dialog(ctx, doc, &mut st)
+            && let Some(s) = self.script_mut()
+            && let Some(x) = s.steps.get_mut(i)
+        {
+            *x = st;
+            self.changed();
+        }
+    }
+}
+
+/// The options editor of one step, as the Script Workspace shows it below
+/// the steps; « Bouton Action » edits a button's step with it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StepEditor {
+    /// Text of each calculation field of the step, and errors.
+    bufs: BTreeMap<Slot, String>,
+    errors: BTreeMap<Slot, String>,
+    calc: Option<CalcDialog>,
+    /// Button labels and the input label of a Show Custom Dialog step.
+    labels: Option<[String; 4]>,
+}
+
+impl StepEditor {
+    /// Forgets the buffers of the step edited before.
+    pub(crate) fn reset(&mut self) {
+        self.bufs.clear();
+        self.errors.clear();
+        self.labels = None;
+    }
+
+    /// Edits `st` in place: its options and its calculation fields (whose
+    /// … button opens [`Self::calc_dialog`]). `scripts`: (id, name) for a
+    /// Perform Script step.
+    pub(crate) fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        st: &mut Step,
+        doc: &Doc,
+        scripts: &[(u32, String)],
+    ) {
+        let names = Names {
+            db: &doc.db,
+            scripts: &[],
+        };
+        for (label, slot) in self.edit(ui, st, &names, doc, scripts) {
+            self.calc_field(ui, label, st, slot, &names);
         }
     }
 
@@ -1339,8 +1400,12 @@ impl Workspace {
         calcs
     }
 
-    fn calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
-        let Some(d) = self.calc.as_mut() else { return };
+    /// The calculation dialog of a field of `st`, while open; `true` when
+    /// OK changed `st`.
+    pub(crate) fn calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Step) -> bool {
+        let Some(d) = self.calc.as_mut() else {
+            return false;
+        };
         let names = Names {
             db: &doc.db,
             scripts: &[],
@@ -1369,29 +1434,19 @@ impl Workspace {
                     && let Err(e) = names.compile_typed(&src)
                 {
                     d.error = Some(e.to_string());
-                    return;
+                    return false;
                 }
                 let slot = d.slot;
                 self.calc = None;
-                let Some(i) = self.step else { return };
-                let Some(mut st) = self
-                    .selected
-                    .and_then(|id| self.scripts.iter().find(|s| s.id == id))
-                    .and_then(|s| s.steps.get(i))
-                    .cloned()
-                else {
-                    return;
-                };
-                self.apply_calc(&mut st, slot, &src, &names);
-                if let Some(s) = self.script_mut()
-                    && let Some(x) = s.steps.get_mut(i)
-                {
-                    *x = st;
-                    self.changed();
-                }
+                let before = st.clone();
+                self.apply_calc(st, slot, &src, &names);
+                *st != before
             }
-            Some(false) => self.calc = None,
-            None => {}
+            Some(false) => {
+                self.calc = None;
+                false
+            }
+            None => false,
         }
     }
 }

@@ -659,3 +659,83 @@ fn lay02_o11_portal_row_states() {
     // Active row back on: the original bytes.
     assert_eq!(portal_rows::set(&active_off, true, true), style);
 }
+
+/// LAY-02 §2.5: a button's script parameter is stored under
+/// `[obj].[17].[128].[5]` with the calculation flag `0x4000` in 16.3.3,
+/// and a single step keeps its options (Go to Record [Next]).
+#[test]
+fn button_step_parameters_are_saved() {
+    use fmp12::scripts::{Calc, RecordDest, Step, StepParams, id, targeted_step};
+    let Some(dir) = template_dir() else { return };
+    let f = fmp12::File::open(dir.join("Contacts").join("en.fmp12")).unwrap();
+    let mut ls = fmp12::layouts::layouts(&f).unwrap();
+    let l = ls.iter_mut().find(|l| l.name == "Contact List").unwrap();
+    let mut nb = object(l, 7).clone();
+    nb.id = l.objects.iter().map(|o| o.id).max().unwrap() + 1;
+    let mut ps = targeted_step(id::PERFORM_SCRIPT, 2);
+    let param = Calc(fmp12::save::text_literal_tokens("abc"));
+    ps.params = StepParams::PerformScript {
+        script: Some(2),
+        parameter: Some(param.clone()),
+    };
+    nb.button = Some(ps);
+    let mut next = Step::new(id::GO_TO_RECORD);
+    next.params = StepParams::GoToRecord {
+        dest: RecordDest::Next,
+        exit_after_last: false,
+        dialog: false,
+    };
+    l.objects.iter_mut().find(|o| o.id == 7).unwrap().button = Some(next);
+    l.objects.push(nb.clone());
+    let lid = l.id;
+
+    let g = fmp12::File::from_bytes(fmp12::save::save_layouts(&f, &ls).unwrap()).unwrap();
+    let after = fmp12::layouts::layouts(&g).unwrap();
+    let l2 = after.iter().find(|l| l.id == lid).unwrap();
+    let b = object(l2, nb.id).button.clone().unwrap();
+    assert_eq!(
+        b.params,
+        StepParams::PerformScript {
+            script: Some(2),
+            parameter: Some(param.clone()),
+        }
+    );
+    assert_ne!(b.options & 0x4000, 0, "calculation flag");
+    assert_eq!(
+        kv_at(&g, &[4, 5, lid, 5, nb.id as u32, 17, 128, 5], 5),
+        Some(param.0)
+    );
+    assert!(matches!(
+        object(l2, 7).button.as_ref().unwrap().params,
+        StepParams::GoToRecord {
+            dest: RecordDest::Next,
+            ..
+        }
+    ));
+    // Removing the parameter removes its node.
+    let mut ls = after.clone();
+    let o = ls
+        .iter_mut()
+        .find(|l| l.id == lid)
+        .unwrap()
+        .objects
+        .iter_mut()
+        .find(|o| o.id == nb.id)
+        .unwrap();
+    o.button.as_mut().unwrap().params = StepParams::PerformScript {
+        script: Some(2),
+        parameter: None,
+    };
+    let h = fmp12::File::from_bytes(fmp12::save::save_layouts(&g, &ls).unwrap()).unwrap();
+    assert_eq!(
+        kv_at(&h, &[4, 5, lid, 5, nb.id as u32, 17, 128, 5], 5),
+        None
+    );
+    let l3 = fmp12::layouts::layouts(&h).unwrap();
+    let b = object(l3.iter().find(|l| l.id == lid).unwrap(), nb.id)
+        .button
+        .clone()
+        .unwrap();
+    assert_eq!(b.options & 0x4000, 0);
+    fmp12::scripts::scripts(&h).unwrap();
+}

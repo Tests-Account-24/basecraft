@@ -1307,6 +1307,9 @@ fn bounds_msg(old: MsgBuf, b: &Bounds) -> MsgBuf {
 /// 14-byte inline block}`, see [`crate::scripts::button_action`].
 fn step_msg(old: MsgBuf, s: &crate::scripts::Step) -> MsgBuf {
     let mut m = old;
+    // Typed parameters into the options (0x4000: a calculation attached).
+    let mut s = s.clone();
+    s.sync();
     let mut block = s.raw.get(6..20).unwrap_or_default().to_vec();
     block.resize(14, 0);
     m.set(1, Field::Varint(s.id as u64));

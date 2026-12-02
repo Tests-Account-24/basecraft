@@ -612,6 +612,15 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
     })
 }
 
+/// A button's step parameter tree `[obj].[17]` as written (LAY-02 §2.5:
+/// the script parameter at `.[17].[128].[5]`), its typed parameters
+/// synced first ([`crate::scripts::Step::sync`]); `None` when empty.
+fn button_params(o: &crate::layouts::LayoutObject) -> Option<crate::scripts::RawParams> {
+    let mut s = o.button.clone()?;
+    s.sync();
+    Some(s.raw_params).filter(|p| !p.kv.is_empty() || !p.long.is_empty())
+}
+
 /// Entries of a calculation node: (object, sub-path, token stream).
 type CalcEntries<'a> = dyn Fn(u64, &[u32], &[u8]) -> Vec<Entry> + 'a;
 
@@ -835,9 +844,8 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 // A chart's calculations (two-byte sub-nodes) and
                 // settings (`8B`): `fmstore::charts` rewrites them.
                 _ if n.chart.is_some() && (e.path[5].len() == 2 || p[5] == 139) => true,
-                _ if p[5] == 17 => {
-                    o.button.as_ref().map(|s| s.id) == n.button.as_ref().map(|s| s.id)
-                }
+                // A button's step parameters, rewritten when they change.
+                _ if p[5] == 17 => button_params(o) == button_params(n),
                 _ => match node_calc(n, p[5]) {
                     Some(new_calc) => node_calc(o, p[5]) == Some(new_calc),
                     None => true,
@@ -905,6 +913,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             if o.name != n.name {
                 add.push(kv_entry(&node(n.id), 16, encode_text(&n.name)));
             }
+            if let Some(p) = button_params(n).filter(|p| button_params(o).as_ref() != Some(p)) {
+                add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
+            }
             add.extend(node_entries(n, Some(o)));
         }
         for n in &added {
@@ -929,6 +940,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             let seed = (l as u64) << 32 | n.id;
             add.push(kv_entry(&node(n.id), 216, fresh_uuid(seed)));
             add.push(kv_entry(&node(n.id), 217, fresh_uuid(seed)));
+            if let Some(p) = button_params(n) {
+                add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
+            }
             add.extend(node_entries(n, None));
         }
         // Last object id: `[4].[5].[L].[5]` key 0.
