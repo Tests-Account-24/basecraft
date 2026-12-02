@@ -125,9 +125,33 @@ enum Tab {
 /// Layouts menu commands, run on the file by [`run_layout_op`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutOp {
-    New { name: String, to: u32 },
+    New {
+        name: String,
+        to: u32,
+    },
+    /// LAY-11: a label or envelope layout (`fmstore::labels`).
+    Wizard {
+        name: String,
+        to: u32,
+        kind: NewKind,
+    },
     Duplicate,
     Delete,
+}
+
+/// What New Layout/Report makes (LAY-11 §2.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewKind {
+    Standard,
+    /// *Etiquettes*: the format (J8159 by default) and the merge text.
+    Labels {
+        format: fmstore::labels::LabelFormat,
+        content: String,
+    },
+    /// *Enveloppes*: the merge text.
+    Envelopes {
+        content: String,
+    },
 }
 
 /// What to do once the "save changes?" question is answered.
@@ -220,6 +244,7 @@ enum Dialog {
     NewLayout {
         name: String,
         to: u32,
+        kind: NewKind,
     },
     DeleteLayout,
 }
@@ -1055,7 +1080,11 @@ impl Designer {
             .map(|n| format!("{base} {n}"))
             .find(|n| doc.db.layouts.iter().all(|l| &l.name != n))
             .unwrap_or_default();
-        self.dialog = Some(Dialog::NewLayout { name, to });
+        self.dialog = Some(Dialog::NewLayout {
+            name,
+            to,
+            kind: NewKind::Standard,
+        });
     }
 
     /// Layouts › Delete Layout…: asks first.
@@ -3327,7 +3356,7 @@ impl Designer {
                     buttons(ui, ok, &mut done, &mut close);
                 });
             }
-            Some(Dialog::NewLayout { name, to }) => {
+            Some(Dialog::NewLayout { name, to, kind }) => {
                 egui::Modal::new(egui::Id::NULL.with("new_layout")).show(ctx, |ui| {
                     ui.set_min_width(320.0);
                     ui.heading(tr("New Layout/Report"));
@@ -3337,6 +3366,7 @@ impl Designer {
                         ui.label(tr("Layout Name"));
                         ui.text_edit_singleline(name);
                     });
+                    new_kind(ui, kind, &fields_of(*to));
                     buttons(ui, !name.trim().is_empty(), &mut done, &mut close);
                 });
             }
@@ -3417,10 +3447,11 @@ impl Designer {
                 script,
                 target,
             } => self.set_button(rect, edit, &label, script, target),
-            Dialog::NewLayout { name, to } => {
-                self.pending = Some(Then::Op(LayoutOp::New {
-                    name: name.trim().to_string(),
-                    to,
+            Dialog::NewLayout { name, to, kind } => {
+                let name = name.trim().to_string();
+                self.pending = Some(Then::Op(match kind {
+                    NewKind::Standard => LayoutOp::New { name, to },
+                    kind => LayoutOp::Wizard { name, to, kind },
                 }));
             }
             Dialog::DeleteLayout => self.pending = Some(Then::Op(LayoutOp::Delete)),
@@ -3831,6 +3862,96 @@ fn paint_object(
     }
 }
 
+/// New Layout/Report's kind (LAY-11 §2.1): a form, *Etiquettes* (J8159
+/// or *Autre*) or *Enveloppes*, with the merge text the wizard places.
+fn new_kind(ui: &mut egui::Ui, kind: &mut NewKind, fields: &[(u32, String)]) {
+    use fmstore::labels::LabelFormat;
+    ui.horizontal(|ui| {
+        let content = match kind {
+            NewKind::Labels { content, .. } | NewKind::Envelopes { content } => content.clone(),
+            NewKind::Standard => String::new(),
+        };
+        let std = matches!(kind, NewKind::Standard);
+        let lab = matches!(kind, NewKind::Labels { .. });
+        let env = matches!(kind, NewKind::Envelopes { .. });
+        if ui.radio(std, tr("Form")).clicked() {
+            *kind = NewKind::Standard;
+        }
+        let to_lab = ui.radio(lab, tr("Labels")).clicked() && !lab;
+        let to_env = ui.radio(env, tr("Envelopes")).clicked() && !env;
+        if to_lab {
+            *kind = NewKind::Labels {
+                format: LabelFormat::default(),
+                content,
+            };
+        } else if to_env {
+            *kind = NewKind::Envelopes { content };
+        }
+    });
+    let content = match kind {
+        NewKind::Standard => return,
+        NewKind::Labels { format, content } => {
+            let mut other = format.reference.is_none();
+            ui.horizontal(|ui| {
+                ui.label(tr("Label layout"));
+                ui.radio_value(&mut other, false, "J8159");
+                ui.radio_value(&mut other, true, tr("Other label size"));
+            });
+            if other && format.reference.is_some() {
+                let j = LabelFormat::J8159;
+                *format = LabelFormat::custom(j.per_row, j.width, j.height, j.margins);
+            } else if !other {
+                *format = LabelFormat::J8159;
+            }
+            if other {
+                egui::Grid::new("nl_label_size").show(ui, |ui| {
+                    ui.label(tr("Labels across the page"));
+                    ui.add(egui::DragValue::new(&mut format.per_row).range(1..=20));
+                    ui.end_row();
+                    ui.label(tr("Width (cm)"));
+                    ui.add(
+                        egui::DragValue::new(&mut format.width)
+                            .range(0.5..=30.0)
+                            .speed(0.01),
+                    );
+                    ui.end_row();
+                    ui.label(tr("Height (cm)"));
+                    ui.add(
+                        egui::DragValue::new(&mut format.height)
+                            .range(0.5..=30.0)
+                            .speed(0.01),
+                    );
+                    ui.end_row();
+                });
+                let mut fixed = format.margins.is_some();
+                if ui.checkbox(&mut fixed, tr("Fixed page margins")).changed() {
+                    format.margins = fixed.then_some(fmstore::labels::Margins::all(0.42));
+                }
+            }
+            content
+        }
+        NewKind::Envelopes { content } => content,
+    };
+    ui.label(tr("Contents"));
+    ui.add(
+        egui::TextEdit::multiline(content)
+            .desired_rows(4)
+            .id_salt("nl_content"),
+    );
+    egui::ComboBox::from_id_salt("nl_add_field")
+        .selected_text(tr("Add Field"))
+        .show_ui(ui, |ui| {
+            for (_, n) in fields {
+                if ui.selectable_label(false, n).clicked() {
+                    if !content.is_empty() && !content.ends_with('\n') {
+                        content.push('\n');
+                    }
+                    content.push_str(&format!("<<{n}>>"));
+                }
+            }
+        });
+}
+
 /// Layouts of `doc.db` that have a table occurrence (folders excluded).
 pub fn reload_layouts(d: &mut Doc) {
     d.layouts =
@@ -3852,6 +3973,7 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
     let written = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
     let bytes = fmp12::containers::save_layout_pictures(&written, &d.file, &d.db.pictures)
         .map_err(|x| e(&x))?;
+    let bytes = crate::layout_setup::write_print_setups(bytes, &d.file, d);
     d.file = d.file.replaced(bytes).map_err(|x| e(&x))?;
     let cur = d.layouts.get(current).cloned().ok_or("no layout")?;
     let name = |base: &str, d: &Doc| {
@@ -3867,6 +3989,37 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
                 d.db.edit_schema(&mut d.file, |ed| ed.new_layout(*to, &n))
                     .map_err(|x| e(&x))?;
             Some(id)
+        }
+        LayoutOp::Wizard { name: n, to, kind } => {
+            use fmstore::labels::{create_envelope_layout, create_label_layout};
+            let n = name(n, d);
+            // The occurrence as a layout stores it (`02` field 2).
+            let occ =
+                d.db.layouts
+                    .iter()
+                    .find(|l| (l.table_occurrence & 0xFFF) as u32 == *to)
+                    .map_or(0x104000 | *to, |l| l.table_occurrence as u32);
+            let (user, account) = crate::author_names(d);
+            let who = fmstore::tables::Author {
+                user: &user,
+                account: &account,
+            };
+            let st = fmstore::update::Layout::default();
+            let mut b = d.file.bytes().to_vec();
+            let made = match kind {
+                NewKind::Labels { format, content } => {
+                    create_label_layout(&mut b, &n, occ, format, content, true, None, who, st)
+                }
+                NewKind::Envelopes { content } => {
+                    create_envelope_layout(&mut b, &n, occ, content, true, None, who, st)
+                }
+                NewKind::Standard => {
+                    return run_layout_op(d, current, &LayoutOp::New { name: n, to: *to });
+                }
+            }
+            .map_err(|x| format!("{x:?}"))?;
+            d.db.replace_file(&mut d.file, b).map_err(|x| e(&x))?;
+            Some(made.id)
         }
         LayoutOp::Duplicate => {
             let n = name(&format!("{} {}", cur.name, tr("Copy")), d);
@@ -4711,5 +4864,64 @@ pub(crate) mod tests {
         let l = back.iter().find(|l| l.name == "Meeting Details").unwrap();
         let o = l.objects.iter().find(|o| o.id == 26).unwrap();
         assert_eq!(o.text.as_deref(), Some(want.as_str()));
+    }
+
+    /// LAY-11: New Layout/Report › Labels (J8159) and Envelopes make
+    /// layouts on the chosen occurrence through `fmstore::labels`, with
+    /// the merge text and the print setup.
+    #[test]
+    fn label_wizard_creates_a_layout() {
+        use fmstore::labels::{LabelFormat, read_print_flags, read_print_setup};
+        let bytes = fmp12::schema_edit::new_file("Contacts").unwrap();
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let db = engine::Database::load(&file).unwrap();
+        let mut d = Doc {
+            name: "Contacts".into(),
+            layouts: db.layouts.clone(),
+            db,
+            file,
+            path: None,
+            triggers: Default::default(),
+            related_cache: Default::default(),
+        };
+        let to = (d.layouts[0].table_occurrence & 0xFFF) as u32;
+        let kind = NewKind::Labels {
+            format: LabelFormat::default(),
+            content: "<<Name>>\n<<City>>".into(),
+        };
+        let op = LayoutOp::Wizard {
+            name: "Etiquettes".into(),
+            to,
+            kind,
+        };
+        let i = run_layout_op(&mut d, 0, &op).unwrap();
+        let l = d.layouts[i].clone();
+        assert_eq!(l.name, "Etiquettes");
+        assert_eq!((l.table_occurrence & 0xFFF) as u32, to);
+        let t = l.objects.iter().find(|o| o.text.is_some()).unwrap();
+        assert_eq!(t.text.as_deref(), Some("<<Name>>\r<<City>>"));
+        let p = read_print_setup(d.file.bytes(), l.id).unwrap().unwrap();
+        assert_eq!((p.columns, p.column_width), (3, 189.0));
+        let f = read_print_flags(d.file.bytes(), l.id).unwrap().unwrap();
+        assert!(f.columns && f.vertical && f.fixed_margins);
+        let env = LayoutOp::Wizard {
+            name: "Enveloppes".into(),
+            to,
+            kind: NewKind::Envelopes {
+                content: "<<Name>>".into(),
+            },
+        };
+        let j = run_layout_op(&mut d, i, &env).unwrap();
+        assert_eq!(d.layouts[j].name, "Enveloppes");
+        assert_eq!(d.layouts.len(), 3);
+        // Layout Setup › Printing (E14, E15): Recto verso on, then Save:
+        // written through `set_print_setup`, the wizard's 189 kept.
+        let k = d.db.layouts.iter().position(|x| x.id == l.id).unwrap();
+        d.db.layouts[k].options |= fmstore::labels::F1_DUPLEX;
+        let b = crate::saved_bytes(&d, None).unwrap();
+        let f = read_print_flags(&b, l.id).unwrap().unwrap();
+        assert!(f.duplex && f.columns && f.vertical && f.fixed_margins);
+        let p = read_print_setup(&b, l.id).unwrap().unwrap();
+        assert_eq!((p.columns, p.column_width), (3, 189.0));
     }
 }

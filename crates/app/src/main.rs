@@ -250,6 +250,18 @@ struct App {
     fit_width: bool,
 }
 
+/// Who makes a change through `fmstore` (`FC01`, `FC02`): the user name
+/// of the preferences (else the system's) and the account.
+pub(crate) fn author_names(d: &Doc) -> (String, String) {
+    let user = Some(prefs::get().user)
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| std::env::var("USERNAME").ok())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    let account = d.db.session().map_or("Admin", |s| s.account_name());
+    (user, account.to_string())
+}
+
 /// The bytes File › Save writes for `d`: records, globals and containers
 /// (`Database::save`), then layouts, then the scripts when given.
 pub(crate) fn saved_bytes(
@@ -264,6 +276,8 @@ pub(crate) fn saved_bytes(
         &d.file,
         &d.db.pictures,
     )?;
+    // Layout Setup › Printing (LAY-11 §2.4.1).
+    let b = layout_setup::write_print_setups(b, &d.file, d);
     match scripts {
         Some(list) => fmp12::scripts_save::save_scripts(&fmp12::File::from_bytes(b)?, list),
         None => Ok(b),
