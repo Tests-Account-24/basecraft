@@ -17,13 +17,18 @@
 //! which [`AccountStep`] neither reads nor writes (its part number is not
 //! specified; the script catalog keeps every part as read).
 //!
+//! SEC-02 v1.0 §2.3 extends it: Re-Login runs (212 when
+//! [`AccountStore::authenticate`] refuses, the session unchanged), its
+//! password kept as an opaque [`Secret`] calculation (never evaluated
+//! here, never written to XML, stored in part `0001`, a BaseCraft choice:
+//! 🔸 the part number is not specified); account names match without
+//! regard to case; a pasted `PrivilegeSet` is matched by `id` only.
+//!
 //! Choices (spec silent or 🔸):
-//! - 🔸 Re-Login and Change Password only store and parse; running them
-//!   gives 0 and touches nothing;
+//! - 🔸 Change Password only stores and parses; running it gives 0 and
+//!   touches nothing;
 //! - Add Account checks, in order: empty name 5, no privilege set 5,
 //!   existing name 12; Delete and deactivate check 217 before 212;
-//! - account names are compared as given (case included) by
-//!   [`MemAccounts`];
 //! - XML order: `NoInteract` (83, 138) then `DisableStepCollapsed`, then
 //!   §2.2's list; `PrivilegeSet` is written when the set is not 0 or a
 //!   name is given (a fresh step has none, §2.2);
@@ -34,6 +39,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::privileges::{PrivilegeSet, standard};
 use crate::runtime::COMMAND_INVALID;
 use crate::scripts::{Calc, HAS_CALC, NO_DIALOG, ObjRef, Part, Step};
 use crate::textio::xml_escape;
@@ -66,8 +72,7 @@ pub const ADMIN_ACCOUNT: u16 = 217;
 pub const OPTION_GIVEN: u16 = 0x0002;
 
 /// The standard privilege sets: number, name in the French application
-/// (clipboard XML), and `Get ( AccountPrivilegeSetName )`. Only
-/// `[Full Access]` was observed (🔸 the other two English names).
+/// (clipboard XML), and `Get ( AccountPrivilegeSetName )` (SEC-02 §2.1).
 pub const PRIVILEGE_SETS: [(u32, &str, &str); 3] = [
     (1, "[Accès intégral]", "[Full Access]"),
     (2, "[Saisie de données uniquement]", "[Data Entry Only]"),
@@ -88,19 +93,28 @@ pub fn account_privilege_set_name(id: u32) -> Option<&'static str> {
     PRIVILEGE_SETS.iter().find(|s| s.0 == id).map(|s| s.2)
 }
 
-/// A pasted `PrivilegeSet`: by number, else by exact name; unknown → 0.
-pub fn privilege_set_ref(id: Option<&str>, name: Option<&str>) -> u32 {
-    let by_id = id
-        .and_then(|i| i.trim().parse::<u32>().ok())
-        .filter(|i| PRIVILEGE_SETS.iter().any(|s| s.0 == *i));
-    let by_name = || {
-        PRIVILEGE_SETS
-            .iter()
-            .find(|s| Some(s.1) == name)
-            .map(|s| s.0)
-    };
-    by_id.or_else(by_name).unwrap_or(0)
+/// A pasted `PrivilegeSet`, matched by number (SEC-02 §2.3; the name is
+/// rewritten from it); no or unknown number → 0. SCR-18 §2.2 also matched
+/// an exact name; SEC-02 says a set without `id` is lost, and wins.
+pub fn privilege_set_ref(id: Option<&str>, _name: Option<&str>) -> u32 {
+    id.and_then(|i| i.trim().parse::<u32>().ok())
+        .filter(|i| PRIVILEGE_SETS.iter().any(|s| s.0 == *i))
+        .unwrap_or(0)
 }
+
+/// A password calculation: opaque, never evaluated nor shown (its
+/// `Debug` hides it).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret<N>(pub N);
+
+impl<N> std::fmt::Debug for Secret<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// The stored part of Re-Login's password (BaseCraft choice, 🔸).
+pub const PASSWORD_PART: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountAction {
@@ -118,7 +132,6 @@ pub enum AccountAction {
     },
     /// 🔸 store and parse only.
     ChangePassword,
-    /// 🔸 store and parse only.
     ReLogin,
 }
 
@@ -181,6 +194,8 @@ pub struct AccountStep<N> {
     pub action: AccountAction,
     /// Not for Change Password.
     pub name: Option<N>,
+    /// Re-Login's password (SEC-02 §2.3), opaque.
+    pub password: Option<Secret<N>>,
     /// `NoInteract` / flag `0080` (83, 138).
     pub no_dialog: bool,
     /// Flag `0002` (134, 136, 137).
@@ -194,6 +209,7 @@ impl<N> AccountStep<N> {
             collapsed: false,
             action,
             name: None,
+            password: None,
             no_dialog: false,
             option_given: false,
         }
@@ -270,7 +286,8 @@ impl AccountStep<String> {
         )
     }
 
-    /// A pasted step; password elements are dropped (§2.2).
+    /// A pasted step; password elements are dropped (§2.2), except
+    /// Re-Login's, kept opaque (SEC-02 §2.3) and never written back.
     pub fn from_xml(xml: &str) -> Option<Self> {
         let root = parse(xml).ok()?;
         let st = if root.name == "Step" {
@@ -301,11 +318,16 @@ impl AccountStep<String> {
             .and_then(|e| e.all("Calculation").next())
             .map(Element::text)
             .filter(|_| code != CHANGE_PASSWORD);
+        let password = child("Password")
+            .and_then(|e| e.all("Calculation").next())
+            .filter(|_| code == RE_LOGIN)
+            .map(|e| Secret(e.text()));
         Some(Self {
             enabled: st.attr("enable") != Some("False"),
             collapsed: is("DisableStepCollapsed", "state", "True"),
             action,
             name,
+            password,
             no_dialog: action.has_dialog_option() && is("NoInteract", "state", "True"),
             option_given: match code {
                 ADD_ACCOUNT | RESET_ACCOUNT_PASSWORD => child("ChgPwdOnNextLogin").is_some(),
@@ -352,17 +374,25 @@ impl AccountStep<Calc> {
         if self.option_given && !self.action.has_dialog_option() {
             flags |= OPTION_GIVEN;
         }
+        let pwd = self
+            .password
+            .clone()
+            .filter(|_| self.code() == RE_LOGIN)
+            .map(|p| (PASSWORD_PART, p.0));
         let parts = name
-            .map(|c| {
-                BTreeMap::from([(
-                    0,
+            .map(|c| (0, c))
+            .into_iter()
+            .chain(pwd)
+            .map(|(k, c)| {
+                (
+                    k,
                     Part {
                         calc: Some(c),
                         ..Part::default()
                     },
-                )])
+                )
             })
-            .unwrap_or_default();
+            .collect();
         Step {
             code: self.code(),
             enabled: self.enabled,
@@ -375,7 +405,8 @@ impl AccountStep<Calc> {
     }
 
     /// A stored step's options; `None` for another step. Flag `0002` is
-    /// kept, not interpreted; other parts (passwords) are not read.
+    /// kept, not interpreted; other parts (passwords) are not read, but
+    /// Re-Login's, kept opaque.
     pub fn from_step(s: &Step) -> Option<Self> {
         let c = s.param != 0;
         let action = match s.code {
@@ -401,6 +432,12 @@ impl AccountStep<Calc> {
                 .get(&0)
                 .and_then(|p| p.calc.clone())
                 .filter(|_| s.code != CHANGE_PASSWORD),
+            password: s
+                .parts
+                .get(&PASSWORD_PART)
+                .and_then(|p| p.calc.clone())
+                .filter(|_| s.code == RE_LOGIN)
+                .map(Secret),
             no_dialog: s.flags & NO_DIALOG != 0,
             option_given: s.flags & OPTION_GIVEN != 0,
         })
@@ -409,7 +446,9 @@ impl AccountStep<Calc> {
 
 // ------------------------------------------------------------ runtime
 
-/// The account catalogue, abstract. No password ever crosses it.
+/// The account catalogue, abstract. No password ever crosses it: a
+/// password is an opaque calculation handed to [`Self::authenticate`].
+/// Names match without regard to case (SEC-02 §2.3).
 pub trait AccountStore {
     fn exists(&self, name: &str) -> bool;
     fn add(&mut self, name: &str, privilege_set_id: u32, change_on_next_login: bool);
@@ -418,6 +457,17 @@ pub trait AccountStore {
     fn reset_password_flag(&mut self, name: &str, change_on_next_login: bool);
     /// `name` is the session's own full-access account.
     fn is_current_admin(&self, name: &str) -> bool;
+    /// Re-Login's check of `name` with its password calculation (`None`
+    /// without one). The store decides; the caller never evaluates it.
+    fn authenticate(&self, name: &str, password: Option<&Calc>) -> bool;
+    /// The session's account becomes `name`, as typed.
+    fn login(&mut self, name: &str);
+    /// `Get ( AccountName )`: the name as typed at login; `""` without a
+    /// session account.
+    fn current_name(&self) -> String;
+    /// The session account's privilege set; `None` without a session
+    /// account (everything allowed, as before SEC-02).
+    fn current_privilege_set(&self) -> Option<PrivilegeSet>;
 }
 
 /// One fictitious account of [`MemAccounts`].
@@ -429,11 +479,15 @@ pub struct MemAccount {
 }
 
 /// Fictitious accounts in memory, with no passwords; `current` is the
-/// session's account.
+/// session's account as typed at login. Keys keep the case they were
+/// added with; lookups ignore it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemAccounts {
     pub accounts: BTreeMap<String, MemAccount>,
     pub current: String,
+    /// There are no passwords: this flag alone makes
+    /// [`AccountStore::authenticate`] refuse (a « wrong password »).
+    pub reject_passwords: bool,
 }
 
 impl MemAccounts {
@@ -446,11 +500,28 @@ impl MemAccounts {
         m.add(name, 1, false);
         m
     }
+
+    /// Account `name`, any case.
+    pub fn get(&self, name: &str) -> Option<&MemAccount> {
+        let k = name.to_lowercase();
+        self.accounts
+            .iter()
+            .find(|(n, _)| n.to_lowercase() == k)
+            .map(|(_, a)| a)
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut MemAccount> {
+        let k = name.to_lowercase();
+        self.accounts
+            .iter_mut()
+            .find(|(n, _)| n.to_lowercase() == k)
+            .map(|(_, a)| a)
+    }
 }
 
 impl AccountStore for MemAccounts {
     fn exists(&self, name: &str) -> bool {
-        self.accounts.contains_key(name)
+        self.get(name).is_some()
     }
     fn add(&mut self, name: &str, privilege_set: u32, change_on_next_login: bool) {
         self.accounts.insert(
@@ -463,29 +534,52 @@ impl AccountStore for MemAccounts {
         );
     }
     fn delete(&mut self, name: &str) {
-        self.accounts.remove(name);
+        let k = name.to_lowercase();
+        self.accounts.retain(|n, _| n.to_lowercase() != k);
     }
     fn set_active(&mut self, name: &str, active: bool) {
-        if let Some(a) = self.accounts.get_mut(name) {
+        if let Some(a) = self.get_mut(name) {
             a.active = active;
         }
     }
     fn reset_password_flag(&mut self, name: &str, change_on_next_login: bool) {
-        if let Some(a) = self.accounts.get_mut(name) {
+        if let Some(a) = self.get_mut(name) {
             a.change_on_next_login = change_on_next_login;
         }
     }
     fn is_current_admin(&self, name: &str) -> bool {
-        name == self.current
-            && self
-                .accounts
-                .get(name)
-                .is_some_and(|a| a.privilege_set == 1)
+        name.to_lowercase() == self.current.to_lowercase()
+            && self.get(name).is_some_and(|a| a.privilege_set == 1)
+    }
+    fn authenticate(&self, name: &str, _password: Option<&Calc>) -> bool {
+        !self.reject_passwords && self.get(name).is_some_and(|a| a.active)
+    }
+    fn login(&mut self, name: &str) {
+        self.current = name.into();
+    }
+    fn current_name(&self) -> String {
+        self.current.clone()
+    }
+    fn current_privilege_set(&self) -> Option<PrivilegeSet> {
+        let a = self.get(&self.current)?;
+        // An unknown set gives nothing: a new set's defaults.
+        Some(standard(a.privilege_set).unwrap_or_else(|| PrivilegeSet::new(a.privilege_set)))
     }
 }
 
+/// *Reconnexion* (SEC-02 §2.3): 212 when the store refuses `name` with
+/// `password`, the session unchanged; else the session is `name`.
+pub fn relogin(name: &str, password: Option<&Calc>, store: &mut dyn AccountStore) -> u16 {
+    if !store.authenticate(name, password) {
+        return INVALID_ACCOUNT;
+    }
+    store.login(name);
+    0
+}
+
 /// One step's error code (§2.4); `name` is the evaluated account name
-/// (`None` without one).
+/// (`None` without one). Re-Login runs with no password here; the
+/// runtime calls [`relogin`] with the step's.
 pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountStore) -> u16 {
     let name = name.unwrap_or("");
     match *action {
@@ -502,8 +596,9 @@ pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountSt
                 0
             }
         }
+        AccountAction::ReLogin => relogin(name, None, store),
         // 🔸 not run (§1): nothing is touched.
-        AccountAction::ChangePassword | AccountAction::ReLogin => 0,
+        AccountAction::ChangePassword => 0,
         AccountAction::Delete | AccountAction::Enable { deactivate: true }
             if store.is_current_admin(name) =>
         {

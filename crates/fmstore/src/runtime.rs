@@ -1164,6 +1164,23 @@ impl Runtime {
     pub fn last_error(&self) -> u16 {
         self.last_error
     }
+    /// `Get ( AccountName )` (SEC-02 §2.3): as typed at login.
+    pub fn account_name(&self) -> String {
+        self.accounts.current_name()
+    }
+    /// `Get ( AccountPrivilegeSetName )` and `Get ( CurrentPrivilegeSetName )`:
+    /// English for a standard set (SEC-02 §2.1); empty without an account.
+    pub fn account_privilege_set_name(&self) -> String {
+        self.accounts
+            .current_privilege_set()
+            .map_or_else(String::new, |p| p.get_name().to_string())
+    }
+    /// `Get ( AccountExtendedPrivileges )`.
+    pub fn account_extended_privileges(&self) -> String {
+        self.accounts
+            .current_privilege_set()
+            .map_or_else(String::new, |p| p.get_extended())
+    }
     /// `Get ( TransactionOpenState )`.
     pub fn transaction_open_state(&self) -> u8 {
         self.tx.open_state()
@@ -2052,17 +2069,23 @@ impl Runtime {
                 }
             }
             c if crate::accountsteps::ACCOUNT_STEPS.contains(&c) => {
-                use crate::accountsteps::{AccountStep, CHANGE_PASSWORD, RE_LOGIN, run};
+                use crate::accountsteps::{AccountStep, CHANGE_PASSWORD, RE_LOGIN, relogin, run};
                 // SCR-18: the name (part `0000`) only; passwords are never
-                // evaluated, and 83 / 138 evaluate nothing (🔸).
+                // evaluated: Re-Login hands its opaque calculation to the
+                // store (SEC-02 §2.3); 83 evaluates nothing (🔸).
                 let name = match c {
-                    CHANGE_PASSWORD | RE_LOGIN => None,
+                    CHANGE_PASSWORD => None,
                     _ => match self.text_part(step, 0, calc) {
                         Ok(n) => n,
                         Err(e) => return Ok(Some(e)),
                     },
                 };
                 match AccountStep::from_step(step) {
+                    Some(s) if c == RE_LOGIN => relogin(
+                        name.as_deref().unwrap_or(""),
+                        s.password.as_ref().map(|p| &p.0),
+                        self.accounts.as_mut(),
+                    ),
                     Some(s) => run(&s.action, name.as_deref(), self.accounts.as_mut()),
                     None => COMMAND_INVALID,
                 }
@@ -2613,7 +2636,20 @@ impl Runtime {
 
     // ---- record and window operations, also for [`Calc::step`] ----
 
+    /// SEC-02 §2.4: may the session's privilege set do `op` on a record?
+    /// Err(200) when not; everything is allowed without a session account.
+    /// 🔸 hook for the per-table / per-field custom permissions (§4).
+    fn may(&self, op: crate::privileges::RecordOp) -> Result<(), u16> {
+        match self.accounts.current_privilege_set() {
+            Some(p) if !p.allows(op) => Err(crate::privileges::ACCESS_DENIED),
+            _ => Ok(()),
+        }
+    }
+
+    /// Opens the front record for editing: every write of a non-global
+    /// field comes here, so the edit privilege is checked here (SEC-02).
     fn lock(&mut self) -> Result<(), u16> {
+        self.may(crate::privileges::RecordOp::Edit)?;
         let w = self.window();
         let (win, t, id) = (w.id, w.record.table, w.record.id);
         self.locks.open(win, t, id)
@@ -2702,6 +2738,9 @@ impl Runtime {
     /// *Nouvel enreg./requête*: the open record is committed first; the new
     /// one is open (and locked) in the front window.
     pub fn new_record(&mut self) -> Result<u16, RecordError> {
+        if let Err(c) = self.may(crate::privileges::RecordOp::Create) {
+            return Ok(c);
+        }
         let c = self.commit_records()?;
         if c != 0 {
             return Ok(c);
@@ -2733,6 +2772,9 @@ impl Runtime {
     /// *Dupliquer enreg./requête*: the open record is committed first; the
     /// copy (serials per REC-06) is open as new in the front window.
     pub fn duplicate_record(&mut self) -> Result<u16, RecordError> {
+        if let Err(c) = self.may(crate::privileges::RecordOp::Create) {
+            return Ok(c);
+        }
         let c = self.commit_records()?;
         if c != 0 {
             return Ok(c);
@@ -2754,6 +2796,9 @@ impl Runtime {
     /// *Supprimer enreg./requête*: the record goes (pending values too);
     /// the one now at its position, or the last, is current.
     pub fn delete_record(&mut self) -> Result<u16, RecordError> {
+        if let Err(c) = self.may(crate::privileges::RecordOp::Delete) {
+            return Ok(c);
+        }
         if !self.has_record()? {
             return Ok(RECORD_MISSING);
         }
