@@ -201,7 +201,7 @@ struct State {
     adopt: Option<(Option<u32>, Vec<u32>)>,
 }
 
-fn state_id() -> egui::Id {
+pub(crate) fn state_id() -> egui::Id {
     egui::Id::NULL.with("manage_layouts")
 }
 

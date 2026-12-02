@@ -527,6 +527,7 @@ dependencies = [
  "fmp12",
  "fmstore",
  "gtk",
+ "image",
  "print",
  "remote",
  "rfd",

@@ -21,6 +21,51 @@ pub fn install(ctx: &egui::Context) {
     INSTALLED.store(true, Ordering::Relaxed);
 }
 
+/// The app's own chrome (menus, dialogs, toolbars) in FileMaker's Windows
+/// font: the installed Segoe UI (never bundled) at 9 pt, 12 px at 96 dpi.
+/// Elsewhere, or without the font, egui's fonts and sizes stay.
+pub fn install_ui_font(ctx: &egui::Context) {
+    #[cfg(windows)]
+    {
+        let Ok(data) = std::fs::read(segoe_ui()) else {
+            return;
+        };
+        ctx.add_font(FontInsert::new(
+            "Segoe UI",
+            FontData::from_owned(data),
+            vec![egui::epaint::text::InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: egui::FontPriority::Highest,
+            }],
+        ));
+        ctx.all_styles_mut(|s| {
+            for st in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                if let Some(f) = s.text_styles.get_mut(&st) {
+                    f.size = 12.0;
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = ctx;
+}
+
+#[cfg(windows)]
+fn segoe_ui() -> std::path::PathBuf {
+    let dir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+    std::path::Path::new(&dir).join(r"Fonts\segoeui.ttf")
+}
+
+/// The chrome's font family, for the visual reports.
+#[cfg(test)]
+pub fn ui_font_name() -> &'static str {
+    #[cfg(windows)]
+    if segoe_ui().exists() {
+        return "Segoe UI";
+    }
+    "egui default"
+}
+
 /// The egui family for font family list `family` in the given weight and
 /// slant, and whether bold and italic must still be faked (the family has
 /// no such face, or the text falls back to egui's font).
