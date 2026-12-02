@@ -1,0 +1,1073 @@
+//! File › Manage › Value Lists… (APP-06): *Gérer les listes de valeurs*
+//! (the lists, their order, Create / Edit / Duplicate / Delete),
+//! *Modifier la liste* (name, custom values kept as typed) and
+//! *Rubriques pour la liste de valeurs* (first and second field, related
+//! values, sort). Nothing reaches the file before OK, which writes every
+//! change in one schema edit (`fmp12::schema_edit`, then
+//! `Database::reload_schema`); Cancel with changes asks first.
+//!
+//! 🔸 Greyed, as `fmp12::valuelists::Source` cannot hold them: a list
+//! from another file, « Trier de nouveau les valeurs en fonction de ».
+
+use eframe::egui;
+use fmp12::valuelists::Source;
+
+use crate::{App, i18n};
+
+/// UI strings: English keys, French as APP-06 quotes FileMaker 26.
+pub fn t(key: &'static str) -> &'static str {
+    if !i18n::french() {
+        return key;
+    }
+    match key {
+        "Value Lists…" => "Listes de valeurs…",
+        "Manage Value Lists for" => "Gérer les listes de valeurs pour",
+        "Value lists provide predefined values for entering, validating and organizing data. You can show them as checkboxes, drop-down lists and more." => {
+            "Les listes de valeurs présentent des valeurs prédéfinies permettant d'entrer, de valider et de classer des données de façon personnalisée. Vous pouvez présenter ces valeurs sous forme de cases à cocher, de listes déroulantes, etc."
+        }
+        "item(s)" => "élément(s)",
+        "View by:" => "Afficher par :",
+        "creation order" => "ordre de création",
+        "value list name" => "nom de la liste",
+        "source" => "provenance",
+        "custom order" => "tri personnalisé",
+        "Value List Name" => "Nom de la liste de valeurs",
+        "Source" => "Provenance",
+        "Values" => "Valeurs",
+        "Custom Values" => "Valeurs personnalisées",
+        "Field" => "Rubrique",
+        "Fields:" => "Rubriques :",
+        "Field:" => "Rubrique :",
+        "and" => "et",
+        "New…" => "Créer…",
+        "Edit…" => "Modifier…",
+        "Duplicate" => "Dupliquer",
+        "Delete" => "Supprimer",
+        "OK" => "OK",
+        "Cancel" => "Annuler",
+        "Copy" => "Copie",
+        "Are you sure you want to discard all changes made in this window?" => {
+            "Souhaitez-vous vraiment supprimer toutes les modifications effectuées dans cette fenêtre ?"
+        }
+        "Edit Value List" => "Modifier la liste",
+        "Value List Name:" => "Nom de la liste :",
+        "New Value List" => "Nouvelle liste de valeurs",
+        "Use values from field:" => "Utiliser les valeurs de :",
+        "Specify Fields…" => "Rubriques…",
+        "Use value list from another file:" => "Utiliser la liste d'un autre fichier :",
+        "Value List:" => "Liste de valeurs :",
+        "<unknown>" => "<inconnu>",
+        "<Undefined>" => "<Non définie>",
+        "Use custom values" => "Utiliser les valeurs personnalisées",
+        "Enter a return after each value." => "Entrez un retour à la fin de chaque valeur.",
+        "Enter a dash \"-\" to create a divider in the list." => {
+            "Entrez un tiret \"-\" pour créer une ligne de séparation dans la liste."
+        }
+        "You must specify a name of no more than 100 characters for this item." => {
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément."
+        }
+        "This name is already in use. Please specify a unique name." => {
+            "Ce nom est déjà utilisé. Veuillez indiquer un nom unique."
+        }
+        "Specify Fields for Value List" => "Rubriques pour la liste de valeurs",
+        "Select the field containing the values to use. Show values from the first field, the second field, or both (for example, ItemID ItemDescription). Only values from the first field will be stored and applied." => {
+            "Sélectionnez la rubrique contenant les valeurs à utiliser. Affichez des valeurs de la première rubrique, de la seconde ou des deux (par exemple, IDElement DescriptionElement). Seules les valeurs de la première rubrique seront stockées et appliquées."
+        }
+        "Use values from first field" => "Utiliser les valeurs de la première rubr.",
+        "Also display values from second field" => "Afficher aussi les valeurs de la 2e rubrique",
+        "Include all values" => "Inclure toutes les valeurs",
+        "Include only related values starting from:" => {
+            "Inclure uniquement les valeurs liées à partir de :"
+        }
+        "Current Table" => "Table active",
+        "Related Tables" => "Tables liées",
+        "Unrelated Tables" => "Tables non liées",
+        "<None>" => "<Aucune>",
+        "Show values only from second field" => "Afficher uniq. les valeurs de la 2e rub.",
+        "Sort values using:" => "Trier les valeurs à l'aide de :",
+        "First field" => "Première rubrique",
+        "Second field" => "Seconde rubrique",
+        "Re-sort values based on:" => "Trier de nouveau les valeurs en fonction de :",
+        _ => key,
+    }
+}
+
+/// One list as the dialog holds it.
+#[derive(Clone, Debug)]
+struct Row {
+    /// `None` for a list added in the dialog.
+    id: Option<u32>,
+    name: String,
+    source: Source,
+    changed: bool,
+}
+
+/// *Rubriques pour la liste de valeurs*.
+#[derive(Clone, Debug, Default)]
+struct Fields {
+    to: u32,
+    field: Option<u32>,
+    second: Option<(u32, Option<u32>)>,
+    second_only: bool,
+    sort_by_second: bool,
+    related_from: Option<u32>,
+}
+
+impl Fields {
+    fn source(&self) -> Option<Source> {
+        let second = match self.second {
+            Some((t, f)) => Some((t, f?)),
+            None => None,
+        };
+        Some(Source::Field {
+            to: self.to,
+            field: self.field?,
+            second,
+            second_only: self.second_only && second.is_some(),
+            sort_by_second: self.sort_by_second && second.is_some(),
+            related_from: self.related_from,
+        })
+    }
+}
+
+/// *Modifier la liste* (`at`: its row, `None` for a new one).
+#[derive(Clone, Debug)]
+struct Edit {
+    at: Option<usize>,
+    name: String,
+    custom: bool,
+    /// Custom values, one per line, as typed.
+    values: String,
+    fields: Fields,
+    /// The field dialog, open, with the choice it falls back to.
+    choosing: Option<Fields>,
+    alert: Option<&'static str>,
+}
+
+impl Edit {
+    fn of(at: Option<usize>, r: &Row) -> Edit {
+        let mut e = Edit {
+            at,
+            name: r.name.clone(),
+            custom: true,
+            values: String::new(),
+            fields: Fields::default(),
+            choosing: None,
+            alert: None,
+        };
+        match &r.source {
+            Source::Custom(v) => e.values = v.replace('\r', "\n"),
+            Source::Field {
+                to,
+                field,
+                second,
+                second_only,
+                sort_by_second,
+                related_from,
+            } => {
+                e.custom = false;
+                e.fields = Fields {
+                    to: *to,
+                    field: Some(*field),
+                    second: second.map(|(t, f)| (t, Some(f))),
+                    second_only: *second_only,
+                    sort_by_second: *sort_by_second,
+                    related_from: *related_from,
+                };
+            }
+            Source::Unknown(_) => {}
+        }
+        e
+    }
+
+    /// The source: custom values kept as typed (a final return dropped).
+    fn source(&self) -> Source {
+        match self.fields.source().filter(|_| !self.custom) {
+            Some(s) => s,
+            None => {
+                let v = self.values.strip_suffix('\n').unwrap_or(&self.values);
+                Source::Custom(v.replace('\n', "\r"))
+            }
+        }
+    }
+}
+
+/// *Afficher par*.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum View {
+    #[default]
+    Creation,
+    Name,
+    Source,
+    /// ponytail: as creation order (no ⬍ handle to reorder yet).
+    Custom,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Dialog {
+    rows: Vec<Row>,
+    selected: Option<usize>,
+    deleted: Vec<u32>,
+    view: View,
+    edit: Option<Edit>,
+    /// Cancel with changes: « Souhaitez-vous vraiment … ».
+    discard: bool,
+    /// The layout's occurrence (« Table active »).
+    active_to: u32,
+    error: Option<String>,
+}
+
+impl Dialog {
+    fn changed(&self) -> bool {
+        !self.deleted.is_empty() || self.rows.iter().any(|r| r.changed)
+    }
+
+    /// Row indexes in the *Afficher par* order.
+    fn order(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.rows.len()).collect();
+        match self.view {
+            View::Name => v.sort_by_key(|&i| self.rows[i].name.to_lowercase()),
+            View::Source => v.sort_by_key(|&i| matches!(self.rows[i].source, Source::Field { .. })),
+            View::Creation | View::Custom => {}
+        }
+        v
+    }
+}
+
+fn dialog_id() -> egui::Id {
+    egui::Id::NULL.with("manage_value_lists")
+}
+
+/// `base`, or `base 2`, `base 3`… when a row has it.
+fn free_name(rows: &[Row], base: &str) -> String {
+    let taken = |n: &str| rows.iter().any(|r| r.name.eq_ignore_ascii_case(n));
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|i| format!("{base} {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or_default()
+}
+
+/// `“b”, “a”` (`“”` for none), or `Rubriques : “T::a” et “T::b”`.
+fn values_text(db: &engine::Database, s: &Source) -> String {
+    match s {
+        Source::Custom(v) => v
+            .split('\r')
+            .map(|x| format!("“{x}”"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Source::Field { second, .. } => {
+            let head = if second.is_some() {
+                t("Fields:")
+            } else {
+                t("Field:")
+            };
+            format!("{head} {}", fields_text(db, s))
+        }
+        Source::Unknown(_) => String::new(),
+    }
+}
+
+/// The fields of a field list in quotes: `“T::a” et “T::b”`.
+fn fields_text(db: &engine::Database, s: &Source) -> String {
+    let field = |to: u32, f: u32| {
+        let o = db.occurrences.iter().find(|o| o.id == to);
+        let n = db.table_of(to).and_then(|t| t.field(f));
+        format!(
+            "“{}::{}”",
+            o.map_or("?", |o| o.name.as_str()),
+            n.map_or("?", |n| n.name.as_str())
+        )
+    };
+    match s {
+        Source::Field {
+            to,
+            field: f,
+            second,
+            ..
+        } => match second {
+            Some((t2, f2)) => format!("{} {} {}", field(*to, *f), t("and"), field(*t2, *f2)),
+            None => field(*to, *f),
+        },
+        _ => String::new(),
+    }
+}
+
+impl App {
+    /// Opens Manage Value Lists for the open file.
+    pub(crate) fn open_value_lists(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let rows: Vec<Row> =
+            d.db.value_lists
+                .iter()
+                .map(|v| Row {
+                    id: Some(v.id),
+                    name: v.name.clone(),
+                    source: v.source.clone(),
+                    changed: false,
+                })
+                .collect();
+        let active_to = d
+            .layouts
+            .get(self.layout)
+            .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32);
+        let dlg = Dialog {
+            selected: (!rows.is_empty()).then_some(0),
+            rows,
+            active_to,
+            ..Default::default()
+        };
+        ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+    }
+
+    /// Shows Manage Value Lists (and its dialogs) while it is open.
+    pub(crate) fn value_lists_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = ctx.data(|m| m.get_temp::<Dialog>(dialog_id())) else {
+            return;
+        };
+        let Some(d) = self.doc.as_ref() else {
+            ctx.data_mut(|m| m.remove::<Dialog>(dialog_id()));
+            return;
+        };
+        let db = &d.db;
+        let title = format!("{} \"{}\"", t("Manage Value Lists for"), d.name);
+        let mut close = None;
+        egui::Modal::new(dialog_id()).show(ctx, |ui| {
+            ui.set_min_width(680.0);
+            ui.heading(&title);
+            ui.label(t("Value lists provide predefined values for entering, validating and organizing data. You can show them as checkboxes, drop-down lists and more."));
+            ui.horizontal(|ui| {
+                ui.label(format!("{} {}", dlg.rows.len(), t("item(s)")));
+                ui.label(t("View by:"));
+                let views = [
+                    (View::Creation, t("creation order")),
+                    (View::Name, t("value list name")),
+                    (View::Source, t("source")),
+                    (View::Custom, t("custom order")),
+                ];
+                let cur = views.iter().find(|v| v.0 == dlg.view).map_or("", |v| v.1);
+                egui::ComboBox::from_id_salt("vl_view")
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        for (v, n) in views {
+                            ui.selectable_value(&mut dlg.view, v, n);
+                        }
+                    });
+            });
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("value_list_list")
+                        .num_columns(3)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.strong(t("Value List Name"));
+                            ui.strong(t("Source"));
+                            ui.strong(t("Values"));
+                            ui.end_row();
+                            for i in dlg.order() {
+                                let r = &dlg.rows[i];
+                                let l = ui.selectable_label(dlg.selected == Some(i), &r.name);
+                                if l.clicked() {
+                                    dlg.selected = Some(i);
+                                }
+                                if l.double_clicked() {
+                                    dlg.edit = Some(Edit::of(Some(i), r));
+                                }
+                                ui.label(match r.source {
+                                    Source::Field { .. } => t("Field"),
+                                    _ => t("Custom Values"),
+                                });
+                                ui.label(values_text(db, &r.source));
+                                ui.end_row();
+                            }
+                        });
+                });
+            let sel = dlg.selected.filter(|i| *i < dlg.rows.len());
+            ui.horizontal(|ui| {
+                if ui.button(t("New…")).clicked() {
+                    let r = Row {
+                        id: None,
+                        name: free_name(&dlg.rows, t("New Value List")),
+                        source: Source::Custom(String::new()),
+                        changed: true,
+                    };
+                    dlg.edit = Some(Edit::of(None, &r));
+                }
+                if ui
+                    .add_enabled(sel.is_some(), egui::Button::new(t("Edit…")))
+                    .clicked()
+                    && let Some(i) = sel
+                {
+                    dlg.edit = Some(Edit::of(Some(i), &dlg.rows[i]));
+                }
+                if ui
+                    .add_enabled(sel.is_some(), egui::Button::new(t("Duplicate")))
+                    .clicked()
+                    && let Some(i) = sel
+                {
+                    let mut r = dlg.rows[i].clone();
+                    r.name = free_name(&dlg.rows, &format!("{} {}", r.name, t("Copy")));
+                    r.id = None;
+                    r.changed = true;
+                    dlg.rows.push(r);
+                    dlg.selected = Some(dlg.rows.len() - 1);
+                }
+                // 🔸 a list in use is deleted without a question too.
+                if ui
+                    .add_enabled(sel.is_some(), egui::Button::new(t("Delete")))
+                    .clicked()
+                    && let Some(i) = sel
+                {
+                    let r = dlg.rows.remove(i);
+                    dlg.deleted.extend(r.id);
+                    dlg.selected = (!dlg.rows.is_empty()).then(|| i.min(dlg.rows.len() - 1));
+                }
+            });
+            if let Some(e) = &dlg.error {
+                ui.colored_label(egui::Color32::RED, e);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(t("OK")).clicked() {
+                    close = Some(true);
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    if dlg.changed() {
+                        dlg.discard = true;
+                    } else {
+                        close = Some(false);
+                    }
+                }
+            });
+        });
+        if dlg.edit.is_some() {
+            editor(ctx, db, &mut dlg);
+        }
+        if dlg.discard {
+            egui::Modal::new(dialog_id().with("discard")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(t(
+                    "Are you sure you want to discard all changes made in this window?",
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(t("Delete")).clicked() {
+                        close = Some(false);
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        dlg.discard = false;
+                    }
+                });
+            });
+        }
+        let done = match close {
+            Some(false) => true,
+            Some(true) => match self.apply_value_lists(&dlg) {
+                Ok(()) => true,
+                Err(e) => {
+                    dlg.error = Some(e);
+                    false
+                }
+            },
+            None => false,
+        };
+        ctx.data_mut(|m| {
+            if done {
+                m.remove::<Dialog>(dialog_id());
+            } else {
+                m.insert_temp(dialog_id(), dlg);
+            }
+        });
+    }
+
+    /// Writes the dialog's changes in one schema edit: deletions, changes,
+    /// then new lists; nothing is written when one fails.
+    fn apply_value_lists(&mut self, dlg: &Dialog) -> Result<(), String> {
+        let Some(d) = self.doc.as_mut() else {
+            return Ok(());
+        };
+        if !dlg.changed() {
+            return Ok(());
+        }
+        let mut ed = fmp12::schema_edit::Editor::open(&d.file).map_err(|e| e.to_string())?;
+        for id in &dlg.deleted {
+            ed.delete_value_list(*id).map_err(|e| e.to_string())?;
+        }
+        for r in dlg.rows.iter().filter(|r| r.changed) {
+            match r.id {
+                Some(id) => ed.set_value_list(id, &r.name, &r.source),
+                None => ed.add_value_list(&r.name, &r.source).map(|_| ()),
+            }
+            .map_err(|e| format!("{}: {e}", r.name))?;
+        }
+        d.db.reload_schema(&mut d.file, ed.finish())
+            .map_err(|e| e.to_string())?;
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+/// *Modifier la liste*, and *Rubriques pour la liste de valeurs* over it.
+fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
+    let active_to = dlg.active_to;
+    let rows = dlg.rows.clone();
+    let Some(e) = dlg.edit.as_mut() else { return };
+    let mut close = None;
+    egui::Modal::new(dialog_id().with("edit")).show(ctx, |ui| {
+        ui.set_min_width(520.0);
+        ui.heading(t("Edit Value List"));
+        ui.horizontal(|ui| {
+            ui.label(t("Value List Name:"));
+            ui.add(egui::TextEdit::singleline(&mut e.name).id_salt("vl_name"));
+        });
+        ui.separator();
+        ui.label(t("Values"));
+        ui.horizontal(|ui| {
+            if ui.radio(!e.custom, t("Use values from field:")).clicked() && e.custom {
+                e.choosing = Some(e.fields.clone());
+                e.custom = false;
+            }
+            if ui
+                .add_enabled(!e.custom, egui::Button::new(t("Specify Fields…")))
+                .clicked()
+            {
+                e.choosing = Some(e.fields.clone());
+            }
+        });
+        let shown = match e.fields.source() {
+            Some(s) => fields_text(db, &s),
+            None => format!("“{}”", t("<Undefined>")),
+        };
+        ui.label(shown);
+        ui.add_enabled_ui(false, |ui| {
+            ui.horizontal(|ui| {
+                let _ = ui.radio(false, t("Use value list from another file:"));
+                egui::ComboBox::from_id_salt("vl_file")
+                    .selected_text(t("<unknown>"))
+                    .show_ui(ui, |_| {});
+                ui.label(t("Value List:"));
+                egui::ComboBox::from_id_salt("vl_other")
+                    .selected_text(t("<unknown>"))
+                    .show_ui(ui, |_| {});
+            });
+        });
+        if ui.radio(e.custom, t("Use custom values")).clicked() {
+            e.custom = true;
+        }
+        ui.add_enabled(
+            e.custom,
+            egui::TextEdit::multiline(&mut e.values)
+                .id_salt("vl_values")
+                .desired_rows(8)
+                .desired_width(f32::INFINITY),
+        );
+        ui.label(t("Enter a return after each value."));
+        ui.label(t("Enter a dash \"-\" to create a divider in the list."));
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(t("OK")).clicked() {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    if e.choosing.is_some() {
+        fields_dialog(ctx, db, e, active_to);
+    }
+    if let Some(msg) = e.alert {
+        egui::Modal::new(dialog_id().with("alert")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(t(msg));
+            if ui.button(t("OK")).clicked() {
+                e.alert = None;
+            }
+        });
+    }
+    match close {
+        Some(true) => {
+            let name = e.name.clone();
+            let taken = rows
+                .iter()
+                .enumerate()
+                .any(|(i, r)| Some(i) != e.at && r.name.to_lowercase() == name.to_lowercase());
+            if name.is_empty() || name.chars().count() > 100 {
+                e.alert =
+                    Some("You must specify a name of no more than 100 characters for this item.");
+                return;
+            }
+            if taken {
+                e.alert = Some("This name is already in use. Please specify a unique name.");
+                return;
+            }
+            let row = Row {
+                id: e.at.and_then(|i| rows.get(i)).and_then(|r| r.id),
+                name,
+                source: e.source(),
+                changed: true,
+            };
+            let at = e.at.filter(|i| *i < dlg.rows.len());
+            dlg.edit = None;
+            match at {
+                Some(i) => dlg.rows[i] = row,
+                None => {
+                    dlg.rows.push(row);
+                    dlg.selected = Some(dlg.rows.len() - 1);
+                }
+            }
+        }
+        Some(false) => dlg.edit = None,
+        None => {}
+    }
+}
+
+/// *Rubriques pour la liste de valeurs*: OK keeps the fields; Cancel
+/// goes back to what was chosen before (custom values when no field was).
+fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, active_to: u32) {
+    let name_of = |to: u32| {
+        db.occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .map_or(t("<unknown>").to_string(), |o| o.name.clone())
+    };
+    let occurrence = |ui: &mut egui::Ui, salt: &str, to: &mut u32| -> bool {
+        let before = *to;
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(name_of(*to))
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for o in &db.occurrences {
+                    ui.selectable_value(to, o.id, &o.name);
+                }
+            });
+        *to != before
+    };
+    let fields = |ui: &mut egui::Ui, salt: &str, to: u32, f: &mut Option<u32>| {
+        egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .max_height(160.0)
+            .show(ui, |ui| {
+                for x in db.table_of(to).map_or(&[][..], |t| &t.fields[..]) {
+                    if ui.selectable_label(*f == Some(x.id), &x.name).clicked() {
+                        *f = Some(x.id);
+                    }
+                }
+            });
+    };
+    let mut close = None;
+    let list = e.name.clone();
+    let Some(f) = e.choosing.as_mut() else { return };
+    egui::Modal::new(dialog_id().with("fields")).show(ctx, |ui| {
+        ui.set_min_width(620.0);
+        ui.heading(format!("{} \"{list}\"", t("Specify Fields for Value List")));
+        ui.label(t("Select the field containing the values to use. Show values from the first field, the second field, or both (for example, ItemID ItemDescription). Only values from the first field will be stored and applied."));
+        let first = f.field.is_some();
+        ui.columns(2, |c| {
+            c[0].label(t("Use values from first field"));
+            if occurrence(&mut c[0], "vl_to", &mut f.to) {
+                f.field = None;
+            }
+            fields(&mut c[0], "vl_fields", f.to, &mut f.field);
+            c[1].add_enabled_ui(first, |ui| {
+                let mut two = f.second.is_some();
+                if ui
+                    .checkbox(&mut two, t("Also display values from second field"))
+                    .changed()
+                {
+                    f.second = two.then_some((f.to, None));
+                }
+                if let Some((to, sf)) = f.second.as_mut() {
+                    if occurrence(ui, "vl_to2", to) {
+                        *sf = None;
+                    }
+                    fields(ui, "vl_fields2", *to, sf);
+                }
+            });
+        });
+        let mut related = f.related_from.is_some();
+        ui.radio_value(&mut related, false, t("Include all values"));
+        ui.add_enabled_ui(first, |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut related, true, t("Include only related values starting from:"));
+                let from = f.related_from.unwrap_or(0);
+                let mut pick = from;
+                let text = if from == active_to {
+                    format!("{} (“{}”)", t("Current Table"), name_of(from))
+                } else {
+                    name_of(from)
+                };
+                ui.add_enabled_ui(related, |ui| {
+                    egui::ComboBox::from_id_salt("vl_from")
+                        .selected_text(text)
+                        .show_ui(ui, |ui| {
+                            let cur = format!("{} (“{}”)", t("Current Table"), name_of(active_to));
+                            ui.selectable_value(&mut pick, active_to, cur);
+                            ui.separator();
+                            let (rel, unrel): (Vec<_>, Vec<_>) = db
+                                .occurrences
+                                .iter()
+                                .filter(|o| o.id != active_to)
+                                .partition(|o| db.is_related(active_to, o.id));
+                            for (head, list) in
+                                [(t("Related Tables"), rel), (t("Unrelated Tables"), unrel)]
+                            {
+                                ui.strong(head);
+                                if list.is_empty() {
+                                    ui.label(t("<None>"));
+                                }
+                                for o in list {
+                                    ui.selectable_value(&mut pick, o.id, &o.name);
+                                }
+                            }
+                        });
+                });
+                f.related_from = related.then_some(pick);
+            });
+            let two = f.second.is_some();
+            ui.add_enabled(
+                two,
+                egui::Checkbox::new(&mut f.second_only, t("Show values only from second field")),
+            );
+            ui.horizontal(|ui| {
+                ui.label(t("Sort values using:"));
+                ui.radio_value(&mut f.sort_by_second, false, t("First field"));
+                ui.add_enabled_ui(two, |ui| {
+                    ui.radio_value(&mut f.sort_by_second, true, t("Second field"));
+                });
+            });
+        });
+        // 🔸 not stored by `Source`: shown greyed.
+        ui.add_enabled_ui(false, |ui| {
+            let mut off = false;
+            ui.checkbox(&mut off, t("Re-sort values based on:"));
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(f.source().is_some(), egui::Button::new(t("OK")))
+                .clicked()
+            {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    match close {
+        Some(true) => {
+            if let Some(f) = e.choosing.take() {
+                e.fields = f;
+            }
+        }
+        Some(false) => {
+            e.choosing = None;
+            if e.fields.field.is_none() {
+                e.custom = true;
+            }
+        }
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::ui_tests::{harness_for, shop_app};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn dialog(h: &Harness<'_, App>) -> Option<Dialog> {
+        h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id()))
+    }
+
+    fn with_edit(h: &mut Harness<'_, App>, f: impl FnOnce(&mut Edit)) {
+        let mut dlg = dialog(h).unwrap();
+        f(dlg.edit.as_mut().unwrap());
+        h.ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+        h.run_steps(2);
+    }
+
+    /// Clicks `label` in the front dialog.
+    fn click(h: &mut Harness<'_, App>, label: &str) {
+        h.get_all_by_label(label).last().unwrap().click();
+        h.run_steps(4);
+    }
+
+    fn enabled(h: &Harness<'_, App>, label: &str) -> bool {
+        !h.get_by_label(label).accesskit_node().is_disabled()
+    }
+
+    /// An empty file (no value list), the dialog open, in French.
+    fn empty() -> Harness<'static, App> {
+        let mut app = App::default();
+        app.open("vd".into(), fmp12::schema_edit::new_file("fnd").unwrap());
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        // After the preferences are read: they set the language.
+        crate::prefs::get();
+        i18n::set_french(Some(true));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        h
+    }
+
+    /// APP-06 V01–V06, V10–V13, driven through the buttons.
+    #[test]
+    fn app06_manage_value_lists() {
+        let mut h = empty();
+        // V01: no list, only Créer… enabled.
+        h.get_by_label("0 élément(s)");
+        assert!(enabled(&h, "Créer…"));
+        for b in ["Modifier…", "Dupliquer", "Supprimer"] {
+            assert!(!enabled(&h, b), "{b}");
+        }
+        // V02, V03: the default name and source; OK at once: `“”`.
+        click(&mut h, "Créer…");
+        let e = dialog(&h).unwrap().edit.unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.custom),
+            ("Nouvelle liste de valeurs", true)
+        );
+        click(&mut h, "OK");
+        assert!(dialog(&h).unwrap().edit.is_none());
+        h.get_by_label("“”");
+        // V04: the next default name.
+        click(&mut h, "Créer…");
+        assert_eq!(
+            dialog(&h).unwrap().edit.unwrap().name,
+            "Nouvelle liste de valeurs 2"
+        );
+        // V05: an empty name, then a name taken in another case.
+        with_edit(&mut h, |e| e.name.clear());
+        click(&mut h, "OK");
+        h.get_by_label(
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément.",
+        );
+        click(&mut h, "OK");
+        with_edit(&mut h, |e| e.name = "nouvelle liste de valeurs".into());
+        click(&mut h, "OK");
+        h.get_by_label("Ce nom est déjà utilisé. Veuillez indiquer un nom unique.");
+        click(&mut h, "OK");
+        // V06: values kept as typed.
+        with_edit(&mut h, |e| {
+            e.name = "L1".into();
+            e.values = "b\na\n-\na\n c ".into();
+        });
+        click(&mut h, "OK");
+        h.get_by_label("“b”, “a”, “-”, “a”, “ c ”");
+        // V10: Dupliquer.
+        click(&mut h, "Dupliquer");
+        h.get_by_label("L1 Copie");
+        // V11: Supprimer removes the selected list (the copy) at once.
+        click(&mut h, "Supprimer");
+        assert!(h.query_by_label("L1 Copie").is_none());
+        assert_eq!(dialog(&h).unwrap().rows.len(), 2);
+        // V13: OK writes; ValueListNames, ValueListItems.
+        let mut dlg = dialog(&h).unwrap();
+        dlg.rows[0].name = "L2".into();
+        dlg.rows.swap(0, 1);
+        h.ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+        h.run_steps(2);
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        assert!(dialog(&h).is_none());
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let ev = |s: &str| db.eval_source(s, db.tables[0].id, 0, None).to_text();
+        assert_eq!(ev("ValueListNames ( \"\" )"), "L1\rL2");
+        assert_eq!(ev("ValueListItems ( \"\" ; \"L1\" )"), "b\ra\r-\ra\r c ");
+        i18n::set_french(None);
+    }
+
+    /// V12: Annuler with changes asks; Supprimer drops them all.
+    #[test]
+    fn app06_cancel_discards() {
+        let mut h = empty();
+        click(&mut h, "Créer…");
+        click(&mut h, "OK");
+        click(&mut h, "Annuler");
+        h.get_by_label(
+            "Souhaitez-vous vraiment supprimer toutes les modifications effectuées dans cette fenêtre ?",
+        );
+        h.get_all_by_label("Supprimer").last().unwrap().click();
+        h.run_steps(3);
+        assert!(dialog(&h).is_none());
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        h.get_by_label("0 élément(s)");
+        i18n::set_french(None);
+    }
+
+    /// V07–V09: the field dialog opens at once with OK greyed; two fields
+    /// sorted by the second; a cancelled field dialog keeps custom values.
+    #[test]
+    fn app06_field_source() {
+        let mut h = empty();
+        click(&mut h, "Créer…");
+        click(&mut h, "Utiliser les valeurs de :");
+        let e = dialog(&h).unwrap().edit.unwrap();
+        assert!(e.choosing.is_some());
+        let oks: Vec<bool> = h
+            .get_all_by_label("OK")
+            .map(|n| n.accesskit_node().is_disabled())
+            .collect();
+        assert!(oks.contains(&true));
+        // V09: Annuler: back to custom values, OK saves an empty custom list.
+        h.get_all_by_label("Annuler").last().unwrap().click();
+        h.run_steps(4);
+        assert!(dialog(&h).unwrap().edit.unwrap().custom);
+        click(&mut h, "OK");
+        let r = &dialog(&h).unwrap().rows[0];
+        assert_eq!(r.source, Source::Custom(String::new()));
+        // V08: fnd::t and fnd::n, sorted by the second.
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let (to, tb) = (d.db.occurrences[0].id, d.db.tables[0].id);
+        let ft = FieldSpec::new("t", DataType::Text);
+        let ft = d.db.add_field(&mut d.file, tb, &ft).unwrap();
+        let fnum = FieldSpec::new("n", DataType::Number);
+        let fnum = d.db.add_field(&mut d.file, tb, &fnum).unwrap();
+        h.run_steps(2);
+        click(&mut h, "Créer…");
+        click(&mut h, "Utiliser les valeurs de :");
+        let mut dlg = dialog(&h).unwrap();
+        let f = dlg.edit.as_mut().unwrap().choosing.as_mut().unwrap();
+        *f = Fields {
+            to,
+            field: Some(ft),
+            second: Some((to, Some(fnum))),
+            sort_by_second: true,
+            ..Default::default()
+        };
+        h.ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+        h.run_steps(2);
+        click(&mut h, "OK");
+        h.get_by_label("“fnd::t” et “fnd::n”");
+        click(&mut h, "OK");
+        h.get_by_label("Rubriques : “fnd::t” et “fnd::n”");
+        h.get_by_label("Rubrique");
+        i18n::set_french(None);
+    }
+
+    /// A new list attached to the Size field as a pop-up menu in the
+    /// Inspector; Browse picks a value from it.
+    #[test]
+    fn custom_list_attached_and_picked() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        click(&mut h, t("New…"));
+        with_edit(&mut h, |e| {
+            e.name = "Colors".into();
+            e.values = "L\nXL".into();
+        });
+        click(&mut h, t("OK"));
+        click(&mut h, t("OK"));
+        assert!(dialog(&h).is_none());
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let vl = db
+            .value_lists
+            .iter()
+            .find(|v| v.name == "Colors")
+            .unwrap()
+            .id;
+        assert_eq!(db.value_list_values(vl), ["L", "XL"]);
+        assert!(h.state().dirty);
+
+        // Layout mode: the Size field (object 102) as a pop-up menu on Colors.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        h.state_mut().designer.as_mut().unwrap().select([102]);
+        h.run_steps(2);
+        h.get_by_label(i18n::tr("Data")).click();
+        h.run_steps(2);
+        let combo = |h: &Harness<'_, App>, value: &str| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(value))
+                .unwrap()
+                .click();
+        };
+        combo(&h, i18n::tr("Edit box"));
+        h.run_steps(2);
+        h.get_by_label(i18n::tr("Pop-up menu")).click();
+        h.run_steps(2);
+        combo(&h, i18n::tr("<None>"));
+        h.run_steps(2);
+        h.get_by_label("Colors").click();
+        h.run_steps(2);
+        let ds = h.state().designer.as_ref().unwrap();
+        let o = ds.layout.objects.iter().find(|o| o.id == 102).unwrap();
+        assert_eq!((o.display, o.value_list), (2, Some(vl)));
+
+        // Browse (saving the layout), then pick L: Size validates S/M/L.
+        h.state_mut().browse_mode();
+        h.run_steps(3);
+        if let Some(b) = h.query_by_label(i18n::tr("Save")) {
+            b.click();
+            h.run_steps(3);
+        }
+        combo(&h, "M");
+        h.run_steps(2);
+        h.get_by_label("L").click();
+        h.run_steps(3);
+        let d = h.state().doc.as_ref().unwrap();
+        let i = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let size = i.fields.iter().find(|f| f.name == "Size").unwrap().id;
+        assert_eq!(d.db.value(i.id, 0, size).to_text(), "L");
+    }
+
+    /// A list of a field's values follows the records.
+    #[test]
+    fn field_list_follows_records() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        click(&mut h, t("New…"));
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let cto = db
+            .occurrences
+            .iter()
+            .find(|o| o.name == "Clients")
+            .unwrap()
+            .id;
+        let name = db
+            .table_of(cto)
+            .unwrap()
+            .fields
+            .iter()
+            .find(|f| f.name == "Name");
+        let name = name.unwrap().id;
+        with_edit(&mut h, |e| {
+            e.name = "Names".into();
+            e.custom = false;
+            e.fields.to = cto;
+            e.fields.field = Some(name);
+        });
+        click(&mut h, t("OK"));
+        click(&mut h, t("OK"));
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let vl =
+            d.db.value_lists
+                .iter()
+                .find(|v| v.name == "Names")
+                .unwrap()
+                .id;
+        assert_eq!(d.db.value_list_values(vl), ["Ada", "Bob"]);
+        let c = d.db.table_of(cto).unwrap().id;
+        let r = d.db.new_record(c).unwrap();
+        d.db.set_values(c, r, &[(name, "Ann".into())]);
+        assert_eq!(d.db.value_list_values(vl), ["Ada", "Ann", "Bob"]);
+    }
+}

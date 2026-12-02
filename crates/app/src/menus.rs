@@ -79,6 +79,7 @@ enum Act {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ClearRecent,
     Security,
+    ValueLists,
     CustomFunctions,
     Print,
     ImportFile,
@@ -468,6 +469,12 @@ impl App {
             on: true,
             items: vec![
                 item(security_ui::t("Security…").into(), "", full, Act::Security),
+                item(
+                    crate::value_lists_ui::t("Value Lists…").into(),
+                    "",
+                    full,
+                    Act::ValueLists,
+                ),
                 item(
                     custom_functions::t("Custom Functions…").into(),
                     "",
@@ -2012,6 +2019,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.open_recover();
             }
+            Act::ValueLists => self.open_value_lists(ctx),
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Act::Undo => self.undo_redo(ctx, false),
             Act::Redo => self.undo_redo(ctx, true),

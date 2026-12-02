@@ -58,6 +58,7 @@ mod trigger_tests;
 mod triggers;
 #[cfg(test)]
 mod ui_tests;
+mod value_lists_ui;
 mod views;
 mod webview;
 mod windows;
@@ -2966,6 +2967,7 @@ impl App {
         if key(M::COMMAND | M::SHIFT, Key::O) {
             self.remote_command(remote_ui::RemoteCommand::Open);
         }
+        self.value_lists_dialog(&ctx);
         if key(M::COMMAND | M::ALT, Key::O) {
             self.launch.tab = Some(launch::Tab::Favorites);
             self.launch.open = self.doc.is_some();
