@@ -5,6 +5,9 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, StrokeKind, Vec2};
 use fmp12::layouts::CharStyle;
 use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, Value, prop};
 
+/// LAY-08 §2.6: the default padding, top, right, bottom, left.
+pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
+
 /// Paint attributes of one layout object (or part, or layout background).
 #[derive(Debug, Clone)]
 pub struct Look {
@@ -85,7 +88,7 @@ impl Gradient {
     /// Fills `r` (corners rounded by `radius`) as a triangle fan whose
     /// vertex colours follow the gradient. ponytail: colours interpolate
     /// linearly between vertices, exact for two stops only.
-    fn fill(&self, painter: &egui::Painter, r: Rect, radius: f32) {
+    pub(crate) fn fill(&self, painter: &egui::Painter, r: Rect, radius: f32) {
         let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
         let mut pts = Vec::new();
         let corners = [
@@ -127,7 +130,8 @@ impl Default for Look {
             font_size: 12.0,
             align: 0,
             valign: 1,
-            padding: [2.0; 4],
+            // LAY-08 §2.6: the inspector's default.
+            padding: PADDING,
             bold: false,
             italic: false,
             family: None,
@@ -189,7 +193,7 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
         l.inner_borders[i as usize] = side(&inner);
         l.padding[i as usize] = inner
             .length(prop::PADDING + i)
-            .map_or(2.0, |x| x.pt(font_size, 0.0) as f32);
+            .map_or(PADDING[i as usize], |x| x.pt(font_size, 0.0) as f32);
     }
     // Corner radii are (horizontal, vertical) pairs; the first corner stands
     // for all four.
@@ -247,22 +251,6 @@ impl Look {
         crate::fonts::family(self.family.as_deref(), self.bold, self.italic)
     }
 
-    /// Paints an object's shape: an ellipse for ovals (kind 7), else
-    /// [`Look::paint_box`].
-    pub fn paint_shape(&self, painter: &egui::Painter, r: Rect, kind: u64) {
-        if kind != 7 {
-            return self.paint_box(painter, r);
-        }
-        let (c, rad) = (r.center(), r.size() / 2.0);
-        if let Some(bg) = self.background {
-            painter.add(egui::Shape::ellipse_filled(c, rad, bg));
-        }
-        let (w, col) = self.borders[0];
-        if w > 0.0 {
-            painter.add(egui::Shape::ellipse_stroke(c, rad, Stroke::new(w, col)));
-        }
-    }
-
     /// Paints background and borders.
     pub fn paint_box(&self, painter: &egui::Painter, r: Rect) {
         let rad = CornerRadius::same(self.radius.min(255.0) as u8);
@@ -288,17 +276,6 @@ impl Look {
             .font(self.font())
             .text_color(self.color)
             .align(egui::Align2([h, egui::Align::Center]))
-    }
-
-    /// Where an editor goes for a field whose content area is `inner`:
-    /// at least one text row high, centred on it (a short field's text
-    /// overflows evenly, as FileMaker draws it, instead of downwards).
-    pub fn edit_rect(&self, ctx: &egui::Context, inner: Rect) -> Rect {
-        let row = ctx.fonts_mut(|f| f.row_height(&self.font()));
-        Rect::from_center_size(
-            inner.center(),
-            Vec2::new(inner.width(), inner.height().max(row)),
-        )
     }
 
     /// Area inside the padding.

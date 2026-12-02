@@ -1313,6 +1313,37 @@ impl Portal {
 }
 
 impl Object {
+    /// An object of `kind` at `bounds` with nothing else set and no
+    /// flags: a drawing input for [`crate::render::render_layout`].
+    pub fn new(kind: u64, id: u32, bounds: Bounds) -> Self {
+        Self {
+            kind,
+            id,
+            flags: 0,
+            bounds: Some(bounds),
+            style: None,
+            text: None,
+            field: None,
+            portal: None,
+            step: None,
+            step_calc: None,
+            sort: None,
+            filter: None,
+            shape: None,
+            format: None,
+            hide: None,
+            conditions: vec![],
+            tab_rank: None,
+            children: vec![],
+            tab: None,
+            web_options: None,
+            label: None,
+            address: None,
+            name: None,
+            record: Block::default(),
+        }
+    }
+
     pub fn in_portal(&self) -> bool {
         self.flags & IN_PORTAL != 0
     }

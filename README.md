@@ -184,7 +184,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | ✅ yes: script steps 243–247 build the PDF with `fmstore::pdfsteps::PdfDoc`; not a PDF gives 830 |
 | STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
 | APP-04 Undo and Redo | ✅ v1.2 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer and the named §2.3.1 steps (Redimensionner, Aligner, Associer, Réorganiser, Verrouiller, Formatage for every property change), kept over Browse; step 45 on the same history |
-| LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
+| LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: Browse mode draws fields, text, rectangles, lines, ovals, pictures and portals from `fmstore::render`'s display list; a field's editor sits on its text box. Tab controls, popovers, slide controls, web viewers, charts, buttons and styled text keep the app's own painting |
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |

@@ -529,6 +529,50 @@ fn field_commit_runs_lookups_and_validation() {
     assert_eq!(t.records.len(), 1);
 }
 
+/// LAY-08 §2.6: a field's editor spans its text box (bounds − border −
+/// padding) and holds one line box inside it.
+#[test]
+fn field_editor_is_the_text_box() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let mut inputs: Vec<egui::Rect> = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(below_toolbar)
+        .map(|i| i.rect())
+        .collect();
+    inputs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    let app = h.state();
+    let d = app.doc.as_ref().unwrap();
+    let lay = &d.layouts[app.layout];
+    let theme = d.db.themes.iter().find(|t| t.number == lay.theme);
+    let fields: Vec<_> = (100..103)
+        .map(|id| lay.objects.iter().find(|o| o.id == id).unwrap())
+        .collect();
+    let at = |o: &fmp12::layouts::LayoutObject, origin: egui::Vec2| {
+        let b = &o.bounds;
+        let r = egui::Rect::from_min_max(
+            egui::pos2(b.left as f32, b.top as f32),
+            egui::pos2(b.right as f32, b.bottom as f32),
+        )
+        .translate(origin);
+        let lk = look::resolve(theme, &fmp12::theme::ObjectStyle::parse(&o.style_raw));
+        (display::text_box(&lk, o.kind, r), lk)
+    };
+    // The canvas origin, from the first field.
+    let origin = inputs[0].min - at(fields[0], egui::Vec2::ZERO).0.min;
+    for (o, input) in fields.iter().zip(&inputs) {
+        let (tb, lk) = at(o, origin);
+        assert!((input.left() - tb.left()).abs() < 0.01, "{input:?} {tb:?}");
+        assert!(
+            (input.right() - tb.right()).abs() < 0.01,
+            "{input:?} {tb:?}"
+        );
+        let line = fmstore::pdf::LEADING as f32 * lk.font_size;
+        assert!((input.height() - line).abs() < 0.01, "{input:?}");
+        assert!(tb.expand(0.01).contains_rect(*input), "{input:?} {tb:?}");
+    }
+}
+
 /// APP-04 in Browse mode: typing is one « Frappe » step that Ctrl+Z and
 /// Edit › Undo take back (not egui's own undo too), Ctrl+Y redoes, and
 /// Tab empties the field's history.
