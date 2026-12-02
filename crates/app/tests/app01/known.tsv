@@ -4,7 +4,6 @@
 # works in other modes); extra: an item of BaseCraft's own.
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
-*	Fichier > Options de fichier...	grey	no File Options dialog yet
 *	Fichier > Modifier mot de passe...	grey	no Change Password dialog yet
 *	Fichier > Configuration de l'impression...	grey	no Print Setup dialog yet
 browse	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
@@ -14,12 +13,6 @@ browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
 browse	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
 preview	Edition > Copier	grey	annex A/D copy the record with no field active; BaseCraft copies only from a field being edited
-browse	Edition > Orthographe > Vérifier l'enregistrement...	grey	no spelling checker
-browse	Edition > Orthographe > Tout vérifier...	grey	no spelling checker
-browse	Edition > Orthographe > Sélectionner des dictionnaires...	grey	no spelling checker
-layout	Edition > Orthographe > Sélectionner des dictionnaires...	grey	no spelling checker
-browse	Edition > Orthographe > Dictionnaire utilisateur...	grey	no spelling checker
-layout	Edition > Orthographe > Dictionnaire utilisateur...	grey	no spelling checker
 browse	Affichage > Barre de texte	grey	no formatting bar yet
 layout	Affichage > Barre de texte	grey	no formatting bar yet
 browse	Affichage > Règle	grey	no ruler in Browse/Find mode
@@ -43,6 +36,8 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Fichier > Enregistrer	extra	BaseCraft writes the file when asked (Save); FileMaker saves by itself
 *	Fichier > Récent	extra	recent files (also in the Launch Center); the annex reads empty separators here
 *	Fichier > Gérer	extra	Manage › Security…, Custom Functions…; the annex reads empty separators here
+*	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
+*	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
 find	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
 layout	Fichier > Imprimer...	grey	prints from Browse and Preview modes only
 find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
@@ -73,7 +68,7 @@ preview	Fichier > Exporter des enregistrements...	grey	exports from Browse mode 
 layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	Save Records As from Browse and Preview modes only
 layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	Save Records As from Browse and Preview modes only
 layout	Edition > Copier le style de l'objet	grey	no object style copy
-layout	Edition > Orthographe > Vérifier le modèle...	grey	no spelling checker
+layout	Edition > Orthographe > Vérifier le modèle...	grey	the spelling checker checks records, not layout text
 layout	Affichage > Mode Recherche	grey	Layout mode is left for Browse mode only
 layout	Affichage > Mode Prévisualisation	grey	Layout mode is left for Browse mode only
 layout	Affichage > Activer le Modèle > Gérer les modèles...	grey	no Manage Layouts dialog

@@ -17,6 +17,7 @@ use engine::{Database, Order};
 use fmp12::layouts::Layout;
 use fmstore::copies::CopyKind;
 
+mod addons_ui;
 mod browse;
 mod chart;
 mod container;
@@ -49,6 +50,7 @@ mod recover_ui;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
+mod spelling_ui;
 mod svg;
 mod toolbar;
 #[cfg(test)]
@@ -226,6 +228,10 @@ struct App {
     bar: toolbar::State,
     /// Dialogs opened from the menu bar (`menus.rs`).
     menu_state: menus::State,
+    /// Edit › Spelling, File Options (`spelling_ui.rs`).
+    spell: spelling_ui::State,
+    /// Tools › Add-ons… (`addons_ui.rs`).
+    addons: addons_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
     edits: editing::State,
     /// Table view columns, widths, totals (`views.rs`).
@@ -250,6 +256,18 @@ struct App {
     fit_width: bool,
 }
 
+/// Who makes a change through `fmstore` (`FC01`, `FC02`): the user name
+/// of the preferences (else the system's) and the account.
+pub(crate) fn author_names(d: &Doc) -> (String, String) {
+    let user = Some(prefs::get().user)
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| std::env::var("USERNAME").ok())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    let account = d.db.session().map_or("Admin", |s| s.account_name());
+    (user, account.to_string())
+}
+
 /// The bytes File › Save writes for `d`: records, globals and containers
 /// (`Database::save`), then layouts, then the scripts when given.
 pub(crate) fn saved_bytes(
@@ -269,6 +287,8 @@ pub(crate) fn saved_bytes(
         &d.file,
         &d.db.pictures,
     )?;
+    // Layout Setup › Printing (LAY-11 §2.4.1).
+    let b = layout_setup::write_print_setups(b, &d.file, d);
     match scripts {
         Some(list) => fmp12::scripts_save::save_scripts(&fmp12::File::from_bytes(b)?, list),
         None => Ok(b),
@@ -2126,6 +2146,23 @@ impl script::Host for AppHost<'_> {
         let b = fmp12::File::from_bytes(self.db.save(self.file).ok()?).ok()?;
         fmp12::save::save_layouts_with_icons(&b, &self.db.layouts, &self.db.pictures).ok()
     }
+    /// Step 96 (ADD-01): into BaseCraft's own extensions folder.
+    fn save_addon(&mut self, bytes: &[u8]) -> u32 {
+        let name = match self.window.host.file_name.as_str() {
+            "" => "Untitled",
+            n => n,
+        };
+        let folder = self.disk.folder.clone().unwrap_or_default();
+        let path = folder.join(format!("{name}.fmp12"));
+        let dir = addons_ui::dir();
+        let mut fs = fmstore::runtime::RealFs;
+        u32::from(fmstore::addons::run_step(
+            bytes,
+            &path,
+            dir.as_deref(),
+            &mut fs,
+        ))
+    }
     fn background_requests(&self) -> bool {
         true
     }
@@ -2576,9 +2613,18 @@ fn draw_field(
                                     text(painter, if concealed { &bullets } else { s }, lk);
                                 }
                                 let at = display::edit_rect(o, lk, r, s);
+                                // LOC-03: questionable words underlined while typing.
+                                let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
+                                let mut spell = spelling_ui::layouter(
+                                    lk.font(),
+                                    lk.color,
+                                    h[lk.align as usize],
+                                );
                                 let mut ed = lk.edit(s).id(edit_id).password(concealed);
                                 if !focused {
                                     ed = ed.text_color(Color32::TRANSPARENT);
+                                } else if !concealed && spelling_ui::underline_on() {
+                                    ed = ed.layouter(&mut spell);
                                 }
                                 display::put_editor(ui, at, ed)
                             }
@@ -2790,6 +2836,9 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        self.spell_frame();
+        self.spelling_dialogs(&ctx);
+        self.addons_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.recover_dialog(&ctx);
         self.prefs_dialog(&ctx);

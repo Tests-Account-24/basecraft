@@ -12,6 +12,7 @@ use fmstore::copies::CopyKind;
 
 use crate::design::{Align, Then, Tool};
 use crate::remote_ui::RemoteCommand;
+use crate::spelling_ui::Scope;
 use crate::{
     App, DATA_VIEWER, Mode, View, container, custom_functions, debugger, editing,
     focus_tool_window, i18n, launch, prefs, security_ui, toolbar, workspace,
@@ -24,13 +25,13 @@ pub struct State {
     copy: Option<CopyKind>,
     /// The field being edited, kept while a menu is open (opening the
     /// menu takes the keyboard from it): Edit › Cut, Copy… act on it.
-    field: Option<toolbar::Focus>,
+    pub(crate) field: Option<toolbar::Focus>,
     /// An Edit command for that field: the field gets the keyboard back
     /// at the start of the next frame (the click on the menu took it), and
     /// the command the frame after (`true`: the field has it back).
     edit: Option<(toolbar::Focus, Act, bool)>,
     /// Its selection when the menu opened (leaving the field clears it).
-    selection: Option<egui::text::CCursorRange>,
+    pub(crate) selection: Option<egui::text::CCursorRange>,
 }
 
 /// One menu of the bar.
@@ -101,6 +102,11 @@ enum Act {
     SelectAll,
     FindReplace,
     ExportField,
+    /// Edit › Spelling (LOC-03).
+    Spell(Scope),
+    Dictionaries,
+    UserDictionary,
+    FileOptions,
     Preferences,
     Mode(Mode),
     GoLayout(usize),
@@ -182,6 +188,8 @@ enum Act {
     DataViewer,
     SaveXml,
     DeveloperUtilities,
+    CreateAddon,
+    Addons,
     NewWindow,
     Minimize,
     ArrangeWindows(u8),
@@ -487,7 +495,13 @@ impl App {
                 ],
             ),
             Sep,
-            grey("Options de fichier…", "File Options…", ""),
+            it(
+                "Options de fichier…",
+                "File Options…",
+                "",
+                full,
+                Act::FileOptions,
+            ),
             grey("Modifier mot de passe…", "Change Password…", ""),
             Sep,
             grey("Configuration de l'impression…", "Print Setup…", ""),
@@ -595,6 +609,24 @@ impl App {
             )
         };
         let prefs = it("Réglages…", "Preferences…", "", true, Act::Preferences);
+        let dicts = |on: bool| {
+            it(
+                "Sélectionner des dictionnaires…",
+                "Select Dictionaries…",
+                "",
+                on,
+                Act::Dictionaries,
+            )
+        };
+        let user_dict = |on: bool| {
+            it(
+                "Dictionnaire utilisateur…",
+                "Edit User Dictionary…",
+                "",
+                on,
+                Act::UserDictionary,
+            )
+        };
         if let Some(ds) = self.designer.as_mut() {
             let any = ds.has_selection();
             let mut v = Vec::from(undo(editing::undo_labels(ds.undo_steps())));
@@ -635,12 +667,8 @@ impl App {
                         grey("Vérifier le modèle…", "Check Layout…", ""),
                         grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
                         Sep,
-                        grey(
-                            "Sélectionner des dictionnaires…",
-                            "Select Dictionaries…",
-                            "",
-                        ),
-                        grey("Dictionnaire utilisateur…", "Edit User Dictionary…", ""),
+                        dicts(true),
+                        user_dict(true),
                     ],
                 ),
                 Sep,
@@ -673,17 +701,31 @@ impl App {
                 "Orthographe",
                 "Spelling",
                 vec![
-                    grey("Vérifier la sélection…", "Check Selection…", ""),
-                    grey("Vérifier l'enregistrement…", "Check Record…", ""),
-                    grey("Tout vérifier…", "Check All…", ""),
+                    it(
+                        "Vérifier la sélection…",
+                        "Check Selection…",
+                        "",
+                        browse && field && self.menu_state.selection.is_some_and(|s| !s.is_empty()),
+                        Act::Spell(Scope::Selection),
+                    ),
+                    it(
+                        "Vérifier l'enregistrement…",
+                        "Check Record…",
+                        "",
+                        browse,
+                        Act::Spell(Scope::Record),
+                    ),
+                    it(
+                        "Tout vérifier…",
+                        "Check All…",
+                        "",
+                        browse,
+                        Act::Spell(Scope::FoundSet),
+                    ),
                     grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
                     Sep,
-                    grey(
-                        "Sélectionner des dictionnaires…",
-                        "Select Dictionaries…",
-                        "",
-                    ),
-                    grey("Dictionnaire utilisateur…", "Edit User Dictionary…", ""),
+                    dicts(browse),
+                    user_dict(browse),
                 ],
             ),
             Sep,
@@ -1720,6 +1762,7 @@ impl App {
     fn tools_menu(&self) -> Vec<Node> {
         let doc = self.doc.is_some();
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
+        let desktop = cfg!(not(target_arch = "wasm32"));
         vec![
             checked(
                 it(
@@ -1780,7 +1823,21 @@ impl App {
                 full,
                 Act::DeveloperUtilities,
             ),
-            grey("Créer une extension…", "Create Add-on…", ""),
+            it(
+                "Créer une extension…",
+                "Create Add-on…",
+                "",
+                full && desktop,
+                Act::CreateAddon,
+            ),
+            // BaseCraft's install dialog (FileMaker's: Objects › Add-ons tab).
+            it(
+                "Extensions…",
+                "Add-ons…",
+                "",
+                full && desktop && self.designer.is_none(),
+                Act::Addons,
+            ),
         ]
     }
 
@@ -1971,6 +2028,10 @@ impl App {
                 }
             }
             Act::Preferences => self.prefs = Some(prefs::get()),
+            Act::Spell(scope) => self.open_spelling(scope),
+            Act::Dictionaries => self.open_dictionaries(),
+            Act::UserDictionary => self.open_user_dictionary(),
+            Act::FileOptions => self.open_file_options(),
             Act::Mode(m) => match m {
                 Mode::Browse => self.browse_mode(),
                 Mode::Find if mode != Mode::Find => self.enter_find(),
@@ -2051,6 +2112,9 @@ impl App {
                 focus_tool_window(ctx, DATA_VIEWER);
             }
             Act::SaveXml => self.save_xml(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Act::CreateAddon => self.create_addon(),
+            Act::Addons => self.open_addons(),
             Act::DeveloperUtilities => {
                 if self.doc.as_ref().is_some_and(|d| d.file.is_encrypted()) {
                     self.save_copy_encrypted(ctx, None, true, None);

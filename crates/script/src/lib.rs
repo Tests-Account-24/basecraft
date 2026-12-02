@@ -362,6 +362,13 @@ pub trait Host {
     fn file_bytes(&mut self) -> Option<Vec<u8>> {
         None
     }
+    /// Save a Copy as Add-on Package (step 96, ADD-01): writes the package
+    /// of `bytes` (the file as saved now) into the host's add-on folder.
+    /// 0 or an error code; the default: 3 (no folder).
+    fn save_addon(&mut self, bytes: &[u8]) -> u32 {
+        let _ = bytes;
+        crate::error::UNAVAILABLE
+    }
     /// Insert from URL runs its request on another thread and the run
     /// waits ([`UiRequest::Fetch`]) so the window stays responsive.
     /// Default (CLI, MCP): the step waits for the answer itself.

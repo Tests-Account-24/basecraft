@@ -8,6 +8,7 @@
 
 use eframe::egui;
 use fmp12::layouts::{Layout, LayoutObject, setup};
+use fmstore::labels::{F1_COLUMNS, F1_VERTICAL};
 use fmstore::runtime::quickfind::{QF_EXCLUDED, RESET_PROMPT};
 // `ev`, not `event`: coverage_tests counts `event::` uses as triggers
 // the app fires; this module only lists them.
@@ -342,22 +343,24 @@ impl Setup {
         });
     }
 
+    /// LAY-11 §2.4.1: the check boxes and the direction are `F1` bits
+    /// ([`fmstore::labels::PrintFlags`]), written by [`write_print_setups`].
     fn printing(&mut self, ui: &mut egui::Ui) {
         let l = &mut self.layout;
         ui.horizontal(|ui| {
-            flag(ui, &mut l.options, setup::COLUMNS, false, "Print in");
-            let on = l.options & setup::COLUMNS != 0;
+            flag(ui, &mut l.options, F1_COLUMNS, false, "Print in");
+            let on = l.options & F1_COLUMNS != 0;
             ui.add_enabled(on, egui::DragValue::new(&mut l.columns).range(1..=99));
             ui.label(t("columns"));
         });
-        let on = l.options & setup::COLUMNS != 0;
+        let on = l.options & F1_COLUMNS != 0;
         ui.add_enabled_ui(on, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(40.0);
-                let mut down = l.options & setup::COLUMNS_DOWN != 0;
+                let mut down = l.options & F1_VERTICAL != 0;
                 ui.radio_value(&mut down, false, t("Across first"));
                 ui.radio_value(&mut down, true, t("Down first"));
-                set(&mut l.options, setup::COLUMNS_DOWN, down);
+                set(&mut l.options, F1_VERTICAL, down);
             });
         });
         ui.add_space(8.0);
@@ -536,6 +539,50 @@ fn flag(ui: &mut egui::Ui, v: &mut u64, bit: u64, inverted: bool, label: &'stati
     if ui.checkbox(&mut on, t(label)).changed() {
         set(v, bit, on != inverted);
     }
+}
+
+/// The Printing tab's settings of a layout.
+fn print_setup(l: &Layout) -> (u64, u64, [f64; 4]) {
+    use fmstore::labels::{F1_DUPLEX, F1_FIXED_MARGINS};
+    let bits = F1_COLUMNS | F1_VERTICAL | F1_FIXED_MARGINS | F1_DUPLEX;
+    (l.options & bits, l.columns, l.margins)
+}
+
+/// LAY-11 §2.4.1: the Printing tab's *OK* through
+/// [`fmstore::labels::set_print_setup`], into `bytes` (the layouts just
+/// written over `old`) for each layout whose settings differ from
+/// `old`'s: the `F1` bits, the columns, the margins and the column width.
+// ponytail: a refused write keeps the layout writer's bytes (same bits,
+// field 10 not recomputed).
+pub fn write_print_setups(bytes: Vec<u8>, old: &fmp12::File, d: &Doc) -> Vec<u8> {
+    use fmstore::labels::{Margins, PrintFlags, set_print_setup};
+    let before = fmp12::layouts::layouts(old).unwrap_or_default();
+    let (user, account) = crate::author_names(d);
+    let who = fmstore::tables::Author {
+        user: &user,
+        account: &account,
+    };
+    let mut b = bytes.clone();
+    for l in &d.db.layouts {
+        let was = before.iter().find(|o| o.id == l.id);
+        if was.is_none_or(|o| print_setup(o) == print_setup(l)) {
+            continue;
+        }
+        let [top, left, bottom, right] = l.margins;
+        let m = Margins {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        let flags = PrintFlags::decode(l.options);
+        let n = u32::try_from(l.columns).unwrap_or(1);
+        let st = fmstore::update::Layout::default();
+        if set_print_setup(&mut b, l.id, flags, n, m, who, st).is_err() {
+            return bytes;
+        }
+    }
+    b
 }
 
 /// Copies the Layout Setup settings of `from` into `to`; true if any changed.

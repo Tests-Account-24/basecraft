@@ -63,6 +63,9 @@ pub struct Prefs {
     pub recent: Vec<String>,
     /// Launch Center › Favorites (paths).
     pub favorites: Vec<String>,
+    /// Edit › Spelling › Select Dictionaries: the main dictionary, a word
+    /// list file (empty: none installed).
+    pub dictionary: String,
 }
 
 impl Default for Prefs {
@@ -76,6 +79,7 @@ impl Default for Prefs {
             recent_max: 10,
             recent: Vec::new(),
             favorites: Vec::new(),
+            dictionary: String::new(),
         }
     }
 }
@@ -105,6 +109,9 @@ impl Prefs {
         for r in &self.favorites {
             s += &format!("favorite={r}\n");
         }
+        if !self.dictionary.is_empty() {
+            s += &format!("dictionary={}\n", self.dictionary);
+        }
         s
     }
 
@@ -129,6 +136,7 @@ impl Prefs {
                 "recent_max" => p.recent_max = v.parse().unwrap_or(10),
                 "recent" => p.recent.push(v.to_string()),
                 "favorite" => p.favorites.push(v.to_string()),
+                "dictionary" => p.dictionary = v.to_string(),
                 _ => {}
             }
         }
@@ -322,6 +330,7 @@ mod tests {
             recent_max: 3,
             recent: vec!["C:\\a.fmp12".into(), "/b/c.fmp12".into()],
             favorites: vec!["/d.fmp12".into()],
+            dictionary: "C:\\words.txt".into(),
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
         assert_eq!(Prefs::from_text(""), Prefs::default());

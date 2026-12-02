@@ -186,21 +186,21 @@ only the spec, and finally integrated into the engine. Details and rules:
 | APP-04 Undo and Redo | ✅ v1.2 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer and the named §2.3.1 steps (Redimensionner, Aligner, Associer, Réorganiser, Verrouiller, Formatage for every property change), kept over Browse; step 45 on the same history |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: Browse mode draws fields, text, rectangles, lines, ovals, pictures and portals from `fmstore::render`'s display list; a field's editor sits on its text box. Tab controls, popovers, slide controls, web viewers, charts, buttons and styled text keep the app's own painting |
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | ✅ File › Import Records › Folder…, the Import Records step and `basecraft-cli import <folder>` list the folder with `fmstore::folderimport` |
-| LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | — |
+| LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | ✅ yes: Layouts › New Layout/Report › Labels (J8159 or Other) and Envelopes; Layout Setup › Printing written through `set_print_setup` |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | ✅ yes: icon library and field 16 written through `fmstore`, segment edges, icons drawn from `svg_icon_paths`; `PLACEHOLDER_SVG` and the user's SVGs only |
 | APP-03 Preferences | ✅ v1.0 | — | — |
 | CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `script` screen, modifier keys and NIC addresses through `cal01`; UUIDNumber from `cal01` |
-| LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | — |
+| LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Edit › Spelling (Check Selection / Record / All, Select Dictionaries, Edit User Dictionary), File › File Options › Spelling, underline while typing. No dictionary is shipped: pick a word list (one word per line) in Select Dictionaries; the user dictionary is `User.upr` in BaseCraft's settings folder |
 | CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-07 Quick Find | ✅ v1.1 | ✅ `fmfind`, `fmstore` | ✅ yes: the Browse toolbar box (shown only when the layout has Quick Find on) and step 150 run `fmfind::quick_find` over the layout's included fields (related ones too); 400/401 keep the found set, 401 shows the no-records alert; Layout Setup « Activer la recherche rapide » (F1) and « Réinitialiser la recherche rapide »; Inspector › Data › Behavior « Inclure la rubrique dans la recherche rapide » (8.1 bit 8000 and object flag 00400000), undone as Formatage |
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: finds performed in the app and by Perform Find are recorded in the file (`02/5d/10`) with `fmstore::savedfinds`; Records › Saved Finds lists saved finds and the 10 newest recent finds by label, runs them (a saved find moves to the top), clears the recent list for the session; Save Current Find… proposes the label as name; Edit Saved Finds… (menu and step 149) lists, orders and deletes. Gaps: no request editor (Advanced…, New…, Edit…, Duplicate greyed); recent finds reach the disk with the next File › Save |
-| ADD-01 Add-ons | ✅ v1.0 | ✅ `fmstore` | — |
+| ADD-01 Add-ons | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Tools › Create Add-on… and step 96 into BaseCraft's `Extensions` folder (or one you pick); Tools › Add-ons… installs and uninstalls |
 | ADD-02 Theme packages | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Change Theme… with Import Themes… (personal themes only; Cancel undoes, OK applies) |
-| ADD-03 Starter templates | ✅ v1.0 | — | — |
+| ADD-03 Starter templates | ✅ v1.0 | — | ✅ yes: Launch Center › Create › BaseCraft's own Contacts and Tasks templates |
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | — |

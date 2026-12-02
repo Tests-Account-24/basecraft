@@ -36,6 +36,7 @@ pub mod sid {
     pub const SET_MULTI_USER: u16 = 84;
     pub const SHOW_HIDE_TEXT_RULER: u16 = 92;
     pub const RECOVER_FILE: u16 = 95;
+    pub const SAVE_AS_ADDON: u16 = 96;
     pub const SET_ZOOM_LEVEL: u16 = 97;
     pub const COPY_ALL_RECORDS: u16 = 98;
     pub const GO_TO_PORTAL_ROW: u16 = 99;
@@ -109,9 +110,9 @@ pub const DESIGN_DIALOGS: [u16; 8] = [38, 112, 113, 114, 140, 151, 156, 165];
 /// to Host, Favorites, Starter Solution): FileMaker opens them, BaseCraft
 /// returns 3.
 pub const UNSUPPORTED: &[u16] = &[
-    32, 38, 57, 59, 64, 67, 96, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 142, 151,
-    152, 156, 157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214,
-    215, 216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
+    32, 38, 57, 59, 64, 67, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 142, 151, 152,
+    156, 157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214, 215,
+    216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
@@ -586,6 +587,14 @@ impl Engine {
             }),
             // Recover File would rewrite the file from its blocks: refused.
             RECOVER_FILE => Err(error::UNAVAILABLE),
+            // ADD-01 §2.1: the package goes to the host's add-on folder.
+            SAVE_AS_ADDON => match host.file_bytes() {
+                Some(b) => match host.save_addon(&b) {
+                    0 => Ok(Flow::Next),
+                    e => Err(e),
+                },
+                None => Err(error::UNAVAILABLE),
+            },
             PRINT_SETUP => ui(UiRequest::PrintSetup),
             PRINT => ui(UiRequest::Print { dialog }),
             SAVE_AS_PDF => ui(UiRequest::SavePdf {
