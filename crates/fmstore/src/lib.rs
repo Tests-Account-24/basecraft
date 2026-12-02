@@ -64,8 +64,11 @@
 //! - [`xmlcopy`]: IO-07, Save a Copy as XML (structure).
 //! - [`xmlimport`]: IO-03 v1.2 §2.4, the XML reader and FMPXMLRESULT import.
 //! - [`recover`]: STO-06, the consistency check, Recover and `Recuperer.log`.
+//! - [`addons`]: ADD-01, add-on packages (create, install, uninstall);
+//!   [`xar`], the `.fmaddon` archive.
 
 pub mod accountsteps;
+pub mod addons;
 pub mod applang;
 pub mod charts;
 pub mod containers;
@@ -111,6 +114,7 @@ pub mod undo;
 pub mod update;
 pub mod valuelists;
 pub mod windows;
+pub mod xar;
 pub mod xlsx;
 pub mod xmlcopy;
 pub mod xmlimport;

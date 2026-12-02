@@ -2293,6 +2293,326 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
     Ok(x.s)
 }
 
+// ---------------------------------------------------------------- ADD-01
+
+/// A user-visible name of an add-on template (ADD-01 §2.3), with what its
+/// string ID's kind prefix needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddonName<'a> {
+    Table(&'a str),
+    /// A field of base table `table` (its readable name).
+    Field {
+        table: &'a str,
+        name: &'a str,
+    },
+    /// A field's comment.
+    FieldComment {
+        table: &'a str,
+        text: &'a str,
+    },
+    Occurrence(&'a str),
+    Layout(&'a str),
+    /// A layout object's name.
+    LayoutObject(&'a str),
+    /// A text object's text.
+    LayoutText(&'a str),
+    Script(&'a str),
+}
+
+/// The root attributes of an add-on's XML files (ADD-01 §2.4).
+fn addon_root<'a>(o: &'a Options<'a>, uuid: String, timestamp: &str) -> Vec<(&'a str, String)> {
+    vec![
+        ("version", VERSION.to_string()),
+        ("Source", SOURCE.to_string()),
+        ("File", o.file_name.to_string()),
+        ("UUID", uuid),
+        // 🔸 The observed value (French application).
+        ("locale", "French".to_string()),
+        ("Has_DDR_INFO", tf(o.include_details).to_string()),
+        ("binary_under_lo", tf(o.binary_under_lo).to_string()),
+        ("split_catalogs", tf(o.split_catalogs).to_string()),
+        ("timestamp", timestamp.to_string()),
+    ]
+}
+
+/// The catalogues of `file` (as [`save_as_xml`] reads them), with every
+/// user-visible name replaced through `id`.
+fn addon_ctx<'a>(
+    file: &[u8],
+    o: &'a Options<'a>,
+    id: &mut dyn FnMut(AddonName<'_>) -> String,
+) -> Result<Ctx<'a>, ScriptError> {
+    let m = tables::items(file)?;
+    let tables_cat = tables::read_cat(&m, &tables::base(&tables::TABLES));
+    let fields = tables_cat
+        .entries
+        .keys()
+        .map(|&t| {
+            let key = key_number(t).unwrap_or_default();
+            (t, crate::fields::read_fc(&m, &key))
+        })
+        .collect();
+    let layouts = layouts::read_layouts(file)?;
+    let objects = layouts
+        .keys()
+        .map(|&id| Ok((id, layouts::read_objects(file, id)?)))
+        .collect::<Result<_, ScriptError>>()?;
+    let mut ctx = Ctx {
+        o,
+        occs: tables::read_cat(&m, &tables::base(&tables::OCCURRENCES)),
+        tables: tables_cat,
+        fields,
+        sources: crate::occurrences::read_source_catalog(file)?,
+        source_paths: crate::occurrences::read_sources(file)?,
+        rels: crate::relations::read_relationships(file)?,
+        vlh: valuelists::read_value_list_header(file)?,
+        vls: valuelists::read_value_lists(file)?,
+        cfh: crate::customfunctions::read_custom_function_header(file)?,
+        cfs: crate::customfunctions::read_custom_functions(file)?,
+        sh: scripts::read_script_header(file)?,
+        scripts: scripts::read_scripts(file)?,
+        lh: layouts::read_layout_header(file)?,
+        layouts,
+        objects,
+        menus: crate::menus::read_menus(file)?,
+        sets: crate::menus::read_menu_sets(file)?,
+        fonts: crate::themes::read_fonts(file)?,
+        m,
+    };
+    for (t, fc) in &mut ctx.fields {
+        let table = ctx
+            .tables
+            .entries
+            .get(t)
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        for f in fc.fields.values_mut() {
+            f.name = id(AddonName::Field {
+                table: &table,
+                name: &f.name,
+            });
+            if let Some(c) = f.comment.as_mut().filter(|c| !c.is_empty()) {
+                *c = id(AddonName::FieldComment {
+                    table: &table,
+                    text: c,
+                });
+            }
+        }
+    }
+    for e in ctx.tables.entries.values_mut() {
+        e.name = id(AddonName::Table(&e.name));
+    }
+    for e in ctx.occs.entries.values_mut() {
+        e.name = id(AddonName::Occurrence(&e.name));
+    }
+    for l in ctx.layouts.values_mut() {
+        if l.kind() == layouts::Kind::Layout {
+            l.name = id(AddonName::Layout(&l.name));
+        }
+    }
+    for objs in ctx.objects.values_mut() {
+        for ob in &mut objs.objects {
+            if let Some(n) = ob.name.as_mut().filter(|n| !n.is_empty()) {
+                *n = id(AddonName::LayoutObject(n));
+            }
+            if ob.kind == layouts::OBJ_TEXT
+                && let Some(t) = ob.text.as_mut().filter(|t| !t.is_empty())
+            {
+                *t = id(AddonName::LayoutText(t));
+            }
+        }
+    }
+    for s in ctx.scripts.values_mut() {
+        if s.kind() == scripts::Kind::Script {
+            s.name = id(AddonName::Script(&s.name));
+        }
+    }
+    Ok(ctx)
+}
+
+impl Ctx<'_> {
+    /// ADD-01 §2.4: the 8 catalogues. 🔸 Each base table holds its
+    /// `FieldCatalog` and each script its steps (`ObjectList`), the
+    /// observed list having neither `FieldsForTables` nor `StepsForScripts`.
+    fn addon_structure(&self, x: &mut X) {
+        x.el("Structure", at!["membercount" => 1], |x| {
+            x.el("AddAction", at!["membercount" => 8], |x| {
+                self.base_directories(x);
+                self.addon_base_tables(x);
+                self.occurrences(x);
+                self.relationships(x);
+                x.empty("CustomMenuCatalog", at!["membercount" => 0]);
+                self.addon_scripts(x);
+                self.themes(x);
+                self.layouts(x);
+            });
+        });
+    }
+
+    fn addon_base_tables(&self, x: &mut X) {
+        let c = &self.tables;
+        let ids = ordered(&c.order, c.entries.keys().copied());
+        x.el("BaseTableCatalog", at!["membercount" => ids.len()], |x| {
+            x.order_list(&ids);
+            x.uuid(c.uid.as_deref(), &c.meta);
+            for e in ids.iter().filter_map(|id| c.entries.get(id)) {
+                x.el(
+                    "BaseTable",
+                    at!["id" => e.id, "comment" => "", "name" => e.name],
+                    |x| {
+                        x.uuid(e.uid.as_deref(), &e.meta);
+                        x.tags();
+                        let Some(fc) = self.fields.get(&e.id) else {
+                            return;
+                        };
+                        let ids = ordered(&fc.order, fc.fields.keys().copied());
+                        x.el("FieldCatalog", &[], |x| {
+                            x.order_list(&ids);
+                            x.uuid(fc.uid.as_deref(), &fc.meta);
+                            x.tags();
+                            x.el("ObjectList", at!["membercount" => ids.len()], |x| {
+                                for f in ids.iter().filter_map(|id| fc.fields.get(id)) {
+                                    self.field_def(x, f);
+                                }
+                            });
+                        });
+                    },
+                );
+            }
+        });
+    }
+
+    fn addon_scripts(&self, x: &mut X) {
+        let ids = self.script_ids();
+        x.el("ScriptCatalog", at!["membercount" => ids.len()], |x| {
+            x.uuid(self.sh.uid.as_deref(), &self.sh.meta);
+            x.tags();
+            for s in ids.iter().filter_map(|id| self.scripts.get(id)) {
+                x.el("Script", at!["id" => s.id, "name" => s.name], |x| {
+                    x.uuid(s.uid.as_deref(), &s.meta);
+                    let hidden = !s.in_menu();
+                    x.text(
+                        "Options",
+                        at![
+                            "hidden" => tf(hidden),
+                            "access" => "ReadWrite",
+                            "SiriShortcutVisible" => tf(false),
+                            "runwithfullaccess" => tf(s.full_access()),
+                            "compatibility" => 0,
+                        ],
+                        if hidden { "8" } else { "0" },
+                    );
+                    x.tags();
+                    x.el("ObjectList", at!["membercount" => s.steps.len()], |x| {
+                        for (i, st) in s.steps.iter().enumerate() {
+                            self.step(x, i, st);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    /// ADD-01 §2.4: the base tables' records. 🔸 One `Records` per base
+    /// table; a cell per stored repetition; values as stored.
+    fn addon_records(&self, x: &mut X, file: &[u8]) -> Result<(), ScriptError> {
+        let ids = ordered(&self.tables.order, self.tables.entries.keys().copied());
+        let mut data = vec![];
+        for t in ids {
+            let d = crate::relations::table_data(file, t)
+                .map_err(|_| ScriptError::Malformed("records"))?;
+            data.push((t, d));
+        }
+        x.el("Data", at!["membercount" => 1], |x| {
+            x.el("AddAction", at!["membercount" => data.len()], |x| {
+                for (t, d) in &data {
+                    let (tname, tuuid) = self.table(*t);
+                    let tref = |x: &mut X| {
+                        x.empty(
+                            "BaseTableReference",
+                            at!["id" => t, "name" => tname, "UUID" => tuuid],
+                        )
+                    };
+                    let fc = self.fields.get(t);
+                    x.el("Records", &[], |x| {
+                        tref(x);
+                        x.el("RowList", at!["membercount" => d.records.len()], |x| {
+                            for (rid, rec) in &d.records {
+                                x.el("Row", at!["id" => rid], |x| {
+                                    for (fid, reps) in &rec.fields {
+                                        let f = fc.and_then(|c| c.fields.get(&u32::from(*fid)));
+                                        let def = f.and_then(|f| f.definition);
+                                        let fieldtype = match def.and_then(|d| d.kind()) {
+                                            Some(FieldKind::Calculation) => "Calculated",
+                                            Some(FieldKind::Summary) => "Summary",
+                                            _ => "Normal",
+                                        };
+                                        let datatype = match def.and_then(|d| d.data_type()) {
+                                            Some(DataType::Container) => "Binary",
+                                            Some(t) => t.word(),
+                                            None => "",
+                                        };
+                                        for (rep, v) in reps {
+                                            x.el("Cell", &[], |x| {
+                                                x.el(
+                                                    "FieldReference",
+                                                    at![
+                                                        "type" => fieldtype,
+                                                        "datatype" => datatype,
+                                                        "id" => fid,
+                                                        "name" => f.map(|f| f.name.as_str()).unwrap_or_default(),
+                                                        "repetition" => rep,
+                                                        "UUID" => uuid_text(f.and_then(|f| f.uid.as_deref())),
+                                                    ],
+                                                    tref,
+                                                );
+                                                x.el("StyledText", &[], |x| x.cdata("Data", &[], v));
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+            });
+        });
+        Ok(())
+    }
+}
+
+/// ADD-01 §2.4: an add-on's `template.xml` and `records_<lang>.xml` (the
+/// same for every language) for `file`, every user-visible name replaced by
+/// `id`'s string ID. `timestamp` is the root's `timestamp`. Returns
+/// (template, records, the file's UUID).
+pub fn save_as_addon(
+    file: &[u8],
+    o: &Options<'_>,
+    timestamp: &str,
+    id: &mut dyn FnMut(AddonName<'_>) -> String,
+) -> Result<(String, String, String), ScriptError> {
+    let ctx = addon_ctx(file, o, id)?;
+    let uuid = tables::get(&ctx.m, vec![vec![0x17], vec![0x04], vec![0x01], vec![0x10]])
+        .map(|v| uuid_text(Some(v)))
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| o.file_uuid.to_string());
+    let root = addon_root(o, uuid.clone(), timestamp);
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    let mut t = X {
+        s: head.into(),
+        depth: 0,
+    };
+    t.el("FMAdd_on", &root, |x| ctx.addon_structure(x));
+    let mut r = X {
+        s: head.into(),
+        depth: 0,
+    };
+    let mut res = Ok(());
+    r.el("FMAdd_on", &root, |x| res = ctx.addon_records(x, file));
+    res?;
+    Ok((t.s, r.s, uuid))
+}
+
 /// The step *Save a Copy as XML* (code 3) to `dest` (🔸 its window and
 /// destination storage are unknown: only a path, read as Save a Copy
 /// As's); `code` is the error when there is no destination.
