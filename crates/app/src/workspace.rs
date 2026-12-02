@@ -353,7 +353,24 @@ impl Workspace {
             if ui.button(tr("New Script")).clicked() {
                 self.new_script();
             }
+            if ui.button(tw("New Folder")).clicked() {
+                self.new_folder();
+            }
             let has = self.selected.is_some();
+            if ui
+                .add_enabled(has, egui::Button::new("\u{25B2}"))
+                .on_hover_text(tr("Move Up"))
+                .clicked()
+            {
+                self.move_script(true);
+            }
+            if ui
+                .add_enabled(has, egui::Button::new("\u{25BC}"))
+                .on_hover_text(tr("Move Down"))
+                .clicked()
+            {
+                self.move_script(false);
+            }
             if ui
                 .add_enabled(has, egui::Button::new(tr("Rename")))
                 .clicked()
@@ -410,6 +427,56 @@ impl Workspace {
         self.select_step(None);
         self.rename = Some((id, name));
         self.rename_focus = true;
+        self.changed();
+    }
+
+    /// A new folder and its end marker `--` (options 1 and 2, as
+    /// `fmstore::scripts::create_folder` writes them), after the selection.
+    fn new_folder(&mut self) {
+        let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let base = tw("New Folder");
+        let name = std::iter::once(base.to_string())
+            .chain((2..).map(|n| format!("{base} {n}")))
+            .find(|n| self.scripts.iter().all(|s| &s.name != n))
+            .unwrap_or_default();
+        let at = self
+            .selected
+            .and_then(|s| self.scripts.iter().position(|x| x.id == s))
+            .map_or(self.scripts.len(), |i| self.block_end(i) + 1);
+        let entry = |id, name, options| Script {
+            id,
+            name,
+            options,
+            steps: Vec::new(),
+        };
+        self.scripts.insert(at, entry(id + 1, "--".into(), 2));
+        self.scripts.insert(at, entry(id, name.clone(), 1));
+        self.selected = Some(id);
+        self.select_step(None);
+        self.rename = Some((id, name));
+        self.rename_focus = true;
+        self.changed();
+    }
+
+    /// Moves the selected entry (a folder with its contents) one row up or
+    /// down: past a folder's start or end it goes into or out of it.
+    fn move_script(&mut self, up: bool) {
+        let Some(i) = self
+            .selected
+            .and_then(|s| self.scripts.iter().position(|x| x.id == s))
+        else {
+            return;
+        };
+        let end = self.block_end(i);
+        if up && i > 0 {
+            let x = self.scripts.remove(i - 1);
+            self.scripts.insert(end, x);
+        } else if !up && end + 1 < self.scripts.len() {
+            let x = self.scripts.remove(end + 1);
+            self.scripts.insert(i, x);
+        } else {
+            return;
+        }
         self.changed();
     }
 
@@ -1417,6 +1484,7 @@ fn tw(key: &'static str) -> &'static str {
             "La source et la correspondance des rubriques restent telles quelles."
         }
         "The export order is kept as stored." => "L'ordre d'exportation reste tel quel.",
+        "New Folder" => "Nouveau dossier",
         "File (one path per line):" => "Fichier (un chemin par ligne) :",
         "BaseCraft keeps this step's options as stored:" => {
             "BaseCraft conserve les options de ce pas telles quelles :"
@@ -2419,5 +2487,60 @@ mod kittests {
         }
         crate::i18n::set_french(None);
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// New Folder (renamed), a script moved into it and out again, the
+    /// folder deleted; the folder is saved as options 1 and its end `--`
+    /// as options 2.
+    #[test]
+    fn script_folders() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        let order = |h: &Harness<'_, App>| -> Vec<String> {
+            let ws = &h.state().workspace;
+            ws.scripts.iter().map(|s| s.name.clone()).collect()
+        };
+        h.get_by_label("Sort by Name").click();
+        h.run_steps(2);
+        h.get_by_label(tw("New Folder")).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text("Utils".into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let at = |h: &Harness<'_, App>, n: &str| order(h).iter().position(|x| x == n).unwrap();
+        let f = at(&h, "Utils");
+        assert_eq!(f, at(&h, "Sort by Name") + 1);
+
+        // Into the folder: ▼ past its start.
+        h.get_by_label("Sort by Name").click();
+        h.run_steps(2);
+        h.get_by_label("\u{25BC}").click();
+        h.run_steps(2);
+        assert_eq!(order(&h)[f - 1..f + 2], ["Utils", "Sort by Name", "--"]);
+        crate::ui_tests::shot(&mut h, "ws_folder");
+
+        let back = save_and_read(&mut h, "basecraft_ws_folders.fmp12");
+        let i = back.iter().position(|s| s.name == "Utils").unwrap();
+        assert!(back[i].is_folder());
+        assert_eq!(back[i + 1].name, "Sort by Name");
+        assert_eq!((back[i + 2].name.as_str(), back[i + 2].options), ("--", 2));
+
+        // Out again: ▲ past its start, then the folder deleted.
+        h.get_by_label("\u{25B2}").click();
+        h.run_steps(2);
+        assert_eq!(order(&h)[f - 1..f + 2], ["Sort by Name", "Utils", "--"]);
+        let ends = |h: &Harness<'_, App>| order(h).iter().filter(|n| *n == "--").count();
+        let n = ends(&h);
+        h.get_by_label("Utils").click();
+        h.run_steps(2);
+        h.get_by_label(tr("Delete Script")).click();
+        h.run_steps(2);
+        assert!(!order(&h).iter().any(|n| n == "Utils"));
+        assert_eq!(ends(&h), n - 1);
+        assert!(order(&h).iter().any(|n| n == "Sort by Name"));
     }
 }
