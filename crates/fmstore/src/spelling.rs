@@ -230,6 +230,16 @@ impl SpellCheck {
         }
     }
 
+    /// *Remplacer*: moves past the current word, this occurrence only (a
+    /// later one is shown again); returns it for the caller to replace
+    /// its range by the *Mot :* box.
+    pub fn replace(&mut self) -> Option<Questionable> {
+        let q = self.current()?.clone();
+        self.at += 1;
+        self.settle();
+        Some(q)
+    }
+
     /// *Enregistrer*: adds the word to the user dictionary and moves on.
     /// On a refused word nothing changes. The caller writes the file
     /// (FileMaker does it when the application quits).
@@ -363,5 +373,102 @@ impl Dictionary for UserDictionary {
 
     fn suggest(&self, _: &str) -> Vec<String> {
         Vec::new()
+    }
+}
+
+/// A main dictionary from a plain word list supplied at run time (one
+/// word per line, UTF-8; `#` lines are comments). BaseCraft ships none.
+///
+/// 🔸 Not observed, chosen here: a capitalised word is known when its
+/// lower-case form is; suggestions are the list's words one edit away
+/// (insert, delete, replace, swap), the capital kept, at most 8.
+#[derive(Debug, Clone, Default)]
+pub struct WordList {
+    words: HashSet<String>,
+}
+
+impl WordList {
+    pub fn parse(text: &str) -> Self {
+        let words = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        Self { words }
+    }
+
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+}
+
+/// Whether `a` and `b` are at most one edit apart (a swap counts as one).
+fn one_edit(a: &[char], b: &[char]) -> bool {
+    let (p, mut i) = (a.len().min(b.len()), 0);
+    while i < p && a[i] == b[i] {
+        i += 1;
+    }
+    let (ra, rb) = (&a[i..], &b[i..]);
+    match (ra.len(), rb.len()) {
+        (x, y) if x == y => {
+            x <= 1 || ra[1..] == rb[1..] || (ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..])
+        }
+        (x, y) if x == y + 1 => ra[1..] == *rb,
+        (x, y) if y == x + 1 => rb[1..] == *ra,
+        _ => false,
+    }
+}
+
+impl Dictionary for WordList {
+    fn contains(&self, word: &str) -> bool {
+        self.words.contains(word) || self.words.contains(&word.to_lowercase())
+    }
+
+    fn suggest(&self, word: &str) -> Vec<String> {
+        let w: Vec<char> = word.to_lowercase().chars().collect();
+        let capital = word.chars().next().is_some_and(char::is_uppercase);
+        let mut out: Vec<String> = self
+            .words
+            .iter()
+            .filter(|c| c.chars().count().abs_diff(w.len()) <= 1)
+            .filter(|c| one_edit(&w, &c.to_lowercase().chars().collect::<Vec<_>>()))
+            .map(|c| {
+                let mut ch = c.chars();
+                match (capital, ch.next()) {
+                    (true, Some(f)) => f.to_uppercase().chain(ch).collect(),
+                    _ => c.clone(),
+                }
+            })
+            .filter(|c| c != word)
+            .collect();
+        out.sort();
+        out.dedup();
+        out.truncate(8);
+        out
+    }
+}
+
+#[cfg(test)]
+mod word_list_tests {
+    use super::*;
+
+    #[test]
+    fn word_list() {
+        let l = WordList::parse("# test\nhome\nab\nstrate\nstrass\nchat\n");
+        assert_eq!(l.len(), 5);
+        assert!(l.contains("Chat") && !l.contains("chien"));
+        assert_eq!(l.suggest("@home"), ["home"]);
+        assert_eq!(l.suggest("a\"b"), ["ab"]);
+        assert_eq!(l.suggest("Strase"), ["Strass", "Strate"]);
+        assert_eq!(l.suggest("hcat"), ["chat"]);
+        let r = check("o'neil chat Dupont", &l, None, &HashSet::new());
+        let mut c = SpellCheck::new(r);
+        assert_eq!(c.replace().map(|q| q.word), Some("o'neil".into()));
+        assert_eq!(c.current().map(|q| q.word.as_str()), Some("Dupont"));
     }
 }

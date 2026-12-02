@@ -46,6 +46,7 @@ mod recover_ui;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
+mod spelling_ui;
 mod svg;
 mod toolbar;
 #[cfg(test)]
@@ -223,6 +224,8 @@ struct App {
     bar: toolbar::State,
     /// Dialogs opened from the menu bar (`menus.rs`).
     menu_state: menus::State,
+    /// Edit › Spelling, File Options (`spelling_ui.rs`).
+    spell: spelling_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
     edits: editing::State,
     /// Table view columns, widths, totals (`views.rs`).
@@ -2560,9 +2563,18 @@ fn draw_field(
                                     text(painter, if concealed { &bullets } else { s }, lk);
                                 }
                                 let at = display::edit_rect(o, lk, r, s);
+                                // LOC-03: questionable words underlined while typing.
+                                let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
+                                let mut spell = spelling_ui::layouter(
+                                    lk.font(),
+                                    lk.color,
+                                    h[lk.align as usize],
+                                );
                                 let mut ed = lk.edit(s).id(edit_id).password(concealed);
                                 if !focused {
                                     ed = ed.text_color(Color32::TRANSPARENT);
+                                } else if !concealed && spelling_ui::underline_on() {
+                                    ed = ed.layouter(&mut spell);
                                 }
                                 display::put_editor(ui, at, ed)
                             }
@@ -2774,6 +2786,8 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        self.spell_frame();
+        self.spelling_dialogs(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.recover_dialog(&ctx);
         self.prefs_dialog(&ctx);
