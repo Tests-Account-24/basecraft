@@ -170,12 +170,12 @@ only the spec, and finally integrated into the engine. Details and rules:
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records option bits and map codes |
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
-| IO-02 Excel export and import | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
+| IO-02 Excel export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | — |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-07 Save a Copy As | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside) |
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | — |
-| CHT-02 Chart settings block | ✅ v1.1 | ✅ `fmstore` | — |
+| CHT-02 Chart settings block | ✅ v1.2 | ✅ `fmstore` | — |
 | LAY-04 Styles and themes | ✅ v1.0 | ✅ `fmstore` | — |
 | IO-07 Save a Copy as XML | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: the app's Tools › Save a Copy as XML…, the script step (code 3), `basecraft-cli save-xml` and MCP `save_xml` write `fmstore::xmlcopy::save_as_xml`'s document, calculation texts from BaseCraft's formula decompiler (no options dialog in the app; the CLI's headless step writes it too) |
 | FND-02 Finds on numbers, dates and times | ✅ v1.0 | ✅ `fmfind` | ✅ yes: `engine`, the find steps and the app's Find mode use `FindError::code()`: 400 (criterion refused) keeps the found set, 401 (nothing found) |
@@ -186,7 +186,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | APP-04 Undo and Redo | ✅ v1.1 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer and the named §2.3.1 steps (Redimensionner, Aligner, Associer, Réorganiser, Verrouiller, Formatage for every property change), kept over Browse; step 45 on the same history |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | — |
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | — |
-| LAY-11 Labels and envelopes | ✅ v1.1 | ✅ `fmstore` | — |
+| LAY-11 Labels and envelopes | ✅ v1.2 | ✅ `fmstore` | — |
 | APP-01 Standard windows and menus | ✅ v1.0 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D; toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | — |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | — |
@@ -195,7 +195,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | LOC-03 Spelling | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
-| FND-07 Quick Find | 🟡 v1.0 partial | ✅ `fmfind`, `fmstore` | — |
+| FND-07 Quick Find | ✅ v1.1 | ✅ `fmfind`, `fmstore` | — |
 | CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
 | FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | — |
 | ADD-01 Add-ons | ✅ v1.0 | ✅ `fmstore` | — |
