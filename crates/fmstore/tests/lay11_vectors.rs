@@ -1,4 +1,4 @@
-//! LAY-11 v1.2 vectors (E01–E14) through [`fmstore::labels`], on a new
+//! LAY-11 v1.3 vectors (E01–E15) through [`fmstore::labels`], on a new
 //! file built through the API, then read back with the layout readers.
 //! E05 (the envelope wizard has no format screen) is the API's shape:
 //! [`create_envelope_layout`] takes no format. The object's bounds are
@@ -341,4 +341,34 @@ fn lay11_v12_f1() {
         || format!("{s:?}"),
     );
     t.report("LAY-11 v1.2");
+}
+
+/// v1.3 E15: *OK* on the wizard's `ET` keeps field 10 at 189, with no
+/// change and after columns off/on in the same dialog (one *OK*, columns
+/// on); `F1` and field 12 unchanged.
+#[test]
+fn lay11_v13_e15() {
+    let st = Layout::default();
+    let mut t = Tally::default();
+    let (mut f, et, _) = built();
+    let f1 = |f: &[u8]| read_layouts(f).unwrap_or_else(|e| panic!("{e:?}"))[&et.id].f1;
+    let before = (
+        f1(&f),
+        read_print_setup(&f, et.id).unwrap_or_else(|e| panic!("{e:?}")),
+    );
+    let p = flags(&f, et.id);
+    let m = et.stored.margins;
+    for name in ["E15 OK", "E15 off/on"] {
+        set_print_setup(&mut f, et.id, p, 3, m, WHO, st).unwrap_or_else(|e| panic!("{e:?}"));
+        let after = (
+            f1(&f),
+            read_print_setup(&f, et.id).unwrap_or_else(|e| panic!("{e:?}")),
+        );
+        t.check(
+            name,
+            after == before && after.1.is_some_and(|s| s.column_width == 189.0),
+            || format!("{before:?} -> {after:?}"),
+        );
+    }
+    t.report("LAY-11 v1.3");
 }

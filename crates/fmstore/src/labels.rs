@@ -19,8 +19,9 @@
 //! and FND-07's Quick Find bit; the wizards write them
 //! ([`set_print_flags`]). [`set_print_setup`] is the *Impression* tab's
 //! *OK*: the bits, field 11, field 12 = the dialog's margins (even with
-//! the box off), and field 10 = (page − left − right) / n with columns on,
-//! else 0 (E11: 285,5).
+//! the box off), and field 10 = (page − left − right) / n when columns go
+//! on from field 10 = 0 (E11: 285,5), an existing width kept (v1.3, E15),
+//! 0 with columns off.
 //!
 //! **Column width.** That formula does not give the wizard's observed 189
 //! for `J8159` ((595 − 18 − 18) / 3 = 186,3; with 12 pt sides 190,3), so
@@ -481,8 +482,9 @@ pub fn set_print_flags(
 /// *Format de modèle › Impression* answered *OK* (§2.4.1): `F1`'s bits,
 /// and in key `02` field 11 = `count`, field 12 = the dialog's `margins`
 /// (pt, written even with the fixed-margin box off) and field 10 = the
-/// column width, ([`PAGE_WIDTH`] − left − right) / `count` with columns
-/// on (A4, 2 columns, 12 pt: 285,5), else 0.
+/// column width: with columns on, the existing field 10 when not 0 (v1.3,
+/// E15: the wizard's 189 survives *OK*), else ([`PAGE_WIDTH`] − left −
+/// right) / `count` (A4, 2 columns, 12 pt: 285,5); 0 with columns off.
 pub fn set_print_setup(
     file: &mut Vec<u8>,
     id: u32,
@@ -492,10 +494,20 @@ pub fn set_print_setup(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
-    let column_width = if flags.columns && count > 0 {
-        (PAGE_WIDTH - margins.left - margins.right) / f64::from(count)
-    } else {
+    // v1.3 (E15): an existing column width (the wizard's 189) is kept; the
+    // formula applies only from « no columns » (field 10 = 0).
+    let old = read_layouts(file)?
+        .get(&id)
+        .and_then(|l| l.props.as_deref())
+        .and_then(Block::decode)
+        .and_then(|b| b.float(10))
+        .unwrap_or(0.0);
+    let column_width = if !flags.columns || count == 0 {
         0.0
+    } else if old > 0.0 {
+        old
+    } else {
+        (PAGE_WIDTH - margins.left - margins.right) / f64::from(count)
     };
     let fields = StoredPrint {
         layout_width: 0.0,
