@@ -44,14 +44,13 @@ use fmfind::{FindContext, RecordId, Table};
 use super::{Calc, Hops, Runtime};
 use crate::found::StoreTable;
 use crate::layouts::{
-    Block, F1_BASE, LAYOUTS, LayoutEntry, OBJ_FLAGS, Object, Value, edit_layout, knum, objects_of,
-    record_slot, write_object_bytes,
+    Block, LayoutEntry, OBJ_FLAGS, Object, Value, edit_f1, edit_layout, objects_of, record_slot,
+    write_object_bytes,
 };
 use crate::records::RecordError;
 use crate::scripts::{self, HAS_CALC, ScriptError, Step};
-use crate::tables::{Author, HEADER, TableError, get, join};
+use crate::tables::{Author, TableError};
 use crate::themes::{HAS_LOCAL, ObjectStyle};
-use crate::tree::ItemKey;
 use crate::update::Layout as Storage;
 
 /// *Exécuter une recherche rapide*.
@@ -90,18 +89,8 @@ pub fn set_quick_find(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
-    let summary = join(&[vec![LAYOUTS]], &[&[HEADER], &[0x07], &knum(id)?]);
-    edit_layout(file, id, who, storage, |m, e| {
-        let stored = |at: &[Vec<u8>]| {
-            get(m, join(at, &[&[0xF1]]))
-                .and_then(|v| Some(u64::from_be_bytes(v.as_slice().try_into().ok()?)))
-        };
-        let old = stored(e).or_else(|| stored(&summary)).unwrap_or(F1_BASE);
-        let v = if on { old & !OFF } else { old | OFF };
-        let v = v.to_be_bytes().to_vec();
-        m.insert(ItemKey::value(join(e, &[&[0xF1]])), v.clone());
-        m.insert(ItemKey::value(join(&summary, &[&[0xF1]])), v);
-        Ok(())
+    edit_f1(file, id, who, storage, |old| {
+        if on { old & !OFF } else { old | OFF }
     })
 }
 

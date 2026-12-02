@@ -1,10 +1,11 @@
-//! LAY-11 v1.1 vectors (E01–E10) through [`fmstore::labels`], on a new
+//! LAY-11 v1.2 vectors (E01–E14) through [`fmstore::labels`], on a new
 //! file built through the API, then read back with the layout readers.
 //! E05 (the envelope wizard has no format screen) is the API's shape:
 //! [`create_envelope_layout`] takes no format. The object's bounds are
 //! read back from the object block (layout key `07`, §2.4), the print
-//! setup from the property block (`02` fields 8, 10, 11, 12). Run `lay11_summary` with
-//! `--nocapture` for the summary.
+//! setup from the property block (`02` fields 8, 10, 11, 12) and the
+//! check boxes from `F1` (§2.4.1). Run with `--nocapture` for the
+//! summary.
 #![allow(clippy::panic)]
 
 mod common;
@@ -12,10 +13,15 @@ mod common;
 use common::Tally;
 use fmstore::header::Header;
 use fmstore::labels::{
-    Direction, LabelFormat, Margins, StoredPrint, WizardLayout, create_envelope_layout,
-    create_label_layout, label_plan, merge_text, read_print_setup,
+    Direction, LabelFormat, Margins, PrintFlags, StoredPrint, WizardLayout, create_envelope_layout,
+    create_label_layout, label_plan, merge_text, read_print_flags, read_print_setup,
+    set_print_flags, set_print_setup,
 };
-use fmstore::layouts::{Bounds, OBJ_TEXT, PART_BODY, PART_HEADER, read_layouts, read_objects};
+use fmstore::layouts::{
+    Block, Bounds, NewKind, OBJ_TEXT, PART_BODY, PART_HEADER, Views, create_layout,
+    read_layout_header, read_layouts, read_objects, set_layout_views,
+};
+use fmstore::runtime::quickfind::{quick_find_enabled, set_quick_find};
 use fmstore::tables::Author;
 use fmstore::tree::build_items;
 use fmstore::update::Layout;
@@ -138,8 +144,15 @@ fn lay11_summary() {
                     left: 18.0,
                     right: 18.0,
                 })
-            && width == Some(559.0),
-        || format!("{:?} width {width:?}", et.print),
+            && width == Some(559.0)
+            && flags(&f, et.id)
+                == PrintFlags {
+                    columns: true,
+                    vertical: true,
+                    fixed_margins: true,
+                    duplex: false,
+                },
+        || format!("{:?} width {width:?} {:?}", et.print, flags(&f, et.id)),
     );
     t.check(
         "E04",
@@ -195,7 +208,10 @@ fn lay11_summary() {
     );
     t.check(
         "E07",
-        env.print.columns.is_none() && env.print.fixed_margins.is_none() && ewidth == Some(571.0),
+        env.print.columns.is_none()
+            && env.print.fixed_margins.is_none()
+            && ewidth == Some(571.0)
+            && flags(&f, env.id) == PrintFlags::default(),
         || format!("{:?} {ewidth:?}", env.print),
     );
 
@@ -217,4 +233,112 @@ fn lay11_summary() {
         || merge_text("a\r\nb\nc\rd"),
     );
     t.report("LAY-11");
+}
+
+fn flags(f: &[u8], id: u32) -> PrintFlags {
+    read_print_flags(f, id)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no layout {id}"))
+}
+
+/// v1.2 E11–E14 on a plain form layout whose `F1` is the analyst's
+/// `00 00 00 0F 10 F3 08 01` (set through LAY-07's Form view first; bytes
+/// 1–6 and 8 of a BaseCraft layout are its own), then each setting on in
+/// turn. Quick Find (FND-07) and the views keep their bits throughout.
+#[test]
+fn lay11_v12_f1() {
+    let st = Layout::default();
+    let mut t = Tally::default();
+    let mut f = build_items(Header::new(0x1000), &[], st).unwrap_or_else(|e| panic!("{e:?}"));
+    let id = create_layout(&mut f, "fnd", D1, NewKind::Form, true, None, WHO, st)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let form = Views {
+        default: 0,
+        allowed: [true; 3],
+    };
+    set_layout_views(&mut f, id, form, WHO, st).unwrap_or_else(|e| panic!("{e:?}"));
+    let f1 = |f: &[u8]| {
+        let l = read_layouts(f).unwrap_or_else(|e| panic!("{e:?}"));
+        let s = read_layout_header(f).unwrap_or_else(|e| panic!("{e:?}"));
+        let v = l[&id].f1;
+        assert_eq!(s.summaries[&id].f1, v, "summary copy");
+        v.to_be_bytes()
+    };
+    let b0 = f1(&f);
+    t.check(
+        "default",
+        flags(&f, id) == PrintFlags::default() && b0[6] == 0x08,
+        || format!("{b0:02X?}"),
+    );
+    let base = (b0[6], b0[7]);
+
+    // E11: columns on, A4, 2 columns, the dialog's 12 pt margins.
+    let mut p = PrintFlags {
+        columns: true,
+        ..PrintFlags::default()
+    };
+    set_print_setup(&mut f, id, p, 2, Margins::all(12.0), WHO, st)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let b = f1(&f);
+    let props = read_layouts(&f).unwrap_or_else(|e| panic!("{e:?}"))[&id]
+        .props
+        .clone()
+        .unwrap_or_default();
+    let blk = Block::decode(&props).unwrap_or_else(|| panic!("props"));
+    let m = blk.block(12).unwrap_or_else(|| panic!("field 12"));
+    t.check(
+        "E11",
+        (b[6], b[7]) == (base.0 | 0x04, base.1)
+            && blk.float(10) == Some(285.5)
+            && blk.int(11) == Some(2)
+            && (1..=4).all(|n| m.float(n) == Some(12.0)),
+        || format!("{b:02X?} {blk:?}"),
+    );
+    // E12–E14, one bit each.
+    for (name, b6, b7) in [
+        ("E12", 0x01, 0),
+        ("E13", 0x01, 0x40),
+        ("E14", 0x01, 0x40 | 0x80),
+    ] {
+        match name {
+            "E12" => p.vertical = true,
+            "E13" => p.fixed_margins = true,
+            _ => p.duplex = true,
+        }
+        set_print_flags(&mut f, id, p, WHO, st).unwrap_or_else(|e| panic!("{e:?}"));
+        let b = f1(&f);
+        t.check(
+            name,
+            (b[6], b[7]) == (base.0 | 0x04 | b6, base.1 | b7) && flags(&f, id) == p,
+            || format!("{b:02X?}"),
+        );
+    }
+    // Independent of Quick Find and the views.
+    set_quick_find(&mut f, id, false, WHO, st).unwrap_or_else(|e| panic!("{e:?}"));
+    let list = Views {
+        default: 1,
+        allowed: [true, true, false],
+    };
+    set_layout_views(&mut f, id, list, WHO, st).unwrap_or_else(|e| panic!("{e:?}"));
+    let b = f1(&f);
+    let e = &read_layouts(&f).unwrap_or_else(|e| panic!("{e:?}"))[&id];
+    t.check(
+        "independent",
+        flags(&f, id) == p && !quick_find_enabled(e) && e.views() == list && b[6] & 0x80 != 0,
+        || format!("{b:02X?}"),
+    );
+    // Columns off: field 10 back to 0, the other bits kept.
+    let off = PrintFlags {
+        columns: false,
+        ..p
+    };
+    set_print_setup(&mut f, id, off, 2, Margins::all(12.0), WHO, st)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let s = read_print_setup(&f, id).unwrap_or_else(|e| panic!("{e:?}"));
+    t.check(
+        "off",
+        flags(&f, id) == off && s.is_some_and(|s| s.column_width == 0.0),
+        || format!("{s:?}"),
+    );
+    t.report("LAY-11 v1.2");
 }
