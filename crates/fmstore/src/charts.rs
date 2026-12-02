@@ -28,8 +28,16 @@
 //! - series 3 and beyond (🔸 extrapolated): one more entry after the
 //!   previous ones at 332, two after the previous ones at 358, series
 //!   number = *k*; only the last series is removed;
-//! - the related table occurrence and its sort are not observed: never
-//!   read or written; [`series`] refuses [`Source::Related`].
+//! - v1.2 §2.4: bytes 121… hold the related occurrence reference and the
+//!   related sort, in every block (annex A: `02 01 00 00000000`); every
+//!   offset after 121 is placed from the parsed lengths, then the series
+//!   shift is `(len − 1 110 − related growth) / 75`; an unparsable part
+//!   counts as the default 7 bytes;
+//! - v1.2 §2.4's 10-byte sub-node `0000` (🔸, bytes not given) is never
+//!   written; byte 7's other bits (§2.5) are kept by every setter;
+//! - [`series`] refuses [`Source::Related`]; [`series_related`] takes the
+//!   related records from the caller, sorted here by the block's sort
+//!   through the caller's per-criterion comparison.
 //!
 //! CHT-01 choices, each 🔸 or silent in the spec:
 //! Choices, each 🔸 or silent in the spec:
@@ -46,10 +54,14 @@
 //!   record »; the summary-group display is not decoded); the current
 //!   record's data is split at returns (CR or LF) and paired by position.
 
+use std::cmp::Ordering;
+
 use crate::layouts::{
     self, Block, Bounds, NewObject, OBJ_FLAGS, OBJ_WEB_VIEWER, Object, Place, Value, WEBV,
 };
-use crate::scripts::{Calc, ScriptError};
+use crate::occurrences::{lp, take_lp};
+use crate::relations::DESCENDING;
+use crate::scripts::{Calc, ScriptError, SortEntry};
 use crate::stream::{FullKey, Key};
 use crate::tables::{
     Author, Items, TableError, commit, get, items, join, key_number, remove_under,
@@ -91,6 +103,18 @@ const SETTINGS: [&[u8]; 2] = [&[0x8B], &[0x00, 0x0A]];
 const BYTE_KIND: usize = 11;
 const BYTE_SOURCE: usize = 120;
 const BYTE_POINTS: usize = 448;
+/// v1.2 §2.4: the related occurrence reference, then the sort.
+const BYTE_RELATED: usize = 121;
+/// `02 01 00` (no table) + a zero count.
+const RELATED_REF: usize = 3;
+const RELATED_DEFAULT: usize = 7;
+/// v1.2 §2.5: byte 7's bits, and the pie's decimal count: offset 24 of
+/// the first number format, 474 in one-series offsets (the spec's 549 is
+/// in its two-series block, annex B: 549 − 75).
+const LABELS_ON: u8 = 0x01;
+const REAL_VALUES: u8 = 0x02;
+const PERCENTAGES: u8 = 0x04;
+const BYTE_DECIMALS: usize = 474;
 const PIECE: usize = 1000;
 
 /// CHT-02 annex A: the default block, `..` = a theme byte (§2.1).
@@ -498,23 +522,91 @@ impl Settings {
         Self::new(b)
     }
 
-    /// Extra Y series by the block's length: `(len − 1 110) / 75`, 0 when
-    /// the length is not of that form.
-    fn extra(&self) -> usize {
-        match self.bytes.len().checked_sub(SETTINGS_LEN) {
+    /// Bytes 121…: (occurrence, sort, reference length, whole length).
+    fn related_part(&self) -> Option<(u32, Vec<SortEntry>, usize, usize)> {
+        let all = self.bytes.get(BYTE_RELATED..)?;
+        let (occ, r) = take_lp(all)?;
+        let ref_len = all.len() - r.len();
+        let (n, mut r) = r.split_first_chunk::<4>()?;
+        let mut sort = vec![];
+        for _ in 0..u32::from_be_bytes(*n) {
+            let (e, rest) = SortEntry::take(r)?;
+            sort.push(e);
+            r = rest;
+        }
+        Some((occ, sort, ref_len, all.len() - r.len()))
+    }
+
+    /// (reference length, whole related part length), the default 3, 7
+    /// when unparsable.
+    fn related_len(&self) -> (usize, usize) {
+        self.related_part()
+            .map_or((RELATED_REF, RELATED_DEFAULT), |p| (p.2, p.3))
+    }
+
+    /// The related part's growth over its default 7 bytes.
+    fn grow(&self) -> usize {
+        self.related_len().1.saturating_sub(RELATED_DEFAULT)
+    }
+
+    /// Extra Y series by the block's length: `(len − 1 110 − grow) / 75`,
+    /// 0 when the length is not of that form.
+    fn extra(&self, grow: usize) -> usize {
+        match self.bytes.len().checked_sub(SETTINGS_LEN + grow) {
             Some(d) if d.is_multiple_of(SERIES_GROWTH) => d / SERIES_GROWTH,
             _ => 0,
         }
     }
 
-    /// Where the one-series offset `base` is in this block (§2.3).
+    /// Where the one-series offset `base` is in this block (§2.3, §2.4).
     fn at(&self, base: usize) -> usize {
-        let k = self.extra();
-        match base {
+        let (r, t) = self.related_len();
+        let grow = t.saturating_sub(RELATED_DEFAULT);
+        let k = self.extra(grow);
+        let series = match base {
             b if b >= SERIES_B => b + SERIES_GROWTH * k,
             b if b >= SERIES_A => b + ENTRY * k,
             b => b,
+        };
+        series
+            + match base {
+                b if b >= BYTE_RELATED + RELATED_DEFAULT => grow,
+                b if b >= BYTE_RELATED + RELATED_REF => r.saturating_sub(RELATED_REF),
+                _ => 0,
+            }
+    }
+
+    /// v1.2 §2.4: the related table occurrence, `None` for `<inconnu>`
+    /// (`02 01 00`) or an unreadable part.
+    pub fn related_table(&self) -> Option<u32> {
+        self.related_part().map(|p| p.0).filter(|&o| o != 0)
+    }
+
+    /// Rewrites the reference at 121 (`None` = `02 01 00`); the rest
+    /// shifts.
+    pub fn set_related_table(&mut self, occ: Option<u32>) -> Result<(), ChartError> {
+        let (_, _, r, _) = self.related_part().ok_or(ChartError::ShortSettings)?;
+        let v = lp(occ.unwrap_or(0)).ok_or(ChartError::ShortSettings)?;
+        self.bytes.splice(BYTE_RELATED..BYTE_RELATED + r, v);
+        Ok(())
+    }
+
+    /// v1.2 §2.4: the related sort criteria (LAY-02 §2.6 entries).
+    pub fn related_sort(&self) -> Option<Vec<SortEntry>> {
+        self.related_part().map(|p| p.1)
+    }
+
+    /// Rewrites the count and entries after the reference; the rest
+    /// shifts.
+    pub fn set_related_sort(&mut self, sort: &[SortEntry]) -> Result<(), ChartError> {
+        let (_, _, r, t) = self.related_part().ok_or(ChartError::ShortSettings)?;
+        let n = u32::try_from(sort.len()).map_err(|_| ChartError::ShortSettings)?;
+        let mut v = n.to_be_bytes().to_vec();
+        for e in sort {
+            e.encode(&mut v).ok_or(ChartError::ShortSettings)?;
         }
+        self.bytes.splice(BYTE_RELATED + r..BYTE_RELATED + t, v);
+        Ok(())
     }
 
     fn byte(&self, base: usize) -> Option<u8> {
@@ -549,13 +641,52 @@ impl Settings {
         self.byte(base).map(|b| b != 0)
     }
 
-    /// Byte 7: « Afficher les points de données sur le graphique ».
+    fn bit(&self, m: u8) -> Option<bool> {
+        self.byte(BYTE_LABELS).map(|b| b & m != 0)
+    }
+
+    fn set_bit(&mut self, m: u8, on: bool) -> Result<(), ChartError> {
+        let b = self.byte(BYTE_LABELS).ok_or(ChartError::ShortSettings)?;
+        self.put(BYTE_LABELS, if on { b | m } else { b & !m })
+    }
+
+    /// Byte 7 bit `01`: « Afficher les points de données sur le
+    /// graphique », for a pie « Afficher les valeurs sur le graphique ».
     pub fn data_labels(&self) -> Option<bool> {
-        self.flag(BYTE_LABELS)
+        self.bit(LABELS_ON)
     }
 
     pub fn set_data_labels(&mut self, on: bool) -> Result<(), ChartError> {
-        self.put(BYTE_LABELS, u8::from(on))
+        self.set_bit(LABELS_ON, on)
+    }
+
+    /// Byte 7 bit `02`: the pie's *Valeurs réelles* (its *Type de
+    /// données* and *Format* 🔸).
+    pub fn real_values(&self) -> Option<bool> {
+        self.bit(REAL_VALUES)
+    }
+
+    pub fn set_real_values(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(REAL_VALUES, on)
+    }
+
+    /// Byte 7 bit `04`: the pie's *Pourcentages*.
+    pub fn percentages(&self) -> Option<bool> {
+        self.bit(PERCENTAGES)
+    }
+
+    pub fn set_percentages(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(PERCENTAGES, on)
+    }
+
+    /// The pie's *Nombre fixe de décimales* (§2.5 byte 549 of a
+    /// two-series block, 474 of a one-series one).
+    pub fn decimals(&self) -> Option<u8> {
+        self.byte(BYTE_DECIMALS)
+    }
+
+    pub fn set_decimals(&mut self, n: u8) -> Result<(), ChartError> {
+        self.put(BYTE_DECIMALS, n)
     }
 
     /// Byte 15: *Ombré* (else *Plein*).
@@ -738,11 +869,12 @@ impl Settings {
     /// §2.3: one more Y series, the 75 bytes and byte 299; returns the
     /// new series' number. Beyond 2 series 🔸 (module notes).
     pub fn add_y_series(&mut self) -> Result<u16, ChartError> {
-        let k = self.extra();
+        let g = self.grow();
+        let k = self.extra(g);
         let n = u8::try_from(k + 2).map_err(|_| ChartError::ShortSettings)?;
-        let a = SERIES_A + ENTRY * k;
-        let b = SERIES_B + SERIES_GROWTH * k + ENTRY;
-        if self.bytes.len() != SETTINGS_LEN + SERIES_GROWTH * k {
+        let a = SERIES_A + ENTRY * k + g;
+        let b = SERIES_B + SERIES_GROWTH * k + ENTRY + g;
+        if self.bytes.len() != SETTINGS_LEN + SERIES_GROWTH * k + g {
             return Err(ChartError::ShortSettings);
         }
         let e = series_entry(n);
@@ -755,12 +887,13 @@ impl Settings {
     /// Removes the last Y series' 75 bytes and decrements byte 299;
     /// returns the removed series' number. Needs 2 series or more.
     pub fn remove_y_series(&mut self) -> Result<u16, ChartError> {
-        let k = self.extra();
+        let g = self.grow();
+        let k = self.extra(g);
         if k == 0 {
             return Err(ChartError::ShortSettings);
         }
-        let b = SERIES_B + SERIES_GROWTH * k;
-        let a = SERIES_A + ENTRY * k;
+        let b = SERIES_B + SERIES_GROWTH * k + g;
+        let a = SERIES_A + ENTRY * k + g;
         self.bytes.drain(b - 2 * ENTRY..b);
         self.bytes.drain(a - ENTRY..a);
         let n = u8::try_from(k).map_err(|_| ChartError::ShortSettings)?;
@@ -1132,6 +1265,32 @@ pub fn series<R>(
     chart: &Chart,
     records: &[R],
     current: Option<usize>,
+    eval: impl FnMut(&Calc, &R) -> String,
+) -> Result<Series, ChartError> {
+    let none = |_: u32, _: &R| None;
+    series_related(
+        chart,
+        records,
+        current,
+        none,
+        |_, _, _| Ordering::Equal,
+        eval,
+    )
+}
+
+/// [`series`], with the related source too (v1.2 §2.4): `related(occ,
+/// current)` gives the related records of occurrence `occ` (`None`:
+/// unsupported), sorted here by the block's sort, `cmp(criterion, a, b)`
+/// comparing two of them ascending on that criterion's field (stable).
+/// One category per related record, as the found set; no table chosen or
+/// no current record gives no category; names are evaluated on the
+/// current record.
+pub fn series_related<R>(
+    chart: &Chart,
+    records: &[R],
+    current: Option<usize>,
+    mut related: impl FnMut(u32, &R) -> Option<Vec<R>>,
+    mut cmp: impl FnMut(&SortEntry, &R, &R) -> Ordering,
     mut eval: impl FnMut(&Calc, &R) -> String,
 ) -> Result<Series, ChartError> {
     let source = chart
@@ -1152,14 +1311,35 @@ pub fn series<R>(
             false => s.split(['\r', '\n']).map(str::to_owned).collect(),
         }
     };
-    let found = match source {
-        Source::FoundSet => true,
-        Source::CurrentRecord => false,
+    let rel: Vec<R>;
+    let each: Option<Vec<&R>> = match source {
+        Source::FoundSet => Some(records.iter().collect()),
+        Source::CurrentRecord => None,
+        Source::Related => {
+            let s = chart.settings.as_ref().ok_or(ChartError::ShortSettings)?;
+            let unsupported = ChartError::UnsupportedSource(source);
+            let sort = s.related_sort().ok_or(unsupported.clone())?;
+            rel = match (s.related_table(), cur) {
+                (Some(o), Some(c)) => related(o, c).ok_or(unsupported)?,
+                _ => vec![],
+            };
+            let mut v: Vec<&R> = rel.iter().collect();
+            v.sort_by(|a, b| {
+                sort.iter()
+                    .map(|e| match e.direction {
+                        DESCENDING => cmp(e, b, a),
+                        _ => cmp(e, a, b),
+                    })
+                    .find(|o| o.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            });
+            Some(v)
+        }
         s => return Err(ChartError::UnsupportedSource(s)),
     };
-    let column = |sub: u16, ev: &mut dyn FnMut(u16, Option<&R>) -> String| match found {
-        true => records.iter().map(|r| ev(sub, Some(r))).collect(),
-        false => split(ev(sub, cur)),
+    let column = |sub: u16, ev: &mut dyn FnMut(u16, Option<&R>) -> String| match &each {
+        Some(rs) => rs.iter().map(|r| ev(sub, Some(r))).collect(),
+        None => split(ev(sub, cur)),
     };
     let categories = column(X_DATA, &mut ev);
     let ys = (1..=n)
