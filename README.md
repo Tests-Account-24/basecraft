@@ -204,7 +204,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`, within BaseCraft and as XML text; no exchange with FileMaker's own clipboard formats (see [Clipboard](#clipboard)) |
+| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
@@ -233,14 +233,18 @@ kept as a comment `/*…*/`. Fields, tables and value lists have the same Copy a
 Paste underneath, but BaseCraft has no Manage Database or Manage Value Lists
 dialog yet.
 
-What crosses the system clipboard is text only:
-* BaseCraft to BaseCraft: works (an internal clipboard keeps the format; layout
-  objects keep every kind of object).
+On the system clipboard:
+* BaseCraft ↔ FileMaker (Windows): works both ways. Copy writes FileMaker's
+  registered format (`Mac-XM??`) and the snippet's XML as text; Paste (Ctrl+V,
+  or Edit › Paste in Layout mode) reads FileMaker's formats first. FileMaker's
+  Copy puts no text on the clipboard, so there BaseCraft pastes on the release
+  of Ctrl+V: release V before Ctrl.
+* BaseCraft to BaseCraft: works (an internal clipboard also keeps the format;
+  layout objects keep every kind of object).
 * BaseCraft to a text editor: Copy also puts the snippet's XML on the clipboard as text.
 * Text to BaseCraft: a `<fmxmlsnippet …>` copied as text (from an editor, or a tool
   that converts FileMaker's formats to text) is pasted with Ctrl+V.
-* FileMaker to BaseCraft, or BaseCraft to FileMaker: no. FileMaker writes and reads
-  only its own registered formats, which BaseCraft cannot reach yet.
+* Linux, macOS and the web build: text only (no exchange with FileMaker).
 
 ## ODBC import
 
