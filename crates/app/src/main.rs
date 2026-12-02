@@ -71,6 +71,7 @@ mod visual_tests;
 mod webview;
 mod windows;
 mod workspace;
+mod wpf;
 use fmp12::triggers::event;
 use i18n::tr;
 use look::Look;

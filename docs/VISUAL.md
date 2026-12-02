@@ -49,8 +49,11 @@ window size and display scale (default: 1060 × 900 logical points at scale
 1). Whole-window states (Browse, Layout and Find modes) take the sheet's
 client area (the capture without Windows' title bar, menu bar and border);
 BaseCraft's own menu bar is drawn above it and cropped off, so the snapshot
-is the client area. Dialogs are egui windows inside the main window and are
-cropped to their own rectangle. The chrome is drawn in the installed Segoe
+is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
+Manage Database, Field Options, Manage Value Lists) are their own OS
+windows on the desktop; in the tests they are drawn in the main window under
+a title strip, and the snapshot is their client area at the sheet's size.
+Other dialogs are egui windows cropped to their own rectangle. The chrome is drawn in the installed Segoe
 UI (12 px for menus and dialogs, 11 px in the toolbars, 9 px in the
 Inspector, as the sheets measure); layout objects in the file's fonts
 (HelveticaNeue is not installed: the system's sans-serif, Arial, as
@@ -105,7 +108,7 @@ the window's body font.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 0 of 85 windows.
+Visually verified: 2 of 85 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -127,29 +130,59 @@ Status: **fail**
 
 ### VIS-03 — Manage Database (manage_db.rs)
 
-- Pixels: mean absolute difference 15.9 / 255, 10.9% differ by more than 32 (not gating)
-- Window: FileMaker 716 × 516 px, BaseCraft 774 × 309 px (scale 1 / 1)
-- Controls: 0 of 40 within ±2 px with the right label and font
+- Pixels: mean absolute difference 2.8 / 255, 2.7% differ by more than 32 (not gating)
+- Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
+- Controls: 39 of 40 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 8 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**
 
 ### VIS-04 — Field Options (manage_db.rs)
 
-- Pixels: mean absolute difference 19.4 / 255, 14.1% differ by more than 32 (not gating)
-- Window: FileMaker 456 × 537 px, BaseCraft 654 × 240 px (scale 1 / 1)
-- Controls: 0 of 28 within ±2 px with the right label and font
+- Pixels: mean absolute difference 6.5 / 255, 5.7% differ by more than 32 (not gating)
+- Window: FileMaker 456 × 537 px, BaseCraft 454 × 505 px (scale 1 / 1)
+- Controls: 28 of 28 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-05 — Manage Value Lists (value_lists_ui.rs)
 
-- Pixels: mean absolute difference 20.4 / 255, 13.3% differ by more than 32 (not gating)
-- Window: FileMaker 652 × 332 px, BaseCraft 694 × 225 px (scale 1 / 1)
-- Controls: 0 of 20 within ±2 px with the right label and font
+- Pixels: mean absolute difference 5.8 / 255, 5.3% differ by more than 32 (not gating)
+- Window: FileMaker 652 × 332 px, BaseCraft 650 × 300 px (scale 1 / 1)
+- Controls: 20 of 20 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
+
+### VIS-06 — Manage Layouts (manage_layouts.rs)
+
+- Pixels: mean absolute difference 23.0 / 255, 17.9% differ by more than 32 (not gating)
+
+Status: **no sheet**
+
+### VIS-07 — Script Workspace (workspace.rs)
+
+- Pixels: mean absolute difference 15.7 / 255, 9.8% differ by more than 32 (not gating)
+
+Status: **no sheet**
+
+### VIS-08 — Sort Records (browse.rs)
+
+- Pixels: mean absolute difference 17.6 / 255, 12.0% differ by more than 32 (not gating)
+
+Status: **no sheet**
+
+### VIS-09 — Main window, Find mode (main.rs)
+
+- Pixels: mean absolute difference 21.0 / 255, 18.9% differ by more than 32 (not gating)
+
+Status: **no sheet**
+
+### VIS-10 — Preferences (prefs.rs)
+
+- Pixels: mean absolute difference 17.5 / 255, 11.2% differ by more than 32 (not gating)
+
+Status: **no sheet**
 
 <!-- report:end -->

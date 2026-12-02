@@ -17,7 +17,7 @@ use fmp12::schema_edit::{
 use fmp12::scripts::SortOrder;
 
 use crate::browse::SortDialog;
-use crate::{App, i18n};
+use crate::{App, chrome, i18n, wpf};
 
 /// French or English, as FileMaker 26's UI writes it.
 fn l(fr: &'static str, en: &'static str) -> &'static str {
@@ -186,6 +186,8 @@ pub(crate) struct Options {
     to: u32,
     search: String,
     value_lists: Vec<(u32, String)>,
+    /// Entrée automatique's Définir... open: 0 calculation, 1 lookup.
+    define: Option<u8>,
 }
 
 /// The operators in the order « Modifier le lien » lists them (SCH-04 §2.3).
@@ -330,6 +332,8 @@ pub(crate) struct Dialog {
     changed: bool,
     /// Annuler confirmed: close without applying.
     discard: bool,
+    /// The insertion point goes to Nom (once, on opening).
+    focus_name: bool,
     tab: Tab,
     alert: Option<String>,
     ask: Option<Ask>,
@@ -661,6 +665,7 @@ impl Dialog {
             to: self.context(self.table),
             search: String::new(),
             value_lists,
+            define: None,
         });
     }
 
@@ -826,7 +831,9 @@ impl Dialog {
         fields
     }
 
-    fn fields_tab(&mut self, ui: &mut egui::Ui) {
+    /// Rubriques at VIS-03's rectangles (capture pixels from `o`).
+    fn fields_tab(&mut self, ui: &mut egui::Ui, o: egui::Pos2) {
+        use wpf::{INK, ROW_INK, at};
         let tname = self
             .db
             .tables
@@ -839,68 +846,98 @@ impl Dialog {
         let mut table = self.table;
         let mut column = self.column;
         let mut order = self.order;
-        ui.horizontal(|ui| {
-            ui.label(l("Table :", "Table:"));
-            egui::ComboBox::from_id_salt("md_field_table")
-                .selected_text(tname)
-                .show_ui(ui, |ui| {
-                    for t in &self.db.tables {
-                        ui.selectable_value(&mut table, t.id, &t.name);
-                    }
-                });
-            ui.label(lf(
-                format!("{n} rubrique{}", if n > 1 { "s" } else { "" }),
-                format!("{n} field{}", if n > 1 { "s" } else { "" }),
-            ));
-            ui.label(l("Afficher par :", "View by:"));
-            order_menu(
-                ui,
-                "md_order",
-                &mut order,
-                &[
-                    (Order::Creation, l("ordre de création", "creation order")),
-                    (Order::Name, l("nom de rubrique", "field name")),
-                    (Order::Type, l("type de rubrique", "field type")),
-                    (Order::Custom, l("tri personnalisé", "custom order")),
-                ],
-            );
-        });
+        wpf::text(ui, o, 33.0, 82.0, l("Table :", "Table:"), INK);
+        let tables: Vec<(u32, &str, bool)> = self
+            .db
+            .tables
+            .iter()
+            .map(|t| (t.id, t.name.as_str(), t.id == table))
+            .collect();
+        let r = at(o, [70.0, 79.0, 142.0, 21.0]);
+        if let Some(t) = wpf::combo(ui, r, "md_field_table", &tname, true, &tables) {
+            table = t;
+        }
+        let count = lf(
+            format!("{n} rubrique{}", if n > 1 { "s" } else { "" }),
+            format!("{n} field{}", if n > 1 { "s" } else { "" }),
+        );
+        wpf::text(ui, o, 224.0, 82.0, &count, INK);
+        wpf::text_right(ui, o, 552.0, 82.0, l("Afficher par :", "View by:"));
+        let orders = [
+            (Order::Creation, l("ordre de création", "creation order")),
+            (Order::Name, l("nom de rubrique", "field name")),
+            (Order::Type, l("type de rubrique", "field type")),
+            (Order::Custom, l("tri personnalisé", "custom order")),
+        ];
+        let cur = orders.iter().find(|x| x.0 == order).map_or("", |x| x.1);
+        let items: Vec<_> = orders.iter().map(|&(v, s)| (v, s, v == order)).collect();
+        let r = at(o, [559.0, 79.0, 125.0, 21.0]);
+        if let Some(v) = wpf::combo(ui, r, "md_order", cur, true, &items) {
+            order = v;
+        }
+        // The list: a header, then 20 px rows at a 21 px pitch.
+        wpf::list_box(
+            ui,
+            at(o, [32.0, 107.0, 652.0, 246.0]),
+            chrome::rgb(0x828790),
+        );
+        chrome::region(ui, at(o, [36.0, 109.0, 644.0, 20.0]), "en-tête de colonnes");
+        let header = l(
+            "Options / Commentaires / Avancé   (cliquer pour permuter)",
+            "Options / Comments / Advanced   (click to toggle)",
+        );
+        for (x, w, region, title) in [
+            (
+                36.0,
+                150.0,
+                l("colonne Nom", "Name column"),
+                l("Nom", "Name"),
+            ),
+            (186.0, 165.0, l("colonne Type", "Type column"), "Type"),
+            (351.0, 327.0, l("colonne Options", "Options column"), header),
+        ] {
+            wpf::header_cell(ui, at(o, [x, 109.0, w, 20.0]), region);
+            // The third title is a button: 4 px wider than its words.
+            let w = wpf::width(ui, title) + if title == header { 4.0 } else { 0.0 };
+            let r = at(o, [x + 2.0, 111.0, w, 15.0]);
+            if wpf::text_in(ui, r, title, title, INK).clicked() && title == header {
+                column = (column + 1) % 3;
+            }
+        }
+        let mut rows =
+            ui.new_child(egui::UiBuilder::new().max_rect(at(o, [34.0, 129.0, 648.0, 222.0])));
         egui::ScrollArea::vertical()
             .id_salt("md_fields")
-            .max_height(260.0)
-            .show(ui, |ui| {
-                egui::Grid::new("md_field_list")
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong(l("Nom", "Name"));
-                        ui.strong("Type");
-                        if ui
-                            .button(l(
-                                "Options / Commentaires / Avancé   (cliquer pour permuter)",
-                                "Options / Comments / Advanced   (click to toggle)",
-                            ))
-                            .clicked()
-                        {
-                            column = (column + 1) % 3;
-                        }
-                        ui.end_row();
-                        for f in &fields {
-                            if ui
-                                .selectable_label(self.field_sel == Some(f.id), &f.name)
-                                .clicked()
-                            {
-                                pick = Some(f.id);
-                            }
-                            ui.label(type_column(f));
-                            ui.label(match column {
-                                0 => describe(f, &fields, &self.db),
-                                1 => f.def.comment.clone(),
-                                _ => advanced(f),
-                            });
-                            ui.end_row();
-                        }
-                    });
+            .auto_shrink(false)
+            .show(&mut rows, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for f in &fields {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(648.0, 21.0), egui::Sense::hover());
+                    let r = r.with_max_y(r.bottom() - 1.0);
+                    let o = r.min - egui::vec2(34.0, 129.0);
+                    let on = self.field_sel == Some(f.id);
+                    if on {
+                        ui.painter().rect_filled(r, 0.0, chrome::rgb(0xCCE8FF));
+                    }
+                    let mut hit = wpf::row(ui, r, f.id).clicked();
+                    wpf::handle(ui, at(o, [38.0, 131.0, 16.0, 16.0]), INK);
+                    hit |= wpf::text(ui, o, 56.0, 131.0, &f.name, ROW_INK).clicked();
+                    hit |= wpf::text(ui, o, 194.0, 131.0, &type_column(f), ROW_INK).clicked();
+                    let third = match column {
+                        0 => describe(f, &fields, &self.db),
+                        1 => f.def.comment.clone(),
+                        _ => advanced(f),
+                    };
+                    if !third.is_empty() {
+                        let w = wpf::width(ui, &third).min(316.0);
+                        let r = at(o, [359.0, 131.0, w, 15.0]);
+                        hit |= wpf::text_in(ui, r, &third, &third, ROW_INK).clicked();
+                    }
+                    if hit {
+                        pick = Some(f.id);
+                    }
+                }
             });
         self.column = column;
         self.order = order;
@@ -916,63 +953,83 @@ impl Dialog {
         {
             self.go(Then::Field(f));
         }
-        egui::Grid::new("md_field_edit")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(l("Nom :", "Name:"));
-                ui.add(egui::TextEdit::singleline(&mut self.name).id_salt("md_field_name"));
-                ui.end_row();
-                ui.label(l("Type :", "Type:"));
-                egui::ComboBox::from_id_salt("md_field_type")
-                    .selected_text(self.ty.label())
-                    .show_ui(ui, |ui| {
-                        for t in TYPES {
-                            ui.selectable_value(&mut self.ty, t, t.label());
-                        }
-                    });
-                ui.end_row();
-                ui.label(l("Commentaire :", "Comment:"));
-                ui.add(egui::TextEdit::singleline(&mut self.comment).id_salt("md_field_comment"));
-                ui.end_row();
-            });
+        // The field's definition: rows 32 px apart, buttons below.
+        wpf::text_right(ui, o, 110.0, 369.0, l("Nom :", "Name:"));
+        let r = at(o, [114.0, 365.0, 340.0, 22.0]);
+        let name = wpf::text_box(
+            ui,
+            r,
+            &mut self.name,
+            l("Nom de rubrique", "Field Name"),
+            true,
+        );
+        if std::mem::take(&mut self.focus_name) {
+            name.request_focus();
+        }
+        wpf::text(ui, o, 460.0, 369.0, l("Type :", "Type:"), INK);
+        let types: Vec<_> = TYPES
+            .iter()
+            .map(|&t| (t, t.label(), t == self.ty))
+            .collect();
+        let r = at(o, [496.0, 366.0, 102.0, 21.0]);
+        if let Some(t) = wpf::combo(ui, r, "md_field_type", self.ty.label(), true, &types) {
+            self.ty = t;
+        }
+        // Its text box ends with a space (VIS-03: 3 px wider than the words).
+        let s = l("Commentaire :", "Comment:");
+        let w = wpf::width(ui, s) + 3.0;
+        wpf::text_in(ui, at(o, [111.0 - w, 401.0, w, 15.0]), s, s, INK);
+        let r = at(o, [114.0, 397.0, 484.0, 22.0]);
+        wpf::text_box(ui, r, &mut self.comment, l("Commentaire", "Comment"), true);
         let [create, modify, duplicate, delete, options] = self.field_buttons();
         let sel = self.field_sel;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(create, egui::Button::new(l("Créer", "Create")))
-                .clicked()
-            {
-                self.create_field(false);
-            }
-            if ui
-                .add_enabled(modify, egui::Button::new(l("Modifier", "Change")))
-                .clicked()
-            {
-                self.modify_field(false, false);
-            }
-            if ui
-                .add_enabled(duplicate, egui::Button::new(l("Dupliquer", "Duplicate")))
-                .clicked()
-                && let Some(f) = sel
-            {
-                self.duplicate_field(f);
-            }
-            if ui
-                .add_enabled(delete, egui::Button::new(l("Supprimer", "Delete")))
-                .clicked()
-                && let Some(f) = sel
-            {
-                self.ask = Some(Ask::DeleteField(f));
-            }
-            if ui
-                .add_enabled(options, egui::Button::new(l("Options…", "Options…")))
-                .clicked()
-                && let Some(f) = sel
-                && let Some(spec) = self.spec(f)
-            {
-                self.open_options(Some(f), spec);
-            }
-        });
+        let b = |x: f32, y: f32| at(o, [x, y, 75.0, 22.0]);
+        if wpf::button(
+            ui,
+            b(609.0, 365.0),
+            l("Options...", "Options…"),
+            options,
+            false,
+        )
+        .clicked()
+            && let Some(f) = sel
+            && let Some(spec) = self.spec(f)
+        {
+            self.open_options(Some(f), spec);
+        }
+        // ponytail: Avancées..., Copier and Coller are not built: greyed.
+        wpf::button(
+            ui,
+            b(609.0, 397.0),
+            l("Avancées...", "Advanced..."),
+            false,
+            false,
+        );
+        if wpf::button(ui, b(114.0, 435.0), l("Créer", "Create"), create, true).clicked() {
+            self.create_field(false);
+        }
+        if wpf::button(ui, b(194.0, 435.0), l("Modifier", "Change"), modify, false).clicked() {
+            self.modify_field(false, false);
+        }
+        if wpf::button(
+            ui,
+            b(274.0, 435.0),
+            l("Dupliquer", "Duplicate"),
+            duplicate,
+            false,
+        )
+        .clicked()
+            && let Some(f) = sel
+        {
+            self.duplicate_field(f);
+        }
+        if wpf::button(ui, b(354.0, 435.0), l("Supprimer", "Delete"), delete, false).clicked()
+            && let Some(f) = sel
+        {
+            self.ask = Some(Ask::DeleteField(f));
+        }
+        wpf::button(ui, b(526.0, 435.0), l("Copier", "Copy"), false, false);
+        wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), false, false);
     }
 
     /// Ctrl+T, N, D, I, M, R, L, S pick the type (Fields tab).
@@ -1528,19 +1585,6 @@ impl Dialog {
 
     // ---- secondary dialogs ----------------------------------------------
 
-    fn alert_dialog(&mut self, ctx: &egui::Context) {
-        let Some(text) = &self.alert else { return };
-        let mut ok = false;
-        egui::Modal::new(egui::Id::NULL.with("md_alert")).show(ctx, |ui| {
-            ui.set_max_width(460.0);
-            ui.label(text);
-            ok = ui.button("OK").clicked();
-        });
-        if ok {
-            self.alert = None;
-        }
-    }
-
     /// The question's title, text and buttons (the last one goes ahead).
     fn ask_text(&self, ask: Ask) -> (Option<&'static str>, String, Vec<&'static str>) {
         let cancel = l("Annuler", "Cancel");
@@ -1688,23 +1732,69 @@ impl Dialog {
             return;
         };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("md_options")).show(ctx, |ui| {
-            ui.set_min_width(640.0);
-            ui.heading(lf(
-                format!("Options de la rubrique « {} »", o.spec.name),
-                format!("Options for Field “{}”", o.spec.name),
-            ));
-            options_ui(ui, &mut o, &self.db, self.table);
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    done = Some(false);
+        let title = lf(
+            format!("Options de la rubrique “{}”", o.spec.name),
+            format!("Options for Field “{}”", o.spec.name),
+        );
+        let normal = matches!(o.spec.field_type, FieldType::Normal);
+        // VIS-04: 454 × 505 px; a calculation or a summary: egui's layout.
+        let size = if normal {
+            [454.0, 505.0]
+        } else {
+            [660.0, 560.0]
+        };
+        let (db, table, alert) = (&self.db, self.table, &mut self.alert);
+        let shut = wpf::dialog(ctx, "md_options", &title, size, |ui| {
+            let o_ = wpf::origin(ui);
+            let page = wpf::at(o_, [11.0, 61.0, 434.0, 428.0]);
+            if normal {
+                let names = [
+                    l("Entrée automatique", "Auto-Enter"),
+                    "Validation",
+                    l("Autres options", "Storage"),
+                    "Furigana",
+                ];
+                if let Some(i) = wpf::tabs(ui, o_, 13.0, 41.0, &names, o.page.into(), page) {
+                    o.page = i as u8;
                 }
-                if ui.button("OK").clicked() {
-                    done = Some(true);
+                if o.page == 0 {
+                    auto_enter_page(ui, o_, &mut o, db, table);
+                } else {
+                    let mut child =
+                        ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(12.0)));
+                    match o.page {
+                        1 => validation_ui(&mut child, &mut o.spec, &o.value_lists),
+                        2 => storage_ui(&mut child, &mut o.spec),
+                        // ponytail: no Japanese text, nothing to set.
+                        _ => {}
+                    }
                 }
-            });
+            } else {
+                let r = ui.max_rect().shrink(12.0);
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().max_rect(r.with_max_y(r.bottom() - 34.0)));
+                egui::ScrollArea::vertical()
+                    .id_salt("md_options_page")
+                    .show(&mut child, |ui| options_ui(ui, &mut o, db, table));
+            }
+            let (w, h) = (size[0], size[1]);
+            let b = |x: f32| {
+                egui::Rect::from_min_size(
+                    ui.max_rect().min + egui::vec2(x, h - 32.0),
+                    egui::vec2(75.0, 22.0),
+                )
+            };
+            if wpf::button(ui, b(w - 165.0), "OK", true, false).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(ui, b(w - 85.0), l("Annuler", "Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
+            alert_dialog(alert, ui.ctx());
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
             None => self.options = Some(o),
             Some(false) => {}
@@ -1731,6 +1821,19 @@ impl Dialog {
     }
 }
 
+fn alert_dialog(alert: &mut Option<String>, ctx: &egui::Context) {
+    let Some(text) = alert.as_ref() else { return };
+    let mut ok = false;
+    egui::Modal::new(egui::Id::NULL.with("md_alert")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(text);
+        ok = ui.button("OK").clicked();
+    });
+    if ok {
+        *alert = None;
+    }
+}
+
 fn order_menu(ui: &mut egui::Ui, id: &str, order: &mut Order, items: &[(Order, &str)]) {
     let cur = items.iter().find(|o| o.0 == *order).map_or("", |o| o.1);
     egui::ComboBox::from_id_salt(id)
@@ -1740,6 +1843,18 @@ fn order_menu(ui: &mut egui::Ui, id: &str, order: &mut Order, items: &[(Order, &
                 ui.selectable_value(order, *o, *s);
             }
         });
+}
+
+/// The engine's `${Nom}` field names as typed: `Nom`.
+fn unwrap_names(src: &str) -> String {
+    let (mut out, mut rest) = (String::new(), src);
+    while let Some(i) = rest.find("${") {
+        let Some(j) = rest[i..].find('}') else { break };
+        out.push_str(&rest[..i]);
+        out.push_str(&rest[i + 2..i + j]);
+        rest = &rest[i + j + 1..];
+    }
+    out + rest
 }
 
 /// The Options column (APP-05 §2.2: `Indexé`, `Non mémorisé, de fnd, = t`).
@@ -1754,11 +1869,20 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
             if !d.stored() {
                 parts.push(l("Non mémorisé", "Unstored").into());
             }
-            if let Some(o) = db.occurrences.iter().find(|o| o.id == f.context) {
+            // 🔸 The context only where the table has several occurrences
+            // (VIS-03 shows none for Clients' one).
+            let tos = || db.occurrences.iter();
+            if let Some(o) = tos().find(|o| o.id == f.context)
+                && tos().filter(|x| x.base_table == o.base_table).count() > 1
+            {
                 parts.push(lf(format!("de {}", o.name), format!("from {}", o.name)));
             }
-            // 🔸 FileMaker shows the formula in the UI's language.
-            parts.push(format!("= {}", f.calc.as_deref().unwrap_or_default()));
+            // 🔸 FileMaker shows the formula in the UI's language; BaseCraft
+            // has no French function names yet.
+            parts.push(format!(
+                "= {}",
+                unwrap_names(f.calc.as_deref().unwrap_or_default())
+            ));
         }
         FieldKind::Summary => {
             if let Some(s) = d.summary() {
@@ -1770,17 +1894,25 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
             }
         }
         _ => {
-            if d.auto_serial() {
-                parts.push(l("Numéro de série", "Serial").into());
-            }
-            if d.auto_stamp().is_some() {
-                parts.push(l("Création/Modification", "Creation/Modification").into());
-            }
-            if d.auto_calculation() {
-                parts.push(l("Calcul auto", "Auto-calc").into());
-            }
-            if d.auto_lookup() {
-                parts.push(l("Référence", "Lookup").into());
+            // VIS-03: « Entrée auto Numéro de série ».
+            let auto: Vec<&str> = [
+                (d.auto_serial(), l("Numéro de série", "Serial")),
+                (
+                    d.auto_stamp().is_some(),
+                    l("Création/Modification", "Creation/Modification"),
+                ),
+                (d.auto_calculation(), l("Calcul auto", "Auto-calc")),
+                (d.auto_lookup(), l("Référence", "Lookup")),
+            ]
+            .into_iter()
+            .filter_map(|(on, s)| on.then_some(s))
+            .collect();
+            if !auto.is_empty() {
+                parts.push(format!(
+                    "{} {}",
+                    l("Entrée auto", "Auto-enter"),
+                    auto.join(", ")
+                ));
             }
         }
     }
@@ -1811,22 +1943,6 @@ fn op_label(op: SummaryOp) -> &'static str {
         SummaryOp::StandardDeviation => l("Écart type de", "Standard Deviation of"),
         SummaryOp::FractionOfTotal => l("Fraction du total de", "Fraction of Total of"),
         SummaryOp::List => l("Liste de", "List of"),
-    }
-}
-
-fn stamp_label(s: AutoStamp) -> &'static str {
-    use AutoStamp::*;
-    match s {
-        CreationDate => l("Date de création", "Creation Date"),
-        CreationTime => l("Heure de création", "Creation Time"),
-        CreationTimestamp => l("Horodatage de création", "Creation Timestamp"),
-        CreationName => l("Nom du créateur", "Creation Name"),
-        CreationAccountName => l("Nom du compte (création)", "Creation Account Name"),
-        ModificationDate => l("Date de modification", "Modification Date"),
-        ModificationTime => l("Heure de modification", "Modification Time"),
-        ModificationTimestamp => l("Horodatage de modification", "Modification Timestamp"),
-        ModificationName => l("Nom du modificateur", "Modification Name"),
-        ModificationAccountName => l("Nom du compte (modification)", "Modification Account Name"),
     }
 }
 
@@ -1981,157 +2097,255 @@ fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
                 });
             });
         }
-        FieldType::Normal => {
-            ui.horizontal(|ui| {
-                for (i, s) in [
-                    l("Entrée auto", "Auto-Enter"),
-                    l("Contrôle", "Validation"),
-                    l("Stockage", "Storage"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    ui.selectable_value(&mut o.page, i as u8, s);
-                }
-            });
-            ui.separator();
-            match o.page {
-                0 => auto_enter_ui(ui, spec, db, table),
-                1 => validation_ui(ui, spec, &o.value_lists),
-                _ => storage_ui(ui, spec),
-            }
-        }
+        FieldType::Normal => {}
     }
 }
 
-fn auto_enter_ui(ui: &mut egui::Ui, spec: &mut FieldSpec, db: &Database, table: u32) {
-    let a = &mut spec.auto_enter;
-    ui.horizontal(|ui| {
-        let mut on = a.stamp.is_some();
-        if ui
-            .checkbox(
-                &mut on,
-                l("Création / Modification :", "Creation / Modification:"),
-            )
-            .changed()
-        {
-            a.stamp = on.then_some(AutoStamp::CreationDate);
-        }
-        if let Some(s) = &mut a.stamp {
-            use AutoStamp::*;
-            egui::ComboBox::from_id_salt("md_stamp")
-                .selected_text(stamp_label(*s))
-                .show_ui(ui, |ui| {
-                    for x in [
-                        CreationDate,
-                        CreationTime,
-                        CreationTimestamp,
-                        CreationName,
-                        CreationAccountName,
-                        ModificationDate,
-                        ModificationTime,
-                        ModificationTimestamp,
-                        ModificationName,
-                        ModificationAccountName,
-                    ] {
-                        ui.selectable_value(s, x, stamp_label(x));
-                    }
-                });
-        }
-    });
-    ui.horizontal(|ui| {
-        let mut on = a.serial.is_some();
-        if ui
-            .checkbox(&mut on, l("Numéro de série", "Serial number"))
-            .changed()
-        {
-            a.serial = on.then(|| "1".into());
-        }
-        if let Some(s) = &mut a.serial {
-            ui.label(l("valeur suivante", "next value"));
-            ui.add(
-                egui::TextEdit::singleline(s)
-                    .id_salt("md_serial")
-                    .desired_width(80.0),
-            );
-            ui.label(l("incrément", "increment"));
-            ui.add(egui::DragValue::new(&mut a.serial_increment).range(1..=u32::MAX));
-        }
-    });
-    opt_text(ui, &mut a.constant, l("Donnée :", "Data:"), "md_constant");
-    opt_text(
+/// Entrée automatique at VIS-04's rectangles (capture pixels from `o`);
+/// Définir... opens the calculation or the lookup over it.
+fn auto_enter_page(
+    ui: &mut egui::Ui,
+    o: egui::Pos2,
+    opts: &mut Options,
+    db: &Database,
+    table: u32,
+) {
+    use AutoStamp::*;
+    use wpf::{INK, at, check};
+    let a = &mut opts.spec.auto_enter;
+    wpf::text(
         ui,
-        &mut a.calculation,
-        l("Valeur calculée :", "Calculated value:"),
-        "md_auto_calc",
+        o,
+        26.0,
+        78.0,
+        l(
+            "Entrer automatiquement les données suivantes dans cette rubrique :",
+            "Automatically enter the following data into this field:",
+        ),
+        INK,
     );
-    if a.calculation.is_some() {
-        let mut keep = !a.replace_existing;
-        ui.checkbox(
-            &mut keep,
-            l(
-                "Ne pas remplacer la valeur existante de la rubrique (le cas échéant)",
-                "Do not replace existing value of field (if any)",
-            ),
-        );
-        a.replace_existing = !keep;
+    // Création and Modification: one stamp at most, of the kind picked.
+    let kinds = [
+        (0, l("Date", "Date"), [CreationDate, ModificationDate]),
+        (1, l("Heure", "Time"), [CreationTime, ModificationTime]),
+        (
+            2,
+            l("Horodatage", "Timestamp"),
+            [CreationTimestamp, ModificationTimestamp],
+        ),
+        (3, l("Nom", "Name"), [CreationName, ModificationName]),
+        (
+            4,
+            l("Nom du compte", "Account Name"),
+            [CreationAccountName, ModificationAccountName],
+        ),
+    ];
+    for (side, y, label) in [
+        (0, 100.0, l("Création", "Creation")),
+        (1, 128.0, l("Modification", "Modification")),
+    ] {
+        let kind = kinds.iter().position(|k| Some(k.2[side]) == a.stamp);
+        let mut on = kind.is_some();
+        if check(ui, o, 26.0, y + 4.0 + side as f32, label, &mut on, true).clicked() {
+            a.stamp = on.then_some(kinds[0].2[side]);
+        }
+        let cur = kinds[kind.unwrap_or(0)].1;
+        let items: Vec<_> = kinds
+            .iter()
+            .map(|k| (k.0, k.1, Some(k.0) == kind))
+            .collect();
+        let r = at(o, [122.0, y, 175.0, 21.0]);
+        if let Some(k) = wpf::combo(ui, r, &format!("md_stamp{side}"), cur, true, &items) {
+            a.stamp = Some(kinds[k].2[side]);
+        }
     }
+    let mut on = a.serial.is_some();
+    if check(
+        ui,
+        o,
+        26.0,
+        162.0,
+        l("Numéro de série", "Serial number"),
+        &mut on,
+        true,
+    )
+    .clicked()
+    {
+        a.serial = on.then(|| "1".into());
+    }
+    wpf::text(ui, o, 44.0, 193.0, l("Générer :", "Generate:"), INK);
+    wpf::radio(
+        ui,
+        o,
+        104.0,
+        195.0,
+        l("Lors de la création", "On creation"),
+        true,
+        true,
+    );
+    // ponytail: serials are only generated on creation (no « on commit »).
+    wpf::radio(
+        ui,
+        o,
+        227.0,
+        195.0,
+        l("Lors de la validation", "On commit"),
+        false,
+        true,
+    );
+    wpf::text(ui, o, 44.0, 222.0, l("No de départ", "next value"), INK);
+    let serial = a.serial.is_some();
+    let mut none = String::new();
+    let next = a.serial.as_mut().unwrap_or(&mut none);
+    wpf::text_box(
+        ui,
+        at(o, [125.0, 218.0, 114.0, 22.0]),
+        next,
+        l("No de départ", "next value"),
+        serial,
+    );
+    wpf::text(ui, o, 273.0, 222.0, l("incrément", "increment"), INK);
+    let mut step = a.serial_increment.to_string();
+    let r = at(o, [338.0, 218.0, 71.0, 22.0]);
+    wpf::text_box(ui, r, &mut step, l("incrément", "increment"), serial);
+    if let Ok(n) = step.trim().parse::<u32>() {
+        a.serial_increment = n.max(1);
+    }
+    // ponytail: not in the field definition BaseCraft writes; inert.
+    let mut last = false;
+    let s = l(
+        "Valeur du dernier enregistrement consulté",
+        "Value from last visited record",
+    );
+    check(ui, o, 26.0, 250.0, s, &mut last, true);
+    let mut on = a.constant.is_some();
+    if check(ui, o, 26.0, 282.0, l("Données :", "Data:"), &mut on, true).clicked() {
+        a.constant = on.then(String::new);
+    }
+    let data = a.constant.is_some();
+    let mut none = String::new();
+    let text = a.constant.as_mut().unwrap_or(&mut none);
+    wpf::text_box(
+        ui,
+        at(o, [103.0, 278.0, 326.0, 58.0]),
+        text,
+        l("Données", "Data"),
+        data,
+    );
+    let mut on = a.calculation.is_some();
+    if check(
+        ui,
+        o,
+        26.0,
+        354.0,
+        l("Résultat de calcul", "Calculated value"),
+        &mut on,
+        true,
+    )
+    .clicked()
+    {
+        a.calculation = on.then(String::new);
+    }
+    let define = l("Définir...", "Specify...");
+    if wpf::button(ui, at(o, [150.0, 350.0, 79.0, 22.0]), define, true, false).clicked() {
+        a.calculation.get_or_insert_with(String::new);
+        opts.define = Some(0);
+    }
+    let mut keep = !a.replace_existing;
+    let s = l(
+        "Ne pas remplacer la valeur existante de la rubrique (s'il en existe une)",
+        "Do not replace existing value of field (if any)",
+    );
+    check(ui, o, 39.0, 380.0, s, &mut keep, a.calculation.is_some());
+    a.replace_existing = !keep;
     // Looked-up value: from an occurrence related to the table's first.
     let context = db
         .occurrences
         .iter()
         .find(|o| o.base_table == table)
         .map_or(0, |o| o.id);
-    ui.horizontal(|ui| {
-        let mut on = a.lookup.is_some();
-        if ui
-            .checkbox(&mut on, l("Valeur de référence :", "Looked-up value:"))
-            .changed()
-        {
-            a.lookup = on.then(|| {
-                let from = db
-                    .occurrences
-                    .iter()
-                    .find(|o| o.id != context)
-                    .map_or(0, |o| o.id);
-                Lookup {
-                    context,
-                    from,
-                    field: db
-                        .table_of(from)
-                        .and_then(|t| t.fields.first())
-                        .map_or(0, |f| f.id),
-                    no_match: NoMatch::DontCopy,
-                    copy_empty: false,
-                }
-            });
+    let new_lookup = || {
+        let from = db
+            .occurrences
+            .iter()
+            .find(|o| o.id != context)
+            .map_or(0, |o| o.id);
+        Lookup {
+            context,
+            from,
+            field: db
+                .table_of(from)
+                .and_then(|t| t.fields.first())
+                .map_or(0, |f| f.id),
+            no_match: NoMatch::DontCopy,
+            copy_empty: false,
         }
-        if let Some(lk) = &mut a.lookup {
-            ui.label(l("copier depuis", "copy from"));
-            occurrence_menu(ui, "md_lookup_to", db, &mut lk.from);
-            field_menu(ui, "md_lookup_field", db, lk.from, &mut lk.field);
-            let opts = [
-                (NoMatch::DontCopy, l("ne rien copier", "don't copy")),
-                (NoMatch::Lower, l("valeur inférieure", "next lower value")),
-                (NoMatch::Higher, l("valeur supérieure", "next higher value")),
-            ];
-            let cur = opts.iter().find(|x| x.0 == lk.no_match).map_or("", |x| x.1);
-            egui::ComboBox::from_id_salt("md_lookup_nomatch")
-                .selected_text(cur)
-                .show_ui(ui, |ui| {
-                    for (v, s) in opts {
-                        ui.selectable_value(&mut lk.no_match, v, s);
-                    }
-                });
-        }
-    });
-    ui.checkbox(
-        &mut a.prohibit_modification,
-        l(
-            "Interdire la modification de la valeur lors de la saisie",
-            "Prohibit modification of value during data entry",
-        ),
+    };
+    let mut on = a.lookup.is_some();
+    if check(
+        ui,
+        o,
+        26.0,
+        412.0,
+        l("Référence externe", "Looked-up value"),
+        &mut on,
+        true,
+    )
+    .clicked()
+    {
+        a.lookup = on.then(new_lookup);
+    }
+    if wpf::button(ui, at(o, [150.0, 407.0, 79.0, 22.0]), define, true, false).clicked() {
+        a.lookup.get_or_insert_with(new_lookup);
+        opts.define = Some(1);
+    }
+    chrome::line(ui, at(o, [26.0, 445.0, 406.0, 1.0]), chrome::rgb(0xA0A0A0));
+    let s = l(
+        "Entrées auto. non modifiables lors de la saisie",
+        "Prohibit modification of value during data entry",
     );
+    check(ui, o, 26.0, 451.0, s, &mut a.prohibit_modification, true);
+    let Some(page) = opts.define else { return };
+    let mut close = false;
+    egui::Modal::new(egui::Id::NULL.with("md_define")).show(ui.ctx(), |ui| {
+        ui.set_max_width(480.0);
+        match (page, a.calculation.as_mut(), a.lookup.as_mut()) {
+            (0, Some(c), _) => {
+                ui.label(l("Indiquez le calcul :", "Specify Calculation:"));
+                ui.add(egui::TextEdit::multiline(c).id_salt("md_auto_calc"));
+            }
+            (_, _, Some(lk)) => {
+                ui.horizontal(|ui| {
+                    ui.label(l("copier depuis", "copy from"));
+                    occurrence_menu(ui, "md_lookup_to", db, &mut lk.from);
+                    field_menu(ui, "md_lookup_field", db, lk.from, &mut lk.field);
+                });
+                lookup_no_match(ui, lk);
+            }
+            _ => {}
+        }
+        close = ui.button("OK").clicked();
+    });
+    if close {
+        opts.define = None;
+    }
+}
+
+/// What a lookup copies without a match.
+fn lookup_no_match(ui: &mut egui::Ui, lk: &mut Lookup) {
+    let opts = [
+        (NoMatch::DontCopy, l("ne rien copier", "don't copy")),
+        (NoMatch::Lower, l("valeur inférieure", "next lower value")),
+        (NoMatch::Higher, l("valeur supérieure", "next higher value")),
+    ];
+    let cur = opts.iter().find(|x| x.0 == lk.no_match).map_or("", |x| x.1);
+    egui::ComboBox::from_id_salt("md_lookup_nomatch")
+        .selected_text(cur)
+        .show_ui(ui, |ui| {
+            for (v, s) in opts {
+                ui.selectable_value(&mut lk.no_match, v, s);
+            }
+        });
 }
 
 fn validation_ui(ui: &mut egui::Ui, spec: &mut FieldSpec, lists: &[(u32, String)]) {
@@ -2295,6 +2509,7 @@ impl App {
             file,
             changed: false,
             discard: false,
+            focus_name: true,
             // 🔸 FileMaker opened on Rubriques in the tests.
             tab: Tab::Fields,
             alert: None,
@@ -2333,40 +2548,53 @@ impl App {
         );
         dlg.type_keys(ctx);
         let mut close = None;
-        egui::Modal::new(egui::Id::NULL.with("manage_database")).show(ctx, |ui| {
-            ui.set_min_width(760.0);
-            ui.heading(title);
-            ui.horizontal(|ui| {
-                for (t, s) in [
-                    (Tab::Tables, l("Tables", "Tables")),
-                    (Tab::Fields, l("Rubriques", "Fields")),
-                    (Tab::Relationships, l("Liens", "Relationships")),
-                ] {
-                    if ui.selectable_label(dlg.tab == t, s).clicked() && dlg.tab != t {
-                        dlg.go(Then::Tab(t));
-                    }
-                }
-            });
-            ui.separator();
-            match dlg.tab {
-                Tab::Tables => dlg.tables_tab(ui),
-                Tab::Fields => dlg.fields_tab(ui),
-                Tab::Relationships => dlg.relationships_tab(ui),
+        // VIS-03: 714 × 484 px, the tab control 10 px in.
+        let shut = wpf::dialog(ctx, "manage_database", &title, [714.0, 484.0], |ui| {
+            let o = wpf::origin(ui);
+            let page = wpf::at(o, [11.0, 61.0, 694.0, 407.0]);
+            let tabs = [Tab::Tables, Tab::Fields, Tab::Relationships];
+            let names = [
+                l("Tables", "Tables"),
+                l("Rubriques", "Fields"),
+                l("Liens", "Relationships"),
+            ];
+            let sel = tabs.iter().position(|t| *t == dlg.tab).unwrap_or(1);
+            if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, sel, page)
+                && tabs[i] != dlg.tab
+            {
+                dlg.go(Then::Tab(tabs[i]));
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    close = Some(true);
-                }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    close = Some(false);
-                }
-            });
+            if dlg.tab == Tab::Fields {
+                dlg.fields_tab(ui, o);
+            } else {
+                // ponytail: Tables and Liens keep egui's own layout in the
+                // page; VIS sheets measure only Rubriques.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
+                egui::ScrollArea::vertical()
+                    .id_salt("md_page")
+                    .show(&mut child, |ui| match dlg.tab {
+                        Tab::Tables => dlg.tables_tab(ui),
+                        _ => dlg.relationships_tab(ui),
+                    });
+            }
+            let b = |x: f32| wpf::at(o, [x, 483.0, 75.0, 22.0]);
+            wpf::button(ui, b(11.0), l("Imprimer...", "Print..."), false, false);
+            if wpf::button(ui, b(550.0), "OK", true, false).clicked() {
+                close = Some(true);
+            }
+            if wpf::button(ui, b(630.0), l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
+            dlg.relationship_dialog(ui.ctx());
+            dlg.ask_dialog(ui.ctx());
+            if dlg.options.is_none() {
+                alert_dialog(&mut dlg.alert, ui.ctx());
+            }
         });
+        if shut {
+            close = Some(false);
+        }
         dlg.options_dialog(ctx);
-        dlg.relationship_dialog(ctx);
-        dlg.ask_dialog(ctx);
-        dlg.alert_dialog(ctx);
         match close {
             Some(true) => {
                 if let Err(e) = self.commit_manage_database(&dlg) {
@@ -2973,7 +3201,7 @@ mod tests {
         create(&mut h, "Id", Ty::Number);
         // Id: auto-enter serial through Options….
         let id = dlg(&mut h).field_sel.unwrap();
-        click(&mut h, "Options…");
+        click(&mut h, l("Options...", "Options…"));
         click(&mut h, l("Numéro de série", "Serial number"));
         assert_eq!(
             dlg(&mut h)

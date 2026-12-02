@@ -38,9 +38,10 @@ pub(crate) fn vis_file() -> Vec<u8> {
     let nom = db
         .add_field(&mut file, clients, &FieldSpec::new("Nom", DataType::Text))
         .unwrap();
-    let cid = db
-        .add_field(&mut file, clients, &FieldSpec::new("Id", DataType::Number))
-        .unwrap();
+    // Id: an auto-enter serial (VIS-04: next value 3 after the 2 records).
+    let mut id_spec = FieldSpec::new("Id", DataType::Number);
+    id_spec.auto_enter.serial = Some("1".into());
+    let cid = db.add_field(&mut file, clients, &id_spec).unwrap();
     let maj = FieldSpec::calculated("NomMaj", DataType::Text, "Upper ( Nom )");
     let nom_maj = db.add_field(&mut file, clients, &maj).unwrap();
     let factures = db.add_table(&mut file, "Factures").unwrap();
@@ -58,12 +59,7 @@ pub(crate) fn vis_file() -> Vec<u8> {
             Ok((c, f))
         })
         .unwrap();
-    let liste = fmp12::valuelists::Source::Custom(
-        "Un
-Deux
-Trois"
-            .into(),
-    );
+    let liste = fmp12::valuelists::Source::Custom("Un\rDeux\rTrois".into());
     db.add_value_list(&mut file, "Liste", &liste).unwrap();
     for (i, n) in ["Dupont", "Martin"].into_iter().enumerate() {
         let r = db.new_record(clients).unwrap();
@@ -300,10 +296,10 @@ const WINDOWS: &[Vis] = &[
         open: |h| {
             h.state_mut().open_manage_database();
             h.run_steps(4);
-            h.get_all_by_label("Nom").last().unwrap().click();
+            h.get_all_by_label("Id").last().unwrap().click();
             h.run_steps(4);
-            // Opens on its first tab, Entrée auto.
-            h.get_by_label("Options…").click();
+            // Opens on its first tab, Entrée automatique.
+            h.get_by_label("Options...").click();
         },
     },
     Vis {
@@ -431,8 +427,15 @@ fn json_str(s: &str) -> String {
     o
 }
 
-/// The labelled widgets inside `crop` (physical pixels), relative to it.
-fn widgets_json(h: &Harness<'_, App>, vis: &str, ppp: f32, crop: [u32; 4]) -> String {
+/// The labelled widgets inside `crop` (physical pixels), relative to it,
+/// of the window whose node covers `scope` (logical points) if any.
+fn widgets_json(
+    h: &Harness<'_, App>,
+    vis: &str,
+    ppp: f32,
+    crop: [u32; 4],
+    scope: Option<egui::Rect>,
+) -> String {
     let ([x0, y0, w, hgt], body) = (crop, egui::TextStyle::Body.resolve(&h.ctx.global_style()));
     let mut out = String::new();
     // ponytail: one font for the whole window (egui's body style); per
@@ -450,12 +453,17 @@ fn widgets_json(h: &Harness<'_, App>, vis: &str, ppp: f32, crop: [u32; 4]) -> St
     let (fx, fy, fw, fh) = (f64::from(x0), f64::from(y0), f64::from(w), f64::from(hgt));
     // The window's own node when there is one (not the widgets it covers).
     let root = h.root();
+    let s = scope.map_or((fx, fy, fw, fh), |s| {
+        let p = f64::from(ppp);
+        let v = |x: f32| f64::from(x) * p;
+        (v(s.min.x), v(s.min.y), v(s.width()), v(s.height()))
+    });
     let win = root.children_recursive().find(|n| {
         n.accesskit_node().bounding_box().is_some_and(|r| {
-            (r.x0 - fx).abs() <= 1.0
-                && (r.y0 - fy).abs() <= 1.0
-                && (r.width() - fw).abs() <= 1.0
-                && (r.height() - fh).abs() <= 1.0
+            (r.x0 - s.0).abs() <= 1.0
+                && (r.y0 - s.1).abs() <= 1.0
+                && (r.width() - s.2).abs() <= 1.0
+                && (r.height() - s.3).abs() <= 1.0
         })
     });
     for n in win.unwrap_or(root).children_recursive() {
@@ -567,15 +575,21 @@ fn visual_snapshots() {
         h.run_steps(6);
         let img = h.render().expect("render");
         let (iw, ih) = img.dimensions();
+        let scope = match vis.crop {
+            Crop::Area(id) => h.ctx.memory(|m| m.area_rect(id())),
+            Crop::Frame => None,
+        };
         let [x, y, w, hh] = match vis.crop {
             Crop::Frame => {
                 let y = ((menu * ppp).round() as u32).min(ih - 1);
                 [0, y, iw, ih - y]
             }
             Crop::Area(id) => {
+                // A WPF dialog's client area (wpf::dialog), else the area.
                 let r = h
                     .ctx
-                    .memory(|m| m.area_rect(id()))
+                    .data(|d| d.get_temp::<egui::Rect>(id().with("client")))
+                    .or_else(|| h.ctx.memory(|m| m.area_rect(id())))
                     .unwrap_or_else(|| panic!("{}: window not open", vis.id));
                 let x = ((r.min.x * ppp).round().max(0.0) as u32).min(iw - 1);
                 let y = ((r.min.y * ppp).round().max(0.0) as u32).min(ih - 1);
@@ -590,7 +604,7 @@ fn visual_snapshots() {
             .unwrap();
         std::fs::write(
             json_dir.join(format!("{}.json", vis.id)),
-            widgets_json(&h, vis.id, ppp, [x, y, w, hh]),
+            widgets_json(&h, vis.id, ppp, [x, y, w, hh], scope),
         )
         .unwrap();
     }
