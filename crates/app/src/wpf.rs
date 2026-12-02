@@ -281,9 +281,7 @@ fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (
 
 /// A text box over `r` named `label` (its caption beside it).
 pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool) -> Response {
-    let id = ui
-        .scope_id()
-        .with(("wpf_box", label, r.min.x as i32, r.min.y as i32));
+    let id = ui.scope_id().with(("wpf_box", label));
     let focused = ui.memory(|m| m.has_focus(id));
     let border = match (enabled, focused) {
         (false, _) => rgb(0xD0D1D4),

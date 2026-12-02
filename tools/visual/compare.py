@@ -112,7 +112,7 @@ def parse_sheet(text):
             continue
         if "state" in cols:
             if len(row) > cols["state"]:
-                sheet["states"][row[0].strip("`« »\"")] = row[cols["state"]]
+                sheet["states"][unquote(row[0])] = row[cols["state"]]
             continue
         try:
             ctl = {k: row[i] for k, i in cols.items()}
@@ -120,7 +120,7 @@ def parse_sheet(text):
                 ctl[k] = nums(ctl[k])[0]
         except (IndexError, ValueError):
             continue
-        ctl["label"] = ctl["label"].strip("`« »\"")
+        ctl["label"] = unquote(ctl["label"])
         if "size" in ctl:
             ctl["size"] = (nums(ctl["size"]) or [None])[0]
         sheet["controls"].append(ctl)
@@ -133,8 +133,9 @@ def norm(s):
 
 
 def same_font(a, b):
-    """Font families, ignoring spaces and the sheets' « * » (deduced)."""
-    f = lambda s: norm(s).replace(" ", "").rstrip("*")
+    """Font families, ignoring spaces, the sheets' « * » (deduced) and a
+    weight in parentheses (« Segoe UI* (gras) »)."""
+    f = lambda s: norm(re.sub(r"\s*\([^()]*\)$", "", s)).replace(" ", "").rstrip("*")
     return f(a) == f(b)
 
 
@@ -148,10 +149,27 @@ DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "
          "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
+def unquote(s):
+    """« OK » → OK, `x` → x; « " " (opérateur guillemets) » kept: only a
+    label quoted as a whole loses its quotes."""
+    s = s.strip()
+    for a, b in ("«»", "``", '""'):
+        if len(s) > 1 and s[0] == a and s[-1] == b:
+            return s[1:-1].strip()
+    return s
+
+
 def described(label):
     """« (bouton Enregistrement suivant) » → (« enregistrement suivant »,
-    None); « (zone Numéro, « 1 ») » → (« numéro », « 1 »)."""
+    None); « (zone Numéro, « 1 ») » → (« numéro », « 1 »). « ( ) (opérateur
+    parenthèses) » is not one: its first parenthesis closes early."""
     m = re.fullmatch(r"\((.*)\)", label.strip())
+    depth = 0
+    for c in m.group(1) if m else "":
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth < 0:
+            m = None
+            break
     if not m:
         return None, None
     s, value = m.group(1), None
@@ -366,8 +384,10 @@ def check():
     assert described("(bouton Enregistrement suivant)") == ("enregistrement suivant", None)
     assert described("(zone Numéro d'enregistrement, « 1 »)") == ("numéro d'enregistrement", "1")
     assert described("Nom") == (None, None)
+    assert described("( ) (opérateur parenthèses)") == (None, None)
+    assert unquote("« OK »") == "OK" and unquote("\" \" (opérateur)") == "\" \" (opérateur)"
     assert described("(liste Table, « Factures », texte sélectionné)") == ("liste table", "Factures")
-    assert same_font("Helvetica Neue*", "HelveticaNeue")
+    assert same_font("Helvetica Neue*", "HelveticaNeue") and same_font("Segoe UI* (gras)", "Segoe UI")
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)

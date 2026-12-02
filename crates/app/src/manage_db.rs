@@ -1732,14 +1732,25 @@ impl Dialog {
             return;
         };
         let mut done = None;
-        let title = lf(
-            format!("Options de la rubrique “{}”", o.spec.name),
-            format!("Options for Field “{}”", o.spec.name),
-        );
         let normal = matches!(o.spec.field_type, FieldType::Normal);
-        // VIS-04: 454 × 505 px; a calculation or a summary: egui's layout.
+        let calc = matches!(o.spec.field_type, FieldType::Calculated { .. });
+        let title = if calc {
+            lf(
+                format!("Calcul “{}”", o.spec.name),
+                format!("Specify Calculation “{}”", o.spec.name),
+            )
+        } else {
+            lf(
+                format!("Options de la rubrique “{}”", o.spec.name),
+                format!("Options for Field “{}”", o.spec.name),
+            )
+        };
+        // VIS-04: 454 × 505 px; VIS-13: 890 × 421 px; a summary: egui's
+        // layout.
         let size = if normal {
             [454.0, 505.0]
+        } else if calc {
+            [890.0, 421.0]
         } else {
             [660.0, 560.0]
         };
@@ -1765,6 +1776,10 @@ impl Dialog {
                     // ponytail: no Japanese text, nothing to set.
                     _ => {}
                 }
+            } else if calc {
+                // (A 33 px title bar over this one.)
+                let oc = ui.max_rect().min - egui::vec2(1.0, 33.0);
+                calc_page(ui, oc, &mut o, db, table);
             } else {
                 let r = ui.max_rect().shrink(12.0);
                 let mut child =
@@ -1774,16 +1789,22 @@ impl Dialog {
                     .show(&mut child, |ui| options_ui(ui, &mut o, db, table));
             }
             let (w, h) = (size[0], size[1]);
+            // VIS-13: 60 px wide, 10 px apart; else 75 px, 5 px apart.
+            let (bw, ok_x, cancel_x, y) = if calc {
+                (60.0, 750.0, 820.0, 393.0)
+            } else {
+                (75.0, w - 165.0, w - 85.0, h - 32.0)
+            };
             let b = |x: f32| {
                 egui::Rect::from_min_size(
-                    ui.max_rect().min + egui::vec2(x, h - 32.0),
-                    egui::vec2(75.0, 22.0),
+                    ui.max_rect().min + egui::vec2(x, y),
+                    egui::vec2(bw, 22.0),
                 )
             };
-            if wpf::button(ui, b(w - 165.0), "OK", true, true).clicked() {
+            if wpf::button(ui, b(ok_x), "OK", true, !calc).clicked() {
                 done = Some(true);
             }
-            if wpf::button(ui, b(w - 85.0), l("Annuler", "Cancel"), true, false).clicked() {
+            if wpf::button(ui, b(cancel_x), l("Annuler", "Cancel"), true, false).clicked() {
                 done = Some(false);
             }
             alert_dialog(alert, ui.ctx());
@@ -2003,36 +2024,6 @@ fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
     };
     let spec = &mut o.spec;
     match &mut spec.field_type {
-        FieldType::Calculated { formula, stored } => {
-            ui.label(l("Indiquez le calcul :", "Specify Calculation:"));
-            crate::workspace::calc_editor(ui, db, &mut o.to, &mut o.search, formula);
-            ui.horizontal(|ui| {
-                ui.label(l("Type de résultat du calcul :", "Calculation result is:"));
-                let cur = Ty::of_data(spec.data_type).label();
-                egui::ComboBox::from_id_salt("md_calc_result")
-                    .selected_text(cur)
-                    .show_ui(ui, |ui| {
-                        for t in &TYPES[..6] {
-                            ui.selectable_value(&mut spec.data_type, t.data(), t.label());
-                        }
-                    });
-                ui.label(l("Nombre de répétitions :", "Number of repetitions:"));
-                ui.add(egui::DragValue::new(&mut spec.storage.repetitions).range(1..=32000));
-            });
-            let mut unstored = !*stored;
-            ui.checkbox(
-                &mut unstored,
-                l(
-                    "Ne pas stocker les résultats du calcul",
-                    "Do not store calculation results",
-                ),
-            );
-            *stored = !unstored;
-            ui.checkbox(
-                &mut spec.storage.global,
-                l("Utiliser le stockage global", "Use global storage"),
-            );
-        }
         FieldType::Summary {
             op,
             field,
@@ -2076,7 +2067,368 @@ fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
                 });
             });
         }
-        FieldType::Normal => {}
+        // The calculation: `calc_page`.
+        FieldType::Calculated { .. } | FieldType::Normal => {}
+    }
+}
+
+/// A white search box named `name` over `r`, its magnifier at `glass`.
+fn search_box(ui: &mut egui::Ui, r: egui::Rect, glass: egui::Rect, s: &mut String, name: &str) {
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, egui::Color32::WHITE);
+    let ink = egui::Stroke::new(1.5, chrome::rgb(0x666666));
+    p.circle_stroke(glass.min + egui::vec2(5.0, 5.0), 4.0, ink);
+    p.line_segment([glass.min + egui::vec2(8.0, 8.0), glass.max], ink);
+    let resp = ui.put(
+        r,
+        egui::TextEdit::singleline(s)
+            .id_salt(("calc_search", name))
+            .font(chrome::font(wpf::PX))
+            .text_color(wpf::INK)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(2, 1)))
+            .desired_width(r.width())
+            .min_size(r.size()),
+    );
+    let name = name.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_label(name));
+}
+
+/// A 16 px icon named `name` (hover only): rising bars, a sort button.
+fn sort_icon(ui: &egui::Ui, r: egui::Rect, name: &str) {
+    region_named(ui, r, name, egui::accesskit::Role::Button);
+    for (i, h) in [4.0, 8.0, 12.0].into_iter().enumerate() {
+        let x = r.left() + 3.0 + 4.0 * i as f32;
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(x, r.bottom() - 2.0 - h),
+            egui::pos2(x + 2.0, r.bottom() - 2.0),
+        );
+        ui.painter().rect_filled(bar, 0.0, chrome::rgb(0x757575));
+    }
+}
+
+/// `r` named `name` with role `role`, hover only.
+fn region_named(ui: &egui::Ui, r: egui::Rect, name: &str, role: egui::accesskit::Role) {
+    ui.interact(
+        r,
+        ui.scope_id().with(("calc_region", name)),
+        egui::Sense::hover(),
+    )
+    .widget_info(|| egui::WidgetInfo::labeled(role, true, name));
+}
+
+/// The calculation dialog of a calculation field at VIS-13's rectangles
+/// (« Calcul “NomMaj” »: context, fields, formula, operators,
+/// functions, result type); `o` the capture's origin (a 33 px title bar).
+fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database, table: u32) {
+    use egui::{Color32, Sense, Stroke, vec2};
+    use wpf::{INK, at};
+    let line = chrome::rgb(0xC0C0C0);
+    let occ = |id: u32| {
+        db.occurrences
+            .iter()
+            .find(|x| x.id == id)
+            .map_or(String::new(), |x| x.name.clone())
+    };
+    let context = db
+        .occurrences
+        .iter()
+        .find(|x| x.base_table == table)
+        .map_or(0, |x| x.id);
+    let s = l(
+        "Evaluer ce calcul à partir du contexte :",
+        "Evaluate this calculation from the context of:",
+    );
+    wpf::text(ui, o, 9.0, 41.0, s, INK);
+    // ponytail: the context is the table's first occurrence, greyed.
+    let none: [(u8, &str, bool); 0] = [];
+    let r = at(o, [254.0, 38.0, 198.0, 22.0]);
+    wpf::combo_look(ui, r, "calc_context", &occ(context), false, &none, true);
+    // The functions pane's toggle (shown, not hidden: 🔸 always open).
+    let r = at(o, [859.0, 37.0, 26.0, 26.0]);
+    let s = l(
+        "Afficher/masquer le volet Fonctions",
+        "Show/hide the Functions pane",
+    );
+    region_named(ui, r, s, egui::accesskit::Role::Button);
+    let blue = chrome::rgb(0x2E83D1);
+    let icon = r.shrink2(vec2(5.0, 6.0));
+    ui.painter()
+        .rect_stroke(icon, 1.0, Stroke::new(1.5, blue), egui::StrokeKind::Inside);
+    let bar = icon.with_min_x(icon.right() - 5.0);
+    ui.painter().rect_filled(bar, 0.0, blue);
+    for y in [65.0, 395.0] {
+        chrome::line(ui, at(o, [1.0, y, 890.0, 1.0]), line);
+    }
+    // Fields: the occurrence, a search box, the fields with their type.
+    let cur = if opts.to == context {
+        lf(
+            format!("Table active (“{}”)", occ(context)),
+            format!("Current Table (“{}”)", occ(context)),
+        )
+    } else {
+        occ(opts.to)
+    };
+    let names: Vec<(u32, String)> = db
+        .occurrences
+        .iter()
+        .map(|x| (x.id, x.name.clone()))
+        .collect();
+    let items: Vec<_> = names
+        .iter()
+        .map(|(id, n)| (*id, n.as_str(), *id == opts.to))
+        .collect();
+    let r = at(o, [8.0, 72.0, 203.0, 21.0]);
+    if let Some(id) = wpf::combo_look(ui, r, "calc_to", &cur, true, &items, true) {
+        opts.to = id;
+    }
+    let mut find = String::new();
+    let s = l("Rechercher rub.", "Search fields");
+    search_box(
+        ui,
+        at(o, [28.0, 101.0, 148.0, 19.0]),
+        at(o, [13.0, 104.0, 12.0, 12.0]),
+        &mut find,
+        s,
+    );
+    sort_icon(
+        ui,
+        at(o, [197.0, 102.0, 16.0, 16.0]),
+        l("Trier rubriques", "Sort fields"),
+    );
+    let to_name = occ(opts.to);
+    let FieldType::Calculated { formula, stored } = &mut opts.spec.field_type else {
+        return;
+    };
+    let fields = db
+        .table_of(opts.to)
+        .map(|t| t.fields.as_slice())
+        .unwrap_or_default();
+    for (i, f) in fields.iter().enumerate() {
+        let y = 128.0 + 24.0 * i as f32;
+        if y > 380.0 {
+            break;
+        }
+        let glyph = match Ty::of(f) {
+            Ty::Text => "Tt",
+            Ty::Number => "#",
+            Ty::Calc => "fx",
+            Ty::Summary => "Σ",
+            _ => "◷",
+        };
+        let ir = at(o, [11.0, y + 2.0, 20.0, 20.0]);
+        ui.painter().text(
+            ir.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            chrome::font(16.0),
+            chrome::rgb(0x767676),
+        );
+        let row = wpf::text_in(
+            ui,
+            at(o, [34.0, y + 5.0, 184.0, 15.0]),
+            &f.name,
+            &f.name,
+            INK,
+        );
+        if row.double_clicked() {
+            let name = if opts.to == context {
+                f.name.clone()
+            } else {
+                format!("{to_name}::{}", f.name)
+            };
+            formula.push_str(&name);
+        }
+    }
+    // The splitter, then the formula in Consolas 13 px, 10 px in.
+    chrome::line(ui, at(o, [219.0, 66.0, 1.0, 329.0]), line);
+    let fr = at(o, [221.0, 66.0, 413.0, 329.0]);
+    ui.painter().rect_filled(fr, 0.0, Color32::WHITE);
+    let (mono, ..) = crate::fonts::family(Some("Consolas"), false, false);
+    let edit = ui.put(
+        fr,
+        egui::TextEdit::multiline(formula)
+            .id_salt("calc_formula")
+            .font(egui::FontId::new(13.0, mono))
+            .text_color(INK)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 10)))
+            .desired_width(fr.width())
+            .min_size(fr.size()),
+    );
+    let s = l("Formule", "Formula");
+    ui.ctx()
+        .accesskit_node_builder(edit.id, |n| n.set_label(s.to_owned()));
+    crate::fonts::note(ui.ctx(), edit.id, "Consolas", 13.0);
+    // The operators: flat 32 × 16 buttons, in groups.
+    for (y, op) in [
+        (69.0, "\" \""),
+        (85.0, "( )"),
+        (101.0, "&"),
+        (117.0, "¶"),
+        (141.0, "="),
+        (157.0, "≠"),
+        (173.0, ">"),
+        (189.0, "<"),
+        (205.0, "≥"),
+        (221.0, "≤"),
+        (245.0, "+"),
+        (261.0, "-"),
+        (277.0, "/"),
+        (293.0, "*"),
+        (317.0, "not"),
+        (333.0, "and"),
+        (349.0, "or"),
+        (365.0, "xor"),
+        (381.0, "^"),
+    ] {
+        let r = at(o, [636.0, y, 32.0, 16.0]);
+        let b = ui.interact(r, ui.scope_id().with(("calc_op", op)), Sense::click());
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, op));
+        if b.hovered() {
+            ui.painter().rect_filled(r, 0.0, chrome::rgb(0xE5F1FB));
+        }
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            op,
+            chrome::font(wpf::PX),
+            INK,
+        );
+        if b.clicked() {
+            let ins = match op {
+                "\" \"" => "\"\"".to_string(),
+                o if o.chars().all(char::is_alphabetic) => format!(" {o} "),
+                o => o.to_string(),
+            };
+            formula.push_str(&ins);
+        }
+    }
+    // Functions: a search box, the call templates by name, 22 px rows.
+    let s = l("Fonctions de recherche", "Search functions");
+    search_box(
+        ui,
+        at(o, [696.0, 74.0, 155.0, 19.0]),
+        at(o, [681.0, 77.0, 12.0, 12.0]),
+        &mut opts.search,
+        s,
+    );
+    sort_icon(
+        ui,
+        at(o, [871.0, 74.0, 16.0, 16.0]),
+        l("Fonctions de tri", "Sort functions"),
+    );
+    let q = opts.search.to_lowercase();
+    let mut funcs: Vec<&str> = calc::functions::REFERENCE
+        .lines()
+        .map(str::trim)
+        .filter(|f| !f.is_empty() && f.to_lowercase().contains(&q))
+        .collect();
+    funcs.sort_by_key(|f| f.to_lowercase());
+    let list = at(o, [671.0, 100.0, 220.0, 189.0]);
+    let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    egui::ScrollArea::vertical()
+        .id_salt("calc_funcs")
+        .auto_shrink(false)
+        .show(&mut rows, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            ui.add_space(5.0);
+            for f in &funcs {
+                let (rr, _) = ui.allocate_exact_size(vec2(list.width(), 22.0), Sense::hover());
+                let r = egui::Rect::from_min_size(rr.min + vec2(13.0, 0.0), vec2(185.0, 16.0));
+                if wpf::text_in(ui, r, f, f, INK).double_clicked() {
+                    formula.push_str(f);
+                }
+            }
+        });
+    chrome::line(ui, at(o, [671.0, 289.0, 220.0, 1.0]), line);
+    // Description: its header, the help button (greyed), the text.
+    let head = at(o, [671.0, 292.0, 220.0, 24.0]);
+    ui.painter().rect_filled(head, 0.0, chrome::rgb(0xF5F5F5));
+    let (bold, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
+    let dr = at(o, [676.0, 297.0, 53.0, 12.0]);
+    let d = ui.interact(dr, ui.scope_id().with("calc_desc"), Sense::hover());
+    d.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "Description"));
+    crate::fonts::note(ui.ctx(), d.id, "Segoe UI", 11.0);
+    ui.painter().text(
+        dr.left_center(),
+        egui::Align2::LEFT_CENTER,
+        "Description",
+        egui::FontId::new(11.0, bold),
+        chrome::rgb(0x474747),
+    );
+    let hr = at(o, [871.0, 295.0, 16.0, 16.0]);
+    let s = l("Aide sur la fonction", "Function help");
+    region_named(ui, hr, s, egui::accesskit::Role::Button);
+    ui.painter()
+        .circle_filled(hr.center(), 7.0, chrome::rgb(0xAEAEAE));
+    ui.painter().text(
+        hr.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        chrome::font(11.0),
+        Color32::WHITE,
+    );
+    let s = l("Aucune description", "No description");
+    wpf::text(ui, o, 730.0, 345.0, s, chrome::rgb(0xCECFD9));
+    // The result type, more options, repetitions.
+    wpf::text(
+        ui,
+        o,
+        11.0,
+        405.0,
+        l("Le résultat du calcul est", "Calculation result is"),
+        INK,
+    );
+    let cur = Ty::of_data(opts.spec.data_type).label();
+    let types: Vec<_> = TYPES[..6]
+        .iter()
+        .map(|t| (t.data(), t.label(), t.data() == opts.spec.data_type))
+        .collect();
+    let r = at(o, [141.0, 402.0, 120.0, 21.0]);
+    if let Some(t) = wpf::combo(ui, r, "md_calc_result", cur, true, &types) {
+        opts.spec.data_type = t;
+    }
+    let more = l("Autres options...", "Storage Options...");
+    if wpf::button(ui, at(o, [282.0, 402.0, 123.0, 21.0]), more, true, false).clicked() {
+        opts.define = Some(3);
+    }
+    let s = l("Nombre de répétitions :", "Number of repetitions:");
+    wpf::text(ui, o, 11.0, 429.0, s, INK);
+    let mut n = opts.spec.storage.repetitions.to_string();
+    let s = l("Nombre de répétitions", "Number of repetitions");
+    wpf::text_box(ui, at(o, [141.0, 428.0, 32.0, 20.0]), &mut n, s, true);
+    if let Ok(x) = n.trim().parse::<u16>() {
+        opts.spec.storage.repetitions = x.clamp(1, 32000);
+    }
+    // ponytail: not in the field definition BaseCraft writes; checked, inert.
+    let mut skip = true;
+    let s = l(
+        "Pas de calcul si toutes les rubriques de la formule sont vides",
+        "Do not evaluate if all referenced fields are empty",
+    );
+    wpf::check(ui, o, 196.0, 432.0, s, &mut skip, true);
+    if opts.define != Some(3) {
+        return;
+    }
+    let mut close = false;
+    egui::Modal::new(egui::Id::NULL.with("md_define")).show(ui.ctx(), |ui| {
+        let mut unstored = !*stored;
+        ui.checkbox(
+            &mut unstored,
+            l(
+                "Ne pas stocker les résultats du calcul",
+                "Do not store calculation results",
+            ),
+        );
+        *stored = !unstored;
+        ui.checkbox(
+            &mut opts.spec.storage.global,
+            l("Utiliser le stockage global", "Use global storage"),
+        );
+        close = ui.button("OK").clicked();
+    });
+    if close {
+        opts.define = None;
     }
 }
 
@@ -2452,13 +2804,11 @@ fn validation_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options) {
     );
     let et = if ranged { INK } else { grey };
     wpf::text(ui, o, 242.0, 266.0, l("et", "to"), et);
-    wpf::text_box(
-        ui,
-        at(o, [263.0, 262.0, 159.0, 22.0]),
-        &mut hi,
-        l("Entre", "In range"),
-        ranged,
-    );
+    // (Its own id: both boxes are named « Entre ».)
+    ui.push_id("md_range_hi", |ui| {
+        let r = at(o, [263.0, 262.0, 159.0, 22.0]);
+        wpf::text_box(ui, r, &mut hi, l("Entre", "In range"), ranged);
+    });
     if ranged {
         v.range = Some((lo, hi));
     }
