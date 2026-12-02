@@ -3,7 +3,7 @@
 //! gives a script's 400 / 401), FND-03
 //! v1.1 related fields ([`FindContext`]), FND-04 record sorts and FND-05
 //! found sets ([`sort`], [`sort::FoundSet`]), FND-06 summary fields
-//! ([`summary`]).
+//! ([`summary`]), FND-07 Quick Find ([`quick_find`]).
 //!
 //! - [`Table`]: the records (creation order), each field's type and index
 //!   language, and each value as its stored text (STO-04), read with the
@@ -25,8 +25,11 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+pub mod quick;
 pub mod sort;
 pub mod summary;
+
+pub use quick::quick_find;
 
 use cal02::Number;
 use cal15::{Ctx, cal, text as dt};

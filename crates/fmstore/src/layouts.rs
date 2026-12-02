@@ -1116,7 +1116,7 @@ const VIEW_BYTES: [u8; 3] = [0x08, 0x0A, 0x4A];
 /// `F1` byte 8: Form, List, Table not allowed.
 const VIEW_FORBIDDEN: [u8; 3] = [0x02, 0x04, 0x08];
 /// 🔸 `F1` without a stored copy: the test file's bytes 1–6, byte 8 `21`.
-const F1_BASE: u64 = 0x0000_000F_18F3_0021;
+pub(crate) const F1_BASE: u64 = 0x0000_000F_18F3_0021;
 
 impl Views {
     /// Decodes `F1` (0 when absent: Form, all allowed).
@@ -1139,7 +1139,8 @@ impl Views {
     /// other bits are kept.
     pub fn encode(self, base: u64) -> u64 {
         let mut b = base.to_be_bytes();
-        b[6] = VIEW_BYTES[usize::from(self.default.min(2))];
+        // Bit `80` is FND-07's Quick Find off: kept.
+        b[6] = VIEW_BYTES[usize::from(self.default.min(2))] | (b[6] & 0x80);
         b[7] &= !0x0E;
         for (bit, ok) in VIEW_FORBIDDEN.iter().zip(self.allowed) {
             if !ok {
