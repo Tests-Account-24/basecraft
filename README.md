@@ -204,7 +204,7 @@ only the spec, and finally integrated into the engine. Details and rules:
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| IO-08 FileMaker clipboard formats | ✅ v1.0 | 🚧 `fmstore` | — |
+| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
