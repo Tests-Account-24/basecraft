@@ -19,6 +19,10 @@
 //! - [`Font`], [`read_fonts`], [`ensure_font`]: the font catalogue `19`.
 //! - [`save_style_to_theme`]: *Enreg. sous Nv style…* then *Enreg. modif.
 //!   dans thème*, in one operation, on our own themes only.
+//! - ADD-02 v1.0: [`importable_themes`], [`import_themes`] (*Importer
+//!   thèmes…*), [`ThemeDialog`] (*Modifier le thème*: begin / import /
+//!   commit / cancel), [`fc03_now`]. No theme package: FileMaker's is
+//!   not specified, and BaseCraft defines none yet.
 //! - A layout's theme is [`crate::layouts::LayoutEntry::theme`] and
 //!   [`crate::layouts::set_layout_theme`] (key `0B` = `01` + id).
 //!
@@ -629,15 +633,30 @@ fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptErro
     Ok(())
 }
 
-fn add_theme_in(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<u32, ScriptError> {
+/// The next free theme number: above every entry and `06/01/04`.
+fn next_theme_id(m: &Items) -> Result<u32, ScriptError> {
     let h = join(&theme_base(), &[&[HEADER], &[LAST]]);
     let last = get(m, h).and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)));
-    let id = themes_of(m)?
+    Ok(themes_of(m)?
         .into_keys()
         .chain(last)
         .max()
-        .map_or(1, |n| n + 1);
+        .map_or(1, |n| n + 1))
+}
+
+/// `06/01/00` = the number of themes, as an [`id_value`] (ADD-02 §2.3:
+/// `01 02` for two themes).
+fn put_count(m: &mut Items) -> Result<(), ScriptError> {
+    let n = u32::try_from(entry_keys(m, &theme_base()).len()).map_err(|_| TableError::NoId)?;
+    let v = id_value(n).ok_or(TableError::NoId)?;
+    m.insert(ItemKey::value(join(&theme_base(), &[&[HEADER], &[0]])), v);
+    Ok(())
+}
+
+fn add_theme_in(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<u32, ScriptError> {
+    let id = next_theme_id(m)?;
     put_theme(m, &Theme { id, ..t.clone() }, who)?;
+    put_count(m)?;
     Ok(id)
 }
 
@@ -669,6 +688,149 @@ pub fn write_theme(
         commit(file, &before, &m, storage).map_err(TableError::from)?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- ADD-02
+
+/// `FC03` for now (IO-07 v1.2 §2.5.1): a length byte, then the REC-04
+/// timestamp index key, whole seconds. 🔸 UTC: the time zone is not
+/// applied (as [`crate::runtime::system_clock`]).
+pub fn fc03_now() -> Vec<u8> {
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i128::from(d.as_secs()));
+    let day0 = i128::from(cal15::cal::serial(1970, 1, 1) - 1);
+    let key = crate::index::timestamp_key(day0 * cal15::cal::DAY_MICROS + unix * 1_000_000);
+    [&[key.len() as u8][..], &key].concat()
+}
+
+/// The themes *Importer thèmes* offers from `source` (ADD-02 §2.2):
+/// its personal ([`Theme::personal`]) themes only.
+pub fn importable_themes(source: &[u8]) -> Result<Vec<Theme>, ScriptError> {
+    Ok(read_theme_catalogue(source)?
+        .into_values()
+        .filter(Theme::personal)
+        .collect())
+}
+
+/// *Importer thèmes…* (ADD-02 §2.3): copies the personal themes `ids` of
+/// `source` into `target`, each at the next free number; returns the new
+/// numbers in order. Every key of the entry is copied as stored (`0A`…
+/// `19`, `FC`, `FC01`, `FC02`, so `10` and `18` keep the theme's identity)
+/// except `D8` (new) and `FC03` (now). Sub-nodes `0E`, `16`, `17` are
+/// copied byte for byte (🔸 FileMaker re-serialises them). The name index
+/// `06/01/01`, `06/01/04` and the count `06/01/00` follow. An empty `ids`
+/// (OK greyed) or an id that is not a personal theme of `source` is
+/// refused. 🔸 A theme whose `10` is already in `target` is added again,
+/// and the name index then points at the new copy.
+pub fn import_themes(
+    source: &[u8],
+    target: &mut Vec<u8>,
+    ids: &[u32],
+    _who: Author<'_>, // FC / FC01 / FC02 stay the source's (§2.3).
+    storage: Storage,
+) -> Result<Vec<u32>, ScriptError> {
+    if ids.is_empty() {
+        return Err(malformed("no theme chosen"));
+    }
+    let src = items(source)?;
+    let offered = themes_of(&src)?;
+    let before = items(target)?;
+    let mut m = before.clone();
+    let mut out = Vec::with_capacity(ids.len());
+    for &sid in ids {
+        let t = offered
+            .get(&sid)
+            .filter(|t| t.personal())
+            .ok_or(TableError::NotFound(sid))?;
+        let id = next_theme_id(&m)?;
+        let from = theme_entry(sid)?;
+        let to = theme_entry(id)?;
+        marker(&mut m, &theme_base());
+        marker(&mut m, &join(&theme_base(), &[&[ENTRIES]]));
+        for (k, v) in src.range(ItemKey::marker(from.clone())..) {
+            if !k.full.starts_with(&from) {
+                break;
+            }
+            let mut k = k.clone();
+            k.full.splice(..from.len(), to.iter().cloned());
+            m.insert(k, v.clone());
+        }
+        m.insert(ItemKey::value(join(&to, &[&[UID]])), new_uid());
+        m.insert(ItemKey::value(join(&to, &[&[0xFC, 3]])), fc03_now());
+        let h = join(&theme_base(), &[&[HEADER]]);
+        marker(&mut m, &h);
+        marker(&mut m, &join(&h, &[&[NAME_INDEX]]));
+        m.insert(
+            ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(&t.internal_id)])),
+            id_value(id).ok_or(TableError::NoId)?,
+        );
+        m.insert(
+            ItemKey::value(join(&h, &[&[LAST]])),
+            id.to_be_bytes().to_vec(),
+        );
+        put_count(&mut m)?;
+        out.push(id);
+    }
+    commit(target, &before, &m, storage).map_err(TableError::from)?;
+    Ok(out)
+}
+
+/// The *Modifier le thème* dialog as a transaction (ADD-02 §2.2 item 4):
+/// imports go to a working copy of the file; [`ThemeDialog::commit`]
+/// (*OK*) writes it back and applies [`ThemeDialog::selected`] to the
+/// current layout, [`ThemeDialog::cancel`] (*Annuler*) drops it.
+#[derive(Debug, Clone)]
+pub struct ThemeDialog {
+    /// The file as the dialog sees it.
+    pub work: Vec<u8>,
+    /// The theme selected in the list: the last one imported.
+    pub selected: Option<u32>,
+}
+
+impl ThemeDialog {
+    /// Opens the dialog on `file`, with `current` (the layout's theme)
+    /// selected.
+    pub fn begin(file: &[u8], current: Option<u32>) -> Self {
+        Self {
+            work: file.to_vec(),
+            selected: current,
+        }
+    }
+
+    /// *Importer thèmes…* inside the dialog ([`import_themes`]); the last
+    /// imported theme becomes the selection.
+    pub fn import(
+        &mut self,
+        source: &[u8],
+        ids: &[u32],
+        who: Author<'_>,
+        storage: Storage,
+    ) -> Result<Vec<u32>, ScriptError> {
+        let new = import_themes(source, &mut self.work, ids, who, storage)?;
+        self.selected = new.last().copied().or(self.selected);
+        Ok(new)
+    }
+
+    /// *OK*: `file` takes the imports, and `layout` (when given) the
+    /// selected theme ([`crate::layouts::set_layout_theme`]).
+    pub fn commit(
+        self,
+        file: &mut Vec<u8>,
+        layout: Option<u32>,
+        who: Author<'_>,
+        storage: Storage,
+    ) -> Result<(), ScriptError> {
+        let mut work = self.work;
+        if let (Some(l), Some(t)) = (layout, self.selected) {
+            layouts::set_layout_theme(&mut work, l, t, who, storage)?;
+        }
+        *file = work;
+        Ok(())
+    }
+
+    /// *Annuler*: nothing reaches the file.
+    pub fn cancel(self) {}
 }
 
 /// The theme a new layout gets: the lowest id in `06`, or our
