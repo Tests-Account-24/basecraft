@@ -2848,4 +2848,22 @@ pub(crate) mod tests {
         let v = db.eval_with_self(&tokens, T, 0, Some(0), &Value::empty(), Some(fs));
         assert_eq!(v.to_text(), "2/2");
     }
+
+    /// LOC-02 §2.3: a new field's index language (option bytes 4–7) is
+    /// the file locale's, `fmlocale::default_index_language`; a new file
+    /// has no data-entry choice stored, so the system's settings apply.
+    #[test]
+    fn new_field_index_language() {
+        let bytes = fmp12::schema_edit::new_file("T").unwrap();
+        let mut file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let spec = FieldSpec::new("x", fmp12::schema::DataType::Text);
+        let f = db.add_field(&mut file, t, &spec).unwrap();
+        let o = &db.table(t).unwrap().field(f).unwrap().def.options;
+        let lang = u32::from_be_bytes(o[4..8].try_into().unwrap());
+        let want = fmlocale::default_index_language(db.file_locale());
+        assert_eq!(lang, u32::from(want));
+        assert_eq!(db.data_entry, fmlocale::DataEntryOption::AlwaysSystem);
+    }
 }
