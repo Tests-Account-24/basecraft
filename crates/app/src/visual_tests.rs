@@ -340,7 +340,13 @@ const WINDOWS: &[Vis] = &[
     Vis {
         id: "VIS-10",
         crop: Crop::Area(|| modal("preferences")),
-        open: |h| h.state_mut().prefs = Some(prefs::Prefs::default()),
+        // VIS-10: the interface language chosen, French.
+        open: |h| {
+            h.state_mut().prefs = Some(prefs::Prefs {
+                french: Some(true),
+                ..Default::default()
+            })
+        },
     },
 ];
 

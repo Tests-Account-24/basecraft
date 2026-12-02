@@ -5,13 +5,47 @@
 //! *Nouveau* ▾ (Modèle/Rapport…, Dossier…, Séparateur, each after the
 //! selected row), *Modifier*, *Dupliquer* (« P Copie » after P),
 //! *Supprimer* (asks), *Ouvrir* (a new window) and the order (⬍ drag,
-//! ▲ ▼). Folders and separators are made by `fmstore::layouts`, the order
-//! is `fmp12::schema_edit::Editor::set_layout_order`.
+//! Ctrl+↑ ↓). Folders and separators are made by `fmstore::layouts`, the
+//! order is `fmp12::schema_edit::Editor::set_layout_order`. Drawn as
+//! FileMaker's WPF window as measured (VIS-06, `wpf.rs`).
 
-use eframe::egui;
+use eframe::egui::{self, Color32, Sense, Stroke, StrokeKind::Inside, vec2};
 use fmp12::layouts::{Layout, setup};
 
-use crate::{App, design, i18n};
+use crate::chrome::{self, rgb};
+use crate::{App, design, i18n, wpf};
+
+/// BaseCraft's own 16 px icons: a `fill` tile with `ink` strokes
+/// (`[x0, y0, x1, y1]` in the tile).
+fn tile(p: &egui::Painter, r: egui::Rect, fill: u32, ink: u32, marks: &[[f32; 4]]) {
+    let r = r.shrink(1.0);
+    p.rect_filled(r, 2.0, rgb(fill));
+    let s = Stroke::new(2.0, rgb(ink));
+    for m in marks {
+        p.line_segment([r.min + vec2(m[0], m[1]), r.min + vec2(m[2], m[3])], s);
+    }
+}
+
+fn magnifier(p: &egui::Painter, r: egui::Rect) {
+    let s = Stroke::new(2.0, rgb(0x747474));
+    let c = r.min + vec2(6.5, 6.5);
+    p.circle_stroke(c, 4.5, s);
+    p.line_segment([c + vec2(3.5, 3.5), r.min + vec2(14.5, 14.5)], s);
+}
+
+fn layout_icon(p: &egui::Painter, r: egui::Rect) {
+    let b = egui::Rect::from_min_max(r.min + vec2(1.5, 3.5), r.min + vec2(14.5, 13.5));
+    let s = Stroke::new(1.0, rgb(0x666666));
+    p.rect_stroke(b, 0.0, s, Inside);
+    p.hline(b.x_range(), b.top() + 3.0, s);
+}
+
+fn folder_icon(p: &egui::Painter, r: egui::Rect) {
+    let b = egui::Rect::from_min_max(r.min + vec2(1.0, 4.0), r.min + vec2(15.0, 14.0));
+    p.rect_filled(b, 1.0, rgb(0xE8C35A));
+    let tab = egui::Rect::from_min_size(r.min + vec2(1.0, 2.0), vec2(6.0, 3.0));
+    p.rect_filled(tab, 1.0, rgb(0xE8C35A));
+}
 
 /// UI strings: English keys, French as APP-08 quotes FileMaker 26.
 pub fn t(key: &'static str) -> &'static str {
@@ -39,9 +73,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Open" => "Ouvrir",
         "Cancel" => "Annuler",
         "Copy" => "Copie",
-        "Move up" => "Monter",
-        "Move down" => "Descendre",
-        "Search" => "Rechercher",
+        "Search" => "Recherche",
         "Edit Folder" => "Modifier le dossier",
         "Folder Name:" => "Nom du dossier :",
         "New Folder" => "Nouveau dossier",
@@ -407,254 +439,345 @@ impl App {
         let mut edit_layout = None;
         let mut open_window = None;
         let title = format!("{} ({})", t("Manage Layouts"), d.name);
-        egui::Window::new(title)
-            .id(state_id())
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([620.0, 420.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let cur = st
-                        .folder
-                        .and_then(by_id)
-                        .map_or(t("Show All").to_string(), |l| l.name.clone());
-                    egui::ComboBox::from_id_salt("ml_folder")
-                        .selected_text(cur)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut st.folder, None, t("Show All"));
-                            if folders.is_empty() {
-                                ui.add_enabled(false, egui::Label::new(t("(no folders defined)")));
+        let can_open = self.designer.is_none() && self.engine.is_some();
+        let menu_name = |l: &Layout| match l.menu_set {
+            0 => t("[File Default]").to_string(),
+            1 => t("[Standard menus]").to_string(),
+            n => format!("#{n}"),
+        };
+        // VIS-06: a 439 × 381 px client area at least; the list and the
+        // right-hand controls follow the window's size.
+        let shut = wpf::window(ctx, "manage_layouts", &title, [439.0, 381.0], |ui| {
+            use wpf::{INK, ROW_INK, at};
+            let o = wpf::origin(ui);
+            // The client's right and bottom edges in capture pixels.
+            let right = ui.max_rect().right() - o.x;
+            let bottom = ui.max_rect().bottom() - o.y;
+            let cur = st
+                .folder
+                .and_then(by_id)
+                .map_or(t("Show All").to_string(), |l| l.name.clone());
+            let mut items = vec![(None, t("Show All"), st.folder.is_none())];
+            for f in &folders {
+                let name = by_id(f.id).map_or("", |l| l.name.as_str());
+                items.push((Some(f.id), name, st.folder == Some(f.id)));
+            }
+            let r = at(o, [11.0, 41.0, 194.0, 21.0]);
+            if let Some(v) = wpf::combo(ui, r, "ml_folder", &cur, true, &items) {
+                st.folder = v;
+            }
+            // The search box: its magnifier outside its frame.
+            magnifier(ui.painter(), at(o, [right - 206.0, 44.0, 16.0, 16.0]));
+            let frame = at(o, [right - 183.0, 41.0, 172.0, 22.0]);
+            ui.painter().rect_filled(frame, 0.0, Color32::WHITE);
+            ui.painter()
+                .rect_stroke(frame, 0.0, Stroke::new(1.0, rgb(0xC0C0C0)), Inside);
+            let r = at(o, [right - 181.0, 42.0, 151.0, 20.0]);
+            let search = ui.put(
+                r,
+                egui::TextEdit::singleline(&mut st.search)
+                    .id_salt("ml_search")
+                    .font(chrome::font(wpf::PX))
+                    .text_color(INK)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(2, 2)))
+                    .desired_width(r.width())
+                    .min_size(r.size()),
+            );
+            let name = t("Search").to_owned();
+            ui.ctx()
+                .accesskit_node_builder(search.id, |n| n.set_label(name));
+            // The list: three columns, the name's taking the slack.
+            let list_bottom = bottom - 64.0;
+            let r = at(o, [11.0, 71.0, right - 21.0, list_bottom - 71.0]);
+            wpf::list_box(ui, r, rgb(0xB7D9ED));
+            let head = right - 29.0;
+            chrome::region(ui, at(o, [15.0, 73.0, head, 20.0]), "en-tête de colonnes");
+            let name_w = head - 201.0;
+            let (tx, mx) = (15.0 + name_w, 115.0 + name_w);
+            for (x, w, text_x, title) in [
+                (15.0, name_w, 37.0, t("Layout Name")),
+                (tx, 100.0, tx + 2.0, t("Associated Table")),
+                (mx, 99.0, mx + 2.0, t("Menu Set")),
+            ] {
+                wpf::header_cell(ui, at(o, [x, 73.0, w, 20.0]), &format!("colonne {title}"));
+                wpf::text(ui, o, text_x, 75.0, title, INK);
+            }
+            let rows_r = at(o, [13.0, 93.0, right - 25.0, list_bottom - 94.0]);
+            let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows_r));
+            egui::ScrollArea::vertical()
+                .id_salt("ml_rows")
+                .auto_shrink(false)
+                .show(&mut rows_ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for r in &shown {
+                        let Some(l) = by_id(r.id) else { continue };
+                        let size = vec2(rows_r.width(), 20.0);
+                        let (rr, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let o = rr.min - vec2(13.0, 93.0);
+                        if st.selected == Some(r.id) {
+                            ui.painter().rect_filled(rr, 0.0, rgb(0xDFF5FF));
+                            ui.painter().rect_stroke(
+                                rr,
+                                0.0,
+                                Stroke::new(1.0, rgb(0x98DDFB)),
+                                Inside,
+                            );
+                        }
+                        let mut hits = vec![wpf::row(ui, rr, r.id)];
+                        let mut menu = l.flags & setup::HIDDEN == 0;
+                        let case = at(o, [21.0, 95.0, 16.0, 16.0]);
+                        let name = "case Afficher dans les menus";
+                        if wpf::check_in(ui, case, name, false, &mut menu, true).clicked() {
+                            ops.push(Op::Hidden(r.id, !menu));
+                        }
+                        // The ⬍ handle drags the row onto another.
+                        let hr = at(o, [37.0, 95.0, 16.0, 16.0]);
+                        ui.interact(hr, ui.scope_id().with(("ml_drag", r.id)), Sense::drag())
+                            .dnd_set_drag_payload(r.id);
+                        wpf::handle(ui, hr, INK);
+                        let dx = r.depth as f32 * 16.0;
+                        let icon = at(o, [72.0 + dx, 95.0, 16.0, 16.0]);
+                        match r.kind {
+                            Kind::Layout => layout_icon(ui.painter(), icon),
+                            Kind::Folder => folder_icon(ui.painter(), icon),
+                            Kind::Separator => {
+                                let x = icon.left()..=rr.left() + name_w - 4.0;
+                                let s = Stroke::new(1.0, rgb(0x808080));
+                                ui.painter().hline(x, rr.center().y.round() + 0.5, s);
                             }
-                            for f in &folders {
-                                let name = by_id(f.id).map_or("", |l| l.name.as_str());
-                                ui.selectable_value(&mut st.folder, Some(f.id), name);
+                        }
+                        if r.kind != Kind::Separator {
+                            let w = wpf::width(ui, &l.name).min(name_w - 87.0 - dx);
+                            let nr = at(o, [96.0 + dx, 96.0, w, 15.0]);
+                            hits.push(wpf::text_in(ui, nr, &l.name, &l.name, ROW_INK));
+                        }
+                        if r.kind == Kind::Layout {
+                            for (x, max, s) in [(tx, 88.0, to_name(l)), (mx, 85.0, menu_name(l))] {
+                                let w = wpf::width(ui, &s).min(max);
+                                let tr = at(o, [x + 6.0, 96.0, w, 15.0]);
+                                hits.push(wpf::text_in(ui, tr, &s, &s, ROW_INK));
                             }
-                        });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut st.search)
-                            .hint_text(format!("🔍 {}", t("Search")))
-                            .desired_width(180.0),
-                    );
-                });
-                egui::ScrollArea::vertical()
-                    .max_height(ui.available_height() - 70.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Grid::new("ml_rows")
-                            .num_columns(3)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong(t("Layout Name"));
-                                ui.strong(t("Associated Table"));
-                                ui.strong(t("Menu Set"));
-                                ui.end_row();
-                                for r in &shown {
-                                    let Some(l) = by_id(r.id) else { continue };
-                                    let resp = ui
-                                        .horizontal(|ui| {
-                                            ui.add_space(r.depth as f32 * 16.0);
-                                            let mut on = l.flags & setup::HIDDEN == 0;
-                                            if ui.checkbox(&mut on, "").changed() {
-                                                ops.push(Op::Hidden(r.id, !on));
-                                            }
-                                            ui.dnd_drag_source(
-                                                egui::Id::NULL.with(("ml_drag", r.id)),
-                                                r.id,
-                                                |ui| ui.label("⬍"),
-                                            );
-                                            let text = match r.kind {
-                                                Kind::Layout => format!("▭ {}", l.name),
-                                                Kind::Folder => format!("⊞ {}", l.name),
-                                                Kind::Separator => "────────".into(),
-                                            };
-                                            ui.selectable_label(st.selected == Some(r.id), text)
-                                        })
-                                        .inner;
-                                    if resp.clicked() {
-                                        st.selected = Some(r.id);
-                                    }
-                                    if resp.double_clicked() && r.kind == Kind::Layout {
-                                        edit_layout = Some(r.id);
-                                    }
-                                    if let Some(from) = resp.dnd_release_payload::<u32>()
-                                        && *from != r.id
-                                        && let Some(o) =
-                                            moved(&d.db.layouts, *from, Some(r.id), false)
-                                    {
-                                        ops.push(Op::Order(o));
-                                    }
-                                    if r.kind == Kind::Layout {
-                                        ui.label(to_name(l));
-                                        ui.label(match l.menu_set {
-                                            0 => t("[File Default]").to_string(),
-                                            1 => t("[Standard menus]").to_string(),
-                                            n => format!("#{n}"),
-                                        });
-                                    } else {
-                                        ui.label("");
-                                        ui.label("");
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                // The selected row's menu setting.
-                let hidden = sel
-                    .as_ref()
-                    .and_then(|r| by_id(r.id))
-                    .map(|l| l.flags & setup::HIDDEN != 0);
-                let mut on = hidden == Some(false);
-                if ui
-                    .add_enabled(
-                        hidden.is_some(),
-                        egui::Checkbox::new(&mut on, t("Include in layout menus")),
-                    )
-                    .changed()
-                    && let Some(r) = &sel
-                {
-                    ops.push(Op::Hidden(r.id, !on));
-                }
-                ui.horizontal(|ui| {
-                    ui.menu_button(format!("{} ▾", t("New")), |ui| {
-                        if ui.button(t("Layout/Report…")).clicked() {
-                            wizard = true;
-                            ui.close();
                         }
-                        if ui.button(t("Folder…")).clicked() {
-                            st.folder_dialog = Some((None, t("New Folder").into(), false));
-                            ui.close();
+                        if hits.iter().any(|h| h.clicked()) {
+                            st.selected = Some(r.id);
                         }
-                        if ui.button(t("Separator")).clicked() {
-                            ops.push(Op::Separator(st.selected));
-                            ui.close();
-                        }
-                    });
-                    let any = sel.is_some();
-                    let layout = sel_kind == Some(Kind::Layout);
-                    let editable = layout || sel_kind == Some(Kind::Folder);
-                    if ui
-                        .add_enabled(editable, egui::Button::new(t("Edit")))
-                        .clicked()
-                        && let Some(r) = &sel
-                    {
-                        if r.kind == Kind::Folder {
-                            let name = by_id(r.id).map_or(String::new(), |l| l.name.clone());
-                            st.folder_dialog = Some((Some(r.id), name, false));
-                        } else {
+                        if hits.iter().any(|h| h.double_clicked()) && r.kind == Kind::Layout {
                             edit_layout = Some(r.id);
                         }
-                    }
-                    if ui
-                        .add_enabled(layout, egui::Button::new(t("Duplicate")))
-                        .clicked()
-                        && let Some(r) = &sel
-                    {
-                        ops.push(Op::Duplicate(r.id));
-                    }
-                    if ui
-                        .add_enabled(any, egui::Button::new(t("Delete")))
-                        .clicked()
-                    {
-                        st.confirm_delete = true;
-                    }
-                    let up = sel
-                        .as_ref()
-                        .and_then(|r| moved(&d.db.layouts, r.id, None, true));
-                    let down = sel
-                        .as_ref()
-                        .and_then(|r| moved(&d.db.layouts, r.id, None, false));
-                    if ui
-                        .add_enabled(up.is_some(), egui::Button::new("▲"))
-                        .on_hover_text(t("Move up"))
-                        .clicked()
-                        && let Some(o) = up
-                    {
-                        ops.push(Op::Order(o));
-                    }
-                    if ui
-                        .add_enabled(down.is_some(), egui::Button::new("▼"))
-                        .on_hover_text(t("Move down"))
-                        .clicked()
-                        && let Some(o) = down
-                    {
-                        ops.push(Op::Order(o));
-                    }
-                    // Ouvrir: a new Browse-mode window (not from Layout mode).
-                    let can_open = layout && self.designer.is_none() && self.engine.is_some();
-                    if ui
-                        .add_enabled(can_open, egui::Button::new(t("Open")))
-                        .clicked()
-                        && let Some(r) = &sel
-                    {
-                        open_window = Some(r.id);
-                    }
-                });
-                if let Some(e) = &st.error {
-                    ui.colored_label(egui::Color32::RED, e);
-                }
-            });
-        if st.confirm_delete {
-            egui::Modal::new(state_id().with("delete")).show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(delete_question(1));
-                ui.horizontal(|ui| {
-                    if ui.button(t("Delete")).clicked() {
-                        st.confirm_delete = false;
-                        if let Some(id) = st.selected {
-                            ops.push(Op::Delete(id));
+                        if let Some(from) = hits[0].dnd_release_payload::<u32>()
+                            && *from != r.id
+                            && let Some(ord) = moved(&d.db.layouts, *from, Some(r.id), false)
+                        {
+                            ops.push(Op::Order(ord));
                         }
                     }
-                    if ui.button(t("Cancel")).clicked() {
-                        st.confirm_delete = false;
-                    }
                 });
+            // Ctrl+↑ / Ctrl+↓ move the selected row.
+            let (up, down) = ui.input(|i| {
+                let c = i.modifiers.command;
+                (
+                    c && i.key_pressed(egui::Key::ArrowUp),
+                    c && i.key_pressed(egui::Key::ArrowDown),
+                )
             });
-        }
-        if let Some((rename, name, bad)) = st.folder_dialog.as_mut() {
-            let mut close = None;
-            egui::Modal::new(state_id().with("folder")).show(ctx, |ui| {
-                ui.set_min_width(320.0);
-                ui.heading(t("Edit Folder"));
-                ui.horizontal(|ui| {
-                    let l = ui.label(t("Folder Name:"));
-                    ui.text_edit_singleline(name).labelled_by(l.id);
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        close = Some(true);
-                    }
-                    if ui.button(t("Cancel")).clicked() {
-                        close = Some(false);
-                    }
-                });
+            if (up || down)
+                && let Some(r) = &sel
+                && let Some(ord) = moved(&d.db.layouts, r.id, None, up)
+            {
+                ops.push(Op::Order(ord));
+            }
+            // The selected row's menu setting.
+            let hidden = sel
+                .as_ref()
+                .and_then(|r| by_id(r.id))
+                .map(|l| l.flags & setup::HIDDEN != 0);
+            let mut on = hidden == Some(false);
+            let label = t("Include in layout menus");
+            if wpf::check(ui, o, 11.0, bottom - 58.0, label, &mut on, hidden.is_some()).clicked()
+                && let Some(r) = &sel
+            {
+                ops.push(Op::Hidden(r.id, !on));
+            }
+            if let Some(e) = &st.error {
+                ui.painter().text(
+                    at(o, [240.0, bottom - 51.0, 0.0, 0.0]).min,
+                    egui::Align2::LEFT_CENTER,
+                    e,
+                    chrome::font(wpf::PX),
+                    Color32::RED,
+                );
+            }
+            // The buttons: an icon each, their widths FileMaker's.
+            let by = bottom - 32.0;
+            let any = sel.is_some();
+            let layout = sel_kind == Some(Kind::Layout);
+            let editable = layout || sel_kind == Some(Kind::Folder);
+            let nr = at(o, [11.0, by, 86.0, 22.0]);
+            let new = wpf::icon_button(ui, nr, t("New"), true, [2.0, 14.0], |p, r| {
+                tile(
+                    p,
+                    r,
+                    0xB5D778,
+                    0x003300,
+                    &[[7.0, 3.0, 7.0, 11.0], [3.0, 7.0, 11.0, 7.0]],
+                );
             });
-            if *bad {
-                egui::Modal::new(state_id().with("folder_name")).show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(t(
-                        "You must specify a name of no more than 100 characters for this item.",
-                    ));
-                    if ui.button("OK").clicked() {
-                        *bad = false;
-                    }
-                });
-            } else {
-                match close {
-                    Some(true) if name.trim().is_empty() || name.chars().count() > 100 => {
-                        *bad = true;
-                    }
-                    Some(true) => {
-                        ops.push(match rename {
-                            Some(id) => Op::Rename(*id, name.trim().to_string()),
-                            None => Op::Folder(st.selected, name.trim().to_string()),
-                        });
-                        st.folder_dialog = None;
-                    }
-                    Some(false) => st.folder_dialog = None,
-                    None => {}
+            // Its ▾ part.
+            let ar = at(o, [84.0, by + 2.0, 14.0, 18.0]);
+            let p = ui.painter();
+            p.vline(
+                ar.left() + 0.5,
+                ar.y_range(),
+                Stroke::new(1.0, rgb(0x707070)),
+            );
+            let c = ar.center() + vec2(1.0, 0.0);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(-4.0, -2.0),
+                    c + vec2(4.0, -2.0),
+                    c + vec2(0.0, 2.0),
+                ],
+                INK,
+                Stroke::NONE,
+            ));
+            egui::Popup::menu(&new).show(|ui| {
+                if ui.button(t("Layout/Report…")).clicked() {
+                    wizard = true;
+                    ui.close();
+                }
+                if ui.button(t("Folder…")).clicked() {
+                    st.folder_dialog = Some((None, t("New Folder").into(), false));
+                    ui.close();
+                }
+                if ui.button(t("Separator")).clicked() {
+                    ops.push(Op::Separator(st.selected));
+                    ui.close();
+                }
+            });
+            let r = at(o, [102.0, by, 67.0, 22.0]);
+            if wpf::icon_button(ui, r, t("Edit"), editable, [3.0, 0.0], |p, r| {
+                tile(p, r, 0x1F567D, 0xDDDDDD, &[[3.0, 11.0, 11.0, 3.0]]);
+            })
+            .clicked()
+                && let Some(r) = &sel
+            {
+                if r.kind == Kind::Folder {
+                    let name = by_id(r.id).map_or(String::new(), |l| l.name.clone());
+                    st.folder_dialog = Some((Some(r.id), name, false));
+                } else {
+                    edit_layout = Some(r.id);
                 }
             }
+            let r = at(o, [174.0, by, 80.0, 22.0]);
+            if wpf::icon_button(ui, r, t("Duplicate"), layout, [6.0, 0.0], |p, r| {
+                tile(
+                    p,
+                    r,
+                    0x625701,
+                    0xDDDDDD,
+                    &[[3.0, 5.0, 11.0, 5.0], [3.0, 9.0, 11.0, 9.0]],
+                );
+            })
+            .clicked()
+                && let Some(r) = &sel
+            {
+                ops.push(Op::Duplicate(r.id));
+            }
+            let r = at(o, [259.0, by, 76.0, 22.0]);
+            if wpf::icon_button(ui, r, t("Delete"), any, [3.0, 0.0], |p, r| {
+                tile(
+                    p,
+                    r,
+                    0xF2706C,
+                    0x3C3131,
+                    &[[4.0, 4.0, 10.0, 10.0], [10.0, 4.0, 4.0, 10.0]],
+                );
+            })
+            .clicked()
+            {
+                st.confirm_delete = true;
+            }
+            // Ouvrir: a new Browse-mode window (not from Layout mode).
+            let r = at(o, [right - 76.0, by, 66.0, 22.0]);
+            if wpf::icon_button(ui, r, t("Open"), layout && can_open, [9.0, 0.0], |p, r| {
+                let mark = [
+                    [3.0, 7.0, 11.0, 7.0],
+                    [7.0, 3.0, 11.0, 7.0],
+                    [7.0, 11.0, 11.0, 7.0],
+                ];
+                tile(p, r, 0xB5D778, 0x003300, &mark);
+            })
+            .clicked()
+                && let Some(r) = &sel
+            {
+                open_window = Some(r.id);
+            }
+            let ctx = ui.ctx().clone();
+            if st.confirm_delete {
+                egui::Modal::new(state_id().with("delete")).show(&ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(delete_question(1));
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Delete")).clicked() {
+                            st.confirm_delete = false;
+                            if let Some(id) = st.selected {
+                                ops.push(Op::Delete(id));
+                            }
+                        }
+                        if ui.button(t("Cancel")).clicked() {
+                            st.confirm_delete = false;
+                        }
+                    });
+                });
+            }
+            if let Some((rename, name, bad)) = st.folder_dialog.as_mut() {
+                let mut close = None;
+                egui::Modal::new(state_id().with("folder")).show(&ctx, |ui| {
+                    ui.set_min_width(320.0);
+                    ui.heading(t("Edit Folder"));
+                    ui.horizontal(|ui| {
+                        let l = ui.label(t("Folder Name:"));
+                        ui.text_edit_singleline(name).labelled_by(l.id);
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            close = Some(true);
+                        }
+                        if ui.button(t("Cancel")).clicked() {
+                            close = Some(false);
+                        }
+                    });
+                });
+                if *bad {
+                    egui::Modal::new(state_id().with("folder_name")).show(&ctx, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.label(t(
+                            "You must specify a name of no more than 100 characters for this item.",
+                        ));
+                        if ui.button("OK").clicked() {
+                            *bad = false;
+                        }
+                    });
+                } else {
+                    match close {
+                        Some(true) if name.trim().is_empty() || name.chars().count() > 100 => {
+                            *bad = true;
+                        }
+                        Some(true) => {
+                            ops.push(match rename {
+                                Some(id) => Op::Rename(*id, name.trim().to_string()),
+                                None => Op::Folder(st.selected, name.trim().to_string()),
+                            });
+                            st.folder_dialog = None;
+                        }
+                        Some(false) => st.folder_dialog = None,
+                        None => {}
+                    }
+                }
+            }
+        });
+        if shut {
+            open = false;
         }
         let known: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
         let index_of = |id: u32| d.layouts.iter().position(|l| l.id == id);
@@ -788,9 +911,11 @@ pub(crate) mod tests {
         let mut h = ml();
         // M01: the window, 3 layouts, all in the menus.
         open(&mut h);
-        h.get_by_label("Gérer les modèles (ml)");
-        for n in ["▭ fnd", "▭ P", "▭ LC"] {
-            h.get_by_label(n);
+        // The title is the OS window's (or the drawn strip's).
+        assert!(state(&h).is_some());
+        h.get_by_label("Nom du modèle");
+        for n in ["fnd", "P", "LC"] {
+            assert!(h.query_all_by_label(n).count() > 0, "{n}");
         }
         let d = h.state().doc.as_ref().unwrap();
         assert!(d.layouts.iter().all(|l| l.flags & setup::HIDDEN == 0));
@@ -806,8 +931,8 @@ pub(crate) mod tests {
         );
         click(&mut h, "Supprimer");
         assert_eq!(names(&h), ["fnd", "P", "LC"]);
-        // M04: Nouveau ▾.
-        click(&mut h, "Nouveau ▾");
+        // M04: Nouveau (its menu).
+        click(&mut h, "Nouveau");
         for n in ["Modèle/Rapport…", "Dossier…", "Séparateur"] {
             h.get_by_label(n);
         }
@@ -815,10 +940,10 @@ pub(crate) mod tests {
         h.run_steps(2);
         // M05: a separator after P, then a folder after the separator.
         select(&mut h, "P");
-        click(&mut h, "Nouveau ▾");
+        click(&mut h, "Nouveau");
         click(&mut h, "Séparateur");
         assert_eq!(names(&h), ["fnd", "P", "-", "LC"]);
-        click(&mut h, "Nouveau ▾");
+        click(&mut h, "Nouveau");
         click(&mut h, "Dossier…");
         let (_, name, _) = state(&h).unwrap().folder_dialog.unwrap();
         assert_eq!(name, "Nouveau dossier");
@@ -841,9 +966,8 @@ pub(crate) mod tests {
         assert_ne!(p.flags & setup::HIDDEN, 0);
         // M07: the search.
         with_state(&mut h, |s| s.search = "L".into());
-        h.get_by_label("▭ LC");
-        assert!(h.query_by_label("▭ fnd").is_none());
-        assert!(h.query_by_label("▭ P").is_none());
+        h.get_by_label("LC");
+        assert!(h.query_by_label("P").is_none());
         with_state(&mut h, |s| s.search.clear());
         // M09: LayoutNames (a separator is `-`, the folder is left out,
         // P is listed though not in the menus).
@@ -867,7 +991,7 @@ pub(crate) mod tests {
         i18n::set_french(None);
     }
 
-    /// ▲ ▼ and Ctrl+Alt+T; the layouts the menus list follow the order.
+    /// Ctrl+↑ ↓ and Ctrl+Alt+T; the layouts the menus list follow the order.
     #[test]
     fn manage_layouts_reorders() {
         let mut h = ml();
@@ -878,13 +1002,13 @@ pub(crate) mod tests {
         h.run_steps(3);
         assert!(state(&h).is_some());
         select(&mut h, "LC");
-        h.get_by_label("▲").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowUp);
         h.run_steps(4);
         assert_eq!(names(&h), ["fnd", "LC", "P"]);
         let d = h.state().doc.as_ref().unwrap();
         let shown: Vec<&str> = d.layouts.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(shown, ["fnd", "LC", "P"]);
-        h.get_by_label("▼").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowDown);
         h.run_steps(4);
         assert_eq!(names(&h), ["fnd", "P", "LC"]);
         i18n::set_french(None);

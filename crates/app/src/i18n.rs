@@ -655,6 +655,7 @@ mod tests {
         "Total",
         "Pause",
         "OK",
+        "Plug-ins",
         "Message",
         "Options",
         "Date",

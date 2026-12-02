@@ -583,9 +583,14 @@ fn preferences_dialog() {
     shots(&mut h, "preferences");
     i18n::set_french(Some(false));
     h.run_steps(2);
-    h.get_by_label(prefs::t("User name:")).focus();
+    h.get_by_label(prefs::t("User name")).focus();
     h.run_steps(1);
-    h.get_by_label(prefs::t("User name:")).type_text("Grace");
+    h.get_by_label(prefs::t("User name")).type_text("Grace");
+    h.get_all_by_label(prefs::t("Layout"))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(1);
     h.get_by_label(prefs::t("Centimeters")).click();
     h.run_steps(1);
     h.state_mut().prefs.as_mut().unwrap().french = Some(true);

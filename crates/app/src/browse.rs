@@ -49,16 +49,25 @@ pub fn t(key: &'static str) -> &'static str {
         "Save changes to this record?" => "Enregistrer les modifications de cet enregistrement ?",
         "Save" => "Enregistrer",
         "Don't Save" => "Ne pas enregistrer",
-        "Move" => "Déplacer",
+        "Move" => "Ajouter",
         "Clear All" => "Tout effacer",
         "Sort" => "Trier",
         "OK" => "OK",
         "Cancel" => "Annuler",
         "Sort Order" => "Ordre de tri",
-        "Ascending order" => "Ordre croissant",
-        "Descending order" => "Ordre décroissant",
-        "Custom order based on value list" => "Ordre personnalisé selon la liste de valeurs",
-        "Keep records in sorted order" => "Conserver l'ordre de tri des enregistrements",
+        "Ascending order" => "Tri croissant",
+        "Descending order" => "Tri décroissant",
+        "Custom order based on value list" => "Tri selon liste de valeurs",
+        "Keep records in sorted order" => "Conserver l'ordre de tri",
+        "Current Layout" => "Modèle actif",
+        "Current Table" => "Table actuelle",
+        "<unknown>" => "<inconnu>",
+        "Reorder based on summary field" => "Retrier selon rubrique de type Statistique",
+        "Specify..." => "Définir...",
+        "Override field's language for sort" => "Ignorer la langue de la rubrique",
+        "Sort empty records last in ascending order" => {
+            "Par ordre croissant, trier les enregistrements vierges en dernier"
+        }
         "View as Form" => "Afficher sous forme de formulaire",
         "View as List" => "Afficher sous forme de liste",
         "View as Table" => "Afficher sous forme de tableau",
@@ -86,6 +95,11 @@ pub struct SortDialog {
     keep: bool,
     /// Opened by Sort Records [With dialog] in a script.
     for_script: bool,
+    /// The field list shows the current table's fields (else the layout's).
+    table_fields: bool,
+    /// « Par ordre croissant, trier les enregistrements vierges en dernier ».
+    /// ponytail: shown and kept by the dialog, not yet passed to the sort.
+    blank_last: bool,
 }
 
 impl SortDialog {
@@ -98,7 +112,26 @@ impl SortDialog {
             kind: SortOrder::Ascending,
             keep: false,
             for_script: false,
+            table_fields: true,
+            blank_last: false,
         }
+    }
+}
+
+/// A sort order's 16 px icon: three bars rising, falling or mixed.
+fn order_icon(p: &egui::Painter, r: egui::Rect, kind: usize) {
+    let heights = match kind {
+        0 => [3.0, 6.0, 9.0],
+        1 => [9.0, 6.0, 3.0],
+        _ => [9.0, 3.0, 6.0],
+    };
+    for (i, h) in heights.into_iter().enumerate() {
+        let x = r.left() + 4.0 + i as f32 * 3.0;
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(x, r.bottom() - 3.0 - h),
+            egui::pos2(x + 2.0, r.bottom() - 3.0),
+        );
+        p.rect_filled(bar, 0.0, egui::Color32::BLACK);
     }
 }
 
@@ -510,8 +543,11 @@ impl App {
             pick: None,
             sel: None,
             kind: SortOrder::Ascending,
-            keep: self.m5.keep_sorted,
+            // Checked until a sort says otherwise, as FileMaker opens it.
+            keep: self.m5.keep_sorted || self.m5.sort_keys.is_empty(),
             for_script,
+            table_fields: false,
+            blank_last: false,
         });
     }
 
@@ -541,9 +577,10 @@ impl App {
         let refs: Vec<(FieldRef, SortOrder)> = keys
             .iter()
             .map(|(f, o)| {
+                // A related field's key: its occurrence above the field.
                 let r = FieldRef {
-                    to,
-                    field: *f,
+                    to: if f >> 16 == 0 { to } else { f >> 16 },
+                    field: f & 0xFFFF,
                     repetition: 1,
                 };
                 (r, *o)
@@ -568,42 +605,298 @@ impl App {
             .collect();
     }
 
+    /// The Sort dialog (« Tri »), drawn as FileMaker's WPF dialog as
+    /// measured (VIS-08, `wpf.rs`).
     fn sort_ui(&mut self, ctx: &egui::Context) {
+        use crate::chrome::rgb;
+        use crate::wpf::{self, INK, ROW_INK, at};
         let Some(mut st) = self.m5.sort.take() else {
             return;
         };
         let Some(tb) = self.table() else { return };
         let Some(d) = self.doc.as_ref() else { return };
-        let fields: Vec<(u32, String)> =
+        let table: Vec<(u32, String)> =
             d.db.table(tb)
                 .map(|x| x.fields.iter().map(|f| (f.id, f.name.clone())).collect())
                 .unwrap_or_default();
+        // « Modèle actif »: the layout's fields, local ones first, each
+        // group by name; related ones as Occurrence::Field.
+        let lay = d.layouts.get(self.layout);
+        let lto = lay.map_or(0, |l| (l.table_occurrence & 0xFFF) as u32);
+        let mut on_layout: Vec<(u32, String)> = Vec::new();
+        for o in lay.iter().flat_map(|l| &l.objects) {
+            let Some((to, f, _)) = o.field.filter(|_| o.kind == fmp12::layouts::kind::FIELD) else {
+                continue;
+            };
+            let (to, f) = ((to & 0xFFF) as u32, f as u32);
+            let item = if to == lto || to == 0 {
+                table.iter().find(|x| x.0 == f).cloned()
+            } else {
+                let occ = d.db.occurrences.iter().find(|x| x.id == to);
+                let field =
+                    d.db.table_of(to)
+                        .and_then(|t| t.fields.iter().find(|x| x.id == f));
+                occ.zip(field).map(|(oc, fl)| {
+                    let name = format!("{}::{}", oc.name, fl.name);
+                    (engine::related_key(to, f), name)
+                })
+            };
+            if let Some(i) = item
+                && !on_layout.iter().any(|x| x.0 == i.0)
+            {
+                on_layout.push(i);
+            }
+        }
+        on_layout.sort_by_key(|(k, n)| (*k >> 16 != 0, n.to_lowercase()));
         let lists: Vec<(u32, String)> =
             d.db.value_lists
                 .iter()
                 .map(|v| (v.id, v.name.clone()))
                 .collect();
+        let lay_name = lay.map_or("", |l| l.name.as_str());
+        let to_name =
+            d.db.occurrences
+                .iter()
+                .find(|x| x.id == lto)
+                .map_or("", |x| x.name.as_str());
+        let sources = [
+            (false, format!("{} (“  {lay_name} ”)", t("Current Layout"))),
+            (true, format!("{} (“  {to_name} ”)", t("Current Table"))),
+        ];
+        let from_table = st.table_fields || on_layout.is_empty();
+        let fields = if from_table { &table } else { &on_layout };
+        let name = |k: u32| {
+            table
+                .iter()
+                .chain(&on_layout)
+                .find(|f| f.0 == k)
+                .map_or(String::new(), |f| f.1.clone())
+        };
         // None: still open; Some(None): cancel; Some(Some(keys)): sort.
         let mut done: Option<Option<Vec<Key>>> = None;
         let mut unsort = false;
-        egui::Modal::new(egui::Id::NULL.with("sort_records")).show(ctx, |ui| {
-            ui.heading(t("Sort Records"));
-            sort_order_ui(ui, &mut st, &fields, &lists);
-            ui.checkbox(&mut st.keep, t("Keep records in sorted order"));
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(t("Sort")).clicked() {
-                    done = Some(Some(st.order.clone()));
+        let title = if i18n::french() {
+            "Tri"
+        } else {
+            "Sort Records"
+        };
+        // VIS-08: a 586 × 439 px client area.
+        let shut = wpf::dialog(ctx, "sort_records", title, [586.0, 439.0], |ui| {
+            let o = wpf::origin(ui);
+            let items: Vec<_> = sources
+                .iter()
+                .map(|(v, n)| (*v, n.as_str(), *v == from_table))
+                .collect();
+            let cur = &sources[usize::from(from_table)].1;
+            let r = at(o, [13.0, 44.0, 231.0, 21.0]);
+            if let Some(v) = wpf::combo(ui, r, "sort_source", cur, true, &items) {
+                st.table_fields = v;
+                st.pick = None;
+            }
+            wpf::text(ui, o, 344.0, 50.0, t("Sort Order"), INK);
+            // The two lists: rows 20 px from y 70, text 12 px in.
+            let lists_at = [13.0, 344.0];
+            for x in lists_at {
+                wpf::list_box(ui, at(o, [x, 68.0, 231.0, 187.0]), rgb(0x828790));
+            }
+            let named = if i18n::french() {
+                "liste Ordre de tri"
+            } else {
+                "Sort Order list"
+            };
+            crate::chrome::region(ui, at(o, [344.0, 68.0, 231.0, 187.0]), named);
+            let n_rows = [fields.len(), st.order.len()];
+            let mut clicked: [Option<(usize, bool)>; 2] = [None, None];
+            for (side, x) in lists_at.into_iter().enumerate() {
+                let r = at(o, [x + 1.0, 69.0, 229.0, 185.0]);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                egui::ScrollArea::vertical()
+                    .id_salt(("sort_list", side))
+                    .auto_shrink(false)
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(1.0);
+                        for i in 0..n_rows[side] {
+                            let size = egui::vec2(r.width(), 20.0);
+                            let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let o = rr.min - egui::vec2(x + 1.0, 70.0);
+                            let (key, on) = match side {
+                                0 => (fields[i].0, st.pick == Some(fields[i].0)),
+                                _ => (st.order[i].0, st.sel == Some(i)),
+                            };
+                            if on {
+                                ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                            }
+                            let s = if side == 0 {
+                                fields[i].1.clone()
+                            } else {
+                                name(key)
+                            };
+                            let w = wpf::width(ui, &s).min(190.0);
+                            let tr = at(o, [x + 12.0, 72.0, w, 15.0]);
+                            let hits = [
+                                wpf::row(ui, rr, ("sort", side, i)),
+                                wpf::text_in(ui, tr, &s, &s, ROW_INK),
+                            ];
+                            if side == 1 {
+                                let kind = match st.order[i].1 {
+                                    SortOrder::Ascending => 0,
+                                    SortOrder::Descending => 1,
+                                    SortOrder::Custom(_) => 2,
+                                };
+                                order_icon(
+                                    ui.painter(),
+                                    at(o, [x + 207.0, 71.0, 16.0, 16.0]),
+                                    kind,
+                                );
+                            }
+                            if hits.iter().any(|h| h.clicked()) {
+                                clicked[side] = Some((i, false));
+                            }
+                            if hits.iter().any(|h| h.double_clicked()) {
+                                clicked[side] = Some((i, true));
+                            }
+                        }
+                    });
+            }
+            let add = |st: &mut SortDialog, f: u32| {
+                st.order.retain(|k| k.0 != f);
+                st.order.push((f, st.kind));
+                // As in FileMaker, the moved field is selected: the order
+                // buttons then apply to it.
+                st.sel = Some(st.order.len() - 1);
+            };
+            if let Some((i, double)) = clicked[0] {
+                st.pick = Some(fields[i].0);
+                if double {
+                    add(&mut st, fields[i].0);
                 }
-                if ui.button(t("Unsort")).clicked() {
-                    unsort = true;
-                    done = Some(None);
+            }
+            if let Some((i, double)) = clicked[1] {
+                st.sel = Some(i);
+                st.kind = st.order[i].1;
+                if double {
+                    st.order.remove(i);
+                    st.sel = None;
                 }
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(None);
+            }
+            let r = at(o, [257.0, 68.0, 75.0, 22.0]);
+            if wpf::button(ui, r, t("Clear All"), !st.order.is_empty(), false).clicked() {
+                st.order.clear();
+                st.sel = None;
+            }
+            let r = at(o, [257.0, 99.0, 75.0, 22.0]);
+            if wpf::button(ui, r, t("Move"), st.pick.is_some(), false).clicked()
+                && let Some(f) = st.pick
+            {
+                add(&mut st, f);
+            }
+            // The order: greyed until a field is picked.
+            let active = st.pick.is_some() || st.sel.is_some();
+            let before = st.kind;
+            let custom = match st.kind {
+                SortOrder::Custom(v) => Some(v),
+                _ => None,
+            };
+            let orders = [
+                (273.0, t("Ascending order"), SortOrder::Ascending),
+                (293.0, t("Descending order"), SortOrder::Descending),
+                (
+                    312.0,
+                    t("Custom order based on value list"),
+                    SortOrder::Custom(custom.or(lists.first().map(|v| v.0)).unwrap_or(0)),
+                ),
+            ];
+            for (i, (y, label, kind)) in orders.into_iter().enumerate() {
+                order_icon(
+                    ui.painter(),
+                    at(o, [73.0, 269.0 + 20.0 * i as f32, 16.0, 16.0]),
+                    i,
+                );
+                let on = match i {
+                    2 => custom.is_some(),
+                    _ => st.kind == kind,
+                };
+                let enabled = active && (i < 2 || !lists.is_empty());
+                if wpf::radio(ui, o, 98.0, y, label, on, enabled) {
+                    st.kind = kind;
                 }
-            });
+            }
+            let cur = custom
+                .and_then(|c| lists.iter().find(|v| v.0 == c))
+                .map_or(t("<unknown>"), |v| v.1.as_str());
+            let items: Vec<_> = lists
+                .iter()
+                .map(|(id, n)| (*id, n.as_str(), custom == Some(*id)))
+                .collect();
+            let r = at(o, [349.0, 308.0, 198.0, 21.0]);
+            if let Some(v) = wpf::combo(ui, r, "sort_vl", cur, active && custom.is_some(), &items) {
+                st.kind = SortOrder::Custom(v);
+            }
+            if st.kind != before
+                && let Some(k) = st.sel.and_then(|i| st.order.get_mut(i))
+            {
+                k.1 = st.kind;
+            }
+            let line = at(o, [25.0, 341.0, 547.0, 1.0]);
+            ui.painter().hline(
+                line.x_range(),
+                line.top() + 0.5,
+                egui::Stroke::new(1.0, rgb(0xA0A0A0)),
+            );
+            // Not in BaseCraft: summary-field reorder, a sort language.
+            let mut off = false;
+            wpf::check(
+                ui,
+                o,
+                98.0,
+                357.0,
+                t("Reorder based on summary field"),
+                &mut off,
+                false,
+            );
+            wpf::button(
+                ui,
+                at(o, [349.0, 353.0, 88.0, 22.0]),
+                t("Specify..."),
+                false,
+                false,
+            );
+            let label = t("Override field's language for sort");
+            wpf::check(ui, o, 98.0, 385.0, label, &mut off, false);
+            let lang = if i18n::french() {
+                "Français"
+            } else {
+                "English"
+            };
+            let r = at(o, [349.0, 382.0, 198.0, 21.0]);
+            wpf::combo::<u8>(ui, r, "sort_language", lang, false, &[]);
+            let r = at(o, [16.0, 421.0, 346.0, 15.0]);
+            let label = t("Sort empty records last in ascending order");
+            wpf::check_in(ui, r, label, true, &mut st.blank_last, true);
+            let r = at(o, [16.0, 442.0, 346.0, 15.0]);
+            let label = t("Keep records in sorted order");
+            wpf::check_in(ui, r, label, true, &mut st.keep, true);
+            let b = |x: f32| at(o, [x, 438.0, 75.0, 22.0]);
+            let label = if i18n::french() {
+                "Annuler tri"
+            } else {
+                "Unsort"
+            };
+            if wpf::button(ui, b(332.0), label, true, false).clicked() {
+                unsort = true;
+                done = Some(None);
+            }
+            if wpf::button(ui, b(415.0), t("Sort"), !st.order.is_empty(), false).clicked() {
+                done = Some(Some(st.order.clone()));
+            }
+            if wpf::button(ui, b(497.0), t("Cancel"), true, true).clicked() {
+                done = Some(None);
+            }
         });
+        if shut {
+            done = Some(None);
+        }
         let Some(result) = done else {
             self.m5.sort = Some(st);
             return;
