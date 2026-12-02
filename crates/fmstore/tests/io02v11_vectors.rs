@@ -498,7 +498,11 @@ fn io02v11_vectors() {
     let wb_off = read_xlsx(&z_off).unwrap_or_default();
     let wb_cur = read_xlsx(&z_cur).unwrap_or_default();
 
-    let head = ["n", "C::t", "t", "t", "t", "t", "t", "t", "t", "C::t", "t"];
+    // v1.3 §2.5.1 on this fixture's positions: n 120, C::t 150, t at
+    // 180–330 and 500 by top; the portal's C::t (362, inside the frame
+    // 360–470) after them. FileMaker's own `P` (other positions) put the
+    // portal column before the last `t` (🔸, not reproduced).
+    let head = ["n", "C::t", "t", "t", "t", "t", "t", "t", "t", "t", "C::t"];
     t.check(
         "X13 current record: 6 rows; header n, C::t, t…, error 0",
         e2 == 0 && wb_cur.rows.len() == 6 && row_texts(&wb_cur, 0) == head,
@@ -506,8 +510,8 @@ fn io02v11_vectors() {
     );
     let r2 = row_texts(&wb_cur, 1);
     let mut want = vec!["1".to_string(), "c2_1".into()];
-    want.extend(std::iter::repeat_n("Jean Dupont".to_string(), 7));
-    want.extend(["c2_1".to_string(), "Jean Dupont".into()]);
+    want.extend(std::iter::repeat_n("Jean Dupont".to_string(), 8));
+    want.push("c2_1".to_string());
     t.check(
         "§2.5 related field outside the portal = first related value; duplicates repeat",
         r2 == want,
@@ -517,10 +521,10 @@ fn io02v11_vectors() {
     let portal_only = extra.iter().enumerate().all(|(i, r)| {
         let cells: Vec<(usize, &String)> =
             r.iter().enumerate().filter(|c| !c.1.is_empty()).collect();
-        cells == [(9, &format!("c2_{}", i + 2))]
+        cells == [(10, &format!("c2_{}", i + 2))]
     });
     t.check(
-        "§2.5 portal rows 2–5 on extra rows, only the portal column (J) has cells; 5 shown of 10",
+        "§2.5 portal rows 2–5 on extra rows, only the portal column (K) has cells; 5 shown of 10",
         portal_only,
         || format!("{extra:?}"),
     );
@@ -559,12 +563,12 @@ fn io02v11_vectors() {
     );
     let sheet = part(&z_cur, "xl/worksheets/sheet1.xml");
     t.check(
-        "§2.5 extra portal row: <row r=\"3\"> holds only J3 (style 15)",
-        sheet.contains("<row r=\"3\"><c r=\"J3\" t=\"s\" s=\"15\">"),
+        "§2.5 extra portal row: <row r=\"3\"> holds only K3 (style 16)",
+        sheet.contains("<row r=\"3\"><c r=\"K3\" t=\"s\" s=\"16\">"),
         || sheet.clone(),
     );
     t.check(
-        "🔸 column order = stored object order (n, C::t, t ×7, portal C::t, t), as observed",
+        "§2.5.1 column order by position (n, C::t, t ×8), 🔸 in-frame portal C::t last",
         row_texts(&wb_all, 0) == head,
         || format!("{:?}", row_texts(&wb_all, 0)),
     );
@@ -814,4 +818,146 @@ fn io02v11_vectors() {
     );
     let _ = c;
     t.report("IO-02 v1.1");
+}
+
+/// A copy of `xl` with one more layout on `x3`: `fields` as (top, left,
+/// (on `C`, field)) in creation order, then an optional portal on `C`
+/// (bounds, the top of its `C::t`, left 20). Returns the *Sauvegarder en
+/// Excel* header and the number of rows record 2 gives.
+fn order_of(
+    fields: &[(f64, f64, (bool, u32))],
+    portal: Option<(Bounds, f64)>,
+) -> (Vec<String>, usize) {
+    let l = Layout::default();
+    let (mut f, x, c, _) = db();
+    let q = ok(create_layout(
+        &mut f,
+        "Q",
+        x,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        l,
+    ));
+    let fr = |rel: bool, field| FieldRef {
+        occurrence: if rel { c } else { x },
+        field,
+    };
+    for &(top, left, (rel, field)) in fields {
+        let rec = field_record(b(top, left), fr(rel, field), DISPLAY_EDIT, None);
+        ok(add_object(&mut f, q, rec, Place::Auto, WHO, l));
+    }
+    if let Some((bounds, top)) = portal {
+        let pid = ok(add_object(
+            &mut f,
+            q,
+            portal_record(bounds, c, 1, 5.0, 0),
+            Place::Auto,
+            WHO,
+            l,
+        ));
+        let rec = field_record(b(top, 20.0), fr(true, 7), DISPLAY_EDIT, None);
+        ok(add_object(&mut f, q, rec, Place::Portal(pid), WHO, l));
+    }
+    let (mut rt, _) = runtime(&f, vec![]);
+    ok(rt.enter_layout(q));
+    let id = ok(record_ids(&f, T))[1];
+    let (heads, rows) = ok(rt.layout_rows(&[id]));
+    (heads.into_iter().map(|h| h.0).collect(), rows.len())
+}
+
+#[test]
+fn io02v13_column_order() {
+    let mut t = Tally::default();
+    // x3: t 6, n 7, d 8, id 11; C: k 6, t 7 (`true` = on C).
+    let (tf, nf, df, idf) = ((false, 6), (false, 7), (false, 8), (false, 11));
+    let (ck, ct) = ((true, 6), (true, 7));
+    // The analyst's `fnd` in small: t, n, d, C::k, id, C::t stacked at
+    // 114, 150, 186, …, created in another order (id, C::t, d, t, C::k, n).
+    let base = |id: (f64, f64), n: f64| {
+        vec![
+            (id.0, id.1, idf),
+            (294.0, 138.0, ct),
+            (186.0, 138.0, df),
+            (114.0, 138.0, tf),
+            (222.0, 138.0, ck),
+            (n, 138.0, nf),
+        ]
+    };
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let unchanged = s(&["t", "n", "d", "C::k", "id", "C::t"]);
+    let (h, _) = order_of(&base((258.0, 138.0), 150.0), None);
+    t.check(
+        "v1.2 unchanged: by top, not by creation order; related fields too",
+        h == unchanged,
+        || format!("{h:?}"),
+    );
+    let mut back = base((258.0, 138.0), 150.0);
+    back.rotate_right(1);
+    let (h, _) = order_of(&back, None);
+    t.check(
+        "v1.2 n sent to the back (stored first): unchanged",
+        h == unchanged,
+        || format!("{h:?}"),
+    );
+    let (h, _) = order_of(&base((258.0, 138.0), 600.0), None);
+    t.check(
+        "v1.2 n moved below all (top 600): n last",
+        h == s(&["t", "d", "C::k", "id", "C::t", "n"]),
+        || format!("{h:?}"),
+    );
+    let (h, _) = order_of(&base((78.0, 138.0), 150.0), None);
+    t.check(
+        "v1.2 id moved above t (top 78): id first",
+        h == s(&["id", "t", "n", "d", "C::k", "C::t"]),
+        || format!("{h:?}"),
+    );
+    let (h, _) = order_of(&base((114.0, 538.0), 150.0), None);
+    t.check(
+        "v1.2 id at t's top 114, right of it (538 > 138): t, id",
+        h == s(&["t", "id", "n", "d", "C::k", "C::t"]),
+        || format!("{h:?}"),
+    );
+    let (h, _) = order_of(&base((114.0, 58.0), 150.0), None);
+    t.check(
+        "v1.2 id at t's top 114, left of it (58 < 138): id, t",
+        h == s(&["id", "t", "n", "d", "C::k", "C::t"]),
+        || format!("{h:?}"),
+    );
+
+    // v1.3: layout `P` in small: n, C::t outside (612), t × 8 (965–1245),
+    // a portal 619–756 holding C::t.
+    let mut p = vec![(100.0, 10.0, nf), (612.0, 10.0, ct)];
+    p.extend((0..8).map(|i| (965.0 + 40.0 * f64::from(i), 10.0, tf)));
+    let frame = |top: f64| Bounds {
+        top,
+        left: 10.0,
+        bottom: top + 137.0,
+        right: 300.0,
+    };
+    let mut in_frame = s(&["n", "C::t"]);
+    in_frame.extend(s(&["t"; 8]));
+    in_frame.push("C::t".into());
+    let (h, rows) = order_of(&p, Some((frame(619.0), 623.0)));
+    t.check(
+        "v1.3 portal field in its frame: 🔸 after the out-of-portal columns (P: before the last t)",
+        h == in_frame && rows == 5,
+        || format!("{h:?} {rows}"),
+    );
+    let (h, rows) = order_of(&p, Some((frame(619.0), 700.0)));
+    t.check(
+        "v1.3 field moved inside the frame (623 → 700): unchanged",
+        h == in_frame && rows == 5,
+        || format!("{h:?} {rows}"),
+    );
+    let mut moved = s(&["n", "C::t", "C::t"]);
+    moved.extend(s(&["t"; 8]));
+    let (h, rows) = order_of(&p, Some((frame(120.0), 623.0)));
+    t.check(
+        "v1.3 portal alone moved to 120, field left at 623: 3rd by its own top, still 5 portal rows",
+        h == moved && rows == 5,
+        || format!("{h:?} {rows}"),
+    );
+    t.report("IO-02 v1.3 §2.5.1");
 }

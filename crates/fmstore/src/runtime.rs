@@ -275,17 +275,21 @@
 //! [`crate::textio::save_excel_step`]): the browsed records (or only the
 //! current one) through the Excel writer, the *Options Excel* of parts
 //! `0000` and (🔸) `0002`–`0004`. The columns are the current layout's
-//! field objects in stored object order (`07` field 2, duplicates
-//! included); the header is the field name for the layout's occurrence,
-//! `occurrence::field` otherwise. A related field outside a portal gives
-//! the first related record's value; a field in a portal on its own
-//! occurrence gives the portal's rows (its sort, from its first row, at
-//! most its row count; 🔸 its filter is not applied), the first on the
-//! record's row, the others on extra rows with only portal cells. 🔸 The
-//! column order FileMaker uses is unexplained: for layout `P` it observed
-//! `n`, `C::t`, `t` × 7, `C::t` (portal), `t`, which is the stored order
-//! when the objects were added in that order; another history can differ.
-//! No layout: no columns. No path: 100 (as export).
+//! field objects (duplicates included) in the order of IO-02 v1.3
+//! §2.5.1: by top edge, then left edge; creation order, stacking order
+//! and `FieldNames` play no part, related fields included. A portal
+//! field whose top-left corner lies outside its portal's bounds is
+//! placed by its own position like any field. One inside the frame comes
+//! after all of those (🔸 the spec's advice; the observed layout `P` put
+//! its portal column one before the last `t`), by portal top, left, then
+//! its own top, left (🔸). Ties keep stored object order. The header is
+//! the field name for the layout's occurrence, `occurrence::field`
+//! otherwise. A related field outside a portal gives the first related
+//! record's value; a field in a portal on its own occurrence gives the
+//! portal's rows (its sort, from its first row, at most its row count;
+//! 🔸 its filter is not applied), the first on the record's row, the
+//! others on extra rows with only portal cells, also when the field lies
+//! outside the portal's frame. No layout: no columns. No path: 100 (as export).
 //!
 //! `.xlsx` import (IO-02 v1.1 §2.6, [`Runtime::import_xlsx`]): the first
 //! sheet; row 1 is the field names (*Noms de rubrique*) or data (source
@@ -370,7 +374,7 @@ use crate::editing::{
 use crate::fields::{DataType, Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
-use crate::layouts::{LayoutObjects, Object, read_objects};
+use crate::layouts::{Bounds, LayoutObjects, Object, read_objects};
 use crate::occurrences::{SourcePath, read_occurrences, read_sources};
 use crate::record::{Record, read_record};
 use crate::records::{
@@ -3180,6 +3184,7 @@ impl Runtime {
         // (occurrence, field, portal object) per column.
         let mut cols: Vec<(u32, u16, Option<&Object>)> = vec![];
         let mut heads = vec![];
+        let mut keys: Vec<(bool, [f64; 4])> = vec![];
         for o in &objs.objects {
             let Some(r) = o.field.map(|f| f.field) else {
                 continue;
@@ -3200,9 +3205,26 @@ impl Runtime {
                     format!("{occ}::{name}")
                 }
             };
+            // §2.5.1 v1.3: (inside its portal's frame, frame top, frame
+            // left, top, left); a field outside every frame is its own frame.
+            let at = |o: &Object| o.bounds.map_or((0.0, 0.0), |b| (b.top, b.left));
+            let (top, left) = at(o);
+            let inside =
+                |b: &Bounds| (b.top..b.bottom).contains(&top) && (b.left..b.right).contains(&left);
+            let frame = portal.and_then(|p| p.bounds).filter(inside);
+            let (ft, fl) = frame.map_or((top, left), |b| (b.top, b.left));
+            keys.push((frame.is_some(), [ft, fl, top, left]));
             cols.push((r.occurrence, fid, portal));
             heads.push((head, ty));
         }
+        let mut order: Vec<usize> = (0..cols.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ((pa, ka), (pb, kb)) = (keys[a], keys[b]);
+            let by = ka.iter().zip(kb).map(|(x, y)| x.total_cmp(&y));
+            by.fold(pa.cmp(&pb), std::cmp::Ordering::then)
+        });
+        let cols: Vec<_> = order.iter().map(|&i| cols[i]).collect();
+        let heads: Vec<_> = order.iter().map(|&i| heads[i].clone()).collect();
         let value = |rec: &Record, fid: u16| {
             let v = rec.fields.get(&fid).and_then(|r| r.get(&1));
             v.cloned().unwrap_or_default()
