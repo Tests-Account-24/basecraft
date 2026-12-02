@@ -1936,7 +1936,14 @@ impl Runtime {
             scripts::SAVE_A_COPY_AS => {
                 let lines = step.parts.get(&0).and_then(|p| p.paths.clone());
                 let (paths, code) = self.candidates(lines.as_deref().unwrap_or(&[]), true);
-                crate::copies::run_step(&self.file, step, paths.first(), code, self.fs.as_mut())
+                crate::copies::run_step(
+                    &self.file,
+                    &self.path,
+                    step,
+                    paths.first(),
+                    code,
+                    self.fs.as_mut(),
+                )
             }
             scripts::SAVE_AS_ADDON => crate::addons::run_step(
                 &self.file,
