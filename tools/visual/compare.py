@@ -140,11 +140,11 @@ def same_font(a, b):
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton", "icône", "zone de saisie", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet")
+KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée",
+DECOR = ("séparateur", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -158,8 +158,11 @@ def described(label):
     q = re.search(r",?\s*«\s*(.*?)\s*»\s*$", s)
     if q:
         s, value = s[: q.start()], q.group(1)
-    # « (rubrique Factures::Montant, rangée 1) »: the row is where it is.
+    # « (rubrique Factures::Montant, rangée 1) »: the row is where it is,
+    # « … de l'inspecteur »: the pane it is in.
     s = s.split(",")[0]
+    s = re.sub(r"^[+?] ", "", s)
+    s = re.sub(r" (de l'inspecteur|du volet objets|du portail)$", "", s, flags=re.I)
     for k in KINDS:
         if s.lower().startswith(k + " "):
             s = s[len(k) + 1:]
@@ -180,11 +183,17 @@ def match(ctl, widgets, used):
     one named as described; the nearest of the candidates."""
     want = ctl["label"]
     desc, value = described(want)
+    if desc is None:
+        # « Position (en-tête de section) », « pt (après Gauche) »: the
+        # words in parentheses say which one.
+        want = re.sub(r"\s*\([^()]*\)$", "", want) or want
     for test in (
         lambda w: (w["label"] or w["value"]) == want,
         lambda w: norm(w["label"] or w["value"]) == norm(want),
-        lambda w: norm(want) and norm(want) in norm(w["label"] + " " + w["value"]),
+        lambda w: len(norm(want)) >= 4 and norm(want) in norm(w["label"] + " " + w["value"]),
         lambda w: desc and norm(w["label"]) == desc,
+        # « (rubrique ::ClientId du portail) »: a related field.
+        lambda w: desc and desc.startswith("::") and norm(w["label"]).endswith(desc),
         lambda w: value and not w["label"] and w["value"] == value,
     ):
         found = [i for i, w in enumerate(widgets) if i not in used and test(w)]
@@ -243,7 +252,9 @@ def layout_score(sheet, bc):
         notes = []
         got = w["label"] or w["value"]
         desc, value = described(ctl["label"])
-        if got != ctl["label"] and norm(got) != desc and got != value:
+        plain = re.sub(r"\s*\([^()]*\)$", "", ctl["label"])
+        named = desc and (norm(got) == desc or (desc.startswith("::") and norm(got).endswith(desc)))
+        if got not in (ctl["label"], plain, value) and not named:
             notes.append(f"label « {got} »")
         if ctl.get("font") and not same_font(ctl["font"], font["family"]):
             notes.append(f"font {font['family']}")
@@ -317,14 +328,16 @@ def report():
                 for r in rows + decor:
                     print(r, file=sys.stderr)
             status = "pass" if rows and not bad else "fail"
+            # The worst controls on the console only: the report keeps
+            # numbers (the sheets' labels stay with the analyst).
             worst = sorted(rows, key=lambda r: -1 if r["err"] is None else -r["err"])[:10]
             if worst:
-                lines += ["", "| Control | Error px | Δx | Δy | Δw | Δh | Note |", "|---|--:|--:|--:|--:|--:|---|"]
+                print(f"{vis}: worst controls")
                 for r in worst:
                     if r["err"] is None:
-                        lines.append(f"| {r['label']} | — | | | | | {r['note']} |")
+                        print(f"  {r['label']}: {r['note']}")
                     else:
-                        lines.append(f"| {r['label']} | {r['err']:.0f} | " + " | ".join(f"{v:+.0f}" for v in r["d"]) + f" | {r['note']} |")
+                        print(f"  {r['label']}: {r['err']:.0f} px " + " ".join(f"{v:+.0f}" for v in r["d"]) + f" {r['note']}")
         elif sheet is not None:
             lines.append("- Controls: no widget dump (run the snapshot test)")
         passed += status == "pass"

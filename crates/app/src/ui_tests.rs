@@ -1017,7 +1017,7 @@ fn layout_mode_flow() {
     assert!(designer(&h).layout.parts.iter().any(|p| p.kind == 7));
 
     // The tab control tool, dragged on the canvas, then its setup dialog.
-    h.get_by_label("[Tab]").click();
+    h.get_by_label(tr("Tab control tool")).click();
     h.run_steps(1);
     drag_canvas(&mut h, (150.0, 172.0), (450.0, 232.0));
     h.run_steps(4);

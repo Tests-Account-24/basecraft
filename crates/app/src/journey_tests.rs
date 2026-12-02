@@ -675,7 +675,7 @@ fn from_scratch_user_journey() {
     let n0 = objects(&j).len();
     // Fields: the Field tool, a click on the canvas, Specify Field.
     for (i, name) in ["Nom", "Id", "NomMaj", "Ville"].into_iter().enumerate() {
-        assert!(j.click("[F]"), "step 4: no Field tool");
+        assert!(j.click(tr("Field/Control tool")), "step 4: no Field tool");
         j.draw_at(200.0, 130.0 + 50.0 * i as f32);
         assert!(j.click(name), "step 4: {name} not in Specify Field");
         assert!(j.click("OK"), "step 4: Specify Field OK");
@@ -686,7 +686,7 @@ fn from_scratch_user_journey() {
         "step 4: {placed} fields placed ({n0} objects before)"
     );
     // A portal onto Factures with Montant.
-    assert!(j.click("[P]"), "step 4: no Portal tool");
+    assert!(j.click(tr("Portal tool")), "step 4: no Portal tool");
     j.draw_at(200.0, 340.0);
     assert!(
         j.pick("<Select>", "Factures"),
@@ -738,7 +738,7 @@ fn from_scratch_user_journey() {
         assert_eq!((o.display, o.value_list), (2, Some(vl)), "step 4: popup");
     }
     // A button running Bouton with a parameter.
-    assert!(j.click("(B)"), "step 4: no Button tool");
+    assert!(j.click(tr("Button tool")), "step 4: no Button tool");
     j.draw_at(450.0, 130.0);
     let button = j.app().designer.as_ref().unwrap().controls.button;
     assert!(button.is_some(), "step 4: no Button Setup");
@@ -785,7 +785,10 @@ fn from_scratch_user_journey() {
         j.missing("4", "closing the Button Setup popover");
     }
     // A tab control with two tabs.
-    assert!(j.click("[Tab]"), "step 4: no Tab control tool");
+    assert!(
+        j.click(tr("Tab control tool")),
+        "step 4: no Tab control tool"
+    );
     j.draw_at(560.0, 340.0);
     for name in ["Un", "Deux"] {
         let at = j.input_below("Tab Name");

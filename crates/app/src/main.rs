@@ -39,6 +39,7 @@ mod i18n;
 mod journey_tests;
 mod launch;
 mod layout_setup;
+mod layout_toolbar;
 mod look;
 #[cfg(test)]
 mod m4_tests;
@@ -1597,7 +1598,8 @@ impl App {
                     painter.rect_filled(r, 0.0, c);
                     if matches!(
                         p.kind,
-                        fmp12::layouts::part::TOP_NAVIGATION | fmp12::layouts::part::BOTTOM_NAVIGATION
+                        fmp12::layouts::part::TOP_NAVIGATION
+                            | fmp12::layouts::part::BOTTOM_NAVIGATION
                     ) {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
@@ -3287,20 +3289,42 @@ impl App {
         }
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
             // View › Inspectors › Inspector.
-            if ds.show_inspector {
-                egui::Panel::right("inspector")
-                    .default_size(270.0)
-                    .resizable(true)
-                    .show(ui, |ui| {
-                        ui.heading(tr("Inspector"));
-                        ds.inspector(ui, d);
-                    });
+            // The Objects pane and the Inspector at FileMaker's widths.
+            let pane = |id: &str, left: bool, w: f32| {
+                let p = if left {
+                    egui::Panel::left(id.to_owned())
+                } else {
+                    egui::Panel::right(id.to_owned())
+                };
+                p.exact_size(w)
+                    .resizable(false)
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+            };
+            if ds.show_objects {
+                pane("objects", true, design::panes::OBJECTS_W)
+                    .show(ui, |ui| ds.objects_pane(ui, d));
             }
-            egui::CentralPanel::default().show(ui, |ui| {
+            if ds.show_inspector {
+                pane("inspector", false, design::panes::INSPECTOR_W)
+                    .show(ui, |ui| ds.inspector_pane(ui, d));
+            }
+            let canvas = egui::Frame::NONE.fill(chrome::rgb(0xD8D8D8));
+            egui::CentralPanel::default().frame(canvas).show(ui, |ui| {
+                chrome::region(ui, ui.max_rect(), toolbar::tx("Content"));
                 if let Some(e) = &self.error {
                     ui.colored_label(Color32::RED, e);
                 }
-                egui::ScrollArea::both().show(ui, |ui| ds.canvas(ui, d));
+                ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                    bar_width: 17.0,
+                    bar_inner_margin: 0.0,
+                    bar_outer_margin: 0.0,
+                    ..egui::style::ScrollStyle::solid()
+                };
+                egui::ScrollArea::both()
+                    .auto_shrink(false)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| ds.canvas(ui, d));
             });
             if keys {
                 fmclip::layout_keys(ds, d, &ctx);
@@ -3367,12 +3391,12 @@ impl App {
             area.auto_shrink(false)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                 .show(ui, |ui| {
-                if self.phone {
-                    self.zoomed_content(ui);
-                } else {
-                    self.content(ui);
-                }
-            });
+                    if self.phone {
+                        self.zoomed_content(ui);
+                    } else {
+                        self.content(ui);
+                    }
+                });
             if self.dirty
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())

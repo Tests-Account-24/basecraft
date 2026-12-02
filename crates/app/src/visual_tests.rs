@@ -58,9 +58,12 @@ pub(crate) fn vis_file() -> Vec<u8> {
             Ok((c, f))
         })
         .unwrap();
-    let liste = fmp12::valuelists::Source::Custom("Un
+    let liste = fmp12::valuelists::Source::Custom(
+        "Un
 Deux
-Trois".into());
+Trois"
+            .into(),
+    );
     db.add_value_list(&mut file, "Liste", &liste).unwrap();
     for (i, n) in ["Dupont", "Martin"].into_iter().enumerate() {
         let r = db.new_record(clients).unwrap();
@@ -96,9 +99,21 @@ Trois".into());
         right: r,
     };
     let fields = [
-        (nom, b(89.0, 120.0, 127.0, 142.0), b(138.0, 114.0, 391.0, 146.0)),
-        (cid, b(110.0, 156.0, 127.0, 178.0), b(138.0, 150.0, 239.0, 182.0)),
-        (nom_maj, b(64.0, 192.0, 127.0, 214.0), b(138.0, 186.0, 391.0, 218.0)),
+        (
+            nom,
+            b(89.0, 120.0, 127.0, 142.0),
+            b(138.0, 114.0, 391.0, 146.0),
+        ),
+        (
+            cid,
+            b(110.0, 156.0, 127.0, 178.0),
+            b(138.0, 150.0, 239.0, 182.0),
+        ),
+        (
+            nom_maj,
+            b(64.0, 192.0, 127.0, 214.0),
+            b(138.0, 186.0, 391.0, 218.0),
+        ),
     ];
     for (f, label, field) in fields {
         ds.insert_field(&d, field.clone(), cto, f, true);
@@ -268,7 +283,10 @@ const WINDOWS: &[Vis] = &[
                 })
                 .map(|o| o.id);
             ds.select(f);
+            // VIS-02 v1.1: Inspector on Position, Objects pane on Add-ons.
             ds.show_inspector = true;
+            ds.show_objects = true;
+            ds.objects_tab = 2;
         },
     },
     Vis {

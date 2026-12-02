@@ -31,19 +31,30 @@ python -I tools/visual/compare.py --check
 ```
 
 The snapshot test (`crates/app/src/visual_tests.rs`) builds the `vis`
-fixture through the engine, as the analyst's `vis.fmp12`: tables Clients
-(Nom, Id, NomMaj = Upper ( Nom )) and Factures (ClientId, Montant, Total =
-total of Montant), the relationship Clients::Id = Factures::ClientId, value
-list « Liste », a Clients layout with the three fields and a Factures portal,
-script « S » with 3 steps, and 2 clients with an invoice each. Where a sheet
-describes the fixture differently, the sheet wins: change `vis_file()`.
+fixture through the engine, as the analyst's `vis.fmp12` (VIS-00): tables
+Clients (Nom, Id, NomMaj = Upper ( Nom )) and Factures (ClientId, Montant,
+Total = total of Montant), the relationship Clients::Id = Factures::ClientId,
+value list « Liste » (Un, Deux, Trois), the Clients layout 1024 pt wide with
+a 110 pt top navigation part and a body, the three fields and their labels
+and a 3-row Factures portal at VIS-00's coordinates, script « S » (Show All
+Records, Go to Record [First], Commit Records [No dialog]), clients Dupont
+and Martin and invoices 120 and 80 of client 1. BaseCraft has its own theme,
+not Claris's: the theme's measured look (field fill, borders, radius, 16 pt
+HelveticaNeue, label and field padding, the top navigation colour) is set
+as local styles. Where a sheet describes the fixture differently, the sheet
+wins: change `vis_file()`.
 
 Each window is opened in its reference state in French, at the sheet's
 window size and display scale (default: 1060 × 900 logical points at scale
 1). Whole-window states (Browse, Layout and Find modes) take the sheet's
-size; dialogs are egui windows inside the main window and are cropped to
-their own rectangle. The chrome is drawn in the installed Segoe UI, 12 px
-(9 pt at 96 dpi), as FileMaker on Windows.
+client area (the capture without Windows' title bar, menu bar and border);
+BaseCraft's own menu bar is drawn above it and cropped off, so the snapshot
+is the client area. Dialogs are egui windows inside the main window and are
+cropped to their own rectangle. The chrome is drawn in the installed Segoe
+UI (12 px for menus and dialogs, 11 px in the toolbars, 9 px in the
+Inspector, as the sheets measure); layout objects in the file's fonts
+(HelveticaNeue is not installed: the system's sans-serif, Arial, as
+Windows shows it).
 
 ## The measurement sheet
 
@@ -53,9 +64,11 @@ The comparator reads these from `VIS-xx.md`, in English or French:
   pixels;
 - `Scale: 1.25` (or `Échelle : 125 %`): the display scale factor;
 - optional `Client: 8, 31` (or `Zone cliente : 8, 31`): where the client
-  area starts in the capture (title bar and border above and left of it).
-  BaseCraft's snapshots have no OS frame; coordinates are taken from this
-  origin;
+  area starts in the capture (title bar and border above and left of it;
+  the first mention counts). The comparator crops the capture to the client
+  area (the border as wide on the right and at the bottom as on the left)
+  and turns the sheet's capture coordinates into client coordinates;
+  controls above the client area (title bar, menu bar) are not compared;
 - a Markdown table of controls with the columns `Label` (or `Libellé`,
   `Contrôle`), `x`, `y`, `w` (or `Largeur`), `h` (or `Hauteur`) and
   optionally `Font` (`Police`) and `Size` (`Taille`, in px). Rectangles are
@@ -76,10 +89,16 @@ with its rectangle within ±2 px, its label exactly the same, and its font
 of the same family and size. The pixel score (mean absolute difference and
 share of pixels differing by more than 32 of 255) is reported, not gating.
 
-Limits: the widget dump gives one font for the whole window (egui's body
-style), not per widget; controls are matched by label, so unlabelled
-controls (empty text boxes) need a label in the sheet that BaseCraft also
-gives them (accessibility label).
+Matching: a sheet label is found as BaseCraft's label or value; a
+parenthesised description, « (bouton Enregistrement suivant) », by its
+words after the kind (bouton, zone, rubrique, onglet, outil…), « , « 1 » »
+being the value; « Position (en-tête de section) » by the words before the
+parentheses. Drawn elements (separators, icons, parts, rows, handles,
+scroll bars) and captions measured as ink (« texte seul mesuré ») are not
+controls: they pass when the BaseCraft control holding them contains their
+rectangle, else the pixel score covers them; they do not gate. Fonts are
+per widget where BaseCraft records them (`fonts::note`, tests only), else
+the window's body font.
 
 ## Report
 
@@ -88,6 +107,49 @@ Written by `tools/visual/compare.py`; numbers and text only.
 <!-- report:start -->
 Visually verified: 0 of 85 windows.
 
-No FileMaker reference or measurement sheet yet.
+### VIS-01 — Main window, Browse mode (main.rs)
+
+- Pixels: mean absolute difference 1.3 / 255, 0.9% differ by more than 32 (not gating)
+- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
+- Controls: 33 of 34 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 13 of 25 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-02 — Main window, Layout mode with the Inspector (design.rs)
+
+- Pixels: mean absolute difference 3.5 / 255, 2.8% differ by more than 32 (not gating)
+- Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
+- Controls: 107 of 126 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-03 — Manage Database (manage_db.rs)
+
+- Pixels: mean absolute difference 15.9 / 255, 10.9% differ by more than 32 (not gating)
+- Window: FileMaker 716 × 516 px, BaseCraft 774 × 309 px (scale 1 / 1)
+- Controls: 0 of 40 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 8 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-04 — Field Options (manage_db.rs)
+
+- Pixels: mean absolute difference 19.4 / 255, 14.1% differ by more than 32 (not gating)
+- Window: FileMaker 456 × 537 px, BaseCraft 654 × 240 px (scale 1 / 1)
+- Controls: 0 of 28 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-05 — Manage Value Lists (value_lists_ui.rs)
+
+- Pixels: mean absolute difference 20.4 / 255, 13.3% differ by more than 32 (not gating)
+- Window: FileMaker 652 × 332 px, BaseCraft 694 × 225 px (scale 1 / 1)
+- Controls: 0 of 20 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
 
 <!-- report:end -->

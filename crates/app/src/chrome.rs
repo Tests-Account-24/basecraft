@@ -78,7 +78,14 @@ pub const SPACING: f32 = 0.45;
 
 /// `s` at `pos` (anchored by `align`) in the chrome's font with Windows'
 /// spacing; where it went.
-pub fn label(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, px: f32, color: Color32) -> Rect {
+pub fn label(
+    p: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    s: &str,
+    px: f32,
+    color: Color32,
+) -> Rect {
     let job = egui::text::LayoutJob::single_section(
         s.to_owned(),
         egui::TextFormat {
@@ -206,7 +213,13 @@ pub fn glass(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.min + egui::vec2(rad + 1.0, rad + 1.0);
     p.circle_stroke(c, rad, s);
     let k = std::f32::consts::FRAC_1_SQRT_2;
-    p.line_segment([c + egui::vec2(rad * k, rad * k), r.max - egui::vec2(1.0, 1.0)], s);
+    p.line_segment(
+        [
+            c + egui::vec2(rad * k, rad * k),
+            r.max - egui::vec2(1.0, 1.0),
+        ],
+        s,
+    );
 }
 
 /// A drop-down that looks like the chrome's pop-ups: `look` over `rect`,
@@ -324,7 +337,11 @@ pub fn object_node(
 
 /// A painted region named for screen readers and the visual tests.
 pub fn region(ui: &Ui, rect: Rect, label: &str) {
-    let r = ui.interact(rect, ui.scope_id().with(("bc_region", label)), Sense::hover());
+    let r = ui.interact(
+        rect,
+        ui.scope_id().with(("bc_region", label)),
+        Sense::hover(),
+    );
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, label));
     crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
 }
@@ -332,7 +349,12 @@ pub fn region(ui: &Ui, rect: Rect, label: &str) {
 /// A portal's scroll column as FileMaker draws it on Windows (VIS-01 §6):
 /// 30 pt inside the border at the right, ˄ and ˅ in light grey. Returns
 /// where the rows end. Nothing without the scroll bar option.
-pub fn portal_bar(p: &egui::Painter, o: &fmp12::layouts::LayoutObject, r: Rect, border: f32) -> f32 {
+pub fn portal_bar(
+    p: &egui::Painter,
+    o: &fmp12::layouts::LayoutObject,
+    r: Rect,
+    border: f32,
+) -> f32 {
     use fmp12::layouts::portal_flags as pf;
     let f = o.portal_flags;
     if f & pf::SCROLL_BAR == 0 || f & pf::WHEN_SCROLLING != 0 {

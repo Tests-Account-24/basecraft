@@ -653,6 +653,7 @@ mod tests {
         "Points",
         "modifiable",
         "occurrence(s)",
+        "Position",
     ];
 
     type Tr = fn(&'static str) -> &'static str;
@@ -683,6 +684,8 @@ mod tests {
             (_, "manage_layouts") => manage_layouts::t,
             (_, "parts_ui") => crate::design::parts_ui::t,
             (_, "controls_ui") => crate::design::controls_ui::t,
+            (_, "panes") => crate::design::panes::t,
+            (_, "layout_toolbar") => crate::layout_toolbar::t,
             _ => panic!("no translator for {m}::{name} in {file}"),
         }
     }

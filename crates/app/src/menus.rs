@@ -1345,14 +1345,14 @@ impl App {
         ]
     }
 
-    /// Layout mode's Manage button: File › Manage's items.
-    pub(crate) fn manage_button(&mut self, ui: &mut egui::Ui) {
+    /// File › Manage's items under the layout toolbar's Manage button.
+    pub(crate) fn manage_menu(&mut self, button: &egui::Response) {
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
         let nodes = self.manage_items(full);
         let mut act = None;
-        ui.menu_button(security_ui::t("Manage"), |ui| draw(ui, &nodes, &mut act));
+        egui::Popup::menu(button).show(|ui| draw(ui, &nodes, &mut act));
         if let Some(a) = act {
-            self.run_menu(&ui.ctx().clone(), a);
+            self.run_menu(&button.ctx.clone(), a);
         }
     }
 

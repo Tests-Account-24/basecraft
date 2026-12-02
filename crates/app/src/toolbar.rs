@@ -203,7 +203,11 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
                     egui::StrokeKind::Inside,
                 );
             }
-            p.rect_filled(Rect::from_center_size(c + vec2(1.5, 1.5), vec2(11.0, 11.0)), 0.0, color);
+            p.rect_filled(
+                Rect::from_center_size(c + vec2(1.5, 1.5), vec2(11.0, 11.0)),
+                0.0,
+                color,
+            );
         }
         Icon::New | Icon::Delete => {
             square(p);
@@ -236,8 +240,20 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
             p.line_segment([c + vec2(-6.5, 3.0), c + vec2(-3.5, 6.0)], s);
             p.line_segment([c + vec2(-0.5, 3.0), c + vec2(-3.5, 6.0)], s);
             let small = egui::FontId::proportional(7.0);
-            p.text(c + vec2(3.0, -3.5), egui::Align2::CENTER_CENTER, "a", small.clone(), color);
-            p.text(c + vec2(3.0, 3.0), egui::Align2::CENTER_CENTER, "z", small, color);
+            p.text(
+                c + vec2(3.0, -3.5),
+                egui::Align2::CENTER_CENTER,
+                "a",
+                small.clone(),
+                color,
+            );
+            p.text(
+                c + vec2(3.0, 3.0),
+                egui::Align2::CENTER_CENTER,
+                "z",
+                small,
+                color,
+            );
             let _ = pos2;
         }
         Icon::Page => {
@@ -309,8 +325,20 @@ fn view_icon(p: &egui::Painter, c: egui::Pos2, v: View, color: Color32) {
 /// The formatting bar's « Aa »: a capital and a small raised a.
 fn aa_glyph(p: &egui::Painter, r: egui::Rect, color: Color32) {
     let c = r.center();
-    p.text(c + egui::vec2(-2.5, 1.0), egui::Align2::CENTER_CENTER, "A", chrome::font(10.0), color);
-    p.text(c + egui::vec2(3.5, -1.5), egui::Align2::CENTER_CENTER, "a", chrome::font(8.0), color);
+    p.text(
+        c + egui::vec2(-2.5, 1.0),
+        egui::Align2::CENTER_CENTER,
+        "A",
+        chrome::font(10.0),
+        color,
+    );
+    p.text(
+        c + egui::vec2(3.5, -1.5),
+        egui::Align2::CENTER_CENTER,
+        "a",
+        chrome::font(8.0),
+        color,
+    );
 }
 
 /// A toolbar button: icon above, label below (FileMaker's look).
@@ -418,32 +446,30 @@ impl App {
         let w = band.width();
         // Placed widgets move the cursor: they go in a child.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(band));
-        chrome::region(ui, chrome::at(o, [0.0, 0.0, w, chrome::TOOLBAR + 1.0]), tx("Status toolbar"));
-        ui.painter()
-            .rect_filled(band, 0.0, egui::Color32::WHITE);
-        chrome::line(ui, chrome::at(o, [0.0, chrome::TOOLBAR, w, 1.0]), chrome::TOOLBAR_LINE);
+        let name = if self.designer.is_some() {
+            if crate::i18n::french() {
+                "Barre d'outils de modèle"
+            } else {
+                "Layout toolbar"
+            }
+        } else {
+            tx("Status toolbar")
+        };
+        chrome::region(
+            ui,
+            chrome::at(o, [0.0, 0.0, w, chrome::TOOLBAR + 1.0]),
+            name,
+        );
+        ui.painter().rect_filled(band, 0.0, egui::Color32::WHITE);
+        chrome::line(
+            ui,
+            chrome::at(o, [0.0, chrome::TOOLBAR, w, 1.0]),
+            chrome::TOOLBAR_LINE,
+        );
         // Layout mode: the tools, New Layout/Report; at the right Manage
         // and the inspector (APP-01 §2.2).
         if self.designer.is_some() {
-            let mut ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(chrome::at(o, [4.0, 9.0, w - 8.0, 46.0]))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) else {
-                return;
-            };
-            ds.tools(&mut ui);
-            ui.separator();
-            if ui.button(tr("New Layout/Report")).clicked() {
-                ds.open_new_layout(d);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(ds) = self.designer.as_mut() {
-                    ui.toggle_value(&mut ds.show_inspector, tr("Inspector"));
-                }
-                self.manage_button(ui);
-            });
+            self.layout_toolbar(ui, o, w);
             return;
         }
         let Some(t) = self.table() else { return };
@@ -509,18 +535,32 @@ impl App {
         chrome::region(ui, at([3.0, 9.0, 312.0, 46.0]), tx("Record navigation"));
         let book = |on| if on { chrome::BOOK } else { chrome::BOOK_OFF };
         let prev = pos > 0;
-        if chrome::button(ui, at([6.0, 9.0, 30.0, 29.0]), tx("Previous record"), prev, book(prev), |p, r, c| {
-            chrome::chevron(p, r, false, c);
-        })
+        if chrome::button(
+            ui,
+            at([6.0, 9.0, 30.0, 29.0]),
+            tx("Previous record"),
+            prev,
+            book(prev),
+            |p, r, c| {
+                chrome::chevron(p, r, false, c);
+            },
+        )
         .on_hover_text(tr("Previous"))
         .clicked()
         {
             self.step_record(false);
         }
         let next = pos + 1 < count;
-        if chrome::button(ui, at([39.0, 9.0, 30.0, 29.0]), tx("Next record"), next, book(next), |p, r, c| {
-            chrome::chevron(p, r, true, c);
-        })
+        if chrome::button(
+            ui,
+            at([39.0, 9.0, 30.0, 29.0]),
+            tx("Next record"),
+            next,
+            book(next),
+            |p, r, c| {
+                chrome::chevron(p, r, true, c);
+            },
+        )
         .on_hover_text(tr("Next"))
         .clicked()
         {
@@ -544,6 +584,7 @@ impl App {
                     bottom: 0,
                 })
                 .font(chrome::font(11.0))
+                .align(egui::Align2::LEFT_CENTER)
                 .min_size(rect.size())
                 .desired_width(rect.width() - 8.0),
         );
@@ -565,7 +606,8 @@ impl App {
         if r.lost_focus() {
             let n = s.trim().parse::<usize>().ok();
             self.bar.goto = None;
-            if let Some(n) = n.filter(|n| *n >= 1 && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            if let Some(n) = n.filter(|n| *n >= 1 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 match mode {
                     Mode::Find => self.switch_request((n - 1).min(count - 1)),
                     Mode::Preview => self.page = (n - 1).min(count - 1),
@@ -586,7 +628,8 @@ impl App {
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Slider, count > 1, tx("Record slider"))
         });
-        let track = egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 6.0), egui::vec2(73.0, 3.0));
+        let track =
+            egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 6.0), egui::vec2(73.0, 3.0));
         ui.painter().rect_filled(track, 0.0, chrome::rgb(0xE6E6E6));
         let span = track.width() - 3.0;
         let frac = if count > 1 {
@@ -615,8 +658,14 @@ impl App {
         }
         // The pie: the found set's share of the table.
         let rect = at([158.0, 5.0, 32.0, 32.0]);
-        let r = ui.interact(rect, ui.scope_id().with("bc_records_pie"), egui::Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tx("Records pie chart")));
+        let r = ui.interact(
+            rect,
+            ui.scope_id().with("bc_records_pie"),
+            egui::Sense::hover(),
+        );
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Image, true, tx("Records pie chart"))
+        });
         let pie = chrome::rgb(0xA0B8FF);
         let (c, rad) = (rect.center() + egui::vec2(0.0, 1.0), 10.0);
         if found < total && total > 0 {
@@ -629,19 +678,34 @@ impl App {
             }
             ui.painter()
                 .add(egui::Shape::convex_polygon(pts, pie, egui::Stroke::NONE));
-            ui.painter().circle_stroke(c, rad, egui::Stroke::new(1.0, pie));
+            ui.painter()
+                .circle_stroke(c, rad, egui::Stroke::new(1.0, pie));
         } else {
-            ui.painter().circle_stroke(c, rad, egui::Stroke::new(3.0, pie));
+            ui.painter()
+                .circle_stroke(c, rad, egui::Stroke::new(3.0, pie));
         }
         // Counts: found, total (Sorted / Unsorted), and the caption.
         let line = |ui: &egui::Ui, y: f32, w: f32, s: &str| {
-            chrome::text(ui, chrome::at(o, [194.0, y, w, 15.0]), s, 11.0, Color32::BLACK);
+            chrome::text(
+                ui,
+                chrome::at(o, [194.0, y, w, 15.0]),
+                s,
+                11.0,
+                Color32::BLACK,
+            );
         };
         let caption = |ui: &egui::Ui, s: &str| {
             // Painted only: the Records menu is the one "Records" for the
             // tests and screen readers.
             let at = o + egui::vec2(194.0, 47.0);
-            chrome::label(ui.painter(), at, egui::Align2::LEFT_CENTER, s, 11.0, Color32::BLACK);
+            chrome::label(
+                ui.painter(),
+                at,
+                egui::Align2::LEFT_CENTER,
+                s,
+                11.0,
+                Color32::BLACK,
+            );
         };
         match mode {
             Mode::Find => {
@@ -669,7 +733,12 @@ impl App {
                 };
                 if found < total {
                     line(ui, 9.0, 108.0, &format!("{found} {}", tx("Found")));
-                    line(ui, 24.0, 108.0, &format!("{total} {} ({})", tr("Total"), tr(s)));
+                    line(
+                        ui,
+                        24.0,
+                        108.0,
+                        &format!("{total} {} ({})", tr("Total"), tr(s)),
+                    );
                 } else {
                     line(ui, 9.0, 108.0, &total.to_string());
                     line(ui, 24.0, 108.0, &format!("{} ({})", tr("Total"), tr(s)));
@@ -681,18 +750,67 @@ impl App {
 
     /// Browse mode's buttons at FileMaker's places (VIS-01 §4): icon above
     /// caption, the separators, Quick Find at the right.
-    fn browse_tools(&mut self, ui: &mut egui::Ui, o: egui::Pos2, w: f32, found: usize, total: usize) {
+    fn browse_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: egui::Pos2,
+        w: f32,
+        found: usize,
+        total: usize,
+    ) {
         for x in [395.0, 686.0, 825.0] {
             chrome::line(ui, chrome::at(o, [x, 9.0, 1.0, 46.0]), chrome::SEPARATOR);
         }
         // Key, icon and its box, caption's left edge and width, enabled.
         let tools = [
-            ("Show All", Icon::ShowAll, [346.0, 14.0, 16.0, 16.0], 321.0, 67.0, found < total),
-            ("New Record", Icon::New, [457.0, 17.0, 13.0, 13.0], 405.0, 120.0, true),
-            ("Delete Record", Icon::Delete, [601.0, 17.0, 13.0, 13.0], 535.0, 144.0, found > 0),
-            ("Find", Icon::Find, [716.0, 15.0, 17.0, 17.0], 696.0, 58.0, true),
-            ("Sort", Icon::Sort, [789.0, 17.0, 13.0, 13.0], 784.0, 23.0, found > 0),
-            ("Share", Icon::Share, [851.0, 14.0, 11.0, 16.0], 835.0, 43.0, true),
+            (
+                "Show All",
+                Icon::ShowAll,
+                [346.0, 14.0, 16.0, 16.0],
+                321.0,
+                67.0,
+                found < total,
+            ),
+            (
+                "New Record",
+                Icon::New,
+                [457.0, 17.0, 13.0, 13.0],
+                405.0,
+                120.0,
+                true,
+            ),
+            (
+                "Delete Record",
+                Icon::Delete,
+                [601.0, 17.0, 13.0, 13.0],
+                535.0,
+                144.0,
+                found > 0,
+            ),
+            (
+                "Find",
+                Icon::Find,
+                [716.0, 15.0, 17.0, 17.0],
+                696.0,
+                58.0,
+                true,
+            ),
+            (
+                "Sort",
+                Icon::Sort,
+                [789.0, 17.0, 13.0, 13.0],
+                784.0,
+                23.0,
+                found > 0,
+            ),
+            (
+                "Share",
+                Icon::Share,
+                [851.0, 14.0, 11.0, 16.0],
+                835.0,
+                43.0,
+                true,
+            ),
         ];
         for (key, icon, ib, cx, cw, on) in tools {
             let ir = chrome::at(o, ib);
@@ -704,7 +822,14 @@ impl App {
                 let c = if on { chrome::ICON } else { chrome::ICON_OFF };
                 paint_icon(p, ir.center(), icon, c);
                 let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
-                chrome::label(p, o + egui::vec2(cx, 38.0), egui::Align2::LEFT_TOP, text, 11.0, ink);
+                chrome::label(
+                    p,
+                    o + egui::vec2(cx, 38.0),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    11.0,
+                    ink,
+                );
             });
             crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
             if !r.on_hover_text(text).clicked() {
@@ -724,24 +849,49 @@ impl App {
         }
         // Saved and recent finds: FileMaker's ▾ beside Find.
         let rect = chrome::at(o, [757.0, 20.0, 14.0, 20.0]);
-        let r = chrome::button(ui, rect, tx("Find options"), true, chrome::FLAT, |p, r, _| {
-            chrome::arrow(p, r.center(), 7.0, chrome::rgb(0x282828));
-        });
+        let r = chrome::button(
+            ui,
+            rect,
+            tx("Find options"),
+            true,
+            chrome::FLAT,
+            |p, r, _| {
+                chrome::arrow(p, r.center(), 7.0, chrome::rgb(0x282828));
+            },
+        );
         egui::Popup::menu(&r).show(|ui| self.saved_finds_menu(ui));
         // FND-07 §2.5: the box shows only on a layout with « Activer la
         // recherche rapide » on.
         if self.quick_find_enabled() {
-            chrome::region(ui, chrome::at(o, [w - 194.0, 8.0, 191.0, 46.0]), tx("Quick Find"));
+            chrome::region(
+                ui,
+                chrome::at(o, [w - 194.0, 8.0, 191.0, 46.0]),
+                tx("Quick Find"),
+            );
             let glass = chrome::at(o, [w - 194.0, 18.0, 23.0, 20.0]);
             let look = chrome::Look {
                 fill: Color32::WHITE,
                 border: chrome::rgb(0x777777),
                 ink: chrome::rgb(0x626262),
             };
-            let g = chrome::button(ui, glass, tx("Quick Find magnifier"), true, look, |p, r, c| {
-                chrome::glass(p, egui::Rect::from_min_size(r.min + egui::vec2(4.0, 3.0), egui::vec2(13.0, 13.0)), c);
-                chrome::arrow(p, r.min + egui::vec2(18.0, 13.0), 4.0, c);
-            });
+            let g = chrome::button(
+                ui,
+                glass,
+                tx("Quick Find magnifier"),
+                true,
+                look,
+                |p, r, c| {
+                    chrome::glass(
+                        p,
+                        egui::Rect::from_min_size(
+                            r.min + egui::vec2(4.0, 3.0),
+                            egui::vec2(13.0, 13.0),
+                        ),
+                        c,
+                    );
+                    chrome::arrow(p, r.min + egui::vec2(18.0, 13.0), 4.0, c);
+                },
+            );
             let rect = chrome::at(o, [w - 171.0, 18.0, 168.0, 20.0]);
             let r = ui.put(
                 rect,
@@ -941,14 +1091,21 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(i, _)| {
-                *i == self.layout
-                    || doc.layouts[*i].flags & fmp12::layouts::setup::HIDDEN == 0
+                *i == self.layout || doc.layouts[*i].flags & fmp12::layouts::setup::HIDDEN == 0
             })
             .map(|(i, n)| (i, n.as_str(), i == self.layout))
             .collect();
         let current = names.get(self.layout).map_or("", |n| n.as_str());
-        let picked = chrome::popup(ui, at([52.0, 4.0, 142.0, 18.0]), "layout", current, button, &items);
+        let picked = chrome::popup(
+            ui,
+            at([52.0, 4.0, 142.0, 18.0]),
+            "layout",
+            current,
+            button,
+            &items,
+        );
         if layout_mode {
+            self.layout_bar_buttons(ui, o, w);
             self.layout_mode_bar(ui, o, w, picked);
             return;
         }
@@ -956,7 +1113,13 @@ impl App {
         let find = self.mode() == Mode::Find;
         self.enforce_view();
         let views = self.views_allowed();
-        chrome::text(ui, at([209.0, 6.0, 93.0, 16.0]), tr("View As:"), 11.0, Color32::BLACK);
+        chrome::text(
+            ui,
+            at([209.0, 6.0, 93.0, 16.0]),
+            tr("View As:"),
+            11.0,
+            Color32::BLACK,
+        );
         for (i, ((v, label), ok)) in [
             (View::Form, "Form View"),
             (View::List, "List View"),
@@ -967,9 +1130,17 @@ impl App {
         .enumerate()
         {
             let on = self.view == v;
-            let look = if on { chrome::BUTTON_ON } else { chrome::BUTTON };
+            let look = if on {
+                chrome::BUTTON_ON
+            } else {
+                chrome::BUTTON
+            };
             let look = chrome::Look {
-                ink: if on { Color32::WHITE } else { chrome::rgb(0x444444) },
+                ink: if on {
+                    Color32::WHITE
+                } else {
+                    chrome::rgb(0x444444)
+                },
                 ..look
             };
             let rect = at([304.0 + 26.0 * i as f32, 4.0, 26.0, 18.0]);
@@ -1003,14 +1174,26 @@ impl App {
         } else if self.mode() == Mode::Preview {
             // Preview: Exit Preview. Browse: Preview, and at the right the
             // formatting bar toggle and Edit Layout (APP-01 §2.2).
-            if chrome::text_button(&ui, at([397.0, 4.0, 98.0, 18.0]), tr("Exit Preview"), true, chrome::BUTTON)
-                .clicked()
+            if chrome::text_button(
+                &ui,
+                at([397.0, 4.0, 98.0, 18.0]),
+                tr("Exit Preview"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
             {
                 self.browse_mode();
             }
         } else {
-            if chrome::text_button(&ui, at([397.0, 4.0, 98.0, 18.0]), tr("Preview"), true, chrome::BUTTON)
-                .clicked()
+            if chrome::text_button(
+                &ui,
+                at([397.0, 4.0, 98.0, 18.0]),
+                tr("Preview"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
             {
                 self.toggle_preview();
             }
@@ -1019,13 +1202,26 @@ impl App {
                 ink: chrome::rgb(0x272727),
                 ..chrome::BUTTON
             };
-            let r = chrome::button(&ui, at([w - 140.0, 4.0, 22.0, 18.0]), "Aa", false, aa, |p, r, _| {
-                aa_glyph(p, r, chrome::ICON_OFF);
-            });
+            let r = chrome::button(
+                &ui,
+                at([w - 140.0, 4.0, 22.0, 18.0]),
+                "Aa",
+                false,
+                aa,
+                |p, r, _| {
+                    aa_glyph(p, r, chrome::ICON_OFF);
+                },
+            );
             crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
             r.on_disabled_hover_text(tx("Formatting Bar"));
-            if chrome::text_button(&ui, at([w - 108.0, 4.0, 103.0, 18.0]), tr("Edit Layout"), true, chrome::BUTTON)
-                .clicked()
+            if chrome::text_button(
+                &ui,
+                at([w - 108.0, 4.0, 103.0, 18.0]),
+                tr("Edit Layout"),
+                true,
+                chrome::BUTTON,
+            )
+            .clicked()
             {
                 chosen = None;
                 self.enter_layout();
@@ -1049,10 +1245,16 @@ impl App {
             let to = (l.table_occurrence & 0xFFF) as u32;
             let table = doc.db.occurrences.iter().find(|o| o.id == to);
             let theme = doc.db.themes.iter().find(|x| x.number == l.theme);
-            chrome::text(ui, at([231.0, 6.0, 33.0, 16.0]), tx("Table:"), 11.0, Color32::WHITE);
             chrome::text(
                 ui,
-                at([266.0, 6.0, (w - 266.0 - 380.0).max(40.0), 16.0]),
+                at([231.0, 6.0, 33.0, 16.0]),
+                tx("Table:"),
+                11.0,
+                Color32::WHITE,
+            );
+            chrome::text(
+                ui,
+                at([266.0, 6.0, (w - 266.0 - 362.0).max(40.0), 16.0]),
                 table.map_or("", |o| o.name.as_str()),
                 11.0,
                 Color32::WHITE,
@@ -1065,8 +1267,14 @@ impl App {
                 Color32::WHITE,
             );
         }
-        if chrome::text_button(ui, at([w - 108.0, 4.0, 103.0, 18.0]), tr("Exit Layout"), true, chrome::DARK_BUTTON)
-            .clicked()
+        if chrome::text_button(
+            ui,
+            at([w - 108.0, 4.0, 103.0, 18.0]),
+            tr("Exit Layout"),
+            true,
+            chrome::DARK_BUTTON,
+        )
+        .clicked()
         {
             then = Some(design::Then::Exit);
         }
