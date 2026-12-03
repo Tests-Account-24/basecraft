@@ -49,6 +49,16 @@ pub fn entries(file: &File) -> Result<Vec<Entry>, Error> {
     Ok(out)
 }
 
+/// [`entries`] for a rewrite of `file` (every writer of this crate starts
+/// here): refused for a file whose leaf chain does not reach all its
+/// leaves ([`File::unreached_leaves`]), as the rewrite would drop them.
+pub fn entries_to_rewrite(file: &File) -> Result<Vec<Entry>, Error> {
+    match file.unreached_leaves() {
+        0 => entries(file),
+        n => Err(Error::Unreached(n)),
+    }
+}
+
 /// The entries of one leaf payload.
 pub fn leaf_entries(payload: &[u8]) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();

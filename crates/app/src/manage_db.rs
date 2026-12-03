@@ -7,7 +7,7 @@
 //! asks before dropping the changes. Errors of `fmp12::schema_edit` are
 //! shown as alerts with APP-05's messages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui;
 use engine::Database;
@@ -359,6 +359,141 @@ pub(crate) struct Dialog {
     /// « Modifier le lien » while it is open.
     rel_edit: Option<RelEdit>,
     graph: Graph,
+    /// Tables whose fields could not be read (none, though the file uses
+    /// some: [`unread_tables`]). Edits touching them are refused.
+    unread: BTreeSet<u32>,
+    /// What the user deleted: OK checks that nothing else went missing.
+    deleted: Vec<Gone>,
+}
+
+/// A deletion the user asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Gone {
+    Table(u32),
+    Field(u32, u32),
+    Occurrence(u32),
+    Relationship(u32),
+}
+
+/// Tables with no field read although the file uses some of their
+/// fields (a relationship or a layout object names one) or holds records
+/// of them: their fields could not be read.
+fn unread_tables(db: &Database) -> BTreeSet<u32> {
+    let base = |to: u32| {
+        db.occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .map(|o| o.base_table)
+    };
+    let mut used: BTreeSet<u32> = db
+        .relationships
+        .iter()
+        .filter(|r| !r.predicates.is_empty())
+        .flat_map(|r| [base(r.left), base(r.right)])
+        .flatten()
+        .collect();
+    let objects = db.layouts.iter().flat_map(|l| &l.objects);
+    used.extend(objects.filter_map(|o| base((o.field?.0 & 0xFFF) as u32)));
+    db.tables
+        .iter()
+        .filter(|t| t.fields.is_empty() && (used.contains(&t.id) || !t.records.is_empty()))
+        .map(|t| t.id)
+        .collect()
+}
+
+/// What of the unread tables `unread` a file holds: their names and
+/// field ids, their occurrences, the relationships of those (read
+/// straight from the file, as the edit left it).
+fn unread_state(file: &fmp12::File, unread: &BTreeSet<u32>) -> Result<String, fmp12::Error> {
+    let tables: Vec<_> = fmp12::schema::tables(file)?
+        .into_iter()
+        .filter(|t| unread.contains(&t.id))
+        .map(|t| (t.id, t.name, t.fields.into_keys().collect::<Vec<_>>()))
+        .collect();
+    let tos: Vec<_> = fmp12::graph::table_occurrences(file)?
+        .into_iter()
+        .filter(|o| unread.contains(&o.base_table))
+        .map(|o| (o.id, o.name, o.base_table))
+        .collect();
+    let rels: Vec<_> = fmp12::graph::relationships(file)?
+        .into_iter()
+        .filter(|r| tos.iter().any(|o| o.0 == r.left || o.0 == r.right))
+        .map(|r| (r.id, r.raw))
+        .collect();
+    Ok(format!("{tables:?}{tos:?}{rels:?}"))
+}
+
+fn unread_message(db: &Database, unread: &BTreeSet<u32>) -> String {
+    let names: Vec<String> = db
+        .tables
+        .iter()
+        .filter(|t| unread.contains(&t.id))
+        .map(|t| format!("« {} »", t.name))
+        .collect();
+    let names = names.join(", ");
+    lf(
+        format!(
+            "Les rubriques de {names} n'ont pas pu être lues : cette modification n'est pas faite, pour ne pas les perdre."
+        ),
+        format!(
+            "The fields of {names} could not be read: this change is not made, so that they are not lost."
+        ),
+    )
+}
+
+/// What OK would lose that the user did not delete, comparing the file's
+/// schema `before` with the dialog's `after`: a table, a field, an
+/// occurrence, a relationship or records. `None` when nothing.
+fn lost(before: &Database, after: &Database, deleted: &[Gone]) -> Option<String> {
+    let gone_table = |t: u32| deleted.contains(&Gone::Table(t));
+    let gone_field = |t: u32, f: u32| gone_table(t) || deleted.contains(&Gone::Field(t, f));
+    let gone_to = |to: u32| {
+        deleted.contains(&Gone::Occurrence(to))
+            || before
+                .occurrences
+                .iter()
+                .any(|o| o.id == to && gone_table(o.base_table))
+    };
+    let gone_key = |to: u32, f: u32| {
+        before
+            .occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .is_some_and(|o| gone_field(o.base_table, f))
+    };
+    for t in &before.tables {
+        if gone_table(t.id) {
+            continue;
+        }
+        let Some(a) = after.table(t.id) else {
+            return Some(format!("« {} »", t.name));
+        };
+        if a.records.len() != t.records.len() {
+            return Some(format!("« {} » ({})", t.name, t.records.len()));
+        }
+        for f in t.fields.iter().filter(|f| !gone_field(t.id, f.id)) {
+            if !a.fields.iter().any(|x| x.id == f.id) {
+                return Some(format!("« {}::{} »", t.name, f.name));
+            }
+        }
+    }
+    for o in &before.occurrences {
+        if !gone_to(o.id) && !after.occurrences.iter().any(|x| x.id == o.id) {
+            return Some(format!("« {} »", o.name));
+        }
+    }
+    for r in &before.relationships {
+        let dropped = deleted.contains(&Gone::Relationship(r.id))
+            || gone_to(r.left)
+            || gone_to(r.right)
+            || r.predicates
+                .iter()
+                .any(|p| gone_key(r.left, p.left_field) || gone_key(r.right, p.right_field));
+        if !dropped && !after.relationships.iter().any(|x| x.id == r.id) {
+            return Some(format!("#{}", r.id));
+        }
+    }
+    None
 }
 
 /// `base`, `base 2`, `base 3`… the first not in `used` (any case).
@@ -494,9 +629,25 @@ fn standard_fields() -> Vec<FieldSpec> {
 
 impl Dialog {
     /// Applies `edit` to the working copy; an error becomes the alert.
+    /// An edit that changes anything of a table whose fields could not be
+    /// read (its name, fields, occurrences or their relationships) is
+    /// refused: the working copy stays as it was.
     fn edit<T>(&mut self, edit: impl FnOnce(&mut Editor) -> Result<T, EditError>) -> Option<T> {
         let table = self.tab == Tab::Tables;
-        match self.db.edit_schema(&mut self.file, edit) {
+        let r = (|| {
+            let mut ed = Editor::open(&self.file)?;
+            let v = edit(&mut ed)?;
+            let bytes = ed.finish();
+            if !self.unread.is_empty() {
+                let new = self.file.replaced(bytes.clone())?;
+                if unread_state(&self.file, &self.unread)? != unread_state(&new, &self.unread)? {
+                    return Err(EditError::Invalid(unread_message(&self.db, &self.unread)));
+                }
+            }
+            self.db.reload_schema(&mut self.file, bytes)?;
+            Ok(v)
+        })();
+        match r {
             Ok(v) => {
                 self.changed = true;
                 Some(v)
@@ -770,8 +921,11 @@ impl Dialog {
             wpf::text_in(ui, at(o, [x + 2.0, 139.0, tw, 15.0]), title, title, INK);
         }
         let mut pick = None;
-        let mut rows =
-            ui.new_child(egui::UiBuilder::new().max_rect(at(o, [34.0, 157.0, 648.0, 231.0])));
+        // A vertical scroll area clips its rows across to its parent's
+        // clip only: the list's own edges clip them here.
+        let list = at(o, [34.0, 157.0, 648.0, 231.0]);
+        let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        rows.set_clip_rect(list.intersect(ui.clip_rect()));
         egui::ScrollArea::vertical()
             .id_salt("md_tables")
             .auto_shrink(false)
@@ -794,14 +948,19 @@ impl Dialog {
                     }
                     let mut hit = wpf::row(ui, r, t.id).clicked();
                     wpf::handle(ui, at(o, [38.0, 159.0, 16.0, 16.0]), INK);
-                    let details = lf(
-                        format!(
-                            "{} rubriques, {} enregistrements",
-                            t.fields.len(),
-                            t.records.len()
-                        ),
-                        format!("{} fields, {} records", t.fields.len(), t.records.len()),
-                    );
+                    let n = t.records.len();
+                    let details = if self.unread.contains(&t.id) {
+                        lf(
+                            format!("rubriques illisibles, {n} enregistrements"),
+                            format!("fields unreadable, {n} records"),
+                        )
+                    } else {
+                        let f = t.fields.len();
+                        lf(
+                            format!("{f} rubriques, {n} enregistrements"),
+                            format!("{f} fields, {n} records"),
+                        )
+                    };
                     let tos: Vec<&str> = self
                         .db
                         .occurrences
@@ -809,13 +968,15 @@ impl Dialog {
                         .filter(|x| x.base_table == t.id)
                         .map(|x| x.name.as_str())
                         .collect();
-                    for (x, s) in [
-                        (56.0, t.name.as_str()),
-                        (179.0, "FileMaker"),
-                        (279.0, details.as_str()),
-                        (479.0, &tos.join(", ")),
+                    // Each cell cut to its column (« … »).
+                    for (x, w, s) in [
+                        (56.0, 111.0, t.name.as_str()),
+                        (179.0, 88.0, "FileMaker"),
+                        (279.0, 188.0, details.as_str()),
+                        (479.0, 195.0, &tos.join(", ")),
                     ] {
-                        hit |= wpf::text(ui, o, x, 159.0, s, ROW_INK).clicked();
+                        let r = at(o, [x, 159.0, w, 15.0]);
+                        hit |= wpf::cell(ui, r, w, s, ROW_INK).clicked();
                     }
                     if hit {
                         pick = Some(t.id);
@@ -995,8 +1156,16 @@ impl Dialog {
                 column = (column + 1) % 3;
             }
         }
-        let mut rows =
-            ui.new_child(egui::UiBuilder::new().max_rect(at(o, [34.0, 129.0, 648.0, 222.0])));
+        let list = at(o, [34.0, 129.0, 648.0, 222.0]);
+        let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        rows.set_clip_rect(list.intersect(ui.clip_rect()));
+        if self.unread.contains(&self.table) {
+            let s = l(
+                "Les rubriques de cette table n'ont pas pu être lues : elle ne peut pas être modifiée.",
+                "The fields of this table could not be read: it cannot be changed.",
+            );
+            wpf::para(&rows, at(o, [40.0, 133.0, 636.0, 30.0]), s);
+        }
         egui::ScrollArea::vertical()
             .id_salt("md_fields")
             .auto_shrink(false)
@@ -1013,17 +1182,18 @@ impl Dialog {
                     }
                     let mut hit = wpf::row(ui, r, f.id).clicked();
                     wpf::handle(ui, at(o, [38.0, 131.0, 16.0, 16.0]), INK);
-                    hit |= wpf::text(ui, o, 56.0, 131.0, &f.name, ROW_INK).clicked();
-                    hit |= wpf::text(ui, o, 194.0, 131.0, &type_column(f), ROW_INK).clicked();
+                    let r = at(o, [56.0, 131.0, 126.0, 15.0]);
+                    hit |= wpf::cell(ui, r, 126.0, &f.name, ROW_INK).clicked();
+                    let r = at(o, [194.0, 131.0, 153.0, 15.0]);
+                    hit |= wpf::cell(ui, r, 153.0, &type_column(f), ROW_INK).clicked();
                     let third = match column {
                         0 => describe(f, &fields, &self.db),
                         1 => f.def.comment.clone(),
                         _ => advanced(f),
                     };
                     if !third.is_empty() {
-                        let w = wpf::width(ui, &third).min(316.0);
-                        let r = at(o, [359.0, 131.0, w, 15.0]);
-                        hit |= wpf::text_in(ui, r, &third, &third, ROW_INK).clicked();
+                        let r = at(o, [359.0, 131.0, 316.0, 15.0]);
+                        hit |= wpf::cell(ui, r, 316.0, &third, ROW_INK).clicked();
                     }
                     if hit {
                         pick = Some(f.id);
@@ -1309,7 +1479,7 @@ impl Dialog {
         }
         let g = ui.new_child(egui::UiBuilder::new().max_rect(view));
         let mut g = g;
-        g.set_clip_rect(view);
+        g.set_clip_rect(view.intersect(ui.clip_rect()));
         // The key rows of each occurrence: the fields its relationships use.
         let mut keys: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for r in &self.db.relationships {
@@ -1475,17 +1645,15 @@ impl Dialog {
             }
             p.rect_filled(op, 0.0, Color32::WHITE);
             p.rect_stroke(op, 0.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
-            if r.predicates.len() == 1 && first.op.symbol() == "=" {
+            // Several criteria with one operator show it; mixed ones « × ».
+            let same = r.predicates.iter().all(|p| p.op == first.op);
+            if same && first.op.symbol() == "=" {
                 for dy in [5.0, 8.0] {
                     let y = op.top() + dy + 0.5;
                     p.hline(op.left() + 4.0..=op.left() + 13.0, y, Stroke::new(1.0, INK));
                 }
             } else {
-                let s = if r.predicates.len() == 1 {
-                    first.op.symbol()
-                } else {
-                    "×"
-                };
+                let s = if same { first.op.symbol() } else { "×" };
                 p.text(
                     op.center(),
                     egui::Align2::CENTER_CENTER,
@@ -1600,10 +1768,14 @@ impl Dialog {
         .clicked()
         {
             if let Some(r) = self.rel_sel.take() {
-                self.edit(|ed| ed.delete_relationship(r));
+                if self.edit(|ed| ed.delete_relationship(r)).is_some() {
+                    self.deleted.push(Gone::Relationship(r));
+                }
             } else if let Some(t) = to_sel {
                 self.graph.to_sel = None;
-                self.edit(|ed| ed.delete_occurrence(t));
+                if self.edit(|ed| ed.delete_occurrence(t)).is_some() {
+                    self.deleted.push(Gone::Occurrence(t));
+                }
             }
         }
         // ponytail: aligning and colouring need several boxes selected and
@@ -2210,6 +2382,7 @@ impl Dialog {
             _ if !go => {}
             Ask::DeleteTable(t) => {
                 if self.edit(|ed| ed.delete_table(t)).is_some() {
+                    self.deleted.push(Gone::Table(t));
                     let first = self.db.tables.first().map_or(0, |x| x.id);
                     self.table_sel = None;
                     self.table_name.clear();
@@ -2231,6 +2404,7 @@ impl Dialog {
                     .or_else(|| list.iter().copied().find(|x| *x != f));
                 let t = self.table;
                 if self.edit(|ed| ed.delete_field(t, f)).is_some() {
+                    self.deleted.push(Gone::Field(t, f));
                     self.field_sel = None;
                     self.name.clear();
                     self.comment.clear();
@@ -2403,8 +2577,9 @@ fn scroll_bars(p: &egui::Painter, o: egui::Pos2) {
 }
 
 /// `s` in the graph's font (the installed Tahoma, 11 px) from `x`, its
-/// baseline at `y`; a label named `s` over its ink and `with` (the
-/// header's arrow), as the sheet measures the graph's text.
+/// baseline at `y`, cut with « … » to `max` px; a label named `s` over
+/// its ink and `with` (the header's arrow), as the sheet measures the
+/// graph's text.
 fn graph_text(
     ui: &egui::Ui,
     x: f32,
@@ -2412,24 +2587,32 @@ fn graph_text(
     s: &str,
     ink: egui::Color32,
     with: Option<egui::Rect>,
+    max: f32,
 ) {
     let font = crate::fonts::tahoma(ui.ctx(), 11.0);
     // Whole-pixel advances, no kerning: GDI's hinted Tahoma.
-    let mut job = egui::text::LayoutJob::default();
-    ui.ctx().fonts_mut(|f| {
-        let mut buf = [0; 4];
-        for c in s.chars() {
-            let adv = f.glyph_width(&font, c);
-            let fmt = egui::TextFormat {
-                font_id: font.clone(),
-                color: ink,
-                extra_letter_spacing: adv.round() - adv,
-                ..Default::default()
-            };
-            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
-        }
-    });
-    let g = ui.painter().layout_job(job);
+    let layout = |s: &str| {
+        let mut job = egui::text::LayoutJob::default();
+        ui.ctx().fonts_mut(|f| {
+            let mut buf = [0; 4];
+            for c in s.chars() {
+                let adv = f.glyph_width(&font, c);
+                let fmt = egui::TextFormat {
+                    font_id: font.clone(),
+                    color: ink,
+                    extra_letter_spacing: adv.round() - adv,
+                    ..Default::default()
+                };
+                job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+            }
+        });
+        ui.painter().layout_job(job)
+    };
+    let mut g = layout(s);
+    let mut cut = s.to_owned();
+    while g.size().x > max && cut.pop().is_some() {
+        g = layout(&format!("{}…", cut.trim_end()));
+    }
     let base = g
         .rows
         .first()
@@ -2498,7 +2681,16 @@ fn occurrence_box(
         ink,
         Stroke::NONE,
     ));
-    graph_text(ui, b.left() + 8.0, b.top() + 15.0, name, ink, Some(arrow));
+    // The name beside the arrow, cut before the collapse button.
+    graph_text(
+        ui,
+        b.left() + 9.0,
+        b.top() + 15.0,
+        name,
+        ink,
+        Some(arrow),
+        106.0,
+    );
     let c = x(118.0, 6.0, 8.0, 7.0);
     p.rect_filled(c.expand(1.0), 0.0, Color32::WHITE);
     p.rect_filled(c, 0.0, rgb(0xD7D7D7));
@@ -2538,6 +2730,7 @@ fn occurrence_box(
                 k,
                 ink,
                 None,
+                108.0,
             );
         }
         top += 14.0 * keys.len() as f32;
@@ -2559,7 +2752,7 @@ fn occurrence_box(
             break;
         }
         let ink = if *summary { rgb(0x808080) } else { ink };
-        graph_text(&clip, b.left() + 11.0, y, f, ink, None);
+        graph_text(&clip, b.left() + 11.0, y, f, ink, None, 112.0);
     }
     if selected {
         p.rect_stroke(
@@ -3950,6 +4143,8 @@ impl App {
             rel_sel: None,
             rel_edit: None,
             graph: Graph::default(),
+            unread: unread_tables(&db),
+            deleted: Vec::new(),
             db,
         };
         dlg.select_table(first);
@@ -4027,11 +4222,23 @@ impl App {
     }
 
     /// OK: the working copy's schema replaces the file's; records stay.
+    /// Nothing is written without a change, nor when the working copy
+    /// lost something the user did not delete ([`lost`]).
     fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
         if !dlg.changed {
             return Ok(());
         }
         let d = self.doc.as_mut().ok_or("no file")?;
+        if let Some(what) = lost(&d.db, &dlg.db, &dlg.deleted) {
+            return Err(lf(
+                format!(
+                    "Les modifications ne sont pas enregistrées : elles perdraient {what}, que vous n'avez pas supprimé."
+                ),
+                format!(
+                    "The changes are not saved: they would lose {what}, which you did not delete."
+                ),
+            ));
+        }
         d.db.reload_schema(&mut d.file, dlg.file.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
@@ -4876,6 +5083,284 @@ mod tests {
         assert!(odd_name(".a"));
         assert!(odd_name("Left"));
         assert!(!odd_name("Horodatage de création"));
+    }
+
+    // ---- files FileMaker made -----------------------------------------
+
+    /// FileMaker-made files on this machine, copied first (never opened
+    /// in place): the analyst's `vis.fmp12` and three Claris templates.
+    /// Empty where they are absent (CI): the tests then check nothing.
+    fn filemaker_files() -> Vec<(String, Vec<u8>)> {
+        let tpl = r"C:\Program Files\FileMaker\FileMaker Pro\DynamicTemplates";
+        let paths = [
+            r"C:\Users\richard\Documents\Claude Workspace\basecraft-cleanroom\analyse\visual\vis.fmp12".to_string(),
+            format!(r"{tpl}\Contacts\fr.fmp12"),
+            format!(r"{tpl}\Assets\fr.fmp12"),
+            format!(r"{tpl}\Content_Management\en.fmp12"),
+        ];
+        let dir = std::env::temp_dir().join(format!("bc_mdb_fm_{}", std::process::id()));
+        let mut out = Vec::new();
+        for (i, p) in paths.iter().enumerate() {
+            let copy = dir.join(format!("{i}.fmp12"));
+            if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(p, &copy).is_err() {
+                eprintln!("{p} absent, skipped");
+                continue;
+            }
+            out.push((p.clone(), std::fs::read(&copy).unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        out
+    }
+
+    /// The app with `bytes` open as the browser opens a file (its bytes,
+    /// no path), Manage Database open.
+    fn harness_file(bytes: Vec<u8>) -> Harness<'static, App> {
+        let mut app = App::default();
+        app.open("fm".into(), bytes);
+        assert!(app.doc.is_some(), "{:?}", app.error);
+        let mut h = Harness::builder()
+            .with_size([1200.0, 1000.0])
+            .with_step_dt(0.25)
+            .with_context_setup(|ctx| {
+                ctx.add_font_provider(std::sync::Arc::new(
+                    egui_system_font_provider::SystemFontProvider::new(),
+                ));
+            })
+            .build_eframe(move |cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::light());
+                app
+            });
+        h.run_steps(2);
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        assert!(h.state().manage_db.is_some(), "{:?}", h.state().error);
+        h
+    }
+
+    /// The user's report: on a FileMaker-made file every table showed
+    /// « 0 rubriques », the Fields tab nothing and the graph « ? ». Each
+    /// table shows its fields and records, each list its fields, each
+    /// relationship its fields' names.
+    #[test]
+    fn filemaker_files_show_their_fields() {
+        for (path, bytes) in filemaker_files() {
+            let mut h = harness_file(bytes);
+            let d = dlg(&mut h);
+            assert!(d.unread.is_empty(), "{path}");
+            let tables: Vec<(u32, String, usize, usize)> =
+                d.db.tables
+                    .iter()
+                    .map(|t| (t.id, t.name.clone(), t.fields.len(), t.records.len()))
+                    .collect();
+            assert!(tables.iter().all(|t| t.2 > 0), "{path}: {tables:?}");
+            click(&mut h, "Tables");
+            for (_, name, f, r) in &tables {
+                let s = lf(
+                    format!("{f} rubriques, {r} enregistrements"),
+                    format!("{f} fields, {r} records"),
+                );
+                assert!(shown(&h, &s), "{path}: {name}: {s}");
+            }
+            click(&mut h, l("Rubriques", "Fields"));
+            for (id, name, f, _) in &tables {
+                dlg(&mut h).table = *id;
+                h.run_steps(2);
+                assert_eq!(names(&mut h).len(), *f, "{path}: {name}");
+                let s = lf(format!("{f} rubriques"), format!("{f} fields"));
+                assert!(shown(&h, &s), "{path}: {name}: {s}");
+                let first = dlg(&mut h).listed()[0].name.clone();
+                assert!(shown(&h, &first), "{path}: {name}: {first}");
+            }
+            click(&mut h, l("Liens", "Relationships"));
+            let d = dlg(&mut h);
+            for r in &d.db.relationships {
+                for p in &r.predicates {
+                    for (to, f) in [(r.left, p.left_field), (r.right, p.right_field)] {
+                        let t = d.db.table_of(to).unwrap();
+                        assert!(t.fields.iter().any(|x| x.id == f), "{path}: {r:?}");
+                    }
+                }
+            }
+            assert!(h.query_all_by_label("?").next().is_none(), "{path}");
+        }
+    }
+
+    /// OK without a change writes nothing: the same bytes.
+    #[test]
+    fn filemaker_files_ok_unchanged() {
+        for (path, bytes) in filemaker_files() {
+            let mut h = harness_file(bytes);
+            let before = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+            click(&mut h, "OK");
+            assert!(h.state().manage_db.is_none(), "{path}");
+            assert!(!h.state().dirty, "{path}");
+            let d = h.state().doc.as_ref().unwrap();
+            assert!(d.file.bytes() == before.as_slice(), "{path}");
+        }
+    }
+
+    /// A field added on a FileMaker-made file: OK keeps every table,
+    /// field, occurrence and relationship, as read back from the bytes.
+    #[test]
+    fn filemaker_files_ok_keeps_the_rest() {
+        for (path, bytes) in filemaker_files() {
+            let old = Database::load(&fmp12::File::from_bytes(bytes.clone()).unwrap()).unwrap();
+            let mut h = harness_file(bytes);
+            create(&mut h, "Ajoutée", Ty::Text);
+            assert_eq!(alert(&mut h), None, "{path}");
+            click(&mut h, "OK");
+            assert!(
+                h.state().manage_db.is_none(),
+                "{path}: {:?}",
+                h.state().error
+            );
+            let d = h.state().doc.as_ref().unwrap();
+            let new = Database::load(&d.file).unwrap();
+            assert_eq!(lost(&old, &new, &[]), None, "{path}");
+            assert!(
+                new.tables
+                    .iter()
+                    .any(|t| t.field_by_name("Ajoutée").is_some())
+            );
+            for t in &old.tables {
+                let n = new.table(t.id).unwrap();
+                for f in &t.fields {
+                    let g = n.fields.iter().find(|x| x.id == f.id).unwrap();
+                    assert_eq!(
+                        (&g.name, &g.def.options),
+                        (&f.name, &f.def.options),
+                        "{path}"
+                    );
+                }
+            }
+            for r in &old.relationships {
+                let n = new.relationships.iter().find(|x| x.id == r.id).unwrap();
+                assert_eq!(n.raw, r.raw, "{path}");
+            }
+        }
+    }
+
+    /// The vis fixture (two tables, a relationship), saved and opened as
+    /// a file.
+    fn vis_bytes() -> Vec<u8> {
+        crate::visual_tests::vis_file()
+    }
+
+    /// A table whose fields could not be read (none, though a
+    /// relationship uses them): the dialog says so and refuses to change
+    /// it; other tables can still be changed, and OK keeps it whole.
+    #[test]
+    fn unread_table_refused() {
+        let mut app = App::default();
+        app.open("vis".into(), vis_bytes());
+        // As the user's file read: the table, its occurrence, no fields.
+        let d = app.doc.as_mut().unwrap();
+        let clients = d.db.tables[0].id;
+        d.db.tables[0].fields.clear();
+        let mut h = Harness::builder()
+            .with_size([1200.0, 1000.0])
+            .with_step_dt(0.25)
+            .build_eframe(move |cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::light());
+                app
+            });
+        h.run_steps(2);
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        assert_eq!(dlg(&mut h).unread, BTreeSet::from([clients]));
+        let fields_unread = l(
+            "Les rubriques de cette table n'ont pas pu être lues : elle ne peut pas être modifiée.",
+            "The fields of this table could not be read: it cannot be changed.",
+        );
+        dlg(&mut h).table = clients;
+        h.run_steps(2);
+        assert!(shown(&h, fields_unread));
+        // A field added to it: refused, nothing changed.
+        create(&mut h, "Nouvelle", Ty::Text);
+        let a = alert(&mut h).unwrap_or_default();
+        assert!(a.contains("Clients"), "{a}");
+        assert!(!dlg(&mut h).changed);
+        dlg(&mut h).alert = None;
+        // Renamed: refused too.
+        click(&mut h, "Tables");
+        let shown_unread = lf(
+            "rubriques illisibles, 2 enregistrements".into(),
+            "fields unreadable, 2 records".into(),
+        );
+        assert!(shown(&h, &shown_unread));
+        dlg(&mut h).select_table(clients);
+        dlg(&mut h).table_name = "Autre".into();
+        assert!(!dlg(&mut h).rename_table(true));
+        assert!(alert(&mut h).is_some());
+        assert!(!dlg(&mut h).changed);
+        dlg(&mut h).alert = None;
+        dlg(&mut h).table_name = "Clients".into();
+        // The other table: changed; OK keeps Clients' fields.
+        let factures = dlg(&mut h).db.tables[1].id;
+        click(&mut h, l("Rubriques", "Fields"));
+        dlg(&mut h).table = factures;
+        create(&mut h, "Remise", Ty::Number);
+        assert_eq!(alert(&mut h), None);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        let d = h.state().doc.as_ref().unwrap();
+        let db = Database::load(&d.file).unwrap();
+        let names: Vec<&str> = db.tables[0]
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["Nom", "Id", "NomMaj"]);
+        assert!(db.tables[1].field_by_name("Remise").is_some());
+    }
+
+    /// OK refuses a working copy that lost what the user did not delete.
+    #[test]
+    fn lost_items_found() {
+        let file = fmp12::File::from_bytes(vis_bytes()).unwrap();
+        let before = Database::load(&file).unwrap();
+        let (t, f) = (before.tables[0].id, before.tables[0].fields[0].id);
+        let mut after = before.clone();
+        after.tables[0].fields.remove(0);
+        assert_eq!(lost(&before, &after, &[]), Some("« Clients::Nom »".into()));
+        assert_eq!(lost(&before, &after, &[Gone::Field(t, f)]), None);
+        let mut after = before.clone();
+        after.tables.remove(1);
+        assert!(lost(&before, &after, &[]).is_some());
+        let mut after = before.clone();
+        after.tables[1].records.clear();
+        assert!(lost(&before, &after, &[]).is_some());
+        let mut after = before.clone();
+        after.relationships.clear();
+        assert!(lost(&before, &after, &[]).is_some());
+        let r = before.relationships[0].id;
+        assert_eq!(lost(&before, &after, &[Gone::Relationship(r)]), None);
+    }
+
+    /// A file whose leaf chain stops early (its last sector out of reach,
+    /// as a reading that finds table names and no fields): Manage
+    /// Database does not open on a copy that would drop that sector, and
+    /// the file is not rewritten.
+    #[test]
+    fn unreachable_sectors_not_rewritten() {
+        let bytes = vis_bytes();
+        let f = fmp12::File::from_bytes(bytes.clone()).unwrap();
+        let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
+        let mut cut = bytes;
+        // fmstore's « previous » link (offset 8) leads to the next keys.
+        let at = leaves[leaves.len() - 2] as usize * 4096 + 8;
+        cut[at..at + 4].copy_from_slice(&[0; 4]);
+        let mut app = App::default();
+        app.open("cut".into(), cut.clone());
+        app.open_manage_database();
+        assert!(app.manage_db.is_none());
+        assert!(
+            app.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("cannot be read")
+        );
+        assert!(app.doc.as_ref().unwrap().file.bytes() == cut.as_slice());
     }
 
     impl Dialog {

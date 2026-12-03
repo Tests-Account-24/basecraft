@@ -67,6 +67,9 @@ pub enum Error {
     Index(fmstore::index::IndexError),
     /// A layout part `fmstore` refused to write (a chart, an icon).
     Layout(String),
+    /// Sectors in use that the leaf chain does not reach
+    /// ([`File::unreached_leaves`]): the file is not rewritten.
+    Unreached(usize),
 }
 
 impl std::fmt::Display for Error {
@@ -92,6 +95,10 @@ impl std::fmt::Display for Error {
             Error::Store(e) => e.fmt(f),
             Error::Index(e) => e.fmt(f),
             Error::Layout(e) => f.write_str(e),
+            Error::Unreached(n) => write!(
+                f,
+                "{n} sectors of this file cannot be read: it is not written, so that their data is kept"
+            ),
         }
     }
 }
@@ -264,6 +271,18 @@ impl File {
         pages.iter().map(|p| self.sector(p.number())).collect()
     }
 
+    /// Leaf sectors in use (not deleted) that [`File::leaves`] does not
+    /// reach: the chain stopped early, so every reader (and a rewrite
+    /// from [`File::leaves`]) misses their data. FileMaker's own files
+    /// have none (the 66 templates and `vis.fmp12`).
+    pub fn unreached_leaves(&self) -> usize {
+        let reached: std::collections::BTreeSet<u32> = self.leaves().iter().map(|s| s.id).collect();
+        (2..=self.sector_count())
+            .map(|id| self.sector(id))
+            .filter(|s| s.level == 0 && !s.deleted && !reached.contains(&s.id))
+            .count()
+    }
+
     /// Calls `f(path, chunk)` for every non-path chunk of every leaf.
     pub fn walk<'a>(&'a self, mut f: impl FnMut(&[&'a [u8]], &Chunk<'a>)) -> Result<(), Error> {
         let mut path: Vec<&[u8]> = Vec::new();
@@ -306,4 +325,33 @@ pub(crate) fn store_id(n: u32) -> u32 {
 /// Path as integers, `None` for any non-integer element.
 pub fn int_path(path: &[&[u8]]) -> Option<Vec<u32>> {
     path.iter().map(|p| path_int(p)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A leaf chain cut after its first leaf leaves the others unreached.
+    #[test]
+    fn unreached_leaves_found() {
+        let bytes = schema_edit::new_file("T").unwrap();
+        let f = File::from_bytes(bytes.clone()).unwrap();
+        assert_eq!(f.unreached_leaves(), 0);
+        let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
+        assert!(leaves.len() > 1, "{leaves:?}");
+        // fmstore's « previous » link (offset 8) leads to the next keys.
+        let mut cut = bytes;
+        let at = leaves[0] as usize * SECTOR + 8;
+        cut[at..at + 4].copy_from_slice(&[0; 4]);
+        let f = File::from_bytes(cut).unwrap();
+        assert_eq!(f.unreached_leaves(), leaves.len() - 1);
+        // No rewrite then: it would drop them.
+        assert!(matches!(
+            write::entries_to_rewrite(&f),
+            Err(Error::Unreached(_))
+        ));
+        assert!(write::entries(&f).is_ok());
+        assert!(schema_edit::Editor::open(&f).is_err());
+    }
 }

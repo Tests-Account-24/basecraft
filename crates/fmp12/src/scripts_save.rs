@@ -728,7 +728,7 @@ fn entry_kvl(e: &Entry) -> Option<(Vec<u8>, Vec<u8>)> {
 /// key 8 is recomputed ([`catalog_digest`]).
 pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     let old = crate::scripts::scripts(file)?;
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let olds: BTreeMap<u32, &Script> = old.iter().map(|s| (s.id, s)).collect();
     let news: BTreeSet<u32> = scripts.iter().map(|s| s.id).collect();
     let mut add: Vec<Entry> = Vec::new();

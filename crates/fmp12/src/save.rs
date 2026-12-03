@@ -250,7 +250,7 @@ pub fn save_records_counted(
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let mut touched = Vec::new();
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
@@ -398,7 +398,7 @@ pub fn save_globals(
     data: &BTreeMap<u32, BTreeMap<u32, String>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let mut changed = false;
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
@@ -698,7 +698,7 @@ pub fn save_layouts_with_icons(
 pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
     use crate::layouts::{self as ly, LayoutObject};
     let old_all = ly::layouts(file)?;
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     // Prototype per (kind, style type): object message and node keys 7, 13.
     let mut protos: BTreeMap<(u64, u32), (u32, u64, Vec<u8>)> = BTreeMap::new();
     for l in &old_all {
