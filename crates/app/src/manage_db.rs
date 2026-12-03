@@ -1,9 +1,10 @@
 //! File › Manage › Database… (« Gérer la base de données », APP-05):
 //! tables, fields and their options, table occurrences and relationships.
 //!
-//! Every edit goes to a working copy of the file (`edit_schema` on a clone
-//! of the database): nothing reaches the file before OK, which commits the
-//! copy through `reload_schema` (records kept) without a question. Annuler
+//! Every edit goes to a working copy of the file's schema (the file
+//! without its records and indexes, [`schema_copy`]): nothing reaches the
+//! file before OK, which makes the same edits on the whole file and
+//! reloads it through `reload_schema` (records kept) without a question. Annuler
 //! asks before dropping the changes. Errors of `fmp12::schema_edit` are
 //! shown as alerts with APP-05's messages.
 
@@ -329,8 +330,15 @@ impl RelEdit {
 
 /// Manage Database while it is open.
 pub(crate) struct Dialog {
+    /// The working copy: the schema without the records ([`schema_copy`]).
     file: fmp12::File,
+    /// The working copy's database: records as ids only ([`schema_db`]).
     db: Database,
+    /// The file OK edits when it is not the open one's (changes not
+    /// written yet: the file as Save would write it).
+    base: Option<fmp12::File>,
+    /// The edits made, made again on the whole file by OK.
+    log: Vec<Replay>,
     changed: bool,
     /// Annuler confirmed: close without applying.
     discard: bool,
@@ -364,6 +372,64 @@ pub(crate) struct Dialog {
     unread: BTreeSet<u32>,
     /// What the user deleted: OK checks that nothing else went missing.
     deleted: Vec<Gone>,
+}
+
+/// An edit of the working copy, for OK to make on the whole file.
+type Replay = Box<dyn Fn(&mut Editor) -> Result<(), EditError>>;
+
+/// The working copy of `file`: the same file without the records of its
+/// tables (`[T].[5]`) nor their indexes' entries (`[T].[1].[F].…`), which
+/// no schema edit reads: on a large file each edit would rewrite them.
+fn schema_copy(file: &fmp12::File) -> Result<fmp12::File, fmp12::Error> {
+    let tables: BTreeSet<u32> = fmp12::schema::tables(file)?.iter().map(|t| t.id).collect();
+    let mut entries = fmp12::write::entries_to_rewrite(file)?;
+    entries.retain(|e| match e.path.as_slice() {
+        [t, sub, rest @ ..] if t.len() <= 2 && !rest.is_empty() => {
+            let data = fmp12::chunk::path_int(t).is_some_and(|t| tables.contains(&t))
+                && (sub[..] == [5] || (sub[..] == [1] && rest.len() > 1));
+            !data
+        }
+        _ => true,
+    });
+    file.replaced(fmp12::write::build(
+        &file.bytes()[..fmp12::SECTOR],
+        &entries,
+    ))
+}
+
+/// A copy of `db` whose records are their ids only (the dialog shows and
+/// checks how many there are), without containers: neither is cloned.
+fn schema_db(db: &mut Database) -> Database {
+    let taken: Vec<_> = db
+        .tables
+        .iter_mut()
+        .map(|t| {
+            (
+                std::mem::take(&mut t.records),
+                std::mem::take(&mut t.containers),
+            )
+        })
+        .collect();
+    let mut copy = db.clone();
+    for ((c, t), (records, containers)) in copy.tables.iter_mut().zip(&mut db.tables).zip(taken) {
+        c.records = records
+            .iter()
+            .map(|r| engine::Record {
+                id: r.id,
+                ..Default::default()
+            })
+            .collect();
+        t.records = records;
+        t.containers = containers;
+    }
+    copy
+}
+
+/// What the schema of `file` is (all tables, occurrences, relationships):
+/// OK's edits on the whole file must give the working copy's.
+fn shape(file: &fmp12::File) -> Result<String, fmp12::Error> {
+    let all = fmp12::schema::tables(file)?.iter().map(|t| t.id).collect();
+    unread_state(file, &all)
 }
 
 /// A deletion the user asked for.
@@ -632,7 +698,10 @@ impl Dialog {
     /// An edit that changes anything of a table whose fields could not be
     /// read (its name, fields, occurrences or their relationships) is
     /// refused: the working copy stays as it was.
-    fn edit<T>(&mut self, edit: impl FnOnce(&mut Editor) -> Result<T, EditError>) -> Option<T> {
+    pub(crate) fn edit<T>(
+        &mut self,
+        edit: impl Fn(&mut Editor) -> Result<T, EditError> + 'static,
+    ) -> Option<T> {
         let table = self.tab == Tab::Tables;
         let r = (|| {
             let mut ed = Editor::open(&self.file)?;
@@ -650,6 +719,7 @@ impl Dialog {
         match r {
             Ok(v) => {
                 self.changed = true;
+                self.log.push(Box::new(move |ed| edit(ed).map(drop)));
                 Some(v)
             }
             Err(e) => {
@@ -1039,7 +1109,7 @@ impl Dialog {
         if !self.check_name(&name, Target::CreateTable, warned) {
             return;
         }
-        let made = self.edit(|ed| {
+        let made = self.edit(move |ed| {
             let (t, _, _) = ed.add_table(&name)?;
             for f in standard_fields() {
                 ed.add_field(t, &f)?;
@@ -1059,7 +1129,7 @@ impl Dialog {
         if !self.check_name(&name, Target::RenameTable, warned) {
             return false;
         }
-        self.edit(|ed| ed.rename_table(t, &name)).is_some()
+        self.edit(move |ed| ed.rename_table(t, &name)).is_some()
     }
 
     // ---- fields -------------------------------------------------------
@@ -1335,7 +1405,7 @@ impl Dialog {
                 self.open_options(None, spec);
             }
             _ => {
-                if let Some(f) = self.edit(|ed| ed.add_field(t, &spec)) {
+                if let Some(f) = self.edit(move |ed| ed.add_field(t, &spec)) {
                     self.select_field(f);
                 }
             }
@@ -1402,7 +1472,7 @@ impl Dialog {
                 spec.data_type = ty.data();
             }
         }
-        self.edit(|ed| ed.set_field(t, f, &spec)).is_some()
+        self.edit(move |ed| ed.set_field(t, f, &spec)).is_some()
     }
 
     /// Dupliquer: « <name> Copie », appended and selected.
@@ -1421,7 +1491,7 @@ impl Dialog {
             names.iter().map(String::as_str),
         );
         let t = self.table;
-        if let Some(n) = self.edit(|ed| ed.add_field(t, &spec)) {
+        if let Some(n) = self.edit(move |ed| ed.add_field(t, &spec)) {
             self.select_field(n);
         }
     }
@@ -1799,12 +1869,12 @@ impl Dialog {
         .clicked()
         {
             if let Some(r) = self.rel_sel.take() {
-                if self.edit(|ed| ed.delete_relationship(r)).is_some() {
+                if self.edit(move |ed| ed.delete_relationship(r)).is_some() {
                     self.deleted.push(Gone::Relationship(r));
                 }
             } else if let Some(t) = to_sel {
                 self.graph.to_sel = None;
-                if self.edit(|ed| ed.delete_occurrence(t)).is_some() {
+                if self.edit(move |ed| ed.delete_occurrence(t)).is_some() {
                     self.deleted.push(Gone::Occurrence(t));
                 }
             }
@@ -1923,7 +1993,7 @@ impl Dialog {
             "" => self.occurrence_name(),
             n => n.to_string(),
         };
-        if self.edit(|ed| ed.add_occurrence(t, &name)).is_some() {
+        if self.edit(move |ed| ed.add_occurrence(t, &name)).is_some() {
             self.occ_name = self.occurrence_name();
         }
     }
@@ -2330,8 +2400,10 @@ impl Dialog {
                 }
                 let spec = e.spec.clone();
                 let written = match e.id {
-                    None => self.edit(|ed| ed.add_relationship(&spec)).is_some(),
-                    Some(id) => self.edit(|ed| ed.set_relationship(id, &spec)).is_some(),
+                    None => self.edit(move |ed| ed.add_relationship(&spec)).is_some(),
+                    Some(id) => self
+                        .edit(move |ed| ed.set_relationship(id, &spec))
+                        .is_some(),
                 };
                 if !written {
                     self.rel_edit = Some(e);
@@ -2438,7 +2510,7 @@ impl Dialog {
             },
             _ if !go => {}
             Ask::DeleteTable(t) => {
-                if self.edit(|ed| ed.delete_table(t)).is_some() {
+                if self.edit(move |ed| ed.delete_table(t)).is_some() {
                     self.deleted.push(Gone::Table(t));
                     let first = self.db.tables.first().map_or(0, |x| x.id);
                     self.table_sel = None;
@@ -2460,7 +2532,7 @@ impl Dialog {
                     .and_then(|i| i.checked_sub(1).map(|i| list[i]))
                     .or_else(|| list.iter().copied().find(|x| *x != f));
                 let t = self.table;
-                if self.edit(|ed| ed.delete_field(t, f)).is_some() {
+                if self.edit(move |ed| ed.delete_field(t, f)).is_some() {
                     self.deleted.push(Gone::Field(t, f));
                     self.field_sel = None;
                     self.name.clear();
@@ -2590,8 +2662,8 @@ impl Dialog {
                 delocalize(&mut spec.validation.message, loc);
                 let t = self.table;
                 let written = match o.field {
-                    None => self.edit(|ed| ed.add_field(t, &spec)),
-                    Some(f) => self.edit(|ed| ed.set_field(t, f, &spec)).map(|_| f),
+                    None => self.edit(move |ed| ed.add_field(t, &spec)),
+                    Some(f) => self.edit(move |ed| ed.set_field(t, f, &spec)).map(|_| f),
                 };
                 match written {
                     Some(f) => self.select_field(f),
@@ -4176,24 +4248,36 @@ fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, spec: &mut FieldSpec) {
 
 impl App {
     /// File › Manage › Database…: the open record is committed first
-    /// (APP-05 §2.5, 🔸 when FileMaker does it), then a working copy of
-    /// the file with the layouts and records as they are in memory.
+    /// (APP-05 §2.5, 🔸 when FileMaker does it) and written (autosave),
+    /// then a working copy of the file's schema ([`schema_copy`]). Changes
+    /// that could not be written (a new file, Layout mode's) are in the
+    /// file OK edits, as Save would write it.
     pub(crate) fn open_manage_database(&mut self) {
         if !self.commit_record() {
             return;
         }
+        self.flush();
         let table = self.table();
-        let Some(d) = self.doc.as_ref() else { return };
-        let file = match crate::saved_bytes(d, None).and_then(|b| d.file.replaced(b)) {
+        let dirty = self.dirty;
+        let Some(d) = self.doc.as_mut() else { return };
+        let base = match dirty {
+            true => match crate::saved_bytes(d, None).and_then(|b| d.file.replaced(b)) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+            },
+            false => None,
+        };
+        let file = match schema_copy(base.as_ref().unwrap_or(&d.file)) {
             Ok(f) => f,
             Err(e) => {
                 self.error = Some(e.to_string());
                 return;
             }
         };
-        // ponytail: the working copy clones every record; a schema-only
-        // database would do once files get large.
-        let db = d.db.clone();
+        let db = schema_db(&mut d.db);
         let first = db.tables.first().map_or(0, |t| t.id);
         let mut dlg = Dialog {
             file,
@@ -4223,6 +4307,8 @@ impl App {
             unread: unread_tables(&db),
             deleted: Vec::new(),
             db,
+            base,
+            log: Vec::new(),
         };
         dlg.select_table(first);
         dlg.occ_name = dlg.occurrence_name();
@@ -4301,7 +4387,7 @@ impl App {
     /// OK: the working copy's schema replaces the file's; records stay.
     /// Nothing is written without a change, nor when the working copy
     /// lost something the user did not delete ([`lost`]).
-    fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+    pub(crate) fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
         if !dlg.changed {
             return Ok(());
         }
@@ -4316,7 +4402,24 @@ impl App {
                 ),
             ));
         }
-        d.db.reload_schema(&mut d.file, dlg.file.bytes().to_vec())
+        // The same edits on the whole file (records and indexes included).
+        let base = dlg.base.as_ref().unwrap_or(&d.file);
+        let edited = Editor::open(base)
+            .map_err(EditError::from)
+            .and_then(|mut ed| {
+                dlg.log.iter().try_for_each(|e| e(&mut ed))?;
+                Ok(ed.finish())
+            });
+        let bytes = edited.map_err(|e| message(&e, false))?;
+        let new = base.replaced(bytes).map_err(|e| e.to_string())?;
+        if shape(&new).map_err(|e| e.to_string())? != shape(&dlg.file).map_err(|e| e.to_string())? {
+            return Err(l(
+                "Les modifications ne sont pas enregistrées : le fichier ne donne pas le même résultat que la copie de travail.",
+                "The changes are not saved: the file does not give the same result as the working copy.",
+            )
+            .into());
+        }
+        d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
         self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
@@ -4724,7 +4827,7 @@ mod tests {
         let first = dlg(&mut h).db.tables[0].id;
         let field = |name: &str| FieldSpec::new(name, DataType::Text);
         let rel = dlg(&mut h)
-            .edit(|ed| {
+            .edit(move |ed| {
                 let k = ed.add_field(first, &field("Clé primaire"))?;
                 let (t3, t3_to, _) = ed.add_table("T3")?;
                 let by = ed.add_field(t3, &field("Créé par"))?;
@@ -4811,7 +4914,7 @@ mod tests {
         let first = dlg(&mut h).db.tables[0].id;
         let field = |name: &str| FieldSpec::new(name, DataType::Text);
         let (occ2, t3_to, [k, t, k3, by]) = dlg(&mut h)
-            .edit(|ed| {
+            .edit(move |ed| {
                 let k = ed.add_field(first, &field("Clé primaire"))?;
                 let t = ed.add_field(first, &field("t"))?;
                 let (t3, t3_to, _) = ed.add_table("T3")?;
@@ -5391,6 +5494,41 @@ mod tests {
             .collect();
         assert_eq!(names, ["Nom", "Id", "NomMaj"]);
         assert!(db.tables[1].field_by_name("Remise").is_some());
+    }
+
+    /// The working copy has no records (the dialog still counts them); OK
+    /// makes the same edits on the whole file: a deleted field's values
+    /// leave the records, the others stay.
+    #[test]
+    fn ok_edits_the_whole_file() {
+        let mut app = App::default();
+        app.open("vis".into(), vis_bytes());
+        let before = Database::load(&app.doc.as_ref().unwrap().file).unwrap();
+        let bt = &before.tables[0];
+        assert!(!bt.records.is_empty());
+        app.open_manage_database();
+        let mut dlg = app.manage_db.take().unwrap();
+        let schema = fmp12::schema::tables(&dlg.file).unwrap();
+        assert!(
+            fmp12::schema::records(&dlg.file, &schema[0])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(dlg.db.tables[0].records.len(), bt.records.len());
+        let (t, gone, kept) = (bt.id, bt.fields[2].id, bt.fields[0].id);
+        dlg.edit(move |ed| ed.delete_field(t, gone)).unwrap();
+        dlg.deleted.push(Gone::Field(t, gone));
+        dlg.edit(move |ed| ed.add_field(t, &FieldSpec::new("Ajout", DataType::Text)))
+            .unwrap();
+        app.commit_manage_database(&dlg).unwrap();
+        let after = Database::load(&app.doc.as_ref().unwrap().file).unwrap();
+        let at = &after.tables[0];
+        assert_eq!(at.records.len(), bt.records.len());
+        assert!(at.field(gone).is_none() && at.field_by_name("Ajout").is_some());
+        for (a, b) in bt.records.iter().zip(&at.records) {
+            assert!(!b.values.contains_key(&gone));
+            assert_eq!(a.values.get(&kept), b.values.get(&kept));
+        }
     }
 
     /// OK refuses a working copy that lost what the user did not delete.

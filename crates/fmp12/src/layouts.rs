@@ -1092,110 +1092,113 @@ impl LayoutObject {
 pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
     let mut raw: BTreeMap<u32, Raw> = BTreeMap::new();
     let mut order: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
-    file.walk(|path, c| {
-        if let (Chunk::KvLong { key, data }, [a, b, c3]) = (c, path)
-            && (*a, *b, *c3) == (&[4][..], &[1][..], &[3][..])
-            && let Some(id) = crate::save::read_id_ref(data)
-        {
-            order.insert(key.to_vec(), id);
-            return;
-        }
-        let Some(p) = int_path(path) else { return };
-        if let [4, 5, l, 5, obj, 17, rest @ ..] = p.as_slice() {
-            let a = raw.entry(*l).or_default().actions.entry(*obj).or_default();
-            crate::scripts::add_param(a, rest, c);
-            return;
-        }
-        let Chunk::Kv { key, data } = c else { return };
-        match p.as_slice() {
-            [4, 5, l] => {
-                let r = raw.entry(*l).or_default();
-                match key {
-                    16 => r.name = text(data),
-                    2 => r.header = data.to_vec(),
-                    33 => r.styles = data.to_vec(),
-                    240 => r.flags = be_u64(data),
-                    241 => r.options = be_u64(data),
-                    // `01 n`: byte count, then the theme number.
-                    11 => r.theme = data[1..].iter().fold(0, |a, b| (a << 8) | *b as u32),
-                    // Short object lists are stored inline instead of in [7].
-                    7 => {
-                        r.objects.insert(1, data.to_vec());
+    file.walk_where(
+        |a, _| a == 4,
+        |path, c| {
+            if let (Chunk::KvLong { key, data }, [a, b, c3]) = (c, path)
+                && (*a, *b, *c3) == (&[4][..], &[1][..], &[3][..])
+                && let Some(id) = crate::save::read_id_ref(data)
+            {
+                order.insert(key.to_vec(), id);
+                return;
+            }
+            let Some(p) = int_path(path) else { return };
+            if let [4, 5, l, 5, obj, 17, rest @ ..] = p.as_slice() {
+                let a = raw.entry(*l).or_default().actions.entry(*obj).or_default();
+                crate::scripts::add_param(a, rest, c);
+                return;
+            }
+            let Chunk::Kv { key, data } = c else { return };
+            match p.as_slice() {
+                [4, 5, l] => {
+                    let r = raw.entry(*l).or_default();
+                    match key {
+                        16 => r.name = text(data),
+                        2 => r.header = data.to_vec(),
+                        33 => r.styles = data.to_vec(),
+                        240 => r.flags = be_u64(data),
+                        241 => r.options = be_u64(data),
+                        // `01 n`: byte count, then the theme number.
+                        11 => r.theme = data[1..].iter().fold(0, |a, b| (a << 8) | *b as u32),
+                        // Short object lists are stored inline instead of in [7].
+                        7 => {
+                            r.objects.insert(1, data.to_vec());
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            [4, 5, l, 3, part] if *key == 2 => {
-                raw.entry(*l)
-                    .or_default()
-                    .parts
-                    .insert(*part, data.to_vec());
-            }
-            [4, 5, l, 7] if *key >= 1 => {
-                raw.entry(*l)
-                    .or_default()
-                    .objects
-                    .insert(*key, data.to_vec());
-            }
-            // A chart's two-byte sub-nodes `00 0A`, `00 0B`, `00 0D` read
-            // as the one-byte `8A`, `8B`, `8D`: `fmstore::charts` reads them.
-            [4, 5, _, 5, _, 138 | 139 | 141, ..] if path[5].len() == 2 => {}
-            // Calculations under an object's node: token stream (`crate::calc`).
-            [4, 5, l, 5, obj, sub @ ..] if *key == 5 && !sub.is_empty() => {
-                raw.entry(*l)
-                    .or_default()
-                    .calcs
-                    .entry(*obj)
-                    .or_default()
-                    .entry(sub.to_vec())
-                    .or_default()
-                    .extend_from_slice(data);
-            }
-            // (A chart's third series name `.[00 0A].[05]` reads as `[138, 5]`.)
-            [4, 5, l, 5, obj, 138, i] if *i >= 128 => {
-                raw.entry(*l)
-                    .or_default()
-                    .conds
-                    .entry((*obj, *i))
-                    .or_default()
-                    .insert(*key, data.to_vec());
-            }
-            [4, 5, l, 21] => {
-                if let Some(id) = crate::save::index_ref(data) {
-                    raw.entry(*l).or_default().tabs.insert(*key, id as u64);
+                [4, 5, l, 3, part] if *key == 2 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .parts
+                        .insert(*part, data.to_vec());
                 }
-            }
-            [4, 5, l, 5, obj] if matches!(key, 7 | 10 | 13) => {
-                raw.entry(*l)
-                    .or_default()
-                    .keys
-                    .entry(*obj)
-                    .or_default()
-                    .insert(*key, data.to_vec());
-            }
-            [4, 5, l, 5, obj] if *key == 1 => {
-                raw.entry(*l).or_default().texts.insert(*obj, text(data));
-            }
-            // Text with merge fields or style runs: `.[1]` key 1, each
-            // `<<…>>` holding a stored reference ([`merge_ref`]); key 0 =
-            // three u32 (byte length, character count, 4 + 1 with
-            // character runs + 2 with paragraph runs, FORMAT.md §10).
-            [4, 5, l, 5, obj, 1] if *key == 1 => {
-                raw.entry(*l).or_default().texts.insert(*obj, text(data));
-            }
-            [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
-                let runs = raw.entry(*l).or_default().runs.entry(*obj).or_default();
-                match runs.last_mut() {
-                    Some((k, v)) if k == key => v.extend_from_slice(data),
-                    _ => runs.push((*key, data.to_vec())),
+                [4, 5, l, 7] if *key >= 1 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .objects
+                        .insert(*key, data.to_vec());
                 }
+                // A chart's two-byte sub-nodes `00 0A`, `00 0B`, `00 0D` read
+                // as the one-byte `8A`, `8B`, `8D`: `fmstore::charts` reads them.
+                [4, 5, _, 5, _, 138 | 139 | 141, ..] if path[5].len() == 2 => {}
+                // Calculations under an object's node: token stream (`crate::calc`).
+                [4, 5, l, 5, obj, sub @ ..] if *key == 5 && !sub.is_empty() => {
+                    raw.entry(*l)
+                        .or_default()
+                        .calcs
+                        .entry(*obj)
+                        .or_default()
+                        .entry(sub.to_vec())
+                        .or_default()
+                        .extend_from_slice(data);
+                }
+                // (A chart's third series name `.[00 0A].[05]` reads as `[138, 5]`.)
+                [4, 5, l, 5, obj, 138, i] if *i >= 128 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .conds
+                        .entry((*obj, *i))
+                        .or_default()
+                        .insert(*key, data.to_vec());
+                }
+                [4, 5, l, 21] => {
+                    if let Some(id) = crate::save::index_ref(data) {
+                        raw.entry(*l).or_default().tabs.insert(*key, id as u64);
+                    }
+                }
+                [4, 5, l, 5, obj] if matches!(key, 7 | 10 | 13) => {
+                    raw.entry(*l)
+                        .or_default()
+                        .keys
+                        .entry(*obj)
+                        .or_default()
+                        .insert(*key, data.to_vec());
+                }
+                [4, 5, l, 5, obj] if *key == 1 => {
+                    raw.entry(*l).or_default().texts.insert(*obj, text(data));
+                }
+                // Text with merge fields or style runs: `.[1]` key 1, each
+                // `<<…>>` holding a stored reference ([`merge_ref`]); key 0 =
+                // three u32 (byte length, character count, 4 + 1 with
+                // character runs + 2 with paragraph runs, FORMAT.md §10).
+                [4, 5, l, 5, obj, 1] if *key == 1 => {
+                    raw.entry(*l).or_default().texts.insert(*obj, text(data));
+                }
+                [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
+                    let runs = raw.entry(*l).or_default().runs.entry(*obj).or_default();
+                    match runs.last_mut() {
+                        Some((k, v)) if k == key => v.extend_from_slice(data),
+                        _ => runs.push((*key, data.to_vec())),
+                    }
+                }
+                [4, 5, l, 5, obj] if *key == 16 && !data.is_empty() => {
+                    raw.entry(*l).or_default().names.insert(*obj, text(data));
+                }
+                _ => {}
             }
-            [4, 5, l, 5, obj] if *key == 16 && !data.is_empty() => {
-                raw.entry(*l).or_default().names.insert(*obj, text(data));
-            }
-            _ => {}
-        }
-    })?;
+        },
+    )?;
     let all = crate::triggers::triggers(file)?;
     let (mut triggers, mut object_triggers) = (all.layouts, all.objects);
     let mut out: Vec<Layout> = raw

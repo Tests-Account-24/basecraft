@@ -289,25 +289,28 @@ pub fn read_relationship(r: &mut Relationship, data: &[u8]) {
 
 /// The table occurrences, by id, read by `fmstore` (SCH-04 §2.2).
 pub fn table_occurrences(file: &File) -> Result<Vec<TableOccurrence>, Error> {
-    Ok(fmstore::occurrences::read_occurrences(file.bytes())?
-        .into_values()
-        .map(|o| {
-            let mut to = TableOccurrence {
-                id: store_id(o.id),
-                name: o.name,
-                ..Default::default()
-            };
-            if let Some(d) = o.def {
-                to.base_table = store_id(d.table);
-                [to.left, to.top, to.width, to.height] = d.frame;
-                let [a, b, c, e, ..] = d.unknown;
-                to.collapsed_height = u32::from_be_bytes([a, b, c, e]);
-                to.rgba = d.color;
-                to.raw = d.encode().unwrap_or_default();
-            }
-            to
-        })
-        .collect())
+    // The catalog is under `[3]`: the rest of a large file is not read.
+    Ok(
+        fmstore::occurrences::read_occurrences(file.subset(|a, _| a == 3)?.bytes())?
+            .into_values()
+            .map(|o| {
+                let mut to = TableOccurrence {
+                    id: store_id(o.id),
+                    name: o.name,
+                    ..Default::default()
+                };
+                if let Some(d) = o.def {
+                    to.base_table = store_id(d.table);
+                    [to.left, to.top, to.width, to.height] = d.frame;
+                    let [a, b, c, e, ..] = d.unknown;
+                    to.collapsed_height = u32::from_be_bytes([a, b, c, e]);
+                    to.rgba = d.color;
+                    to.raw = d.encode().unwrap_or_default();
+                }
+                to
+            })
+            .collect(),
+    )
 }
 
 /// Fills an occurrence from its key 2: `02 01 00 | len, 02, path-int base
@@ -341,7 +344,7 @@ pub fn relationships(file: &File) -> Result<Vec<Relationship>, Error> {
             })
             .collect()
     };
-    Ok(read_relationships(file.bytes())?
+    Ok(read_relationships(file.subset(|a, _| a == 3)?.bytes())?
         .rels
         .into_values()
         .map(|r| Relationship {

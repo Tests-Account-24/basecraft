@@ -758,6 +758,26 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
         .collect()
 }
 
+/// The fields [`rebuild_indexes`] visits: an index on disk or W4 index
+/// bits in the definition.
+fn rebuilt_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
+    let mut fields = indexed_fields(m, t);
+    fields.extend(
+        crate::fields::read_fc(m, t)
+            .fields
+            .keys()
+            .filter(|&&f| !crate::fields::flagged_subs(m, t, f).is_empty())
+            .filter_map(|&f| u16::try_from(f).ok()),
+    );
+    fields
+}
+
+/// Whether [`rebuild_indexes`] has a field of `table` to rebuild.
+pub fn has_indexes(file: &[u8], table: u32) -> Result<bool, IndexError> {
+    let m = items(file)?;
+    Ok(!rebuilt_fields(&m, &table_key(&m, table)?).is_empty())
+}
+
 /// Every index of `table` rebuilt from the records in one commit: the
 /// full rebuild of REC-05 §2.4, as the application runs it when it saves.
 /// Visited: the fields with an index on disk or W4 index bits.
@@ -770,6 +790,10 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
 ///   `2000` cleared): never left stale.
 ///
 /// Returns the dropped fields.
+///
+/// [`has_indexes`] tells, on any image holding the table's catalog
+/// entry, definitions and indexes (records not needed), whether there is
+/// anything to rebuild.
 pub fn rebuild_indexes(
     file: &mut Vec<u8>,
     table: u32,
@@ -779,13 +803,12 @@ pub fn rebuild_indexes(
     let before = items(file)?;
     let t = table_key(&before, table)?;
     let fc = read_fc(&before, &t);
-    let mut fields = indexed_fields(&before, &t);
-    fields.extend(
-        fc.fields
-            .keys()
-            .filter(|&&f| !flagged_subs(&before, &t, f).is_empty())
-            .filter_map(|&f| u16::try_from(f).ok()),
-    );
+    let fields = rebuilt_fields(&before, &t);
+    // No index: nothing to write (a large file's copy and comparison
+    // cost seconds).
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut m = before.clone();
     let mut dropped = Vec::new();
     for f in fields {

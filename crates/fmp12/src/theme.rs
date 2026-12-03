@@ -464,31 +464,34 @@ impl PropsExt for Props {
 pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
     let mut raw: BTreeMap<u32, (Theme, BTreeMap<u32, Vec<u8>>)> = BTreeMap::new();
     let mut fonts = BTreeMap::new();
-    file.walk(|path, c| {
-        let (Some(p), Chunk::Kv { key, data }) = (int_path(path), c) else {
-            return;
-        };
-        match p.as_slice() {
-            [25, 5, id] if *key == 16 => {
-                fonts.insert(*id, text(data));
-            }
-            [6, 5, n] => {
-                let (t, parts) = raw.entry(*n).or_default();
-                match key {
-                    10 => t.name = text(data),
-                    16 => t.id = text(data),
-                    22 => {
-                        parts.insert(1, data.to_vec());
-                    }
-                    _ => {}
+    file.walk_where(
+        |a, _| a == 25 || a == 6,
+        |path, c| {
+            let (Some(p), Chunk::Kv { key, data }) = (int_path(path), c) else {
+                return;
+            };
+            match p.as_slice() {
+                [25, 5, id] if *key == 16 => {
+                    fonts.insert(*id, text(data));
                 }
+                [6, 5, n] => {
+                    let (t, parts) = raw.entry(*n).or_default();
+                    match key {
+                        10 => t.name = text(data),
+                        16 => t.id = text(data),
+                        22 => {
+                            parts.insert(1, data.to_vec());
+                        }
+                        _ => {}
+                    }
+                }
+                [6, 5, n, 22] if *key >= 1 => {
+                    raw.entry(*n).or_default().1.insert(*key, data.to_vec());
+                }
+                _ => {}
             }
-            [6, 5, n, 22] if *key >= 1 => {
-                raw.entry(*n).or_default().1.insert(*key, data.to_vec());
-            }
-            _ => {}
-        }
-    })?;
+        },
+    )?;
     let fonts = std::sync::Arc::new(fonts);
     Ok(raw
         .into_iter()
@@ -546,11 +549,15 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
 /// Font catalog `[25].[5].[id]` key 16 = family name (ids start at 128).
 pub fn fonts(file: &File) -> Result<BTreeMap<u32, String>, Error> {
     let mut out = BTreeMap::new();
-    file.walk(|path, c| {
-        if let (Some([25, 5, id]), Chunk::Kv { key: 16, data }) = (int_path(path).as_deref(), c) {
-            out.insert(*id, text(data));
-        }
-    })?;
+    file.walk_where(
+        |a, _| a == 25,
+        |path, c| {
+            if let (Some([25, 5, id]), Chunk::Kv { key: 16, data }) = (int_path(path).as_deref(), c)
+            {
+                out.insert(*id, text(data));
+            }
+        },
+    )?;
     Ok(out)
 }
 

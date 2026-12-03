@@ -198,7 +198,7 @@ pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
 /// reuses ids of deleted records), 0 if none.
 pub fn last_record_id(file: &File, table: u32) -> Result<u32, Error> {
     let mut out = 0;
-    file.walk(|path, c| {
+    file.walk_table(table, |path, c| {
         if let (Some([t]), crate::Chunk::Kv { key: 0, data }) = (int_path(path).as_deref(), c)
             && *t == table
         {
@@ -250,7 +250,8 @@ pub fn save_records_counted(
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    let mut entries = write::entries_to_rewrite(file)?;
+    // Read once a table has changed: a large file's entries cost seconds.
+    let mut entries = None;
     let mut touched = Vec::new();
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
@@ -275,6 +276,12 @@ pub fn save_records_counted(
             continue;
         }
         touched.push(t);
+        if entries.is_none() {
+            entries = Some(write::entries_to_rewrite(file)?);
+        }
+        let Some(entries) = entries.as_mut() else {
+            continue;
+        };
         let last = last_record_id(file, t)?.max(new.keys().copied().max().unwrap_or(0));
         let old_counts = schema::modification_counts(file, t)?;
         let given = counts.get(&t);
@@ -378,13 +385,22 @@ pub fn save_records_counted(
             }
         }
     }
+    let Some(mut entries) = entries else {
+        return Ok(file.bytes().to_vec());
+    };
     write::sort(&mut entries);
     let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
     // Indexes: rebuilt by fmstore (REC-05 §2.4), or dropped with their
     // flags cleared when a value has no key (REC-03b §2.2).
     for t in touched {
-        fmstore::index::rebuild_indexes(&mut out, t, fmstore::update::Layout::default())
-            .map_err(Error::Index)?;
+        // Whether the table has an index, read without its records:
+        // reading a large file's every item costs seconds.
+        let file = File::from_bytes(out.clone())?;
+        let sub = file.subset(|a, b| a == 3 || (a == t && matches!(b, Some(1 | 3))))?;
+        if fmstore::index::has_indexes(sub.bytes(), t).map_err(Error::Index)? {
+            fmstore::index::rebuild_indexes(&mut out, t, fmstore::update::Layout::default())
+                .map_err(Error::Index)?;
+        }
     }
     Ok(out)
 }
@@ -398,7 +414,8 @@ pub fn save_globals(
     data: &BTreeMap<u32, BTreeMap<u32, String>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    let mut entries = write::entries_to_rewrite(file)?;
+    // Read once a table's globals have changed (seconds on a large file).
+    let mut entries = None;
     let mut changed = false;
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
@@ -413,6 +430,12 @@ pub fn save_globals(
             continue;
         }
         changed = true;
+        if entries.is_none() {
+            entries = Some(write::entries_to_rewrite(file)?);
+        }
+        let Some(entries) = entries.as_mut() else {
+            continue;
+        };
         let node = vec![path_elem(t), vec![8]];
         entries.retain(|e| !e.path.starts_with(&node));
         if !new.is_empty() {
@@ -425,9 +448,9 @@ pub fn save_globals(
             entries.extend(value_entries(&node, *k, v));
         }
     }
-    if !changed {
+    let Some(mut entries) = entries.filter(|_| changed) else {
         return Ok(file.bytes().to_vec());
-    }
+    };
     write::sort(&mut entries);
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
 }
@@ -436,15 +459,18 @@ pub fn save_globals(
 /// table's records change (once per transaction).
 fn table_counter(file: &File, table: u32) -> Result<u32, Error> {
     let mut out = 0;
-    file.walk(|path, c| {
-        if let (Some([3, 16, 5, t]), crate::Chunk::Kv { key: 251, data }) =
-            (int_path(path).as_deref(), c)
-            && *t == table
-            && data.len() == 4
-        {
-            out = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-        }
-    })?;
+    file.walk_where(
+        |a, b| a == 3 && b == Some(16),
+        |path, c| {
+            if let (Some([3, 16, 5, t]), crate::Chunk::Kv { key: 251, data }) =
+                (int_path(path).as_deref(), c)
+                && *t == table
+                && data.len() == 4
+            {
+                out = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+            }
+        },
+    )?;
     Ok(out)
 }
 
@@ -698,6 +724,16 @@ pub fn save_layouts_with_icons(
 pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
     use crate::layouts::{self as ly, LayoutObject};
     let old_all = ly::layouts(file)?;
+    // Nothing to rewrite: the file as it is (a rebuild of a large file
+    // costs seconds).
+    if layouts.iter().all(|new| {
+        old_all
+            .iter()
+            .find(|l| l.id == new.id)
+            .is_none_or(|old| old == new)
+    }) {
+        return Ok(file.bytes().to_vec());
+    }
     let mut entries = write::entries_to_rewrite(file)?;
     // Prototype per (kind, style type): object message and node keys 7, 13.
     let mut protos: BTreeMap<(u64, u32), (u32, u64, Vec<u8>)> = BTreeMap::new();

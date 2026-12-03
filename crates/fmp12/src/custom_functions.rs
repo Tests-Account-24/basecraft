@@ -51,7 +51,10 @@ pub fn read(file: &File) -> Result<Vec<CustomFunction>, Error> {
     use crate::store_id;
     use fmstore::customfunctions as cf;
     use fmstore::tables::key_number;
-    let b = file.bytes();
+    // The functions are under `[16]` (`fmstore::customfunctions`): the rest
+    // of a large file is not read.
+    let sub = file.subset(|a, _| a == 16)?;
+    let b = sub.bytes();
     let head = cf::read_custom_function_header(b)?;
     let mut fns = cf::read_custom_functions(b)?;
     let ids: std::collections::BTreeSet<u32> =

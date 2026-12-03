@@ -49,6 +49,24 @@ pub fn entries(file: &File) -> Result<Vec<Entry>, Error> {
     Ok(out)
 }
 
+/// The entries of the leaves [`File::leaves_where`] gives: every entry
+/// under the nodes `under` names, for a reader (never a rewrite).
+pub fn entries_where(
+    file: &File,
+    under: impl Fn(u32, Option<u32>) -> bool,
+) -> Result<Vec<Entry>, Error> {
+    let mut out = Vec::new();
+    for id in file.leaves_where(under)? {
+        out.extend(
+            leaf_entries(file.sector(id).payload).map_err(|e| Error::Sector {
+                id,
+                source: Box::new(e),
+            })?,
+        );
+    }
+    Ok(out)
+}
+
 /// [`entries`] for a rewrite of `file` (every writer of this crate starts
 /// here): refused for a file whose leaf chain does not reach all its
 /// leaves ([`File::unreached_leaves`]), as the rewrite would drop them.
@@ -322,16 +340,32 @@ pub fn sort_key(e: &Entry) -> Vec<&[u8]> {
 /// Sorts entries into FileMaker's store order (stable).
 pub fn sort(entries: &mut Vec<Entry>) {
     drop_leftovers(entries);
-    entries.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    // [`sort_key`]'s order, without two allocations per comparison.
+    fn key(e: &Entry) -> impl Iterator<Item = &[u8]> {
+        let item = (!e.item.is_empty() && e.item[0] != 0x80).then(|| item_key(&e.item));
+        e.path.iter().map(Vec::as_slice).chain(item)
+    }
+    entries.sort_by(|a, b| key(a).cmp(key(b)));
 }
 
 /// Removes empty nodes whose path also holds content: FileMaker leaves them
 /// at sector boundaries (a push popped at once), out of store order. Other
 /// empty nodes are content (e.g. `[TO].[7].[1].[…]` cache keys) and stay.
 pub fn drop_leftovers(entries: &mut Vec<Entry>) {
-    let full: std::collections::HashSet<Vec<Vec<u8>>> = entries
+    use std::collections::HashSet;
+    // Only the paths of empty nodes are looked up (few, against millions
+    // of entries in a large file).
+    let empty: HashSet<&Vec<Vec<u8>>> = entries
         .iter()
-        .filter(|e| !e.item.is_empty())
+        .filter(|e| e.item.is_empty())
+        .map(|e| &e.path)
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    let full: HashSet<Vec<Vec<u8>>> = entries
+        .iter()
+        .filter(|e| !e.item.is_empty() && empty.contains(&e.path))
         .map(|e| e.path.clone())
         .collect();
     entries.retain(|e| !e.item.is_empty() || !full.contains(&e.path));

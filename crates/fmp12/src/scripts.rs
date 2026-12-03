@@ -648,59 +648,62 @@ pub fn scripts(file: &File) -> Result<Vec<Script>, Error> {
     let mut raw: BTreeMap<u32, RawScript> = BTreeMap::new();
     // Display order: `[17].[1].[3]` maps a u32 position to a script id.
     let mut order: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
-    file.walk(|path, c| {
-        let Some(p) = int_path(path) else { return };
-        match (p.as_slice(), c) {
-            ([17, 1, 3], Chunk::KvLong { key, data }) => {
-                if let Some(id) = crate::save::read_id_ref(data) {
-                    order.insert(key.to_vec(), id);
+    file.walk_where(
+        |a, _| a == 17,
+        |path, c| {
+            let Some(p) = int_path(path) else { return };
+            match (p.as_slice(), c) {
+                ([17, 1, 3], Chunk::KvLong { key, data }) => {
+                    if let Some(id) = crate::save::read_id_ref(data) {
+                        order.insert(key.to_vec(), id);
+                    }
                 }
-            }
-            ([17, 5, id], Chunk::Kv { key, data }) => {
-                let s = out.entry(*id).or_insert_with(|| Script {
-                    id: *id,
-                    ..Default::default()
-                });
-                match key {
-                    16 => s.name = text(data),
-                    240 => s.options = data.iter().fold(0, |a, b| (a << 8) | *b as u64),
-                    4 => raw.entry(*id).or_default().list.extend_from_slice(data),
-                    _ => {}
+                ([17, 5, id], Chunk::Kv { key, data }) => {
+                    let s = out.entry(*id).or_insert_with(|| Script {
+                        id: *id,
+                        ..Default::default()
+                    });
+                    match key {
+                        16 => s.name = text(data),
+                        240 => s.options = data.iter().fold(0, |a, b| (a << 8) | *b as u64),
+                        4 => raw.entry(*id).or_default().list.extend_from_slice(data),
+                        _ => {}
+                    }
                 }
-            }
-            // Names that are not one byte per UTF-16 unit: keys 1…n of
-            // `[S].[16]` (key 0 = counts), as record values (§13).
-            ([17, 5, id, 16], Chunk::Kv { key, data }) if *key >= 1 => {
-                raw.entry(*id)
-                    .or_default()
-                    .long_name
-                    .extend_from_slice(data);
-            }
-            // Step lists over 1000 bytes: keys 1…n (key 0 = total length).
-            ([17, 5, id, 4], Chunk::Kv { key, data }) if *key >= 1 => {
-                raw.entry(*id)
-                    .or_default()
-                    .long_list
-                    .insert(*key, data.to_vec());
-            }
-            ([17, 5, id, 5, n, rest @ ..], c) => {
-                raw.entry(*id)
-                    .or_default()
-                    .params
-                    .entry(*n)
-                    .or_default()
-                    .add(rest, c);
-                if let Some(r) = raw.get_mut(id).and_then(|r| r.params.get_mut(n)) {
-                    for (v, e) in rest.iter().zip(&path[path.len() - rest.len()..]) {
-                        if *v > 127 {
-                            r.spelling.entry(*v).or_insert_with(|| e.to_vec());
+                // Names that are not one byte per UTF-16 unit: keys 1…n of
+                // `[S].[16]` (key 0 = counts), as record values (§13).
+                ([17, 5, id, 16], Chunk::Kv { key, data }) if *key >= 1 => {
+                    raw.entry(*id)
+                        .or_default()
+                        .long_name
+                        .extend_from_slice(data);
+                }
+                // Step lists over 1000 bytes: keys 1…n (key 0 = total length).
+                ([17, 5, id, 4], Chunk::Kv { key, data }) if *key >= 1 => {
+                    raw.entry(*id)
+                        .or_default()
+                        .long_list
+                        .insert(*key, data.to_vec());
+                }
+                ([17, 5, id, 5, n, rest @ ..], c) => {
+                    raw.entry(*id)
+                        .or_default()
+                        .params
+                        .entry(*n)
+                        .or_default()
+                        .add(rest, c);
+                    if let Some(r) = raw.get_mut(id).and_then(|r| r.params.get_mut(n)) {
+                        for (v, e) in rest.iter().zip(&path[path.len() - rest.len()..]) {
+                            if *v > 127 {
+                                r.spelling.entry(*v).or_insert_with(|| e.to_vec());
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
-        }
-    })?;
+        },
+    )?;
     for (id, mut r) in raw {
         let Some(s) = out.get_mut(&id) else { continue };
         if !r.long_name.is_empty() {

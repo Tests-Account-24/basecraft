@@ -514,7 +514,10 @@ fn add(map: &mut BTreeMap<u32, String>, id: u32, (first, s): (bool, String)) {
 pub fn tables(file: &File) -> Result<Vec<Table>, Error> {
     let mut names = BTreeMap::new();
     let mut fields: BTreeMap<u32, BTreeMap<u32, Field>> = BTreeMap::new();
-    file.walk(|path, c| {
+    // The names (`[3].[16]`) and field definitions (`[T].[3]`): not the
+    // leaves of the records.
+    let under = |a: u32, b: Option<u32>| (a == 3 && b == Some(16)) || (a >= 128 && b == Some(3));
+    file.walk_where(under, |path, c| {
         let Some(p) = int_path(path) else { return };
         match p.as_slice() {
             [3, 16, 5, t, rel @ ..] if *t >= 128 => {
@@ -577,7 +580,7 @@ pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
 /// = 3). Records without it have never been modified (FORMAT.md §13).
 pub fn modification_counts(file: &File, table: u32) -> Result<BTreeMap<u32, u32>, Error> {
     let mut counts = BTreeMap::new();
-    file.walk(|path, c| {
+    file.walk_table(table, |path, c| {
         // (A table occurrence element `D0 hi lo` is 3 bytes long.)
         let ([tp, _, _], Chunk::Kv { key: 252, data }) = (path, c) else {
             return;
@@ -618,7 +621,7 @@ fn raw_values(
 ) -> Result<BTreeMap<u32, BTreeMap<u32, Vec<u8>>>, Error> {
     let t = table.id;
     let mut raw: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    file.walk(|path, c| {
+    file.walk_table(t, |path, c| {
         let [tp, sub, rest @ ..] = path else {
             return;
         };
@@ -755,11 +758,14 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
 pub fn locale(file: &File) -> Result<Locale, Error> {
     let mut out = None;
     let mut formats = Vec::new();
-    file.walk(|path, c| match (int_path(path).as_deref(), c) {
-        (Some([2]), Chunk::Kv { key: 13, data }) => out = parse_locale(data),
-        (Some([2]), Chunk::Kv { key: 134, data }) => formats = data.to_vec(),
-        _ => {}
-    })?;
+    file.walk_where(
+        |a, _| a == 2,
+        |path, c| match (int_path(path).as_deref(), c) {
+            (Some([2]), Chunk::Kv { key: 13, data }) => out = parse_locale(data),
+            (Some([2]), Chunk::Kv { key: 134, data }) => formats = data.to_vec(),
+            _ => {}
+        },
+    )?;
     Ok(Locale {
         formats,
         ..out.unwrap_or_default()
