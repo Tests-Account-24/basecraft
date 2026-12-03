@@ -744,7 +744,8 @@ impl std::error::Error for LoginError {}
 impl Security {
     /// Reads `[23]` (and the two `[2]` values the digests mix in).
     pub fn load(file: &File) -> Result<Security, Error> {
-        let entries = write::entries(file)?;
+        // [`parse`] reads `[2]` and `[23]` only.
+        let entries = write::entries_where(file, |a, _| a == 2 || a == 23)?;
         Ok(parse(&entries))
     }
 

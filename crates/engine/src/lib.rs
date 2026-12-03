@@ -14,7 +14,7 @@ pub mod odbc;
 pub mod replace;
 pub mod summary;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use calc::Value;
 use fmp12::schema::{DataType, FieldKind};
@@ -264,6 +264,16 @@ impl Database {
         file: &fmp12::File,
         session: Option<fmp12::security::Session>,
     ) -> Result<Self, fmp12::Error> {
+        Self::load_except(file, session, &BTreeSet::new())
+    }
+
+    /// [`Database::load_with`] without the records and containers of the
+    /// tables `kept` ([`Database::reload_schema`] keeps the ones in memory).
+    fn load_except(
+        file: &fmp12::File,
+        session: Option<fmp12::security::Session>,
+        kept: &BTreeSet<u32>,
+    ) -> Result<Self, fmp12::Error> {
         let schema = fmp12::schema::tables(file)?;
         let occurrences = fmp12::graph::table_occurrences(file)?;
         // Calculation token streams of calculated fields: (table, field) -> (key 4, key 5).
@@ -271,30 +281,33 @@ impl Database {
         // Validation calculations (sub-node 25) and range bounds (keys 33, 34).
         let mut checks: BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)> = BTreeMap::new();
         let mut ranges: BTreeMap<(u32, u32), (String, String)> = BTreeMap::new();
-        file.walk(|path, c| {
-            let (Some(p), fmp12::Chunk::Kv { key, data }) = (fmp12::int_path(path), c) else {
-                return;
-            };
-            let e = match p.as_slice() {
-                [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
-                [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
-                [t, 3, 5, f] => {
-                    let r = ranges.entry((*t, *f)).or_default();
-                    match key {
-                        33 => r.0 = fmp12::text(data),
-                        34 => r.1 = fmp12::text(data),
-                        _ => {}
-                    }
+        file.walk_where(
+            |_, b| b == Some(3),
+            |path, c| {
+                let (Some(p), fmp12::Chunk::Kv { key, data }) = (fmp12::int_path(path), c) else {
                     return;
+                };
+                let e = match p.as_slice() {
+                    [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
+                    [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
+                    [t, 3, 5, f] => {
+                        let r = ranges.entry((*t, *f)).or_default();
+                        match key {
+                            33 => r.0 = fmp12::text(data),
+                            34 => r.1 = fmp12::text(data),
+                            _ => {}
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                match key {
+                    4 => e.0 = data.to_vec(),
+                    5 => e.1.extend_from_slice(data),
+                    _ => {}
                 }
-                _ => return,
-            };
-            match key {
-                4 => e.0 = data.to_vec(),
-                5 => e.1.extend_from_slice(data),
-                _ => {}
-            }
-        })?;
+            },
+        )?;
         let names = EvalNames {
             tables: &schema,
             tos: &occurrences,
@@ -344,15 +357,20 @@ impl Database {
                     }
                 })
                 .collect();
-            let counts = fmp12::schema::modification_counts(file, t.id)?;
-            let records: Vec<Record> = fmp12::schema::records(file, t)?
-                .into_iter()
-                .map(|(id, values)| Record {
-                    id,
-                    values,
-                    modifications: counts.get(&id).copied().unwrap_or(0),
-                })
-                .collect();
+            let skip = kept.contains(&t.id);
+            let records: Vec<Record> = if skip {
+                Vec::new()
+            } else {
+                let counts = fmp12::schema::modification_counts(file, t.id)?;
+                fmp12::schema::records(file, t)?
+                    .into_iter()
+                    .map(|(id, values)| Record {
+                        id,
+                        values,
+                        modifications: counts.get(&id).copied().unwrap_or(0),
+                    })
+                    .collect()
+            };
             let last = fmp12::save::last_record_id(file, t.id)?;
             tables.push(Table {
                 id: t.id,
@@ -361,7 +379,11 @@ impl Database {
                 next_record_id: records.iter().map(|r| r.id).fold(last, u32::max),
                 fields,
                 records,
-                containers: fmp12::containers::read(file, t.id)?,
+                containers: if skip {
+                    BTreeMap::new()
+                } else {
+                    fmp12::containers::read(file, t.id)?
+                },
                 globals: fmp12::schema::globals(file, t)?,
             });
         }
@@ -446,12 +468,13 @@ impl Database {
         bytes: Vec<u8>,
     ) -> Result<(), EditError> {
         let new = file.replaced(bytes)?;
-        let mut fresh = Database::load_with(&new, self.access.session.clone())?;
+        let kept = self.tables.iter().map(|t| t.id).collect();
+        let mut fresh = Database::load_except(&new, self.access.session.clone(), &kept)?;
         for t in fresh.tables.iter_mut() {
             let Some(old) = self.tables.iter_mut().find(|o| o.id == t.id) else {
                 continue;
             };
-            let ids: std::collections::BTreeSet<u32> = t.fields.iter().map(|f| f.id).collect();
+            let ids: BTreeSet<u32> = t.fields.iter().map(|f| f.id).collect();
             t.records = std::mem::take(&mut old.records);
             for r in t.records.iter_mut() {
                 r.values.retain(|f, _| ids.contains(&split_rep_key(*f).0));
@@ -763,18 +786,17 @@ impl Database {
                 .iter()
                 .filter(|f| f.calc.is_some() && f.def.stored() && !f.def.global())
                 .collect();
-            let input = |v: &BTreeMap<u32, String>| -> BTreeMap<u32, String> {
-                v.iter()
-                    .filter(|(f, s)| {
-                        !s.is_empty() && !calcs.iter().any(|c| c.id == split_rep_key(**f).0)
-                    })
-                    .map(|(f, s)| (*f, s.clone()))
-                    .collect()
+            // The values typed in (not calculated), compared without copies.
+            let input = |(f, s): &(&u32, &String)| {
+                !s.is_empty() && !calcs.iter().any(|c| c.id == split_rep_key(**f).0)
             };
             let mut recs = BTreeMap::new();
             for (i, r) in t.records.iter().enumerate() {
                 let mut values = r.values.clone();
-                if old.get(&r.id).is_none_or(|o| input(o) != input(&values)) {
+                let typed = |o: &BTreeMap<u32, String>| {
+                    o.iter().filter(input).eq(values.iter().filter(input))
+                };
+                if !old.get(&r.id).is_some_and(typed) {
                     for c in &calcs {
                         for n in 1..=repetitions(c) {
                             let v = stored_text(&self.value_rep(t.id, i, c.id, n), &self.locale);
@@ -784,7 +806,15 @@ impl Database {
                 }
                 recs.insert(r.id, values);
             }
-            data.insert(t.id, recs);
+            // The records as the file has them (empty values are not
+            // stored): nothing for the writer to read again.
+            let same = old.len() == recs.len()
+                && old.iter().zip(&recs).all(|((a, va), (b, vb))| {
+                    a == b && va.iter().eq(vb.iter().filter(|(_, s)| !s.is_empty()))
+                });
+            if !same {
+                data.insert(t.id, recs);
+            }
         }
         let counts = self
             .tables
@@ -813,8 +843,17 @@ impl Database {
         // Serial numbers: the file's next value moves past the numbers
         // given here, so that FileMaker does not hand them out again.
         let saved = fmp12::File::from_bytes(bytes)?;
-        let mut ed = Editor::open(&saved)?;
-        let mut moved = false;
+        // The file's next values (key 12 of the field's node), read
+        // without an editor: opening one costs seconds on a large file.
+        let serials = self
+            .tables
+            .iter()
+            .any(|t| t.fields.iter().any(|f| f.def.auto_serial()));
+        let schema = match serials {
+            true => fmp12::schema::tables(&saved)?,
+            false => Vec::new(),
+        };
+        let mut moves = Vec::new();
         for t in &self.tables {
             for f in t.fields.iter().filter(|f| f.def.auto_serial()) {
                 let max = t
@@ -822,9 +861,11 @@ impl Database {
                     .iter()
                     .filter_map(|r| r.values.get(&f.id)?.trim().parse::<u64>().ok())
                     .max();
-                let next = ed
-                    .next_serial(t.id, f.id)
-                    .and_then(|s| s.trim().parse::<u64>().ok());
+                let next = schema
+                    .iter()
+                    .find(|s| s.id == t.id)
+                    .and_then(|s| s.fields.get(&f.id))
+                    .and_then(|d| d.serial_next.trim().parse::<u64>().ok());
                 // The value in memory (Set Next Serial Value, Replace
                 // Field Contents), moved past the numbers given here.
                 let inc = f.def.serial_increment() as u64;
@@ -836,15 +877,18 @@ impl Database {
                 if let (Some(want), Some(next)) = (want, next)
                     && want != next
                 {
-                    ed.set_next_serial(t.id, f.id, &want.to_string());
-                    moved = true;
+                    moves.push((t.id, f.id, want));
                 }
             }
         }
-        let out = if moved {
-            ed.finish()
-        } else {
+        let out = if moves.is_empty() {
             saved.bytes().to_vec()
+        } else {
+            let mut ed = Editor::open(&saved)?;
+            for (t, f, want) in moves {
+                ed.set_next_serial(t, f, &want.to_string());
+            }
+            ed.finish()
         };
         self.save_security(out)
     }

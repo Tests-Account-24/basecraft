@@ -135,15 +135,18 @@ impl External {
 /// relative to the database's folder (`Files/<file name>/` by default).
 pub fn base_directories(file: &File) -> Result<Vec<(u32, String)>, Error> {
     let mut out = Vec::new();
-    file.walk(|path, c| {
-        if let ([cat, five, id], Chunk::Kv { key: 16, data }) = (path, c)
-            && path_int(cat) == Some(38)
-            && path_int(five) == Some(5)
-            && let Ok(id) = <[u8; 4]>::try_from(*id)
-        {
-            out.push((u32::from_be_bytes(id), crate::text(data)));
-        }
-    })?;
+    file.walk_where(
+        |a, _| a == 38,
+        |path, c| {
+            if let ([cat, five, id], Chunk::Kv { key: 16, data }) = (path, c)
+                && path_int(cat) == Some(38)
+                && path_int(five) == Some(5)
+                && let Ok(id) = <[u8; 4]>::try_from(*id)
+            {
+                out.push((u32::from_be_bytes(id), crate::text(data)));
+            }
+        },
+    )?;
     Ok(out)
 }
 
@@ -553,7 +556,7 @@ pub fn layout_pictures(file: &File) -> Result<BTreeMap<u32, Stored>, Error> {
 fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, Error> {
     let mut out: BTreeMap<u32, Stored> = BTreeMap::new();
     // Streams over 1000 bytes: [id].[tag] key 1… chunks.
-    file.walk(|path, c| {
+    let visit = |path: &[&[u8]], c: &Chunk| {
         let path = match (table, path) {
             (None, p) => p,
             (Some(t), [tp, rest @ ..]) if tp.len() <= 2 && path_int(tp) == Some(t) => rest,
@@ -587,7 +590,11 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
             }
             _ => {}
         }
-    })?;
+    };
+    match table {
+        Some(t) => file.walk_table(t, visit)?,
+        None => file.walk_where(|a, _| a == 31, visit)?,
+    }
     for s in out.values_mut() {
         if let Some((kind, name)) = s.streams.get(b"FNAM").and_then(|f| parse_fnam(f)) {
             (s.kind, s.name) = (kind, name);
@@ -618,13 +625,19 @@ pub fn save_containers(
     use crate::save::{item_raw_key, kv_raw, len_int, path_elem, spelled};
     use crate::write::{self, Entry};
     let tables = crate::schema::tables(file)?;
-    let mut entries = write::entries_to_rewrite(file)?;
+    // Read once a table has changed: a large file's entries cost seconds.
+    let mut entries = None;
     let mut changed = false;
     for table in &tables {
         let t = table.id;
         let old = read(file, t)?;
         let empty = BTreeMap::new();
         let given = stores.get(&t).unwrap_or(&empty);
+        // No container stored nor given: nothing to write, whatever the
+        // records hold.
+        if old.is_empty() && given.is_empty() {
+            continue;
+        }
         let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
         for values in crate::schema::records(file, table)?.values() {
             for v in values.values() {
@@ -660,6 +673,12 @@ pub fn save_containers(
             continue;
         }
         changed = true;
+        if entries.is_none() {
+            entries = Some(write::entries_to_rewrite(file)?);
+        }
+        let Some(entries) = entries.as_mut() else {
+            continue;
+        };
         let tp = path_elem(t);
         let at = |rest: &[u32]| -> Vec<Vec<u8>> {
             let mut p = vec![tp.clone(), vec![31]];
@@ -748,9 +767,9 @@ pub fn save_containers(
             }
         }
     }
-    if !changed {
+    let Some(mut entries) = entries.filter(|_| changed) else {
         return Ok(file.bytes().to_vec());
-    }
+    };
     write::sort(&mut entries);
     Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
 }
@@ -947,6 +966,13 @@ pub fn save_icons(
     used: &std::collections::BTreeSet<u32>,
 ) -> Result<(Vec<u8>, BTreeMap<u32, u32>), Error> {
     let err = |e: fmstore::tables::TableError| Error::Layout(format!("{e:?}"));
+    // No icon used: the library is not read (every item of the file).
+    if !pictures
+        .iter()
+        .any(|(id, p)| used.contains(id) && p.streams.contains_key(b"SVG "))
+    {
+        return Ok((bytes, BTreeMap::new()));
+    }
     let have = fmstore::icons::read_icons(&bytes).map_err(err)?;
     let mut renumbered = BTreeMap::new();
     for (id, p) in pictures {

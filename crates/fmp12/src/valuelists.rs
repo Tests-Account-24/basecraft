@@ -137,11 +137,14 @@ pub fn from_keys(id: u32, kv: &BTreeMap<u32, Vec<u8>>) -> ValueList {
 
 pub fn value_lists(file: &File) -> Result<Vec<ValueList>, Error> {
     let mut nodes: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    file.walk(|path, c| {
-        if let (Some([33, 5, id]), Chunk::Kv { key, data }) = (int_path(path).as_deref(), c) {
-            nodes.entry(*id).or_default().insert(*key, data.to_vec());
-        }
-    })?;
+    file.walk_where(
+        |a, _| a == 33,
+        |path, c| {
+            if let (Some([33, 5, id]), Chunk::Kv { key, data }) = (int_path(path).as_deref(), c) {
+                nodes.entry(*id).or_default().insert(*key, data.to_vec());
+            }
+        },
+    )?;
     Ok(nodes
         .into_iter()
         .map(|(id, kv)| from_keys(id, &kv))

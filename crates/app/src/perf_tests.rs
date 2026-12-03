@@ -1,0 +1,292 @@
+//! Timings on a large synthetic file (15 tables of 60–150 fields, 20
+//! occurrences and relationships, 20 layouts, 30 000 + 4 × 10 000
+//! records): opening it, Manage Database, a record commit, OK.
+//! `cargo test -p basecraft --release perf_large_file -- --ignored --nocapture`
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+use crate::App;
+use fmp12::schema::{DataType, Indexing};
+use fmp12::schema_edit::{Editor, FieldSpec, RelationshipSpec};
+use std::time::Instant;
+
+/// The fixture's bytes, built through the schema editor and
+/// `Database::save` as Manage Database and import do.
+pub(crate) fn big_file() -> Vec<u8> {
+    let blank = fmp12::schema_edit::new_file("T0").unwrap();
+    let mut ed = Editor::open(&fmp12::File::from_bytes(blank).unwrap()).unwrap();
+    let mut tables = vec![(ed.table_id("T0").unwrap(), ed.occurrence_id("T0").unwrap())];
+    for i in 1..15 {
+        let (t, to, _) = ed.add_table(&format!("T{i}")).unwrap();
+        tables.push((t, to));
+    }
+    let mut keys = Vec::new();
+    for (i, (t, _)) in tables.iter().enumerate() {
+        let n = 60 + i * 6;
+        // Indexes on the small tables only: building the index of 10 000
+        // records takes BaseCraft minutes (see the report).
+        let indexed = |mut f: FieldSpec| {
+            if i >= 5 {
+                f.storage.indexing = Indexing::All;
+            }
+            f
+        };
+        let key = ed
+            .add_field(*t, &indexed(FieldSpec::new("Id", DataType::Number)))
+            .unwrap();
+        keys.push(key);
+        for j in 1..n {
+            let spec = match j % 10 {
+                0 => FieldSpec::calculated(&format!("C{j}"), DataType::Number, "Id * 2"),
+                1..=3 => FieldSpec::new(&format!("N{j}"), DataType::Number),
+                4 => FieldSpec::new(&format!("D{j}"), DataType::Date),
+                5 if j < 20 => indexed(FieldSpec::new(&format!("F{j}"), DataType::Text)),
+                _ => FieldSpec::new(&format!("F{j}"), DataType::Text),
+            };
+            ed.add_field(*t, &spec).unwrap();
+        }
+    }
+    let mut tos: Vec<(u32, u32)> = tables.iter().map(|(t, to)| (*to, *t)).collect();
+    for (i, &(t, _)) in tables.iter().take(5).enumerate() {
+        let to = ed.add_occurrence(t, &format!("T{i} bis")).unwrap();
+        tos.push((to, t));
+    }
+    let key_of = |t: u32| keys[tables.iter().position(|x| x.0 == t).unwrap()];
+    for i in 1..tos.len() {
+        let (a, ta) = tos[i - 1];
+        let (b, tb) = tos[i];
+        ed.add_relationship(&RelationshipSpec::equal(a, key_of(ta), b, key_of(tb)))
+            .unwrap();
+    }
+    for (i, (to, _)) in tos.iter().take(5).enumerate() {
+        ed.new_layout(*to, &format!("Extra {i}")).unwrap();
+    }
+    let file = fmp12::File::from_bytes(ed.finish()).unwrap();
+    println!("schema built");
+    let mut db = engine::Database::load(&file).unwrap();
+    for (i, t) in db.tables.iter_mut().enumerate() {
+        let n = match i {
+            // Not 50 000: a record-id set over ~32 000 ids does not fit one
+            // sector and `write::build` panics (FORMAT question, see report).
+            0 => 30_000,
+            1..=4 => 10_000,
+            _ => 100,
+        };
+        let fields: Vec<_> = t
+            .fields
+            .iter()
+            .filter(|f| f.calc.is_none())
+            .map(|f| (f.id, f.data_type))
+            .collect();
+        for r in 0..n {
+            let id = t.new_record();
+            let rec = &mut t.records[id];
+            for (k, (f, ty)) in fields.iter().enumerate() {
+                // About 25 values a record.
+                if k >= 20 && (r + k) % 8 != 0 {
+                    continue;
+                }
+                let v = match ty {
+                    DataType::Number => format!("{}", r * 7 + k),
+                    DataType::Date => format!("{}/{}/2024", 1 + r % 12, 1 + k % 28),
+                    _ => format!("Value {r} of field {k}"),
+                };
+                rec.values.insert(*f, v);
+            }
+        }
+    }
+    db.save(&file).unwrap()
+}
+
+fn ms(t: Instant) -> u128 {
+    t.elapsed().as_millis()
+}
+
+/// Where the time of the shared readers and writers goes.
+fn breakdown(d: &crate::Doc) {
+    let f = &d.file;
+    // Each reader on a fresh image (nothing read before).
+    let time = |what: &str, run: &dyn Fn(&fmp12::File)| {
+        let f = fmp12::File::from_bytes(d.file.bytes().to_vec()).unwrap();
+        let t = Instant::now();
+        run(&f);
+        println!("  {what}: {} ms", ms(t));
+    };
+    time("one empty walk", &|f| f.walk(|_, _| {}).unwrap());
+    time("graph::table_occurrences", &|f| {
+        fmp12::graph::table_occurrences(f).unwrap();
+    });
+    time("graph::relationships", &|f| {
+        fmp12::graph::relationships(f).unwrap();
+    });
+    time("layouts::layouts", &|f| {
+        fmp12::layouts::layouts(f).unwrap();
+    });
+    time("theme::themes", &|f| {
+        fmp12::theme::themes(f).unwrap();
+    });
+    time("valuelists", &|f| {
+        fmp12::valuelists::value_lists(f).unwrap();
+    });
+    time("security::accounts", &|f| {
+        fmp12::security::accounts(f).unwrap();
+    });
+    time("security::privilege_sets", &|f| {
+        fmp12::security::privilege_sets(f).unwrap();
+    });
+    time("Security::load", &|f| {
+        fmp12::security::Security::load(f).unwrap();
+    });
+    time("schema::locale", &|f| {
+        fmp12::schema::locale(f).unwrap();
+    });
+    time("file_options::read_data_entry", &|f| {
+        let _ = fmstore::file_options::read_data_entry(f.bytes());
+    });
+    time("custom_functions::read", &|f| {
+        fmp12::custom_functions::read(f).unwrap();
+    });
+    time("containers::layout_pictures", &|f| {
+        fmp12::containers::layout_pictures(f).unwrap();
+    });
+    time("records of the 30 000-record table", &|f| {
+        let t = fmp12::schema::tables(f).unwrap();
+        fmp12::schema::records(f, &t[0]).unwrap();
+    });
+    let f = &fmp12::File::from_bytes(f.bytes().to_vec()).unwrap();
+    let time = |what: &str, run: &dyn Fn()| {
+        let t = Instant::now();
+        run();
+        println!("  {what}: {} ms", ms(t));
+    };
+    time("unreached_leaves", &|| {
+        f.unreached_leaves();
+    });
+    time("write::entries", &|| {
+        fmp12::write::entries(f).unwrap();
+    });
+    time("schema::tables", &|| {
+        fmp12::schema::tables(f).unwrap();
+    });
+    time("Database::load", &|| {
+        engine::Database::load(f).unwrap();
+    });
+    time("script::Engine::load", &|| {
+        script::Engine::load(f).unwrap();
+    });
+    time("triggers", &|| {
+        fmp12::triggers::triggers(f).unwrap();
+    });
+    time("Database::save", &|| {
+        d.db.save(f).unwrap();
+    });
+    time("saved_bytes", &|| {
+        crate::saved_bytes(d, None).unwrap();
+    });
+    // One record changed: the record writer's parts.
+    let t0 = d.db.tables[0].id;
+    let mut db = d.db.clone();
+    let fid = db.tables[0]
+        .fields
+        .iter()
+        .find(|x| x.name == "F6")
+        .unwrap()
+        .id;
+    db.set_values(t0, 5, &[(fid, "other".into())]);
+    time("Database::save, one record changed", &|| {
+        db.save(f).unwrap();
+    });
+    time("entries + sort + build", &|| {
+        let mut e = fmp12::write::entries(f).unwrap();
+        fmp12::write::sort(&mut e);
+        fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &e);
+    });
+    time("rebuild_indexes (table 0)", &|| {
+        let mut b = f.bytes().to_vec();
+        fmstore::index::rebuild_indexes(&mut b, t0, fmstore::update::Layout::default()).unwrap();
+    });
+}
+
+#[test]
+#[ignore = "timing; run with --release --ignored --nocapture"]
+fn perf_large_file() {
+    // Built once, kept between runs (the same bytes every time).
+    let cache = std::env::temp_dir().join("basecraft_perf_fixture_v2.fmp12");
+    if !cache.exists() {
+        let t = Instant::now();
+        let bytes = big_file();
+        println!("fixture built in {} ms", ms(t));
+        std::fs::write(&cache, &bytes).unwrap();
+    }
+    let dir = std::env::temp_dir().join("basecraft_perf");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Big.fmp12");
+    std::fs::copy(&cache, &path).unwrap();
+    println!(
+        "fixture: {} MB",
+        std::fs::metadata(&path).unwrap().len() >> 20
+    );
+
+    let mut app = App::default();
+    let t = Instant::now();
+    app.load_path(&path);
+    println!("open file: {} ms", ms(t));
+    assert!(app.doc.is_some(), "{:?}", app.error);
+    let records: usize = app
+        .doc
+        .as_ref()
+        .unwrap()
+        .db
+        .tables
+        .iter()
+        .map(|t| t.records.len())
+        .sum();
+    println!("records: {records}");
+    breakdown(app.doc.as_ref().unwrap());
+
+    // Commit one record, then the autosave flush.
+    let (tid, f) = {
+        let d = app.doc.as_mut().unwrap();
+        let t = &d.db.tables[0];
+        let f = t.fields.iter().find(|f| f.name == "F5").unwrap().id;
+        (t.id, f)
+    };
+    app.doc
+        .as_mut()
+        .unwrap()
+        .db
+        .set_values(tid, 3, &[(f, "changed".into())]);
+    app.editing = Some((tid, 3));
+    app.dirty = true;
+    let t = Instant::now();
+    assert!(app.commit_record());
+    app.flush();
+    println!("commit one record + autosave: {} ms", ms(t));
+    assert!(!app.dirty, "{:?}", app.error);
+
+    let t = Instant::now();
+    app.open_manage_database();
+    println!("open Manage Database: {} ms", ms(t));
+    assert!(app.manage_db.is_some(), "{:?}", app.error);
+
+    // One edit in the dialog (a new field), then OK.
+    let mut dlg = app.manage_db.take().unwrap();
+    let t = Instant::now();
+    dlg.edit(move |ed| ed.add_field(tid, &FieldSpec::new("Added", DataType::Text)))
+        .unwrap();
+    println!("Manage Database: add a field: {} ms", ms(t));
+    let t = Instant::now();
+    app.commit_manage_database(&dlg).unwrap();
+    println!("Manage Database OK: {} ms", ms(t));
+    let t = Instant::now();
+    app.flush();
+    println!("autosave after OK: {} ms", ms(t));
+    assert!(!app.dirty, "{:?}", app.error);
+    let d = app.doc.as_ref().unwrap();
+    assert_eq!(d.db.tables[0].records.len(), 30_000);
+    assert_eq!(
+        d.db.tables[0].records[3].values.get(&f).map(String::as_str),
+        Some("changed")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

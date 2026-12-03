@@ -48,6 +48,8 @@ mod manage_db;
 mod manage_layouts;
 mod menus;
 mod objects;
+#[cfg(test)]
+mod perf_tests;
 mod phone;
 mod prefs;
 mod preview;

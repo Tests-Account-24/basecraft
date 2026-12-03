@@ -244,29 +244,34 @@ pub fn triggers(file: &File) -> Result<Triggers, Error> {
     // (owner path, event node) → (record, parameter)
     type Found = (Option<Trigger>, Option<Calc>);
     let mut found: BTreeMap<(Vec<u32>, u32), Found> = BTreeMap::new();
-    file.walk(|path, c| {
-        let Some(p) = int_path(path) else { return };
-        if p == [2]
-            && let Chunk::Kv { key: 24, data } = c
-        {
-            out.file = file_triggers(data);
-            out.open_layout = open_layout(data);
-            return;
-        }
-        let Some(i) = p.windows(2).rposition(|w| w == [48, 5]) else {
-            return;
-        };
-        let (owner, rest) = (p[..i].to_vec(), &p[i + 2..]);
-        match (rest, c) {
-            ([n], Chunk::Kv { key: 1, data }) => {
-                found.entry((owner, *n)).or_default().0 = parse_record(data);
+    // The file's triggers ([2]) and the layouts' and objects' ([4]): the
+    // only owners kept below.
+    file.walk_where(
+        |a, _| a == 2 || a == 4,
+        |path, c| {
+            let Some(p) = int_path(path) else { return };
+            if p == [2]
+                && let Chunk::Kv { key: 24, data } = c
+            {
+                out.file = file_triggers(data);
+                out.open_layout = open_layout(data);
+                return;
             }
-            ([n, 49], Chunk::Kv { key: 5, data }) => {
-                found.entry((owner, *n)).or_default().1 = Some(Calc(data.to_vec()));
+            let Some(i) = p.windows(2).rposition(|w| w == [48, 5]) else {
+                return;
+            };
+            let (owner, rest) = (p[..i].to_vec(), &p[i + 2..]);
+            match (rest, c) {
+                ([n], Chunk::Kv { key: 1, data }) => {
+                    found.entry((owner, *n)).or_default().0 = parse_record(data);
+                }
+                ([n, 49], Chunk::Kv { key: 5, data }) => {
+                    found.entry((owner, *n)).or_default().1 = Some(Calc(data.to_vec()));
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    })?;
+        },
+    )?;
     for ((owner, _), (t, param)) in found {
         let Some(mut t) = t else { continue };
         t.parameter = param;

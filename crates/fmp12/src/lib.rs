@@ -127,11 +127,17 @@ pub struct Sector<'a> {
     pub payload: &'a [u8],
 }
 
+/// The first two path elements of a chunk ([`File::walk_where`]).
+type Pair = (u32, Option<u32>);
+
 pub struct File {
     bytes: Vec<u8>,
     /// Decrypted from an encrypted (HBAMe) file: how to encrypt it again
     /// when it is saved ([`File::to_disk`]).
     encryption: Option<ear::Encryption>,
+    /// The leaves (in key order) with the first two path elements of
+    /// their chunks, read once for [`File::walk_where`].
+    tops: std::sync::OnceLock<Vec<(u32, Vec<Pair>)>>,
 }
 
 impl File {
@@ -203,6 +209,7 @@ impl File {
         let f = File {
             bytes,
             encryption: None,
+            tops: std::sync::OnceLock::new(),
         };
         // Sector 1's "next" field holds the number of body sectors.
         if !f.bytes.len().is_multiple_of(SECTOR)
@@ -284,14 +291,112 @@ impl File {
     }
 
     /// Calls `f(path, chunk)` for every non-path chunk of every leaf.
-    pub fn walk<'a>(&'a self, mut f: impl FnMut(&[&'a [u8]], &Chunk<'a>)) -> Result<(), Error> {
+    pub fn walk<'a>(&'a self, f: impl FnMut(&[&'a [u8]], &Chunk<'a>)) -> Result<(), Error> {
+        self.walk_leaves(self.leaves().iter().map(|s| s.id), f)
+    }
+
+    /// [`File::walk`] over the leaves holding chunks under the top-level
+    /// node `t` (a table's `[T]`): the same chunks of that node.
+    pub fn walk_table<'a>(
+        &'a self,
+        t: u32,
+        f: impl FnMut(&[&'a [u8]], &Chunk<'a>),
+    ) -> Result<(), Error> {
+        self.walk_where(|a, _| a == t, f)
+    }
+
+    /// [`File::walk`] over the leaves holding a chunk whose path starts
+    /// with elements (a, b) such that `under(a, b)` (as [`path_int`]s;
+    /// `b` is `None` for a chunk right under `[a]`, `a` is `u32::MAX` for
+    /// a chunk outside any node), in the same order. Each leaf restarts
+    /// its path, so these leaves hold every such chunk: a reader of some
+    /// nodes gets what [`File::walk`] gives it without parsing the rest
+    /// of a large file (its records) again. The leaves are sorted out
+    /// once, on the first call.
+    pub fn walk_where<'a>(
+        &'a self,
+        under: impl Fn(u32, Option<u32>) -> bool,
+        f: impl FnMut(&[&'a [u8]], &Chunk<'a>),
+    ) -> Result<(), Error> {
+        let leaves = self.leaves_where(under)?;
+        self.walk_leaves(leaves, f)
+    }
+
+    /// The leaves [`File::walk_where`] walks, in key order (a pushed
+    /// node `[a]` counts as (a, `None`) too, empty or not).
+    pub fn leaves_where(
+        &self,
+        under: impl Fn(u32, Option<u32>) -> bool,
+    ) -> Result<Vec<u32>, Error> {
+        let tops = match self.tops.get() {
+            Some(tops) => tops,
+            None => {
+                let mut tops = Vec::new();
+                for s in self.leaves() {
+                    let mut pairs: Vec<Pair> = Vec::new();
+                    let mut path: Vec<u32> = Vec::new();
+                    for c in &self.chunks(s.id)? {
+                        let pair = match c {
+                            Chunk::Push(p) => {
+                                path.push(path_int(p).unwrap_or(u32::MAX));
+                                match path[..] {
+                                    [a] => (a, None),
+                                    [a, b] => (a, Some(b)),
+                                    _ => continue,
+                                }
+                            }
+                            Chunk::Pop => {
+                                path.pop();
+                                continue;
+                            }
+                            _ => match path[..] {
+                                [] => (u32::MAX, None),
+                                [a] => (a, None),
+                                _ => continue,
+                            },
+                        };
+                        if !pairs.contains(&pair) {
+                            pairs.push(pair);
+                        }
+                    }
+                    tops.push((s.id, pairs));
+                }
+                self.tops.get_or_init(|| tops)
+            }
+        };
+        Ok(tops
+            .iter()
+            .filter(|(_, pairs)| pairs.iter().any(|(a, b)| under(*a, *b)))
+            .map(|(id, _)| *id)
+            .collect())
+    }
+
+    /// A file of the leaves [`File::leaves_where`] gives (and the small
+    /// `[2]`'s, so that it is never empty), rebuilt by [`write::build`]:
+    /// for `fmstore`'s readers of a few nodes, which read every item of
+    /// the image they are given.
+    pub fn subset(&self, under: impl Fn(u32, Option<u32>) -> bool) -> Result<File, Error> {
+        let entries = write::entries_where(self, |a, b| a == 2 || under(a, b))?;
+        File::from_bytes(write::build(&self.bytes[..SECTOR], &entries))
+    }
+
+    /// The chunks of leaf `id`.
+    fn chunks(&self, id: u32) -> Result<Vec<Chunk<'_>>, Error> {
+        let data = fmstore::pages::Page::at(&self.bytes, id).map_or(&[][..], |p| p.data());
+        chunk::parse(data).map_err(|e| Error::Sector {
+            id,
+            source: Box::new(e),
+        })
+    }
+
+    fn walk_leaves<'a>(
+        &'a self,
+        leaves: impl IntoIterator<Item = u32>,
+        mut f: impl FnMut(&[&'a [u8]], &Chunk<'a>),
+    ) -> Result<(), Error> {
         let mut path: Vec<&[u8]> = Vec::new();
-        for s in self.leaves() {
-            let data = fmstore::pages::Page::at(&self.bytes, s.id).map_or(&[][..], |p| p.data());
-            let chunks = chunk::parse(data).map_err(|e| Error::Sector {
-                id: s.id,
-                source: Box::new(e),
-            })?;
+        for id in leaves {
+            let chunks = self.chunks(id)?;
             // Each sector restarts its path from scratch.
             path.clear();
             for c in &chunks {
