@@ -641,6 +641,15 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-47",
+        crop: Crop::Area(|| modal("tab_setup")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().vis_new_tabs();
+        },
+    },
+    Vis {
         id: "VIS-43",
         crop: Crop::Area(|| modal("md_rel_sort")),
         // The Factures side's « Trier les enregistrements ».
