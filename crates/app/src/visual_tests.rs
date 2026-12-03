@@ -561,6 +561,53 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-36",
+        crop: Crop::Area(|| modal("manage_security")),
+        open: |h| h.state_mut().open_security(),
+    },
+    Vis {
+        id: "VIS-37",
+        crop: Crop::Area(|| modal("manage_custom_functions")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_custom_functions(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-38",
+        crop: Crop::Area(|| modal("file_options")),
+        open: |h| h.state_mut().open_file_options(),
+    },
+    Vis {
+        id: "VIS-39",
+        crop: Crop::Area(|| modal("launch_center")),
+        // Ten recent files with neutral names (FileMaker's are masked).
+        open: |h| {
+            let dir = std::env::temp_dir();
+            let mut p = prefs::get();
+            p.french = Some(true);
+            p.recent = (1..=10)
+                .map(|i| {
+                    dir.join(format!("vis{i}.fmp12"))
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            prefs::set(p);
+            h.state_mut().launch.tab = Some(launch::Tab::Recent);
+            h.state_mut().launch.open = true;
+        },
+    },
+    Vis {
+        id: "VIS-40",
+        crop: Crop::Area(|| modal("launch_center")),
+        open: |h| {
+            let l = &mut h.state_mut().launch;
+            (l.tab, l.template, l.convert) = (Some(launch::Tab::Create), None, false);
+            l.open = true;
+        },
+    },
+    Vis {
         id: "VIS-32",
         crop: Crop::Frame,
         open: |h| h.state_mut().set_view(View::List),

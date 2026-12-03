@@ -10,7 +10,11 @@ use eframe::egui::{
 use engine::Database;
 use engine::export::Format;
 
-use crate::{App, i18n, prefs};
+use crate::{App, i18n, prefs, wpf};
+
+/// Create › Blank's description (two paragraphs).
+const BLANK_ABOUT: &str = "A blank app with one table, default fields and a layout.\n\n\
+                           You can build on a blank file with more tables.";
 
 pub fn t(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -28,9 +32,19 @@ pub fn t(key: &'static str) -> &'static str {
         "Blank" => "Vide",
         "Convert" => "Convertir",
         "Untitled" => "Sans titre",
-        "An empty app with one table and one layout, ready for your fields." => {
-            "App vide contenant une table et un modèle, prête pour vos rubriques."
+        BLANK_ABOUT => {
+            "App vide contenant une table, des rubriques par défaut et un modèle.\n\n\
+             Vous pouvez développer un fichier vide à l'aide de Tables supplémentaires."
         }
+        "File" => "Fichier",
+        "Edit" => "Edition",
+        "Tools" => "Outils",
+        "Window" => "Fenêtre",
+        "Help" => "Aide",
+        "Open…" => "Ouvrir…",
+        "Close" => "Fermer",
+        "Preferences…" => "Préférences…",
+        "Starter" => "Démarrage",
         "Creates an app from a CSV, tab-separated or Excel file: one field per column, one record per row." => {
             "Crée une app à partir d'un fichier CSV, texte tabulé ou Excel : une rubrique par colonne, un enregistrement par ligne."
         }
@@ -70,8 +84,8 @@ const SIDE_W: f32 = 95.0;
 const TAB_H: f32 = 85.0;
 const ROW_H: f32 = 51.0;
 const RIGHT_W: f32 = 325.0;
-const SIDE_BG: Color32 = Color32::from_rgb(240, 240, 240);
-const SIDE_SEL: Color32 = Color32::from_rgb(217, 217, 217);
+const SIDE_BG: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xE6);
+const SIDE_SEL: Color32 = Color32::from_rgb(0xD2, 0xD2, 0xD2);
 const LINE: Color32 = Color32::from_rgb(204, 204, 204);
 const INK: Color32 = Color32::from_rgb(20, 20, 20);
 const ICON: Color32 = Color32::from_rgb(80, 80, 80);
@@ -165,7 +179,23 @@ impl Template {
     }
 }
 
-pub const TEMPLATES: [Template; 2] = [
+pub const TEMPLATES: [Template; 4] = [
+    Template {
+        names: ("Actifs", "Assets"),
+        about: (
+            "Des biens avec leur catégorie, leur numéro de série, leur achat et leur emplacement.",
+            "Assets with their category, serial number, purchase and location.",
+        ),
+        fields: &[
+            ("Nom", "Name", DataType::Text),
+            ("Catégorie", "Category", DataType::Text),
+            ("Numéro de série", "Serial Number", DataType::Text),
+            ("Date d'achat", "Purchase Date", DataType::Date),
+            ("Prix", "Price", DataType::Number),
+            ("Emplacement", "Location", DataType::Text),
+            ("Notes", "Notes", DataType::Text),
+        ],
+    },
     Template {
         names: ("Contacts", "Contacts"),
         about: (
@@ -180,6 +210,21 @@ pub const TEMPLATES: [Template; 2] = [
             ("Téléphone", "Phone", DataType::Text),
             ("Adresse", "Address", DataType::Text),
             ("Notes", "Notes", DataType::Text),
+        ],
+    },
+    Template {
+        names: ("Gestion de contenu", "Content Management"),
+        about: (
+            "Des contenus avec leur type, leur auteur, leur date de publication et leur état.",
+            "Content with its type, author, publication date and status.",
+        ),
+        fields: &[
+            ("Titre", "Title", DataType::Text),
+            ("Type", "Type", DataType::Text),
+            ("Auteur", "Author", DataType::Text),
+            ("Date de publication", "Publication Date", DataType::Date),
+            ("Etat", "Status", DataType::Text),
+            ("Contenu", "Content", DataType::Text),
         ],
     },
     Template {
@@ -249,6 +294,20 @@ pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
     Ok((name.to_string(), bytes))
 }
 
+/// Create › Blank's file: one table with FileMaker's default fields
+/// (primary key, creation and modification stamps) and its layout.
+fn blank_file() -> Result<Vec<u8>, String> {
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    let bytes = fmp12::schema_edit::new_file(t("Untitled")).map_err(|x| e(&x))?;
+    let mut file = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
+    let mut db = Database::load(&file).map_err(|x| e(&x))?;
+    let table = db.tables.first().map(|x| x.id).ok_or("no table")?;
+    for f in crate::manage_db::standard_fields() {
+        db.add_field(&mut file, table, &f).map_err(|x| e(&x))?;
+    }
+    Ok(file.bytes().to_vec())
+}
+
 impl App {
     /// Create › a template: asks where to save it (default name: the
     /// template's), writes it and opens it (ADD-03 §2.3). In the browser
@@ -290,9 +349,9 @@ impl App {
 
     /// Create › Blank: a new file with one table, in this window or a new one.
     pub fn new_blank(&mut self) {
-        match fmp12::schema_edit::new_file(t("Untitled")) {
+        match blank_file() {
             Ok(b) => self.open_more(t("Untitled").into(), b),
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -302,16 +361,22 @@ impl App {
             return;
         }
         let mut open = true;
-        crate::tool_window(
+        let mut close = false;
+        // VIS-39: a 1029 × 599 px client area, its own menu bar on top.
+        wpf::tool_window(
             ctx,
             "launch_center",
             t("Launch Center"),
-            [960.0, 600.0],
-            None,
+            [1029.0, 599.0],
             &mut open,
-            |ui| self.launch_center(ui),
+            |ui| {
+                close = self.launch_menu(ui);
+                let r = ui.max_rect().with_min_y(ui.max_rect().top() + 17.0);
+                let mut body = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                self.launch_center(&mut body);
+            },
         );
-        self.launch.open &= open;
+        self.launch.open &= open && !close;
     }
 
     /// The Launch Center, filling `ui`.
@@ -374,13 +439,8 @@ impl App {
                 Tab::Recent => clock_icon(&painter, c),
                 Tab::Create => create_icon(&painter, c),
             }
-            painter.text(
-                pos2(r.center().x, r.top() + 65.0),
-                Align2::CENTER_CENTER,
-                t(label),
-                FontId::proportional(12.5),
-                INK,
-            );
+            let w = wpf::width(ui, t(label));
+            wpf::text(ui, r.min, ((SIDE_W - w) / 2.0).round(), 57.0, t(label), INK);
         }
         let body = if phone {
             Rect::from_min_max(pos2(full.left(), side.bottom() + 1.0), full.max)
@@ -389,8 +449,10 @@ impl App {
         };
         let mut act = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match tab {
+            Tab::Recent if !phone => self.recent_list(ui, &p.recent, &mut act),
             Tab::Recent => self.recent_tab(ui, &p.recent, &mut act),
             Tab::Favorites => favorites_tab(ui, &p.favorites, &mut act),
+            Tab::Create if !phone => self.create_tiles(ui, &mut act),
             Tab::Create => self.create_tab(ui, &mut act),
         });
         match act {
@@ -635,10 +697,7 @@ impl App {
             )
         } else {
             page(&painter, big, Color32::WHITE, 2.0, true);
-            (
-                t("Blank"),
-                t("An empty app with one table and one layout, ready for your fields."),
-            )
+            (t("Blank"), t(BLANK_ABOUT))
         };
         let info = Rect::from_min_max(
             pos2(right.left() + 12.0, preview.bottom() + 14.0),
@@ -660,6 +719,285 @@ impl App {
             .corner_radius(0.0);
         if ui.put(button, b).clicked() {
             *act = Some(Act::Create);
+        }
+    }
+    /// The Launch Center window's own menu bar (VIS-39): File, Edit,
+    /// Tools, Window, Help over the client area's top 17 px. Whether
+    /// File › Close was chosen.
+    fn launch_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let top = ui.max_rect().min;
+        let bar = Rect::from_min_size(top, vec2(ui.max_rect().width(), 17.0));
+        ui.painter().rect_filled(bar, 0.0, Color32::WHITE);
+        let mut x = 0.0;
+        let mut close = false;
+        for (i, key) in ["File", "Edit", "Tools", "Window", "Help"]
+            .into_iter()
+            .enumerate()
+        {
+            let s = t(key);
+            let r = Rect::from_min_size(top + vec2(x, 0.0), vec2(wpf::width(ui, s) + 14.0, 17.0));
+            x += r.width();
+            let resp = ui.interact(r, egui::Id::NULL.with(("launch_menu", i)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, true, s));
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(r, 0.0, Color32::from_rgb(229, 243, 255));
+            }
+            let font = crate::chrome::font(wpf::PX);
+            let ink = Color32::from_rgb(0x21, 0x21, 0x21);
+            ui.painter()
+                .text(r.center(), Align2::CENTER_CENTER, s, font, ink);
+            // ponytail: Edit, Window and Help have nothing to offer here.
+            egui::Popup::menu(&resp).show(|ui| match key {
+                "File" => {
+                    if ui.button(t("Open…")).clicked() {
+                        self.open_dialog(ui.ctx());
+                    }
+                    if ui.button(t("Close")).clicked() {
+                        close = true;
+                    }
+                }
+                "Tools" if ui.button(t("Preferences…")).clicked() => {
+                    self.prefs = Some(prefs::get());
+                }
+                _ => {}
+            });
+        }
+        close
+    }
+
+    /// Recent on the desktop as FileMaker draws it (VIS-39): a Name and
+    /// Location header, 50 px rows and a 1 px line, the file's 32 px icon,
+    /// its name in 16 px, its location in 12 px.
+    fn recent_list(&mut self, ui: &mut egui::Ui, recent: &[String], act: &mut Option<Act>) {
+        use wpf::{at, text};
+        let r = ui.max_rect();
+        let o = r.min;
+        let painter = ui.painter().clone();
+        crate::chrome::region(ui, at(o, [2.0, 1.0, 935.0, 20.0]), "en-tête de colonnes");
+        for (x, w, s) in [(2.0, 300.0, t("Name")), (302.0, 633.0, t("Location"))] {
+            wpf::header_cell(ui, at(o, [x, 1.0, w, 20.0]), &format!("colonne {s}"));
+            text(ui, o, x + 2.0, 3.0, s, INK);
+        }
+        let list = Rect::from_min_max(r.min + vec2(0.0, 21.0), r.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, path) in recent.iter().enumerate() {
+                    let (row, resp) = ui.allocate_exact_size(vec2(935.0, ROW_H), Sense::click());
+                    let name = stem(path);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                    if resp.clicked() {
+                        self.launch.selected = Some(i);
+                    }
+                    if resp.double_clicked() {
+                        *act = Some(Act::Open(path.clone()));
+                    }
+                    let line = Rect::from_min_size(row.min, vec2(row.width(), 50.0));
+                    if self.launch.selected == Some(i) {
+                        painter.rect_filled(line, 0.0, Color32::from_rgb(204, 232, 255));
+                    } else if resp.hovered() {
+                        painter.rect_filled(line, 0.0, Color32::from_rgb(229, 243, 255));
+                    }
+                    let s = Stroke::new(1.0, Color32::from_rgb(0xE6, 0xE6, 0xE6));
+                    painter.hline(row.x_range(), row.bottom() - 0.5, s);
+                    file_icon(&painter, at(row.min, [19.0, 9.0, 32.0, 32.0]));
+                    let cut = |s: &str, size: f32, w: f32| {
+                        let mut job = egui::text::LayoutJob::single_section(
+                            s.to_string(),
+                            egui::TextFormat::simple(crate::chrome::font(size), INK),
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                        painter.layout_job(job)
+                    };
+                    let g = cut(&name, 16.0, 230.0);
+                    painter.galley(
+                        row.min + vec2(67.0, 17.0 + (24.0 - g.size().y) / 2.0),
+                        g,
+                        INK,
+                    );
+                    let g = cut(path, wpf::PX, 618.0);
+                    painter.galley(row.min + vec2(307.0, 16.0), g, INK);
+                }
+            });
+        });
+    }
+
+    /// Create on the desktop as FileMaker lays it out (VIS-40): the space
+    /// of FileMaker's announcement left empty, 160 px tiles (Blank,
+    /// Convert, then « Démarrage » and BaseCraft's templates), the details
+    /// panel at the right with its blue Create button.
+    fn create_tiles(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
+        let r = ui.max_rect();
+        let o = r.min;
+        let panel = Rect::from_min_max(
+            pos2(r.right() - 327.0, r.top() + 5.0),
+            pos2(r.right() - 2.0, r.bottom() - 2.0),
+        );
+        let per_row = ((panel.left() - r.left() - 31.0) / 180.0).floor().max(1.0) as usize;
+        let painter = ui.painter().clone();
+        let chosen = self
+            .launch
+            .template
+            .map_or(usize::from(self.launch.convert), |k| k + 2);
+        let (bold, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
+        let bold = FontId::new(wpf::PX, bold);
+        for i in 0..2 + TEMPLATES.len() {
+            let label = match i {
+                0 => t("Blank"),
+                1 => t("Convert"),
+                k => TEMPLATES[k - 2].name(),
+            };
+            let (col, y) = if i < 2 {
+                (i, 150.0)
+            } else {
+                (
+                    (i - 2) % per_row,
+                    355.0 + ((i - 2) / per_row) as f32 * 180.0,
+                )
+            };
+            let tile = wpf::at(o, [14.0 + col as f32 * 180.0, y, 160.0, 160.0]);
+            let resp = ui.interact(
+                tile,
+                egui::Id::NULL.with(("create_tile", i)),
+                Sense::click(),
+            );
+            let sel = chosen == i;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
+            if resp.clicked() {
+                self.launch.convert = i == 1;
+                self.launch.template = i.checked_sub(2);
+            }
+            if resp.double_clicked() {
+                *act = Some(Act::Create);
+            }
+            if sel || resp.hovered() {
+                let fill = if sel { 0xF0 } else { 0xF7 };
+                painter.rect_filled(tile, 0.0, Color32::from_gray(fill));
+            }
+            picture(&painter, wpf::at(tile.min, [32.0, 21.0, 96.0, 96.0]), i);
+            let g = painter.layout_no_wrap(label.into(), bold.clone(), INK);
+            let w = g.size().x.round() + 6.0;
+            let cap = Rect::from_min_size(
+                pos2((tile.center().x - w / 2.0).round(), tile.top() + 123.0),
+                vec2(w, 20.0),
+            );
+            let id = egui::Id::NULL.with(("create_caption", i));
+            ui.interact(cap, id, Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+            let ink = if sel {
+                painter.rect_filled(cap, 0.0, ACCENT);
+                Color32::WHITE
+            } else {
+                INK
+            };
+            painter.text(
+                cap.center(),
+                Align2::CENTER_CENTER,
+                label,
+                bold.clone(),
+                ink,
+            );
+        }
+        // « Démarrage »: BaseCraft's templates, a line under the title.
+        let title = t("Starter");
+        let tr = wpf::at(o, [25.0, 324.0, 0.0, 15.0]);
+        let g = painter.layout_no_wrap(title.into(), bold.clone(), INK);
+        let tr = Rect::from_min_size(tr.min, vec2(g.size().x.round(), 15.0));
+        ui.interact(tr, egui::Id::NULL.with("create_group"), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+        painter.galley(tr.min - vec2(0.0, 1.0), g, INK);
+        let s = Stroke::new(1.0, Color32::from_rgb(0xB4, 0xB4, 0xB4));
+        painter.hline(tr.left()..=o.x + 578.0, tr.bottom() + 6.5, s);
+        // The details panel.
+        painter.rect_filled(panel, 0.0, Color32::from_rgb(0xE3, 0xE3, 0xE3));
+        let big = wpf::at(panel.min, [62.0, 13.0, 200.0, 200.0]);
+        picture(&painter, big, chosen);
+        let (title, text) = if let Some(k) = self.launch.template {
+            (TEMPLATES[k].name(), TEMPLATES[k].about())
+        } else if self.launch.convert {
+            (
+                t("Convert"),
+                t(
+                    "Creates an app from a CSV, tab-separated or Excel file: one field per column, one record per row.",
+                ),
+            )
+        } else {
+            (t("Blank"), t(BLANK_ABOUT))
+        };
+        let tr = wpf::at(panel.min, [15.0, 227.0, 286.0, 15.0]);
+        ui.interact(tr, egui::Id::NULL.with("create_title"), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+        painter.text(
+            tr.left_top() - vec2(0.0, 1.0),
+            Align2::LEFT_TOP,
+            title,
+            bold,
+            INK,
+        );
+        // Paragraphs are named as FileMaker's text: « a / b ».
+        let named = text.replace("\n\n", " / ");
+        wpf::para_named(
+            ui,
+            wpf::at(panel.min, [15.0, 250.0, 286.0, 75.0]),
+            &named,
+            text,
+        );
+        let b = wpf::at(panel.min, [14.0, 529.0, 297.0, 26.0]);
+        let resp = ui.interact(b, egui::Id::NULL.with("create_button"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Create")));
+        let fill = if resp.hovered() {
+            Color32::from_rgb(0x10, 0x6E, 0xBE)
+        } else {
+            ACCENT
+        };
+        painter.rect_filled(b, 0.0, fill);
+        let font = crate::chrome::font(wpf::PX);
+        painter.text(
+            b.center(),
+            Align2::CENTER_CENTER,
+            t("Create"),
+            font,
+            Color32::WHITE,
+        );
+        if resp.clicked() {
+            *act = Some(Act::Create);
+        }
+    }
+}
+
+/// Create's picture of tile `i` in its square `r` (BaseCraft's own):
+/// Blank a page with a +, Convert its arrows, a template a coloured
+/// square with a card on it.
+fn picture(p: &egui::Painter, r: Rect, i: usize) {
+    let k = r.width() / 96.0;
+    match i {
+        0 => page(
+            p,
+            Rect::from_center_size(r.center(), vec2(60.0, 80.0) * k),
+            Color32::WHITE,
+            k,
+            true,
+        ),
+        1 => convert_icon(p, Rect::from_center_size(r.center(), vec2(60.0, 80.0) * k)),
+        _ => {
+            const FILLS: [u32; 4] = [0x4FA36C, 0x3C82C8, 0x8A63C0, 0xE8668F];
+            let c = FILLS[(i - 2) % FILLS.len()];
+            let fill = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+            p.rect_filled(r, 8.0 * k, fill);
+            let card = Rect::from_center_size(r.center(), vec2(56.0, 40.0) * k);
+            p.rect_filled(card, 3.0 * k, Color32::WHITE);
+            let s = Stroke::new(2.0 * k, fill);
+            for j in 0..3 {
+                let y = card.top() + (10.0 + 10.0 * j as f32) * k;
+                p.line_segment(
+                    [
+                        pos2(card.left() + 8.0 * k, y),
+                        pos2(card.right() - 8.0 * k, y),
+                    ],
+                    s,
+                );
+            }
         }
     }
 }

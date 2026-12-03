@@ -12,7 +12,8 @@ use fmp12::security::{
     self, Account, Level, Menus, PrivilegeSet, RecordAccess, Security, TableAccess, flag,
 };
 
-use crate::{App, Database, i18n};
+use crate::chrome::{self, rgb};
+use crate::{App, Database, i18n, wpf};
 
 /// UI strings: English keys, French as FileMaker 26's French UI writes them.
 pub fn t(key: &'static str) -> &'static str {
@@ -53,6 +54,25 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Container file not found:" => "Fichier de conteneur introuvable :",
         "Accounts" => "Comptes",
+        "for" => "pour",
+        "Authenticate via:" => "Authentifier via :",
+        "FileMaker File or external server" => "Fichier FileMaker ou serveur externe",
+        "FileMaker File supported. External server not supported on the current host" => {
+            "Fichier FileMaker pris en charge. Serveur externe non pris en charge sur l'hôte actif"
+        }
+        "FileMaker File" => "Fichier FileMaker",
+        "Priority" => "Priorité",
+        "Type" => "Type",
+        "Name" => "Nom",
+        "Description" => "Description",
+        "Help" => "Aide",
+        "Advanced Settings..." => "Paramètres avancés...",
+        "Close" => "Fermer",
+        "Back" => "Retour",
+        "Guest" => "Invité",
+        "[Full Access]" => "[Accès intégral]",
+        "[Data Entry Only]" => "[Saisie de données uniquement]",
+        "[Read-Only Access]" => "[Accès en lecture seule]",
         "Privilege Sets" => "Jeux de privilèges",
         "New" => "Nouveau",
         "Duplicate" => "Dupliquer",
@@ -151,17 +171,11 @@ pub struct Login {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Tab {
-    #[default]
-    Accounts,
-    Sets,
-}
-
 /// The Manage Security dialog: a working copy of the file's security.
 pub struct Manage {
     sec: Security,
-    tab: Tab,
+    /// Advanced Settings (the privilege sets) open over the list.
+    advanced: bool,
     account: Option<u32>,
     set: Option<u32>,
     /// New password typed for an account (account id → text).
@@ -518,10 +532,10 @@ impl App {
         match Security::load(&d.file) {
             Ok(sec) => {
                 self.security.manage = Some(Manage {
-                    account: sec.accounts.first().map(|a| a.id),
+                    account: None,
                     set: sec.sets.first().map(|s| s.id),
                     sec,
-                    tab: Tab::Accounts,
+                    advanced: false,
                     passwords: Default::default(),
                     limits: Default::default(),
                     confirm: None,
@@ -553,51 +567,119 @@ impl App {
         let Some(d) = self.doc.as_ref() else { return };
         let names = fmp12::calc::FileNames::load(&d.file).unwrap_or_default();
         let mut close = None;
-        egui::Modal::new(egui::Id::NULL.with("manage_security")).show(ctx, |ui| {
-            ui.set_min_width(760.0);
-            ui.heading(t("Manage Security"));
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut m.tab, Tab::Accounts, t("Accounts"));
-                ui.selectable_value(&mut m.tab, Tab::Sets, t("Privilege Sets"));
-            });
-            ui.separator();
-            match m.tab {
-                Tab::Accounts => accounts_tab(ui, &mut m),
-                Tab::Sets => sets_tab(ui, &mut m, d),
+        let title = format!("{} {} “{}”", t("Manage Security"), t("for"), d.name);
+        // VIS-36: a 844 × 461 px client area; the account list, its detail
+        // panel at the right while an account is selected.
+        let shut = wpf::dialog(ctx, "manage_security", &title, [844.0, 461.0], |ui| {
+            use wpf::{INK, at};
+            let o = wpf::origin(ui);
+            let s = t("Authenticate via:");
+            let r = at(o, [11.0, 37.0, 128.0, 23.0]);
+            let resp = ui.interact(
+                r,
+                ui.scope_id().with("sec_auth_title"),
+                egui::Sense::hover(),
+            );
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+            crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 16.0);
+            let (fam, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
+            let font = egui::FontId::new(16.0, fam);
+            let at_ = r.left_center() + egui::vec2(0.0, -1.0);
+            ui.painter()
+                .text(at_, egui::Align2::LEFT_CENTER, s, font, INK);
+            let via = t("FileMaker File or external server");
+            let r = at(o, [149.0, 39.0, 220.0, 21.0]);
+            wpf::combo(ui, r, "sec_auth", via, true, &[((), via, true)]);
+            let note =
+                t("FileMaker File supported. External server not supported on the current host");
+            wpf::text_in(ui, at(o, [384.0, 42.0, 451.0, 15.0]), note, note, INK);
+            accounts_list(ui, o, &mut m);
+            if let Some(id) = m.account {
+                let r = at(o, [545.0, 70.0, 290.0, 379.0]);
+                wpf::list_box(ui, r, rgb(0xB4B4B4));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
+                account_panel(&mut child, &mut m, id);
             }
-            ui.separator();
-            if let Some((acc, pw)) = m.confirm.as_mut() {
-                ui.strong(t("Confirm Full Access Login"));
-                ui.label(t(
-                    "Enter a full access account name and password to save these changes.",
-                ));
-                egui::Grid::new("confirm_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label(t("Account Name:"));
-                        ui.add(egui::TextEdit::singleline(acc).id_salt("confirm_account"));
-                        ui.end_row();
-                        ui.label(t("Password:"));
-                        ui.add(
-                            egui::TextEdit::singleline(pw)
-                                .password(true)
-                                .id_salt("confirm_password"),
-                        );
-                        ui.end_row();
-                    });
+            let help = at(o, [11.0, 459.0, 20.0, 23.0]);
+            // ponytail: no help pages in BaseCraft; the ? is greyed.
+            let name = format!("{} ?", t("Help"));
+            ui.interact(help, ui.scope_id().with("sec_help"), egui::Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &name));
+            let ink = rgb(0x666866);
+            let c = help.center();
+            ui.painter()
+                .circle_stroke(c, 8.0, egui::Stroke::new(1.0, ink));
+            let font = chrome::font(wpf::PX);
+            ui.painter()
+                .text(c, egui::Align2::CENTER_CENTER, "?", font, ink);
+            let adv = t("Advanced Settings...");
+            if wpf::button(ui, at(o, [37.0, 459.0, 151.0, 23.0]), adv, true, false).clicked() {
+                m.advanced = true;
             }
+            caption(ui, at(o, [56.0, 463.0, 113.0, 15.0]), adv);
             if let Some(e) = &m.error {
-                ui.colored_label(egui::Color32::RED, e);
+                let r = at(o, [200.0, 463.0, 460.0, 15.0]);
+                wpf::text_in(ui, r, e, e, egui::Color32::RED);
             }
-            ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    close = Some(false);
+            if wpf::button(ui, at(o, [674.0, 459.0, 75.0, 23.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [755.0, 459.0, 80.0, 23.0]);
+            if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
+            let ctx = ui.ctx().clone();
+            if m.advanced {
+                egui::Modal::new(egui::Id::NULL.with("security_advanced")).show(&ctx, |ui| {
+                    ui.set_min_width(760.0);
+                    ui.heading(t("Privilege Sets"));
+                    sets_tab(ui, &mut m, d);
+                    if ui.button(t("Close")).clicked() {
+                        m.advanced = false;
+                    }
+                });
+            }
+            if let Some((mut acc, mut pw)) = m.confirm.take() {
+                let mut keep = true;
+                egui::Modal::new(egui::Id::NULL.with("security_confirm")).show(&ctx, |ui| {
+                    ui.strong(t("Confirm Full Access Login"));
+                    ui.label(t(
+                        "Enter a full access account name and password to save these changes.",
+                    ));
+                    egui::Grid::new("confirm_grid")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            ui.label(t("Account Name:"));
+                            ui.add(egui::TextEdit::singleline(&mut acc).id_salt("confirm_account"));
+                            ui.end_row();
+                            ui.label(t("Password:"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut pw)
+                                    .password(true)
+                                    .id_salt("confirm_password"),
+                            );
+                            ui.end_row();
+                        });
+                    if let Some(e) = &m.error {
+                        ui.colored_label(egui::Color32::RED, e);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Sign In")).clicked() {
+                            close = Some(true);
+                        }
+                        if ui.button(t("Back")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if keep {
+                    m.confirm = Some((acc, pw));
                 }
-                if ui.button(t("OK")).clicked() {
-                    close = Some(true);
-                }
-            });
+            }
         });
+        if shut {
+            close = Some(false);
+        }
         match close {
             None => self.security.manage = Some(m),
             Some(false) => {}
@@ -673,111 +755,230 @@ impl App {
     }
 }
 
-fn accounts_tab(ui: &mut egui::Ui, m: &mut Manage) {
-    let set_name =
-        |sec: &Security, id: u32| sec.set(id).map(|s| s.name.clone()).unwrap_or_default();
-    ui.horizontal(|ui| {
-        if ui.button(t("New")).clicked() {
-            let n = (1..)
-                .map(|i| format!("{} {i}", t("Account")))
-                .find(|n| m.sec.account_named(n).is_none())
-                .unwrap_or_default();
-            let mut a = Account::new(&n, "", 2);
-            a.must_change = true;
-            m.account = Some(m.sec.add_account(a));
+/// A name as FileMaker shows it: the built-in accounts and sets in the
+/// interface's language.
+fn shown(s: &str) -> String {
+    let s = s.replace('\u{e002}', t("Guest"));
+    match s.as_str() {
+        "[Guest]" => format!("[{}]", t("Guest")),
+        "[Full Access]" => t("[Full Access]").into(),
+        "[Data Entry Only]" => t("[Data Entry Only]").into(),
+        "[Read-Only Access]" => t("[Read-Only Access]").into(),
+        _ => s,
+    }
+}
+
+/// A caption's own text box over `r` (drawn by its button), named `s`.
+fn caption(ui: &egui::Ui, r: egui::Rect, s: &str) {
+    let id = ui.scope_id().with(("sec_caption", s));
+    ui.interact(r, id, egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+}
+
+/// The accounts as FileMaker lists them (VIS-36): priority, active, type,
+/// name (bold), privilege set (a drop-down on the row; [Full Access] in
+/// red) and description, 24 px rows; + New and − under the list.
+fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
+    use wpf::{INK, at};
+    let width = if m.account.is_some() { 524.0 } else { 824.0 };
+    let frame = at(o, [11.0, 70.0, width, 379.0]);
+    wpf::list_box(ui, frame, rgb(0xB4B4B4));
+    let clip = ui.clip_rect().intersect(frame.shrink(1.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(frame));
+    ui.set_clip_rect(clip);
+    chrome::region(&ui, at(o, [14.0, 71.0, 818.0, 20.0]), "en-tête de colonnes");
+    for (x, w, title) in [
+        (14.0, 42.0, t("Priority")),
+        (56.0, 29.0, t("Active")),
+        (85.0, 101.0, t("Type")),
+        (186.0, 109.0, t("Name")),
+        (295.0, 165.0, t("Privilege Set")),
+        (460.0, 300.0, t("Description")),
+    ] {
+        wpf::header_cell(&ui, at(o, [x, 71.0, w, 20.0]), &format!("colonne {title}"));
+        wpf::text_in(
+            &ui,
+            at(o, [x + 2.0, 73.0, w - 4.0, 15.0]),
+            title,
+            title,
+            INK,
+        );
+    }
+    let sets: Vec<(u32, String, bool)> = m
+        .sec
+        .sets
+        .iter()
+        .map(|s| (s.id, shown(&s.name), s.full_access()))
+        .collect();
+    let mut y = 91.0;
+    for (i, a) in m.sec.accounts.iter_mut().enumerate() {
+        let row = at(o, [12.0, y, 822.0, 24.0]);
+        if m.account == Some(a.id) {
+            ui.painter().rect_filled(row, 0.0, rgb(0xCCE8FF));
         }
-        let can_delete = m.account.is_some_and(|id| id != 1);
-        if ui
-            .add_enabled(can_delete, egui::Button::new(t("Delete")))
-            .clicked()
-            && let Some(id) = m.account.take()
-        {
-            m.sec.accounts.retain(|a| a.id != id);
-            m.passwords.remove(&id);
+        let mut hits = vec![wpf::row(&ui, row, ("sec_row", a.id))];
+        let n = (i + 1).to_string();
+        hits.push(wpf::text(&ui, o, 18.0, y + 5.0, &n, INK));
+        let r = at(o, [60.0, y + 4.0, 16.0, 16.0]);
+        wpf::check_bare(&ui, r, t("Active"), &mut a.active, true);
+        hits.push(wpf::text(&ui, o, 89.0, y + 5.0, t("FileMaker File"), INK));
+        let nm = shown(&a.name);
+        let w = wpf::styled_width(&ui, &nm, [true, false]);
+        let r = at(o, [190.0, y + 5.0, w.min(100.0), 15.0]);
+        hits.push(wpf::styled(&ui, r, &nm, INK, [true, false]));
+        // The set: a drop-down look, its border while hovered.
+        let (set, full) = sets
+            .iter()
+            .find(|s| s.0 == a.privilege_set)
+            .map_or((String::new(), false), |s| (s.1.clone(), s.2));
+        let r = at(o, [299.0, y + 1.0, 153.0, 22.0]);
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with(("sec_set", a.id)),
+            egui::Sense::click(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &set));
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_stroke(
+                r,
+                0.0,
+                egui::Stroke::new(1.0, rgb(0x7EB4EA)),
+                egui::StrokeKind::Inside,
+            );
         }
-    });
-    egui::ScrollArea::vertical()
-        .id_salt("accounts_list")
-        .max_height(180.0)
-        .show(ui, |ui| {
-            egui::Grid::new("accounts_grid")
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(t("Active"));
-                    ui.strong(t("Account"));
-                    ui.strong(t("Privilege Set"));
-                    ui.end_row();
-                    let rows: Vec<(u32, String, bool, String)> = m
-                        .sec
-                        .accounts
-                        .iter()
-                        .map(|a| {
-                            (
-                                a.id,
-                                a.name.clone(),
-                                a.active,
-                                set_name(&m.sec, a.privilege_set),
-                            )
-                        })
-                        .collect();
-                    for (id, name, mut active, set) in rows {
-                        if ui.checkbox(&mut active, "").changed()
-                            && let Some(a) = m.sec.accounts.iter_mut().find(|a| a.id == id)
-                        {
-                            a.active = active;
-                        }
-                        if ui.selectable_label(m.account == Some(id), name).clicked() {
-                            m.account = Some(id);
-                        }
-                        ui.label(set);
-                        ui.end_row();
-                    }
-                });
+        let ink = if full { egui::Color32::RED } else { INK };
+        let font = chrome::font(wpf::PX);
+        p.text(
+            r.left_center() + egui::vec2(4.0, -1.0),
+            egui::Align2::LEFT_CENTER,
+            &set,
+            font,
+            ink,
+        );
+        if resp.hovered() {
+            let c = egui::pos2(r.right() - 10.0, r.center().y);
+            let s = egui::Stroke::new(1.0, rgb(0x606060));
+            p.line_segment([c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0)], s);
+            p.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)], s);
+        }
+        egui::Popup::menu(&resp).show(|ui| {
+            for (sid, n, _) in &sets {
+                if ui.selectable_label(a.privilege_set == *sid, n).clicked() {
+                    a.privilege_set = *sid;
+                }
+            }
         });
-    ui.separator();
-    let sets: Vec<(u32, String)> = m.sec.sets.iter().map(|s| (s.id, s.name.clone())).collect();
-    let Some(id) = m.account else { return };
+        let r = at(o, [462.0, y + 5.0, 0.0, 15.0]);
+        hits.push(wpf::cell(&ui, r, 290.0, &a.description, INK));
+        if hits.iter().any(egui::Response::clicked) {
+            m.account = if m.account == Some(a.id) {
+                None
+            } else {
+                Some(a.id)
+            };
+        }
+        y += 24.0;
+    }
+    // + New, duplicate (greyed: BaseCraft copies no account), − Delete.
+    let bar = [rgb(0xDDDDDD), rgb(0xB4B4B4)];
+    let strip = at(o, [12.0, 430.0, width - 2.0, 18.0]);
+    ui.painter().rect_filled(strip, 0.0, bar[0]);
+    ui.painter().hline(
+        strip.x_range(),
+        strip.top() + 0.5,
+        egui::Stroke::new(1.0, bar[1]),
+    );
+    let new = wpf::tool_button(
+        &ui,
+        at(o, [11.0, 430.0, 77.0, 19.0]),
+        t("New"),
+        true,
+        bar,
+        |p, r, ink| {
+            let c = r.left_center() + egui::vec2(11.0, 0.0);
+            let s = egui::Stroke::new(1.5, ink);
+            p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], s);
+            p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], s);
+        },
+    );
+    wpf::text(&ui, o, 32.0, 432.0, t("New"), INK);
+    if new.clicked() {
+        let n = (1..)
+            .map(|i| format!("{} {i}", t("Account")))
+            .find(|n| m.sec.account_named(n).is_none())
+            .unwrap_or_default();
+        let mut a = Account::new(&n, "", 2);
+        a.must_change = true;
+        m.account = Some(m.sec.add_account(a));
+    }
+    let r = at(o, [88.0, 430.0, 18.0, 19.0]);
+    wpf::tool_button(&ui, r, t("Duplicate"), false, bar, |p, r, ink| {
+        let s = egui::Stroke::new(1.0, ink);
+        let b = egui::Rect::from_center_size(r.center(), egui::vec2(7.0, 7.0));
+        p.rect_stroke(
+            b.translate(egui::vec2(-1.0, -1.0)),
+            0.0,
+            s,
+            egui::StrokeKind::Inside,
+        );
+        p.rect_stroke(
+            b.translate(egui::vec2(1.0, 1.0)),
+            0.0,
+            s,
+            egui::StrokeKind::Inside,
+        );
+    });
+    let can_delete = m.account.is_some_and(|id| id != 1);
+    let r = at(o, [106.0, 430.0, 20.0, 19.0]);
+    let del = wpf::tool_button(&ui, r, "−", can_delete, bar, |p, r, ink| {
+        let c = r.center();
+        let s = egui::Stroke::new(1.5, ink);
+        p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], s);
+    });
+    if del.clicked()
+        && let Some(id) = m.account.take()
+    {
+        m.sec.accounts.retain(|a| a.id != id);
+        m.passwords.remove(&id);
+    }
+}
+
+/// The selected account's details: name, password, set, description.
+fn account_panel(ui: &mut egui::Ui, m: &mut Manage, id: u32) {
+    let sets: Vec<(u32, String)> = m.sec.sets.iter().map(|s| (s.id, shown(&s.name))).collect();
     let pw = m.passwords.entry(id).or_default();
     let Some(a) = m.sec.accounts.iter_mut().find(|a| a.id == id) else {
         return;
     };
-    egui::Grid::new("account_edit")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label(t("Name:"));
-            ui.add_enabled(
-                !a.is_guest(),
-                egui::TextEdit::singleline(&mut a.name).id_salt("acc_name"),
-            );
-            ui.end_row();
-            if !a.is_guest() {
-                ui.label(t("New password:"));
-                ui.add(
-                    egui::TextEdit::singleline(pw)
-                        .password(true)
-                        .hint_text(t("(unchanged)"))
-                        .id_salt("acc_password"),
-                );
-                ui.end_row();
+    ui.label(t("Name:"));
+    ui.add_enabled(
+        !a.is_guest(),
+        egui::TextEdit::singleline(&mut a.name).id_salt("acc_name"),
+    );
+    if !a.is_guest() {
+        ui.label(t("New password:"));
+        ui.add(
+            egui::TextEdit::singleline(pw)
+                .password(true)
+                .hint_text(t("(unchanged)"))
+                .id_salt("acc_password"),
+        );
+    }
+    ui.label(t("Privilege Set"));
+    egui::ComboBox::from_id_salt("acc_set")
+        .selected_text(
+            sets.iter()
+                .find(|s| s.0 == a.privilege_set)
+                .map_or("", |s| s.1.as_str()),
+        )
+        .show_ui(ui, |ui| {
+            for (sid, n) in &sets {
+                ui.selectable_value(&mut a.privilege_set, *sid, n);
             }
-            ui.label(t("Privilege Set"));
-            egui::ComboBox::from_id_salt("acc_set")
-                .selected_text(
-                    sets.iter()
-                        .find(|s| s.0 == a.privilege_set)
-                        .map_or("", |s| s.1.as_str()),
-                )
-                .show_ui(ui, |ui| {
-                    for (sid, n) in &sets {
-                        ui.selectable_value(&mut a.privilege_set, *sid, n);
-                    }
-                });
-            ui.end_row();
-            ui.label(t("Description:"));
-            ui.add(egui::TextEdit::singleline(&mut a.description).id_salt("acc_desc"));
-            ui.end_row();
         });
-    ui.checkbox(&mut a.active, t("Active"));
+    ui.label(t("Description:"));
+    ui.add(egui::TextEdit::singleline(&mut a.description).id_salt("acc_desc"));
     if !a.is_guest() {
         ui.checkbox(
             &mut a.must_change,

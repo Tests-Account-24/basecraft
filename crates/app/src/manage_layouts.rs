@@ -26,7 +26,7 @@ fn tile(p: &egui::Painter, r: egui::Rect, fill: u32, ink: u32, marks: &[[f32; 4]
     }
 }
 
-fn magnifier(p: &egui::Painter, r: egui::Rect) {
+pub(crate) fn magnifier(p: &egui::Painter, r: egui::Rect) {
     let s = Stroke::new(2.0, rgb(0x747474));
     let c = r.min + vec2(6.5, 6.5);
     p.circle_stroke(c, 4.5, s);

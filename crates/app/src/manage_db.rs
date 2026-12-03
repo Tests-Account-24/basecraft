@@ -588,7 +588,7 @@ fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
 /// The five fields a new table gets (APP-05 §2.3). 🔸 Their options are
 /// FileMaker's usual ones (UUID key, creation and modification stamps);
 /// their comments are not known.
-fn standard_fields() -> Vec<FieldSpec> {
+pub(crate) fn standard_fields() -> Vec<FieldSpec> {
     let mut key = FieldSpec::new(l("Clé primaire", "PrimaryKey"), DataType::Text);
     key.auto_enter.calculation = Some("Get ( UUID )".into());
     key.auto_enter.prohibit_modification = true;
@@ -4266,7 +4266,9 @@ mod tests {
     /// A double click needs two clicks within 0.3 s, steps included.
     fn harness_dt(dt: f32) -> Harness<'static, App> {
         let mut app = App::default();
-        app.new_blank();
+        // An empty table (Create › Blank adds the standard fields).
+        let name = crate::launch::t("Untitled");
+        app.open_more(name.into(), fmp12::schema_edit::new_file(name).unwrap());
         let mut h = Harness::builder()
             .with_size([1200.0, 1000.0])
             .with_step_dt(dt)

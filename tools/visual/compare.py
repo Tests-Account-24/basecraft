@@ -141,11 +141,11 @@ def same_font(a, b):
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style")
+KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style", "vignette")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
+DECOR = ("séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -199,10 +199,22 @@ def described(label):
     return norm(s), value
 
 
+# What FileMaker shows that is not BaseCraft's to draw, in capture pixels:
+# Claris's remote announcement banner (VIS-40). Left to the pixel score.
+NOT_OURS = {"VIS-40": (121, 60, 558, 121)}
+
+
+def not_ours(vis, ctl):
+    """In a NOT_OURS area of window `vis` (`ctl` in capture pixels)."""
+    a = NOT_OURS.get(vis)
+    return bool(a) and a[0] <= ctl["x"] and a[1] <= ctl["y"] and ctl["x"] + ctl["w"] <= a[0] + a[2] and ctl["y"] + ctl["h"] <= a[1] + a[3]
+
+
 def decorative(ctl, states):
-    """Ink measured on the capture (icons, captions) or a drawn element."""
+    """Ink measured on the capture (icons, captions), a drawn element, or
+    text masked in the capture (« masqué »: the user's own file names)."""
     label = ctl["label"]
-    if "texte seul" in states.get(label, ""):
+    if "texte seul" in states.get(label, "") or "masqué" in label:
         return True
     inner = label.strip().lstrip("(").lower()
     return label.strip().startswith("(") and inner.startswith(DECOR)
@@ -258,10 +270,11 @@ def layout_score(sheet, bc):
     for ctl in sheet["controls"]:
         # Capture pixels to client pixels; the title and menu bars (above
         # the client area, drawn by Windows) are not compared.
+        ours = not not_ours(bc.get("id"), ctl)
         ctl = dict(ctl, x=ctl["x"] - dx, y=ctl["y"] - dy)
         if ctl["y"] + ctl["h"] <= 0 or ctl["x"] + ctl["w"] <= 0:
             continue
-        if decorative(ctl, states):
+        if decorative(ctl, states) or not ours:
             i = match(ctl, widgets, set())
             if i is not None and inside(widgets[i]["rect"], ctl):
                 got = widgets[i]["label"] or widgets[i]["value"]
@@ -405,6 +418,9 @@ def check():
     assert described("(zone d'édition du script)") == ("édition du script", None)
     assert described("(zone du graphe)") == ("graphe", None)
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
+    assert decorative({"label": "(nom du fichier, rangée 1, masqué)"}, {})
+    assert not_ours("VIS-40", {"x": 136, "y": 143, "w": 78, "h": 25})
+    assert not not_ours("VIS-40", {"x": 111, "y": 198, "w": 160, "h": 160})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)
     bc["widgets"][0]["rect"] = [699, 499, 88, 26]
