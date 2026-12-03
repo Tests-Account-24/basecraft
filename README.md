@@ -63,7 +63,7 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 | Data engine (`crates/engine`): records, find, sort, calculated fields | 🚧 |
 | GUI (egui): read-only viewer, layouts drawn in form view | 🚧 |
 | `.fmp12` writing: unchanged rewrite, new/edited/deleted records | 🚧 |
-| Look of the windows next to FileMaker Pro 26 ([VISUAL.md](docs/VISUAL.md)) | Visually verified: 56 of 83 windows |
+| Look of the windows next to FileMaker Pro 26 ([VISUAL.md](docs/VISUAL.md)) | Visually verified: 60 of 84 windows |
 
 ## Progress to 1.0
 

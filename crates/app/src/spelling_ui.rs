@@ -176,6 +176,8 @@ pub struct Check {
     suggestions: Vec<String>,
     /// The questionable word the box was filled from.
     shown: Option<usize>,
+    /// The suggestion selected (the first, as the word is shown).
+    pick: Option<usize>,
     /// Replacements in `text`, made on *Fin*.
     reps: Vec<(Range<usize>, String)>,
     error: Option<String>,
@@ -243,6 +245,7 @@ impl Check {
             word: String::new(),
             suggestions: Vec::new(),
             shown: None,
+            pick: None,
             reps: Vec::new(),
             error: None,
         };
@@ -260,7 +263,21 @@ impl Check {
                 .current()
                 .map_or(String::new(), |q| q.word.clone());
             self.suggestions = suggest(&self.word);
+            self.pick = (!self.suggestions.is_empty()).then_some(0);
         }
+    }
+
+    /// The text of the word's line before and after `word` (30 characters
+    /// at most each), for the context strip.
+    fn context(&self, word: Range<usize>) -> (String, String) {
+        let line_start = self.text[..word.start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = self.text[word.end..]
+            .find('\n')
+            .map_or(self.text.len(), |i| word.end + i);
+        let before: Vec<char> = self.text[line_start..word.start].chars().collect();
+        let before: String = before[before.len().saturating_sub(30)..].iter().collect();
+        let after: String = self.text[word.end..line_end].chars().take(30).collect();
+        (before, after)
     }
 
     fn replace(&mut self) {
@@ -434,77 +451,106 @@ impl App {
         self.file_options_dialog(ctx);
     }
 
+    /// « Orthographe » at VIS-66's rectangles, a 336 × 246 px WPF dialog:
+    /// the word, the suggestions (the first selected), five buttons, the
+    /// status and counters, the word in its context underlined in red.
     fn check_dialog(&mut self, ctx: &egui::Context) {
+        use wpf::{INK, at};
         let Some(c) = self.spell.check.as_mut() else {
             return;
         };
         let mut close = None;
         let main = has_main();
-        egui::Modal::new(egui::Id::NULL.with("spelling")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.heading(l("Orthographe", "Spelling"));
-            if !main {
-                ui.label(no_main());
-            }
-            ui.horizontal(|ui| {
-                ui.label(l("Mot :", "Word:"));
-                ui.add_enabled(
-                    !c.walk.finished(),
-                    egui::TextEdit::singleline(&mut c.word).id_salt("spell_word"),
-                );
-            });
-            ui.label(l("Liste des mots suggérés", "Suggestions"));
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_min_size(egui::vec2(380.0, 80.0));
-                for s in c.suggestions.clone() {
-                    if ui.selectable_label(c.word == s, &s).clicked() {
-                        c.word = s;
-                    }
-                }
-            });
-            ui.label(format!("{} {}", l("Etat :", "Status:"), c.walk.status()));
-            ui.label(format!(
-                "{}   {}",
-                c.walk.checked_text(),
-                c.walk.questionable_text()
-            ));
-            if let Some(e) = &c.error {
-                ui.colored_label(egui::Color32::RED, e);
-            }
+        let title = l("Orthographe", "Spelling");
+        let shut = wpf::dialog(ctx, "spelling", title, [336.0, 246.0], |ui| {
+            let o = wpf::origin(ui);
             let on = !c.walk.finished();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(on, egui::Button::new(l("Remplacer", "Replace")))
-                    .clicked()
-                {
-                    c.replace();
+            let mot = l("Mot :", "Word:");
+            wpf::text(ui, o, 19.0, 48.0, mot, INK);
+            let name = l("Mot", "Word");
+            wpf::text_box(ui, at(o, [50.0, 45.0, 180.0, 22.0]), &mut c.word, name, on);
+            let list = at(o, [50.0, 70.0, 180.0, 104.0]);
+            wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
+            if !main {
+                // BaseCraft ships no main dictionary: no suggestions.
+                let r = list.shrink(4.0);
+                wpf::para(ui, r, no_main());
+            }
+            for (i, s) in c.suggestions.clone().into_iter().enumerate().take(5) {
+                let y = 72.0 + 20.0 * i as f32;
+                let r = at(o, [52.0, y, 176.0, 19.0]);
+                if c.pick == Some(i) {
+                    let p = ui.painter();
+                    p.rect_filled(r, 0.0, crate::chrome::rgb(0xEFEFEF));
+                    let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
+                    p.rect_stroke(r, 0.0, line, egui::StrokeKind::Inside);
                 }
-                if ui
-                    .add_enabled(on, egui::Button::new(l("Vérifier", "Check")))
-                    .clicked()
-                {
-                    c.suggestions = suggest(&c.word);
+                let row = wpf::row(ui, r, ("spell_sug", i));
+                let cell = wpf::cell(
+                    ui,
+                    at(o, [62.0, y + 2.0, 160.0, 15.0]),
+                    160.0,
+                    &s,
+                    wpf::ROW_INK,
+                );
+                if row.clicked() || cell.clicked() {
+                    c.pick = Some(i);
+                    c.word = s;
                 }
-                if ui
-                    .add_enabled(on, egui::Button::new(l("Ignorer tout", "Skip")))
-                    .clicked()
-                {
-                    c.ignore_all();
-                }
-                if ui
-                    .add_enabled(on, egui::Button::new(l("Enregistrer", "Learn")))
-                    .clicked()
-                {
-                    c.save();
-                }
-                if ui.button(l("Fin", "Done")).clicked() {
+            }
+            let b = |y: f32| at(o, [254.0, y, 75.0, 22.0]);
+            if wpf::button(ui, b(45.0), l("Remplacer", "Replace"), on, false).clicked() {
+                c.replace();
+            }
+            if wpf::button(ui, b(71.0), l("Vérifier", "Check"), on, false).clicked() {
+                c.suggestions = suggest(&c.word);
+                c.pick = (!c.suggestions.is_empty()).then_some(0);
+            }
+            if wpf::button(ui, b(99.0), l("Ignorer tout", "Skip"), on, false).clicked() {
+                c.ignore_all();
+            }
+            if wpf::button(ui, b(125.0), l("Enregistrer", "Learn"), on, false).clicked() {
+                c.save();
+            }
+            // *Annuler* drops the replacements; once one is made or the
+            // check is over, *Fin* writes them.
+            if !on || !c.reps.is_empty() {
+                if wpf::button(ui, b(151.0), l("Fin", "Done"), true, true).clicked() {
                     close = Some(true);
                 }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    close = Some(false);
-                }
-            });
+            } else if wpf::button(ui, b(151.0), l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
+            // As wide as measured (29 px; the text is 26).
+            let s = l("Etat :", "Status:");
+            wpf::text_in(ui, at(o, [21.0, 182.0, 29.0, 15.0]), s, s, INK);
+            wpf::text(ui, o, 53.0, 182.0, c.walk.status(), INK);
+            wpf::text(ui, o, 187.0, 182.0, &c.walk.checked_text(), INK);
+            wpf::text(ui, o, 187.0, 196.0, &c.walk.questionable_text(), INK);
+            if let Some(e) = &c.error {
+                wpf::text(ui, o, 21.0, 212.0, e, egui::Color32::RED);
+            }
+            // The context: the word in its line, underlined in red.
+            let strip = at(o, [10.0, 232.0, 319.0, 20.0]);
+            let p = ui.painter();
+            p.rect_filled(strip, 0.0, egui::Color32::WHITE);
+            let frame = egui::Stroke::new(1.0, crate::chrome::rgb(0xA0A0A0));
+            p.rect_stroke(strip, 0.0, frame, egui::StrokeKind::Inside);
+            if let Some(q) = c.walk.current() {
+                let (before, after) = c.context(q.range.clone());
+                let (a, w) = (format!("…{before}"), &c.text[q.range.clone()]);
+                let s = format!("{a}{w}{after}…");
+                let r = strip.shrink2(egui::vec2(4.0, 2.0));
+                wpf::text_in(ui, r, &s, &s, INK);
+                let x0 = r.min.x + wpf::width(ui, &a);
+                let x1 = x0 + wpf::width(ui, w);
+                wavy(ui.painter(), x0, x1, r.min.y + 15.0);
+            }
+            wpf::region(ui, strip, l("contexte", "context"));
         });
+        if shut {
+            close = Some(false);
+        }
         match close {
             Some(true) => {
                 if let Some(c) = self.spell.check.take()
@@ -524,73 +570,100 @@ impl App {
         }
     }
 
+    /// « Sélectionner des dictionnaires » at VIS-67's rectangles, a 447 ×
+    /// 175 px WPF dialog. BaseCraft's main dictionary is a word list
+    /// chosen in *Langue du dictionnaire* (its file name; « Autre... »
+    /// picks one); its user dictionary has a fixed place, so *Sélectionner...*
+    /// and *Créer...* are greyed.
     fn dictionaries_dialog(&mut self, ctx: &egui::Context) {
+        use wpf::{INK, at};
         let Some((path, mode)) = self.spell.dicts.as_mut() else {
             return;
         };
         let mut close = None;
-        egui::Modal::new(egui::Id::NULL.with("spell_dicts")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.heading(l("Sélectionner des dictionnaires", "Select Dictionaries"));
-            ui.label(l(
-                "Dictionnaire principal (une liste de mots, un mot par ligne) :",
-                "Main dictionary (a word list, one word per line):",
-            ));
-            ui.horizontal(|ui| {
-                if path.is_empty() {
-                    ui.label(no_main());
-                } else {
-                    ui.label(path.as_str());
-                }
-            });
-            ui.horizontal(|ui| {
+        let title = l("Sélectionner des dictionnaires", "Select Dictionaries");
+        let shut = wpf::dialog(ctx, "spell_dicts", title, [447.0, 175.0], |ui| {
+            let o = wpf::origin(ui);
+            wpf::text(
+                ui,
+                o,
+                16.0,
+                45.0,
+                l("Langue du dictionnaire :", "Dictionary language:"),
+                INK,
+            );
+            let none = l("Aucun", "None");
+            let current = std::path::Path::new(path.as_str())
+                .file_stem()
+                .map_or(none.to_string(), |s| s.to_string_lossy().into_owned());
+            let other = l("Autre...", "Other...");
+            let items = [
+                (0, none, path.is_empty()),
+                (1, current.as_str(), !path.is_empty()),
+                (2, other, false),
+            ];
+            let items = if path.is_empty() {
+                [items[0], items[2]].to_vec()
+            } else {
+                items.to_vec()
+            };
+            let r = at(o, [151.0, 42.0, 151.0, 21.0]);
+            match wpf::combo(ui, r, "spell_main", &current, true, &items) {
+                Some(0) => path.clear(),
                 #[cfg(not(target_arch = "wasm32"))]
-                if ui.button(l("Sélectionner…", "Select…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new()
+                Some(2) => {
+                    if let Some(f) = rfd::FileDialog::new()
                         .add_filter(l("Liste de mots", "Word list"), &["txt", "dic", "lst"])
                         .pick_file()
-                {
-                    *path = f.to_string_lossy().into_owned();
+                    {
+                        *path = f.to_string_lossy().into_owned();
+                    }
                 }
-                if ui
-                    .add_enabled(!path.is_empty(), egui::Button::new(l("Aucun", "None")))
-                    .clicked()
-                {
-                    path.clear();
-                }
-            });
-            ui.radio_value(
-                mode,
-                DictionaryMode::MainAndUser,
-                l(
-                    "Utiliser le dictionnaire principal et le dictionnaire utilisateur",
-                    "Use main and user dictionaries",
-                ),
-            );
-            ui.radio_value(
-                mode,
-                DictionaryMode::MainOnly,
-                l(
-                    "Utiliser uniquement le dictionnaire principal",
-                    "Use main dictionary only",
-                ),
-            );
-            if let Some(p) = user_path() {
-                ui.label(format!(
-                    "{} {}",
-                    l("Dictionnaire utilisateur :", "User dictionary:"),
-                    p.display()
-                ));
+                _ => {}
             }
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    close = Some(true);
-                }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    close = Some(false);
-                }
-            });
+            let g = l("Options de dictionnaire", "Dictionary Options");
+            wpf::group(ui, o, [11.0, 73.0, 426.0, 121.0], g, wpf::BG);
+            let only = l(
+                "Utiliser uniquement le dictionnaire principal",
+                "Use main dictionary only",
+            );
+            let r = at(o, [16.0, 92.0, 250.0, 14.0]);
+            if wpf::radio_in(ui, r, only, *mode == DictionaryMode::MainOnly, true) {
+                *mode = DictionaryMode::MainOnly;
+            }
+            let both = l(
+                "Utiliser le dictionnaire principal et le dictionnaire utilisateur",
+                "Use main and user dictionaries",
+            );
+            let r = at(o, [16.0, 112.0, 328.0, 14.0]);
+            if wpf::radio_in(ui, r, both, *mode == DictionaryMode::MainAndUser, true) {
+                *mode = DictionaryMode::MainAndUser;
+            }
+            let shown = short_user_path();
+            let r = at(o, [35.0, 131.0, 393.0, 29.0]);
+            wpf::para_named(
+                ui,
+                r,
+                l("chemin du dictionnaire utilisateur", "user dictionary path"),
+                &shown,
+            );
+            // ponytail: the user dictionary's place is fixed (BaseCraft's
+            // settings folder); choosing or creating another, not done.
+            let r = at(o, [35.0, 164.0, 85.0, 22.0]);
+            wpf::button(ui, r, l("Sélectionner...", "Select..."), false, false);
+            let r = at(o, [126.0, 164.0, 75.0, 22.0]);
+            wpf::button(ui, r, l("Créer...", "Create..."), false, false);
+            if wpf::button(ui, at(o, [272.0, 164.0, 75.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [353.0, 164.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
         });
+        if shut {
+            close = Some(false);
+        }
         if close == Some(true)
             && let Some((path, mode)) = self.spell.dicts.clone()
         {
@@ -607,7 +680,11 @@ impl App {
         }
     }
 
+    /// « Dictionnaire utilisateur » at VIS-68's rectangles, a 295 × 245 px
+    /// WPF dialog: the word and *Ajouter*, the list, *Supprimer*,
+    /// *Importer...*, *Exporter...*.
     fn user_dictionary_dialog(&mut self, ctx: &egui::Context) {
+        use wpf::{INK, at};
         let Some((word, user)) = self.spell.user.as_mut() else {
             return;
         };
@@ -615,45 +692,80 @@ impl App {
         let mut error = None;
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut notice = None;
-        egui::Modal::new(egui::Id::NULL.with("spell_user")).show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.heading(l("Dictionnaire utilisateur", "Edit User Dictionary"));
-            ui.horizontal(|ui| {
-                ui.label(l("Mot :", "Word:"));
-                ui.add(egui::TextEdit::singleline(word).id_salt("spell_user_word"));
-            });
+        let title = l("Dictionnaire utilisateur", "Edit User Dictionary");
+        let shut = wpf::dialog(ctx, "spell_user", title, [295.0, 245.0], |ui| {
+            let o = wpf::origin(ui);
+            let mot = l("Mot", "Word");
+            wpf::text(ui, o, 11.0, 41.0, mot, INK);
+            if ui
+                .data(|d| d.get_temp::<bool>(egui::Id::NULL.with("spell_user_focus")))
+                .is_none()
+            {
+                ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("spell_user_focus"), true));
+                wpf::select_all(ui, mot);
+            }
+            wpf::text_box(ui, at(o, [11.0, 59.0, 196.0, 22.0]), word, mot, true);
             let some = !word.trim().is_empty();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(some, egui::Button::new(l("Ajouter", "Add")))
-                    .clicked()
-                {
-                    match user.add_word(word.trim()) {
-                        Ok(_) => word.clear(),
-                        Err(e) => error = Some(e.to_string()),
-                    }
+            let r = at(o, [211.0, 59.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Ajouter", "Add"), some, false).clicked() {
+                match user.add_word(word.trim()) {
+                    Ok(_) => word.clear(),
+                    Err(e) => error = Some(e.to_string()),
                 }
-                if ui
-                    .add_enabled(some, egui::Button::new(l("Supprimer", "Remove")))
-                    .clicked()
-                    && user.remove_word(word.trim())
-                {
-                    word.clear();
-                }
-            });
+            }
+            wpf::text(
+                ui,
+                o,
+                11.0,
+                95.0,
+                l("Dictionnaire utilisateur", "User dictionary"),
+                INK,
+            );
+            let list = at(o, [11.0, 113.0, 275.0, 81.0]);
+            wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
+            wpf::region(ui, list, l("liste du dictionnaire", "dictionary list"));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
             egui::ScrollArea::vertical()
-                .max_height(200.0)
-                .show(ui, |ui| {
+                .id_salt("spell_user_list")
+                .show(&mut child, |ui| {
                     for w in user.words() {
-                        if ui.selectable_label(*word == w, &w).clicked() {
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 18.0),
+                            egui::Sense::hover(),
+                        );
+                        if *word == w {
+                            ui.painter()
+                                .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                        }
+                        let row = wpf::row(ui, r, ("spell_user_row", &w));
+                        let cell = wpf::cell(
+                            ui,
+                            r.translate(egui::vec2(4.0, 2.0)),
+                            r.width() - 8.0,
+                            &w,
+                            wpf::ROW_INK,
+                        );
+                        if row.clicked() || cell.clicked() {
                             *word = w;
                         }
                     }
                 });
+            let listed = some && user.contains(word.trim());
+            let r = at(o, [11.0, 204.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Supprimer", "Remove"), listed, false).clicked()
+                && user.remove_word(word.trim())
+            {
+                word.clear();
+            }
             // LOC-03 §2.5.1: the words reach the .upr only on OK.
+            let native = cfg!(not(target_arch = "wasm32"));
+            let r = at(o, [131.0, 204.0, 75.0, 22.0]);
+            let _import = wpf::button(ui, r, l("Importer...", "Import..."), native, false);
+            let r = at(o, [211.0, 204.0, 75.0, 22.0]);
+            let _export = wpf::button(ui, r, l("Exporter...", "Export..."), native, false);
             #[cfg(not(target_arch = "wasm32"))]
-            ui.horizontal(|ui| {
-                if ui.button(l("Importer…", "Import…")).clicked()
+            {
+                if _import.clicked()
                     && let Some(p) = rfd::FileDialog::new()
                         .set_title(l("Importer", "Import"))
                         .pick_file()
@@ -666,7 +778,7 @@ impl App {
                         Err(e) => error = Some(e.to_string()),
                     }
                 }
-                if ui.button(l("Exporter…", "Export…")).clicked()
+                if _export.clicked()
                     && let Some(p) = rfd::FileDialog::new()
                         .set_title(l("Exporter", "Export"))
                         .set_file_name(l("Sans titre.txt", "Untitled.txt"))
@@ -677,16 +789,21 @@ impl App {
                         Err(e) => error = Some(e.to_string()),
                     }
                 }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    close = Some(true);
-                }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    close = Some(false);
-                }
-            });
+            }
+            if wpf::button(ui, at(o, [131.0, 244.0, 75.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [211.0, 244.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
         });
+        if shut {
+            close = Some(false);
+        }
+        if close.is_some() {
+            ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::NULL.with("spell_user_focus")));
+        }
         if let Some(e) = error {
             self.error = Some(e);
         }
@@ -922,6 +1039,38 @@ fn import_words(user: &mut UserDictionary, file: &[u8]) {
         let main = d.main.as_ref().and_then(Option::as_ref).unwrap_or(&none);
         user.import(file, main);
     });
+}
+
+/// A red wavy underline from `x0` to `x1` around `y`.
+fn wavy(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
+    let pts = (0..)
+        .map(|i| x0 + 2.0 * i as f32)
+        .take_while(|x| *x <= x1)
+        .enumerate()
+        .map(|(i, x)| egui::pos2(x, y + if i % 2 == 0 { 1.0 } else { -1.0 }))
+        .collect();
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.0, Color32::RED)));
+}
+
+/// The user dictionary's path shortened as FileMaker shows it: the drive,
+/// « … » and the last three parts (a neutral one in the tests).
+fn short_user_path() -> String {
+    let Some(p) = user_path() else {
+        return if cfg!(test) {
+            "C:\\…\\Roaming\\BaseCraft\\User.upr".into()
+        } else {
+            String::new()
+        };
+    };
+    let parts: Vec<String> = p.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+    let sep = std::path::MAIN_SEPARATOR_STR;
+    match parts.len() {
+        n if n > 5 => {
+            let head = parts[0].trim_end_matches(sep);
+            format!("{head}{sep}…{sep}{}", parts[n - 3..].join(sep))
+        }
+        _ => p.display().to_string(),
+    }
 }
 
 fn no_main() -> &'static str {

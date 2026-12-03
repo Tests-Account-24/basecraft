@@ -21,8 +21,9 @@ use crate::{
 /// State of the dialogs the menus open (`App::menus`).
 #[derive(Default)]
 pub struct State {
-    /// File › Save a Copy As…: the type chosen, while the dialog is open.
-    copy: Option<CopyKind>,
+    /// File › Save a Copy As…: the type chosen and whether to open the
+    /// copy, while the dialog is open.
+    copy: Option<(CopyKind, bool)>,
     /// The field being edited, kept while a menu is open (opening the
     /// menu takes the keyboard from it): Edit › Cut, Copy… act on it.
     pub(crate) field: Option<toolbar::Focus>,
@@ -2092,7 +2093,7 @@ impl App {
             Act::ImportOdbc => self.open_odbc_import(None),
             Act::Export => self.open_export(),
             Act::SaveAs { excel } => self.save_records_as(ctx, excel),
-            Act::SaveCopy => self.menu_state.copy = Some(CopyKind::Copy),
+            Act::SaveCopy => self.menu_state.copy = Some((CopyKind::Copy, false)),
             Act::Recover => {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.open_recover();
@@ -2252,53 +2253,95 @@ impl App {
         self.menu_state.edit = self.menu_state.field.map(|f| (f, a.clone(), false));
     }
 
-    /// File › Save a Copy As…: the copy's type, then where.
+    /// File › Save a Copy As…: FileMaker's additions to the system's save
+    /// dialog (VIS-63), in BaseCraft's own dialog before it: « Enregistrer
+    /// sous : » (the copy's type) and « Après l'enregistrement : » (open the
+    /// copy; e-mail it, greyed). Their places as in VIS-63's bottom band.
     pub(crate) fn copy_dialog(&mut self, ctx: &egui::Context) {
-        let Some(kind) = self.menu_state.copy else {
+        use crate::wpf::{self, INK, at};
+        let Some((mut chosen, mut open)) = self.menu_state.copy else {
             return;
         };
-        let mut chosen = kind;
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("save_copy_as")).show(ctx, |ui| {
-            ui.heading(l("Enregistrer une copie", "Save a Copy As"));
-            ui.horizontal(|ui| {
-                ui.label(l("Type :", "Type:"));
-                let name = |k| {
-                    crate::tr(match k {
-                        CopyKind::Compacted => "compacted copy (smaller)",
-                        CopyKind::Clone => "clone (no records)",
-                        CopyKind::SelfContained => "self-contained copy (single file)",
-                        _ => "copy of current file",
-                    })
-                };
-                egui::ComboBox::from_id_salt("save_copy_kind")
-                    .selected_text(name(chosen))
-                    .show_ui(ui, |ui| {
-                        for k in [
-                            CopyKind::Copy,
-                            CopyKind::Compacted,
-                            CopyKind::Clone,
-                            CopyKind::SelfContained,
-                        ] {
-                            ui.selectable_value(&mut chosen, k, name(k));
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    done = Some(true);
-                }
-                if ui.button(crate::tr("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
+        let title = l("Enregistrer une copie", "Save a Copy As");
+        let shut = wpf::dialog(ctx, "save_copy_as", &title, [470.0, 120.0], |ui| {
+            let o = wpf::origin(ui);
+            let name = |k| {
+                let s = crate::tr(match k {
+                    CopyKind::Compacted => "compacted copy (smaller)",
+                    CopyKind::Clone => "clone (no records)",
+                    CopyKind::SelfContained => "self-contained copy (single file)",
+                    _ => "copy of current file",
+                });
+                let mut c = s.chars();
+                c.next()
+                    .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+            };
+            let kinds = [
+                CopyKind::Copy,
+                CopyKind::Compacted,
+                CopyKind::Clone,
+                CopyKind::SelfContained,
+            ];
+            let names = kinds.map(name);
+            let items: Vec<_> = kinds
+                .iter()
+                .zip(&names)
+                .map(|(&k, n)| (k, n.as_str(), k == chosen))
+                .collect();
+            wpf::text(ui, o, 12.0, 45.0, &l("Enregistrer sous :", "Save a:"), INK);
+            let r = at(o, [105.0, 42.0, 246.0, 21.0]);
+            if let Some(k) = wpf::combo(ui, r, "save_copy_kind", &name(chosen), true, &items) {
+                chosen = k;
+            }
+            let after = l("Après l'enregistrement :", "After saving:");
+            wpf::text(ui, o, 12.0, 71.0, &after, INK);
+            let auto = l(
+                "Ouverture automatique du fichier",
+                "Automatically open file",
+            );
+            wpf::check(ui, o, 138.0, 71.0, &auto, &mut open, true);
+            // ponytail: no e-mail client is driven; greyed.
+            let mail = l(
+                "Créer un courrier élec. avec le fichier joint",
+                "Create email with file as attachment",
+            );
+            wpf::check(ui, o, 138.0, 91.0, &mail, &mut false, false);
+            if wpf::button(ui, at(o, [306.0, 118.0, 75.0, 23.0]), "OK", true, true).clicked() {
+                done = Some(true);
+            }
+            let r = at(o, [387.0, 118.0, 75.0, 23.0]);
+            if wpf::button(ui, r, &l("Annuler", "Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
         });
-        self.menu_state.copy = Some(chosen);
+        self.menu_state.copy = Some((chosen, open));
+        if shut {
+            done = Some(false);
+        }
         if let Some(save) = done {
             self.menu_state.copy = None;
-            if save {
-                self.save_to(ctx, true, None, chosen, true);
+            if !save {
+                return;
             }
+            // The system's save dialog next, then the copy opened if asked.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(d) = self.doc.as_ref() {
+                let name = format!("{} {}.fmp12", d.name, l("copie", "Copy"));
+                let Some(t) = rfd::FileDialog::new()
+                    .add_filter("FileMaker", &["fmp12"])
+                    .set_file_name(&name)
+                    .save_file()
+                else {
+                    return;
+                };
+                self.save_to(ctx, true, Some(t.clone()), chosen, true);
+                if open && self.error.is_none() {
+                    self.open_path(&t);
+                }
+                return;
+            }
+            self.save_to(ctx, true, None, chosen, true);
         }
     }
 }

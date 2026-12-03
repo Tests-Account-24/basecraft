@@ -514,9 +514,9 @@ impl Workspace {
     }
 
     /// VIS-31: a new Show Custom Dialog step in the selected script, its
-    /// options dialog open.
+    /// options dialog open on tab `tab` (VIS-31b: 1).
     #[cfg(test)]
-    pub(crate) fn vis_custom_dialog(&mut self) {
+    pub(crate) fn vis_custom_dialog(&mut self, tab: usize) {
         self.add_step(id::SHOW_CUSTOM_DIALOG);
         let st = self
             .selected
@@ -525,6 +525,9 @@ impl Workspace {
             .cloned();
         if let Some(st) = st {
             self.ed.open_options(&st);
+            if let Some(d) = self.ed.scd.as_mut() {
+                d.tab = tab;
+            }
         }
     }
 
@@ -2737,8 +2740,10 @@ impl StepEditor {
         }
     }
 
-    /// *Rubriques de saisie*: input field 1 (its field and label);
-    /// fields 2 and 3 and the password option greyed (not decoded).
+    /// *Rubriques de saisie* at VIS-31b's rectangles: three blocks (a
+    /// check box, *Définir...* and the target; the password option; the
+    /// label). Input field 1's field and label are stored; fields 2 and 3
+    /// and the password option greyed (not decoded, SCR-21).
     fn inputs_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -2747,61 +2752,99 @@ impl StepEditor {
         names: &Names,
         doc: &Doc,
     ) {
-        use crate::wpf::{self, INK, INK_OFF, at};
-        let intro = if french() {
-            "Indiquez jusqu'à trois rubriques dans lesquelles l'utilisateur pourra saisir des données. Chaque rubrique peut avoir une étiquette."
+        use crate::wpf::{self, INK, at};
+        let (intro, shown) = if french() {
+            (
+                "Cocher la case et saisir une étiquette pour chaque rubrique de saisie à afficher. Les données saisies par l'utilisateur sont stockées dans la rubrique ou la variable cible.",
+                "Cocher la case et saisir une étiquette pour chaque rubrique de saisie à afficher. Les données saisies par\nl'utilisateur sont stockées dans la rubrique ou la variable cible.",
+            )
         } else {
-            "Specify up to three fields in which the user can enter data. Each field can have a label."
+            let s = "Select the check box and enter a label for each input field to show. The data the user enters is stored in the target field or variable.";
+            (s, s)
         };
-        wpf::para(ui, at(o, [27.0, 65.0, 542.0, 30.0]), intro);
-        for i in 0..3 {
-            let y = 110.0 + 120.0 * i as f32;
-            let on = i == 0;
-            let ink = if on { INK } else { INK_OFF };
-            let n = if french() {
-                format!("Rubrique de saisie n° {}", i + 1)
+        wpf::para_lines(ui, at(o, [27.0, 70.0, 550.0, 30.0]), intro, shown);
+        // Check-box row, password row, label box; the password check box's
+        // width as measured (VIS-31b).
+        let rows = [
+            (131.0, 158.0, 178.0, 202.0),
+            (218.0, 246.0, 267.0, 218.0),
+            (308.0, 338.0, 360.0, 202.0),
+        ];
+        let mut input = match &st.params {
+            StepParams::ShowCustomDialog { input, .. } => input.clone(),
+            _ => None,
+        };
+        for (i, (y, py, ly, pw_w)) in rows.into_iter().enumerate() {
+            let n = i + 1;
+            let first = i == 0;
+            let show = if french() {
+                format!("Affich. rub. de saisie n° {n}")
             } else {
-                format!("Input field {}", i + 1)
+                format!("Show input field {n}")
             };
-            wpf::text(ui, o, 27.0, y, &n, ink);
-            let field = tw("Field:");
-            wpf::text(ui, o, 45.0, y + 26.0, field, ink);
-            let fr = at(o, [145.0, y + 22.0, 280.0, 22.0]);
-            let label = tw("Label:");
-            wpf::text(ui, o, 45.0, y + 56.0, label, ink);
-            let lr = at(o, [145.0, y + 52.0, 280.0, 23.0]);
-            let def = at(o, [435.0, y + 52.0, 70.0, 23.0]);
-            if on {
-                let mut f = match &st.params {
-                    StepParams::ShowCustomDialog { input, .. } => input.as_ref().map(|i| i.0),
-                    _ => None,
-                };
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(fr)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                field_picker(&mut child, "scd_input", doc, &mut f);
-                if f.is_some() && child.small_button("\u{2715}").clicked() {
+            let mut on = first && input.is_some();
+            let was = on;
+            wpf::check(ui, o, 27.0, y, &show, &mut on, first);
+            let def = at(o, [192.0, y - 4.0, 70.0, 23.0]);
+            let pick = wpf::button(ui, def, tw("Specify..."), first, false);
+            let target = at(o, [277.0, y, 296.0, 15.0]);
+            wpf::region(ui, target, &format!("{} {n}", tw("target")));
+            if first {
+                let mut f = input.as_ref().map(|i| i.0);
+                if on && !was {
+                    // Checked: the first field of the first occurrence,
+                    // until *Définir...* picks another.
+                    f = doc.db.occurrences.first().and_then(|o| {
+                        let t = doc.db.table_of(o.id)?.fields.first()?;
+                        Some(FieldRef {
+                            to: o.id,
+                            field: t.id,
+                            repetition: 1,
+                        })
+                    });
+                } else if !on {
                     f = None;
                 }
-                if let StepParams::ShowCustomDialog { input, .. } = &mut st.params {
-                    let label = input.as_ref().and_then(|i| i.1.clone());
-                    *input = f.map(|f| (f, label));
+                egui::Popup::menu(&pick).show(|ui| field_picker(ui, "scd_input", doc, &mut f));
+                if let Some(f) = f {
+                    let to = doc.db.occurrences.iter().find(|x| x.id == f.to);
+                    let field = doc
+                        .db
+                        .table_of(f.to)
+                        .and_then(|t| t.fields.iter().find(|x| x.id == f.field));
+                    if let (Some(to), Some(field)) = (to, field) {
+                        let s = format!("{}::{}", to.name, field.name);
+                        wpf::text_in(ui, target, &s, &s, INK);
+                    }
                 }
-                self.slot_box(ui, lr, Some(def), label, st, Slot::InputLabel, names);
+                let label = input.as_ref().and_then(|i| i.1.clone());
+                input = f.map(|f| (f, label));
+            }
+            // ponytail: the password option is not decoded (SCR-21).
+            let pw = tw("Use password character (*)");
+            wpf::check_off(ui, at(o, [192.0, py, pw_w, 16.0]), pw);
+            let label = tw("Label:");
+            wpf::text_right(ui, o, 178.0, ly + 5.0, label);
+            let lr = at(o, [192.0, ly, 290.0, 23.0]);
+            let ld = at(o, [497.0, ly - 1.0, 70.0, 23.0]);
+            let name = format!("Label {n}");
+            if first && input.is_some() {
+                if let StepParams::ShowCustomDialog { input: i, .. } = &mut st.params {
+                    *i = input.clone();
+                }
+                self.slot_box(ui, lr, Some(ld), &name, st, Slot::InputLabel, names);
+                input = match &st.params {
+                    StepParams::ShowCustomDialog { input, .. } => input.clone(),
+                    _ => None,
+                };
             } else {
                 // ponytail: input fields 2 and 3 are not decoded (SCR-21).
-                wpf::text_box(ui, fr, &mut String::new(), &n, false);
-                let named = format!("{n} {label}");
-                wpf::text_box(ui, lr, &mut String::new(), &named, false);
-                wpf::button(ui, def, tw("Specify..."), false, false);
+                wpf::text_box(ui, lr, &mut String::new(), &name, false);
+                wpf::button(ui, ld, tw("Specify..."), false, false);
             }
-            // ponytail: the password option is not decoded either.
-            let pw = tw("Use password character (*)");
-            let mut off = false;
-            let r = at(o, [45.0, y + 84.0, 20.0 + wpf::width(ui, pw), 15.0]);
-            wpf::check_in(ui, r, pw, true, &mut off, false);
+        }
+        if let StepParams::ShowCustomDialog { input: i, .. } = &mut st.params {
+            *i = input;
         }
     }
 
@@ -2888,9 +2931,9 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
         "Width" => "Largeur",
         "From top" => "A partir du haut",
         "From left" => "A partir de la gauche",
-        "Field:" => "Rubrique :",
-        "Label:" => "Libellé :",
-        "Use password character (*)" => "Utiliser un caractère de mot de passe (*)",
+        "Label:" => "Label :",
+        "target" => "cible",
+        "Use password character (*)" => "Util. car. attrib. au mot de passe (•)",
         "Automatically open" => "Ouvrir automatiquement",
         "Current file only" => "Fichier actif uniquement",
         "Show" => "Afficher",

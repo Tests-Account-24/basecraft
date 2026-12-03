@@ -2418,6 +2418,10 @@ impl App {
             return;
         };
         ds.theme_actions(d);
+        if std::mem::take(&mut ds.open_addons) {
+            self.open_addons();
+            return;
+        }
         if let Some(t) = ds.pending.take() {
             // Deleting the layout needs no "save changes?" first.
             if t == design::Then::Op(design::LayoutOp::Delete) {

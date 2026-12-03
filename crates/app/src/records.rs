@@ -813,56 +813,97 @@ impl App {
         self.m8.import = Some(imp);
     }
 
-    /// Options d'importation de dossiers (IO-06 §2.1): the folder,
-    /// subfolders, pictures (by reference, checked by default) or text
-    /// files; Continue lists the folder and opens the mapping.
+    /// « Options d'importation de dossiers » at VIS-65's rectangles (IO-06
+    /// §2.1), a 465 × 328 px WPF dialog: the folder, subfolders, pictures
+    /// (by reference, checked by default) or text files; Continue lists
+    /// the folder and opens the mapping.
     fn folder_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, INK_OFF, at};
         let Some(mut fd) = self.m8.folder.take() else {
             return;
         };
+        let fr = i18n::french();
+        let l = |a: &'static str, b: &'static str| if fr { a } else { b };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_folder")).show(ctx, |ui| {
-            ui.strong(t("Folder of Files Import Options"));
-            ui.label(t(FOLDER_INTRO));
-            ui.horizontal(|ui| {
-                ui.label(t("Folder Location"));
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button(t("Specify…")).clicked()
-                    && let Some(p) = rfd::FileDialog::new().pick_folder()
-                {
-                    fd.path = Some(p);
+        let title = t("Folder of Files Import Options");
+        let shut = wpf::dialog(ctx, "m8_folder", title, [465.0, 328.0], |ui| {
+            let o = wpf::origin(ui);
+            let (intro, shown) = if fr {
+                (
+                    "Vous pouvez importer des fichiers image et vidéo ou des fichiers texte d'un dossier spécifique dans votre base de données. Définissez les rubriques à importer dans la boîte de dialogue suivante.",
+                    "Vous pouvez importer des fichiers image et vidéo ou des fichiers texte d'un dossier\nspécifique dans votre base de données. Définissez les rubriques à importer dans la\nboîte de dialogue suivante.",
+                )
+            } else {
+                let s = "You can import picture and movie files or text files from a specific folder into your database. Specify the fields to import into in the next dialog.";
+                (s, s)
+            };
+            wpf::para_lines(ui, at(o, [11.0, 34.0, 432.0, 45.0]), intro, shown);
+            let g = l("Emplacement du dossier :", "Folder Location:");
+            wpf::group(ui, o, [11.0, 91.0, 445.0, 80.0], g, wpf::BG);
+            let def = at(o, [20.0, 116.0, 75.0, 22.0]);
+            #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+            let pick = wpf::button(ui, def, l("Définir...", "Specify..."), true, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if pick.clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+            {
+                fd.path = Some(p);
+            }
+            let path = at(o, [101.0, 120.0, 342.0, 18.0]);
+            match &fd.path {
+                Some(p) => {
+                    let s = p.display().to_string();
+                    wpf::text_in(ui, path, &s, &s, INK);
                 }
-            });
-            ui.label(match &fd.path {
-                Some(p) => p.display().to_string(),
-                None => t("<Not specified>").to_string(),
-            });
-            ui.checkbox(
-                &mut fd.options.subfolders,
-                t("Include all enclosed folders"),
+                None => {
+                    let s = t("<Not specified>");
+                    wpf::text_in(ui, path, s, s, INK_OFF);
+                }
+            }
+            let sub = t("Include all enclosed folders");
+            wpf::check(ui, o, 20.0, 148.0, sub, &mut fd.options.subfolders, true);
+            let g = l("Type de fichier", "File Type");
+            wpf::group(ui, o, [11.0, 177.0, 445.0, 140.0], g, wpf::BG);
+            let pics = fd.options.pictures;
+            let r = at(o, [20.0, 198.0, 140.0, 14.0]);
+            if wpf::radio_in(ui, r, t("Picture and movie files"), pics, true) {
+                fd.options.pictures = true;
+            }
+            let r = at(o, [37.0, 218.0, 352.0, 15.0]);
+            let by_ref = t("Import only a reference to each file");
+            wpf::check_in(ui, r, by_ref, true, &mut fd.options.by_reference, pics);
+            let (s, shown) = if fr {
+                (
+                    "Limite la taille de votre base de données. Toutefois, si vous renommez, déplacez ou supprimez le fichier, l'image ou le film ne s'affichera pas.",
+                    "Limite la taille de votre base de données. Toutefois, si vous renommez,\ndéplacez ou supprimez le fichier, l'image ou le film ne s'affichera pas.",
+                )
+            } else {
+                let s = "Limits the size of your database. However, if you rename, move or delete the file, the picture or movie will not display.";
+                (s, s)
+            };
+            wpf::para_lines(ui, at(o, [57.0, 238.0, 370.0, 30.0]), s, shown);
+            let r = at(o, [20.0, 278.0, 87.0, 14.0]);
+            if wpf::radio_in(ui, r, t("Text files"), !pics, true) {
+                fd.options.pictures = false;
+            }
+            let s = l(
+                "Le texte de chaque fichier est importé dans des enregistrements distincts.",
+                "The text of each file is imported into separate records.",
             );
-            ui.label(t("File Type"));
-            ui.radio_value(&mut fd.options.pictures, true, t("Picture and movie files"));
-            ui.add_enabled(
-                fd.options.pictures,
-                egui::Checkbox::new(
-                    &mut fd.options.by_reference,
-                    t("Import only a reference to each file"),
-                ),
-            );
-            ui.radio_value(&mut fd.options.pictures, false, t("Text files"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-                if ui
-                    .add_enabled(fd.path.is_some(), egui::Button::new(t("Continue…")))
-                    .clicked()
-                {
-                    done = Some(true);
-                }
-            });
+            wpf::text_in(ui, at(o, [39.0, 295.0, 384.0, 15.0]), s, s, INK);
+            let ok = fd.path.is_some();
+            let r = at(o, [299.0, 327.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Continuer...", "Continue..."), ok, ok).clicked() {
+                done = Some(true);
+            }
+            let r = at(o, [381.0, 327.0, 75.0, 22.0]);
+            if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
         match (done, fd.path.clone()) {
             (None, _) => self.m8.folder = Some(fd),
             (Some(true), Some(p)) => {

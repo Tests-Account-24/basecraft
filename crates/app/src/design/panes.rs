@@ -448,11 +448,11 @@ impl Designer {
             border: rgb(0x707070),
             ink: rgb(0x555555),
         };
-        chrome::button(
+        let install = chrome::button(
             ui,
             at(o, [21.0, full.height() - 28.0, 22.0, 22.0]),
             t("Install add-on"),
-            false,
+            true,
             plus,
             |p, r, c| {
                 let s = Stroke::new(1.0, c);
@@ -460,6 +460,8 @@ impl Designer {
                 p.vline(r.center().x, (r.center().y - 5.0)..=(r.center().y + 5.0), s);
             },
         );
+        // The add-ons chooser (VIS-69), opened by the app.
+        self.open_addons |= install.clicked();
         chrome::button(
             ui,
             at(o, [246.0, full.height() - 27.0, 20.0, 20.0]),
