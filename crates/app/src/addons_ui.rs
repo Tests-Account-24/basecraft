@@ -214,8 +214,8 @@ impl App {
             let (bold, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
             let big = egui::FontId::new(14.0, bold.clone());
             let g = p.layout_no_wrap(title.into(), big, INK);
-            // Its box as WPF measures it (66 × 17; egui's ink is wider).
-            let tr = at(o, [23.0, 48.0, 66.0, 17.0]);
+            // Its box: the text as drawn (VIS-69 measures 66 × 17).
+            let tr = egui::Rect::from_min_size(o + egui::vec2(23.0, 48.0), g.size().round());
             let id = ui.scope_id().with("addons_title");
             ui.interact(tr, id, egui::Sense::hover())
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));

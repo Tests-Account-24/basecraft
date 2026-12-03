@@ -1621,6 +1621,20 @@ impl Dialog {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
             let on = self.rel_sel == Some(r.id);
             let ink = if on { rgb(0x0078D7) } else { rgb(0x646464) };
+            // The drawn parts, named as VIS-23 measures them (hover only:
+            // the relationship's own area above takes the clicks).
+            let part = |rect: egui::Rect, name: &str| {
+                let id = g.scope_id().with(("md_rel_part", r.id, name));
+                let h = g.interact(rect, id, Sense::hover());
+                h.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, name));
+            };
+            part(
+                egui::Rect::from_x_y_ranges(
+                    pa.x.min(pb.x)..=pa.x.max(pb.x),
+                    pa.y.min(pb.y).floor()..=pa.y.max(pb.y).floor() + 1.0,
+                ),
+                l("trait de lien", "relationship line"),
+            );
             let p = g.painter();
             p.line_segment([pa, pb], Stroke::new(1.0, ink));
             // A crow's foot on a side whose key is not unique (FileMaker
@@ -1635,16 +1649,33 @@ impl Dialog {
                     .and_then(|t| t.fields.iter().find(|x| x.id == f))
                     .is_some_and(|x| x.def.auto_serial() || x.def.validation().unique);
                 if !one {
+                    // Two strokes from 10 px out to 4 px either side of
+                    // the line's end (VIS-23: 10 × 9 px).
                     let d = (from - end).normalized();
                     let n = vec2(-d.y, d.x);
-                    let foot = end + d * 4.0;
+                    let foot = end + d * 10.0;
                     for s in [1.0, -1.0] {
                         p.line_segment([foot, end + n * 4.0 * s], Stroke::new(1.0, ink));
                     }
+                    part(
+                        egui::Rect::from_x_y_ranges(
+                            foot.x.min(end.x)..=foot.x.max(end.x),
+                            end.y.floor() - 4.0..=end.y.floor() + 5.0,
+                        ),
+                        l("patte d’oie", "crow's foot"),
+                    );
                 }
             }
             p.rect_filled(op, 0.0, Color32::WHITE);
             p.rect_stroke(op, 0.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
+            part(
+                op,
+                &format!(
+                    "« {} » {}",
+                    first.op.symbol(),
+                    l("du lien", "of the relationship")
+                ),
+            );
             // Several criteria with one operator show it; mixed ones « × ».
             let same = r.predicates.iter().all(|p| p.op == first.op);
             if same && first.op.symbol() == "=" {
@@ -2754,15 +2785,7 @@ fn occurrence_box(
                 1.2,
                 Stroke::new(1.0, rgb(0x848484)),
             );
-            graph_text(
-                ui,
-                b.left() + if *left { 8.0 } else { 11.0 },
-                b.top() + y + 11.0,
-                k,
-                ink,
-                None,
-                108.0,
-            );
+            graph_text(ui, b.left() + 11.0, b.top() + y + 11.0, k, ink, None, 108.0);
         }
         top += 14.0 * keys.len() as f32;
     }
