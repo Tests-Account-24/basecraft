@@ -53,14 +53,14 @@ VIS-51	Replace Field Contents (records.rs)	Records › Replace Field Contents…
 VIS-52	Insert from Index (editing.rs)	Insert › From Index…	field Nom	verified
 VIS-53	Save Find (browse.rs)	Requests › Save Find…	after a find	verified
 VIS-54	Edit Saved Finds (browse.rs)	Records › Saved Finds › Edit Saved Finds…	empty list	verified
-VIS-55	Delete confirmation (records.rs)	Records › Delete Record…	message	reference, no snapshot yet
-VIS-56	Revert Record (browse.rs)	Records › Revert Record…	message	reference, no snapshot yet
-VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	reference, no snapshot yet
-VIS-58	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	reference, no snapshot yet
-VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	reference, no snapshot yet
-VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	reference, no snapshot yet
-VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	reference, no snapshot yet
-VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	reference, no snapshot yet
+VIS-55	Delete confirmation (records.rs)	Records › Delete Record…	message	verified
+VIS-56	Revert Record (browse.rs)	Records › Revert Record…	message	verified
+VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	verified
+VIS-58	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	verified
+VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	verified
+VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	verified
+VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	snapshot, fails: 23 of 24 (« Afficher enreg/requête/page [Premièr(e)] »: the same step measures 295 px wide in VIS-07 and 287 px here; BaseCraft draws it as the Script Workspace does, 294 px)
+VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	verified
 VIS-63	Save a Copy As (menus.rs)	File › Save a Copy As…	copy of current file	reference, no snapshot yet
 VIS-64	Recover (recover_ui.rs)	File › Recover…	file picked	reference, no snapshot yet
 VIS-65	Import Folder (records.rs)	File › Import Records › Folder…	defaults	reference, no snapshot yet

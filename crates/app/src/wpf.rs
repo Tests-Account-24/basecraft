@@ -184,7 +184,7 @@ pub fn tool_window(
         let mut b = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(size)
-            .with_min_inner_size([640.0, 400.0])
+            .with_min_inner_size([size[0].min(640.0), size[1].min(400.0)])
             .with_app_id("basecraft");
         if let Some(i) = crate::icon() {
             b = b.with_icon(i);
@@ -297,6 +297,30 @@ pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response
 pub fn cell(ui: &Ui, r: Rect, width: f32, s: &str, ink: Color32) -> Response {
     let r = Rect::from_min_size(r.min, vec2(self::width(ui, s).min(width), r.height()));
     cut_in(ui, r, s, s, ink, "…")
+}
+
+/// A list cell of column `column`: `s` cut with « … » to `width`, the
+/// cell named after its column with `s` as its value (VIS-60); its
+/// rectangle is the text shown.
+pub fn column_cell(ui: &Ui, r: Rect, width: f32, column: &str, s: &str, ink: Color32) -> Response {
+    let mut shown = s.to_owned();
+    let mut g = galley(ui, &shown, ink);
+    while g.size().x > width && shown.pop().is_some() {
+        g = galley(ui, &format!("{}…", shown.trim_end()), ink);
+    }
+    let r = Rect::from_min_size(r.min, vec2(g.size().x.round(), r.height()));
+    let id = ui
+        .scope_id()
+        .with(("wpf_cell", column, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| {
+        // (A label's name would be its value: a cell keeps both.)
+        let mut i = egui::WidgetInfo::labeled(Role::Cell, true, column);
+        i.current_text_value = Some(s.to_owned());
+        i
+    });
+    ui.painter().galley(r.min - vec2(0.0, 1.0), g, ink);
+    resp
 }
 
 fn cut_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32, dots: &str) -> Response {
@@ -1199,4 +1223,161 @@ pub fn w32_combo<T: Copy>(
         .response;
     w32_note(ui, resp.id);
     picked
+}
+
+// ---- Classic property sheets (VIS-62): « MS Shell Dlg 2 » 11 px ---------
+
+/// The font these dialogs declare; Windows draws it in Tahoma.
+pub const SHELL_DLG: &str = "MS Shell Dlg 2";
+
+/// The installed Tahoma 11 px (read at run time), else the chrome's font.
+fn shell_font(ui: &Ui) -> egui::FontId {
+    crate::fonts::tahoma(ui.ctx(), W32_PX)
+}
+
+/// A static text over `r` in « MS Shell Dlg 2 », named `s`.
+pub fn shell_text(ui: &Ui, r: Rect, s: &str, ink: Color32) -> Response {
+    let id = ui
+        .scope_id()
+        .with(("shell_text", s, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    crate::fonts::note(ui.ctx(), id, SHELL_DLG, W32_PX);
+    let f = shell_font(ui);
+    ui.painter().text(r.min, Align2::LEFT_TOP, s, f, ink);
+    resp
+}
+
+/// A push button over `r` in « MS Shell Dlg 2 »: #FDFDFD, a light border
+/// (blue when hovered); greyed #F9F9F9 with #838383 text.
+pub fn shell_button(ui: &Ui, r: Rect, label: &str, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui
+        .scope_id()
+        .with(("shell_button", label, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    crate::fonts::note(ui.ctx(), id, SHELL_DLG, W32_PX);
+    let (fill, line, ink) = match (enabled, resp.hovered()) {
+        (false, _) => (rgb(0xF9F9F9), rgb(0xE0E0E0), INK_OFF),
+        (true, true) => (rgb(0xE5F1FB), rgb(0x0078D7), INK),
+        (true, false) => (rgb(0xFDFDFD), rgb(0xD0D0D0), INK),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, fill);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        label,
+        shell_font(ui),
+        ink,
+    );
+    resp
+}
+
+// ---- FileMaker's alerts (VIS-55 to VIS-59) ------------------------------
+
+/// The alerts' title.
+pub const ALERT_TITLE: &str = "FileMaker Pro";
+
+/// One of FileMaker's « FileMaker Pro » alerts, `size` px as captured
+/// (frame and title bar included): BaseCraft's own 32 px warning icon at
+/// (11, 41), `msg` from `at` (capture pixels) broken as Windows breaks it
+/// (after spaces and hyphens) to the window's width less 81 px, an
+/// optional check box over its rectangle, then the `buttons` at theirs,
+/// the default the first on the window's right half. The button clicked: its index, `usize::MAX`
+/// for the close box or Escape.
+///
+/// ponytail: the window keeps `size` whatever the text; a longer message
+/// runs past the buttons. Grow it from the text's height if one does.
+pub fn alert(
+    ctx: &egui::Context,
+    key: &'static str,
+    size: [f32; 2],
+    (msg, from): (&str, [f32; 2]),
+    mut check: Option<(&str, [f32; 4], &mut bool)>,
+    buttons: &[(&str, [f32; 4])],
+) -> Option<usize> {
+    let client = [size[0] - 2.0 * CLIENT.x, size[1] - CLIENT.y - CLIENT.x];
+    let mut hit = None;
+    let default = buttons.iter().position(|(_, r)| r[0] > size[0] / 2.0);
+    let shut = dialog(ctx, key, ALERT_TITLE, client, |ui| {
+        let o = origin(ui);
+        warning(ui.painter(), at(o, [11.0, 41.0, 32.0, 32.0]));
+        let shown = breaks(ui, msg, size[0] - 81.0);
+        let g = layout(ui, &shown, INK, None, Some(15.0));
+        // WPF's text block: 2 px wider than the text (VIS-55 to VIS-59).
+        let r = Rect::from_min_size(
+            o + vec2(from[0], from[1]),
+            g.size().round() + vec2(2.0, 0.0),
+        );
+        let resp = ui.interact(r, ui.scope_id().with(("wpf_alert", msg)), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, msg));
+        ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+        if let Some((label, r, on)) = check.as_mut() {
+            check_in(ui, at(o, *r), label, true, on, true);
+        }
+        for (i, (label, r)) in buttons.iter().enumerate() {
+            if button(ui, at(o, *r), label, true, Some(i) == default).clicked() {
+                hit = Some(i);
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            hit = Some(usize::MAX);
+        }
+    });
+    if shut {
+        hit = Some(usize::MAX);
+    }
+    hit
+}
+
+/// `s` with a line break wherever the next word (cut after a space or a
+/// hyphen) would end past `wrap` px; its own breaks kept.
+fn breaks(ui: &Ui, s: &str, wrap: f32) -> String {
+    let mut out = String::new();
+    for (n, para) in s.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut line = String::new();
+        for word in para.split_inclusive([' ', '-']) {
+            let next = format!("{line}{word}");
+            if !line.is_empty() && width(ui, next.trim_end()) > wrap {
+                out.push_str(line.trim_end());
+                out.push('\n');
+                line = word.to_owned();
+            } else {
+                line = next;
+            }
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+/// BaseCraft's warning sign in its 32 px square `r`: a yellow triangle
+/// with a black « ! ».
+fn warning(p: &egui::Painter, r: Rect) {
+    let pts = vec![
+        egui::pos2(r.center().x, r.top() + 2.0),
+        egui::pos2(r.right() - 1.0, r.bottom() - 3.0),
+        egui::pos2(r.left() + 1.0, r.bottom() - 3.0),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        pts,
+        rgb(0xFFCC00),
+        Stroke::new(1.0, rgb(0xB28A00)),
+    ));
+    let x = r.center().x;
+    p.line_segment(
+        [egui::pos2(x, r.top() + 11.0), egui::pos2(x, r.top() + 21.0)],
+        Stroke::new(3.0, INK),
+    );
+    p.circle_filled(egui::pos2(x, r.top() + 25.0), 1.7, INK);
 }

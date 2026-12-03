@@ -78,6 +78,15 @@ pub fn tx(key: &'static str) -> &'static str {
         "Recent Finds" => "Recherches récentes",
         "Customize Status Toolbar…" => "Personnaliser la barre d'outils…",
         "Labels" => "Libellés",
+        "Customize" => "Personnaliser",
+        "Toolbars" => "Barres d'outils",
+        "Commands" => "Commandes",
+        "Toolbars:" => "Barres d'outils :",
+        "Toolbar" => "Barre d'outils",
+        "New Toolbar..." => "Nouvelle barre d'outils...",
+        "Rename..." => "Renommer...",
+        "Reset..." => "Réinitialiser...",
+        "Close" => "Fermer",
         "Exact match" => "mot entier (ou vide)",
         "Match entire field" => "rubrique entière",
         "Find duplicate values" => "rechercher les doublons",
@@ -1245,36 +1254,137 @@ impl App {
         if !self.bar.customize {
             return;
         }
-        let mut open = true;
-        egui::Window::new(tx("Customize Status Toolbar…"))
-            .id(egui::Id::NULL.with("bc_customize_toolbar"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                let mut labels = !self.bar.no_labels;
-                if ui.checkbox(&mut labels, tx("Labels")).changed() {
-                    self.bar.no_labels = !labels;
+        use crate::chrome::rgb;
+        use crate::wpf::{self, INK, W32_PX, at};
+        let tab_id = egui::Id::NULL.with("bc_customize_tab");
+        let mut tab = ctx.data(|d| d.get_temp::<usize>(tab_id)).unwrap_or(0);
+        let mut close = false;
+        // VIS-62: a Win32 property sheet, 405 × 317 px client area.
+        let shut = wpf::dialog(
+            ctx,
+            "bc_customize_toolbar",
+            tx("Customize"),
+            [405.0, 317.0],
+            |ui| {
+                let o = wpf::origin(ui);
+                let p = ui.painter().clone();
+                let line = rgb(0xD9D9D9);
+                let page = at(o, [7.0, 62.0, 393.0, 251.0]);
+                p.rect_filled(page, 0.0, rgb(0xF9F9F9));
+                p.rect_stroke(page, 0.0, (1.0, line), egui::StrokeKind::Inside);
+                // The tabs: the selected one 2 px taller, open on the page.
+                let mut x = 8.0;
+                for (i, (name, w)) in [(tx("Toolbars"), 80.0), (tx("Commands"), 76.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let on = i == tab;
+                    let r = if on {
+                        at(o, [x, 40.0, w, 23.0])
+                    } else {
+                        at(o, [x, 42.0, w, 20.0])
+                    };
+                    p.rect_filled(r, 0.0, if on { rgb(0xF9F9F9) } else { wpf::BG });
+                    p.rect_stroke(r, 0.0, (1.0, line), egui::StrokeKind::Inside);
+                    if on {
+                        p.hline(
+                            r.x_range().shrink(1.0),
+                            r.bottom() - 0.5,
+                            (1.0, rgb(0xF9F9F9)),
+                        );
+                    }
+                    let f = egui::FontId::proportional(W32_PX);
+                    p.text(r.center(), egui::Align2::CENTER_CENTER, name, f, INK);
+                    let r = r.with_max_y(r.max.y.min(o.y + 62.0));
+                    wpf::w32_region(ui, r, name);
+                    if ui
+                        .interact(r, tab_id.with(i), egui::Sense::click())
+                        .clicked()
+                    {
+                        tab = i;
+                    }
+                    x += w;
                 }
-                ui.separator();
-                for k in [
-                    "Show All",
-                    "New Record",
-                    "Delete Record",
-                    "Find",
-                    "Sort",
-                    "Share",
-                ] {
-                    let mut on = !self.bar.hidden.contains(&k);
-                    if ui.checkbox(&mut on, tx(k)).changed() {
-                        self.bar.hidden.retain(|x| *x != k);
-                        if !on {
-                            self.bar.hidden.push(k);
+                if tab == 0 {
+                    let ink = INK;
+                    wpf::shell_text(ui, at(o, [17.0, 71.0, 222.0, 13.0]), tx("Toolbars:"), ink);
+                    wpf::list_box(ui, at(o, [17.0, 87.0, 225.0, 213.0]), rgb(0x828790));
+                    // The one toolbar, ticked in blue, with the focus.
+                    let row = at(o, [20.0, 89.0, 220.0, 17.0]);
+                    let name = tx("Toolbar");
+                    wpf::w32_region(ui, row, name);
+                    let b = egui::Rect::from_min_size(
+                        row.min + egui::vec2(2.0, 2.0),
+                        egui::vec2(13.0, 13.0),
+                    );
+                    p.rect_filled(b, 2.0, rgb(0x0078D7));
+                    p.line(
+                        vec![
+                            b.min + egui::vec2(3.0, 6.5),
+                            b.min + egui::vec2(5.5, 9.0),
+                            b.min + egui::vec2(10.0, 3.5),
+                        ],
+                        egui::Stroke::new(1.5, egui::Color32::WHITE),
+                    );
+                    let f = egui::FontId::proportional(W32_PX);
+                    let t = p.text(
+                        row.min + egui::vec2(19.0, 1.0),
+                        egui::Align2::LEFT_TOP,
+                        name,
+                        f,
+                        ink,
+                    );
+                    p.rect_stroke(
+                        t.expand(1.0),
+                        0.0,
+                        (1.0, rgb(0x7A7A7A)),
+                        egui::StrokeKind::Outside,
+                    );
+                    // ponytail: one toolbar, so these stay greyed.
+                    for (y, k) in [
+                        (87.0, "New Toolbar..."),
+                        (117.0, "Rename..."),
+                        (146.0, "Delete"),
+                        (175.0, "Reset..."),
+                    ] {
+                        wpf::shell_button(ui, at(o, [248.0, y, 143.0, 23.0]), tx(k), false);
+                    }
+                } else {
+                    // The buttons BaseCraft lets you hide, and their labels.
+                    let mut y = 71.0;
+                    let mut labels = !self.bar.no_labels;
+                    let r = at(o, [17.0, y, 220.0, 17.0]);
+                    if wpf::w32_check(ui, r, tx("Labels"), &mut labels, true).clicked() {
+                        self.bar.no_labels = !labels;
+                    }
+                    for k in [
+                        "Show All",
+                        "New Record",
+                        "Delete Record",
+                        "Find",
+                        "Sort",
+                        "Share",
+                    ] {
+                        y += 22.0;
+                        let mut on = !self.bar.hidden.contains(&k);
+                        let r = at(o, [17.0, y, 220.0, 17.0]);
+                        if wpf::w32_check(ui, r, tx(k), &mut on, true).clicked() {
+                            self.bar.hidden.retain(|x| *x != k);
+                            if !on {
+                                self.bar.hidden.push(k);
+                            }
                         }
                     }
                 }
-            });
-        self.bar.customize &= open;
+                close |=
+                    wpf::shell_button(ui, at(o, [262.0, 319.0, 66.0, 23.0]), tx("Close"), true)
+                        .clicked();
+                // FileMaker leaves « Help » untranslated (VIS-62).
+                wpf::shell_button(ui, at(o, [334.0, 319.0, 66.0, 23.0]), "Help", true);
+            },
+        );
+        ctx.data_mut(|d| d.insert_temp(tab_id, tab));
+        self.bar.customize &= !(shut || close);
     }
 
     /// Layout bar (24 pt and a line, VIS-01 §4): layout pop-up, View As,

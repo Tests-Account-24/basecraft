@@ -10,10 +10,12 @@
 //! `Suspend::Breakpoint` and resumes after `Run::set_stepping`. Its own OS
 //! window on desktop, an in-page window in the browser and the UI tests.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Align2, Color32, Stroke};
 use script::text::{self, Names};
 use script::{Answer, Stepping, Suspend};
 
+use crate::chrome::rgb;
+use crate::wpf::{self, INK, at};
 use crate::{App, i18n, tr};
 
 /// Viewport / window key of the debugger.
@@ -25,16 +27,32 @@ pub fn t(key: &'static str) -> &'static str {
         return tr(key);
     }
     match key {
-        "Script Debugger" => "Débogueur de scripts",
-        "Step" => "Pas à pas",
+        "Step" => "Pas à pas principal",
         "Step Into" => "Pas à pas détaillé",
         "Step Out" => "Pas à pas sortant",
-        "Run" => "Exécuter",
-        "Halt Script" => "Arrêter le script",
-        "Call Stack" => "Pile d'appels",
+        "Run" => "Continuer",
+        "Halt Script" => "Stop",
+        "Edit Script" => "Modifier le script",
+        "Set Next Step" => "Définir l'action suivante",
+        "Enable Script Triggers" => "Activer les déclencheurs de script",
+        "Open Data Viewer" => "Afficher le Visualiseur de données",
+        "Authenticate Script" => "Authentifier le script",
+        "Pause on error" => "Suspendre en cas d'erreur",
+        "No error" => "Pas d'erreur",
+        "Call Stack" => "Pile d'exécution",
         "Last Error:" => "Dernière erreur :",
         "No script is paused." => "Aucun script en pause.",
-        "Current" => "Actif",
+        "Current" => "En cours",
+        "Authenticate" => "Authentifier",
+        "Watch the value of fields, variables and expressions." => {
+            "Surveillez la valeur des rubriques, variables et expressions."
+        }
+        "Expression:" => "Expression :",
+        "Refresh Values" => "Rafraîchir les valeurs",
+        "Add Expression" => "Ajouter expression",
+        "Duplicate Expression" => "Dupliquer expression",
+        "Edit Expression" => "Modifier l'expression",
+        "Delete Expression" => "Supprimer expression",
         "Watch" => "Surveiller",
         "Name" => "Nom",
         "Value" => "Valeur",
@@ -48,6 +66,10 @@ pub struct Debugger {
     pub open: bool,
     /// Data Viewer: the "Current" tab is shown (else "Watch").
     pub current_tab: bool,
+    /// « Suspendre en cas d'erreur » (VIS-61).
+    ///
+    /// ponytail: shown and kept, not yet followed by the run.
+    pub pause_on_error: bool,
 }
 
 impl App {
@@ -118,75 +140,255 @@ impl App {
         let mut go: Option<Option<Stepping>> = None;
         let mut toggle = None;
         let mut open = true;
-        crate::tool_window(
+        // The call stack names the file with its extension.
+        let file = self.doc.as_ref().map_or(String::new(), |d| {
+            if d.name.ends_with(".fmp12") {
+                d.name.clone()
+            } else {
+                format!("{}.fmp12", d.name)
+            }
+        });
+        let mut pause_on_error = self.debugger.pause_on_error;
+        let mut extra = None;
+        // VIS-61: a WPF window like the Script Workspace, 490 × 461 px.
+        wpf::tool_window(
             ctx,
             KEY,
             t("Script Debugger"),
-            [560.0, 420.0],
-            None,
+            [490.0, 461.0],
             &mut open,
             |ui| {
-                ui.horizontal(|ui| {
-                    for (label, how) in [
-                        ("Step", Some(Stepping::Over)),
-                        ("Step Into", Some(Stepping::Into)),
-                        ("Step Out", Some(Stepping::Out)),
-                        ("Run", Some(Stepping::Run)),
-                        ("Halt Script", None),
-                    ] {
-                        if ui
-                            .add_enabled(paused, egui::Button::new(t(label)))
-                            .clicked()
-                        {
-                            go = Some(how);
+                let o = wpf::origin(ui);
+                let p = ui.painter().clone();
+                let flat = [rgb(0xF1F1F1), rgb(0xF1F1F1)];
+                p.rect_filled(at(o, [1.0, 31.0, 490.0, 38.0]), 0.0, rgb(0xF1F1F1));
+                // The toolbar: icon buttons 40 px apart, two more on the right.
+                let tools: [(f32, &str, Option<Option<Stepping>>); 9] = [
+                    (11.0, "Edit Script", None),
+                    (51.0, "Run", Some(Some(Stepping::Run))),
+                    (91.0, "Halt Script", Some(None)),
+                    (131.0, "Step", Some(Some(Stepping::Over))),
+                    (171.0, "Step Into", Some(Some(Stepping::Into))),
+                    (211.0, "Step Out", Some(Some(Stepping::Out))),
+                    (251.0, "Set Next Step", None),
+                    (415.0, "Enable Script Triggers", None),
+                    (453.0, "Open Data Viewer", None),
+                ];
+                for (i, (x, key, how)) in tools.into_iter().enumerate() {
+                    let w = if i == 8 { 28.0 } else { 26.0 };
+                    let on = match i {
+                        0 | 8 => true,
+                        // ponytail: Set Next Step and the triggers toggle do
+                        // nothing yet.
+                        6 | 7 => false,
+                        _ => paused,
+                    };
+                    let r = at(o, [x, 38.0, w, 26.0]);
+                    let icon = |p: &egui::Painter, r: egui::Rect, ink: Color32| {
+                        let ink = if i == 7 { rgb(0x378EF7) } else { ink };
+                        tool_icon(p, r.center(), i, ink);
+                    };
+                    if wpf::tool_button(ui, r, t(key), on, flat, icon).clicked() {
+                        match how {
+                            Some(h) => go = Some(h),
+                            None => extra = Some(i),
                         }
                     }
-                });
-                ui.separator();
-                let Some(level) = stack.last() else {
-                    ui.label(t("No script is paused."));
-                    return;
-                };
-                ui.strong(&level.name);
-                egui::ScrollArea::vertical()
-                    .id_salt("dbg_steps")
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        for (i, (indent, line, enabled)) in lines.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let on = self.workspace.breakpoints.contains(&(level.script, i));
-                                let dot = RichText::new(if on { "\u{25CF}" } else { "\u{25CB}" })
-                                    .color(if on {
-                                        Color32::from_rgb(200, 30, 30)
-                                    } else {
-                                        Color32::from_gray(200)
-                                    });
-                                if ui.add(egui::Button::new(dot).frame(false)).clicked() {
-                                    toggle = Some((level.script, i));
-                                }
-                                let mut txt =
-                                    RichText::new(format!("{}{line}", "    ".repeat(*indent)))
-                                        .family(egui::FontFamily::Monospace);
-                                if !enabled {
-                                    txt = txt.color(Color32::from_gray(160));
-                                }
-                                // The step about to run.
-                                if i == level.step {
-                                    txt = txt.background_color(Color32::from_rgb(255, 236, 140));
-                                }
-                                ui.label(txt);
-                            });
+                }
+                // « Script: S »: FileMaker leaves « Script: » in English.
+                let head = at(o, [1.0, 69.0, 469.0, 21.0]);
+                p.rect_filled(at(o, [1.0, 69.0, 490.0, 21.0]), 0.0, rgb(0xFEFEFE));
+                p.hline(head.x_range(), head.bottom() - 0.5, (1.0, rgb(0xC0C0C0)));
+                let name = stack.last().map_or(String::new(), |l| l.name.clone());
+                let title = format!("Script: {name}");
+                let bold = crate::fonts::bold(ui.ctx(), 11.0);
+                p.text(
+                    head.min + egui::vec2(5.0, 4.0),
+                    Align2::LEFT_TOP,
+                    &title,
+                    bold,
+                    rgb(0x474747),
+                );
+                wpf::region(ui, head, &title);
+                crate::fonts::note(
+                    ui.ctx(),
+                    ui.scope_id().with(("bc_region", title.as_str())),
+                    "Segoe UI",
+                    11.0,
+                );
+                wpf::tool_button(
+                    ui,
+                    at(o, [471.0, 72.0, 16.0, 16.0]),
+                    t("Authenticate Script"),
+                    false,
+                    [rgb(0xFDFDFD), rgb(0xFEFEFE)],
+                    |p, r, ink| {
+                        let c = r.center();
+                        p.rect_filled(
+                            egui::Rect::from_center_size(
+                                c + egui::vec2(0.0, 2.0),
+                                egui::vec2(8.0, 6.0),
+                            ),
+                            0.0,
+                            ink,
+                        );
+                        p.circle_stroke(c + egui::vec2(2.0, -2.0), 2.5, (1.0, ink));
+                    },
+                );
+                // The steps: line numbers in a grey gutter, the next one
+                // highlighted with a green arrow; a click in the gutter sets a
+                // breakpoint.
+                let list = at(o, [1.0, 90.0, 490.0, 272.0]);
+                p.rect_filled(list, 0.0, Color32::WHITE);
+                p.rect_filled(at(o, [1.0, 90.0, 47.0, 272.0]), 0.0, wpf::BG);
+                let mono = |px| crate::fonts::mono(ui.ctx(), px);
+                let level = stack.last();
+                for (i, (indent, line, enabled)) in lines.iter().enumerate() {
+                    let y = 90.0 + 17.0 * i as f32;
+                    if y + 17.0 > 362.0 {
+                        break;
+                    }
+                    let row = at(o, [1.0, y, 490.0, 17.0]);
+                    let current = level.is_some_and(|l| l.step == i);
+                    if current {
+                        p.rect_filled(row, 0.0, rgb(0xCBE8F6));
+                    }
+                    let gutter = at(o, [1.0, y, 47.0, 17.0]);
+                    if let Some(l) = level {
+                        let id = ui.scope_id().with(("dbg_gutter", i));
+                        if ui.interact(gutter, id, egui::Sense::click()).clicked() {
+                            toggle = Some((l.script, i));
+                        }
+                        if self.workspace.breakpoints.contains(&(l.script, i)) {
+                            p.circle_filled(
+                                at(o, [34.0, y + 8.5, 0.0, 0.0]).min,
+                                4.0,
+                                rgb(0xD03030),
+                            );
+                        }
+                    }
+                    if current {
+                        let a = at(o, [7.0, y + 3.0, 16.0, 11.0]);
+                        p.add(egui::Shape::convex_polygon(
+                            vec![
+                                a.left_top(),
+                                a.left_top() + egui::vec2(11.0, 0.0),
+                                a.right_center(),
+                                a.left_top() + egui::vec2(11.0, 11.0),
+                                a.left_bottom(),
+                            ],
+                            rgb(0x44DB5E),
+                            Stroke::NONE,
+                        ));
+                    } else {
+                        let n = (i + 1).to_string();
+                        let f = mono(11.0);
+                        let r = at(o, [21.0, y + 1.0, 6.0 * n.len() as f32, 13.0]);
+                        p.text(r.min, Align2::LEFT_TOP, &n, f, rgb(0x666666));
+                        wpf::region(ui, r, &n);
+                        crate::fonts::note(
+                            ui.ctx(),
+                            ui.scope_id().with(("bc_region", n.as_str())),
+                            "Consolas",
+                            11.0,
+                        );
+                    }
+                    // As the Script Workspace (VIS-07): 7 px a character,
+                    // the text box a character wider each side.
+                    let s = line.as_str();
+                    let ink = if *enabled { INK } else { rgb(0xA0A0A0) };
+                    let f = mono(13.0);
+                    let mut job = egui::text::LayoutJob::default();
+                    ui.ctx().fonts_mut(|fs| {
+                        let mut buf = [0; 4];
+                        for c in s.chars() {
+                            let fmt = egui::TextFormat {
+                                font_id: f.clone(),
+                                color: ink,
+                                extra_letter_spacing: 7.0 - fs.glyph_width(&f, c),
+                                ..Default::default()
+                            };
+                            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
                         }
                     });
-                ui.separator();
-                ui.strong(t("Call Stack"));
-                for l in stack.iter().rev() {
-                    ui.label(format!("{}  [{}]", l.name, l.step + 1));
+                    let g = p.layout_job(job);
+                    let x = 49.0 + 28.0 * *indent as f32;
+                    let w = 7.0 * (s.chars().count() + 2) as f32;
+                    let r = at(o, [x, y, w, 17.0]);
+                    p.galley(r.min + egui::vec2(7.0, 1.0), g, ink);
+                    wpf::region(ui, r, s);
+                    crate::fonts::note(
+                        ui.ctx(),
+                        ui.scope_id().with(("bc_region", s)),
+                        "Consolas",
+                        13.0,
+                    );
                 }
-                ui.separator();
-                ui.label(format!("{} {last_error}", t("Last Error:")));
+                // The status row.
+                wpf::check(
+                    ui,
+                    o,
+                    6.0,
+                    368.0,
+                    t("Pause on error"),
+                    &mut pause_on_error,
+                    true,
+                );
+                let le = t("Last Error:");
+                wpf::text_in(ui, at(o, [174.0, 367.0, 87.0, 15.0]), le, le, INK);
+                let err = if last_error == 0 {
+                    format!("[0] {}", t("No error"))
+                } else {
+                    format!("[{last_error}]")
+                };
+                let r = at(o, [264.0, 368.0, 224.0, 20.0]);
+                wpf::text_in(ui, r, &err, &err, INK);
+                // The pane splitter and the call stack.
+                p.rect_filled(at(o, [1.0, 388.0, 490.0, 4.0]), 0.0, rgb(0xBFBFBF));
+                p.rect_filled(at(o, [1.0, 392.0, 490.0, 20.0]), 0.0, rgb(0xFDFDFD));
+                let cs = t("Call Stack");
+                let bold = crate::fonts::bold(ui.ctx(), 10.0);
+                let g = p.layout_no_wrap(cs.to_owned(), bold, rgb(0x474747));
+                let r = egui::Rect::from_min_size(
+                    at(o, [6.0, 395.0, 0.0, 0.0]).min,
+                    egui::vec2(g.size().x.round(), 12.0),
+                );
+                p.galley(r.min - egui::vec2(0.0, 1.0), g, rgb(0x474747));
+                wpf::region(ui, r, cs);
+                crate::fonts::note(
+                    ui.ctx(),
+                    ui.scope_id().with(("bc_region", cs)),
+                    "Segoe UI",
+                    10.0,
+                );
+                let list = at(o, [1.0, 412.0, 490.0, 80.0]);
+                p.rect_filled(list, 0.0, Color32::WHITE);
+                crate::chrome::region(ui, list, &format!("liste {cs}"));
+                for (i, l) in stack.iter().rev().enumerate() {
+                    let y = 413.0 + 20.0 * i as f32;
+                    if i == 0 {
+                        let r = at(o, [2.0, y, 488.0, 20.0]);
+                        p.rect_filled(r, 0.0, rgb(0xF6F6F6));
+                        p.rect_stroke(r, 0.0, (1.0, rgb(0xDADADA)), egui::StrokeKind::Inside);
+                    }
+                    let tri = at(o, [11.0, y + 6.0, 8.0, 8.0]);
+                    p.add(egui::Shape::convex_polygon(
+                        vec![tri.left_top(), tri.right_center(), tri.left_bottom()],
+                        rgb(0x39B54A),
+                        Stroke::NONE,
+                    ));
+                    crate::chrome::region(ui, tri, "vert");
+                    let s = format!("{} - {file}", l.name);
+                    wpf::text_in(ui, at(o, [23.0, y + 3.0, 470.0, 15.0]), &s, &s, INK);
+                }
             },
         );
+        self.debugger.pause_on_error = pause_on_error;
+        match extra {
+            Some(0) => self.open_workspace(),
+            Some(8) => self.data_viewer = true,
+            _ => {}
+        }
         if let Some(k) = toggle {
             if !self.workspace.breakpoints.remove(&k) {
                 self.workspace.breakpoints.insert(k);
@@ -244,6 +446,71 @@ impl App {
                     ui.end_row();
                 }
             });
+    }
+}
+
+/// The debugger toolbar's icon `i` (VIS-61's order), drawn by BaseCraft
+/// around `c`.
+fn tool_icon(p: &egui::Painter, c: egui::Pos2, i: usize, ink: Color32) {
+    use egui::vec2;
+    let s = Stroke::new(1.5, ink);
+    let tri = |a: egui::Pos2| {
+        egui::Shape::convex_polygon(
+            vec![a, a + vec2(9.0, 6.0), a + vec2(0.0, 12.0)],
+            ink,
+            Stroke::NONE,
+        )
+    };
+    match i {
+        // A pencil.
+        0 => {
+            p.line_segment(
+                [c + vec2(-6.0, 6.0), c + vec2(6.0, -6.0)],
+                Stroke::new(3.0, ink),
+            );
+        }
+        1 => {
+            p.vline(c.x - 6.0, c.y - 6.0..=c.y + 6.0, Stroke::new(2.0, ink));
+            p.add(tri(c + vec2(-3.0, -6.0)));
+        }
+        2 => {
+            p.rect_filled(egui::Rect::from_center_size(c, vec2(12.0, 12.0)), 0.0, ink);
+        }
+        // Step over, into, out: an arrow and a line.
+        3..=5 => {
+            p.hline(c.x - 6.0..=c.x + 6.0, c.y + 6.0, s);
+            let (a, b) = if i == 5 {
+                (c + vec2(0.0, 3.0), c + vec2(0.0, -6.0))
+            } else {
+                (c + vec2(0.0, -6.0), c + vec2(0.0, 3.0))
+            };
+            p.arrow(a, b - a, s);
+        }
+        6 => {
+            p.arrow(c + vec2(-6.0, 0.0), vec2(9.0, 0.0), s);
+            for k in 0..3 {
+                p.hline(c.x + 4.0..=c.x + 7.0, c.y - 4.0 + 4.0 * k as f32, s);
+            }
+        }
+        7 => {
+            p.circle_stroke(c, 5.0, s);
+            p.circle_filled(c, 2.0, ink);
+        }
+        _ => {
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, vec2(16.0, 12.0)),
+                0.0,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                "x=",
+                egui::FontId::proportional(8.0),
+                ink,
+            );
+        }
     }
 }
 

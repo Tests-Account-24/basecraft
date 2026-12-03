@@ -351,21 +351,28 @@ fn data_viewer_and_preview() {
         "Get ( RecordNumber )",
         "Upper ( \"abc\" ) & ¶ & 2",
     ] {
+        // VIS-60: « + » asks for the expression.
+        h.get_by_label(debugger::t("Add Expression")).click();
+        h.run_steps(2);
         watch_input(&h).focus();
         h.run_steps(1);
         watch_input(&h).type_text(expr);
         h.run_steps(1);
-        h.get_by_label(tr("Add")).click();
+        h.get_all_by_label("OK").last().unwrap().click();
         h.run_steps(2);
     }
     h.run_steps(4);
     shot(&mut h, "30_data_viewer");
     assert_eq!(h.state().watches.len(), 3);
-    // Get ( FoundCount ) and Get ( RecordNumber ): the window's 3 records.
+    // Get ( FoundCount ) and Get ( RecordNumber ): the window's 3 records,
+    // the cells named after their column, the value as their value.
     let dv = data_viewer(&h);
-    assert_eq!(dv.get_all_by_label("3").count(), 2);
+    assert_eq!(
+        dv.get_all(egui_kittest::kittest::by().value("3")).count(),
+        2
+    );
     h.get_by_label_contains(&format!("{} (", tr("Total")));
-    h.get_by_label("ABC\u{b6}2");
+    h.get(egui_kittest::kittest::by().value("ABC\u{b6}2"));
 
     h.get_by_label(tr("Preview")).click();
     h.run_steps(3);
@@ -374,9 +381,11 @@ fn data_viewer_and_preview() {
     // APP-01 §2.2: the layout bar's Exit Preview.
     h.get_by_label(tr("Exit Preview"));
 }
-/// The expression field of the Data Viewer (the window opens on the right).
+/// The expression field of the Data Viewer's Edit Expression dialog.
 fn watch_input<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
-    data_viewer(h).get_by_role(egui::accesskit::Role::TextInput)
+    h.get_all_by_label(debugger::t("Expression:"))
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .unwrap()
 }
 
 fn data_viewer<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
@@ -1467,6 +1476,10 @@ fn script_debugger_flow() {
     h.run_steps(3);
     h.get_by_label("$a");
     shot(&mut h, "m5_04_data_viewer_current");
+    // Both tool windows open at the same place in the tests: the Data
+    // Viewer, on top, is closed first.
+    h.state_mut().data_viewer = false;
+    h.run_steps(2);
     h.get_by_label(debugger::t("Run")).click();
     h.run_steps(3);
     assert!(h.state().active.is_none());

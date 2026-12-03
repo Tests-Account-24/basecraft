@@ -773,6 +773,90 @@ const WINDOWS: &[Vis] = &[
                 .click();
         },
     },
+    Vis {
+        id: "VIS-55",
+        crop: Crop::Area(|| modal("m8_confirm")),
+        open: |h| h.state_mut().confirm_delete(),
+    },
+    Vis {
+        id: "VIS-56",
+        crop: Crop::Area(|| modal("revert_record")),
+        open: |h| h.state_mut().ask_revert(),
+    },
+    Vis {
+        id: "VIS-57",
+        crop: Crop::Area(|| modal("validation")),
+        // Nom left empty, « Non vide » with override allowed (as the
+        // commit builds it).
+        open: |h| {
+            let msg = format!(
+                "\u{201C}Nom\u{201D} {} {}",
+                tr("must not be empty."),
+                tr("Do you want to leave this field empty?")
+            );
+            h.state_mut().alert = Some((msg, true));
+        },
+    },
+    Vis {
+        id: "VIS-58",
+        crop: Crop::Area(|| modal("save_layout")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().ask = Some(design::Then::Exit);
+        },
+    },
+    Vis {
+        id: "VIS-59",
+        crop: Crop::Area(|| modal("delete_layout")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut()
+                .designer
+                .as_mut()
+                .unwrap()
+                .open_delete_layout();
+        },
+    },
+    Vis {
+        id: "VIS-60",
+        crop: Crop::Area(|| egui::Id::NULL.with(DATA_VIEWER)),
+        // Neutral expressions as wide as the analyst's (their content is
+        // not part of the reference).
+        open: |h| {
+            let app = h.state_mut();
+            app.watches = [
+                "1,2",
+                "Left ( \"Martin\" ; 4 )",
+                "1,2",
+                "\"Clients Dupont et Martin, total.\"",
+                "1,2",
+                "1,2",
+            ]
+            .map(String::from)
+            .to_vec();
+            app.debugger.current_tab = false;
+            app.data_viewer = true;
+        },
+    },
+    Vis {
+        id: "VIS-61",
+        crop: Crop::Area(|| egui::Id::NULL.with(debugger::KEY)),
+        // Script S run with the debugger open: paused at its first step.
+        open: |h| {
+            let app = h.state_mut();
+            let s = app.engine.as_ref().unwrap().scripts.iter();
+            let id = s.clone().find(|s| s.name == "S").unwrap().id;
+            app.debugger.open = true;
+            app.pending_script = Some(id);
+        },
+    },
+    Vis {
+        id: "VIS-62",
+        crop: Crop::Area(|| modal("bc_customize_toolbar")),
+        open: |h| h.state_mut().bar.customize = true,
+    },
 ];
 
 /// VIS-02's state: Layout mode, field Nom (the topmost) selected, the

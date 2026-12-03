@@ -46,7 +46,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Name:" => "Nom\u{a0}:",
         "Revert Record…" => "Rétablir l'enregistrement…",
         "Revert record to last saved version?" => {
-            "Rétablir l'enregistrement à la dernière version enregistrée ?"
+            "Souhaitez-vous annuler toutes les modifications apportées à cet enregistrement depuis son activation ?"
         }
         "Revert" => "Rétablir",
         "Save changes to this record?" => "Enregistrer les modifications de cet enregistrement ?",
@@ -1222,21 +1222,21 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.m5.revert {
             return;
         }
-        let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("revert_record")).show(ctx, |ui| {
-            ui.label(t("Revert record to last saved version?"));
-            ui.horizontal(|ui| {
-                if ui.button(t("Revert")).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
-        });
-        if let Some(yes) = done {
+        // VIS-56: 339 × 134 px, the message at (58, 39).
+        let done = crate::wpf::alert(
+            ctx,
+            "revert_record",
+            [339.0, 134.0],
+            (t("Revert record to last saved version?"), [58.0, 39.0]),
+            None,
+            &[
+                (t("Revert"), [205.0, 103.0, 60.0, 22.0]),
+                (t("Cancel"), [274.0, 103.0, 60.0, 22.0]),
+            ],
+        );
+        if let Some(i) = done {
             self.m5.revert = false;
-            if yes {
+            if i == 0 {
                 self.revert_record();
             }
         }

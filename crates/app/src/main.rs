@@ -930,6 +930,12 @@ impl App {
                 let f = tbl.and_then(|x| x.field(e.field));
                 let name = f.map_or(String::new(), |f| f.name.clone());
                 let rule = match e.rule {
+                    // VIS-57: the question when the user may leave it empty.
+                    engine::Rule::NotEmpty if e.can_override => format!(
+                        "{} {}",
+                        tr("must not be empty."),
+                        tr("Do you want to leave this field empty?")
+                    ),
                     engine::Rule::NotEmpty => tr("must not be empty.").to_string(),
                     engine::Rule::Unique => tr("must contain a unique value.").to_string(),
                     engine::Rule::Existing => tr("must contain an existing value.").to_string(),
@@ -954,7 +960,7 @@ impl App {
                         f.and_then(|f| f.def.max_size()).unwrap_or(0)
                     ),
                 };
-                format!("« {name} » {rule}")
+                format!("\u{201C}{name}\u{201D} {rule}")
             })
             .collect();
         self.alert = Some((msg.join("\n"), errs.iter().all(|e| e.can_override)));
@@ -1333,65 +1339,205 @@ impl App {
             }
             _ => Vec::new(),
         };
+        use crate::chrome::rgb;
+        use crate::debugger::t;
+        use wpf::{INK, ROW_INK, at};
         let mut open = true;
-        let mut remove = None;
-        tool_window(
+        let sel_id = egui::Id::NULL.with("dv_selected");
+        let edit_id = egui::Id::NULL.with("dv_edit");
+        let mut sel = ctx
+            .data(|d| d.get_temp::<usize>(sel_id))
+            .filter(|i| *i < self.watches.len());
+        // The expression being edited: `None` a new one.
+        let mut edit = ctx.data(|d| d.get_temp::<Option<usize>>(edit_id));
+        let mut op: Option<char> = None;
+        // VIS-60: a 367 × 268 px client area, the Watch tab.
+        wpf::tool_window(
             ctx,
             DATA_VIEWER,
             tr("Data Viewer"),
-            [520.0, 240.0],
-            // Below the status toolbar, not over it.
-            Some([500.0, 120.0]),
+            [367.0, 268.0],
             &mut open,
             |ui| {
-                // FileMaker's two tabs: Current (the paused script's
-                // variables) and Watch.
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.debugger.current_tab, true, tr("Current"));
-                    ui.selectable_value(&mut self.debugger.current_tab, false, tr("Watch"));
-                });
+                let o = wpf::origin(ui);
+                let names = [t("Current"), t("Watch")];
+                let tab = usize::from(!self.debugger.current_tab);
+                let page = at(o, [11.0, 61.0, 347.0, 228.0]);
+                wpf::tab_captions(ui, o, 13.0, 41.0, &names, tab);
+                if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, tab, page) {
+                    self.debugger.current_tab = i == 0;
+                }
                 if self.debugger.current_tab {
-                    self.data_viewer_current(ui);
+                    let mut child =
+                        ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(12.0)));
+                    self.data_viewer_current(&mut child);
                     return;
                 }
-                egui::Grid::new("watches")
-                    .striped(true)
-                    .num_columns(3)
-                    .show(ui, |ui| {
-                        ui.strong(tr("Expression"));
-                        ui.strong(tr("Value"));
-                        ui.label("");
-                        ui.end_row();
-                        for (i, w) in self.watches.iter().enumerate() {
-                            let value = values.get(i).cloned().unwrap_or_default();
-                            ui.monospace(w);
-                            // FileMaker shows paragraph returns as the pilcrow.
-                            ui.label(value.replace('\r', "\u{b6}"));
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(i);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.watch_input)
-                            .hint_text(tr("Calculation, e.g. Get ( FoundCount )"))
-                            .desired_width(380.0),
-                    );
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button(tr("Add")).clicked() || enter)
-                        && !self.watch_input.trim().is_empty()
-                    {
-                        self.watches.push(std::mem::take(&mut self.watch_input));
+                // ponytail: no authentication, so the padlock stays greyed.
+                wpf::tool_button(
+                    ui,
+                    at(o, [324.0, 69.0, 21.0, 22.0]),
+                    t("Authenticate"),
+                    false,
+                    [rgb(0xE3E3E3), rgb(0xADB2B5)],
+                    |p, r, ink| {
+                        let c = r.center();
+                        let body = egui::Rect::from_center_size(
+                            c + egui::vec2(0.0, 2.0),
+                            egui::vec2(9.0, 7.0),
+                        );
+                        p.rect_filled(body, 0.0, ink);
+                        p.circle_stroke(c + egui::vec2(0.0, -2.0), 3.0, (1.5, ink));
+                    },
+                );
+                let intro = t("Watch the value of fields, variables and expressions.");
+                let shown = if i18n::french() {
+                    "Surveillez la valeur des rubriques, variables et\nexpressions."
+                } else {
+                    intro
+                };
+                wpf::para_lines(ui, at(o, [24.0, 70.0, 295.0, 34.0]), intro, shown);
+                wpf::list_box(ui, at(o, [24.0, 105.0, 321.0, 145.0]), rgb(0xB7D9ED));
+                wpf::text(ui, o, 30.0, 109.0, t("Expression"), INK);
+                wpf::text(ui, o, 120.0, 109.0, t("Value"), INK);
+                let list = at(o, [25.0, 126.0, 319.0, 123.0]);
+                let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+                rows.set_clip_rect(list);
+                // ponytail: six rows show, no scroll bar; add one past six.
+                for (i, w) in self.watches.iter().enumerate() {
+                    let y = 127.0 + 21.0 * i as f32;
+                    let row = at(o, [26.0, y, 300.0, 20.0]);
+                    if wpf::row(&rows, row, ("dv_row", i)).clicked() {
+                        sel = Some(i);
                     }
-                });
+                    if sel == Some(i) {
+                        rows.painter().rect_filled(row, 0.0, rgb(0xCBE8F6));
+                    }
+                    wpf::handle(&rows, at(o, [30.0, y + 2.0, 16.0, 16.0]), INK);
+                    let r = at(o, [48.0, y + 2.0, 0.0, 15.0]);
+                    wpf::column_cell(&rows, r, 68.0, t("Expression"), w, ROW_INK);
+                    // FileMaker shows paragraph returns as the pilcrow.
+                    let v = values
+                        .get(i)
+                        .map_or(String::new(), |v| v.replace('\r', "\u{b6}"));
+                    let r = at(o, [126.0, y + 2.0, 0.0, 15.0]);
+                    wpf::column_cell(&rows, r, 180.0, t("Value"), &v, ROW_INK);
+                }
+                // Values are evaluated each frame: nothing to refresh.
+                wpf::button(
+                    ui,
+                    at(o, [24.0, 256.0, 115.0, 22.0]),
+                    t("Refresh Values"),
+                    true,
+                    false,
+                );
+                let face = [rgb(0xDDDDDD), rgb(0x707070)];
+                for (x, k, name) in [
+                    (247.0, '+', t("Add Expression")),
+                    (273.0, 'd', t("Duplicate Expression")),
+                    (298.0, 'e', t("Edit Expression")),
+                    (324.0, 'x', t("Delete Expression")),
+                ] {
+                    let on = k == '+' || sel.is_some();
+                    let r = at(o, [x, 256.0, 21.0, 22.0]);
+                    let icon = |p: &egui::Painter, r: egui::Rect, ink: egui::Color32| {
+                        let ink = if k == '+' { rgb(0x2FA84F) } else { ink };
+                        let c = r.center();
+                        let s = egui::Stroke::new(3.0, ink);
+                        match k {
+                            '+' | 'd' => {
+                                p.hline(c.x - 6.0..=c.x + 6.0, c.y, s);
+                                p.vline(c.x, c.y - 6.0..=c.y + 6.0, s);
+                            }
+                            'e' => {
+                                let d = egui::vec2(5.0, -5.0);
+                                p.line_segment([c - d, c + d], s);
+                            }
+                            _ => {
+                                let b = egui::Rect::from_center_size(c, egui::vec2(10.0, 12.0));
+                                p.rect_stroke(b, 1.0, (1.5, ink), egui::StrokeKind::Inside);
+                            }
+                        }
+                    };
+                    if wpf::tool_button(ui, r, name, on, face, icon).clicked() {
+                        op = Some(k);
+                    }
+                }
             },
         );
-        if let Some(i) = remove {
-            self.watches.remove(i);
+        match (op, sel) {
+            (Some('+'), _) => {
+                self.watch_input.clear();
+                edit = Some(None);
+            }
+            (Some('d'), Some(i)) => self.watches.push(self.watches[i].clone()),
+            (Some('e'), Some(i)) => {
+                self.watch_input = self.watches[i].clone();
+                edit = Some(Some(i));
+            }
+            (Some('x'), Some(i)) => {
+                self.watches.remove(i);
+                sel = None;
+            }
+            _ => {}
         }
+        if let Some(which) = edit {
+            let mut done = None;
+            let shut = wpf::dialog(ctx, "dv_edit", t("Edit Expression"), [420.0, 110.0], |ui| {
+                let o = wpf::origin(ui);
+                wpf::text(ui, o, 12.0, 42.0, t("Expression:"), INK);
+                let r = at(o, [12.0, 62.0, 397.0, 23.0]);
+                let input = wpf::text_box(ui, r, &mut self.watch_input, t("Expression:"), true);
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if wpf::button(ui, at(o, [254.0, 104.0, 75.0, 22.0]), "OK", true, true).clicked()
+                    || enter
+                {
+                    done = Some(true);
+                }
+                if wpf::button(
+                    ui,
+                    at(o, [335.0, 104.0, 75.0, 22.0]),
+                    tr("Cancel"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    done = Some(false);
+                }
+            });
+            if shut {
+                done = Some(false);
+            }
+            if let Some(ok) = done {
+                edit = None;
+                let w = std::mem::take(&mut self.watch_input);
+                if ok && !w.trim().is_empty() {
+                    match which {
+                        Some(i) if i < self.watches.len() => self.watches[i] = w,
+                        _ => self.watches.push(w),
+                    }
+                }
+            }
+        }
+        ctx.data_mut(|d| {
+            match sel {
+                Some(i) => {
+                    d.insert_temp(sel_id, i);
+                }
+                None => {
+                    d.remove_temp::<usize>(sel_id);
+                }
+            }
+            match edit {
+                Some(e) => {
+                    d.insert_temp(edit_id, e);
+                }
+                None => {
+                    d.remove_temp::<Option<usize>>(edit_id);
+                }
+            }
+        });
         self.data_viewer = open;
     }
 
@@ -1543,8 +1689,15 @@ impl App {
     /// Leaves the layout (exit, other layout, new layout): FileMaker asks
     /// whether to save the changes first.
     fn leave_layout(&mut self, then: design::Then) {
-        match self.designer.as_mut() {
-            Some(ds) if ds.changed() => ds.ask = Some(then),
+        let silent = prefs::get().extra.contains_key(SAVE_LAYOUTS_SILENTLY);
+        match (self.designer.as_mut(), self.doc.as_mut()) {
+            // VIS-58's check box: saved without asking.
+            (Some(ds), Some(d)) if ds.changed() && silent => {
+                ds.apply(d);
+                self.dirty = true;
+                self.finish_layout(then);
+            }
+            (Some(ds), _) if ds.changed() => ds.ask = Some(then),
             _ => self.finish_layout(then),
         }
     }
@@ -2275,30 +2428,41 @@ impl App {
             return;
         }
         let Some(then) = ds.ask.clone() else { return };
-        let mut answer = None;
-        egui::Modal::new(egui::Id::NULL.with("save_layout")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(i18n::save_layout_question(&ds.layout.name));
-            ui.horizontal(|ui| {
-                if ui.button(tr("Save")).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button(tr("Don't Save")).clicked() {
-                    answer = Some(false);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    ds.ask = None;
-                }
-            });
-        });
-        if let Some(save) = answer {
-            ds.ask = None;
-            if save {
-                ds.apply(d);
-                self.dirty = true;
-            }
-            self.finish_layout(then);
+        // VIS-58: 511 × 131 px, Non on the left, the check box above.
+        let silent = egui::Id::NULL.with("save_layout_silently");
+        let mut on = ctx.data(|x| x.get_temp(silent)).unwrap_or(false);
+        let hit = wpf::alert(
+            ctx,
+            "save_layout",
+            [511.0, 131.0],
+            (i18n::save_layout_question(), [61.0, 39.0]),
+            Some((
+                tr("Save layout changes automatically (do not ask)"),
+                [62.0, 73.0, 447.0, 16.0],
+                &mut on,
+            )),
+            &[
+                (tr("No"), [59.0, 99.0, 75.0, 22.0]),
+                (tr("Save"), [347.0, 99.0, 75.0, 22.0]),
+                (tr("Cancel"), [428.0, 99.0, 75.0, 22.0]),
+            ],
+        );
+        ctx.data_mut(|x| x.insert_temp(silent, on));
+        let Some(i) = hit else { return };
+        ds.ask = None;
+        if i > 1 {
+            return;
         }
+        if i == 1 {
+            ds.apply(d);
+            self.dirty = true;
+            if on {
+                let mut p = prefs::get();
+                p.extra.insert(SAVE_LAYOUTS_SILENTLY.into(), "true".into());
+                prefs::set(p);
+            }
+        }
+        self.finish_layout(then);
     }
 }
 
@@ -3328,19 +3492,35 @@ impl App {
             });
         }
         if let Some((msg, can_override)) = self.alert.clone() {
-            egui::Modal::new(egui::Id::NULL.with("validation")).show(&ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(msg);
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        self.alert = None;
-                    }
-                    if can_override && ui.button(tr("Accept anyway")).clicked() {
-                        self.alert = None;
-                        self.editing = None;
-                    }
-                });
-            });
+            // VIS-57: 293 × 145 px; Rétablir l'enregistrement on the left,
+            // Oui (leave the value) and Non (back to the field).
+            let revert = (tr("Revert Record"), [11.0, 115.0, 137.0, 22.0]);
+            let no = [224.0, 115.0, 60.0, 22.0];
+            let buttons = if can_override {
+                vec![
+                    revert,
+                    (tr("Yes"), [157.0, 115.0, 60.0, 22.0]),
+                    (tr("No"), no),
+                ]
+            } else {
+                vec![revert, ("OK", no)]
+            };
+            let hit = wpf::alert(
+                &ctx,
+                "validation",
+                [293.0, 145.0],
+                (&msg, [61.0, 42.0]),
+                None,
+                &buttons,
+            );
+            if let Some(i) = hit {
+                self.alert = None;
+                match i {
+                    0 => self.revert_record(),
+                    1 if can_override => self.editing = None,
+                    _ => {}
+                }
+            }
         }
         self.data_viewer_window(&ctx);
         self.launch_window(&ctx);
@@ -3603,62 +3783,6 @@ fn icon() -> Option<std::sync::Arc<egui::IconData>> {
     .clone()
 }
 
-/// A tool window (Script Workspace, Data Viewer). FileMaker shows them as
-/// separate OS windows: an egui viewport on desktop, with the BaseCraft
-/// icon and the size it had when last closed. Where viewports are embedded
-/// (the browser, the UI tests) it is an `egui::Window` in the main window.
-/// Clearing `open` closes it; closing the OS window clears `open`.
-pub fn tool_window(
-    ctx: &egui::Context,
-    key: &'static str,
-    title: &str,
-    size: [f32; 2],
-    pos: Option<[f32; 2]>,
-    open: &mut bool,
-    mut add: impl FnMut(&mut egui::Ui),
-) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if !ctx.embed_viewports() {
-        let saved = egui::Id::NULL.with((key, "size"));
-        let live = egui::Id::NULL.with((key, "live"));
-        let size = ctx
-            .data(|d| d.get_temp::<egui::Vec2>(saved))
-            .unwrap_or(size.into());
-        let mut b = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_app_id("basecraft");
-        if let Some(i) = icon() {
-            b = b.with_icon(i);
-        }
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ui, _| {
-            let (close, rect) =
-                ui.input(|i| (i.viewport().close_requested(), i.viewport().inner_rect));
-            if let Some(r) = rect {
-                ui.ctx().data_mut(|d| d.insert_temp(live, r.size()));
-            }
-            if close {
-                *open = false;
-            }
-            egui::CentralPanel::default().show(ui, |ui| add(ui));
-        });
-        if !*open && let Some(s) = ctx.data(|d| d.get_temp::<egui::Vec2>(live)) {
-            ctx.data_mut(|d| d.insert_temp(saved, s));
-        }
-        return;
-    }
-    let mut w = egui::Window::new(title)
-        .id(egui::Id::NULL.with(key))
-        .open(open)
-        .default_size(size)
-        .resizable(true)
-        .collapsible(false);
-    if let Some(p) = pos {
-        w = w.default_pos(p);
-    }
-    w.show(ctx, |ui| add(ui));
-}
-
 /// Brings an open tool window's OS window to the front.
 fn focus_tool_window(ctx: &egui::Context, key: &'static str) {
     if !ctx.embed_viewports() {
@@ -3673,6 +3797,9 @@ fn focus_tool_window(ctx: &egui::Context, key: &'static str) {
 fn find_focus_id() -> egui::Id {
     egui::Id::NULL.with("bc_find_focus")
 }
+
+/// Preferences key of VIS-58's check box: layout changes saved unasked.
+const SAVE_LAYOUTS_SILENTLY: &str = "save_layouts_silently";
 
 /// Viewport / window key of the Data Viewer.
 const DATA_VIEWER: &str = "data_viewer";
