@@ -150,7 +150,7 @@ fn typed_parameters_encode_back() {
 }
 
 #[test]
-fn unchanged_save_is_a_plain_rewrite() {
+fn unchanged_save_keeps_the_file() {
     let Some(path) = template_files()
         .into_iter()
         .find(|p| p.ends_with(r"Tasks\en.fmp12"))
@@ -159,10 +159,7 @@ fn unchanged_save_is_a_plain_rewrite() {
     };
     let file = fmp12::File::open(&path).unwrap();
     let list = scripts(&file).unwrap();
-    assert_eq!(
-        save_scripts(&file, &list).unwrap(),
-        write::rewrite(&file).unwrap()
-    );
+    assert_eq!(save_scripts(&file, &list).unwrap(), file.bytes());
 }
 
 #[test]

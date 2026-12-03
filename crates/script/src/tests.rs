@@ -217,6 +217,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         base_directories: vec![],
         encrypted_at_rest: false,
         pictures: Default::default(),
+        saved: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],

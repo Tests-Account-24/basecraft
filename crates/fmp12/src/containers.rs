@@ -592,7 +592,7 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
         }
     };
     match table {
-        Some(t) => file.walk_table(t, visit)?,
+        Some(t) => file.walk_where(|a, b| a == t && b == Some(31), visit)?,
         None => file.walk_where(|a, _| a == 31, visit)?,
     }
     for s in out.values_mut() {

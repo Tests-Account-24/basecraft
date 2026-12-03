@@ -575,28 +575,79 @@ pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
         .collect())
 }
 
+/// [`records`] for record `id` alone, `None` when the file has no such
+/// record: reads only the leaves that hold it (`fmstore::tree::scan_under`).
+pub fn record(file: &File, table: &Table, id: u32) -> Result<Option<BTreeMap<u32, String>>, Error> {
+    use crate::save::path_elem;
+    let rec = [path_elem(table.id), vec![5], path_elem(id)];
+    let items =
+        fmstore::tree::scan_under(file.bytes(), &rec).map_err(|e| Error::Index(e.into()))?;
+    if items.is_empty() {
+        return Ok(None);
+    }
+    // A key as the reader's chunks give it: an integer up to 2 bytes.
+    let int = |k: &[u8]| match k {
+        [x] => Some(u32::from(*x)),
+        [_, _] => path_int(k),
+        _ => None,
+    };
+    let mut raw: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    for (k, v) in items {
+        if k.kind != fmstore::tree::ItemKind::Value {
+            continue;
+        }
+        match &k.full[rec.len()..] {
+            [key] if key.len() == 3 => {
+                if let Some(f) = value_key(key, table) {
+                    raw.insert(f, v);
+                }
+            }
+            [key] if !v.is_empty() => {
+                if let Some(f) = int(key).and_then(|k| int_value_key(k, table)) {
+                    raw.insert(f, v);
+                }
+            }
+            // Long value: chunks 1…n (FORMAT.md §13).
+            [f, key] => {
+                if let (Some(f), Some(n @ 1..)) = (value_key(f, table), int(key)) {
+                    let e = raw.entry(f).or_default();
+                    if n == 1 {
+                        e.clear();
+                    }
+                    e.extend_from_slice(&v);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(raw.into_iter().map(|(f, b)| (f, text(&b))).collect()))
+}
+
 /// Record key 252 of table `table`'s records, by record id: the number of
 /// committed modifications, a length-prefixed big-endian integer (`01 03`
 /// = 3). Records without it have never been modified (FORMAT.md §13).
 pub fn modification_counts(file: &File, table: u32) -> Result<BTreeMap<u32, u32>, Error> {
     let mut counts = BTreeMap::new();
-    file.walk_table(table, |path, c| {
-        // (A table occurrence element `D0 hi lo` is 3 bytes long.)
-        let ([tp, _, _], Chunk::Kv { key: 252, data }) = (path, c) else {
-            return;
-        };
-        if tp.len() > 2 {
-            return;
-        }
-        if let (Some([t, 5, r]), Some((n, digits))) =
-            (int_path(path).as_deref(), data.split_first())
-            && *t == table
-            && digits.len() == *n as usize
-            && digits.len() <= 4
-        {
-            counts.insert(*r, digits.iter().fold(0u32, |a, b| a << 8 | *b as u32));
-        }
-    })?;
+    file.walk_where(
+        |a, b| a == table && b == Some(5),
+        |path, c| {
+            // (A table occurrence element `D0 hi lo` is 3 bytes long.)
+            let ([tp, _, _], Chunk::Kv { key: 252, data }) = (path, c) else {
+                return;
+            };
+            if tp.len() > 2 {
+                return;
+            }
+            if let (Some([t, 5, r]), Some((n, digits))) =
+                (int_path(path).as_deref(), data.split_first())
+                && *t == table
+                && digits.len() == *n as usize
+                && digits.len() <= 4
+            {
+                counts.insert(*r, digits.iter().fold(0u32, |a, b| a << 8 | *b as u32));
+            }
+        },
+    )?;
     Ok(counts)
 }
 
@@ -621,57 +672,60 @@ fn raw_values(
 ) -> Result<BTreeMap<u32, BTreeMap<u32, Vec<u8>>>, Error> {
     let t = table.id;
     let mut raw: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    file.walk_table(t, |path, c| {
-        let [tp, sub, rest @ ..] = path else {
-            return;
-        };
-        // (A table occurrence element `D0 hi lo` is 3 bytes long.)
-        let want = if records { 5 } else { 8 };
-        if tp.len() > 2 || path_int(tp) != Some(t) || path_int(sub) != Some(want) {
-            return;
-        }
-        let (r, rest) = match rest {
-            [rec, rest @ ..] if records => match path_int(rec) {
-                Some(r) => (r, rest),
-                None => return,
-            },
-            _ if records => return,
-            _ => (0, rest),
-        };
-        match (rest, c) {
-            ([], Chunk::Kv { key, data }) => {
-                if let Some(k) = int_value_key(*key, table) {
-                    raw.entry(r).or_default().insert(k, data.to_vec());
-                }
+    let want = if records { 5 } else { 8 };
+    file.walk_where(
+        |a, b| a == t && b == Some(want),
+        |path, c| {
+            let [tp, sub, rest @ ..] = path else {
+                return;
+            };
+            // (A table occurrence element `D0 hi lo` is 3 bytes long.)
+            if tp.len() > 2 || path_int(tp) != Some(t) || path_int(sub) != Some(want) {
+                return;
             }
-            // Repetitions of fields ≥ 128: 3-byte keys (ops 10–17).
-            ([], Chunk::Data(d)) if d.len() >= 3 => {
-                if let Some(k) = value_key(&d[..3], table) {
-                    raw.entry(r).or_default().insert(k, d[3..].to_vec());
-                }
-            }
-            ([], Chunk::KvLong { key, data }) if key.len() == 3 => {
-                if let Some(k) = value_key(key, table) {
-                    raw.entry(r).or_default().insert(k, data.to_vec());
-                }
-            }
-            ([], Chunk::Marker) => {
-                raw.entry(r).or_default();
-            }
-            // Long value: chunks 1…n, concatenated before decoding (a
-            // chunk may end inside an SCSU sequence).
-            ([f], Chunk::Kv { key, data }) if *key >= 1 => {
-                if let Some(k) = value_key(f, table) {
-                    let e = raw.entry(r).or_default().entry(k).or_default();
-                    if *key == 1 {
-                        e.clear();
+            let (r, rest) = match rest {
+                [rec, rest @ ..] if records => match path_int(rec) {
+                    Some(r) => (r, rest),
+                    None => return,
+                },
+                _ if records => return,
+                _ => (0, rest),
+            };
+            match (rest, c) {
+                ([], Chunk::Kv { key, data }) => {
+                    if let Some(k) = int_value_key(*key, table) {
+                        raw.entry(r).or_default().insert(k, data.to_vec());
                     }
-                    e.extend_from_slice(data);
                 }
+                // Repetitions of fields ≥ 128: 3-byte keys (ops 10–17).
+                ([], Chunk::Data(d)) if d.len() >= 3 => {
+                    if let Some(k) = value_key(&d[..3], table) {
+                        raw.entry(r).or_default().insert(k, d[3..].to_vec());
+                    }
+                }
+                ([], Chunk::KvLong { key, data }) if key.len() == 3 => {
+                    if let Some(k) = value_key(key, table) {
+                        raw.entry(r).or_default().insert(k, data.to_vec());
+                    }
+                }
+                ([], Chunk::Marker) => {
+                    raw.entry(r).or_default();
+                }
+                // Long value: chunks 1…n, concatenated before decoding (a
+                // chunk may end inside an SCSU sequence).
+                ([f], Chunk::Kv { key, data }) if *key >= 1 => {
+                    if let Some(k) = value_key(f, table) {
+                        let e = raw.entry(r).or_default().entry(k).or_default();
+                        if *key == 1 {
+                            e.clear();
+                        }
+                        e.extend_from_slice(data);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    })?;
+        },
+    )?;
     Ok(raw)
 }
 

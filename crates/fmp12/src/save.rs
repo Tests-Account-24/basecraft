@@ -197,6 +197,10 @@ pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
 /// Highest record id a table has ever used (`[T]` key 0; FileMaker never
 /// reuses ids of deleted records), 0 if none.
 pub fn last_record_id(file: &File, table: u32) -> Result<u32, Error> {
+    // Looked up (STO-03b §2.6) rather than read with the records.
+    if let Ok(Some(v)) = fmstore::tree::lookup(file.bytes(), &[path_elem(table)], &[0]) {
+        return Ok(read_len_int(&v).unwrap_or(0) as u32);
+    }
     let mut out = 0;
     file.walk_table(table, |path, c| {
         if let (Some([t]), crate::Chunk::Kv { key: 0, data }) = (int_path(path).as_deref(), c)
@@ -249,10 +253,18 @@ pub fn save_records_counted(
     data: &BTreeMap<u32, Records>,
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Result<Vec<u8>, Error> {
+    save_records_in(file, data, counts, true)
+}
+
+/// [`save_records_counted`], in place when `in_place` allows it.
+fn save_records_in(
+    file: &File,
+    data: &BTreeMap<u32, Records>,
+    counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
+    in_place: bool,
+) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
-    // Read once a table has changed: a large file's entries cost seconds.
-    let mut entries = None;
-    let mut touched = Vec::new();
+    let mut edits = Vec::new();
     for (&t, new) in data {
         let Some(table) = tables.iter().find(|x| x.id == t) else {
             continue;
@@ -266,23 +278,118 @@ pub fn save_records_counted(
                 (*r, v.map(|(f, s)| (*f, s.clone())).collect())
             })
             .collect();
-        let changed: BTreeSet<u32> = old
+        let records: BTreeMap<u32, Option<Values>> = old
             .keys()
             .chain(new.keys())
             .copied()
             .filter(|r| old.get(r) != new.get(r))
+            .map(|r| (r, new.get(&r).cloned()))
             .collect();
-        if changed.is_empty() {
+        if records.is_empty() {
             continue;
         }
-        touched.push(t);
-        if entries.is_none() {
-            entries = Some(write::entries_to_rewrite(file)?);
-        }
-        let Some(entries) = entries.as_mut() else {
+        edits.push(TableEdit {
+            table,
+            before: old.keys().copied().collect(),
+            after: new.keys().copied().collect(),
+            records,
+        });
+    }
+    save_edits(file, &edits, counts, in_place)
+}
+
+/// A record's stored values: value key ([`schema::rep_key`]) → text.
+pub type Values = BTreeMap<u32, String>;
+
+/// One table's change for [`save_record_changes`]: every record id it has
+/// afterwards, and the changed records (new values, `None` if deleted).
+pub type TableChange = (BTreeSet<u32>, BTreeMap<u32, Option<Values>>);
+
+/// The records of one table to write: the changed ones (new values,
+/// `None` when deleted) and the table's record ids before and after.
+struct TableEdit<'a> {
+    table: &'a schema::Table,
+    before: BTreeSet<u32>,
+    after: BTreeSet<u32>,
+    records: BTreeMap<u32, Option<Values>>,
+}
+
+/// [`save_records_counted`] for a caller that knows which records
+/// changed: per table id, the changed records' new values (`None` for a
+/// deleted record; empty values are not stored) and every record id the
+/// table has afterwards. Records it lists unchanged are written again.
+pub fn save_record_changes(
+    file: &File,
+    changes: &BTreeMap<u32, TableChange>,
+    counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
+) -> Result<Vec<u8>, Error> {
+    let tables = schema::tables(file)?;
+    let mut edits = Vec::new();
+    for (t, (after, records)) in changes {
+        let Some(table) = tables.iter().find(|x| x.id == *t) else {
             continue;
         };
-        let last = last_record_id(file, t)?.max(new.keys().copied().max().unwrap_or(0));
+        if records.is_empty() {
+            continue;
+        }
+        let tp = path_elem(*t);
+        let mut before: BTreeSet<u32> = after
+            .difference(&records.keys().copied().collect())
+            .copied()
+            .collect();
+        for r in records.keys() {
+            let rec = [tp.clone(), vec![5], path_elem(*r)];
+            if !fmstore::tree::scan_under(file.bytes(), &rec)
+                .map_err(|e| Error::Index(e.into()))?
+                .is_empty()
+            {
+                before.insert(*r);
+            }
+        }
+        let records = records
+            .iter()
+            .map(|(r, v)| {
+                let v = v.as_ref().map(|v| {
+                    v.iter()
+                        .filter(|(_, s)| !s.is_empty())
+                        .map(|(f, s)| (*f, s.clone()))
+                        .collect()
+                });
+                (*r, v)
+            })
+            .collect();
+        edits.push(TableEdit {
+            table,
+            before,
+            after: after.clone(),
+            records,
+        });
+    }
+    save_edits(file, &edits, counts, true)
+}
+
+/// Writes `edits` in place ([`save_in_place`]), or else rewrites the
+/// whole file.
+fn save_edits(
+    file: &File,
+    edits: &[TableEdit],
+    counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
+    in_place: bool,
+) -> Result<Vec<u8>, Error> {
+    if edits.is_empty() {
+        return Ok(file.bytes().to_vec());
+    }
+    if in_place && let Some(out) = save_in_place(file, edits, counts) {
+        return Ok(out);
+    }
+    let mut entries = write::entries_to_rewrite(file)?;
+    let mut touched = Vec::new();
+    for e in edits {
+        let (t, table) = (e.table.id, e.table);
+        touched.push(t);
+        let changed: BTreeSet<u32> = e.records.keys().copied().collect();
+        let new = |r: &u32| e.records.get(r).and_then(Option::as_ref);
+        let last = last_record_id(file, t)?.max(e.after.last().copied().unwrap_or(0));
         let old_counts = schema::modification_counts(file, t)?;
         let given = counts.get(&t);
         let tp = path_elem(t);
@@ -303,7 +410,7 @@ pub fn save_records_counted(
                         let meta = e.path.len() == 3
                             && key.is_some_and(|k| k != 252)
                             && value_key.is_none();
-                        if meta && new.contains_key(&r) {
+                        if meta && new(&r).is_some() {
                             kept_meta.entry(r).or_default().push(e.clone());
                         }
                         false
@@ -342,7 +449,7 @@ pub fn save_records_counted(
         }
         // Record-id set.
         let p13 = vec![tp.clone(), vec![13]];
-        if let Some(item) = id_set(&new.keys().copied().collect()) {
+        if let Some(item) = id_set(&e.after) {
             if !entries.iter().any(|e| e.path == p13 && e.item == [0x80]) {
                 entries.push(Entry {
                     path: p13.clone(),
@@ -355,14 +462,14 @@ pub fn save_records_counted(
         // FileMaker, finding it missing when it adds a record, starts it
         // afresh and loses the records under it.
         let p5 = vec![tp.clone(), vec![5]];
-        if !new.is_empty() && !entries.iter().any(|e| e.path == p5 && e.item == [0x80]) {
+        if !e.after.is_empty() && !entries.iter().any(|e| e.path == p5 && e.item == [0x80]) {
             entries.push(Entry {
                 path: p5,
                 item: vec![0x80],
             });
         }
         for r in &changed {
-            let Some(values) = new.get(r) else { continue };
+            let Some(values) = new(r) else { continue };
             let rec = vec![tp.clone(), vec![5], path_elem(*r)];
             entries.push(Entry {
                 path: rec.clone(),
@@ -375,7 +482,7 @@ pub fn save_records_counted(
             }
             entries.extend(kept_meta.remove(r).unwrap_or_default());
             let kept = given.and_then(|c| c.get(r)).copied().unwrap_or(0);
-            let count = if old.contains_key(r) {
+            let count = if e.before.contains(r) {
                 kept.max(old_counts.get(r).copied().unwrap_or(0) + 1)
             } else {
                 kept
@@ -385,9 +492,6 @@ pub fn save_records_counted(
             }
         }
     }
-    let Some(mut entries) = entries else {
-        return Ok(file.bytes().to_vec());
-    };
     write::sort(&mut entries);
     let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
     // Indexes: rebuilt by fmstore (REC-05 §2.4), or dropped with their
@@ -403,6 +507,141 @@ pub fn save_records_counted(
         }
     }
     Ok(out)
+}
+
+/// [`save_edits`] as FileMaker writes a commit (STO-03c §2.4): only the
+/// items that change, in the leaves that hold them
+/// ([`fmstore::update::apply`]), then each edited table's indexes for the
+/// edited records only ([`fmstore::index::update_indexes`]). The same
+/// items as the rewrite, read back. `None` when the file does not allow
+/// it (a record spelled otherwise, an index `fmstore` refuses …): the
+/// caller rewrites the whole file.
+fn save_in_place(
+    file: &File,
+    edits: &[TableEdit],
+    counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
+) -> Option<Vec<u8>> {
+    use fmstore::tree::{ItemKey, lookup, scan_under};
+    use fmstore::update::{Changes, Layout, apply};
+    let b = file.bytes();
+    let mut ch = Changes::new();
+    let put = |e: &Entry, ch: &mut Changes| -> Option<()> {
+        let (k, v) = entry_item(e)?;
+        ch.insert(k, Some(v));
+        Some(())
+    };
+    for e in edits {
+        let (t, table) = (e.table.id, e.table);
+        let tp = path_elem(t);
+        let given = counts.get(&t);
+        for (r, new) in &e.records {
+            let rec = vec![tp.clone(), vec![5], path_elem(*r)];
+            let old = scan_under(b, &rec).ok()?;
+            // A record the reader found but not under this spelling.
+            if old.is_empty() == e.before.contains(r) {
+                return None;
+            }
+            let mut count = 0;
+            for (k, v) in old {
+                let key = (k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 4)
+                    .then(|| k.full[3].as_slice());
+                let int = key.and_then(|k| match k {
+                    [x] => Some(u32::from(*x)),
+                    [_, _] => crate::path_int(k),
+                    _ => None,
+                });
+                if int == Some(252) {
+                    count = read_len_int(&v).unwrap_or(0) as u32;
+                }
+                // Other non-field keys of an edited record stay.
+                let meta = int.is_some_and(|k| k != 252)
+                    && key.and_then(|k| schema::value_key(k, table)).is_none();
+                if !(meta && new.is_some()) {
+                    ch.insert(k, None);
+                }
+            }
+            let Some(values) = new else { continue };
+            put(
+                &Entry {
+                    path: rec.clone(),
+                    item: vec![0x80],
+                },
+                &mut ch,
+            )?;
+            for (f, v) in values.iter().filter(|(_, v)| !v.is_empty()) {
+                for x in value_entries(&rec, *f, v) {
+                    put(&x, &mut ch)?;
+                }
+            }
+            let kept = given.and_then(|c| c.get(r)).copied().unwrap_or(0);
+            let count = match e.before.contains(r) {
+                true => kept.max(count + 1),
+                false => kept,
+            };
+            if count > 0 {
+                put(&kv(rec, 252, len_int(count as u64)), &mut ch)?;
+            }
+        }
+        // Change counter, last record id, the table's and records' nodes.
+        let cp: Vec<Vec<u8>> = vec![vec![3], vec![16], vec![5], tp.clone()];
+        let counter = match lookup(b, &cp, &[251]).ok()? {
+            Some(v) if v.len() == 4 => u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
+            _ => 0,
+        };
+        put(
+            &kv(cp, 251, counter.wrapping_add(1).to_be_bytes().to_vec()),
+            &mut ch,
+        )?;
+        let last = lookup(b, std::slice::from_ref(&tp), &[0]).ok()?;
+        let last = last.and_then(|v| read_len_int(&v)).unwrap_or(0) as u32;
+        let last = last.max(e.after.last().copied().unwrap_or(0));
+        put(&kv(vec![tp.clone()], 0, len_int(last as u64)), &mut ch)?;
+        ch.insert(ItemKey::marker(vec![tp.clone()]), Some(Vec::new()));
+        if !e.after.is_empty() {
+            ch.insert(ItemKey::marker(vec![tp.clone(), vec![5]]), Some(Vec::new()));
+        }
+        // Record-id set, when the ids changed.
+        if e.before != e.after {
+            let p13 = vec![tp.clone(), vec![13]];
+            for (k, _) in scan_under(b, &p13).ok()? {
+                if k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 3 {
+                    ch.insert(k, None);
+                }
+            }
+            if let Some(item) = id_set(&e.after) {
+                ch.insert(ItemKey::marker(p13.clone()), Some(Vec::new()));
+                put(&Entry { path: p13, item }, &mut ch)?;
+            }
+        }
+    }
+    let mut out = b.to_vec();
+    apply(&mut out, &ch, Layout::default()).ok()?;
+    for e in edits {
+        let ids = e.records.keys().copied().collect();
+        fmstore::index::update_indexes(&mut out, e.table.id, &ids, Layout::default()).ok()?;
+    }
+    Some(out)
+}
+
+/// The leaf item an entry of this writer encodes (its key spelled as in
+/// the entry): a marker, or one value.
+fn entry_item(e: &Entry) -> Option<(fmstore::tree::ItemKey, Vec<u8>)> {
+    use fmstore::stream::Event;
+    use fmstore::tree::ItemKey;
+    if e.item == [0x80] {
+        return Some((ItemKey::marker(e.path.clone()), Vec::new()));
+    }
+    match fmstore::stream::decode(&e.item).ok()?.as_slice() {
+        [i] => match &i.event {
+            Event::Value { key, value, .. } => {
+                let mut full = e.path.clone();
+                full.push(key.clone());
+                Some((ItemKey::value(full), value.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Rebuilds `file` with new values of global fields (table id → value key
@@ -1481,6 +1720,93 @@ fn object_ref(id: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record edited, one long value changed, one record deleted and
+    /// one added: the in-place save reads back as the whole-file rewrite
+    /// (records, counts, indexes, every item), follows the page-layout
+    /// rules, and leaves most pages as they were.
+    #[test]
+    fn in_place_save_reads_back_as_the_rewrite() {
+        use crate::schema::{DataType, Indexing};
+        use crate::schema_edit::{Editor, FieldSpec};
+        let blank = crate::schema_edit::new_file("T").unwrap();
+        let mut ed = Editor::open(&File::from_bytes(blank).unwrap()).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let mut field = |name: &str, ty, indexed: bool| {
+            let mut f = FieldSpec::new(name, ty);
+            if indexed {
+                f.storage.indexing = Indexing::All;
+            }
+            ed.add_field(t, &f).unwrap()
+        };
+        let (name, n, note) = (
+            field("Name", DataType::Text, true),
+            field("N", DataType::Number, true),
+            field("Note", DataType::Text, false),
+        );
+        let f = File::from_bytes(ed.finish()).unwrap();
+        let rec = |i: u32| {
+            let mut v = Values::from([
+                (name, format!("name {}", i % 37)),
+                (n, (i % 11).to_string()),
+            ]);
+            match i % 500 {
+                0 => v.insert(note, format!("long — {}", "x".repeat(1500))),
+                _ => v.insert(
+                    note,
+                    format!("note {i} of a table large enough for many pages"),
+                ),
+            };
+            v
+        };
+        let first: Records = (1..=3000).map(|i| (i, rec(i))).collect();
+        let none = BTreeMap::new();
+        let base = save_records_in(&f, &[(t, first.clone())].into(), &none, false).unwrap();
+        let base = File::from_bytes(base).unwrap();
+        let mut second = first;
+        second.insert(
+            5,
+            Values::from([(name, "Changed".into()), (n, "12".into())]),
+        );
+        second.remove(&7);
+        second.insert(3001, rec(3001));
+        second
+            .get_mut(&1000)
+            .unwrap()
+            .insert(note, "short now".into());
+        let data = [(t, second)].into();
+        let inc = File::from_bytes(save_records_in(&base, &data, &none, true).unwrap()).unwrap();
+        let full = File::from_bytes(save_records_in(&base, &data, &none, false).unwrap()).unwrap();
+
+        let table = &schema::tables(&inc).unwrap()[0];
+        assert_eq!(
+            schema::records(&inc, table).unwrap(),
+            schema::records(&full, table).unwrap()
+        );
+        assert_eq!(
+            schema::modification_counts(&inc, t).unwrap(),
+            schema::modification_counts(&full, t).unwrap()
+        );
+        assert_eq!(last_record_id(&inc, t).unwrap(), 3001);
+        for f in [name, n] {
+            let idx = |x: &File| fmstore::index::read_index(x.bytes(), t, f as u16).unwrap();
+            assert!(!idx(&inc).is_empty());
+            assert_eq!(idx(&inc), idx(&full), "index of field {f}");
+        }
+        let items = |x: &File| fmstore::tree::scan_items(x.bytes()).unwrap();
+        assert_eq!(items(&inc), items(&full));
+        assert_eq!(fmstore::update::check_layout(inc.bytes()).unwrap(), []);
+        assert_eq!(inc.unreached_leaves(), 0);
+        // Most pages are kept byte for byte.
+        let pages = base.bytes().len() / crate::SECTOR;
+        let same = (1..pages)
+            .filter(|&p| {
+                let r = p * crate::SECTOR..(p + 1) * crate::SECTOR;
+                inc.bytes().get(r.clone()) == Some(&base.bytes()[r])
+            })
+            .count();
+        assert!(same * 10 >= pages * 8, "{same} of {pages} pages kept");
+    }
 
     #[test]
     fn len_ints() {

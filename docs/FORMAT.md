@@ -31,7 +31,14 @@ Only the flag and the sequence number change when FileMaker writes a file
 `AC 00 … 0B FB` with 0x0BFB = 3067 = the largest sector sequence number.
 BaseCraft's writer (`write::build`) copies sector 0, sets the flag to `AC`
 and keeps a sequence number at least that of its sectors (it stamps them
-all 1), so FileMaker opens its files as cleanly closed.
+all 1), so FileMaker opens its files as cleanly closed. A record save
+(`save::save_records*`) does not rebuild the file: like FileMaker
+(STO-03c §2.4) it rewrites only the leaves holding the changed items,
+with their index pages, page 1 and sector 0 (`fmstore::update::apply`;
+new pages appended, freed ones filled by the last pages), each written
+sector stamped with the next sequence number; the edited table's indexes
+lose and regain only the edited records (`fmstore::index::update_indexes`).
+The whole-file rewrite stays as the fallback.
 
 Checked in FileMaker Pro 26: a copy FileMaker was killed on had `00` at
 0x800 and sectors stamped up to 2162 over a file number of 2090; merely

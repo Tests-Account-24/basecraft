@@ -6,7 +6,8 @@
 //!   point to them (splits and merges stay near the change); new pages are
 //!   appended; freed pages are filled at once with the last pages of the
 //!   file, which is truncated (§2.4). Every written page gets a distinct
-//!   stamp, the last one equal to the new counter.
+//!   stamp, the last one equal to the new counter. [`apply`]: many items
+//!   at once (a record commit, a catalog edit), in one write.
 //! - [`check_layout`]: the reader-side check of rules 1–5 (§2.2), each
 //!   violation reported with the outcome the spec observed.
 //! - [`Layout`]: how full the writer fills pages (any filling is allowed,
@@ -14,7 +15,7 @@
 //!
 //! Choices where the spec is silent are marked "spec silent".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::header::{Damage, Header, HeaderError, PAGE_SIZE};
 use crate::pages::{DATA_LEN, KIND_LEAF, PAGE_HEADER_LEN, Page, ROOT_PAGE, page_count};
@@ -24,7 +25,7 @@ use crate::stream::{
 };
 use crate::tree::{
     IndexEntry, Item, ItemKey, ItemKind, Start, child_page, encode_entries, entries_of,
-    index_entries, lcp, leaf_items, push, split_entries,
+    index_entries, lcp, leaf_items, push, split_entries, stream_items,
 };
 
 /// Page filling targets, in data bytes (§2.3: any filling is allowed). A
@@ -106,19 +107,39 @@ pub fn put(
     value: Vec<u8>,
     layout: Layout,
 ) -> Result<Written, UpdateError> {
-    let bad = match key.kind {
-        ItemKind::Marker => !value.is_empty(),
-        ItemKind::Value => key.full.is_empty(),
-    };
-    if bad {
-        return Err(EncodeError::BadEntry(0).into());
-    }
-    change(file, &key, Some(value), layout)
+    apply(file, &Changes::from([(key, Some(value))]), layout)
 }
 
 /// Deletes leaf item `key`. Nothing is written when it is absent.
 pub fn delete(file: &mut Vec<u8>, key: &ItemKey, layout: Layout) -> Result<Written, UpdateError> {
-    change(file, key, None, layout)
+    apply(file, &Changes::from([(key.clone(), None)]), layout)
+}
+
+/// Leaf items to put (`Some` value, empty for a marker) or delete (`None`).
+pub type Changes = BTreeMap<ItemKey, Option<Vec<u8>>>;
+
+/// [`put`] and [`delete`] for many items in one write: each leaf that
+/// holds, or would hold, a changed item is rewritten with its neighbours
+/// as for one change, run by run from the highest leaf down (a run that
+/// reaches a lower leaf with changes takes them along); then the root,
+/// the compaction and page 0 once. Nothing is written when no item
+/// changes.
+pub fn apply(
+    file: &mut Vec<u8>,
+    changes: &Changes,
+    layout: Layout,
+) -> Result<Written, UpdateError> {
+    for (i, (key, value)) in changes.iter().enumerate() {
+        let bad = match (key.kind, value) {
+            (ItemKind::Marker, Some(v)) => !v.is_empty(),
+            (ItemKind::Value, Some(_)) => key.full.is_empty(),
+            (_, None) => false,
+        };
+        if bad {
+            return Err(EncodeError::BadEntry(i).into());
+        }
+    }
+    change(file, changes, layout)
 }
 
 /// One page of the tree being rewritten.
@@ -421,134 +442,173 @@ pub(crate) fn build(
     Ok(write(&t, &mut header, &[], n)?.0)
 }
 
-/// The leaf page `p`'s items and decoded stream.
-fn leaf(file: &[u8], p: u32) -> Result<(Vec<Item>, Vec<Instr>), FileError> {
-    let page = Page::read(file, p)?;
-    let instrs = decode(page.data()).map_err(|error| FileError::Stream { page: p, error })?;
-    Ok((leaf_items(&page)?, instrs))
+/// The items and decoded stream of leaf `i` of the tree: its page in
+/// `file`, or the data an earlier run of the same write gave it.
+fn leaf(t: &Tree, file: &[u8], i: usize) -> Result<(Vec<Item>, Vec<Instr>), FileError> {
+    let node = &t.levels[0][i];
+    let (page, data) = match node.orig {
+        Some(p) => (p, Page::read(file, p)?.data()),
+        None => (node.page, node.data.as_slice()),
+    };
+    let instrs = decode(data).map_err(|error| FileError::Stream { page, error })?;
+    Ok((stream_items(&instrs), instrs))
 }
 
-fn change(
-    file: &mut Vec<u8>,
-    key: &ItemKey,
-    value: Option<Vec<u8>>,
-    layout: Layout,
-) -> Result<Written, UpdateError> {
+/// A change to one item: its key and new value, `None` to delete it.
+type Change<'a> = (&'a ItemKey, Option<&'a Vec<u8>>);
+
+/// Applies `changes` to the sorted `items`; true when one of them changed.
+fn edit(items: &mut Vec<Item>, changes: &[Change<'_>]) -> bool {
+    let mut changed = false;
+    for &(key, value) in changes {
+        match (items.binary_search_by(|(k, _)| k.cmp(key)), value) {
+            (Ok(j), Some(v)) if items[j].1 != *v => items[j].1 = v.clone(),
+            (Ok(j), None) => {
+                items.remove(j);
+            }
+            (Err(j), Some(v)) => items.insert(j, (key.clone(), v.clone())),
+            _ => continue,
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn change(file: &mut Vec<u8>, changes: &Changes, layout: Layout) -> Result<Written, UpdateError> {
     let mut header = Header::open(file)?;
     let old_n = page_count(file);
     let mut t = Tree::load(file)?;
 
-    // The leaf that holds, or would hold, the item (STO-03b §2.6).
+    // Each change by the leaf that holds, or would hold, it (STO-03b §2.6).
+    let mut pending: BTreeMap<usize, Vec<Change<'_>>> = BTreeMap::new();
     let seps = t.seps(0);
-    let n = seps.len();
-    let i = seps.iter().rposition(|(s, _)| s.le_item(key)).unwrap_or(0);
-    let mut items = leaf(file, seps[i].1)?.0;
-    match (items.binary_search_by(|(k, _)| k.cmp(key)), value) {
-        (Ok(j), Some(v)) if items[j].1 != v => items[j].1 = v,
-        (Ok(j), None) => {
-            items.remove(j);
-        }
-        (Err(j), Some(v)) => items.insert(j, (key.clone(), v)),
-        _ => return Ok(Written::default()),
+    for (key, value) in changes {
+        let i = seps.partition_point(|(s, _)| s.le_item(key));
+        pending
+            .entry(i.saturating_sub(1))
+            .or_default()
+            .push((key, value.as_ref()));
     }
-
-    // Leaves a..b are rewritten: the changed one, a neighbour when the
-    // last page would be under-filled (once), and lower neighbours until
-    // their end path is a prefix of the run's restated path (rule 2).
-    let (mut a, mut b, mut merged) = (i, i + 1, false);
-    let pages = loop {
-        let after = match seps.get(b) {
-            Some(&(_, p)) => Some(restated_path(&leaf(file, p)?.1)),
-            None => None,
-        };
-        let packed = pack_leaves(&items, after.as_deref(), layout.leaf)?;
-        let low = packed.last().is_none_or(|p| p.1.len() < layout.leaf / 4);
-        if low && !merged && (a > 0 || b < n) {
-            merged = true;
-            if b < n {
-                items.extend(leaf(file, seps[b].1)?.0);
-                b += 1;
-            } else {
-                a -= 1;
-                items.splice(0..0, leaf(file, seps[a].1)?.0);
-            }
+    // Leaf i's items with its own pending changes, which go with it.
+    let take = |t: &Tree, pending: &mut BTreeMap<usize, Vec<Change<'_>>>, i: usize| {
+        let mut items = leaf(t, file, i)?.0;
+        if let Some(c) = pending.remove(&i) {
+            edit(&mut items, &c);
+        }
+        Ok::<_, FileError>(items)
+    };
+    let mut written = false;
+    while let Some((i, mine)) = pending.pop_last() {
+        let mut items = leaf(&t, file, i)?.0;
+        if !edit(&mut items, &mine) {
             continue;
         }
-        if a > 0 {
-            let r = items.first().map(|i| i.0.path().to_vec()).or(after);
-            let e = end_path(&leaf(file, seps[a - 1].1)?.1);
-            if r.is_some_and(|r| !r.starts_with(&e)) {
-                a -= 1;
-                items.splice(0..0, leaf(file, seps[a].1)?.0);
-                continue;
-            }
-        }
-        break packed;
-    };
-    let mut pages: Vec<(Start, Node)> = pages.into_iter().map(|(s, d)| (s, leaf_node(d))).collect();
-    if pages.is_empty() {
-        // The last item of the file is gone: one empty leaf.
-        pages.push((Start::LOWEST, leaf_node(Vec::new())));
-    }
-    let mut repl = t.replace(0, a, b, pages);
-    let (mut lo, mut hi) = (a, b);
+        written = true;
+        let n = t.levels[0].len();
 
-    // Up the index: the parents of the replaced pages are rewritten, with
-    // a neighbour when the last one would be under-filled.
-    for p in 1..=t.top() {
-        let (mut start, mut pa, mut pb, mut base) = (0, None, 0, 0);
-        for (j, node) in t.levels[p].iter().enumerate() {
-            let end = start + node.entries.len();
-            if pa.is_none() && lo < end {
-                pa = Some(j);
-                base = start;
-            }
-            pb = j;
-            if hi <= end {
-                break;
-            }
-            start = end;
-        }
-        let pa = pa.unwrap_or(0);
-        let mut union: Vec<(Start, u32)> = t.levels[p][pa..=pb]
-            .iter()
-            .flat_map(|n| n.entries.iter().cloned())
-            .collect();
-        union.splice(lo - base..hi - base, repl);
-        if p == t.top() {
-            t.levels[p][0] = Node {
-                page: ROOT_PAGE,
-                ..index_new(union)
-            };
-            break;
-        }
-        let (mut a, mut b, mut merged) = (pa, pb + 1, false);
-        let len = t.levels[p].len();
+        // Leaves a..b are rewritten: the changed one, a neighbour when the
+        // last page would be under-filled (once), and lower neighbours
+        // until their end path is a prefix of the run's restated path
+        // (rule 2). Higher leaves have no pending change left.
+        let (mut a, mut b, mut merged) = (i, i + 1, false);
         let pages = loop {
-            let pages = pack_index(&union, layout.index)?;
-            let size = match pages.last() {
-                Some((_, es)) => encode_entries(es)?.len(),
-                None => 0,
+            let after = match b < n {
+                true => Some(restated_path(&leaf(&t, file, b)?.1)),
+                false => None,
             };
-            if size < layout.index / 4 && !merged && (a > 0 || b < len) {
+            let packed = pack_leaves(&items, after.as_deref(), layout.leaf)?;
+            let low = packed.last().is_none_or(|p| p.1.len() < layout.leaf / 4);
+            if low && !merged && (a > 0 || b < n) {
                 merged = true;
-                if b < len {
-                    union.extend(t.levels[p][b].entries.iter().cloned());
+                if b < n {
+                    items.extend(leaf(&t, file, b)?.0);
                     b += 1;
                 } else {
                     a -= 1;
-                    union.splice(0..0, t.levels[p][a].entries.iter().cloned());
+                    items.splice(0..0, take(&t, &mut pending, a)?);
                 }
                 continue;
             }
-            break pages;
+            if a > 0 {
+                let r = items.first().map(|i| i.0.path().to_vec()).or(after);
+                let e = end_path(&leaf(&t, file, a - 1)?.1);
+                if r.is_some_and(|r| !r.starts_with(&e)) {
+                    a -= 1;
+                    items.splice(0..0, take(&t, &mut pending, a)?);
+                    continue;
+                }
+            }
+            break packed;
         };
-        let new = pages
-            .into_iter()
-            .map(|(s, es)| (s, index_new(es)))
-            .collect();
-        repl = t.replace(p, a, b, new);
-        (lo, hi) = (a, b);
+        let mut pages: Vec<(Start, Node)> =
+            pages.into_iter().map(|(s, d)| (s, leaf_node(d))).collect();
+        if pages.is_empty() && b - a == n {
+            // The last item of the file is gone: one empty leaf.
+            pages.push((Start::LOWEST, leaf_node(Vec::new())));
+        }
+        let mut repl = t.replace(0, a, b, pages);
+        let (mut lo, mut hi) = (a, b);
+
+        // Up the index: the parents of the replaced pages are rewritten, with
+        // a neighbour when the last one would be under-filled.
+        for p in 1..=t.top() {
+            let (mut start, mut pa, mut pb, mut base) = (0, None, 0, 0);
+            for (j, node) in t.levels[p].iter().enumerate() {
+                let end = start + node.entries.len();
+                if pa.is_none() && lo < end {
+                    pa = Some(j);
+                    base = start;
+                }
+                pb = j;
+                if hi <= end {
+                    break;
+                }
+                start = end;
+            }
+            let pa = pa.unwrap_or(0);
+            let mut union: Vec<(Start, u32)> = t.levels[p][pa..=pb]
+                .iter()
+                .flat_map(|n| n.entries.iter().cloned())
+                .collect();
+            union.splice(lo - base..hi - base, repl);
+            if p == t.top() {
+                t.levels[p][0] = Node {
+                    page: ROOT_PAGE,
+                    ..index_new(union)
+                };
+                break;
+            }
+            let (mut a, mut b, mut merged) = (pa, pb + 1, false);
+            let len = t.levels[p].len();
+            let pages = loop {
+                let pages = pack_index(&union, layout.index)?;
+                let size = match pages.last() {
+                    Some((_, es)) => encode_entries(es)?.len(),
+                    None => 0,
+                };
+                if size < layout.index / 4 && !merged && (a > 0 || b < len) {
+                    merged = true;
+                    if b < len {
+                        union.extend(t.levels[p][b].entries.iter().cloned());
+                        b += 1;
+                    } else {
+                        a -= 1;
+                        union.splice(0..0, t.levels[p][a].entries.iter().cloned());
+                    }
+                    continue;
+                }
+                break pages;
+            };
+            let new = pages
+                .into_iter()
+                .map(|(s, es)| (s, index_new(es)))
+                .collect();
+            repl = t.replace(p, a, b, new);
+            (lo, hi) = (a, b);
+        }
+    }
+    if !written {
+        return Ok(Written::default());
     }
 
     // The root: one level less while it has a single child index page, one

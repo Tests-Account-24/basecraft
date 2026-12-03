@@ -331,8 +331,25 @@ impl File {
         let tops = match self.tops.get() {
             Some(tops) => tops,
             None => {
+                // The first key of each leaf, from the index (STO-03b
+                // §2.3): a leaf between two keys under the same (a, b)
+                // holds only chunks under it (every key between two keys
+                // sharing a prefix shares it), so it is not read.
+                let firsts: std::collections::HashMap<u32, Vec<Vec<u8>>> =
+                    fmstore::tree::leaf_starts(&self.bytes)
+                        .map(|l| l.into_iter().map(|(s, p)| (p, s.key().to_vec())).collect())
+                        .unwrap_or_default();
+                let under = |id: u32| firsts.get(&id).filter(|k| k.len() >= 3).map(|k| &k[..2]);
+                let leaves = self.leaves();
                 let mut tops = Vec::new();
-                for s in self.leaves() {
+                for (i, s) in leaves.iter().enumerate() {
+                    let next = leaves.get(i + 1).and_then(|n| under(n.id));
+                    if let Some(ab) = under(s.id).filter(|ab| Some(*ab) == next) {
+                        let a = path_int(&ab[0]).unwrap_or(u32::MAX);
+                        let b = path_int(&ab[1]).unwrap_or(u32::MAX);
+                        tops.push((s.id, vec![(a, None), (a, Some(b))]));
+                        continue;
+                    }
                     let mut pairs: Vec<Pair> = Vec::new();
                     let mut path: Vec<u32> = Vec::new();
                     for c in &self.chunks(s.id)? {

@@ -18,7 +18,7 @@
 use crate::header::{Damage, Header, HeaderError};
 use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, ascending_from};
 use crate::stream::{
-    EncodeError, Event, FileError, FullKey, Key, decode, decode_index, encode_event,
+    EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event,
 };
 use crate::update::Layout;
 
@@ -208,18 +208,86 @@ pub fn leaf_items(page: &Page<'_>) -> Result<Vec<Item>, FileError> {
         page: page.number(),
         error,
     })?;
-    Ok(instrs
-        .into_iter()
-        .filter_map(|i| match i.event {
+    Ok(stream_items(&instrs))
+}
+
+/// The items of a decoded leaf stream ([`leaf_items`]).
+pub(crate) fn stream_items(instrs: &[Instr]) -> Vec<Item> {
+    instrs
+        .iter()
+        .filter_map(|i| match &i.event {
             Event::Value { key, value, .. } => {
-                let mut full = i.path;
-                full.push(key);
-                Some((ItemKey::value(full), value))
+                let mut full = i.path.clone();
+                full.push(key.clone());
+                Some((ItemKey::value(full), value.clone()))
             }
-            Event::Marker => Some((ItemKey::marker(i.path), Vec::new())),
+            Event::Marker => Some((ItemKey::marker(i.path.clone()), Vec::new())),
             _ => None,
         })
-        .collect())
+        .collect()
+}
+
+/// The index entries that name the leaves, in key order: page 1's, or
+/// those of the index pages below it down to level 1 (§2.3, §2.4).
+pub fn leaf_starts(file: &[u8]) -> Result<Vec<(Start, u32)>, FileError> {
+    let root = Page::read(file, ROOT_PAGE)?;
+    let mut kind = root.kind();
+    let mut pages = vec![root];
+    loop {
+        let mut level = Vec::new();
+        for p in &pages {
+            level.extend(index_entries(p)?.into_iter().map(|e| (e.start, e.child)));
+        }
+        if kind <= 1 {
+            return Ok(level);
+        }
+        kind -= 1;
+        pages = Vec::new();
+        for &(_, c) in &level {
+            let p = Page::read(file, c)?;
+            if p.kind() != kind {
+                return Err(FileError::Level {
+                    page: c,
+                    kind: p.kind(),
+                    expected: kind,
+                });
+            }
+            pages.push(p);
+        }
+    }
+}
+
+/// The items under `prefix` (its marker, its values and every sub-node),
+/// in ascending order: the §2.6 descent to the leaf that would hold the
+/// marker at `prefix`, then the leaf chain upwards while items start with
+/// it. Reads only those leaves, not the whole file.
+pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
+    let first = ItemKey::marker(prefix.to_vec());
+    let mut page = Page::read(file, ROOT_PAGE)?;
+    while page.kind() != KIND_LEAF {
+        let entries = index_entries(&page)?;
+        let e = entries
+            .iter()
+            .rev()
+            .find(|e| e.start.le_item(&first))
+            .or(entries.first())
+            .ok_or(FileError::Entry {
+                page: page.number(),
+                offset: 0,
+            })?;
+        page = child_page(file, &page, e.child)?;
+    }
+    let mut out = Vec::new();
+    for p in ascending_from(file, page.number(), KIND_LEAF) {
+        for (k, v) in leaf_items(&Page::read(file, p.number())?)? {
+            if k.full.starts_with(prefix) {
+                out.push((k, v));
+            } else if k > first {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Reads `child` as a child of `parent`: it must have the parent's kind

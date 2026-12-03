@@ -437,6 +437,7 @@ impl Remote {
             base_directories: Vec::new(),
             encrypted_at_rest: false,
             pictures: Default::default(),
+            saved: Default::default(),
         };
         let mut layouts = Vec::new();
         for name in names {
