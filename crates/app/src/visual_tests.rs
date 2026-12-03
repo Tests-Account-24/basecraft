@@ -463,6 +463,11 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-18",
+        crop: Crop::Area(|| modal("m8_find")),
+        open: |h| h.state_mut().open_find_replace(),
+    },
+    Vis {
         id: "VIS-19",
         crop: Crop::Area(|| modal("m8_import")),
         // VIS-19 §2: import.csv, UTF-8, three lines.

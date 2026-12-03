@@ -230,6 +230,18 @@ fn icon_button(
     enabled: bool,
     icon: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> bool {
+    icon_button_hint(ui, r, label, None, enabled, icon)
+}
+
+/// [`icon_button`] with `hint` shown on hover.
+fn icon_button_hint(
+    ui: &egui::Ui,
+    r: Rect,
+    label: &str,
+    hint: Option<&str>,
+    enabled: bool,
+    icon: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> bool {
     let look = chrome::Look {
         fill: chrome::PANE,
         border: chrome::PANE,
@@ -239,7 +251,22 @@ fn icon_button(
             rgb(0xB6B6B6)
         },
     };
-    chrome::button(ui, r, label, enabled, look, |p, r, c| icon(p, r, c)).clicked()
+    let resp = chrome::button(ui, r, label, enabled, look, |p, r, c| icon(p, r, c));
+    match hint {
+        Some(h) => resp.on_hover_text(h).clicked(),
+        None => resp.clicked(),
+    }
+}
+
+/// The name of the `i`-th (from 0) unnamed button of Inspector group
+/// `group`: in French « Redimensionner 1 », as VIS-02 names them (its
+/// caption and rank); in English the button's own `name`.
+fn ranked(group: &'static str, i: usize, name: &str) -> String {
+    if crate::i18n::french() {
+        format!("{} {}", t(group), i + 1)
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Bars for the align and arrange icons: `(x, y, w, h)` in a 23 × 24 box.
@@ -600,6 +627,9 @@ impl Designer {
         );
         let tip = at(o, [55.0, 87.0, 168.0, 18.0]);
         chrome::region(ui, tip, t("Tooltip"));
+        // Its calculation is shown in the Inspector's 9 px.
+        let tip_id = ui.scope_id().with(("bc_region", t("Tooltip")));
+        crate::fonts::note(ui.ctx(), tip_id, "Segoe UI", 9.0);
         ui.painter().rect_filled(tip, 0.0, Color32::WHITE);
         ui.painter().rect_stroke(
             tip,
@@ -1650,7 +1680,9 @@ impl Designer {
                     }
                 }
             };
-            if icon_button(ui, g(x, 473.0), tr(name), n >= 2, |p, r, c| {
+            let label = ranked("Resize", i, tr(name));
+            let hint = Some(tr(name));
+            if icon_button_hint(ui, g(x, 473.0), &label, hint, n >= 2, |p, r, c| {
                 bars(p, r, &[[4.0, 5.0, bw, bh], [4.0, 18.0, 15.0, 1.0]], c);
             }) {
                 self.resize_to(largest, wd, ht);
@@ -1667,12 +1699,13 @@ impl Designer {
         ];
         for (i, (name, on, plus)) in groups.into_iter().enumerate() {
             let x = [10.0, 32.0, 55.0, 77.0][i];
-            let label = if name.starts_with("Group ") {
-                name
+            // The third and fourth have no command yet: named by rank.
+            let label = if i >= 2 {
+                ranked("Group", i, name)
             } else {
-                t(name)
+                t(name).to_owned()
             };
-            let clicked = icon_button(ui, g(x, 527.0), label, on, |p, r, c| {
+            let clicked = icon_button(ui, g(x, 527.0), &label, on, |p, r, c| {
                 let s = Stroke::new(1.0, c);
                 p.rect_stroke(
                     r.shrink2(egui::vec2(5.0, 6.0)),
@@ -1702,7 +1735,8 @@ impl Designer {
         ];
         for (i, (name, front, all)) in arrange.into_iter().enumerate() {
             let x = [105.0, 127.0, 150.0, 172.0][i];
-            if icon_button(ui, g(x, 527.0), t(name), n >= 1, |p, r, c| {
+            let label = ranked("Arrange", i, t(name));
+            if icon_button_hint(ui, g(x, 527.0), &label, Some(t(name)), n >= 1, |p, r, c| {
                 let back = Rect::from_min_size(r.min + egui::vec2(5.0, 6.0), egui::vec2(9.0, 8.0));
                 let fore = back.translate(egui::vec2(4.0, 4.0));
                 let (a, b) = if front { (back, fore) } else { (fore, back) };

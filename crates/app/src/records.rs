@@ -337,6 +337,8 @@ struct FindDialog {
     current_field: bool,
     last: Option<Hit>,
     status: String,
+    /// « Rechercher » has had the focus once (VIS-18 opens with it).
+    focused: bool,
 }
 
 struct ReplaceContents {
@@ -632,11 +634,13 @@ impl App {
         if self.m8.find.is_none() {
             self.m8.find = Some(FindDialog {
                 q: FindReplace::default(),
-                dir: Direction::All,
+                // VIS-18: « Vers l'avant » on opening.
+                dir: Direction::Forward,
                 current_only: false,
                 current_field: false,
                 last: None,
                 status: String::new(),
+                focused: false,
             });
         }
     }
@@ -1543,97 +1547,114 @@ impl App {
         }
     }
 
+    /// « Rechercher et remplacer » at VIS-18's rectangles: a 613 × 169 px
+    /// WPF dialog, the five buttons 141 px wide on the right.
     fn find_replace_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, at};
         let Some(mut st) = self.m8.find.take() else {
             return;
         };
-        let mut open = true;
         let mut act = None;
-        egui::Window::new(t("Find/Replace"))
-            .id(egui::Id::NULL.with("m8_find"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos([220.0, 200.0])
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        egui::Grid::new("fr_grid").num_columns(2).show(ui, |ui| {
-                            let l = ui.label(t("Find what:"));
-                            ui.add(egui::TextEdit::singleline(&mut st.q.find).desired_width(300.0))
-                                .labelled_by(l.id);
-                            ui.end_row();
-                            let l = ui.label(t("Replace with:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut st.q.replace).desired_width(300.0),
-                            )
-                            .labelled_by(l.id);
-                            ui.end_row();
-                            ui.label(t("Direction:"));
-                            egui::ComboBox::from_id_salt("fr_dir")
-                                .selected_text(match st.dir {
-                                    Direction::Forward => t("Forward"),
-                                    Direction::Backward => t("Backward"),
-                                    Direction::All => t("All"),
-                                })
-                                .show_ui(ui, |ui| {
-                                    for (d, n) in [
-                                        (Direction::Forward, "Forward"),
-                                        (Direction::Backward, "Backward"),
-                                        (Direction::All, "All"),
-                                    ] {
-                                        ui.selectable_value(&mut st.dir, d, t(n));
-                                    }
-                                });
-                            ui.end_row();
-                        });
-                        ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.add_space(18.0);
-                                ui.checkbox(&mut st.q.match_case, t("Match case"));
-                                ui.checkbox(&mut st.q.whole_word, t("Match whole word"));
-                            });
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                ui.label(t("Search across:"));
-                                ui.radio_value(&mut st.current_only, false, t("All records"));
-                                ui.radio_value(&mut st.current_only, true, t("Current record"));
-                            });
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                ui.label(t("Search within:"));
-                                ui.radio_value(&mut st.current_field, false, t("All fields"));
-                                ui.radio_value(&mut st.current_field, true, t("Current field"));
-                            });
-                        });
-                    });
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        let w = egui::vec2(150.0, 0.0);
-                        for (label, a) in [
-                            ("Find Next", 0),
-                            ("Replace & Find", 1),
-                            ("Replace", 2),
-                            ("Replace All", 3),
-                        ] {
-                            if ui.add(egui::Button::new(t(label)).min_size(w)).clicked() {
-                                act = Some(a);
-                            }
-                        }
-                        ui.add_space(20.0);
-                        if ui.add(egui::Button::new(t("Close")).min_size(w)).clicked() {
-                            act = Some(9);
-                        }
-                    });
-                });
-                if !st.status.is_empty() {
-                    ui.label(&st.status);
+        let shut = wpf::modeless_dialog(ctx, "m8_find", t("Find/Replace"), [613.0, 169.0], |ui| {
+            let o = wpf::origin(ui);
+            let find = t("Find what:");
+            wpf::text(ui, o, 11.0, 47.0, find, INK);
+            if !st.focused {
+                wpf::select_all(ui, find);
+                st.focused = true;
+            }
+            wpf::text_box(
+                ui,
+                at(o, [101.0, 43.0, 306.0, 22.0]),
+                &mut st.q.find,
+                find,
+                true,
+            );
+            let with = t("Replace with:");
+            wpf::text(ui, o, 11.0, 76.0, with, INK);
+            wpf::text_box(
+                ui,
+                at(o, [101.0, 72.0, 306.0, 22.0]),
+                &mut st.q.replace,
+                with,
+                true,
+            );
+            wpf::text(ui, o, 11.0, 104.0, t("Direction:"), INK);
+            let name = |d| match d {
+                Direction::Forward => t("Forward"),
+                Direction::Backward => t("Backward"),
+                Direction::All => t("All"),
+            };
+            let items = [Direction::Forward, Direction::Backward, Direction::All]
+                .map(|d| (d, name(d), d == st.dir));
+            let r = at(o, [101.0, 101.0, 99.0, 21.0]);
+            if let Some(d) = wpf::combo(ui, r, "fr_dir", name(st.dir), true, &items) {
+                st.dir = d;
+            }
+            // No room for a status line: the last result sits left of the
+            // option groups, cut to its place (named in full).
+            if !st.status.is_empty() {
+                let r = at(o, [11.0, 126.0, 128.0, 15.0]);
+                wpf::text_in(ui, r, &st.status, &st.status, INK);
+            }
+            wpf::text(ui, o, 146.0, 126.0, t("Search across:"), INK);
+            wpf::text(ui, o, 317.0, 126.0, t("Search within:"), INK);
+            wpf::check(
+                ui,
+                o,
+                11.0,
+                151.0,
+                t("Match case"),
+                &mut st.q.match_case,
+                true,
+            );
+            wpf::check(
+                ui,
+                o,
+                11.0,
+                173.0,
+                t("Match whole word"),
+                &mut st.q.whole_word,
+                true,
+            );
+            // WPF stretches the first group's buttons to its column, 158 px.
+            for (y, v, s) in [
+                (152.0, false, "All records"),
+                (174.0, true, "Current record"),
+            ] {
+                if wpf::radio_in(
+                    ui,
+                    at(o, [143.0, y, 158.0, 14.0]),
+                    t(s),
+                    st.current_only == v,
+                    true,
+                ) {
+                    st.current_only = v;
                 }
-                // Enter = Find Next (the default button).
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    act = act.or(Some(0));
+            }
+            for (y, v, s) in [(152.0, false, "All fields"), (174.0, true, "Current field")] {
+                if wpf::radio(ui, o, 316.0, y, t(s), st.current_field == v, true) {
+                    st.current_field = v;
                 }
-            });
+            }
+            for (y, label, a) in [
+                (41.0, "Find Next", 0),
+                (68.0, "Replace & Find", 1),
+                (95.0, "Replace", 2),
+                (122.0, "Replace All", 3),
+                (168.0, "Close", 9),
+            ] {
+                if wpf::button(ui, at(o, [463.0, y, 141.0, 22.0]), t(label), true, a == 0).clicked()
+                {
+                    act = Some(a);
+                }
+            }
+            // Enter = Find Next (the default button).
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                act = act.or(Some(0));
+            }
+        });
+        let open = !shut;
         match act {
             Some(9) => return,
             Some(a) => self.find_replace_do(&mut st, a),

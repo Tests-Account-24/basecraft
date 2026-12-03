@@ -1652,10 +1652,9 @@ impl Workspace {
                         Color32::BLACK
                     };
                     let x0 = line.left() + GUTTER + ADV * (4 * indent) as f32;
-                    let chars = t.chars().count();
                     let tr_ = Rect::from_min_size(
                         egui::pos2(x0, y),
-                        vec2(ADV * (chars + 2) as f32, LINE_H),
+                        vec2(ADV * line_cells(t) as f32, LINE_H),
                     );
                     let resp = ui.interact(
                         tr_,
@@ -2044,6 +2043,25 @@ impl Workspace {
             egui::accesskit::Role::Label,
         );
     }
+}
+
+/// A step line's width in 7 px character cells (VIS-07 v1.2, VIS-61
+/// v1.1): the leading space, the text (its option links included) and a
+/// trailing space, which FileMaker leaves out when the line ends with an
+/// option link filling its whole bracket (« [Premièr(e)] »).
+// ponytail: the trailing-space rule is read off three measured lines;
+// widen it if another step's sheet disagrees.
+pub(crate) fn line_cells(t: &str) -> usize {
+    let c: Vec<char> = t.chars().collect();
+    let whole = links(t).last().is_some_and(|&(a, b)| {
+        c[b..].iter().collect::<String>().trim() == "]"
+            && c[..a]
+                .iter()
+                .rev()
+                .find(|x| !x.is_whitespace())
+                .is_some_and(|&x| x == '[' || x == ';')
+    });
+    c.len() + if whole { 1 } else { 2 }
 }
 
 /// The option values of a step's text that FileMaker draws as links
@@ -3949,6 +3967,20 @@ mod kittests {
         let db = &h.state().doc.as_ref().unwrap().db;
         let names = Names { db, scripts: &[] };
         c.map(|c| names.calc(c)).unwrap_or_default()
+    }
+
+    /// VIS-07 v1.2: 26, 41 and 54 cells.
+    #[test]
+    fn step_line_cells() {
+        assert_eq!(super::line_cells("Afficher tous les enreg."), 26);
+        assert_eq!(
+            super::line_cells("Afficher enreg/requête/page [Premièr(e)]"),
+            41
+        );
+        assert_eq!(
+            super::line_cells("Valider enreg./requêtes [Avec boîte de dialogue:Non]"),
+            54
+        );
     }
 
     /// Set Error Capture [Off], Show Custom Dialog (title, message, two

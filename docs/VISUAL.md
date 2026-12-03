@@ -4,7 +4,7 @@ BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
 [`docs/visual/windows.tsv`](visual/windows.tsv). From `VIS-01` to `VIS-69`
 the ids are the analyst's (one sheet each; `VIS-31b` is `VIS-31`'s second
-tab); `VIS-01` to `VIS-17`, `VIS-19` to `VIS-34`, `VIS-36` to `VIS-62` and
+tab); `VIS-01` to `VIS-34`, `VIS-36` to `VIS-62` and
 `VIS-65` to `VIS-69` have a snapshot test, the others with a sheet say
 "reference, no snapshot yet". `VIS-35` (Print), `VIS-63` (Save a Copy As)
 and `VIS-64` (Recover) are the system's dialogs, not drawn by BaseCraft;
@@ -65,7 +65,7 @@ is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
 Manage Database (Tables and Rubriques), Field Options and the calculation
 dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
 Specify Field, Specify Script, Import Field Mapping, Export Records, Manage
-Security, Manage Custom Functions, File Options, Show Custom Dialog's
+Security, Manage Custom Functions, File Options, Find/Replace, Show Custom Dialog's
 options, Go to Record, Omit Multiple, Replace Field Contents, Insert from
 Index, Save Find, Edit Saved Finds, Import Folder, the three spelling
 dialogs and the add-ons chooser) are their own OS
@@ -137,7 +137,10 @@ not compared. The kinds « case », « triangle » and « style » are descripti
 too, « (zone d'édition du script) » names « édition du script » and
 « (zone du graphe) » « graphe ». A
 widget's rectangle may run past the window's right or bottom edge (VIS-07's
-Actions rows do). The Script Workspace's steps are drawn in the installed
+Actions rows do). A step line (VIS-07, VIS-61) is 7 px character cells:
+the leading space, the text with its option links, and a trailing space
+unless the line ends with an option link filling its bracket
+(« [Premièr(e)] »). The Script Workspace's steps are drawn in the installed
 Consolas (`consola.ttf`) and its pane titles in Segoe UI Semibold
 (`seguisb.ttf`, 10 px), the relationships graph (VIS-23) in Tahoma 11 px
 (`tahoma.ttf`), all read at run time, never bundled. The graph's text is
@@ -172,7 +175,7 @@ Claris's add-ons and Marketplace link are in `compare.py`'s `NOT_OURS`.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 60 of 84 windows.
+Visually verified: 64 of 84 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -187,10 +190,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 3.4 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 110 of 126 within ±2 px with the right label and font
+- Controls: 126 of 126 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-03 — Manage Database (manage_db.rs)
 
@@ -232,10 +235,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 4.4 / 255, 3.5% differ by more than 32 (not gating)
 - Window: FileMaker 1046 × 673 px, BaseCraft 1044 × 641 px (scale 1 / 1)
-- Controls: 68 of 69 within ±2 px with the right label and font
+- Controls: 69 of 69 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 9 of 17 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-08 — Sort Records (browse.rs)
 
@@ -329,7 +332,12 @@ Status: **pass**
 
 ### VIS-18 — Find/Replace (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 7.0 / 255, 6.3% differ by more than 32 (not gating)
+- Window: FileMaker 615 × 201 px, BaseCraft 613 × 169 px (scale 1 / 1)
+- Controls: 19 of 19 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-19 — Import Field Mapping (records.rs)
 
@@ -371,10 +379,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 5.8 / 255, 4.6% differ by more than 32 (not gating)
 - Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
-- Controls: 43 of 47 within ±2 px with the right label and font
+- Controls: 47 of 47 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-24 — Specify Field (design.rs)
 
@@ -717,10 +725,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 4.8 / 255, 3.7% differ by more than 32 (not gating)
 - Window: FileMaker 492 × 493 px, BaseCraft 490 × 461 px (scale 1 / 1)
-- Controls: 22 of 23 within ±2 px with the right label and font
+- Controls: 23 of 23 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 7 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-62 — Customize Status Toolbar (toolbar.rs)
 
@@ -752,10 +760,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 5.8 / 255, 5.2% differ by more than 32 (not gating)
 - Window: FileMaker 338 × 278 px, BaseCraft 336 × 246 px (scale 1 / 1)
-- Controls: 15 of 15 within ±2 px with the right label and font
+- Controls: 14 of 15 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **pass**
+Status: **fail**
 
 ### VIS-67 — Select Dictionaries (spelling_ui.rs)
 
@@ -779,7 +787,7 @@ Status: **pass**
 
 - Pixels: mean absolute difference 4.4 / 255, 3.4% differ by more than 32 (not gating)
 - Window: FileMaker 3826 × 1016 px, BaseCraft 1000 × 600 px (scale 1 / 1)
-- Controls: 1 of 5 within ±2 px with the right label and font
+- Controls: 0 of 5 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 57 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**

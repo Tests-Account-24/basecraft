@@ -521,9 +521,8 @@ impl App {
             } else if wpf::button(ui, b(151.0), l("Annuler", "Cancel"), true, false).clicked() {
                 close = Some(false);
             }
-            // As wide as measured (29 px; the text is 26).
-            let s = l("Etat :", "Status:");
-            wpf::text_in(ui, at(o, [21.0, 182.0, 29.0, 15.0]), s, s, INK);
+            // Its own text box (26 px; VIS-66 measures 29).
+            wpf::text(ui, o, 21.0, 182.0, l("Etat :", "Status:"), INK);
             wpf::text(ui, o, 53.0, 182.0, c.walk.status(), INK);
             wpf::text(ui, o, 187.0, 182.0, &c.walk.checked_text(), INK);
             wpf::text(ui, o, 187.0, 196.0, &c.walk.questionable_text(), INK);

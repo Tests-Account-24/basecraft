@@ -445,9 +445,24 @@ impl App {
             11.0,
             Color32::BLACK,
         );
-        // Painted only: the Layouts menu is the one "Layouts".
+        // The caption's cell under the counts, as Browse mode's (VIS-01,
+        // VIS-02: 191 × 18), the text drawn in it and cut to it. A value,
+        // not a label: the Layouts menu is the one "Layouts".
+        let cell = at(o, [158.0, 40.0, 191.0, 18.0]);
+        let resp = ui.interact(
+            cell,
+            ui.scope_id().with("bc_layouts_caption"),
+            egui::Sense::hover(),
+        );
+        resp.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, "");
+            info.label = None;
+            info.current_text_value = Some(t("Layouts").to_owned());
+            info
+        });
+        crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 11.0);
         chrome::label(
-            ui.painter(),
+            &ui.painter().with_clip_rect(cell.intersect(ui.clip_rect())),
             o + egui::vec2(158.0, 47.0),
             Align2::LEFT_CENTER,
             t("Layouts"),

@@ -732,12 +732,16 @@ fn records_menu_and_m8_dialogs() {
         egui::Key::F,
     );
     h.run_steps(3);
-    h.get_by_label(t("Find what:")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Find what:"))
+        .click();
     h.run_steps(1);
-    h.get_by_label(t("Find what:")).type_text("bob");
-    h.get_by_label(t("Replace with:")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Find what:"))
+        .type_text("bob");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Replace with:"))
+        .click();
     h.run_steps(1);
-    h.get_by_label(t("Replace with:")).type_text("Robert");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Replace with:"))
+        .type_text("Robert");
     h.run_steps(1);
     h.get_by_label(t("Find Next")).click();
     h.run_steps(2);
@@ -751,9 +755,11 @@ fn records_menu_and_m8_dialogs() {
     h.get_by_label_contains("2 occurrence");
     // Match case: "robert" no longer matches.
     h.get_by_label(t("Match case")).click();
-    h.get_by_label(t("Find what:")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Find what:"))
+        .click();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label(t("Find what:")).type_text("robert");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Find what:"))
+        .type_text("robert");
     h.run_steps(1);
     h.get_by_label(t("Find Next")).click();
     h.run_steps(2);

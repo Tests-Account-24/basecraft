@@ -1,11 +1,11 @@
 VIS id	BaseCraft window	How to open it in the app	Reference state	Status
 VIS-01	Main window, Browse mode (main.rs)	Open vis.fmp12	Clients layout, Form view, record 1 of 2	verified
-VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout Mode	Clients layout, field Nom selected, Inspector on Position	snapshot, fails: 108 of 126 (the sheet names the Inspector tabs Styles and Apparence, VIS-27 to VIS-29 Style and Aspect; Arrange and Align buttons not drawn)
+VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout Mode	Clients layout, field Nom selected, Inspector on Position	verified
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	verified
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
 VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	verified
-VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	snapshot, fails: 68 of 69 since sheet v1.2 (step line 2 back to 287 px by the character-cell rule; BaseCraft draws it 294 px, as in VIS-61)
+VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	verified (step lines in 7 px character cells: the leading space, the text with its option links and a trailing space, left out when the line ends with an option link filling its bracket)
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	verified
 VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one empty request	verified
 VIS-10	Preferences (prefs.rs)	Edit › Preferences…	General (default preferences)	verified
@@ -16,12 +16,12 @@ VIS-14	Edit Value List (value_lists_ui.rs)	Manage Value Lists › select Liste �
 VIS-15	Portal Setup (design.rs)	Layout mode › double-click the Factures portal	Factures, 3 rows	verified
 VIS-16	Button Setup palette (design/controls_ui.rs)	Layout mode › button tool › draw (not saved)	new button: Libellé seul, empty label, Aucune action	verified
 VIS-17	Part Setup (design/parts_ui.rs)	Layouts › Part Setup…	Top navigation and Body, none selected	verified
-VIS-18	Find/Replace (records.rs)	Edit › Find/Replace › Find/Replace…	empty	reference, no snapshot yet
+VIS-18	Find/Replace (records.rs)	Edit › Find/Replace › Find/Replace…	empty	verified
 VIS-19	Import Field Mapping (records.rs)	File › Import Records › File…	a CSV file	verified
 VIS-20	Export Records (records.rs)	File › Export Records…	field order empty	verified
 VIS-21	Edit Relationship (manage_db.rs)	Manage Database › Relationships › double-click the relationship	Clients::Id = Factures::ClientId, pair Id = ClientId selected	verified
 VIS-22	Manage Database, Tables tab (manage_db.rs)	File › Manage › Database… › Tables	Clients and Factures	verified
-VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	snapshot, fails: 41 of 45; the sheet's occurrence frames, the Factures key row and the relationship line include the line's ink (FileMaker draws the boxes 131 px wide at x 54 and 242)
+VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Database… › Relationships	Clients–Factures graph	verified
 VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	verified
 VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	verified
 VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	verified
@@ -33,7 +33,7 @@ VIS-31	Show Custom Dialog options (workspace.rs)	Script Workspace › Show Custo
 VIS-31b	Show Custom Dialog options, Input Fields tab (workspace.rs)	Script Workspace › Show Custom Dialog › options › Input Fields	Input Fields tab, defaults	verified (input fields 2 and 3 and the password option greyed: not stored; FileMaker shows 2 and 3 enabled)
 VIS-32	Main window, List view (views.rs)	View › View as List	Clients	verified
 VIS-33	Main window, Table view (views.rs)	View › View as Table	Clients	verified
-VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 22 of 23 (A4 with the printer's non-printable bands, as v1.1 measures; « Dupont » printed 3 px wider than FileMaker's: Arial stands in for Helvetica Neue)
+VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 21 of 22 (A4 with the printer's non-printable bands, as v1.1 measures; « Dupont » printed 3 px wider than FileMaker's: Arial stands in for Helvetica Neue, not installed, and no installed font has its widths)
 VIS-35	Print (system dialog)	File › Print…	Browse mode, Clients	system dialog, not drawn by BaseCraft
 VIS-36	Manage Security (security_ui.rs)	File › Manage › Security…	Admin account	verified
 VIS-37	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom Functions…	empty list	verified
@@ -60,15 +60,15 @@ VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	
 VIS-58	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	verified
 VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	verified
 VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	verified
-VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	snapshot, fails: 23 of 24 (« Afficher enreg/requête/page [Premièr(e)] »: the same step measures 295 px wide in VIS-07 and 287 px here; BaseCraft draws it as the Script Workspace does, 294 px)
+VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	verified (step lines as VIS-07)
 VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	verified
 VIS-63	Save a Copy As (system dialog; menus.rs)	File › Save a Copy As…	copy of current file	system dialog, not drawn by BaseCraft; FileMaker's additions (Save a: Copy of current file, After saving: open the file, e-mail it) are in BaseCraft's own Save a Copy As dialog before it (e-mail greyed)
 VIS-64	Recover (system dialog; recover_ui.rs)	File › Recover…	file picked	system dialog, not drawn by BaseCraft; FileMaker's addition (Check Consistency...) is in BaseCraft's own Open Damaged File step before it
 VIS-65	Import Folder (records.rs)	File › Import Records › Folder…	defaults	verified
-VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	verified (a small in-test word list in place of FileMaker's French dictionary)
+VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	snapshot, fails: 14 of 15 (« Etat : » drawn 26 px wide, FileMaker's text box is 29 px; a small in-test word list in place of FileMaker's French dictionary)
 VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	verified (the main dictionary is a word list named « Français »; the user dictionary path neutral, masked in the reference; Select... and Create... greyed: the user dictionary has a fixed place)
 VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	verified
-VIS-69	Add-ons (addons_ui.rs)	Layout mode › Objects pane › Add-ons › +	none installed	snapshot, fails: 1 of 5 (FileMaker opened it 3824 px wide; at BaseCraft's 1000 × 600 px the search box, Choisir and Annuler are as far from the right and bottom edges as FileMaker's; the add-ons and the Marketplace link are Claris content, excluded)
+VIS-69	Add-ons (addons_ui.rs)	Layout mode › Objects pane › Add-ons › +	none installed	snapshot, fails: 0 of 5 (FileMaker opened it 3824 px wide; at BaseCraft's 1000 × 600 px the search box, Choisir and Annuler are as far from the right and bottom edges as FileMaker's; the title « Extensions » is drawn in bold Segoe UI 14 px, wider than FileMaker's 66 px box; the add-ons and the Marketplace link are Claris content, excluded)
 VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet
 VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	no reference yet
 VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet

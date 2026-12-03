@@ -2170,8 +2170,9 @@ impl Designer {
                 egui::epaint::TextShape::new(at, g, Color32::BLACK)
                     .with_angle(-std::f32::consts::FRAC_PI_2),
             );
+            // Its visible part: the canvas cuts a part running past it.
             let r = ui.interact(
-                label,
+                label.intersect(painter.clip_rect()),
                 ui.scope_id().with(("part_label", i)),
                 egui::Sense::hover(),
             );

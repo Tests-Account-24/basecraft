@@ -293,8 +293,8 @@ impl App {
                             11.0,
                         );
                     }
-                    // As the Script Workspace (VIS-07): 7 px a character,
-                    // the text box a character wider each side.
+                    // As the Script Workspace (VIS-07): 7 px character
+                    // cells, the leading and any trailing space included.
                     let s = line.as_str();
                     let ink = if *enabled { INK } else { rgb(0xA0A0A0) };
                     let f = mono(13.0);
@@ -313,7 +313,7 @@ impl App {
                     });
                     let g = p.layout_job(job);
                     let x = 49.0 + 28.0 * *indent as f32;
-                    let w = 7.0 * (s.chars().count() + 2) as f32;
+                    let w = 7.0 * crate::workspace::line_cells(s) as f32;
                     let r = at(o, [x, y, w, 17.0]);
                     p.galley(r.min + egui::vec2(7.0, 1.0), g, ink);
                     wpf::region(ui, r, s);

@@ -44,6 +44,18 @@ pub fn dialog_no_close(
     dialog_with(ctx, key, title, size, [false, true, false], add);
 }
 
+/// [`dialog`] without the main window waiting behind it (Find/Replace,
+/// VIS-18: the records stay editable).
+pub fn modeless_dialog(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    add: impl FnMut(&mut Ui),
+) -> bool {
+    dialog_with(ctx, key, title, size, [false, false, true], add)
+}
+
 /// A resizable modal dialog (only a close box; VIS-31, VIS-52): as
 /// [`dialog`], `size` its smallest client area. Draw [`grip`] in it.
 pub fn sizable_dialog(
