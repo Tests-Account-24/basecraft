@@ -260,6 +260,17 @@ pub fn text_right(ui: &Ui, o: Pos2, right: f32, y: f32, s: &str) -> Response {
 
 /// `shown` (cut to `r` with « ... » if longer) in `r`, named `s`.
 pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response {
+    cut_in(ui, r, s, shown, ink, "...")
+}
+
+/// A list cell: `s` from `r`'s left, cut with « … » to `width`, named
+/// `s`; its rectangle is the text's, at most `width`.
+pub fn cell(ui: &Ui, r: Rect, width: f32, s: &str, ink: Color32) -> Response {
+    let r = Rect::from_min_size(r.min, vec2(self::width(ui, s).min(width), r.height()));
+    cut_in(ui, r, s, s, ink, "…")
+}
+
+fn cut_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32, dots: &str) -> Response {
     let id = ui
         .scope_id()
         .with(("wpf_text", s, r.min.x as i32, r.min.y as i32));
@@ -268,7 +279,7 @@ pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response
     let mut shown = shown.to_owned();
     let mut g = galley(ui, &shown, ink);
     while g.size().x > r.width() + 2.0 && shown.pop().is_some() {
-        g = galley(ui, &format!("{}...", shown.trim_end()), ink);
+        g = galley(ui, &format!("{}{dots}", shown.trim_end()), ink);
     }
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, ink);
     resp
@@ -288,11 +299,14 @@ pub fn para_named(ui: &Ui, r: Rect, s: &str, shown: &str) {
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
 }
 
-/// `shown` (its own line breaks, else wrapped at `r`'s width) in `r`,
-/// named `s`: the sheets' texts as displayed (VIS-21).
+/// `shown` (the sheets' measured line breaks, VIS-21) in `r`, named `s`;
+/// `s` wrapped at `r`'s width instead when a line of `shown` does not fit
+/// (another font): forced breaks and wrapping are never mixed.
 pub fn para_lines(ui: &Ui, r: Rect, s: &str, shown: &str) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    let fits = shown.lines().all(|x| width(ui, x) <= r.width() + 2.0);
+    let shown = if fits { shown } else { s };
     let g = layout(ui, shown, INK, Some(r.width() + 2.0), Some(15.0));
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
     resp

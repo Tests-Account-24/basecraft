@@ -588,7 +588,7 @@ impl Editor {
         let language = schema::locale(file)?.language;
         Ok(Editor {
             header: file.bytes()[..crate::SECTOR].to_vec(),
-            entries: write::entries(file)?,
+            entries: write::entries_to_rewrite(file)?,
             language,
             seed: file.bytes().len() as u64,
         })

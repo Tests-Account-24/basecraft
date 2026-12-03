@@ -1443,7 +1443,7 @@ fn validate(new: &Security, session: &Session) -> Result<(), SaveError> {
 /// their bytes. Password data comes from [`Account::new`] and
 /// [`Account::set_password`] only.
 pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let old = parse(&entries);
     authorize(&old, new, session)?;
     validate(new, session)?;

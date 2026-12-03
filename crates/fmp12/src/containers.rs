@@ -618,7 +618,7 @@ pub fn save_containers(
     use crate::save::{item_raw_key, kv_raw, len_int, path_elem, spelled};
     use crate::write::{self, Entry};
     let tables = crate::schema::tables(file)?;
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let mut changed = false;
     for table in &tables {
         let t = table.id;
@@ -858,7 +858,7 @@ pub fn save_layout_pictures(
     if new.is_empty() && recount.is_empty() {
         return Ok(file.bytes().to_vec());
     }
-    let mut entries = write::entries(file)?;
+    let mut entries = write::entries_to_rewrite(file)?;
     let at = |rest: &[u32]| -> Vec<Vec<u8>> {
         std::iter::once(vec![31])
             .chain(rest.iter().map(|x| path_elem(*x)))
@@ -984,7 +984,7 @@ pub fn set_field_storage(file: &File, from: Storage, to: Storage) -> Result<Vec<
     if fields.is_empty() {
         return Ok(file.bytes().to_vec());
     }
-    let mut entries = crate::write::entries(file)?;
+    let mut entries = crate::write::entries_to_rewrite(file)?;
     for e in entries.iter_mut().filter(|e| fields.contains(&e.path)) {
         if let Some((2, mut o)) = entry_kv(e)
             && o.len() > 10
