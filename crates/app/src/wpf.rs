@@ -894,3 +894,12 @@ pub fn tool_button(
     icon(p, r, ink);
     resp
 }
+
+/// A hover-only region over `r` named `label`, in the dialogs' font: a
+/// control WPF names that BaseCraft draws unnamed (VIS-42's greyed
+/// drop-downs).
+pub fn region(ui: &Ui, r: Rect, label: &str) {
+    crate::chrome::region(ui, r, label);
+    let id = ui.scope_id().with(("bc_region", label));
+    crate::fonts::note(ui.ctx(), id, crate::fonts::ui_font_name(), PX);
+}

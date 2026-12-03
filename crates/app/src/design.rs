@@ -213,6 +213,9 @@ enum Dialog {
         to: u32,
         rows: u32,
         fields: Vec<u32>,
+        /// After OK: « Ajouter des rubriques à la table externe » (VIS-44)
+        /// with the available field picked, if any.
+        adding: Option<Option<u32>>,
     },
     /// Format › Portal Setup… on a portal: related occurrence, sort,
     /// filter (its calculation text), initial row and rows.
@@ -1574,6 +1577,7 @@ impl Designer {
                     to: 0,
                     rows: 3,
                     fields: Vec::new(),
+                    adding: None,
                 })
             }
             Tool::TabControl => self.open_tab_setup(None, rect),
@@ -3185,7 +3189,122 @@ impl Designer {
                 }
             }
             Some(Dialog::Portal {
-                to, rows, fields, ..
+                to,
+                rows,
+                fields,
+                adding: Some(pick),
+                ..
+            }) => {
+                use crate::wpf::{self, INK, ROW_INK, at};
+                let to = *to;
+                // VIS-44: a 495 × 224 px client area; related fields as « ::Name ».
+                let title = tr("Add Fields to Portal");
+                let all = fields_of(to);
+                let shut = wpf::dialog(ctx, "portal_fields", title, [495.0, 224.0], |ui| {
+                    let o = wpf::origin(ui);
+                    wpf::text(ui, o, 11.0, 43.0, tr("Available Fields"), INK);
+                    let name = occurrence(to);
+                    let r = at(o, [11.0, 61.0, 196.0, 21.0]);
+                    wpf::combo_look(
+                        ui,
+                        r,
+                        "pf_to",
+                        &name,
+                        true,
+                        &[(to, name.as_str(), true)],
+                        true,
+                    );
+                    wpf::text(ui, o, 299.0, 69.0, tr("Included Fields"), INK);
+                    let line = crate::chrome::rgb(0x828790);
+                    let lists: [(f32, f32, Vec<(u32, String)>); 2] = [
+                        (11.0, 196.0, all.clone()),
+                        (
+                            299.0,
+                            186.0,
+                            fields
+                                .iter()
+                                .filter_map(|f| all.iter().find(|x| x.0 == *f).cloned())
+                                .collect(),
+                        ),
+                    ];
+                    for (side, (x, w, list)) in lists.iter().enumerate() {
+                        wpf::list_box(ui, at(o, [*x, 87.0, *w, 123.0]), line);
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new().max_rect(at(o, [x + 1.0, 88.0, w - 2.0, 121.0])),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt(("pf_list", side))
+                            .auto_shrink(false)
+                            .show(&mut child, |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.add_space(1.0);
+                                for (id, n) in list {
+                                    let size = egui::vec2(w - 2.0, 20.0);
+                                    let (rr, _) =
+                                        ui.allocate_exact_size(size, egui::Sense::hover());
+                                    if side == 0 && *pick == Some(*id) {
+                                        ui.painter().rect_filled(
+                                            rr,
+                                            0.0,
+                                            crate::chrome::rgb(0xCCE8FF),
+                                        );
+                                    }
+                                    let s = format!("::{n}");
+                                    let tr_ = egui::Rect::from_min_size(
+                                        rr.min + egui::vec2(11.0, 2.0),
+                                        egui::vec2(w - 30.0, 15.0),
+                                    );
+                                    let hits = [
+                                        wpf::row(ui, rr, ("pf", side, *id)),
+                                        wpf::cell(ui, tr_, w - 30.0, &s, ROW_INK),
+                                    ];
+                                    let double = hits.iter().any(|h| h.double_clicked());
+                                    if side == 0 && hits.iter().any(|h| h.clicked()) {
+                                        *pick = Some(*id);
+                                    }
+                                    // Double-click: added, or taken out.
+                                    if double && side == 0 && !fields.contains(id) {
+                                        fields.push(*id);
+                                    } else if double && side == 1 {
+                                        fields.retain(|f| f != id);
+                                    }
+                                }
+                            });
+                    }
+                    let b = |y: f32| at(o, [213.0, y, 80.0, 26.0]);
+                    let can = pick.is_some_and(|p| !fields.contains(&p));
+                    if wpf::button(ui, b(104.0), tr("Move"), can, false).clicked()
+                        && let Some(p) = *pick
+                    {
+                        fields.push(p);
+                    }
+                    if wpf::button(ui, b(135.0), tr("Move All"), true, false).clicked() {
+                        *fields = all.iter().map(|f| f.0).collect();
+                    }
+                    let any = !fields.is_empty();
+                    if wpf::button(ui, b(166.0), tr("Clear All"), any, false).clicked() {
+                        fields.clear();
+                    }
+                    if wpf::button(ui, at(o, [356.0, 224.0, 60.0, 22.0]), "OK", true, true)
+                        .clicked()
+                    {
+                        done = true;
+                    }
+                    let r = at(o, [423.0, 224.0, 60.0, 22.0]);
+                    if wpf::button(ui, r, tr("Cancel"), true, false).clicked() {
+                        // The portal stays, without fields.
+                        fields.clear();
+                        done = true;
+                    }
+                });
+                if shut {
+                    fields.clear();
+                    done = true;
+                }
+                let _ = rows;
+            }
+            Some(Dialog::Portal {
+                to, rows, adding, ..
             }) => {
                 egui::Modal::new(egui::Id::NULL.with("portal_setup")).show(ctx, |ui| {
                     ui.set_min_width(340.0);
@@ -3200,34 +3319,19 @@ impl Designer {
                         .width(240.0)
                         .show_ui(ui, |ui| {
                             for (id, name) in related(doc, layout_to) {
-                                if ui.selectable_value(to, id, name).changed() {
-                                    fields.clear();
-                                }
+                                ui.selectable_value(to, id, name);
                             }
                         });
                     ui.horizontal(|ui| {
                         ui.label(tr("Number of rows"));
                         ui.add(egui::DragValue::new(rows).range(1..=200));
                     });
-                    ui.label(tr("Fields in the portal"));
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        // Else only the first rows showed, Montant hidden below.
-                        .min_scrolled_height(220.0)
-                        .show(ui, |ui| {
-                            for (id, name) in fields_of(*to) {
-                                let mut on = fields.contains(&id);
-                                if ui.checkbox(&mut on, name).changed() {
-                                    if on {
-                                        fields.push(id);
-                                    } else {
-                                        fields.retain(|f| *f != id);
-                                    }
-                                }
-                            }
-                        });
                     buttons(ui, *to != 0, &mut done, &mut close);
                 });
+                // OK: the fields to add next (VIS-44).
+                if std::mem::take(&mut done) {
+                    *adding = Some(None);
+                }
             }
             Some(Dialog::PortalSetup {
                 to,
@@ -3588,6 +3692,7 @@ impl Designer {
                 to,
                 rows,
                 fields,
+                ..
             } => self.insert_portal(doc, rect, to, rows, &fields),
             Dialog::PortalSetup {
                 id,
@@ -3785,6 +3890,24 @@ impl Designer {
     pub(crate) fn open_specify_field(&mut self, at: Pos2) {
         self.tool = Tool::Field;
         self.create(at, at);
+    }
+
+    /// VIS-44: a new portal on occurrence `to`, its fields to add.
+    #[cfg(test)]
+    pub(crate) fn vis_portal_fields(&mut self, to: u32) {
+        let rect = Bounds {
+            top: 370.0,
+            left: 138.0,
+            bottom: 470.0,
+            right: 458.0,
+        };
+        self.dialog = Some(Dialog::Portal {
+            rect,
+            to,
+            rows: 3,
+            fields: Vec::new(),
+            adding: Some(None),
+        });
     }
 
     pub fn open_portal_setup_selected(&mut self, doc: &Doc) {

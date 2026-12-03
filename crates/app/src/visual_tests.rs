@@ -575,6 +575,67 @@ const WINDOWS: &[Vis] = &[
         crop: Crop::Frame,
         open: |h| h.state_mut().toggle_preview(),
     },
+    Vis {
+        id: "VIS-41",
+        crop: Crop::Area(|| modal("md_options")),
+        open: |h| {
+            h.state_mut().open_manage_database();
+            h.run_steps(2);
+            h.state_mut()
+                .manage_db
+                .as_mut()
+                .unwrap()
+                .show_table("Factures");
+            h.run_steps(4);
+            h.get_all_by_label("Total").last().unwrap().click();
+            h.run_steps(4);
+            h.get_by_label("Options...").click();
+        },
+    },
+    Vis {
+        id: "VIS-42",
+        crop: Crop::Area(|| modal("vl_fields")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_value_lists(&ctx);
+            h.run_steps(4);
+            h.get_all_by_label("Liste").last().unwrap().click();
+            h.run_steps(2);
+            h.get_by_label("Modifier...").click();
+            h.run_steps(4);
+            h.get_by_label("Utiliser les valeurs de :").click();
+        },
+    },
+    Vis {
+        id: "VIS-44",
+        crop: Crop::Area(|| modal("portal_fields")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let app = h.state_mut();
+            let to = app.doc.as_ref().unwrap().db.occurrences[1].id;
+            app.designer.as_mut().unwrap().vis_portal_fields(to);
+        },
+    },
+    Vis {
+        id: "VIS-43",
+        crop: Crop::Area(|| modal("md_rel_sort")),
+        // The Factures side's « Trier les enregistrements ».
+        open: |h| {
+            h.state_mut().open_manage_database();
+            h.run_steps(2);
+            h.state_mut()
+                .manage_db
+                .as_mut()
+                .unwrap()
+                .open_first_relationship();
+            h.run_steps(4);
+            h.get_all_by_label("Trier les enregistrements")
+                .last()
+                .unwrap()
+                .click();
+        },
+    },
 ];
 
 /// VIS-02's state: Layout mode, field Nom (the topmost) selected, the
