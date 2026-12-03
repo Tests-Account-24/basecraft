@@ -551,6 +551,16 @@ const WINDOWS: &[Vis] = &[
         open: |h| inspector(h, design::Tab::Data),
     },
     Vis {
+        id: "VIS-30",
+        crop: Crop::Area(|| modal("specify_script")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let ds = h.state_mut().designer.as_mut().unwrap();
+            ds.vis_specify_script();
+        },
+    },
+    Vis {
         id: "VIS-32",
         crop: Crop::Frame,
         open: |h| h.state_mut().set_view(View::List),

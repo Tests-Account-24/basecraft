@@ -4,7 +4,7 @@ BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
 [`docs/visual/windows.tsv`](visual/windows.tsv). From `VIS-01` to `VIS-69`
 the ids are the analyst's (one sheet each); `VIS-01` to `VIS-17`, `VIS-19`
-to `VIS-29` and `VIS-32` to `VIS-34` have a snapshot test, the others with
+to `VIS-30` and `VIS-32` to `VIS-34` have a snapshot test, the others with
 a sheet say "reference, no snapshot yet". `VIS-35` (Print) is the system's
 print dialog, not drawn by BaseCraft. BaseCraft's other windows follow from
 `VIS-70`, listed with "no reference yet". Left out, as the user excluded
@@ -60,7 +60,7 @@ BaseCraft's own menu bar is drawn above it and cropped off, so the snapshot
 is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
 Manage Database (Tables and Rubriques), Field Options and the calculation
 dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
-Specify Field, Import Field Mapping and Export Records) are their own OS
+Specify Field, Specify Script, Import Field Mapping and Export Records) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
 Other dialogs are egui windows cropped to their own rectangle; VIS-16's
@@ -69,7 +69,10 @@ area at 0, 0). The chrome is drawn in the installed Segoe
 UI (12 px for menus and dialogs, 11 px in the toolbars, 9 px in the
 Inspector, as the sheets measure); layout objects in the file's fonts
 (HelveticaNeue is not installed: the system's sans-serif, Arial, as
-Windows shows it).
+Windows shows it). Preview (VIS-34 v1.1) lays the records out on A4
+portrait at 100 %, with the default printer's non-printable bands (11 pt
+left and top, 12 pt right; the bottom one, not seen, as the top) unless the
+layout stores fixed margins.
 
 ## The measurement sheet
 
@@ -130,7 +133,7 @@ measured as ink: BaseCraft names each text over its glyphs' ink.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 26 of 83 windows.
+Visually verified: 29 of 83 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -145,7 +148,7 @@ Status: **pass**
 
 - Pixels: mean absolute difference 3.4 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 108 of 126 within ±2 px with the right label and font
+- Controls: 110 of 126 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**
@@ -361,7 +364,7 @@ Status: **pass**
 
 Status: **pass**
 
-### VIS-27 — Main window, Layout mode, Inspector on Style (design/panes.rs)
+### VIS-27 — Main window, Layout mode, Inspector on Styles (design/panes.rs)
 
 - Pixels: mean absolute difference 3.0 / 255, 2.2% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
@@ -372,25 +375,30 @@ Status: **pass**
 
 ### VIS-28 — Main window, Layout mode, Inspector on Appearance (design/panes.rs)
 
-- Pixels: mean absolute difference 4.1 / 255, 3.0% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 3.1 / 255, 2.3% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 5 of 51 within ±2 px with the right label and font
+- Controls: 51 of 51 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 5 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-29 — Main window, Layout mode, Inspector on Data (design/panes.rs)
 
-- Pixels: mean absolute difference 5.0 / 255, 3.8% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 3.6 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
-- Controls: 5 of 37 within ±2 px with the right label and font
+- Controls: 37 of 37 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-30 — Specify Script, from a button (design/controls_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 5.3 / 255, 4.4% differ by more than 32 (not gating)
+- Window: FileMaker 284 × 430 px, BaseCraft 282 × 398 px (scale 1 / 1)
+- Controls: 13 of 13 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 1 of 3 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-31 — Show Custom Dialog options (script_ui.rs)
 
@@ -416,9 +424,9 @@ Status: **pass**
 
 ### VIS-34 — Main window, Preview mode (preview.rs)
 
-- Pixels: mean absolute difference 4.0 / 255, 3.8% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 1.9 / 255, 1.1% differ by more than 32 (not gating)
 - Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
-- Controls: 18 of 23 within ±2 px with the right label and font
+- Controls: 22 of 23 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 3 of 12 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**

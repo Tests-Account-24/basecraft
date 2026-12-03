@@ -728,6 +728,11 @@ fn from_scratch_user_journey() {
         j.missing("4", "selecting a field with a click on the canvas");
     }
     assert!(j.click(tr("Data")), "step 4: no Inspector Data tab");
+    // The Field section opens (VIS-29 shows it closed).
+    assert!(
+        j.click(crate::design::panes::t("Field")),
+        "step 4: no Field section"
+    );
     assert!(
         j.pick(tr("Edit box"), tr("Pop-up menu")),
         "step 4: no control style menu"

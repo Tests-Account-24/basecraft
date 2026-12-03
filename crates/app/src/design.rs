@@ -2445,7 +2445,7 @@ impl Designer {
                 self.position_extra(ui, doc, &ids, true);
             }
             Tab::Styles => self.styles_tab(ui, doc, &ids),
-            Tab::Appearance => self.appearance_tab(ui, doc, &ids),
+            Tab::Appearance => self.appearance_text(ui, doc, &ids),
             Tab::Data => self.data_tab(ui, doc, &ids),
         }
     }
@@ -2717,7 +2717,9 @@ impl Designer {
         }
     }
 
-    fn appearance_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+    /// Inspector › Appearance › Text: font, size, style, colour and
+    /// alignment.
+    pub(super) fn appearance_text(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
@@ -2727,125 +2729,6 @@ impl Designer {
         let props = theme
             .map(|t| t.resolve(&style, SELF, NORMAL))
             .unwrap_or_default();
-        let local = style
-            .local
-            .get(&(SELF, NORMAL))
-            .cloned()
-            .unwrap_or_default();
-        let reset = |ui: &mut egui::Ui, has: bool| {
-            ui.add_enabled(has, egui::Button::new("×"))
-                .on_hover_text(tr("Use the style's value"))
-                .clicked()
-        };
-        egui::Grid::new("appearance").num_columns(3).show(ui, |ui| {
-            // Fill.
-            ui.label(tr("Fill"));
-            let mut c = lk.background.unwrap_or(Color32::TRANSPARENT);
-            if ui.color_edit_button_srgba(&mut c).changed() {
-                self.set_prop(
-                    ids,
-                    "fill",
-                    prop::BACKGROUND_COLOR,
-                    Some(theme::Value::Color(rgba(c))),
-                );
-            }
-            if reset(ui, local.color(prop::BACKGROUND_COLOR).is_some()) {
-                self.set_prop(ids, "fill-reset", prop::BACKGROUND_COLOR, None);
-            }
-            ui.end_row();
-            // Line: style, colour and width on all four sides.
-            ui.label(tr("Line"));
-            let (w0, c0) = lk.borders[0];
-            let st0 = props.enum_value(prop::BORDER_STYLE).unwrap_or(1);
-            let mut st = if w0 > 0.0 && st0 != 1 { st0 } else { 1 };
-            let mut c = c0;
-            let mut w = w0 as f64;
-            ui.horizontal(|ui| {
-                let names = [
-                    (1, "None"),
-                    (5, "Solid"),
-                    (4, "Dashed"),
-                    (3, "Dotted"),
-                    (6, "Double"),
-                ];
-                let label = names.iter().find(|n| n.0 == st).map_or("…", |n| n.1);
-                let sr = egui::ComboBox::from_id_salt("line_style")
-                    .selected_text(tr(label))
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
-                        let mut ch = false;
-                        for (v, n) in names {
-                            ch |= ui.selectable_value(&mut st, v, tr(n)).changed();
-                        }
-                        ch
-                    })
-                    .inner
-                    .unwrap_or(false);
-                let cr = ui.color_edit_button_srgba(&mut c);
-                let wr = ui.add(
-                    egui::DragValue::new(&mut w)
-                        .range(0.0..=20.0)
-                        .speed(0.25)
-                        .suffix(" pt"),
-                );
-                if sr || cr.changed() || wr.changed() {
-                    if sr && st != 1 && w == 0.0 {
-                        w = 1.0;
-                    }
-                    let (cv, wv, sv) =
-                        (theme::Value::Color(rgba(c)), pt(w), theme::Value::Enum(st));
-                    self.set_styles(ids, "border", |s| {
-                        let mut s = s.to_vec();
-                        for i in 0..4 {
-                            for (p, v) in [
-                                (prop::BORDER_COLOR, &cv),
-                                (prop::BORDER_STYLE, &sv),
-                                (prop::BORDER_WIDTH, &wv),
-                            ] {
-                                s = theme::with_local_prop(&s, SELF, NORMAL, p + i, Some(v));
-                            }
-                        }
-                        s
-                    });
-                }
-            });
-            ui.label("");
-            ui.end_row();
-            // Corner radius, all four corners.
-            ui.label(tr("Radius"));
-            let mut r = lk.radius as f64;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut r)
-                        .range(0.0..=200.0)
-                        .suffix(" pt"),
-                )
-                .changed()
-            {
-                let l = Length {
-                    value: r,
-                    unit: Unit::Pt,
-                };
-                let v = theme::Value::Pair(l, l);
-                self.set_styles(ids, "radius", |s| {
-                    let mut s = s.to_vec();
-                    for i in 0..4 {
-                        s = theme::with_local_prop(
-                            &s,
-                            SELF,
-                            NORMAL,
-                            prop::BORDER_RADIUS + i,
-                            Some(&v),
-                        );
-                    }
-                    s
-                });
-            }
-            ui.label("");
-            ui.end_row();
-        });
-        ui.separator();
-        ui.label(tr("Text"));
         egui::Grid::new("appearance_text")
             .num_columns(2)
             .show(ui, |ui| {
@@ -2962,12 +2845,12 @@ impl Designer {
             return;
         }
         if ids.len() == 1 && self.object_data(ui, doc, &o) {
-            self.data_extra(ui, doc, ids);
+            self.data_extra(ui, doc, ids, true);
             return;
         }
         let Some((to_ref, field, rep)) = o.field else {
             ui.label(tr("No field selected"));
-            self.data_extra(ui, doc, ids);
+            self.data_extra(ui, doc, ids, true);
             return;
         };
         let to = (to_ref & 0xFFF) as u32;
@@ -3097,7 +2980,7 @@ impl Designer {
             crate::layout_setup::reset_quick_find(&mut self.layout.objects);
         }
         ui.separator();
-        self.data_extra(ui, doc, ids);
+        self.data_extra(ui, doc, ids, true);
     }
 
     fn portal_data(&mut self, ui: &mut egui::Ui, doc: &Doc, o: &LayoutObject) {

@@ -67,12 +67,76 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Anchor left" => "Ancre gauche",
         "Anchor right" => "Ancre droite",
         "Anchor bottom" => "Ancre bas",
-        // The tabs as VIS-27 to VIS-29 name them.
-        "Styles" => "Style",
-        "Appearance" => "Aspect",
         "Theme:" => "Thème :",
         "Styles:" => "Styles :",
         "Theme menu" => "Menu du thème",
+        // Appearance (VIS-28).
+        "Style:" => "Style :",
+        "Style menu" => "Menu du style",
+        "Copy style" => "Copier le style",
+        "Paste style" => "Coller le style",
+        "Copy state" => "Copier l'état",
+        "Paste state" => "Coller l'état",
+        "Normal" => "Normal",
+        "Graphic" => "Graphismes",
+        "Fill" => "Fond",
+        "Solid Color" => "Couleur unie",
+        "Fill color swatch" => "Échantillon de couleur de fond",
+        "Line" => "Ligne",
+        "Solid" => "Continue",
+        "Line color swatch" => "Échantillon de couleur de ligne",
+        "All borders" => "Toutes les bordures",
+        "Left border" => "Bordure gauche",
+        "Top border" => "Bordure haute",
+        "Right border" => "Bordure droite",
+        "Bottom border" => "Bordure basse",
+        "Inside borders" => "Bordures intérieures",
+        "Corner radius:" => "Rayon d'angle :",
+        "Corner radius" => "Rayon d'angle",
+        "Top left corner" => "Coin haut gauche",
+        "Top right corner" => "Coin haut droit",
+        "Bottom left corner" => "Coin bas gauche",
+        "Bottom right corner" => "Coin bas droit",
+        "Advanced Graphic" => "Graphismes avancés",
+        "Effects" => "Effets",
+        "Outer shadow" => "Ombre externe",
+        "Inner shadow" => "Ombre interne",
+        "Pencil" => "Crayon",
+        "Padding" => "Espacement",
+        "Top" => "Haut",
+        "Left" => "Gauche",
+        "Right" => "Droite",
+        "Bottom" => "Bas",
+        // Data (VIS-29).
+        "Field" => "Rubrique",
+        "Behavior" => "Comportement",
+        "Hide object when" => "Masquer objet quand",
+        "Apply in Find mode" => "Appliquer en mode Recherche",
+        "Field entry" => "Comportement d'entrée de rubrique",
+        "In Browse mode" => "En mode Utilisation",
+        "In Find mode" => "En mode Recherche",
+        "Editable" => "Modifiable",
+        "Calculation" => "Calcul",
+        "Select entire contents on entry" => "Sélectionner tout le contenu à la saisie",
+        "Go to next object using" => "Passer à l'objet suivant avec",
+        "Tab" => "Tabulation",
+        "Return" => "Retour",
+        "Enter" => "Entrée",
+        "Do not apply visual spell-checking" => {
+            "Ne pas appliquer la vérification orthographique visuelle"
+        }
+        "Set input method" => "Définir une méthode de saisie",
+        "Automatic" => "Automatique",
+        "Touch keyboard type" => "Type de clavier tactile",
+        "Default for data type" => "Type de données par défaut",
+        "Data Formatting" => "Formatage des données",
+        "Number format" => "Format Nombre",
+        "Date format" => "Format Date",
+        "Time format" => "Format Heure",
+        "Image format" => "Format Image",
+        "Format" => "Format",
+        "As entered" => "Tel que saisi",
+        "No options available" => "Aucune option disponible",
         k => tr(k),
     }
 }
@@ -471,6 +535,13 @@ impl Designer {
                     self.position_fm(ui, doc, &ids);
                 } else if self.tab == Tab::Styles && ids.len() == 1 {
                     self.styles_fm(ui, doc, &ids);
+                } else if self.tab == Tab::Appearance && !ids.is_empty() {
+                    self.appearance_fm(ui, doc, &ids);
+                } else if self.tab == Tab::Data
+                    && let [id] = ids[..]
+                    && self.object(id).is_some_and(|o| o.kind == kind::FIELD)
+                {
+                    self.data_fm(ui, doc, &ids);
                 } else {
                     egui::Frame::NONE
                         .inner_margin(egui::Margin::symmetric(8, 6))
@@ -801,6 +872,544 @@ impl Designer {
             let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
             self.set_styles(ids, "style", |s| fmp12::theme::with_style_name(s, &n, &d));
         }
+    }
+
+    /// The theme and style names, then the object part and state with
+    /// their copy and paste buttons (VIS-28's top rows).
+    fn theme_rows(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64], o: Pos2) {
+        let Some(obj) = self.object(ids[0]).cloned() else {
+            return;
+        };
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
+        let shown = if style.name.is_empty() {
+            tr("Default").to_string()
+        } else {
+            (self.displays.get(&style.name).cloned()).unwrap_or_else(|| style.name.clone())
+        };
+        for (y, cw, cap, name, menu) in [
+            (
+                40.0,
+                35.0,
+                t("Theme:"),
+                theme.map_or("", |t| t.name.as_str()),
+                t("Theme menu"),
+            ),
+            (64.0, 33.0, t("Style:"), shown.as_str(), t("Style menu")),
+        ] {
+            text(
+                ui,
+                at(o, [11.0, y, cw, 12.0]),
+                cap,
+                9.0,
+                Align2::LEFT_CENTER,
+            );
+            text(
+                ui,
+                at(o, [51.0, y, 165.0, 12.0]),
+                name,
+                9.0,
+                Align2::LEFT_CENTER,
+            );
+            round_menu(ui, at(o, [226.0, y - 3.0, 16.0, 17.0]), menu);
+        }
+        let key = egui::Id::NULL.with("bc_copied_style");
+        let copied: Option<Vec<u8>> = ui.data(|d| d.get_temp(key));
+        // VIS-28 measures a straight apostrophe here (VIS-27's list header
+        // a typographic one).
+        let part = type_name(obj.kind).replace('\u{2019}', "'");
+        let part = part.as_str();
+        for (y, list, item, copy, paste) in [
+            (90.0, "bc_part", part, t("Copy style"), t("Paste style")),
+            (
+                118.0,
+                "bc_state",
+                t("Normal"),
+                t("Copy state"),
+                t("Paste state"),
+            ),
+        ] {
+            pane_combo(ui, at(o, [11.0, y, 188.0, 20.0]), list, item, &[(0, item)]);
+            let pipette = |p: &egui::Painter, r: Rect, c: Color32| {
+                let s = Stroke::new(1.5, c);
+                p.line_segment(
+                    [
+                        r.center() + egui::vec2(-5.0, 5.0),
+                        r.center() + egui::vec2(3.0, -3.0),
+                    ],
+                    s,
+                );
+                p.circle_filled(r.center() + egui::vec2(4.0, -4.0), 2.5, c);
+            };
+            let r = at(o, [204.0, y - 2.0, 21.0, 24.0]);
+            if icon_button(ui, r, copy, true, pipette) {
+                ui.data_mut(|d| d.insert_temp(key, obj.style_raw.clone()));
+            }
+            let r = at(o, [225.0, y - 2.0, 21.0, 24.0]);
+            if icon_button(ui, r, paste, copied.is_some(), pipette)
+                && let Some(s) = copied.clone()
+            {
+                self.set_styles(ids, "style", |_| s.clone());
+            }
+        }
+    }
+
+    /// Inspector › Data of one field as FileMaker lays it out (VIS-29):
+    /// *Field* closed (open, BaseCraft's full data tab), *Behavior*, then
+    /// *Data Formatting*; the placeholder, triggers and formats after.
+    fn data_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        let (o, w) = (
+            ui.max_rect().min - egui::vec2(1.0, 34.0),
+            ui.max_rect().width(),
+        );
+        let key = egui::Id::NULL.with("bc_data_field_open");
+        let open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
+        let (h, _) = ui.allocate_exact_size(egui::vec2(w, 17.0), egui::Sense::hover());
+        let r = Rect::from_min_size(h.min, egui::vec2(256.0, 17.0));
+        if fold_header(ui, r, t("Field"), open) {
+            ui.data_mut(|d| d.insert_temp(key, !open));
+        }
+        if open {
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| self.data_tab(ui, doc, ids));
+            return;
+        }
+        let Some(obj) = self.object(ids[0]).cloned() else {
+            return;
+        };
+        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 549.0), egui::Sense::hover());
+        let outer = ui;
+        let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
+        header(ui, at(o, [1.0, 51.0, 256.0, 17.0]), t("Behavior"));
+        // Masquer objet quand: the calculation and Apply in Find mode.
+        group(ui, at(o, [11.0, 79.0, 240.0, 65.0]), t("Hide object when"));
+        let calc = at(o, [17.0, 95.0, 193.0, 18.0]);
+        calc_box(ui, calc, t("Hide object when"), true);
+        let mut cui =
+            ui.new_child(egui::UiBuilder::new().max_rect(calc.shrink2(egui::vec2(2.0, 0.0))));
+        cui.spacing_mut().interact_size.y = calc.height();
+        cui.visuals_mut().extreme_bg_color = Color32::WHITE;
+        cui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+        cui.style_mut().override_font_id = Some(chrome::font(9.0));
+        self.calc_field(
+            &mut cui,
+            doc,
+            obj.id,
+            "hide",
+            |o| o.hide.as_ref(),
+            |o, t| o.hide = t,
+        );
+        pencil(ui, at(o, [216.0, 95.0, 25.0, 18.0]), rgb(0x7F7F7F), 0);
+        let mut find = obj.options & fmp12::layouts::HIDE_IN_FIND != 0;
+        let r = at(o, [17.0, 119.0, 165.0, 15.0]);
+        if check(ui, r, t("Apply in Find mode"), &mut find) {
+            self.touch("hide_find");
+            if let Some(x) = self.object_mut(obj.id) {
+                x.options ^= fmp12::layouts::HIDE_IN_FIND;
+            }
+        }
+        // ponytail: field entry, select-on-entry, go-to-next keys, the
+        // spelling flag, the input method and the touch keyboard are
+        // shown at FileMaker's defaults; BaseCraft does not store them.
+        group(ui, at(o, [11.0, 151.0, 240.0, 107.0]), t("Field entry"));
+        for (y, name, salt) in [
+            (166.0, t("In Browse mode"), "bc_entry_browse"),
+            (187.0, t("In Find mode"), "bc_entry_find"),
+        ] {
+            text(
+                ui,
+                at(o, [17.0, y + 1.0, 100.0, 15.0]),
+                name,
+                9.0,
+                Align2::LEFT_CENTER,
+            );
+            let ed = t("Editable");
+            pane_combo(ui, at(o, [107.0, y, 134.0, 20.0]), salt, ed, &[(0, ed)]);
+        }
+        calc_box(
+            ui,
+            at(o, [17.0, 211.0, 193.0, 18.0]),
+            t("Calculation"),
+            false,
+        );
+        pencil(ui, at(o, [216.0, 211.0, 25.0, 18.0]), rgb(0x838383), 1);
+        check(
+            ui,
+            at(o, [17.0, 233.0, 240.0, 15.0]),
+            t("Select entire contents on entry"),
+            &mut false,
+        );
+        group(
+            ui,
+            at(o, [11.0, 269.0, 240.0, 41.0]),
+            t("Go to next object using"),
+        );
+        for (x, wd, name, on) in [
+            (17.0, 60.0, t("Tab"), true),
+            (107.0, 56.0, t("Return"), false),
+            (185.0, 43.0, t("Enter"), false),
+        ] {
+            check(ui, at(o, [x, 284.0, wd, 15.0]), name, &mut { on });
+        }
+        let mut qf = crate::layout_setup::in_quick_find(&obj);
+        let r = at(o, [11.0, 317.0, 200.0, 15.0]);
+        if check(
+            ui,
+            r,
+            crate::layout_setup::t("Include field for Quick Find"),
+            &mut qf,
+        ) {
+            self.touch("quickfind");
+            for x in (self.layout.objects.iter_mut())
+                .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
+            {
+                crate::layout_setup::set_quick_find(x, qf);
+            }
+        }
+        check(
+            ui,
+            at(o, [11.0, 340.0, 240.0, 15.0]),
+            t("Do not apply visual spell-checking"),
+            &mut false,
+        );
+        group(ui, at(o, [11.0, 370.0, 240.0, 45.0]), t("Set input method"));
+        let auto = t("Automatic");
+        pane_combo(
+            ui,
+            at(o, [17.0, 383.0, 225.0, 20.0]),
+            "bc_ime",
+            auto,
+            &[(0, auto)],
+        );
+        group(
+            ui,
+            at(o, [11.0, 422.0, 240.0, 45.0]),
+            t("Touch keyboard type"),
+        );
+        let kb = t("Default for data type");
+        pane_combo(
+            ui,
+            at(o, [17.0, 437.0, 225.0, 20.0]),
+            "bc_kb",
+            kb,
+            &[(0, kb)],
+        );
+        header(ui, at(o, [1.0, 473.0, 256.0, 17.0]), t("Data Formatting"));
+        // The kinds of format; BaseCraft's format editor follows below
+        // for the fields that take one.
+        for (i, (x, name)) in [
+            (80.0, t("Number format")),
+            (106.0, t("Date format")),
+            (132.0, t("Time format")),
+            (159.0, t("Image format")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let look = chrome::Look {
+                fill: chrome::PANE,
+                border: rgb(0xA0A0A0),
+                ink: rgb(0x838383),
+            };
+            chrome::button(
+                ui,
+                at(o, [x, 502.0, 25.0, 24.0]),
+                name,
+                false,
+                look,
+                |p, r, c| {
+                    let s = ["0.1", "12", "1:00", "▣"][i];
+                    p.text(r.center(), Align2::CENTER_CENTER, s, chrome::font(8.0), c);
+                },
+            );
+        }
+        text(
+            ui,
+            at(o, [11.0, 541.0, 31.0, 15.0]),
+            t("Format"),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        let asis = t("As entered");
+        ui.scope(|ui| {
+            ui.disable();
+            pane_combo(
+                ui,
+                at(o, [51.0, 538.0, 194.0, 20.0]),
+                "bc_format",
+                asis,
+                &[(0, asis)],
+            );
+        });
+        text(
+            ui,
+            at(o, [14.0, 568.0, 113.0, 15.0]),
+            t("No options available"),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        let ui = outer;
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 8,
+                top: 4,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(chrome::font(9.0));
+                if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
+                    self.touch("quickfind_reset");
+                    crate::layout_setup::reset_quick_find(&mut self.layout.objects);
+                }
+                self.data_extra(ui, doc, ids, false);
+            });
+    }
+
+    /// Inspector › Appearance as FileMaker lays it out (VIS-28): Graphic
+    /// (fill, line, corner radius), Advanced Graphic (effects, padding),
+    /// then the text settings.
+    fn appearance_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        use fmp12::theme::{self as th, INNER_BORDER, Length, NORMAL, PropsExt, SELF, Unit, prop};
+        let (o, w) = (
+            ui.max_rect().min - egui::vec2(1.0, 34.0),
+            ui.max_rect().width(),
+        );
+        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 680.0), egui::Sense::hover());
+        let outer = ui;
+        let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
+        let Some(obj) = self.object(ids[0]).cloned() else {
+            return;
+        };
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let style = th::ObjectStyle::parse(&obj.style_raw);
+        let lk = crate::look::resolve(theme, &style);
+        let props = theme
+            .map(|t| t.resolve(&style, SELF, NORMAL))
+            .unwrap_or_default();
+        self.theme_rows(ui, doc, ids, o);
+        header(ui, at(o, [1.0, 148.0, 256.0, 17.0]), t("Graphic"));
+        // Fond: none or a solid colour, its swatch.
+        group(ui, at(o, [11.0, 177.0, 240.0, 135.0]), t("Fill"));
+        let fill = lk.background.filter(|c| c.a() > 0);
+        let items = [(0, tr("None")), (1, t("Solid Color"))];
+        let cur = items[usize::from(fill.is_some())].1;
+        let set_fill = |ds: &mut Self, c: Color32| {
+            let v = th::Value::Color(super::rgba(c));
+            ds.set_prop(ids, "fill", prop::BACKGROUND_COLOR, Some(v));
+        };
+        match pane_combo(
+            ui,
+            at(o, [19.0, 192.0, 224.0, 20.0]),
+            "bc_fill",
+            cur,
+            &items,
+        ) {
+            Some(0) if fill.is_some() => set_fill(self, Color32::TRANSPARENT),
+            Some(1) if fill.is_none() => set_fill(self, Color32::WHITE),
+            _ => {}
+        }
+        let mut c = fill.unwrap_or(Color32::TRANSPARENT);
+        let r = at(o, [24.0, 222.0, 90.0, 83.0]);
+        if swatch(ui, r, t("Fill color swatch"), &mut c) {
+            set_fill(self, c);
+        }
+        // Ligne: style, width and colour on the chosen sides.
+        group(ui, at(o, [11.0, 320.0, 240.0, 114.0]), t("Line"));
+        let sides_key = ui.scope_id().with("bc_sides");
+        let mut sides: u8 = ui.data(|d| d.get_temp(sides_key)).unwrap_or(15);
+        let first = (0..4).find(|i| sides & (1 << i) != 0).unwrap_or(0);
+        let (w0, c0) = lk.borders[first];
+        let st0 = props
+            .enum_value(prop::BORDER_STYLE + first as u32)
+            .unwrap_or(1);
+        let st = if w0 > 0.0 && st0 != 1 { st0 } else { 1 };
+        let names = [
+            (1, tr("None")),
+            (5, t("Solid")),
+            (4, tr("Dashed")),
+            (3, tr("Dotted")),
+            (6, tr("Double")),
+        ];
+        let label = names.iter().find(|n| n.0 == st).map_or("", |n| n.1);
+        let mut line = None;
+        if let Some(s) = pane_combo(
+            ui,
+            at(o, [19.0, 341.0, 129.0, 20.0]),
+            "bc_line",
+            label,
+            &names,
+        ) {
+            line = Some((s, if s != 1 && w0 == 0.0 { 1.0 } else { w0 }, c0));
+        }
+        let widths: Vec<(u32, String)> = (0..=10).map(|i| (i, i.to_string())).collect();
+        let witems: Vec<(u32, &str)> = widths.iter().map(|(i, s)| (*i, s.as_str())).collect();
+        let shown = format!("{}", (w0 * 10.0).round() / 10.0);
+        let r = at(o, [151.0, 341.0, 61.0, 20.0]);
+        if let Some(v) = pane_combo(ui, r, "bc_line_w", &shown, &witems) {
+            line = Some((if st == 1 && v > 0 { 5 } else { st }, v as f32, c0));
+        }
+        let mut lc = c0;
+        let r = at(o, [216.0, 341.0, 33.0, 21.0]);
+        if swatch(ui, r, t("Line color swatch"), &mut lc) {
+            line = Some((st, w0, lc));
+        }
+        if let Some((s, wd, c)) = line {
+            let (cv, wv, sv) = (
+                th::Value::Color(super::rgba(c)),
+                super::pt(f64::from(wd)),
+                th::Value::Enum(s),
+            );
+            self.set_styles(ids, "border", |b| {
+                let mut b = b.to_vec();
+                for i in (0..4).filter(|i| sides & (1 << i) != 0) {
+                    for (p, v) in [
+                        (prop::BORDER_COLOR, &cv),
+                        (prop::BORDER_STYLE, &sv),
+                        (prop::BORDER_WIDTH, &wv),
+                    ] {
+                        b = th::with_local_prop(&b, SELF, NORMAL, p + i, Some(v));
+                    }
+                }
+                b
+            });
+        }
+        // The sides the line applies to: all, left, top, right, bottom
+        // (bits top 1, right 2, bottom 4, left 8).
+        for (x, name, bits) in [
+            (19.0, t("All borders"), 15u8),
+            (47.0, t("Left border"), 8),
+            (70.0, t("Top border"), 1),
+            (94.0, t("Right border"), 2),
+            (115.0, t("Bottom border"), 4),
+        ] {
+            let on = if bits == 15 {
+                sides == 15
+            } else {
+                sides != 15 && sides & bits != 0
+            };
+            let r = at(o, [x, 372.0, 23.0, 21.0]);
+            if side_button(ui, r, name, true, on, bits) {
+                sides = if bits == 15 || sides == 15 {
+                    bits
+                } else {
+                    (sides ^ bits).max(1)
+                };
+                ui.data_mut(|d| d.insert_temp(sides_key, sides));
+            }
+        }
+        // ponytail: inner borders (a portal's rows) are not edited here.
+        side_button(
+            ui,
+            at(o, [144.0, 372.0, 23.0, 21.0]),
+            t("Inside borders"),
+            false,
+            false,
+            0,
+        );
+        // Corner radius on the chosen corners (props: top-right,
+        // bottom-right, bottom-left, top-left).
+        text(
+            ui,
+            at(o, [20.0, 404.0, 66.0, 12.0]),
+            t("Corner radius:"),
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        let corners_key = ui.scope_id().with("bc_corners");
+        let mut corners: u8 = ui.data(|d| d.get_temp(corners_key)).unwrap_or(15);
+        if let Some(v) = spin(ui, o, [91.0, 399.0], t("Corner radius"), lk.radius as f64) {
+            let l = Length {
+                value: v.max(0.0),
+                unit: Unit::Pt,
+            };
+            let pv = th::Value::Pair(l, l);
+            self.set_styles(ids, "radius", |s| {
+                let mut s = s.to_vec();
+                for i in (0..4).filter(|i| corners & (1 << i) != 0) {
+                    s = th::with_local_prop(&s, SELF, NORMAL, prop::BORDER_RADIUS + i, Some(&pv));
+                }
+                s
+            });
+        }
+        for (x, y, name, bit) in [
+            (159.0, 395.0, t("Top left corner"), 8u8),
+            (177.0, 395.0, t("Top right corner"), 1),
+            (159.0, 410.0, t("Bottom left corner"), 4),
+            (177.0, 410.0, t("Bottom right corner"), 2),
+        ] {
+            if corner_button(ui, at(o, [x, y, 19.0, 16.0]), name, corners & bit != 0, bit) {
+                corners = (corners ^ bit).max(1);
+                ui.data_mut(|d| d.insert_temp(corners_key, corners));
+            }
+        }
+        header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
+        group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
+        // ponytail: BaseCraft draws no shadows; the boxes stay unticked.
+        for (y, name) in [(496.0, t("Outer shadow")), (518.0, t("Inner shadow"))] {
+            check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut false);
+            let pencil = chrome::Look {
+                fill: chrome::PANE,
+                border: rgb(0xA0A0A0),
+                ink: rgb(0x838383),
+            };
+            let r = at(o, [112.0, y - 5.0, 23.0, 21.0]);
+            ui.push_id(y as i32, |ui| {
+                chrome::button(ui, r, t("Pencil"), false, pencil, |p, r, c| {
+                    p.line_segment(
+                        [
+                            r.center() + egui::vec2(-4.0, 5.0),
+                            r.center() + egui::vec2(4.0, -5.0),
+                        ],
+                        Stroke::new(1.5, c),
+                    );
+                });
+            });
+        }
+        // Espacement: the padding, top, left, right and bottom.
+        group(ui, at(o, [11.0, 551.0, 240.0, 147.0]), t("Padding"));
+        for (i, x, y, name) in [
+            (0u32, 100.0, 574.0, "Top"),
+            (3, 42.0, 614.0, "Left"),
+            (1, 156.0, 614.0, "Right"),
+            (2, 100.0, 653.0, "Bottom"),
+        ] {
+            let v = lk.padding[i as usize] as f64;
+            if let Some(v) = spin(ui, o, [x, y], t(name), v) {
+                let pv = super::pt(v.max(0.0));
+                self.set_styles(ids, "padding", |s| {
+                    th::with_local_prop(s, INNER_BORDER, NORMAL, prop::PADDING + i, Some(&pv))
+                });
+            }
+            if i != 2 {
+                text(
+                    ui,
+                    at(o, [x, y + 24.0, 41.0, 12.0]),
+                    t(name),
+                    9.0,
+                    Align2::CENTER_CENTER,
+                );
+            }
+        }
+        let ui = outer;
+        let (h, _) = ui.allocate_exact_size(egui::vec2(w, 17.0), egui::Sense::hover());
+        header(
+            ui,
+            Rect::from_min_size(h.min, egui::vec2(256.0, 17.0)),
+            tr("Text"),
+        );
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 8,
+                top: 4,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(chrome::font(9.0));
+                self.appearance_text(ui, doc, ids);
+            });
     }
 
     /// Box `i` (left, top, right, bottom, width, height) of object `id`
@@ -1223,6 +1832,319 @@ fn check(ui: &egui::Ui, r: Rect, label: &str, on: &mut bool) -> bool {
         *on = !*on;
     }
     resp.clicked()
+}
+
+/// The Inspector's drop-down over `r` (#FDFDFD, #D2D2D2 border, 9 pt)
+/// showing `current`; the value picked, if any.
+fn pane_combo<T: Copy>(
+    ui: &mut egui::Ui,
+    r: Rect,
+    id: &str,
+    current: &str,
+    items: &[(T, &str)],
+) -> Option<T> {
+    ui.painter().rect_filled(r, 0.0, rgb(0xFDFDFD));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(r)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    {
+        let st = child.style_mut();
+        st.spacing.interact_size.y = r.height();
+        st.spacing.button_padding = egui::vec2(4.0, 0.0);
+        st.override_font_id = Some(chrome::font(9.0));
+        let w = &mut st.visuals.widgets;
+        for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            v.bg_fill = Color32::TRANSPARENT;
+            v.weak_bg_fill = Color32::TRANSPARENT;
+            v.bg_stroke = Stroke::new(1.0, rgb(0xD2D2D2));
+            v.fg_stroke.color = Color32::BLACK;
+            v.corner_radius = egui::CornerRadius::ZERO;
+            v.expansion = 0.0;
+        }
+    }
+    let mut picked = None;
+    let resp = egui::ComboBox::from_id_salt(id)
+        .width(r.width())
+        .truncate()
+        .height(300.0)
+        .icon(|ui, r, _, _| chrome::arrow(ui.painter(), r.center(), 7.0, rgb(0x606060)))
+        .selected_text(current)
+        .show_ui(&mut child, |ui| {
+            for &(v, name) in items {
+                if ui.selectable_label(name == current, name).clicked() {
+                    picked = Some(v);
+                }
+            }
+        });
+    crate::fonts::note(ui.ctx(), resp.response.id, "Segoe UI", 9.0);
+    picked
+}
+
+/// A group frame over `r` named `title`: a thin #DCDCDC border from the
+/// title's middle, the 9 pt title on it.
+fn group(ui: &egui::Ui, r: Rect, title: &str) {
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("bc_group", title)),
+        egui::Sense::hover(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, title));
+    let p = ui.painter();
+    let frame = Rect::from_min_max(r.min + egui::vec2(0.0, 6.0), r.max);
+    p.rect_stroke(
+        frame,
+        2.0,
+        Stroke::new(1.0, rgb(0xDCDCDC)),
+        egui::StrokeKind::Inside,
+    );
+    let g = p.layout_no_wrap(title.to_owned(), chrome::font(9.0), Color32::BLACK);
+    let at = r.min + egui::vec2(8.0, 0.0);
+    p.rect_filled(
+        Rect::from_min_size(at - egui::vec2(2.0, 0.0), g.size() + egui::vec2(4.0, 0.0)),
+        0.0,
+        chrome::PANE,
+    );
+    p.galley(at, g, Color32::BLACK);
+}
+
+/// A colour swatch with a ▼ over `r` named `name`: egui's colour picker
+/// on a click. Whether `c` changed.
+fn swatch(ui: &mut egui::Ui, r: Rect, name: &str, c: &mut Color32) -> bool {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    child.spacing_mut().interact_size = r.size();
+    let resp = child.color_edit_button_srgba(c);
+    let label = name.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_label(label));
+    let p = ui.painter();
+    p.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, rgb(0xA0A0A0)),
+        egui::StrokeKind::Inside,
+    );
+    let corner = Rect::from_min_size(
+        r.right_top() - egui::vec2(12.0, 0.0),
+        egui::vec2(12.0, 10.0),
+    );
+    p.rect_filled(corner, 0.0, rgb(0xF9F9F9));
+    chrome::arrow(p, corner.center(), 7.0, rgb(0x333333));
+    resp.changed()
+}
+
+/// A border side button (23 × 21): the square's sides, `bits`' in black.
+fn side_button(ui: &egui::Ui, r: Rect, name: &str, enabled: bool, on: bool, bits: u8) -> bool {
+    let look = chrome::Look {
+        fill: if on { rgb(0xCCE4F7) } else { chrome::PANE },
+        border: if on { rgb(0xA0A0A0) } else { chrome::PANE },
+        ink: if enabled {
+            Color32::BLACK
+        } else {
+            rgb(0x838383)
+        },
+    };
+    chrome::button(ui, r, name, enabled, look, |p, r, c| {
+        let b = Rect::from_center_size(r.center(), egui::vec2(11.0, 11.0));
+        let light = Stroke::new(1.0, rgb(0xB0B0B0));
+        p.rect_stroke(b, 0.0, light, egui::StrokeKind::Inside);
+        let s = Stroke::new(1.0, c);
+        let (l, t, rr, bt) = (
+            b.left() + 0.5,
+            b.top() + 0.5,
+            b.right() - 0.5,
+            b.bottom() - 0.5,
+        );
+        if bits & 1 != 0 {
+            p.hline(b.x_range(), t, s);
+        }
+        if bits & 2 != 0 {
+            p.vline(rr, b.y_range(), s);
+        }
+        if bits & 4 != 0 {
+            p.hline(b.x_range(), bt, s);
+        }
+        if bits & 8 != 0 {
+            p.vline(l, b.y_range(), s);
+        }
+        if bits == 0 {
+            p.hline(b.x_range(), b.center().y, s);
+            p.vline(b.center().x, b.y_range(), s);
+        }
+    })
+    .clicked()
+}
+
+/// A quarter of the corner selector (19 × 16): `bit` 8 top left, 1 top
+/// right, 4 bottom left, 2 bottom right; blue when chosen.
+fn corner_button(ui: &egui::Ui, r: Rect, name: &str, on: bool, bit: u8) -> bool {
+    let look = chrome::Look {
+        fill: Color32::WHITE,
+        border: rgb(0x929292),
+        ink: if on { rgb(0x225585) } else { rgb(0xB0B0B0) },
+    };
+    chrome::button(ui, r, name, true, look, |p, r, c| {
+        let (right, bottom) = (matches!(bit, 1 | 2), matches!(bit, 2 | 4));
+        let x = if right {
+            r.left() + 4.0
+        } else {
+            r.right() - 4.0
+        };
+        let y = if bottom {
+            r.top() + 3.0
+        } else {
+            r.bottom() - 3.0
+        };
+        let dx = if right { 7.0 } else { -7.0 };
+        let dy = if bottom { 7.0 } else { -7.0 };
+        let s = Stroke::new(1.5, c);
+        p.line_segment([egui::pos2(x, y), egui::pos2(x + dx * 0.5, y)], s);
+        p.line_segment(
+            [egui::pos2(x + dx, y + dy * 0.5), egui::pos2(x + dx, y + dy)],
+            s,
+        );
+        p.line_segment(
+            [
+                egui::pos2(x + dx * 0.5, y),
+                egui::pos2(x + dx, y + dy * 0.5),
+            ],
+            s,
+        );
+    })
+    .clicked()
+}
+
+/// A 41 × 21 number box at `[x, y]` named `name` showing `v`, its ▲▼
+/// arrows after it; the new value when typed or stepped.
+fn spin(ui: &mut egui::Ui, o: Pos2, [x, y]: [f32; 2], name: &str, v: f64) -> Option<f64> {
+    let key = ui.scope_id().with(("bc_spin", name));
+    let shown = format!("{}", (v * 10.0).round() / 10.0);
+    let mut buf: String = ui
+        .data(|d| d.get_temp(key))
+        .unwrap_or_else(|| shown.clone());
+    let r = edit_box(ui, at(o, [x, y, 41.0, 21.0]), &mut buf, ("bc_spin", name));
+    let label = name.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(r.id, |n| n.set_label(label));
+    let mut out = None;
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(key, buf.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(key));
+    }
+    if r.lost_focus()
+        && let Ok(n) = buf.trim().replace(',', ".").parse::<f64>()
+        && n != v
+    {
+        out = Some(n);
+    }
+    let arrows = at(o, [x + 43.0, y - 1.0, 17.0, 24.0]);
+    for (i, up) in [(0, true), (1, false)] {
+        let half = Rect::from_min_size(
+            arrows.min + egui::vec2(0.0, 12.0 * i as f32),
+            egui::vec2(17.0, 12.0),
+        );
+        let resp = ui.interact(
+            half,
+            ui.scope_id().with(("bc_spin_arrow", name, i)),
+            egui::Sense::click(),
+        );
+        let p = ui.painter();
+        p.rect_filled(half, 0.0, rgb(0xFAFAFA));
+        let c = half.center();
+        let d = if up { -2.0 } else { 2.0 };
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(0.0, d),
+                c + egui::vec2(-3.0, -d),
+                c + egui::vec2(3.0, -d),
+            ],
+            rgb(0x1A1A1A),
+            Stroke::NONE,
+        ));
+        if resp.clicked() {
+            out = Some(if up { v + 1.0 } else { (v - 1.0).max(0.0) });
+        }
+    }
+    out
+}
+
+/// A section header that folds (▼ open, ▶ closed); whether it was clicked.
+fn fold_header(ui: &egui::Ui, r: Rect, title: &str, open: bool) -> bool {
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, rgb(0x979797));
+    p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, rgb(0xCFCFCF)));
+    let c = r.left_center() + egui::vec2(6.0, 0.0);
+    if open {
+        chrome::arrow(p, c, 7.0, Color32::BLACK);
+    } else {
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-2.0, -3.5),
+                c + egui::vec2(2.0, 0.0),
+                c + egui::vec2(-2.0, 3.5),
+            ],
+            Color32::BLACK,
+            Stroke::NONE,
+        ));
+    }
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("bc_fold", title)),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
+    p.text(
+        r.left_center() + egui::vec2(15.0, 0.0),
+        Align2::LEFT_CENTER,
+        title,
+        chrome::font(9.0),
+        Color32::BLACK,
+    );
+    resp.clicked()
+}
+
+/// A calculation box's frame named `name` (white, greyed #F0F0F0).
+fn calc_box(ui: &egui::Ui, r: Rect, name: &str, enabled: bool) {
+    chrome::region(ui, r, name);
+    let p = ui.painter();
+    p.rect_filled(
+        r,
+        0.0,
+        if enabled {
+            Color32::WHITE
+        } else {
+            chrome::PANE
+        },
+    );
+    p.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, chrome::BOX_BORDER),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// The ✎ button beside a calculation box, drawn in `ink` (no action).
+fn pencil(ui: &mut egui::Ui, r: Rect, ink: Color32, salt: i32) {
+    let look = chrome::Look {
+        fill: chrome::PANE,
+        border: rgb(0xA0A0A0),
+        ink,
+    };
+    ui.push_id(salt, |ui| {
+        chrome::button(ui, r, t("Pencil"), false, look, |p, r, c| {
+            p.line_segment(
+                [
+                    r.center() + egui::vec2(-4.0, 5.0),
+                    r.center() + egui::vec2(4.0, -5.0),
+                ],
+                Stroke::new(1.5, c),
+            );
+        });
+    });
 }
 
 /// An unnamed object in the Objects pane: its kind.

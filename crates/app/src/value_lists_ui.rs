@@ -1074,6 +1074,9 @@ mod tests {
         h.run_steps(2);
         h.get_by_label(i18n::tr("Data")).click();
         h.run_steps(2);
+        // The Field section opens (VIS-29 shows it closed).
+        h.get_by_label(crate::design::panes::t("Field")).click();
+        h.run_steps(2);
         let combo = |h: &Harness<'_, App>, value: &str| {
             h.get_all_by_role(egui::accesskit::Role::ComboBox)
                 .find(|n| n.accesskit_node().value().as_deref() == Some(value))

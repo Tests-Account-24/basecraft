@@ -30,6 +30,7 @@ use fmstore::undo::Action;
 use super::{Designer, new_style, subtree};
 use crate::Doc;
 use crate::i18n;
+use crate::{chrome, wpf};
 
 /// UI strings: English keys, French as APP-09 quotes FileMaker 26.
 pub fn t(key: &'static str) -> &'static str {
@@ -52,7 +53,9 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Show All" => "Afficher tout",
         "Search" => "Rechercher",
-        "Edit…" => "Modifier…",
+        "Edit…" => "Modifier...",
+        "Parameter" => "Paramètre",
+        "Scripts list" => "Liste des scripts",
         "Cancel" => "Annuler",
         "Button Action" => "Bouton Action",
         "Type a step or choose one from the list." => {
@@ -275,6 +278,18 @@ impl Designer {
             right: 258.0,
         };
         self.insert_button(rect);
+    }
+
+    /// VIS-30: VIS-16's button, its action set to Perform Script.
+    #[cfg(test)]
+    pub(crate) fn vis_specify_script(&mut self) {
+        self.vis_new_button();
+        if let Some(id) = self.controls.button {
+            self.controls.script = Some(ScriptDlg {
+                id,
+                ..Default::default()
+            });
+        }
     }
 
     /// A double-click on a button, Format › Button Setup, a segment's
@@ -812,83 +827,133 @@ impl Designer {
         };
         let mut close = None;
         let scripts = self.extra.scripts.clone();
-        egui::Modal::new(egui::Id::NULL.with("specify_script")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.set_max_width(520.0);
-            ui.heading(t("Specify Script"));
-            ui.label(t(
-                "Select a script to perform in this file or in another specified file.",
-            ));
-            ui.horizontal(|ui| {
+        let mut ops = Vec::new();
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        // VIS-30: « Définir le script », a 282 × 398 px client area.
+        let shut = wpf::dialog(
+            ctx,
+            "specify_script",
+            t("Specify Script"),
+            [282.0, 398.0],
+            |ui| {
+                let o = wpf::origin(ui);
+                let s = t("Select a script to perform in this file or in another specified file.");
+                let shown = if i18n::french() {
+                    "Sélectionnez un script à exécuter dans ce fichier
+ou dans un autre fichier spécifié."
+                } else {
+                    s
+                };
+                wpf::para_lines(ui, wpf::at(o, [13.0, 37.0, 250.0, 30.0]), s, shown);
                 let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
-                egui::ComboBox::from_id_salt("ss_file")
-                    .selected_text(&file)
-                    .show_ui(ui, |ui| {
-                        let _ = ui.selectable_label(true, &file);
-                    });
-                egui::ComboBox::from_id_salt("ss_filter")
-                    .selected_text(t("Show All"))
-                    .show_ui(ui, |ui| {
-                        let _ = ui.selectable_label(true, t("Show All"));
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.search)
-                        .hint_text(format!("🔍 {}", t("Search")))
-                        .desired_width(120.0),
+                let r = wpf::at(o, [11.0, 74.0, 258.0, 21.0]);
+                wpf::combo(ui, r, "ss_file", &file, true, &[(0, file.as_str(), true)]);
+                let r = wpf::at(o, [11.0, 102.0, 130.0, 21.0]);
+                let all = t("Show All");
+                wpf::combo(ui, r, "ss_filter", all, true, &[(0, all, true)]);
+                chrome::glass(
+                    ui.painter(),
+                    wpf::at(o, [159.0, 105.0, 16.0, 16.0]),
+                    chrome::rgb(0x666666),
                 );
-            });
-            let q = d.search.to_lowercase();
-            egui::ScrollArea::vertical()
-                .id_salt("ss_list")
-                .max_height(200.0)
-                .show(ui, |ui| {
-                    for (sid, name) in scripts.iter().filter(|s| s.1.to_lowercase().contains(&q)) {
-                        if ui.selectable_label(d.script == Some(*sid), name).clicked() {
-                            d.script = Some(*sid);
+                let r = wpf::at(o, [176.0, 102.0, 93.0, 22.0]);
+                wpf::text_box(ui, r, &mut d.search, t("Search"), true);
+                let list = wpf::at(o, [11.0, 128.0, 258.0, 185.0]);
+                wpf::list_box(ui, list, chrome::rgb(0x828790));
+                chrome::region(ui, list, t("Scripts list"));
+                let q = d.search.to_lowercase();
+                let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+                egui::ScrollArea::vertical()
+                    .id_salt("ss_list")
+                    .auto_shrink(false)
+                    .show(&mut rows, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(1.0);
+                        for (sid, name) in
+                            scripts.iter().filter(|s| s.1.to_lowercase().contains(&q))
+                        {
+                            let (r, _) = ui
+                                .allocate_exact_size(egui::vec2(256.0, 20.0), egui::Sense::hover());
+                            // Capture pixels with this row's text at y 132.
+                            let o = r.min - egui::vec2(12.0, 130.0);
+                            if d.script == Some(*sid) {
+                                ui.painter().rect_filled(r, 0.0, chrome::rgb(0xCCE8FF));
+                            }
+                            let row = wpf::row(ui, r, sid);
+                            script_icon(ui.painter(), wpf::at(o, [35.0, 132.0, 16.0, 16.0]));
+                            let tx = wpf::text(ui, o, 53.0, 132.0, name, wpf::ROW_INK);
+                            if row.clicked() || tx.clicked() {
+                                d.script = Some(*sid);
+                            }
                         }
-                    }
-                });
-            ui.horizontal(|ui| {
-                if ui.button("+").on_hover_text(t("New Script")).clicked() {
-                    self.controls.script_ops.push(ScriptOp::New {
+                    });
+                let plus = wpf::button(ui, wpf::at(o, [11.0, 313.0, 22.0, 22.0]), "+", true, false);
+                if plus.on_hover_text(t("New Script")).clicked() {
+                    ops.push(ScriptOp::New {
                         steps: Vec::new(),
                         button: None,
                     });
                 }
-                if ui
-                    .add_enabled(d.script.is_some(), egui::Button::new("−"))
-                    .on_hover_text(t("Delete Script"))
-                    .clicked()
+                let r = wpf::at(o, [34.0, 313.0, 22.0, 22.0]);
+                let minus = wpf::button(ui, r, "−", d.script.is_some(), false);
+                if minus.on_hover_text(t("Delete Script")).clicked()
                     && let Some(s) = d.script.take()
                 {
-                    self.controls.script_ops.push(ScriptOp::Delete(s));
+                    ops.push(ScriptOp::Delete(s));
                 }
-                // 🔸 APP-09 names an options button but not what it does.
-                ui.add_enabled(false, egui::Button::new("⚙"));
-            });
-            ui.label(t("Optional script parameter:"));
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut d.param);
-                if ui.button(t("Edit…")).clicked() {
-                    let to = (self.layout.table_occurrence & 0xFFF) as u32;
+                // 🔸 APP-09 names an options button but not what it does: it
+                // opens nothing.
+                let r = wpf::at(o, [56.0, 313.0, 34.0, 22.0]);
+                wpf::tool_button(
+                    ui,
+                    r,
+                    "Action ⚙ ▾",
+                    true,
+                    [chrome::rgb(0xDDDDDD), chrome::rgb(0x707070)],
+                    |p, r, c| {
+                        let g = r.left_center() + egui::vec2(11.0, 0.0);
+                        p.circle_stroke(g, 3.5, egui::Stroke::new(2.0, c));
+                        chrome::arrow(p, r.right_center() - egui::vec2(9.0, -1.0), 7.0, c);
+                    },
+                );
+                wpf::text(
+                    ui,
+                    o,
+                    11.0,
+                    344.0,
+                    t("Optional script parameter:"),
+                    wpf::INK,
+                );
+                let r = wpf::at(o, [11.0, 362.0, 177.0, 22.0]);
+                wpf::text_box(ui, r, &mut d.param, t("Parameter"), true);
+                let r = wpf::at(o, [194.0, 362.0, 75.0, 22.0]);
+                if wpf::button(ui, r, t("Edit…"), true, false).clicked() {
                     d.calc = Some((d.param.clone(), to, String::new()));
                 }
-            });
-            if let Some(e) = &d.error {
-                ui.colored_label(egui::Color32::RED, e);
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(d.script.is_some(), egui::Button::new("OK"))
-                    .clicked()
-                {
+                if let Some(e) = &d.error {
+                    let r = wpf::at(o, [11.0, 386.0, 258.0, 9.0]);
+                    ui.painter().text(
+                        r.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        e,
+                        chrome::font(9.0),
+                        egui::Color32::RED,
+                    );
+                }
+                let r = wpf::at(o, [113.0, 395.0, 75.0, 22.0]);
+                if wpf::button(ui, r, "OK", d.script.is_some(), false).clicked() {
                     close = Some(true);
                 }
-                if ui.button(t("Cancel")).clicked() {
+                let r = wpf::at(o, [194.0, 395.0, 75.0, 22.0]);
+                if wpf::button(ui, r, t("Cancel"), true, true).clicked() {
                     close = Some(false);
                 }
-            });
-        });
+            },
+        );
+        self.controls.script_ops.extend(ops);
+        if shut {
+            close = Some(false);
+        }
         if let Some(text) = calc_dialog(ctx, doc, &mut d.calc) {
             d.param = text;
         }
@@ -1182,6 +1247,17 @@ impl Designer {
 
 /// *Indiquer le calcul* over a text box (the Script Workspace's
 /// calculation editor); the text when OK was pressed.
+/// A script's icon in its 16 px square (BaseCraft's drawing): a scroll.
+fn script_icon(p: &egui::Painter, r: egui::Rect) {
+    let s = egui::Stroke::new(1.0, chrome::rgb(0x8C959D));
+    let b = egui::Rect::from_min_max(r.min + egui::vec2(4.0, 2.0), r.max - egui::vec2(3.0, 2.0));
+    p.rect_stroke(b, 1.5, s, egui::StrokeKind::Inside);
+    for i in 0..3 {
+        let y = b.top() + 3.5 + 2.5 * i as f32;
+        p.hline(b.left() + 2.0..=b.right() - 2.0, y, s);
+    }
+}
+
 fn calc_dialog(ctx: &egui::Context, doc: &Doc, c: &mut Option<CalcEdit>) -> Option<String> {
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
