@@ -654,6 +654,8 @@ mod tests {
     /// Words FileMaker's French UI spells like the English.
     const SAME: &[&str] = &[
         "Format",
+        "Normal",
+        "Double",
         "Condition",
         "Scripts",
         "Script",

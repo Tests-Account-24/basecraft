@@ -27,6 +27,22 @@ fn ink_node(ui: &egui::Ui, ink: Rect, s: &str, lk: &Look) {
     crate::fonts::note(ui.ctx(), r.id, family.unwrap_or("Segoe UI"), lk.font_size);
 }
 
+/// The page Preview lays out: A4 portrait with the default printer's
+/// non-printable bands (VIS-34 v1.1: 11 pt left and top, 12 pt right;
+/// 🔸 the bottom one not seen, taken as the top's), or the layout's
+/// fixed margins when its print setup stores them.
+fn paper(layout: &Layout) -> print::Paper {
+    let mut p = print::Paper::a4();
+    p.margins = if layout.options & fmstore::labels::F1_FIXED_MARGINS != 0 {
+        // Stored as top, left, bottom, right.
+        let [t, l, b, r] = layout.margins;
+        [t, r, b, l]
+    } else {
+        [11.0, 12.0, 11.0, 11.0]
+    };
+    p
+}
+
 /// Draws page `page` of the preview and returns the page count.
 pub fn draw(
     ui: &mut egui::Ui,
@@ -36,7 +52,7 @@ pub fn draw(
     sort: &[(u32, engine::Order)],
     page: usize,
 ) -> usize {
-    let paper = print::Paper::letter();
+    let paper = paper(layout);
     let pages = print::paginate(&doc.db, layout, found, sort, &paper);
     let Some(p) = pages.get(page.min(pages.len().saturating_sub(1))) else {
         ui.label("—");
@@ -61,71 +77,67 @@ pub fn draw(
         .iter()
         .map(|o| look::resolve(theme, &fmp12::theme::ObjectStyle::parse(&o.style_raw)))
         .collect();
-    // VIS-34: the page 10 pt in on #F0F0F0, a black line 11 pt after it,
-    // #C0C0C0 beyond.
-    let (resp, painter) = ui.allocate_painter(
-        Vec2::new(paper.width as f32 + 21.0, paper.height as f32 + 20.0),
-        egui::Sense::hover(),
-    );
+    // VIS-34 v1.1: the page from the content area's corner at 100 %, its
+    // non-printable bands #F0F0F0, the printable area white inside a
+    // dotted #787878 line; a black line after the page, #C0C0C0 beyond.
+    let page_size = Vec2::new(paper.width.ceil() as f32, paper.height.ceil() as f32);
+    let (resp, painter) =
+        ui.allocate_painter(page_size + Vec2::new(1.0, 0.0), egui::Sense::hover());
     let window = ui.clip_rect();
+    let page_rect = Rect::from_min_size(resp.rect.min, page_size);
     let bg = ui.painter();
     bg.rect_filled(
-        Rect::from_x_y_ranges(resp.rect.right()..=window.right(), window.y_range()),
+        Rect::from_x_y_ranges(page_rect.right()..=window.right(), window.y_range()),
         0.0,
         chrome::rgb(0xC0C0C0),
     );
     bg.rect_filled(
-        Rect::from_x_y_ranges(resp.rect.x_range(), window.y_range()),
+        Rect::from_x_y_ranges(page_rect.x_range(), window.y_range()),
         0.0,
         chrome::rgb(0xF0F0F0),
     );
     bg.vline(
-        resp.rect.right() + 0.5,
+        page_rect.right() + 0.5,
         window.y_range(),
         Stroke::new(1.0, Color32::BLACK),
     );
+    let [mt, mr, mb, ml] = paper.margins;
+    let area = Rect::from_min_max(
+        (page_rect.min + Vec2::new(ml as f32, mt as f32)).round(),
+        (page_rect.max - Vec2::new(mr as f32, mb as f32)).round(),
+    );
     chrome::region(
         ui,
-        Rect::from_min_size(resp.rect.min, Vec2::new(resp.rect.width(), 10.0)),
+        Rect::from_min_max(
+            page_rect.min,
+            egui::pos2(page_rect.right(), area.top() - 1.0),
+        ),
         tr("Grey band above the page"),
     );
-    let page_rect = Rect::from_min_size(
-        resp.rect.min + Vec2::splat(10.0),
-        Vec2::new(paper.width as f32, paper.height as f32),
-    );
-    painter.rect_filled(page_rect, 0.0, Color32::WHITE);
-    painter.rect_stroke(
-        page_rect,
-        0.0,
-        Stroke::new(1.0, chrome::rgb(0x787878)),
-        egui::StrokeKind::Inside,
-    );
-    chrome::region(ui, page_rect.intersect(window), tr("Page"));
-    let [mt, mr, mb, ml] = paper.margins;
-    // The printable area's edge, dotted.
-    let area = Rect::from_min_max(
-        page_rect.min + Vec2::new(ml as f32, mt as f32),
-        page_rect.max - Vec2::new(mr as f32, mb as f32),
-    );
+    painter.rect_filled(area, 0.0, Color32::WHITE);
+    // The printable area's edge, dotted, 1 px outside it.
+    let edge = Rect::from_min_max(area.min - Vec2::splat(0.5), area.max + Vec2::splat(0.5));
     for (a, b) in [
-        (area.left_top(), area.right_top()),
-        (area.right_top(), area.right_bottom()),
-        (area.left_bottom(), area.right_bottom()),
-        (area.left_top(), area.left_bottom()),
+        (edge.left_top(), edge.right_top()),
+        (edge.right_top(), edge.right_bottom()),
+        (edge.left_bottom(), edge.right_bottom()),
+        (edge.left_top(), edge.left_bottom()),
     ] {
         painter.extend(egui::Shape::dotted_line(
             &[a, b],
-            chrome::rgb(0xA0A0A0),
-            4.0,
+            chrome::rgb(0x787878),
+            2.0,
             0.5,
         ));
     }
+    chrome::region(
+        ui,
+        Rect::from_min_max(area.min - Vec2::splat(1.0), area.max).intersect(window),
+        tr("Page"),
+    );
     // Objects past the printable area are cut, as on paper.
     // ponytail: FileMaker prints them on extra pages across; not done yet.
-    let painter = painter.with_clip_rect(Rect::from_min_max(
-        page_rect.min + Vec2::new(ml as f32, mt as f32),
-        page_rect.max - Vec2::new(mr as f32, mb as f32),
-    ));
+    let painter = painter.with_clip_rect(area);
     // Front panel of each tab control: field 6, else its first panel.
     let front = |tc: u64| {
         let t = layout.objects.iter().find(|o| o.id == tc)?;
@@ -163,10 +175,13 @@ pub fn draw(
             if b.top < part.top || b.top >= part.top + part.height || !visible(o) {
                 continue;
             }
+            // VIS-34 v1.1: objects 1 px right of and below the printable
+            // area's corner (the portal at 151, 277 for 12 + 138, 146 + 130).
             let r = Rect::from_min_max(
                 page_rect.min + Vec2::new((b.left + ml) as f32, (b.top + dy) as f32),
                 page_rect.min + Vec2::new((b.right + ml) as f32, (b.bottom + dy) as f32),
-            );
+            )
+            .translate(Vec2::splat(1.0));
             if crate::chart::draw(ui.ctx(), &painter, doc, layout, o, r, found, band.record) {
                 continue;
             }

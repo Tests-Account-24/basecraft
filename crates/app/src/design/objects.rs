@@ -1437,7 +1437,7 @@ impl Designer {
 
     /// Inspector › Data additions: placeholder, "hide object when", and the
     /// data formats of a field.
-    pub(super) fn data_extra(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+    pub(super) fn data_extra(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64], hide: bool) {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
@@ -1452,7 +1452,7 @@ impl Designer {
                 |o, t| o.placeholder = t,
             );
         }
-        if ids.len() == 1 {
+        if ids.len() == 1 && hide {
             ui.label(tr("Hide object when"));
             self.calc_field(
                 ui,
