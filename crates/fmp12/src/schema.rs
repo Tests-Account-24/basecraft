@@ -638,13 +638,15 @@ pub fn modification_counts(file: &File, table: u32) -> Result<BTreeMap<u32, u32>
             if tp.len() > 2 {
                 return;
             }
-            if let (Some([t, 5, r]), Some((n, digits))) =
-                (int_path(path).as_deref(), data.split_first())
-                && *t == table
+            if let (Some([t, 5, _]), Some(r), Some((n, digits))) = (
+                int_path(path).as_deref(),
+                crate::save::key_int(path[2]),
+                data.split_first(),
+            ) && *t == table
                 && digits.len() == *n as usize
                 && digits.len() <= 4
             {
-                counts.insert(*r, digits.iter().fold(0u32, |a, b| a << 8 | *b as u32));
+                counts.insert(r, digits.iter().fold(0u32, |a, b| a << 8 | *b as u32));
             }
         },
     )?;
@@ -684,7 +686,7 @@ fn raw_values(
                 return;
             }
             let (r, rest) = match rest {
-                [rec, rest @ ..] if records => match path_int(rec) {
+                [rec, rest @ ..] if records => match crate::save::key_int(rec) {
                     Some(r) => (r, rest),
                     None => return,
                 },

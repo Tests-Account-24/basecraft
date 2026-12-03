@@ -263,7 +263,8 @@ fn extended_privilege_bytes() {
     let mut raw = fmp12::write::entries(&f2).unwrap();
     raw.retain(|e| !(e.path == base && e.item.starts_with(&[0x02, 0x02])));
     let f3 =
-        fmp12::File::from_bytes(fmp12::write::build(&f2.bytes()[..fmp12::SECTOR], &raw)).unwrap();
+        fmp12::File::from_bytes(fmp12::write::build(&f2.bytes()[..fmp12::SECTOR], &raw).unwrap())
+            .unwrap();
     let s3 = Security::load(&f3).unwrap();
     assert!(s3.extended.iter().all(|e| e.id != rid || e.sets.is_empty()));
 

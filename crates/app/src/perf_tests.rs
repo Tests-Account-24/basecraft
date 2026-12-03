@@ -61,13 +61,11 @@ pub(crate) fn big_file() -> Vec<u8> {
     for (i, (to, _)) in tos.iter().take(5).enumerate() {
         ed.new_layout(*to, &format!("Extra {i}")).unwrap();
     }
-    let file = fmp12::File::from_bytes(ed.finish()).unwrap();
+    let file = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
     println!("schema built");
     let mut db = engine::Database::load(&file).unwrap();
     for (i, t) in db.tables.iter_mut().enumerate() {
         let n = match i {
-            // Not 50 000: a record-id set over ~32 000 ids does not fit one
-            // sector and `write::build` panics (FORMAT question, see report).
             0 => 30_000,
             1..=4 => 10_000,
             _ => 100,
@@ -199,7 +197,7 @@ fn breakdown(d: &crate::Doc) {
     time("entries + sort + build", &|| {
         let mut e = fmp12::write::entries(f).unwrap();
         fmp12::write::sort(&mut e);
-        fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &e);
+        fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &e).unwrap();
     });
     time("update_indexes (table 0, one record)", &|| {
         let mut b = f.bytes().to_vec();

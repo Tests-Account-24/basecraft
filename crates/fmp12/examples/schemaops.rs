@@ -60,5 +60,5 @@ fn main() {
             _ => panic!("bad op {op}"),
         }
     }
-    std::fs::write(&a[1], ed.finish()).unwrap();
+    std::fs::write(&a[1], ed.finish().unwrap()).unwrap();
 }

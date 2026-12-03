@@ -67,7 +67,7 @@ fn synthetic_in(lang: u32) -> File {
         kv(&[t, &[3], &[5], &[2]], 16, &save::encode_text("N")),
     ];
     write::sort(&mut es);
-    File::from_bytes(write::build(&header, &es)).unwrap()
+    File::from_bytes(write::build(&header, &es).unwrap()).unwrap()
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn modification_counts() {
         }),
     });
     write::sort(&mut es);
-    let f2 = File::from_bytes(write::build(&f1.bytes()[..fmp12::SECTOR], &es)).unwrap();
+    let f2 = File::from_bytes(write::build(&f1.bytes()[..fmp12::SECTOR], &es).unwrap()).unwrap();
     assert_eq!(
         schema::modification_counts(&f2, 130).unwrap(),
         [(2, 3)].into()

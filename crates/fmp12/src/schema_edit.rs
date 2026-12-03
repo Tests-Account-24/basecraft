@@ -595,7 +595,7 @@ impl Editor {
     }
 
     /// The edited file.
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(mut self) -> Result<Vec<u8>, Error> {
         write::sort(&mut self.entries);
         write::build(&self.header, &self.entries)
     }
@@ -2675,7 +2675,7 @@ pub fn new_file(table: &str) -> Result<Vec<u8>, EditError> {
     if table != "Blank" {
         ed.rename_table(t, table)?;
     }
-    Ok(ed.finish())
+    Ok(ed.finish()?)
 }
 
 static BLANK: &[u8] = include_bytes!("../assets/blank.fmp12");

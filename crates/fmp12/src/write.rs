@@ -233,13 +233,16 @@ fn path_delta(from: &[Vec<u8>], to: &[Vec<u8>], out: &mut Vec<u8>) -> usize {
 /// FileMaker writes them, so an entry only goes into a sector when those
 /// pops still fit after it: FileMaker Server's consistency check reports a
 /// full sector missing them as a bad block (error 805).
-pub fn pack(entries: &[Entry]) -> Vec<(Vec<u8>, &Entry)> {
+pub fn pack(entries: &[Entry]) -> Result<Vec<(Vec<u8>, &Entry)>, Error> {
     pack_in(entries, PAYLOAD)
 }
 
 /// [`pack`] into payloads of at most `cap` bytes (32 fewer for an
-/// encrypted file's pages, FORMAT.md §17).
-fn pack_in(entries: &[Entry], cap: usize) -> Vec<(Vec<u8>, &Entry)> {
+/// encrypted file's pages, FORMAT.md §17). An entry that does not fit an
+/// empty page, its path restated, is [`Error::TooLarge`]: no instruction
+/// crosses a page (STO-03c §2.3), and a large value must already be split
+/// into slices by its writer (STO-03b §2.7 rule 4).
+fn pack_in(entries: &[Entry], cap: usize) -> Result<Vec<(Vec<u8>, &Entry)>, Error> {
     let mut pages: Vec<(Vec<u8>, &Entry)> = Vec::new();
     let mut prev: &[Vec<u8>] = &[];
     for (i, e) in entries.iter().enumerate() {
@@ -267,6 +270,12 @@ fn pack_in(entries: &[Entry], cap: usize) -> Vec<(Vec<u8>, &Entry)> {
             // Each sector restarts from an empty path.
             d.clear();
             path_delta(&[], &e.path, &mut d);
+            if d.len() + e.item.len() + after > cap {
+                return Err(Error::TooLarge {
+                    path: e.path.clone(),
+                    len: e.item.len(),
+                });
+            }
             pages.push((Vec::new(), e));
         }
         // Always a page here: one was pushed above unless the entry fit.
@@ -276,7 +285,7 @@ fn pack_in(entries: &[Entry], cap: usize) -> Vec<(Vec<u8>, &Entry)> {
         }
         prev = &e.path;
     }
-    pages
+    Ok(pages)
 }
 
 /// One index entry: a separator (path, then key bytes) and the child sector.
@@ -516,14 +525,16 @@ fn mark_clean(page0: &mut [u8]) {
     }
 }
 
-pub fn build(header: &[u8], entries: &[Entry]) -> Vec<u8> {
+/// [`Error::TooLarge`] when an entry does not fit a page (nothing is
+/// written then).
+pub fn build(header: &[u8], entries: &[Entry]) -> Result<Vec<u8>, Error> {
     build_in(header, entries, PAYLOAD)
 }
 
 /// [`build`] with payloads of at most `cap` bytes; the free-byte counts
 /// stay relative to a full plain payload.
-pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Vec<u8> {
-    let leaves = pack_in(entries, cap);
+pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Result<Vec<u8>, Error> {
+    let leaves = pack_in(entries, cap)?;
     // Separator of each node at the current level: its first key.
     let mut firsts: Vec<Sep> = leaves.iter().map(|(_, e)| sep(e, 0)).collect();
     // Index levels bottom-up, as ranges over the level below.
@@ -594,7 +605,7 @@ pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Vec<u8> 
         }
         seps = up;
     }
-    out
+    Ok(out)
 }
 
 /// Experiment helper: payload of an index sector for the given leaves of
@@ -614,7 +625,7 @@ pub fn index_payload(file: &File, leaves: &[u32]) -> Result<Vec<u8>, Error> {
 
 /// Rewrites `file` from its logical content.
 pub fn rewrite(file: &File) -> Result<Vec<u8>, Error> {
-    Ok(build(&file.bytes()[..SECTOR], &entries(file)?))
+    build(&file.bytes()[..SECTOR], &entries(file)?)
 }
 
 #[cfg(test)]
@@ -635,6 +646,23 @@ mod tests {
         assert_eq!(ix[ix.len() - 10..ix.len() - 8], [0x38, 0x08]);
         let to = p(vec![vec![0xD0, 0, 1], vec![7], vec![1], key]);
         assert_eq!(to[to.len() - 10..to.len() - 8], [0x20, 0xFE]);
+    }
+
+    /// A value larger than a page is an error, not a panic (STO-03c §2.3).
+    #[test]
+    fn too_large_is_an_error() {
+        let big = Entry {
+            path: vec![vec![0x81, 0], vec![13]],
+            item: encode(&Item::Kv {
+                key: 0,
+                data: vec![0xFF; 12_500],
+            }),
+        };
+        let header = vec![0u8; SECTOR];
+        assert!(matches!(
+            build(&header, &[big]),
+            Err(Error::TooLarge { len: 12_504, .. })
+        ));
     }
 
     /// Every full sector ends with the pops towards the next sector's first
@@ -659,7 +687,7 @@ mod tests {
                 }),
             });
         }
-        let pages = pack(&entries);
+        let pages = pack(&entries).unwrap();
         let mut full = 0;
         for w in pages.windows(2) {
             let (buf, next) = (&w[0].0, &w[1].1);

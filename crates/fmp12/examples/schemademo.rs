@@ -73,5 +73,5 @@ fn main() {
     let id_f = ed.field_id(t, "Id").unwrap();
     ed.add_field(t, &FieldSpec::summary("Total ids", SummaryOp::Total, id_f))
         .unwrap();
-    std::fs::write(&a[0], ed.finish()).unwrap();
+    std::fs::write(&a[0], ed.finish().unwrap()).unwrap();
 }

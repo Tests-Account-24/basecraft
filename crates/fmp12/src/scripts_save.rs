@@ -871,7 +871,7 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
         }
     }
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+    write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
 /// `[17].[1]` key 8, the integrity digest FileMaker checks when it opens

@@ -141,6 +141,6 @@ fn subset_of_nothing() {
     );
     assert!(fmp12::graph::table_occurrences(&f).is_ok());
     // No entry at all: one header sector, no endless loop.
-    let empty = fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &[]);
+    let empty = fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &[]).unwrap();
     assert!(!empty.is_empty());
 }

@@ -179,7 +179,7 @@ fn leaf_sectors_reencode_byte_for_byte() {
             let free = u16::from_be_bytes([h[14], h[15]]) as usize;
             let orig = &s.payload[..s.payload.len() - free];
             let es = fmp12::write::leaf_entries(orig).unwrap();
-            let pages = fmp12::write::pack(&es);
+            let pages = fmp12::write::pack(&es).unwrap();
             assert_eq!(pages.len(), 1);
             let p = &pages[0].0;
             let same = orig.starts_with(p) && orig[p.len()..].iter().all(|b| *b == 0x40);
@@ -405,7 +405,7 @@ fn schema_edits_round_trip() {
         // Renaming a template field keeps every option of it.
         ed.rename_field(first.id, *fid, "Renamed by BaseCraft")
             .unwrap();
-        let out = fmp12::File::from_bytes(ed.finish()).unwrap();
+        let out = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
         let renamed = &fmp12::schema::tables(&out).unwrap()[0].fields[fid];
         assert_eq!(renamed.name, "Renamed by BaseCraft");
         assert_eq!(renamed.options, fdef.options, "{}", f.display());

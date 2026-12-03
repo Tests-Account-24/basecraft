@@ -558,7 +558,7 @@ impl App {
             }
             .map_err(|e| format!("{}: {e}", r.name))?;
         }
-        d.db.reload_schema(&mut d.file, ed.finish())
+        d.db.reload_schema(&mut d.file, ed.finish().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.dirty = true;
         Ok(())

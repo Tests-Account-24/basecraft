@@ -303,7 +303,8 @@ fn rec05_vectors() {
         || format!("{:?}", counters(&f, N)),
     );
 
-    // V8 / X08: deleting every record removes both subtrees and `t/0D`.
+    // V8 / X08: deleting every record removes both subtrees; `t/0D` keeps
+    // its node with no entry (REC-01 v1.2 V27).
     for id in ok(record_ids(&f, tid)) {
         ok(delete_record(&mut f, tid, id, lay));
     }
@@ -311,7 +312,9 @@ fn rec05_vectors() {
         "X08 (V8)",
         under(&f, KN).is_empty()
             && under(&f, "8001/01/14").is_empty()
-            && under(&f, "8001/0D").is_empty()
+            && under(&f, "8001/0D")
+                .keys()
+                .all(|k| k.kind == ItemKind::Marker)
             && counters(&f, K) == [None, None]
             && ok(record_bitmap(&f, tid)).is_empty(),
         || format!("{:?}", under(&f, KN).keys().collect::<Vec<_>>()),
@@ -595,7 +598,11 @@ fn incremental_equals_rebuild() {
             .filter(|(k, _)| k.kind == ItemKind::Value)
             .map(|(k, v)| (k.full[2].clone(), v))
             .collect();
-        assert_eq!(d, set_entries(&live), "step {step}: t/0D");
+        // REC-01 v1.2: edited by its own rules, read as the union.
+        let set = fmstore::postings::parse_set(d.iter().map(|(k, v)| (k, v)));
+        let set = set.unwrap_or_else(|| panic!("step {step}: t/0D {d:?}"));
+        assert!(fmstore::postings::is_valid(&set), "step {step}: {d:?}");
+        assert_eq!(fmstore::postings::set_ids(&set), live, "step {step}: t/0D");
         assert_eq!(
             ok(record_ids(&f, tid)),
             live.iter().copied().collect::<Vec<_>>()

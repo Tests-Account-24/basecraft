@@ -5289,7 +5289,7 @@ pub(crate) mod tests {
         let t = ed.table_id("Contacts").unwrap();
         let spec = fmp12::schema_edit::FieldSpec::new("Name", fmp12::schema::DataType::Text);
         let f = ed.add_field(t, &spec).unwrap();
-        let file = fmp12::File::from_bytes(ed.finish()).unwrap();
+        let file = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
         let db = engine::Database::load(&file).unwrap();
         let layouts = db.layouts.clone();
         let mut d = Doc {

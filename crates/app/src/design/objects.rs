@@ -3637,7 +3637,7 @@ pub(crate) mod tests {
         let spec = fmp12::schema_edit::FieldSpec::new("Note", fmp12::schema::DataType::Text);
         let note = ed.add_field(t, &spec).unwrap();
         let mut app = crate::App::default();
-        app.open("Web".into(), ed.finish());
+        app.open("Web".into(), ed.finish().unwrap());
         let mut d = app.doc.take().unwrap();
         let to = (d.layouts[0].table_occurrence & 0xFFF) as u32;
         let mut ds = Designer::new(&d, 0);
@@ -3852,7 +3852,7 @@ pub(crate) mod tests {
         let t = ed.table_id("Contacts").unwrap();
         let spec = fmp12::schema_edit::FieldSpec::new("Name", fmp12::schema::DataType::Text);
         let f = ed.add_field(t, &spec).unwrap();
-        let file = fmp12::File::from_bytes(ed.finish()).unwrap();
+        let file = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
         let list = vec![fmp12::scripts::Script {
             id: 1,
             name: "Greet".into(),
