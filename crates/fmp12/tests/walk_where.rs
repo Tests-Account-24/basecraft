@@ -108,3 +108,39 @@ fn partial_walks_read_what_a_full_walk_reads() {
         assert_eq!(cf(f.bytes()), cf(sub.bytes()), "{name}: custom functions");
     }
 }
+
+/// A file with none of the nodes asked for (an fmstore file with a table
+/// and no `[2]`, as a recovered file can be): `subset` and the readers
+/// built on it end, with what a full read gives, instead of building an
+/// index over no leaf without end (a 48 GB allocation).
+#[test]
+fn subset_of_nothing() {
+    use fmstore::tables::{Author, create_table};
+    let loose = fmstore::update::Layout {
+        leaf: 3000,
+        index: 3000,
+    };
+    let header = fmstore::header::Header::new(0x0400);
+    let mut b = fmstore::tree::build_items(header, &[], loose).unwrap();
+    let who = Author {
+        user: "u",
+        account: "Admin",
+    };
+    create_table(&mut b, "t", who, loose).unwrap();
+    let f = File::from_bytes(b).unwrap();
+    // The case: nothing under `[2]` nor `[16]`.
+    let none = fmp12::write::entries_where(&f, |a, _| a == 2 || a == 16).unwrap();
+    assert!(none.is_empty());
+    let sub = f.subset(|a, _| a == 16).unwrap();
+    assert!(fmstore::customfunctions::read_custom_functions(sub.bytes()).is_ok());
+    assert_eq!(
+        fmp12::custom_functions::read(&f).unwrap().len(),
+        fmstore::customfunctions::read_custom_functions(f.bytes())
+            .unwrap()
+            .len()
+    );
+    assert!(fmp12::graph::table_occurrences(&f).is_ok());
+    // No entry at all: one header sector, no endless loop.
+    let empty = fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &[]);
+    assert!(!empty.is_empty());
+}

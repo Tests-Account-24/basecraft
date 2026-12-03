@@ -375,9 +375,17 @@ impl File {
     /// `[2]`'s, so that it is never empty), rebuilt by [`write::build`]:
     /// for `fmstore`'s readers of a few nodes, which read every item of
     /// the image they are given.
+    /// A file whose leaves cannot all be read here (`fmstore` may read
+    /// more of a damaged file), or with nothing of these nodes: the whole
+    /// file, as the readers had it before.
     pub fn subset(&self, under: impl Fn(u32, Option<u32>) -> bool) -> Result<File, Error> {
-        let entries = write::entries_where(self, |a, b| a == 2 || under(a, b))?;
-        File::from_bytes(write::build(&self.bytes[..SECTOR], &entries))
+        let whole = || File::from_bytes(self.bytes.clone());
+        match write::entries_where(self, |a, b| a == 2 || under(a, b)) {
+            Ok(entries) if !entries.is_empty() => {
+                File::from_bytes(write::build(&self.bytes[..SECTOR], &entries)).or_else(|_| whole())
+            }
+            _ => whole(),
+        }
     }
 
     /// The chunks of leaf `id`.

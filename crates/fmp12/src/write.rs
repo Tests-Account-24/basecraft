@@ -532,7 +532,8 @@ pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Vec<u8> 
         let ranges = pack_index(&firsts, cap);
         firsts = ranges.iter().map(|r| firsts[r.start].clone()).collect();
         levels.push(ranges);
-        if firsts.len() == 1 {
+        // (No entry: no leaf, and nothing to index; never an endless loop.)
+        if firsts.len() <= 1 {
             break;
         }
     }
