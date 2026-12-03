@@ -22,6 +22,10 @@ pub fn tx(key: &'static str) -> &'static str {
         "From Index…" => "Index…",
         "From Last Visited Record" => "Du dernier enregistrement consulté",
         "Insert from Index" => "Insérer depuis l'index",
+        "Index list" => "liste Liste d'index",
+        "Show individual words" => "Mots un par un",
+        "Re-sort values based on:" => "Trier de nouveau les valeurs en fonction de :",
+        "Paste" => "Coller",
         "OK" => "OK",
         "Cancel" => "Annuler",
         k => tr(k),
@@ -70,8 +74,9 @@ pub struct State {
     /// Record shown now and the one shown before (From Last Visited).
     now: Option<(u32, usize)>,
     pub last: Option<(u32, usize)>,
-    /// Insert › From Index…: the field, its values, the one picked.
-    index: Option<(Focus, Vec<String>, Option<usize>)>,
+    /// Insert › From Index…: the field, its values, the one picked,
+    /// *Mots un par un*.
+    index: Option<(Focus, Vec<String>, Option<usize>, bool)>,
 }
 
 fn new_edits_id() -> egui::Id {
@@ -231,41 +236,126 @@ impl App {
             return;
         };
         let values = d.db.index_values(t, engine::split_rep_key(key).0);
-        self.edits.index = Some((f, values, None));
+        self.edits.index = Some((f, values, None, false));
     }
 
+    /// « Index » at VIS-52's rectangles: a resizable 279 × 281 px WPF
+    /// dialog; *Mots un par un* lists the values' words.
     fn index_dialog(&mut self, ctx: &egui::Context) {
-        let Some((f, values, pick)) = self.edits.index.as_mut() else {
+        use crate::wpf::{self, INK, ROW_INK, at};
+        let Some((f, values, pick, words)) = self.edits.index.as_mut() else {
             return;
         };
+        let shown: Vec<String> = if *words {
+            let mut w: Vec<String> = values
+                .iter()
+                .flat_map(|v| v.split_whitespace().map(str::to_string))
+                .collect();
+            w.sort_by_key(|x| x.to_lowercase());
+            w.dedup();
+            w
+        } else {
+            values.clone()
+        };
         let mut answer = None;
-        egui::Modal::new(egui::Id::NULL.with("bc_insert_index")).show(ctx, |ui| {
-            ui.set_min_width(280.0);
-            ui.heading(tx("Insert from Index"));
+        let shut = wpf::sizable_dialog(ctx, "bc_insert_index", tx("Index"), [279.0, 281.0], |ui| {
+            let o = wpf::origin(ui);
+            // Anchored to the client area's right and bottom edges.
+            let (dw, dh) = (
+                ui.max_rect().width() - 279.0,
+                ui.max_rect().height() - 281.0,
+            );
+            let list = at(o, [11.0, 41.0, 259.0 + dw, 179.0 + dh]);
+            wpf::list_box(ui, list, egui::Color32::from_rgb(0x82, 0x87, 0x90));
+            crate::chrome::region(ui, list, tx("Index list"));
+            let inner = list.shrink(1.0);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
             egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    for (i, v) in values.iter().enumerate() {
-                        let r = ui.selectable_label(*pick == Some(i), v);
-                        if r.clicked() {
+                .id_salt("index_rows")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(2.0);
+                    for (i, v) in shown.iter().enumerate() {
+                        let size = egui::vec2(inner.width(), 20.0);
+                        let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        if *pick == Some(i) {
+                            ui.painter().rect_filled(
+                                rr,
+                                0.0,
+                                egui::Color32::from_rgb(0xCC, 0xE8, 0xFF),
+                            );
+                        }
+                        let w = wpf::width(ui, v).min(inner.width() - 12.0);
+                        let tr = egui::Rect::from_min_size(
+                            rr.min + egui::vec2(9.0, 2.0),
+                            egui::vec2(w, 15.0),
+                        );
+                        let hits = [
+                            wpf::row(ui, rr, ("index", i)),
+                            wpf::text_in(ui, tr, v, v, ROW_INK),
+                        ];
+                        if hits.iter().any(|h| h.clicked()) {
                             *pick = Some(i);
                         }
-                        if r.double_clicked() {
+                        if hits.iter().any(|h| h.double_clicked()) {
                             answer = Some(true);
                         }
                     }
                 });
-            ui.horizontal(|ui| {
-                if ui.button(tx("OK")).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button(tx("Cancel")).clicked() {
-                    answer = Some(false);
-                }
-            });
+            let by = 225.0 + dh;
+            let before = *words;
+            wpf::check_in(
+                ui,
+                at(o, [11.0, by, 235.0, 15.0]),
+                tx("Show individual words"),
+                true,
+                words,
+                true,
+            );
+            if *words != before {
+                *pick = None;
+            }
+            wpf::text(ui, o, 11.0, by + 18.0, tx("Re-sort values based on:"), INK);
+            // The language menu button, cut by the right edge at this width.
+            // ponytail: no menu (the index is sorted in the file's order).
+            let lang = at(o, [256.0 + dw, by + 16.0, 22.0, 22.0]);
+            wpf::tool_button(
+                ui,
+                lang,
+                "▸",
+                true,
+                [
+                    egui::Color32::from_rgb(0xDD, 0xDD, 0xDD),
+                    egui::Color32::from_rgb(0x70, 0x70, 0x70),
+                ],
+                |p, r, ink| {
+                    let c = r.center();
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            c + egui::vec2(-2.0, -4.0),
+                            c + egui::vec2(2.0, 0.0),
+                            c + egui::vec2(-2.0, 4.0),
+                        ],
+                        ink,
+                        egui::Stroke::NONE,
+                    ));
+                },
+            );
+            let b = |x: f32| at(o, [x + dw, 280.0 + dh, 75.0, 22.0]);
+            if wpf::button(ui, b(115.0), tx("Paste"), pick.is_some(), true).clicked() {
+                answer = Some(true);
+            }
+            if wpf::button(ui, b(195.0), tx("Cancel"), true, false).clicked() {
+                answer = Some(false);
+            }
+            wpf::grip(ui);
         });
+        if shut {
+            answer = Some(false);
+        }
         let f = *f;
-        let v = pick.and_then(|i| values.get(i).cloned());
+        let v = pick.and_then(|i| shown.get(i).cloned());
         match (answer, v) {
             (Some(true), Some(v)) => {
                 self.edits.index = None;

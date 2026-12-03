@@ -756,12 +756,16 @@ fn records_menu_and_m8_dialogs() {
     menu(&mut h, "Records", "Replace Field Contents…");
     h.get_by_label(t("Replace with serial numbers:")).click();
     h.run_steps(1);
-    h.get_by_label(t("Initial value:")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Initial value:"))
+        .click();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label(t("Initial value:")).type_text("10");
-    h.get_by_label(t("Increment by:")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Initial value:"))
+        .type_text("10");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Increment by:"))
+        .click();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label(t("Increment by:")).type_text("5");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Increment by:"))
+        .type_text("5");
     h.run_steps(2);
     shot(&mut h, "m8_04_replace_field_contents");
     h.get_by_label(t("Replace")).click();
@@ -779,9 +783,8 @@ fn records_menu_and_m8_dialogs() {
         egui::Key::T,
     );
     h.run_steps(2);
-    h.get_by_label(t("Number of records to omit:")).click();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label(t("Number of records to omit:"))
+    // VIS-50: « 1 » selected on opening.
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("omit"))
         .type_text("2");
     h.run_steps(1);
     shot(&mut h, "m8_05_omit_multiple");
@@ -1166,7 +1169,9 @@ fn records_and_view_menus_m5() {
     h.run_steps(2);
     h.get_by_label("Go to…").click();
     h.run_steps(3);
-    h.get_by_label(t("Go to record number:")).type_text("2");
+    // VIS-49: the box holds the current record's number, selected.
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("Go to record"))
+        .type_text("2");
     h.run_steps(1);
     h.get_by_label(t("OK")).click();
     h.run_steps(3);
@@ -1658,17 +1663,26 @@ fn launch_center_create_blank() {
     assert!(h.query_all_by_label(launch::t("Blank")).next().is_some());
     shot(&mut h, "launch_create");
     // The tile or tab first, its caption after it.
-    h.get_all_by_label(launch::t("Convert")).next().unwrap().click();
+    h.get_all_by_label(launch::t("Convert"))
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
     assert!(h.state().launch.convert);
     shot(&mut h, "launch_convert");
     // The tile or tab first, its caption after it.
-    h.get_all_by_label(launch::t("Favorites")).next().unwrap().click();
+    h.get_all_by_label(launch::t("Favorites"))
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
     assert!(h.query_by_label(launch::t("Add App")).is_some());
     shot(&mut h, "launch_favorites");
     // The tile or tab first, its caption after it.
-    h.get_all_by_label(launch::t("Create")).next().unwrap().click();
+    h.get_all_by_label(launch::t("Create"))
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
     h.get_all_by_label(launch::t("Blank"))
         .find(|n| n.rect().left() < 400.0)

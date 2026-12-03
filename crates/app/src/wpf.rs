@@ -30,7 +30,30 @@ pub fn dialog(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, false, add)
+    dialog_with(ctx, key, title, size, [false, true, true], add)
+}
+
+/// [`dialog`] without the title bar's close box (VIS-53, VIS-54).
+pub fn dialog_no_close(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    add: impl FnMut(&mut Ui),
+) {
+    dialog_with(ctx, key, title, size, [false, true, false], add);
+}
+
+/// A resizable modal dialog (only a close box; VIS-31, VIS-52): as
+/// [`dialog`], `size` its smallest client area. Draw [`grip`] in it.
+pub fn sizable_dialog(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: &str,
+    size: [f32; 2],
+    add: impl FnMut(&mut Ui),
+) -> bool {
+    dialog_with(ctx, key, title, size, [true, true, true], add)
 }
 
 /// A resizable, modeless window (minimise and maximise boxes; VIS-06):
@@ -43,7 +66,7 @@ pub fn window(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, true, add)
+    dialog_with(ctx, key, title, size, [true, false, true], add)
 }
 
 fn dialog_with(
@@ -51,14 +74,17 @@ fn dialog_with(
     key: &'static str,
     title: &str,
     size: [f32; 2],
-    resizable: bool,
+    [resizable, modal, close_box]: [bool; 3],
     mut add: impl FnMut(&mut Ui),
 ) -> bool {
     let id = egui::Id::NULL.with(key);
     let mut closed = false;
+    // (The browser draws every dialog at its size.)
+    #[cfg(target_arch = "wasm32")]
+    let _ = resizable;
     #[cfg(not(target_arch = "wasm32"))]
     if !ctx.embed_viewports() {
-        if !resizable {
+        if modal {
             egui::Modal::new(id)
                 .frame(egui::Frame::NONE)
                 .backdrop_color(Color32::TRANSPARENT)
@@ -69,8 +95,9 @@ fn dialog_with(
             .with_inner_size(size)
             .with_min_inner_size(size)
             .with_resizable(resizable)
-            .with_minimize_button(resizable)
-            .with_maximize_button(resizable)
+            .with_minimize_button(resizable && !modal)
+            .with_maximize_button(resizable && !modal)
+            .with_close_button(close_box)
             .with_app_id("basecraft");
         if let Some(i) = crate::icon() {
             b = b.with_icon(i);
@@ -109,21 +136,23 @@ fn dialog_with(
             egui::pos2(outer.right() - 46.0, outer.top() + 1.0),
             vec2(45.0, CLIENT.y - 1.0),
         );
-        let xr = ui.interact(x, id.with("close"), Sense::click());
-        if xr.hovered() {
-            p.rect_filled(x, 0.0, rgb(0xE81123));
+        if close_box {
+            let xr = ui.interact(x, id.with("close"), Sense::click());
+            if xr.hovered() {
+                p.rect_filled(x, 0.0, rgb(0xE81123));
+            }
+            let (c, s) = (x.center(), Stroke::new(1.0, INK));
+            p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], s);
+            p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
+            closed = xr.clicked();
         }
-        let (c, s) = (x.center(), Stroke::new(1.0, INK));
-        p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], s);
-        p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
-        closed = xr.clicked();
         p.rect_filled(client, 0.0, BG);
         ui.ctx()
             .data_mut(|d| d.insert_temp(id.with("client"), client));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(client));
         add(&mut child);
     };
-    if resizable {
+    if !modal {
         egui::Area::new(id)
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -445,11 +474,93 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
         )
         .desired_width(r.width())
         .min_size(r.size());
-    let resp = ui.add_enabled_ui(enabled, |ui| ui.put(r, edit)).inner;
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.visuals_mut().selection.bg_fill = rgb(0x99C9EF);
+            ui.visuals_mut().selection.stroke.color = INK;
+            ui.put(r, edit)
+        })
+        .inner;
+    // [`select_all`]: focused once it is drawn, its text selected again
+    // until it has the focus.
+    if ui.data(|d| d.get_temp::<bool>(id.with("select"))).is_some() {
+        use egui::text::{CCursor, CCursorRange};
+        if resp.has_focus() {
+            ui.data_mut(|d| d.remove_temp::<bool>(id.with("select")));
+        }
+        resp.request_focus();
+        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let n = s.chars().count();
+        st.cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
+        st.store(ui.ctx(), id);
+    }
     let name = label.to_owned();
     ui.ctx()
         .accesskit_node_builder(resp.id, |n| n.set_label(name));
     resp
+}
+
+/// Focuses [`text_box`] `label` (in the same `ui`) with its text `s`
+/// selected, as the dialogs open.
+pub fn select_all(ui: &Ui, label: &str) {
+    let id = ui.scope_id().with(("wpf_box", label));
+    ui.data_mut(|d| d.insert_temp(id.with("select"), true));
+}
+
+/// `s` at `px` px (whole-pixel advances, as [`text`]) centred across
+/// `r`, from its top; named `s` (VIS-31's 9 px captions).
+pub fn small_text(ui: &Ui, r: Rect, s: &str, px: f32, ink: Color32) -> Response {
+    let fid = font(px);
+    let mut job = egui::text::LayoutJob::default();
+    ui.ctx().fonts_mut(|f| {
+        let mut buf = [0; 4];
+        for c in s.chars() {
+            let adv = f.glyph_width(&fid, c);
+            let fmt = egui::TextFormat {
+                font_id: fid.clone(),
+                color: ink,
+                extra_letter_spacing: adv.round() - adv,
+                ..Default::default()
+            };
+            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+        }
+    });
+    let g = ui.painter().layout_job(job);
+    let w = g.size().x.round();
+    let x = (r.center().x - w / 2.0).round();
+    let tr = Rect::from_min_size(egui::pos2(x, r.min.y), vec2(w, r.height()));
+    let id = ui.scope_id().with(("wpf_small", s, r.min.x as i32));
+    let resp = ui.interact(tr, id, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", px);
+    ui.painter().galley(tr.min - vec2(0.0, 1.0), g, ink);
+    resp
+}
+
+/// A grey italic hint `s` in text box `r` (« pt », VIS-31).
+pub fn hint(ui: &Ui, r: Rect, s: &str) {
+    let ink = rgb(0xA0A0A0);
+    let g = styled_galley(ui, s, ink, [false, true], f32::INFINITY);
+    let at = egui::pos2(r.min.x + 4.0, (r.center().y - g.size().y / 2.0).round());
+    ui.painter().galley(at, g, ink);
+}
+
+/// A resizable window's grip: six #B2B2B2 dots in the client area's
+/// bottom-right 8 × 8 px, 1 px in from its edges.
+pub fn grip(ui: &Ui) {
+    let r = ui.max_rect();
+    let p = ui.painter();
+    for (i, j) in [(2, 0), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)] {
+        let m = r.max - vec2(9.0 - 3.0 * i as f32, 9.0 - 3.0 * j as f32);
+        p.rect_filled(Rect::from_min_size(m, vec2(2.0, 2.0)), 0.0, rgb(0xB2B2B2));
+    }
+}
+
+/// A 1 px #A0A0A0 separator line over `r`'s top.
+pub fn separator(ui: &Ui, r: Rect) {
+    ui.painter()
+        .rect_filled(r.with_max_y(r.min.y + 1.0), 0.0, rgb(0xA0A0A0));
 }
 
 /// A vertical gradient over `r`.
@@ -796,6 +907,14 @@ pub fn tab_captions(ui: &Ui, o: Pos2, x: f32, y: f32, labels: &[&str], sel: usiz
         resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, *s));
         left += w + 12.0;
     }
+}
+
+/// [`crate::chrome::region`] in the dialogs' font (a list named as the
+/// sheets name it).
+pub fn region(ui: &Ui, r: Rect, label: &str) {
+    let resp = ui.interact(r, ui.scope_id().with(("wpf_region", label)), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Group, true, label));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", PX);
 }
 
 /// A list box's frame: white with a 1 px border.

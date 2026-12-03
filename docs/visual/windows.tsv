@@ -29,7 +29,7 @@ VIS-27	Main window, Layout mode, Inspector on Styles (design/panes.rs)	Layout mo
 VIS-28	Main window, Layout mode, Inspector on Appearance (design/panes.rs)	Layout mode › Inspector › Appearance	Clients layout, field Nom selected	verified
 VIS-29	Main window, Layout mode, Inspector on Data (design/panes.rs)	Layout mode › Inspector › Data	Clients layout, field Nom selected	verified
 VIS-30	Specify Script, from a button (design/controls_ui.rs)	Layout mode › button tool › draw › Perform Script	the new button, no script chosen	verified
-VIS-31	Show Custom Dialog options (script_ui.rs)	Script Workspace › Show Custom Dialog › options	General tab, defaults	reference, no snapshot yet
+VIS-31	Show Custom Dialog options (workspace.rs)	Script Workspace › Show Custom Dialog › options	General tab, defaults	snapshot, fails: 34 of 38 (the four captions under the size and position boxes measure 10 px wide as drawn at 10 px, the sheet says about 9 px; size, position, input fields 2 and 3 and the password option greyed: not stored)
 VIS-32	Main window, List view (views.rs)	View › View as List	Clients	verified
 VIS-33	Main window, Table view (views.rs)	View › View as Table	Clients	verified
 VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 22 of 23 (A4 with the printer's non-printable bands, as v1.1 measures; « Dupont » printed 3 px wider than FileMaker's: Arial stands in for Helvetica Neue)
@@ -47,12 +47,12 @@ VIS-45	New Layout/Report (design.rs)	Layouts › New Layout/Report…	defaults	r
 VIS-46	Part Definition (design/parts_ui.rs)	Part Setup › Create…	Body	reference, no snapshot yet
 VIS-47	Tab Control Setup (design/controls_ui.rs)	Layout mode › tab control tool › draw	two panels	reference, no snapshot yet
 VIS-48	Chart Setup (design/objects.rs)	Layout mode › chart tool › draw	Factures::Montant	reference, no snapshot yet
-VIS-49	Go to Record (browse.rs)	Records › Go to Record…	record 1 of 2	reference, no snapshot yet
-VIS-50	Omit Multiple (records.rs)	Records › Omit Multiple…	1	reference, no snapshot yet
-VIS-51	Replace Field Contents (records.rs)	Records › Replace Field Contents…	field Nom	reference, no snapshot yet
-VIS-52	Insert from Index (editing.rs)	Insert › From Index…	field Nom	reference, no snapshot yet
-VIS-53	Save Find (browse.rs)	Requests › Save Find…	after a find	reference, no snapshot yet
-VIS-54	Edit Saved Finds (browse.rs)	Records › Saved Finds › Edit Saved Finds…	empty list	reference, no snapshot yet
+VIS-49	Go to Record (browse.rs)	Records › Go to Record…	record 1 of 2	verified
+VIS-50	Omit Multiple (records.rs)	Records › Omit Multiple…	1	verified
+VIS-51	Replace Field Contents (records.rs)	Records › Replace Field Contents…	field Nom	verified
+VIS-52	Insert from Index (editing.rs)	Insert › From Index…	field Nom	verified
+VIS-53	Save Find (browse.rs)	Requests › Save Find…	after a find	verified
+VIS-54	Edit Saved Finds (browse.rs)	Records › Saved Finds › Edit Saved Finds…	empty list	verified
 VIS-55	Delete confirmation (records.rs)	Records › Delete Record…	message	reference, no snapshot yet
 VIS-56	Revert Record (browse.rs)	Records › Revert Record…	message	reference, no snapshot yet
 VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	reference, no snapshot yet

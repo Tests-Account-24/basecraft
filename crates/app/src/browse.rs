@@ -25,7 +25,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Unsort" => "Annuler le tri",
         "Go to Record…" => "Atteindre l'enregistrement…",
         "Go to Record" => "Atteindre l'enregistrement",
-        "Go to record number:" => "Atteindre l'enregistrement n° :",
+        "Go to record" => "Activer enregistrement",
+        "Number" => "Numéro",
         "Saved Finds" => "Recherches enregistrées",
         "Specify Options for the Saved Find" => sf::SAVE_TITLE,
         "Edit Saved Finds" => sf::MANAGER_TITLE,
@@ -35,12 +36,14 @@ pub fn t(key: &'static str) -> &'static str {
         "custom order" => "tri personnalisé",
         "Name" => "Nom",
         "Find Request Criteria (Summary)" => "Critères de requête de recherche (récapitulatif)",
-        "New…" => "Nouveau…",
-        "Edit…" => "Modifier…",
+        "Find Request List" => "Liste des requêtes de recherche",
+        "New…" => "Nouveau...",
+        "Edit…" => "Modifier...",
         "Duplicate" => "Dupliquer",
         "Delete" => "Supprimer",
-        "Advanced…" => "Avancées…",
-        "Name:" => "Nom :",
+        "Advanced…" => "Avancées...",
+        "New Saved Find" => "Nouvelle recherche enregistrée",
+        "Name:" => "Nom\u{a0}:",
         "Revert Record…" => "Rétablir l'enregistrement…",
         "Revert record to last saved version?" => {
             "Rétablir l'enregistrement à la dernière version enregistrée ?"
@@ -135,6 +138,11 @@ fn order_icon(p: &egui::Painter, r: egui::Rect, kind: usize) {
     }
 }
 
+/// « liste », the word the sheets name lists by.
+fn list_word() -> &'static str {
+    if i18n::french() { "liste" } else { "list" }
+}
+
 /// The saved-finds manager's state.
 #[derive(Default)]
 pub struct FindsManager {
@@ -147,13 +155,16 @@ pub struct FindsManager {
 #[derive(Default)]
 pub struct Dialogs {
     pub sort: Option<SortDialog>,
-    goto: Option<String>,
+    /// Go to Record's number; whether it was selected on opening.
+    goto: Option<(String, bool)>,
     revert: bool,
     /// "Save record changes automatically" off: Save / Don't Save / Cancel.
     pub ask_save: bool,
     /// FND-08 « Spécifier les options de la recherche enregistrée »: the
     /// name being typed.
     pub save_name: Option<String>,
+    /// The name was selected on opening.
+    save_selected: bool,
     /// FND-08 « Modifier les recherches enregistrées » (step 149, Records ›
     /// Saved Finds).
     pub finds_manager: Option<FindsManager>,
@@ -287,7 +298,11 @@ pub(crate) fn sort_order_ui(
 impl App {
     /// Records › Go to Record › Go to…
     pub(crate) fn ask_go_to(&mut self) {
-        self.m5.goto = Some(String::new());
+        let n = self
+            .table()
+            .and_then(|t| self.current.get(&t).copied())
+            .map_or(1, |i| i + 1);
+        self.m5.goto = Some((n.to_string(), false));
     }
 
     /// Records › Revert Record…
@@ -304,7 +319,15 @@ impl App {
     /// find's recent-find label (FND-08 §2.3).
     pub(crate) fn ask_save_find(&mut self) {
         let reqs = self.stored(&self.app_requests());
-        self.m5.save_name = Some(sf::criteria_label(&sf::normalize(&reqs)));
+        let label = sf::criteria_label(&sf::normalize(&reqs));
+        // VIS-53: with no find yet, FileMaker proposes a generic name.
+        let label = if label.is_empty() {
+            t("New Saved Find").to_string()
+        } else {
+            label
+        };
+        self.m5.save_name = Some(label);
+        self.m5.save_selected = false;
     }
 
     /// FND-08: the finds stored in the open file (node `02/5d/10`).
@@ -914,37 +937,57 @@ impl App {
         }
     }
 
+    /// « Numéro » at VIS-49's rectangles: « Activer enregistrement [1]
+    /// sur 2. », a 286 × 93 px WPF dialog.
     fn goto_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut n) = self.m5.goto.take() else {
+        use crate::wpf::{self, INK, at};
+        let Some((mut n, mut selected)) = self.m5.goto.take() else {
             return;
         };
         let Some(tb) = self.table() else { return };
         let count = self.found(tb).len();
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("go_to_record")).show(ctx, |ui| {
-            ui.heading(t("Go to Record"));
-            ui.horizontal(|ui| {
-                ui.label(t("Go to record number:"));
-                let r = ui.text_edit_singleline(&mut n);
-                r.request_focus();
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    done = Some(true);
-                }
-            });
-            ui.label(format!("1 – {count}"));
-            ui.horizontal(|ui| {
-                if ui.button(t("OK")).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
+        let shut = wpf::dialog(ctx, "go_to_record", t("Number"), [286.0, 93.0], |ui| {
+            let o = wpf::origin(ui);
+            let label = t("Go to record");
+            wpf::text(ui, o, 8.0, 47.0, label, INK);
+            if !selected {
+                wpf::select_all(ui, label);
+                selected = true;
+            }
+            let r = wpf::text_box(ui, at(o, [135.0, 44.0, 55.0, 22.0]), &mut n, label, true);
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            let of = if i18n::french() {
+                format!("sur {count}.")
+            } else {
+                format!("of {count}.")
+            };
+            wpf::text(ui, o, 196.0, 47.0, &of, INK);
+            if wpf::button(ui, at(o, [128.0, 91.0, 60.0, 22.0]), t("OK"), true, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [197.0, 91.0, 60.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
+        let n = (n, selected);
         match done {
             None => self.m5.goto = Some(n),
             Some(true) => {
-                if let Ok(k) = n.trim().parse::<usize>()
+                if let Ok(k) = n.0.trim().parse::<usize>()
                     && (1..=count).contains(&k)
                     && self.commit()
                 {
@@ -956,30 +999,67 @@ impl App {
         }
     }
 
-    /// « Spécifier les options de la recherche enregistrée »: *Nom :*,
+    /// « Spécifier les options de la recherche enregistrée » at VIS-53's
+    /// rectangles (a 442 × 183 px WPF dialog, no close box): *Nom :*,
     /// *Avancées…* (greyed: no request editor), *Enregistrer*, *Annuler*.
     fn saved_find_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, at};
         let Some(mut name) = self.m5.save_name.take() else {
             return;
         };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("save_find")).show(ctx, |ui| {
-            ui.heading(t("Specify Options for the Saved Find"));
-            ui.horizontal(|ui| {
-                ui.label(t("Name:"));
-                ui.text_edit_singleline(&mut name);
-            });
-            ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new(t("Advanced…")));
-                let ok = !name.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new(t("Save"))).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
+        let mut selected = self.m5.save_selected;
+        let title = t("Specify Options for the Saved Find");
+        wpf::dialog_no_close(ctx, "save_find", title, [442.0, 183.0], |ui| {
+            let o = wpf::origin(ui);
+            let (intro, shown) = if i18n::french() {
+                (
+                    "Spécifier un nom représentant les critères de cette requête de recherche. Vous pouvez également modifier les critères qui seront enregistrés.",
+                    "Spécifier un nom représentant les critères de cette requête de recherche. Vous
+pouvez également modifier les critères qui seront enregistrés.",
+                )
+            } else {
+                let s = "Specify a name that represents the criteria of this find request. You can also modify the criteria that will be saved.";
+                (s, s)
+            };
+            wpf::para_lines(ui, at(o, [11.0, 42.0, 407.0, 30.0]), intro, shown);
+            let label = t("Name:");
+            wpf::text_right(ui, o, 65.0, 104.0, label);
+            if !selected {
+                wpf::select_all(ui, label);
+                selected = true;
+            }
+            wpf::text_box(
+                ui,
+                at(o, [71.0, 100.0, 325.0, 22.0]),
+                &mut name,
+                label,
+                true,
+            );
+            wpf::button(
+                ui,
+                at(o, [11.0, 180.0, 114.0, 22.0]),
+                t("Advanced…"),
+                false,
+                false,
+            );
+            let ok = !name.trim().is_empty();
+            if wpf::button(ui, at(o, [278.0, 180.0, 75.0, 22.0]), t("Save"), ok, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [358.0, 180.0, 75.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        self.m5.save_selected = selected;
         match done {
             None => self.m5.save_name = Some(name),
             Some(true) => {
@@ -1000,6 +1080,8 @@ impl App {
     /// request editor, so *Nouveau…*, *Modifier…* and *Dupliquer* are
     /// greyed, and *tri personnalisé* keeps creation order (no dragging).
     fn finds_manager_ui(&mut self, ctx: &egui::Context) {
+        use crate::chrome::rgb;
+        use crate::wpf::{self, INK, at};
         let Some(mut m) = self.m5.finds_manager.take() else {
             return;
         };
@@ -1009,61 +1091,115 @@ impl App {
             .and_then(|d| sf::manager(d.file.bytes(), &m.order).ok())
             .unwrap_or_default();
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("saved_finds_manager")).show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.heading(t("Edit Saved Finds"));
-            ui.horizontal(|ui| {
-                ui.label(t("View by:"));
-                let label = |o: &sf::ManagerOrder| match o {
-                    sf::ManagerOrder::Name => t("name"),
-                    sf::ManagerOrder::Creation => t("creation order"),
-                    sf::ManagerOrder::Custom(_) => t("custom order"),
-                };
-                egui::ComboBox::from_id_salt("finds_order")
-                    .selected_text(label(&m.order))
-                    .show_ui(ui, |ui| {
-                        for o in [
-                            sf::ManagerOrder::Name,
-                            sf::ManagerOrder::Creation,
-                            sf::ManagerOrder::Custom(Vec::new()),
-                        ] {
-                            let l = label(&o);
-                            ui.selectable_value(&mut m.order, o, l);
-                        }
-                    });
-            });
-            egui::Grid::new("finds_rows").striped(true).show(ui, |ui| {
-                ui.strong(t("Name"));
-                ui.strong(t("Find Request Criteria (Summary)"));
-                ui.end_row();
-                for r in rows.iter().filter(|r| !m.deleted.contains(&r.id)) {
-                    if ui.selectable_label(m.sel == Some(r.id), &r.name).clicked() {
-                        m.sel = Some(r.id);
-                    }
-                    ui.label(&r.summary);
-                    ui.end_row();
+        let title = t("Edit Saved Finds");
+        // VIS-54: a 666 × 347 px WPF dialog with no close box.
+        wpf::dialog_no_close(ctx, "saved_finds_manager", title, [666.0, 347.0], |ui| {
+            let o = wpf::origin(ui);
+            let (intro, shown) = if i18n::french() {
+                (
+                    "Utilisez ce panneau pour modifier la liste de toutes les recherches enregistrées. Vous pouvez créer, supprimer et dupliquer des recherches enregistrées figurant dans la liste Recherches enregistrées. Vous pouvez également renommer une recherche enregistrée ou en modifier les critères de recherche.",
+                    "Utilisez ce panneau pour modifier la liste de toutes les recherches enregistrées. Vous pouvez créer, supprimer et dupliquer
+des recherches enregistrées figurant dans la liste Recherches enregistrées. Vous pouvez également renommer une
+recherche enregistrée ou en modifier les critères de recherche.",
+                )
+            } else {
+                let s = "Use this panel to edit the list of all saved finds. You can create, delete and duplicate saved finds in the Saved Finds list. You can also rename a saved find or edit its find criteria.";
+                (s, s)
+            };
+            wpf::para_lines(ui, at(o, [11.0, 41.0, 636.0, 45.0]), intro, shown);
+            let view_by = t("View by:");
+            wpf::text(ui, o, 412.0, 103.0, view_by, INK);
+            let label = |o: &sf::ManagerOrder| match o {
+                sf::ManagerOrder::Name => t("name"),
+                sf::ManagerOrder::Creation => t("creation order"),
+                sf::ManagerOrder::Custom(_) => t("custom order"),
+            };
+            let orders = [
+                sf::ManagerOrder::Name,
+                sf::ManagerOrder::Creation,
+                sf::ManagerOrder::Custom(Vec::new()),
+            ];
+            let items: Vec<_> = orders
+                .iter()
+                .enumerate()
+                .map(|(i, x)| (i, label(x), *x == m.order))
+                .collect();
+            let r = at(o, [489.0, 99.0, 168.0, 21.0]);
+            let cur = label(&m.order);
+            if let Some(i) = wpf::combo_look(ui, r, "finds_order", cur, true, &items, true) {
+                m.order = orders[i].clone();
+            }
+            let named = format!("{} {view_by}", list_word());
+            wpf::region(ui, r, &named);
+            // The list: a header row, then 20 px rows.
+            let list = at(o, [11.0, 130.0, 646.0, 183.0]);
+            wpf::list_box(ui, list, rgb(0xB7D9ED));
+            let named = format!("{} {}", list_word(), t("Find Request List"));
+            crate::chrome::region(ui, list, &named);
+            let head = at(o, [12.0, 131.0, 644.0, 20.0]);
+            let p = ui.painter();
+            for x in [212.0, 650.0] {
+                p.rect_filled(at(o, [x, 131.0, 1.0, 20.0]), 0.0, rgb(0xF2F2F2));
+            }
+            p.rect_filled(head.with_min_y(head.max.y - 1.0), 0.0, rgb(0xF2F2F2));
+            wpf::text(ui, o, 17.0, 134.0, t("Name"), INK);
+            wpf::text(
+                ui,
+                o,
+                217.0,
+                134.0,
+                t("Find Request Criteria (Summary)"),
+                INK,
+            );
+            let mut y = 151.0;
+            for r in rows.iter().filter(|r| !m.deleted.contains(&r.id)) {
+                if y + 20.0 > 312.0 {
+                    break;
                 }
-            });
-            ui.horizontal(|ui| {
-                for b in ["New…", "Edit…", "Duplicate"] {
-                    ui.add_enabled(false, egui::Button::new(t(b)));
+                let rr = at(o, [12.0, y, 644.0, 20.0]);
+                if m.sel == Some(r.id) {
+                    ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
                 }
-                let sel = m.sel.filter(|s| !m.deleted.contains(s));
-                if ui
-                    .add_enabled(sel.is_some(), egui::Button::new(t("Delete")))
-                    .clicked()
-                {
-                    m.deleted.extend(sel);
+                let hits = [
+                    wpf::row(ui, rr, ("finds", r.id)),
+                    wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 190.0, &r.name, INK),
+                    wpf::cell(
+                        ui,
+                        at(o, [217.0, y + 3.0, 0.0, 15.0]),
+                        430.0,
+                        &r.summary,
+                        INK,
+                    ),
+                ];
+                if hits.iter().any(|h| h.clicked()) {
+                    m.sel = Some(r.id);
                 }
-            });
-            ui.horizontal(|ui| {
-                if ui.button(t("OK")).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
+                y += 20.0;
+            }
+            let b = |x: f32, y: f32, w: f32| at(o, [x, y, w, 22.0]);
+            // ponytail: no request editor, so New, Edit and Duplicate are
+            // greyed in BaseCraft (New is FileMaker's default button).
+            wpf::button(ui, b(11.0, 346.0, 105.0), t("New…"), false, false);
+            wpf::button(ui, b(121.0, 346.0, 105.0), t("Edit…"), false, false);
+            wpf::button(ui, b(231.0, 346.0, 105.0), t("Duplicate"), false, false);
+            let sel = m.sel.filter(|s| !m.deleted.contains(s));
+            if wpf::button(
+                ui,
+                b(341.0, 346.0, 105.0),
+                t("Delete"),
+                sel.is_some(),
+                false,
+            )
+            .clicked()
+            {
+                m.deleted.extend(sel);
+            }
+            if wpf::button(ui, b(503.0, 344.0, 75.0), t("OK"), true, false).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(ui, b(581.0, 344.0, 75.0), t("Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
         });
         match done {
             None => self.m5.finds_manager = Some(m),
