@@ -128,7 +128,9 @@ def parse_sheet(text):
 
 
 def norm(s):
-    return re.sub(r"[\s:…\.]+$", "", s.replace(" ", " ")).strip().casefold()
+    s = s.replace(" ", " ")
+    # A caption of punctuation only (VIS-48's « … » buttons) stays.
+    return (re.sub(r"[\s:…\.]+$", "", s).strip() or s.strip()).casefold()
 
 
 
@@ -401,6 +403,7 @@ def check():
     assert described("(liste Table, « Factures », texte sélectionné)") == ("liste table", "Factures")
     assert same_font("Helvetica Neue*", "HelveticaNeue") and same_font("Segoe UI* (gras)", "Segoe UI")
     assert described("(liste Table gauche, « Clients », grisée)") == ("liste table gauche", "Clients")
+    assert described("(bouton …, titre X)") == ("…", None)
     assert described("(style Icône seule)") == ("icône seule", None)
     assert described("(zone d'édition du script)") == ("édition du script", None)
     assert described("(zone du graphe)") == ("graphe", None)

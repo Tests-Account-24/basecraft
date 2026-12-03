@@ -3209,7 +3209,7 @@ impl Designer {
                     );
                     wpf::text(ui, o, 299.0, 69.0, tr("Included Fields"), INK);
                     let line = crate::chrome::rgb(0x828790);
-                    let lists: [(f32, f32, Vec<(u32, String)>); 2] = [
+                    let lists = [
                         (11.0, 196.0, all.clone()),
                         (
                             299.0,
@@ -3217,7 +3217,7 @@ impl Designer {
                             fields
                                 .iter()
                                 .filter_map(|f| all.iter().find(|x| x.0 == *f).cloned())
-                                .collect(),
+                                .collect::<Vec<_>>(),
                         ),
                     ];
                     for (side, (x, w, list)) in lists.iter().enumerate() {
@@ -3686,11 +3686,11 @@ impl Designer {
                     ];
                     for (i, (x, y, s)) in devices.into_iter().enumerate() {
                         let r = at(o, [x, y, 153.0, 150.0]);
-                        let id = ui.id().with(("nl_device", i));
+                        let id = ui.scope_id().with(("nl_device", i));
                         let resp = ui.interact(r, id, egui::Sense::click());
                         let on = *device == Some(i as u8);
                         resp.widget_info(|| {
-                            egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, s)
+                            egui::WidgetInfo::selected(egui::Role::Button, true, on, s)
                         });
                         if on || resp.hovered() {
                             let (fill, line) = if on {

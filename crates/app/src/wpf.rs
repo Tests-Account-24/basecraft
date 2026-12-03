@@ -901,5 +901,191 @@ pub fn tool_button(
 pub fn region(ui: &Ui, r: Rect, label: &str) {
     crate::chrome::region(ui, r, label);
     let id = ui.scope_id().with(("bc_region", label));
-    crate::fonts::note(ui.ctx(), id, crate::fonts::ui_font_name(), PX);
+    crate::fonts::note(ui.ctx(), id, "Segoe UI", PX);
+}
+
+// ---- Win32 windows (Chart Setup, VIS-48): Segoe UI 11 px --------------
+
+/// The Win32 windows' text size.
+pub const W32_PX: f32 = 11.0;
+
+fn w32_note(ui: &Ui, id: egui::Id) {
+    crate::fonts::note(ui.ctx(), id, "Segoe UI", W32_PX);
+}
+
+/// A Win32 static text over `r`, drawn from its top-left, named `s`.
+pub fn w32_text(ui: &Ui, r: Rect, s: &str, ink: Color32) -> Response {
+    let id = ui
+        .scope_id()
+        .with(("w32_text", s, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    w32_note(ui, id);
+    ui.painter().text(
+        r.min - vec2(0.0, 1.0),
+        Align2::LEFT_TOP,
+        s,
+        font(W32_PX),
+        ink,
+    );
+    resp
+}
+
+/// A hover-only region over `r` named `label`, in the Win32 font.
+pub fn w32_region(ui: &Ui, r: Rect, label: &str) {
+    crate::chrome::region(ui, r, label);
+    w32_note(ui, ui.scope_id().with(("bc_region", label)));
+}
+
+/// A Win32 push button: #FDFDFD with a light border, the default one's
+/// blue; `fill`, `line` and `ink` replace them when given.
+pub fn w32_button(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    enabled: bool,
+    default: bool,
+    look: Option<(Color32, Color32, Color32)>,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui
+        .scope_id()
+        .with(("w32_button", label, r.min.x as i32, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    w32_note(ui, id);
+    let (fill, line, ink) = match (look, enabled) {
+        (Some(l), _) => l,
+        (None, false) => (rgb(0xF9F9F9), rgb(0xE5E5E5), INK_OFF),
+        (None, true) if default || resp.hovered() => (rgb(0xFDFDFD), rgb(0x0078D7), INK),
+        (None, true) => (rgb(0xFDFDFD), rgb(0xD0D0D0), INK),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 2.0, fill);
+    p.rect_stroke(r, 2.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    p.text(r.center(), Align2::CENTER_CENTER, label, font(W32_PX), ink);
+    resp
+}
+
+/// A Win32 edit box over `r` named `label`: white with a #ECECEC border,
+/// #F0F0F0 greyed.
+pub fn w32_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool) -> Response {
+    let id = ui.scope_id().with(("w32_box", label, r.min.y as i32));
+    let fill = if enabled { Color32::WHITE } else { BG };
+    let ink = if enabled { INK } else { rgb(0x6D6D6D) };
+    let edit = egui::TextEdit::singleline(s)
+        .id(id)
+        .font(font(W32_PX))
+        .text_color(ink)
+        .frame(
+            egui::Frame::NONE
+                .fill(fill)
+                .stroke(Stroke::new(1.0, rgb(0xECECEC)))
+                .inner_margin(egui::Margin::symmetric(3, 2)),
+        )
+        .desired_width(r.width())
+        .min_size(r.size());
+    let resp = ui.add_enabled_ui(enabled, |ui| ui.put(r, edit)).inner;
+    let name = label.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_label(name));
+    w32_note(ui, resp.id);
+    resp
+}
+
+/// A Win32 check box over `r`: its 13 px box at the left, the caption
+/// 17 px in.
+pub fn w32_check(ui: &Ui, r: Rect, label: &str, on: &mut bool, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui.scope_id().with(("w32_check", label, r.min.y as i32));
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(Role::CheckBox, enabled, *on, label));
+    w32_note(ui, id);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let b = Rect::from_min_size(
+        egui::pos2(r.min.x, (r.center().y - 6.5).floor()),
+        vec2(13.0, 13.0),
+    );
+    check_box(ui.painter(), b, *on, enabled);
+    let ink = if enabled { INK } else { rgb(0xA0A0A0) };
+    ui.painter().text(
+        egui::pos2(r.min.x + 17.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font(W32_PX),
+        ink,
+    );
+    resp
+}
+
+/// A Win32 drop-down over `r` showing `current` (`fill` and `line` its
+/// look); the menu lists `items` (value, name, ticked). The value picked.
+#[allow(clippy::too_many_arguments)]
+pub fn w32_combo<T: Copy>(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    current: &str,
+    enabled: bool,
+    items: &[(T, &str, bool)],
+    fill: Color32,
+    line: Color32,
+) -> Option<T> {
+    ui.painter().rect_filled(r, 0.0, fill);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(r)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if !enabled {
+        child.disable();
+    }
+    {
+        let st = child.style_mut();
+        st.spacing.interact_size.y = r.height();
+        st.spacing.button_padding = vec2(4.0, 0.0);
+        st.override_font_id = Some(font(W32_PX));
+        let w = &mut st.visuals.widgets;
+        for v in [
+            &mut w.inactive,
+            &mut w.hovered,
+            &mut w.active,
+            &mut w.open,
+            &mut w.noninteractive,
+        ] {
+            v.bg_fill = Color32::TRANSPARENT;
+            v.weak_bg_fill = Color32::TRANSPARENT;
+            v.bg_stroke = Stroke::new(1.0, line);
+            v.fg_stroke.color = INK;
+            v.corner_radius = egui::CornerRadius::ZERO;
+            v.expansion = 0.0;
+        }
+    }
+    let mut picked = None;
+    let resp = egui::ComboBox::from_id_salt(id)
+        .width(r.width())
+        .truncate()
+        .height(400.0)
+        .icon(|ui, r, _, _| chevron(ui.painter(), r.center(), rgb(0x606060)))
+        .selected_text(current)
+        .show_ui(&mut child, |ui| {
+            for &(v, name, on) in items {
+                if ui.selectable_label(on, name).clicked() {
+                    picked = Some(v);
+                }
+            }
+        })
+        .response;
+    w32_note(ui, resp.id);
+    picked
 }

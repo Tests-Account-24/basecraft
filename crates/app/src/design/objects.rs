@@ -75,6 +75,13 @@ struct ChartEdit {
     blocks: usize,
     size: String,
     error: Option<String>,
+    /// The inspector's open section (VIS-48): 0 Graphique, 1 Styles, 2
+    /// Source de données.
+    section: u8,
+    /// The Y series the inspector shows.
+    sel: usize,
+    /// *Indiquer le calcul* open for a box ([`ChartEdit::text`]'s index).
+    calc: Option<(u8, super::controls_ui::CalcEdit)>,
 }
 
 const CHART_KINDS: [(Kind, &str); 10] = [
@@ -186,6 +193,9 @@ impl ChartEdit {
             blocks: usize::from(n),
             size: t(ch::SUB_0004),
             error: None,
+            section: 0,
+            sel: 0,
+            calc: None,
         }
     }
 
@@ -211,6 +221,9 @@ impl ChartEdit {
             blocks: 1,
             size: String::new(),
             error: None,
+            section: 0,
+            sel: 0,
+            calc: None,
         })
     }
 
@@ -270,6 +283,33 @@ impl ChartEdit {
         }
         Ok(c)
     }
+}
+
+impl ChartEdit {
+    /// Chart Setup's calculation box `i`: 0 the title, 1 the X title, 2
+    /// the X data, 3 the Y title, then the shown series' data (4) and name.
+    fn text(&mut self, i: u8) -> &mut String {
+        let s = self.sel.min(self.series.len().saturating_sub(1));
+        match i {
+            0 => &mut self.title,
+            1 => &mut self.x_title,
+            2 => &mut self.x,
+            3 => &mut self.y_title,
+            4 => &mut self.series[s].0,
+            _ => &mut self.series[s].1,
+        }
+    }
+}
+
+/// A ▼ (`'v'`), ▲ (`'^'`) or ▶ centred on `c`.
+fn triangle(p: &egui::Painter, c: egui::Pos2, dir: char, ink: Color32) {
+    let v = |x: f32, y: f32| c + egui::vec2(x, y);
+    let pts = match dir {
+        'v' => vec![v(-4.0, -2.0), v(4.0, -2.0), v(0.0, 3.0)],
+        '^' => vec![v(-4.0, 2.0), v(4.0, 2.0), v(0.0, -3.0)],
+        _ => vec![v(-2.0, -4.0), v(3.0, 0.0), v(-2.0, 4.0)],
+    };
+    p.add(egui::Shape::convex_polygon(pts, ink, egui::Stroke::NONE));
 }
 
 /// How a chart block refers to table occurrence `id`: `OCC_REF | id`.
@@ -852,6 +892,17 @@ impl Designer {
         self.extra.chart = ChartEdit::new(rect);
     }
 
+    /// VIS-48: Chart Setup for a new chart in the body.
+    #[cfg(test)]
+    pub(crate) fn vis_new_chart(&mut self) {
+        self.new_chart_setup(Bounds {
+            top: 370.0,
+            left: 138.0,
+            bottom: 570.0,
+            right: 458.0,
+        });
+    }
+
     /// Adds chart `c` in `rect` (one `Nouveau` step); `fmp12::save` writes
     /// its calculations and block through `fmstore::charts`.
     fn insert_chart(&mut self, rect: Bounds, c: Chart) -> u64 {
@@ -1032,7 +1083,12 @@ impl Designer {
         true
     }
 
+    /// Chart Setup as measured (VIS-48): a Win32 window in Segoe UI 11 px,
+    /// BaseCraft's placeholder preview on the left (no live chart yet), the
+    /// chart inspector on the right with its three sections.
     fn chart_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        use crate::chrome::rgb;
+        use crate::wpf::{self, INK, at};
         let Some(mut e) = self.extra.chart.take() else {
             return;
         };
@@ -1041,91 +1097,510 @@ impl Designer {
         let related = super::related(doc, layout_to);
         // A setter refuses only an unreadable block: then nothing changes.
         let ok = |r: Result<(), ch::ChartError>| r.is_ok();
-        egui::Window::new(tr("Chart Setup"))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(420.0);
-                let kind = e.kind();
-                egui::Grid::new("chart_setup")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label(tr("Chart type"));
-                        let kind_name = |k: Kind| {
-                            CHART_KINDS
-                                .iter()
-                                .find(|x| x.0 == k)
-                                .map_or("", |x| chart_kind_tr(x.1))
-                        };
-                        let mut k = kind;
-                        egui::ComboBox::from_id_salt("chart_kind")
-                            .selected_text(kind_name(kind))
-                            .show_ui(ui, |ui| {
-                                for (x, n) in CHART_KINDS {
-                                    ui.selectable_value(&mut k, x, chart_kind_tr(n));
-                                }
-                            });
-                        if k != kind
+        let fr = crate::i18n::french();
+        let l = |f: &'static str, en: &'static str| if fr { f } else { en };
+        let shut = wpf::dialog(
+            ctx,
+            "chart_setup",
+            tr("Chart Setup"),
+            [1022.0, 645.0],
+            |ui| {
+                let o = wpf::origin(ui);
+                let p = ui.painter().clone();
+                let preview = at(o, [1.0, 31.0, 729.0, 562.0]);
+                p.rect_filled(preview, 0.0, rgb(0xF9F9F9));
+                wpf::w32_region(ui, preview, l("aperçu du graphique", "chart preview"));
+                // The placeholders, in Georgia 15 px (read at run time).
+                let georgia = crate::fonts::georgia(ui.ctx(), 15.0);
+                let ink = rgb(0x3C5A78);
+                for (r, s, vertical) in [
+                    (
+                        [6.0, 32.0, 719.0, 21.0],
+                        l("Titre du graphique", "Chart Title"),
+                        false,
+                    ),
+                    (
+                        [174.0, 57.0, 402.0, 33.0],
+                        l("Légende du graphique", "Chart Legend"),
+                        false,
+                    ),
+                    (
+                        [76.0, 54.0, 20.0, 473.0],
+                        l("Y - Etiquettes", "Y - Labels"),
+                        true,
+                    ),
+                    (
+                        [47.0, 252.0, 20.0, 100.0],
+                        l("Y - Titre", "Y - Title"),
+                        true,
+                    ),
+                    (
+                        [97.0, 528.0, 579.0, 20.0],
+                        l("X - Etiquettes", "X - Labels"),
+                        false,
+                    ),
+                    (
+                        [325.0, 557.0, 100.0, 20.0],
+                        l("X - Titre", "X - Title"),
+                        false,
+                    ),
+                ] {
+                    let r = at(o, r);
+                    p.rect_filled(r, 0.0, rgb(0xEAEAEA));
+                    let id = ui.scope_id().with(("chart_placeholder", s));
+                    let resp = ui.interact(r, id, egui::Sense::hover());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+                    crate::fonts::note(ui.ctx(), id, crate::fonts::GEORGIA, 15.0);
+                    let g = p.layout_no_wrap(s.to_string(), georgia.clone(), ink);
+                    if vertical {
+                        let at = egui::pos2(
+                            r.center().x - g.size().y / 2.0,
+                            r.center().y + g.size().x / 2.0,
+                        );
+                        let t = egui::epaint::TextShape::new(at, g, ink)
+                            .with_angle(-std::f32::consts::FRAC_PI_2);
+                        p.add(t);
+                    } else {
+                        p.galley(
+                            egui::Align2::CENTER_CENTER
+                                .anchor_size(r.center(), g.size())
+                                .min,
+                            g,
+                            ink,
+                        );
+                    }
+                }
+                // The bar under the preview.
+                let bar = at(o, [1.0, 594.0, 729.0, 30.0]);
+                p.rect_filled(bar, 0.0, rgb(0xDEE4EA));
+                p.hline(bar.x_range(), bar.top() + 0.5, (1.0, rgb(0xA2B1CB)));
+                let named = l("barre sous l'aperçu", "bar under the preview");
+                wpf::w32_region(ui, at(o, [1.0, 595.0, 729.0, 29.0]), named);
+                let blue = rgb(0x8997BC);
+                let look = Some((blue, rgb(0x8A98BC), Color32::WHITE));
+                let r = at(o, [12.0, 603.0, 98.0, 15.0]);
+                if wpf::w32_button(
+                    ui,
+                    r,
+                    l("Permuter les axes", "Swap Axes"),
+                    true,
+                    false,
+                    look,
+                )
+                .clicked()
+                {
+                    std::mem::swap(&mut e.x_title, &mut e.y_title);
+                    if let Some(s) = e.series.first_mut() {
+                        std::mem::swap(&mut e.x, &mut s.0);
+                    }
+                }
+                // ponytail: the preview is not generated, so nothing to pause.
+                let r = at(o, [508.0, 598.0, 23.0, 24.0]);
+                wpf::w32_region(ui, r, "Pause");
+                for dx in [8.0, 13.0] {
+                    p.rect_filled(at(o, [508.0 + dx, 605.0, 2.0, 10.0]), 0.0, blue);
+                }
+                let real = l("Utiliser les données réelles", "Use Real Data");
+                let r = at(o, [534.0, 600.0, 188.0, 21.0]);
+                let (fill, line) = (rgb(0xFDFDFD), rgb(0xD2D2D2));
+                wpf::w32_combo(
+                    ui,
+                    r,
+                    "chart_data",
+                    real,
+                    true,
+                    &[(0u8, real, true)],
+                    fill,
+                    line,
+                );
+                // The inspector: three sections, one open.
+                let inspector = at(o, [730.0, 31.0, 294.0, 593.0]);
+                wpf::w32_region(
+                    ui,
+                    inspector,
+                    l("inspecteur du graphique", "chart inspector"),
+                );
+                let names = [
+                    l("Graphique", "Chart"),
+                    "Styles",
+                    l("Source de données", "Data Source"),
+                ];
+                let ys: [f32; 3] = match e.section {
+                    0 => [31.0, 584.0, 604.0],
+                    1 => [31.0, 51.0, 604.0],
+                    _ => [31.0, 51.0, 71.0],
+                };
+                for (i, name) in names.into_iter().enumerate() {
+                    let r = at(o, [730.0, ys[i], 294.0, 20.0]);
+                    p.rect_filled(r, 0.0, rgb(0x909FC0));
+                    p.rect_stroke(r, 0.0, (1.0, rgb(0xA4B0CB)), egui::StrokeKind::Inside);
+                    let open = usize::from(e.section) == i;
+                    triangle(
+                        &p,
+                        egui::pos2(r.left() + 13.0, r.center().y),
+                        if open { 'v' } else { '>' },
+                        Color32::WHITE,
+                    );
+                    let t = r.with_min_x(r.left() + 24.0);
+                    if wpf::w32_button(
+                        ui,
+                        r,
+                        "",
+                        true,
+                        false,
+                        Some((Color32::TRANSPARENT, Color32::TRANSPARENT, Color32::WHITE)),
+                    )
+                    .on_hover_text(name)
+                    .clicked()
+                    {
+                        e.section = i as u8;
+                    }
+                    wpf::w32_region(ui, r, name);
+                    p.text(
+                        t.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        crate::chrome::font(wpf::W32_PX),
+                        Color32::WHITE,
+                    );
+                }
+                let text = |ui: &egui::Ui, r: [f32; 4], s: &str, on: bool| {
+                    let ink = if on { INK } else { rgb(0xA0A0A0) };
+                    wpf::w32_text(ui, at(o, r), s, ink)
+                };
+                let line = |y: f32| {
+                    p.hline(
+                        at(o, [731.0, y, 293.0, 1.0]).x_range(),
+                        o.y + y + 0.5,
+                        (1.0, rgb(0xDADADA)),
+                    )
+                };
+                match e.section {
+                    0 => {
+                        let n = e.series.len();
+                        e.sel = e.sel.min(n - 1);
+                        let legend = e.settings().and_then(|s| s.legend()).unwrap_or(false);
+                        text(ui, [739.0, 66.0, 23.0, 13.0], tr("Title"), true);
+                        text(ui, [739.0, 92.0, 24.0, 13.0], "Type", true);
+                        line(123.0);
+                        text(
+                            ui,
+                            [739.0, 137.0, 129.0, 13.0],
+                            l("Axe des X (horizontal)", "X-Axis (horizontal)"),
+                            true,
+                        );
+                        text(ui, [739.0, 157.0, 23.0, 13.0], tr("Title"), true);
+                        text(ui, [739.0, 201.0, 45.0, 15.0], l("Données", "Data"), true);
+                        line(248.0);
+                        text(
+                            ui,
+                            [739.0, 261.0, 98.0, 13.0],
+                            l("Axe des Y (vertical)", "Y-Axis (vertical)"),
+                            true,
+                        );
+                        text(ui, [739.0, 281.0, 24.0, 13.0], tr("Title"), true);
+                        text(ui, [739.0, 326.0, 45.0, 13.0], l("Données", "Data"), true);
+                        text(ui, [755.0, 419.0, 197.0, 13.0], tr("Series name"), legend);
+                        line(468.0);
+                        // The calculations, each with its « … » (Specify Calculation).
+                        for (i, x, y, w, name, on) in [
+                            (
+                                0u8,
+                                766.0,
+                                62.0,
+                                212.0,
+                                l("Titre du graphique", "Chart title"),
+                                true,
+                            ),
+                            (
+                                1,
+                                739.0,
+                                175.0,
+                                239.0,
+                                l("Titre de l’axe X", "X-axis title"),
+                                true,
+                            ),
+                            (
+                                2,
+                                739.0,
+                                219.0,
+                                239.0,
+                                l("Données de l’axe X", "X-axis data"),
+                                true,
+                            ),
+                            (
+                                3,
+                                739.0,
+                                299.0,
+                                239.0,
+                                l("Titre de l’axe Y", "Y-axis title"),
+                                true,
+                            ),
+                            (
+                                4,
+                                739.0,
+                                344.0,
+                                239.0,
+                                l("Données de l’axe Y", "Y-axis data"),
+                                true,
+                            ),
+                            (5, 758.0, 437.0, 219.0, tr("Series name"), legend),
+                        ] {
+                            let r = at(o, [x, y, w, 20.0]);
+                            let sel = e.sel;
+                            if on || !e.text(i).is_empty() {
+                                wpf::w32_box(ui, r, e.text(i), name, on);
+                            } else {
+                                // FileMaker's default name, greyed with the legend off.
+                                let mut shown = format!("\"{} {}\"", l("Série", "Series"), sel + 1);
+                                wpf::w32_box(ui, r, &mut shown, name, false);
+                            }
+                            let r = at(o, [982.0, y, 21.0, 20.0]);
+                            if wpf::w32_button(ui, r, "…", on, false, None).clicked() {
+                                e.calc = Some((i, (e.text(i).clone(), layout_to, String::new())));
+                            }
+                        }
+                        let kind = e.kind();
+                        let names: Vec<(Kind, &str)> = CHART_KINDS
+                            .iter()
+                            .map(|(k, n)| (*k, chart_kind_tr(n)))
+                            .collect();
+                        let items: Vec<_> =
+                            names.iter().map(|(k, n)| (*k, *n, *k == kind)).collect();
+                        let cur = names.iter().find(|x| x.0 == kind).map_or("", |x| x.1);
+                        let r = at(o, [766.0, 90.0, 212.0, 21.0]);
+                        let (fill, edge) = (Color32::WHITE, rgb(0x8D8D8D));
+                        if let Some(k) =
+                            wpf::w32_combo(ui, r, "chart_kind", cur, true, &items, fill, edge)
+                            && k != kind
                             && let Some(s) = e.settings()
                         {
                             ok(s.set_kind(k));
                         }
-                        ui.end_row();
-                        for (label, s) in [
-                            ("Title", &mut e.title),
-                            ("X-axis title", &mut e.x_title),
-                            ("Y-axis title", &mut e.y_title),
-                            ("X-axis data", &mut e.x),
-                        ] {
-                            ui.label(tr(label));
-                            ui.add(egui::TextEdit::singleline(s).desired_width(300.0));
-                            ui.end_row();
+                        wpf::w32_region(ui, r, l("liste Type", "Type list"));
+                        // More than one series: which one the boxes show.
+                        if n > 1 {
+                            let labels: Vec<String> = (1..=n)
+                                .map(|i| format!("{} {i}", l("Série", "Series")))
+                                .collect();
+                            let items: Vec<_> = labels
+                                .iter()
+                                .enumerate()
+                                .map(|(i, s)| (i, s.as_str(), i == e.sel))
+                                .collect();
+                            let r = at(o, [860.0, 257.0, 118.0, 20.0]);
+                            if let Some(i) = wpf::w32_combo(
+                                ui,
+                                r,
+                                "chart_series",
+                                &labels[e.sel],
+                                true,
+                                &items,
+                                fill,
+                                edge,
+                            ) {
+                                e.sel = i;
+                            }
+                            // FileMaker keeps at least one series.
+                            if wpf::w32_button(
+                                ui,
+                                at(o, [982.0, 257.0, 21.0, 20.0]),
+                                "−",
+                                true,
+                                false,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                e.series.remove(e.sel);
+                                e.sel = e.sel.saturating_sub(1);
+                            }
                         }
-                        let mut remove = None;
-                        let many = e.series.len() > 1;
-                        for (i, (v, n)) in e.series.iter_mut().enumerate() {
-                            ui.label(format!("{} {}", tr("Series"), i + 1));
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(v).desired_width(300.0));
-                                // FileMaker keeps at least one series.
-                                if ui.add_enabled(many, egui::Button::new("−")).clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(tr("Series name"));
-                            ui.add(egui::TextEdit::singleline(n).desired_width(300.0));
-                            ui.end_row();
-                        }
-                        if let Some(i) = remove {
-                            e.series.remove(i);
-                        }
-                        ui.label("");
-                        if ui.button(tr("Add Series")).clicked() {
+                        let r = at(o, [739.0, 370.0, 128.0, 23.0]);
+                        if wpf::w32_button(
+                            ui,
+                            r,
+                            l("Ajouter une série de Y", "Add Y Series"),
+                            true,
+                            false,
+                            None,
+                        )
+                        .clicked()
+                        {
                             e.series.push((String::new(), String::new()));
+                            e.sel = e.series.len() - 1;
                         }
-                        ui.end_row();
-                        if kind == Kind::Bubble {
-                            ui.label(tr("Bubble size"));
-                            ui.add(egui::TextEdit::singleline(&mut e.size).desired_width(300.0));
-                            ui.end_row();
+                        let mut on = legend;
+                        let r = at(o, [739.0, 400.0, 113.0, 13.0]);
+                        if wpf::w32_check(ui, r, tr("Show legend"), &mut on, true).clicked()
+                            && let Some(s) = e.settings()
+                        {
+                            ok(s.set_legend(on));
                         }
-                        chart_source_rows(ui, doc, &mut e, &related);
-                    });
-                if let Some(s) = e.settings() {
-                    chart_options(ui, s, kind);
+                        let r = at(o, [739.0, 480.0, 11.0, 11.0]);
+                        triangle(&p, r.center(), 'v', INK);
+                        wpf::w32_region(ui, r, l("Options des axes", "Axis Options"));
+                        text(
+                            ui,
+                            [754.0, 478.0, 180.0, 13.0],
+                            l("Options des axes", "Axis Options"),
+                            true,
+                        );
+                        let mut points =
+                            e.settings().and_then(|s| s.data_labels()).unwrap_or(false);
+                        let r = at(o, [739.0, 507.0, 264.0, 16.0]);
+                        if wpf::w32_check(ui, r, tr("Show data points on chart"), &mut points, true)
+                            .clicked()
+                            && let Some(s) = e.settings()
+                        {
+                            ok(s.set_data_labels(points));
+                        }
+                        // The axis tabs: X in front. ponytail: the label angle is
+                        // not stored, shown greyed at 0.
+                        let tabs = at(o, [739.0, 532.0, 264.0, 102.0]);
+                        wpf::w32_region(
+                            ui,
+                            tabs,
+                            l("onglets Axe des X / Axe des Y", "X-Axis / Y-Axis tabs"),
+                        );
+                        let page = at(o, [739.0, 552.0, 264.0, 50.0]);
+                        p.rect_stroke(page, 0.0, (1.0, rgb(0xD9D9D9)), egui::StrokeKind::Inside);
+                        for (i, s) in [l("Axe des X", "X-Axis"), l("Axe des Y", "Y-Axis")]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let t = at(o, [739.0 + 66.0 * i as f32, 532.0, 66.0, 21.0]);
+                            p.rect_filled(
+                                t,
+                                0.0,
+                                if i == 0 {
+                                    Color32::WHITE
+                                } else {
+                                    rgb(0xF0F0F0)
+                                },
+                            );
+                            p.rect_stroke(t, 0.0, (1.0, rgb(0xD9D9D9)), egui::StrokeKind::Inside);
+                            p.text(
+                                t.center(),
+                                egui::Align2::CENTER_CENTER,
+                                s,
+                                crate::chrome::font(wpf::W32_PX),
+                                INK,
+                            );
+                        }
+                        let angle = l("Angle d'étiquette :", "Label angle:");
+                        text(ui, [751.0, 567.0, 105.0, 13.0], angle, true);
+                        let mut zero = "0".to_string();
+                        let r = at(o, [884.0, 562.0, 33.0, 23.0]);
+                        wpf::w32_box(ui, r, &mut zero, angle.trim_end_matches([' ', ':']), false);
+                        let arrows = at(o, [925.0, 562.0, 17.0, 23.0]);
+                        p.rect_filled(arrows, 0.0, rgb(0xFAFAFA));
+                        triangle(
+                            &p,
+                            egui::pos2(arrows.center().x, arrows.top() + 6.0),
+                            '^',
+                            rgb(0x1A1A1A),
+                        );
+                        triangle(
+                            &p,
+                            egui::pos2(arrows.center().x, arrows.bottom() - 6.0),
+                            'v',
+                            rgb(0x1A1A1A),
+                        );
+                    }
+                    // Styles and Source de données: BaseCraft's own options.
+                    section => {
+                        let top = if section == 1 { 75.0 } else { 95.0 };
+                        let bottom = if section == 1 { 600.0 } else { 620.0 };
+                        let r = at(o, [738.0, top, 280.0, bottom - top]);
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                        child.style_mut().override_font_id = Some(crate::chrome::font(wpf::W32_PX));
+                        egui::ScrollArea::vertical()
+                            .id_salt(("chart_section", section))
+                            .auto_shrink(false)
+                            .show(&mut child, |ui| {
+                                let kind = e.kind();
+                                if section == 1 {
+                                    if let Some(s) = e.settings() {
+                                        chart_options(ui, s, kind);
+                                    }
+                                    return;
+                                }
+                                egui::Grid::new("chart_source")
+                                    .num_columns(2)
+                                    .show(ui, |ui| {
+                                        if kind == Kind::Bubble {
+                                            ui.label(tr("Bubble size"));
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut e.size)
+                                                    .desired_width(150.0),
+                                            );
+                                            ui.end_row();
+                                        }
+                                        chart_source_rows(ui, doc, &mut e, &related);
+                                    });
+                            });
+                    }
                 }
+                // ponytail: no help pages to open yet.
+                let r = at(o, [12.0, 647.0, 98.0, 20.0]);
+                let link = rgb(0x0066CC);
+                wpf::w32_text(ui, r, l("En savoir plus...", "Learn More..."), link);
+                let w = p
+                    .layout_no_wrap(
+                        l("En savoir plus...", "Learn More...").into(),
+                        crate::chrome::font(wpf::W32_PX),
+                        link,
+                    )
+                    .size()
+                    .x;
+                p.hline(r.left()..=r.left() + w, r.top() + 12.5, (1.0, link));
                 if let Some(err) = &e.error {
-                    ui.colored_label(Color32::from_rgb(190, 40, 40), err);
+                    wpf::w32_text(
+                        ui,
+                        at(o, [130.0, 647.0, 700.0, 13.0]),
+                        err,
+                        Color32::from_rgb(190, 40, 40),
+                    );
                 }
-                ui.horizontal(|ui| {
-                    if ui.button(tr("OK")).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
-            });
+                if wpf::w32_button(
+                    ui,
+                    at(o, [849.0, 642.0, 75.0, 23.0]),
+                    l("Fin", "Done"),
+                    true,
+                    true,
+                    None,
+                )
+                .clicked()
+                {
+                    done = Some(true);
+                }
+                if wpf::w32_button(
+                    ui,
+                    at(o, [931.0, 642.0, 75.0, 23.0]),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    None,
+                )
+                .clicked()
+                {
+                    done = Some(false);
+                }
+            },
+        );
+        if shut {
+            done = Some(false);
+        }
+        if let Some((i, c)) = e.calc.take() {
+            let mut open = Some(c);
+            if let Some(t) = super::controls_ui::calc_dialog(ctx, doc, &mut open) {
+                *e.text(i) = t;
+            }
+            if let Some(c) = open {
+                e.calc = Some((i, c));
+            }
+        }
 
         match done {
             Some(true) => match e.build(doc) {

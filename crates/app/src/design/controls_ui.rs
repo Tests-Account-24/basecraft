@@ -121,7 +121,7 @@ fn action_of(o: &LayoutObject) -> ActionKind {
 }
 
 /// A calculation dialog over a text box: (text, occurrence, search).
-type CalcEdit = (String, u32, String);
+pub(super) type CalcEdit = (String, u32, String);
 
 /// *Définir le script* for button `id`.
 #[derive(Clone, Debug, Default)]
@@ -1140,8 +1140,11 @@ ou dans un autre fichier spécifié."
                             egui::vec2(16.0, 16.0),
                         );
                         wpf::handle(ui, grip, chrome::rgb(0x606060));
-                        let dragged =
-                            ui.interact(grip, ui.id().with(("tab_drag", i)), egui::Sense::drag());
+                        let dragged = ui.interact(
+                            grip,
+                            ui.scope_id().with(("tab_drag", i)),
+                            egui::Sense::drag(),
+                        );
                         if dragged.drag_stopped()
                             && let Some(y) = ui.ctx().pointer_interact_pos().map(|p| p.y)
                         {
@@ -1302,7 +1305,11 @@ fn script_icon(p: &egui::Painter, r: egui::Rect) {
     }
 }
 
-fn calc_dialog(ctx: &egui::Context, doc: &Doc, c: &mut Option<CalcEdit>) -> Option<String> {
+pub(super) fn calc_dialog(
+    ctx: &egui::Context,
+    doc: &Doc,
+    c: &mut Option<CalcEdit>,
+) -> Option<String> {
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
     egui::Modal::new(egui::Id::NULL.with("controls_calc")).show(ctx, |ui| {
