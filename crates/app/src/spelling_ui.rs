@@ -25,7 +25,9 @@ use fmstore::spelling::{
     Dictionary, DictionaryMode, SpellCheck, SpellSession, UserDictionary, WordList, check,
 };
 
-use crate::{App, i18n, prefs};
+use eframe::egui::Color32;
+
+use crate::{App, i18n, prefs, wpf};
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
@@ -190,6 +192,10 @@ pub struct State {
     notice: Option<&'static str>,
     /// File Options › Spelling: underline, beep.
     options: Option<(bool, bool)>,
+    /// File Options' tab.
+    options_tab: usize,
+    /// File Options › Open: the file's "Log in using" (shown, not edited).
+    auto_login: Option<(String, String)>,
     /// The open file's underline option (read once).
     underline: Option<bool>,
 }
@@ -414,6 +420,10 @@ impl App {
             .flatten()
             .unwrap_or(false);
         self.spell.options = Some((on, with(|d| d.session.beep)));
+        self.spell.options_tab = 0;
+        self.spell.auto_login = fmp12::security::Security::load(&d.file)
+            .ok()
+            .and_then(|s| s.auto_login);
     }
 
     /// The spelling dialogs while open.
@@ -710,41 +720,162 @@ impl App {
             return;
         };
         let mut close = None;
-        egui::Modal::new(egui::Id::NULL.with("file_options")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
-            ui.heading(format!(
-                "{} “{name}”",
-                l("Options de fichier pour", "File Options for")
-            ));
-            ui.strong(l("Orthographe", "Spelling"));
-            ui.checkbox(
-                underline,
-                l(
-                    "Signaler les mots douteux par un soulignement spécial",
-                    "Indicate questionable words with special underline",
-                ),
-            );
-            ui.horizontal(|ui| {
-                ui.radio_value(beep, false, l("Non", "Off"));
-                ui.radio_value(
-                    beep,
-                    true,
-                    l(
+        let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
+        let title = format!(
+            "{} “{name}”",
+            l("Options de fichier pour", "File Options for")
+        );
+        let tab = &mut self.spell.options_tab;
+        let login = &self.spell.auto_login;
+        // VIS-38: a 479 × 448 px client area, six tabs.
+        let shut = wpf::dialog(ctx, "file_options", &title, [479.0, 448.0], |ui| {
+            use wpf::{INK, at};
+            let o = wpf::origin(ui);
+            let names = [
+                l("Ouvrir", "Open"),
+                l("Schéma", "Graphics"),
+                l("Icône", "Icon"),
+                l("Orthographe", "Spelling"),
+                l("Texte", "Text"),
+                l("Déclencheurs de script", "Script Triggers"),
+            ];
+            let page = at(o, [11.0, 61.0, 459.0, 371.0]);
+            wpf::tab_captions(ui, o, 13.0, 41.0, &names, *tab);
+            if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, *tab, page) {
+                *tab = i;
+            }
+            match *tab {
+                // Open: the file's "Log in using" as read; BaseCraft writes
+                // none of this tab (greyed).
+                0 => {
+                    let caption = l(
+                        "Version minimale autorisée à ouvrir ce fichier :",
+                        "Minimum allowed version to open this file:",
+                    );
+                    wpf::text(ui, o, 24.0, 93.0, caption, INK);
+                    let mut v = "12.0".to_string();
+                    let name = l("Version minimale", "Minimum version");
+                    wpf::text_box(ui, at(o, [279.0, 91.0, 90.0, 21.0]), &mut v, name, false);
+                    let title = l("A l'ouverture", "File Opening");
+                    wpf::group(ui, o, [24.0, 116.0, 435.0, 256.0], title, Color32::WHITE);
+                    let mut on = login.is_some();
+                    let caption = l("Connexion via :", "Log in using:");
+                    wpf::check(ui, o, 35.0, 142.0, caption, &mut on, false);
+                    let guest = login.as_ref().is_some_and(|(a, _)| a == "[\u{e002}]");
+                    let caption = l("Compte Invité", "Guest Account");
+                    wpf::radio(ui, o, 142.0, 142.0, caption, guest, false);
+                    let caption = l("Nom de compte et Mot de passe", "Account Name and Password");
+                    wpf::radio(ui, o, 142.0, 163.0, caption, on && !guest, false);
+                    let (acc, pw) = login.clone().unwrap_or_default();
+                    let mut acc = if guest { String::new() } else { acc };
+                    let mut dots = "•".repeat(if guest { 0 } else { pw.chars().count() });
+                    let account = l("Compte", "Account");
+                    wpf::text(
+                        ui,
+                        o,
+                        57.0,
+                        188.0,
+                        &format!("{account}{}", l(" :", ":")),
+                        INK,
+                    );
+                    wpf::text_box(
+                        ui,
+                        at(o, [145.0, 184.0, 275.0, 22.0]),
+                        &mut acc,
+                        account,
+                        false,
+                    );
+                    let password = l("Mot de passe", "Password");
+                    wpf::text(
+                        ui,
+                        o,
+                        57.0,
+                        215.0,
+                        &format!("{password}{}", l(" :", ":")),
+                        INK,
+                    );
+                    let r = at(o, [145.0, 211.0, 275.0, 22.0]);
+                    wpf::text_box(ui, r, &mut dots, password, false);
+                    for (x, y, fr, en, mut on) in [
+                        (
+                            35.0,
+                            248.0,
+                            "Autoriser l'authentification avec les informations stockées",
+                            "Allow authentication using stored credentials",
+                            true,
+                        ),
+                        (
+                            57.0,
+                            272.0,
+                            "Passcode iOS ou iPadOS requis",
+                            "Require iOS or iPadOS passcode",
+                            false,
+                        ),
+                        (
+                            40.0,
+                            296.0,
+                            "Afficher les rubriques de connexion même si OAuth ou AD FS est activé",
+                            "Show sign-in fields even if OAuth or AD FS is enabled",
+                            true,
+                        ),
+                        (
+                            40.0,
+                            318.0,
+                            "Activer le modèle :",
+                            "Switch to layout:",
+                            false,
+                        ),
+                        (
+                            40.0,
+                            340.0,
+                            "Masquer toutes les barres d'outils",
+                            "Hide all toolbars",
+                            false,
+                        ),
+                    ] {
+                        wpf::check(ui, o, x, y, l(fr, en), &mut on, false);
+                    }
+                    let r = at(o, [165.0, 316.0, 75.0, 22.0]);
+                    wpf::button(ui, r, l("Définir...", "Specify..."), false, false);
+                }
+                3 => {
+                    let title = l("Orthographe", "Spelling");
+                    wpf::group(ui, o, [24.0, 74.0, 435.0, 94.0], title, Color32::WHITE);
+                    let caption = l(
+                        "Signaler les mots douteux par un soulignement spécial",
+                        "Indicate questionable words with special underline",
+                    );
+                    wpf::check(ui, o, 35.0, 100.0, caption, underline, true);
+                    if wpf::radio(ui, o, 35.0, 124.0, l("Non", "Off"), !*beep, true) {
+                        *beep = false;
+                    }
+                    let caption = l(
                         "Bip sonore si orthographe douteuse",
                         "Beep on questionable spellings",
-                    ),
-                );
-            });
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    close = Some(true);
+                    );
+                    if wpf::radio(ui, o, 35.0, 145.0, caption, *beep, true) {
+                        *beep = true;
+                    }
                 }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    close = Some(false);
+                _ => {
+                    let s = l(
+                        "BaseCraft n'enregistre pas encore ces options.",
+                        "BaseCraft does not store these options yet.",
+                    );
+                    wpf::text(ui, o, 24.0, 76.0, s, wpf::INK_OFF);
                 }
-            });
+            }
+            if wpf::button(ui, at(o, [315.0, 447.0, 75.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [395.0, 447.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
         });
+        if shut {
+            close = Some(false);
+        }
         if close == Some(true)
             && let Some((on, beep)) = self.spell.options
         {

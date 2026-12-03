@@ -1617,9 +1617,13 @@ fn hidden_layouts_and_manage_security() {
     h.run_steps(3);
     shot(&mut h, "s04_manage_security");
     h.get_by_label("viewer");
-    h.get_by_label(security_ui::t("Privilege Sets")).click();
+    // The sets are under Advanced Settings (VIS-36's list has none).
+    h.get_all_by_label(security_ui::t("Advanced Settings..."))
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
-    h.get_by_label("Viewers");
+    assert!(h.query_all_by_label("Viewers").count() >= 2);
 }
 
 /// The fixture `blank.fmp12` on disk.
@@ -1653,15 +1657,18 @@ fn launch_center_create_blank() {
     // No recent files: Create first.
     assert!(h.query_all_by_label(launch::t("Blank")).next().is_some());
     shot(&mut h, "launch_create");
-    h.get_by_label(launch::t("Convert")).click();
+    // The tile or tab first, its caption after it.
+    h.get_all_by_label(launch::t("Convert")).next().unwrap().click();
     h.run_steps(2);
     assert!(h.state().launch.convert);
     shot(&mut h, "launch_convert");
-    h.get_by_label(launch::t("Favorites")).click();
+    // The tile or tab first, its caption after it.
+    h.get_all_by_label(launch::t("Favorites")).next().unwrap().click();
     h.run_steps(2);
     assert!(h.query_by_label(launch::t("Add App")).is_some());
     shot(&mut h, "launch_favorites");
-    h.get_by_label(launch::t("Create")).click();
+    // The tile or tab first, its caption after it.
+    h.get_all_by_label(launch::t("Create")).next().unwrap().click();
     h.run_steps(2);
     h.get_all_by_label(launch::t("Blank"))
         .find(|n| n.rect().left() < 400.0)
@@ -1677,6 +1684,8 @@ fn launch_center_create_blank() {
     let d = h.state().doc.as_ref().expect("a new file");
     assert_eq!(d.name, launch::t("Untitled"));
     assert_eq!(d.db.tables.len(), 1);
+    // FileMaker's standard fields (VIS-40's description says so).
+    assert_eq!(d.db.tables[0].fields.len(), 5);
 }
 
 /// Recent lists the recent files; a double click on one opens it.

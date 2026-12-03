@@ -34,11 +34,11 @@ VIS-32	Main window, List view (views.rs)	View › View as List	Clients	verified
 VIS-33	Main window, Table view (views.rs)	View › View as Table	Clients	verified
 VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 22 of 23 (A4 with the printer's non-printable bands, as v1.1 measures; « Dupont » printed 3 px wider than FileMaker's: Arial stands in for Helvetica Neue)
 VIS-35	Print (system dialog)	File › Print…	Browse mode, Clients	system dialog, not drawn by BaseCraft
-VIS-36	Manage Security (security_ui.rs)	File › Manage › Security…	Admin account	reference, no snapshot yet
-VIS-37	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom Functions…	empty list	reference, no snapshot yet
-VIS-38	File Options (spelling_ui.rs)	File › File Options…	Open tab	reference, no snapshot yet
-VIS-39	Launch Center (launch.rs)	File › Launch Center	Recent tab	reference, no snapshot yet
-VIS-40	Launch Center, Create tab (launch.rs)	File › Launch Center › Create	Create tab	reference, no snapshot yet
+VIS-36	Manage Security (security_ui.rs)	File › Manage › Security…	Admin account	verified
+VIS-37	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom Functions…	empty list	verified
+VIS-38	File Options (spelling_ui.rs)	File › File Options…	Open tab	verified
+VIS-39	Launch Center (launch.rs)	File › Launch Center	Recent tab	verified
+VIS-40	Launch Center, Create tab (launch.rs)	File › Launch Center › Create	Create tab	verified
 VIS-41	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	reference, no snapshot yet
 VIS-42	Value list field values (value_lists_ui.rs)	Edit Value List › Use values from field › Specify…	no field chosen	reference, no snapshot yet
 VIS-43	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	reference, no snapshot yet
