@@ -143,12 +143,12 @@ def same_font(a, b):
 
 # Descriptive words of the sheets' parenthesised labels, « (bouton
 # Enregistrement suivant) »: what is left is BaseCraft's accessible name.
-KINDS = ("bouton crayon", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style", "vignette")
+KINDS = ("bouton crayon", "bouton cadenas", "bouton", "icône", "zone de saisie", "zone de calcul", "zone de", "zone", "rubrique", "portail", "menu local", "onglet", "outil", "groupe", "volet", "case", "triangle", "style", "vignette")
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
 DECOR = ("séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
-         "cadre", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
+         "cadre", "page", "ligne", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
 def unquote(s):
@@ -189,6 +189,8 @@ def described(label):
     # « (rubrique Factures::Montant, rangée 1) »: the row is where it is,
     # « … de l'inspecteur »: the pane it is in.
     s = s.split(",")[0]
+    # « (bouton Continuer ▶) »: the glyph drawn is not part of the name.
+    s = re.sub(r"\s+[▶■]$", "", s)
     s = re.sub(r"^[+?] ", "", s)
     s = re.sub(r" (de l'inspecteur|du volet objets|du portail)$", "", s, flags=re.I)
     for k in KINDS:
@@ -422,6 +424,10 @@ def check():
     assert described("(zone du graphe)") == ("graphe", None)
     assert decorative({"label": "(icône Trier)"}, {}) and not decorative({"label": "(bouton Aa)"}, {})
     assert decorative({"label": "(nom du fichier, rangée 1, masqué)"}, {})
+    # A tab page (VIS-62) is drawn; a padlock button (VIS-60) is named by its action.
+    assert decorative({"label": "(page Barres d'outils)"}, {})
+    assert described("(bouton cadenas Authentifier, grisé)") == ("authentifier", None)
+    assert described("(bouton Stop ■)") == ("stop", None) and decorative({"label": "(ligne 2)"}, {})
     assert not_ours("VIS-40", {"x": 136, "y": 143, "w": 78, "h": 25})
     assert not not_ours("VIS-40", {"x": 111, "y": 198, "w": 160, "h": 160})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)

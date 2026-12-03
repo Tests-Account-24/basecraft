@@ -3752,19 +3752,23 @@ impl Designer {
                 close |= shut;
             }
             Some(Dialog::DeleteLayout) => {
-                let name = self.layout.name.clone();
-                egui::Modal::new(egui::Id::NULL.with("delete_layout")).show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(crate::i18n::delete_layout_question(&name));
-                    ui.horizontal(|ui| {
-                        if ui.button(tr("Delete")).clicked() {
-                            done = true;
-                        }
-                        if ui.button(tr("Cancel")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
+                // VIS-59: as VIS-55, 367 × 172 px.
+                let hit = crate::wpf::alert(
+                    ctx,
+                    "delete_layout",
+                    [367.0, 172.0],
+                    (crate::i18n::delete_layout_question(), [61.0, 41.0]),
+                    None,
+                    &[
+                        (tr("Delete"), [218.0, 139.0, 70.0, 22.0]),
+                        (tr("Cancel"), [296.0, 139.0, 60.0, 22.0]),
+                    ],
+                );
+                match hit {
+                    Some(0) => done = true,
+                    Some(_) => close = true,
+                    None => {}
+                }
             }
             None => {}
         }

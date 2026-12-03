@@ -103,7 +103,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Request" => "Requête",
         "New Request" => "Nouvelle requête",
         "Omit" => "Ignorer",
-        "must not be empty." => "ne doit pas être vide.",
+        "must not be empty." => "doit contenir une valeur.",
         "must contain a unique value." => "doit contenir une valeur unique.",
         "must contain an existing value." => "doit contenir une valeur existante.",
         "must contain a number." => "doit contenir un nombre.",
@@ -119,7 +119,13 @@ pub fn tr(key: &'static str) -> &'static str {
         "must contain at most this many characters:" => {
             "doit contenir au plus ce nombre de caractères :"
         }
-        "Accept anyway" => "Accepter quand même",
+        "Do you want to leave this field empty?" => "Voulez-vous laisser cette rubrique vide ?",
+        "Revert Record" => "Rétablir l'enregistrement",
+        "Save layout changes automatically (do not ask)" => {
+            "Enregistrer automatiquement les modifications de modèle (sans confirmation)"
+        }
+        "Yes" => "Oui",
+        "No" => "Non",
         "Save a Copy As…" => "Enregistrer une copie sous…",
         "Save a Copy as XML…" => "Enregistrer une copie au format XML…",
         "copy of current file" => "copie conforme",
@@ -612,11 +618,11 @@ pub fn tr(key: &'static str) -> &'static str {
 }
 
 /// FileMaker's question when leaving a modified layout.
-pub fn save_layout_question(name: &str) -> String {
+pub fn save_layout_question() -> &'static str {
     if french() {
-        format!("Enregistrer les modifications apportées au modèle « {name} » ?")
+        "Souhaitez-vous enregistrer les modifications de ce modèle ?"
     } else {
-        format!("Save changes to layout \u{201C}{name}\u{201D}?")
+        "Save changes to this layout?"
     }
 }
 
@@ -646,11 +652,11 @@ pub fn close_workspace_question() -> &'static str {
 }
 
 /// Layouts › Delete Layout's question.
-pub fn delete_layout_question(name: &str) -> String {
+pub fn delete_layout_question() -> &'static str {
     if french() {
-        format!("Supprimer définitivement le modèle « {name} » ?")
+        "Souhaitez-vous supprimer définitivement ce modèle\u{a0}?"
     } else {
-        format!("Permanently delete the layout \u{201C}{name}\u{201D}?")
+        "Permanently delete this layout?"
     }
 }
 
@@ -665,6 +671,9 @@ mod tests {
     /// Words FileMaker's French UI spells like the English.
     const SAME: &[&str] = &[
         "Format",
+        // VIS-61: FileMaker keeps the debugger's name in English.
+        "Script Debugger",
+        "Expression",
         "Normal",
         "Double",
         "Condition",

@@ -65,7 +65,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Delete" => "Supprimer",
         "Delete All" => "Tout supprimer",
         "Permanently delete this ENTIRE record?" => {
-            "Supprimer définitivement cet enregistrement ENTIER ?"
+            "Souhaitez-vous supprimer définitivement la TOTALITE de cet enregistrement ?"
         }
         "Permanently delete this related record?" => {
             "Souhaitez-vous supprimer définitivement cet enregistrement lié ?"
@@ -1398,26 +1398,21 @@ impl App {
                 t("Delete All"),
             ),
         };
-        let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_confirm")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.label(msg);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-                if ui.button(ok).clicked() {
-                    done = Some(true);
-                }
-            });
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                done = Some(false);
-            }
-        });
-        let Some(yes) = done else { return };
+        // VIS-55: 367 × 172 px, Supprimer 70 px and Annuler 60 px.
+        let done = crate::wpf::alert(
+            ctx,
+            "m8_confirm",
+            [367.0, 172.0],
+            (&msg, [61.0, 41.0]),
+            None,
+            &[
+                (ok, [218.0, 139.0, 70.0, 22.0]),
+                (t("Cancel"), [296.0, 139.0, 60.0, 22.0]),
+            ],
+        );
+        let Some(i) = done else { return };
         self.m8.confirm = None;
-        if !yes {
+        if i != 0 {
             return;
         }
         if let Some((pt, r)) = row {

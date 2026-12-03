@@ -714,21 +714,24 @@ impl App {
             }
             let ctx = ui.ctx().clone();
             if st.confirm_delete {
-                egui::Modal::new(state_id().with("delete")).show(&ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(delete_question(1));
-                    ui.horizontal(|ui| {
-                        if ui.button(t("Delete")).clicked() {
-                            st.confirm_delete = false;
-                            if let Some(id) = st.selected {
-                                ops.push(Op::Delete(id));
-                            }
-                        }
-                        if ui.button(t("Cancel")).clicked() {
-                            st.confirm_delete = false;
-                        }
-                    });
-                });
+                // As Layouts › Delete Layout (VIS-59), its own question.
+                let hit = crate::wpf::alert(
+                    &ctx,
+                    "manage_layouts_delete",
+                    [367.0, 172.0],
+                    (&delete_question(1), [61.0, 41.0]),
+                    None,
+                    &[
+                        (t("Delete"), [218.0, 139.0, 70.0, 22.0]),
+                        (t("Cancel"), [296.0, 139.0, 60.0, 22.0]),
+                    ],
+                );
+                if let Some(i) = hit {
+                    st.confirm_delete = false;
+                    if let (0, Some(id)) = (i, st.selected) {
+                        ops.push(Op::Delete(id));
+                    }
+                }
             }
             if let Some((rename, name, bad)) = st.folder_dialog.as_mut() {
                 let mut close = None;
