@@ -1658,7 +1658,7 @@ impl App {
             &fmp12::theme::ObjectStyle::of_layout(&layout),
         );
         if view == View::Table && mode == Mode::Browse {
-            self.table_view(ui, t, &layout, &found);
+            self.table_view(ui, t, &layout, &found, &looks);
             return;
         }
         let (btop, bh) = layout
@@ -1677,11 +1677,18 @@ impl App {
             .map(|p| p.top + p.height)
             .fold(0.0, f64::max)
             + extra;
+        // List view: a 3 pt margin on the left for the active record's
+        // indicator (VIS-32).
+        let margin = if view == View::List && mode == Mode::Browse {
+            3.0
+        } else {
+            0.0
+        };
         let (resp, painter) = ui.allocate_painter(
-            Vec2::new(layout.width as f32, height as f32),
+            Vec2::new(layout.width as f32 + margin, height as f32),
             egui::Sense::hover(),
         );
-        let origin = resp.rect.min;
+        let origin = resp.rect.min + Vec2::new(margin, 0.0);
         // Find mode keeps the layout's colours (VIS-09).
         let bg = layout_look.background.unwrap_or(Color32::WHITE);
         painter.rect_filled(resp.rect, 0.0, bg);
@@ -1690,7 +1697,7 @@ impl App {
         let window = ui.clip_rect();
         let beyond = resp.rect.right()..=window.right().max(resp.rect.right());
         let live = matches!(mode, Mode::Browse | Mode::Find);
-        if live && view == View::Form {
+        if live && view != View::Table {
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(beyond.clone(), resp.rect.y_range()),
                 0.0,
@@ -1746,15 +1753,17 @@ impl App {
                 )
             };
             let cur = band(pos);
-            painter.rect_filled(cur, 0.0, Color32::from_rgba_unmultiplied(0, 90, 180, 24));
-            // Layout Setup › "Show current record indicator in List view".
+            painter.rect_filled(cur, 0.0, chrome::rgb(0xEBF2F9));
+            // Layout Setup › "Show current record indicator in List view":
+            // a black bar filling the left margin.
+            let bar = Rect::from_min_size(
+                cur.min - Vec2::new(margin, 0.0),
+                Vec2::new(margin, cur.height()),
+            );
             if layout_setup::record_indicator(&layout) {
-                painter.rect_filled(
-                    Rect::from_min_size(cur.min, Vec2::new(4.0, cur.height())),
-                    0.0,
-                    Color32::from_gray(40),
-                );
+                painter.rect_filled(bar, 0.0, Color32::BLACK);
             }
+            chrome::region(ui, bar.intersect(window), tr("Left margin"));
             if let Some(g) =
                 ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
                 && ui.ctx().layer_id_at(g) == Some(ui.layer_id())
@@ -3537,8 +3546,14 @@ impl App {
             } else {
                 egui::ScrollArea::vertical()
             };
+            // Table view's scroll bars come when needed (VIS-33).
+            let bars = if self.view == View::Table && self.mode() == Mode::Browse {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            } else {
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            };
             area.auto_shrink(false)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .scroll_bar_visibility(bars)
                 .show(ui, |ui| {
                     if self.phone {
                         self.zoomed_content(ui);

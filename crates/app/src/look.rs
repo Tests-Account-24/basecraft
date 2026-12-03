@@ -286,6 +286,11 @@ impl Look {
 
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
+        self.paint_text_ink(painter, r, text);
+    }
+
+    /// [`Self::paint_text`], returning where its glyphs' ink is (in `r`).
+    pub fn paint_text_ink(&self, painter: &egui::Painter, r: Rect, text: &str) -> Rect {
         let c = self.content_rect(r);
         let x = [c.left(), c.center().x, c.right()][self.align as usize];
         let y = [c.top(), c.center().y, c.bottom()][self.valign as usize];
@@ -312,7 +317,15 @@ impl Look {
         if fake_bold {
             p.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), self.color);
         }
+        let mut ink = Rect::NOTHING;
+        for row in &galley.rows {
+            for gl in row.row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()) {
+                let m = pos + row.pos.to_vec2() + gl.pos.to_vec2() + gl.uv_rect.offset;
+                ink = ink.union(Rect::from_min_size(m.round(), gl.uv_rect.size));
+            }
+        }
         p.galley(pos, galley, self.color);
+        ink.intersect(r)
     }
 
     /// Paints a text object's text with its style runs and paragraph
@@ -325,11 +338,24 @@ impl Look {
         o: &fmp12::layouts::LayoutObject,
         f: impl Fn(&str) -> String,
     ) {
+        self.paint_styled_ink(painter, r, o, f);
+    }
+
+    /// [`Self::paint_styled`], returning its ink for plain text (styled
+    /// runs: nothing).
+    // ponytail: styled runs report no ink; add when a sheet measures one.
+    pub fn paint_styled_ink(
+        &self,
+        painter: &egui::Painter,
+        r: Rect,
+        o: &fmp12::layouts::LayoutObject,
+        f: impl Fn(&str) -> String,
+    ) -> Rect {
         let text = o.text.as_deref().unwrap_or("");
         let runs = o.char_runs();
         let aligns = o.paragraph_aligns();
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
-            return self.paint_text(painter, r, &f(text));
+            return self.paint_text_ink(painter, r, &f(text));
         }
         // Paragraphs of (text, style) pieces.
         let mut paras: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
@@ -379,6 +405,7 @@ impl Look {
             y += g.size().y;
             p.galley(pos, g, self.color);
         }
+        Rect::NOTHING
     }
 
     /// The layout job of one paragraph, and a copy where only its pieces

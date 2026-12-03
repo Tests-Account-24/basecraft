@@ -107,7 +107,7 @@ pub enum Tool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
     Position,
     Styles,
     Appearance,
@@ -305,7 +305,7 @@ pub struct Designer {
     undo_as: Option<Action>,
     tool: Tool,
     drag: Option<Drag>,
-    tab: Tab,
+    pub(crate) tab: Tab,
     text_edit: Option<(u64, String)>,
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
     /// as stored (by reference), to store them back the same way.

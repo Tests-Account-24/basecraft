@@ -1,6 +1,6 @@
 VIS id	BaseCraft window	How to open it in the app	Reference state	Status
-VIS-01	Main window, Browse mode (main.rs)	Open vis.fmp12	Clients layout, Form view, record 1 of 2	snapshot, awaiting reference
-VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout Mode	Clients layout, field Nom selected, Inspector on Position	snapshot, awaiting reference
+VIS-01	Main window, Browse mode (main.rs)	Open vis.fmp12	Clients layout, Form view, record 1 of 2	verified
+VIS-02	Main window, Layout mode with the Inspector (design.rs)	View › Layout Mode	Clients layout, field Nom selected, Inspector on Position	snapshot, fails: 108 of 126 (the sheet names the Inspector tabs Styles and Apparence, VIS-27 to VIS-29 Style and Aspect; Arrange and Align buttons not drawn)
 VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab, table Clients	verified
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
@@ -25,62 +25,60 @@ VIS-23	Manage Database, Relationships tab (manage_db.rs)	File › Manage › Dat
 VIS-24	Specify Field (design.rs)	Layout mode › field tool › draw	Clients fields	verified
 VIS-25	Layout Setup (layout_setup.rs)	Layouts › Layout Setup…	General tab, Clients	verified
 VIS-26	Conditional Formatting (design/objects.rs)	Format › Conditional…	field Nom	verified
-VIS-27	Launch Center (launch.rs)	File › Launch Center	Recent tab	no reference yet
-VIS-28	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	no reference yet
-VIS-29	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	no reference yet
-VIS-30	Value list field values (value_lists_ui.rs)	Edit Value List › Use values from field › Specify…	no field chosen	no reference yet
-VIS-31	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom Functions…	empty list	no reference yet
-VIS-32	Manage Security (security_ui.rs)	File › Manage › Security…	Admin account	no reference yet
-VIS-33	Login (security_ui.rs)	Open a password-protected file	empty account name	no reference yet
-VIS-34	Encryption password (security_ui.rs)	Open an encrypted file	empty password	no reference yet
-VIS-35	Developer Utilities / encrypt a copy (security_ui.rs)	Tools › Developer Utilities…	defaults	no reference yet
-VIS-36	Go to Record (browse.rs)	Records › Go to Record…	record 1 of 2	no reference yet
-VIS-37	Save Find (browse.rs)	Requests › Save Find…	after a find	no reference yet
-VIS-38	Edit Saved Finds (browse.rs)	Records › Saved Finds › Edit Saved Finds…	empty list	no reference yet
-VIS-39	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet
-VIS-40	Revert Record (browse.rs)	Records › Revert Record…	message	no reference yet
-VIS-41	Omit Multiple (records.rs)	Records › Omit Multiple…	1	no reference yet
-VIS-42	Delete confirmation (records.rs)	Records › Delete Record…	message	no reference yet
-VIS-43	Replace Field Contents (records.rs)	Records › Replace Field Contents…	field Nom	no reference yet
-VIS-44	Import Folder (records.rs)	File › Import Records › Folder…	defaults	no reference yet
-VIS-45	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	no reference yet
-VIS-46	ODBC Data Source (records.rs)	File › Import Records › ODBC Data Source…	empty	no reference yet
-VIS-47	Save a Copy As (menus.rs)	File › Save a Copy As…	copy of current file	no reference yet
-VIS-48	Recover (recover_ui.rs)	File › Recover…	file picked	no reference yet
-VIS-49	Open Remote (remote_ui.rs)	File › Open Remote…	empty host	no reference yet
-VIS-50	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet
-VIS-51	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	no reference yet
-VIS-52	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	no reference yet
-VIS-53	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	no reference yet
-VIS-54	File Options (spelling_ui.rs)	File › File Options…	Open tab	no reference yet
-VIS-55	Add-ons (addons_ui.rs)	Tools › Add-ons…	none installed	no reference yet
-VIS-56	Uninstall add-on (addons_ui.rs)	Add-ons › Uninstall	message	no reference yet
-VIS-57	Insert from Index (editing.rs)	Insert › From Index…	field Nom	no reference yet
-VIS-58	Open URL (objects.rs, script_ui.rs)	A web link or Open URL step	the URL	no reference yet
-VIS-59	Custom Dialog (main.rs)	A Show Custom Dialog step	two buttons	no reference yet
-VIS-60	Validation message (main.rs)	Enter a value that fails validation	message	no reference yet
-VIS-61	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	no reference yet
-VIS-62	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	no reference yet
-VIS-63	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	no reference yet
-VIS-64	Specify Calculation (workspace.rs)	Script Workspace › a step's calculation	empty	no reference yet
-VIS-65	Confirm file write (script_ui.rs)	A data file step that writes	message	no reference yet
-VIS-66	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	no reference yet
-VIS-67	New Layout/Report (design.rs)	Layouts › New Layout/Report…	defaults	no reference yet
-VIS-68	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	no reference yet
-VIS-69	Add Fields to Portal (design.rs)	Portal Setup › OK	Factures fields	no reference yet
-VIS-70	Part Definition (design/parts_ui.rs)	Part Setup › Create…	Body	no reference yet
-VIS-71	Specify Script (design/controls_ui.rs)	Button Setup › Perform Script › Specify	script S	no reference yet
-VIS-72	Button action step (design/controls_ui.rs)	Button Setup › a step with options	defaults	no reference yet
-VIS-73	Tab Control Setup (design/controls_ui.rs)	Layout mode › tab control tool › draw	two panels	no reference yet
-VIS-74	Slide Control Setup (design/controls_ui.rs)	Format › Slide Control Setup…	defaults	no reference yet
-VIS-75	Chart Setup (design/objects.rs)	Layout mode › chart tool › draw	Factures::Montant	no reference yet
-VIS-76	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	Clients	no reference yet
-VIS-77	Web Viewer Setup (design/objects.rs)	Layout mode › web viewer tool › draw	empty	no reference yet
-VIS-78	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme	no reference yet
-VIS-79	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	no reference yet
-VIS-80	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet
-VIS-81	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	no reference yet
-VIS-82	Main window, List view (views.rs)	View › View as List	Clients	no reference yet
-VIS-83	Main window, Table view (views.rs)	View › View as Table	Clients	no reference yet
-VIS-84	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	no reference yet
-VIS-85	Background window (windows.rs)	Window › New Window	Clients	no reference yet
+VIS-27	Main window, Layout mode, Inspector on Style (design/panes.rs)	Layout mode › Inspector › Styles	Clients layout, field Nom selected, « Par défaut » style	verified
+VIS-28	Main window, Layout mode, Inspector on Appearance (design/panes.rs)	Layout mode › Inspector › Appearance	Clients layout, field Nom selected	snapshot, fails: 5 of 51 (Appearance tab not drawn as FileMaker yet)
+VIS-29	Main window, Layout mode, Inspector on Data (design/panes.rs)	Layout mode › Inspector › Data	Clients layout, field Nom selected	snapshot, fails: 5 of 37 (Data tab not drawn as FileMaker yet)
+VIS-30	Specify Script, from a button (design/controls_ui.rs)	Layout mode › button tool › draw › Perform Script	reference, no snapshot yet
+VIS-31	Show Custom Dialog options (script_ui.rs)	Script Workspace › Show Custom Dialog › options	General tab, defaults	reference, no snapshot yet
+VIS-32	Main window, List view (views.rs)	View › View as List	Clients	verified
+VIS-33	Main window, Table view (views.rs)	View › View as Table	Clients	verified
+VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 18 of 23 (the page: FileMaker draws the printer's page, 575 px wide, objects 2 px in; BaseCraft US Letter with 36 pt margins)
+VIS-35	Print (system dialog)	File › Print…	Browse mode, Clients	system dialog, not drawn by BaseCraft
+VIS-36	Manage Security (security_ui.rs)	File › Manage › Security…	Admin account	reference, no snapshot yet
+VIS-37	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom Functions…	empty list	reference, no snapshot yet
+VIS-38	File Options (spelling_ui.rs)	File › File Options…	Open tab	reference, no snapshot yet
+VIS-39	Launch Center (launch.rs)	File › Launch Center	Recent tab	reference, no snapshot yet
+VIS-40	Launch Center, Create tab (launch.rs)	File › Launch Center › Create	Create tab	reference, no snapshot yet
+VIS-41	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	reference, no snapshot yet
+VIS-42	Value list field values (value_lists_ui.rs)	Edit Value List › Use values from field › Specify…	no field chosen	reference, no snapshot yet
+VIS-43	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	reference, no snapshot yet
+VIS-44	Add Fields to Portal (design.rs)	Portal Setup › OK	Factures fields	reference, no snapshot yet
+VIS-45	New Layout/Report (design.rs)	Layouts › New Layout/Report…	defaults	reference, no snapshot yet
+VIS-46	Part Definition (design/parts_ui.rs)	Part Setup › Create…	Body	reference, no snapshot yet
+VIS-47	Tab Control Setup (design/controls_ui.rs)	Layout mode › tab control tool › draw	two panels	reference, no snapshot yet
+VIS-48	Chart Setup (design/objects.rs)	Layout mode › chart tool › draw	Factures::Montant	reference, no snapshot yet
+VIS-49	Go to Record (browse.rs)	Records › Go to Record…	record 1 of 2	reference, no snapshot yet
+VIS-50	Omit Multiple (records.rs)	Records › Omit Multiple…	1	reference, no snapshot yet
+VIS-51	Replace Field Contents (records.rs)	Records › Replace Field Contents…	field Nom	reference, no snapshot yet
+VIS-52	Insert from Index (editing.rs)	Insert › From Index…	field Nom	reference, no snapshot yet
+VIS-53	Save Find (browse.rs)	Requests › Save Find…	after a find	reference, no snapshot yet
+VIS-54	Edit Saved Finds (browse.rs)	Records › Saved Finds › Edit Saved Finds…	empty list	reference, no snapshot yet
+VIS-55	Delete confirmation (records.rs)	Records › Delete Record…	message	reference, no snapshot yet
+VIS-56	Revert Record (browse.rs)	Records › Revert Record…	message	reference, no snapshot yet
+VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	reference, no snapshot yet
+VIS-58	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	reference, no snapshot yet
+VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	reference, no snapshot yet
+VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	reference, no snapshot yet
+VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	reference, no snapshot yet
+VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	reference, no snapshot yet
+VIS-63	Save a Copy As (menus.rs)	File › Save a Copy As…	copy of current file	reference, no snapshot yet
+VIS-64	Recover (recover_ui.rs)	File › Recover…	file picked	reference, no snapshot yet
+VIS-65	Import Folder (records.rs)	File › Import Records › Folder…	defaults	reference, no snapshot yet
+VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	reference, no snapshot yet
+VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	reference, no snapshot yet
+VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	reference, no snapshot yet
+VIS-69	Add-ons (addons_ui.rs)	Tools › Add-ons…	none installed	reference, no snapshot yet
+VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet
+VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	no reference yet
+VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet
+VIS-73	Uninstall add-on (addons_ui.rs)	Add-ons › Uninstall	message	no reference yet
+VIS-74	Open URL (objects.rs, script_ui.rs)	A web link or Open URL step	the URL	no reference yet
+VIS-75	Custom Dialog (main.rs)	A Show Custom Dialog step	two buttons	no reference yet
+VIS-76	Confirm file write (script_ui.rs)	A data file step that writes	message	no reference yet
+VIS-77	Slide Control Setup (design/controls_ui.rs)	Format › Slide Control Setup…	defaults	no reference yet
+VIS-78	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	Clients	no reference yet
+VIS-79	Web Viewer Setup (design/objects.rs)	Layout mode › web viewer tool › draw	empty	no reference yet
+VIS-80	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme	no reference yet
+VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	no reference yet
+VIS-82	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet
+VIS-83	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	no reference yet

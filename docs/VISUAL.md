@@ -2,11 +2,14 @@
 
 BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
-[`docs/visual/windows.tsv`](visual/windows.tsv): `VIS-01` to `VIS-15`, `VIS-17`, `VIS-19`,
-`VIS-20`, `VIS-22` and `VIS-24` have a snapshot test. The ids are the
-analyst's: windows with a reference and no snapshot yet say so (`VIS-16`,
-`VIS-18`, `VIS-21`, `VIS-23`, `VIS-25`, `VIS-26`); BaseCraft's
-other windows follow, listed with "no reference yet".
+[`docs/visual/windows.tsv`](visual/windows.tsv). From `VIS-01` to `VIS-69`
+the ids are the analyst's (one sheet each); `VIS-01` to `VIS-17`, `VIS-19`
+to `VIS-29` and `VIS-32` to `VIS-34` have a snapshot test, the others with
+a sheet say "reference, no snapshot yet". `VIS-35` (Print) is the system's
+print dialog, not drawn by BaseCraft. BaseCraft's other windows follow from
+`VIS-70`, listed with "no reference yet". Left out, as the user excluded
+them: the login and encryption password dialogs, Developer Utilities, ODBC
+and Open Remote.
 
 ## Files
 
@@ -38,7 +41,9 @@ fixture through the engine, as the analyst's `vis.fmp12` (VIS-00): tables
 Clients (Nom, Id, NomMaj = Upper ( Nom )) and Factures (ClientId, Montant,
 Total = total of Montant), the relationship Clients::Id = Factures::ClientId,
 value list « Liste » (Un, Deux, Trois), the Clients layout 1024 pt wide with
-a 110 pt top navigation part and a body, the three fields and their labels
+a 110 pt top navigation part and a 600 pt body (it runs past the window),
+its theme named « Bleu sommet » with the edit-box style names of VIS-27
+(names only), the three fields and their labels
 and a 3-row Factures portal at VIS-00's coordinates, script « S » (Show All
 Records, Go to Record [First], Commit Records [No dialog]), clients Dupont
 and Martin and invoices 120 and 80 of client 1. BaseCraft has its own theme,
@@ -125,20 +130,20 @@ measured as ink: BaseCraft names each text over its glyphs' ink.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 22 of 85 windows.
+Visually verified: 26 of 83 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
 - Pixels: mean absolute difference 1.3 / 255, 0.9% differ by more than 32 (not gating)
 - Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
-- Controls: 33 of 34 within ±2 px with the right label and font
+- Controls: 34 of 34 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 13 of 25 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **fail**
+Status: **pass**
 
 ### VIS-02 — Main window, Layout mode with the Inspector (design.rs)
 
-- Pixels: mean absolute difference 3.5 / 255, 2.7% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 3.4 / 255, 2.7% differ by more than 32 (not gating)
 - Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
 - Controls: 108 of 126 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 6 of 38 inside their BaseCraft control, the rest left to the pixel score
@@ -201,7 +206,7 @@ Status: **pass**
 
 ### VIS-09 — Main window, Find mode (main.rs)
 
-- Pixels: mean absolute difference 1.5 / 255, 1.1% differ by more than 32 (not gating)
+- Pixels: mean absolute difference 1.4 / 255, 1.1% differ by more than 32 (not gating)
 - Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
 - Controls: 31 of 31 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 10 of 21 inside their BaseCraft control, the rest left to the pixel score
@@ -324,7 +329,7 @@ Status: **pass**
 
 - Pixels: mean absolute difference 5.8 / 255, 4.6% differ by more than 32 (not gating)
 - Window: FileMaker 716 × 516 px, BaseCraft 714 × 484 px (scale 1 / 1)
-- Controls: 41 of 45 within ±2 px with the right label and font
+- Controls: 43 of 47 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 3 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**
@@ -356,155 +361,205 @@ Status: **pass**
 
 Status: **pass**
 
-### VIS-27 — Launch Center (launch.rs)
+### VIS-27 — Main window, Layout mode, Inspector on Style (design/panes.rs)
+
+- Pixels: mean absolute difference 3.0 / 255, 2.2% differ by more than 32 (not gating)
+- Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
+- Controls: 24 of 24 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
+### VIS-28 — Main window, Layout mode, Inspector on Appearance (design/panes.rs)
+
+- Pixels: mean absolute difference 4.1 / 255, 3.0% differ by more than 32 (not gating)
+- Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
+- Controls: 5 of 51 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 5 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-29 — Main window, Layout mode, Inspector on Data (design/panes.rs)
+
+- Pixels: mean absolute difference 5.0 / 255, 3.8% differ by more than 32 (not gating)
+- Window: FileMaker 1824 × 793 px, BaseCraft 1822 × 741 px (scale 1 / 1)
+- Controls: 5 of 37 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-30 — Specify Script, from a button (design/controls_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-28 — Relationship sort (manage_db.rs)
+### VIS-31 — Show Custom Dialog options (script_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-29 — Field Options, Summary (manage_db.rs)
+### VIS-32 — Main window, List view (views.rs)
+
+- Pixels: mean absolute difference 1.4 / 255, 0.9% differ by more than 32 (not gating)
+- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
+- Controls: 35 of 35 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 13 of 25 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
+### VIS-33 — Main window, Table view (views.rs)
+
+- Pixels: mean absolute difference 2.6 / 255, 1.7% differ by more than 32 (not gating)
+- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
+- Controls: 41 of 41 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 13 of 20 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
+### VIS-34 — Main window, Preview mode (preview.rs)
+
+- Pixels: mean absolute difference 4.0 / 255, 3.8% differ by more than 32 (not gating)
+- Window: FileMaker 1266 × 793 px, BaseCraft 1264 × 741 px (scale 1 / 1)
+- Controls: 18 of 23 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 3 of 12 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
+
+### VIS-35 — Print (system dialog)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-30 — Value list field values (value_lists_ui.rs)
+### VIS-36 — Manage Security (security_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-31 — Manage Custom Functions (custom_functions.rs)
+### VIS-37 — Manage Custom Functions (custom_functions.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-32 — Manage Security (security_ui.rs)
+### VIS-38 — File Options (spelling_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-33 — Login (security_ui.rs)
+### VIS-39 — Launch Center (launch.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-34 — Encryption password (security_ui.rs)
+### VIS-40 — Launch Center, Create tab (launch.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-35 — Developer Utilities / encrypt a copy (security_ui.rs)
+### VIS-41 — Field Options, Summary (manage_db.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-36 — Go to Record (browse.rs)
+### VIS-42 — Value list field values (value_lists_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-37 — Save Find (browse.rs)
+### VIS-43 — Relationship sort (manage_db.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-38 — Edit Saved Finds (browse.rs)
+### VIS-44 — Add Fields to Portal (design.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-39 — Save record? (browse.rs)
+### VIS-45 — New Layout/Report (design.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-40 — Revert Record (browse.rs)
+### VIS-46 — Part Definition (design/parts_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-41 — Omit Multiple (records.rs)
+### VIS-47 — Tab Control Setup (design/controls_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-42 — Delete confirmation (records.rs)
+### VIS-48 — Chart Setup (design/objects.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-43 — Replace Field Contents (records.rs)
+### VIS-49 — Go to Record (browse.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-44 — Import Folder (records.rs)
+### VIS-50 — Omit Multiple (records.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-45 — XML Data Source (records.rs)
+### VIS-51 — Replace Field Contents (records.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-46 — ODBC Data Source (records.rs)
+### VIS-52 — Insert from Index (editing.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-47 — Save a Copy As (menus.rs)
+### VIS-53 — Save Find (browse.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-48 — Recover (recover_ui.rs)
+### VIS-54 — Edit Saved Finds (browse.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-49 — Open Remote (remote_ui.rs)
+### VIS-55 — Delete confirmation (records.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-50 — Hosted script run (remote_ui.rs)
+### VIS-56 — Revert Record (browse.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-51 — Check Spelling (spelling_ui.rs)
+### VIS-57 — Validation message (main.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-52 — Select Dictionaries (spelling_ui.rs)
+### VIS-58 — Save layout changes? (main.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-53 — Edit User Dictionary (spelling_ui.rs)
+### VIS-59 — Delete layout (design.rs, manage_layouts.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-54 — File Options (spelling_ui.rs)
+### VIS-60 — Data Viewer (main.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-55 — Add-ons (addons_ui.rs)
+### VIS-61 — Script Debugger (debugger.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-56 — Uninstall add-on (addons_ui.rs)
+### VIS-62 — Customize Status Toolbar (toolbar.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-57 — Insert from Index (editing.rs)
+### VIS-63 — Save a Copy As (menus.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-58 — Open URL (objects.rs, script_ui.rs)
+### VIS-64 — Recover (recover_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-59 — Custom Dialog (main.rs)
+### VIS-65 — Import Folder (records.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-60 — Validation message (main.rs)
+### VIS-66 — Check Spelling (spelling_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-61 — Save layout changes? (main.rs)
+### VIS-67 — Select Dictionaries (spelling_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-62 — Data Viewer (main.rs)
+### VIS-68 — Edit User Dictionary (spelling_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-63 — Script Debugger (debugger.rs)
-
-Status: **no BaseCraft snapshot** (run the snapshot test).
-
-### VIS-64 — Specify Calculation (workspace.rs)
+### VIS-69 — Add-ons (addons_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 

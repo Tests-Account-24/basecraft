@@ -20,6 +20,7 @@ pub fn tx(key: &'static str) -> &'static str {
     match key {
         "Found" => "Trouvés",
         "Records" => "Enregistrements",
+        "Edit..." => "Modifier...",
         "Requests" => "Requêtes",
         "Find Requests" => "Requêtes de recherche",
         "Delete Request" => "Supprimer la requête",
@@ -57,6 +58,11 @@ pub fn tx(key: &'static str) -> &'static str {
         "Next request" => "Requête suivante",
         "Request number" => "Numéro de requête",
         "Request slider" => "Curseur des requêtes",
+        "Page navigation" => "Navigation des pages",
+        "Previous page" => "Page précédente",
+        "Next page" => "Page suivante",
+        "Page number" => "Numéro de page",
+        "Page slider" => "Curseur des pages",
         "Omit request" => "Ignorer(x)",
         "Layout bar" => "Barre de modèle",
         "Content" => "Contenu",
@@ -571,10 +577,23 @@ impl App {
     ) {
         let mode = self.mode();
         let at = |r| chrome::at(o, r);
-        // Find mode: the requests, no pie (VIS-09).
+        // Find mode: the requests, no pie (VIS-09); Preview: the pages,
+        // no pie (VIS-34).
         let find = mode == Mode::Find;
-        let k = |rec: &'static str, req: &'static str| tx(if find { req } else { rec });
-        let width = if find { 264.0 } else { 312.0 };
+        let preview = mode == Mode::Preview;
+        let k = |rec: &'static str, req: &'static str| {
+            tx(match (find, preview) {
+                (true, _) => req,
+                (_, true) => match rec {
+                    "Record navigation" => "Page navigation",
+                    "Previous record" => "Previous page",
+                    "Next record" => "Next page",
+                    _ => "Page slider",
+                },
+                _ => rec,
+            })
+        };
+        let width = if find || preview { 264.0 } else { 312.0 };
         chrome::region(
             ui,
             at([3.0, 9.0, width, 46.0]),
@@ -638,8 +657,12 @@ impl App {
         ui.spacing_mut().interact_size.y = r;
         let r = edit;
         crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
-        if find {
-            let name = tx("Request number");
+        if find || preview {
+            let name = tx(if find {
+                "Request number"
+            } else {
+                "Page number"
+            });
             ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
         }
         ui.painter().rect_stroke(
@@ -718,7 +741,7 @@ impl App {
             ui.scope_id().with("bc_records_pie"),
             egui::Sense::hover(),
         );
-        if find {
+        if find || preview {
             return self.request_counts(ui, o, count);
         }
         r.widget_info(|| {
@@ -753,8 +776,21 @@ impl App {
             );
         };
         let caption = |ui: &egui::Ui, s: &str| {
-            // Painted only: the Records menu is the one "Records" for the
-            // tests and screen readers.
+            // Not a label: the Records menu is the one "Records" for the
+            // tests and screen readers: the caption is a value (VIS-01).
+            let r = chrome::at(o, [194.0, 40.0, 191.0, 18.0]);
+            let resp = ui.interact(
+                r,
+                ui.scope_id().with(("bc_caption", s)),
+                egui::Sense::hover(),
+            );
+            resp.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, s);
+                info.label = None;
+                info.current_text_value = Some(s.to_owned());
+                info
+            });
+            crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 11.0);
             let at = o + egui::vec2(194.0, 47.0);
             chrome::label(
                 ui.painter(),
@@ -770,17 +806,6 @@ impl App {
                 line(ui, 9.0, 108.0, &count.to_string());
                 line(ui, 24.0, 108.0, tr("Total"));
                 caption(ui, tx("Find Requests"));
-            }
-            // "?" until the pages are counted (APP-01 §2.2).
-            Mode::Preview => {
-                let n = if self.pages == 0 {
-                    "?".to_string()
-                } else {
-                    count.to_string()
-                };
-                line(ui, 9.0, 108.0, &n);
-                line(ui, 24.0, 108.0, tr("Total"));
-                caption(ui, tx("Pages"));
             }
             _ => {
                 let t = self.table().unwrap_or_default();
@@ -809,7 +834,18 @@ impl App {
     /// Find mode's counts at 158 pt (no pie): the requests, « Total », and
     /// the caption cut where the next button starts (VIS-09).
     fn request_counts(&self, ui: &egui::Ui, o: egui::Pos2, count: usize) {
-        for (y, s) in [(9.0, count.to_string()), (24.0, tr("Total").to_string())] {
+        let preview = self.mode() == Mode::Preview;
+        // "?" until the pages are counted (APP-01 §2.2, VIS-34): until the
+        // last page is reached.
+        // ponytail: back on an earlier page it says "?" again; keep a
+        // counted flag if that matters.
+        let counted = self.page > 0 && self.page + 1 >= self.pages;
+        let n = if preview && !counted {
+            "?".to_string()
+        } else {
+            count.to_string()
+        };
+        for (y, s) in [(9.0, n), (24.0, tr("Total").to_string())] {
             chrome::text(
                 ui,
                 chrome::at(o, [158.0, y, 108.0, 15.0]),
@@ -818,8 +854,12 @@ impl App {
                 Color32::BLACK,
             );
         }
-        let s = tx("Find Requests");
-        let rect = chrome::at(o, [158.0, 40.0, 222.0, 18.0]);
+        let (s, cw) = if preview {
+            (tx("Pages"), 191.0)
+        } else {
+            (tx("Find Requests"), 222.0)
+        };
+        let rect = chrome::at(o, [158.0, 40.0, cw, 18.0]);
         let r = ui.interact(
             rect,
             ui.scope_id().with("bc_requests_caption"),
@@ -1390,7 +1430,7 @@ impl App {
             // formatting bar toggle and Edit Layout (APP-01 §2.2).
             if chrome::text_button(
                 &ui,
-                at([397.0, 4.0, 98.0, 18.0]),
+                at([397.0, 4.0, 137.0, 18.0]),
                 tr("Exit Preview"),
                 true,
                 chrome::BUTTON,
@@ -1431,7 +1471,12 @@ impl App {
             if chrome::text_button(
                 &ui,
                 at([w - 108.0, 4.0, 103.0, 18.0]),
-                tr("Edit Layout"),
+                // Table view says « Modifier... » (VIS-33).
+                if self.view == View::Table {
+                    tx("Edit...")
+                } else {
+                    tr("Edit Layout")
+                },
                 true,
                 chrome::BUTTON,
             )
