@@ -563,7 +563,7 @@ location. Without them, those tests are skipped, as on CI.
 
 It is at an early stage: its progress is tracked in [its STATUS page](https://github.com/ripleyXLR8/basecraft-server/blob/main/docs/STATUS.md).
 
-Unlike BaseCraft, it is not clean-room, so no code moves from that project into this one.
+The two projects share no code.
 
 To work today on a file hosted by FileMaker Server, use [Remote files](#remote-files-filemaker-server-data-api) above.
 
