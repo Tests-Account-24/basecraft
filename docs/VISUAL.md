@@ -3,10 +3,14 @@
 BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
 [`docs/visual/windows.tsv`](visual/windows.tsv). From `VIS-01` to `VIS-69`
-the ids are the analyst's (one sheet each); `VIS-01` to `VIS-17`, `VIS-19`
-to `VIS-30`, `VIS-31` to `VIS-34`, `VIS-36` to `VIS-40` and `VIS-49` to `VIS-54` have a snapshot test, the others with
-a sheet say "reference, no snapshot yet". `VIS-35` (Print) is the system's
-print dialog, not drawn by BaseCraft. BaseCraft's other windows follow from
+the ids are the analyst's (one sheet each; `VIS-31b` is `VIS-31`'s second
+tab); `VIS-01` to `VIS-17`, `VIS-19` to `VIS-34`, `VIS-36` to `VIS-62` and
+`VIS-65` to `VIS-69` have a snapshot test, the others with a sheet say
+"reference, no snapshot yet". `VIS-35` (Print), `VIS-63` (Save a Copy As)
+and `VIS-64` (Recover) are the system's dialogs, not drawn by BaseCraft;
+FileMaker's additions to the last two are in BaseCraft's own dialog before
+the system's (Save a Copy As: the copy's type, open the copy after saving,
+e-mail it greyed; Recover: Check Consistency). BaseCraft's other windows follow from
 `VIS-70`, listed with "no reference yet". Left out, as the user excluded
 them: the login and encryption password dialogs, Developer Utilities, ODBC
 and Open Remote.
@@ -63,7 +67,8 @@ dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
 Specify Field, Specify Script, Import Field Mapping, Export Records, Manage
 Security, Manage Custom Functions, File Options, Show Custom Dialog's
 options, Go to Record, Omit Multiple, Replace Field Contents, Insert from
-Index, Save Find and Edit Saved Finds) are their own OS
+Index, Save Find, Edit Saved Finds, Import Folder, the three spelling
+dialogs and the add-ons chooser) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
 The Launch Center opened from File (VIS-39, VIS-40) is a tool window of
@@ -153,14 +158,21 @@ property sheet in « MS Shell Dlg 2 », which Windows draws in Tahoma 11 px
 (`tahoma.ttf`, read at run time, never bundled); « Help » stays in
 English. The kinds « bouton cadenas » and the glyphs ▶ and ■ after a
 button's name are descriptive; tab pages and lines (« page », « ligne »)
-are drawn elements.
+are drawn elements. Check Spelling (VIS-66) runs on a small word list
+made in the test (BaseCraft ships no dictionary) that suggests Dupant,
+Dupent and Dupons for « Dupont »; Select Dictionaries (VIS-67) shows a word
+list named « Français » as the main dictionary and a neutral user
+dictionary path (masked in the reference). The add-ons chooser (VIS-69)
+follows the sheet's layout at 1000 × 600 px (FileMaker's was 3824 px wide):
+the right- and bottom-anchored controls stay off by the size difference;
+Claris's add-ons and Marketplace link are in `compare.py`'s `NOT_OURS`.
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 56 of 83 windows.
+Visually verified: 60 of 84 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -220,10 +232,10 @@ Status: **pass**
 
 - Pixels: mean absolute difference 4.4 / 255, 3.5% differ by more than 32 (not gating)
 - Window: FileMaker 1046 × 673 px, BaseCraft 1044 × 641 px (scale 1 / 1)
-- Controls: 69 of 69 within ±2 px with the right label and font
+- Controls: 68 of 69 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 9 of 17 inside their BaseCraft control, the rest left to the pixel score
 
-Status: **pass**
+Status: **fail**
 
 ### VIS-08 — Sort Records (browse.rs)
 
@@ -433,6 +445,15 @@ Status: **pass**
 - Window: FileMaker 596 × 563 px, BaseCraft 594 × 531 px (scale 1 / 1)
 - Controls: 38 of 38 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 4 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
+### VIS-31b — Show Custom Dialog options, Input Fields tab (workspace.rs)
+
+- Pixels: mean absolute difference 5.2 / 255, 4.3% differ by more than 32 (not gating)
+- Window: FileMaker 596 × 563 px, BaseCraft 594 × 531 px (scale 1 / 1)
+- Controls: 26 of 26 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **pass**
 
@@ -710,32 +731,57 @@ Status: **fail**
 
 Status: **pass**
 
-### VIS-63 — Save a Copy As (menus.rs)
+### VIS-63 — Save a Copy As (system dialog; menus.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
-### VIS-64 — Recover (recover_ui.rs)
+### VIS-64 — Recover (system dialog; recover_ui.rs)
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
 ### VIS-65 — Import Folder (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 13.4 / 255, 10.7% differ by more than 32 (not gating)
+- Window: FileMaker 467 × 360 px, BaseCraft 465 × 328 px (scale 1 / 1)
+- Controls: 13 of 13 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-66 — Check Spelling (spelling_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 5.8 / 255, 5.2% differ by more than 32 (not gating)
+- Window: FileMaker 338 × 278 px, BaseCraft 336 × 246 px (scale 1 / 1)
+- Controls: 15 of 15 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-67 — Select Dictionaries (spelling_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 9.8 / 255, 9.1% differ by more than 32 (not gating)
+- Window: FileMaker 449 × 207 px, BaseCraft 447 × 175 px (scale 1 / 1)
+- Controls: 9 of 9 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-68 — Edit User Dictionary (spelling_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 1.6 / 255, 1.9% differ by more than 32 (not gating)
+- Window: FileMaker 297 × 277 px, BaseCraft 295 × 245 px (scale 1 / 1)
+- Controls: 10 of 10 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-69 — Add-ons (addons_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 4.4 / 255, 3.4% differ by more than 32 (not gating)
+- Window: FileMaker 3826 × 1016 px, BaseCraft 1000 × 600 px (scale 1 / 1)
+- Controls: 1 of 5 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 57 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
 
 <!-- report:end -->

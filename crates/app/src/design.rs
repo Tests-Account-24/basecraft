@@ -325,6 +325,8 @@ pub struct Designer {
     themes: themes::Themes,
     /// A request for the app: leave the layout, or run a Layouts command.
     pub pending: Option<Then>,
+    /// The Objects pane's + was clicked: the app opens the add-ons chooser.
+    pub open_addons: bool,
     /// Inspector property last edited: consecutive edits make one undo step.
     touched: Option<&'static str>,
     /// Display names of the named styles seen in the file (CSS name → name).
@@ -522,6 +524,7 @@ impl Designer {
             ask: None,
             themes: Default::default(),
             pending: None,
+            open_addons: false,
             touched: None,
             displays,
             fonts,

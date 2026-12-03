@@ -64,11 +64,19 @@ pub fn packages(dir: &Path, fs: &dyn FileSystem) -> Vec<(String, Files)> {
     out
 }
 
+/// The add-ons chooser: the folder listed, the tile selected (group,
+/// index) and the search box.
+pub struct Chooser {
+    folder: PathBuf,
+    sel: Option<(usize, usize)>,
+    search: String,
+}
+
 /// Tools › Add-ons…
 #[derive(Default)]
 pub struct State {
-    /// The dialog: the folder listed and the selected package.
-    open: Option<(PathBuf, Option<usize>)>,
+    /// The dialog.
+    open: Option<Chooser>,
     /// Add-ons installed in this session, newest last.
     pub installed: Vec<Manifest>,
     /// Uninstall asked for this one: « Supprimer définitivement… ».
@@ -118,8 +126,17 @@ impl App {
     /// Tools › Add-ons…
     pub(crate) fn open_addons(&mut self) {
         if let Some(d) = dir() {
-            self.addons.open = Some((d, None));
+            self.open_addons_in(d);
         }
+    }
+
+    /// The chooser on the packages of `folder`.
+    pub(crate) fn open_addons_in(&mut self, folder: PathBuf) {
+        self.addons.open = Some(Chooser {
+            folder,
+            sel: None,
+            search: String::new(),
+        });
     }
 
     /// Installs `files` into the open file; returns its manifest's index.
@@ -160,79 +177,223 @@ impl App {
         Ok(left)
     }
 
+    /// « Extensions » with VIS-69's layout rules at a normal size: the
+    /// title and the search box, 160 × 160 tiles in groups (the packages
+    /// of BaseCraft's extensions folder, then those installed in this
+    /// session), a 325 px detail panel at the right, *Choisir* / *Annuler*
+    /// on a light blue bar. FileMaker's add-ons and Claris Marketplace
+    /// link are Claris content: not shown.
     pub(crate) fn addons_dialog(&mut self, ctx: &egui::Context) {
-        let Some((folder, sel)) = self.addons.open.clone() else {
+        use crate::wpf::{self, INK, at};
+        let Some(mut st) = self.addons.open.take() else {
             return;
         };
-        let list = packages(&folder, &RealFs);
-        let mut sel = sel.filter(|i| *i < list.len());
+        let list = packages(&st.folder, &RealFs);
         let (mut install, mut uninstall, mut close) = (None, None, false);
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut folder2 = folder.clone();
-        egui::Modal::new(egui::Id::NULL.with("addons")).show(ctx, |ui| {
-            ui.set_min_width(460.0);
-            ui.heading(l("Extensions", "Add-ons"));
-            ui.horizontal(|ui| {
-                ui.label(folder.display().to_string());
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button(l("Dossier…", "Folder…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().set_directory(&folder).pick_folder()
-                {
-                    folder2 = f;
+        let installed: Vec<String> = self
+            .addons
+            .installed
+            .iter()
+            .map(|m| m.title.clone())
+            .collect();
+        let size = [1000.0, 600.0];
+        let shut = wpf::sizable_dialog(ctx, "addons", l("Extensions", "Add-ons"), size, |ui| {
+            let o = wpf::origin(ui);
+            let full = ui.max_rect();
+            let (w, h) = (full.width(), full.height());
+            let p = ui.painter().clone();
+            p.rect_filled(full, 0.0, egui::Color32::WHITE);
+            // The bottom bar, the detail panel's left edge.
+            let bar = at(o, [1.0, h - 9.0, w, 40.0]);
+            p.rect_filled(bar, 0.0, crate::chrome::rgb(0xE0EBF1));
+            let px = 1.0 + w - 325.0;
+            let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xE3E3E3));
+            p.vline(o.x + px - 0.5, full.top()..=bar.top(), line);
+            // Title, bold 14 px.
+            let title = l("Extensions", "Add-ons");
+            let (bold, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
+            let big = egui::FontId::new(14.0, bold.clone());
+            let g = p.layout_no_wrap(title.into(), big, INK);
+            // Its box as WPF measures it (66 × 17; egui's ink is wider).
+            let tr = at(o, [23.0, 48.0, 66.0, 17.0]);
+            let id = ui.scope_id().with("addons_title");
+            ui.interact(tr, id, egui::Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+            crate::fonts::note(ui.ctx(), id, "Segoe UI", 14.0);
+            p.galley(tr.min - egui::vec2(0.0, 1.0), g, INK);
+            // The search box: a magnifier, the hint while empty.
+            let sx = px - 260.0;
+            let search = at(o, [sx, 43.0, 250.0, 24.0]);
+            let find = l("Rechercher", "Search");
+            wpf::region(ui, search, find);
+            let ink = crate::chrome::rgb(0x5B5B5B);
+            let c = search.min + egui::vec2(10.0, 11.0);
+            p.circle_stroke(c, 4.5, egui::Stroke::new(1.5, ink));
+            p.line_segment(
+                [c + egui::vec2(3.5, 3.5), c + egui::vec2(7.5, 7.5)],
+                egui::Stroke::new(1.5, ink),
+            );
+            let edit = egui::TextEdit::singleline(&mut st.search)
+                .id(ui.scope_id().with("addons_search"))
+                .font(egui::FontId::new(wpf::PX, egui::FontFamily::Proportional))
+                .frame(egui::Frame::NONE)
+                .desired_width(226.0);
+            ui.put(at(o, [sx + 22.0, 47.0, 226.0, 17.0]), edit);
+            if st.search.is_empty() {
+                let hint = crate::chrome::rgb(0x6D6D6D);
+                wpf::text_in(ui, at(o, [sx + 22.0, 48.0, 208.0, 15.0]), find, find, hint);
+            }
+            let q = st.search.to_lowercase();
+            let shown = |n: &str| q.is_empty() || n.to_lowercase().contains(&q);
+            // Groups of tiles, 180 px apart.
+            let per_row = ((px - 17.0) / 180.0).floor().max(1.0) as usize;
+            let groups = [
+                (
+                    l("Dans le dossier", "In the folder"),
+                    list.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
+                    false,
+                ),
+                (
+                    l("Installées dans ce fichier", "Installed in this file"),
+                    installed.clone(),
+                    true,
+                ),
+            ];
+            let mut y = 84.0;
+            for (gi, (name, items, done)) in groups.iter().enumerate() {
+                let items: Vec<(usize, &String)> =
+                    items.iter().enumerate().filter(|(_, n)| shown(n)).collect();
+                if *done && items.is_empty() {
+                    continue;
                 }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("addon_list")
-                .max_height(160.0)
-                .show(ui, |ui| {
-                    if list.is_empty() {
-                        ui.label(l(
-                            "Aucune extension dans ce dossier.",
-                            "No add-on in this folder.",
-                        ));
+                let rows = items.len().div_ceil(per_row).max(1);
+                let gh = 35.0 + 170.0 * rows as f32;
+                wpf::region(ui, at(o, [2.0, y, px - 3.0, gh]), name);
+                wpf::text(ui, o, 17.0, y + 8.0, name, INK);
+                if items.is_empty() {
+                    let none = l(
+                        "Aucune extension dans ce dossier.",
+                        "No add-on in this folder.",
+                    );
+                    wpf::text(ui, o, 17.0, y + 40.0, none, crate::chrome::rgb(0x6D6D6D));
+                }
+                for (k, (i, n)) in items.iter().enumerate() {
+                    let tx = 17.0 + 180.0 * (k % per_row) as f32;
+                    let ty = y + 35.0 + 170.0 * (k / per_row) as f32;
+                    let tile = at(o, [tx, ty, 160.0, 160.0]);
+                    let sel = st.sel == Some((gi, *i));
+                    let resp = ui.interact(
+                        tile,
+                        ui.scope_id().with(("addon_tile", gi, *i)),
+                        egui::Sense::click(),
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Tab, true, sel, n.as_str())
+                    });
+                    if resp.clicked() {
+                        st.sel = Some((gi, *i));
                     }
-                    for (i, (name, _)) in list.iter().enumerate() {
-                        if ui.selectable_label(sel == Some(i), name).clicked() {
-                            sel = Some(i);
-                        }
+                    if resp.double_clicked() && !done {
+                        install = Some(*i);
                     }
-                });
-            if ui
-                .add_enabled(
-                    sel.is_some(),
-                    egui::Button::new(l("Installer extension", "Install Add-on")),
-                )
-                .clicked()
-            {
-                install = sel;
+                    if sel || resp.hovered() {
+                        let fill = if sel { 0xF0 } else { 0xF7 };
+                        p.rect_filled(tile, 0.0, egui::Color32::from_gray(fill));
+                    }
+                    package_icon(&p, at(tile.min, [32.0, 21.0, 96.0, 96.0]));
+                    // The caption, on a blue label when selected.
+                    let w = (wpf::width(ui, n) + 6.0).min(156.0);
+                    let cap = egui::Rect::from_min_size(
+                        egui::pos2((tile.center().x - w / 2.0).round(), tile.top() + 124.0),
+                        egui::vec2(w, 19.0),
+                    );
+                    let ink = if sel {
+                        p.rect_filled(cap, 0.0, crate::chrome::rgb(0x0078D7));
+                        egui::Color32::WHITE
+                    } else {
+                        INK
+                    };
+                    wpf::text_in(ui, cap.shrink2(egui::vec2(3.0, 2.0)), n, n, ink);
+                }
+                y += gh;
             }
-            ui.separator();
-            ui.label(l("Installées dans ce fichier :", "Installed in this file:"));
-            for (i, m) in self.addons.installed.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(&m.title);
-                    if ui
-                        .button(l("Désinstaller extension", "Uninstall Add-on"))
-                        .clicked()
+            // The detail panel: the selected add-on.
+            let sel = st
+                .sel
+                .and_then(|(g, i)| groups.get(g)?.1.get(i).map(|n| (g, i, n.clone())));
+            if let Some((g, i, name)) = &sel {
+                package_icon(&p, at(o, [px + 14.0, 44.0, 299.0, 177.0]));
+                let r = at(o, [px + 15.0, 258.0, 286.0, 15.0]);
+                wpf::styled(ui, r, name, INK, [true, false]);
+                let about = if *g == 1 {
+                    l(
+                        "Installée dans ce fichier pendant cette session.",
+                        "Installed in this file during this session.",
+                    )
+                } else {
+                    l(
+                        "Extension du dossier des extensions de BaseCraft.",
+                        "Add-on of BaseCraft's extensions folder.",
+                    )
+                };
+                wpf::para(ui, at(o, [px + 15.0, 281.0, 286.0, 30.0]), about);
+                if *g == 1 {
+                    let r = at(o, [px + 15.0, 320.0, 160.0, 23.0]);
+                    if wpf::button(
+                        ui,
+                        r,
+                        l("Désinstaller extension", "Uninstall Add-on"),
+                        true,
+                        false,
+                    )
+                    .clicked()
                     {
-                        uninstall = Some(i);
+                        uninstall = Some(*i);
                     }
-                });
+                }
             }
-            if ui.button(l("Fermer", "Close")).clicked() {
+            // BaseCraft's folder where FileMaker links to its marketplace.
+            let r = at(o, [17.0, h - 1.0, 120.0, 22.0]);
+            #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+            let pick = wpf::button(
+                ui,
+                r,
+                l("Dossier...", "Folder..."),
+                cfg!(not(target_arch = "wasm32")),
+                false,
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            if pick.clicked()
+                && let Some(f) = rfd::FileDialog::new()
+                    .set_directory(&st.folder)
+                    .pick_folder()
+            {
+                st.folder = f;
+                st.sel = None;
+            }
+            let avail = matches!(sel, Some((0, ..)));
+            let r = at(o, [w - 179.0, h - 1.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Choisir", "Choose"), avail, true).clicked() {
+                install = sel.as_ref().map(|s| s.1);
+            }
+            let r = at(o, [w - 98.0, h - 1.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
                 close = true;
             }
+            wpf::grip(ui);
         });
         if let Some(i) = uninstall {
             self.addons.confirm = Some((i, true));
+            st.sel = None;
         }
         self.confirm_uninstall(ctx);
-        if let Some(i) = install
-            && let Err(e) = self.install_addon(&list[i].1)
-        {
-            self.error = Some(e);
+        if let Some(i) = install {
+            close = true;
+            if let Err(e) = self.install_addon(&list[i].1) {
+                self.error = Some(e);
+            }
         }
-        self.addons.open = (!close).then_some((folder2, sel));
+        self.addons.open = (!close && !shut).then_some(st);
     }
 
     /// *Désinstaller extension "<name>"* (§2.6).
@@ -275,6 +436,28 @@ impl App {
             self.error = Some(e);
         }
     }
+}
+
+/// BaseCraft's own picture of an add-on in its square `r`: a box.
+fn package_icon(p: &egui::Painter, r: egui::Rect) {
+    let s = r.width().min(r.height()) * 0.6;
+    let b = egui::Rect::from_center_size(r.center(), egui::vec2(s, s * 0.8));
+    let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xA0A0A0));
+    p.rect(
+        b,
+        4.0,
+        crate::chrome::rgb(0xE3E3E3),
+        line,
+        egui::StrokeKind::Inside,
+    );
+    let lid = egui::Rect::from_min_size(b.min, egui::vec2(b.width(), b.height() * 0.25));
+    p.rect(
+        lid,
+        4.0,
+        crate::chrome::rgb(0xCFCFCF),
+        line,
+        egui::StrokeKind::Inside,
+    );
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ VIS-03	Manage Database (manage_db.rs)	File › Manage › Database…	Fields tab
 VIS-04	Field Options (manage_db.rs)	Manage Database › Fields › select Id › Options…	Auto-Enter tab	verified
 VIS-05	Manage Value Lists (value_lists_ui.rs)	File › Manage › Value Lists…	List with « Liste »	verified
 VIS-06	Manage Layouts (manage_layouts.rs)	File › Manage › Layouts…	Clients and Factures listed	verified
-VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	verified
+VIS-07	Script Workspace (workspace.rs)	Scripts › Script Workspace…	Script S selected (3 steps)	snapshot, fails: 68 of 69 since sheet v1.2 (step line 2 back to 287 px by the character-cell rule; BaseCraft draws it 294 px, as in VIS-61)
 VIS-08	Sort Records (browse.rs)	Records › Sort Records…	Clients, no sort order	verified
 VIS-09	Main window, Find mode (main.rs)	View › Find Mode	Clients layout, one empty request	verified
 VIS-10	Preferences (prefs.rs)	Edit › Preferences…	General (default preferences)	verified
@@ -29,7 +29,8 @@ VIS-27	Main window, Layout mode, Inspector on Styles (design/panes.rs)	Layout mo
 VIS-28	Main window, Layout mode, Inspector on Appearance (design/panes.rs)	Layout mode › Inspector › Appearance	Clients layout, field Nom selected	verified
 VIS-29	Main window, Layout mode, Inspector on Data (design/panes.rs)	Layout mode › Inspector › Data	Clients layout, field Nom selected	verified
 VIS-30	Specify Script, from a button (design/controls_ui.rs)	Layout mode › button tool › draw › Perform Script	the new button, no script chosen	verified
-VIS-31	Show Custom Dialog options (workspace.rs)	Script Workspace › Show Custom Dialog › options	General tab, defaults	snapshot, fails: 34 of 38 (the four captions under the size and position boxes measure 10 px wide as drawn at 10 px, the sheet says about 9 px; size, position, input fields 2 and 3 and the password option greyed: not stored)
+VIS-31	Show Custom Dialog options (workspace.rs)	Script Workspace › Show Custom Dialog › options	General tab, defaults	verified
+VIS-31b	Show Custom Dialog options, Input Fields tab (workspace.rs)	Script Workspace › Show Custom Dialog › options › Input Fields	Input Fields tab, defaults	verified (input fields 2 and 3 and the password option greyed: not stored; FileMaker shows 2 and 3 enabled)
 VIS-32	Main window, List view (views.rs)	View › View as List	Clients	verified
 VIS-33	Main window, Table view (views.rs)	View › View as Table	Clients	verified
 VIS-34	Main window, Preview mode (preview.rs)	View › Preview Mode	Clients, page 1	snapshot, fails: 22 of 23 (A4 with the printer's non-printable bands, as v1.1 measures; « Dupont » printed 3 px wider than FileMaker's: Arial stands in for Helvetica Neue)
@@ -61,13 +62,13 @@ VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	me
 VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	verified
 VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	snapshot, fails: 23 of 24 (« Afficher enreg/requête/page [Premièr(e)] »: the same step measures 295 px wide in VIS-07 and 287 px here; BaseCraft draws it as the Script Workspace does, 294 px)
 VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	verified
-VIS-63	Save a Copy As (menus.rs)	File › Save a Copy As…	copy of current file	reference, no snapshot yet
-VIS-64	Recover (recover_ui.rs)	File › Recover…	file picked	reference, no snapshot yet
-VIS-65	Import Folder (records.rs)	File › Import Records › Folder…	defaults	reference, no snapshot yet
-VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	reference, no snapshot yet
-VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	reference, no snapshot yet
-VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	reference, no snapshot yet
-VIS-69	Add-ons (addons_ui.rs)	Tools › Add-ons…	none installed	reference, no snapshot yet
+VIS-63	Save a Copy As (system dialog; menus.rs)	File › Save a Copy As…	copy of current file	system dialog, not drawn by BaseCraft; FileMaker's additions (Save a: Copy of current file, After saving: open the file, e-mail it) are in BaseCraft's own Save a Copy As dialog before it (e-mail greyed)
+VIS-64	Recover (system dialog; recover_ui.rs)	File › Recover…	file picked	system dialog, not drawn by BaseCraft; FileMaker's addition (Check Consistency...) is in BaseCraft's own Open Damaged File step before it
+VIS-65	Import Folder (records.rs)	File › Import Records › Folder…	defaults	verified
+VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a misspelt word	verified (a small in-test word list in place of FileMaker's French dictionary)
+VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	verified (the main dictionary is a word list named « Français »; the user dictionary path neutral, masked in the reference; Select... and Create... greyed: the user dictionary has a fixed place)
+VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	verified
+VIS-69	Add-ons (addons_ui.rs)	Layout mode › Objects pane › Add-ons › +	none installed	snapshot, fails: 1 of 5 (FileMaker opened it 3824 px wide; at BaseCraft's 1000 × 600 px the search box, Choisir and Annuler are as far from the right and bottom edges as FileMaker's; the add-ons and the Marketplace link are Claris content, excluded)
 VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet
 VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	no reference yet
 VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet

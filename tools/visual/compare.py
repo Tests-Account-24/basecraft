@@ -204,14 +204,19 @@ def described(label):
 
 
 # What FileMaker shows that is not BaseCraft's to draw, in capture pixels:
-# Claris's remote announcement banner (VIS-40). Left to the pixel score.
-NOT_OURS = {"VIS-40": (121, 60, 558, 121)}
+# Claris's remote announcement banner (VIS-40); Claris's add-ons (their
+# tiles, groups and details) and its Marketplace link (VIS-69). Left to
+# the pixel score.
+NOT_OURS = {
+    "VIS-40": [(121, 60, 558, 121)],
+    "VIS-69": [(1, 83, 3499, 892), (3500, 31, 325, 944), (1597, 988, 308, 15)],
+}
 
 
 def not_ours(vis, ctl):
     """In a NOT_OURS area of window `vis` (`ctl` in capture pixels)."""
-    a = NOT_OURS.get(vis)
-    return bool(a) and a[0] <= ctl["x"] and a[1] <= ctl["y"] and ctl["x"] + ctl["w"] <= a[0] + a[2] and ctl["y"] + ctl["h"] <= a[1] + a[3]
+    return any(a[0] <= ctl["x"] and a[1] <= ctl["y"] and ctl["x"] + ctl["w"] <= a[0] + a[2] and ctl["y"] + ctl["h"] <= a[1] + a[3]
+               for a in NOT_OURS.get(vis, []))
 
 
 def decorative(ctl, states):
@@ -430,6 +435,8 @@ def check():
     assert described("(bouton Stop ■)") == ("stop", None) and decorative({"label": "(ligne 2)"}, {})
     assert not_ours("VIS-40", {"x": 136, "y": 143, "w": 78, "h": 25})
     assert not not_ours("VIS-40", {"x": 111, "y": 198, "w": 160, "h": 160})
+    assert not_ours("VIS-69", {"x": 17, "y": 119, "w": 160, "h": 160}) and not_ours("VIS-69", {"x": 3515, "y": 258, "w": 286, "h": 15})
+    assert not not_ours("VIS-69", {"x": 3645, "y": 983, "w": 75, "h": 22}) and not not_ours("VIS-01", {"x": 0, "y": 0, "w": 1, "h": 1})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)
     bc["widgets"][0]["rect"] = [699, 499, 88, 26]

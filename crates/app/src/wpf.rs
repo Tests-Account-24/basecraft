@@ -737,6 +737,16 @@ pub fn check_bare(ui: &Ui, r: Rect, name: &str, on: &mut bool, enabled: bool) ->
     check_box_at(ui, resp, r.min.x, r, on, enabled)
 }
 
+/// A greyed, unticked check box over `r` with its caption in the sheets'
+/// disabled ink, #838383 (VIS-31b).
+pub fn check_off(ui: &Ui, r: Rect, label: &str) -> Response {
+    let resp = toggle(ui, r, label, false, false, Role::CheckBox, false);
+    let dy = ((r.height() - 15.0) / 2.0).max(0.0).floor() - 1.0;
+    let g = galley(ui, label, INK_OFF);
+    ui.painter().galley(r.min + vec2(19.0, dy), g, INK_OFF);
+    check_box_at(ui, resp, r.min.x, r, &mut false, false)
+}
+
 fn check_box_at(
     ui: &Ui,
     resp: Response,

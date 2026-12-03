@@ -616,7 +616,18 @@ const WINDOWS: &[Vis] = &[
             h.run_steps(4);
             h.get_all_by_label("S").last().unwrap().click();
             h.run_steps(4);
-            h.state_mut().workspace.vis_custom_dialog();
+            h.state_mut().workspace.vis_custom_dialog(0);
+        },
+    },
+    Vis {
+        id: "VIS-31b",
+        crop: Crop::Area(|| modal("scd_options")),
+        open: |h| {
+            h.state_mut().open_workspace();
+            h.run_steps(4);
+            h.get_all_by_label("S").last().unwrap().click();
+            h.run_steps(4);
+            h.state_mut().workspace.vis_custom_dialog(1);
         },
     },
     Vis {
@@ -856,6 +867,62 @@ const WINDOWS: &[Vis] = &[
         id: "VIS-62",
         crop: Crop::Area(|| modal("bc_customize_toolbar")),
         open: |h| h.state_mut().bar.customize = true,
+    },
+    Vis {
+        id: "VIS-65",
+        crop: Crop::Area(|| modal("m8_folder")),
+        open: |h| h.state_mut().ask_import_folder(),
+    },
+    Vis {
+        id: "VIS-66",
+        crop: Crop::Area(|| modal("spelling")),
+        // « Zorblax » typed after « Dupont »; a small word list in place of
+        // FileMaker's French dictionary (BaseCraft ships none).
+        open: |h| {
+            let words = "dupant\ndupent\ndupons\nmartin\n";
+            crate::spelling_ui::set_main(Some(fmstore::spelling::WordList::parse(words)));
+            let app = h.state_mut();
+            let d = app.doc.as_mut().unwrap();
+            let t = &d.db.tables[0];
+            let nom = t.fields.iter().find(|f| f.name == "Nom").unwrap().id;
+            let t = t.id;
+            d.db.set_values(t, 0, &[(nom, "Dupont Zorblax".into())]);
+            app.open_spelling(crate::spelling_ui::Scope::Record);
+        },
+    },
+    Vis {
+        id: "VIS-67",
+        crop: Crop::Area(|| modal("spell_dicts")),
+        // A word list named « Français » as the main dictionary.
+        open: |h| {
+            let mut p = prefs::get();
+            p.french = Some(true);
+            p.dictionary = std::env::temp_dir()
+                .join("Français.txt")
+                .to_string_lossy()
+                .into_owned();
+            prefs::set(p);
+            h.state_mut().open_dictionaries();
+        },
+    },
+    Vis {
+        id: "VIS-68",
+        crop: Crop::Area(|| modal("spell_user")),
+        open: |h| h.state_mut().open_user_dictionary(),
+    },
+    Vis {
+        id: "VIS-69",
+        crop: Crop::Area(|| modal("addons")),
+        // From VIS-02's Objects pane, its +: no add-on installed (an
+        // empty folder), at a normal size (FileMaker's was 3824 px wide).
+        open: |h| {
+            inspector(h, design::Tab::Position);
+            h.run_steps(2);
+            h.get_by_label(design::panes::t("Install add-on")).click();
+            h.run_steps(2);
+            let none = std::env::temp_dir().join("bc_vis_no_addons");
+            h.state_mut().open_addons_in(none);
+        },
     },
 ];
 

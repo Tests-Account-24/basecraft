@@ -22,7 +22,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Recover…" => "Récupérer…",
         "Open Damaged File" => "Ouvrir fichier endommagé",
         "Choose…" => "Choisir…",
-        "Check Consistency…" => "Contrôler la cohérence…",
+        "Check Consistency…" => "Contrôler la cohérence...",
         "Open" => "Ouvrir",
         "Name Recovered File" => "Nommer le fichier récupéré",
         "Recovered file name:" => "Nom du fichier récupéré :",
