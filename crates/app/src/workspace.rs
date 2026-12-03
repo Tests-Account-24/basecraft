@@ -117,6 +117,9 @@ enum Slot {
     Path,
     /// Parameter *p* of a step kept raw ([`StepParams::Other`]).
     Param(u32),
+    /// Show Custom Dialog's button *i* label, its input field 1's label.
+    Button(usize),
+    InputLabel,
 }
 
 fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
@@ -124,6 +127,12 @@ fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
         return st.raw_params.calc(p);
     }
     match (&st.params, slot) {
+        (StepParams::ShowCustomDialog { buttons, .. }, Slot::Button(i)) => {
+            buttons.get(i).and_then(|b| b.label.clone())
+        }
+        (StepParams::ShowCustomDialog { input, .. }, Slot::InputLabel) => {
+            input.as_ref().and_then(|i| i.1.clone())
+        }
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
         | (StepParams::Pause(c), Slot::Main)
@@ -166,6 +175,19 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
         return;
     }
     match (&mut st.params, slot) {
+        (StepParams::ShowCustomDialog { buttons, .. }, Slot::Button(i)) => {
+            if buttons.len() <= i {
+                buttons.resize(
+                    i + 1,
+                    DialogButton {
+                        label: None,
+                        commit: false,
+                    },
+                );
+            }
+            buttons[i].label = v;
+        }
+        (StepParams::ShowCustomDialog { input: Some(i), .. }, Slot::InputLabel) => i.1 = v,
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
         | (StepParams::Pause(c), Slot::Main)
@@ -491,6 +513,21 @@ impl Workspace {
         }
     }
 
+    /// VIS-31: a new Show Custom Dialog step in the selected script, its
+    /// options dialog open.
+    #[cfg(test)]
+    pub(crate) fn vis_custom_dialog(&mut self) {
+        self.add_step(id::SHOW_CUSTOM_DIALOG);
+        let st = self
+            .selected
+            .and_then(|id| self.scripts.iter().find(|s| s.id == id))
+            .and_then(|s| s.steps.get(self.step?))
+            .cloned();
+        if let Some(st) = st {
+            self.ed.open_options(&st);
+        }
+    }
+
     fn add_step(&mut self, step: u16) {
         let at = self.step.map(|i| i + 1);
         let mut st = Step::new(step);
@@ -569,11 +606,11 @@ impl Workspace {
 
     /// The calculation dialog of the selected step's editor.
     fn calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
-        if self.ed.calc.is_none() {
+        if !self.ed.dialog_open() {
             return;
         }
         let Some(i) = self.step else {
-            self.ed.calc = None;
+            (self.ed.calc, self.ed.scd) = (None, None);
             return;
         };
         let Some(mut st) = self
@@ -582,7 +619,7 @@ impl Workspace {
             .and_then(|s| s.steps.get(i))
             .cloned()
         else {
-            self.ed.calc = None;
+            (self.ed.calc, self.ed.scd) = (None, None);
             return;
         };
         if self.ed.calc_dialog(ctx, doc, &mut st)
@@ -2063,8 +2100,17 @@ pub(crate) struct StepEditor {
     bufs: BTreeMap<Slot, String>,
     errors: BTreeMap<Slot, String>,
     calc: Option<CalcDialog>,
-    /// Button labels and the input label of a Show Custom Dialog step.
-    labels: Option<[String; 4]>,
+    /// Show Custom Dialog's options dialog (VIS-31), while open.
+    scd: Option<ScdDialog>,
+}
+
+/// Show Custom Dialog's options dialog: the step as it was (*Annuler*
+/// puts it back), the tab, whether *Titre* took the focus.
+#[derive(Clone, Debug)]
+struct ScdDialog {
+    before: Step,
+    tab: usize,
+    focused: bool,
 }
 
 impl StepEditor {
@@ -2072,7 +2118,7 @@ impl StepEditor {
     pub(crate) fn reset(&mut self) {
         self.bufs.clear();
         self.errors.clear();
-        self.labels = None;
+        self.scd = None;
     }
 
     /// Edits `st` in place: its options and its calculation fields (whose
@@ -2176,6 +2222,11 @@ impl StepEditor {
             };
         }
         let step_id = st.id;
+        if matches!(st.params, StepParams::ShowCustomDialog { .. })
+            && ui.button(tw("Options…")).clicked()
+        {
+            self.open_options(st);
+        }
         let mut calcs = Vec::new();
         match &mut st.params {
             StepParams::Comment(t) => {
@@ -2362,58 +2413,8 @@ impl StepEditor {
             StepParams::GoToObject { .. } => {
                 calcs.push((tr("Object Name:"), Slot::Main));
             }
-            StepParams::ShowCustomDialog { buttons, input, .. } => {
-                // Button labels and the input label are edited as text.
-                let labels = self.labels.get_or_insert_with(|| {
-                    let lab =
-                        |c: Option<&Calc>| c.map(|c| literal(&names.calc(c))).unwrap_or_default();
-                    [
-                        lab(buttons.first().and_then(|b| b.label.as_ref())),
-                        lab(buttons.get(1).and_then(|b| b.label.as_ref())),
-                        lab(buttons.get(2).and_then(|b| b.label.as_ref())),
-                        lab(input.as_ref().and_then(|i| i.1.as_ref())),
-                    ]
-                });
-                buttons.resize(
-                    3,
-                    DialogButton {
-                        label: None,
-                        commit: false,
-                    },
-                );
-                for (i, b) in buttons.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let l = ui.label(format!("{} {}:", tr("Button"), i + 1));
-                        let r = ui.text_edit_singleline(&mut labels[i]).labelled_by(l.id);
-                        if r.changed() {
-                            b.label = (!labels[i].is_empty())
-                                .then(|| Calc(fmp12::save::text_literal_tokens(&labels[i])));
-                        }
-                        ui.checkbox(&mut b.commit, tr("Commit data"));
-                    });
-                }
-                let mut f = input.as_ref().map(|i| i.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("Input field:"));
-                    field_picker(ui, "scd_input", doc, &mut f);
-                    if f.is_some() && ui.small_button("\u{2715}").clicked() {
-                        f = None;
-                    }
-                });
-                if let Some(f) = f {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Label:"));
-                        ui.text_edit_singleline(&mut labels[3]);
-                    });
-                    let label = (!labels[3].is_empty())
-                        .then(|| Calc(fmp12::save::text_literal_tokens(&labels[3])));
-                    *input = Some((f, label));
-                } else {
-                    *input = None;
-                }
-                calcs.push((tr("Title:"), Slot::Title));
-                calcs.push((tr("Message:"), Slot::Message));
-            }
+            // Edited in its options dialog (VIS-31), opened in `edit`.
+            StepParams::ShowCustomDialog { .. } => {}
             StepParams::Records { dialog, .. } => {
                 if step_id != id::NEW_RECORD && step_id != id::DUPLICATE_RECORD {
                     ui.checkbox(dialog, tr("With dialog"));
@@ -2514,6 +2515,298 @@ impl StepEditor {
     /// The calculation dialog of a field of `st`, while open; `true` when
     /// OK changed `st`.
     pub(crate) fn calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Step) -> bool {
+        if self.scd.is_some() {
+            return self.options_dialog(ctx, doc, st);
+        }
+        self.calc_modal(ctx, doc, st)
+    }
+
+    /// Whether one of the editor's dialogs is open.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.calc.is_some() || self.scd.is_some()
+    }
+
+    /// Show Custom Dialog's options dialog opens on *Général*.
+    fn open_options(&mut self, st: &Step) {
+        self.scd = Some(ScdDialog {
+            before: st.clone(),
+            tab: 0,
+            focused: false,
+        });
+    }
+
+    /// A text box over `r` named `label` holding the calculation `slot`
+    /// of `st` (compiled as typed), and its *Définir…* button at `def`.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: Rect,
+        def: Option<Rect>,
+        label: &str,
+        st: &mut Step,
+        slot: Slot,
+        names: &Names,
+    ) {
+        let buf = self.bufs.entry(slot).or_insert_with(|| {
+            slot_calc(st, slot).map_or(String::new(), |c| crate::fr_names::display(&names.calc(&c)))
+        });
+        if crate::wpf::text_box(ui, r, buf, label, true).changed() {
+            let src = buf.clone();
+            self.apply_calc(st, slot, &src, names);
+        }
+        if let Some(d) = def
+            && crate::wpf::button(ui, d, tw("Specify..."), true, false).clicked()
+        {
+            self.calc = Some(CalcDialog {
+                slot,
+                text: self.bufs.get(&slot).cloned().unwrap_or_default(),
+                error: None,
+                search: String::new(),
+                to: names.db.occurrences.first().map_or(0, |o| o.id),
+            });
+        }
+    }
+
+    /// « Options "Ouvrir boîte de dialogue personnalisée" » at VIS-31's
+    /// rectangles: a resizable 594 × 531 px WPF dialog with the tabs
+    /// *Général* and *Rubriques de saisie*, editing `st` as it goes
+    /// (*Annuler* puts it back); `true` when `st` changed. The window's
+    /// size and position, input fields 2 and 3 and the password option
+    /// are not stored by BaseCraft (not decoded, SCR-21): greyed.
+    fn options_dialog(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Step) -> bool {
+        use crate::wpf::{self, at};
+        let Some(mut d) = self.scd.take() else {
+            return false;
+        };
+        let names = Names {
+            db: &doc.db,
+            scripts: &[],
+        };
+        let entry = st.clone();
+        let mut done = None;
+        let step = step_label(st.id).unwrap_or("?");
+        let title = if french() {
+            format!("Options \"{step}\"")
+        } else {
+            format!("\"{step}\" Options")
+        };
+        let size = [594.0, 531.0];
+        let this = &mut *self;
+        let shut = wpf::sizable_dialog(ctx, "scd_options", &title, size, |ui| {
+            let o = wpf::origin(ui);
+            let (dw, dh) = (
+                ui.max_rect().width() - size[0],
+                ui.max_rect().height() - size[1],
+            );
+            let tabs = [tw("General"), tw("Input Fields")];
+            let page = at(o, [6.0, 56.0, 584.0 + dw, 461.0 + dh]);
+            wpf::tab_captions(ui, o, 8.0, 36.0, &tabs, d.tab);
+            if let Some(i) = wpf::tabs(ui, o, 8.0, 36.0, &tabs, d.tab, page) {
+                d.tab = i;
+            }
+            if d.tab == 0 {
+                this.general_tab(ui, o, st, &names, &mut d.focused);
+            } else {
+                this.inputs_tab(ui, o, st, &names, doc);
+            }
+            let b = |x: f32| at(o, [x + dw, 527.0 + dh, 94.0, 23.0]);
+            if wpf::button(ui, b(378.0), "OK", true, false).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(ui, b(486.0), tr("Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
+            wpf::grip(ui);
+            // The calculation of a *Définir…*, over this dialog.
+            if this.calc.is_some() {
+                this.calc_modal(ui.ctx(), doc, st);
+            }
+        });
+        match done {
+            Some(true) => {}
+            Some(false) => *st = d.before.clone(),
+            None if shut => *st = d.before.clone(),
+            None => self.scd = Some(d),
+        }
+        if !self.dialog_open() {
+            self.bufs.clear();
+            self.errors.clear();
+        }
+        *st != entry
+    }
+
+    /// *Général*: title, message, the three buttons, size and position.
+    fn general_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: egui::Pos2,
+        st: &mut Step,
+        names: &Names,
+        focused: &mut bool,
+    ) {
+        use crate::wpf::{self, INK, at};
+        let (intro, shown) = if french() {
+            (
+                "Indiquez le titre, le message et les boutons que vous souhaitez afficher dans la boîte de dialogue. Pour le titre et le message, vous pouvez entrer des valeurs spécifiques ou les obtenir à partir d'un calcul.",
+                "Indiquez le titre, le message et les boutons que vous souhaitez afficher dans la boîte de dialogue. Pour\nle titre et le message, vous pouvez entrer des valeurs spécifiques ou les obtenir à partir d'un calcul.",
+            )
+        } else {
+            let s = "Specify the title, message and buttons that you wish to display in the dialog. For the title and message, you can enter specific values or get them from a calculation.";
+            (s, s)
+        };
+        wpf::para_lines(ui, at(o, [27.0, 65.0, 542.0, 30.0]), intro, shown);
+        let titre = tw("Title");
+        wpf::text(ui, o, 32.0, 114.0, titre, INK);
+        if !*focused {
+            wpf::select_all(ui, titre);
+            *focused = true;
+        }
+        let def = |y: f32| Some(at(o, [499.0, y, 70.0, 23.0]));
+        let tr_ = at(o, [27.0, 134.0, 464.0, 23.0]);
+        self.slot_box(ui, tr_, def(134.0), titre, st, Slot::Title, names);
+        let message = tw("Message");
+        wpf::text(ui, o, 32.0, 170.0, message, INK);
+        let mr = at(o, [27.0, 190.0, 464.0, 54.0]);
+        self.slot_box(ui, mr, def(190.0), message, st, Slot::Message, names);
+        // Its greyed scroll bar.
+        let sb = at(o, [473.0, 191.0, 17.0, 52.0]);
+        let p = ui.painter();
+        p.rect_filled(sb, 0.0, crate::chrome::rgb(0xF0F0F0));
+        let grey = Stroke::new(1.0, crate::chrome::rgb(0xC0C0C0));
+        let (t, b) = (
+            sb.center_top() + vec2(0.0, 7.0),
+            sb.center_bottom() - vec2(0.0, 7.0),
+        );
+        p.line_segment([t + vec2(-3.0, 2.0), t], grey);
+        p.line_segment([t, t + vec2(3.0, 2.0)], grey);
+        p.line_segment([b + vec2(-3.0, -2.0), b], grey);
+        p.line_segment([b, b + vec2(3.0, -2.0)], grey);
+        let (intro, shown) = if french() {
+            (
+                "Entrez le texte à utiliser comme étiquette de chaque bouton que vous souhaitez afficher. Les boutons n'apparaîtront que s'ils sont étiquetés.",
+                "Entrez le texte à utiliser comme étiquette de chaque bouton que vous souhaitez afficher. Les boutons\nn'apparaîtront que s'ils sont étiquetés.",
+            )
+        } else {
+            let s = "Enter the text to use as the label of each button you wish to display. Buttons appear only if they are labeled.";
+            (s, s)
+        };
+        wpf::para_lines(ui, at(o, [27.0, 264.0, 542.0, 30.0]), intro, shown);
+        let rows = [
+            (tw("Default Button"), 39.0, 300.0, 307.0),
+            (tw("Button 2"), 85.0, 330.0, 334.0),
+            (tw("Button 3"), 85.0, 361.0, 365.0),
+        ];
+        if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
+            buttons.resize(
+                3,
+                DialogButton {
+                    label: None,
+                    commit: false,
+                },
+            );
+        }
+        for (i, (label, x, y, cy)) in rows.into_iter().enumerate() {
+            wpf::text(ui, o, x, y + 2.0, label, INK);
+            let r = at(o, [145.0, y, 197.0, 23.0]);
+            let def = Some(at(o, [356.0, y - 1.0, 70.0, 23.0]));
+            self.slot_box(ui, r, def, label, st, Slot::Button(i), names);
+            if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
+                let cr = at(o, [437.0, cy, 130.0, 15.0]);
+                let commit = &mut buttons[i].commit;
+                wpf::check_in(ui, cr, tw("Commit data"), true, commit, true);
+            }
+        }
+        wpf::separator(ui, at(o, [27.0, 403.0, 542.0, 1.0]));
+        // ponytail: the window's size and position are not stored (not
+        // decoded in the step's record), so drawn greyed.
+        let rows = [
+            (tw("Size"), 422.0, [tw("Height"), tw("Width")]),
+            (tw("Position"), 467.0, [tw("From top"), tw("From left")]),
+        ];
+        for (label, y, parts) in rows {
+            wpf::text_right(ui, o, 133.0, y + 5.0, label);
+            for ((bx, fx), part) in [(145.0, 259.0), (301.0, 416.0)].into_iter().zip(parts) {
+                let r = at(o, [bx, y, 107.0, 22.0]);
+                wpf::text_box(ui, r, &mut String::new(), part, false);
+                wpf::hint(ui, r, "pt");
+                fx_button(ui, at(o, [fx, y + 2.0, 21.0, 18.0]));
+                let ink = crate::chrome::rgb(0x020202);
+                wpf::small_text(ui, at(o, [bx, y + 25.0, 107.0, 12.0]), part, 10.0, ink);
+            }
+        }
+    }
+
+    /// *Rubriques de saisie*: input field 1 (its field and label);
+    /// fields 2 and 3 and the password option greyed (not decoded).
+    fn inputs_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: egui::Pos2,
+        st: &mut Step,
+        names: &Names,
+        doc: &Doc,
+    ) {
+        use crate::wpf::{self, INK, INK_OFF, at};
+        let intro = if french() {
+            "Indiquez jusqu'à trois rubriques dans lesquelles l'utilisateur pourra saisir des données. Chaque rubrique peut avoir une étiquette."
+        } else {
+            "Specify up to three fields in which the user can enter data. Each field can have a label."
+        };
+        wpf::para(ui, at(o, [27.0, 65.0, 542.0, 30.0]), intro);
+        for i in 0..3 {
+            let y = 110.0 + 120.0 * i as f32;
+            let on = i == 0;
+            let ink = if on { INK } else { INK_OFF };
+            let n = if french() {
+                format!("Rubrique de saisie n° {}", i + 1)
+            } else {
+                format!("Input field {}", i + 1)
+            };
+            wpf::text(ui, o, 27.0, y, &n, ink);
+            let field = tw("Field:");
+            wpf::text(ui, o, 45.0, y + 26.0, field, ink);
+            let fr = at(o, [145.0, y + 22.0, 280.0, 22.0]);
+            let label = tw("Label:");
+            wpf::text(ui, o, 45.0, y + 56.0, label, ink);
+            let lr = at(o, [145.0, y + 52.0, 280.0, 23.0]);
+            let def = at(o, [435.0, y + 52.0, 70.0, 23.0]);
+            if on {
+                let mut f = match &st.params {
+                    StepParams::ShowCustomDialog { input, .. } => input.as_ref().map(|i| i.0),
+                    _ => None,
+                };
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(fr)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                field_picker(&mut child, "scd_input", doc, &mut f);
+                if f.is_some() && child.small_button("\u{2715}").clicked() {
+                    f = None;
+                }
+                if let StepParams::ShowCustomDialog { input, .. } = &mut st.params {
+                    let label = input.as_ref().and_then(|i| i.1.clone());
+                    *input = f.map(|f| (f, label));
+                }
+                self.slot_box(ui, lr, Some(def), label, st, Slot::InputLabel, names);
+            } else {
+                // ponytail: input fields 2 and 3 are not decoded (SCR-21).
+                wpf::text_box(ui, fr, &mut String::new(), &n, false);
+                let named = format!("{n} {label}");
+                wpf::text_box(ui, lr, &mut String::new(), &named, false);
+                wpf::button(ui, def, tw("Specify..."), false, false);
+            }
+            // ponytail: the password option is not decoded either.
+            let pw = tw("Use password character (*)");
+            let mut off = false;
+            let r = at(o, [45.0, y + 84.0, 20.0 + wpf::width(ui, pw), 15.0]);
+            wpf::check_in(ui, r, pw, true, &mut off, false);
+        }
+    }
+
+    /// The calculation dialog itself, in `ctx`'s window.
+    fn calc_modal(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Step) -> bool {
         let Some(d) = self.calc.as_mut() else {
             return false;
         };
@@ -2562,6 +2855,16 @@ impl StepEditor {
     }
 }
 
+/// VIS-31's greyed *fx* button (the size and position are not stored).
+fn fx_button(ui: &egui::Ui, r: Rect) {
+    let (fam, ..) = crate::fonts::family(Some("Segoe UI"), false, true);
+    let font = egui::FontId::new(12.0, fam);
+    let fill = [crate::chrome::rgb(0xDDDDDD), crate::chrome::rgb(0x707070)];
+    crate::wpf::tool_button(ui, r, "fx", false, fill, |p, r, ink| {
+        p.text(r.center(), egui::Align2::CENTER_CENTER, "fx", font, ink);
+    });
+}
+
 /// [`tr`] with the labels of the editors of steps kept raw and of folders
 /// (FileMaker's French wording).
 pub(crate) fn tw(key: &'static str) -> &'static str {
@@ -2570,6 +2873,24 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
     }
     match key {
         "Create folders" => "Créer des dossiers",
+        "Options…" => "Options…",
+        "General" => "Général",
+        "Input Fields" => "Rubriques de saisie",
+        "Title" => "Titre",
+        "Message" => "Message",
+        "Specify..." => "Définir...",
+        "Default Button" => "Bouton par défaut",
+        "Button 2" => "Bouton 2",
+        "Button 3" => "Bouton 3",
+        "Commit data" => "Valider les données",
+        "Size" => "Taille",
+        "Height" => "Hauteur",
+        "Width" => "Largeur",
+        "From top" => "A partir du haut",
+        "From left" => "A partir de la gauche",
+        "Field:" => "Rubrique :",
+        "Label:" => "Libellé :",
+        "Use password character (*)" => "Utiliser un caractère de mot de passe (*)",
         "Automatically open" => "Ouvrir automatiquement",
         "Current file only" => "Fichier actif uniquement",
         "Show" => "Afficher",
@@ -3364,15 +3685,6 @@ pub(crate) fn calc_editor(
     );
 }
 
-/// The text of a calculation that is one text literal, unquoted (else the
-/// calculation as is).
-fn literal(src: &str) -> String {
-    src.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .filter(|s| !s.contains('"'))
-        .map_or_else(|| src.to_string(), str::to_string)
-}
-
 /// The stored find requests of Perform Find, Enter Find Mode and
 /// Constrain / Extend Found Set.
 fn find_requests_ui(
@@ -3544,6 +3856,19 @@ mod kittests {
     }
 
     /// Replaces the text of the field labelled `label`, then leaves it.
+    /// The text box named `label` (a caption may share its name).
+    fn text_box<'a>(h: &'a Harness<'_, App>, label: &'a str) -> egui_kittest::Node<'a> {
+        use egui::accesskit::Role;
+        h.get_all_by_label(label)
+            .find(|n| {
+                matches!(
+                    n.accesskit_node().role(),
+                    Role::TextInput | Role::MultilineTextInput
+                )
+            })
+            .unwrap()
+    }
+
     fn retype(h: &mut Harness<'_, App>, label: &str, text: &str) {
         h.get_by_label(label).focus();
         h.run_steps(1);
@@ -3604,11 +3929,25 @@ mod kittests {
         assert_eq!(steps(&h, name)[0].params, StepParams::Switch(false));
 
         add(&mut h, id::SHOW_CUSTOM_DIALOG);
-        retype(&mut h, tr("Title:"), "\"Hello\"");
-        retype(&mut h, tr("Message:"), "\"Continue?\"");
-        retype(&mut h, &format!("{} 1:", tr("Button")), "Yes");
-        retype(&mut h, &format!("{} 2:", tr("Button")), "No");
+        // VIS-31: its options dialog; the button labels are calculations.
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        for (label, text) in [
+            (tw("Title"), "\"Hello\""),
+            (tw("Message"), "\"Continue?\""),
+            (tw("Default Button"), "\"Yes\""),
+            (tw("Button 2"), "\"No\""),
+        ] {
+            text_box(&h, label).focus();
+            h.run_steps(1);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run_steps(1);
+            text_box(&h, label).type_text(text);
+            h.run_steps(2);
+        }
         crate::ui_tests::shot(&mut h, "ws_raw_custom_dialog");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
 
         add(&mut h, id::GO_TO_RECORD);
         for (cur, pick) in [("Next", "First"), ("First", "Next")] {

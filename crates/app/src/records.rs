@@ -57,8 +57,9 @@ pub fn t(key: &'static str) -> &'static str {
         "Update serial number in Entry Options" => "Répercuter dans Options d'entrée",
         "Replace with calculated result:" => "Remplacer par le résultat du calcul :",
         "Perform auto-enter options while replacing" => {
-            "Activer les options d'entrée automatique pour les rubriques"
+            "Activer les options d’entrée automatique pour les rubriques"
         }
+        "Specify..." => "Définir...",
         "Cancel" => "Annuler",
         "Duplicate Record" => "Dupliquer l'enregistrement",
         "Delete All Records…" => "Supprimer tous les enregistrements…",
@@ -71,9 +72,11 @@ pub fn t(key: &'static str) -> &'static str {
             "Souhaitez-vous supprimer définitivement cet enregistrement lié ?"
         }
         "Omit Multiple…" => "Ignorer plusieurs…",
-        "Omit Multiple Records" => "Ignorer plusieurs enregistrements",
+        "Omit Multiple Records" => "Ignorer enregistrements suivants",
+        "Starting with the current record," => "A partir de l'enregistrement courant,",
+        "omit" => "ignorer",
+        "record(s)." => "enregistrement(s).",
         "Omit" => "Ignorer",
-        "Number of records to omit:" => "Nombre d'enregistrements à ignorer :",
         "Modify Last Find" => "Modifier la dernière recherche",
         "Import Records" => "Importer des enregistrements",
         "File…" => "Fichier…",
@@ -345,6 +348,8 @@ struct ReplaceContents {
     update: bool,
     calc: String,
     auto_enter: bool,
+    /// *Définir…*'s calculation dialog: its table occurrence and search.
+    calc_edit: Option<(u32, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,7 +370,8 @@ pub struct Dialogs {
     xml: Option<XmlDialog>,
     odbc: Option<OdbcDialog>,
     export: Option<Export>,
-    omit: Option<String>,
+    /// Omit Multiple's count; whether it was selected on opening.
+    omit: Option<(String, bool)>,
     confirm: Option<Confirm>,
     picked: Picked,
     /// Field object that last had the focus (Current field, Replace Field Contents).
@@ -611,7 +617,7 @@ impl App {
 
     /// Records › Omit Multiple…
     pub(crate) fn ask_omit_multiple(&mut self) {
-        self.m8.omit = Some("1".into());
+        self.m8.omit = Some(("1".into(), false));
     }
 
     /// File › Import Records › Folder…
@@ -659,6 +665,7 @@ impl App {
             update: false,
             calc: String::new(),
             auto_enter: true,
+            calc_edit: None,
         });
     }
 
@@ -1347,7 +1354,7 @@ impl App {
         if key(cs, Key::F) {
             self.open_find_replace();
         } else if key(cs, Key::T) {
-            self.m8.omit = Some("1".into());
+            self.m8.omit = Some(("1".into(), false));
         } else if key(M::COMMAND, Key::T) {
             self.omit_record();
         } else if key(M::COMMAND, Key::D) {
@@ -1445,29 +1452,56 @@ impl App {
         self.fire(fmp12::triggers::event::RECORD_LOAD);
     }
 
+    /// « Ignorer enregistrements suivants » at VIS-50's rectangles: a
+    /// 253 × 87 px WPF dialog.
     fn omit_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut s) = self.m8.omit.take() else {
+        use crate::wpf::{self, INK, at};
+        let Some((mut s, mut selected)) = self.m8.omit.take() else {
             return;
         };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_omit")).show(ctx, |ui| {
-            ui.heading(t("Omit Multiple Records"));
-            ui.horizontal(|ui| {
-                let l = ui.label(t("Number of records to omit:"));
-                ui.add(egui::TextEdit::singleline(&mut s).desired_width(60.0))
-                    .labelled_by(l.id);
-            });
-            ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-                if ui.button(t("Omit")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    done = Some(true);
-                }
-            });
+        let title = t("Omit Multiple Records");
+        let shut = wpf::dialog(ctx, "m8_omit", title, [253.0, 87.0], |ui| {
+            let o = wpf::origin(ui);
+            wpf::text(
+                ui,
+                o,
+                8.0,
+                39.0,
+                t("Starting with the current record,"),
+                INK,
+            );
+            let label = t("omit");
+            wpf::text(ui, o, 8.0, 61.0, label, INK);
+            if !selected {
+                wpf::select_all(ui, label);
+                selected = true;
+            }
+            let r = wpf::text_box(ui, at(o, [50.0, 58.0, 73.0, 22.0]), &mut s, label, true);
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            wpf::text(ui, o, 128.0, 61.0, t("record(s)."), INK);
+            if wpf::button(ui, at(o, [119.0, 92.0, 60.0, 22.0]), t("Omit"), true, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [185.0, 92.0, 58.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
-            None => self.m8.omit = Some(s),
+            None => self.m8.omit = Some((s, selected)),
             Some(true) => self.omit_multiple(s.trim().parse().unwrap_or(0)),
             Some(false) => {}
         }
@@ -1647,90 +1681,150 @@ impl App {
         }
     }
 
+    /// « Remplacer le contenu de la rubrique » at VIS-51's rectangles: a
+    /// 380 × 298 px WPF dialog for the field last in use; *Définir…* opens
+    /// the calculation.
     fn replace_contents_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, INK_OFF, at};
         let Some(mut st) = self.m8.replace.take() else {
             return;
         };
         let fields = self.importable();
         let n = self.table().map_or(0, |t| self.found(t).len());
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_replace")).show(ctx, |ui| {
-            ui.set_max_width(400.0);
-            ui.strong(t("Replace Field Contents"));
-            let name = fields
-                .iter()
-                .find(|f| Some(f.0) == st.field)
-                .map_or(String::new(), |f| f.1.clone());
-            // Without a field that has the focus, the field is picked here.
-            if self.m8.focus.is_none() {
-                ui.horizontal(|ui| {
-                    ui.label(t("Field:"));
-                    egui::ComboBox::from_id_salt("rfc_field")
-                        .selected_text(&name)
-                        .show_ui(ui, |ui| {
-                            for (id, n) in &fields {
-                                ui.selectable_value(&mut st.field, Some(*id), n);
-                            }
-                        });
-                });
-            }
-            ui.label(if i18n::french() {
-                format!(
-                    "Dans les {n} enregistrements en cours d'utilisation, remplacer définitivement le contenu de la rubrique \"{name}\" ?"
+        let name = fields
+            .iter()
+            .find(|f| Some(f.0) == st.field)
+            .map_or(String::new(), |f| f.1.clone());
+        let db = self.doc.as_ref().map(|d| &d.db);
+        let title = t("Replace Field Contents");
+        let shut = wpf::dialog(ctx, "m8_replace", title, [380.0, 298.0], |ui| {
+            let o = wpf::origin(ui);
+            let (q, shown) = if i18n::french() {
+                (
+                    format!(
+                        "Dans les {n} enregistrements en cours d'utilisation, remplacer définitivement le contenu de la rubrique \"{name}\"?"
+                    ),
+                    format!(
+                        "Dans les {n} enregistrements en cours d'utilisation, remplacer
+définitivement le contenu de la rubrique \"{name}\"?"
+                    ),
                 )
             } else {
-                format!(
+                let q = format!(
                     "Permanently replace the contents of the field \"{name}\" in the {n} records of the current found set?"
-                )
-            });
-            ui.add_space(6.0);
+                );
+                (q.clone(), q)
+            };
+            wpf::para_lines(ui, at(o, [11.0, 39.0, 360.0, 30.0]), &q, &shown);
             let current = if i18n::french() {
-                format!("Remplacer par : \"{}\"", st.value)
+                format!("Remplacer par\u{a0}: \"{}\"", st.value)
             } else {
                 format!("Replace with: \"{}\"", st.value)
             };
-            ui.radio_value(&mut st.kind, 0, current);
-            ui.radio_value(&mut st.kind, 1, t("Replace with serial numbers:"));
-            ui.add_enabled_ui(st.kind == 1, |ui| {
-                egui::Grid::new("rfc_serial").show(ui, |ui| {
-                    ui.label("      ");
-                    let l = ui.label(t("Initial value:"));
-                    ui.add(egui::TextEdit::singleline(&mut st.initial).desired_width(200.0))
-                        .labelled_by(l.id);
-                    ui.end_row();
-                    ui.label("      ");
-                    let l = ui.label(t("Increment by:"));
-                    ui.add(egui::TextEdit::singleline(&mut st.increment).desired_width(200.0))
-                        .labelled_by(l.id);
-                    ui.end_row();
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.checkbox(&mut st.update, t("Update serial number in Entry Options"));
-                });
-            });
-            ui.radio_value(&mut st.kind, 2, t("Replace with calculated result:"));
-            ui.add_enabled(
+            if wpf::radio(ui, o, 13.0, 89.0, &current, st.kind == 0, true) {
+                st.kind = 0;
+            }
+            if wpf::radio(
+                ui,
+                o,
+                13.0,
+                115.0,
+                t("Replace with serial numbers:"),
+                st.kind == 1,
+                true,
+            ) {
+                st.kind = 1;
+            }
+            let serial = st.kind == 1;
+            let ink = if serial { INK } else { INK_OFF };
+            for (y, label, v) in [
+                (139.0, t("Initial value:"), &mut st.initial),
+                (165.0, t("Increment by:"), &mut st.increment),
+            ] {
+                let w = wpf::width(ui, label);
+                wpf::text(ui, o, 106.0 - w, y + 4.0, label, ink);
+                wpf::text_box(ui, at(o, [116.0, y, 255.0, 22.0]), v, label, serial);
+            }
+            let upd = t("Update serial number in Entry Options");
+            wpf::check(ui, o, 29.0, 193.0, upd, &mut st.update, serial);
+            if wpf::radio(
+                ui,
+                o,
+                13.0,
+                226.0,
+                t("Replace with calculated result:"),
                 st.kind == 2,
-                egui::TextEdit::multiline(&mut st.calc)
-                    .desired_rows(2)
-                    .code_editor(),
-            );
-            ui.separator();
-            ui.checkbox(&mut st.auto_enter, t("Perform auto-enter options while replacing"));
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
+                true,
+            ) {
+                st.kind = 2;
+            }
+            if wpf::button(
+                ui,
+                at(o, [231.0, 222.0, 60.0, 22.0]),
+                t("Specify..."),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                st.kind = 2;
+                st.calc_edit = Some((
+                    db.and_then(|d| d.occurrences.first()).map_or(0, |x| x.id),
+                    String::new(),
+                ));
+            }
+            wpf::separator(ui, at(o, [16.0, 257.0, 350.0, 1.0]));
+            let auto = t("Perform auto-enter options while replacing");
+            wpf::check(ui, o, 13.0, 267.0, auto, &mut st.auto_enter, true);
+            let ok = st.field.is_some();
+            if wpf::button(
+                ui,
+                at(o, [194.0, 298.0, 70.0, 22.0]),
+                t("Replace"),
+                ok,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [281.0, 298.0, 70.0, 22.0]),
+                t("Cancel"),
+                true,
+                true,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
+            // The calculation, over this dialog.
+            if let (Some((to, search)), Some(db)) = (st.calc_edit.as_mut(), db) {
+                let mut close = false;
+                let shut = wpf::dialog(
+                    ui.ctx(),
+                    "m8_replace_calc",
+                    crate::tr("Specify Calculation"),
+                    [660.0, 420.0],
+                    |ui| {
+                        egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
+                            crate::workspace::calc_editor(ui, db, to, search, &mut st.calc);
+                            if ui.button("OK").clicked() {
+                                close = true;
+                            }
+                        });
+                    },
+                );
+                if shut || close {
+                    st.calc_edit = None;
                 }
-                if ui
-                    .add_enabled(st.field.is_some(), egui::Button::new(t("Replace")))
-                    .clicked()
-                {
-                    done = Some(true);
-                }
-            });
+            }
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
             None => self.m8.replace = Some(st),
             Some(false) => {}

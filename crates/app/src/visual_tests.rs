@@ -608,6 +608,55 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-31",
+        crop: Crop::Area(|| modal("scd_options")),
+        // From script S in the Script Workspace (FileMaker: Bouton Action).
+        open: |h| {
+            h.state_mut().open_workspace();
+            h.run_steps(4);
+            h.get_all_by_label("S").last().unwrap().click();
+            h.run_steps(4);
+            h.state_mut().workspace.vis_custom_dialog();
+        },
+    },
+    Vis {
+        id: "VIS-49",
+        crop: Crop::Area(|| modal("go_to_record")),
+        open: |h| h.state_mut().ask_go_to(),
+    },
+    Vis {
+        id: "VIS-50",
+        crop: Crop::Area(|| modal("m8_omit")),
+        open: |h| h.state_mut().ask_omit_multiple(),
+    },
+    Vis {
+        id: "VIS-51",
+        crop: Crop::Area(|| modal("m8_replace")),
+        open: |h| {
+            focus_nom(h);
+            h.state_mut().open_replace_contents();
+        },
+    },
+    Vis {
+        id: "VIS-52",
+        crop: Crop::Area(|| modal("bc_insert_index")),
+        open: |h| {
+            focus_nom(h);
+            let ctx = h.ctx.clone();
+            h.state_mut().open_index(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-53",
+        crop: Crop::Area(|| modal("save_find")),
+        open: |h| h.state_mut().ask_save_find(),
+    },
+    Vis {
+        id: "VIS-54",
+        crop: Crop::Area(|| modal("saved_finds_manager")),
+        open: |h| h.state_mut().open_finds_manager(),
+    },
+    Vis {
         id: "VIS-32",
         crop: Crop::Frame,
         open: |h| h.state_mut().set_view(View::List),
@@ -750,6 +799,12 @@ fn inspector(h: &mut Harness<'static, App>, tab: design::Tab) {
     ds.show_objects = true;
     ds.objects_tab = 2;
     ds.tab = tab;
+}
+
+/// Browse mode, the cursor in field Nom of record 1 (« Dupont »).
+fn focus_nom(h: &mut Harness<'static, App>) {
+    h.get_all_by_value("Dupont").next().unwrap().click();
+    h.run_steps(3);
 }
 
 /// Manage Database › Fields › `field` › Options…, then the tab `tab`.

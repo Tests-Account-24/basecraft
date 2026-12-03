@@ -556,9 +556,13 @@ fn from_scratch_user_journey() {
     }
     add_step(&mut j, sid::GO_TO_RECORD);
     add_step(&mut j, sid::SHOW_CUSTOM_DIALOG);
-    if !(retype(&mut j, tr("Title:"), "\"Hi\"")
-        && retype(&mut j, tr("Message:"), "$$p")
-        && retype(&mut j, &format!("{} 1:", tr("Button")), "OK"))
+    // Its options dialog (VIS-31); the button labels are calculations.
+    let opened = j.click(workspace::tw("Options…"));
+    if !(opened
+        && retype(&mut j, workspace::tw("Title"), "\"Hi\"")
+        && retype(&mut j, workspace::tw("Message"), "$$p")
+        && retype(&mut j, workspace::tw("Default Button"), "\"OK\"")
+        && j.click("OK"))
     {
         j.missing("5", "Show Custom Dialog options in the step editor");
     }

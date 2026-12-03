@@ -565,7 +565,7 @@ fn undo_redo_and_insert_menu() {
     shots(&mut h, "insert_index");
     h.get_by_label("Grace").click();
     h.run_steps(1);
-    h.get_by_label(editing::tx("OK")).click();
+    h.get_by_label(editing::tx("Paste")).click();
     h.run_steps(3);
     assert!(values(h.state_mut(), "First Name")[0].ends_with("Grace"));
     prefs::set(prefs::Prefs::default());

@@ -4,7 +4,7 @@ BaseCraft's windows compared, one by one, with FileMaker Pro 26 on Windows
 (French interface). The list of windows is
 [`docs/visual/windows.tsv`](visual/windows.tsv). From `VIS-01` to `VIS-69`
 the ids are the analyst's (one sheet each); `VIS-01` to `VIS-17`, `VIS-19`
-to `VIS-30`, `VIS-32` to `VIS-34` and `VIS-36` to `VIS-40` have a snapshot test, the others with
+to `VIS-30`, `VIS-31` to `VIS-34`, `VIS-36` to `VIS-40` and `VIS-49` to `VIS-54` have a snapshot test, the others with
 a sheet say "reference, no snapshot yet". `VIS-35` (Print) is the system's
 print dialog, not drawn by BaseCraft. BaseCraft's other windows follow from
 `VIS-70`, listed with "no reference yet". Left out, as the user excluded
@@ -61,7 +61,9 @@ is the client area. Dialogs drawn as WPF dialogs (`crates/app/src/wpf.rs`:
 Manage Database (Tables and Rubriques), Field Options and the calculation
 dialog, Manage Value Lists, Edit Value List, Portal Setup, Part Setup,
 Specify Field, Specify Script, Import Field Mapping, Export Records, Manage
-Security, Manage Custom Functions and File Options) are their own OS
+Security, Manage Custom Functions, File Options, Show Custom Dialog's
+options, Go to Record, Omit Multiple, Replace Field Contents, Insert from
+Index, Save Find and Edit Saved Finds) are their own OS
 windows on the desktop; in the tests they are drawn in the main window under
 a title strip, and the snapshot is their client area at the sheet's size.
 The Launch Center opened from File (VIS-39, VIS-40) is a tool window of
@@ -145,7 +147,7 @@ punctuation only (its « … » buttons) is compared as it is.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 42 of 83 windows.
+Visually verified: 48 of 83 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -412,9 +414,14 @@ Status: **pass**
 
 Status: **pass**
 
-### VIS-31 — Show Custom Dialog options (script_ui.rs)
+### VIS-31 — Show Custom Dialog options (workspace.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 7.1 / 255, 5.9% differ by more than 32 (not gating)
+- Window: FileMaker 596 × 563 px, BaseCraft 594 × 531 px (scale 1 / 1)
+- Controls: 34 of 38 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 4 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **fail**
 
 ### VIS-32 — Main window, List view (views.rs)
 
@@ -566,27 +573,57 @@ Status: **pass**
 
 ### VIS-49 — Go to Record (browse.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 2.7 / 255, 3.1% differ by more than 32 (not gating)
+- Window: FileMaker 288 × 125 px, BaseCraft 286 × 93 px (scale 1 / 1)
+- Controls: 5 of 5 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-50 — Omit Multiple (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 7.9 / 255, 7.5% differ by more than 32 (not gating)
+- Window: FileMaker 255 × 119 px, BaseCraft 253 × 87 px (scale 1 / 1)
+- Controls: 6 of 6 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-51 — Replace Field Contents (records.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 10.1 / 255, 8.1% differ by more than 32 (not gating)
+- Window: FileMaker 382 × 330 px, BaseCraft 380 × 298 px (scale 1 / 1)
+- Controls: 13 of 13 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-52 — Insert from Index (editing.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 2.4 / 255, 2.5% differ by more than 32 (not gating)
+- Window: FileMaker 281 × 313 px, BaseCraft 279 × 281 px (scale 1 / 1)
+- Controls: 8 of 8 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-53 — Save Find (browse.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 9.3 / 255, 7.1% differ by more than 32 (not gating)
+- Window: FileMaker 444 × 215 px, BaseCraft 442 × 183 px (scale 1 / 1)
+- Controls: 6 of 6 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-54 — Edit Saved Finds (browse.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 6.3 / 255, 5.2% differ by more than 32 (not gating)
+- Window: FileMaker 668 × 379 px, BaseCraft 666 × 347 px (scale 1 / 1)
+- Controls: 12 of 12 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-55 — Delete confirmation (records.rs)
 
