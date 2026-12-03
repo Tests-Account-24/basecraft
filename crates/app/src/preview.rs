@@ -5,7 +5,27 @@ use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 use fmp12::layouts::Layout;
 
 use crate::look::{self, Look};
-use crate::{Doc, merge_fields};
+use crate::{Doc, chrome, merge_fields, tr};
+
+/// Printed text named by its words over its glyphs' ink (VIS-34
+/// measures the ink), in the look's font.
+fn ink_node(ui: &egui::Ui, ink: Rect, s: &str, lk: &Look) {
+    if !ink.is_positive() {
+        return;
+    }
+    let id = ui
+        .scope_id()
+        .with(("bc_print_ink", s, ink.min.x as i32, ink.min.y as i32));
+    let r = ui.interact(ink, id, egui::Sense::hover());
+    r.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, s);
+        info.label = None;
+        info.current_text_value = Some(s.to_owned());
+        info
+    });
+    let family = lk.family.as_deref().and_then(|f| f.split(',').next());
+    crate::fonts::note(ui.ctx(), r.id, family.unwrap_or("Segoe UI"), lk.font_size);
+}
 
 /// Draws page `page` of the preview and returns the page count.
 pub fn draw(
@@ -41,27 +61,65 @@ pub fn draw(
         .iter()
         .map(|o| look::resolve(theme, &fmp12::theme::ObjectStyle::parse(&o.style_raw)))
         .collect();
+    // VIS-34: the page 10 pt in on #F0F0F0, a black line 11 pt after it,
+    // #C0C0C0 beyond.
     let (resp, painter) = ui.allocate_painter(
-        Vec2::new(paper.width as f32 + 24.0, paper.height as f32 + 24.0),
+        Vec2::new(paper.width as f32 + 21.0, paper.height as f32 + 20.0),
         egui::Sense::hover(),
     );
-    let page_rect = Rect::from_min_size(
-        resp.rect.min + Vec2::splat(8.0),
-        Vec2::new(paper.width as f32, paper.height as f32),
-    );
-    painter.rect_filled(
-        page_rect.translate(Vec2::splat(3.0)),
+    let window = ui.clip_rect();
+    let bg = ui.painter();
+    bg.rect_filled(
+        Rect::from_x_y_ranges(resp.rect.right()..=window.right(), window.y_range()),
         0.0,
-        Color32::from_gray(170),
+        chrome::rgb(0xC0C0C0),
+    );
+    bg.rect_filled(
+        Rect::from_x_y_ranges(resp.rect.x_range(), window.y_range()),
+        0.0,
+        chrome::rgb(0xF0F0F0),
+    );
+    bg.vline(
+        resp.rect.right() + 0.5,
+        window.y_range(),
+        Stroke::new(1.0, Color32::BLACK),
+    );
+    chrome::region(
+        ui,
+        Rect::from_min_size(resp.rect.min, Vec2::new(resp.rect.width(), 10.0)),
+        tr("Grey band above the page"),
+    );
+    let page_rect = Rect::from_min_size(
+        resp.rect.min + Vec2::splat(10.0),
+        Vec2::new(paper.width as f32, paper.height as f32),
     );
     painter.rect_filled(page_rect, 0.0, Color32::WHITE);
     painter.rect_stroke(
         page_rect,
         0.0,
-        Stroke::new(0.5, Color32::from_gray(140)),
+        Stroke::new(1.0, chrome::rgb(0x787878)),
         egui::StrokeKind::Inside,
     );
+    chrome::region(ui, page_rect.intersect(window), tr("Page"));
     let [mt, mr, mb, ml] = paper.margins;
+    // The printable area's edge, dotted.
+    let area = Rect::from_min_max(
+        page_rect.min + Vec2::new(ml as f32, mt as f32),
+        page_rect.max - Vec2::new(mr as f32, mb as f32),
+    );
+    for (a, b) in [
+        (area.left_top(), area.right_top()),
+        (area.right_top(), area.right_bottom()),
+        (area.left_bottom(), area.right_bottom()),
+        (area.left_top(), area.left_bottom()),
+    ] {
+        painter.extend(egui::Shape::dotted_line(
+            &[a, b],
+            chrome::rgb(0xA0A0A0),
+            4.0,
+            0.5,
+        ));
+    }
     // Objects past the printable area are cut, as on paper.
     // ponytail: FileMaker prints them on extra pages across; not done yet.
     let painter = painter.with_clip_rect(Rect::from_min_max(
@@ -143,6 +201,9 @@ pub fn draw(
                 &cond_look
             };
             lk.paint_box(&painter, r);
+            if o.kind == fmp12::layouts::kind::PORTAL {
+                chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
+            }
             if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
                 crate::container::picture(ui.ctx(), &painter, r, p.data());
             }
@@ -160,7 +221,8 @@ pub fn draw(
             {
                 let mut l2 = lk.clone();
                 l2.color = color.unwrap_or(lk.color);
-                l2.paint_text(&painter, r, &s);
+                let ink = l2.paint_text_ink(&painter, r, &s);
+                ink_node(ui, ink, &s, lk);
                 continue;
             }
             // Buttons and popover buttons with an icon: the icon in the
@@ -217,17 +279,19 @@ pub fn draw(
                     .eval_tokens(l, table, layout_to, band.record)
                     .to_text()
             } else if o.text.is_some() {
-                lk.paint_styled(&painter, r, o, |s| {
+                let ink = lk.paint_styled_ink(&painter, r, o, |s| {
                     let s = print::symbols(&doc.db, s, layout_to, band.record, Some(found_set));
                     merge_fields(doc, &Default::default(), &s, table, layout_to, band.record)
                 });
+                ink_node(ui, ink, o.text.as_deref().unwrap_or(""), lk);
                 continue;
             } else {
                 String::new()
             };
             if !text.is_empty() {
                 // FileMaker's line breaks (`\r`) break lines, as in Browse.
-                lk.paint_text(&painter, r, &text);
+                let ink = lk.paint_text_ink(&painter, r, &text);
+                ink_node(ui, ink, &text, lk);
             }
         }
     }

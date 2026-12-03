@@ -86,7 +86,9 @@ pub(crate) fn vis_file() -> Vec<u8> {
     for p in &mut ds.layout.parts {
         (p.top, p.height) = match p.kind {
             part::TOP_NAVIGATION => (0.0, 110.0),
-            _ => (110.0, 530.0),
+            // The body runs past the window: VIS-02 sees it cut at 530 pt,
+            // VIS-32 shows one 547 pt list row.
+            _ => (110.0, 600.0),
         };
     }
     // Left, top, right, bottom in layout points (VIS-00 §2.4).

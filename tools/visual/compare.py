@@ -194,8 +194,8 @@ def described(label):
             s = s[len(k) + 1:]
             break
     # « (zone d'édition du script) »: the edit zone « édition du script »;
-    # « (zone du graphe) »: « graphe ».
-    s = re.sub(r"^(d'|du )", "", s)
+    # « (zone du graphe) »: « graphe »; « (bouton + Créer…) »: « Créer… ».
+    s = re.sub(r"^(d'|du |[+?] )", "", s)
     return norm(s), value
 
 

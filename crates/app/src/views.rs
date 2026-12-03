@@ -6,10 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{self, Color32, Stroke};
+use eframe::egui::{self, Stroke};
 use engine::Order;
 use fmp12::layouts::Layout;
 
+use crate::chrome::{self, rgb};
+use crate::look::Look;
 use crate::{App, commit_field, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
@@ -24,6 +26,10 @@ pub fn tv(key: &'static str) -> &'static str {
         "Add Field" => "Ajouter une rubrique",
         "Show Total" => "Afficher le total",
         "Total" => "Total",
+        "Table header" => "En-tête du tableau",
+        "Create Field" => "Créer une rubrique",
+        "Row margin" => "Marge gauche des rangées",
+        "New Record" => "Nouvel enregistrement",
         k => tr(k),
     }
 }
@@ -40,6 +46,10 @@ pub struct State {
 }
 
 const ROW: f32 = 22.0;
+/// The header row's height, the rows' left margin and the « + » column.
+const HEAD: f32 = 25.0;
+const MARGIN: f32 = 23.0;
+const PLUS: f32 = 16.0;
 
 /// What a click in the header does, once the table is drawn.
 type Action = Box<dyn FnOnce(&mut App)>;
@@ -51,17 +61,22 @@ impl App {
         let Some(d) = self.doc.as_ref() else {
             return Vec::new();
         };
-        let mut cols: Vec<(f64, u32)> = layout
+        let mut cols: Vec<(f64, f64, u32)> = layout
             .objects
             .iter()
             .filter(|o| o.kind == 1)
             .filter_map(|o| {
                 let (to, f, _) = o.field?;
-                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((o.bounds.left, f as u32))
+                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((
+                    o.bounds.left,
+                    o.bounds.top,
+                    f as u32,
+                ))
             })
             .collect();
-        cols.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut v: Vec<u32> = cols.into_iter().map(|c| c.1).collect();
+        // Left to right, then top to bottom (VIS-33: Nom, Id, NomMaj).
+        cols.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut v: Vec<u32> = cols.into_iter().map(|c| c.2).collect();
         v.extend(self.views.added.get(&layout.id).into_iter().flatten());
         let mut seen = BTreeSet::new();
         v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
@@ -85,7 +100,18 @@ impl App {
         self.views.sorted_by = Some((f, order));
     }
 
-    pub fn table_view(&mut self, ui: &mut egui::Ui, t: u32, layout: &Layout, found: &[usize]) {
+    /// Table view (VIS-33): a 25 pt header of the column titles, 22 pt rows
+    /// in the field's font after a 23 pt margin, a « + » to create a field,
+    /// the related fields of the layout's portals (« ::Montant », the first
+    /// related record's value) and a dark row that adds a record.
+    pub fn table_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: u32,
+        layout: &Layout,
+        found: &[usize],
+        looks: &[Look],
+    ) {
         let lid = layout.id;
         let cols = self.table_columns(t, layout);
         let cur = self.current.get(&t).copied().unwrap_or(0);
@@ -100,22 +126,114 @@ impl App {
                 (f.id, (f.name.clone(), f.calc.is_some(), num))
             })
             .collect();
-        let width = |s: &State, f: u32| s.widths.get(&(lid, f)).copied().unwrap_or(140.0);
+        // The font and ink of a field's layout object (else the first
+        // field's), for its column.
+        let field_look = |f: Option<u32>| {
+            let i = layout
+                .objects
+                .iter()
+                .position(|o| {
+                    o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f))
+                })
+                .or_else(|| layout.objects.iter().position(|o| o.kind == 1));
+            let lk = i.and_then(|i| looks.get(i));
+            let family = lk
+                .and_then(|l| l.family.as_deref())
+                .and_then(|f| f.split(',').next())
+                .unwrap_or("Segoe UI")
+                .to_string();
+            let size = lk.map_or(12.0, |l| l.font_size);
+            let (ff, _, _) =
+                crate::fonts::family(lk.and_then(|l| l.family.as_deref()), false, false);
+            (family, egui::FontId::new(size, ff), size)
+        };
+        let layout_to = (layout.table_occurrence & 0xFFF) as u32;
+        // The portals' fields of other tables: (occurrence, field, title).
+        let mut related: Vec<(u32, u32, String)> = Vec::new();
+        let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
+        fields.sort_by(|a, b| {
+            let (a, b) = (layout.absolute(a), layout.absolute(b));
+            a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
+        });
+        for o in fields {
+            let Some((to, f, _)) = o.field else { continue };
+            let to = (to & 0xFFF) as u32;
+            let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
+                continue;
+            };
+            let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
+                continue;
+            };
+            if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
+                related.push((to, f as u32, format!("::{}", field.name)));
+            }
+        }
+        let rel_num: Vec<bool> = related
+            .iter()
+            .map(|(to, f, _)| {
+                d.db.table_of(*to)
+                    .and_then(|x| x.fields.iter().find(|y| y.id == *f))
+                    .is_some_and(|y| y.data_type == fmp12::schema::DataType::Number)
+            })
+            .collect();
+        // FileMaker's default widths: 75 for numbers, 120 for the rest.
+        let default = |num: bool| if num { 75.0 } else { 120.0 };
+        let width = |s: &State, f: u32| {
+            let num = names.get(&f).is_some_and(|n| n.2);
+            s.widths.get(&(lid, f)).copied().unwrap_or(default(num))
+        };
+        let widths: Vec<f32> = cols.iter().map(|f| width(&self.views, *f)).collect();
+        let rel_widths: Vec<f32> = rel_num.iter().map(|n| default(*n)).collect();
+        let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
         let mut action: Option<Action> = None;
-        // Header: names, sort arrows, resize handles, the column menu.
-        let (hdr, _) = ui.allocate_exact_size(
-            egui::vec2(
-                cols.iter().map(|f| width(&self.views, *f)).sum::<f32>() + 30.0,
-                ROW,
-            ),
-            egui::Sense::hover(),
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let full = ui.available_width().max(MARGIN + total_w + PLUS);
+        // Header: titles, sort arrows, resize handles, the column menu.
+        let (hdr, _) = ui.allocate_exact_size(egui::vec2(full, HEAD), egui::Sense::hover());
+        let painter = ui.painter_at(hdr);
+        painter.rect_filled(hdr, 0.0, rgb(0xE1E1E1));
+        painter.hline(
+            hdr.x_range(),
+            hdr.bottom() - 0.5,
+            Stroke::new(1.0, rgb(0xBABABA)),
         );
-        let painter = ui.painter_at(hdr.expand(2.0));
-        painter.rect_filled(hdr, 0.0, Color32::from_gray(236));
-        let mut x = hdr.left() + 30.0;
-        for &f in &cols {
-            let w = width(&self.views, f);
-            let cell = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(w, ROW));
+        chrome::region(
+            ui,
+            egui::Rect::from_min_max(hdr.min + egui::vec2(MARGIN, 0.0), hdr.max),
+            tv("Table header"),
+        );
+        let title = |ui: &egui::Ui, cell: egui::Rect, s: &str, f: Option<u32>, salt| {
+            let (family, font, size) = field_look(f);
+            let p = ui.painter();
+            p.text(
+                cell.center(),
+                egui::Align2::CENTER_CENTER,
+                s,
+                font,
+                rgb(0x282828),
+            );
+            p.vline(
+                cell.right() - 0.5,
+                cell.y_range(),
+                Stroke::new(1.0, rgb(0xBFBFBF)),
+            );
+            let r = ui
+                .interact(
+                    cell,
+                    ui.scope_id().with(("col", salt)),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            // Named without its sort arrow.
+            let label = s.trim_end_matches(['▲', '▼']).trim_end().to_owned();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, &label));
+            crate::fonts::note(ui.ctx(), r.id, &family, size);
+            r
+        };
+        let mut x = hdr.left() + MARGIN;
+        for (k, &f) in cols.iter().enumerate() {
+            let w = widths[k];
+            let cell = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(w, HEAD));
             let (name, _, _) = names.get(&f).cloned().unwrap_or_default();
             let arrow = match self.views.sorted_by {
                 Some((sf, o)) if sf == f && sorted => {
@@ -127,22 +245,7 @@ impl App {
                 }
                 _ => "",
             };
-            painter.text(
-                cell.left_center() + egui::vec2(4.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{name}{arrow}"),
-                egui::FontId::proportional(13.0),
-                Color32::from_gray(40),
-            );
-            painter.line_segment(
-                [cell.right_top(), cell.right_bottom()],
-                Stroke::new(1.0, Color32::from_gray(200)),
-            );
-            let r = ui
-                .interact(cell, ui.scope_id().with(("col", f)), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let label = name.clone();
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, &label));
+            let r = title(ui, cell, &format!("{name}{arrow}"), Some(f), (0, f));
             if r.clicked() {
                 let o = match self.views.sorted_by {
                     Some((sf, Order::Ascending)) if sf == f && sorted => Order::Descending,
@@ -196,7 +299,7 @@ impl App {
                 });
             });
             // Resize: drag the right edge.
-            let edge = egui::Rect::from_center_size(cell.right_center(), egui::vec2(6.0, ROW));
+            let edge = egui::Rect::from_center_size(cell.right_center(), egui::vec2(6.0, HEAD));
             let drag = ui
                 .interact(edge, ui.scope_id().with(("resize", f)), egui::Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -206,52 +309,107 @@ impl App {
             }
             x += w;
         }
+        // ponytail: related columns are read-only, not sortable nor
+        // resizable; add when the table view keeps occurrence columns.
+        for (k, (_, f, name)) in related.iter().enumerate() {
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(x, hdr.top()),
+                egui::vec2(rel_widths[k], HEAD),
+            );
+            title(ui, cell, name, Some(*f), (1, k as u32));
+            x += rel_widths[k];
+        }
+        // « + »: Manage Database, to create a field.
+        let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, HEAD));
+        let p = ui.painter();
+        p.rect_filled(plus, 0.0, rgb(0xD4D4D4));
+        p.text(
+            plus.center(),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            chrome::font(14.0),
+            rgb(0x666666),
+        );
+        let r = ui.interact(
+            plus,
+            ui.scope_id().with("create_field"),
+            egui::Sense::click(),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tv("Create Field")));
+        if r.clicked() {
+            action = Some(Box::new(|a: &mut App| a.open_manage_database()));
+        }
         // Rows.
         let sort_keys: Vec<u32> = if sorted {
             self.last_sort.iter().map(|(f, _)| *f).collect()
         } else {
             Vec::new()
         };
-        let widths: Vec<f32> = cols.iter().map(|f| width(&self.views, *f)).collect();
         let Some(d) = self.doc.as_mut() else { return };
         let mut clicked_row = None;
         let mut dirty = false;
-        for (i, &rec) in found.iter().enumerate() {
-            let (row, _) = ui.allocate_exact_size(
-                egui::vec2(widths.iter().sum::<f32>() + 30.0, ROW),
-                egui::Sense::hover(),
+        let row_w = MARGIN + total_w;
+        let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &str, title: &str, f: u32| {
+            let (family, font, size) = field_look(Some(f));
+            let r = ui.interact(
+                cell,
+                ui.scope_id()
+                    .with(("ro", cell.min.x as i32, cell.min.y as i32)),
+                egui::Sense::click(),
             );
+            let empty = v.is_empty();
+            r.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::Cell, true, title);
+                // An empty related cell is named by its column (VIS-33).
+                if !(empty && title.starts_with("::")) {
+                    info.label = None;
+                    info.current_text_value = Some(v.to_owned());
+                }
+                info
+            });
+            // An empty cell has no text: the table's own font.
+            if empty {
+                crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+            } else {
+                crate::fonts::note(ui.ctx(), r.id, &family, size);
+            }
+            let g = ui
+                .painter()
+                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
+            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
+            ui.painter()
+                .with_clip_rect(cell)
+                .galley(at, g, rgb(0x282828));
+            r
+        };
+        for (i, &rec) in found.iter().enumerate() {
+            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::hover());
             if !ui.is_rect_visible(row) {
                 continue;
             }
             let p = ui.painter();
-            if i == cur {
-                p.rect_filled(row, 0.0, Color32::from_rgb(220, 232, 250));
-                p.rect_filled(
-                    egui::Rect::from_min_size(row.min, egui::vec2(4.0, ROW)),
-                    0.0,
-                    Color32::from_rgb(40, 40, 40),
-                );
-            } else if i % 2 == 1 {
-                p.rect_filled(row, 0.0, Color32::from_gray(248));
-            }
-            p.text(
-                row.left_center() + egui::vec2(8.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                (i + 1).to_string(),
-                egui::FontId::proportional(11.0),
-                Color32::from_gray(140),
+            let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, ROW));
+            p.rect_filled(row, 0.0, rgb(0xF9F9F9));
+            p.rect_filled(margin, 0.0, rgb(if i == cur { 0xE6E6E6 } else { 0xBFBFBF }));
+            p.hline(
+                row.x_range(),
+                row.bottom() - 0.5,
+                Stroke::new(1.0, rgb(0xBABABA)),
             );
             if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
                 clicked_row = Some(i);
             }
-            let mut x = row.left() + 30.0;
+            let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
                 let w = widths[k];
-                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, ROW))
-                    .shrink2(egui::vec2(2.0, 1.0));
+                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, ROW));
+                ui.painter().vline(
+                    cell.right() - 0.5,
+                    cell.y_range(),
+                    Stroke::new(1.0, rgb(0xBABABA)),
+                );
                 x += w;
-                let (_, is_calc, _) = names.get(&f).cloned().unwrap_or_default();
+                let (name, is_calc, _) = names.get(&f).cloned().unwrap_or_default();
                 if is_calc || !d.db.can_edit_field(t, rec, f) {
                     // As the window sees it: summaries over the found set.
                     let fs = engine::FoundSet {
@@ -260,7 +418,7 @@ impl App {
                         sort: &sort_keys,
                     };
                     let v = d.db.value_in(t, rec, f, 1, Some(fs)).to_text();
-                    ui.put(cell, egui::Label::new(v).truncate());
+                    cell_text(ui, cell, &v, &name, f);
                     continue;
                 }
                 let Some(s) =
@@ -271,12 +429,19 @@ impl App {
                 else {
                     continue;
                 };
+                let (family, font, size) = field_look(Some(f));
                 let r = ui.put(
                     cell,
                     egui::TextEdit::singleline(s)
                         .id(ui.scope_id().with(("cell", rec, f)))
-                        .frame(egui::Frame::NONE),
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::symmetric(2, 0))
+                        .align(egui::Align2::LEFT_CENTER)
+                        .font(font)
+                        .text_color(rgb(0x282828))
+                        .min_size(cell.size()),
                 );
+                crate::fonts::note(ui.ctx(), r.id, &family, size);
                 if r.gained_focus() {
                     clicked_row = Some(i);
                 }
@@ -286,6 +451,49 @@ impl App {
                 }
                 commit_field(ui, &mut d.db, (t, rec, f), r.changed(), r.lost_focus());
             }
+            for (k, (to, f, name)) in related.iter().enumerate() {
+                let w = rel_widths[k];
+                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, ROW));
+                ui.painter().vline(
+                    cell.right() - 0.5,
+                    cell.y_range(),
+                    Stroke::new(1.0, rgb(0xBABABA)),
+                );
+                x += w;
+                let v =
+                    d.db.related(layout_to, rec, *to)
+                        .first()
+                        .and_then(|r| Some(d.db.value(d.db.table_of(*to)?.id, *r, *f).to_text()))
+                        .unwrap_or_default();
+                cell_text(ui, cell, &v, name, *f);
+            }
+        }
+        chrome::region(
+            ui,
+            egui::Rect::from_min_max(
+                egui::pos2(hdr.left(), hdr.bottom()),
+                egui::pos2(hdr.left() + MARGIN, ui.clip_rect().bottom()),
+            ),
+            tv("Row margin"),
+        );
+        // The new-record row: dark, « + » in the margin.
+        let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::click());
+        ui.painter().rect_filled(row, 0.0, rgb(0xABABAB));
+        ui.painter().text(
+            egui::pos2(row.left() + MARGIN / 2.0, row.center().y),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            chrome::font(14.0),
+            rgb(0x808080),
+        );
+        let r = ui.interact(
+            row,
+            ui.scope_id().with("new_record_row"),
+            egui::Sense::click(),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tv("New Record")));
+        if r.clicked() {
+            action = Some(Box::new(|a: &mut App| a.new_record()));
         }
         // Total row.
         let totals: Vec<(usize, u32)> = cols
@@ -295,13 +503,10 @@ impl App {
             .map(|(k, f)| (k, *f))
             .collect();
         if !totals.is_empty() {
-            let (row, _) = ui.allocate_exact_size(
-                egui::vec2(widths.iter().sum::<f32>() + 30.0, ROW),
-                egui::Sense::hover(),
-            );
-            ui.painter().rect_filled(row, 0.0, Color32::from_gray(236));
+            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::hover());
+            ui.painter().rect_filled(row, 0.0, rgb(0xE1E1E1));
             for (k, f) in totals {
-                let x = row.left() + 30.0 + widths[..k].iter().sum::<f32>();
+                let x = row.left() + MARGIN + widths[..k].iter().sum::<f32>();
                 let num = names.get(&f).is_some_and(|n| n.2);
                 let text = if num {
                     let sum: f64 = found
