@@ -36,6 +36,8 @@ pub fn install_ui_font(ctx: &egui::Context) {
             (TAHOMA, "tahoma.ttf"),
             (BOLD, "segoeuib.ttf"),
             (SEMIBOLD, "seguisb.ttf"),
+            // Chart Setup's preview texts (VIS-48).
+            (GEORGIA, "georgia.ttf"),
         ] {
             if let Ok(data) = std::fs::read(fonts_dir().join(file)) {
                 ctx.add_font(FontInsert::new(
@@ -87,6 +89,13 @@ const MONO: &str = "Consolas";
 const BOLD: &str = "Segoe UI Bold";
 pub const SEMIBOLD: &str = "Segoe UI Semibold";
 pub const TAHOMA: &str = "Tahoma";
+pub const GEORGIA: &str = "Georgia";
+
+/// The installed Georgia (Chart Setup's preview, VIS-48), else the
+/// chrome's font.
+pub fn georgia(ctx: &egui::Context, px: f32) -> egui::FontId {
+    installed(ctx, GEORGIA, px, FontFamily::Proportional)
+}
 
 /// `name`'s font at `px` where [`install_ui_font`] found it, else `or`.
 fn installed(ctx: &egui::Context, name: &'static str, px: f32, or: FontFamily) -> egui::FontId {

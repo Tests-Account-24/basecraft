@@ -136,16 +136,6 @@ impl J {
             .map(|r| r.center())
     }
 
-    /// The text box just below label `label`.
-    fn input_below(&self, label: &str) -> Option<egui::Pos2> {
-        let l = self.text_rect(label)?;
-        self.inputs()
-            .into_iter()
-            .filter(|r| r.top() >= l.bottom() - 2.0 && r.right() > l.left())
-            .min_by(|a, b| a.top().total_cmp(&b.top()))
-            .map(|r| r.center())
-    }
-
     /// Types into the text box labelled `label`, or right of the label.
     fn type_into(&mut self, label: &str, text: &str) -> bool {
         let own = self
@@ -415,7 +405,8 @@ fn from_scratch_user_journey() {
     field(&mut j, "ClientId", "Number");
     field(&mut j, "Montant", "Number");
     field(&mut j, "Total", "Summary");
-    if !j.click("Total of") || !j.pick_near("Field to summarize:", "Montant") {
+    // The field picked in « Available Fields » (VIS-41).
+    if !j.click("Total of") || !j.click("Montant") {
         j.missing("2", "summary options: Total of a field");
     }
     assert!(j.click("OK"), "step 2: no OK in summary options");
@@ -694,11 +685,29 @@ fn from_scratch_user_journey() {
         "step 4: Factures not offered in Portal Setup"
     );
 
-    assert!(
-        j.click("Montant"),
-        "step 4: Montant not offered in Portal Setup"
-    );
     assert!(j.click("OK"), "step 4: Portal Setup OK");
+    // Then « Ajouter des rubriques à la table externe » (VIS-44): Montant
+    // is below the list's fold (the standard fields first), scrolled to.
+    if let Some(r) = j.text_rect("::ClientId") {
+        j.h.event(egui::Event::PointerMoved(r.center()));
+        j.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        j.run(6);
+    }
+    assert!(
+        j.press_label("::Montant"),
+        "step 4: Montant not offered in Add Fields to Portal"
+    );
+    assert!(
+        j.click(tr("Move")),
+        "step 4: Add Fields to Portal's Ajouter"
+    );
+    assert!(j.click("OK"), "step 4: Add Fields to Portal OK");
     let portal = objects(&j)
         .iter()
         .find(|o| o.kind == K::PORTAL)
@@ -797,12 +806,11 @@ fn from_scratch_user_journey() {
     );
     j.draw_at(560.0, 340.0);
     for name in ["Un", "Deux"] {
-        let at = j.input_below("Tab Name");
-        let Some(at) = at else {
+        // The name box is named as its caption (VIS-47).
+        if !j.type_into("Tab Name", name) {
             j.missing("4", "tab name box in Tab Control Setup");
             break;
-        };
-        j.type_at(at, name);
+        }
         assert!(
             j.click(design::controls_ui::t("Create")),
             "step 4: tab Create"

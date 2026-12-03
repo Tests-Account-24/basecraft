@@ -69,7 +69,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Tab Control Setup" => "Configuration du panneau à onglets",
         "Tabs" => "Onglets",
         "Tab Name" => "Nom d'onglet",
-        "Specify…" => "Définir…",
+        "Specify…" => "Définir...",
         "Create" => "Créer",
         "Rename" => "Renommer",
         "Delete" => "Supprimer",
@@ -88,6 +88,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Inches" => "Pouces",
         "Centimeters" => "Centimètres",
         "Tabs share single style" => "Les onglets partagent un seul style",
+        "Default front tab list" => "liste Onglet avant par défaut",
         "Specify Calculation" => "Indiquer le calcul",
         "Panels" => "Volets",
         // The palette's style buttons, as VIS-16 names them.
@@ -120,7 +121,7 @@ fn action_of(o: &LayoutObject) -> ActionKind {
 }
 
 /// A calculation dialog over a text box: (text, occurrence, search).
-type CalcEdit = (String, u32, String);
+pub(super) type CalcEdit = (String, u32, String);
 
 /// *Définir le script* for button `id`.
 #[derive(Clone, Debug, Default)]
@@ -278,6 +279,18 @@ impl Designer {
             right: 258.0,
         };
         self.insert_button(rect);
+    }
+
+    /// VIS-47: Tab Control Setup for a new control in the body.
+    #[cfg(test)]
+    pub(crate) fn vis_new_tabs(&mut self) {
+        let rect = Bounds {
+            top: 370.0,
+            left: 138.0,
+            bottom: 470.0,
+            right: 458.0,
+        };
+        self.open_tab_setup(None, rect);
     }
 
     /// VIS-30: VIS-16's button, its action set to Perform Script.
@@ -1097,135 +1110,169 @@ ou dans un autre fichier spécifié."
         };
         let mut close = None;
         let mut drop = None;
-        egui::Modal::new(egui::Id::NULL.with("tab_setup")).show(ctx, |ui| {
-            ui.set_min_width(480.0);
-            ui.set_max_width(560.0);
-            ui.heading(t("Tab Control Setup"));
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(220.0);
-                    ui.strong(t("Tabs"));
-                    egui::ScrollArea::vertical()
-                        .id_salt("tab_list")
-                        .max_height(160.0)
-                        .show(ui, |ui| {
-                            for i in 0..d.tabs.len() {
-                                let shown = as_calc(&d.tabs[i].1);
-                                let r = ui
-                                    .horizontal(|ui| {
-                                        ui.dnd_drag_source(
-                                            egui::Id::NULL.with(("tab_drag", i)),
-                                            i,
-                                            |ui| ui.label("⬍"),
-                                        );
-                                        ui.selectable_label(d.sel == Some(i), &shown)
-                                    })
-                                    .inner;
-                                if r.clicked() {
-                                    d.sel = Some(i);
-                                    d.name = shown.clone();
-                                    d.shown = shown;
-                                }
-                                if let Some(from) = r.dnd_release_payload::<usize>() {
-                                    drop = Some((*from, i));
-                                }
-                            }
-                        });
-                    ui.label(t("Tab Name"));
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
-                        if ui.button(t("Specify…")).clicked() {
-                            let to = (self.layout.table_occurrence & 0xFFF) as u32;
-                            d.calc = Some((d.name.clone(), to, String::new()));
+        // VIS-47: a 489 × 386 px client area.
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let title = t("Tab Control Setup");
+        let shut = wpf::dialog(ctx, "tab_setup", title, [489.0, 386.0], |ui| {
+            use wpf::{INK, at};
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 11.0, 42.0, t("Tabs"), INK);
+            // The tabs: rows 20 px, each with its ⬍ handle.
+            let list = at(o, [11.0, 61.0, 237.0, 231.0]);
+            wpf::list_box(ui, list, chrome::rgb(0x828790));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+            egui::ScrollArea::vertical()
+                .id_salt("tab_list")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(1.0);
+                    let top = ui.cursor().top();
+                    for i in 0..d.tabs.len() {
+                        let shown = as_calc(&d.tabs[i].1);
+                        let size = egui::vec2(list.width() - 2.0, 20.0);
+                        let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        if d.sel == Some(i) {
+                            ui.painter().rect_filled(rr, 0.0, chrome::rgb(0xCCE8FF));
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button(t("Create")).clicked() {
-                            d.tabs.push((None, from_calc(&d.name)));
-                            d.sel = Some(d.tabs.len() - 1);
-                            d.shown = d.name.clone();
-                        }
-                        let renamable = d.sel.is_some() && d.name != d.shown;
-                        if ui
-                            .add_enabled(renamable, egui::Button::new(t("Rename")))
-                            .clicked()
-                            && let Some(i) = d.sel
+                        let grip = egui::Rect::from_min_size(
+                            rr.min + egui::vec2(2.0, 2.0),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        wpf::handle(ui, grip, chrome::rgb(0x606060));
+                        let dragged = ui.interact(
+                            grip,
+                            ui.scope_id().with(("tab_drag", i)),
+                            egui::Sense::drag(),
+                        );
+                        if dragged.drag_stopped()
+                            && let Some(y) = ui.ctx().pointer_interact_pos().map(|p| p.y)
                         {
-                            d.tabs[i].1 = from_calc(&d.name);
-                            d.shown = d.name.clone();
+                            let to = ((y - top) / 20.0).floor().max(0.0) as usize;
+                            drop = Some((i, to.min(d.tabs.len() - 1)));
                         }
-                        // 🔸 a tab holding objects goes without a question too.
-                        if ui
-                            .add_enabled(d.sel.is_some(), egui::Button::new(t("Delete")))
-                            .clicked()
-                            && let Some(i) = d.sel
-                        {
-                            d.tabs.remove(i);
-                            d.sel = None;
-                            d.front = d.front.min(d.tabs.len().saturating_sub(1));
+                        let tr = egui::Rect::from_min_size(
+                            rr.min + egui::vec2(22.0, 2.0),
+                            egui::vec2(list.width() - 40.0, 15.0),
+                        );
+                        let hits = [
+                            wpf::row(ui, rr, ("tab_row", i)),
+                            wpf::cell(ui, tr, list.width() - 40.0, &shown, wpf::ROW_INK),
+                        ];
+                        if hits.iter().any(|h| h.clicked()) {
+                            d.sel = Some(i);
+                            d.name = shown.clone();
+                            d.shown = shown;
                         }
-                    });
-                });
-                ui.vertical(|ui| {
-                    ui.label(t("Default Front Tab"));
-                    ui.add_enabled_ui(!d.tabs.is_empty(), |ui| {
-                        let cur = d
-                            .tabs
-                            .get(d.front)
-                            .map(|x| as_calc(&x.1))
-                            .unwrap_or_default();
-                        egui::ComboBox::from_id_salt("tab_front")
-                            .selected_text(cur)
-                            .show_ui(ui, |ui| {
-                                for (i, x) in d.tabs.iter().enumerate() {
-                                    ui.selectable_value(&mut d.front, i, as_calc(&x.1));
-                                }
-                            });
-                    });
-                    ui.label(t("Tab Justification"));
-                    for (i, n) in ["Left", "Center", "Right", "Full"].into_iter().enumerate() {
-                        ui.radio_value(&mut d.justify, i, t(n));
                     }
-                    ui.label(t("Tab Width"));
-                    for (i, n) in [
-                        "Label Width",
-                        "Label Width + Margin of:",
-                        "Width of Widest Label",
-                        "Minimum of:",
-                        "Fixed Width of:",
-                    ]
-                    .into_iter()
+                });
+            wpf::text(ui, o, 278.0, 42.0, t("Default Front Tab"), INK);
+            let names: Vec<String> = d.tabs.iter().map(|x| as_calc(&x.1)).collect();
+            let items: Vec<_> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, n.as_str(), i == d.front))
+                .collect();
+            let cur = names.get(d.front).cloned().unwrap_or_default();
+            let r = at(o, [278.0, 61.0, 199.0, 21.0]);
+            if let Some(i) = wpf::combo(ui, r, "tab_front", &cur, !d.tabs.is_empty(), &items) {
+                d.front = i;
+            }
+            if d.tabs.is_empty() {
+                wpf::region(ui, r, t("Default front tab list"));
+            }
+            wpf::text(ui, o, 278.0, 99.0, t("Tab Justification"), INK);
+            let just = ["Left", "Center", "Right", "Full"];
+            let items: Vec<_> = just
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, t(n), i == d.justify))
+                .collect();
+            let r = at(o, [278.0, 118.0, 199.0, 21.0]);
+            if let Some(i) = wpf::combo(ui, r, "tab_justify", t(just[d.justify]), true, &items) {
+                d.justify = i;
+            }
+            wpf::text(ui, o, 278.0, 159.0, t("Tab Width"), INK);
+            let widths = [
+                "Label Width",
+                "Label Width + Margin of:",
+                "Width of Widest Label",
+                "Minimum of:",
+                "Fixed Width of:",
+            ];
+            let items: Vec<_> = widths
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, t(n), i == d.width))
+                .collect();
+            let r = at(o, [278.0, 178.0, 199.0, 21.0]);
+            if let Some(i) = wpf::combo(ui, r, "tab_width", t(widths[d.width]), true, &items) {
+                d.width = i;
+            }
+            // 🔸 the value and its unit: hidden in VIS-47, placed below.
+            if matches!(d.width, 1 | 3 | 4) {
+                let r = at(o, [278.0, 208.0, 60.0, 22.0]);
+                wpf::text_box(ui, r, &mut d.value, t("Tab Width"), true);
+                let items: Vec<_> = UNITS
+                    .iter()
                     .enumerate()
-                    {
-                        ui.radio_value(&mut d.width, i, t(n));
-                    }
-                    if matches!(d.width, 1 | 3 | 4) {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut d.value).desired_width(50.0));
-                            egui::ComboBox::from_id_salt("tab_unit")
-                                .selected_text(t(UNITS[d.unit].0))
-                                .show_ui(ui, |ui| {
-                                    for (i, u) in UNITS.iter().enumerate() {
-                                        ui.selectable_value(&mut d.unit, i, t(u.0));
-                                    }
-                                });
-                        });
-                    }
-                    ui.checkbox(&mut d.share, t("Tabs share single style"));
-                });
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!d.tabs.is_empty(), egui::Button::new("OK"))
-                    .clicked()
-                {
-                    close = Some(true);
+                    .map(|(i, u)| (i, t(u.0), i == d.unit))
+                    .collect();
+                let r = at(o, [344.0, 208.0, 133.0, 21.0]);
+                if let Some(i) = wpf::combo(ui, r, "tab_unit", t(UNITS[d.unit].0), true, &items) {
+                    d.unit = i;
                 }
-                if ui.button(t("Cancel")).clicked() {
-                    close = Some(false);
-                }
-            });
+            }
+            let r = at(o, [279.0, 246.0, 201.0, 15.0]);
+            wpf::check_in(
+                ui,
+                r,
+                t("Tabs share single style"),
+                true,
+                &mut d.share,
+                true,
+            );
+            wpf::text(ui, o, 11.0, 296.0, t("Tab Name"), INK);
+            // The name box has the focus (until something else takes it).
+            let r = at(o, [11.0, 313.0, 151.0, 22.0]);
+            let name = wpf::text_box(ui, r, &mut d.name, t("Tab Name"), true);
+            if ui.ctx().memory(|m| m.focused().is_none()) {
+                name.request_focus();
+            }
+            let b = |x: f32, y: f32| at(o, [x, y, 75.0, 22.0]);
+            if wpf::button(ui, b(173.0, 313.0), t("Specify…"), true, false).clicked() {
+                d.calc = Some((d.name.clone(), to, String::new()));
+            }
+            if wpf::button(ui, b(11.0, 342.0), t("Create"), true, false).clicked() {
+                d.tabs.push((None, from_calc(&d.name)));
+                d.sel = Some(d.tabs.len() - 1);
+                d.shown = d.name.clone();
+            }
+            let renamable = d.sel.is_some() && d.name != d.shown;
+            if wpf::button(ui, b(92.0, 342.0), t("Rename"), renamable, false).clicked()
+                && let Some(i) = d.sel
+            {
+                d.tabs[i].1 = from_calc(&d.name);
+                d.shown = d.name.clone();
+            }
+            // 🔸 a tab holding objects goes without a question too.
+            if wpf::button(ui, b(173.0, 342.0), t("Delete"), d.sel.is_some(), false).clicked()
+                && let Some(i) = d.sel
+            {
+                d.tabs.remove(i);
+                d.sel = None;
+                d.front = d.front.min(d.tabs.len().saturating_sub(1));
+            }
+            if wpf::button(ui, b(320.0, 382.0), "OK", !d.tabs.is_empty(), false).clicked() {
+                close = Some(true);
+            }
+            if wpf::button(ui, b(401.0, 382.0), t("Cancel"), true, true).clicked() {
+                close = Some(false);
+            }
         });
+        if shut {
+            close = Some(false);
+        }
         if let Some((from, to)) = drop
             && from != to
             && from < d.tabs.len()
@@ -1258,7 +1305,11 @@ fn script_icon(p: &egui::Painter, r: egui::Rect) {
     }
 }
 
-fn calc_dialog(ctx: &egui::Context, doc: &Doc, c: &mut Option<CalcEdit>) -> Option<String> {
+pub(super) fn calc_dialog(
+    ctx: &egui::Context,
+    doc: &Doc,
+    c: &mut Option<CalcEdit>,
+) -> Option<String> {
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
     egui::Modal::new(egui::Id::NULL.with("controls_calc")).show(ctx, |ui| {
@@ -1596,23 +1647,16 @@ mod tests {
         assert!(tab_dlg(&mut h).tabs.is_empty());
         assert!(!enabled(&h, "OK"));
         // T02: justification and width.
-        for n in [
-            "A gauche",
-            "Centrer",
-            "A droite",
-            "Justifié",
-            "Largeur de titre",
-            "Largeur de titre + marge de :",
-            "Largeur du titre le plus large",
-            "Minimum de :",
-            "Largeur fixe de :",
-            "Les onglets partagent un seul style",
-        ] {
-            h.get_by_label(n);
-        }
-        click(&mut h, "Largeur fixe de :");
+        // (Drop-down lists as VIS-47 measures them.)
+        assert!(has_combo(&h, "A gauche"));
+        assert!(has_combo(&h, "Largeur de titre"));
+        h.get_by_label("Les onglets partagent un seul style");
+        tab_dlg(&mut h).width = 4;
+        h.run_steps(2);
+        assert!(has_combo(&h, "Largeur fixe de :"));
         assert!(has_combo(&h, "Points"));
-        click(&mut h, "Largeur de titre");
+        tab_dlg(&mut h).width = 0;
+        h.run_steps(2);
         // T03: an empty name, then Un, Deux, Un: no message.
         click(&mut h, "Créer");
         for n in ["Un", "Deux", "Un"] {

@@ -46,20 +46,6 @@ fn drag_canvas(h: &mut Harness<'_, App>, from: (f32, f32), to: (f32, f32)) {
     h.run_steps(2);
 }
 
-/// The text inputs of window `title`, top to bottom.
-fn inputs(h: &Harness<'_, App>, title: &str) -> Vec<egui::Pos2> {
-    let w = h
-        .get_all_by_role(egui::accesskit::Role::Window)
-        .find(|w| w.accesskit_node().label().as_deref() == Some(title))
-        .unwrap();
-    let mut v: Vec<egui::Pos2> = w
-        .get_all_by_role(egui::accesskit::Role::TextInput)
-        .map(|n| n.rect().center())
-        .collect();
-    v.sort_by(|a, b| a.y.total_cmp(&b.y));
-    v
-}
-
 fn type_at(h: &mut Harness<'_, App>, at: egui::Pos2, text: &str) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
@@ -98,11 +84,22 @@ fn chart_created_retyped_and_saved() {
     h.run_steps(4);
     shot(&mut h, "cht_setup_new");
     pick_kind(&mut h, "Column", "Bar");
-    let at = inputs(&h, tr("Chart Setup"));
-    // Title, X title, Y title, X data, series 1, its name.
-    type_at(&mut h, at[0], "\"Sizes\"");
-    type_at(&mut h, at[4], "1");
-    h.get_by_label(tr("OK")).click();
+    // The title and the Y data (series 1), by their names (VIS-48).
+    let fr = crate::i18n::french();
+    let input = |h: &Harness<'_, App>, en: &str, f: &str| {
+        let name = if fr { f } else { en };
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .unwrap()
+            .rect()
+            .center()
+    };
+    let at = input(&h, "Chart title", "Titre du graphique");
+    type_at(&mut h, at, "\"Sizes\"");
+    let at = input(&h, "Y-axis data", "Données de l’axe Y");
+    type_at(&mut h, at, "1");
+    let done = if fr { "Fin" } else { "Done" };
+    h.get_by_label(done).click();
     h.run_steps(3);
     let chart = |h: &Harness<'_, App>| {
         let o = designer(h)
@@ -124,7 +121,7 @@ fn chart_created_retyped_and_saved() {
     ds.open_chart_setup_selected(doc);
     h.run_steps(2);
     pick_kind(&mut h, "Bar", "Line");
-    h.get_by_label(tr("OK")).click();
+    h.get_by_label(done).click();
     h.run_steps(3);
     let (_, c) = chart(&h).unwrap();
     assert_eq!(kind(&c), Some(fmstore::charts::ChartKind::Line));

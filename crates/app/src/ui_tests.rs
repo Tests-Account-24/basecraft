@@ -1082,7 +1082,7 @@ fn layout_mode_flow() {
     h.run_steps(5);
     shot(&mut h, "l09_new_layout");
     let before = h.state().doc.as_ref().unwrap().layouts.len();
-    h.get_by_label("OK").click();
+    h.get_by_label(tr("Finish")).click();
     h.run_steps(3);
     let d = h.state().doc.as_ref().unwrap();
     assert_eq!(d.layouts.len(), before + 1);

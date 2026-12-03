@@ -70,8 +70,15 @@ pub fn t(key: &'static str) -> &'static str {
             "Ce nom est déjà utilisé. Veuillez indiquer un nom unique."
         }
         "Specify Fields for Value List" => "Rubriques pour la liste de valeurs",
-        "Select the field containing the values to use. Show values from the first field, the second field, or both (for example, ItemID ItemDescription). Only values from the first field will be stored and applied." => {
-            "Sélectionnez la rubrique contenant les valeurs à utiliser. Affichez des valeurs de la première rubrique, de la seconde ou des deux (par exemple, IDElement DescriptionElement). Seules les valeurs de la première rubrique seront stockées et appliquées."
+        // VIS-42's three lines.
+        "Select the field containing the values to use. Show values from the first field," => {
+            "Sélectionnez la rubrique contenant les valeurs à utiliser. Affichez des valeurs de la première rubrique,"
+        }
+        "the second field, or both (for example, ItemID ItemDescription). Only values from the" => {
+            "de la seconde ou des deux (par exemple, IDElement DescriptionElement). Seules les valeurs de la"
+        }
+        "first field will be stored and applied." => {
+            "première rubrique seront stockées et appliquées."
         }
         "Use values from first field" => "Utiliser les valeurs de la première rubr.",
         "Also display values from second field" => "Afficher aussi les valeurs de la 2e rubrique",
@@ -87,6 +94,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Sort values using:" => "Trier les valeurs à l'aide de :",
         "First field" => "Première rubrique",
         "Second field" => "Seconde rubrique",
+        "Second field's table list" => "liste Table de la deuxième rubrique",
+        "Related table list" => "liste Table liée",
         "Re-sort values based on:" => "Trier de nouveau les valeurs en fonction de :",
         _ => key,
     }
@@ -709,137 +718,200 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
 
 /// *Rubriques pour la liste de valeurs*: OK keeps the fields; Cancel
 /// goes back to what was chosen before (custom values when no field was).
+/// Drawn as measured (VIS-42).
 fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, active_to: u32) {
+    use wpf::{INK, at};
     let name_of = |to: u32| {
         db.occurrences
             .iter()
             .find(|o| o.id == to)
             .map_or(t("<unknown>").to_string(), |o| o.name.clone())
     };
-    let occurrence = |ui: &mut egui::Ui, salt: &str, to: &mut u32| -> bool {
-        let before = *to;
-        egui::ComboBox::from_id_salt(salt)
-            .selected_text(name_of(*to))
-            .width(200.0)
-            .show_ui(ui, |ui| {
-                for o in &db.occurrences {
-                    ui.selectable_value(to, o.id, &o.name);
-                }
-            });
-        *to != before
+    let occurrences: Vec<(u32, String)> = db
+        .occurrences
+        .iter()
+        .map(|o| (o.id, o.name.clone()))
+        .collect();
+    // A table drop-down (the editable look) over `r`; true when changed.
+    let occurrence = |ui: &mut egui::Ui, r: egui::Rect, salt: &str, to: &mut u32, on: bool| {
+        let items: Vec<_> = occurrences
+            .iter()
+            .map(|(id, n)| (*id, n.as_str(), *id == *to))
+            .collect();
+        let picked = wpf::combo_look(ui, r, salt, &name_of(*to), on, &items, true);
+        if let Some(p) = picked.filter(|p| p != to) {
+            *to = p;
+            return true;
+        }
+        false
     };
-    let fields = |ui: &mut egui::Ui, salt: &str, to: u32, f: &mut Option<u32>| {
-        egui::ScrollArea::vertical()
-            .id_salt(salt)
-            .max_height(160.0)
-            .show(ui, |ui| {
-                for x in db.table_of(to).map_or(&[][..], |t| &t.fields[..]) {
-                    if ui.selectable_label(*f == Some(x.id), &x.name).clicked() {
-                        *f = Some(x.id);
+    // A field list over `r`: rows 20 px, names 12 px in.
+    let fields =
+        |ui: &mut egui::Ui, r: egui::Rect, line: u32, salt: &str, to: u32, f: &mut Option<u32>| {
+            wpf::list_box(ui, r, chrome::rgb(line));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(1.0)));
+            egui::ScrollArea::vertical()
+                .id_salt(salt)
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(1.0);
+                    for x in db.table_of(to).map_or(&[][..], |t| &t.fields[..]) {
+                        let size = egui::vec2(r.width() - 2.0, 20.0);
+                        let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        if *f == Some(x.id) {
+                            ui.painter().rect_filled(rr, 0.0, chrome::rgb(0xCCE8FF));
+                        }
+                        let tr = egui::Rect::from_min_size(
+                            rr.min + egui::vec2(11.0, 2.0),
+                            egui::vec2(r.width() - 30.0, 15.0),
+                        );
+                        let hits = [
+                            wpf::row(ui, rr, (salt, x.id)),
+                            wpf::cell(ui, tr, r.width() - 30.0, &x.name, wpf::ROW_INK),
+                        ];
+                        if hits.iter().any(|h| h.clicked()) {
+                            *f = Some(x.id);
+                        }
                     }
-                }
-            });
-    };
+                });
+        };
     let mut close = None;
     let list = e.name.clone();
     let Some(f) = e.choosing.as_mut() else { return };
-    egui::Modal::new(dialog_id().with("fields")).show(ctx, |ui| {
-        ui.set_min_width(620.0);
-        ui.heading(format!("{} \"{list}\"", t("Specify Fields for Value List")));
-        ui.label(t("Select the field containing the values to use. Show values from the first field, the second field, or both (for example, ItemID ItemDescription). Only values from the first field will be stored and applied."));
+    let title = format!("{} \"{list}\"", t("Specify Fields for Value List"));
+    // VIS-42: a 560 × 492 px client area.
+    let shut = wpf::dialog(ctx, "vl_fields", &title, [560.0, 492.0], |ui| {
+        let o = wpf::origin(ui);
+        let intro = [
+            t("Select the field containing the values to use. Show values from the first field,"),
+            t(
+                "the second field, or both (for example, ItemID ItemDescription). Only values from the",
+            ),
+            t("first field will be stored and applied."),
+        ];
+        let r = at(o, [11.0, 41.0, 526.0, 45.0]);
+        wpf::para_lines(ui, r, &intro.join(" "), &intro.join("\n"));
+        wpf::text(ui, o, 11.0, 101.0, t("Use values from first field"), INK);
         let first = f.field.is_some();
-        ui.columns(2, |c| {
-            c[0].label(t("Use values from first field"));
-            if occurrence(&mut c[0], "vl_to", &mut f.to) {
-                f.field = None;
+        let mut two = f.second.is_some();
+        let r = at(o, [296.0, 101.0, 255.0, 15.0]);
+        let label = t("Also display values from second field");
+        if wpf::check_in(ui, r, label, true, &mut two, first).clicked() {
+            f.second = two.then_some((f.to, None));
+        }
+        if occurrence(
+            ui,
+            at(o, [11.0, 126.0, 270.0, 21.0]),
+            "vl_to",
+            &mut f.to,
+            true,
+        ) {
+            f.field = None;
+        }
+        fields(
+            ui,
+            at(o, [11.0, 161.0, 270.0, 182.0]),
+            0xC7E2F1,
+            "vl_fields",
+            f.to,
+            &mut f.field,
+        );
+        let r = at(o, [295.0, 126.0, 256.0, 21.0]);
+        let r2 = at(o, [295.0, 161.0, 256.0, 182.0]);
+        match f.second.as_mut() {
+            Some((to, sf)) => {
+                if occurrence(ui, r, "vl_to2", to, true) {
+                    *sf = None;
+                }
+                fields(ui, r2, 0x828790, "vl_fields2", *to, sf);
             }
-            fields(&mut c[0], "vl_fields", f.to, &mut f.field);
-            c[1].add_enabled_ui(first, |ui| {
-                let mut two = f.second.is_some();
-                if ui
-                    .checkbox(&mut two, t("Also display values from second field"))
-                    .changed()
-                {
-                    f.second = two.then_some((f.to, None));
-                }
-                if let Some((to, sf)) = f.second.as_mut() {
-                    if occurrence(ui, "vl_to2", to) {
-                        *sf = None;
-                    }
-                    fields(ui, "vl_fields2", *to, sf);
-                }
-            });
-        });
+            None => {
+                let mut none = 0;
+                occurrence(ui, r, "vl_to2", &mut none, false);
+                wpf::region(ui, r, t("Second field's table list"));
+                wpf::list_box(ui, r2, chrome::rgb(0x828790));
+            }
+        }
         let mut related = f.related_from.is_some();
-        ui.radio_value(&mut related, false, t("Include all values"));
-        ui.add_enabled_ui(first, |ui| {
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut related, true, t("Include only related values starting from:"));
-                let from = f.related_from.unwrap_or(0);
-                let mut pick = from;
-                let text = if from == active_to {
-                    format!("{} (“{}”)", t("Current Table"), name_of(from))
-                } else {
-                    name_of(from)
-                };
-                ui.add_enabled_ui(related, |ui| {
-                    egui::ComboBox::from_id_salt("vl_from")
-                        .selected_text(text)
-                        .show_ui(ui, |ui| {
-                            let cur = format!("{} (“{}”)", t("Current Table"), name_of(active_to));
-                            ui.selectable_value(&mut pick, active_to, cur);
-                            ui.separator();
-                            let (rel, unrel): (Vec<_>, Vec<_>) = db
-                                .occurrences
-                                .iter()
-                                .filter(|o| o.id != active_to)
-                                .partition(|o| db.is_related(active_to, o.id));
-                            for (head, list) in
-                                [(t("Related Tables"), rel), (t("Unrelated Tables"), unrel)]
-                            {
-                                ui.strong(head);
-                                if list.is_empty() {
-                                    ui.label(t("<None>"));
-                                }
-                                for o in list {
-                                    ui.selectable_value(&mut pick, o.id, &o.name);
-                                }
-                            }
-                        });
-                });
-                f.related_from = related.then_some(pick);
-            });
-            let two = f.second.is_some();
-            ui.add_enabled(
-                two,
-                egui::Checkbox::new(&mut f.second_only, t("Show values only from second field")),
-            );
-            ui.horizontal(|ui| {
-                ui.label(t("Sort values using:"));
-                ui.radio_value(&mut f.sort_by_second, false, t("First field"));
-                ui.add_enabled_ui(two, |ui| {
-                    ui.radio_value(&mut f.sort_by_second, true, t("Second field"));
-                });
-            });
-        });
+        let r = at(o, [11.0, 347.0, 148.0, 21.0]);
+        if wpf::radio_in(ui, r, t("Include all values"), !related, first) {
+            related = false;
+        }
+        let r = at(o, [11.0, 372.0, 268.0, 21.0]);
+        let label = t("Include only related values starting from:");
+        if wpf::radio_in(ui, r, label, related, first) {
+            related = true;
+        }
+        let from = f.related_from.unwrap_or(active_to);
+        let current = |to: u32| format!("{} (“{}”)", t("Current Table"), name_of(to));
+        let shown = match f.related_from {
+            None => t("<unknown>").to_string(),
+            Some(to) if to == active_to => current(to),
+            Some(to) => name_of(to),
+        };
+        // ponytail: one flat menu (the current table, then the related and
+        // the unrelated ones), without FileMaker's group headings.
+        let (rel, unrel): (Vec<_>, Vec<_>) = db
+            .occurrences
+            .iter()
+            .filter(|x| x.id != active_to)
+            .partition(|x| db.is_related(active_to, x.id));
+        let cur = current(active_to);
+        let mut items = vec![(active_to, cur.as_str(), from == active_to)];
+        items.extend(
+            rel.iter()
+                .chain(&unrel)
+                .map(|x| (x.id, x.name.as_str(), x.id == from)),
+        );
+        let r = at(o, [293.0, 372.0, 258.0, 21.0]);
+        let pick = wpf::combo_look(ui, r, "vl_from", &shown, related, &items, true);
+        if !related {
+            wpf::region(ui, r, t("Related table list"));
+        }
+        f.related_from = related.then_some(pick.unwrap_or(from));
+        let two = f.second.is_some();
+        let r = at(o, [11.0, 406.0, 216.0, 15.0]);
+        let label = t("Show values only from second field");
+        wpf::check_in(ui, r, label, true, &mut f.second_only, two);
+        wpf::text(ui, o, 11.0, 429.0, t("Sort values using:"), INK);
+        let r = at(o, [166.0, 428.0, 114.0, 16.0]);
+        if wpf::radio_in(ui, r, t("First field"), !f.sort_by_second, first) {
+            f.sort_by_second = false;
+        }
+        let r = at(o, [291.0, 428.0, 112.0, 16.0]);
+        if wpf::radio_in(ui, r, t("Second field"), f.sort_by_second, two) {
+            f.sort_by_second = true;
+        }
         // 🔸 not stored by `Source`: shown greyed.
-        ui.add_enabled_ui(false, |ui| {
-            let mut off = false;
-            ui.checkbox(&mut off, t("Re-sort values based on:"));
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(f.source().is_some(), egui::Button::new(t("OK")))
-                .clicked()
-            {
-                close = Some(true);
-            }
-            if ui.button(t("Cancel")).clicked() {
-                close = Some(false);
-            }
-        });
+        let mut off = false;
+        let r = at(o, [11.0, 458.0, 251.0, 21.0]);
+        wpf::check_in(ui, r, t("Re-sort values based on:"), true, &mut off, false);
+        let lang = if i18n::french() {
+            "Français"
+        } else {
+            "English"
+        };
+        wpf::combo::<u8>(
+            ui,
+            at(o, [281.0, 458.0, 180.0, 21.0]),
+            "vl_lang",
+            lang,
+            false,
+            &[],
+        );
+        let r = at(o, [393.0, 491.0, 75.0, 22.0]);
+        if wpf::button(ui, r, t("OK"), f.source().is_some(), true).clicked() {
+            close = Some(true);
+        }
+        let r = at(o, [474.0, 491.0, 75.0, 22.0]);
+        if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+            close = Some(false);
+        }
     });
+    if shut {
+        close = Some(false);
+    }
     match close {
         Some(true) => {
             if let Some(f) = e.choosing.take() {

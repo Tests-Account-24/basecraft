@@ -1905,6 +1905,15 @@ impl Dialog {
         }
     }
 
+    /// VIS-41: the Rubriques tab on table `name`.
+    #[cfg(test)]
+    pub(crate) fn show_table(&mut self, name: &str) {
+        if let Some(t) = self.db.tables.iter().find(|t| t.name == name) {
+            self.table = t.id;
+            self.field_sel = None;
+        }
+    }
+
     /// « Modifier le lien » for a new relationship.
     fn new_relationship(&mut self) {
         let mut tos = self.db.occurrences.iter().map(|o| o.id);
@@ -2234,18 +2243,35 @@ impl Dialog {
             if let Some((i, mut st)) = e.sort.take() {
                 let to = if i == 0 { e.spec.left } else { e.spec.right };
                 let mut closed = None;
+                let list = fields(to);
+                let table = db.table_of(to);
+                let greyed = crate::browse::summary_fields(table.map(|t| t.fields.as_slice()));
+                let name = |k: u32| {
+                    list.iter()
+                        .find(|f| f.0 == k)
+                        .map_or(String::new(), |f| f.1.clone())
+                };
+                let source = lf(
+                    format!("Table active (“{}”)", table.map_or("", |t| &t.name)),
+                    format!("Current Table (“{}”)", table.map_or("", |t| &t.name)),
+                );
+                // VIS-43: VIS-08's dialog, from a relationship.
                 let shut =
                     wpf::dialog(ui.ctx(), "md_rel_sort", l("Tri", "Sort"), SORT_SIZE, |ui| {
-                        let mut body = footed_body(ui);
-                        egui::ScrollArea::vertical()
-                            .id_salt("md_rel_sort_body")
-                            .auto_shrink(false)
-                            .show(&mut body, |ui| {
-                                // ponytail: no value lists: RelSide keeps (field,
-                                // descending); a value-list order needs SortKey to carry it.
-                                crate::browse::sort_order_ui(ui, &mut st, &fields(to), &[]);
-                            });
-                        closed = footer(ui, true);
+                        // ponytail: no value lists: RelSide keeps (field,
+                        // descending); a value-list order needs SortKey to carry it.
+                        let end = crate::browse::sort_body(
+                            ui,
+                            &mut st,
+                            &list,
+                            &greyed,
+                            &name,
+                            &[],
+                            &[(true, source.clone())],
+                            0,
+                            true,
+                        );
+                        closed = end.map(|e| matches!(e, crate::browse::SortEnd::Sort));
                     });
                 match closed.or(shut.then_some(false)) {
                     None => e.sort = Some((i, st)),
@@ -2441,20 +2467,27 @@ impl Dialog {
                 format!("Calcul “{}”", o.spec.name),
                 format!("Specify Calculation “{}”", o.spec.name),
             )
+        } else if !normal {
+            lf(
+                format!(
+                    "Options pour la rubrique de type Statistique \"{}\"",
+                    o.spec.name
+                ),
+                format!("Options for Summary Field “{}”", o.spec.name),
+            )
         } else {
             lf(
                 format!("Options de la rubrique “{}”", o.spec.name),
                 format!("Options for Field “{}”", o.spec.name),
             )
         };
-        // VIS-04: 454 × 505 px; VIS-13: 890 × 421 px; a summary: egui's
-        // layout.
+        // VIS-04: 454 × 505 px; VIS-13: 890 × 421 px; VIS-41: 553 × 360 px.
         let size = if normal {
             [454.0, 505.0]
         } else if calc {
             [890.0, 421.0]
         } else {
-            [660.0, 560.0]
+            [553.0, 360.0]
         };
         let (db, table, alert) = (&self.db, self.table, &mut self.alert);
         let shut = wpf::dialog(ctx, "md_options", &title, size, |ui| {
@@ -2483,17 +2516,15 @@ impl Dialog {
                 let oc = ui.max_rect().min - egui::vec2(1.0, 33.0);
                 calc_page(ui, oc, &mut o, db, table);
             } else {
-                let r = ui.max_rect().shrink(12.0);
-                let mut child =
-                    ui.new_child(egui::UiBuilder::new().max_rect(r.with_max_y(r.bottom() - 34.0)));
-                egui::ScrollArea::vertical()
-                    .id_salt("md_options_page")
-                    .show(&mut child, |ui| options_ui(ui, &mut o, db, table));
+                summary_page(ui, o_, &mut o, db, table);
             }
             let (w, h) = (size[0], size[1]);
             // VIS-13: 60 px wide, 10 px apart; else 75 px, 5 px apart.
             let (bw, ok_x, cancel_x, y) = if calc {
                 (60.0, 750.0, 820.0, 393.0)
+            } else if !normal {
+                // VIS-41: 79 px wide.
+                (79.0, 380.0, 464.0, 328.0)
             } else {
                 (75.0, w - 165.0, w - 85.0, h - 32.0)
             };
@@ -3024,44 +3055,18 @@ fn op_label(op: SummaryOp) -> &'static str {
     match op {
         SummaryOp::Total => l("Total de", "Total of"),
         SummaryOp::Average => l("Moyenne de", "Average of"),
-        SummaryOp::Count => l("Nombre de", "Count of"),
+        SummaryOp::Count => l("Décompte de", "Count of"),
         SummaryOp::Minimum => l("Minimum de", "Minimum of"),
         SummaryOp::Maximum => l("Maximum de", "Maximum of"),
-        SummaryOp::StandardDeviation => l("Écart type de", "Standard Deviation of"),
-        SummaryOp::FractionOfTotal => l("Fraction du total de", "Fraction of Total of"),
+        SummaryOp::StandardDeviation => l("Ecart type de", "Standard Deviation of"),
+        SummaryOp::FractionOfTotal => l("Part dans le total de", "Fraction of Total of"),
         SummaryOp::List => l("Liste de", "List of"),
     }
 }
 
-/// « Modifier le lien »'s client area (VIS-21) and « Tri »'s: their
-/// content fits without scrolling (`rel_dialog_fits`).
+/// « Modifier le lien »'s client area (VIS-21) and « Tri »'s (VIS-43).
 const REL_SIZE: [f32; 2] = [610.0, 555.0];
-const SORT_SIZE: [f32; 2] = [560.0, 380.0];
-
-/// The client area of `ui`, 10 px in, above [`footer`]'s row.
-fn footed_body(ui: &mut egui::Ui) -> egui::Ui {
-    let c = ui.max_rect();
-    let r = egui::Rect::from_min_max(
-        c.min + egui::vec2(10.0, 10.0),
-        egui::pos2(c.right() - 10.0, c.bottom() - 44.0),
-    );
-    ui.new_child(egui::UiBuilder::new().max_rect(r))
-}
-
-/// OK (the default, `ok` enabled) and Annuler at the client area's bottom
-/// right: whether OK or Annuler was clicked.
-fn footer(ui: &egui::Ui, ok: bool) -> Option<bool> {
-    let c = ui.max_rect();
-    let b = |x: f32| {
-        egui::Rect::from_min_size(
-            egui::pos2(c.right() - x, c.bottom() - 33.0),
-            egui::vec2(75.0, 22.0),
-        )
-    };
-    let ok = wpf::button(ui, b(170.0), "OK", ok, true).clicked();
-    let cancel = wpf::button(ui, b(87.0), l("Annuler", "Cancel"), true, false).clicked();
-    (ok || cancel).then_some(ok)
-}
+const SORT_SIZE: [f32; 2] = [586.0, 439.0];
 
 fn occurrence_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: &mut u32) {
     let cur = db
@@ -3096,80 +3101,129 @@ fn field_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: u32, f: &mut u32) 
         });
 }
 
-fn options_ui(ui: &mut egui::Ui, o: &mut Options, db: &Database, table: u32) {
+/// A summary field's options as measured (VIS-41): the eight operations,
+/// the table's fields (the field itself greyed), *Progressif*,
+/// *Recommencer…* and *Récapituler les répétitions*.
+fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Database, table: u32) {
+    use wpf::at;
+    let me = o.field;
     let fields: Vec<(u32, String)> = db
         .tables
         .iter()
         .find(|t| t.id == table)
-        .map(|t| {
-            t.fields
-                .iter()
-                .filter(|f| Some(f.id) != o.field)
-                .map(|f| (f.id, f.name.clone()))
-                .collect()
-        })
+        .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
         .unwrap_or_default();
-    let pick = |ui: &mut egui::Ui, id: &str, f: &mut u32| {
-        let cur = fields
-            .iter()
-            .find(|x| x.0 == *f)
-            .map_or("", |x| x.1.as_str());
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(cur)
-            .show_ui(ui, |ui| {
-                for (i, n) in &fields {
-                    ui.selectable_value(f, *i, n);
-                }
-            });
+    let FieldType::Summary {
+        op,
+        field,
+        running,
+        by,
+    } = &mut o.spec.field_type
+    else {
+        return;
     };
-    let spec = &mut o.spec;
-    match &mut spec.field_type {
-        FieldType::Summary {
-            op,
-            field,
-            running,
-            by,
-        } => {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    for x in [
-                        SummaryOp::Total,
-                        SummaryOp::Average,
-                        SummaryOp::Count,
-                        SummaryOp::Minimum,
-                        SummaryOp::Maximum,
-                        SummaryOp::StandardDeviation,
-                        SummaryOp::FractionOfTotal,
-                        SummaryOp::List,
-                    ] {
-                        ui.radio_value(op, x, op_label(x));
-                    }
-                });
-                ui.vertical(|ui| {
-                    ui.label(l("Rubrique à synthétiser :", "Field to summarize:"));
-                    pick(ui, "md_sum_field", field);
-                    ui.checkbox(
-                        running,
-                        l("Cumul / par population", "Running / by population"),
-                    );
-                    let mut has_by = by.is_some();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .checkbox(&mut has_by, l("Second champ :", "Second field:"))
-                            .changed()
-                        {
-                            *by = has_by.then(|| fields.first().map_or(0, |x| x.0));
-                        }
-                        if let Some(b) = by {
-                            pick(ui, "md_sum_by", b);
-                        }
-                    });
-                });
-            });
+    let intro = [
+        l(
+            "Utilisez une rubrique de type Statistique pour calculer un résultat pour un jeu d'enregistrements.",
+            "Use a summary field to calculate a value for a set of records.",
+        ),
+        l(
+            "Utilisez la même rubrique Statistique dans un ou plusieurs sous-récapitulatifs pour calculer un",
+            "Use the same summary field in one or more subsummary parts to calculate a",
+        ),
+        l(
+            "résultat pour chaque groupe d'enregistrements lors du tri.",
+            "value for each group of records when sorted.",
+        ),
+    ];
+    wpf::para_lines(
+        ui,
+        at(o_, [17.0, 37.0, 504.0, 45.0]),
+        &intro.join(" "),
+        &intro.join(
+            "
+",
+        ),
+    );
+    wpf::text(
+        ui,
+        o_,
+        188.0,
+        86.0,
+        l("Rubriques disponibles", "Available Fields"),
+        wpf::INK,
+    );
+    let ops = [
+        (SummaryOp::Total, 61.0),
+        (SummaryOp::Average, 85.0),
+        (SummaryOp::Count, 90.0),
+        (SummaryOp::Minimum, 88.0),
+        (SummaryOp::Maximum, 89.0),
+        (SummaryOp::StandardDeviation, 87.0),
+        (SummaryOp::FractionOfTotal, 123.0),
+        (SummaryOp::List, 59.0),
+    ];
+    for (i, (x, w)) in ops.into_iter().enumerate() {
+        let y = [102.0, 125.0, 148.0, 170.0, 193.0, 216.0, 239.0, 262.0][i];
+        if wpf::radio_in(ui, at(o_, [17.0, y, w, 14.0]), op_label(x), *op == x, true) {
+            *op = x;
         }
-        // The calculation: `calc_page`.
-        FieldType::Calculated { .. } | FieldType::Normal => {}
     }
+    // The fields: rows 20 px from y 106, names at x 200.
+    let list = |ui: &mut egui::Ui, x: f32, pick: &mut u32, salt: &str| {
+        let r = at(o_, [x, 104.0, 214.0, 171.0]);
+        wpf::list_box(ui, r, crate::chrome::rgb(0x828790));
+        for (i, (id, n)) in fields.iter().enumerate() {
+            let row = at(o_, [x + 2.0, 106.0 + 20.0 * i as f32, 210.0, 19.0]);
+            let off = Some(*id) == me;
+            if *pick == *id {
+                let p = ui.painter();
+                p.rect_filled(row, 0.0, crate::chrome::rgb(0xEFEFEF));
+                let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
+                p.rect_stroke(row, 0.0, line, egui::StrokeKind::Inside);
+            }
+            let ink = if off {
+                crate::chrome::rgb(0x6D6D6D)
+            } else {
+                wpf::ROW_INK
+            };
+            let t = at(o_, [x + 12.0, 108.0 + 20.0 * i as f32, 190.0, 15.0]);
+            let hits = [
+                wpf::row(ui, row, (salt, i)),
+                wpf::cell(ui, t, 190.0, n, ink),
+            ];
+            if !off && hits.iter().any(|h| h.clicked()) {
+                *pick = *id;
+            }
+        }
+    };
+    list(ui, 188.0, field, "md_sum_field");
+    // The second list (sort field, weight): 🔸 not measured, beside the first.
+    if let Some(b) = by {
+        list(ui, 410.0, b, "md_sum_by");
+    }
+    let r = at(o_, [188.0, 287.0, 180.0, 15.0]);
+    wpf::check_in(ui, r, l("Progressif", "Running total"), true, running, true);
+    let mut restart = by.is_some();
+    let r = at(o_, [188.0, 305.0, 307.0, 15.0]);
+    let label = l(
+        "Recommencer les statistiques pour chaque groupe trié",
+        "Restart summary for each sorted group",
+    );
+    if wpf::check_in(ui, r, label, true, &mut restart, *running).clicked() {
+        *by = restart.then(|| fields.iter().find(|f| Some(f.0) != me).map_or(0, |f| f.0));
+    }
+    wpf::text_right(
+        ui,
+        o_,
+        181.0,
+        335.0,
+        l("Récapituler les répétitions :", "Summarize repetitions:"),
+    );
+    // ponytail: repetitions are summarised all together only (`summary.rs`).
+    let all = l("Toutes ensemble", "All together");
+    let r = at(o_, [188.0, 332.0, 133.0, 21.0]);
+    wpf::combo(ui, r, "md_sum_reps", all, true, &[(0u8, all, true)]);
 }
 
 /// A white search box named `name` over `r`, its magnifier at `glass`.

@@ -39,14 +39,14 @@ VIS-37	Manage Custom Functions (custom_functions.rs)	File › Manage › Custom 
 VIS-38	File Options (spelling_ui.rs)	File › File Options…	Open tab	verified
 VIS-39	Launch Center (launch.rs)	File › Launch Center	Recent tab	verified
 VIS-40	Launch Center, Create tab (launch.rs)	File › Launch Center › Create	Create tab	verified
-VIS-41	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	reference, no snapshot yet
-VIS-42	Value list field values (value_lists_ui.rs)	Edit Value List › Use values from field › Specify…	no field chosen	reference, no snapshot yet
-VIS-43	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	reference, no snapshot yet
-VIS-44	Add Fields to Portal (design.rs)	Portal Setup › OK	Factures fields	reference, no snapshot yet
-VIS-45	New Layout/Report (design.rs)	Layouts › New Layout/Report…	defaults	reference, no snapshot yet
-VIS-46	Part Definition (design/parts_ui.rs)	Part Setup › Create…	Body	reference, no snapshot yet
-VIS-47	Tab Control Setup (design/controls_ui.rs)	Layout mode › tab control tool › draw	two panels	reference, no snapshot yet
-VIS-48	Chart Setup (design/objects.rs)	Layout mode › chart tool › draw	Factures::Montant	reference, no snapshot yet
+VIS-41	Field Options, Summary (manage_db.rs)	Manage Database › Factures › Total › Options…	Total of Montant	verified
+VIS-42	Value list field values (value_lists_ui.rs)	Edit Value List › Use values from field › Specify…	no field chosen	verified
+VIS-43	Relationship sort (manage_db.rs)	Edit Relationship › Sort records	empty sort	verified
+VIS-44	Add Fields to Portal (design.rs)	Portal Setup › OK	Factures fields	verified
+VIS-45	New Layout/Report (design.rs)	Layouts › New Layout/Report…	defaults	verified
+VIS-46	Part Definition (design/parts_ui.rs)	Part Setup › Create…	Title Header proposed	verified
+VIS-47	Tab Control Setup (design/controls_ui.rs)	Layout mode › tab control tool › draw	no tab yet	verified
+VIS-48	Chart Setup (design/objects.rs)	Layout mode › chart tool › draw	empty column chart	verified
 VIS-49	Go to Record (browse.rs)	Records › Go to Record…	record 1 of 2	reference, no snapshot yet
 VIS-50	Omit Multiple (records.rs)	Records › Omit Multiple…	1	reference, no snapshot yet
 VIS-51	Replace Field Contents (records.rs)	Records › Replace Field Contents…	field Nom	reference, no snapshot yet
