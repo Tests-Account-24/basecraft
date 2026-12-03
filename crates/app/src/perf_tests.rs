@@ -201,9 +201,11 @@ fn breakdown(d: &crate::Doc) {
         fmp12::write::sort(&mut e);
         fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &e);
     });
-    time("rebuild_indexes (table 0)", &|| {
+    time("update_indexes (table 0, one record)", &|| {
         let mut b = f.bytes().to_vec();
-        fmstore::index::rebuild_indexes(&mut b, t0, fmstore::update::Layout::default()).unwrap();
+        let one = [5].into();
+        fmstore::index::update_indexes(&mut b, t0, &one, fmstore::update::Layout::default())
+            .unwrap();
     });
 }
 
@@ -260,9 +262,13 @@ fn perf_large_file() {
     app.dirty = true;
     let t = Instant::now();
     assert!(app.commit_record());
+    println!("  commit_record: {} ms", ms(t));
     app.flush();
-    println!("commit one record + autosave: {} ms", ms(t));
+    let commit = ms(t);
+    println!("commit one record + autosave: {commit} ms");
     assert!(!app.dirty, "{:?}", app.error);
+    // Written in place (STO-03c §2.4): well under the 2 s target.
+    assert!(commit < 2000, "commit took {commit} ms");
 
     let t = Instant::now();
     app.open_manage_database();

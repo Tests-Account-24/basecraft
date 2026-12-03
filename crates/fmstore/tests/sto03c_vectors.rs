@@ -1055,3 +1055,55 @@ fn update_property() {
         );
     }
 }
+
+/// [`fmstore::update::apply`]: batches of puts and deletes scattered over
+/// the file (as a record commit writes them) give the items expected and
+/// break no rule.
+#[test]
+fn apply_property() {
+    use fmstore::update::{Changes, apply};
+    for (seed, n, layout, batches, big) in [
+        (11u64, 150usize, lay(200, 90), 120usize, 500usize),
+        (12, 400, lay(600, 300), 80, 1500),
+        (13, 250, lay(4076, 120), 60, 3500),
+    ] {
+        let mut rng = Rng(0x5A5A_A5A5_F0F0_0F0F ^ seed);
+        let mut items = Items::new();
+        while items.len() < n {
+            let k = random_key(&mut rng);
+            let val = random_value(&mut rng, &k, big);
+            items.insert(k, val);
+        }
+        let mut f = file(&items, layout);
+        for b in 0..batches {
+            let mut changes = Changes::new();
+            for _ in 0..1 + rng.below(12) {
+                let keys: Vec<&ItemKey> = items.keys().collect();
+                let r = rng.below(10);
+                let (key, value) = if r < 5 || keys.is_empty() {
+                    let k = random_key(&mut rng);
+                    let val = random_value(&mut rng, &k, big);
+                    (k, Some(val))
+                } else if r < 7 {
+                    let k = keys[rng.below(keys.len())].clone();
+                    let val = random_value(&mut rng, &k, big);
+                    (k, Some(val))
+                } else {
+                    (keys[rng.below(keys.len())].clone(), None)
+                };
+                changes.insert(key, value);
+            }
+            ok(apply(&mut f, &changes, layout));
+            for (k, v) in changes {
+                match v {
+                    Some(val) => items.insert(k, val),
+                    None => items.remove(&k),
+                };
+            }
+            if let Err(e) = clean(&f) {
+                panic!("seed {seed} batch {b}: {e}");
+            }
+            assert!(same_items(&f, &items), "seed {seed} batch {b}");
+        }
+    }
+}

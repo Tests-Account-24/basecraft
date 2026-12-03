@@ -34,7 +34,7 @@ use std::fmt;
 use crate::stream::{EncodeError, FileError, FullKey, Key, View, join_slices};
 use crate::text::{char_count, decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items};
-use crate::update::{Layout, UpdateError, delete, put};
+use crate::update::{Changes, Layout, UpdateError, apply};
 
 /// The first base table identifier (`BaseTableIDs`, §2.1).
 pub const FIRST_TABLE_ID: u32 = 129;
@@ -581,25 +581,25 @@ pub(crate) fn rename_entry(
     Ok(())
 }
 
-/// Applies `after` to `file`: deletes what `before` has and `after` does
-/// not, then puts what is new or changed.
-///
-/// ponytail: one [`put`] / [`delete`] per item, each rescanning; a batch
-/// rewrite when catalogs get large.
+/// Applies `after` to `file` in one write ([`apply`]): deletes what
+/// `before` has and `after` does not, puts what is new or changed.
 pub(crate) fn commit(
     file: &mut Vec<u8>,
     before: &Items,
     after: &Items,
     layout: Layout,
 ) -> Result<(), UpdateError> {
-    for k in before.keys().filter(|k| !after.contains_key(*k)) {
-        delete(file, k, layout)?;
-    }
+    let mut changes: Changes = before
+        .keys()
+        .filter(|k| !after.contains_key(*k))
+        .map(|k| (k.clone(), None))
+        .collect();
     for (k, v) in after {
         if before.get(k) != Some(v) {
-            put(file, k.clone(), v.clone(), layout)?;
+            changes.insert(k.clone(), Some(v.clone()));
         }
     }
+    apply(file, &changes, layout)?;
     Ok(())
 }
 

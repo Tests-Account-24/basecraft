@@ -161,6 +161,60 @@ pub struct Database {
     pub encrypted_at_rest: bool,
     /// Pictures of graphic layout objects, by store id (`[31].[5]`).
     pub pictures: BTreeMap<u32, fmp12::containers::Stored>,
+    /// What the file last loaded or saved holds, so that a save reads
+    /// only the records changed since ([`Database::save`]).
+    pub saved: SavedRecords,
+}
+
+/// Fingerprints of the records of the last file images loaded or saved
+/// ([`Database::save`]): per image (keyed by the fingerprint of its
+/// bytes), per table, record id → fingerprint of its stored values. A
+/// save from an image not listed reads every record. Shared by clones;
+/// the last two images are kept (a clone saved apart does not evict the
+/// image the original goes on from).
+#[derive(Debug, Clone, Default)]
+pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints)>>>);
+
+/// Per table, record id → fingerprint of its stored values.
+type Prints = BTreeMap<u32, std::collections::HashMap<u32, u64>>;
+
+impl SavedRecords {
+    /// The fingerprints of image `file` (a fingerprint of its bytes).
+    fn get(&self, file: u64) -> Prints {
+        let l = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.iter()
+            .find(|(f, _)| *f == file)
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default()
+    }
+
+    fn put(&self, file: u64, prints: Prints) {
+        let mut l = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.retain(|(f, _)| *f != file);
+        l.push((file, prints));
+        if l.len() > 2 {
+            l.remove(0);
+        }
+    }
+}
+
+fn fingerprint<H: std::hash::Hash>(x: &H) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish()
+}
+
+/// Fingerprint of a record's stored values (empty ones are not stored).
+fn values_print(values: &BTreeMap<u32, String>) -> u64 {
+    let stored: Vec<_> = values.iter().filter(|(_, s)| !s.is_empty()).collect();
+    fingerprint(&stored)
 }
 
 /// The file's custom functions, as listed and as the calculation engine
@@ -387,7 +441,18 @@ impl Database {
                 globals: fmp12::schema::globals(file, t)?,
             });
         }
+        let saved = SavedRecords::default();
+        let prints = tables
+            .iter()
+            .filter(|t| !kept.contains(&t.id))
+            .map(|t| {
+                let p = t.records.iter().map(|r| (r.id, values_print(&r.values)));
+                (t.id, p.collect())
+            })
+            .collect();
+        saved.put(fingerprint(&file.bytes()), prints);
         Ok(Database {
+            saved,
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -775,11 +840,36 @@ impl Database {
     /// auto-enter options (serials, UUIDs, stamps) are not applied yet.
     pub fn save(&self, original: &fmp12::File) -> Result<Vec<u8>, fmp12::Error> {
         let schema = fmp12::schema::tables(original)?;
+        // The records the file holds, as fingerprints: those of the last
+        // load or save when `original` is that image, else read here.
+        let saved = self.saved.get(fingerprint(&original.bytes()));
         let mut data = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        let mut prints = BTreeMap::new();
         for t in &self.tables {
-            let old = match schema.iter().find(|s| s.id == t.id) {
-                Some(s) => fmp12::schema::records(original, s)?,
-                None => Default::default(),
+            let Some(s) = schema.iter().find(|s| s.id == t.id) else {
+                continue;
+            };
+            let known = saved.get(&t.id);
+            // A record whose values are those of the file is unchanged.
+            let same =
+                |r: &Record| known.is_some_and(|k| k.get(&r.id) == Some(&values_print(&r.values)));
+            // The file's values of the other records.
+            let old = match known {
+                Some(_) => {
+                    let mut old = BTreeMap::new();
+                    for r in t.records.iter().filter(|r| !same(r)) {
+                        if let Some(v) = fmp12::schema::record(original, s, r.id)? {
+                            old.insert(r.id, v);
+                        }
+                    }
+                    old
+                }
+                None => fmp12::schema::records(original, s)?,
+            };
+            let mut print: std::collections::HashMap<u32, u64> = match known {
+                Some(k) => k.clone(),
+                None => old.iter().map(|(r, v)| (*r, values_print(v))).collect(),
             };
             let calcs: Vec<&Field> = t
                 .fields
@@ -790,8 +880,11 @@ impl Database {
             let input = |(f, s): &(&u32, &String)| {
                 !s.is_empty() && !calcs.iter().any(|c| c.id == split_rep_key(**f).0)
             };
-            let mut recs = BTreeMap::new();
+            let mut changed = BTreeMap::new();
             for (i, r) in t.records.iter().enumerate() {
+                if same(r) {
+                    continue;
+                }
                 let mut values = r.values.clone();
                 let typed = |o: &BTreeMap<u32, String>| {
                     o.iter().filter(input).eq(values.iter().filter(input))
@@ -804,29 +897,29 @@ impl Database {
                         }
                     }
                 }
-                recs.insert(r.id, values);
+                // Empty values are not stored.
+                values.retain(|_, s| !s.is_empty());
+                let stored = |o: &BTreeMap<u32, String>| {
+                    o.iter().filter(|(_, s)| !s.is_empty()).eq(values.iter())
+                };
+                if !old.get(&r.id).is_some_and(stored) {
+                    print.insert(r.id, values_print(&values));
+                    changed.insert(r.id, Some(values));
+                }
             }
-            // The records as the file has them (empty values are not
-            // stored): nothing for the writer to read again.
-            let same = old.len() == recs.len()
-                && old.iter().zip(&recs).all(|((a, va), (b, vb))| {
-                    a == b && va.iter().eq(vb.iter().filter(|(_, s)| !s.is_empty()))
-                });
-            if !same {
-                data.insert(t.id, recs);
+            let ids: BTreeSet<u32> = t.records.iter().map(|r| r.id).collect();
+            for gone in print.keys().filter(|r| !ids.contains(r)) {
+                changed.insert(*gone, None);
+            }
+            print.retain(|r, _| ids.contains(r));
+            prints.insert(t.id, print);
+            if !changed.is_empty() {
+                let mods = t.records.iter().map(|r| (r.id, r.modifications));
+                counts.insert(t.id, mods.collect());
+                data.insert(t.id, (ids, changed));
             }
         }
-        let counts = self
-            .tables
-            .iter()
-            .map(|t| {
-                (
-                    t.id,
-                    t.records.iter().map(|r| (r.id, r.modifications)).collect(),
-                )
-            })
-            .collect();
-        let bytes = fmp12::save::save_records_counted(original, &data, &counts)?;
+        let bytes = fmp12::save::save_record_changes(original, &data, &counts)?;
         let globals = self
             .tables
             .iter()
@@ -890,7 +983,10 @@ impl Database {
             }
             ed.finish()
         };
-        self.save_security(out)
+        let out = self.save_security(out)?;
+        // The records of `out`.
+        self.saved.put(fingerprint(&out.as_slice()), prints);
+        Ok(out)
     }
 
     /// Occurrence and field id of the merge field `<<name>>` on a layout
@@ -2871,6 +2967,7 @@ pub(crate) mod tests {
             base_directories: vec![],
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
+            saved: Default::default(),
         }
     }
 

@@ -843,6 +843,92 @@ pub fn rebuild_indexes(
     Ok(dropped)
 }
 
+/// [`rebuild_indexes`] after a change of the records `records` of
+/// `table` only (REC-05 §2.3: the index follows each change): every key
+/// of each index loses those records, then gets back the ones still in
+/// the file under their current values' keys; the counters are
+/// rewritten. Reads the table catalog, the table's field catalog and
+/// indexes and those records, not the whole file. When a field has W4
+/// index bits but no index on disk, every index is rebuilt in full
+/// ([`rebuild_indexes`]). Returns the dropped fields.
+pub fn update_indexes(
+    file: &mut Vec<u8>,
+    table: u32,
+    records: &BTreeSet<u32>,
+    layout: Layout,
+) -> Result<Vec<u16>, IndexError> {
+    use crate::fields::{drop_index, flagged_subs, read_fc};
+    let t = key_number(table).ok_or(IndexError::NoTable(table))?;
+    let mut prefixes = vec![
+        crate::tables::base(&TABLES),
+        crate::fields::base(&t),
+        vec![t.clone(), vec![INDEXES]],
+    ];
+    for &r in records {
+        prefixes.push(vec![
+            t.clone(),
+            vec![RECORDS],
+            key_number(r).ok_or(IndexError::NoTable(table))?,
+        ]);
+    }
+    let mut before = Items::new();
+    for p in &prefixes {
+        before.extend(crate::tree::scan_under(file, p)?);
+    }
+    let t = table_key(&before, table)?;
+    let fields = rebuilt_fields(&before, &t);
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stored = indexed_fields(&before, &t);
+    if !fields.is_subset(&stored) {
+        return rebuild_indexes(file, table, layout);
+    }
+    let fc = read_fc(&before, &t);
+    // The stored index without `records`, plus `fresh` (built from those
+    // records alone: `before` holds no other).
+    let merged = |node: &[Key], fresh: Index| -> Result<Index, IndexError> {
+        let mut idx = read_from(&before, node)?;
+        for ids in idx.values_mut() {
+            ids.retain(|id| !records.contains(id));
+        }
+        for (k, ids) in fresh {
+            idx.entry(k).or_default().extend(ids);
+        }
+        idx.retain(|_, ids| !ids.is_empty());
+        Ok(idx)
+    };
+    let mut m = before.clone();
+    let mut dropped = Vec::new();
+    for f in fields {
+        let node = field_node(&t, f)?;
+        if key_type(&before, &t, f).is_some() {
+            let idx = merged(&node, rebuild(&before, &t, f, Lang::Unicode)?)?;
+            write_to(&mut m, &node, &idx, true);
+            continue;
+        }
+        let lang = fc
+            .fields
+            .get(&u32::from(f))
+            .and_then(|d| d.definition)
+            .and_then(|d| d.options().index_lang().lang());
+        match lang.map(|l| rebuild(&before, &t, f, l)) {
+            Some(Ok(fresh)) => {
+                let mut idx = merged(&node, fresh)?;
+                keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
+                write_to(&mut m, &node, &idx, false);
+            }
+            None | Some(Err(IndexError::Key(..))) => {
+                drop_index(&mut m, &t, u32::from(f))?;
+                dropped.push(f);
+            }
+            Some(Err(e)) => return Err(e),
+        }
+    }
+    commit(file, &before, &m, layout)?;
+    Ok(dropped)
+}
+
 /// Writes `idx` as the index of `field` in `table` with REC-05's writer
 /// (shortest record sets, counters `10` / `11`, `10` only for a REC-04
 /// field; the subtree removed when no pair is left). W4 is not touched.
