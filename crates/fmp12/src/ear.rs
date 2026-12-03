@@ -148,7 +148,7 @@ pub(crate) fn random(buf: &mut [u8]) -> Result<(), Error> {
 pub fn encrypt(plain: &[u8], enc: &Encryption) -> Result<Vec<u8>, Error> {
     let file = crate::File::from_bytes(plain.to_vec())?;
     let entries = crate::write::entries_to_rewrite(&file)?;
-    let mut out = crate::write::build_in(&plain[..SECTOR], &entries, crate::write::PAYLOAD - 32);
+    let mut out = crate::write::build_in(&plain[..SECTOR], &entries, crate::write::PAYLOAD - 32)?;
     out[15..20].copy_from_slice(b"HBAMe");
     out[CIPHER..FIELDS_END].copy_from_slice(&enc.fields);
     let mut salt = [0; 16];

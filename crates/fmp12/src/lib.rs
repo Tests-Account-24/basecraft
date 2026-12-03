@@ -70,6 +70,12 @@ pub enum Error {
     /// Sectors in use that the leaf chain does not reach
     /// ([`File::unreached_leaves`]): the file is not rewritten.
     Unreached(usize),
+    /// An item the writer cannot place: it does not fit one page (STO-03c
+    /// §2.3: no instruction crosses a page) or cannot be encoded.
+    TooLarge {
+        path: Vec<Vec<u8>>,
+        len: usize,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -95,6 +101,10 @@ impl std::fmt::Display for Error {
             Error::Store(e) => e.fmt(f),
             Error::Index(e) => e.fmt(f),
             Error::Layout(e) => f.write_str(e),
+            Error::TooLarge { path, len } => write!(
+                f,
+                "an item of {len} bytes at {path:02X?} does not fit a page: the file is not written"
+            ),
             Error::Unreached(n) => write!(
                 f,
                 "{n} sectors of this file cannot be read: it is not written, so that their data is kept"
@@ -398,9 +408,9 @@ impl File {
     pub fn subset(&self, under: impl Fn(u32, Option<u32>) -> bool) -> Result<File, Error> {
         let whole = || File::from_bytes(self.bytes.clone());
         match write::entries_where(self, |a, b| a == 2 || under(a, b)) {
-            Ok(entries) if !entries.is_empty() => {
-                File::from_bytes(write::build(&self.bytes[..SECTOR], &entries)).or_else(|_| whole())
-            }
+            Ok(entries) if !entries.is_empty() => write::build(&self.bytes[..SECTOR], &entries)
+                .and_then(File::from_bytes)
+                .or_else(|_| whole()),
             _ => whole(),
         }
     }

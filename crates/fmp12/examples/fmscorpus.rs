@@ -19,7 +19,7 @@ type R = Result<Vec<u8>, String>;
 fn edit(f: &fmp12::File, op: impl FnOnce(&mut Editor) -> Result<(), String>) -> R {
     let mut ed = Editor::open(f).map_err(|e| e.to_string())?;
     op(&mut ed)?;
-    Ok(ed.finish())
+    ed.finish().map_err(|e| e.to_string())
 }
 
 fn main() {

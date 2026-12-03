@@ -65,7 +65,7 @@ fn people() -> (fmp12::File, u32) {
         &FieldSpec::summary("Total age", SummaryOp::Total, age_id),
     )
     .unwrap();
-    (reopen(ed.finish()), t)
+    (reopen(ed.finish().unwrap()), t)
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn rename_and_delete() {
     assert!(
         matches!(label.field_type, FieldType::Calculated { ref formula, .. } if formula.starts_with("Full name &"))
     );
-    let f = reopen(ed.finish());
+    let f = reopen(ed.finish().unwrap());
     let tables = fmp12::schema::tables(&f).unwrap();
     let p = tables.iter().find(|x| x.id == t).unwrap();
     assert_eq!(p.name, "Persons");
@@ -168,7 +168,7 @@ fn rename_and_delete() {
     );
     let mut ed = Editor::open(&f).unwrap();
     ed.delete_table(t).unwrap();
-    let f = reopen(ed.finish());
+    let f = reopen(ed.finish().unwrap());
     assert!(!fmp12::schema::tables(&f).unwrap().iter().any(|x| x.id == t));
     assert!(
         !fmp12::graph::table_occurrences(&f)
@@ -308,7 +308,7 @@ fn occurrences_relationships_and_value_lists_round_trip() {
     );
     // Rename an occurrence, then reopen.
     ed.rename_occurrence(big, "Large").unwrap();
-    let file = reopen(ed.finish());
+    let file = reopen(ed.finish().unwrap());
 
     let tos = fmp12::graph::table_occurrences(&file).unwrap();
     let large = tos.iter().find(|o| o.id == big).unwrap();
@@ -353,7 +353,7 @@ fn occurrences_relationships_and_value_lists_round_trip() {
     // The last occurrence of a table stays.
     assert!(ed.delete_occurrence(cto).is_err());
     ed.delete_occurrence(big).unwrap();
-    let file = reopen(ed.finish());
+    let file = reopen(ed.finish().unwrap());
     let rels = fmp12::graph::relationships(&file).unwrap();
     assert_eq!(rels.len(), 1);
     assert_eq!(rels[0].predicates.len(), 2);
@@ -438,7 +438,7 @@ fn lookups_and_more_field_options_round_trip() {
             .is_err()
     );
 
-    let file = reopen(ed.finish());
+    let file = reopen(ed.finish().unwrap());
     let tables = fmp12::schema::tables(&file).unwrap();
     let inv = tables.iter().find(|t| t.id == i).unwrap();
     let l = inv.fields[&lk].lookup().unwrap();
@@ -481,7 +481,7 @@ fn long_form_names() {
     let f = ed
         .add_field(t, &FieldSpec::new("Name", DataType::Text))
         .unwrap();
-    let file = reopen(ed.finish());
+    let file = reopen(ed.finish().unwrap());
     // Moves every name into its long form, as FileMaker writes them.
     let mut es = fmp12::write::entries(&file).unwrap();
     for name in ["People", "Name"] {
@@ -506,13 +506,13 @@ fn long_form_names() {
         }
     }
     fmp12::write::sort(&mut es);
-    let file = reopen(fmp12::write::build(&file.bytes()[..fmp12::SECTOR], &es));
+    let file = reopen(fmp12::write::build(&file.bytes()[..fmp12::SECTOR], &es).unwrap());
     let mut ed = Editor::open(&file).unwrap();
     assert_eq!(ed.table_id("People"), Some(t));
     assert_eq!(ed.field_id(t, "Name"), Some(f));
     ed.rename_table(t, "Folks").unwrap();
     ed.rename_field(t, f, "Nom").unwrap();
-    let file = reopen(ed.finish());
+    let file = reopen(ed.finish().unwrap());
     let tables = fmp12::schema::tables(&file).unwrap();
     let tb = tables.iter().find(|x| x.id == t).unwrap();
     assert_eq!(tb.name, "Folks");

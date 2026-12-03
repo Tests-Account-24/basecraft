@@ -520,7 +520,7 @@ impl Database {
     ) -> Result<T, EditError> {
         let mut ed = Editor::open(file)?;
         let out = edit(&mut ed)?;
-        self.reload_schema(file, ed.finish())?;
+        self.reload_schema(file, ed.finish()?)?;
         Ok(out)
     }
 
@@ -981,7 +981,7 @@ impl Database {
             for (t, f, want) in moves {
                 ed.set_next_serial(t, f, &want.to_string());
             }
-            ed.finish()
+            ed.finish()?
         };
         let out = self.save_security(out)?;
         // The records of `out`.

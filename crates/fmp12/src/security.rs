@@ -1643,8 +1643,7 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
 
     entries.extend(add);
     write::sort(&mut entries);
-    let bytes = write::build(&file.bytes()[..crate::SECTOR], &entries);
-    Ok(bytes)
+    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries)?)
 }
 
 /// Entries of a privilege set's managed keys.

@@ -11,14 +11,20 @@ use crate::{Error, File, XOR, int_path};
 /// this size.
 const INLINE_MAX: usize = 1000;
 
-/// Path element spelling of an integer (inverse of [`crate::path_int`]).
+/// Path element spelling of an integer: the key number of STO-04 §2.5,
+/// 1 byte below 128, `80 00` plus (n − 128) below 16 512, then
+/// `C0 00 00` plus (n − 16 512); the inverse of [`crate::path_int`] below
+/// 16 512, of [`key_int`] everywhere. ponytail: `FF FF FF` past the
+/// 3-byte range (4 210 815), never reached by a real table.
 pub fn path_elem(n: u32) -> Vec<u8> {
-    if n < 0x80 {
-        vec![n as u8]
-    } else {
-        let v = n - 0x80;
-        vec![0x80 | (v >> 8) as u8, v as u8]
-    }
+    fmstore::tables::key_number(n).unwrap_or_else(|| vec![0xFF, 0xFF, 0xFF])
+}
+
+/// A record id (or any key number) read from a path element: the key
+/// number of STO-04 §2.5, else [`crate::path_int`] (the 2-byte `C0 xx`
+/// spelling BaseCraft wrote for ids from 16 512 before).
+pub fn key_int(b: &[u8]) -> Option<u32> {
+    fmstore::tables::parse_key_number(b).or_else(|| crate::path_int(b))
 }
 
 /// An id in a catalog (display order, name index, last id): its length,
@@ -157,41 +163,81 @@ pub fn value_entries(rec: &[Vec<u8>], key: u32, value: &str) -> Vec<Entry> {
     out
 }
 
-/// Item of a set of record ids, as in `[T].[13]` (all records) and the
-/// postings of a field index: one id below 256 is a 1-byte key with an
-/// empty value (`00 id`); otherwise key 0 holds a bitmap of u32 BE words,
-/// word i bit j (from the least significant) = id 32i + j.
-/// ponytail: a bitmap over 255 bytes (ids ≥ 2040) uses the long Kv form;
-/// FileMaker may split big sets over keys 1…, never observed.
-pub fn id_set(ids: &BTreeSet<u32>) -> Option<Vec<u8>> {
-    let max = *ids.last()?;
-    if ids.len() == 1 && max < 0x100 {
-        return Some(vec![0x00, max as u8]);
-    }
-    let mut words = vec![0u32; max as usize / 32 + 1];
-    for id in ids {
-        words[*id as usize / 32] |= 1 << (id % 32);
-    }
-    let data = words.iter().flat_map(|w| w.to_be_bytes()).collect();
-    Some(write::encode(&Item::Kv { key: 0, data }))
+/// The entries of a table's record-id set `[T].[13]` at `p13` (REC-01
+/// v1.2 §2.3): single-identifier entries and pieces of at most 124 words.
+pub fn id_set_entries(
+    p13: &[Vec<u8>],
+    set: &fmstore::postings::RecordSet,
+) -> Result<Vec<Entry>, Error> {
+    fmstore::postings::set_items(set)
+        .into_iter()
+        .map(|(key, value)| {
+            let ev = fmstore::stream::Event::Value {
+                key,
+                value,
+                flags: 0,
+            };
+            let item = fmstore::stream::encode(&[ev]).map_err(|_| Error::TooLarge {
+                path: p13.to_vec(),
+                len: 0,
+            })?;
+            Ok(Entry {
+                path: p13.to_vec(),
+                item,
+            })
+        })
+        .collect()
 }
 
-/// Inverse of [`id_set`] for one chunk (as decoded by the reader).
+/// The entries of the record-id set at `p13` (`[T].[13]`) in `file`;
+/// `None` when an entry is not REC-01's (the writer then lays the set out
+/// afresh).
+pub fn read_record_set(
+    file: &[u8],
+    p13: &[Vec<u8>],
+) -> Result<Option<fmstore::postings::RecordSet>, Error> {
+    let items = fmstore::tree::scan_under(file, p13)?;
+    let values = items
+        .iter()
+        .filter(|(k, _)| k.kind == fmstore::tree::ItemKind::Value && k.full.len() == p13.len() + 1);
+    Ok(fmstore::postings::parse_set(
+        values.map(|(k, v)| (&k.full[p13.len()], v)),
+    ))
+}
+
+/// The record ids of one chunk of a record set: a 1-byte single id, or a
+/// bitmap under key 0. [`read_ids`] reads a whole set.
 pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
     match c {
         crate::Chunk::Data([id]) => BTreeSet::from([*id as u32]),
-        crate::Chunk::Kv { key: 0, data } => data
-            .chunks(4)
-            .enumerate()
-            .flat_map(|(i, w)| {
-                let w = u32::from_be_bytes([w[0], w[1], w[2], w[3]]);
-                (0..32)
-                    .filter(move |j| w & (1 << j) != 0)
-                    .map(move |j| 32 * i as u32 + j)
-            })
+        crate::Chunk::Kv { key: 0, data } => fmstore::index::bitmap_ids(0, data)
+            .unwrap_or_default()
+            .into_iter()
             .collect(),
         _ => BTreeSet::new(),
     }
+}
+
+/// The record ids of the set at `p13` (`[T].[13]`), the union of its
+/// entries whatever their keys.
+pub fn read_ids(file: &[u8], p13: &[Vec<u8>]) -> Result<BTreeSet<u32>, Error> {
+    Ok(read_record_set(file, p13)?
+        .map(|s| fmstore::postings::set_ids(&s))
+        .unwrap_or_default())
+}
+
+/// The last record id assigned, as `[T]` key 0 holds it (REC-01 v1.2
+/// §2.2.1): a length byte, then the key number (`01 7F`, `02 8000`,
+/// `03 C00000`).
+pub fn counter_value(n: u32) -> Vec<u8> {
+    fmstore::tables::id_value(n).unwrap_or_else(|| len_int(u64::from(n)))
+}
+
+/// Inverse of [`counter_value`]; also reads the length-prefixed integer
+/// BaseCraft wrote before (`01 80` for 128, `02 01 2C` for 300) where it
+/// is no key number.
+pub fn read_counter(v: &[u8]) -> Option<u32> {
+    fmstore::tables::parse_id_value(v).or_else(|| u32::try_from(read_len_int(v)?).ok())
 }
 
 /// Highest record id a table has ever used (`[T]` key 0; FileMaker never
@@ -199,14 +245,14 @@ pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
 pub fn last_record_id(file: &File, table: u32) -> Result<u32, Error> {
     // Looked up (STO-03b §2.6) rather than read with the records.
     if let Ok(Some(v)) = fmstore::tree::lookup(file.bytes(), &[path_elem(table)], &[0]) {
-        return Ok(read_len_int(&v).unwrap_or(0) as u32);
+        return Ok(read_counter(&v).unwrap_or(0));
     }
     let mut out = 0;
     file.walk_table(table, |path, c| {
         if let (Some([t]), crate::Chunk::Kv { key: 0, data }) = (int_path(path).as_deref(), c)
             && *t == table
         {
-            out = read_len_int(data).unwrap_or(0) as u32;
+            out = read_counter(data).unwrap_or(0);
         }
     })?;
     Ok(out)
@@ -382,6 +428,11 @@ fn save_edits(
     if in_place && let Some(out) = save_in_place(file, edits, counts) {
         return Ok(out);
     }
+    let mut old_sets: BTreeMap<u32, Option<fmstore::postings::RecordSet>> = BTreeMap::new();
+    for e in edits {
+        let p13 = [path_elem(e.table.id), vec![13]];
+        old_sets.insert(e.table.id, read_record_set(file.bytes(), &p13)?);
+    }
     let mut entries = write::entries_to_rewrite(file)?;
     let mut touched = Vec::new();
     for e in edits {
@@ -406,7 +457,13 @@ fn save_edits(
                     // [T] key 0: last record id.
                     (1, _) => key != Some(0),
                     // [T].[5].[R]…: a changed record.
-                    (3.., Some(5)) if let Some(r) = int(2).filter(|r| changed.contains(r)) => {
+                    (3.., Some(5))
+                        if let Some(r) = e
+                            .path
+                            .get(2)
+                            .and_then(|x| key_int(x))
+                            .filter(|r| changed.contains(r)) =>
+                    {
                         let meta = e.path.len() == 3
                             && key.is_some_and(|k| k != 252)
                             && value_key.is_none();
@@ -415,8 +472,8 @@ fn save_edits(
                         }
                         false
                     }
-                    // [T].[13]: record-id set.
-                    (2, Some(13)) => e.item.first() == Some(&0x80),
+                    // [T].[13]: record-id set, rewritten below.
+                    (2, Some(13)) => false,
                     _ => true,
                 };
             }
@@ -437,7 +494,7 @@ fn save_edits(
             251,
             counter.to_be_bytes().to_vec(),
         ));
-        entries.push(kv(vec![tp.clone()], 0, len_int(last as u64)));
+        entries.push(kv(vec![tp.clone()], 0, counter_value(last)));
         if !entries
             .iter()
             .any(|e| e.path == [tp.clone()] && e.item == [0x80])
@@ -447,17 +504,14 @@ fn save_edits(
                 item: vec![0x80],
             });
         }
-        // Record-id set.
+        // Record-id set: the file's entries edited (REC-01 v1.2 §2.3).
         let p13 = vec![tp.clone(), vec![13]];
-        if let Some(item) = id_set(&e.after) {
-            if !entries.iter().any(|e| e.path == p13 && e.item == [0x80]) {
-                entries.push(Entry {
-                    path: p13.clone(),
-                    item: vec![0x80],
-                });
-            }
-            entries.push(Entry { path: p13, item });
-        }
+        let set = fmstore::postings::edit_set(old_sets.remove(&t).flatten(), &e.after);
+        entries.push(Entry {
+            path: p13.clone(),
+            item: vec![0x80],
+        });
+        entries.extend(id_set_entries(&p13, &set)?);
         // Changed and new records. The records node [T].[5] must exist:
         // FileMaker, finding it missing when it adds a record, starts it
         // afresh and loses the records under it.
@@ -493,7 +547,7 @@ fn save_edits(
         }
     }
     write::sort(&mut entries);
-    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
+    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries)?;
     // Indexes: rebuilt by fmstore (REC-05 §2.4), or dropped with their
     // flags cleared when a value has no key (REC-03b §2.2).
     for t in touched {
@@ -593,24 +647,37 @@ fn save_in_place(
             &mut ch,
         )?;
         let last = lookup(b, std::slice::from_ref(&tp), &[0]).ok()?;
-        let last = last.and_then(|v| read_len_int(&v)).unwrap_or(0) as u32;
+        let last = last.and_then(|v| read_counter(&v)).unwrap_or(0);
         let last = last.max(e.after.last().copied().unwrap_or(0));
-        put(&kv(vec![tp.clone()], 0, len_int(last as u64)), &mut ch)?;
+        put(&kv(vec![tp.clone()], 0, counter_value(last)), &mut ch)?;
         ch.insert(ItemKey::marker(vec![tp.clone()]), Some(Vec::new()));
         if !e.after.is_empty() {
             ch.insert(ItemKey::marker(vec![tp.clone(), vec![5]]), Some(Vec::new()));
         }
-        // Record-id set, when the ids changed.
+        // Record-id set, when the ids changed: the file's entries edited
+        // (REC-01 v1.2 §2.3), only the entries that change written.
         if e.before != e.after {
             let p13 = vec![tp.clone(), vec![13]];
+            let old = read_record_set(b, &p13).ok()?;
+            let set = fmstore::postings::edit_set(old.clone(), &e.after);
+            let old_items = old
+                .map(|o| fmstore::postings::set_items(&o))
+                .unwrap_or_default();
+            let new_items = fmstore::postings::set_items(&set);
             for (k, _) in scan_under(b, &p13).ok()? {
-                if k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 3 {
+                let entry = k.full.get(2).cloned();
+                let kept = entry.is_some_and(|x| new_items.iter().any(|(k2, _)| *k2 == x));
+                if k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 3 && !kept {
                     ch.insert(k, None);
                 }
             }
-            if let Some(item) = id_set(&e.after) {
-                ch.insert(ItemKey::marker(p13.clone()), Some(Vec::new()));
-                put(&Entry { path: p13, item }, &mut ch)?;
+            ch.insert(ItemKey::marker(p13.clone()), Some(Vec::new()));
+            for (k, v) in new_items {
+                if !old_items.contains(&(k.clone(), v.clone())) {
+                    let mut full = p13.clone();
+                    full.push(k);
+                    ch.insert(ItemKey::value(full), Some(v));
+                }
             }
         }
     }
@@ -691,7 +758,7 @@ pub fn save_globals(
         return Ok(file.bytes().to_vec());
     };
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+    write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
 /// `[3].[16].[5].[T]` key 251: incremented by FileMaker whenever the
@@ -1544,7 +1611,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     write::sort(&mut entries);
     // Node markers written twice (a sub-node's levels) once.
     entries.dedup_by(|a, b| a.item == [0x80] && a.path == b.path && a.item == b.item);
-    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries);
+    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries)?;
     if !renamed.is_empty() {
         // Names: both name keys and the collation-keyed name index.
         let mut ed = crate::schema_edit::Editor::open(&File::from_bytes(out)?)?;
@@ -1552,7 +1619,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             // An empty name is refused by the editor and kept as it was.
             let _ = ed.rename_layout(l, &name);
         }
-        out = ed.finish();
+        out = ed.finish()?;
     }
     for (l, n, o) in charts {
         write_chart(&mut out, l, n, o)?;
@@ -1744,7 +1811,7 @@ mod tests {
             field("N", DataType::Number, true),
             field("Note", DataType::Text, false),
         );
-        let f = File::from_bytes(ed.finish()).unwrap();
+        let f = File::from_bytes(ed.finish().unwrap()).unwrap();
         let rec = |i: u32| {
             let mut v = Values::from([
                 (name, format!("name {}", i % 37)),
@@ -1818,16 +1885,29 @@ mod tests {
 
     #[test]
     fn id_sets_match_filemaker() {
-        assert_eq!(id_set(&BTreeSet::from([1])).unwrap(), [0x00, 0x01]);
+        use fmstore::postings::grid_set;
+        let p13 = [vec![0x81, 0x01], vec![13]];
+        let items = |ids: BTreeSet<u32>| -> Vec<Vec<u8>> {
+            id_set_entries(&p13, &grid_set(&ids))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.item)
+                .collect()
+        };
+        assert_eq!(items(BTreeSet::from([1])), [vec![0x00, 0x01]]);
         assert_eq!(
-            id_set(&BTreeSet::from([1, 2])).unwrap(),
-            [0x03, 0x00, 0, 0, 0, 6]
+            items(BTreeSet::from([1, 2])),
+            [vec![0x03, 0x00, 0, 0, 0, 6]]
         );
-        let all: BTreeSet<u32> = (1..=40).collect();
-        let item = id_set(&all).unwrap();
-        assert_eq!(item, [0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFE, 0, 0, 1, 0xFF]);
-        let c = crate::chunk::parse(&item).unwrap()[0];
-        assert_eq!(read_id_set(&c), all);
+        assert_eq!(
+            items((1..=40).collect()),
+            [vec![0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFE, 0, 0, 1, 0xFF]]
+        );
+        // 32 767 records: 9 pieces on the 3 968 grid (REC-01 v1.2 V15).
+        assert_eq!(items((1..=32_767).collect()).len(), 9);
+        assert_eq!(counter_value(128), [0x02, 0x80, 0x00]);
+        assert_eq!(read_counter(&[0x03, 0xC1, 0x46, 0x20]), Some(100_000));
+        assert_eq!(read_counter(&[0x02, 0x01, 0x2C]), Some(300));
     }
 
     #[test]

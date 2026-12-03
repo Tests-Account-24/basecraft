@@ -121,7 +121,7 @@ fn encrypts_full_sectors() {
             }),
         });
     }
-    let plain = fmp12::write::build(&BLANK[..4096], &es);
+    let plain = fmp12::write::build(&BLANK[..4096], &es).unwrap();
     let enc = fmp12::ear::Encryption::new("Cl\u{e9}", "", "").unwrap();
     let disk = fmp12::ear::encrypt(&plain, &enc).unwrap();
     assert!(disk.len() >= plain.len());

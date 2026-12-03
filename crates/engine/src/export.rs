@@ -445,7 +445,8 @@ impl Export<'_> {
             }
             ids.push(ed.add_field(table, &spec).map_err(|e| e.to_string())?);
         }
-        let file = fmp12::File::from_bytes(ed.finish()).map_err(|e| e.to_string())?;
+        let file = fmp12::File::from_bytes(ed.finish().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
         let mut out = Database::load(&file).map_err(|e| e.to_string())?;
         let ti = out
             .tables

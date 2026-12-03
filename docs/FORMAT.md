@@ -2056,9 +2056,14 @@ English, empty in French). Verified on the 11 languages of Meetings.
 ### Record ids and counters
 
 * Record ids start at 1 and are **never reused**: `[T]` key 0 is the last id
-  ever used, a length-prefixed integer (`01 28` = 40, `02 01 2C` = 300). It
-  does not decrease when records are deleted. FileMaker gives the next new
-  record that id + 1.
+  ever used, a length byte then the key number (REC-01 v1.2 §2.2.1): `01 28`
+  = 40, `02 8000` = 128, `02 BFFF` = 16 511, `03 C00000` = 16 512,
+  `03 C14620` = 100 000. It does not decrease when records are deleted.
+  FileMaker gives the next new record that id + 1. (BaseCraft wrote a plain
+  length-prefixed integer before, `01 80` for 128; the reader still takes
+  it where it is no key number.)
+* The record node `[T].[5].[R]` is keyed by the same key number: from
+  16 512 on, 3 bytes (`C0 00 00` + (id − 16 512)).
 * `[T].[13]` = the set of live record ids, in the **id-set** form below.
 * `[3].[16].[5].[T]` key 251 (u32) grows when the table's records change,
   about once per transaction or session (1→2→3→4, then +39 for 38 new
@@ -2069,12 +2074,36 @@ English, empty in French). Verified on the 11 languages of Meetings.
   whose cache is stale opens with the right records and FileMaker rewrites
   it on the next change. BaseCraft leaves it alone.
 
-**Id sets** (also the postings of an index): one id below 256 is a Kv with
-a 1-byte key and an empty value (`00 id`). Two or more ids are a bitmap in
-key 0, u32 BE words, word *i* bit *j* (least significant first) = id
-32*i* + *j*: `{1, 2}` = `03 00 00000006`, ids 1–40 = `05 00 FFFFFFFE
-000001FF`. Sets with ids beyond what fits in one value (2040) were not
-observed.
+**Id sets** (REC-01 v1.2 §2.3, REC-03a §2.2; also the postings of an
+index): any number of entries, in key order, never overlapping. Each is
+either a **single id** (key = the id as a key number, empty value: `00 01`,
+`08 8F00`) or a **piece** (key = a base, a multiple of 32, value = 1 to 124
+u32 BE words; word *j* bit *i*, least significant first, = id base + 32*j* +
+*i*): `{1, 2}` = `03 00 00000006`, ids 1–40 = `05 00 FFFFFFFE 000001FF`.
+A piece never starts or ends with an empty word and holds at least two ids;
+a lone id is a single entry. Read the set as the union of the entries,
+whatever their bases.
+
+* A table that only grew: pieces of base 3 968 × *k*, full (496 bytes)
+  except the last; 3 968 itself first comes as a single entry (piece 0 is
+  full). 100 000 records = 26 pieces, the last `C14300` of 104 bytes.
+* Adding *x* (above every id): set its bit if it falls in the last piece's
+  last word or the word after it (at most 124 words); else a last single
+  id *s* in the same or next word turns into a piece of base ⌊*s*/32⌋×32;
+  else a new single entry.
+* Removing: clear the bit, drop trailing empty words, drop leading ones
+  (the base goes up by 32 a word), a piece left with one id becomes its
+  single entry, an empty entry goes. Pieces are never merged or re-cut.
+  No record left: the node `[T].[13]` stays, with no entry.
+* BaseCraft (`fmstore::postings`): `add_id` / `remove_id` on the file's
+  entries for every create, delete, save and import; a fresh grid layout
+  (`grid_set`) only when the file's entries break the invariants (sets an
+  older BaseCraft wrote as one value). Index postings use the same two
+  forms, cut at runs of 4 empty words and at 124 words (🔸 whether
+  FileMaker cuts an index's set at 124 words is not known).
+* No item may cross a page: `write::build` returns `Error::TooLarge` for
+  an item that does not fit one; large values are sliced by their writers
+  (1 000-byte slices, STO-03b §2.7).
 
 ### Field indexes (`[T].[1].[F]`)
 

@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut changed = 0;
     for s in f.leaves() {
         let es = write::leaf_entries(s.payload)?;
-        let pages = write::pack(&es);
+        let pages = write::pack(&es)?;
         if pages.len() != 1 {
             return Err(format!("sector {} grew", s.id).into());
         }

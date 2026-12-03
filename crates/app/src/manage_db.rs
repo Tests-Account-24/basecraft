@@ -394,7 +394,7 @@ fn schema_copy(file: &fmp12::File) -> Result<fmp12::File, fmp12::Error> {
     file.replaced(fmp12::write::build(
         &file.bytes()[..fmp12::SECTOR],
         &entries,
-    ))
+    )?)
 }
 
 /// A copy of `db` whose records are their ids only (the dialog shows and
@@ -706,7 +706,7 @@ impl Dialog {
         let r = (|| {
             let mut ed = Editor::open(&self.file)?;
             let v = edit(&mut ed)?;
-            let bytes = ed.finish();
+            let bytes = ed.finish()?;
             if !self.unread.is_empty() {
                 let new = self.file.replaced(bytes.clone())?;
                 if unread_state(&self.file, &self.unread)? != unread_state(&new, &self.unread)? {
@@ -4408,7 +4408,7 @@ impl App {
             .map_err(EditError::from)
             .and_then(|mut ed| {
                 dlg.log.iter().try_for_each(|e| e(&mut ed))?;
-                Ok(ed.finish())
+                Ok(ed.finish()?)
             });
         let bytes = edited.map_err(|e| message(&e, false))?;
         let new = base.replaced(bytes).map_err(|e| e.to_string())?;

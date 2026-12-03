@@ -1,15 +1,21 @@
-//! REC-01 v1.1: record identifiers, the existence bitmap, creation order,
+//! REC-01 v1.2: record identifiers, the existence bitmap, creation order,
 //! `FC`, create / duplicate / delete, and global values; and keeping the
 //! field indexes (REC-03a, [`crate::index`]) in step.
 //!
 //! - A record is the node `t/05/r`, *r* = `Get ( RecordID )` as a key
 //!   number ([`record_path`]). `t` key `00` holds the last id assigned
 //!   ([`last_record_id`]); ids are never reused.
-//! - `t/0D`: the set of existing records in REC-05's form
-//!   ([`crate::postings::set_entries`]): one record → its id, empty value;
-//!   more → bitmap chunks (key `00` = base 0 for low ids, REC-01 §2.3),
-//!   ending at the word of the last record; no record → no `t/0D`
-//!   (REC-05 V8). [`record_bitmap`] gives the words from id 0.
+//! - `t` key `00`: a length byte, then the key number (§2.2.1: `01 7F`,
+//!   `02 8000`, `03 C00000` …).
+//! - `t/0D`: the set of existing records (§2.3, [`crate::postings::RecordSet`]):
+//!   single-identifier entries (key = id, empty value) and pieces (key =
+//!   a multiple of 32, 1 to 124 words), read as the union of all entries
+//!   whatever their keys. Create and delete edit it in place by the
+//!   spec's rules ([`crate::postings::add_id`] / [`crate::postings::remove_id`]):
+//!   the last piece grows by a word, else a single entry; empty words
+//!   trimmed, the key moving up; a piece of one record becomes a single
+//!   entry. No record → the node with no entry (V27). [`record_bitmap`]
+//!   gives the words from id 0.
 //! - [`record_ids`]: the nodes of `t/05` in id order, which is the creation
 //!   order and the unsorted order.
 //! - `FC` = `01` + `Get ( RecordModificationCount )` (1 byte, SCH-01 §2.4),
@@ -83,7 +89,9 @@ use crate::index::{
     key_type, read_from, rebuild, record_keys, texts_or_empty, write_to,
 };
 use crate::options::{AutoValue, Options, next_serial};
-use crate::postings::{read_record_set, write_record_set};
+use crate::postings::{
+    RecordSet, add_id, grid_set, is_valid, read_table_set, remove_id, set_ids, write_table_set,
+};
 use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
@@ -507,21 +515,31 @@ fn counter(m: &Items, t: &Key) -> Result<u32, RecordError> {
     }
 }
 
-/// The record set of `t/0D` (REC-05 §2.2).
-fn existing(m: &Items, t: &Key) -> Result<BTreeSet<u32>, RecordError> {
+/// The entries of `t/0D` (REC-01 v1.2 §2.3).
+fn entries(m: &Items, t: &Key) -> Result<RecordSet, RecordError> {
     let node = join(std::slice::from_ref(t), &[&[BITMAP]]);
-    read_record_set(m, &node).ok_or(RecordError::BadValue(node))
+    read_table_set(m, &node).ok_or(RecordError::BadValue(node))
 }
 
-/// Adds (`on`) or removes `id` in `t/0D`, rewritten in REC-05's form.
+/// The record set of `t/0D`, the union of its entries.
+fn existing(m: &Items, t: &Key) -> Result<BTreeSet<u32>, RecordError> {
+    Ok(set_ids(&entries(m, t)?))
+}
+
+/// Adds (`on`) or removes `id` in `t/0D` by REC-01 v1.2 §2.3's rules
+/// ([`add_id`], [`remove_id`]); entries that break its invariants are
+/// first laid out afresh ([`grid_set`]).
 fn set_bit(m: &mut Items, t: &Key, id: u32, on: bool) -> Result<(), RecordError> {
-    let mut set = existing(m, t)?;
-    if on {
-        set.insert(id);
-    } else {
-        set.remove(&id);
+    let mut s = entries(m, t)?;
+    if !is_valid(&s) {
+        s = grid_set(&set_ids(&s));
     }
-    write_record_set(m, &join(std::slice::from_ref(t), &[&[BITMAP]]), &set);
+    if on {
+        add_id(&mut s, id);
+    } else {
+        remove_id(&mut s, id);
+    }
+    write_table_set(m, &join(std::slice::from_ref(t), &[&[BITMAP]]), &s);
     Ok(())
 }
 

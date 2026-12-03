@@ -771,7 +771,7 @@ pub fn save_containers(
         return Ok(file.bytes().to_vec());
     };
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+    write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
 /// The node of a new stored file (without its use count): marker,
@@ -892,7 +892,7 @@ pub fn save_layout_pictures(
         }
     }
     if new.is_empty() {
-        return Ok(write::build(&file.bytes()[..crate::SECTOR], &entries));
+        return write::build(&file.bytes()[..crate::SECTOR], &entries);
     }
     let (mut last, mut counter, mut uuid) = (0, 0, None);
     entries.retain(|e| {
@@ -939,7 +939,7 @@ pub fn save_layout_pictures(
         }
     }
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries))
+    write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
 /// Uses of each layout picture: graphics' pictures. Button icons have no
@@ -1022,10 +1022,7 @@ pub fn set_field_storage(file: &File, from: Storage, to: Storage) -> Result<Vec<
             e.item = kv_raw(&[2], &o);
         }
     }
-    Ok(crate::write::build(
-        &file.bytes()[..crate::SECTOR],
-        &entries,
-    ))
+    crate::write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
 /// Item of key `key` with an empty value: `00 k`, `08 k k`, `10 k k k`.

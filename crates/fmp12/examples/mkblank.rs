@@ -298,7 +298,7 @@ fn main() {
     }
     replace_theme(&mut es);
     fmp12::write::sort(&mut es);
-    let bytes = fmp12::write::build(&file.bytes()[..fmp12::SECTOR], &es);
+    let bytes = fmp12::write::build(&file.bytes()[..fmp12::SECTOR], &es).unwrap();
     let file = fmp12::File::from_bytes(bytes).unwrap();
     let mut ed = Editor::open(&file).unwrap();
     let names = ed.names();
@@ -308,5 +308,5 @@ fn main() {
             ed.delete_field(t.id, *f).unwrap();
         }
     }
-    std::fs::write(&a[1], ed.finish()).unwrap();
+    std::fs::write(&a[1], ed.finish().unwrap()).unwrap();
 }

@@ -46,5 +46,9 @@ fn main() {
         }
     }
     fmp12::write::sort(&mut es);
-    std::fs::write(&a[1], fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &es)).unwrap();
+    std::fs::write(
+        &a[1],
+        fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &es).unwrap(),
+    )
+    .unwrap();
 }
