@@ -557,6 +557,16 @@ If FileMaker Pro is installed, some tests also run against its starter
 templates. Point `FMP12_TEMPLATES` at a template folder to use another
 location. Without them, those tests are skipped, as on CI.
 
+## Related project: basecraft-server
+
+[**basecraft-server**](https://github.com/ripleyXLR8/basecraft-server) is a separate project. It is a server that hosts `.fmp12` files for several users at once, and aims to work with FileMaker Pro and BaseCraft clients.
+
+It is at an early stage: its progress is tracked in [its STATUS page](https://github.com/ripleyXLR8/basecraft-server/blob/main/docs/STATUS.md).
+
+Unlike BaseCraft, it is not clean-room, so no code moves from that project into this one.
+
+To work today on a file hosted by FileMaker Server, use [Remote files](#remote-files-filemaker-server-data-api) above.
+
 ## Documentation
 
 * [docs/FORMAT.md](docs/FORMAT.md): our specification of the `.fmp12` format.
