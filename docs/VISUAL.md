@@ -133,7 +133,7 @@ measured as ink: BaseCraft names each text over its glyphs' ink.
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 4 of 83 windows.
+Visually verified: 6 of 83 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -429,11 +429,21 @@ Status: **pass**
 
 ### VIS-45 — New Layout/Report (design.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 4.8 / 255, 5.6% differ by more than 32 (not gating)
+- Window: FileMaker 653 × 495 px, BaseCraft 651 × 463 px (scale 1 / 1)
+- Controls: 15 of 15 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-46 — Part Definition (design/parts_ui.rs)
 
-Status: **no BaseCraft snapshot** (run the snapshot test).
+- Pixels: mean absolute difference 8.6 / 255, 8.6% differ by more than 32 (not gating)
+- Window: FileMaker 368 × 472 px, BaseCraft 366 × 440 px (scale 1 / 1)
+- Controls: 25 of 25 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 2 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
 
 ### VIS-47 — Tab Control Setup (design/controls_ui.rs)
 

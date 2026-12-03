@@ -496,6 +496,7 @@ impl Designer {
 
     /// *Elément*: `close` = Some(OK?) when a button was pressed.
     fn part_dialog(&self, ctx: &egui::Context, doc: &Doc, e: &mut Edit, close: &mut Option<bool>) {
+        use crate::wpf::{self, at};
         let own = e.at.and_then(|i| self.layout.parts.get(i)).map(|p| p.kind);
         let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
         let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
@@ -506,95 +507,146 @@ impl Designer {
                 .find(|o| o.id == id)
                 .map_or("?".to_string(), |o| o.name.clone())
         };
-        egui::Modal::new(egui::Id::NULL.with("part_definition")).show(ctx, |ui| {
-            ui.set_min_width(560.0);
-            ui.set_max_width(640.0);
-            ui.heading(t("Part Definition"));
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    for (k, name) in KINDS {
-                        let picked = if is_sub(k) {
-                            is_sub(e.kind)
-                        } else {
-                            e.kind == k
-                        };
-                        let free = is_sub(k) || !have.contains(&k) || own == Some(k);
-                        let r = ui.add_enabled(free, egui::RadioButton::new(picked, t(name)));
-                        if r.clicked() {
-                            e.kind = k;
-                        }
+        // VIS-46: a 366 × 440 px client area.
+        let shut = wpf::dialog(
+            ctx,
+            "part_definition",
+            t("Part Definition"),
+            [366.0, 440.0],
+            |ui| {
+                use crate::chrome::rgb;
+                let o = wpf::origin(ui);
+                let grey = rgb(0x6D6D6D);
+                let widths = [
+                    165.0, 89.0, 57.0, 136.0, 50.0, 176.0, 172.0, 87.0, 119.0, 159.0,
+                ];
+                for (i, (k, name)) in KINDS.into_iter().enumerate() {
+                    let picked = if is_sub(k) {
+                        is_sub(e.kind)
+                    } else {
+                        e.kind == k
+                    };
+                    let free = is_sub(k) || !have.contains(&k) || own == Some(k);
+                    let r = at(o, [8.0, 47.0 + 22.0 * i as f32, widths[i], 14.0]);
+                    if wpf::radio_in(ui, r, t(name), picked, free) {
+                        e.kind = k;
                     }
-                    ui.add_space(8.0);
-                    // 🔸 not stored by `fmp12` yet: shown greyed.
-                    ui.add_enabled_ui(false, |ui| {
-                        let mut off = false;
-                        for o in [
-                            "Page break before each occurrence",
-                            "Restart page numbers after each occurrence",
-                            "Allow part to break across page boundaries",
-                            "Discard remainder of part before new page",
-                            "Use alternate row state",
-                            "Use active row state",
-                        ] {
-                            ui.checkbox(&mut off, t(o));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut off, t("Page break after every"));
-                            ui.label("1");
-                            ui.label(t("occurrence(s)"));
-                        });
-                    });
-                });
-                ui.vertical(|ui| {
-                    let sub = is_sub(e.kind);
-                    ui.add_enabled_ui(sub, |ui| {
-                        let shown = |to: u32| {
-                            if to == layout_to {
-                                format!("{} (“{}”)", t("Current Table"), occ_name(to))
-                            } else {
-                                occ_name(to)
+                }
+                let sub = is_sub(e.kind);
+                let shown = |to: u32| {
+                    if to == layout_to {
+                        format!("{} (“{}”)", t("Current Table"), occ_name(to))
+                    } else {
+                        occ_name(to)
+                    }
+                };
+                let names: Vec<(u32, String)> = doc
+                    .db
+                    .occurrences
+                    .iter()
+                    .map(|x| (x.id, shown(x.id)))
+                    .collect();
+                let items: Vec<_> = names
+                    .iter()
+                    .map(|(id, n)| (*id, n.as_str(), *id == e.to))
+                    .collect();
+                let r = at(o, [191.0, 40.0, 167.0, 21.0]);
+                if let Some(to) = wpf::combo_look(ui, r, "part_to", &shown(e.to), sub, &items, true)
+                    && to != e.to
+                {
+                    e.to = to;
+                    e.field = None;
+                }
+                // The fields: rows 20 px from y 68, names 12 px in.
+                let list = at(o, [191.0, 66.0, 167.0, 193.0]);
+                wpf::list_box(ui, list, rgb(0x828790));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+                egui::ScrollArea::vertical()
+                    .id_salt("part_fields")
+                    .auto_shrink(false)
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(1.0);
+                        let fields = doc.db.table_of(e.to).map(|t| t.fields.as_slice());
+                        for f in fields.unwrap_or_default() {
+                            let size = egui::vec2(list.width() - 2.0, 20.0);
+                            let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            if e.field == Some(f.id) {
+                                ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
                             }
-                        };
-                        egui::ComboBox::from_id_salt("part_to")
-                            .selected_text(shown(e.to))
-                            .width(240.0)
-                            .show_ui(ui, |ui| {
-                                for o in &doc.db.occurrences {
-                                    if ui.selectable_value(&mut e.to, o.id, shown(o.id)).changed() {
-                                        e.field = None;
-                                    }
-                                }
-                            });
-                        egui::ScrollArea::vertical()
-                            .id_salt("part_fields")
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for f in doc
-                                    .db
-                                    .table_of(e.to)
-                                    .map(|t| t.fields.as_slice())
-                                    .unwrap_or_default()
-                                {
-                                    if ui
-                                        .selectable_label(e.field == Some(f.id), &f.name)
-                                        .clicked()
-                                    {
-                                        e.field = Some(f.id);
-                                    }
-                                }
-                            });
+                            let tr = egui::Rect::from_min_size(
+                                rr.min + egui::vec2(11.0, 2.0),
+                                egui::vec2(list.width() - 30.0, 15.0),
+                            );
+                            let ink = if sub { wpf::ROW_INK } else { grey };
+                            let hits = [
+                                wpf::row(ui, rr, ("part_field", f.id)),
+                                wpf::cell(ui, tr, list.width() - 30.0, &f.name, ink),
+                            ];
+                            if sub && hits.iter().any(|h| h.clicked()) {
+                                e.field = Some(f.id);
+                            }
+                        }
                     });
-                });
-            });
-            let ok = !is_sub(e.kind) || e.field.is_some();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(ok, egui::Button::new("OK")).clicked() {
+                let line = at(o, [1.0, 268.0, 366.0, 1.0]);
+                ui.painter()
+                    .hline(line.x_range(), line.top() + 0.5, (1.0, rgb(0xA0A0A0)));
+                // 🔸 not stored by `fmp12` yet: shown greyed.
+                let mut off = false;
+                for (x, y, w, label) in [
+                    (25.0, 279.0, 224.0, "Page break before each occurrence"),
+                    (25.0, 301.0, 119.0, "Page break after every"),
+                    (
+                        25.0,
+                        324.0,
+                        246.0,
+                        "Restart page numbers after each occurrence",
+                    ),
+                    (
+                        25.0,
+                        347.0,
+                        249.0,
+                        "Allow part to break across page boundaries",
+                    ),
+                    (
+                        41.0,
+                        370.0,
+                        238.0,
+                        "Discard remainder of part before new page",
+                    ),
+                    (25.0, 392.0, 169.0, "Use alternate row state"),
+                    (25.0, 415.0, 158.0, "Use active row state"),
+                ] {
+                    wpf::check_in(ui, at(o, [x, y, w, 15.0]), t(label), true, &mut off, false);
+                }
+                let mut one = "1".to_string();
+                wpf::text_box(
+                    ui,
+                    at(o, [173.0, 299.0, 30.0, 20.0]),
+                    &mut one,
+                    "occurrences",
+                    false,
+                );
+                wpf::text(ui, o, 211.0, 301.0, t("occurrence(s)"), grey);
+                let ok = !sub || e.field.is_some();
+                if wpf::button(ui, at(o, [202.0, 442.0, 75.0, 22.0]), "OK", ok, true).clicked() {
                     *close = Some(true);
                 }
-                if ui.button(t("Cancel")).clicked() {
+                if wpf::button(
+                    ui,
+                    at(o, [283.0, 442.0, 75.0, 22.0]),
+                    t("Cancel"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
                     *close = Some(false);
                 }
-            });
-        });
+            },
+        );
+        if shut {
+            *close = Some(false);
+        }
     }
 }

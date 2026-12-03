@@ -618,6 +618,29 @@ const WINDOWS: &[Vis] = &[
         },
     },
     Vis {
+        id: "VIS-45",
+        crop: Crop::Area(|| modal("new_layout")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let app = h.state_mut();
+            let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+            ds.open_new_layout(d);
+        },
+    },
+    Vis {
+        id: "VIS-46",
+        crop: Crop::Area(|| modal("part_definition")),
+        // Part Setup › Créer...: En-tête initial proposed.
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().open_parts();
+            h.run_steps(4);
+            h.get_by_label("Créer...").click();
+        },
+    },
+    Vis {
         id: "VIS-43",
         crop: Crop::Area(|| modal("md_rel_sort")),
         // The Factures side's « Trier les enregistrements ».

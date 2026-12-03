@@ -694,11 +694,17 @@ fn from_scratch_user_journey() {
         "step 4: Factures not offered in Portal Setup"
     );
 
-    assert!(
-        j.click("Montant"),
-        "step 4: Montant not offered in Portal Setup"
-    );
     assert!(j.click("OK"), "step 4: Portal Setup OK");
+    // Then « Ajouter des rubriques à la table externe » (VIS-44).
+    assert!(
+        j.click("::Montant"),
+        "step 4: Montant not offered in Add Fields to Portal"
+    );
+    assert!(
+        j.click(tr("Move")),
+        "step 4: Add Fields to Portal's Ajouter"
+    );
+    assert!(j.click("OK"), "step 4: Add Fields to Portal OK");
     let portal = objects(&j)
         .iter()
         .find(|o| o.kind == K::PORTAL)

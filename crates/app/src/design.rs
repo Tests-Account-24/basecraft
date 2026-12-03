@@ -242,6 +242,9 @@ enum Dialog {
         name: String,
         to: u32,
         kind: NewKind,
+        /// The device picked (VIS-45): 0 computer, 1 touch device, 2
+        /// printer (its kinds below).
+        device: Option<u8>,
     },
     DeleteLayout,
 }
@@ -1039,20 +1042,22 @@ impl Designer {
     /// Layouts › New Layout/Report…: asks for a name and an occurrence.
     pub fn open_new_layout(&mut self, doc: &Doc) {
         let to = (self.layout.table_occurrence & 0xFFF) as u32;
-        let base = doc
-            .db
-            .occurrences
-            .iter()
-            .find(|o| o.id == to)
-            .map_or(tr("Layout").to_string(), |o| o.name.clone());
-        let name = (2..)
-            .map(|n| format!("{base} {n}"))
+        // FileMaker's « Modèle n°3 » (VIS-45): the next number not taken.
+        let name = (doc.db.layouts.len() + 1..)
+            .map(|n| {
+                if crate::i18n::french() {
+                    format!("Modèle n°{n}")
+                } else {
+                    format!("Layout #{n}")
+                }
+            })
             .find(|n| doc.db.layouts.iter().all(|l| &l.name != n))
             .unwrap_or_default();
         self.dialog = Some(Dialog::NewLayout {
             name,
             to,
             kind: NewKind::Standard,
+            device: None,
         });
     }
 
@@ -3058,18 +3063,6 @@ impl Designer {
                 .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
                 .unwrap_or_default()
         };
-        let occurrences = |ui: &mut egui::Ui, salt: &str, to: &mut u32| -> bool {
-            let mut changed = false;
-            egui::ComboBox::from_id_salt(salt)
-                .selected_text(occurrence(*to))
-                .width(240.0)
-                .show_ui(ui, |ui| {
-                    for t in &doc.db.occurrences {
-                        changed |= ui.selectable_value(to, t.id, &t.name).changed();
-                    }
-                });
-            changed
-        };
         match &mut self.dialog {
             Some(Dialog::Field {
                 to, field, label, ..
@@ -3621,19 +3614,142 @@ impl Designer {
                     close = true;
                 }
             }
-            Some(Dialog::NewLayout { name, to, kind }) => {
-                egui::Modal::new(egui::Id::NULL.with("new_layout")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(tr("New Layout/Report"));
-                    ui.label(tr("Show records from"));
-                    occurrences(ui, "nl_to", to);
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Layout Name"));
-                        ui.text_edit_singleline(name);
-                    });
-                    new_kind(ui, kind, &fields_of(*to));
-                    buttons(ui, !name.trim().is_empty(), &mut done, &mut close);
+            Some(Dialog::NewLayout {
+                name,
+                to,
+                kind,
+                device,
+            }) => {
+                use crate::chrome::rgb;
+                use crate::wpf::{self, INK, at};
+                // VIS-45: a 651 × 463 px client area, its top band white.
+                let title = tr("New Layout/Report");
+                let shut = wpf::dialog(ctx, "new_layout", title, [651.0, 463.0], |ui| {
+                    let o = wpf::origin(ui);
+                    let p = ui.painter().clone();
+                    let band = at(o, [1.0, 31.0, 651.0, 67.0]);
+                    p.rect_filled(band, 0.0, Color32::WHITE);
+                    let fr = crate::i18n::french();
+                    wpf::region(ui, band, if fr { "bandeau haut" } else { "top band" });
+                    p.hline(
+                        at(o, [1.0, 97.0, 651.0, 1.0]).x_range(),
+                        o.y + 97.5,
+                        (1.0, rgb(0xD5D5D5)),
+                    );
+                    for (y, h) in [(280.0, 2.0), (438.0, 3.0)] {
+                        let r = at(o, [1.0, y, 650.0, h]);
+                        p.rect_filled(r, 0.0, rgb(0xD5D5D5));
+                    }
+                    let s = if crate::i18n::french() {
+                        "Afficher les enregistrements de :"
+                    } else {
+                        "Show records from:"
+                    };
+                    wpf::text(ui, o, 12.0, 59.0, s, INK);
+                    let items: Vec<(u32, String)> = doc
+                        .db
+                        .occurrences
+                        .iter()
+                        .map(|t| (t.id, t.name.clone()))
+                        .collect();
+                    let items: Vec<_> = items
+                        .iter()
+                        .map(|(i, n)| (*i, n.as_str(), *i == *to))
+                        .collect();
+                    let r = at(o, [189.0, 55.0, 163.0, 22.0]);
+                    if let Some(t) = wpf::combo(ui, r, "nl_to", &occurrence(*to), true, &items) {
+                        *to = t;
+                    }
+                    let label = tr("Layout Name");
+                    wpf::text(ui, o, 357.0, 59.0, &format!("{label} :"), INK);
+                    // The name selected, focus there (until something else has it).
+                    ui.visuals_mut().selection.bg_fill = rgb(0x99C9EF);
+                    ui.visuals_mut().selection.stroke.color = INK;
+                    let r = at(o, [454.0, 55.0, 169.0, 23.0]);
+                    let resp = wpf::text_box(ui, r, name, label, true);
+                    if ui.ctx().memory(|m| m.focused().is_none()) {
+                        resp.request_focus();
+                        let mut st =
+                            egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+                        let all = egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(name.chars().count()),
+                        );
+                        st.cursor.set_char_range(Some(all));
+                        st.store(ui.ctx(), resp.id);
+                    }
+                    // The devices: BaseCraft's own pictures, captions under them.
+                    let devices = [
+                        (55.0, 118.0, tr("Computer")),
+                        (248.0, 119.0, tr("Touch Device")),
+                        (437.0, 118.0, tr("Printer")),
+                    ];
+                    for (i, (x, y, s)) in devices.into_iter().enumerate() {
+                        let r = at(o, [x, y, 153.0, 150.0]);
+                        let id = ui.id().with(("nl_device", i));
+                        let resp = ui.interact(r, id, egui::Sense::click());
+                        let on = *device == Some(i as u8);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, s)
+                        });
+                        if on || resp.hovered() {
+                            let (fill, line) = if on {
+                                (rgb(0xCCE8FF), rgb(0x99D1FF))
+                            } else {
+                                (rgb(0xE5F3FF), rgb(0xCCE8FF))
+                            };
+                            p.rect_filled(r, 0.0, fill);
+                            p.rect_stroke(r, 0.0, (1.0, line), StrokeKind::Inside);
+                        }
+                        device_picture(&p, r, i);
+                        let w = wpf::width(ui, s);
+                        let cx = (x + (153.0 - w) / 2.0).round();
+                        if resp.clicked() | wpf::text(ui, o, cx, y + 124.0, s, INK).clicked() {
+                            *device = Some(i as u8);
+                            if i < 2 {
+                                *kind = NewKind::Standard;
+                            }
+                        }
+                    }
+                    // A printer: the kinds of report (BaseCraft's own page).
+                    if *device == Some(2) {
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new().max_rect(at(o, [24.0, 292.0, 600.0, 140.0])),
+                        );
+                        new_kind(&mut child, kind, &fields_of(*to));
+                    }
+                    // Orientation: greyed until a printer page is chosen.
+                    for (x, w, s, on) in [
+                        (11.0, 39.0, tr("Portrait"), true),
+                        (49.0, 38.0, tr("Landscape"), false),
+                    ] {
+                        let r = at(o, [x, 452.0, w, 26.0]);
+                        let (fill, line) = if on {
+                            (rgb(0xF7F7F7), rgb(0xC4C4C4))
+                        } else {
+                            (rgb(0xF5F5F5), rgb(0xDDDDDD))
+                        };
+                        p.rect_filled(r, 0.0, fill);
+                        p.rect_stroke(r, 0.0, (1.0, line), StrokeKind::Inside);
+                        let page = if on {
+                            egui::vec2(10.0, 14.0)
+                        } else {
+                            egui::vec2(14.0, 10.0)
+                        };
+                        let pg = Rect::from_center_size(r.center(), page);
+                        p.rect_stroke(pg, 0.0, (1.0, rgb(0x838383)), StrokeKind::Inside);
+                        wpf::region(ui, r, s);
+                    }
+                    let r = at(o, [438.0, 455.0, 96.0, 23.0]);
+                    if wpf::button(ui, r, tr("Finish"), !name.trim().is_empty(), true).clicked() {
+                        done = true;
+                    }
+                    let r = at(o, [545.0, 455.0, 97.0, 23.0]);
+                    if wpf::button(ui, r, tr("Cancel"), true, false).clicked() {
+                        close = true;
+                    }
                 });
+                close |= shut;
             }
             Some(Dialog::DeleteLayout) => {
                 let name = self.layout.name.clone();
@@ -3746,7 +3862,7 @@ impl Designer {
                     (flags, alt_row, active_row),
                 );
             }
-            Dialog::NewLayout { name, to, kind } => {
+            Dialog::NewLayout { name, to, kind, .. } => {
                 let name = name.trim().to_string();
                 self.pending = Some(Then::Op(match kind {
                     NewKind::Standard => LayoutOp::New { name, to },
@@ -4280,6 +4396,31 @@ fn paint_object(
 
 /// New Layout/Report's kind (LAY-11 §2.1): a form, *Etiquettes* (J8159
 /// or *Autre*) or *Enveloppes*, with the merge text the wizard places.
+/// A device's picture (VIS-45) in its button `r`: BaseCraft's own simple
+/// drawing of a screen (0), a tablet and a phone (1) or a printer (2).
+fn device_picture(p: &egui::Painter, r: Rect, i: usize) {
+    let ink = Stroke::new(2.0, crate::chrome::rgb(0x5A6470));
+    let c = egui::pos2(r.center().x, r.top() + 62.0);
+    let rect =
+        |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(c + Vec2::new(x, y), Vec2::new(w, h));
+    match i {
+        0 => {
+            p.rect_stroke(rect(-42.0, -36.0, 84.0, 56.0), 3.0, ink, StrokeKind::Inside);
+            p.line_segment([c + Vec2::new(0.0, 20.0), c + Vec2::new(0.0, 32.0)], ink);
+            p.line_segment([c + Vec2::new(-18.0, 33.0), c + Vec2::new(18.0, 33.0)], ink);
+        }
+        1 => {
+            p.rect_stroke(rect(-40.0, -38.0, 56.0, 74.0), 5.0, ink, StrokeKind::Inside);
+            p.rect_stroke(rect(22.0, -10.0, 22.0, 46.0), 4.0, ink, StrokeKind::Inside);
+        }
+        _ => {
+            p.rect_stroke(rect(-26.0, -40.0, 52.0, 24.0), 1.0, ink, StrokeKind::Inside);
+            p.rect_stroke(rect(-42.0, -16.0, 84.0, 34.0), 4.0, ink, StrokeKind::Inside);
+            p.rect_stroke(rect(-26.0, 10.0, 52.0, 26.0), 1.0, ink, StrokeKind::Inside);
+        }
+    }
+}
+
 fn new_kind(ui: &mut egui::Ui, kind: &mut NewKind, fields: &[(u32, String)]) {
     use fmstore::labels::LabelFormat;
     ui.horizontal(|ui| {
