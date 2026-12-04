@@ -273,18 +273,38 @@ fn perf_large_file() {
     println!("open Manage Database: {} ms", ms(t));
     assert!(app.manage_db.is_some(), "{:?}", app.error);
 
-    // One edit in the dialog (a new field), then OK.
+    // Edits in the dialog (field added and renamed, a table, a value
+    // list), then OK.
     let mut dlg = app.manage_db.take().unwrap();
+    let all = Instant::now();
     let t = Instant::now();
-    dlg.edit(move |ed| ed.add_field(tid, &FieldSpec::new("Added", DataType::Text)))
+    let added = dlg
+        .edit(move |ed| ed.add_field(tid, &FieldSpec::new("Added", DataType::Text)))
         .unwrap();
     println!("Manage Database: add a field: {} ms", ms(t));
+    let t = Instant::now();
+    dlg.edit(move |ed| ed.rename_field(tid, added, "Renamed"))
+        .unwrap();
+    println!("Manage Database: rename the field: {} ms", ms(t));
+    let t = Instant::now();
+    dlg.edit(|ed| ed.add_table("Added table")).unwrap();
+    println!("Manage Database: add a table: {} ms", ms(t));
+    let t = Instant::now();
+    dlg.edit(|ed| {
+        ed.add_value_list(
+            "Added list",
+            &fmp12::valuelists::Source::Custom("a\rb".into()),
+        )
+    })
+    .unwrap();
+    println!("Manage Database: add a value list: {} ms", ms(t));
     let t = Instant::now();
     app.commit_manage_database(&dlg).unwrap();
     println!("Manage Database OK: {} ms", ms(t));
     let t = Instant::now();
     app.flush();
     println!("autosave after OK: {} ms", ms(t));
+    println!("Manage Database sequence, edits to saved: {} ms", ms(all));
     assert!(!app.dirty, "{:?}", app.error);
     let d = app.doc.as_ref().unwrap();
     assert_eq!(d.db.tables[0].records.len(), 30_000);

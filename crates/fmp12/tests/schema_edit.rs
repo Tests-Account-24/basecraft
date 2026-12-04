@@ -524,3 +524,43 @@ fn long_form_names() {
     assert!(lays.iter().any(|l| l.name == "Folks"));
     assert!(!lays.iter().any(|l| l.name.contains("People")));
 }
+
+/// Renaming a table renames the layout of its occurrence, not a layout of
+/// the same name on another table's occurrence.
+#[test]
+fn rename_table_keeps_other_layouts() {
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let mut ed = Editor::open(&file).unwrap();
+    let (t, _, own) = ed.add_table("People").unwrap();
+    let (_, other_to, _) = ed.add_table("Other").unwrap();
+    let other = ed.new_layout(other_to, "People").unwrap();
+    ed.rename_table(t, "Folks").unwrap();
+    let file = reopen(ed.finish().unwrap());
+    let lays = fmp12::layouts::layouts(&file).unwrap();
+    let name = |id: u32| lays.iter().find(|l| l.id == id).unwrap().name.clone();
+    assert_eq!(name(own.unwrap()), "Folks");
+    assert_eq!(name(other), "People");
+}
+
+/// A new table (first field 6) and a deleted one (a gap in the table order
+/// index) pass fmstore's consistency check (STO-06) and read back.
+#[test]
+fn new_and_deleted_tables_pass_the_check() {
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let mut ed = Editor::open(&file).unwrap();
+    let (a, _, _) = ed.add_table("A").unwrap();
+    let (b, _, _) = ed.add_table("B").unwrap();
+    let f = ed
+        .add_field(b, &FieldSpec::new("X", DataType::Text))
+        .unwrap();
+    assert_eq!(f, 6);
+    ed.delete_table(a).unwrap();
+    let bytes = ed.finish().unwrap();
+    let report = fmstore::recover::check(&bytes);
+    assert!(report.ok(), "{:?}", report.codes());
+    let file = reopen(bytes);
+    let tables = fmp12::schema::tables(&file).unwrap();
+    assert!(!tables.iter().any(|x| x.id == a));
+    let tb = tables.iter().find(|x| x.id == b).unwrap();
+    assert_eq!(tb.fields[&6].name, "X");
+}

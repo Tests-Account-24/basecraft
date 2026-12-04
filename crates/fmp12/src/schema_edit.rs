@@ -697,17 +697,31 @@ impl Editor {
         write::build(&self.header, &self.entries)
     }
 
-    /// Runs an `fmstore` writer (SCH-01, 02, 06) on the file as it is now,
-    /// then reads the entries back. Nothing changes when `op` fails.
-    // ponytail: rebuilds the file before each fmstore write; keep the bytes
-    // between writes if Manage Database gets slow on large files.
-    fn store<T>(&mut self, op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
-        write::sort(&mut self.entries);
-        let mut bytes = write::build(&self.header, &self.entries)?;
+    /// Runs an `fmstore` writer (SCH-01, 02, 06) on an image of the nodes
+    /// under `nodes` (path prefixes; their parents' markers come along),
+    /// and puts what it changed back into the entries. The rest of the file
+    /// (records, other tables) is neither built nor read. Nothing changes
+    /// when `op` fails.
+    fn store<T>(&mut self, nodes: &[&[u32]], op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
+        let nodes: Vec<Vec<Vec<u8>>> = nodes.iter().map(|n| sp(n)).collect();
+        let inside = |p: &[Vec<u8>]| nodes.iter().any(|n| p.starts_with(n) || n.starts_with(p));
+        let mut before: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| inside(&e.path))
+            .cloned()
+            .collect();
+        write::sort(&mut before);
+        let mut bytes = write::build(&self.header, &before)?;
         let v = op(&mut bytes)?;
-        let file = File::from_bytes(bytes)?;
-        self.header = file.bytes()[..crate::SECTOR].to_vec();
-        self.entries = write::entries_to_rewrite(&file)?;
+        let after = write::entries_to_rewrite(&File::from_bytes(bytes)?)?;
+        let key = |e: &Entry| (e.path.clone(), e.item.clone());
+        let was: BTreeSet<_> = before.iter().map(key).collect();
+        let now: BTreeSet<_> = after.iter().map(key).collect();
+        self.entries
+            .retain(|e| !inside(&e.path) || now.contains(&key(e)));
+        self.entries
+            .extend(after.into_iter().filter(|e| !was.contains(&key(e))));
         Ok(v)
     }
 
@@ -1077,7 +1091,7 @@ impl Editor {
         // and their catalog entries. Its five default fields go: BaseCraft's
         // new tables have none (Manage Database adds its own, with a key
         // formula fmstore does not write).
-        let made = self.store(|b| {
+        let made = self.store(&[&[3]], |b| {
             let c = fmstore::tables::create_table(b, name, AUTHOR, storage())?;
             for f in 1..=5 {
                 fmstore::fields::delete_field(b, c.id, f, AUTHOR, storage())?;
@@ -1384,18 +1398,50 @@ impl Editor {
         {
             return Err(EditError::Exists(name.into()));
         }
-        let named_old: Vec<u32> = self
+        // Layouts named `old`: those on an occurrence of `t` named `old` are
+        // renamed with it; the others keep their name (SCH-01 renames every
+        // layout named `old`: their node is put back as it was).
+        let free = !names
+            .occurrences
+            .iter()
+            .any(|x| x.name.eq_ignore_ascii_case(name));
+        let ours: Vec<u32> = names
+            .occurrences
+            .iter()
+            .filter(|o| free && o.base_table == t && o.name == old)
+            .flat_map(|o| self.layouts_on(o.id))
+            .collect();
+        let (follow, keep): (Vec<u32>, Vec<u32>) = self
             .layout_ids()
             .into_iter()
             .filter(|l| self.name_at(&sp(&[4, 5, *l])).as_ref() == Some(&old))
+            .partition(|l| ours.contains(l));
+        let kept: Vec<Entry> = keep
+            .iter()
+            .flat_map(|l| {
+                let lp = sp(&[4, 5, *l]);
+                let sub = [lp.clone(), vec![path_elem(16)]].concat();
+                self.entries
+                    .iter()
+                    .filter(move |e| e.path == lp || e.path.starts_with(&sub))
+                    .cloned()
+            })
             .collect();
         // SCH-01: the table, the occurrence named `old` and the layouts
         // `[4].[5].[L]` named `old`.
-        let new =
-            self.store(|b| Ok(fmstore::tables::rename_table(b, t, name, AUTHOR, storage())?.name))?;
+        let new = self.store(&[&[3], &[4]], |b| {
+            Ok(fmstore::tables::rename_table(b, t, name, AUTHOR, storage())?.name)
+        })?;
+        for l in &keep {
+            let lp = sp(&[4, 5, *l]);
+            let sub = [lp.clone(), vec![path_elem(16)]].concat();
+            self.entries
+                .retain(|e| e.path != lp && !e.path.starts_with(&sub));
+        }
+        self.entries.extend(kept);
         // The layout catalog `[4].[1]` (not written by SCH-01), and the
         // names SCH-01 misses: a long form `[4].[5].[L].[16]`.
-        for l in named_old {
+        for l in follow {
             let lp = sp(&[4, 5, l]);
             if self.name_at(&lp).as_ref() != Some(&new) {
                 self.set(lp.clone(), 16, encode_text(&new));
@@ -1407,6 +1453,18 @@ impl Editor {
         Ok(())
     }
 
+    fn layouts_on(&self, to: u32) -> Vec<u32> {
+        let x = 0x10_4000 | to as u64;
+        self.layout_ids()
+            .into_iter()
+            .filter(|l| {
+                self.get(&sp(&[4, 5, *l]), 2)
+                    .and_then(|d| crate::pb::Msg::parse(&d)?.uint(2))
+                    == Some(x)
+            })
+            .collect()
+    }
+
     /// Deletes table `t` with its fields and records, its table
     /// occurrences and their relationships. Layouts are kept (FileMaker
     /// shows them as based on a missing table).
@@ -1416,7 +1474,11 @@ impl Editor {
             return Err(EditError::NotFound(format!("table {t}")));
         }
         // SCH-01: the catalog entry, the table subtree and `[3].[17].[1].[14].[T]`.
-        self.store(|b| Ok(fmstore::tables::delete_table(b, t, AUTHOR, storage())?))?;
+        self.store(&[&[3], &[t, 3]], |b| {
+            Ok(fmstore::tables::delete_table(b, t, AUTHOR, storage())?)
+        })?;
+        // Its records and indexes, left out of fmstore's image.
+        self.remove_tree(&sp(&[t]));
         let tos: Vec<u32> = names
             .occurrences
             .iter()
@@ -1911,7 +1973,7 @@ impl Editor {
             _ => Vec::new(),
         };
         // SCH-06: the catalog entry, its indexes, definition and values.
-        let id = self.store(|b| {
+        let id = self.store(&[&[33]], |b| {
             let id =
                 fmstore::valuelists::create_value_list(b, name, &def, &values, AUTHOR, storage())?;
             Ok(crate::store_id(id))
@@ -2067,7 +2129,7 @@ impl Editor {
         // SCH-02 / SCH-03: the catalog entry and its indexes, definition,
         // comment and side keys. The name is then known: a calculation may
         // refer to the field itself.
-        let f = self.store(|b| {
+        let f = self.store(&[&[3], &[t, 3]], |b| {
             let (f, _) = fmstore::fields::create_field(b, t, &spec.name, &new, AUTHOR, storage())?;
             Ok(crate::store_id(f))
         })?;
@@ -2105,7 +2167,7 @@ impl Editor {
         }
         let before = (self.header.clone(), self.entries.clone());
         // SCH-02: the name and its name and type index keys.
-        self.store(|b| {
+        self.store(&[&[3], &[t, 3]], |b| {
             fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
             Ok(())
         })?;
@@ -2148,7 +2210,9 @@ impl Editor {
         }
         // SCH-02: the entry, its index entries, its `FFF0` list, its index
         // `[T].[1].[F]` and its values in every record.
-        self.store(|b| Ok(fmstore::fields::delete_field(b, t, f, AUTHOR, storage())?))?;
+        self.store(&[&[3], &[t, 3], &[t, 5], &[t, 1, f]], |b| {
+            Ok(fmstore::fields::delete_field(b, t, f, AUTHOR, storage())?)
+        })?;
         // Dependencies of the field and on the field.
         self.remove_tree(&lookup_deps(t, f));
         for d in [32880, 32881] {
