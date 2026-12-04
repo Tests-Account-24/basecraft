@@ -10,6 +10,9 @@ use fmp12::schema::{DateOrder, Locale};
 /// The text a field shows for `v`, and the negative colour (RGB) when the
 /// number format asks for it. `None`: the value shows as stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
+    if let Some(s) = clean_room(f, v, loc) {
+        return Some((s, None));
+    }
     match v {
         Value::Number(n) => number(f, n.to_f64(), loc),
         Value::Date(d) => date(f, *d, loc).map(|s| (s, None)),
@@ -24,6 +27,31 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
         }
         _ => None,
     }
+}
+
+/// LAY-03: the format as `fmstore` decodes it, shown by `cal01::display`,
+/// for the cases the rules below lack: scientific notation (byte 2 bits
+/// `81`; shown as stored below) and 24-hour times (byte 151 bit `10`;
+/// a 12-hour clock below). Every other case keeps the rules below: they
+/// follow FileMaker's rendering where `cal01` differs (the record's
+/// separators and Boolean / AM-PM texts, day and hour padding, grouping
+/// with the system's separators, date formats 3, 5, 6).
+fn clean_room(f: &Format, v: &Value, loc: &Locale) -> Option<String> {
+    use cal01::display::{NumberStyle, TimeStyle};
+    let cf = fmstore::layouts::decode_format(&f.encode())?;
+    let clock24 = f.time.flags & time::FORMATTED != 0
+        && !cf.time.twelve_hour
+        && cf.time.style != TimeStyle::AsEntered;
+    let ty = match v {
+        Value::Number(_) if cf.number.style == NumberStyle::Scientific => "Number",
+        Value::Time(_) if clock24 => "Time",
+        Value::Timestamp(_) if clock24 && f.date.format == 0 => "Timestamp",
+        _ => return None,
+    };
+    let el = calc::value::preset(loc.language);
+    let year = calc::value::cal_ctx(el).current_year;
+    let stored = crate::stored_text(v, loc);
+    Some(cal01::display::display(&stored, ty, &cf, year, el))
 }
 
 /// `n` with `digits` decimals, thousands grouped with `sep` (none if `None`).
@@ -432,5 +460,20 @@ mod tests {
         assert_eq!(t(0x87, 0, 1), "2:05:09,00 PM");
         assert_eq!(t(0x81, 0, 1), "2 PM");
         assert_eq!(t(0x86, 0, 1), "845:09,00 PM");
+    }
+
+    /// LAY-03 through `cal01::display`: scientific numbers, 24-hour times.
+    #[test]
+    fn clean_room_cases() {
+        let mut f = Format::new_default();
+        f.number.flags = 0xC104;
+        assert_eq!(show(&f, n("12.5")), "1,25E+1");
+        let mut f = Format::new_default();
+        f.time.flags = 0x97;
+        let t = Value::Time(calc::num::parse("50709").unwrap());
+        assert_eq!(show(&f, t), "14:05:09");
+        f.time.flags = 0x93;
+        let t = Value::Time(calc::num::parse("50709").unwrap());
+        assert_eq!(show(&f, t), "14:05");
     }
 }
