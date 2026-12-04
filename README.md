@@ -89,8 +89,8 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 76 of 131 milestones are
-specified, and 20 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. 125 of 131 milestones are
+specified, and 69 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
