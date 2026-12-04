@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 69 are already integrated (fully or in part) into the engine.
+specified, and 72 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -142,10 +142,10 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
 | REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
 | REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
-| SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | — |
+| SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
 | SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | — |
-| SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | — |
-| SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 block steps keep `LastError` |
+| SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (rules, own code) |

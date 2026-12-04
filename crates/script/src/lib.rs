@@ -896,70 +896,43 @@ enum Flow {
     Suspend(Suspend, Pending),
 }
 
-/// Control-flow links of a step list: `next` = next branch (If, Else If)
-/// or the loop start (End Loop); `end` = End If / End Loop of a block;
-/// `in_loop` = innermost Loop around a step.
-struct Links {
-    next: Vec<Option<usize>>,
-    end: Vec<Option<usize>>,
-    in_loop: Vec<Option<usize>>,
-}
+/// The jump targets of a step list's block steps (SCR-10 §2.2), from
+/// `fmp12::scripts_save::branch_targets` (`fmstore::scripts::link_branches`).
+struct Links(Vec<u16>);
 
-fn links(steps: &[Step]) -> Links {
-    let n = steps.len();
-    let mut l = Links {
-        next: vec![None; n],
-        end: vec![None; n],
-        in_loop: vec![None; n],
-    };
-    // (Loop index or If branches, exits)
-    let mut stack: Vec<(bool, Vec<usize>)> = Vec::new();
-    for (i, s) in steps.iter().enumerate() {
-        l.in_loop[i] = stack
-            .iter()
-            .rev()
-            .find(|(is_loop, _)| *is_loop)
-            .map(|(_, v)| v[0]);
-        if !s.enabled {
-            continue;
-        }
-        match s.id {
-            id::IF => stack.push((false, vec![i])),
-            id::ELSE_IF | id::ELSE => {
-                if let Some((false, b)) = stack.last_mut() {
-                    b.push(i);
-                }
-            }
-            id::END_IF => {
-                if let Some((false, b)) = stack.pop() {
-                    for (k, &x) in b.iter().enumerate() {
-                        l.next[x] = Some(b.get(k + 1).copied().unwrap_or(i));
-                        l.end[x] = Some(i);
-                    }
-                }
-            }
-            id::LOOP => stack.push((true, vec![i])),
-            id::EXIT_LOOP_IF => {
-                if let Some((_, v)) = stack.iter_mut().rev().find(|(is_loop, _)| *is_loop) {
-                    v.push(i);
-                }
-            }
-            id::END_LOOP => {
-                // Close any If left open inside the loop.
-                while let Some((false, _)) = stack.last() {
-                    stack.pop();
-                }
-                if let Some((true, v)) = stack.pop() {
-                    l.next[i] = Some(v[0]);
-                    for &x in &v {
-                        l.end[x] = Some(i);
-                    }
-                }
-            }
-            _ => {}
-        }
+impl Links {
+    fn new(steps: &[Step]) -> Links {
+        Links(fmp12::scripts_save::branch_targets(steps))
     }
-    l
+
+    /// Where block step `i` points; `None` in an unclosed block.
+    fn target(&self, i: usize) -> Option<usize> {
+        self.0
+            .get(i)
+            .filter(|&&t| t != fmp12::scripts_save::UNLINKED)
+            .map(|&t| usize::from(t))
+    }
+
+    /// The End If after Else If / Else `i`, along the branch chain.
+    fn end_if(&self, steps: &[Step], i: usize) -> Option<usize> {
+        let mut k = self.target(i)?;
+        for _ in 0..steps.len() {
+            if !matches!(steps.get(k).map(|s| s.id), Some(id::ELSE_IF | id::ELSE)) {
+                break;
+            }
+            k = self.target(k)?;
+        }
+        Some(k)
+    }
+
+    /// The End Loop of the innermost loop around step `i`.
+    fn end_loop(&self, steps: &[Step], i: usize) -> Option<usize> {
+        (0..i)
+            .rev()
+            .filter(|&j| steps[j].enabled && steps[j].id == id::LOOP)
+            .filter_map(|j| self.target(j))
+            .find(|&e| e > i)
+    }
 }
 
 /// (table occurrence, base table) of a layout.
@@ -1104,7 +1077,7 @@ impl Engine {
         let steps = vec![step.clone()];
         Run::new(vec![Call {
             script: 0,
-            links: links(&steps),
+            links: Links::new(&steps),
             steps,
             pc: 0,
             frame: Frame {
@@ -1169,7 +1142,7 @@ impl Engine {
         let steps = script.steps.clone();
         run.stack.push(Call {
             script: script.id,
-            links: links(&steps),
+            links: Links::new(&steps),
             steps,
             pc: 0,
             frame: Frame {
@@ -1267,7 +1240,9 @@ impl Engine {
             s.name().unwrap_or_default(),
             top.pc + 1
         );
-        if s.id != id::COMMENT {
+        // Comment, and a block step that succeeds, leave it (SCR-03 §2.1).
+        let keeps = err == 0 && fmstore::runtime::KEEPS_LAST_ERROR.contains(&s.id);
+        if s.id != id::COMMENT && !keeps {
             self.last_error = err;
             let detail = std::mem::take(&mut self.step_detail);
             match flow {
@@ -1677,14 +1652,14 @@ impl Engine {
             // Control flow.
             (StepParams::Condition(c), id::IF) => {
                 if !self.truth(host, frame, c)? {
-                    let mut k = l.next[pc];
+                    let mut k = l.target(pc);
                     while let Some(b) = k {
                         match (&steps[b].params, steps[b].id) {
                             (StepParams::Condition(c), id::ELSE_IF) => {
                                 if self.truth(host, frame, c)? {
                                     return Ok(Flow::Jump(b + 1));
                                 }
-                                k = l.next[b];
+                                k = l.target(b);
                             }
                             _ => return Ok(Flow::Jump(b + 1)),
                         }
@@ -1693,12 +1668,12 @@ impl Engine {
                 }
             }
             // Reached at the end of a branch that ran: skip to End If.
-            (_, id::ELSE_IF | id::ELSE) => return Ok(after(l.end[pc])),
+            (_, id::ELSE_IF | id::ELSE) => return Ok(after(l.end_if(steps, pc))),
             (_, id::END_IF | id::LOOP) => {}
-            (_, id::END_LOOP) => return Ok(Flow::Jump(l.next[pc].map_or(pc + 1, |s| s + 1))),
+            (_, id::END_LOOP) => return Ok(Flow::Jump(l.target(pc).map_or(pc + 1, |s| s + 1))),
             (StepParams::Condition(c), id::EXIT_LOOP_IF) => {
                 if self.truth(host, frame, c)? {
-                    return Ok(after(l.end[pc]));
+                    return Ok(after(l.target(pc)));
                 }
             }
             (StepParams::PerformScript { script, parameter }, _) => {
@@ -2062,7 +2037,7 @@ impl Engine {
                     Dest::Last => len - 1,
                     Dest::Previous if cur == 0 => {
                         return if *exit_after_last {
-                            Ok(after(l.in_loop[pc].and_then(|s| l.end[s])))
+                            Ok(after(l.end_loop(steps, pc)))
                         } else {
                             Err(error::RECORD_MISSING)
                         };
@@ -2070,7 +2045,7 @@ impl Engine {
                     Dest::Previous => cur - 1,
                     Dest::Next if cur + 1 >= len => {
                         return if *exit_after_last {
-                            Ok(after(l.in_loop[pc].and_then(|s| l.end[s])))
+                            Ok(after(l.end_loop(steps, pc)))
                         } else {
                             Err(error::RECORD_MISSING)
                         };
