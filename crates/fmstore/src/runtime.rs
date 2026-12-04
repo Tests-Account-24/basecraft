@@ -17,6 +17,10 @@
 //!   does not know (Enter Find Mode, Perform Find, …) through the public
 //!   [`Runtime`] operations.
 //!
+//! The call stack, the variables, `Get ( LastError )`, error capture and
+//! the block steps are [`callstack`]'s, which an engine on another
+//! database shares; [`Runtime`] adds the file, windows and transactions.
+//!
 //! Call stack (SCR-02): an explicit frame stack, no recursion, so 100 000
 //! nested *Exécuter script* need no native stack. Each frame has its
 //! parameter, its own `$` locals and the last sub-script result. `$$` live
@@ -358,6 +362,12 @@ use std::rc::Rc;
 
 use cal01::Value;
 
+/// The call stack, variables and error state ([`Runtime`] runs on it).
+#[path = "callstack.rs"]
+pub mod callstack;
+pub use callstack::KEEPS_LAST_ERROR;
+use callstack::{Session, Stack};
+
 /// FND-07: Quick Find (step 150, the layout setting).
 #[path = "quickfind.rs"]
 pub mod quickfind;
@@ -385,23 +395,22 @@ use crate::relations::{TableData, read_relationships, related_to_any, routes, ta
 use crate::scripts::{
     self, ADJUST_WINDOW, ALLOW_FORMATTING_BAR, ALLOW_USER_ABORT, ARRANGE_ALL_WINDOWS, BEEP,
     CLOSE_DATA_FILE, CLOSE_FILE, CLOSE_WINDOW, COMMENT, COMMIT_RECORDS, COMMIT_TRANSACTION,
-    CONSTRAIN_FOUND_SET, CREATE_DATA_FILE, DELETE_FILE, DELETE_RECORD, DUPLICATE_RECORD, ELSE,
-    ELSE_IF, END_IF, END_LOOP, ENTER_BROWSE_MODE, ENTER_FIND_MODE, ENTER_PREVIEW_MODE,
-    EXIT_AFTER_LAST, EXIT_LOOP_IF, EXIT_SCRIPT, EXPORT_RECORDS, EXTEND_FOUND_SET,
-    FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION, GET_FILE_EXISTS, GET_FILE_SIZE,
-    GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW, GO_TO_RECORD, GO_TO_RELATED_RECORD,
-    HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IF, IMPORT_RECORDS, INSERT_CALC_RESULT, INSERT_CURRENT_DATE,
-    INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT, INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND,
-    MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW, NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE,
-    OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE, OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE,
-    PERFORM_FIND, PERFORM_SCRIPT, READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL,
-    REFRESH_WINDOW, RENAME_FILE, REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION,
-    Replace, SAVE_RECORDS_AS_EXCEL, SCROLL_WINDOW, SELECT_ALL, SELECT_WINDOW,
-    SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD, SET_FIELD_BY_NAME, SET_NEXT_SERIAL,
-    SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE, SET_WINDOW_TITLE, SET_ZOOM_LEVEL,
-    SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR, SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS,
-    SHOW_OMITTED, SORT_RECORDS, ScriptError, Step, TARGET_PART, UNSORT, VIEW_AS,
-    WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
+    CONSTRAIN_FOUND_SET, CREATE_DATA_FILE, DELETE_FILE, DELETE_RECORD, DUPLICATE_RECORD, END_LOOP,
+    ENTER_BROWSE_MODE, ENTER_FIND_MODE, ENTER_PREVIEW_MODE, EXIT_AFTER_LAST, EXIT_SCRIPT,
+    EXPORT_RECORDS, EXTEND_FOUND_SET, FLUSH_CACHE_TO_DISK, FREEZE_WINDOW, GET_DATA_FILE_POSITION,
+    GET_FILE_EXISTS, GET_FILE_SIZE, GO_TO_FIELD, GO_TO_LAYOUT, GO_TO_OBJECT, GO_TO_PORTAL_ROW,
+    GO_TO_RECORD, GO_TO_RELATED_RECORD, HALT_SCRIPT, HAS_AMOUNT, HAS_CALC, IMPORT_RECORDS,
+    INSERT_CALC_RESULT, INSERT_CURRENT_DATE, INSERT_CURRENT_TIME, INSERT_CURRENT_USER, INSERT_TEXT,
+    INSTALL_ONTIMER, LOOP, MODIFY_LAST_FIND, MOVE_RESIZE_WINDOW, NEW_RECORD, NEW_WINDOW,
+    NEWLINE_OR_FOLDERS, NO_DIALOG, OMIT_MULTIPLE, OMIT_RECORD, OPEN_DATA_FILE, OPEN_FILE,
+    OPEN_RECORD, OPEN_TRANSACTION, ObjRef, PAUSE, PERFORM_FIND, PERFORM_SCRIPT,
+    READ_FROM_DATA_FILE, REFRESH_OBJECT, REFRESH_PORTAL, REFRESH_WINDOW, RENAME_FILE,
+    REPLACE_FIELD_CONTENTS, REVERT_RECORD, REVERT_TRANSACTION, Replace, SAVE_RECORDS_AS_EXCEL,
+    SCROLL_WINDOW, SELECT_ALL, SELECT_WINDOW, SET_DATA_FILE_POSITION, SET_ERROR_CAPTURE, SET_FIELD,
+    SET_FIELD_BY_NAME, SET_NEXT_SERIAL, SET_REVERT_ON_ERROR, SET_SESSION_IDENTIFIER, SET_VARIABLE,
+    SET_WINDOW_TITLE, SET_ZOOM_LEVEL, SHOW_ALL, SHOW_CUSTOM_DIALOG, SHOW_HIDE_MENUBAR,
+    SHOW_HIDE_TEXT_RULER, SHOW_HIDE_TOOLBARS, SHOW_OMITTED, SORT_RECORDS, ScriptError, Step,
+    TARGET_PART, UNSORT, VIEW_AS, WRITE_TO_DATA_FILE, is_on, related_of, replace_mode,
 };
 pub use crate::scripts::{
     commit_transaction, open_transaction, revert_transaction, set_revert_on_error,
@@ -422,11 +431,6 @@ use crate::triggers::{
 use crate::undo::Action;
 use crate::update::Layout;
 use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_xlsx, source_names, xlsx_file};
-
-/// The steps that leave `Get ( LastError )` as it was when they succeed
-/// (SCR-03 §2.1: *Si* observed, the other block steps 🔸): the step
-/// codes for which [`Runtime`]'s `exec` gives `None`, but Comment.
-pub const KEEPS_LAST_ERROR: [u16; 7] = [IF, ELSE_IF, ELSE, END_IF, LOOP, EXIT_LOOP_IF, END_LOOP];
 
 /// *Exécuter script* with an unknown script (SCR-05 E01).
 pub const SCRIPT_MISSING: u16 = 104;
@@ -910,19 +914,14 @@ fn find_code(e: &FindError) -> u16 {
 /// How deep trigger scripts may nest.
 const MAX_FIRED: u32 = 64;
 
-type Vars = HashMap<(String, i64), Value>;
-
-struct Frame {
-    script: u32,
-    name: Rc<str>,
+/// A call's own data: its steps, and the caller's revert on error, back
+/// when the call goes.
+struct Body {
     steps: Rc<[Step]>,
-    pc: usize,
-    param: Value,
-    result: Value,
-    locals: Vars,
-    /// The caller's revert on error, back when this frame goes.
     caller_revert_on_error: bool,
 }
+
+type Frame = callstack::Frame<Value, Body>;
 
 const NO_AUTO: AutoContext<'static> = AutoContext {
     user: "",
@@ -958,19 +957,17 @@ pub struct Runtime {
     /// How the file is written.
     pub storage: Layout,
     scripts: BTreeMap<u32, (Rc<str>, Rc<[Step]>)>,
-    globals: Vars,
-    last_error: u16,
-    capture: bool,
+    /// `$$` variables, `Get ( LastError )`, error capture, user abort.
+    session: Session<Value>,
     /// Alerts shown so far, oldest first.
     pub alerts: Vec<Alert>,
     /// Front window last; never empty.
     windows: Vec<Window>,
     pub locks: Locks,
-    frames: Vec<Frame>,
+    stack: Stack<Value, Body>,
     tx: Transaction,
     /// The stack depth of the frame that opened the block.
     tx_owner: usize,
-    user_abort: bool,
     /// Dialogs shown so far (answered with their default), oldest first.
     pub dialogs: Vec<String>,
     /// The requests of the last Perform Find, Constrain or Extend.
@@ -1062,10 +1059,6 @@ pub struct Runtime {
     pub plugins: crate::plugins::PluginHost,
 }
 
-fn key(name: &str, rep: i64) -> (String, i64) {
-    (name.to_lowercase(), rep)
-}
-
 fn number(s: &str) -> Option<f64> {
     s.trim().replace(',', ".").parse().ok()
 }
@@ -1088,9 +1081,7 @@ impl Runtime {
             file,
             storage,
             scripts,
-            globals: Vars::new(),
-            last_error: 0,
-            capture: false,
+            session: Session::default(),
             alerts: vec![],
             windows: vec![Window::new(
                 1,
@@ -1098,10 +1089,9 @@ impl Runtime {
                 FoundSet::new(ids.into_iter().map(u64::from).collect()),
             )],
             locks: Locks::default(),
-            frames: vec![],
+            stack: Stack::default(),
             tx: Transaction::new(),
             tx_owner: 0,
-            user_abort: true,
             dialogs: vec![],
             last_find: vec![],
             locale: fmlocale::fr_fr(),
@@ -1149,25 +1139,19 @@ impl Runtime {
 
     /// `Get ( ScriptParameter )`; empty outside a script.
     pub fn script_parameter(&self) -> Value {
-        self.frames
-            .last()
-            .map_or_else(Value::empty, |f| f.param.clone())
+        self.stack.param().cloned().unwrap_or_else(Value::empty)
     }
     /// `Get ( ScriptResult )`: the last sub-script's result.
     pub fn script_result(&self) -> Value {
-        self.frames
-            .last()
-            .map_or_else(Value::empty, |f| f.result.clone())
+        self.stack.result().cloned().unwrap_or_else(Value::empty)
     }
     /// `Get ( ScriptName )`.
     pub fn script_name(&self) -> String {
-        self.frames
-            .last()
-            .map_or_else(String::new, |f| f.name.to_string())
+        self.stack.name().to_string()
     }
     /// `Get ( LastError )`.
     pub fn last_error(&self) -> u16 {
-        self.last_error
+        self.session.last_error
     }
     /// `Get ( AccountName )` (SEC-02 §2.3): as typed at login.
     pub fn account_name(&self) -> String {
@@ -1191,36 +1175,26 @@ impl Runtime {
         self.tx.open_state()
     }
     pub fn error_capture(&self) -> bool {
-        self.capture
+        self.session.capture
     }
     /// *Autoriser l'annulation par l'utilisateur*.
     pub fn user_abort(&self) -> bool {
-        self.user_abort
+        self.session.user_abort
     }
     /// The call stack depth.
     pub fn depth(&self) -> usize {
-        self.frames.len()
+        self.stack.depth()
     }
     /// A `$$` (session) or `$` (current script) variable; empty when unset.
     pub fn variable(&self, name: &str, rep: i64) -> Value {
-        let vars = if name.starts_with("$$") {
-            Some(&self.globals)
-        } else {
-            self.frames.last().map(|f| &f.locals)
-        };
-        vars.and_then(|v| v.get(&key(name, rep)).cloned())
+        self.stack
+            .variable(&self.session, name, rep)
+            .cloned()
             .unwrap_or_else(Value::empty)
     }
     /// Sets a variable; a `$` outside a script is dropped.
     pub fn set_variable(&mut self, name: &str, rep: i64, v: Value) {
-        let vars = if name.starts_with("$$") {
-            Some(&mut self.globals)
-        } else {
-            self.frames.last_mut().map(|f| &mut f.locals)
-        };
-        if let Some(vars) = vars {
-            vars.insert(key(name, rep), v);
-        }
+        self.stack.set_variable(&mut self.session, name, rep, v);
     }
     /// `Get ( FoundCount )`: the front window's found set, or its number
     /// of requests in find mode.
@@ -1372,25 +1346,22 @@ impl Runtime {
         locals: &[(String, Value)],
         calc: &mut dyn Calc,
     ) -> Result<(), RecordError> {
-        self.capture = false;
-        self.user_abort = true;
-        self.last_error = 0;
+        self.session.launch();
         self.tx = Transaction::new();
         self.start_layout = self.window().layout;
         self.exit_result = None;
         if !self.push(id, param) {
-            self.last_error = SCRIPT_MISSING;
+            self.session.last_error = SCRIPT_MISSING;
             return Ok(());
         }
-        if let Some(f) = self.frames.last_mut() {
-            for (name, v) in locals {
-                f.locals.insert(key(name, 1), v.clone());
-            }
+        for (name, v) in locals {
+            self.stack
+                .set_variable(&mut self.session, name, 1, v.clone());
         }
-        while let Some(f) = self.frames.last_mut() {
-            let steps = Rc::clone(&f.steps);
+        while let Some(f) = self.stack.top_mut() {
+            let steps = Rc::clone(&f.body.steps);
             let Some(step) = steps.get(f.pc) else {
-                self.ret(Value::empty())?;
+                self.ret(None)?;
                 continue;
             };
             f.pc += 1;
@@ -1431,26 +1402,26 @@ impl Runtime {
             return Ok(None);
         };
         self.fired += 1;
-        let frames = std::mem::take(&mut self.frames);
+        let stack = std::mem::take(&mut self.stack);
         let tx = std::mem::take(&mut self.tx);
         let saved = (
             self.tx_owner,
-            self.capture,
-            self.user_abort,
-            self.last_error,
+            self.session.capture,
+            self.session.user_abort,
+            self.session.last_error,
             self.start_layout,
         );
         let r = self.run(id, param, calc);
         self.fired -= 1;
         r?;
         let result = self.exit_result.take();
-        self.frames = frames;
+        self.stack = stack;
         self.tx = tx;
         (
             self.tx_owner,
-            self.capture,
-            self.user_abort,
-            self.last_error,
+            self.session.capture,
+            self.session.user_abort,
+            self.session.last_error,
             self.start_layout,
         ) = saved;
         Ok(result)
@@ -1525,25 +1496,21 @@ impl Runtime {
         let Some((name, steps)) = self.scripts.get(&id) else {
             return false;
         };
-        self.frames.push(Frame {
-            script: id,
-            name: Rc::clone(name),
+        let body = Body {
             steps: Rc::clone(steps),
-            pc: 0,
-            param,
-            result: Value::empty(),
-            locals: Vars::new(),
             caller_revert_on_error: self.tx.revert_on_error(),
-        });
+        };
+        self.stack
+            .push(Frame::new(id, Rc::clone(name), body, param));
         self.tx.set_revert_on_error(true);
         true
     }
 
     /// Pops frames down to `depth`; a block whose script went is reverted.
     fn pop_to(&mut self, depth: usize) -> Result<(), RecordError> {
-        while self.frames.len() > depth {
-            if let Some(f) = self.frames.pop() {
-                self.tx.set_revert_on_error(f.caller_revert_on_error);
+        while self.stack.depth() > depth {
+            if let Some(f) = self.stack.pop() {
+                self.tx.set_revert_on_error(f.body.caller_revert_on_error);
             }
         }
         if self.tx.open_state() == 1 && self.tx_owner > depth {
@@ -1554,12 +1521,11 @@ impl Runtime {
         Ok(())
     }
 
-    fn ret(&mut self, result: Value) -> Result<(), RecordError> {
-        self.pop_to(self.frames.len().saturating_sub(1))?;
-        if let Some(caller) = self.frames.last_mut() {
-            caller.result = result;
+    fn ret(&mut self, result: Option<Value>) -> Result<(), RecordError> {
+        if let Some(f) = self.stack.ret(result) {
+            self.tx.set_revert_on_error(f.body.caller_revert_on_error);
         }
-        Ok(())
+        self.pop_to(self.stack.depth())
     }
 
     /// The alert text of the current step's error (shown when capture is
@@ -1570,12 +1536,11 @@ impl Runtime {
 
     /// After a step: `Get ( LastError )`, the alert, revert on error.
     fn finish(&mut self, code: u16) -> Result<(), RecordError> {
-        self.last_error = code;
         let own = self.step_alert.take();
         let silent = own == Some(StepAlert::Silent);
-        if code != 0 && code != RECORD_MISSING && !self.capture && !silent {
+        if self.session.finish(Some(code)) && !silent {
             self.alerts.push(Alert {
-                script: self.frames.last().map_or(0, |f| f.script),
+                script: self.stack.top().map_or(0, |f| f.script),
                 code,
                 text: match own {
                     Some(StepAlert::Text(t)) => Some(t),
@@ -1611,12 +1576,13 @@ impl Runtime {
         self.release();
         self.settle()?;
         self.pop_to(self.tx_owner)?;
-        if let Some(f) = self.frames.last_mut() {
+        if let Some(f) = self.stack.top_mut() {
             let from = f.pc.saturating_sub(1);
-            f.pc = f.steps[from..]
+            let steps = &f.body.steps;
+            f.pc = steps[from..]
                 .iter()
                 .position(|s| s.enabled && s.code == COMMIT_TRANSACTION)
-                .map_or(f.steps.len(), |i| from + i + 1);
+                .map_or(steps.len(), |i| from + i + 1);
         }
         Ok(())
     }
@@ -1628,9 +1594,9 @@ impl Runtime {
 
     /// The End Loop of the innermost loop around the current step.
     fn enclosing_end_loop(&self) -> Option<u16> {
-        let f = self.frames.last()?;
+        let f = self.stack.top()?;
         let mut depth = 0usize;
-        for (i, s) in f.steps.iter().enumerate().skip(f.pc) {
+        for (i, s) in f.body.steps.iter().enumerate().skip(f.pc) {
             match s.code {
                 LOOP => depth += 1,
                 END_LOOP if depth == 0 => return u16::try_from(i).ok(),
@@ -1643,7 +1609,7 @@ impl Runtime {
 
     /// Goes on after step `pos`.
     fn jump(&mut self, pos: u16) {
-        if let Some(f) = self.frames.last_mut() {
+        if let Some(f) = self.stack.top_mut() {
             f.pc = usize::from(pos) + 1;
         }
     }
@@ -1653,73 +1619,25 @@ impl Runtime {
         matches!(self.eval(step, 0, calc), Some(Ok(v)) if calc.truth(&v))
     }
 
-    fn steps(&self) -> Rc<[Step]> {
-        self.frames
-            .last()
-            .map_or_else(|| Rc::from(vec![]), |f| Rc::clone(&f.steps))
-    }
-
-    /// A false If / Else If whose target is `pos`: the Else Ifs from `pos`
-    /// are tested in turn; the first true one runs, else the Else or End If.
-    fn branch(&mut self, mut pos: u16, calc: &mut dyn Calc) {
-        let steps = self.steps();
-        for _ in 0..steps.len() {
-            match steps.get(usize::from(pos)) {
-                Some(s) if s.code == ELSE_IF && s.enabled => {
-                    if self.test(s, calc) {
-                        break;
-                    }
-                    pos = s.param;
-                }
-                _ => break,
-            }
-        }
-        self.jump(pos);
-    }
-
-    /// A branch ran: past the End If, following the Else If / Else chain
-    /// from `pos`.
-    fn past_end_if(&mut self, mut pos: u16) {
-        let steps = self.steps();
-        for _ in 0..steps.len() {
-            match steps.get(usize::from(pos)) {
-                Some(s) if matches!(s.code, ELSE_IF | ELSE) => pos = s.param,
-                _ => break,
-            }
-        }
-        self.jump(pos);
-    }
-
     /// One step: `Some(error)`, or `None` when `Get ( LastError )` stays.
     fn exec(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<Option<u16>, RecordError> {
         if scripts::options_missing(step) {
             return Ok(Some(COMMAND_INVALID));
         }
+        if let Some(f) = self.stack.top() {
+            let steps = Rc::clone(&f.body.steps);
+            let next = callstack::control(&*steps, f.pc - 1, |i| self.test(&steps[i], calc));
+            if let Some(next) = next {
+                if let Some(f) = self.stack.top_mut() {
+                    f.pc = next;
+                }
+                return Ok(None);
+            }
+        }
         let code = match step.code {
-            IF => {
-                if !self.test(step, calc) {
-                    self.branch(step.param, calc);
-                }
-                return Ok(None);
-            }
-            ELSE_IF | ELSE => {
-                self.past_end_if(step.param);
-                return Ok(None);
-            }
-            EXIT_LOOP_IF => {
-                if self.test(step, calc) {
-                    self.jump(step.param);
-                }
-                return Ok(None);
-            }
-            END_LOOP => {
-                self.jump(step.param);
-                return Ok(None);
-            }
-            END_IF | LOOP => return Ok(None),
             PAUSE | INSTALL_ONTIMER => 0,
             ALLOW_USER_ABORT => {
-                self.user_abort = is_on(step);
+                self.session.user_abort = is_on(step);
                 0
             }
             SET_VARIABLE => self.set_var(step, calc),
@@ -1870,7 +1788,7 @@ impl Runtime {
                 let table = self.window().record.table;
                 let c = container(&self.file, table, &text, self.fs.as_ref(), &dir);
                 let c = c.as_ref().map(|(n, b)| (n.as_str(), b.as_slice()));
-                let r = install(&mut self.plugins, c, self.capture, self.fs.as_mut());
+                let r = install(&mut self.plugins, c, self.session.capture, self.fs.as_mut());
                 self.dialogs.extend(r.prompt.map(|p| p.title));
                 self.step_alert = match r.alert {
                     Some(t) => Some(StepAlert::Text(t)),
@@ -1951,13 +1869,13 @@ impl Runtime {
             EXIT_SCRIPT => {
                 let (result, code) = match self.eval(step, 0, calc) {
                     Some(Ok(v)) => {
-                        if self.frames.len() == 1 {
+                        if self.stack.depth() == 1 {
                             self.exit_result = Some(v.clone());
                         }
-                        (v, 0)
+                        (Some(v), 0)
                     }
-                    Some(Err(c)) => (Value::empty(), c),
-                    None => (Value::empty(), 0),
+                    Some(Err(c)) => (None, c),
+                    None => (None, 0),
                 };
                 self.ret(result)?;
                 code
@@ -1973,12 +1891,12 @@ impl Runtime {
             GO_TO_OBJECT => self.go_to_object(step, calc),
             scripts::SET_WEB_VIEWER => self.set_web_viewer_step(step, calc),
             SET_ERROR_CAPTURE => {
-                self.capture = is_on(step);
+                self.session.capture = is_on(step);
                 0
             }
             OPEN_TRANSACTION => {
                 if self.tx.open_state() == 0 {
-                    self.tx_owner = self.frames.len();
+                    self.tx_owner = self.stack.depth();
                 }
                 self.tx.open();
                 0
@@ -2289,7 +2207,7 @@ impl Runtime {
 
     /// FND-08 🔸: the saved find this Perform Find is set to.
     fn saved_find_ref(&self, step: &Step) -> Option<u32> {
-        let script = self.frames.last()?.script;
+        let script = self.stack.top()?.script;
         (step.code == PERFORM_FIND)
             .then(|| self.saved_find_steps.get(&(script, step.number)).copied())
             .flatten()
@@ -3156,7 +3074,7 @@ impl Runtime {
             Ok(path) => {
                 if !self.open_files.iter().any(|f| f.path == path) {
                     if let Some(check) = self.check_reference.as_mut()
-                        && let Err(c) = check(&path, self.capture)
+                        && let Err(c) = check(&path, self.session.capture)
                     {
                         return c;
                     }

@@ -59,7 +59,8 @@ fn engine(main: Vec<Step>, ok: bool) -> Engine {
         scripts.push(logger(id, tag));
     }
     let mut e = Engine::new(scripts);
-    e.globals
+    e.session
+        .globals
         .insert(("$$ok".into(), 1), Value::int(i64::from(ok)));
     e
 }
@@ -76,7 +77,8 @@ fn next_record() -> Step {
 }
 
 fn global(e: &Engine, name: &str) -> String {
-    e.globals
+    e.session
+        .globals
         .get(&(name.to_lowercase(), 1))
         .map(|v| v.to_text())
         .unwrap_or_default()
@@ -99,7 +101,7 @@ fn record_commit_and_load() {
     ];
     let mut h = host(&on);
     let mut e = engine(main.clone(), false);
-    e.error_capture = true;
+    e.session.capture = true;
     e.perform(&mut h, 1, None);
     assert_eq!(global(&e, "$$log"), "A");
     assert_eq!(global(&e, "$$err"), "20");
@@ -212,7 +214,7 @@ fn object_exit_keeps_focus() {
     ];
     let mut h = host(&on);
     let mut e = engine(vec![go(NAME), go(AGE)], false);
-    e.error_capture = true;
+    e.session.capture = true;
     e.perform(&mut h, 1, None);
     assert_eq!(global(&e, "$$log"), "BA");
     assert_eq!(h.h.win.field, Some(field(NAME)), "the focus stays");
@@ -243,7 +245,7 @@ fn window_open_close() {
     ];
     let mut h = host(&on);
     let mut e = engine(main.clone(), false);
-    e.globals.insert(("$$ok".into(), 1), Value::empty());
+    e.session.globals.insert(("$$ok".into(), 1), Value::empty());
     // Script 3 returns False; script 2's empty result does not cancel.
     e.scripts[2].steps[1] = exit("0");
     e.perform(&mut h, 1, None);

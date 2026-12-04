@@ -252,7 +252,7 @@ impl J {
     }
 
     fn global(&self, name: &str) -> Option<String> {
-        let g = &self.app().engine.as_ref()?.globals;
+        let g = &self.app().engine.as_ref()?.session.globals;
         g.get(&(name.into(), 1)).map(|v| v.to_text())
     }
 

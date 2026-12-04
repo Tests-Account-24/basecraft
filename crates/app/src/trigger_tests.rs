@@ -70,7 +70,7 @@ fn on_layout(app: &mut App, t: Trigger) {
 }
 
 fn global(h: &Harness<'_, App>, var: &str) -> String {
-    let g = &h.state().engine.as_ref().unwrap().globals;
+    let g = &h.state().engine.as_ref().unwrap().session.globals;
     g.get(&(var.to_lowercase(), 1))
         .map(|v| v.to_text())
         .unwrap_or_default()
@@ -115,6 +115,7 @@ fn object_validate_cancels() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     retype(&mut h, 0, "2");
@@ -129,6 +130,7 @@ fn object_validate_cancels() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     h.key_press(egui::Key::Tab);
@@ -176,6 +178,7 @@ fn mode_exit_cancels() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let mut h = harness_for(app);
@@ -188,6 +191,7 @@ fn mode_exit_cancels() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
@@ -204,6 +208,7 @@ fn record_revert_trigger() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let mut h = harness_for(app);
@@ -235,6 +240,7 @@ fn record_revert_trigger() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     revert(&mut h);
@@ -259,6 +265,7 @@ fn window_open_and_close() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let mut h = harness_for(app);
@@ -278,6 +285,7 @@ fn window_open_and_close() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
@@ -322,12 +330,13 @@ fn panel_switch() {
     );
     on_object(&mut app, 200, trigger(event::PANEL_SWITCH, 90));
     let g = |app: &App| {
-        let g = &app.engine.as_ref().unwrap().globals;
+        let g = &app.engine.as_ref().unwrap().session.globals;
         g.get(&("$$panels".into(), 1)).map(|v| v.to_text())
     };
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let before = app.tabs.clone();
@@ -338,6 +347,7 @@ fn panel_switch() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     app.tabs.insert(200, 202);
@@ -398,6 +408,7 @@ fn record_commit_runs_before_and_cancels() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let mut h = harness_for(app);
@@ -417,6 +428,7 @@ fn record_commit_runs_before_and_cancels() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     assert!(h.state_mut().commit());
@@ -438,6 +450,7 @@ fn object_exit_cancels() {
     app.engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(0));
     let mut h = harness_for(app);
@@ -452,6 +465,7 @@ fn object_exit_cancels() {
         .engine
         .as_mut()
         .unwrap()
+        .session
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     h.key_press(egui::Key::Tab);
@@ -503,7 +517,8 @@ fn script_steps_fire_triggers() {
     app.trigger_queue.clear();
     app.start_run(false, |e, h| e.start(h, 95, None));
     assert_eq!(app.mode(), Mode::Browse);
-    let g = |app: &App, v: &str| app.engine.as_ref().unwrap().globals[&(v.into(), 1)].to_text();
+    let g =
+        |app: &App, v: &str| app.engine.as_ref().unwrap().session.globals[&(v.into(), 1)].to_text();
     assert_eq!(g(&app, "$$left"), "1");
     assert_eq!(g(&app, "$$err"), "20");
     assert_eq!(app.view, View::Table);

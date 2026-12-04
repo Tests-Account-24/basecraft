@@ -96,7 +96,9 @@ fn fetch(url: &str, curl: &str, select: bool) -> Step {
 }
 
 fn set_global(e: &mut Engine, name: &str, v: &str) {
-    e.globals.insert((name.to_lowercase(), 1), Value::text(v));
+    e.session
+        .globals
+        .insert((name.to_lowercase(), 1), Value::text(v));
 }
 
 fn detail(e: &Engine) -> String {

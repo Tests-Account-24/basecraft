@@ -137,7 +137,8 @@ pub(super) fn run(e: &mut Engine, h: &mut FileHost, s: Step) -> u32 {
 }
 
 pub(super) fn g(e: &Engine, name: &str) -> String {
-    e.globals
+    e.session
+        .globals
         .get(&(name.to_lowercase(), 1))
         .map(|v| v.to_text())
         .unwrap_or_default()
@@ -222,7 +223,9 @@ fn data_files_as_filemaker() {
         g(e, "$$pos")
     };
     // Write UTF-8 "héllo" + line feed: 7 bytes; UTF-16 "ab": 4 more.
-    e.globals.insert(("$$d".into(), 1), Value::text("héllo"));
+    e.session
+        .globals
+        .insert(("$$d".into(), 1), Value::text("héllo"));
     assert_eq!(
         run(
             &mut e,
@@ -232,7 +235,9 @@ fn data_files_as_filemaker() {
         0
     );
     assert_eq!(pos(&mut e, &mut h), "7");
-    e.globals.insert(("$$d".into(), 1), Value::text("ab"));
+    e.session
+        .globals
+        .insert(("$$d".into(), 1), Value::text("ab"));
     assert_eq!(
         run(
             &mut e,
@@ -328,7 +333,7 @@ fn data_files_as_filemaker() {
         &mut h,
         st(READ_DATA_FILE, 0xC000, 3, None, Some("$$r"), &["$$id", "4"]),
     );
-    match e.globals.get(&("$$r".into(), 1)) {
+    match e.session.globals.get(&("$$r".into(), 1)) {
         Some(Value::Container(c)) => assert_eq!(
             (c.name.as_str(), c.data.as_slice()),
             ("bc.txt", &b"abcd"[..])
@@ -337,7 +342,9 @@ fn data_files_as_filemaker() {
     }
     // Writes overwrite at the position: "XY" + LF at 2.
     assert_eq!(set(&mut e, &mut h, "2"), 0);
-    e.globals.insert(("$$d".into(), 1), Value::text("XY"));
+    e.session
+        .globals
+        .insert(("$$d".into(), 1), Value::text("XY"));
     run(
         &mut e,
         &mut h,
@@ -422,7 +429,8 @@ fn data_files_as_filemaker() {
         &mut h,
         st(CREATE_DATA_FILE, 0, 0, Some("file:b3.txt"), None, &[]),
     );
-    e.globals
+    e.session
+        .globals
         .insert(("$$p".into(), 1), Value::text("file:nope.txt\rfile:b3.txt"));
     assert_eq!(
         run(
