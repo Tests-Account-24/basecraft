@@ -33,7 +33,7 @@ use std::fmt;
 
 use crate::stream::{EncodeError, FileError, FullKey, Key, View, join_slices};
 use crate::text::{char_count, decode_text, load_text, text_items};
-use crate::tree::{ItemKey, ItemKind, scan_items};
+use crate::tree::{ItemKey, ItemKind, scan_items, scan_under};
 use crate::update::{Changes, Layout, UpdateError, apply};
 
 /// The first base table identifier (`BaseTableIDs`, §2.1).
@@ -308,16 +308,25 @@ pub(crate) fn get(m: &Items, full: FullKey) -> Option<&Vec<u8>> {
     m.get(&ItemKey::value(full))
 }
 
+/// The items of `m` under `prefix`, in order: a range of the map, not a
+/// scan of every item (a field catalog of a hundred fields would be read
+/// a hundred times).
+pub(crate) fn under<'a>(
+    m: &'a Items,
+    prefix: &'a [Key],
+) -> impl Iterator<Item = (&'a ItemKey, &'a Vec<u8>)> {
+    m.range(ItemKey::marker(prefix.to_vec())..)
+        .take_while(move |(k, _)| k.full.starts_with(prefix))
+}
+
 /// The text at full key `at`: a direct value, or a node (header `00` and
 /// slices).
 pub(crate) fn get_text(m: &Items, at: &[Key]) -> Option<String> {
     if let Some(v) = get(m, at.to_vec()) {
         return decode_text(v).ok();
     }
-    let mut view: View = m
-        .iter()
+    let mut view: View = under(m, at)
         .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() == at.len() + 1)
-        .filter(|(k, _)| k.full.starts_with(at))
         .map(|(k, v)| (k.full.clone(), v.clone()))
         .collect();
     let head = join(at, &[&[0]]);
@@ -424,9 +433,16 @@ pub(crate) fn items(file: &[u8]) -> Result<Items, FileError> {
     Ok(scan_items(file)?.into_iter().collect())
 }
 
+/// The items under `prefix` only, found through the index: a reader of
+/// one catalog does not decode a large file's every record.
+pub(crate) fn items_under(file: &[u8], prefix: &[Key]) -> Result<Items, FileError> {
+    Ok(scan_under(file, prefix)?.into_iter().collect())
+}
+
 /// Reads catalog `cat` ([`TABLES`] or [`OCCURRENCES`]).
 pub fn read_catalog(file: &[u8], cat: &[u8; 2]) -> Result<Catalog, FileError> {
-    Ok(read_cat(&items(file)?, &base(cat)))
+    let b = base(cat);
+    Ok(read_cat(&items_under(file, &b)?, &b))
 }
 
 /// Why a table operation failed. The file is then unchanged, except for

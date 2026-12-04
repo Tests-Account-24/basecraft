@@ -148,6 +148,9 @@ pub struct File {
     /// The leaves (in key order) with the first two path elements of
     /// their chunks, read once for [`File::walk_where`].
     tops: std::sync::OnceLock<Vec<(u32, Vec<Pair>)>>,
+    /// [`schema::tables`], read once: the bytes never change, and a save
+    /// reads the tables several times.
+    tables: std::sync::OnceLock<Vec<schema::Table>>,
 }
 
 impl File {
@@ -198,6 +201,17 @@ impl File {
         Ok(f)
     }
 
+    /// [`File::from_bytes`] for an image whose tables and fields are this
+    /// file's (records, globals or containers written since): its
+    /// [`schema::tables`] are this file's, not read again.
+    pub fn with_records(&self, bytes: Vec<u8>) -> Result<Self, Error> {
+        let f = Self::from_bytes(bytes)?;
+        if let Some(t) = self.tables.get() {
+            let _ = f.tables.set(t.clone());
+        }
+        Ok(f)
+    }
+
     /// The bytes to write for a plain image saved from this file:
     /// encrypted again when this file was ([`ear::encrypt`]), else as is.
     pub fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, Error> {
@@ -220,6 +234,7 @@ impl File {
             bytes,
             encryption: None,
             tops: std::sync::OnceLock::new(),
+            tables: std::sync::OnceLock::new(),
         };
         // Sector 1's "next" field holds the number of body sectors.
         if !f.bytes.len().is_multiple_of(SECTOR)

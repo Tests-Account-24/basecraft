@@ -113,10 +113,9 @@ pub fn from_keys(id: u32, kv: &BTreeMap<u32, Vec<u8>>) -> ValueList {
     }
 }
 
-/// The file's value lists, read by `fmstore` from the catalog `[33]`
-/// alone.
+/// The file's value lists, read by `fmstore` from the catalog `[33]`.
 pub fn value_lists(file: &File) -> Result<Vec<ValueList>, Error> {
-    let lists = fmstore::valuelists::read_value_lists(file.subset(|a, _| a == 33)?.bytes())?;
+    let lists = fmstore::valuelists::read_value_lists(file.bytes())?;
     Ok(lists
         .into_values()
         .map(|l| {
