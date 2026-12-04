@@ -179,12 +179,22 @@ fn child_field(e: &IndexEntry) -> usize {
     }
 }
 
+/// An index page as a node that keeps its data, child fields patched in
+/// place; a page not in the shortest forms (rule 5), whose child fields
+/// are not where [`child_field`] puts them, is re-encoded from its entries
+/// instead (spec silent on such pages; patching would corrupt them).
 fn index_node(p: &Page<'_>) -> Result<Node, FileError> {
     let es = index_entries(p)?;
+    let fields: Vec<usize> = es.iter().map(child_field).collect();
+    let d = p.data();
+    let kept = fields
+        .iter()
+        .zip(&es)
+        .all(|(&f, e)| d.get(f..f + 4) == Some(&e.child.to_be_bytes()[..]));
     Ok(Node {
         page: p.number(),
-        orig: Some(p.number()),
-        fields: es.iter().map(child_field).collect(),
+        orig: kept.then_some(p.number()),
+        fields,
         entries: es.into_iter().map(|e| (e.start, e.child)).collect(),
         ..Node::default()
     })

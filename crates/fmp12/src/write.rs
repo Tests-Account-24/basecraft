@@ -304,21 +304,28 @@ pub struct Sep {
 /// Separator "the path itself", sorting before everything under it.
 pub const LOW: [u8; 3] = [0x1B, 0x00, 0x01];
 
-/// Key bytes of the separator naming `e` exactly, read off its opcode.
-/// Ops 00–07, 08–0F and 10–15 are Kv with a 1, 2 or 3-byte key (00, 08
-/// and 10 with an empty value); a [`Chunk::Marker`] sorts as the bare path.
+/// Key bytes of the separator naming `e` exactly, read off its opcode, in
+/// the shortest form (STO-03c rule 5): `03`, `0B`, `13` for a 1, 2 or
+/// 3-byte key, `1B len` beyond. Ops 00–07, 08–0F and 10–17 are Kv with a
+/// 1, 2 or 3-byte key, 19–1F with a length-prefixed one; a
+/// [`Chunk::Marker`] sorts as the bare path. fmstore patches child numbers
+/// at the offset the shortest form gives, so a `1B 03` key there was
+/// rewritten one byte off (the City index refusal of basecraft-server).
 /// ponytail: ops 18/23 and `1B 00` (never seen in the templates) also get
 /// [`LOW`], which is only valid when the left neighbour lies outside the
 /// path; work out their sort key if real files use them.
 fn sep_key(e: &Entry) -> Vec<u8> {
     let b = &e.item;
-    match b.first().copied().unwrap_or(0x80) {
-        0x00..=0x07 => vec![0x03, b[1]],
-        0x08..=0x0F => vec![0x0B, b[1], b[2]],
-        0x10..=0x15 => vec![0x13, b[1], b[2], b[3]],
-        0x16 | 0x17 => [&[0x1B, 3], &b[1..4]].concat(),
-        0x19..=0x1F if b[1] > 0 => [&[0x1B], &b[1..2 + b[1] as usize]].concat(),
-        _ => LOW.to_vec(),
+    let key = match b.first().copied().unwrap_or(0x80) {
+        0x00..=0x17 => item_key(b),
+        0x19..=0x1F if b[1] > 0 => item_key(b),
+        _ => return LOW.to_vec(),
+    };
+    match key.len() {
+        1 => [&[0x03], key].concat(),
+        2 => [&[0x0B], key].concat(),
+        3 => [&[0x13], key].concat(),
+        n => [&[0x1B, n as u8], key].concat(),
     }
 }
 
@@ -762,5 +769,43 @@ mod tests {
             };
             assert_eq!(&back, it, "{b:02x?}");
         }
+    }
+
+    /// Index sectors use the shortest forms (STO-03c rule 5), also for a
+    /// leaf whose first item has a 3-byte key and a length-prefixed value
+    /// (op 16, as record-id sets `[T].[13]` are): fmstore patches child
+    /// numbers where the shortest form puts them.
+    #[test]
+    fn index_keys_in_shortest_form() {
+        let entries: Vec<Entry> = (0..3000u16)
+            .map(|i| {
+                let [a, b] = i.to_be_bytes();
+                Entry {
+                    path: vec![vec![0x80, 1], vec![13]],
+                    item: encode(&Item::KvLong {
+                        key: vec![0xC0, a, b],
+                        data: vec![1; 5],
+                    }),
+                }
+            })
+            .collect();
+        assert_eq!(entries[0].item[0], 0x16);
+        let out = build(&[0; SECTOR], &entries).unwrap();
+        let mut index_entries = 0;
+        for p in 1..fmstore::pages::page_count(&out) as u32 {
+            let page = fmstore::pages::Page::at(&out, p).unwrap();
+            if page.kind() == 0 {
+                continue;
+            }
+            let data = page.data();
+            let instrs = fmstore::stream::decode_index(data).unwrap();
+            for (j, i) in instrs.iter().enumerate() {
+                let end = instrs.get(j + 1).map_or(data.len(), |n| n.offset);
+                let b = fmstore::stream::encode(std::slice::from_ref(&i.event)).unwrap();
+                assert_eq!(b, data[i.offset..end], "page {p}");
+                index_entries += usize::from(matches!(i.event, fmstore::stream::Event::Value { .. }));
+            }
+        }
+        assert!(index_entries > 1, "no separator: the test proves nothing");
     }
 }
