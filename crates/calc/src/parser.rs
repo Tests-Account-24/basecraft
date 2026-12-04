@@ -61,6 +61,58 @@ fn read(
     loc: Locale,
     deferred: bool,
 ) -> Result<Expr, ParseError> {
+    convert(tree(src, params, custom, loc, deferred)?)
+}
+
+/// cal01's tree of `src`, read as [`parse_stored`].
+pub(crate) fn parse_tree(
+    src: &str,
+    custom: Custom,
+    loc: Locale,
+) -> Result<cal01::Expr, ParseError> {
+    let e = tree(src, &[], custom, loc, true)?;
+    if huge(&e) {
+        return Err(ParseError {
+            pos: 0,
+            code: code::CANNOT_EVALUATE_NUMBER,
+            message: message(code::CANNOT_EVALUATE_NUMBER).into(),
+        });
+    }
+    Ok(e)
+}
+
+/// Whether `e` holds a literal beyond the number range (over 800 decimal
+/// places), which cal01 reads as empty.
+fn huge(e: &cal01::Expr) -> bool {
+    use cal01::{Expr as C, Target};
+    let defs = |d: &[(Target, C)]| {
+        d.iter()
+            .any(|(t, v)| huge(v) || matches!(t, Target::Var(_, Some(r)) if huge(r)))
+    };
+    match e {
+        C::Lit(cal01::Value::Number(None)) => true,
+        C::Lit(_) | C::Field { .. } | C::LetRef(_) | C::Get(_) => false,
+        C::Var { rep, .. } => rep.as_deref().is_some_and(huge),
+        C::Unary(_, x) => huge(x),
+        C::Binary(_, a, b) => huge(a) || huge(b),
+        C::Call(_, a) | C::Custom { args: a, .. } => a.iter().any(huge),
+        C::Let(d, body) => defs(d) || huge(body),
+        C::While {
+            init,
+            cond,
+            logic,
+            result,
+        } => defs(init) || defs(logic) || huge(cond) || huge(result),
+    }
+}
+
+fn tree(
+    src: &str,
+    params: &[String],
+    custom: Custom,
+    loc: Locale,
+    deferred: bool,
+) -> Result<cal01::Expr, ParseError> {
     let cf = |n: &str| {
         Some(cal01::CustomFunction {
             name: n.to_string(),
@@ -69,8 +121,7 @@ fn read(
         })
     };
     let names = Names { cf: &cf, deferred };
-    let e = cal01::parse_function(src, params, loc, &names).map_err(|e| syntax_error(src, &e))?;
-    convert(e)
+    cal01::parse_function(src, params, loc, &names).map_err(|e| syntax_error(src, &e))
 }
 
 /// The fields a stored formula references, each `(table, field)` as
@@ -135,19 +186,8 @@ impl cal01::Context for Names<'_> {
     fn is_related(&self, _table: &str) -> bool {
         true
     }
-    /// Functions whose parameter counts cal01 gives narrower than
-    /// FileMaker's (oracle and the reference signatures): calc's are kept.
     fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
-        [
-            "Location",
-            "LocationValues",
-            "Furigana",
-            "GetRecordIDsFromFoundSet",
-        ]
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(name))
-        .then(|| functions::signature(name))
-        .flatten()
+        function_override(name)
     }
     fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
         functions::signature(name)
@@ -158,6 +198,21 @@ impl cal01::Context for Names<'_> {
     fn deferred_checks(&self) -> bool {
         self.deferred
     }
+}
+
+/// Functions whose parameter counts cal01 gives narrower than
+/// FileMaker's (oracle and the reference signatures): calc's are kept.
+pub(crate) fn function_override(name: &str) -> Option<(&'static str, usize, usize)> {
+    [
+        "Location",
+        "LocationValues",
+        "Furigana",
+        "GetRecordIDsFromFoundSet",
+    ]
+    .iter()
+    .any(|f| f.eq_ignore_ascii_case(name))
+    .then(|| functions::signature(name))
+    .flatten()
 }
 
 /// A [`cal01::SyntaxError`] as calc reports it: the code `Evaluate`

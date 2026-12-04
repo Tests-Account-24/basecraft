@@ -387,7 +387,7 @@ pub struct Evaluator<'a> {
 }
 
 /// Named constants usable as bare words in formulas.
-fn constant(name: &str) -> Option<Value> {
+pub(crate) fn constant(name: &str) -> Option<Value> {
     let n = name.to_ascii_lowercase();
     let v = match n.as_str() {
         "true" => 1,
@@ -467,6 +467,7 @@ impl<'a> Evaluator<'a> {
         match e {
             Expr::Number(n) => Ok(Value::Number(n.clone())),
             Expr::Text(s) => Ok(Value::Text(s.clone())),
+            Expr::Value(r) => r.clone(),
             Expr::List(_) => Err(EvalError::new(
                 code::OPERAND_EXPECTED,
                 "list usage is not allowed here",
@@ -602,6 +603,11 @@ impl<'a> Evaluator<'a> {
         let r = f(self);
         self.scopes.pop();
         r
+    }
+
+    /// Makes `vars` (lower-cased Let names) visible.
+    pub(crate) fn push_scope(&mut self, vars: HashMap<String, Value>) {
+        self.scopes.push(vars);
     }
 
     /// Runs `f` with no Let variables visible (Evaluate).

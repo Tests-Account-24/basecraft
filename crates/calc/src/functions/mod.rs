@@ -370,8 +370,21 @@ pub fn reference_name(line: &str) -> &str {
 }
 
 pub fn lookup(name: &str) -> Option<&'static Func> {
-    // ponytail: linear scan over ~150 entries; a HashMap if profiling says so.
-    FUNCTIONS.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+    // The canonical name (what cal01's parser gives) by hash; any other
+    // spelling by a scan.
+    static BY_NAME: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    let map = BY_NAME.get_or_init(|| {
+        FUNCTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name, i))
+            .collect()
+    });
+    match map.get(name) {
+        Some(&i) => Some(&FUNCTIONS[i]),
+        None => FUNCTIONS.iter().find(|f| f.name.eq_ignore_ascii_case(name)),
+    }
 }
 
 /// A function calc evaluates beyond cal01's own, for the parser: its
@@ -823,28 +836,29 @@ fn get(ev: &mut Evaluator, a: &[Expr]) -> R {
             format!("{flag} is not a Get parameter"),
         ));
     };
-    if let Some(v) = ev.ctx.get(canonical) {
-        return Ok(v);
-    }
-    // LOC-01 §2.8: the locales' elements, `Misc.Active` from the state.
-    let state = use_system_formats();
-    match canonical {
-        "FileLocaleElements" => {
-            return Ok(Value::text(state.file_locale_elements(ev.ctx.locale())));
-        }
-        "SystemLocaleElements" => {
-            return Ok(Value::text(
-                state.system_locale_elements(ev.ctx.system_locale()),
-            ));
-        }
-        _ => {}
-    }
-    datetime::builtin_get(canonical).ok_or_else(|| {
+    get_value(&mut *ev.ctx, canonical).ok_or_else(|| {
         EvalError::new(
             code::NOT_SUPPORTED,
             format!("Get ( {canonical} ) needs a host"),
         )
     })
+}
+
+/// `Get ( canonical )`: the host's value, else the built-in one; `None`
+/// when it needs a host.
+pub(crate) fn get_value(ctx: &mut dyn crate::Context, canonical: &str) -> Option<Value> {
+    if let Some(v) = ctx.get(canonical) {
+        return Some(v);
+    }
+    // LOC-01 §2.8: the locales' elements, `Misc.Active` from the state.
+    let state = use_system_formats();
+    match canonical {
+        "FileLocaleElements" => Some(Value::text(state.file_locale_elements(ctx.locale()))),
+        "SystemLocaleElements" => Some(Value::text(
+            state.system_locale_elements(ctx.system_locale()),
+        )),
+        _ => datetime::builtin_get(canonical),
+    }
 }
 
 // ---- fields -----------------------------------------------------------------

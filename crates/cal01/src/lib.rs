@@ -276,6 +276,60 @@ pub trait Context {
     fn extra_get(&self, _param: &str) -> Option<&'static str> {
         None
     }
+    /// Integration hook: whether the host evaluates function `name`
+    /// (canonical name) with `args` parameters instead of this crate
+    /// ([`Context::call_host`]).
+    fn host_function(&self, _name: &str, _args: usize) -> bool {
+        false
+    }
+    /// Integration hook: a function [`Context::host_function`] claims, on
+    /// its arguments at precision `prec`. A bare field argument is passed
+    /// unevaluated; the outcome's error is recorded as `EvaluationError`'s.
+    fn call_host(&mut self, _name: &str, _args: Vec<Arg<'_>>, _prec: &cal02::Context) -> Outcome {
+        Outcome {
+            result: Err(1223),
+            error: 0,
+        }
+    }
+    /// Integration hook: the locale custom function formulas are written
+    /// in, when not the file's.
+    fn body_locale(&self) -> Option<&'static LocaleElements> {
+        None
+    }
+    /// Integration hook: when true, every `Get` is [`Context::host_get`]'s.
+    fn host_gets(&self) -> bool {
+        false
+    }
+    /// Integration hook: `Get(param)` by its canonical name, possibly an
+    /// error value ([`Context::host_gets`]).
+    fn host_get(&self, param: &str) -> Result<Value, u32> {
+        Ok(self.get(param))
+    }
+    /// Integration hook: the number of custom function calls, nested or
+    /// not, at which a formula fails as a whole ([`UNCATCHABLE`]); an
+    /// `Evaluate` text counts its own. `None`: only the nesting limit
+    /// [`MAX_CUSTOM_DEPTH`].
+    fn custom_call_limit(&self) -> Option<u32> {
+        None
+    }
+    /// Integration hook: a function that runs each nested `Evaluate`, so
+    /// the host can give it more stack.
+    fn nested(&self) -> Option<fn(&mut dyn FnMut())> {
+        None
+    }
+}
+
+/// An argument of a host function ([`Context::call_host`]).
+#[derive(Debug)]
+pub enum Arg<'a> {
+    /// A bare field reference `(table, name)`, not evaluated.
+    Field(Option<&'a str>, &'a str),
+    /// `field[n]`, with `n` evaluated.
+    Repetition(Option<&'a str>, &'a str, Result<Value, u32>),
+    /// A Let name or custom function parameter, with its value.
+    Local(&'a str, Result<Value, u32>),
+    /// An evaluated argument, possibly an error value.
+    Value(Result<Value, u32>),
 }
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;

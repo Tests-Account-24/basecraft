@@ -1,0 +1,315 @@
+//! calc's [`Context`] seen as cal01's: cal01 evaluates the formula (its
+//! operators, error values, `If`, `Let`, `Evaluate`, …, CAL-04), and this
+//! bridge supplies the record, the variables, `Get` and the functions
+//! calc evaluates itself ([`crate::functions`]), which cal01 hands back
+//! through [`cal01::Context::call_host`].
+
+use crate::ast::Expr;
+use crate::error::{EvalError, code};
+use crate::eval::{Context, Evaluator};
+use crate::functions;
+use crate::value::{Container, Locale, LocaleScope, Value, from_cal};
+use std::cell::RefCell;
+
+/// The functions cal01 evaluates itself; calc evaluates every other one.
+const NATIVE: &[&str] = &[
+    "If",
+    "Case",
+    "Choose",
+    "Evaluate",
+    "EvaluationError",
+    "IsValid",
+    "SetPrecision",
+    "SetRecursion",
+];
+
+/// calc functions whose first parameter is text, which reads an error
+/// value as `?` (cal01's own do so already).
+const TEXT_FIRST: &[&str] = &["Length", "Trim", "TrimAll", "Proper"];
+
+pub(crate) struct Bridge<'a> {
+    ctx: RefCell<&'a mut dyn Context>,
+    loc: Locale,
+    /// calc values cal01 only carries as text (JSON with its parsed state,
+    /// a container by reference), restored when that text comes back.
+    // ponytail: matched by text, so an equal text made elsewhere in the
+    // same formula comes back as the richer value.
+    rich: RefCell<Vec<(String, Value)>>,
+}
+
+/// A calc value as cal01's.
+pub(crate) fn to_cal01(v: &Value) -> cal01::Value {
+    functions::to_cal01(v)
+}
+
+impl<'a> Bridge<'a> {
+    pub(crate) fn new(ctx: &'a mut dyn Context) -> Self {
+        let loc = ctx.locale();
+        Bridge {
+            ctx: RefCell::new(ctx),
+            loc,
+            rich: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// `v` for cal01, remembering what its text loses.
+    fn out(&self, v: Value) -> cal01::Value {
+        let c = to_cal01(&v);
+        let lossy = matches!(v, Value::Json { .. })
+            || matches!(&v, Value::Container(c) if !c.path.is_empty());
+        if lossy {
+            self.rich.borrow_mut().push((v.to_text(), v));
+        }
+        c
+    }
+
+    /// A cal01 value as calc's.
+    fn back(&self, v: cal01::Value) -> Value {
+        match v {
+            cal01::Value::Text(t) => {
+                let rich = self.rich.borrow();
+                match rich.iter().rev().find(|(k, _)| *k == t) {
+                    Some((_, v)) => v.clone(),
+                    None => Value::Text(t),
+                }
+            }
+            cal01::Value::Number(Some(n)) => Value::Number(n),
+            cal01::Value::Number(None) => Value::empty(),
+            cal01::Value::Temporal(t) => {
+                from_cal(t, self.loc).unwrap_or_else(|e| Value::Text(e.message))
+            }
+            cal01::Value::Invalid { .. } => Value::text("?"),
+            cal01::Value::Container { name, bytes } => Value::Container(Container {
+                name,
+                data: bytes,
+                ..Default::default()
+            }),
+            cal01::Value::Styled(runs) => Value::Styled {
+                text: runs.iter().map(|r| r.text.as_str()).collect(),
+                runs,
+            },
+        }
+    }
+}
+
+/// A cal01 error code as calc reports it.
+fn error(c: u32) -> EvalError {
+    let c = match c {
+        cal01::UNCATCHABLE => code::GENERIC,
+        cal01::MISSING_FIELD => code::FIELD_MISSING,
+        c => c,
+    };
+    EvalError::new(c, format!("error {c}"))
+}
+
+/// Evaluates `e` (parsed by [`crate::parser::parse_tree`]) on `ctx`: the
+/// result and the code `EvaluationError` would give.
+pub(crate) fn run(e: &cal01::Expr, ctx: &mut dyn Context) -> Result<(Value, u32), EvalError> {
+    let loc = ctx.locale();
+    let _scope = LocaleScope::enter(loc);
+    let mut b = Bridge::new(ctx);
+    let mut out = None;
+    grow(&mut || out = Some(cal01::eval(e, loc, &mut b)));
+    let out = out.unwrap_or(cal01::Outcome {
+        result: Err(cal01::UNCATCHABLE),
+        error: 0,
+    });
+    let v = out.result.map_err(error)?;
+    Ok((b.back(v).number_shown(loc), out.error))
+}
+
+/// Runs `f` with stack to spare: nested `Evaluate`s (283 levels, CAL-04
+/// §2.4) grow it instead of overflowing. Not on wasm, where stacker does
+/// not build.
+fn grow(f: &mut dyn FnMut()) {
+    #[cfg(not(target_arch = "wasm32"))]
+    stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, f);
+    #[cfg(target_arch = "wasm32")]
+    f();
+}
+
+impl cal01::Context for Bridge<'_> {
+    fn nested(&self) -> Option<fn(&mut dyn FnMut())> {
+        Some(grow)
+    }
+
+    fn field(&self, table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {
+        self.field_rep(table, name, 1)
+    }
+
+    fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<cal01::Value, u32> {
+        if table.is_some() && name.is_empty() {
+            // `x::`: FileMaker looks the table up first (oracle).
+            return Err(code::TABLE_MISSING);
+        }
+        let r = self
+            .ctx
+            .borrow_mut()
+            .field(table, name, rep.max(0) as usize);
+        match r {
+            Ok(v) => Ok(self.out(v)),
+            // A constant written bare (`True`, `Bold`, `PosixPath`).
+            Err(e) if e.code == code::FIELD_MISSING && table.is_none() => {
+                crate::eval::constant(name)
+                    .map(|v| to_cal01(&v))
+                    .ok_or(e.code)
+            }
+            Err(e) => Err(e.code),
+        }
+    }
+
+    fn variable(&self, name: &str, rep: i64) -> cal01::Value {
+        let v = self.ctx.borrow_mut().variable(name, rep.max(0) as usize);
+        self.out(v)
+    }
+
+    fn set_variable(&mut self, name: &str, rep: i64, value: cal01::Value) {
+        let v = self.back(value);
+        self.ctx
+            .get_mut()
+            .set_variable(name, rep.max(0) as usize, v);
+    }
+
+    fn get(&self, param: &str) -> cal01::Value {
+        self.host_get(param)
+            .unwrap_or_else(|_| cal01::get_default(param))
+    }
+
+    fn host_gets(&self) -> bool {
+        true
+    }
+
+    /// calc's `Get`: the host's value, else the built-in one, else 1225.
+    fn host_get(&self, param: &str) -> Result<cal01::Value, u32> {
+        let v = functions::get_value(&mut **self.ctx.borrow_mut(), param);
+        v.map(|v| self.out(v)).ok_or(code::NOT_SUPPORTED)
+    }
+
+    fn custom_call_limit(&self) -> Option<u32> {
+        Some(crate::eval::CUSTOM_CALL_LIMIT)
+    }
+
+    fn custom_function(&self, name: &str) -> Option<cal01::CustomFunction> {
+        let f = self.ctx.borrow().custom_function(name)?;
+        Some(cal01::CustomFunction {
+            name: f.name.clone(),
+            params: f.params.clone(),
+            body: f.formula.clone(),
+        })
+    }
+
+    fn body_locale(&self) -> Option<&'static cal01::LocaleElements> {
+        Some(self.ctx.borrow().formula_locale())
+    }
+
+    fn current_year(&self) -> i32 {
+        crate::value::current_year()
+    }
+
+    fn self_value(&self) -> Option<cal01::Value> {
+        let v = self.ctx.borrow_mut().self_value().ok()?;
+        Some(self.out(v))
+    }
+
+    /// Related or not is known when evaluated (`Lookup`).
+    fn is_related(&self, _table: &str) -> bool {
+        true
+    }
+
+    fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
+        crate::parser::function_override(name)
+    }
+
+    fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
+        functions::signature(name)
+    }
+
+    fn extra_get(&self, param: &str) -> Option<&'static str> {
+        functions::get_parameter(param)
+    }
+
+    /// `Evaluate` text is checked as at entry (`Left ( "a" ; 1 ; )` is
+    /// 1202). Custom function formulas were accepted when saved.
+    fn deferred_checks(&self) -> bool {
+        false
+    }
+
+    /// Everything but [`NATIVE`]; a native one with a parameter count
+    /// out of range too, for calc's checks (the formula was read with
+    /// [`cal01::Context::deferred_checks`]).
+    fn host_function(&self, name: &str, args: usize) -> bool {
+        !NATIVE.contains(&name)
+            || functions::lookup(name).is_none_or(|f| args < f.min.max(1) || args > f.max)
+    }
+
+    fn call_host(
+        &mut self,
+        name: &str,
+        args: Vec<cal01::Arg<'_>>,
+        prec: &cal02::Context,
+    ) -> cal01::Outcome {
+        let field = |table: Option<&str>, name: &str, rep| Expr::Field {
+            table: table.map(str::to_string),
+            name: name.to_string(),
+            rep,
+        };
+        let mut locals = std::collections::HashMap::new();
+        let mut read_as_q = 0;
+        let args: Vec<Expr> = args
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| match a {
+                // CAL-04 §2.2: a text parameter reads an error value as `?`
+                // (`Length ( 1/0 )` = 1, code 15).
+                cal01::Arg::Value(Err(c)) if i == 0 && TEXT_FIRST.contains(&name) => {
+                    read_as_q = c;
+                    Expr::Value(Ok(Value::text("?")))
+                }
+                cal01::Arg::Field(table, name) => field(table, name, None),
+                cal01::Arg::Repetition(table, name, n) => {
+                    let n = Expr::Value(n.map(|v| self.back(v)).map_err(error));
+                    field(table, name, Some(Box::new(n)))
+                }
+                // A bare name calc's aggregates read as one value.
+                cal01::Arg::Local(name, Ok(v)) => {
+                    locals.insert(name.to_lowercase(), self.back(v));
+                    field(None, name, None)
+                }
+                cal01::Arg::Local(_, r) | cal01::Arg::Value(r) => {
+                    Expr::Value(r.map(|v| self.back(v)).map_err(error))
+                }
+            })
+            .collect();
+        let args = regroup(name, args);
+        let mut ev = Evaluator::new(&mut **self.ctx.get_mut());
+        ev.prec = *prec;
+        if !locals.is_empty() {
+            ev.push_scope(locals);
+        }
+        let r = functions::call(&mut ev, name, &args);
+        let error = ev.sticky.take().map_or(read_as_q, |e| e.code);
+        drop(ev);
+        cal01::Outcome {
+            result: r.map(|v| self.out(v)).map_err(|e| e.code),
+            error,
+        }
+    }
+}
+
+/// The `[search ; replace]` and `[key ; value ; type]` groups calc's
+/// JSONSetElement and Substitute take, from cal01's flat arguments.
+fn regroup(name: &str, mut args: Vec<Expr>) -> Vec<Expr> {
+    let n = match name {
+        "Substitute" if args.len() > 3 => 2,
+        "JSONSetElement" if args.len() > 4 => 3,
+        "Evaluate" if args.len() > 2 => {
+            let triggers = args.split_off(1);
+            args.push(Expr::List(triggers));
+            return args;
+        }
+        _ => return args,
+    };
+    let rest = args.split_off(1);
+    args.extend(rest.chunks(n).map(|c| Expr::List(c.to_vec())));
+    args
+}

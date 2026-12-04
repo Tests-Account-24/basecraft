@@ -28,6 +28,8 @@ pub enum Expr {
     List(Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// An argument cal01 already evaluated ([`crate::bridge`]).
+    Value(Result<crate::Value, crate::EvalError>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
