@@ -256,9 +256,20 @@ impl cal01::Context for Bridge<'_> {
     ///
     /// An aggregate given a lone Let name stays calc's too: it sums the
     /// value, where cal01 refuses it as at entry (CAL-16 v1.2 §2.1).
+    ///
+    /// The value functions calc already ran on cal01 ([`functions::Imp::Cal01`])
+    /// are cal01's directly, but the design ones (calc's schema) and
+    /// UniqueValues (the file's language by default).
     fn host_function(&self, name: &str, args: &[cal01::Expr]) -> bool {
+        let native = |f: &functions::Func| match f.imp {
+            functions::Imp::Native(_) => true,
+            functions::Imp::Cal01 => {
+                name != "UniqueValues" && !cal01::design::FUNCTIONS.iter().any(|(n, _)| *n == name)
+            }
+            _ => false,
+        };
         match functions::lookup(name) {
-            Some(f) if matches!(f.imp, functions::Imp::Native(_)) => {
+            Some(f) if native(f) => {
                 args.len() < f.min.max(1)
                     || args.len() > f.max
                     || matches!(args, [cal01::Expr::LetRef(_)])
