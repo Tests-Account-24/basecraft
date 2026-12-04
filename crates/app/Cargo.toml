@@ -25,6 +25,7 @@ assets = [
 calc = { version = "0.1.0", path = "../calc" }
 eframe = "0.37"
 engine = { version = "0.1.0", path = "../engine" }
+fmformula = { path = "../fmformula" }
 fmp12 = { version = "0.1.0", path = "../fmp12" }
 fmstore = { version = "0.1.0", path = "../fmstore" }
 print = { version = "0.1.0", path = "../print" }

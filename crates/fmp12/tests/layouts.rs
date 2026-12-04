@@ -449,11 +449,13 @@ fn layout_setup_settings_roundtrip() {
 /// occurrence and field of a part's break field reference, in hex.
 #[test]
 fn merge_field_by_reference() {
-    let r = fmp12::layouts::merge_field_ref;
+    let r = fmp12::layouts::merge_ref;
     assert_eq!(r("\u{1}\u{2}\u{e}0003D000020108"), Some((130, 8)));
     // A field id of two bytes (path-integer spelling).
     assert_eq!(r("\u{1}\u{2}\u{10}0003D0000202800C"), Some((130, 140)));
     assert_eq!(r("Contacts::Name"), None);
+    // LAY-09 §2.3's spelling, without FileMaker's prefix.
+    assert_eq!(r("0003D000020107"), Some((130, 7)));
     // Round trip with the break field writer.
     let b = fmp12::layouts::break_field_bytes(131, 12);
     let hex: String = b[2..].iter().map(|x| format!("{x:02X}")).collect();

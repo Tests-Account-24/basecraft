@@ -524,6 +524,7 @@ dependencies = [
  "egui_kittest",
  "egui_system_font_provider",
  "engine",
+ "fmformula",
  "fmp12",
  "fmstore",
  "gtk",
