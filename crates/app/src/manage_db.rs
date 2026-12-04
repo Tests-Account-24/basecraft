@@ -647,7 +647,7 @@ pub(crate) fn odd_name(name: &str) -> bool {
 /// the engine reads it.
 fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
     if let Some(x) = s {
-        *x = calc::lexer::delocalize(&crate::fr_names::english(x), loc);
+        *x = calc::parser::delocalize(&crate::fr_names::english(x), loc);
     }
 }
 
@@ -2655,7 +2655,7 @@ impl Dialog {
                 let loc = self.db.active_locale();
                 let mut spec = o.spec.clone();
                 if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
-                    *formula = calc::lexer::delocalize(&crate::fr_names::english(formula), loc);
+                    *formula = calc::parser::delocalize(&crate::fr_names::english(formula), loc);
                 }
                 delocalize(&mut spec.auto_enter.calculation, loc);
                 delocalize(&mut spec.validation.calculation, loc);

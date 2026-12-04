@@ -84,7 +84,7 @@ impl Names<'_> {
     /// [`Names::compile`] for a formula the user typed: read with the
     /// file's active locale (LOC-01 §2.4.1), so `1,5` is a number in fr-FR.
     pub fn compile_typed(&self, src: &str) -> Result<Calc, fmp12::calc::CompileError> {
-        self.compile(&calc::lexer::delocalize(src, self.db.active_locale()))
+        self.compile(&calc::parser::delocalize(src, self.db.active_locale()))
     }
 }
 

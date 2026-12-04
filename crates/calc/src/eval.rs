@@ -20,24 +20,33 @@ pub struct CustomFunction {
     pub params: Vec<String>,
     /// The calculation; `None` when it does not parse.
     pub body: Option<Expr>,
+    /// Its text, as given to [`CustomFunction::new`].
+    pub formula: String,
 }
 
 impl CustomFunction {
-    /// Parses `formula`; `custom(name)` tells the other custom functions
-    /// it may call.
+    /// Parses `formula`; `custom(name)` gives the parameter count of the
+    /// other custom functions it may call.
     pub fn new(
         name: &str,
         params: Vec<String>,
         formula: &str,
-        custom: &dyn Fn(&str) -> bool,
+        custom: crate::parser::Custom,
     ) -> Self {
+        let n = params.len();
+        let custom = |f: &str| {
+            if f.eq_ignore_ascii_case(name) {
+                Some(n)
+            } else {
+                custom(f)
+            }
+        };
+        let body = crate::parser::parse_function(formula, &params, &custom, fmlocale::en_us()).ok();
         CustomFunction {
             name: name.into(),
             params,
-            body: crate::parser::parse_with(formula, &|n| {
-                n.eq_ignore_ascii_case(name) || custom(n)
-            })
-            .ok(),
+            body,
+            formula: formula.into(),
         }
     }
 }
@@ -481,6 +490,13 @@ impl<'a> Evaluator<'a> {
             },
             Expr::Field { table, name, rep } => {
                 let rep = self.repetition(rep)?;
+                // `field[0]`, as `GetRepetition ( field ; 0 )` (CAL-16 §2.5).
+                if rep == 0 {
+                    return Err(EvalError::new(
+                        code::NUMBER_DOMAIN,
+                        "repetition 0 does not exist",
+                    ));
+                }
                 self.ctx.field(table.as_deref(), name, rep)
             }
             Expr::Var { name, rep } => {

@@ -234,15 +234,16 @@ impl CustomFunctions {
         use fmp12::custom_functions::Kind;
         let list = fmp12::custom_functions::read(file)?;
         let fns: Vec<_> = list.iter().filter(|f| f.kind == Kind::Function).collect();
-        let lower: Vec<String> = fns.iter().map(|f| f.name.to_lowercase()).collect();
         let shown = fmp12::calc::FileNames::load(file)?;
         let mut out = CustomFunctions::default();
-        for f in fns {
+        for f in &fns {
             out.formulas.insert(f.id, f.formula(&shown));
             // The engine's spelling of field names (`${…}`).
             let src = fmp12::calc::decompile(&f.tokens, 0, names).unwrap_or_default();
             let c = calc::CustomFunction::new(&f.name, f.params.clone(), &src, &|n| {
-                lower.contains(&n.to_lowercase())
+                fns.iter()
+                    .find(|g| g.name.eq_ignore_ascii_case(n))
+                    .map(|g| g.params.len())
             });
             out.by_name
                 .insert(f.name.to_lowercase(), std::sync::Arc::new(c));
@@ -1526,8 +1527,10 @@ impl Database {
     /// Auto-enter calculations that use a changed field evaluate again, as
     /// in FileMaker: into an empty field, or over its value when "Do not
     /// replace existing value" is unticked.
-    // ponytail: a field is "used" when its `${Name}` appears in the formula
-    // (a same-named related field counts too); one pass, no cascade.
+    // A field is "used" when the formula references it (CAL-03
+    // `references`, custom function bodies included).
+    // ponytail: matched by name, so a same-named related field counts too;
+    // one pass, no cascade.
     fn reevaluate_auto(&mut self, table: u32, record: usize, changed: &[u32]) {
         let Some(t) = self.table(table) else {
             return;
@@ -1535,8 +1538,12 @@ impl Database {
         let names: Vec<String> = changed
             .iter()
             .filter_map(|c| t.field(split_rep_key(*c).0))
-            .map(|f| format!("${{{}}}", f.name.to_lowercase()))
+            .map(|f| f.name.to_lowercase())
             .collect();
+        let custom = |n: &str| {
+            let f = self.custom_functions.by_name.get(&n.to_lowercase())?;
+            Some((f.params.clone(), f.formula.clone()))
+        };
         let empty = |f: &Field| {
             t.records
                 .get(record)
@@ -1548,8 +1555,9 @@ impl Database {
             .filter(|f| !changed.contains(&f.id))
             .filter(|f| {
                 f.auto_calc.as_ref().is_some_and(|s| {
-                    let s = s.to_lowercase();
-                    names.iter().any(|n| s.contains(n.as_str()))
+                    calc::parser::references(s, &custom)
+                        .iter()
+                        .any(|(_, n)| names.contains(&n.to_lowercase()))
                 })
             })
             .filter(|f| f.def.auto_overwrite() || empty(f))

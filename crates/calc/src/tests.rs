@@ -853,7 +853,7 @@ fn custom_ctx() -> MemoryContext {
         ),
         ("Sq", "x", "x * x // square"),
     ];
-    let names: Vec<String> = defs.iter().map(|d| d.0.to_lowercase()).collect();
+    let count = |p: &str| p.split(';').filter(|p| !p.is_empty()).count();
     let mut c = MemoryContext::default();
     for (name, params, formula) in defs {
         let params = params
@@ -862,7 +862,9 @@ fn custom_ctx() -> MemoryContext {
             .map(str::to_string)
             .collect();
         let f = crate::CustomFunction::new(name, params, formula, &|n| {
-            names.contains(&n.to_lowercase())
+            defs.iter()
+                .find(|d| d.0.eq_ignore_ascii_case(n))
+                .map(|d| count(d.1))
         });
         c.custom.insert(name.to_lowercase(), std::sync::Arc::new(f));
     }

@@ -27,7 +27,7 @@ mod eval;
 mod get;
 pub mod japanese;
 mod json;
-mod lex;
+pub mod lex;
 pub mod misc;
 pub mod mobile;
 mod parse;
@@ -252,6 +252,29 @@ pub trait Context {
     /// CAL-21 §2.1: whether paths follow Windows (the observed platform).
     fn windows(&self) -> bool {
         true
+    }
+    /// Integration hook: a function the host evaluates beyond this
+    /// crate's own, as (canonical name, fewest, most parameters). The
+    /// parser tries it after its own functions, before custom functions.
+    fn extra_function(&self, _name: &str) -> Option<(&'static str, usize, usize)> {
+        None
+    }
+    /// Integration hook: a function whose parameter counts the host
+    /// gives instead of this crate's.
+    fn function_override(&self, _name: &str) -> Option<(&'static str, usize, usize)> {
+        None
+    }
+    /// Integration hook: when true, the parser leaves parameter counts,
+    /// unknown `Get` parameters and the field-parameter rules (§2.3,
+    /// CAL-16 §2.1, CAL-17) to the host's evaluator, for formulas already
+    /// accepted at entry.
+    fn deferred_checks(&self) -> bool {
+        false
+    }
+    /// Integration hook: a `Get` parameter the host knows beyond this
+    /// crate's, by its canonical name.
+    fn extra_get(&self, _param: &str) -> Option<&'static str> {
+        None
     }
 }
 
