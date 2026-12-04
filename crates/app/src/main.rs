@@ -1997,7 +1997,10 @@ impl App {
         let tabs_before = self.tabs.clone();
         let browse = mode == Mode::Browse;
         if browse {
-            objects::tab_navigation(ui, &layout, &mut self.objs);
+            let oc = objects::context(t, layout_to, record);
+            objects::tab_navigation(ui, &layout, &mut self.objs, |o| {
+                print::objects::hidden(&doc.db, o, oc)
+            });
         }
         // The object list runs front to back: paint it in reverse (the open
         // popover last).

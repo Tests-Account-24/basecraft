@@ -386,8 +386,9 @@ impl Ctx<'_> {
 /// or other variable onto a layout"): `{{Name}}` shows `Get ( Name )`
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
 /// `{{UserName}}`, `{{RecordNumber}}`, `{{AccountName}}`…), the name in
-/// any case and with nothing else between the braces. Anything else stays
-/// as typed. Page flags come from [`calc::functions::set_page`].
+/// any case and with nothing else between the braces, or its LAY-09 number
+/// (`{{1015}}` page, `{{1020}}` record, `{{1002}}` date, `{{1029}}` time).
+/// Anything else stays as typed. Page flags come from [`calc::functions::set_page`].
 /// ponytail: `{{RecordNumber}}` in a portal row is the record's number,
 /// not the row's.
 pub fn symbols(
@@ -411,7 +412,14 @@ pub fn symbols(
             break;
         };
         let (symbol, after) = rest.split_at(b + 4);
-        let name = &symbol[2..b + 2];
+        // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
+        let name = match symbol[2..b + 2].parse() {
+            Ok(fmstore::merge::SYM_PAGE) => "PageNumber",
+            Ok(fmstore::merge::SYM_RECORD) => "RecordNumber",
+            Ok(fmstore::merge::SYM_DATE) => "CurrentDate",
+            Ok(fmstore::merge::SYM_TIME) => "CurrentTime",
+            _ => &symbol[2..b + 2],
+        };
         let value = (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
             .then(|| db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope))
             .and_then(Result::ok);

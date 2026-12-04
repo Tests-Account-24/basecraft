@@ -353,21 +353,6 @@ fn break_field(b: &[u8]) -> Option<(u32, u32)> {
     Some((to, crate::path_int(b.get(8..8 + n)?)?))
 }
 
-/// A merge field stored by reference in layout text (`<<…>>` around
-/// `01 0x 0E` then, as hex digits, the field reference of a part's break
-/// field: `00 03 D0 hi lo len <path-int field>`, FORMAT.md §10): the
-/// table occurrence and field ids. `None` for a merge field by name.
-pub fn merge_field_ref(name: &str) -> Option<(u32, u32)> {
-    let hex = name.strip_prefix('\u{1}')?.get(2..)?;
-    let bytes = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-        .collect::<Option<Vec<u8>>>()?;
-    let mut b = vec![8, bytes.len() as u8];
-    b.extend(bytes);
-    break_field(&b)
-}
-
 /// Inverse of [`break_field`].
 pub fn break_field_bytes(to: u32, field: u32) -> Vec<u8> {
     let [hi, lo] = (to.saturating_sub(128) as u16).to_be_bytes();
@@ -685,32 +670,21 @@ struct Raw {
     actions: BTreeMap<u32, crate::scripts::RawParams>,
 }
 
-/// Occurrence and field id of a merge field as FileMaker stores it in a
-/// text object's `.[1]` node (the text between `<<` and `>>`): U+0001,
-/// U+0001 (a field of the layout's table) or U+0002 (related), the length
-/// of the rest as a character (14), then `0003D`, the occurrence id − 128
-/// in five hex digits, `01` and the field id in hex: `<<Duration>>` is
-/// `\u{1}\u{1}\u{e}0003D000020106` (occurrence 130, field 6).
-/// ponytail: only two-digit field ids are seen (the templates' fields are
-/// all below 256); `None` for other forms.
+/// Occurrence and field id of a merge field stored by reference in a text
+/// object's `.[1]` node (the text between `<<` and `>>`), read by
+/// `fmstore::merge::decode_ref` (LAY-09 §2.3: `0003D000020106` is
+/// occurrence `03 D00002`, field 6). FileMaker's own files put U+0001,
+/// U+0001 (a field of the layout's table) or U+0002 (related) and the
+/// length of the rest as a character before the hex (`\u{1}\u{1}\u{e}`,
+/// every template); those control characters are skipped. `None` for a
+/// merge field by name.
 pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
-    let rest = inner.strip_prefix('\u{1}')?;
-    let rest = rest
-        .strip_prefix('\u{1}')
-        .or_else(|| rest.strip_prefix('\u{2}'))?;
-    let mut chars = rest.chars();
-    let len = chars.next()? as usize;
-    let s = chars.as_str().strip_prefix("0003D")?;
-    if s.len() + 5 != len || s.len() < 9 || !s.is_ascii() {
-        return None;
-    }
-    let to = u32::from_str_radix(&s[..5], 16).ok()? + 128;
-    let field = u32::from_str_radix(&s[7..], 16).ok()?;
-    Some((to, field))
+    let r = fmstore::merge::decode_ref(inner.trim_start_matches(|c: char| c < ' '))?;
+    Some((crate::store_id(r.occurrence), crate::store_id(r.field)))
 }
 
 /// The stored reference of field `field` of occurrence `to` (the inverse
-/// of [`merge_ref`] and [`merge_field_ref`]); `related` when `to` is not
+/// of [`merge_ref`], with FileMaker's prefix); `related` when `to` is not
 /// the layout's occurrence.
 pub fn merge_ref_text(to: u32, field: u32, related: bool) -> String {
     let hex: String = break_field_bytes(to, field)

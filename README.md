@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 75 are already integrated (fully or in part) into the engine.
+specified, and 77 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -168,8 +168,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (path conversion) |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | 🟡 partial: scientific numbers and 24-hour times shown by `cal01::display` from `fmstore`'s decoding; the other formats keep the old rules (FileMaker-observed output differs) |
-| LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | — |
-| LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
+| LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | 🟡 `print` / `app`: effects, last-wins stack and value conditions on the stored operand; fill kept under mask bit 4 |
+| LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | 🟡 `fmp12` / `engine` / `print`: anchor bits, merge field references, numbered symbols, Tab skips hidden fields; no window-size moves yet |
 | IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export; XML import (app, Import Records step, CLI) reads FMPXMLRESULT with `fmstore::xmlimport` (717/718) |
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records option bits and map codes |
 | PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |

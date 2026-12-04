@@ -994,10 +994,7 @@ impl Database {
     /// of occurrence `layout_to`: `TO::Field`, `Field`, or the reference
     /// FileMaker stores ([`fmp12::layouts::merge_ref`]).
     pub fn merge_field(&self, name: &str, layout_to: u32) -> Option<(u32, u32)> {
-        // By reference: two spellings of the same `TO::Field` bytes.
-        if let Some(r) =
-            fmp12::layouts::merge_ref(name).or_else(|| fmp12::layouts::merge_field_ref(name))
-        {
+        if let Some(r) = fmp12::layouts::merge_ref(name) {
             return Some(r);
         }
         let (to_name, field) = name.split_once("::").unwrap_or(("", name));
@@ -1011,30 +1008,18 @@ impl Database {
 
     /// `text` with its stored merge references spelled as Layout mode
     /// shows them: `<<Field>>` for a field of `layout_to`, else
-    /// `<<TO::Field>>`. Merge fields by name and unknown ones stay as is.
+    /// `<<TO::Field>>`. Merge fields by name and unknown ones stay as is
+    /// (LAY-09 §2.3, placeholders found by `fmstore::merge::scan`).
     pub fn merge_names(&self, text: &str, layout_to: u32) -> String {
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(a) = rest.find("<<") {
-            let Some(b) = rest[a..].find(">>") else { break };
-            let inner = &rest[a + 2..a + b];
-            out.push_str(&rest[..a + 2]);
-            let name = fmp12::layouts::merge_ref(inner)
-                .or_else(|| fmp12::layouts::merge_field_ref(inner))
-                .and_then(|(to, f)| {
-                    let field = &self.table_of(to)?.field(f)?.name;
-                    if to == layout_to {
-                        return Some(field.clone());
-                    }
-                    let o = self.occurrences.iter().find(|o| o.id == to)?;
-                    Some(format!("{}::{field}", o.name))
-                });
-            out.push_str(name.as_deref().unwrap_or(inner));
-            out.push_str(">>");
-            rest = &rest[a + b + 2..];
-        }
-        out.push_str(rest);
-        out
+        fmstore::merge::scan(text, |open, inner| {
+            let (to, f) = fmp12::layouts::merge_ref(inner).filter(|_| open == '<')?;
+            let field = &self.table_of(to)?.field(f)?.name;
+            if to == layout_to {
+                return Some(format!("<<{field}>>"));
+            }
+            let o = self.occurrences.iter().find(|o| o.id == to)?;
+            Some(format!("<<{}::{field}>>", o.name))
+        })
     }
 
     /// Base table of a table occurrence.

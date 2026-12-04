@@ -447,8 +447,14 @@ pub fn segment_highlight(painter: &egui::Painter, l: &Layout, o: &LayoutObject, 
 }
 
 /// Tab / Shift+Tab: the next (previous) field of the tab order after the
-/// focused one, to focus this frame.
-pub fn tab_navigation(ui: &egui::Ui, l: &Layout, st: &mut State) {
+/// focused one, to focus this frame, skipping a field whose hide
+/// calculation is true (LAY-06 §2.2, `fmstore::runtime::Runtime::user_tab`).
+pub fn tab_navigation(
+    ui: &egui::Ui,
+    l: &Layout,
+    st: &mut State,
+    hidden: impl Fn(&LayoutObject) -> bool,
+) {
     let (tab, back) = ui.input(|i| (i.key_pressed(egui::Key::Tab), i.modifiers.shift));
     let Some(cur) = st.focus.filter(|_| tab) else {
         return;
@@ -457,7 +463,9 @@ pub fn tab_navigation(ui: &egui::Ui, l: &Layout, st: &mut State) {
         .tab_order
         .iter()
         .copied()
-        .filter(|id| by_id(l, *id).is_some_and(|o| o.kind == kind::FIELD))
+        .filter(|&id| {
+            id == cur || by_id(l, id).is_some_and(|o| o.kind == kind::FIELD && !hidden(o))
+        })
         .collect();
     let Some(i) = order.iter().position(|x| *x == cur) else {
         return;
