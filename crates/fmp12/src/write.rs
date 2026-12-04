@@ -803,7 +803,8 @@ mod tests {
                 let end = instrs.get(j + 1).map_or(data.len(), |n| n.offset);
                 let b = fmstore::stream::encode(std::slice::from_ref(&i.event)).unwrap();
                 assert_eq!(b, data[i.offset..end], "page {p}");
-                index_entries += usize::from(matches!(i.event, fmstore::stream::Event::Value { .. }));
+                index_entries +=
+                    usize::from(matches!(i.event, fmstore::stream::Event::Value { .. }));
             }
         }
         assert!(index_entries > 1, "no separator: the test proves nothing");
