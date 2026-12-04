@@ -244,6 +244,29 @@ fn perf_large_file() {
     println!("records: {records}");
     breakdown(app.doc.as_ref().unwrap());
 
+    // Preview pages of the 30 000-record table on its first layout.
+    {
+        let d = app.doc.as_ref().unwrap();
+        let t0 = d.db.tables[0].id;
+        let l =
+            d.db.layouts
+                .iter()
+                .find(|l| {
+                    d.db.table_of((l.table_occurrence & 0xFFF) as u32)
+                        .is_some_and(|t| t.id == t0)
+                })
+                .unwrap();
+        let found: Vec<usize> = (0..d.db.tables[0].records.len()).collect();
+        let t = Instant::now();
+        let pages = print::paginate(&d.db, l, &found, &[], &print::Paper::a4());
+        println!(
+            "preview pages of {} records: {} pages, {} ms",
+            found.len(),
+            pages.len(),
+            ms(t)
+        );
+    }
+
     // Commit one record, then the autosave flush.
     let (tid, f) = {
         let d = app.doc.as_mut().unwrap();

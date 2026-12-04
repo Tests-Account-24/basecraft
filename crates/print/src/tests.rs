@@ -735,3 +735,79 @@ fn page_flags_while_printing() {
         ("0".into(), String::new())
     );
 }
+
+/// PRN-01 v1.2 §2.5 through `fmstore::paginate`: « page break before
+/// each occurrence », title header and leading grand summary, hide when
+/// printing and slide left.
+#[test]
+fn prn01_breaks_titles_hiding_sliding() {
+    let mut db = db(&PEOPLE);
+    let found = sorted(&db);
+    let sort = [(CITY, Order::Ascending)];
+    db.layouts[0].parts[1].options = fmstore::layouts::PART_PAGE_BREAK_BEFORE;
+    let pages = paginate(&db, &db.layouts[0], &found, &sort, &Paper::letter());
+    // Oslo, Paris, Rome: each group but the first on a new page.
+    assert_eq!(pages.len(), 3);
+
+    let l = &mut db.layouts[0];
+    l.parts[1].options = 0;
+    l.parts.insert(0, part(part::TITLE_HEADER, 0.0, 30.0));
+    l.parts
+        .insert(2, part(part::LEADING_GRAND_SUMMARY, 70.0, 10.0));
+    let l = &db.layouts[0];
+    let pages = paginate(&db, l, &found, &sort, &Paper::letter());
+    let kinds: Vec<u64> = pages[0]
+        .bands
+        .iter()
+        .map(|b| l.parts[b.part].kind)
+        .collect();
+    assert_eq!(
+        kinds[..3],
+        [
+            part::TITLE_HEADER,
+            part::LEADING_GRAND_SUMMARY,
+            part::LEADING_SUB_SUMMARY
+        ]
+    );
+    assert_eq!(pages[0].bands[1].y, 30.0);
+    assert_eq!(pages[0].bands[2].y, 40.0);
+    // Page 1's room: 720 less title header 30, leading summary 10 and
+    // footer 20; page 2 has the header (40) instead.
+    let rows: Vec<(String, &str, &str)> = (0..60).map(|i| (format!("P{i}"), "X", "1")).collect();
+    let rows: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.1, r.2)).collect();
+    let mut many = self::db(&rows);
+    many.layouts[0].parts = l.parts.clone();
+    let all: Vec<usize> = (0..60).collect();
+    let pages = paginate(&many, &many.layouts[0], &all, &[], &Paper::letter());
+    let bodies = |p: &Page| {
+        p.bands
+            .iter()
+            .filter(|b| many.layouts[0].parts[b.part].kind == part::BODY)
+            .count()
+    };
+    // (720 - 30 - 10 - 20) / 20 = 33 on page 1; (720 - 40 - 20) / 20 = 33.
+    assert_eq!((bodies(&pages[0]), bodies(&pages[1])), (33, 27));
+
+    let mut db = self::db(&PEOPLE);
+    let l = &mut db.layouts[0];
+    l.objects[3].options = fmp12::layouts::SLIDE_LEFT;
+    l.objects[4].options = fmp12::layouts::SLIDE_LEFT;
+    l.objects[5].options = fmp12::layouts::HIDE_WHEN_PRINTING;
+    let l = &db.layouts[0];
+    let body = l
+        .objects
+        .iter()
+        .filter(|o| (60.0..80.0).contains(&o.bounds.top));
+    let at = printed(
+        l,
+        body,
+        |_| Some("Ada".into()),
+        |_, s| 10.0 * s.len() as f64,
+    );
+    // Name shrinks to 30; Amount keeps its 80-point gap after it.
+    assert_eq!((at[&4].left, at[&4].right), (0.0, 30.0));
+    assert_eq!(at[&5].left, 110.0);
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &Paper::letter(), None).unwrap();
+    assert!(has(&bytes, "(Ada) Tj"));
+    assert!(!has(&bytes, "(Grand) Tj"));
+}

@@ -344,6 +344,9 @@ pub struct Part {
     pub style_raw: Vec<u8>,
     /// Break field of a sub-summary: (table occurrence id, field id).
     pub break_field: Option<(u32, u32)>,
+    /// Field 2, the options (PRN-01 §2.5): bit 1 « Page break before each
+    /// occurrence » ([`fmstore::layouts::PART_PAGE_BREAK_BEFORE`]).
+    pub options: u64,
 }
 
 /// Part field 6: `08 len 00 <TO ref> len <path-int field>`.
@@ -568,10 +571,6 @@ pub mod setup {
     pub const FACING_PAGES: u64 = 0x80;
     /// "Print in n columns".
     pub const COLUMNS: u64 = 0x100;
-    /// Default view bits: [`DEFAULT_LIST`] or [`DEFAULT_TABLE`], 0 = form.
-    pub const DEFAULT_VIEW: u64 = 0x4200;
-    pub const DEFAULT_LIST: u64 = 0x200;
-    pub const DEFAULT_TABLE: u64 = 0x4200;
     /// Columns "Down" (else "Across first").
     pub const COLUMNS_DOWN: u64 = 0x400;
     /// "Enable Quick Find" off.
@@ -603,26 +602,23 @@ impl Layout {
         !self.is_folder() && !self.is_separator() && self.table_occurrence != 0
     }
 
-    /// Views available in Browse and Find mode: form, list, table.
+    /// Views available in Browse and Find mode: form, list, table
+    /// (LAY-07 §2.5, read by `fmstore::layouts::Views`).
     pub fn views(&self) -> [bool; 3] {
-        [setup::NO_FORM, setup::NO_LIST, setup::NO_TABLE].map(|b| self.options & b == 0)
+        fmstore::layouts::Views::decode(self.options).allowed
     }
 
-    /// Default view: 0 form, 1 list, 2 table.
+    /// Default view: 0 form, 1 list, 2 table (LAY-07 §2.5).
     pub fn default_view(&self) -> usize {
-        match self.options & setup::DEFAULT_VIEW {
-            setup::DEFAULT_TABLE => 2,
-            setup::DEFAULT_LIST => 1,
-            _ => 0,
-        }
+        usize::from(fmstore::layouts::Views::decode(self.options).default)
     }
 
+    /// Sets the default view (LAY-07 §2.5: key `F1` byte 7 `08` / `0A` /
+    /// `4A`); the allowed views and the other bits are kept.
     pub fn set_default_view(&mut self, v: usize) {
-        self.options &= !setup::DEFAULT_VIEW;
-        self.options |= [0, setup::DEFAULT_LIST, setup::DEFAULT_TABLE]
-            .get(v)
-            .copied()
-            .unwrap_or(0);
+        let mut views = fmstore::layouts::Views::decode(self.options);
+        views.default = v.min(2) as u8;
+        self.options = views.encode(self.options);
     }
 
     /// Bounds of an object in layout coordinates (adds its ancestors' origins).
@@ -1146,6 +1142,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                     style: m.msg(10).map(|s| style_name(&s)).unwrap_or_default(),
                     style_raw: m.bytes(10).unwrap_or_default().to_vec(),
                     break_field: m.bytes(6).and_then(break_field),
+                    options: m.uint(2).unwrap_or(0),
                 })
                 .collect();
             let blob: Vec<u8> = r.objects.values().flatten().copied().collect();
@@ -1783,6 +1780,9 @@ pub fn patch_part(raw: &[u8], old: &Part, new: &Part) -> Vec<u8> {
     }
     if old.style_raw != new.style_raw {
         m.set(10, Field::Bytes(new.style_raw.clone()));
+    }
+    if old.options != new.options {
+        m.set(2, Field::Varint(new.options));
     }
     if old.break_field != new.break_field {
         match new.break_field {
