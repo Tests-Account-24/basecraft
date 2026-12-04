@@ -38,14 +38,13 @@ pub mod part {
     pub const BOTTOM_NAVIGATION: u64 = 13;
 }
 
-/// Autosizing anchors: the top four bits of the object options (field 3,
-/// `<Options>` in FileMaker's XML). Left and top are FileMaker's default.
+/// Autosizing anchors (LAY-06 §2.3): the top four bits of the object
+/// options (field 3). Left and top are FileMaker's default.
 pub mod anchor {
-    pub const LEFT: u64 = 1 << 28;
-    pub const TOP: u64 = 1 << 29;
-    pub const RIGHT: u64 = 1 << 30;
-    pub const BOTTOM: u64 = 1 << 31;
-    pub const ALL: u64 = LEFT | TOP | RIGHT | BOTTOM;
+    pub use fmstore::layouts::{
+        ANCHOR_BOTTOM as BOTTOM, ANCHOR_LEFT as LEFT, ANCHOR_RIGHT as RIGHT, ANCHOR_TOP as TOP,
+        ANCHORS as ALL,
+    };
 }
 
 /// Other object option bits, set one at a time in FileMaker's Layout mode
@@ -55,13 +54,11 @@ pub const LOCKED: u64 = 0x2;
 pub const SLIDE_UP: u64 = 0x10;
 pub const SLIDE_LEFT: u64 = 0x20;
 pub const HIDE_WHEN_PRINTING: u64 = 0x200;
-/// The object has conditional formatting (node `.[138]`); set by FileMaker
-/// on every object with conditions, checked on the templates.
-pub const HAS_CONDITIONS: u64 = 0x1;
+/// LAY-06 §2.3: the object has conditional formatting (`8A`) / a « Hide
+/// object when » calculation (`8D`).
+pub use fmstore::layouts::{HAS_CONDITIONS, HAS_HIDE};
 /// The object has a tooltip (node `.[3]`), checked on the templates.
 pub const HAS_TOOLTIP: u64 = 0x4000;
-/// The object has a "Hide object when" calculation (node `.[141]`).
-pub const HAS_HIDE: u64 = 0x4;
 /// "Hide object when" applies in Find mode too.
 pub const HIDE_IN_FIND: u64 = 0x100;
 /// Sliding up: "resize enclosing part" too.
@@ -232,26 +229,31 @@ pub mod field_flags {
     pub const EDIT_VALUES: u64 = 0x8;
 }
 
-/// A conditional format (`.[138].[128 + i]`): a test, and the style it
-/// applies (`k13` = `{1 options, 2 style {1 local rules}, 3 operator}`).
+/// A conditional format (LAY-05 §2.4, `8A/<index>`): a test, and the
+/// effects it applies (key `0D`, read by [`fmstore::layouts::Effects`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Condition {
-    /// 0 formula; value comparisons, see [`op`].
+    /// 0 formula; value comparisons, see [`op`] (effects field 3).
     pub op: u64,
-    /// The formula (token stream, node `.[5]`), for op 0.
+    /// Key `05` (token stream): the formula, or a value condition's
+    /// operand (`Date(1;1;2021)`, `0`).
     pub calc: Option<Vec<u8>>,
-    /// The values compared with (keys 1 and 6, text).
+    /// Keys `01` and `06`: the values as stored (a date as month/day/year,
+    /// days for « x days »).
     pub value1: String,
     pub value2: String,
-    /// Raw `k13` message: options, style and operator.
+    /// Key `0D` as stored: mask, effects and operator.
     pub format: Vec<u8>,
 }
 
-/// Conditional format operators (k13 field 3): 0 formula, then the
-/// "Value is" choices in the order of FileMaker's Conditional Formatting
-/// dialog. FileMaker also writes a value test as a formula on `Self` in
-/// `.[5]` (e.g. `Self = "hello"` for "is equal to hello"), which is what
-/// it evaluates.
+/// Effects mask bit: the fill colour (property 7) is applied. Deduced from
+/// FileMaker's templates (🔸 LAY-05 §5 leaves the other bits open): every
+/// non-white fill sits under mask 5 or 7, the white fills FileMaker writes
+/// by default under mask 3.
+pub const MASK_FILL: u64 = 4;
+
+/// Value operators (LAY-05 §2.2, effects field 3): 0 formula, then the
+/// « Value is » choices in the order of the Conditional Formatting dialog.
 pub mod op {
     pub const FORMULA: u64 = 0;
     pub const BETWEEN: u64 = 1;
@@ -276,61 +278,20 @@ pub mod op {
     pub const LESS_DAYS_BEFORE: u64 = 20;
 }
 
-/// The formula FileMaker stores for a value test (`.[5]` of the
-/// condition), from the values as typed (numbers as they are, other
-/// values quoted). `None` for a formula condition.
-pub fn value_formula(op: u64, value1: &str, value2: &str) -> Option<String> {
-    let lit = |v: &str| {
-        let t = v.trim();
-        if !t.is_empty() && t.parse::<f64>().is_ok() {
-            t.to_string()
-        } else {
-            format!("\"{}\"", t.replace('"', "\"\""))
-        }
-    };
-    let (a, b) = (lit(value1), lit(value2));
-    let today = "Get ( CurrentDate )";
-    Some(match op {
-        op::BETWEEN => format!("Self \u{2265} {a} and Self \u{2264} {b}"),
-        op::NOT_BETWEEN => format!("Self < {a} or Self > {b}"),
-        op::EQUAL => format!("Self = {a}"),
-        op::NOT_EQUAL => format!("Self \u{2260} {a}"),
-        op::GREATER => format!("Self > {a}"),
-        op::LESS => format!("Self < {a}"),
-        op::GREATER_EQUAL => format!("Self \u{2265} {a}"),
-        op::LESS_EQUAL => format!("Self \u{2264} {a}"),
-        op::CONTAINING => format!("PatternCount ( Self ; {a} ) > 0"),
-        op::NOT_CONTAINING => format!("PatternCount ( Self ; {a} ) = 0"),
-        op::BEGINNING => format!("Left ( Self ; Length ( {a} ) ) = {a}"),
-        op::ENDING => format!("Right ( Self ; Length ( {a} ) ) = {a}"),
-        op::EMPTY => "IsEmpty ( Self )".into(),
-        op::BEFORE_TODAY => format!("Self < {today}"),
-        op::TODAY => format!("Self = {today}"),
-        op::AFTER_TODAY => format!("Self > {today}"),
-        op::MORE_DAYS_AFTER => format!("Self > {today} + {a}"),
-        op::MORE_DAYS_BEFORE => format!("Self < {today} - {a}"),
-        op::LESS_DAYS_AFTER => format!("Self < {today} + {a}"),
-        op::LESS_DAYS_BEFORE => format!("Self > {today} - {a}"),
-        _ => return None,
-    })
-}
-
 impl Condition {
-    /// The style it applies: an object style message (local rules in field 1).
+    /// The effects as an object style message (local rules in field 1,
+    /// the LAY-05 property numbers).
     pub fn style(&self) -> Vec<u8> {
         Msg::parse(&self.format)
             .and_then(|m| m.bytes(2).map(<[u8]>::to_vec))
             .unwrap_or_default()
     }
 
-    /// A condition applying `style` (an object style message, see
-    /// [`crate::theme::ObjectStyle`]), as FileMaker writes it: options 3 when
-    /// only the text colour is set (as seen), the operator in field 3.
-    pub fn with_style(&self, style: &[u8]) -> Vec<u8> {
+    /// The effects block applying `style` (an object style message, see
+    /// [`crate::theme::ObjectStyle`]) under `mask`, the operator in field 3.
+    pub fn with_style(&self, style: &[u8], mask: u64) -> Vec<u8> {
         let mut m = MsgBuf::parse(&self.format).unwrap_or_default();
-        if m.get(1).is_none() {
-            m.set(1, Field::Varint(3));
-        }
+        m.set(1, Field::Varint(mask));
         m.set(2, Field::Bytes(style.to_vec()));
         set_op(&mut m, self.op);
         m.encode()
@@ -1066,15 +1027,8 @@ impl LayoutObject {
             .map(|((_, i), k)| {
                 let get = |key: u32| k.get(&key).cloned().unwrap_or_default();
                 let format = get(13);
-                let op = Msg::parse(&format)
-                    .and_then(|m| m.all(3).last().copied())
-                    .and_then(|v| match v {
-                        crate::pb::Value::Varint(x) => Some(x),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
                 Condition {
-                    op,
+                    op: fmstore::layouts::Effects::decode(&format).map_or(0, |e| e.operator),
                     calc: calc(&[138, *i, 5]),
                     value1: crate::text(&get(1)),
                     value2: crate::text(&get(6)),

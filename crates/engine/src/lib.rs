@@ -1353,8 +1353,7 @@ impl Database {
     }
 
     /// A layout object's calculation where `Self` is the object's value:
-    /// conditional formatting (the formula FileMaker stores for a "Value
-    /// is…" condition tests `Self`), "hide object when", tooltips.
+    /// conditional formatting, "hide object when", tooltips.
     /// `found`: the window's found set (GetSummary, `Get ( RecordNumber )`).
     pub fn eval_with_self(
         &self,
@@ -1404,6 +1403,14 @@ impl Database {
         scope: &Scope,
         env: Option<&mut dyn Env>,
     ) -> Result<Value, calc::EvalError> {
+        let src = self.calc_source(tokens, to)?;
+        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
+        calc::evaluate(&src, &mut ctx)
+    }
+
+    /// The source of a calculation stored as a token stream, in context
+    /// occurrence `to`.
+    pub fn calc_source(&self, tokens: &[u8], to: u32) -> Result<String, calc::EvalError> {
         let schema: Vec<fmp12::schema::Table> = self
             .tables
             .iter()
@@ -1423,10 +1430,8 @@ impl Database {
                 .map(|f| (f.id, f.name.clone()))
                 .collect(),
         };
-        let src = fmp12::calc::decompile(tokens, to, &names)
-            .map_err(|e| calc::EvalError::new(calc::error::code::GENERIC, e.to_string()))?;
-        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
-        calc::evaluate(&src, &mut ctx)
+        fmp12::calc::decompile(tokens, to, &names)
+            .map_err(|e| calc::EvalError::new(calc::error::code::GENERIC, e.to_string()))
     }
 
     /// New Record with FileMaker's auto-enter options applied (creation

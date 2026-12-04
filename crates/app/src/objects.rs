@@ -511,42 +511,46 @@ mod tests {
     }
 
     /// A formula condition sees the object's value as `Self`: `Self > 10`
-    /// formats a field showing 12, not one showing 5; same for "hide
+    /// formats a field showing 12, not one showing 5; a value condition
+    /// (LAY-05) compares `Self` with its stored operand; same for "hide
     /// object when" on a text object.
     #[test]
     fn self_in_object_calculations() {
         use fmp12::layouts::{Condition, op};
-        use fmp12::pb::{Field, MsgBuf};
+        use fmp12::theme::{self, NORMAL, SELF};
         let file =
             fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
                 .unwrap();
         let db = engine::Database::load(&file).unwrap();
         let compile = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
-        let mut style = MsgBuf::default();
-        style.set(1, Field::Bytes(b"color: red".to_vec()));
-        let k = Condition {
-            op: op::FORMULA,
-            calc: Some(compile("Self > 10")),
-            ..Default::default()
-        };
-        let o = LayoutObject {
-            kind: kind::FIELD,
-            conditions: vec![Condition {
-                format: k.with_style(&style.encode()),
-                ..k
-            }],
-            ..Default::default()
-        };
+        let bold = theme::Value::Enum(2);
+        let style =
+            theme::with_local_prop(&[], SELF, NORMAL, theme::prop::FONT_WEIGHT, Some(&bold));
         let c = print::objects::Context {
             table: 0,
             to: 0,
             record: None,
         };
-        let styled = |v: i64| {
-            print::objects::conditional_style(&db, &o, &calc::Value::int(v), c) != o.style_raw
-        };
-        assert!(styled(12));
-        assert!(!styled(5));
+        for (op, src) in [(op::FORMULA, "Self > 10"), (op::EQUAL, "12")] {
+            let k = Condition {
+                op,
+                calc: Some(compile(src)),
+                ..Default::default()
+            };
+            let o = LayoutObject {
+                kind: kind::FIELD,
+                conditions: vec![Condition {
+                    format: k.with_style(&style, 1),
+                    ..k
+                }],
+                ..Default::default()
+            };
+            let styled = |v: i64| {
+                print::objects::conditional_style(&db, &o, &calc::Value::int(v), c) != o.style_raw
+            };
+            assert!(styled(12), "{src}");
+            assert!(!styled(5), "{src}");
+        }
         let text = |t: &str| LayoutObject {
             kind: kind::TEXT,
             text: Some(t.into()),

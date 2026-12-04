@@ -6,10 +6,13 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
+use fmformula::script_calc::{operand_source, stored_value};
 use fmp12::formats::{Format, num, time};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
 use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
 use fmstore::charts::{self as ch, Chart, ChartKind as Kind, Source};
+use fmstore::fields::DataType;
+use fmstore::layouts::{Effects, MASK_TEXT_COLOR};
 use fmstore::scripts::{Calc, SortEntry};
 use fmstore::undo::Action;
 
@@ -526,6 +529,16 @@ pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
     fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default()
 }
 
+/// The data type of the field object `o` shows; text for other objects.
+fn field_type(doc: &Doc, o: Option<&LayoutObject>) -> DataType {
+    o.and_then(|o| o.field)
+        .and_then(|(to, f, _)| {
+            let t = doc.db.table_of((to & 0xFFF) as u32)?;
+            t.field(f as u32)?.def.definition().data_type()
+        })
+        .unwrap_or(DataType::Text)
+}
+
 pub(crate) fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
     names(doc)
         .compile_typed(src)
@@ -546,6 +559,10 @@ impl CondRow {
                 .unwrap_or_default(),
         );
         let props = rules.get(&(SELF, NORMAL)).cloned().unwrap_or_default();
+        // LAY-05 §2.4: the text colour counts under mask bit 2, the fill
+        // under bit 4 (as drawn, `print::objects::conditional_style`).
+        let mask = Effects::decode(&k.format).map_or(0, |e| e.mask);
+        let (text_on, fill_on) = (mask & MASK_TEXT_COLOR != 0, mask & ly::MASK_FILL != 0);
         use theme::PropsExt;
         CondRow {
             op: k.op,
@@ -559,16 +576,18 @@ impl CondRow {
             },
             value1: k.value1.clone(),
             value2: k.value2.clone(),
-            color: props.color(theme::prop::COLOR).map(color32),
-            fill: props.color(theme::prop::BACKGROUND_COLOR).map(color32),
+            color: props
+                .color(theme::prop::COLOR)
+                .filter(|_| text_on)
+                .map(color32),
+            fill: props
+                .color(theme::prop::BACKGROUND_COLOR)
+                .filter(|_| fill_on)
+                .map(color32),
             bold: props.enum_value(theme::prop::FONT_WEIGHT) == Some(2),
             italic: props.enum_value(theme::prop::FONT_STYLE) == Some(2),
-            underline: props
-                .enum_value(theme::prop::UNDERLINE)
-                .is_some_and(|u| u > 0),
-            strike: props
-                .enum_value(theme::prop::STRIKETHROUGH)
-                .is_some_and(|u| u > 0),
+            underline: props.enum_value(theme::prop::UNDERLINE) == Some(1),
+            strike: props.enum_value(theme::prop::STRIKETHROUGH) == Some(1),
             icon: rules
                 .get(&(theme::ICON, NORMAL))
                 .and_then(|p| p.color(theme::prop::ICON_COLOR))
@@ -595,9 +614,13 @@ impl CondRow {
     }
 
     /// The condition, its style built as FileMaker's dialog does (local
-    /// properties of `.self` in the normal state); its formula compiled
-    /// (for a value test, the formula FileMaker writes on `Self`).
-    fn build(&self, doc: &Doc) -> Result<Condition, String> {
+    /// properties of `.self` in the normal state, mask 1, + 2 with a text
+    /// colour, + 4 with a fill); its formula compiled. A value condition
+    /// (LAY-05 §2.4) stores its operand in `05` and its values in `01` /
+    /// `06` (a date as month/day/year), read for a field of type `ty`
+    /// ([`operand_source`], [`stored_value`]); kept as read while the
+    /// row's test is unchanged.
+    fn build(&self, doc: &Doc, ty: DataType) -> Result<Condition, String> {
         let mut style: Vec<u8> = Vec::new();
         let mut set = |id: u32, v: Option<theme::Value>| {
             style = theme::with_local_prop(&style, SELF, NORMAL, id, v.as_ref());
@@ -632,29 +655,50 @@ impl CondRow {
                 Some(&v),
             );
         }
-        let src = if self.op == op::FORMULA {
-            self.formula.clone()
-        } else {
-            ly::value_formula(self.op, &self.value1, &self.value2).unwrap_or_default()
-        };
-        let calc = compile(doc, &src)?;
         let base = self.orig.clone().unwrap_or_default();
-        let mut k = Condition {
-            op: self.op,
-            calc: Some(calc),
-            value1: if self.op == op::FORMULA {
-                String::new()
-            } else {
-                self.value1.clone()
-            },
-            value2: if self.op == op::FORMULA {
-                String::new()
-            } else {
-                self.value2.clone()
-            },
-            format: base.format.clone(),
+        let same = self.orig.is_some()
+            && (self.op, self.value1.as_str(), self.value2.as_str())
+                == (base.op, base.value1.as_str(), base.value2.as_str())
+            && (self.op != op::FORMULA
+                || base.calc.as_ref().map(|t| calc_text(doc, t)).as_ref() == Some(&self.formula));
+        let mut k = if same {
+            base
+        } else {
+            let loc = doc.db.active_locale();
+            let stored = |v: &str| stored_value(v, ty, loc);
+            let operand = |t| Some(operand_source(&self.value1, t, loc));
+            let (src, value1, value2) = match self.op {
+                op::FORMULA => (Some(self.formula.clone()), String::new(), String::new()),
+                op::EMPTY..=op::AFTER_TODAY => (None, String::new(), String::new()),
+                op::MORE_DAYS_AFTER..=op::LESS_DAYS_BEFORE => (
+                    operand(DataType::Number),
+                    self.value1.clone(),
+                    String::new(),
+                ),
+                op::BETWEEN | op::NOT_BETWEEN => {
+                    (operand(ty), stored(&self.value1), stored(&self.value2))
+                }
+                _ => (operand(ty), stored(&self.value1), String::new()),
+            };
+            Condition {
+                op: self.op,
+                calc: src.map(|s| compile(doc, &s)).transpose()?,
+                value1,
+                value2,
+                format: base.format,
+            }
         };
-        k.format = k.with_style(&style);
+        let mask =
+            1 | if self.color.is_some() {
+                MASK_TEXT_COLOR
+            } else {
+                0
+            } | if self.fill.is_some() {
+                ly::MASK_FILL
+            } else {
+                0
+            };
+        k.format = k.with_style(&style, mask);
         Ok(k)
     }
 }
@@ -2568,8 +2612,9 @@ impl Designer {
         }
         match done {
             Some(true) => {
+                let ty = field_type(doc, self.object(id));
                 let built: Result<Vec<Condition>, String> =
-                    rows.iter().map(|r| r.build(doc)).collect();
+                    rows.iter().map(|r| r.build(doc, ty)).collect();
                 match built {
                     Ok(conds) => {
                         self.checkpoint();
@@ -3182,7 +3227,10 @@ pub(crate) mod tests {
         no_price.formula = "IsEmpty ( Assets::Price )".into();
         no_price.color = None;
         no_price.fill = Some(Color32::from_rgb(255, 240, 150));
-        let conds = vec![laptop.build(&d).ok()?, no_price.build(&d).ok()?];
+        let conds = vec![
+            laptop.build(&d, DataType::Text).ok()?,
+            no_price.build(&d, DataType::Text).ok()?,
+        ];
         let placeholder = compile(&d, "\"Asset name\"").ok()?;
         let tip = compile(&d, "\"The asset's name\"").ok()?;
         if let Some(o) = ds.object_mut(name) {
