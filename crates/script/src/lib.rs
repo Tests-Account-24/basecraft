@@ -19,6 +19,9 @@
 //! default) and continuing pauses: the CLI and MCP server use those.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+
+use fmstore::runtime::callstack::{self, Session, Stack};
 
 mod accounts;
 pub mod datafiles;
@@ -629,24 +632,68 @@ enum UiPending {
     Retry(String),
 }
 
-/// One script call on the run's stack.
-struct Call {
-    /// Script id (0 for a button's step).
-    script: u32,
+/// A script's steps and their block links, shared by its calls.
+struct Code {
     steps: Vec<Step>,
     links: Links,
-    pc: usize,
-    frame: Frame,
+}
+
+impl Code {
+    fn new(steps: Vec<Step>) -> Rc<Code> {
+        Rc::new(Code {
+            links: Links::new(&steps),
+            steps,
+        })
+    }
+}
+
+impl callstack::Steps for Code {
+    fn count(&self) -> usize {
+        self.steps.len()
+    }
+    fn code(&self, i: usize) -> u16 {
+        self.steps[i].id
+    }
+    fn enabled(&self, i: usize) -> bool {
+        self.steps[i].enabled
+    }
+    fn target(&self, i: usize) -> Option<usize> {
+        self.links.target(i)
+    }
+}
+
+/// The engine's own data for one call on the run's stack
+/// ([`callstack::Frame`]: script id, 0 for a button's step; name,
+/// parameter, result, `$` variables; `pc` the step about to run).
+struct Body {
+    code: Rc<Code>,
     /// A script or a triggered script.
     kind: triggers::Kind,
     /// Pre triggers of the current step still to run (`None`: not
     /// looked at yet).
     pres: Option<Vec<(u16, Option<u64>)>>,
+    /// The layout when the call started (Go to Layout [original layout]).
+    original_layout: u32,
+}
+
+/// One script call.
+type Frame = callstack::Frame<Value, Body>;
+
+/// A call with no steps: the context of a calculation outside a script
+/// (Data Viewer, a trigger's parameter).
+fn bare_frame(layout: u32) -> Frame {
+    let body = Body {
+        code: Code::new(Vec::new()),
+        kind: Default::default(),
+        pres: None,
+        original_layout: layout,
+    };
+    Frame::new(0, Rc::from(""), body, Value::empty())
 }
 
 /// A script run in progress ([`Engine::start`]).
 pub struct Run {
-    stack: Vec<Call>,
+    stack: Stack<Value, Body>,
     pending: Option<Pending>,
     result: Value,
     halted: bool,
@@ -672,9 +719,9 @@ pub struct Level {
 }
 
 impl Run {
-    fn new(stack: Vec<Call>) -> Run {
+    fn new(frames: Vec<Frame>) -> Run {
         Run {
-            stack,
+            stack: Stack { frames },
             pending: None,
             result: Value::empty(),
             halted: false,
@@ -690,7 +737,7 @@ impl Run {
     /// previous [`Status::Suspended`] ([`Answer::Start`] the first time).
     pub fn resume(&mut self, e: &mut Engine, host: &mut dyn Host, answer: Answer) -> Status {
         if let Some(code) = self.early.take() {
-            e.last_error = code;
+            e.session.last_error = code as u16;
         }
         if let Some(p) = self.pending.take() {
             e.answer(self, host, p, answer);
@@ -733,16 +780,17 @@ impl Run {
 
     /// How to go on after a [`Suspend::Breakpoint`] (debugger on).
     pub fn set_stepping(&mut self, s: Stepping) {
-        self.stepping = Some((s, self.stack.len()));
+        self.stepping = Some((s, self.stack.depth()));
     }
 
     /// The call stack, outermost first.
     pub fn stack(&self) -> Vec<Level> {
         self.stack
+            .frames
             .iter()
             .map(|c| Level {
                 script: c.script,
-                name: c.frame.name.clone(),
+                name: c.name.to_string(),
                 step: c.pc,
             })
             .collect()
@@ -750,19 +798,18 @@ impl Run {
 
     /// (script id, step index) about to run.
     pub fn current(&self) -> Option<(u32, usize)> {
-        self.stack.last().map(|c| (c.script, c.pc))
+        self.stack.top().map(|c| (c.script, c.pc))
     }
 
     /// `$local` variables of the innermost call: (name, repetition, value).
     pub fn locals(&self) -> Vec<(String, usize, Value)> {
         let mut v: Vec<_> = self
             .stack
-            .last()
+            .top()
             .map(|c| {
-                c.frame
-                    .locals
+                c.locals
                     .iter()
-                    .map(|((n, r), x)| (n.clone(), *r, x.clone()))
+                    .map(|((n, r), x)| (n.clone(), *r as usize, x.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -772,10 +819,10 @@ impl Run {
 
     /// Whether the debugger stops before the step at the top of the stack.
     fn should_break(&self) -> bool {
-        let (Some(c), Some((mode, d))) = (self.stack.last(), self.stepping) else {
+        let (Some(c), Some((mode, d))) = (self.stack.top(), self.stepping) else {
             return false;
         };
-        let depth = self.stack.len();
+        let depth = self.stack.depth();
         self.breakpoints.contains(&(c.script, c.pc))
             || match mode {
                 Stepping::Into => true,
@@ -807,16 +854,14 @@ pub struct Outcome {
     pub halted: bool,
 }
 
-type Vars = HashMap<(String, usize), Value>;
+type Vars = callstack::Vars<Value>;
 
 pub struct Engine {
     pub scripts: Vec<Script>,
-    /// `$$global` variables (lower-case names), kept between runs.
-    pub globals: Vars,
-    last_error: u32,
+    /// `$$` variables (kept between runs), `Get ( LastError )`, error
+    /// capture and Allow User Abort (`fmstore::runtime::callstack`).
+    pub session: Session<Value>,
     last_choice: usize,
-    error_capture: bool,
-    allow_abort: bool,
     /// Record being edited and its values before the first change
     /// (`None` for a new record), for Revert Record.
     open: Option<(u32, usize, Option<engine::Record>)>,
@@ -871,15 +916,6 @@ pub struct Timer {
     pub interval: f64,
 }
 
-/// One script call.
-struct Frame {
-    name: String,
-    locals: Vars,
-    parameter: Value,
-    result: Value,
-    original_layout: u32,
-}
-
 /// An open transaction: the tables, found set and record before it, and
 /// the call level of the script that opened it (0 until the step ends).
 struct Transaction {
@@ -924,18 +960,6 @@ impl Links {
             .map(|&t| usize::from(t))
     }
 
-    /// The End If after Else If / Else `i`, along the branch chain.
-    fn end_if(&self, steps: &[Step], i: usize) -> Option<usize> {
-        let mut k = self.target(i)?;
-        for _ in 0..steps.len() {
-            if !matches!(steps.get(k).map(|s| s.id), Some(id::ELSE_IF | id::ELSE)) {
-                break;
-            }
-            k = self.target(k)?;
-        }
-        Some(k)
-    }
-
     /// The End Loop of the innermost loop around step `i`.
     fn end_loop(&self, steps: &[Step], i: usize) -> Option<usize> {
         (0..i)
@@ -964,22 +988,13 @@ struct ScriptEnv<'a> {
 
 impl engine::Env for ScriptEnv<'_> {
     fn variable(&mut self, name: &str, repetition: usize) -> Value {
-        let vars = if name.starts_with("$$") {
-            &self.globals
-        } else {
-            &self.locals
-        };
-        vars.get(&(name.to_lowercase(), repetition))
+        callstack::variable(self.globals, Some(self.locals), name, repetition as i64)
             .cloned()
             .unwrap_or_else(Value::empty)
     }
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
-        let vars = if name.starts_with("$$") {
-            &mut self.globals
-        } else {
-            &mut self.locals
-        };
-        vars.insert((name.to_lowercase(), repetition), value);
+        let (g, l) = (&mut *self.globals, Some(&mut *self.locals));
+        callstack::set_variable(g, l, name, repetition as i64, value);
     }
     fn get(&mut self, flag: &str) -> Option<Value> {
         host_gets::get(&mut self.seen, flag)
@@ -1002,11 +1017,8 @@ impl Engine {
     pub fn new(scripts: Vec<Script>) -> Engine {
         Engine {
             scripts,
-            globals: HashMap::new(),
-            last_error: 0,
+            session: Session::default(),
             last_choice: 0,
-            error_capture: false,
-            allow_abort: true,
             open: None,
             trigger: TriggerInfo::default(),
             last_error_location: String::new(),
@@ -1059,7 +1071,18 @@ impl Engine {
 
     /// `Get ( LastError )` after the last step.
     pub fn last_error(&self) -> u32 {
-        self.last_error
+        u32::from(self.session.last_error)
+    }
+
+    /// Sets variable `name` (`$` in `frame`, `$$` in the session).
+    fn put_var(&mut self, frame: &mut Frame, name: &str, rep: i64, v: Value) {
+        callstack::set_variable(
+            &mut self.session.globals,
+            Some(&mut frame.locals),
+            name,
+            rep,
+            v,
+        );
     }
 
     /// The scripts of a file.
@@ -1070,8 +1093,7 @@ impl Engine {
     /// Starts script `id` with an optional parameter; [`Run::resume`] runs it.
     pub fn start(&mut self, host: &mut dyn Host, id: u32, parameter: Option<Value>) -> Run {
         self.adopt_open(host);
-        self.error_capture = false;
-        self.allow_abort = true;
+        self.session.launch();
         let mut run = Run::new(Vec::new());
         match self.scripts.iter().position(|s| s.id == id) {
             Some(i) => self.push(host, &mut run, i, parameter.unwrap_or_else(Value::empty)),
@@ -1084,23 +1106,10 @@ impl Engine {
     /// (`LayoutObject::button`).
     pub fn start_step(&mut self, host: &mut dyn Host, step: &Step) -> Run {
         self.adopt_open(host);
-        self.error_capture = false;
-        let steps = vec![step.clone()];
-        Run::new(vec![Call {
-            script: 0,
-            links: Links::new(&steps),
-            steps,
-            pc: 0,
-            frame: Frame {
-                name: String::new(),
-                locals: HashMap::new(),
-                parameter: Value::empty(),
-                result: Value::empty(),
-                original_layout: host.window().layout,
-            },
-            kind: Default::default(),
-            pres: None,
-        }])
+        self.session.launch();
+        let mut frame = bare_frame(host.window().layout);
+        frame.body.code = Code::new(vec![step.clone()]);
+        Run::new(vec![frame])
     }
 
     /// Runs script `id` to the end (Perform Script): dialogs are answered
@@ -1132,13 +1141,7 @@ impl Engine {
     /// (Data Viewer): Get functions see the window, `$$` variables the
     /// engine's globals.
     pub fn evaluate(&mut self, host: &mut dyn Host, c: &Calc) -> Result<Value, u32> {
-        let mut frame = Frame {
-            name: String::new(),
-            locals: HashMap::new(),
-            parameter: Value::empty(),
-            result: Value::empty(),
-            original_layout: host.window().layout,
-        };
+        let mut frame = bare_frame(host.window().layout);
         self.eval(host, &mut frame, c)
     }
 
@@ -1150,22 +1153,14 @@ impl Engine {
     /// Pushes a call of script index `i`.
     fn push(&mut self, host: &mut dyn Host, run: &mut Run, i: usize, parameter: Value) {
         let script = &self.scripts[i];
-        let steps = script.steps.clone();
-        run.stack.push(Call {
-            script: script.id,
-            links: Links::new(&steps),
-            steps,
-            pc: 0,
-            frame: Frame {
-                name: script.name.clone(),
-                locals: HashMap::new(),
-                parameter,
-                result: Value::empty(),
-                original_layout: host.window().layout,
-            },
+        let body = Body {
+            code: Code::new(script.steps.clone()),
             kind: Default::default(),
             pres: None,
-        });
+            original_layout: host.window().layout,
+        };
+        let name = Rc::from(script.name.as_str());
+        run.stack.push(Frame::new(script.id, name, body, parameter));
     }
 
     /// Runs steps until the run ends or suspends.
@@ -1177,7 +1172,7 @@ impl Engine {
             {
                 continue;
             }
-            let Some(top) = run.stack.last_mut() else {
+            let Some(top) = run.stack.top_mut() else {
                 // Halt Script or a cancel reverts an open transaction.
                 if run.halted {
                     self.revert_transaction(host);
@@ -1185,11 +1180,11 @@ impl Engine {
                 self.revert_on_error = true;
                 return Status::Finished(Outcome {
                     result: std::mem::replace(&mut run.result, Value::empty()),
-                    last_error: self.last_error,
+                    last_error: self.last_error(),
                     halted: run.halted,
                 });
             };
-            let Some(s) = top.steps.get(top.pc) else {
+            let Some(s) = top.body.code.steps.get(top.pc) else {
                 self.ret(run, host, Value::empty(), false);
                 continue;
             };
@@ -1197,7 +1192,7 @@ impl Engine {
                 top.pc += 1;
                 continue;
             }
-            let first = top.pres.is_none();
+            let first = top.body.pres.is_none();
             if !std::mem::take(&mut run.resumed) && first && run.should_break() {
                 run.pending = Some(Pending::Break);
                 return Status::Suspended(Suspend::Breakpoint);
@@ -1207,13 +1202,14 @@ impl Engine {
                 continue;
             }
             run.seen = self.watch(run, host);
-            let Some(top) = run.stack.last_mut() else {
+            let Some(top) = run.stack.top_mut() else {
                 continue;
             };
             let pc = top.pc;
-            let r = self.exec(host, &top.steps, &top.links, pc, &mut top.frame);
+            let code = Rc::clone(&top.body.code);
+            let r = self.exec(host, &code, pc, top);
             if let Some(t) = self.transaction.as_mut().filter(|t| t.level == 0) {
-                t.level = run.stack.len();
+                t.level = run.stack.depth();
             }
             // An action the account's privileges refused (FileMaker's 200,
             // 201): the step's error.
@@ -1222,7 +1218,6 @@ impl Engine {
                 (r, _) => r,
             };
             match r {
-                Ok(Flow::Call(i, p)) => self.push(host, run, i, p),
                 Ok(Flow::Suspend(s, p)) => {
                     run.pending = Some(p);
                     return Status::Suspended(s);
@@ -1236,25 +1231,26 @@ impl Engine {
 
     /// Ends the current step of the top call with `flow` and error `err`.
     fn complete(&mut self, run: &mut Run, host: &mut dyn Host, flow: Flow, err: u32) {
-        let Some(top) = run.stack.last_mut() else {
+        let Some(top) = run.stack.top_mut() else {
             return;
         };
-        top.pres = None;
-        let Some(s) = top.steps.get(top.pc) else {
+        top.body.pres = None;
+        let code = Rc::clone(&top.body.code);
+        let Some(s) = code.steps.get(top.pc) else {
             return;
         };
         // FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail )
         // of a transaction that fails or reverts: script, step, line.
         let location = format!(
             "{}\r{}\r{}",
-            top.frame.name,
+            top.name,
             s.name().unwrap_or_default(),
             top.pc + 1
         );
         // Comment, and a block step that succeeds, leave it (SCR-03 §2.1).
-        let keeps = err == 0 && fmstore::runtime::KEEPS_LAST_ERROR.contains(&s.id);
-        if s.id != id::COMMENT && !keeps {
-            self.last_error = err;
+        let set = callstack::step_error(s.id, err as u16);
+        let alert = self.session.finish(set);
+        if set.is_some() {
             let detail = std::mem::take(&mut self.step_detail);
             match flow {
                 // Revert Transaction's custom message, else where it reverted.
@@ -1267,7 +1263,7 @@ impl Engine {
         }
         if err != 0 {
             self.last_error_location = location;
-            if !self.error_capture && !host.error(s, err) {
+            if alert && !host.error(s, err) {
                 Self::halt(run);
                 return;
             }
@@ -1287,7 +1283,10 @@ impl Engine {
             Flow::Jump(j) => top.pc = j,
             Flow::Exit(v) => self.ret(run, host, v, false),
             Flow::Halt => Self::halt(run),
-            Flow::Call(..) | Flow::Suspend(..) => top.pc += 1,
+            // The caller goes on after the Perform Script step when the
+            // call returns ([`Engine::ret`]).
+            Flow::Call(i, p) => self.push(host, run, i, p),
+            Flow::Suspend(..) => top.pc += 1,
         }
     }
 
@@ -1306,48 +1305,53 @@ impl Engine {
     /// After a revert: back in the script that opened the transaction
     /// (call `level`), on after its Commit Transaction.
     fn after_revert(run: &mut Run, level: usize) {
-        run.stack.truncate(level.max(1));
-        let Some(top) = run.stack.last_mut() else {
+        run.stack.frames.truncate(level.max(1));
+        let Some(top) = run.stack.top_mut() else {
             return;
         };
         let from = top.pc + 1;
-        top.pc = top.steps[from.min(top.steps.len())..]
+        let steps = &top.body.code.steps;
+        top.pc = steps[from.min(steps.len())..]
             .iter()
             .position(|s| s.id == steps::sid::COMMIT_TRANSACTION)
-            .map_or(top.steps.len(), |i| from + i + 1);
+            .map_or(steps.len(), |i| from + i + 1);
     }
 
     /// Halt Script (or a cancelled error): every level stops.
     fn halt(run: &mut Run) {
-        run.stack.clear();
+        run.stack.halt();
         run.result = Value::empty();
         run.halted = true;
     }
 
     /// Returns from the top call with `result`.
     fn ret(&mut self, run: &mut Run, host: &mut dyn Host, result: Value, halted: bool) {
-        let kind = run.stack.pop().map(|c| c.kind).unwrap_or_default();
-        if run.stack.is_empty() {
+        let kind = run.stack.frames.last().map(|c| c.body.kind);
+        if run.stack.depth() <= 1 {
+            run.stack.pop();
             run.result = result;
             run.halted = halted;
             return;
         }
-        if kind != triggers::Kind::Script {
+        if kind != Some(triggers::Kind::Script) {
+            run.stack.pop();
+            let kind = kind.unwrap_or_default();
             return self.trigger_returned(run, host, kind, &result);
         }
-        if let Some(parent) = run.stack.last_mut() {
-            parent.frame.result = result;
+        // The caller reads the result and goes on after its Perform
+        // Script, whose error is the sub-script's last one (SCR-03 §2.2).
+        run.stack.ret((!result.is_empty()).then_some(result));
+        if let Some(top) = run.stack.top_mut() {
+            top.pc += 1;
+            top.body.pres = None;
         }
-        // The Perform Script step's own error is the sub-script's last error.
-        let err = self.last_error;
-        self.complete(run, host, Flow::Next, err);
     }
 
     /// Applies the user's answer to a suspended step, then ends the step.
     fn answer(&mut self, run: &mut Run, host: &mut dyn Host, p: Pending, a: Answer) {
         match (p, a) {
             (Pending::Pause, Answer::Cancel) => {
-                self.last_error = error::USER_CANCELED;
+                self.session.last_error = error::USER_CANCELED as u16;
                 Self::halt(run);
             }
             (Pending::Pause, _) => self.complete(run, host, Flow::Next, 0),
@@ -1365,12 +1369,9 @@ impl Engine {
                 run.resumed = true;
             }
             (Pending::Ui(UiPending::Variable(name)), Answer::Text(t)) => {
-                let key = (name.to_lowercase(), 1);
-                if name.starts_with("$$") {
-                    self.globals.insert(key, Value::text(t));
-                } else if let Some(top) = run.stack.last_mut() {
-                    top.frame.locals.insert(key, Value::text(t));
-                }
+                let g = &mut self.session.globals;
+                let l = run.stack.top_mut().map(|f| &mut f.locals);
+                callstack::set_variable(g, l, &name, 1, Value::text(t));
                 self.complete(run, host, Flow::Next, 0);
             }
             (Pending::Ui(UiPending::Insert(f, select)), Answer::Text(t)) => {
@@ -1433,10 +1434,13 @@ impl Engine {
         let layout = db.layouts.iter().find(|l| l.id == w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
         let mut flags: HashMap<&'static str, Value> = HashMap::new();
-        flags.insert("scriptparameter", frame.parameter.clone());
-        flags.insert("scriptresult", frame.result.clone());
-        flags.insert("scriptname", Value::text(&frame.name));
-        flags.insert("lasterror", num(self.last_error as usize));
+        flags.insert("scriptparameter", frame.param.clone());
+        flags.insert(
+            "scriptresult",
+            frame.result.clone().unwrap_or_else(Value::empty),
+        );
+        flags.insert("scriptname", Value::text(&*frame.name));
+        flags.insert("lasterror", num(usize::from(self.session.last_error)));
         flags.insert("lasterrorlocation", Value::text(&self.last_error_location));
         flags.insert("lasterrordetail", Value::text(&self.error_detail));
         flags.insert(
@@ -1485,8 +1489,8 @@ impl Engine {
             Value::text(&self.trigger.external_event),
         );
         flags.insert("lastmessagechoice", num(self.last_choice));
-        flags.insert("errorcapturestate", num(self.error_capture as usize));
-        flags.insert("allowabortstate", num(self.allow_abort as usize));
+        flags.insert("errorcapturestate", num(self.session.capture as usize));
+        flags.insert("allowabortstate", num(self.session.user_abort as usize));
         flags.insert("foundcount", num(w.found.len()));
         flags.insert("totalrecordcount", num(total));
         flags.insert(
@@ -1538,7 +1542,7 @@ impl Engine {
         let db: &Database = db;
         let mut env = ScriptEnv {
             locals: &mut frame.locals,
-            globals: &mut self.globals,
+            globals: &mut self.session.globals,
             flags,
             seen: hostfns::Seen {
                 db,
@@ -1655,42 +1659,24 @@ impl Engine {
     fn exec(
         &mut self,
         host: &mut dyn Host,
-        steps: &[Step],
-        l: &Links,
+        code: &Code,
         pc: usize,
         frame: &mut Frame,
     ) -> Result<Flow, u32> {
+        let (steps, l) = (&code.steps[..], &code.links);
         let s = &steps[pc];
         let after = |i: Option<usize>| Flow::Jump(i.map_or(usize::MAX, |e| e + 1));
+        // The block steps (SCR-10); a condition that fails to evaluate is
+        // false.
+        let test = |i: usize| match &steps[i].params {
+            StepParams::Condition(c) => self.truth(host, frame, c).unwrap_or(false),
+            _ => false,
+        };
+        if let Some(next) = callstack::control(code, pc, test) {
+            return Ok(Flow::Jump(next));
+        }
         match (&s.params, s.id) {
             (_, id::COMMENT) => {}
-            // Control flow.
-            (StepParams::Condition(c), id::IF) => {
-                if !self.truth(host, frame, c)? {
-                    let mut k = l.target(pc);
-                    while let Some(b) = k {
-                        match (&steps[b].params, steps[b].id) {
-                            (StepParams::Condition(c), id::ELSE_IF) => {
-                                if self.truth(host, frame, c)? {
-                                    return Ok(Flow::Jump(b + 1));
-                                }
-                                k = l.target(b);
-                            }
-                            _ => return Ok(Flow::Jump(b + 1)),
-                        }
-                    }
-                    return Ok(Flow::Jump(usize::MAX));
-                }
-            }
-            // Reached at the end of a branch that ran: skip to End If.
-            (_, id::ELSE_IF | id::ELSE) => return Ok(after(l.end_if(steps, pc))),
-            (_, id::END_IF | id::LOOP) => {}
-            (_, id::END_LOOP) => return Ok(Flow::Jump(l.target(pc).map_or(pc + 1, |s| s + 1))),
-            (StepParams::Condition(c), id::EXIT_LOOP_IF) => {
-                if self.truth(host, frame, c)? {
-                    return Ok(after(l.target(pc)));
-                }
-            }
             (StepParams::PerformScript { script, parameter }, _) => {
                 let p = self
                     .eval_opt(host, frame, parameter)?
@@ -1717,8 +1703,8 @@ impl Engine {
                 return Ok(Flow::Exit(v));
             }
             (_, id::HALT_SCRIPT) => return Ok(Flow::Halt),
-            (StepParams::Switch(on), id::SET_ERROR_CAPTURE) => self.error_capture = *on,
-            (StepParams::Switch(on), id::ALLOW_USER_ABORT) => self.allow_abort = *on,
+            (StepParams::Switch(on), id::SET_ERROR_CAPTURE) => self.session.capture = *on,
+            (StepParams::Switch(on), id::ALLOW_USER_ABORT) => self.session.user_abort = *on,
             (
                 StepParams::SetVariable {
                     name,
@@ -1731,12 +1717,7 @@ impl Engine {
                     .eval_opt(host, frame, value)?
                     .unwrap_or_else(Value::empty);
                 let rep = self.repetition(host, frame, repetition)?;
-                let key = (name.to_lowercase(), rep);
-                if name.starts_with("$$") {
-                    self.globals.insert(key, v);
-                } else {
-                    frame.locals.insert(key, v);
-                }
+                self.put_var(frame, name, rep as i64, v);
             }
             (
                 StepParams::SetField {
@@ -1764,15 +1745,7 @@ impl Engine {
                 },
                 _,
             ) => match target {
-                Target::Variable(name) => {
-                    let key = (name.to_lowercase(), 1);
-                    let v = Value::text(text);
-                    if name.starts_with("$$") {
-                        self.globals.insert(key, v);
-                    } else {
-                        frame.locals.insert(key, v);
-                    }
-                }
+                Target::Variable(name) => self.put_var(frame, name, 1, Value::text(text)),
                 Target::Field(f) => self.insert(host, *f, text, *select)?,
                 Target::None => return Err(error::FIELD_MISSING),
             },
@@ -1801,14 +1774,7 @@ impl Engine {
                 let select = s.options & fmp12::scripts::opt::SELECT != 0;
                 let active = host.window().field;
                 match (s.raw_params.text(32), s.inline_field().or(active)) {
-                    (Some(name), _) => {
-                        let key = (name.to_lowercase(), 1);
-                        if name.starts_with("$$") {
-                            self.globals.insert(key, v);
-                        } else {
-                            frame.locals.insert(key, v);
-                        }
-                    }
+                    (Some(name), _) => self.put_var(frame, &name, 1, v),
                     (None, Some(f)) => {
                         let text = engine::stored_text(&v, &host.db().locale);
                         let action = if s.id == id::PASTE {
@@ -1999,7 +1965,7 @@ impl Engine {
             }
             (StepParams::GoToLayout { dest, .. }, _) => {
                 let target = match dest {
-                    LayoutDest::Original => frame.original_layout,
+                    LayoutDest::Original => frame.body.original_layout,
                     LayoutDest::Layout(id) => *id,
                     LayoutDest::NameByCalc(c) => {
                         let name = self.eval(host, frame, c)?.to_text();

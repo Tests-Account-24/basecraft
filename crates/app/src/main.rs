@@ -1777,7 +1777,7 @@ impl App {
         let globals = self
             .engine
             .as_ref()
-            .map(|e| e.globals.clone())
+            .map(|e| e.session.globals.clone())
             .unwrap_or_default();
         let Some(doc) = self.doc.as_mut() else { return };
         doc.refresh_related();
@@ -2541,7 +2541,7 @@ fn merge_fields(
 }
 
 /// `$$` variables of the script engine, by (lower-case name, repetition).
-pub(crate) type Globals = std::collections::HashMap<(String, usize), calc::Value>;
+pub(crate) type Globals = std::collections::HashMap<(String, i64), calc::Value>;
 
 /// Table and record whose value a field object shows: the layout's own
 /// record, or the first related record for a field of another occurrence.
@@ -3972,7 +3972,7 @@ pub(crate) mod tests {
             0.0,
         );
         assert!(app.active.is_none());
-        let g = &app.engine.as_ref().unwrap().globals;
+        let g = &app.engine.as_ref().unwrap().session.globals;
         assert_eq!(
             g.get(&("$$choice".into(), 1)).map(|v| v.to_text()),
             Some("2".into())

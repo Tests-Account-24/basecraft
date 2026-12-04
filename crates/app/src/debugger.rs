@@ -426,9 +426,10 @@ impl App {
             .unwrap_or_default();
         if let Some(e) = &self.engine {
             let mut g: Vec<_> = e
+                .session
                 .globals
                 .iter()
-                .map(|((n, r), v)| (var_name(n, *r), v.to_text()))
+                .map(|((n, r), v)| (var_name(n, *r as usize), v.to_text()))
                 .collect();
             g.sort();
             rows.extend(g);

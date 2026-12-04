@@ -189,7 +189,7 @@ impl Engine {
             WRITE_DATA_FILE => {
                 let id = self.file_id(host, frame, s)?;
                 let v = match target(s) {
-                    Target::Variable(n) => variable(&self.globals, frame, &n),
+                    Target::Variable(n) => variable(&self.session.globals, frame, &n),
                     Target::Field(f) => {
                         Value::text(self.field_value(host, f).ok_or(error::RECORD_MISSING)?)
                     }
@@ -413,7 +413,7 @@ impl Engine {
         list.into_iter()
             .flat_map(|p| {
                 let p = if p.starts_with('$') {
-                    variable(&self.globals, frame, &p).to_text()
+                    variable(&self.session.globals, frame, &p).to_text()
                 } else {
                     p
                 };
@@ -470,7 +470,7 @@ impl Engine {
     ) -> Result<Vec<u8>, u32> {
         if s.id != PRINT_PDF && self.from(s) == 1 {
             let v = match target(s) {
-                Target::Variable(n) => variable(&self.globals, frame, &n),
+                Target::Variable(n) => variable(&self.session.globals, frame, &n),
                 Target::Field(f) => {
                     let (table, _, rec) = Self::context(host);
                     let rec = rec.ok_or(error::RECORD_MISSING)?;
@@ -504,12 +504,7 @@ impl Engine {
     ) -> Result<(), u32> {
         match target(s) {
             Target::Variable(name) => {
-                let key = (name.to_lowercase(), 1);
-                if name.starts_with("$$") {
-                    self.globals.insert(key, v);
-                } else {
-                    frame.locals.insert(key, v);
-                }
+                self.put_var(frame, &name, 1, v);
                 Ok(())
             }
             Target::Field(f) => self.set_field(host, f, v),
@@ -569,13 +564,9 @@ impl Engine {
 
 /// A variable's value (`$local` in the frame, `$$global` in the engine).
 pub(crate) fn variable(globals: &Vars, frame: &Frame, name: &str) -> Value {
-    let key = (name.to_lowercase(), 1);
-    let vars = if name.starts_with("$$") {
-        globals
-    } else {
-        &frame.locals
-    };
-    vars.get(&key).cloned().unwrap_or_else(Value::empty)
+    callstack::variable(globals, Some(&frame.locals), name, 1)
+        .cloned()
+        .unwrap_or_else(Value::empty)
 }
 
 fn ui_done(r: UiRequest) -> Result<Flow, u32> {

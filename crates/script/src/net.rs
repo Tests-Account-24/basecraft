@@ -167,18 +167,13 @@ mod native {
             };
             match t {
                 Target::Variable(name) => {
-                    let old = variable(&self.globals, frame, &name);
+                    let old = variable(&self.session.globals, frame, &name);
                     let v = match (&v, &old) {
                         (Value::Container(_), _) | (_, Value::Container(_)) => v,
                         _ if select => v,
                         _ => Value::text(format!("{}{}", old.to_text(), v.to_text())),
                     };
-                    let key = (name.to_lowercase(), 1);
-                    if name.starts_with("$$") {
-                        self.globals.insert(key, v);
-                    } else {
-                        frame.locals.insert(key, v);
-                    }
+                    self.put_var(frame, &name, 1, v);
                     Ok(())
                 }
                 Target::Field(f) => match v {
@@ -206,7 +201,7 @@ mod native {
             };
             let o = curl::parse(&opts);
             // `$var` values of the options (`-d @$data`, `-b $cookies`…).
-            let globals = &self.globals;
+            let globals = &self.session.globals;
             let read = |name: &str| variable(globals, frame, name);
             let url = if s.options & NO_ENCODE != 0 {
                 url
@@ -238,13 +233,8 @@ mod native {
             };
             if let Some(v) = &o.dump_header {
                 let text = outcome.response.as_ref().map(|r| r.header_text());
-                let key = (v.to_lowercase(), 1);
                 let val = Value::text(text.unwrap_or_default());
-                if v.starts_with("$$") {
-                    self.globals.insert(key, val);
-                } else {
-                    frame.locals.insert(key, val);
-                }
+                self.put_var(frame, v, 1, val);
             }
             self.step_detail = outcome.detail.clone();
             let Some(resp) = outcome.response else {

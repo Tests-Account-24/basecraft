@@ -1524,7 +1524,7 @@ mod tests {
         back.state_mut()
             .start_run(false, |e, host| e.start_step(host, &step));
         back.run_steps(2);
-        let g = &back.state().engine.as_ref().unwrap().globals;
+        let g = &back.state().engine.as_ref().unwrap().session.globals;
         assert_eq!(
             g.get(&("$$p".into(), 1)).map(|v| v.to_text()),
             Some("abc".into())

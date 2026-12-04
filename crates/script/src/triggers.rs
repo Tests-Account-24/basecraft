@@ -25,7 +25,7 @@ use fmp12::scripts::{Calc, Step, StepParams, id};
 use fmp12::triggers::event;
 
 use crate::steps::sid;
-use crate::{Call, Engine, Frame, Host, Mode, Run, View, Window};
+use crate::{Engine, Frame, Host, Mode, Run, View, Window};
 
 /// FileMaker's "Command was canceled" (a pre trigger returned False).
 pub const CANCELED: u32 = 20;
@@ -61,7 +61,10 @@ type Ev = (u16, Option<u64>);
 impl Run {
     /// A triggered script is running.
     fn in_trigger(&self) -> bool {
-        self.stack.iter().any(|c| c.kind != Kind::Script)
+        self.stack
+            .frames
+            .iter()
+            .any(|c| c.body.kind != Kind::Script)
     }
 }
 
@@ -104,22 +107,20 @@ impl Engine {
         if run.in_trigger() {
             return false;
         }
-        let Some(top) = run.stack.last_mut() else {
+        let Some(top) = run.stack.top_mut() else {
             return false;
         };
-        if top.pres.is_none() {
-            let Call {
-                steps, pc, frame, ..
-            } = top;
-            let s = steps[*pc].clone();
-            let evs = self.pre_events(host, frame, &s);
-            top.pres = Some(evs);
+        if top.body.pres.is_none() {
+            let s = top.body.code.steps[top.pc].clone();
+            let evs = self.pre_events(host, top, &s);
+            top.body.pres = Some(evs);
         }
         loop {
-            let Some(top) = run.stack.last_mut() else {
+            let Some(top) = run.stack.top_mut() else {
                 return false;
             };
             let Some(ev) = top
+                .body
                 .pres
                 .as_mut()
                 .filter(|v| !v.is_empty())
@@ -239,7 +240,7 @@ impl Engine {
                 evs.push((event::OBJECT_ENTER, Some(o)));
             }
         }
-        let err = self.last_error;
+        let err = self.last_error();
         let mut any = false;
         for ev in evs.into_iter().rev() {
             any |= self.push_trigger(run, host, ev, Kind::Post(err));
@@ -257,19 +258,13 @@ impl Engine {
         };
         let value = param
             .and_then(|c: Calc| {
-                let mut frame = Frame {
-                    name: String::new(),
-                    locals: Default::default(),
-                    parameter: calc::Value::empty(),
-                    result: calc::Value::empty(),
-                    original_layout: host.window().layout,
-                };
+                let mut frame = crate::bare_frame(host.window().layout);
                 self.eval(host, &mut frame, &c).ok()
             })
             .unwrap_or_else(calc::Value::empty);
         self.push(host, run, i, value);
-        if let Some(c) = run.stack.last_mut() {
-            c.kind = kind;
+        if let Some(c) = run.stack.top_mut() {
+            c.body.kind = kind;
         }
         true
     }
@@ -288,7 +283,7 @@ impl Engine {
             Kind::Pre if !(result.is_empty() || result.truth()) => {
                 self.complete(run, host, crate::Flow::Next, CANCELED)
             }
-            Kind::Post(err) => self.last_error = err,
+            Kind::Post(err) => self.session.last_error = err as u16,
             _ => {}
         }
     }

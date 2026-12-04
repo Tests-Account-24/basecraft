@@ -248,7 +248,7 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
 }
 
 fn global(h: &Harness<'_, App>, name: &str) -> Option<String> {
-    let g = &h.state().engine.as_ref()?.globals;
+    let g = &h.state().engine.as_ref()?.session.globals;
     g.get(&(name.into(), 1)).map(|v| v.to_text())
 }
 
@@ -1493,7 +1493,13 @@ fn script_debugger_flow() {
 
     // A breakpoint on the last step, Run to it, then Halt.
     h.state_mut().workspace.breakpoints.insert((902, 2));
-    h.state_mut().engine.as_mut().unwrap().globals.clear();
+    h.state_mut()
+        .engine
+        .as_mut()
+        .unwrap()
+        .session
+        .globals
+        .clear();
     h.state_mut().pending_script = Some(902);
     h.run_steps(3);
     h.get_by_label(debugger::t("Run")).click();

@@ -430,7 +430,9 @@ impl Engine {
                     paths
                         .iter()
                         .map(|p| match p.starts_with('$') {
-                            true => crate::datafiles::variable(&e.globals, frame, p).to_text(),
+                            true => {
+                                crate::datafiles::variable(&e.session.globals, frame, p).to_text()
+                            }
                             false => p.clone(),
                         })
                         .collect::<Vec<_>>()

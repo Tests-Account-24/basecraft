@@ -440,7 +440,7 @@ fn halt_stops_every_level() {
     let mut e = Engine::new(vec![script(1, main), script(2, sub)]);
     let o = e.perform(&mut h, 1, None);
     assert!(o.halted);
-    assert!(e.globals.is_empty());
+    assert!(e.session.globals.is_empty());
 }
 
 #[test]
@@ -1237,6 +1237,43 @@ fn commit_enforces_validation() {
     )]);
     e.perform(&mut h, 1, None);
     assert_eq!(h.errors, [509]);
+}
+
+/// Script loop timing: 100 000 Set Variable steps in a Loop, then
+/// 10 000 nested Perform Script calls.
+/// `cargo test -p script --release perf_script_loop -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_script_loop() {
+    let looped = script(
+        1,
+        vec![
+            plain(id::LOOP),
+            var("$i", "$i + 1"),
+            cond(id::EXIT_LOOP_IF, "$i >= 100000"),
+            plain(id::END_LOOP),
+            exit("$i"),
+        ],
+    );
+    let t = std::time::Instant::now();
+    let (r, o, _) = run(vec![looped], "");
+    let loop_time = t.elapsed();
+    assert_eq!((r.as_str(), o.last_error), ("100000", 0));
+    let nested = script(
+        1,
+        vec![
+            var("$$n", "$$n + 1"),
+            cond(id::IF, "$$n < 10000"),
+            perform(1, None),
+            plain(id::END_IF),
+            exit("$$n"),
+        ],
+    );
+    let t = std::time::Instant::now();
+    let (r, _, _) = run(vec![nested], "");
+    let nested_time = t.elapsed();
+    assert_eq!(r, "10000");
+    println!("loop of 100000 Set Variable: {loop_time:?}; 10000 nested calls: {nested_time:?}");
 }
 
 mod datafiles;
