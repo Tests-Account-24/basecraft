@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::path_int;
-use crate::{Chunk, Error, File, int_path, text};
+use crate::{Chunk, Error, File, int_path, store_id, text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
@@ -151,6 +151,7 @@ pub struct Validation {
 }
 
 impl Field {
+    /// A bit `fmstore` does not type: byte `byte` of the definition.
     fn bit(&self, byte: usize, bit: u8) -> bool {
         self.options.get(byte).is_some_and(|b| b & (1 << bit) != 0)
     }
@@ -158,39 +159,56 @@ impl Field {
         self.options.get(i).copied().unwrap_or(0)
     }
 
+    /// The 26-byte definition (key 2) as `fmstore` types it (SCH-02),
+    /// zero-padded when shorter.
+    pub fn definition(&self) -> fmstore::fields::Definition {
+        let mut b = [0; fmstore::fields::DEFINITION_LEN];
+        let n = self.options.len().min(b.len());
+        b[..n].copy_from_slice(&self.options[..n]);
+        fmstore::fields::Definition(b)
+    }
+
+    /// The options, words W1–W11 of the definition (SCH-03).
+    pub fn store_options(&self) -> fmstore::options::Options {
+        self.definition().options()
+    }
+
     pub fn kind(&self) -> FieldKind {
-        match self.byte(0) {
-            1 => FieldKind::Normal,
-            2 => FieldKind::Calculated,
-            3 => FieldKind::Summary,
-            n => FieldKind::Unknown(n),
+        use fmstore::fields::Kind;
+        match self.definition().kind() {
+            Some(Kind::Standard) => FieldKind::Normal,
+            Some(Kind::Calculation) => FieldKind::Calculated,
+            Some(Kind::Summary) => FieldKind::Summary,
+            None => FieldKind::Unknown(self.byte(0)),
         }
     }
 
     pub fn data_type(&self) -> DataType {
-        match self.byte(1) {
-            1 => DataType::Text,
-            2 => DataType::Number,
-            3 => DataType::Date,
-            4 => DataType::Time,
-            5 => DataType::Timestamp,
-            6 => DataType::Container,
-            n => DataType::Unknown(n),
+        use fmstore::fields::DataType as T;
+        match self.definition().data_type() {
+            Some(T::Text) => DataType::Text,
+            Some(T::Number) => DataType::Number,
+            Some(T::Date) => DataType::Date,
+            Some(T::Time) => DataType::Time,
+            Some(T::Timestamp) => DataType::Timestamp,
+            Some(T::Container) => DataType::Container,
+            None => DataType::Unknown(self.byte(1)),
         }
     }
 
-    /// Index language id (21 = English, Unicode ids above).
+    /// Index language id (W3: 21 = English, Unicode ids above).
     pub fn language(&self) -> u32 {
-        self.options
-            .get(4..8)
-            .map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        let o = self.store_options();
+        u32::from(o.word(2)) << 16 | u32::from(o.index_lang().code())
     }
 
     pub fn indexing(&self) -> Indexing {
-        // ponytail: bit 3 also reads as Minimal; its exact role is unknown.
-        if self.bit(8, 5) {
+        let o = self.store_options();
+        // ponytail: W4 `0800` also reads as Minimal (BaseCraft's reading,
+        // not typed by SCH-03); its exact role is unknown.
+        if o.word_index() {
             Indexing::All
-        } else if self.bit(8, 7) || self.bit(8, 3) {
+        } else if o.value_index() || o.word(4) & 0x0800 != 0 {
             Indexing::Minimal
         } else {
             Indexing::None
@@ -198,18 +216,19 @@ impl Field {
     }
 
     pub fn auto_index(&self) -> bool {
-        !self.bit(8, 6)
+        !self.store_options().auto_index_off()
     }
     pub fn global(&self) -> bool {
-        self.bit(9, 0)
+        self.store_options().global()
     }
     /// Calculation results are stored (unstored calcs clear this).
     pub fn stored(&self) -> bool {
-        !self.bit(9, 1)
+        !self.store_options().unstored()
     }
     /// Container data stored outside the file ("Store container data
     /// externally"): byte 10 bit 4, open storage bit 5; secure storage
-    /// "with fewer folders" byte 8 bit 2 (FORMAT.md §13).
+    /// "with fewer folders" byte 8 bit 2 (FORMAT.md §13; not typed by
+    /// SCH-03).
     pub fn external_storage(&self) -> Option<crate::containers::Storage> {
         use crate::containers::Storage;
         let b = self.byte(10);
@@ -224,54 +243,57 @@ impl Field {
         })
     }
     pub fn max_repetitions(&self) -> u16 {
-        u16::from_be_bytes([self.byte(24), self.byte(25)])
+        self.definition().repetitions()
     }
 
     pub fn prohibit_modification(&self) -> bool {
-        self.bit(10, 0)
+        self.store_options().prohibit_modification()
     }
-    /// Serial number generated on commit (bit 10.1) or on creation (bit 11.1).
+    /// Serial number generated on commit or on creation.
     pub fn auto_serial(&self) -> bool {
-        self.bit(10, 1) || self.bit(11, 1)
+        let o = self.store_options();
+        o.serial_on_commit() || o.serial_on_create()
     }
+    /// Looked-up value (W5 `0400`, not typed by SCH-03).
     pub fn auto_lookup(&self) -> bool {
         self.bit(10, 2)
     }
     pub fn auto_stamp(&self) -> Option<AutoStamp> {
         use AutoStamp::*;
-        if !self.bit(11, 0) && self.byte(3) == 0 {
-            return None;
-        }
-        [
-            CreationDate,
-            CreationTime,
-            CreationTimestamp,
-            CreationName,
-            CreationAccountName,
-            ModificationDate,
-            ModificationTime,
-            ModificationTimestamp,
-            ModificationName,
-            ModificationAccountName,
-        ]
-        .get(self.byte(3) as usize)
-        .copied()
+        use fmstore::options::AutoValue as V;
+        Some(match self.store_options().auto_value()? {
+            V::CreationDate => CreationDate,
+            V::CreationTime => CreationTime,
+            V::CreationTimestamp => CreationTimestamp,
+            V::CreationName => CreationName,
+            V::CreationAccount => CreationAccountName,
+            V::ModificationDate => ModificationDate,
+            V::ModificationTime => ModificationTime,
+            V::ModificationTimestamp => ModificationTimestamp,
+            V::ModificationName => ModificationName,
+            V::ModificationAccount => ModificationAccountName,
+        })
     }
     pub fn auto_constant(&self) -> bool {
-        self.bit(11, 2)
+        self.store_options().auto_data()
     }
     pub fn auto_calculation(&self) -> bool {
-        self.bit(11, 3)
+        self.store_options().auto_calc()
     }
     pub fn auto_last_visited(&self) -> bool {
-        self.bit(11, 4)
+        self.store_options().last_visited()
     }
+    /// W5 `0020` as BaseCraft reads it on an auto-enter calculation:
+    /// evaluate even when the referenced fields are empty. SCH-03 names
+    /// the same bit « do not evaluate if all referenced fields are empty »
+    /// on calculation fields (an open conflict), so it is read raw.
     pub fn auto_always_evaluate(&self) -> bool {
         self.bit(11, 5)
     }
     pub fn auto_overwrite(&self) -> bool {
-        self.bit(11, 7)
+        self.store_options().calc_replaces()
     }
+    /// W5 `0040` (not typed by SCH-03).
     pub fn furigana(&self) -> bool {
         self.bit(11, 6)
     }
@@ -363,21 +385,16 @@ impl Field {
         slot_field(&self.summary_raw, 22).filter(|f| *f != 0)
     }
 
-    /// Increment of the serial number (option bytes 16–19, u32 BE).
+    /// Increment of the serial number (W9, at least 1).
     pub fn serial_increment(&self) -> u32 {
-        self.options
-            .get(16..20)
-            .map_or(1, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-            .max(1)
+        u32::from(self.store_options().serial_increment()).max(1)
     }
 
-    /// Maximum number of characters of "maximum size" validation (option
-    /// bytes 20–23, u32 BE).
+    /// Maximum number of characters of "maximum size" validation (W11).
     pub fn max_size(&self) -> Option<u32> {
-        let b = self.options.get(20..24)?;
         self.validation()
             .max_size
-            .then(|| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            .then(|| u32::from(self.store_options().max_length()))
     }
 
     /// Value list of "member of value list" validation (key 7 starts with
@@ -410,21 +427,25 @@ impl Field {
         })
     }
 
+    /// Validation options: W7 as SCH-03 types it; value list (`0100`),
+    /// strict time (`4000`), custom message (`8000`) and calculation
+    /// (`0001`) are not typed by SCH-03 and read raw.
     pub fn validation(&self) -> Validation {
+        let o = self.store_options();
         Validation {
             value_list: self.bit(14, 0),
-            max_size: self.bit(14, 1),
-            always: self.bit(14, 2),
-            strict_numeric: self.bit(14, 4),
-            strict_four_digit_year: self.bit(14, 5),
+            max_size: o.max_chars(),
+            always: o.validate_always(),
+            strict_numeric: o.numeric_only(),
+            strict_four_digit_year: o.four_digit_year(),
             strict_time: self.bit(14, 6),
             custom_message: self.bit(14, 7),
             calculation: self.bit(15, 0),
-            allow_override: !self.bit(15, 2),
-            not_empty: self.bit(15, 3),
-            unique: self.bit(15, 4),
-            existing: self.bit(15, 5),
-            range: self.bit(15, 6),
+            allow_override: !o.no_override(),
+            not_empty: o.not_empty(),
+            unique: o.unique(),
+            existing: o.existing(),
+            range: o.in_range(),
         }
     }
 }
@@ -493,75 +514,67 @@ fn int_value_key(key: u32, table: &Table) -> Option<u32> {
     let (hi, lo) = ((v >> 8) as u8 & 0x7F, v as u8);
     value_key(&[hi, lo], table).or_else(|| value_key(&[hi | 0x80, lo], table))
 }
-/// Accumulates a value stored either inline (key 16 of `node`) or as a long
-/// value in sub-path `[node..., 16]` split over keys/segments 1, 2, ….
-pub(crate) fn name_part(rel: &[u32], c: &Chunk) -> Option<(bool, String)> {
-    match (rel, c) {
-        ([], Chunk::Kv { key: 16, data }) => Some((true, text(data))),
-        ([16], Chunk::Kv { key, data }) if *key >= 1 => Some((*key == 1, text(data))),
-        _ => None,
-    }
-}
-
-fn add(map: &mut BTreeMap<u32, String>, id: u32, (first, s): (bool, String)) {
-    let e = map.entry(id).or_default();
-    if first {
-        e.clear();
-    }
-    e.push_str(&s);
-}
-
+/// The base tables and their fields, read by `fmstore`: the catalog
+/// `[3].[16]` (SCH-01) and each table's field catalog `[T].[3]` (SCH-02:
+/// name, definition, comment, next serial). The keys `fmstore` does not
+/// type (7 value list, 8 lookup, 9 summary, 11 lookup constant, 24
+/// validation message) are read here.
 pub fn tables(file: &File) -> Result<Vec<Table>, Error> {
-    let mut names = BTreeMap::new();
-    let mut fields: BTreeMap<u32, BTreeMap<u32, Field>> = BTreeMap::new();
-    // The names (`[3].[16]`) and field definitions (`[T].[3]`): not the
-    // leaves of the records.
+    // The names and field definitions: not the leaves of the records.
     let under = |a: u32, b: Option<u32>| (a == 3 && b == Some(16)) || (a >= 128 && b == Some(3));
-    file.walk_where(under, |path, c| {
-        let Some(p) = int_path(path) else { return };
-        match p.as_slice() {
-            [3, 16, 5, t, rel @ ..] if *t >= 128 => {
-                if let Some(part) = name_part(rel, c) {
-                    add(&mut names, *t, part);
-                }
+    let schema = file.subset(under)?;
+    let catalog = fmstore::tables::read_catalog(schema.bytes(), &fmstore::tables::TABLES)?;
+    let mut raw: BTreeMap<(u32, u32), Field> = BTreeMap::new();
+    file.walk_where(
+        |a, b| a >= 128 && b == Some(3),
+        |path, c| {
+            let p = int_path(path);
+            let (Some([t, 3, 5, f]), Chunk::Kv { key, data }) = (p.as_deref(), c) else {
+                return;
+            };
+            if ![7, 8, 9, 11, 24].contains(key) {
+                return;
             }
-            [t, 3, 5, f, rel @ ..] if *t >= 128 => {
-                let field = fields.entry(*t).or_default().entry(*f).or_default();
-                match (rel, c) {
-                    ([], Chunk::Kv { key: 2, data }) => field.options = data.to_vec(),
-                    ([], Chunk::Kv { key: 3, data }) => field.comment = text(data),
-                    ([], Chunk::Kv { key: 9, data }) => field.summary_raw = data.to_vec(),
-                    ([], Chunk::Kv { key: 8, data }) => field.lookup_raw = data.to_vec(),
-                    ([], Chunk::Kv { key: 11, data }) => field.lookup_constant = text(data),
-                    ([], Chunk::Kv { key: 7, data }) => field.value_list_raw = data.to_vec(),
-                    ([], Chunk::Kv { key: 24, data }) => field.message = text(data),
-                    ([], Chunk::Kv { key: 12, data }) => field.serial_next = text(data),
-                    _ => {
-                        if let Some((first, s)) = name_part(rel, c) {
-                            if first {
-                                field.name.clear();
-                            }
-                            field.name.push_str(&s);
-                        }
-                    }
-                }
+            let field = raw.entry((*t, *f)).or_default();
+            match key {
+                9 => field.summary_raw = data.to_vec(),
+                8 => field.lookup_raw = data.to_vec(),
+                11 => field.lookup_constant = text(data),
+                7 => field.value_list_raw = data.to_vec(),
+                24 => field.message = text(data),
+                _ => {}
             }
-            _ => {}
+        },
+    )?;
+    let mut out = Vec::new();
+    for e in catalog.entries.into_values() {
+        let id = store_id(e.id);
+        if id < 128 || e.name.is_empty() {
+            continue;
         }
-    })?;
-    Ok(names
-        .into_iter()
-        .map(|(id, name)| Table {
+        let fields = fmstore::fields::read_fields(schema.bytes(), e.id)?
+            .fields
+            .into_values()
+            .filter(|f| !f.name.is_empty())
+            .map(|f| {
+                let fid = store_id(f.id);
+                let field = Field {
+                    name: f.name,
+                    comment: f.comment.unwrap_or_default(),
+                    options: f.definition.map(|d| d.0.to_vec()).unwrap_or_default(),
+                    serial_next: f.side.next_serial.unwrap_or_default(),
+                    ..raw.remove(&(id, fid)).unwrap_or_default()
+                };
+                (fid, field)
+            })
+            .collect();
+        out.push(Table {
             id,
-            name,
-            fields: fields
-                .remove(&id)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, f)| !f.name.is_empty())
-                .collect(),
-        })
-        .collect())
+            name: e.name,
+            fields,
+        });
+    }
+    Ok(out)
 }
 
 /// Stored values of a table's records, as text (FileMaker stores numbers,
