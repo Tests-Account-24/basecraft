@@ -520,10 +520,17 @@ fn int_value_key(key: u32, table: &Table) -> Option<u32> {
 /// type (7 value list, 8 lookup, 9 summary, 11 lookup constant, 24
 /// validation message) are read here.
 pub fn tables(file: &File) -> Result<Vec<Table>, Error> {
-    // The names and field definitions: not the leaves of the records.
-    let under = |a: u32, b: Option<u32>| (a == 3 && b == Some(16)) || (a >= 128 && b == Some(3));
-    let schema = file.subset(under)?;
-    let catalog = fmstore::tables::read_catalog(schema.bytes(), &fmstore::tables::TABLES)?;
+    if let Some(t) = file.tables.get() {
+        return Ok(t.clone());
+    }
+    let t = read_tables(file)?;
+    Ok(file.tables.get_or_init(|| t).clone())
+}
+
+fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
+    // `fmstore` reads each catalog through the index: not the leaves of
+    // the records.
+    let catalog = fmstore::tables::read_catalog(file.bytes(), &fmstore::tables::TABLES)?;
     let mut raw: BTreeMap<(u32, u32), Field> = BTreeMap::new();
     file.walk_where(
         |a, b| a >= 128 && b == Some(3),
@@ -552,7 +559,7 @@ pub fn tables(file: &File) -> Result<Vec<Table>, Error> {
         if id < 128 || e.name.is_empty() {
             continue;
         }
-        let fields = fmstore::fields::read_fields(schema.bytes(), e.id)?
+        let fields = fmstore::fields::read_fields(file.bytes(), e.id)?
             .fields
             .into_values()
             .filter(|f| !f.name.is_empty())

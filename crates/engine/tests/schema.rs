@@ -42,6 +42,47 @@ fn new_file_new_table_records_saved() {
     assert_eq!(p.records[0].values[&label], "Ada #1");
 }
 
+/// One save that adds two records with a serial (indexed), changes a
+/// global and stores a container: the later steps of the save read the
+/// tables of the first one (`File::with_records`), and the file reopened
+/// holds both serials and the next value after them.
+#[test]
+fn serials_global_and_container_in_one_save() {
+    use fmp12::schema::Indexing;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut id = FieldSpec::new("Id", DataType::Number);
+    id.auto_enter.serial = Some("1".into());
+    id.storage.indexing = Indexing::All;
+    let fid = db.add_field(&mut file, t, &id).unwrap();
+    let mut g = FieldSpec::new("gNote", DataType::Text);
+    g.storage.global = true;
+    let gid = db.add_field(&mut file, t, &g).unwrap();
+    let pic = db
+        .add_field(&mut file, t, &FieldSpec::new("Pic", DataType::Container))
+        .unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+
+    let a = db.new_record(t).unwrap();
+    let b = db.new_record(t).unwrap();
+    db.set_values(t, a, &[(gid, "hello".into())]);
+    db.insert_file(t, b, pic, 1, "a.txt", b"some bytes".to_vec());
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+
+    let db = Database::load(&file).unwrap();
+    let ids: Vec<_> = (0..2).map(|r| db.value(t, r, fid).to_text()).collect();
+    assert_eq!(ids, ["1", "2"]);
+    assert_eq!(db.value(t, 0, gid).to_text(), "hello");
+    assert_eq!(db.table(t).unwrap().containers.len(), 1);
+    let ed = fmp12::schema_edit::Editor::open(&file).unwrap();
+    assert_eq!(ed.next_serial(t, fid).as_deref(), Some("3"));
+    let table = &fmp12::schema::tables(&file).unwrap()[0];
+    assert_eq!(table.fields[&fid].serial_next, "3");
+    assert_eq!(table.fields[&fid].indexing(), Indexing::All);
+}
+
 #[test]
 fn rename_and_delete_through_the_engine() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();

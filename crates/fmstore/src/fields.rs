@@ -353,9 +353,7 @@ pub(crate) fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
         .map(|e| {
             let at = join(&b, &[&[ENTRIES], &key_number(e.id).unwrap_or_default()]);
             let f = join(&at, &[&[FORMULA]]);
-            let formula = m
-                .iter()
-                .filter(|(k, _)| k.full.starts_with(&f))
+            let formula = tables::under(m, &f)
                 .map(|(k, v)| {
                     let rel = ItemKey {
                         full: k.full[f.len()..].to_vec(),
@@ -366,9 +364,9 @@ pub(crate) fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
                 .collect();
             let lists = lists_node(table, e.id)
                 .map(|n| {
-                    m.iter()
+                    tables::under(m, &n)
                         .filter(|(k, _)| k.kind == ItemKind::Value)
-                        .filter(|(k, _)| k.full.len() == n.len() + 1 && k.full.starts_with(&n))
+                        .filter(|(k, _)| k.full.len() == n.len() + 1)
                         .map(|(k, v)| (k.full[n.len()].clone(), v.clone()))
                         .collect()
                 })
@@ -412,7 +410,7 @@ pub(crate) fn read_fc(m: &Items, table: &Key) -> FieldCatalog {
 /// Reads the field catalog of table `table` (a base table id, 129 …).
 pub fn read_fields(file: &[u8], table: u32) -> Result<FieldCatalog, FileError> {
     let key = key_number(table).unwrap_or_default();
-    Ok(read_fc(&tables::items(file)?, &key))
+    Ok(read_fc(&tables::items_under(file, &base(&key))?, &key))
 }
 
 /// Why a field operation failed; the file is then unchanged except for

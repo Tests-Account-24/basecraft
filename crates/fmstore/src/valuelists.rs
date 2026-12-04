@@ -40,7 +40,7 @@ use crate::relations::{Typed, typed};
 use crate::stream::{FileError, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, ORDER_INDEX, TableError, add_entry, check_name,
-    collation_key, commit, get, get_text, id_value, items, join, key_number, marker,
+    collation_key, commit, get, get_text, id_value, items, items_under, join, key_number, marker,
     parse_id_value, read_cat, read_meta, set_text,
 };
 use crate::tree::{ItemKey, ItemKind};
@@ -353,7 +353,7 @@ pub fn read_value_list_header(file: &[u8]) -> Result<VlHeader, FileError> {
 
 /// Every value list of the file, by id.
 pub fn read_value_lists(file: &[u8]) -> Result<BTreeMap<u32, ValueList>, FileError> {
-    Ok(lists_of(&items(file)?))
+    Ok(lists_of(&items_under(file, &base())?))
 }
 
 fn next_id(m: &Items) -> Result<u32, TableError> {

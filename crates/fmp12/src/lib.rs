@@ -148,6 +148,9 @@ pub struct File {
     /// The leaves (in key order) with the first two path elements of
     /// their chunks, read once for [`File::walk_where`].
     tops: std::sync::OnceLock<Vec<(u32, Vec<Pair>)>>,
+    /// [`schema::tables`], read once: the bytes never change, and a save
+    /// reads the tables several times.
+    tables: std::sync::OnceLock<Vec<schema::Table>>,
 }
 
 impl File {
@@ -198,6 +201,41 @@ impl File {
         Ok(f)
     }
 
+    /// [`File::from_bytes`] for an image of this file with records,
+    /// globals or containers written since: its [`schema::tables`] are
+    /// this file's, not read again. Those writes never touch the field
+    /// catalogs `[T].[3]` (names, next serial values, lookups …), except
+    /// an index dropped for a value with no key, which clears the index
+    /// flags of the field's definition (REC-03b §2.2): the definitions of
+    /// indexed fields are read again from `bytes` (one lookup each).
+    pub fn with_records(&self, bytes: Vec<u8>) -> Result<Self, Error> {
+        let f = Self::from_bytes(bytes)?;
+        let Some(tables) = self.tables.get() else {
+            return Ok(f);
+        };
+        let mut tables = tables.clone();
+        for t in &mut tables {
+            let tp = save::path_elem(t.id);
+            for (id, field) in &mut t.fields {
+                if !field.store_options().indexed() && field.indexing() == schema::Indexing::None {
+                    continue;
+                }
+                let at = [tp.clone(), vec![3], vec![5], save::path_elem(*id)];
+                match fmstore::tree::lookup(&f.bytes, &at, &[2]) {
+                    Ok(Some(v)) => {
+                        field.options = fmstore::fields::Definition::parse(&v)
+                            .map(|d| d.0.to_vec())
+                            .unwrap_or_default();
+                    }
+                    // Not found where expected: read the tables afresh.
+                    _ => return Ok(f),
+                }
+            }
+        }
+        let _ = f.tables.set(tables);
+        Ok(f)
+    }
+
     /// The bytes to write for a plain image saved from this file:
     /// encrypted again when this file was ([`ear::encrypt`]), else as is.
     pub fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, Error> {
@@ -220,6 +258,7 @@ impl File {
             bytes,
             encryption: None,
             tops: std::sync::OnceLock::new(),
+            tables: std::sync::OnceLock::new(),
         };
         // Sector 1's "next" field holds the number of body sectors.
         if !f.bytes.len().is_multiple_of(SECTOR)
@@ -471,6 +510,32 @@ pub fn int_path(path: &[&[u8]]) -> Option<Vec<u32>> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// `with_records` carries the tables, with the definitions of indexed
+    /// fields read again (an index dropped on save clears their flags).
+    #[test]
+    fn with_records_rereads_index_flags() {
+        use schema::{DataType, Indexing};
+        use schema_edit::{Editor, FieldSpec};
+        let blank = File::from_bytes(schema_edit::new_file("T").unwrap()).unwrap();
+        let mut ed = Editor::open(&blank).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let mut spec = FieldSpec::new("K", DataType::Text);
+        spec.storage.indexing = Indexing::All;
+        let k = ed.add_field(t, &spec).unwrap();
+        let a = File::from_bytes(ed.finish().unwrap()).unwrap();
+        schema::tables(&a).unwrap();
+        // The same file with the field's index flags cleared.
+        let mut ed = Editor::open(&a).unwrap();
+        spec.storage.indexing = Indexing::None;
+        ed.set_field(t, k, &spec).unwrap();
+        let b = ed.finish().unwrap();
+        let fresh = schema::tables(&File::from_bytes(b.clone()).unwrap()).unwrap();
+        let carried = a.with_records(b).unwrap();
+        assert!(carried.tables.get().is_some(), "cache dropped");
+        assert_eq!(schema::tables(&carried).unwrap(), fresh);
+        assert_eq!(fresh[0].fields[&k].indexing(), Indexing::None);
+    }
 
     /// A leaf chain cut after its first leaf leaves the others unreached.
     #[test]

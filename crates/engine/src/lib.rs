@@ -925,17 +925,17 @@ impl Database {
             .iter()
             .map(|t| (t.id, t.globals.clone()))
             .collect();
-        let bytes = fmp12::save::save_globals(&fmp12::File::from_bytes(bytes)?, &globals)?;
+        let bytes = fmp12::save::save_globals(&original.with_records(bytes)?, &globals)?;
         // Container data: files inserted since, use counts, unused files.
         let stores = self
             .tables
             .iter()
             .map(|t| (t.id, t.containers.clone()))
             .collect();
-        let bytes = fmp12::containers::save_containers(&fmp12::File::from_bytes(bytes)?, &stores)?;
+        let bytes = fmp12::containers::save_containers(&original.with_records(bytes)?, &stores)?;
         // Serial numbers: the file's next value moves past the numbers
         // given here, so that FileMaker does not hand them out again.
-        let saved = fmp12::File::from_bytes(bytes)?;
+        let saved = original.with_records(bytes)?;
         // The file's next values (key 12 of the field's node), read
         // without an editor: opening one costs seconds on a large file.
         let serials = self
