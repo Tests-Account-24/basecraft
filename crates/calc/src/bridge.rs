@@ -11,18 +11,6 @@ use crate::functions;
 use crate::value::{Container, Locale, LocaleScope, Value, from_cal};
 use std::cell::RefCell;
 
-/// The functions cal01 evaluates itself; calc evaluates every other one.
-const NATIVE: &[&str] = &[
-    "If",
-    "Case",
-    "Choose",
-    "Evaluate",
-    "EvaluationError",
-    "IsValid",
-    "SetPrecision",
-    "SetRecursion",
-];
-
 /// calc functions whose first parameter is text, which reads an error
 /// value as `?` (cal01's own do so already).
 const TEXT_FIRST: &[&str] = &["Length", "Trim", "TrimAll", "Proper"];
@@ -234,12 +222,16 @@ impl cal01::Context for Bridge<'_> {
         false
     }
 
-    /// Everything but [`NATIVE`]; a native one with a parameter count
-    /// out of range too, for calc's checks (the formula was read with
-    /// [`cal01::Context::deferred_checks`]).
+    /// Everything but the registry's [`functions::Imp::Native`] ones; those
+    /// too with a parameter count out of range, for calc's checks (the
+    /// formula was read with [`cal01::Context::deferred_checks`]).
     fn host_function(&self, name: &str, args: usize) -> bool {
-        !NATIVE.contains(&name)
-            || functions::lookup(name).is_none_or(|f| args < f.min.max(1) || args > f.max)
+        match functions::lookup(name) {
+            Some(f) if matches!(f.imp, functions::Imp::Native) => {
+                args < f.min.max(1) || args > f.max
+            }
+            _ => true,
+        }
     }
 
     fn call_host(

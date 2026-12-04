@@ -131,7 +131,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | 🟡 `calc` (not Length, Trim, TrimAll, Proper, GetAsText) |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | 🟡 `calc` (not SortValues) |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Mod, Pi, SetPrecision) |
-| CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
+| CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | 🟡 If/Case/Choose, While, Evaluate, IsValid… on cal01 |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
 | FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |

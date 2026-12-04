@@ -23,7 +23,7 @@ pub use system::{
 use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, to_index};
-use crate::num::{self, Num, Precision};
+use crate::num::{self, Num};
 use crate::value::{Container, Value};
 
 pub type EagerFn = fn(&mut Evaluator, &[Value]) -> R;
@@ -36,6 +36,8 @@ pub enum Imp {
     Lazy(LazyFn),
     /// Arguments are evaluated first, then the clean-room `cal01` runs it.
     Cal01,
+    /// cal01's evaluator runs it on the formula itself (`crate::bridge`).
+    Native,
 }
 
 pub struct Func {
@@ -66,6 +68,15 @@ const fn c(name: &'static str, min: usize, max: usize) -> Func {
     }
 }
 
+const fn n(name: &'static str, min: usize, max: usize) -> Func {
+    Func {
+        name,
+        min,
+        max,
+        imp: Imp::Native,
+    }
+}
+
 const fn l(name: &'static str, min: usize, max: usize, f: LazyFn) -> Func {
     Func {
         name,
@@ -79,18 +90,18 @@ const fn l(name: &'static str, min: usize, max: usize, f: LazyFn) -> Func {
 /// here parse fine and evaluate to error 1223 (not implemented).
 pub static FUNCTIONS: &[Func] = &[
     // logic
-    l("If", 2, 3, if_),
-    l("Case", 2, N, case),
-    l("Choose", 2, N, choose),
-    l("Let", 2, 2, let_),
-    l("While", 4, 4, while_),
-    l("Evaluate", 1, 2, evaluate),
-    l("EvaluationError", 1, 1, evaluation_error),
+    n("If", 2, 3),
+    n("Case", 2, N),
+    n("Choose", 2, N),
+    n("Let", 2, 2),
+    n("While", 4, 4),
+    n("Evaluate", 1, 2),
+    n("EvaluationError", 1, 1),
     l("IsEmpty", 1, 1, is_empty),
-    l("IsValid", 1, 1, is_valid),
-    e("IsValidExpression", 1, 1, is_valid_expression),
-    l("SetPrecision", 2, 2, set_precision),
-    l("SetRecursion", 2, 2, set_recursion),
+    n("IsValid", 1, 1),
+    n("IsValidExpression", 1, 1),
+    n("SetPrecision", 2, 2),
+    n("SetRecursion", 2, 2),
     l("Get", 1, 1, get),
     // fields and repetitions
     e("GetField", 1, 1, get_field),
@@ -426,9 +437,6 @@ pub fn exists(name: &str) -> bool {
 
 pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
     let Some(f) = lookup(name) else {
-        if let Some(c) = ev.ctx.custom_function(name) {
-            return ev.call_custom(&c, args);
-        }
         let known = REFERENCE
             .lines()
             .any(|l| reference_name(l).eq_ignore_ascii_case(name));
@@ -471,6 +479,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
                 .collect::<Result<Vec<_>, _>>()?;
             g(ev, &vals)
         }
+        Imp::Native => unreachable_native(f.name),
         Imp::Cal01 => {
             let vals = args
                 .iter()
@@ -601,129 +610,15 @@ pub(crate) fn int(a: &[Value], i: usize) -> Result<i64, EvalError> {
 
 // ---- logic ----------------------------------------------------------------
 
-fn if_(ev: &mut Evaluator, a: &[Expr]) -> R {
-    if ev.eval(&a[0])?.truth() {
-        ev.eval(&a[1])
-    } else {
-        a.get(2).map_or(Ok(Value::empty()), |e| ev.eval(e))
-    }
-}
-
-fn case(ev: &mut Evaluator, a: &[Expr]) -> R {
-    for pair in a.chunks(2) {
-        match pair {
-            [test, result] => {
-                if ev.eval(test)?.truth() {
-                    return ev.eval(result);
-                }
-            }
-            [default] => return ev.eval(default),
-            _ => unreachable!(),
-        }
-    }
-    Ok(Value::empty())
-}
-
-fn choose(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let i = to_index(&ev.eval(&a[0])?)?;
-    match usize::try_from(i).ok().and_then(|i| a.get(i + 1)) {
-        Some(e) => ev.eval(e),
-        None => Ok(Value::empty()),
-    }
-}
-
-fn let_(ev: &mut Evaluator, a: &[Expr]) -> R {
-    ev.scoped(|ev| {
-        ev.bind(&a[0])?;
-        ev.eval(&a[1])
-    })
-}
-
-fn while_(ev: &mut Evaluator, a: &[Expr]) -> R {
-    ev.scoped(|ev| {
-        ev.bind(&a[0])?;
-        let mut n = 0u64;
-        while ev.eval(&a[1])?.truth() {
-            n += 1;
-            if n > ev.max_iterations {
-                return Err(EvalError::generic(WHILE_LIMIT));
-            }
-            ev.bind(&a[2])?;
-        }
-        ev.eval(&a[3])
-    })
-}
-
-fn evaluate(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let src = ev.eval(&a[0])?.to_text();
-    if let Some(triggers) = a.get(1) {
-        // Trigger fields only matter for stored calculations; evaluated
-        // for a missing field (102).
-        match triggers {
-            Expr::List(fields) => {
-                for f in fields {
-                    ev.eval(f)?;
-                }
-            }
-            f => {
-                ev.eval(f)?;
-            }
-        }
-    }
-    if src.trim().is_empty() {
-        return Ok(Value::empty());
-    }
-    let ctx = &*ev.ctx;
-    // Text that does not parse evaluates to "?" (not empty), the error
-    // left for EvaluationError: IsEmpty ( Evaluate ( "1 +" ) ) is 0.
-    let custom = |n: &str| ctx.custom_function(n).map(|f| f.params.len());
-    // LOC-01 §2.4: the text is read with the file locale, not the one the
-    // formula itself is written in.
-    let expr = match crate::parser::parse_in(&src, &custom, ctx.locale()) {
-        Ok(e) => e,
-        Err(e) => return absorb(ev, e.into()).map(|_| Value::text("?")),
-    };
-    if ev.evaluate_depth >= 32 {
-        return Err(EvalError::generic("Evaluate is nested too deeply"));
-    }
-    ev.evaluate_depth += 1;
-    // The evaluated text counts its own custom function calls.
-    let calls = std::mem::take(&mut ev.custom_calls);
-    let r = ev.isolated(|ev| ev.eval(&expr));
-    ev.custom_calls = calls;
-    ev.evaluate_depth -= 1;
-    r
-}
-
-/// The error code of its argument; a While or recursion limit is not
-/// caught (FileMaker returns "?").
-fn evaluation_error(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let outer = ev.sticky.take();
-    let r = ev.eval(&a[0]);
-    let inner = std::mem::replace(&mut ev.sticky, outer);
-    match r {
-        Ok(_) => Ok(Value::int(inner.map_or(0, |e| e.code as i64))),
-        Err(e) if fatal(&e) => Err(e),
-        Err(e) => Ok(Value::int(e.code as i64)),
-    }
-}
-
 /// Records an error a function absorbs (the first one wins): FileMaker
 /// goes on with "?" for the failed value. Missing fields and tables (what
 /// FileMaker finds before evaluating) and the limits are not absorbed.
 fn absorb(ev: &mut Evaluator, e: EvalError) -> R {
-    if fatal(&e) || matches!(e.code, code::FIELD_MISSING | code::TABLE_MISSING) {
+    if matches!(e.code, code::FIELD_MISSING | code::TABLE_MISSING) {
         return Err(e);
     }
     ev.sticky.get_or_insert(e);
     Ok(Value::empty())
-}
-
-const WHILE_LIMIT: &str = "While exceeded its iteration limit";
-
-/// A While or custom function limit: no function catches it.
-fn fatal(e: &EvalError) -> bool {
-    e.message == WHILE_LIMIT || e.message == crate::eval::CUSTOM_LIMIT
 }
 
 /// A failed value is "?", not empty (`IsEmpty ( 1/0 )` is 0, error 15);
@@ -736,89 +631,6 @@ fn is_empty(ev: &mut Evaluator, a: &[Expr]) -> R {
         }
         Err(e) => absorb(ev, e).map(|_| Value::bool(false)),
     }
-}
-
-/// Invalid when the value fails or carries an error ([`absorb`]); the
-/// error stays here.
-fn is_valid(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let outer = ev.sticky.take();
-    let r = ev.eval(&a[0]);
-    let inner = std::mem::replace(&mut ev.sticky, outer);
-    match r {
-        Err(e) if fatal(&e) => Err(e),
-        r => Ok(Value::bool(r.is_ok() && inner.is_none())),
-    }
-}
-
-/// Valid when it parses and every field it names exists (Let and While
-/// variables aside).
-fn is_valid_expression(ev: &mut Evaluator, a: &[Value]) -> R {
-    let loc = ev.ctx.locale();
-    let Ok(e) = crate::parser::parse_in(&txt(a, 0), &|_| None, loc) else {
-        return Ok(Value::bool(false));
-    };
-    Ok(Value::bool(fields_exist(ev, &e, &mut vec![])))
-}
-
-fn fields_exist(ev: &mut Evaluator, e: &Expr, locals: &mut Vec<String>) -> bool {
-    let missing = |r: R| matches!(r, Err(e) if e.code == code::FIELD_MISSING);
-    match e {
-        Expr::Field {
-            table: None, name, ..
-        } if locals.iter().any(|l| l.eq_ignore_ascii_case(name)) || ev.local(name).is_some() => {
-            true
-        }
-        Expr::Field { table, name, .. } => !missing(ev.ctx.field(table.as_deref(), name, 1)),
-        Expr::Call { name, args } => {
-            let binds = ["Let", "While"]
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(name));
-            if binds && let Some(b) = args.first() {
-                let list = match b {
-                    Expr::List(items) => items.as_slice(),
-                    one => std::slice::from_ref(one),
-                };
-                for item in list {
-                    if let Expr::Binary(_, target, value) = item {
-                        if !fields_exist(ev, value, locals) {
-                            return false;
-                        }
-                        if let Expr::Field { name, .. } = &**target {
-                            locals.push(name.clone());
-                        }
-                    }
-                }
-                return args[1..].iter().all(|a| fields_exist(ev, a, locals));
-            }
-            args.iter().all(|a| fields_exist(ev, a, locals))
-        }
-        Expr::Unary(_, x) => fields_exist(ev, x, locals),
-        Expr::Binary(_, l, r) => fields_exist(ev, l, locals) && fields_exist(ev, r, locals),
-        Expr::List(items) => items.iter().all(|a| fields_exist(ev, a, locals)),
-        _ => true,
-    }
-}
-
-/// The expression at `Precision::set_precision(n)`, a number result then
-/// rounded by CAL-02's `set_precision` (SetPrecision ( 1/3 ; 5 ) * 3 =
-/// .9999999999999999).
-fn set_precision(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let n = to_index(&ev.eval(&a[1])?)?;
-    let saved = std::mem::replace(&mut ev.prec, Precision::set_precision(n));
-    let r = ev.eval(&a[0]);
-    ev.prec = saved;
-    match r? {
-        Value::Number(v) => Ok(Value::Number(v.set_precision(n))),
-        v => Ok(v),
-    }
-}
-
-fn set_recursion(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let n = to_index(&ev.eval(&a[1])?)?.max(0) as u64;
-    let saved = std::mem::replace(&mut ev.max_iterations, n);
-    let r = ev.eval(&a[0]);
-    ev.max_iterations = saved;
-    r
 }
 
 fn get(ev: &mut Evaluator, a: &[Expr]) -> R {
@@ -893,7 +705,6 @@ fn get_repetition(ev: &mut Evaluator, a: &[Expr]) -> R {
             "repetition 0 does not exist",
         )),
         Expr::Field { table, name, .. } => ev.ctx.field(table.as_deref(), name, n),
-        Expr::Var { name, .. } => Ok(ev.ctx.variable(name, n)),
         // CAL-16 §2.1 v1.1: `GetRepetition ( 5 ; 1 )` is 1214.
         _ => field_alone(&a[..1]).map(|_| Value::empty()),
     }
@@ -1150,4 +961,14 @@ fn get_as_text(_: &mut Evaluator, a: &[Value]) -> R {
 
 fn get_as_boolean(_: &mut Evaluator, a: &[Value]) -> R {
     Ok(Value::bool(a[0].truth()))
+}
+
+/// A function cal01's evaluator runs: never handed to calc
+/// ([`crate::bridge`] keeps it unless its parameter count is wrong, which
+/// [`call`] reports first).
+fn unreachable_native(name: &str) -> R {
+    Err(EvalError::new(
+        code::GENERIC,
+        format!("{name} is evaluated by cal01"),
+    ))
 }
