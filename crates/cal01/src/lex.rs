@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Tok {
+pub enum Tok {
     /// A valid numeric literal, as written (with `DEC`).
     Num(String),
     /// A text constant (escapes resolved) or `¶` outside text.
@@ -73,7 +73,7 @@ impl Cmp {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Token {
+pub struct Token {
     pub tok: Tok,
     /// Byte range in the formula.
     pub span: Range<usize>,
@@ -90,15 +90,25 @@ pub(crate) fn is_keyword(w: &str) -> bool {
     matches!(w.to_lowercase().as_str(), "and" | "or" | "xor" | "not")
 }
 
-pub(crate) fn lex(src: &str, dec: char) -> Vec<Token> {
+pub fn lex(src: &str, dec: char) -> Vec<Token> {
     let cs: Vec<(usize, char)> = src.char_indices().collect();
     let at = |i: usize| cs.get(i).map(|&(_, c)| c);
     let off = |i: usize| cs.get(i).map_or(src.len(), |&(o, _)| o);
     let text = |a: usize, b: usize| src[off(a)..off(b)].to_string();
     let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
+    // A quoted part `${…}` inside a name runs to its `}` (`T::${a-b}`).
     let word = |i: &mut usize| {
-        while at(*i).is_some_and(name_char) {
-            *i += 1;
+        while let Some(c) = at(*i) {
+            if c == '$' && at(*i + 1) == Some('{') {
+                while at(*i).is_some_and(|c| c != '}') {
+                    *i += 1;
+                }
+                *i = (*i + 1).min(cs.len());
+            } else if name_char(c) {
+                *i += 1;
+            } else {
+                break;
+            }
         }
     };
     let digits = |i: &mut usize| {
@@ -225,7 +235,13 @@ pub(crate) fn lex(src: &str, dec: char) -> Vec<Token> {
                 }
                 let name = text(s, i);
                 i = (i + 1).min(cs.len());
-                Tok::Quoted(name)
+                if at(i) == Some(':') && at(i + 1) == Some(':') {
+                    // A quoted table occurrence: `${T}::f`, one name.
+                    word(&mut i);
+                    Tok::Word(text(start, i))
+                } else {
+                    Tok::Quoted(name)
+                }
             }
             '$' => {
                 i += 1 + usize::from(next == Some('$'));

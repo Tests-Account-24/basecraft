@@ -347,6 +347,10 @@ fn binop(t: &Tok) -> Option<(BinOp, u8)> {
 
 type P<T> = Result<T, SyntaxError>;
 
+/// The deepest nesting read (not a FileMaker limit: it keeps the
+/// recursive parser and evaluators off the end of the stack).
+const MAX_DEPTH: usize = 200;
+
 struct Parser<'a> {
     toks: Vec<Token>,
     pos: usize,
@@ -358,6 +362,8 @@ struct Parser<'a> {
     english: bool,
     /// The first `params` names of `scope` are custom function parameters.
     params: usize,
+    /// Nesting of [`Parser::unary`].
+    depth: usize,
 }
 
 /// Parses a formula read with `loc`'s `Num.Decimal` and `Text.Sep`,
@@ -404,6 +410,7 @@ fn parse_scoped(
         scope: params.iter().map(|n| n.to_lowercase()).collect(),
         english,
         params: params.len(),
+        depth: 0,
     };
     // A formula made only of comments (or nothing) is empty.
     if p.peek() == &Tok::Eof {
@@ -440,6 +447,14 @@ impl Parser<'_> {
             _ => false,
         }
     }
+    /// A function: the host's override, this crate's, then the host's
+    /// other functions.
+    fn function(&self, w: &str, lw: &str) -> Option<(&'static str, usize, usize)> {
+        self.ctx
+            .function_override(w)
+            .or_else(|| function(lw, self.english))
+            .or_else(|| self.ctx.extra_function(w))
+    }
     fn in_scope(&self, lw: &str) -> bool {
         self.scope.iter().any(|n| n == lw)
     }
@@ -458,7 +473,19 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
+    /// Every level of nesting passes through here: past [`MAX_DEPTH`] the
+    /// formula is refused (1200) rather than overflow the stack.
     fn unary(&mut self) -> P<Expr> {
+        if self.depth >= MAX_DEPTH {
+            return self.err(1200, self.pos);
+        }
+        self.depth += 1;
+        let r = self.unary_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn unary_inner(&mut self) -> P<Expr> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Pos,
@@ -581,7 +608,7 @@ impl Parser<'_> {
             return Ok(());
         }
         if self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen) {
-            return match function(&lw, self.english) {
+            return match self.function(w, &lw) {
                 Some(_) => Ok(()),
                 None if matches!(lw.as_str(), "let" | "get" | "while") => Ok(()),
                 None if self.ctx.custom_function(w).is_some() => Ok(()),
@@ -626,7 +653,7 @@ impl Parser<'_> {
             // 🔸 A custom function's name wins over a field's. Written
             // without `(`, it is a call without arguments (`cfA`, SCH-07).
             if let Some(cf) = self.ctx.custom_function(w) {
-                if !cf.params.is_empty() {
+                if !cf.params.is_empty() && !self.ctx.deferred_checks() {
                     return self.err(1201, i);
                 }
                 return Ok(Expr::Custom {
@@ -650,7 +677,7 @@ impl Parser<'_> {
                 self.while_()
             }
             _ => {
-                if let Some((f, min, max)) = function(&lw, self.english) {
+                if let Some((f, min, max)) = self.function(w, &lw) {
                     self.bump();
                     return self.call(f, min, max);
                 }
@@ -667,7 +694,7 @@ impl Parser<'_> {
                         self.bump();
                         Vec::new()
                     }
-                    0 => return self.err(1202, self.pos),
+                    0 if !self.ctx.deferred_checks() => return self.err(1202, self.pos),
                     _ => self.args("", n, n)?,
                 };
                 Ok(Expr::Custom {
@@ -700,7 +727,8 @@ impl Parser<'_> {
     /// The parameters of `f` after its `(`, through the `)`.
     fn args(&mut self, f: &'static str, min: usize, max: usize) -> P<Vec<Expr>> {
         let mut args = Vec::new();
-        if self.peek() == &Tok::RParen && min > 0 {
+        let deferred = self.ctx.deferred_checks();
+        if self.peek() == &Tok::RParen && min > 0 && !deferred {
             return self.err(1204, self.pos); // `Abs()`, `Case()`
         }
         // `Substitute`: 3 plain parameters, or `[search; replace]` pairs
@@ -751,10 +779,15 @@ impl Parser<'_> {
                 }
                 let i = self.pos;
                 if self.is_sep() {
-                    if args.len() >= max && !bracketed {
+                    if args.len() >= max && !bracketed && !deferred {
                         return self.err(1202, i); // the extra separator
                     }
                     self.bump();
+                    // A function without a maximum ignores a trailing
+                    // separator: `Case ( 1 ; 2 ; )` is 2 (FileMaker oracle).
+                    if max == MANY && self.peek() == &Tok::RParen {
+                        break;
+                    }
                     continue;
                 }
                 match self.peek() {
@@ -765,6 +798,9 @@ impl Parser<'_> {
             }
         }
         let i = self.bump();
+        if deferred {
+            return Ok(args);
+        }
         if args.len() < min
             || (pairs && args.len() % 2 == 0)
             || (triplets && (args.len() - 1) % 3 != 0)
@@ -858,11 +894,20 @@ impl Parser<'_> {
                 .copied()
                 .chain(crate::get::names())
                 .find(|p| p.eq_ignore_ascii_case(w))
+                .or_else(|| self.ctx.extra_get(w))
             {
                 Some(p) => p,
+                None if self.ctx.deferred_checks() => {
+                    // Left to the host's evaluator (1215 there).
+                    let name = w.clone();
+                    self.close(&Tok::RParen)?;
+                    return Ok(Expr::Call("Get", vec![Expr::Field { table: None, name }]));
+                }
                 None => return self.err(1215, i),
             },
             Tok::Err(c) => return self.err(*c, i),
+            // `Get ( 1 )` is an invalid parameter (FileMaker oracle).
+            Tok::Num(_) => return self.err(1215, i),
             _ => return self.err(1204, i),
         };
         self.close(&Tok::RParen)?;
