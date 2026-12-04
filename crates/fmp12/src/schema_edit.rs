@@ -349,67 +349,84 @@ fn op_code(op: SummaryOp) -> u8 {
     }
 }
 
-/// The 26-byte option block of a field (FORMAT.md §5).
+/// The 26-byte definition of a field (FORMAT.md §5), built with
+/// `fmstore`'s [`Definition`](fmstore::fields::Definition) and
+/// [`Options`](fmstore::options::Options) (SCH-02, SCH-03). The bits
+/// SCH-03 does not type are set raw: W5 `0400` lookup and `0020` (see
+/// [`Field::auto_always_evaluate`]); W7 `0100` value list, `8000` / `0080`
+/// custom message, `0001` calculation.
 fn option_block(spec: &FieldSpec, language: u32) -> Vec<u8> {
-    let mut o = vec![0u8; 26];
-    o[0] = match spec.field_type {
-        FieldType::Normal => 1,
-        FieldType::Calculated { .. } => 2,
-        FieldType::Summary { .. } => 3,
+    use fmstore::fields::{Definition, Kind};
+    use fmstore::options::{AutoValue, IndexLang, Options};
+    let kind = match spec.field_type {
+        FieldType::Normal => Kind::Standard,
+        FieldType::Calculated { .. } => Kind::Calculation,
+        FieldType::Summary { .. } => Kind::Summary,
     };
-    o[1] = type_code(spec.data_type);
-    o[4..8].copy_from_slice(&language.to_be_bytes());
     let s = &spec.storage;
     // A unique value needs an index: FileMaker turns Minimal on.
     let indexing = match s.indexing {
         Indexing::None if spec.validation.unique => Indexing::Minimal,
         i => i,
     };
-    o[8] = match indexing {
-        Indexing::None => 0,
-        Indexing::Minimal => 0x80,
-        Indexing::All => 0xA0,
-    } | if s.auto_index { 0 } else { 0x40 };
-    o[9] = s.global as u8;
-    if let FieldType::Calculated { stored: false, .. } = spec.field_type {
-        o[9] |= 2;
-    }
+    let mut o = Options::default()
+        .with_index_lang(IndexLang::from_code(language as u16))
+        .with_value_index(indexing != Indexing::None)
+        .with_word_index(indexing == Indexing::All)
+        .with_auto_index_off(!s.auto_index)
+        .with_global(s.global)
+        .with_unstored(matches!(
+            spec.field_type,
+            FieldType::Calculated { stored: false, .. }
+        ));
+    o.0[1] = (language >> 16) as u16;
     if spec.field_type == FieldType::Normal {
         let a = &spec.auto_enter;
-        o[10] = a.prohibit_modification as u8 | if a.lookup.is_some() { 0x04 } else { 0 };
-        if let Some(st) = a.stamp {
-            o[3] = stamp_code(st);
-            o[11] |= 0x01;
-        }
-        if a.serial.is_some() {
-            o[11] |= 0x02;
-        }
-        if a.constant.is_some() {
-            o[11] |= 0x04;
-        }
-        if a.calculation.is_some() {
-            o[11] |= 0x08;
-            o[11] |= if a.always_evaluate { 0x20 } else { 0 };
-            o[11] |= if a.replace_existing { 0x80 } else { 0 };
-        }
         let v = &spec.validation;
-        o[14] = (v.value_list.is_some() as u8)
-            | if v.max_chars.is_some() { 0x02 } else { 0 }
-            | if v.always { 0x04 } else { 0 }
-            | if v.message.is_some() { 0x80 } else { 0 };
-        o[20..24].copy_from_slice(&v.max_chars.unwrap_or(0).to_be_bytes());
-        o[15] = (v.calculation.is_some() as u8)
-            | if v.message.is_some() { 0x80 } else { 0 }
-            | if v.allow_override { 0 } else { 0x04 }
-            | if v.not_empty { 0x08 } else { 0 }
-            | if v.unique { 0x10 } else { 0 }
-            | if v.existing { 0x20 } else { 0 }
-            | if v.range.is_some() { 0x40 } else { 0 };
+        o = o
+            .with_prohibit_modification(a.prohibit_modification)
+            .with_auto_value(a.stamp.map(|st| AutoValue::ALL[stamp_code(st) as usize]))
+            .with_serial_on_create(a.serial.is_some())
+            .with_auto_data(a.constant.is_some())
+            .with_auto_calc(a.calculation.is_some())
+            .with_calc_replaces(a.calculation.is_some() && a.replace_existing)
+            .with_max_chars(v.max_chars.is_some())
+            .with_validate_always(v.always)
+            .with_no_override(!v.allow_override)
+            .with_not_empty(v.not_empty)
+            .with_unique(v.unique)
+            .with_existing(v.existing)
+            .with_in_range(v.range.is_some())
+            .with_max_length(v.max_chars.unwrap_or(0) as u16);
+        o.0[9] = (v.max_chars.unwrap_or(0) >> 16) as u16;
+        if a.lookup.is_some() {
+            o.0[4] |= 0x0400;
+        }
+        if a.calculation.is_some() && a.always_evaluate {
+            o.0[4] |= 0x0020;
+        }
+        if v.value_list.is_some() {
+            o.0[6] |= 0x0100;
+        }
+        if v.message.is_some() {
+            o.0[6] |= 0x8000 | 0x0080;
+        }
+        if v.calculation.is_some() {
+            o.0[6] |= 0x0001;
+        }
     }
     // Serial increment, 1 in every field FileMaker creates.
-    o[16..20].copy_from_slice(&spec.auto_enter.serial_increment.max(1).to_be_bytes());
-    o[24..26].copy_from_slice(&s.repetitions.max(1).to_be_bytes());
-    o
+    let inc = spec.auto_enter.serial_increment.max(1);
+    o = o.with_serial_increment(inc as u16);
+    o.0[7] = (inc >> 16) as u16;
+    let mut d = Definition::new(
+        kind,
+        fmstore::fields::DataType::Text,
+        s.repetitions.max(1),
+        o.bytes(),
+    );
+    d.0[1] = type_code(spec.data_type);
+    d.0.to_vec()
 }
 
 /// A field reference as summaries and lookups store it (14 bytes): a

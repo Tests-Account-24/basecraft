@@ -1,8 +1,11 @@
-//! Value lists (`[33]`, FORMAT.md §9).
+//! Value lists (`[33]`, FORMAT.md §9), read and encoded by
+//! `fmstore::valuelists` (SCH-06).
 
 use std::collections::BTreeMap;
 
-use crate::{Chunk, Error, File, graph::to_ref, int_path, path_int, text};
+use fmstore::valuelists::{CUSTOM, FIELD, FieldRef, VlDef};
+
+use crate::{Error, File, store_id, text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -32,95 +35,70 @@ pub struct ValueList {
     pub raw: Vec<u8>,
 }
 
-/// Option bits of the definition (bytes 1–2).
+/// Option bits of the definition.
 pub const RELATED_ONLY: u16 = 0x01;
 pub const SECOND_ONLY: u16 = 0x04;
 pub const SORT_BY_SECOND: u16 = 0x02;
 
-/// Definition (key 2): source (0 custom, 1 field), u16 options, first
-/// field (`len TO | len 01 field | u16 repetition`), second field (same,
-/// `02 01 00` when none), the occurrence related values start from, two
-/// empty references, `01 7A`.
+/// `fmstore`'s id of occurrence `to` (`D0 hi lo` as a key number).
+fn occ(to: u32) -> u32 {
+    fmstore::tables::parse_key_number(&crate::graph::len_to(to)[2..]).unwrap_or(0)
+}
+
+/// Definition (key 2), encoded by `fmstore` ([`VlDef::encode`]).
+///
+/// The option bits go in byte 2, `fmstore`'s reserved byte: that is where
+/// FileMaker Pro 26 wrote them in `definitions_match_filemaker`, while
+/// SCH-06 §2.2 puts them in byte 1 (a conflict, kept as observed here).
 pub fn definition(source: &Source) -> Vec<u8> {
-    let none = [2u8, 1, 0];
-    let field = |f: Option<(u32, u32)>| -> Vec<u8> {
-        match f {
-            Some((to, f)) => [crate::graph::len_to(to), crate::graph::fref(f)].concat(),
-            None => [none, none].concat(),
-        }
-    };
-    let (kind, flags, first, second, from) = match source {
+    let r = |(to, f): (u32, u32)| FieldRef::new(occ(to), f);
+    let d = match source {
         Source::Field {
             to,
-            field: f,
+            field,
             second,
             second_only,
             sort_by_second,
             related_from,
-        } => (
-            1u8,
-            related_from.map_or(0, |_| RELATED_ONLY)
+        } => VlDef {
+            reserved: (related_from.map_or(0, |_| RELATED_ONLY)
                 | if *second_only { SECOND_ONLY } else { 0 }
-                | if *sort_by_second { SORT_BY_SECOND } else { 0 },
-            Some((*to, *f)),
-            *second,
-            *related_from,
-        ),
-        _ => (0, 0, None, None, None),
+                | if *sort_by_second { SORT_BY_SECOND } else { 0 }) as u8,
+            second: second.map(r).unwrap_or_default(),
+            related_from: related_from.map_or(0, occ),
+            ..VlDef::field(r((*to, *field)))
+        },
+        _ => VlDef::new(CUSTOM),
     };
-    let mut b = vec![kind];
-    b.extend(flags.to_be_bytes());
-    b.extend(field(first));
-    b.extend([0, 1]);
-    b.extend(field(second));
-    b.extend([0, 1]);
-    b.extend(from.map_or(none.to_vec(), crate::graph::len_to));
-    b.extend(none);
-    b.extend(none);
-    b.extend([1, 0x7A]);
-    b
+    d.encode().unwrap_or_default()
 }
 
-/// (occurrence, field).
-type FieldRef = (u32, u32);
-
-/// Reads a field reference pair `len TO | len 01 field`; `None` when empty.
-fn pair(b: &[u8]) -> Option<(Option<FieldRef>, &[u8])> {
-    let tl = 1 + *b.first()? as usize;
-    let to = to_ref(b.get(1..tl)?);
-    let rest = b.get(tl..)?;
-    let fl = 1 + *rest.first()? as usize;
-    let field = rest.get(2..fl).and_then(path_int);
-    Some((to.zip(field), rest.get(fl..)?))
-}
-
-fn parse(raw: &[u8], custom: Option<&Vec<u8>>) -> Source {
-    match raw.first() {
-        Some(0) => Source::Custom(custom.map(|t| text(t)).unwrap_or_default()),
-        Some(1) => {
-            let flags = raw
-                .get(1..3)
-                .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let parsed = (|| {
-                let (first, rest) = pair(raw.get(3..)?)?;
-                let (second, rest) = pair(rest.get(2..)?)?;
-                let rest = rest.get(2..)?;
-                let from = to_ref(rest.get(1..1 + *rest.first()? as usize)?);
-                Some((first?, second, from))
-            })();
-            match parsed {
-                Some(((to, field), second, from)) => Source::Field {
-                    to,
-                    field,
-                    second,
-                    second_only: flags & SECOND_ONLY != 0,
-                    sort_by_second: flags & SORT_BY_SECOND != 0,
-                    related_from: from.filter(|_| flags & RELATED_ONLY != 0),
-                },
-                None => Source::Unknown(1),
-            }
-        }
-        n => Source::Unknown(n.copied().unwrap_or(0)),
+/// The [`Source`] of a definition `02` decoded by [`VlDef::parse`], with
+/// the custom values (`03`, one per line). The option bits are read in
+/// byte 1 (SCH-06) and byte 2 (FileMaker Pro 26, see [`definition`]).
+fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
+    let Some(d) = VlDef::parse(raw) else {
+        return Source::Unknown(raw.first().copied().unwrap_or(0));
+    };
+    let pair = |r: FieldRef| {
+        (!r.is_none() && r.occurrence != 0).then(|| (store_id(r.occurrence), store_id(r.field)))
+    };
+    let flags = u16::from(d.options | d.reserved);
+    match d.kind {
+        CUSTOM => Source::Custom(custom()),
+        FIELD => match pair(d.first) {
+            Some((to, field)) => Source::Field {
+                to,
+                field,
+                second: pair(d.second),
+                second_only: flags & SECOND_ONLY != 0,
+                sort_by_second: flags & SORT_BY_SECOND != 0,
+                related_from: (flags & RELATED_ONLY != 0 && d.related_from != 0)
+                    .then(|| store_id(d.related_from)),
+            },
+            None => Source::Unknown(FIELD),
+        },
+        n => Source::Unknown(n),
     }
 }
 
@@ -130,24 +108,26 @@ pub fn from_keys(id: u32, kv: &BTreeMap<u32, Vec<u8>>) -> ValueList {
     ValueList {
         id,
         name: kv.get(&16).map(|t| text(t)).unwrap_or_default(),
-        source: parse(&raw, kv.get(&3)),
+        source: source(&raw, || kv.get(&3).map(|t| text(t)).unwrap_or_default()),
         raw,
     }
 }
 
+/// The file's value lists, read by `fmstore` from the catalog `[33]`
+/// alone.
 pub fn value_lists(file: &File) -> Result<Vec<ValueList>, Error> {
-    let mut nodes: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    file.walk_where(
-        |a, _| a == 33,
-        |path, c| {
-            if let (Some([33, 5, id]), Chunk::Kv { key, data }) = (int_path(path).as_deref(), c) {
-                nodes.entry(*id).or_default().insert(*key, data.to_vec());
+    let lists = fmstore::valuelists::read_value_lists(file.subset(|a, _| a == 33)?.bytes())?;
+    Ok(lists
+        .into_values()
+        .map(|l| {
+            let raw = l.def.as_ref().and_then(VlDef::encode).unwrap_or_default();
+            ValueList {
+                id: store_id(l.id),
+                name: l.name,
+                source: source(&raw, || l.values.join("\r")),
+                raw,
             }
-        },
-    )?;
-    Ok(nodes
-        .into_iter()
-        .map(|(id, kv)| from_keys(id, &kv))
+        })
         .collect())
 }
 
@@ -193,7 +173,7 @@ mod tests {
                 },
             ),
         ] {
-            assert_eq!(parse(&hex(h), None), src);
+            assert_eq!(source(&hex(h), String::new), src);
             assert_eq!(definition(&src), hex(h));
         }
     }
