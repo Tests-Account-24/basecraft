@@ -3,6 +3,42 @@
 //! as FileMaker 26 stores them (FORMAT.md §8).
 
 use super::*;
+
+/// LAY-07 §2.3–2.4 (V09, V10): Cycle skips views that are not allowed;
+/// in Preview, Go to Record moves by page and keeps the record.
+#[test]
+fn view_as_cycle_and_preview_pages() {
+    let mut h = TestHost::new(PEOPLE);
+    h.db.layouts[0].options |= fmp12::layouts::setup::NO_FORM;
+    let to = |dest| {
+        step(
+            id::GO_TO_RECORD,
+            StepParams::GoToRecord {
+                dest,
+                exit_after_last: false,
+                dialog: false,
+            },
+        )
+    };
+    let steps = vec![
+        rawp(sid::VIEW_AS, &[], 2, 2),
+        rawp(sid::VIEW_AS, &[], 2, 4),
+        var_c(&h, "$a", "Get ( LayoutViewState )"),
+        rawp(sid::VIEW_AS, &[], 2, 4),
+        var_c(&h, "$b", "Get ( LayoutViewState )"),
+        rawp(sid::VIEW_AS, &[], 2, 1),
+        var_c(&h, "$c", "Get ( LayoutViewState ) & Get ( LastError )"),
+        to(RecordDest::Next),
+        step(id::ENTER_PREVIEW_MODE, StepParams::Mode { pause: false }),
+        to(RecordDest::Last),
+        exit_c(
+            &h,
+            "$a & $b & $c & \"|\" & Get ( WindowMode ) & Get ( PageNumber ) & Get ( RecordNumber )",
+        ),
+    ];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "2100|212");
+}
 use crate::steps::sid;
 
 /// Compiles a calculation in script context.

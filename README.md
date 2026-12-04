@@ -172,8 +172,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | 🟡 `fmp12` / `engine` / `print`: anchor bits, merge field references, numbered symbols, Tab skips hidden fields; no window-size moves yet |
 | IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export; XML import (app, Import Records step, CLI) reads FMPXMLRESULT with `fmstore::xmlimport` (717/718) |
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records option bits and map codes |
-| PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | — |
-| LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | — |
+| PRN-01 Pagination and preview | ✅ v1.2 | ✅ `fmstore` | ✅ `print` (preview and PDF pages through `fmstore::paginate`: fit rule, footers, summaries, page breaks, hide when printing, slide left; A4 PDF) |
+| LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: stored views through `fmstore::layouts::Views`, View As cycling, preview pages in scripts (not `Get ( PageNumber )` after leaving Preview) |
 | IO-02 Excel export and import | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not WindowStyle, WindowDesktop*, WindowUUID, menu set, printer) |
 | SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |

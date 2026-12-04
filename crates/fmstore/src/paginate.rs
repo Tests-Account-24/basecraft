@@ -16,6 +16,11 @@
 //! header and footer, leading grand summary and navigation parts map to
 //! [`PartKind::Other`] and are skipped.
 //!
+//! Integration (BaseCraft's earlier print code, 🔸 PRN-01 §5): a title
+//! header and a title footer take the header's and the footer's place on
+//! page 1, and a leading grand summary prints once before the first
+//! record. [`report_parts`] does not produce them.
+//!
 //! [`print_objects`] is the object pass for one placed part: « Masquer à
 //! l'impression » and « Glisser vers la gauche » (§2.5).
 
@@ -43,6 +48,11 @@ pub enum PartKind {
     /// The trailing grand summary (type 6).
     GrandSummary,
     Footer,
+    /// Integration (module notes): page 1's header and footer, and the
+    /// leading grand summary.
+    TitleHeader,
+    TitleFooter,
+    LeadingGrandSummary,
     /// Any other part: not printed.
     Other(u64),
 }
@@ -97,6 +107,10 @@ pub enum Placed {
     },
     GrandSummary,
     Footer,
+    /// Integration (module notes).
+    TitleHeader,
+    TitleFooter,
+    LeadingGrandSummary,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,12 +191,30 @@ pub fn paginate<T: Table + ?Sized>(
 ) -> Vec<Page> {
     let records = &found.records;
     let height = |k: &PartKind| parts.iter().find(|p| &p.kind == k).map(|p| p.height);
-    let header = height(&PartKind::Header);
+    let header = height(&PartKind::Header).map(|h| (Placed::Header, h));
     let body = height(&PartKind::Body);
-    let footer = height(&PartKind::Footer);
+    let footer = height(&PartKind::Footer).map(|h| (Placed::Footer, h));
     let grand = height(&PartKind::GrandSummary);
+    let leading = height(&PartKind::LeadingGrandSummary);
+    let title_header = height(&PartKind::TitleHeader).map(|h| (Placed::TitleHeader, h));
+    let title_footer = height(&PartKind::TitleFooter).map(|h| (Placed::TitleFooter, h));
+    // Page `n`'s header and footer: the title ones on page 1.
+    let head = |n: usize| {
+        if n == 1 {
+            title_header.clone().or(header.clone())
+        } else {
+            header.clone()
+        }
+    };
+    let foot = |n: usize| {
+        if n == 1 {
+            title_footer.clone().or(footer.clone())
+        } else {
+            footer.clone()
+        }
+    };
     // Records stop above the footer.
-    let limit = setup.bottom() - footer.unwrap_or(0.0);
+    let limit = |n: usize| setup.bottom() - foot(n).map_or(0.0, |f| f.1);
     // Sub-summaries with their groups; none when the found set is not
     // sorted by their field.
     let keys = sort_keys(found);
@@ -204,17 +236,21 @@ pub fn paginate<T: Table + ?Sized>(
         })
         .collect();
 
-    let mut pages = vec![new_page(1, header, setup)];
+    let mut pages = vec![new_page(1, head(1), setup)];
     // Places a part; `brk` starts a new page unless this one is empty.
     let mut place = |placed, h: f64, brk: bool| {
         let fits = pages.last().is_some_and(|p| {
             // ponytail: a part taller than the printable area is placed
             // alone and overflows, instead of looping (🔸).
-            let alone = p.parts.iter().all(|x| x.placed == Placed::Header);
-            alone || (!brk && next_y(p, setup) + h <= limit)
+            let alone = p
+                .parts
+                .iter()
+                .all(|x| matches!(x.placed, Placed::Header | Placed::TitleHeader));
+            alone || (!brk && next_y(p, setup) + h <= limit(p.number))
         });
         if !fits {
-            pages.push(new_page(pages.len() + 1, header, setup));
+            let n = pages.len() + 1;
+            pages.push(new_page(n, head(n), setup));
         }
         let Some(page) = pages.last_mut() else {
             return;
@@ -241,6 +277,9 @@ pub fn paginate<T: Table + ?Sized>(
                 }
             }
         };
+    if let Some(h) = leading {
+        place(Placed::LeadingGrandSummary, h, false);
+    }
     for (i, &r) in records.iter().enumerate() {
         place_subs(i, r, true, &mut place);
         if let Some(h) = body {
@@ -251,22 +290,19 @@ pub fn paginate<T: Table + ?Sized>(
     if let Some(h) = grand {
         place(Placed::GrandSummary, h, false);
     }
-    if let Some(h) = footer {
-        for p in &mut pages {
-            p.parts.push(PlacedPart {
-                placed: Placed::Footer,
-                y: limit,
-                height: h,
-            });
+    for p in &mut pages {
+        if let Some((placed, height)) = foot(p.number) {
+            let y = limit(p.number);
+            p.parts.push(PlacedPart { placed, y, height });
         }
     }
     pages
 }
 
-fn new_page(number: usize, header: Option<f64>, setup: &PageSetup) -> Page {
+fn new_page(number: usize, header: Option<(Placed, f64)>, setup: &PageSetup) -> Page {
     let parts = header
-        .map(|h| PlacedPart {
-            placed: Placed::Header,
+        .map(|(placed, h)| PlacedPart {
+            placed,
             y: setup.top(),
             height: h,
         })

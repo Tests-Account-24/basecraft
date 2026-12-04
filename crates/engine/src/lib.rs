@@ -28,7 +28,7 @@ pub use find::{
 pub use fmfind;
 pub use fmp12::containers::Stored;
 pub use fmp12::schema::{rep_key, split_rep_key};
-pub use summary::{groups, summarize, summarize_sorted, summary_at};
+pub use summary::{groups, paginate, summarize, summarize_sorted, summary_at};
 
 #[derive(Debug, Clone)]
 pub struct Field {

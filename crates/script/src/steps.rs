@@ -551,12 +551,28 @@ impl Engine {
                 Ok(Flow::Next)
             }
             VIEW_AS => {
+                // LAY-07 §2.3: any view, allowed or not; Cycle (4) goes to
+                // the next allowed one, Form → List → Table; in any mode.
+                let layout = host.window().layout;
+                let views = host
+                    .db()
+                    .layouts
+                    .iter()
+                    .find(|l| l.id == layout)
+                    .map_or(fmstore::layouts::Views::decode(0), |l| {
+                        fmstore::layouts::Views::decode(l.options)
+                    });
                 let w = host.window();
-                w.view = match (s.arg, w.view) {
-                    (1, _) | (4, View::Table) => View::Form,
-                    (2, _) | (4, View::Form) => View::List,
-                    _ => View::Table,
+                let to = match s.arg {
+                    a @ 1..=3 => Some(a as u8 - 1),
+                    4 => (1..=3)
+                        .map(|d| (w.view as u8 + d) % 3)
+                        .find(|&v| views.allows(v)),
+                    _ => None,
                 };
+                if let Some(v) = to {
+                    w.view = [View::Form, View::List, View::Table][usize::from(v)];
+                }
                 Ok(Flow::Next)
             }
             SET_ZOOM_LEVEL => {

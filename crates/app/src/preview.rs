@@ -31,14 +31,25 @@ fn ink_node(ui: &egui::Ui, ink: Rect, s: &str, lk: &Look) {
 /// non-printable bands (VIS-34 v1.1: 11 pt left and top, 12 pt right;
 /// 🔸 the bottom one not seen, taken as the top's), or the layout's
 /// fixed margins when its print setup stores them.
-fn paper(layout: &Layout) -> print::Paper {
+pub(crate) fn paper(layout: &Layout) -> print::Paper {
+    page_setup(layout, [11.0, 12.0, 11.0, 11.0])
+}
+
+/// The page Save as PDF and Print lay out: A4 portrait with 12 points of
+/// margin on every side (PRN-01 §2.3–2.4), or the layout's fixed margins.
+pub(crate) fn pdf_paper(layout: &Layout) -> print::Paper {
+    page_setup(layout, [12.0; 4])
+}
+
+/// A4 with `margins` (top, right, bottom, left), or the layout's fixed ones.
+fn page_setup(layout: &Layout, margins: [f64; 4]) -> print::Paper {
     let mut p = print::Paper::a4();
     p.margins = if layout.options & fmstore::labels::F1_FIXED_MARGINS != 0 {
         // Stored as top, left, bottom, right.
         let [t, l, b, r] = layout.margins;
         [t, r, b, l]
     } else {
-        [11.0, 12.0, 11.0, 11.0]
+        margins
     };
     p
 }
@@ -170,11 +181,32 @@ pub fn draw(
     for band in &p.bands {
         let part = &layout.parts[band.part];
         let dy = mt + band.y - part.top;
+        // PRN-01 §2.5: hide when printing, slide left.
+        let at = print::printed(
+            layout,
+            layout.objects.iter().filter(|o| {
+                let top = layout.absolute(o).top;
+                top >= part.top && top < part.top + part.height && visible(o)
+            }),
+            |o| {
+                o.field
+                    .map(|f| print::field_text(&doc.db, layout, found, sort, band, f))
+            },
+            |o, s| {
+                let lk = layout
+                    .objects
+                    .iter()
+                    .position(|x| x.id == o.id)
+                    .map(|i| &looks[i]);
+                lk.map_or(0.0, |lk| {
+                    f64::from(print::chart::text_width(s, lk.font_size, lk.bold))
+                })
+            },
+        );
         for (o, lk) in layout.objects.iter().zip(&looks).rev() {
-            let b = layout.absolute(o);
-            if b.top < part.top || b.top >= part.top + part.height || !visible(o) {
+            let Some(b) = at.get(&o.id).cloned() else {
                 continue;
-            }
+            };
             // VIS-34 v1.1: objects 1 px right of and below the printable
             // area's corner (the portal at 151, 277 for 12 + 138, 146 + 130).
             let r = Rect::from_min_max(

@@ -976,6 +976,8 @@ impl App {
         let d = self.doc.as_ref()?;
         let mut window = script::Window {
             view: self.view,
+            page: self.page,
+            pages: self.pages,
             ..self.win.clone()
         };
         window.layout = d.layouts.get(self.layout)?.id;
@@ -1066,6 +1068,7 @@ impl App {
         let window = host.window;
         self.engine = Some(engine);
         self.view = window.view;
+        (self.page, self.pages) = (window.page, window.pages);
         self.win = window.clone();
         if let Some(i) = d.layouts.iter().position(|l| l.id == window.layout) {
             self.layout = i;
@@ -2600,6 +2603,18 @@ struct AppHost<'a> {
 impl script::Host for AppHost<'_> {
     fn db(&mut self) -> &mut Database {
         self.db
+    }
+    fn preview_pages(&mut self) -> usize {
+        let w = &self.window;
+        let Some(l) = self.db.layouts.iter().find(|l| l.id == w.layout) else {
+            return 1;
+        };
+        let sort: Vec<(u32, engine::Order)> = w
+            .sort
+            .iter()
+            .map(|f| (*f, engine::Order::Ascending))
+            .collect();
+        print::paginate(self.db, l, &w.found, &sort, &preview::paper(l)).len()
     }
     fn window(&mut self) -> &mut script::Window {
         &mut self.window

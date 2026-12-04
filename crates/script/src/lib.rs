@@ -103,6 +103,10 @@ pub struct Window {
     pub name: String,
     /// View As: form, list or table (`Get ( LayoutViewState )` 0, 1, 2).
     pub view: View,
+    /// Preview mode (PRN-01 §2.2, LAY-07 §2.4): the page shown (from 0)
+    /// and the page count; Go to Record moves by page there.
+    pub page: usize,
+    pub pages: usize,
     /// Zoom percentage (Set Zoom Level), 100 by default.
     pub zoom: u32,
     /// Show/Hide Toolbars (`Get ( StatusAreaState )`), menu bar, text ruler.
@@ -187,6 +191,8 @@ impl Default for Window {
             current_request: 0,
             name: String::new(),
             view: View::Form,
+            page: 0,
+            pages: 0,
             zoom: 100,
             toolbar: true,
             menubar: true,
@@ -304,6 +310,11 @@ pub trait Host {
     /// Cut, Copy, Copy Record, Copy All Records: text for the clipboard.
     fn set_clipboard(&mut self, text: String) {
         let _ = text;
+    }
+    /// Enter Preview Mode: the window's found set as pages on its layout
+    /// (PRN-01); 1 without a host that paginates.
+    fn preview_pages(&mut self) -> usize {
+        1
     }
     /// Data file steps. Paths are FileMaker paths (`file:x.txt`, relative
     /// to the database file's folder; [`files::resolve`]). `None`: no
@@ -1489,6 +1500,10 @@ impl Engine {
                 .unwrap_or(0)),
         );
         flags.insert("requestcount", num(w.requests.len()));
+        if w.mode == Mode::Preview {
+            // PRN-01 §2.2: the page shown.
+            flags.insert("pagenumber", num(w.page + 1));
+        }
         flags.insert(
             "windowmode",
             num(match w.mode {
@@ -2019,15 +2034,12 @@ impl Engine {
                 self.commit(host)?;
                 let n = self.eval_dest(host, frame, dest)?;
                 let w = host.window();
-                let len = if w.mode == Mode::Find {
-                    w.requests.len()
-                } else {
-                    w.found.len()
-                };
-                let cur = if w.mode == Mode::Find {
-                    w.current_request
-                } else {
-                    w.current
+                // LAY-07 §2.4: in Preview it moves by page and keeps the
+                // record.
+                let (len, cur) = match w.mode {
+                    Mode::Find => (w.requests.len(), w.current_request),
+                    Mode::Preview => (w.pages, w.page),
+                    Mode::Browse => (w.found.len(), w.current),
                 };
                 if len == 0 {
                     return Err(error::RECORD_MISSING);
@@ -2054,10 +2066,10 @@ impl Engine {
                     Dest::Nth(k) if k >= 1 && k <= len => k - 1,
                     Dest::Nth(_) => return Err(error::RECORD_MISSING),
                 };
-                if w.mode == Mode::Find {
-                    w.current_request = to;
-                } else {
-                    w.current = to;
+                match w.mode {
+                    Mode::Find => w.current_request = to,
+                    Mode::Preview => w.page = to,
+                    Mode::Browse => w.current = to,
                 }
             }
             (StepParams::GoToField { field, select }, _) => {
@@ -2269,6 +2281,12 @@ impl Engine {
             }
             (StepParams::Mode { pause }, id::ENTER_PREVIEW_MODE) => {
                 self.commit(host)?;
+                // PRN-01 §2.2: on page 1, the current record unchanged.
+                if host.window().mode != Mode::Preview {
+                    let pages = host.preview_pages();
+                    let w = host.window();
+                    (w.page, w.pages) = (0, pages);
+                }
                 host.window().mode = Mode::Preview;
                 if *pause {
                     return Ok(Flow::Suspend(Suspend::Pause(None), Pending::Pause));

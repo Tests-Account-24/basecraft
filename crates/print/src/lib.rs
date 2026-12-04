@@ -48,11 +48,12 @@ impl Paper {
             margins: [36.0; 4],
         }
     }
-    /// A4, portrait, half-inch margins.
+    /// A4, portrait, half-inch margins; 595 × 842 as FileMaker's PDF
+    /// `MediaBox` (PRN-01 §2.3).
     pub fn a4() -> Paper {
         Paper {
-            width: 595.28,
-            height: 841.89,
+            width: 595.0,
+            height: 842.0,
             margins: [36.0; 4],
         }
     }
@@ -93,7 +94,8 @@ fn layout_to(l: &Layout) -> u32 {
     (l.table_occurrence & 0xFFF) as u32
 }
 
-/// Lays `found` (in sort order `sort`) out on pages of `paper`.
+/// Lays `found` (in sort order `sort`) out on pages of `paper`, through
+/// the clean-room `fmstore::paginate` (PRN-01) on the printable area.
 pub fn paginate(
     db: &Database,
     layout: &Layout,
@@ -101,132 +103,212 @@ pub fn paginate(
     sort: &[(u32, Order)],
     paper: &Paper,
 ) -> Vec<Page> {
+    use fmstore::paginate::{PageSetup, PartKind, Placed, ReportPart};
     let table = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
-    let kind = |k: u64| layout.parts.iter().position(|p| p.kind == k);
-    let height = |i: Option<usize>| i.map_or(0.0, |i| layout.parts[i].height);
-    let all = 0..found.len();
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
-    // Sub-summaries whose break field is a sort field: (part, level, groups).
-    let mut subs: Vec<(usize, usize, Vec<Range<usize>>)> = layout
+    let parts: Vec<ReportPart> = layout
         .parts
         .iter()
-        .enumerate()
-        .filter(|(_, p)| {
-            matches!(
-                p.kind,
-                part::LEADING_SUB_SUMMARY | part::TRAILING_SUB_SUMMARY
-            )
-        })
-        .filter_map(|(i, p)| {
-            let (_, f) = p.break_field?;
-            let level = sort_fields.iter().position(|s| *s == f)?;
-            Some((
-                i,
-                level,
-                engine::groups(db, table, found, &sort_fields[..=level]),
-            ))
+        .map(|p| {
+            let by = || p.break_field.map(|(_, f)| f.to_string());
+            let kind = match p.kind {
+                part::HEADER => PartKind::Header,
+                part::BODY => PartKind::Body,
+                part::FOOTER => PartKind::Footer,
+                part::TRAILING_GRAND_SUMMARY => PartKind::GrandSummary,
+                part::LEADING_GRAND_SUMMARY => PartKind::LeadingGrandSummary,
+                part::TITLE_HEADER => PartKind::TitleHeader,
+                part::TITLE_FOOTER => PartKind::TitleFooter,
+                part::LEADING_SUB_SUMMARY => {
+                    by().map_or(PartKind::Other(p.kind), PartKind::LeadingSubSummary)
+                }
+                part::TRAILING_SUB_SUMMARY => {
+                    by().map_or(PartKind::Other(p.kind), PartKind::TrailingSubSummary)
+                }
+                k => PartKind::Other(k),
+            };
+            ReportPart {
+                kind,
+                height: p.height,
+                page_break_before: p.options & fmstore::layouts::PART_PAGE_BREAK_BEFORE != 0,
+            }
         })
         .collect();
-    subs.sort_by_key(|(_, level, _)| *level);
-    // The flow of parts between header and footer.
-    let mut flow: Vec<(usize, Option<usize>, Range<usize>)> = Vec::new();
+    // The printable area as the page: y from the top margin.
+    let setup = PageSetup {
+        width: paper.width - paper.margins[1] - paper.margins[3],
+        height: paper.height - paper.margins[0] - paper.margins[2],
+        margin: 0.0,
+    };
+    let pages = engine::paginate(db, table, found, &sort_fields, &parts, &setup);
+    let all = 0..found.len();
+    let index = |k: &PartKind| parts.iter().position(|p| &p.kind == k);
+    // A sub-summary's groups, by the record that places it: its group's
+    // first (leading) or last (trailing) record.
+    let groups: Vec<(usize, std::collections::HashMap<u64, Range<usize>>)> = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let (PartKind::LeadingSubSummary(f) | PartKind::TrailingSubSummary(f)) = &p.kind else {
+                return None;
+            };
+            let leading = matches!(p.kind, PartKind::LeadingSubSummary(_));
+            let level = sort_fields.iter().position(|s| s.to_string() == *f)?;
+            let by = engine::groups(db, table, found, &sort_fields[..=level])
+                .into_iter()
+                .map(|g| ((found[if leading { g.start } else { g.end - 1 }]) as u64, g))
+                .collect();
+            Some((i, by))
+        })
+        .collect();
     let first = |r: &Range<usize>| found.get(r.start).copied();
-    if let Some(p) = kind(part::LEADING_GRAND_SUMMARY) {
-        flow.push((p, first(&all), all.clone()));
-    }
-    let body = kind(part::BODY);
-    for (i, &rec) in found.iter().enumerate() {
-        for (p, _, groups) in &subs {
-            if layout.parts[*p].kind != part::LEADING_SUB_SUMMARY {
-                continue;
-            }
-            if let Some(g) = groups.iter().find(|g| g.start == i) {
-                flow.push((*p, first(g), g.clone()));
-            }
-        }
-        if let Some(b) = body {
-            flow.push((b, Some(rec), all.clone()));
-        }
-        for (p, _, groups) in subs.iter().rev() {
-            if layout.parts[*p].kind != part::TRAILING_SUB_SUMMARY {
-                continue;
-            }
-            if let Some(g) = groups.iter().find(|g| g.end == i + 1) {
-                flow.push((*p, first(g), g.clone()));
-            }
-        }
-    }
-    if let Some(p) = kind(part::TRAILING_GRAND_SUMMARY) {
-        flow.push((p, first(&all), all.clone()));
-    }
-
-    let avail = paper.height - paper.margins[0] - paper.margins[2];
-    let header = |page: usize| {
-        (page == 0)
-            .then(|| kind(part::TITLE_HEADER))
-            .flatten()
-            .or(kind(part::HEADER))
-    };
-    let footer = |page: usize| {
-        (page == 0)
-            .then(|| kind(part::TITLE_FOOTER))
-            .flatten()
-            .or(kind(part::FOOTER))
-    };
-    let mut pages: Vec<Page> = Vec::new();
-    let mut flow = flow.into_iter().peekable();
-    loop {
-        let n = pages.len();
-        let mut page = Page::default();
-        let mut y = height(header(n));
-        let bottom = avail - height(footer(n));
-        while let Some((p, record, group)) = flow.peek().cloned() {
-            let h = layout.parts[p].height;
-            // A part taller than a page still goes on its own page.
-            if y + h > bottom && !page.bands.is_empty() {
-                break;
-            }
-            page.bands.push(Band {
-                part: p,
-                y,
-                record,
-                group,
-            });
-            y += h;
-            flow.next();
-        }
-        // Header shows the page's first record, footer its last.
-        let recs: Vec<usize> = page
-            .bands
-            .iter()
-            .filter(|b| Some(b.part) == body || body.is_none())
-            .filter_map(|b| b.record)
-            .collect();
-        if let Some(h) = header(n) {
-            page.bands.insert(
-                0,
-                Band {
-                    part: h,
-                    y: 0.0,
-                    record: recs.first().copied(),
-                    group: all.clone(),
-                },
-            );
-        }
-        if let Some(f) = footer(n) {
-            page.bands.push(Band {
-                part: f,
-                y: avail - height(Some(f)),
-                record: recs.last().copied(),
-                group: all.clone(),
-            });
-        }
-        pages.push(page);
-        if flow.peek().is_none() {
-            break;
-        }
-    }
     pages
+        .into_iter()
+        .map(|page| {
+            let recs = page.records();
+            let mut bands: Vec<Band> = page
+                .parts
+                .iter()
+                .filter_map(|pp| {
+                    let (part, record, group) = match &pp.placed {
+                        Placed::Body(r) => {
+                            (index(&PartKind::Body)?, Some(*r as usize), all.clone())
+                        }
+                        Placed::SubSummary {
+                            field,
+                            record,
+                            leading,
+                        } => {
+                            let k = if *leading {
+                                PartKind::LeadingSubSummary(field.clone())
+                            } else {
+                                PartKind::TrailingSubSummary(field.clone())
+                            };
+                            let i = index(&k)?;
+                            let g = groups.iter().find(|(p, _)| *p == i)?.1.get(record)?.clone();
+                            // The group's first record, as before.
+                            (i, first(&g), g)
+                        }
+                        Placed::GrandSummary => {
+                            (index(&PartKind::GrandSummary)?, first(&all), all.clone())
+                        }
+                        Placed::LeadingGrandSummary => (
+                            index(&PartKind::LeadingGrandSummary)?,
+                            first(&all),
+                            all.clone(),
+                        ),
+                        // Header and footer show the page's first and last record.
+                        Placed::Header => (
+                            index(&PartKind::Header)?,
+                            recs.first().map(|r| *r as usize),
+                            all.clone(),
+                        ),
+                        Placed::TitleHeader => (
+                            index(&PartKind::TitleHeader)?,
+                            recs.first().map(|r| *r as usize),
+                            all.clone(),
+                        ),
+                        Placed::Footer => (
+                            index(&PartKind::Footer)?,
+                            recs.last().map(|r| *r as usize),
+                            all.clone(),
+                        ),
+                        Placed::TitleFooter => (
+                            index(&PartKind::TitleFooter)?,
+                            recs.last().map(|r| *r as usize),
+                            all.clone(),
+                        ),
+                    };
+                    Some(Band {
+                        part,
+                        y: pp.y,
+                        record,
+                        group,
+                    })
+                })
+                .collect();
+            // Without a body, header and footer show the page's first
+            // and last record of any part.
+            if recs.is_empty() {
+                let any: Vec<Option<usize>> = bands
+                    .iter()
+                    .filter(|b| {
+                        !matches!(
+                            layout.parts[b.part].kind,
+                            part::HEADER | part::TITLE_HEADER | part::FOOTER | part::TITLE_FOOTER
+                        )
+                    })
+                    .map(|b| b.record)
+                    .collect();
+                for b in &mut bands {
+                    match layout.parts[b.part].kind {
+                        part::HEADER | part::TITLE_HEADER => {
+                            b.record = any.iter().flatten().next().copied()
+                        }
+                        part::FOOTER | part::TITLE_FOOTER => {
+                            b.record = any.iter().flatten().last().copied()
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Page { bands }
+        })
+        .collect()
+}
+
+/// Where `objects`, those of one placed part, print (PRN-01 §2.5, through
+/// `fmstore::paginate::print_objects`), by id, in layout coordinates: one
+/// hidden when printing is left out; one that slides left shrinks to the
+/// width of `text` (`width` measures it in the object's font) and moves
+/// with its left neighbour.
+pub fn printed<'a>(
+    layout: &Layout,
+    objects: impl IntoIterator<Item = &'a LayoutObject>,
+    text: impl Fn(&LayoutObject) -> Option<String>,
+    width: impl Fn(&LayoutObject, &str) -> f64,
+) -> std::collections::HashMap<u64, fmp12::layouts::Bounds> {
+    let objs: Vec<(&LayoutObject, fmstore::layouts::Object)> = objects
+        .into_iter()
+        .map(|o| {
+            let b = layout.absolute(o);
+            let bounds = PdfBounds {
+                top: b.top,
+                left: b.left,
+                bottom: b.bottom,
+                right: b.right,
+            };
+            let mut c = fmstore::layouts::Object::new(o.kind, o.id as u32, bounds);
+            c.flags = o.options;
+            (o, c)
+        })
+        .collect();
+    let of = |c: &fmstore::layouts::Object| objs.iter().find(|x| x.1.id == c.id).map(|x| x.0);
+    // ponytail: `Measure` sees only the text, so the object being slid is
+    // kept here between the two calls `print_objects` makes for it.
+    let current = std::cell::Cell::new(None);
+    let measure = |s: &str| current.get().map_or(0.0, |o| width(o, s));
+    fmstore::paginate::print_objects(
+        objs.iter().map(|x| &x.1),
+        |c| {
+            let o = of(c)?;
+            current.set(Some(o));
+            text(o)
+        },
+        &measure,
+    )
+    .into_iter()
+    .map(|d| {
+        let b = d.bounds;
+        let b = fmp12::layouts::Bounds {
+            top: b.top,
+            left: b.left,
+            bottom: b.bottom,
+            right: b.right,
+        };
+        (u64::from(d.id), b)
+    })
+    .collect()
 }
 
 /// Text field object `field` (occurrence, field, repetition) shows on
@@ -952,12 +1034,32 @@ pub fn pdf(
             if let Some(bg) = plook.background {
                 out.fill_rect((ml, mt + band.y, layout.width.max(1.0), p.height), bg);
             }
+            let at = printed(
+                layout,
+                layout.objects.iter().filter(|o| {
+                    let top = layout.absolute(o).top;
+                    top >= p.top && top < p.top + p.height && !ctx.skipped(o)
+                }),
+                |o| {
+                    o.field
+                        .map(|f| ctx.field_text(f, band.record, &group, body))
+                },
+                |o, s| {
+                    let lk = layout
+                        .objects
+                        .iter()
+                        .position(|x| x.id == o.id)
+                        .map(|i| &looks[i]);
+                    lk.map_or(0.0, |lk| {
+                        f64::from(chart::text_width(s, lk.font_size, lk.bold))
+                    })
+                },
+            );
             // Objects are stored front to back: paint them in reverse.
             for (o, lk) in layout.objects.iter().zip(&looks).rev() {
-                let ab = layout.absolute(o);
-                if ab.top < p.top || ab.top >= p.top + p.height || ctx.skipped(o) {
+                let Some(ab) = at.get(&o.id) else {
                     continue;
-                }
+                };
                 let r = (
                     ml + ab.left,
                     ab.top + dy,

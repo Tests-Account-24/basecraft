@@ -240,6 +240,25 @@ pub fn groups(db: &Database, table: u32, found: &[usize], fields: &[u32]) -> Vec
     .unwrap_or_default()
 }
 
+/// PRN-01: `found` (records of `table`, sorted by the fields `sort`)
+/// split into pages by the clean-room `fmstore::paginate`, fields named by
+/// their id in decimal.
+pub fn paginate(
+    db: &Database,
+    table: u32,
+    found: &[usize],
+    sort: &[u32],
+    parts: &[fmstore::paginate::ReportPart],
+    setup: &fmstore::paginate::PageSetup,
+) -> Vec<fmstore::paginate::Page> {
+    let mut set = fmfind::sort::FoundSet::new(ids(found));
+    if !sort.is_empty() {
+        set.state = fmfind::sort::SortState::Sorted;
+        set.spec = Some(fmfind::sort::SortSpec::new(keys(sort)));
+    }
+    fmstore::paginate::paginate(parts, &Tbl { db, table }, &set, setup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

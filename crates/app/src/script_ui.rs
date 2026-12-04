@@ -329,7 +329,7 @@ impl App {
             l.id,
             &found,
             &self.last_sort,
-            &print::Paper::letter(),
+            &crate::preview::pdf_paper(l),
             existing,
         ) {
             Ok((b, _)) => Some(b),
