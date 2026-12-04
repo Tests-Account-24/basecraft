@@ -8,6 +8,12 @@
 //! with the last id (key 0), a name index `[1].[1]` (collation key → id), the
 //! display order `[1].[3]` (position → id), the count (key 4) and a change
 //! counter (key 252), and one node per object in `[5]`.
+//!
+//! Tables, the catalogue part of fields, and new value lists are written by
+//! `fmstore` (SCH-01, SCH-02, SCH-06) through `Editor::store`; the
+//! editor writes what those specs do not type (calculations, lookups,
+//! dependencies, occurrences, layouts, relationships, custom functions,
+//! value list changes).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +21,9 @@ use crate::calc::{self, FileNames};
 use crate::collate;
 use crate::custom_functions::{self, CustomFunction};
 use crate::graph::{JoinOp, Predicate, Relationship, SortKey, TableOccurrence};
-use crate::save::{encode_text, entry_kv, fresh_uuid, id_ref, len_int, path_elem, read_len_int};
+use crate::save::{
+    AUTHOR, encode_text, entry_kv, fresh_uuid, id_ref, len_int, path_elem, read_len_int,
+};
 use crate::schema::{self, AutoStamp, DataType, Field, FieldKind, Indexing, SummaryOp};
 pub use crate::schema::{Lookup, NoMatch};
 use crate::valuelists::{Source, ValueList};
@@ -51,6 +59,24 @@ impl From<Error> for EditError {
     fn from(e: Error) -> Self {
         EditError::File(e)
     }
+}
+
+/// `fmstore`'s refusals; the editor's own checks (empty name, name used,
+/// unknown id) come first and keep their variants.
+impl From<fmstore::tables::TableError> for EditError {
+    fn from(e: fmstore::tables::TableError) -> Self {
+        EditError::Invalid(e.to_string())
+    }
+}
+
+impl From<fmstore::fields::FieldError> for EditError {
+    fn from(e: fmstore::fields::FieldError) -> Self {
+        EditError::Invalid(e.to_string())
+    }
+}
+
+fn storage() -> fmstore::update::Layout {
+    fmstore::update::Layout::default()
 }
 
 impl From<calc::CompileError> for EditError {
@@ -319,6 +345,31 @@ fn type_code(d: DataType) -> u8 {
     }
 }
 
+/// What `fmstore::fields::create_field` writes for `spec`: the
+/// [`option_block`] definition, the comment and the side keys `0C`, `0D`,
+/// `21`, `22`. Calculations, lookups, summaries and dependencies are
+/// written by [`Editor::write_field`].
+fn new_field(spec: &FieldSpec, language: u32) -> Res<fmstore::fields::NewField> {
+    let bad = || EditError::Invalid(format!("unsupported field type: {}", spec.name));
+    let d = fmstore::fields::Definition::parse(&option_block(spec, language)).ok_or_else(bad)?;
+    let (a, normal) = (&spec.auto_enter, spec.field_type == FieldType::Normal);
+    let range = spec.validation.range.clone().filter(|_| normal);
+    Ok(fmstore::fields::NewField {
+        kind: d.kind().ok_or_else(bad)?,
+        data_type: d.data_type().ok_or_else(bad)?,
+        repetitions: d.repetitions(),
+        options: d.options(),
+        side: fmstore::fields::SideKeys {
+            next_serial: a.serial.clone().filter(|_| normal),
+            data: a.constant.clone().filter(|_| normal),
+            range_low: range.as_ref().map(|r| r.0.clone()),
+            range_high: range.map(|r| r.1),
+        },
+        comment: (!spec.comment.is_empty()).then(|| spec.comment.clone()),
+        formula: BTreeMap::new(),
+    })
+}
+
 fn stamp_code(s: AutoStamp) -> u8 {
     use AutoStamp::*;
     match s {
@@ -518,6 +569,36 @@ fn to_ref(to: u32) -> Vec<u8> {
     v
 }
 
+/// Key 2 of a new occurrence of base table `t`: 02 01 00, base table
+/// (len, 02, path int), left, top, width and height (f32), u32 80, u32 0,
+/// colour. FileMaker lays out occurrences of size 0 when it shows the
+/// graph; BaseCraft places a new one to the right of the others (unplaced
+/// ones counted in a row, as FileMaker places them), 131 × 111 points.
+fn occurrence_def(names: &FileNames, t: u32) -> Vec<u8> {
+    let mut unplaced = 0.0;
+    let right = names
+        .occurrences
+        .iter()
+        .map(|o| {
+            if o.width > 0.0 {
+                o.left + o.width
+            } else {
+                unplaced += 188.0;
+                unplaced - 37.0
+            }
+        })
+        .fold(0.0f32, f32::max);
+    let b = path_elem(t);
+    let mut def = vec![2, 1, 0, 1 + b.len() as u8, 2];
+    def.extend(b);
+    for v in [right + 57.0, 20.0, 131.0, 111.0] {
+        def.extend(v.to_be_bytes());
+    }
+    def.extend([0, 0, 0, 0x50, 0, 0, 0, 0]);
+    def.extend([0x78, 0x78, 0x78, 0xFF]);
+    def
+}
+
 fn kv(path: Vec<Vec<u8>>, key: u32, data: Vec<u8>) -> Entry {
     let item = if data.is_empty() && key < 0x100 {
         vec![0x00, key as u8]
@@ -596,7 +677,6 @@ pub struct Editor {
     seed: u64,
 }
 
-const TABLES: [u32; 3] = [3, 16, 1];
 const OCCURRENCES: [u32; 3] = [3, 17, 1];
 const LAYOUTS: [u32; 2] = [4, 1];
 
@@ -615,6 +695,20 @@ impl Editor {
     pub fn finish(mut self) -> Result<Vec<u8>, Error> {
         write::sort(&mut self.entries);
         write::build(&self.header, &self.entries)
+    }
+
+    /// Runs an `fmstore` writer (SCH-01, 02, 06) on the file as it is now,
+    /// then reads the entries back. Nothing changes when `op` fails.
+    // ponytail: rebuilds the file before each fmstore write; keep the bytes
+    // between writes if Manage Database gets slow on large files.
+    fn store<T>(&mut self, op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
+        write::sort(&mut self.entries);
+        let mut bytes = write::build(&self.header, &self.entries)?;
+        let v = op(&mut bytes)?;
+        let file = File::from_bytes(bytes)?;
+        self.header = file.bytes()[..crate::SECTOR].to_vec();
+        self.entries = write::entries_to_rewrite(&file)?;
+        Ok(v)
     }
 
     fn uuid(&mut self) -> Vec<u8> {
@@ -807,12 +901,6 @@ impl Editor {
         self.bump(c.header.clone());
     }
 
-    fn tables_cat() -> Catalog {
-        Catalog {
-            header: sp(&TABLES),
-            refs: Refs::Id,
-        }
-    }
     fn occurrences_cat() -> Catalog {
         Catalog {
             header: sp(&OCCURRENCES),
@@ -822,12 +910,6 @@ impl Editor {
     fn layouts_cat() -> Catalog {
         Catalog {
             header: sp(&LAYOUTS),
-            refs: Refs::Id,
-        }
-    }
-    fn fields_cat(t: u32) -> Catalog {
-        Catalog {
-            header: sp(&[t, 3, 1]),
             refs: Refs::Id,
         }
     }
@@ -991,46 +1073,21 @@ impl Editor {
         {
             return Err(EditError::Exists(name.into()));
         }
-        let tc = Self::tables_cat();
-        let t = self
-            .cat_last(&tc)
-            .max(names.tables.iter().map(|x| x.id).max().unwrap_or(0))
-            .max(128)
-            + 1;
-        self.cat_add(&tc, t, name);
-        let node = sp(&[3, 16, 5, t]);
-        let uuid = self.uuid();
-        self.set(node.clone(), 16, encode_text(name));
-        self.set(node.clone(), 216, uuid);
-        self.set(node, 252, len_int(1));
-        // Field catalog of the new table.
-        let fc = Self::fields_cat(t);
-        self.ensure(sp(&[t, 3, 5]));
-        self.ensure(sp(&[t, 3, 1, 14]));
-        self.set(fc.header.clone(), 4, 0u32.to_be_bytes().to_vec());
-        let uuid = self.uuid();
-        self.set(fc.header.clone(), 216, uuid);
-        self.set(fc.header, 252, len_int(1));
-        // Occurrence, named like the table when that name is free.
-        let to_name = if names
-            .occurrences
-            .iter()
-            .any(|o| o.name.eq_ignore_ascii_case(name))
-        {
-            (2..)
-                .map(|i| format!("{name} {i}"))
-                .find(|n| {
-                    !names
-                        .occurrences
-                        .iter()
-                        .any(|o| o.name.eq_ignore_ascii_case(n))
-                })
-                .unwrap_or_default()
-        } else {
-            name.to_string()
-        };
-        let to = self.add_occurrence(t, &to_name)?;
-        let layout = self.add_layout(to, name)?;
+        // SCH-01: the table, its occurrence (named like it, or `name 2`…)
+        // and their catalog entries. Its five default fields go: BaseCraft's
+        // new tables have none (Manage Database adds its own, with a key
+        // formula fmstore does not write).
+        let made = self.store(|b| {
+            let c = fmstore::tables::create_table(b, name, AUTHOR, storage())?;
+            for f in 1..=5 {
+                fmstore::fields::delete_field(b, c.id, f, AUTHOR, storage())?;
+            }
+            Ok(c)
+        })?;
+        let (t, to) = (crate::store_id(made.id), crate::store_id(made.occurrence));
+        let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
+        self.set(node, 2, occurrence_def(&names, t));
+        let layout = self.add_layout(to, &made.name.name)?;
         Ok((t, to, layout))
     }
 
@@ -1055,35 +1112,9 @@ impl Editor {
             return Err(EditError::NotFound(format!("table {t}")));
         }
         self.cat_add(&oc, to, name);
-        // Key 2: 02 01 00, base table (len, 02, path int), left, top, width
-        // and height (f32), u32 80, u32 0, colour. FileMaker lays out
-        // occurrences of size 0 when it shows the graph; BaseCraft places a
-        // new one to the right of the others (unplaced ones counted in a
-        // row, as FileMaker places them), 131 × 111 points.
-        let mut unplaced = 0.0;
-        let right = names
-            .occurrences
-            .iter()
-            .map(|o| {
-                if o.width > 0.0 {
-                    o.left + o.width
-                } else {
-                    unplaced += 188.0;
-                    unplaced - 37.0
-                }
-            })
-            .fold(0.0f32, f32::max);
-        let b = path_elem(t);
-        let mut def = vec![2, 1, 0, 1 + b.len() as u8, 2];
-        def.extend(b);
-        for v in [right + 57.0, 20.0, 131.0, 111.0] {
-            def.extend(v.to_be_bytes());
-        }
-        def.extend([0, 0, 0, 0x50, 0, 0, 0, 0]);
-        def.extend([0x78, 0x78, 0x78, 0xFF]);
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         let uuid = self.uuid();
-        self.set(node.clone(), 2, def);
+        self.set(node.clone(), 2, occurrence_def(&names, t));
         self.set(node.clone(), 16, encode_text(name));
         self.set(node, 216, uuid);
         Ok(to)
@@ -1353,49 +1384,27 @@ impl Editor {
         {
             return Err(EditError::Exists(name.into()));
         }
-        let node = sp(&[3, 16, 5, t]);
-        self.set(node.clone(), 16, encode_text(name));
-        self.bump(node);
-        self.cat_rename(&Self::tables_cat(), t, name);
-        for o in names
-            .occurrences
-            .iter()
-            .filter(|o| o.base_table == t && o.name == old)
-        {
-            if names
-                .occurrences
-                .iter()
-                .any(|x| x.name.eq_ignore_ascii_case(name))
-            {
-                continue;
+        let named_old: Vec<u32> = self
+            .layout_ids()
+            .into_iter()
+            .filter(|l| self.name_at(&sp(&[4, 5, *l])).as_ref() == Some(&old))
+            .collect();
+        // SCH-01: the table, the occurrence named `old` and the layouts
+        // `[4].[5].[L]` named `old`.
+        let new =
+            self.store(|b| Ok(fmstore::tables::rename_table(b, t, name, AUTHOR, storage())?.name))?;
+        // The layout catalog `[4].[1]` (not written by SCH-01), and the
+        // names SCH-01 misses: a long form `[4].[5].[L].[16]`.
+        for l in named_old {
+            let lp = sp(&[4, 5, l]);
+            if self.name_at(&lp).as_ref() != Some(&new) {
+                self.set(lp.clone(), 16, encode_text(&new));
+                self.bump(lp);
             }
-            let node = [sp(&[3, 17, 5]), vec![to_elem(o.id)]].concat();
-            self.set(node.clone(), 16, encode_text(name));
-            self.bump(node);
-            self.cat_rename(&Self::occurrences_cat(), o.id, name);
-            for l in self.layouts_on(o.id) {
-                let lp = sp(&[4, 5, l]);
-                if self.name_at(&lp).as_ref() == Some(&old) {
-                    self.set(lp.clone(), 16, encode_text(name));
-                    self.bump(lp);
-                    self.set(sp(&[4, 1, 7, l]), 16, encode_text(name));
-                    self.cat_rename(&Self::layouts_cat(), l, name);
-                }
-            }
+            self.set(sp(&[4, 1, 7, l]), 16, encode_text(&new));
+            self.cat_rename(&Self::layouts_cat(), l, &new);
         }
         Ok(())
-    }
-
-    fn layouts_on(&self, to: u32) -> Vec<u32> {
-        let x = 0x10_4000 | to as u64;
-        self.layout_ids()
-            .into_iter()
-            .filter(|l| {
-                self.get(&sp(&[4, 5, *l]), 2)
-                    .and_then(|d| crate::pb::Msg::parse(&d)?.uint(2))
-                    == Some(x)
-            })
-            .collect()
     }
 
     /// Deletes table `t` with its fields and records, its table
@@ -1406,10 +1415,8 @@ impl Editor {
         if !names.tables.iter().any(|x| x.id == t) {
             return Err(EditError::NotFound(format!("table {t}")));
         }
-        self.remove_tree(&sp(&[3, 16, 5, t]));
-        self.cat_remove(&Self::tables_cat(), t);
-        self.remove_tree(&sp(&[t]));
-        self.remove_tree(&sp(&[3, 17, 1, 14, t]));
+        // SCH-01: the catalog entry, the table subtree and `[3].[17].[1].[14].[T]`.
+        self.store(|b| Ok(fmstore::tables::delete_table(b, t, AUTHOR, storage())?))?;
         let tos: Vec<u32> = names
             .occurrences
             .iter()
@@ -1897,20 +1904,18 @@ impl Editor {
     /// Adds a value list; returns its id.
     pub fn add_value_list(&mut self, name: &str, source: &Source) -> Res<u32> {
         self.check_value_list(None, name, source)?;
-        let c = Self::value_lists_cat();
-        let id = self
-            .value_lists()
-            .iter()
-            .map(|v| v.id)
-            .fold(self.cat_last(&c), u32::max)
-            + 1;
-        self.cat_add(&c, id, name);
-        let ids = c.sub(7);
-        self.ensure(ids.clone());
-        self.entries.push(kv(ids, id, Vec::new()));
-        let u = self.uuid();
-        self.set(sp(&[33, 5, id]), 216, u);
-        self.write_value_list(id, name, source);
+        let def = fmstore::valuelists::VlDef::parse(&crate::valuelists::definition(source))
+            .ok_or_else(|| EditError::Invalid("value list definition".into()))?;
+        let values: Vec<&str> = match source {
+            Source::Custom(v) if !v.is_empty() => v.split('\r').collect(),
+            _ => Vec::new(),
+        };
+        // SCH-06: the catalog entry, its indexes, definition and values.
+        let id = self.store(|b| {
+            let id =
+                fmstore::valuelists::create_value_list(b, name, &def, &values, AUTHOR, storage())?;
+            Ok(crate::store_id(id))
+        })?;
         Ok(id)
     }
 
@@ -2057,18 +2062,19 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
-        let fc = Self::fields_cat(t);
-        let f = self
-            .cat_last(&fc)
-            .max(tb.fields.keys().copied().max().unwrap_or(0))
-            + 1;
-        // Register the name first: a calculation may refer to the field itself.
-        self.set(sp(&[t, 3, 5, f]), 16, encode_text(&spec.name));
+        let new = new_field(spec, self.language)?;
+        let before = (self.header.clone(), self.entries.clone());
+        // SCH-02 / SCH-03: the catalog entry and its indexes, definition,
+        // comment and side keys. The name is then known: a calculation may
+        // refer to the field itself.
+        let f = self.store(|b| {
+            let (f, _) = fmstore::fields::create_field(b, t, &spec.name, &new, AUTHOR, storage())?;
+            Ok(crate::store_id(f))
+        })?;
         if let Err(e) = self.write_field(t, f, spec) {
-            self.remove_tree(&sp(&[t, 3, 5, f]));
+            (self.header, self.entries) = before;
             return Err(e);
         }
-        self.cat_add(&fc, f, &spec.name);
         Ok(f)
     }
 
@@ -2092,12 +2098,20 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
-        let renamed = old.name != spec.name;
-        self.write_field(t, f, spec)?;
-        if renamed {
-            self.cat_rename(&Self::fields_cat(t), f, &spec.name);
-        } else {
-            self.bump(Self::fields_cat(t).header);
+        if old.name == spec.name {
+            self.write_field(t, f, spec)?;
+            self.bump(sp(&[t, 3, 1]));
+            return Ok(());
+        }
+        let before = (self.header.clone(), self.entries.clone());
+        // SCH-02: the name and its name and type index keys.
+        self.store(|b| {
+            fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
+            Ok(())
+        })?;
+        if let Err(e) = self.write_field(t, f, spec) {
+            (self.header, self.entries) = before;
+            return Err(e);
         }
         Ok(())
     }
@@ -2132,10 +2146,9 @@ impl Editor {
         {
             return Err(EditError::NotFound(format!("field {f}")));
         }
-        self.remove_tree(&sp(&[t, 3, 5, f]));
-        self.cat_remove(&Self::fields_cat(t), f);
-        self.unindex(&sp(&[t, 3, 1, 6]), &id_ref(f));
-        self.remove_tree(&sp(&[t, 1, f]));
+        // SCH-02: the entry, its index entries, its `FFF0` list, its index
+        // `[T].[1].[F]` and its values in every record.
+        self.store(|b| Ok(fmstore::fields::delete_field(b, t, f, AUTHOR, storage())?))?;
         // Dependencies of the field and on the field.
         self.remove_tree(&lookup_deps(t, f));
         for d in [32880, 32881] {
@@ -2147,18 +2160,6 @@ impl Editor {
                     && entry_kv(e).is_some_and(|(k, _)| k == f))
             });
         }
-        // Values in records: key F of [T].[5].[R], long values [R].[F].
-        let rp = sp(&[t, 5]);
-        let fe = path_elem(f);
-        self.entries.retain(|e| {
-            if !e.path.starts_with(&rp) || e.path.len() < 3 {
-                return true;
-            }
-            match e.path.len() {
-                3 => !entry_kv(e).is_some_and(|(k, _)| k == f),
-                _ => e.path[3] != fe,
-            }
-        });
         self.remove_tree(&sp(&[3, 17, 1, 14, t]));
         Ok(())
     }
@@ -2391,8 +2392,7 @@ impl Editor {
             }
         }
         // Type index [T].[3].[1].[6].
-        let fc = Self::fields_cat(t);
-        let tp = fc.sub(6);
+        let tp = sp(&[t, 3, 1, 6]);
         self.unindex(&tp, &id_ref(f));
         if let Some(key) =
             collate::field_type_key(options[0], options[1], spec.storage.global, &spec.name)
