@@ -1,5 +1,5 @@
-//! FileMaker calculation language: lexer, parser, pretty-printer and
-//! evaluator.
+//! FileMaker calculation language: formulas are read by the clean-room
+//! parser of CAL-01 (`cal01`, see [`parser`]) and run by this evaluator.
 //!
 //! ```
 //! let mut ctx = calc::MemoryContext::default();
@@ -11,7 +11,6 @@ pub mod collate;
 pub mod error;
 pub mod eval;
 pub mod functions;
-pub mod lexer;
 pub mod num;
 pub mod parser;
 pub mod schema;
@@ -27,9 +26,9 @@ pub use value::Value;
 /// Parses and evaluates `src`.
 /// The formula is read in the context's [`Context::formula_locale`].
 pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
-    let e = parse_in(
+    let e = parser::parse_stored(
         src,
-        &|n| ctx.custom_function(n).is_some(),
+        &|n| ctx.custom_function(n).map(|f| f.params.len()),
         ctx.formula_locale(),
     )?;
     let loc = ctx.locale();
@@ -40,9 +39,9 @@ pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
 /// result (0, or an error a function absorbed: `Count ( 1 ; 1/0 )` is 1
 /// with error 15).
 pub fn evaluate_with_code(src: &str, ctx: &mut dyn Context) -> Result<(Value, u32), EvalError> {
-    let e = parse_in(
+    let e = parser::parse_stored(
         src,
-        &|n| ctx.custom_function(n).is_some(),
+        &|n| ctx.custom_function(n).map(|f| f.params.len()),
         ctx.formula_locale(),
     )?;
     let loc = ctx.locale();

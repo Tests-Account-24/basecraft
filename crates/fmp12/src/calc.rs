@@ -276,7 +276,16 @@ pub fn decompile(b: &[u8], context: u32, names: &dyn Names) -> Result<String, Ca
                 let s = lookup(OPS, t)
                     .or_else(|| lookup(FUNCTIONS, t))
                     .ok_or_else(|| err(i))?;
+                // A keyword operator is a word: without a blank around it
+                // `2or$i` would read as one name (CAL-01 §2.1).
+                let keyword = matches!(t, 0x1E..=0x21);
+                if keyword && !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                }
                 out.push_str(s);
+                if keyword && !get(i + 1).is_some_and(|b| (0x0C..=0x0E).contains(&b)) {
+                    out.push(' ');
+                }
                 i += 1;
             }
         }

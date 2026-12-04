@@ -257,7 +257,7 @@ impl App {
                 let mut failed = Vec::new();
                 for (id, r) in pending {
                     let mut spec = r.spec();
-                    spec.formula = calc::lexer::delocalize(&spec.formula, loc);
+                    spec.formula = calc::parser::delocalize(&spec.formula, loc);
                     if let Err(e) = d.db.set_custom_function(&mut d.file, id, &spec) {
                         if round == 1 {
                             return Err(format!("{}: {e}", r.name));

@@ -374,6 +374,35 @@ pub fn lookup(name: &str) -> Option<&'static Func> {
     FUNCTIONS.iter().find(|f| f.name.eq_ignore_ascii_case(name))
 }
 
+/// A function calc evaluates beyond cal01's own, for the parser: its
+/// name and parameter counts. A reference function not implemented takes
+/// any count (error 1223 when evaluated).
+pub fn signature(name: &str) -> Option<(&'static str, usize, usize)> {
+    if let Some(f) = lookup(name) {
+        return Some((f.name, f.min, f.max));
+    }
+    REFERENCE
+        .lines()
+        .map(reference_name)
+        .find(|n| n.eq_ignore_ascii_case(name))
+        .map(|n| (n, 0, N))
+}
+
+/// The canonical name of a `Get` parameter of FileMaker Pro 26.
+pub fn get_parameter(flag: &str) -> Option<&'static str> {
+    GET_REFERENCE
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches("Get")
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim()
+        })
+        .find(|k| k.eq_ignore_ascii_case(flag) && *k != "flag")
+}
+
 /// Whether `name` is a FileMaker function (implemented or not).
 pub fn exists(name: &str) -> bool {
     lookup(name).is_some()
@@ -615,9 +644,18 @@ fn while_(ev: &mut Evaluator, a: &[Expr]) -> R {
 fn evaluate(ev: &mut Evaluator, a: &[Expr]) -> R {
     let src = ev.eval(&a[0])?.to_text();
     if let Some(triggers) = a.get(1) {
-        // Trigger fields only matter for stored calculations; evaluate for
-        // errors (a [list] is one: 1204).
-        ev.eval(triggers)?;
+        // Trigger fields only matter for stored calculations; evaluated
+        // for a missing field (102).
+        match triggers {
+            Expr::List(fields) => {
+                for f in fields {
+                    ev.eval(f)?;
+                }
+            }
+            f => {
+                ev.eval(f)?;
+            }
+        }
     }
     if src.trim().is_empty() {
         return Ok(Value::empty());
@@ -625,7 +663,7 @@ fn evaluate(ev: &mut Evaluator, a: &[Expr]) -> R {
     let ctx = &*ev.ctx;
     // Text that does not parse evaluates to "?" (not empty), the error
     // left for EvaluationError: IsEmpty ( Evaluate ( "1 +" ) ) is 0.
-    let custom = |n: &str| ctx.custom_function(n).is_some();
+    let custom = |n: &str| ctx.custom_function(n).map(|f| f.params.len());
     // LOC-01 §2.4: the text is read with the file locale, not the one the
     // formula itself is written in.
     let expr = match crate::parser::parse_in(&src, &custom, ctx.locale()) {
@@ -703,7 +741,7 @@ fn is_valid(ev: &mut Evaluator, a: &[Expr]) -> R {
 /// variables aside).
 fn is_valid_expression(ev: &mut Evaluator, a: &[Value]) -> R {
     let loc = ev.ctx.locale();
-    let Ok(e) = crate::parser::parse_in(&txt(a, 0), &|_| false, loc) else {
+    let Ok(e) = crate::parser::parse_in(&txt(a, 0), &|_| None, loc) else {
         return Ok(Value::bool(false));
     };
     Ok(Value::bool(fields_exist(ev, &e, &mut vec![])))
@@ -779,18 +817,7 @@ fn get(ev: &mut Evaluator, a: &[Expr]) -> R {
     else {
         return Err(EvalError::new(code::BAD_GET_PARAM, "invalid Get parameter"));
     };
-    let known = GET_REFERENCE.lines().map(|l| {
-        l.trim()
-            .trim_start_matches("Get")
-            .trim()
-            .trim_start_matches('(')
-            .trim_end_matches(')')
-            .trim()
-    });
-    let Some(canonical) = known
-        .into_iter()
-        .find(|k| k.eq_ignore_ascii_case(flag) && *k != "flag")
-    else {
+    let Some(canonical) = get_parameter(flag) else {
         return Err(EvalError::new(
             code::BAD_GET_PARAM,
             format!("{flag} is not a Get parameter"),

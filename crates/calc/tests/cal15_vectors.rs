@@ -117,7 +117,7 @@ fn cal15_vectors_through_calc() {
             fmlocale::en_us()
         };
         let mut ctx = context(locale);
-        if let Err(e) = calc::parse_in(src, &|_| false, locale)
+        if let Err(e) = calc::parse_in(src, &|_| None, locale)
             && e.code.to_string() != err
         {
             unparsed.push(format!("{loc} {id} `{src}`: {e}"));

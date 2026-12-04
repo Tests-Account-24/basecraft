@@ -134,30 +134,10 @@ fn own() -> Option<String> {
 
 /// Whether formula `src` parses in locale `loc` as FileMaker reads a
 /// pasted one (LOC-01 v1.3): where the decimal mark is `,`, a number
-/// written with `.` and a `,` between parameters do not.
-fn parses_in(src: &str, loc: calc::Locale) -> bool {
-    use calc::lexer::Tok;
-    // A comment alone: what `fmstore` keeps of one that does not parse.
-    if calc::lexer::lex(src, loc).is_ok_and(|t| t.iter().all(|t| matches!(t.tok, Tok::Eof))) {
-        return true;
-    }
-    // Unknown function names may be custom functions.
-    let (Ok(toks), Ok(_)) = (
-        calc::lexer::lex(src, loc),
-        calc::parser::parse_in(src, &|_| true, loc),
-    ) else {
-        return false;
-    };
-    if loc.decimal_sep == '.' {
-        return true;
-    }
-    // The lexer reads `1.5` there as a field name, and `,` as `;`.
-    let s: Vec<char> = src.chars().collect();
-    toks.iter().all(|t| match &t.tok {
-        Tok::Ident { name, quoted: true } => !name.starts_with(|c: char| c.is_ascii_digit()),
-        Tok::Sym(";") => s.get(t.pos) != Some(&','),
-        _ => true,
-    })
+/// written with `.` and a `,` between parameters do not. A comment alone
+/// (what `fmstore` keeps of one that does not parse) does.
+fn parses_in(src: &str, loc: calc::Locale, custom: calc::parser::Custom) -> bool {
+    calc::parse_in(src, custom, loc).is_ok()
 }
 
 /// Pastes `xml` into the file `bytes` at `target`. Formulas are compiled
@@ -172,11 +152,18 @@ pub fn paste(
 ) -> Result<Pasted, String> {
     let names = script::text::Names { db, scripts: &[] };
     let loc = db.active_locale();
+    // Custom functions with their parameter counts.
+    let custom = |n: &str| {
+        db.custom_functions
+            .by_name
+            .get(&n.to_lowercase())
+            .map(|f| f.params.len())
+    };
     let compile = |src: &str, site: CalcSite<'_>| -> Option<fmstore::scripts::Calc> {
-        if !parses_in(src, loc) {
+        if !parses_in(src, loc, &custom) {
             return None;
         }
-        let src = calc::lexer::delocalize(src, loc);
+        let src = calc::parser::delocalize(src, loc);
         let c = match site {
             CalcSite::Field { occurrence, .. } => fmp12::calc::compile(&src, occurrence, &names),
             CalcSite::CustomFunction { params } => {
@@ -493,11 +480,11 @@ mod tests {
     #[test]
     fn pasted_formulas_in_the_active_locale() {
         let (fr, en) = (calc::value::preset(24), calc::value::preset(0));
-        assert!(parses_in("1,5 + 0", fr));
-        assert!(parses_in("Date ( 1 ; 2 ; 2019 )", fr));
-        assert!(!parses_in("1.5 + 0", fr));
-        assert!(!parses_in("Date ( 1 , 2 , 2019 )", fr));
-        assert!(parses_in("1.5 + 0", en));
-        assert!(!parses_in("1,5 + 0", en));
+        assert!(parses_in("1,5 + 0", fr, &|_| None));
+        assert!(parses_in("Date ( 1 ; 2 ; 2019 )", fr, &|_| None));
+        assert!(!parses_in("1.5 + 0", fr, &|_| None));
+        assert!(!parses_in("Date ( 1 , 2 , 2019 )", fr, &|_| None));
+        assert!(parses_in("1.5 + 0", en, &|_| None));
+        assert!(!parses_in("1,5 + 0", en, &|_| None));
     }
 }
