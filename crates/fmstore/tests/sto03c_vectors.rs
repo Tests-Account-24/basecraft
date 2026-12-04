@@ -1107,3 +1107,49 @@ fn apply_property() {
         }
     }
 }
+
+/// An index page below page 1 with a 3-byte key in the length-prefixed
+/// form `1B 03 …` (not the shortest, rule 5; BaseCraft's fmp12 writer made
+/// such pages): a change elsewhere must not patch its child numbers one
+/// byte off. The page is re-encoded; the file opens and keeps its items.
+#[test]
+fn long_form_index_key_is_not_patched() {
+    let mut items = Items::new();
+    for i in 0..400u16 {
+        let [a, b] = i.to_be_bytes();
+        items.insert(v(&[&[5], &[0xC0, a, b]]), vec![a, b, 1, 2, 3]);
+    }
+    let layout = lay(150, 60);
+    let mut f = file(&items, layout);
+    let lv = levels(&f);
+    assert!(lv.len() >= 3, "{lv:?}");
+    // The last level-1 page: its first entry with a 3-byte key, rewritten
+    // as `1B 03 key child`.
+    let ones = &lv[lv.len() - 2];
+    let p = ones[ones.len() - 1];
+    let pg = page(&f, p);
+    let e = ok(index_entries(&pg))
+        .into_iter()
+        .find(|e| matches!(&e.start, Start::Key(k) if k.last().is_some_and(|k| k.len() == 3)))
+        .unwrap_or_else(|| panic!("no 3-byte key in page {p}"));
+    let mut data = pg.data().to_vec();
+    assert_eq!(data[e.offset] & 0x3F, 0x13);
+    data[e.offset] = (data[e.offset] & 0xC0) | 0x1B;
+    data.insert(e.offset + 1, 3);
+    set_data(&mut f, p, &data);
+    let entries = |f: &[u8]| -> Vec<(Start, u32)> {
+        ok(index_entries(&page(f, p)))
+            .into_iter()
+            .map(|e| (e.start, e.child))
+            .collect()
+    };
+    let before = entries(&f);
+    ok(Header::open(&f));
+    // A change in the lowest leaf, under another level-1 page.
+    let first = ok(items.keys().next().cloned().ok_or("empty"));
+    items.insert(first.clone(), b"changed".to_vec());
+    ok(put(&mut f, first, b"changed".to_vec(), layout));
+    ok(Header::open(&f));
+    assert!(same_items(&f, &items));
+    assert_eq!(entries(&f), before);
+}
