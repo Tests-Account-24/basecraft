@@ -66,6 +66,35 @@ pub trait Context {
         Ok(vec![self.field(table, name, 1)?])
     }
 
+    /// CAL-16: the repetitions of a field of the current record, which an
+    /// aggregate reads one by one ([`Context::field`]). Defaults to how
+    /// many values [`Context::field_values`] gives.
+    fn repetitions(&mut self, table: Option<&str>, name: &str) -> usize {
+        self.field_values(table, name).map_or(1, |v| v.len().max(1))
+    }
+
+    /// CAL-16: whether `table` is an occurrence related to the current
+    /// one; an aggregate then reads every related record
+    /// ([`Context::record_count`], [`Context::nth_record`]).
+    fn is_related(&mut self, table: &str) -> bool {
+        let _ = table;
+        false
+    }
+
+    /// The number of related records of `table` (or of the found set for
+    /// `None`).
+    fn record_count(&mut self, table: Option<&str>) -> Result<usize, EvalError> {
+        let _ = table;
+        Ok(1)
+    }
+
+    /// Whether a field has the number type: over related records, `Count`
+    /// leaves out its values that are text without a digit (CAL-16 §2.2).
+    fn is_number_field(&mut self, table: Option<&str>, name: &str) -> bool {
+        let _ = (table, name);
+        false
+    }
+
     /// Extend ( field ): in repetition n of a repeating calculation, the
     /// value of a non-repeating field (which a plain reference only sees in
     /// repetition 1). Defaults to the plain reference.

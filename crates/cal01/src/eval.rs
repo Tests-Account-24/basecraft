@@ -639,7 +639,7 @@ impl<'c> Eval<'c> {
     }
 
     fn call(&mut self, f: &str, args: &[Expr]) -> R {
-        if self.ctx.host_function(f, args.len()) {
+        if self.ctx.host_function(f, args) {
             return self.host(f, args);
         }
         match f {
@@ -995,6 +995,14 @@ impl<'c> Eval<'c> {
     /// recorded (CAL-04 §2.2); `List` shows them as `?`.
     fn aggregate(&mut self, f: &str, args: &[Expr]) -> R {
         // (value, read from a related number field, a constant argument)
+        // §2.1: a single argument that is not a field is refused (1214),
+        // here when the parser left the check to evaluation.
+        if let [a] = args
+            && !matches!(a, Expr::Field { .. } | Expr::LetRef(_))
+            && !matches!(a, Expr::Call("GetRepetition", r) if matches!(r.first(), Some(Expr::Field { .. })))
+        {
+            return Err(1214);
+        }
         let mut vals: Vec<(R, bool, bool)> = Vec::new();
         let mut related = false;
         for a in args {

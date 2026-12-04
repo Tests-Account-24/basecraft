@@ -36,8 +36,9 @@ pub enum Imp {
     Lazy(LazyFn),
     /// Arguments are evaluated first, then the clean-room `cal01` runs it.
     Cal01,
-    /// cal01's evaluator runs it on the formula itself (`crate::bridge`).
-    Native,
+    /// cal01's evaluator runs it on the formula itself (`crate::bridge`);
+    /// calc's own version, if any, only where the bridge keeps it.
+    Native(Option<LazyFn>),
 }
 
 pub struct Func {
@@ -73,7 +74,16 @@ const fn n(name: &'static str, min: usize, max: usize) -> Func {
         name,
         min,
         max,
-        imp: Imp::Native,
+        imp: Imp::Native(None),
+    }
+}
+
+const fn n_or(name: &'static str, min: usize, max: usize, f: LazyFn) -> Func {
+    Func {
+        name,
+        min,
+        max,
+        imp: Imp::Native(Some(f)),
     }
 }
 
@@ -108,18 +118,18 @@ pub static FUNCTIONS: &[Func] = &[
     l("GetFieldName", 1, 1, get_field_name),
     l("GetRepetition", 2, 2, get_repetition),
     l("Extend", 1, 1, extend),
-    l("Last", 1, 1, last),
+    n_or("Last", 1, 1, last),
     // aggregates
-    l("Sum", 1, N, sum),
-    l("Average", 1, N, average),
-    l("Count", 1, N, count),
+    n_or("Sum", 1, N, sum),
+    n_or("Average", 1, N, average),
+    n_or("Count", 1, N, count),
     l("Min", 1, N, min),
     l("Max", 1, N, max),
-    l("StDev", 1, N, stdev),
-    l("StDevP", 1, N, stdevp),
-    l("Variance", 1, N, variance),
-    l("VarianceP", 1, N, variancep),
-    l("List", 1, N, list),
+    n_or("StDev", 1, N, stdev),
+    n_or("StDevP", 1, N, stdevp),
+    n_or("Variance", 1, N, variance),
+    n_or("VarianceP", 1, N, variancep),
+    n_or("List", 1, N, list),
     l("NPV", 2, 2, npv),
     // number
     c("Abs", 1, 1),
@@ -479,7 +489,8 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> R {
                 .collect::<Result<Vec<_>, _>>()?;
             g(ev, &vals)
         }
-        Imp::Native => unreachable_native(f.name),
+        Imp::Native(Some(g)) => g(ev, args),
+        Imp::Native(None) => unreachable_native(f.name),
         Imp::Cal01 => {
             let vals = args
                 .iter()

@@ -277,9 +277,9 @@ pub trait Context {
         None
     }
     /// Integration hook: whether the host evaluates function `name`
-    /// (canonical name) with `args` parameters instead of this crate
+    /// (canonical name) on `args` instead of this crate
     /// ([`Context::call_host`]).
-    fn host_function(&self, _name: &str, _args: usize) -> bool {
+    fn host_function(&self, _name: &str, _args: &[Expr]) -> bool {
         false
     }
     /// Integration hook: a function [`Context::host_function`] claims, on

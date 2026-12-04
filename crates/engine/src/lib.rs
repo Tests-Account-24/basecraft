@@ -2650,6 +2650,38 @@ impl calc::Context for RecordContext<'_, '_> {
             .collect())
     }
 
+    fn repetitions(&mut self, table: Option<&str>, name: &str) -> usize {
+        self.resolve(table, name)
+            .map_or(1, |(_, _, f, _)| repetitions(f) as usize)
+    }
+
+    /// An occurrence other than the current one (or another occurrence of
+    /// its table when there is none).
+    fn is_related(&mut self, table: &str) -> bool {
+        self.db
+            .to_named(table)
+            .is_some_and(|to| !(to.id == self.to || (self.to == 0 && to.base_table == self.table)))
+    }
+
+    /// The related records of `table`, or the found set.
+    fn record_count(&mut self, table: Option<&str>) -> Result<usize, calc::EvalError> {
+        match table {
+            Some(t) if self.is_related(t) => {
+                let to = self
+                    .db
+                    .to_named(t)
+                    .ok_or_else(|| calc::EvalError::new(106, format!("{t} missing")))?;
+                Ok(self.db.related(self.to, self.record, to.id).len())
+            }
+            _ => Ok(self.found_records().len()),
+        }
+    }
+
+    fn is_number_field(&mut self, table: Option<&str>, name: &str) -> bool {
+        self.resolve(table, name)
+            .is_ok_and(|(_, _, f, _)| f.data_type == DataType::Number)
+    }
+
     fn schema(&mut self, file: &str) -> Option<std::sync::Arc<calc::schema::Schema>> {
         // ponytail: only the current file is known; rebuilt on each call.
         (file.is_empty()).then(|| std::sync::Arc::new(self.db.calc_schema("")))

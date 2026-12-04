@@ -199,9 +199,37 @@ impl cal01::Context for Bridge<'_> {
         Some(self.out(v))
     }
 
-    /// Related or not is known when evaluated (`Lookup`).
-    fn is_related(&self, _table: &str) -> bool {
-        true
+    fn is_related(&self, table: &str) -> bool {
+        self.ctx.borrow_mut().is_related(table)
+    }
+
+    fn repetitions(&self, table: Option<&str>, name: &str) -> usize {
+        self.ctx.borrow_mut().repetitions(table, name)
+    }
+
+    fn record_count(&self, table: Option<&str>) -> Result<usize, u32> {
+        self.ctx
+            .borrow_mut()
+            .record_count(table)
+            .map_err(|e| e.code)
+    }
+
+    fn record_field(
+        &self,
+        table: Option<&str>,
+        name: &str,
+        n: usize,
+        rep: i64,
+    ) -> Result<cal01::Value, u32> {
+        let v = self
+            .ctx
+            .borrow_mut()
+            .nth_record(table, name, rep.max(0) as usize, n);
+        v.map(|v| self.out(v)).map_err(|e| e.code)
+    }
+
+    fn is_number_field(&self, table: Option<&str>, name: &str) -> bool {
+        self.ctx.borrow_mut().is_number_field(table, name)
     }
 
     fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
@@ -225,10 +253,15 @@ impl cal01::Context for Bridge<'_> {
     /// Everything but the registry's [`functions::Imp::Native`] ones; those
     /// too with a parameter count out of range, for calc's checks (the
     /// formula was read with [`cal01::Context::deferred_checks`]).
-    fn host_function(&self, name: &str, args: usize) -> bool {
+    ///
+    /// An aggregate given a lone Let name stays calc's too: it sums the
+    /// value, where cal01 refuses it as at entry (CAL-16 v1.2 §2.1).
+    fn host_function(&self, name: &str, args: &[cal01::Expr]) -> bool {
         match functions::lookup(name) {
-            Some(f) if matches!(f.imp, functions::Imp::Native) => {
-                args < f.min.max(1) || args > f.max
+            Some(f) if matches!(f.imp, functions::Imp::Native(_)) => {
+                args.len() < f.min.max(1)
+                    || args.len() > f.max
+                    || matches!(args, [cal01::Expr::LetRef(_)])
             }
             _ => true,
         }
