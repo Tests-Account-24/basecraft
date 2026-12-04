@@ -335,7 +335,13 @@ pub(crate) fn arity_error(f: &str, n: usize) -> Option<u32> {
             .map(|&(f, lo, hi)| (f, (lo, hi)))
             .collect();
         for &(f, k) in crate::design::FUNCTIONS {
-            m.entry(f).or_insert((k, k));
+            // `DatabaseNames` and `WindowNames` are also written bare.
+            let lo = if bare(&f.to_lowercase()).is_some() {
+                0
+            } else {
+                k
+            };
+            m.entry(f).or_insert((lo, k));
         }
         for &f in CAL15 {
             if let Some(k) = cal15::arity(f) {
