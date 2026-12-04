@@ -1,79 +1,11 @@
-//! Number functions. Arithmetic, the transcendental functions, rounding,
-//! Factorial and the precision model are CAL-02's ([`cal02::Number`]); the
-//! other functions are built on its operations.
+//! The number functions calc still answers itself; the CAL-12 ones are
+//! cal01's (`Mod` stays here: FileMaker gives `Mod ( 5 ; "" )` error 15).
 
-use super::{int, number};
-use crate::error::{EvalError, code};
+use super::number;
+use crate::error::EvalError;
 use crate::eval::{Evaluator, R};
-use crate::num::{self, Num, Precision};
+use crate::num::{self, Num};
 use crate::value::Value;
-
-fn bad(what: &str) -> EvalError {
-    EvalError::new(code::NUMBER_DOMAIN, format!("{what}: invalid argument"))
-}
-
-/// Applies `f` to the first argument; empty input gives empty, text without
-/// a number counts as 0 (Abs ( "x" ) = 0).
-fn on_num(a: &[Value], f: impl FnOnce(Num) -> Option<Num>, what: &str) -> R {
-    if a[0].is_empty() {
-        return Ok(Value::empty());
-    }
-    f(a[0].num_or_zero())
-        .map(Value::num)
-        .ok_or_else(|| bad(what))
-}
-
-/// As [`on_num`] for a CAL-02 operation, with its error.
-fn on_num02(a: &[Value], f: impl FnOnce(Num) -> Result<Num, cal02::CalcError>) -> R {
-    if a[0].is_empty() {
-        return Ok(Value::empty());
-    }
-    f(a[0].num_or_zero()).map(Value::num).map_err(num::err)
-}
-
-pub fn abs(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(n.abs()), "Abs")
-}
-
-pub fn sign(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(
-        a,
-        |n| {
-            Some(num::int(match (n.is_zero(), n.value().is_negative()) {
-                (true, _) => 0,
-                (_, true) => -1,
-                _ => 1,
-            }))
-        },
-        "Sign",
-    )
-}
-
-/// Int, Floor, Ceiling and Truncate work on the shown value (CAL-02 §2.2:
-/// Floor ( 1/3 * 3 ) = 1).
-pub fn int_(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(n.int()), "Int")
-}
-
-pub fn floor(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(n.floor()), "Floor")
-}
-
-pub fn ceiling(_: &mut Evaluator, a: &[Value]) -> R {
-    on_num(a, |n| Some(n.ceiling()), "Ceiling")
-}
-
-/// An inexact number stays inexact: Round ( 1/3 ; 17 ) * 3 = 1.
-pub fn round(_: &mut Evaluator, a: &[Value]) -> R {
-    let p = int(a, 1)?.clamp(-400, 400);
-    on_num(a, |n| Some(n.round(p)), "Round")
-}
-
-/// Truncate ( 1/3 ; 20 ) * 3 = .9999999999999999.
-pub fn truncate(_: &mut Evaluator, a: &[Value]) -> R {
-    let p = int(a, 1)?.clamp(-400, 400);
-    on_num(a, |n| Some(n.truncate(p)), "Truncate")
-}
 
 fn divide_by_zero() -> EvalError {
     num::err(cal02::CalcError::DivisionByZero)
@@ -85,19 +17,6 @@ pub fn modulo(_: &mut Evaluator, a: &[Value]) -> R {
         return Err(divide_by_zero());
     }
     Ok(Value::num(num::modulo(&number(a, 0), &number(a, 1))?))
-}
-
-pub fn div(ev: &mut Evaluator, a: &[Value]) -> R {
-    let d = number(a, 1);
-    if a[0].is_empty() {
-        return Ok(Value::empty());
-    }
-    num::floor_div(&number(a, 0), &d, &ev.prec).map(Value::num)
-}
-
-pub fn sqrt(ev: &mut Evaluator, a: &[Value]) -> R {
-    let p = ev.prec;
-    on_num02(a, |n| n.sqrt(&p))
 }
 
 pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
@@ -115,44 +34,12 @@ pub fn random_u64() -> u64 {
     h.finish()
 }
 
+/// `Random` on cal01 (CAL-12 §2.7: 20 significant digits in [0, 1)).
 pub fn random(_: &mut Evaluator, _: &[Value]) -> R {
-    let f = (random_u64() >> 11) as f64 / (1u64 << 53) as f64;
-    Ok(Value::Number(
-        num::from_f64(f).unwrap_or_else(|| num::int(0)),
-    ))
-}
-
-/// Non-negative whole number argument up to 10,000; anything else is error 14.
-fn whole(a: &[Value], i: usize, what: &str) -> Result<i64, EvalError> {
-    num::whole(&number(a, i), 10_000).map_err(|_| bad(what))
-}
-
-pub fn factorial(_: &mut Evaluator, a: &[Value]) -> R {
-    let n = number(a, 0);
-    match a.len() {
-        1 => n.factorial(),
-        _ => n.factorial_k(&number(a, 1)),
+    let loc = crate::value::current_locale();
+    let out = cal01::evaluate("Random", loc, &mut cal01::MemoryContext::default());
+    match out.result {
+        Ok(v) => Ok(super::from_cal01(v, loc)),
+        Err(c) => Err(EvalError::new(c, "Random")),
     }
-    .map(Value::num)
-    .map_err(num::err)
-}
-
-pub fn combination(_: &mut Evaluator, a: &[Value]) -> R {
-    let (n, k) = (whole(a, 0, "Combination")?, whole(a, 1, "Combination")?);
-    if k > n {
-        return Err(bad("Combination"));
-    }
-    // C(n, i) = C(n, i-1) * (n-k+i) / i, each step a whole number, so the
-    // quotient is exact.
-    let k = k.min(n - k);
-    let mut acc = num::int(1);
-    for i in 1..=k {
-        let q = num::div(
-            &num::mul(&acc, &num::int(n - k + i))?,
-            &num::int(i),
-            &Precision::default(),
-        )?;
-        acc = num::shown(&q);
-    }
-    Ok(Value::num(acc))
 }

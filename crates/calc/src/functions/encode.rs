@@ -1,9 +1,9 @@
-//! Character codes, URL/Base64/hex encodings, digests and text encodings.
+//! Base64 helpers and CryptAuthCode (Char, Code and GetAsURLEncoded are
+//! cal01's, CAL-10a).
 
 use super::txt;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
-use crate::num;
 use crate::value::{Container, Value};
 use sha2::Digest;
 
@@ -13,55 +13,6 @@ pub(crate) fn bytes(v: &Value) -> Vec<u8> {
         Value::Container(c) => c.data.clone(),
         v => v.to_text().into_bytes(),
     }
-}
-
-/// Char ( 9800097 ) = "ab": five decimal digits per UTF-16 code unit,
-/// first unit in the lowest digits (an emoji takes two).
-// ponytail: a lone surrogate becomes U+FFFD; FileMaker keeps it.
-pub fn char(_: &mut Evaluator, a: &[Value]) -> R {
-    let n = num::shown(&a[0].num_or_zero()).truncate(0);
-    if n.value().is_negative() {
-        return Ok(Value::empty());
-    }
-    let digits = num::plain(n.value());
-    let mut units = Vec::new();
-    let mut end = digits.len();
-    while end > 0 {
-        let start = end.saturating_sub(5);
-        let code: u32 = digits[start..end].parse().unwrap_or(0);
-        if code != 0 && code <= 0xFFFF {
-            units.push(code as u16);
-        }
-        end = start;
-    }
-    Ok(Value::Text(String::from_utf16_lossy(&units)))
-}
-
-/// UTF-16 code units, five decimal digits each, first in the lowest digits:
-/// Code ( "😀" ) = 5683255357.
-pub fn code(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    if s.is_empty() {
-        return Ok(Value::empty());
-    }
-    let units: Vec<u16> = s.encode_utf16().collect();
-    let digits: String = units.iter().rev().map(|c| format!("{c:05}")).collect();
-    num::parse(&digits)
-        .map(Value::num)
-        .ok_or_else(|| num::err(cal02::CalcError::OutOfRange))
-}
-
-/// Percent-encodes UTF-8 bytes except letters, digits and `-_.!~*'():`.
-pub fn url_encode(_: &mut Evaluator, a: &[Value]) -> R {
-    let mut out = String::new();
-    for b in txt(a, 0).bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'():".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    Ok(Value::Text(out))
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
