@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 76 of 131 milestones are
-specified, and 17 are already integrated (fully or in part) into the engine.
+specified, and 20 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -128,9 +128,9 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | — |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
-| CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | — |
-| CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | — |
-| CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | — |
+| CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | 🟡 `calc` (not Length, Trim, TrimAll, Proper, GetAsText) |
+| CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | 🟡 `calc` (not SortValues) |
+| CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Mod, Pi, SetPrecision) |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
 | FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |

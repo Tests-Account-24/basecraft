@@ -1,5 +1,6 @@
-//! Text, value-list and word functions. Positions count Unicode scalar
-//! values, 1-based.
+//! The text functions calc still answers itself. The other CAL-10a/10b
+//! functions are cal01's; Length, Trim, TrimAll, Proper and SortValues
+//! stay here, where cal01 differs from FileMaker oracle rows.
 
 use super::{int, txt};
 use crate::ast::Expr;
@@ -8,38 +9,8 @@ use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R, compare};
 use crate::value::{Value, current_locale};
 
-fn chars(a: &[Value], i: usize) -> Vec<char> {
-    txt(a, i).chars().collect()
-}
-
 fn t(c: &[char]) -> R {
     Ok(Value::Text(c.iter().collect()))
-}
-
-/// Character-for-character lower case, so indexes stay aligned.
-fn fold(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
-}
-
-fn clamp_len(n: i64, len: usize) -> usize {
-    n.clamp(0, len as i64) as usize
-}
-
-pub fn left(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = chars(a, 0);
-    t(&s[..clamp_len(int(a, 1)?, s.len())])
-}
-
-pub fn right(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = chars(a, 0);
-    t(&s[s.len() - clamp_len(int(a, 1)?, s.len())..])
-}
-
-pub fn middle(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = chars(a, 0);
-    let start = clamp_len(int(a, 1)?.max(1) - 1, s.len());
-    let n = clamp_len(int(a, 2)?, s.len() - start);
-    t(&s[start..start + n])
 }
 
 /// Characters of text; bytes of a container.
@@ -50,72 +21,10 @@ pub fn length(_: &mut Evaluator, a: &[Value]) -> R {
     } as i64))
 }
 
-fn folded(s: &[char]) -> Vec<char> {
-    s.iter().map(|&c| fold(c)).collect()
-}
-
-fn match_at(hay: &[char], needle: &[char], i: usize) -> bool {
-    hay.get(i..i + needle.len()) == Some(needle)
-}
-
-/// Position: case-insensitive, occurrences never overlap (Position (
-/// "aaaa" ; "aa" ; 1 ; 2 ) = 3). A negative occurrence searches backward
-/// from `start`.
-pub fn position(_: &mut Evaluator, a: &[Value]) -> R {
-    let (s, needle) = (folded(&chars(a, 0)), folded(&chars(a, 1)));
-    let (start, occ) = (int(a, 2)?, int(a, 3)?);
-    if needle.is_empty() || s.is_empty() || occ == 0 {
-        return Ok(Value::int(0));
-    }
-    let mut left = occ.unsigned_abs();
-    if occ > 0 {
-        let mut i = (start.max(1) - 1) as usize;
-        while i + needle.len() <= s.len() {
-            if match_at(&s, &needle, i) {
-                left -= 1;
-                if left == 0 {
-                    return Ok(Value::int(i as i64 + 1));
-                }
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
-    } else {
-        let mut i = start.min(s.len() as i64) - 1;
-        while i >= 0 {
-            if match_at(&s, &needle, i as usize) {
-                left -= 1;
-                if left == 0 {
-                    return Ok(Value::int(i + 1));
-                }
-                i -= needle.len() as i64;
-            } else {
-                i -= 1;
-            }
-        }
-    }
-    Ok(Value::int(0))
-}
-
-/// Non-overlapping, case-insensitive: PatternCount ( "aaaa" ; "aa" ) = 2.
-pub fn pattern_count(_: &mut Evaluator, a: &[Value]) -> R {
-    let (s, needle) = (folded(&chars(a, 0)), folded(&chars(a, 1)));
-    let (mut n, mut i) = (0, 0);
-    while !needle.is_empty() && i + needle.len() <= s.len() {
-        if match_at(&s, &needle, i) {
-            n += 1;
-            i += needle.len();
-        } else {
-            i += 1;
-        }
-    }
-    Ok(Value::int(n))
-}
 /// Substitute ( text ; search ; replace ) or with `[search ; replace]` lists,
-/// applied one after another. Case-sensitive.
+/// flattened into pairs for cal01 (CAL-10a).
 pub fn substitute(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let mut s = ev.eval(&a[0])?.to_text();
+    let s = ev.eval(&a[0])?;
     let pairs: Vec<(&Expr, &Expr)> = if matches!(a[1], Expr::List(_)) {
         a[1..]
             .iter()
@@ -135,13 +44,12 @@ pub fn substitute(ev: &mut Evaluator, a: &[Expr]) -> R {
             "Substitute needs search and replace",
         ));
     };
+    let mut vals = vec![s];
     for (from, to) in pairs {
-        let (from, to) = (ev.eval(from)?.to_text(), ev.eval(to)?.to_text());
-        if !from.is_empty() {
-            s = s.replace(&from, &to);
-        }
+        vals.push(ev.eval(from)?);
+        vals.push(ev.eval(to)?);
     }
-    Ok(Value::Text(s))
+    super::cal01(ev, "Substitute", &vals)
 }
 
 /// Characters Trim removes: spaces of every width (no-break, en/em,
@@ -207,15 +115,6 @@ fn single<I: Iterator<Item = char>>(c: char, mut it: I) -> char {
     }
 }
 
-pub fn upper(_: &mut Evaluator, a: &[Value]) -> R {
-    map_chars(a, |c| single(c, c.to_uppercase()))
-}
-
-/// İ lowers to "i" plus a combining dot; FileMaker keeps the "i".
-pub fn lower(_: &mut Evaluator, a: &[Value]) -> R {
-    map_chars(a, |c| c.to_lowercase().next().unwrap_or(c))
-}
-
 /// Proper: a letter is capitalized unless it follows a letter, a digit, a
 /// period, an apostrophe or a no-break space ("o'neil" -> "O'neil",
 /// "foo_bar" -> "Foo_Bar").
@@ -230,66 +129,6 @@ pub fn proper(_: &mut Evaluator, a: &[Value]) -> R {
         inside = c.is_alphanumeric() || matches!(c, '.' | '\'' | '’' | '\u{a0}');
         out
     })
-}
-
-pub fn replace(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = chars(a, 0);
-    let start = clamp_len(int(a, 1)?.max(1) - 1, s.len());
-    let n = clamp_len(int(a, 2)?, s.len() - start);
-    let mut out: String = s[..start].iter().collect();
-    out.push_str(&txt(a, 3));
-    out.extend(&s[start + n..]);
-    Ok(Value::Text(out))
-}
-
-pub fn filter(_: &mut Evaluator, a: &[Value]) -> R {
-    let keep = txt(a, 1);
-    Ok(Value::Text(
-        txt(a, 0).chars().filter(|c| keep.contains(*c)).collect(),
-    ))
-}
-
-pub fn exact(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::bool(txt(a, 0) == txt(a, 1)))
-}
-
-/// Quote: `"` becomes `\"`, a pilcrow `\¶` and a carriage return `¶`; a
-/// backslash is doubled only before one of those or at the end.
-pub fn quote(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = chars(a, 0);
-    let mut out = String::from("\"");
-    for (i, &c) in s.iter().enumerate() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' if matches!(s.get(i + 1), None | Some('¶' | '"' | '\r')) => out.push_str("\\\\"),
-            '¶' => out.push_str("\\¶"),
-            '\r' => out.push('¶'),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    Ok(Value::Text(out))
-}
-
-/// Increments the last run of digits, keeping its zero padding.
-pub fn serial_increment(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let by = int(a, 1)?;
-    let Some(end) = s.rfind(|c: char| c.is_ascii_digit()).map(|i| i + 1) else {
-        return Ok(Value::Text(format!("{s}{by}")));
-    };
-    let begin = s[..end]
-        .rfind(|c: char| !c.is_ascii_digit())
-        .map_or(0, |i| i + 1);
-    let digits = &s[begin..end];
-    let n = digits
-        .parse::<i128>()
-        .unwrap_or(0)
-        .saturating_add(by as i128);
-    // The zero padding goes in front of the sign: "abc005" - 10 = "abc0-5".
-    let n = n.to_string();
-    let pad = "0".repeat(digits.len().saturating_sub(n.len()));
-    Ok(Value::Text(format!("{}{pad}{n}{}", &s[..begin], &s[end..])))
 }
 
 // ---- value lists ----------------------------------------------------------------
@@ -316,57 +155,7 @@ fn join_values<'a>(v: impl IntoIterator<Item = &'a str>) -> R {
     ))
 }
 
-pub fn value_count(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::int(split_values(&txt(a, 0)).len() as i64))
-}
-
-pub fn get_value(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let n = int(a, 1)?;
-    let v = split_values(&s);
-    Ok(Value::text(if n >= 1 {
-        v.get(n as usize - 1).copied().unwrap_or("")
-    } else {
-        ""
-    }))
-}
-
-pub fn left_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let v = split_values(&s);
-    join_values(v[..clamp_len(int(a, 1)?, v.len())].iter().copied())
-}
-
-pub fn right_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let v = split_values(&s);
-    join_values(
-        v[v.len() - clamp_len(int(a, 1)?, v.len())..]
-            .iter()
-            .copied(),
-    )
-}
-
-pub fn middle_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let v = split_values(&s);
-    let start = clamp_len(int(a, 1)?.max(1) - 1, v.len());
-    let n = clamp_len(int(a, 2)?, v.len() - start);
-    join_values(v[start..start + n].iter().copied())
-}
-
-/// Case-insensitive, accent-sensitive ("é" is not "e").
-pub fn filter_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let (s, f) = (txt(a, 0), txt(a, 1));
-    let keep: Vec<String> = split_values(&f).iter().map(|v| v.to_lowercase()).collect();
-    join_values(
-        split_values(&s)
-            .into_iter()
-            .filter(|v| keep.contains(&v.to_lowercase())),
-    )
-}
-
-/// Sort/compare key for SortValues and UniqueValues; `None` when the value
+/// Sort/compare key for SortValues; `None` when the value
 /// is not of the type.
 fn typed_key(s: &str, datatype: i64) -> Option<Value> {
     use crate::value::{parse_date, parse_time, parse_timestamp};
@@ -379,11 +168,7 @@ fn typed_key(s: &str, datatype: i64) -> Option<Value> {
     }
 }
 
-fn typed(s: &str, datatype: i64) -> Value {
-    typed_key(s, datatype).unwrap_or_else(|| Value::text(s))
-}
-
-/// The language of `SortValues`' and `UniqueValues`' `locale` parameter
+/// The language of `SortValues`' `locale` parameter
 /// (REC-03c §2.7): a public name, case-insensitively; empty or absent,
 /// the file's default. `None` for any other name (the result is `?`).
 fn locale_language(a: &[Value]) -> Option<Language> {
@@ -445,107 +230,6 @@ pub fn sort_values(_: &mut Evaluator, a: &[Value]) -> R {
         })
     });
     join_values(v.into_iter().map(|(x, _)| x))
-}
-
-/// Text values are equal when they differ only in case or accents under
-/// the locale's collation ("é", "e" and "E" are one value; CAL-10b §2.4).
-pub fn unique_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let s = txt(a, 0);
-    let dt = datatype(a)?;
-    let Some(lang) = locale_language(a) else {
-        return Ok(Value::text("?"));
-    };
-    let mut seen: Vec<Value> = vec![];
-    let mut out = vec![];
-    for v in split_values(&s) {
-        let k = typed(v, dt);
-        let dup = seen.iter().any(|x| match (x, &k) {
-            (Value::Text(p), Value::Text(q)) => Key::new(lang, p).same(&Key::new(lang, q)),
-            _ => compare(x, &k).is_eq(),
-        });
-        if !dup {
-            seen.push(k);
-            out.push(v);
-        }
-    }
-    join_values(out)
-}
-
-// ---- words ------------------------------------------------------------------
-
-/// Script of a word character, for breaking Japanese text into words:
-/// kanji, hiragana and katakana runs are separate words.
-fn script(c: char) -> u8 {
-    match c as u32 {
-        0x3040..=0x309F => 1,
-        0x30A0..=0x30FF | 0xFF66..=0xFF9F => 2,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 3,
-        _ => 0,
-    }
-}
-
-/// (start, end) char ranges of words. Letters and digits form words (`_`
-/// and `-` separate them); `'` and `’` join two letters, `.` two letters
-/// or two digits, `,` `:` `/` two digits ("1:30", "1/2/2003", "10.5.3").
-fn words(s: &[char]) -> Vec<(usize, usize)> {
-    let w = |i: usize| s.get(i).is_some_and(|c| c.is_alphanumeric());
-    let digit = |i: usize| s.get(i).is_some_and(|c| c.is_numeric());
-    let letter = |i: usize| s.get(i).is_some_and(|c| c.is_alphabetic());
-    let joins = |i: usize| {
-        if i == 0 {
-            return false;
-        }
-        match s[i] {
-            '\'' | '’' => w(i - 1) && w(i + 1),
-            '.' => (letter(i - 1) && letter(i + 1)) || (digit(i - 1) && digit(i + 1)),
-            ',' | ':' | '/' => digit(i - 1) && digit(i + 1),
-            _ => false,
-        }
-    };
-    let mut out = vec![];
-    let mut i = 0;
-    while i < s.len() {
-        if !w(i) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        i += 1;
-        while i < s.len() && (w(i) || joins(i)) && script(s[i]) == script(s[i - 1]) {
-            i += 1;
-        }
-        out.push((start, i));
-    }
-    out
-}
-
-fn word_span(a: &[Value], first: i64, n: i64) -> R {
-    let s = chars(a, 0);
-    let w = words(&s);
-    let first = clamp_len(first.max(1) - 1, w.len());
-    let n = clamp_len(n, w.len() - first);
-    if n == 0 {
-        return Ok(Value::empty());
-    }
-    t(&s[w[first].0..w[first + n - 1].1])
-}
-
-pub fn left_words(_: &mut Evaluator, a: &[Value]) -> R {
-    word_span(a, 1, int(a, 1)?)
-}
-
-pub fn middle_words(_: &mut Evaluator, a: &[Value]) -> R {
-    word_span(a, int(a, 1)?, int(a, 2)?)
-}
-
-pub fn right_words(_: &mut Evaluator, a: &[Value]) -> R {
-    let count = words(&chars(a, 0)).len() as i64;
-    let n = int(a, 1)?.clamp(0, count);
-    word_span(a, count - n + 1, n)
-}
-
-pub fn word_count(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::int(words(&chars(a, 0)).len() as i64))
 }
 
 // ---- Japanese width / kana -------------------------------------------------------

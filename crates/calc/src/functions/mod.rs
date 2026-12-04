@@ -111,20 +111,20 @@ pub static FUNCTIONS: &[Func] = &[
     l("List", 1, N, list),
     l("NPV", 2, 2, npv),
     // number
-    e("Abs", 1, 1, number::abs),
+    c("Abs", 1, 1),
     c("Acos", 1, 1),
     c("Asin", 1, 1),
     c("Atan", 1, 1),
-    e("Ceiling", 1, 1, number::ceiling),
-    e("Combination", 2, 2, number::combination),
+    c("Ceiling", 1, 1),
+    c("Combination", 2, 2),
     c("Cos", 1, 1),
     c("Degrees", 1, 1),
-    e("Div", 2, 2, number::div),
+    c("Div", 2, 2),
     c("Exp", 1, 1),
-    e("Factorial", 1, 2, number::factorial),
-    e("Floor", 1, 1, number::floor),
+    c("Factorial", 1, 2),
+    c("Floor", 1, 1),
     c("FV", 3, 3),
-    e("Int", 1, 1, number::int_),
+    c("Int", 1, 1),
     c("Lg", 1, 1),
     c("Ln", 1, 1),
     c("Log", 1, 1),
@@ -135,48 +135,48 @@ pub static FUNCTIONS: &[Func] = &[
     c("Radians", 1, 1),
     e("Random", 0, 0, number::random),
     c("RGB", 3, 3),
-    e("Round", 2, 2, number::round),
-    e("Sign", 1, 1, number::sign),
+    c("Round", 2, 2),
+    c("Sign", 1, 1),
     c("Sin", 1, 1),
-    e("Sqrt", 1, 1, number::sqrt),
+    c("Sqrt", 1, 1),
     c("Tan", 1, 1),
-    e("Truncate", 2, 2, number::truncate),
+    c("Truncate", 2, 2),
     // text
-    e("Char", 1, 1, encode::char),
-    e("Code", 1, 1, encode::code),
-    e("Exact", 2, 2, text::exact),
-    e("Filter", 2, 2, text::filter),
-    e("FilterValues", 2, 2, text::filter_values),
-    e("GetValue", 2, 2, text::get_value),
+    c("Char", 1, 1),
+    c("Code", 1, 1),
+    c("Exact", 2, 2),
+    c("Filter", 2, 2),
+    c("FilterValues", 2, 2),
+    c("GetValue", 2, 2),
     e("Hiragana", 1, 1, jp::hiragana),
     e("Katakana", 1, 1, jp::katakana),
-    e("Left", 2, 2, text::left),
-    e("LeftValues", 2, 2, text::left_values),
-    e("LeftWords", 2, 2, text::left_words),
+    c("Left", 2, 2),
+    c("LeftValues", 2, 2),
+    c("LeftWords", 2, 2),
     e("Length", 1, 1, text::length),
-    e("Lower", 1, 1, text::lower),
-    e("Middle", 3, 3, text::middle),
-    e("MiddleValues", 3, 3, text::middle_values),
-    e("MiddleWords", 3, 3, text::middle_words),
-    e("PatternCount", 2, 2, text::pattern_count),
-    e("Position", 4, 4, text::position),
+    c("Lower", 1, 1),
+    c("Middle", 3, 3),
+    c("MiddleValues", 3, 3),
+    c("MiddleWords", 3, 3),
+    c("PatternCount", 2, 2),
+    c("Position", 4, 4),
     e("Proper", 1, 1, text::proper),
-    e("Quote", 1, 1, text::quote),
-    e("Replace", 4, 4, text::replace),
-    e("Right", 2, 2, text::right),
-    e("RightValues", 2, 2, text::right_values),
-    e("RightWords", 2, 2, text::right_words),
+    c("Quote", 1, 1),
+    c("Replace", 4, 4),
+    c("Right", 2, 2),
+    c("RightValues", 2, 2),
+    c("RightWords", 2, 2),
     e("RomanHankaku", 1, 1, text::roman_hankaku),
     e("RomanZenkaku", 1, 1, text::roman_zenkaku),
-    e("SerialIncrement", 2, 2, text::serial_increment),
+    c("SerialIncrement", 2, 2),
     e("SortValues", 1, 3, text::sort_values),
     l("Substitute", 2, N, text::substitute),
     e("Trim", 1, 1, text::trim),
     e("TrimAll", 3, 3, text::trim_all),
-    e("UniqueValues", 1, 3, text::unique_values),
-    e("Upper", 1, 1, text::upper),
-    e("ValueCount", 1, 1, text::value_count),
-    e("WordCount", 1, 1, text::word_count),
+    c("UniqueValues", 1, 3),
+    c("Upper", 1, 1),
+    c("ValueCount", 1, 1),
+    c("WordCount", 1, 1),
     // styled text
     c("TextColor", 2, 2),
     c("TextColorRemove", 1, 2),
@@ -207,11 +207,11 @@ pub static FUNCTIONS: &[Func] = &[
     // conversion
     e("GetAsBoolean", 1, 1, get_as_boolean),
     e("GetAsDate", 1, 1, datetime::get_as_date),
-    e("GetAsNumber", 1, 1, get_as_number),
+    c("GetAsNumber", 1, 1),
     e("GetAsText", 1, 1, get_as_text),
     e("GetAsTime", 1, 1, datetime::get_as_time),
     e("GetAsTimestamp", 1, 1, datetime::get_as_timestamp),
-    e("GetAsURLEncoded", 1, 1, encode::url_encode),
+    c("GetAsURLEncoded", 1, 1),
     // encoding and crypto
     c("Base64Decode", 1, 2),
     c("Base64Encode", 1, 1),
@@ -462,7 +462,17 @@ fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
         return sql::design(ev, name, a);
     }
     let loc = crate::value::current_locale();
-    let args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
+    let mut args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
+    // UniqueValues with no `locale` uses the file's language (cal01 takes
+    // English), as calc did.
+    if name == "UniqueValues" && a.get(2).is_none_or(Value::is_empty) {
+        let lang = crate::collate::file_language(loc).name().to_string();
+        if args.len() < 2 {
+            args.push(cal01::Value::number(num::int(1)));
+        }
+        args.truncate(2);
+        args.push(cal01::Value::Text(lang));
+    }
     let out = cal01::call_outcome(name, &args, loc, ev.prec);
     if out.result.is_ok() && out.error != 0 {
         ev.sticky.get_or_insert(EvalError::new(out.error, name));
@@ -1095,10 +1105,6 @@ fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
 
 fn get_as_text(_: &mut Evaluator, a: &[Value]) -> R {
     Ok(Value::Text(a[0].to_text()))
-}
-
-fn get_as_number(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(a[0].try_num()?.map_or_else(Value::empty, Value::Number))
 }
 
 fn get_as_boolean(_: &mut Evaluator, a: &[Value]) -> R {
