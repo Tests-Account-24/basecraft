@@ -544,50 +544,29 @@ pub fn find_requests(p: &RawParams) -> Vec<FindRequest> {
     out.into_values().collect()
 }
 
-/// Sort specification (step key 10): u32 count, then per key: TO, field
-/// (length-prefixed), u16 repetition, two length-prefixed references (not
-/// decoded), u16, value list (length-prefixed, empty if none), order byte
-/// (0 ascending, 1 descending), u32.
+/// Sort specification (step key `0A`, SCR-15 §2.2): u32 count, then the
+/// stored sort entries, read by `fmstore` (FND-04 §2.9). The summary
+/// field and language of an entry are not kept.
 pub(crate) fn sort_spec(b: &[u8]) -> Vec<(FieldRef, SortOrder)> {
-    let mut i = 4;
+    use fmstore::scripts::SortEntry;
+    let mut r = b.get(4..).unwrap_or_default();
     let mut out = Vec::new();
-    let slot = |i: &mut usize| -> Option<Vec<u8>> {
-        let n = *b.get(*i)? as usize;
-        let v = b.get(*i + 1..*i + 1 + n)?.to_vec();
-        *i += 1 + n;
-        Some(v)
-    };
     for _ in 0..be(b.get(..4).unwrap_or_default()) {
-        let Some(to) = slot(&mut i).and_then(|s| to_ref(&s)) else {
+        let Some((e, rest)) = SortEntry::take(r) else {
             break;
         };
-        let Some(field) = slot(&mut i).and_then(|s| id_ref(&s)) else {
-            break;
-        };
-        let Some(rep) = b.get(i..i + 2) else { break };
-        let repetition = u16::from_be_bytes([rep[0], rep[1]]);
-        i += 2;
-        // Two references not decoded yet (always `01 00` in the samples).
-        if slot(&mut i).is_none() || slot(&mut i).is_none() {
-            break;
-        }
-        i += 2;
-        let vl = slot(&mut i).and_then(|s| id_ref(&s));
-        let Some(order) = b.get(i) else { break };
-        i += 1 + 4;
-        let order = match (vl, order) {
-            (Some(v), _) => SortOrder::Custom(v),
-            (None, 1) => SortOrder::Descending,
+        r = rest;
+        let order = match (e.value_list, e.direction) {
+            (Some(v), _) => SortOrder::Custom(crate::store_id(v)),
+            (None, fmstore::relations::DESCENDING) => SortOrder::Descending,
             _ => SortOrder::Ascending,
         };
-        out.push((
-            FieldRef {
-                to,
-                field,
-                repetition,
-            },
-            order,
-        ));
+        let field = FieldRef {
+            to: crate::store_id(e.occ),
+            field: crate::store_id(e.field),
+            repetition: u16::from_be_bytes(e.rep),
+        };
+        out.push((field, order));
     }
     out
 }

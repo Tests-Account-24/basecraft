@@ -300,6 +300,38 @@ fn run(scripts: Vec<Script>, param: &str) -> (String, Outcome, TestHost) {
     (o.result.to_text(), o, h)
 }
 
+/// SCR-03 A01: a block step that runs leaves `Get ( LastError )` as the
+/// step before set it.
+#[test]
+fn block_steps_keep_last_error() {
+    let steps = vec![
+        step(id::SET_ERROR_CAPTURE, StepParams::Switch(true)),
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field: None,
+                value: None,
+                repetition: None,
+            },
+        ),
+        cond(id::IF, "1"),
+        exit("Get(LastError)"),
+        plain(id::END_IF),
+    ];
+    let (got, ..) = run(vec![script(1, steps)], "");
+    assert_eq!(got, error::FIELD_MISSING.to_string());
+}
+
+/// An unclosed If whose condition is false ends the script; an Exit Loop
+/// If in an unclosed loop leaves it to the end too.
+#[test]
+fn unclosed_blocks_end_the_script() {
+    let steps = vec![cond(id::IF, "0"), exit("1")];
+    assert_eq!(run(vec![script(1, steps)], "").0, "");
+    let steps = vec![plain(id::LOOP), cond(id::EXIT_LOOP_IF, "1"), exit("2")];
+    assert_eq!(run(vec![script(1, steps)], "").0, "");
+}
+
 #[test]
 fn control_flow_table() {
     let if_chain = vec![

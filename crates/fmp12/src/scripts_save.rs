@@ -199,23 +199,32 @@ fn literal(c: &Calc) -> Option<String> {
     (3 + n == b.len()).then_some(s)
 }
 
-/// `u32 count`, then per key: TO, field, u16 repetition, two references
-/// `01 00`, u16 1, value list (empty slot if none), order, u32 0.
+/// `u32 count`, then the stored sort entries, encoded by `fmstore`
+/// (SCR-15 §2.2, FND-04 §2.9): no summary field, no language. A value
+/// list order keeps direction `00`, as the FileMaker templates store it
+/// (FND-04 §2.9 has `02`).
 fn encode_sort(keys: &[(FieldRef, SortOrder)]) -> Vec<u8> {
-    let mut out = (keys.len() as u32).to_be_bytes().to_vec();
+    use fmstore::relations::SortEntry;
+    let mut list = Vec::new();
+    let mut n = 0u32;
     for (f, o) in keys {
-        out.extend(to_slot(f.to));
-        out.extend(id_slot(f.field));
-        out.extend(f.repetition.to_be_bytes());
-        out.extend([2, 1, 0, 2, 1, 0, 0, 1]);
-        match o {
-            SortOrder::Custom(v) => out.extend(id_slot(*v)),
-            _ => out.push(0),
+        let mut e = SortEntry::new(
+            crate::valuelists::occ(f.to),
+            f.field,
+            *o == SortOrder::Descending,
+        );
+        e.rep = f.repetition.to_be_bytes();
+        if let SortOrder::Custom(v) = o {
+            e.value_list = Some(*v);
         }
-        out.push(u8::from(*o == SortOrder::Descending));
-        out.extend([0, 0, 0, 0]);
+        // An identifier too large for a key number is left out.
+        let mut b = Vec::new();
+        if e.encode(&mut b).is_some() {
+            list.extend(b);
+            n += 1;
+        }
     }
-    out
+    [n.to_be_bytes().to_vec(), list].concat()
 }
 
 /// `04 03 D0 hi lo`: a table occurrence slot.
@@ -547,55 +556,51 @@ impl Step {
     }
 }
 
-/// Bytes 22–23 of control steps: If and Else If point at the next branch
-/// (Else If, Else) or the End If; Else at the End If; Loop and Exit Loop
-/// If at the End Loop; End Loop at its Loop; End If holds 0. Disabled
-/// steps are left out of the structure.
+/// The jump targets of the block steps (SCR-10 §2.2), by
+/// [`fmstore::scripts::link_branches`]: If and Else If → the next branch
+/// or End If, Else → End If, End If 0, Loop and Exit Loop If → End Loop,
+/// End Loop → Loop, Open / Commit Transaction → the Commit. Disabled
+/// steps are left out of the structure; a step of an unclosed block gets
+/// [`UNLINKED`].
+pub fn branch_targets(steps: &[Step]) -> Vec<u16> {
+    use fmstore::scripts as fs;
+    let block = [
+        fs::IF,
+        fs::ELSE_IF,
+        fs::ELSE,
+        fs::END_IF,
+        fs::LOOP,
+        fs::EXIT_LOOP_IF,
+        fs::END_LOOP,
+        fs::OPEN_TRANSACTION,
+        fs::COMMIT_TRANSACTION,
+    ];
+    let mut clean: Vec<fs::Step> = steps
+        .iter()
+        .map(|s| {
+            let linked = s.enabled && block.contains(&s.id);
+            fs::Step {
+                code: if linked { s.id } else { 0 },
+                param: UNLINKED,
+                ..fs::Step::default()
+            }
+        })
+        .collect();
+    fs::link_branches(&mut clean);
+    clean.into_iter().map(|s| s.param).collect()
+}
+
+/// [`branch_targets`] of a step that is not linked.
+pub const UNLINKED: u16 = u16::MAX;
+
+/// Writes [`branch_targets`] into bytes 22–23 of the block steps; the
+/// steps of an unclosed block keep theirs.
 pub fn block_links(steps: &mut [Step]) {
-    // (is loop, opening step, branches)
-    let mut stack: Vec<(bool, Vec<usize>)> = Vec::new();
-    let mut set: Vec<(usize, u16)> = Vec::new();
-    for (i, s) in steps.iter().enumerate() {
-        if !s.enabled {
-            continue;
+    let targets = branch_targets(steps);
+    for (s, t) in steps.iter_mut().zip(targets) {
+        if t != UNLINKED {
+            s.arg = t;
         }
-        match s.id {
-            id::IF => stack.push((false, vec![i])),
-            id::ELSE_IF | id::ELSE => {
-                if let Some((false, b)) = stack.last_mut() {
-                    b.push(i);
-                }
-            }
-            id::END_IF => {
-                if let Some((false, b)) = stack.pop() {
-                    for (k, &x) in b.iter().enumerate() {
-                        set.push((x, b.get(k + 1).copied().unwrap_or(i) as u16));
-                    }
-                    set.push((i, 0));
-                }
-            }
-            id::LOOP => stack.push((true, vec![i])),
-            id::EXIT_LOOP_IF => {
-                if let Some((_, v)) = stack.iter_mut().rev().find(|(l, _)| *l) {
-                    v.push(i);
-                }
-            }
-            id::END_LOOP => {
-                while let Some((false, _)) = stack.last() {
-                    stack.pop();
-                }
-                if let Some((true, v)) = stack.pop() {
-                    for &x in &v {
-                        set.push((x, i as u16));
-                    }
-                    set.push((i, v[0] as u16));
-                }
-            }
-            _ => {}
-        }
-    }
-    for (i, a) in set {
-        steps[i].arg = a;
     }
 }
 
@@ -658,50 +663,6 @@ pub fn step_entries(script: &Script) -> (Vec<Entry>, u32) {
     (out, last)
 }
 
-/// FileMaker's collation key of a name in a catalog name index
-/// (`[17].[1].[1]`, `[4].[1].[1]`): two-byte primary weights, case
-/// folded, then `00 00 00`. `None` for characters whose weight is not
-/// known (only seen ones: space, `-`, `'` and Latin letters but x).
-pub fn collation_key(name: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
-        let w: u16 = match c {
-            ' ' => 0x020A,
-            '-' => 0x0223,
-            '\'' => 0x02EE,
-            'a' => 0x120F,
-            'b' => 0x1225,
-            'c' => 0x123D,
-            'd' => 0x1250,
-            'e' => 0x126B,
-            'f' => 0x12A3,
-            'g' => 0x12B0,
-            'h' => 0x12D3,
-            'i' => 0x12EC,
-            'j' => 0x1305,
-            'k' => 0x131E,
-            'l' => 0x1330,
-            'm' => 0x135F,
-            'n' => 0x136D,
-            'o' => 0x138E,
-            'p' => 0x13B3,
-            'q' => 0x13C8,
-            'r' => 0x13DA,
-            's' => 0x1410,
-            't' => 0x1433,
-            'u' => 0x1453,
-            'v' => 0x147B,
-            'w' => 0x148D,
-            'y' => 0x149C,
-            'z' => 0x14AD,
-            _ => return None,
-        };
-        out.extend(w.to_be_bytes());
-    }
-    out.extend([0, 0, 0]);
-    Some(out)
-}
-
 fn kvl(path: &[u32], key: Vec<u8>, data: Vec<u8>) -> Entry {
     Entry {
         path: spelled(path),
@@ -721,8 +682,8 @@ fn entry_kvl(e: &Entry) -> Option<(Vec<u8>, Vec<u8>)> {
 /// Scripts equal to the file's keep their bytes; edited ones get a new
 /// step list and parameter nodes (and name); new ones (ids the file does
 /// not have) get catalog entries `[17].[1].[7].[S]`, a position in
-/// `[17].[1].[3]`, a name index entry `[17].[1].[1]` (when the name's
-/// collation key is known) and a script node `[17].[5].[S]` modelled on
+/// `[17].[1].[3]`, a name index entry `[17].[1].[1]` (the key of
+/// `fmstore::tables::collation_key`) and a script node `[17].[5].[S]` modelled on
 /// what FileMaker writes for a new script; scripts missing from the list
 /// are deleted. When scripts are added, deleted or renamed, `[17].[1]`
 /// key 8 is recomputed ([`catalog_digest`]).
@@ -803,9 +764,8 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
                 if s.options != 8 {
                     add.push(kv_entry(&cp, 240, s.options.to_be_bytes().to_vec()));
                 }
-                if let Some(k) = collation_key(&s.name) {
-                    add.push(kvl(&[17, 1, 1], k, id_ref(s.id)));
-                }
+                let k = fmstore::tables::collation_key(&s.name).0;
+                add.push(kvl(&[17, 1, 1], k, id_ref(s.id)));
             }
         }
     }
@@ -936,12 +896,9 @@ fn rename(entries: &mut Vec<Entry>, add: &mut Vec<Entry>, s: &Script) {
     }
     for e in entries.iter_mut() {
         let p = ipath(e);
-        // ponytail: an index entry whose new key is unknown keeps the old
-        // key (FileMaker's collation is only known for Latin letters).
-        if p.as_deref() == Some(&[17, 1, 1])
-            && entry_kvl(e).is_some_and(|(_, v)| v == idv)
-            && let Some(k) = collation_key(&s.name)
-        {
+        // The name index key of SCH-01 §2.3, as fmstore makes it.
+        if p.as_deref() == Some(&[17, 1, 1]) && entry_kvl(e).is_some_and(|(_, v)| v == idv) {
+            let k = fmstore::tables::collation_key(&s.name).0;
             *e = kvl(&[17, 1, 1], k, idv.clone());
         }
     }

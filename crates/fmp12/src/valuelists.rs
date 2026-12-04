@@ -41,7 +41,7 @@ pub const SECOND_ONLY: u16 = 0x04;
 pub const SORT_BY_SECOND: u16 = 0x02;
 
 /// `fmstore`'s id of occurrence `to` (`D0 hi lo` as a key number).
-fn occ(to: u32) -> u32 {
+pub(crate) fn occ(to: u32) -> u32 {
     fmstore::tables::parse_key_number(&crate::graph::len_to(to)[2..]).unwrap_or(0)
 }
 

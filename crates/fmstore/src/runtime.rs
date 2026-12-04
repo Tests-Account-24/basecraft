@@ -423,6 +423,11 @@ use crate::undo::Action;
 use crate::update::Layout;
 use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_xlsx, source_names, xlsx_file};
 
+/// The steps that leave `Get ( LastError )` as it was when they succeed
+/// (SCR-03 §2.1: *Si* observed, the other block steps 🔸): the step
+/// codes for which [`Runtime`]'s `exec` gives `None`, but Comment.
+pub const KEEPS_LAST_ERROR: [u16; 7] = [IF, ELSE_IF, ELSE, END_IF, LOOP, EXIT_LOOP_IF, END_LOOP];
+
 /// *Exécuter script* with an unknown script (SCR-05 E01).
 pub const SCRIPT_MISSING: u16 = 104;
 /// *Exécuter la recherche* with an empty request (SCR-05 E02).
