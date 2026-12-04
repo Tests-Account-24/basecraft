@@ -315,6 +315,48 @@ fn function(name: &str, english: bool) -> Option<(&'static str, usize, usize)> {
     Some((f, n, n))
 }
 
+/// The parameter count a call of canonical function `f` with `n`
+/// parameters fails with, as the parser reports it (§2.3): 1201 too few,
+/// 1202 too many, 1201 for an incomplete `Substitute` pair or
+/// `JSONSetElement` triplet. Checked again when evaluating, for formulas
+/// read with [`Context::deferred_checks`], so no call indexes past its
+/// parameters.
+pub(crate) fn arity_error(f: &str, n: usize) -> Option<u32> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static ARITY: OnceLock<HashMap<&'static str, (usize, usize)>> = OnceLock::new();
+    let table = ARITY.get_or_init(|| {
+        let mut m: HashMap<&'static str, (usize, usize)> = FUNCS
+            .iter()
+            .chain(crate::container::FUNCTIONS)
+            .chain(crate::misc::FUNCTIONS)
+            .chain(crate::japanese::FUNCTIONS)
+            .chain(crate::mobile::FUNCTIONS)
+            .map(|&(f, lo, hi)| (f, (lo, hi)))
+            .collect();
+        for &(f, k) in crate::design::FUNCTIONS {
+            m.entry(f).or_insert((k, k));
+        }
+        for &f in CAL15 {
+            if let Some(k) = cal15::arity(f) {
+                m.entry(f).or_insert((k, k));
+            }
+        }
+        m
+    });
+    let &(lo, hi) = table.get(f)?;
+    // Bracketed lists go past the plain maximum (CAL-10a §2.9, CAL-18
+    // §2.7, CAL-17 §2.1).
+    let lists = matches!(f, "Substitute" | "JSONSetElement" | "Evaluate");
+    if n < lo || (f == "Substitute" && n % 2 == 0) || (f == "JSONSetElement" && (n - 1) % 3 != 0) {
+        Some(1201)
+    } else if n > hi && !lists {
+        Some(1202)
+    } else {
+        None
+    }
+}
+
 /// The functions also written without parentheses (CAL-20 §2.2):
 /// `DatabaseNames`, `WindowNames` (the current file).
 fn bare(lw: &str) -> Option<&'static str> {
@@ -1032,4 +1074,84 @@ fn unquote(s: &str) -> String {
         .and_then(|s| s.strip_suffix('}'))
         .unwrap_or(s)
         .to_string()
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use crate::{Context, MemoryContext, Value};
+
+    /// A host whose formulas were accepted at entry: parameter counts
+    /// are left to evaluation.
+    struct Deferred(MemoryContext);
+
+    impl Context for Deferred {
+        fn field(&self, table: Option<&str>, name: &str) -> Result<Value, u32> {
+            self.0.field(table, name)
+        }
+        fn variable(&self, name: &str, rep: i64) -> Value {
+            self.0.variable(name, rep)
+        }
+        fn set_variable(&mut self, name: &str, rep: i64, value: Value) {
+            self.0.set_variable(name, rep, value)
+        }
+        fn current_year(&self) -> i32 {
+            2026
+        }
+        fn deferred_checks(&self) -> bool {
+            true
+        }
+    }
+
+    fn eval(src: &str) -> crate::Outcome {
+        let loc = fmlocale::en_us();
+        let mut ctx = Deferred(MemoryContext::default());
+        match crate::parse(src, loc, &ctx) {
+            Ok(e) => crate::eval(&e, loc, &mut ctx),
+            Err(e) => crate::Outcome {
+                result: Err(e.code),
+                error: e.code,
+            },
+        }
+    }
+
+    #[test]
+    fn wrong_parameter_counts_are_errors() {
+        assert_eq!(
+            eval("Substitute ( \"a\" ; \"b\" ; \"c\" ; \"d\" )").result,
+            Err(1201)
+        );
+        assert_eq!(
+            eval("JSONSetElement ( \"{}\" ; \"a\" ; 1 )").result,
+            Err(1201)
+        );
+        assert_eq!(eval("If ( 1 )").result, Err(1201));
+        assert_eq!(eval("Left ( \"a\" ; 1 ; 2 )").result, Err(1202));
+        // Every function, with 0 to 6 parameters: an error, never a panic.
+        let names = super::FUNCS
+            .iter()
+            .chain(crate::container::FUNCTIONS)
+            .chain(crate::misc::FUNCTIONS)
+            .chain(crate::japanese::FUNCTIONS)
+            .chain(crate::mobile::FUNCTIONS)
+            .map(|f| f.0)
+            .chain(crate::design::FUNCTIONS.iter().map(|f| f.0))
+            .chain(super::CAL15.iter().copied());
+        for f in names {
+            for n in 0..=6 {
+                let args = vec!["1"; n].join(" ; ");
+                let _ = eval(&format!("{f} ( {args} )"));
+            }
+        }
+        // Through `call` too.
+        let loc = fmlocale::en_us();
+        assert_eq!(
+            crate::call(
+                "Substitute",
+                &[Value::empty(), Value::empty()],
+                loc,
+                Default::default()
+            ),
+            Err(1201)
+        );
+    }
 }

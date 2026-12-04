@@ -116,9 +116,41 @@ fn grow(f: &mut dyn FnMut()) {
     f();
 }
 
+/// Runs one nested `Evaluate`. On wasm there is no stacker, so the
+/// nesting is capped: past [`WASM_EVALUATE_DEPTH`] the text is not
+/// evaluated, and cal01 gives the error of its own limit (the whole
+/// expression `?`, `UNCATCHABLE`) instead of overflowing the stack.
+fn nested(f: &mut dyn FnMut()) {
+    #[cfg(not(target_arch = "wasm32"))]
+    grow(f);
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let d = DEPTH.with(std::cell::Cell::get);
+        if d >= WASM_EVALUATE_DEPTH {
+            return;
+        }
+        DEPTH.with(|c| c.set(d + 1));
+        f();
+        DEPTH.with(|c| c.set(d));
+    }
+}
+
+/// Nested `Evaluate`s allowed in the browser, where FileMaker allows 283
+/// (CAL-04 §2.4).
+// ponytail: 32, the limit calc's own evaluator ran with on wasm before.
+// wasm32-unknown-unknown gets the linker's 1 MiB stack; one nesting level
+// is the evaluator's `eval → call → Evaluate → parse → eval` frames, a few
+// KiB in a release build, so 32 levels stay far below it (283 might not).
+// Raise it if the stack is made larger or the frames measured.
+#[cfg(target_arch = "wasm32")]
+const WASM_EVALUATE_DEPTH: u32 = 32;
+
 impl cal01::Context for Bridge<'_> {
     fn nested(&self) -> Option<fn(&mut dyn FnMut())> {
-        Some(grow)
+        Some(nested)
     }
 
     fn field(&self, table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {

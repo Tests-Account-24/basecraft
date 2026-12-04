@@ -294,7 +294,11 @@ impl<'c> Eval<'c> {
         self.prec = prec;
         match (f, v.split_last()) {
             ("NPV", Some((rate, pays))) => self.npv(pays, rate),
-            _ => self.function(f, v.iter().cloned().map(Ok).collect()),
+            ("NPV", None) => Err(1201),
+            _ => match crate::parse::arity_error(f, v.len()) {
+                Some(c) => Err(c),
+                None => self.function(f, v.iter().cloned().map(Ok).collect()),
+            },
         }
     }
 
@@ -641,6 +645,9 @@ impl<'c> Eval<'c> {
     fn call(&mut self, f: &str, args: &[Expr]) -> R {
         if self.ctx.host_function(f, args) {
             return self.host(f, args);
+        }
+        if let Some(c) = crate::parse::arity_error(f, args.len()) {
+            return Err(c);
         }
         match f {
             // Only the chosen branch is evaluated (§2.4).
