@@ -770,6 +770,23 @@ fn prn01_breaks_titles_hiding_sliding() {
         ]
     );
     assert_eq!(pages[0].bands[1].y, 30.0);
+    assert_eq!(pages[0].bands[2].y, 40.0);
+    // Page 1's room: 720 less title header 30, leading summary 10 and
+    // footer 20; page 2 has the header (40) instead.
+    let rows: Vec<(String, &str, &str)> = (0..60).map(|i| (format!("P{i}"), "X", "1")).collect();
+    let rows: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.1, r.2)).collect();
+    let mut many = self::db(&rows);
+    many.layouts[0].parts = l.parts.clone();
+    let all: Vec<usize> = (0..60).collect();
+    let pages = paginate(&many, &many.layouts[0], &all, &[], &Paper::letter());
+    let bodies = |p: &Page| {
+        p.bands
+            .iter()
+            .filter(|b| many.layouts[0].parts[b.part].kind == part::BODY)
+            .count()
+    };
+    // (720 - 30 - 10 - 20) / 20 = 33 on page 1; (720 - 40 - 20) / 20 = 33.
+    assert_eq!((bodies(&pages[0]), bodies(&pages[1])), (33, 27));
 
     let mut db = self::db(&PEOPLE);
     let l = &mut db.layouts[0];

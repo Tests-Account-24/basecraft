@@ -96,6 +96,14 @@ fn layout_to(l: &Layout) -> u32 {
 
 /// Lays `found` (in sort order `sort`) out on pages of `paper`, through
 /// the clean-room `fmstore::paginate` (PRN-01) on the printable area.
+///
+/// ponytail: the title header, title footer and leading grand summary are
+/// BaseCraft's own rule until the spec covers them (PRN-01 §5 leaves them
+/// open): the title parts take the header's and footer's place on page 1,
+/// the leading grand summary prints once before the first record. The
+/// clean pagination gets the room they change on page 1 as one leading
+/// sub-summary on a key every record shares ([`PAGE_ONE`]), placed once
+/// right after page 1's header; this adapter then draws them there.
 pub fn paginate(
     db: &Database,
     layout: &Layout,
@@ -106,6 +114,22 @@ pub fn paginate(
     use fmstore::paginate::{PageSetup, PartKind, Placed, ReportPart};
     let table = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
+    let kind_at = |k: u64| layout.parts.iter().position(|p| p.kind == k);
+    let height = |i: Option<usize>| i.map_or(0.0, |i| layout.parts[i].height);
+    let (header, footer) = (kind_at(part::HEADER), kind_at(part::FOOTER));
+    let title_header = kind_at(part::TITLE_HEADER);
+    let title_footer = kind_at(part::TITLE_FOOTER);
+    let leading = kind_at(part::LEADING_GRAND_SUMMARY);
+    // Page 1's header and footer, and how much taller they are.
+    let head1 = title_header.or(header);
+    let foot1 = title_footer.or(footer);
+    let (dh, df) = (
+        height(head1) - height(header),
+        height(foot1) - height(footer),
+    );
+    let page_one = (title_header.is_some() || title_footer.is_some() || leading.is_some())
+        .then(|| height(leading) + dh + df);
+    // Parts as fmstore sees them, by the layout's part index.
     let parts: Vec<ReportPart> = layout
         .parts
         .iter()
@@ -116,9 +140,6 @@ pub fn paginate(
                 part::BODY => PartKind::Body,
                 part::FOOTER => PartKind::Footer,
                 part::TRAILING_GRAND_SUMMARY => PartKind::GrandSummary,
-                part::LEADING_GRAND_SUMMARY => PartKind::LeadingGrandSummary,
-                part::TITLE_HEADER => PartKind::TitleHeader,
-                part::TITLE_FOOTER => PartKind::TitleFooter,
                 part::LEADING_SUB_SUMMARY => {
                     by().map_or(PartKind::Other(p.kind), PartKind::LeadingSubSummary)
                 }
@@ -134,13 +155,25 @@ pub fn paginate(
             }
         })
         .collect();
+    let mut report = Vec::new();
+    let mut keys = Vec::new();
+    if let Some(h) = page_one {
+        report.push(ReportPart {
+            kind: PartKind::LeadingSubSummary(PAGE_ONE.into()),
+            height: h,
+            page_break_before: false,
+        });
+        keys.push(PAGE_ONE.to_string());
+    }
+    report.extend(parts.iter().cloned());
+    keys.extend(sort_fields.iter().map(u32::to_string));
     // The printable area as the page: y from the top margin.
     let setup = PageSetup {
         width: paper.width - paper.margins[1] - paper.margins[3],
         height: paper.height - paper.margins[0] - paper.margins[2],
         margin: 0.0,
     };
-    let pages = engine::paginate(db, table, found, &sort_fields, &parts, &setup);
+    let pages = engine::paginate(db, table, found, &keys, &report, &setup);
     let all = 0..found.len();
     let index = |k: &PartKind| parts.iter().position(|p| &p.kind == k);
     // A sub-summary's groups, by the record that places it: its group's
@@ -162,18 +195,33 @@ pub fn paginate(
         })
         .collect();
     let first = |r: &Range<usize>| found.get(r.start).copied();
+    let rec = |r: Option<&u64>| r.map(|r| *r as usize);
     pages
         .into_iter()
         .map(|page| {
+            let one = page.number == 1 && page_one.is_some();
             let recs = page.records();
+            // Page 1: the parts below PAGE_ONE's room come back up by the
+            // title footer's share; without it (no records), they go down
+            // by the title header's and the leading grand summary's.
+            let placed_one = page.parts.iter().any(
+                |p| matches!(&p.placed, Placed::SubSummary { field, .. } if field == PAGE_ONE),
+            );
+            let shift = match (one, placed_one) {
+                (false, _) => 0.0,
+                (true, true) => -df,
+                (true, false) => dh + height(leading),
+            };
             let mut bands: Vec<Band> = page
                 .parts
                 .iter()
                 .filter_map(|pp| {
-                    let (part, record, group) = match &pp.placed {
+                    let y = pp.y + shift;
+                    let (part, record, group, y) = match &pp.placed {
                         Placed::Body(r) => {
-                            (index(&PartKind::Body)?, Some(*r as usize), all.clone())
+                            (index(&PartKind::Body)?, Some(*r as usize), all.clone(), y)
                         }
+                        Placed::SubSummary { field, .. } if field == PAGE_ONE => return None,
                         Placed::SubSummary {
                             field,
                             record,
@@ -187,46 +235,75 @@ pub fn paginate(
                             let i = index(&k)?;
                             let g = groups.iter().find(|(p, _)| *p == i)?.1.get(record)?.clone();
                             // The group's first record, as before.
-                            (i, first(&g), g)
+                            (i, first(&g), g, y)
                         }
                         Placed::GrandSummary => {
-                            (index(&PartKind::GrandSummary)?, first(&all), all.clone())
+                            (index(&PartKind::GrandSummary)?, first(&all), all.clone(), y)
                         }
-                        Placed::LeadingGrandSummary => (
-                            index(&PartKind::LeadingGrandSummary)?,
-                            first(&all),
-                            all.clone(),
-                        ),
                         // Header and footer show the page's first and last record.
                         Placed::Header => (
-                            index(&PartKind::Header)?,
-                            recs.first().map(|r| *r as usize),
+                            if one { head1? } else { header? },
+                            rec(recs.first()),
                             all.clone(),
-                        ),
-                        Placed::TitleHeader => (
-                            index(&PartKind::TitleHeader)?,
-                            recs.first().map(|r| *r as usize),
-                            all.clone(),
+                            pp.y,
                         ),
                         Placed::Footer => (
-                            index(&PartKind::Footer)?,
-                            recs.last().map(|r| *r as usize),
+                            if one { foot1? } else { footer? },
+                            rec(recs.last()),
                             all.clone(),
-                        ),
-                        Placed::TitleFooter => (
-                            index(&PartKind::TitleFooter)?,
-                            recs.last().map(|r| *r as usize),
-                            all.clone(),
+                            if one {
+                                setup.height - height(foot1)
+                            } else {
+                                pp.y
+                            },
                         ),
                     };
                     Some(Band {
                         part,
-                        y: pp.y,
+                        y,
                         record,
                         group,
                     })
                 })
                 .collect();
+            if one {
+                if let Some(l) = leading {
+                    let at = bands.iter().take_while(|b| Some(b.part) == head1).count();
+                    bands.insert(
+                        at,
+                        Band {
+                            part: l,
+                            y: height(head1),
+                            record: first(&all),
+                            group: all.clone(),
+                        },
+                    );
+                }
+                // A title part without the regular one fmstore placed.
+                if header.is_none()
+                    && let Some(t) = title_header
+                {
+                    bands.insert(
+                        0,
+                        Band {
+                            part: t,
+                            y: 0.0,
+                            record: rec(recs.first()),
+                            group: all.clone(),
+                        },
+                    );
+                }
+                if footer.is_none()
+                    && let Some(t) = title_footer
+                {
+                    bands.push(Band {
+                        part: t,
+                        y: setup.height - height(Some(t)),
+                        record: rec(recs.last()),
+                        group: all.clone(),
+                    });
+                }
+            }
             // Without a body, header and footer show the page's first
             // and last record of any part.
             if recs.is_empty() {
@@ -256,6 +333,10 @@ pub fn paginate(
         })
         .collect()
 }
+
+/// The sort key and sub-summary field [`paginate`] gives page 1's own
+/// room as: no field, so every record has the same value.
+const PAGE_ONE: &str = "";
 
 /// Where `objects`, those of one placed part, print (PRN-01 §2.5, through
 /// `fmstore::paginate::print_objects`), by id, in layout coordinates: one
