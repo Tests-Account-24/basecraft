@@ -2052,13 +2052,32 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, select }, _) => {
-                if !host.go_to_field(*field, *select) {
+                // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
+                // field's own repetitions, 102 and no field active. A field
+                // of one repetition enters it (v1.0, an object that shows
+                // one repetition; 🔸 N07 against N20).
+                let mut field = *field;
+                if let Some(f) = &mut field {
+                    let count = host
+                        .db()
+                        .table_of(f.to)
+                        .and_then(|t| t.field(f.field))
+                        .map_or(1, |d| d.def.max_repetitions());
+                    let rep = (f.repetition > 0).then_some(f.repetition);
+                    let one = (count <= 1).then_some(1);
+                    let Some(rep) = navsteps::wanted_repetition(rep, count).or(one) else {
+                        host.window().field = None;
+                        return Err(error::FIELD_MISSING);
+                    };
+                    f.repetition = rep;
+                }
+                if !host.go_to_field(field, *select) {
                     return Err(error::FIELD_MISSING);
                 }
-                host.window().field = *field;
+                host.window().field = field;
                 host.window().object.clear();
                 let len = match field {
-                    Some(f) => self.field_value(host, *f).map_or(0, |v| v.chars().count()),
+                    Some(f) => self.field_value(host, f).map_or(0, |v| v.chars().count()),
                     None => 0,
                 };
                 // SCR-12 §2.2: all of it, else the insertion point at the end.
@@ -2080,6 +2099,22 @@ impl Engine {
                     },
                 );
                 let (n, field) = named.map_err(u32::from)?;
+                // SCR-11 v1.2 §2.4: beyond the field's own repetitions, 102
+                // and no field or object active.
+                if let Some((t, f, _)) = field {
+                    let count = host
+                        .db()
+                        .table_of((t & 0xFFF) as u32)
+                        .and_then(|t| t.field(f as u32))
+                        .map_or(1, |d| d.def.max_repetitions());
+                    let r = u16::try_from(r).ok();
+                    if navsteps::wanted_repetition(r, count).is_none() {
+                        let w = host.window();
+                        w.field = None;
+                        w.object.clear();
+                        return Err(error::FIELD_MISSING);
+                    }
+                }
                 if !host.go_to_object(&n, r as u32) {
                     return Err(error::OBJECT_MISSING);
                 }

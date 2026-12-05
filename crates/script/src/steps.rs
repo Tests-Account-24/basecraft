@@ -145,8 +145,6 @@ mod err {
     pub const UNKNOWN_COMMAND: u32 = 4;
     pub const WINDOW_MISSING: u32 = 112;
     pub const TABLE_MISSING: u32 = 106;
-    /// Go to Related Record with a layout not based on the related table.
-    pub const WRONG_LAYOUT: u32 = 414;
 }
 
 /// The output path stored in parameter `[128]` key 130 (the first of
@@ -960,23 +958,25 @@ impl Engine {
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Flow, u32> {
-        self.commit(host)?;
         let p = &s.raw_params;
         let target = p
             .get(&[128], 17)
             .and_then(|b| fmp12::graph::to_ref(&b))
             .ok_or(err::TABLE_MISSING)?;
+        let layout = match s.inline_id().filter(|_| s.arg == 5) {
+            Some(l) => l,
+            None => host.window().layout,
+        };
+        // SCR-11 v1.2 §2.5: a layout of another table is 414, before
+        // anything changes.
+        let db = host.db();
+        let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
+        let lt = layout_table(db, layout).map(|(_, t)| t.id);
+        navsteps::related_layout(lt, Some(tt)).map_err(u32::from)?;
+        self.commit(host)?;
         let (_, to, rec) = Self::context(host);
         let w = host.window().clone();
         let db = host.db();
-        let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
-        let layout = match s.inline_id().filter(|_| s.arg == 5) {
-            Some(l) => l,
-            None => w.layout,
-        };
-        if layout_table(db, layout).map(|(_, t)| t.id) != Some(tt) {
-            return Err(err::WRONG_LAYOUT);
-        }
         let match_all = s.options & bit::MATCH_ALL != 0;
         let from: Vec<usize> = if match_all {
             w.found.clone()

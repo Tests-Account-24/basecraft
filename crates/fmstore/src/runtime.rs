@@ -199,11 +199,11 @@
 //!   evaluate in another record's context); Go to Portal Row with no
 //!   portal on the layout is 101; Next past the last row with « exit after
 //!   last » leaves the portal, still 101;
-//! - Go to Related Record onto a layout of another table: the related
-//!   record ids taken as records of that table (the spec's 10 `fnd`
-//!   records whose first has `fnd::id` = 10); without « show only », a
+//! - Go to Related Record onto a layout of another table than the related
+//!   occurrence's is 414 and changes nothing (SCR-11 v1.2 §2.5; tables
+//!   compared, 🔸 also for a chosen layout); without « show only », a
 //!   chosen record outside the target's found set makes the related set
-//!   its found set; window names and styles are not modelled; a missing
+//!   its found set; window styles are not modelled; a missing
 //!   relationship path is 101.
 //!
 //! Windows (SCR-16): each [`Window`] has a name (`None` = the file's),
@@ -4144,11 +4144,18 @@ impl Runtime {
         } else {
             Some(step.repetition.max(1))
         };
+        // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
+        // field's own repetitions, 102 and no field active.
+        let wanted = navsteps::wanted_repetition(rep, self.field_repetitions(f));
         let all = step.flags & SELECT_ALL != 0;
         let Some(objs) = self.layout_objects() else {
+            let Some(rep) = wanted else {
+                self.front().active = Active::default();
+                return FIELD_MISSING;
+            };
             self.front().active = Active {
                 field: Some(f),
-                repetition: rep.unwrap_or(1),
+                repetition: rep,
                 ..Active::default()
             };
             self.place_cursor(all);
@@ -4163,11 +4170,31 @@ impl Runtime {
         let Some(o) = obj else {
             return FIELD_MISSING;
         };
-        if !self.enter_field(&objs, &o, rep) {
-            self.enter_field(&objs, &o, None);
+        // A repetition the object does not show: its first one, as on an
+        // object that shows one repetition (v1.0, also beyond the field's
+        // own: 🔸 N07 against N20); on one that shows several, beyond the
+        // field's own is 102.
+        let one = o.field.is_none_or(|fo| fo.repetitions.unwrap_or(1) <= 1);
+        match wanted {
+            None if !one => {
+                self.front().active = Active::default();
+                return FIELD_MISSING;
+            }
+            Some(rep) if self.enter_field(&objs, &o, Some(rep)) => {}
+            _ => {
+                self.enter_field(&objs, &o, None);
+            }
         }
         self.place_cursor(all);
         0
+    }
+
+    /// The number of repetitions of field `f` (1 when unknown).
+    fn field_repetitions(&self, f: scripts::FieldRef) -> u16 {
+        self.occurrence_table(f.occurrence)
+            .and_then(|t| read_fields(&self.file, t).ok())
+            .and_then(|fc| fc.fields.get(&f.field)?.definition)
+            .map_or(1, |d| d.repetitions().max(1))
     }
 
     /// The route from the window's occurrence to `to` (SCH-04 §2.4), with
@@ -4321,6 +4348,21 @@ impl Runtime {
     /// *Activer enregistrements liés* (SCR-11 §2.5).
     fn go_to_related(&mut self, step: &Step) -> Result<u16, RecordError> {
         let r = related_of(step);
+        // SCR-11 v1.2 §2.5: a layout of another table is 414, nothing
+        // changes.
+        let here = self.window().record.table;
+        let dest = match r.layout {
+            Some(l) => crate::layouts::read_layouts(&self.file)
+                .ok()
+                .and_then(|mut m| m.remove(&l))
+                .and_then(|l| l.occurrence())
+                .and_then(|o| self.occurrence_table(o))
+                .or(Some(here)),
+            None => Some(here),
+        };
+        if let Err(c) = navsteps::related_layout(dest, self.occurrence_table(r.table)) {
+            return Ok(c);
+        }
         let active = self.window().active.clone();
         let from_row = self
             .layout_objects()
@@ -4347,7 +4389,7 @@ impl Runtime {
                 (ids, first)
             }
         };
-        let Some(mut chosen) = chosen else {
+        let Some(chosen) = chosen else {
             return Ok(RECORD_MISSING);
         };
         let c = self.commit_records()?;
@@ -4363,19 +4405,9 @@ impl Runtime {
                 return Ok(c);
             }
         }
-        let table = self.window().record.table;
-        let mut set = ids;
-        if self.occurrence_table(r.table) != Some(table) {
-            let have = record_ids(&self.file, table)?;
-            set.retain(|id| have.contains(id));
-            match set.first() {
-                Some(&f) => chosen = f,
-                None => return Ok(RECORD_MISSING),
-            }
-        }
         let w = self.front();
         let to = u64::from(chosen);
-        let set = set.into_iter().map(u64::from).collect();
+        let set = ids.into_iter().map(u64::from).collect();
         if let Some(set) = navsteps::related_set(&w.found.records, set, &to, r.show_only) {
             w.found = FoundSet::new(set);
         }
@@ -4416,8 +4448,11 @@ impl Runtime {
         else {
             return OBJECT_MISSING;
         };
-        if o.field.is_some() {
-            if !self.enter_field(&objs, &o, rep) {
+        if let Some(fo) = o.field {
+            // SCR-11 v1.2 §2.4: the repetition given, or 1; beyond the
+            // field's own, 102 as for one the object does not show.
+            let rep = navsteps::wanted_repetition(rep, self.field_repetitions(fo.field));
+            if rep.is_none() || !self.enter_field(&objs, &o, rep) {
                 // 🔸 §2.4: the field is left and the first portal is active.
                 let po = objs
                     .objects

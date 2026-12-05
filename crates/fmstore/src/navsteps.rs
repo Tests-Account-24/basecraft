@@ -123,9 +123,42 @@ pub fn related_set<T: PartialEq>(
     (show_only || !found.contains(chosen)).then_some(set)
 }
 
+/// Go to Related Record's « table de l'occurrence liée » error
+/// (SCR-11 v1.2 §2.5).
+pub const WRONG_LAYOUT_TABLE: u16 = 414;
+
+/// Go to Related Record onto a layout whose table is `layout`, for
+/// related records of table `related` (SCR-11 v1.2 §2.5): 414 when the
+/// tables differ, before anything changes.
+pub fn related_layout(layout: Option<u32>, related: Option<u32>) -> Result<(), u16> {
+    (layout.is_some() && layout == related)
+        .then_some(())
+        .ok_or(WRONG_LAYOUT_TABLE)
+}
+
+/// The repetition Go to Field and Go to Object activate (SCR-11 v1.2
+/// §2.2, §2.4): the one given, or 1; `None` (102, no field active) for one
+/// beyond the field's own `count` repetitions.
+pub fn wanted_repetition(rep: Option<u16>, count: u16) -> Option<u16> {
+    let rep = rep.unwrap_or(1);
+    (1..=count.max(1)).contains(&rep).then_some(rep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SCR-11 v1.2 N20, N21.
+    #[test]
+    fn repetitions_and_related_layouts() {
+        assert_eq!(wanted_repetition(None, 3), Some(1));
+        assert_eq!(wanted_repetition(Some(2), 3), Some(2));
+        assert_eq!(wanted_repetition(Some(3), 3), Some(3));
+        assert_eq!(wanted_repetition(Some(5), 3), None);
+        assert_eq!(related_layout(Some(7), Some(7)), Ok(()));
+        assert_eq!(related_layout(Some(7), Some(8)), Err(414));
+        assert_eq!(related_layout(None, Some(8)), Err(414));
+    }
 
     #[test]
     fn rules() {
