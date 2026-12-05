@@ -521,10 +521,15 @@ impl Engine {
                         let h = l.parts.iter().map(|p| p.top + p.height).fold(0.0, f64::max);
                         (l.width, h)
                     });
-                    if let Some((w, h)) = size.filter(|s| s.0 > 0.0 && s.1 > 0.0) {
-                        let win = host.window();
-                        (win.width, win.height) = (w, h);
-                    }
+                    // SCR-16 §2.3: at (0, 0), in whole points.
+                    let r = |v: f64| v.round() as i32;
+                    let size = size
+                        .filter(|s| s.0 > 0.0 && s.1 > 0.0)
+                        .map(|(w, h)| (r(h), r(w)));
+                    let win = host.window();
+                    let cur = [win.height, win.width, win.top, win.left].map(r);
+                    let fit = windowsteps::resize_to_fit(cur, size).map(f64::from);
+                    [win.height, win.width, win.top, win.left] = fit;
                 }
                 ui(UiRequest::Adjust(a))
             }
@@ -1239,9 +1244,8 @@ impl Engine {
         let geo = self.geometry(host, frame, s)?;
         let base = host.window().name.clone();
         let name = if name.is_empty() {
-            let n = self.windows.len() + 2;
-            let base = base.rsplit_once(" - ").map_or(base.as_str(), |b| b.0);
-            format!("{base} - {n}")
+            // The back windows and the front one are open.
+            windowsteps::new_window_name(&base, self.windows.len() + 1)
         } else {
             name
         };

@@ -1649,12 +1649,13 @@ impl Runtime {
                     Err(c) => return Ok(Some(c)),
                 };
                 let chrome = self.window().chrome.child(crate::windows::step_style(step));
+                let name = name.unwrap_or_else(|| {
+                    windowsteps::new_window_name(&self.name_of(self.window()), self.windows.len())
+                });
                 self.new_window();
                 let w = self.front();
                 w.chrome = chrome;
-                if name.is_some() {
-                    w.name = name;
-                }
+                w.name = Some(name);
                 place(w, g);
                 self.fire(self.trigger(|o| o.on_window_open), calc)?;
                 0
@@ -1726,7 +1727,8 @@ impl Runtime {
             ADJUST_WINDOW => {
                 let w = self.front();
                 if step.param == scripts::RESIZE_TO_FIT {
-                    (w.top, w.left) = (0, 0);
+                    let cur = [w.height, w.width, w.top, w.left];
+                    [w.height, w.width, w.top, w.left] = windowsteps::resize_to_fit(cur, None);
                 }
                 w.chrome.adjust(step.param);
                 0
