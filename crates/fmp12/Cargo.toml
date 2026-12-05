@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Clean-room CAL-42a/b: the stored forms of formulas.
+fmformula = { path = "../fmformula" }
+cal01 = { path = "../cal01" }
+fmlocale = { path = "../locale" }
 # `std::time::SystemTime::now` panics in the browser; web-time reads the
 # JavaScript clock there and is std on native (already in the tree via eframe).
 web-time = "1.1.0"

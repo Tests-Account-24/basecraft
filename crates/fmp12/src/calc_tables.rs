@@ -252,7 +252,7 @@ pub const FUNCTIONS2: &[(u8, u8, &str)] = &[
     (0xFB, 0x0F, "ReadQRCode"),
     (0xFB, 0x10, "GetBaseTableName"),
     (0xFB, 0x11, "GetEmbeddingAsText"),
-    (0xFB, 0x12, "GetTokensCount"),
+    (0xFB, 0x12, "GetTokenCount"),
     (0xFB, 0x13, "GetFieldsOnLayout"),
     (0xFB, 0x14, "GetTextFromPDF"),
     (0xFB, 0x15, "JSONParse"),

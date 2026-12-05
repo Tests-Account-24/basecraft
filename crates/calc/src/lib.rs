@@ -34,7 +34,7 @@ pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
 /// result (0, or an error a function absorbed: `Count ( 1 ; 1/0 )` is 1
 /// with error 15).
 pub fn evaluate_with_code(src: &str, ctx: &mut dyn Context) -> Result<(Value, u32), EvalError> {
-    let e = parser::parse_stored(
+    let e = parser::parse_stored_cached(
         src,
         &|n| ctx.custom_function(n).map(|f| f.params.len()),
         ctx.formula_locale(),

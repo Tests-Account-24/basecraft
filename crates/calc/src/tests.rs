@@ -951,3 +951,37 @@ fn locale_elements() {
     crate::functions::set_use_system_formats(true);
     assert_eq!(crate::value::preset(25).decimal_sep, ',');
 }
+
+/// The parse cache (`parser::parse_stored_cached`) reads a formula again
+/// when a custom function it named changes: added, removed, or with
+/// another parameter count; a body change needs no new parse.
+#[test]
+fn parse_cache_follows_custom_functions() {
+    let cf = |params: &[&str], body: &str| {
+        std::sync::Arc::new(crate::CustomFunction::new(
+            "Fx",
+            params.iter().map(|p| p.to_string()).collect(),
+            body,
+            &|_| None,
+        ))
+    };
+    let mut c = MemoryContext::default().with_field("Fx", vec![Value::text("field")]);
+    let src = "Fx & \"|\" & Fx";
+    assert_eq!(eval_text(src, &mut c), "field|field");
+    c.custom.insert("fx".into(), cf(&[], "\"one\""));
+    assert_eq!(eval_text(src, &mut c), "one|one");
+    c.custom.insert("fx".into(), cf(&[], "\"two\""));
+    assert_eq!(eval_text(src, &mut c), "two|two");
+    c.custom.insert("fx".into(), cf(&["x"], "x"));
+    // Called without its parameter: `?`, as read afresh.
+    assert_eq!(eval_text(src, &mut c), "?|?");
+    c.custom.clear();
+    assert_eq!(eval_text(src, &mut c), "field|field");
+    // Another locale is another parse: `,` is the decimal separator.
+    let mut fr = MemoryContext {
+        locale: fmlocale::fr_fr(),
+        ..Default::default()
+    };
+    assert_eq!(eval_text("1,5 + 1", &mut fr), "2,5");
+    assert_ne!(eval_text("1,5 + 1", &mut MemoryContext::default()), "2,5");
+}

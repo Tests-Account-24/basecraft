@@ -191,12 +191,7 @@ fn set_bit(o: &mut u32, bit: u32, on: bool) {
 
 /// The plain text of a calculation that is a single text literal.
 fn literal(c: &Calc) -> Option<String> {
-    let b = &c.0;
-    if b.first() != Some(&0x13) {
-        return None;
-    }
-    let (s, n) = crate::calc::run(b, 2, *b.get(1)? as usize)?;
-    (3 + n == b.len()).then_some(s)
+    crate::calc::literal(&c.0)
 }
 
 /// `u32 count`, then the stored sort entries, encoded by `fmstore`

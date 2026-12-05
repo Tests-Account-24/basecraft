@@ -169,10 +169,10 @@ mod tests {
     fn names() -> FileNames {
         FileNames {
             custom_functions: vec![
-                (1, "Fact".into()),
-                (3, "Hello".into()),
-                (6, "Tail".into()),
-                (8, "Sq".into()),
+                (1, "Fact".into(), 1),
+                (3, "Hello".into(), 0),
+                (6, "Tail".into(), 2),
+                (8, "Sq".into(), 1),
             ],
             ..Default::default()
         }

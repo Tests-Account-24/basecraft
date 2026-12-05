@@ -1,16 +1,36 @@
-//! Calculations stored in a file: decompiles the token stream (key 5 of a
-//! calculation node) back to FileMaker source text, and compiles source
-//! text into both stored forms ([`compile`]).
+//! Calculations stored in a file. A calculation node holds key 4 (the
+//! context table occurrence), key 5 (the source form `05`, which keeps the
+//! formatting) and key 6 (the executable form `06`).
 //!
-//! A calculation node holds key 4 (context table occurrence), key 5 (token
-//! stream that keeps the source formatting) and key 6 (compiled form).
+//! The clean-room codec of CAL-42a and CAL-42b (`fmformula`) reads and
+//! writes `05`: [`decompile`] shows it as text, [`compile`] checks a
+//! formula with cal01's parser (its error codes and alert texts) and writes
+//! it. fmp12's earlier codec (`calc_legacy`, `calc_compile`) stays for what
+//! the clean one does not cover or writes otherwise than FileMaker, each
+//! case found in FileMaker's own files (`tests/fixtures/compiled.tsv`, the
+//! starter templates):
+//!
+//! - reading: `While`, the constants and functions CAL-42b §4 does not list
+//!   (`Bold`, `JSONString`, `False`, `JSONValueExists`, …), plug-in and
+//!   design functions in FileMaker's form `1D 00 00 15` (CAL-42b: `1D 15`),
+//!   numbers of 17 or 18 decimals (FileMaker adds a group for two guard
+//!   digits);
+//! - writing `05`: the same, a `//` comment, which FileMaker 26 ends with
+//!   its line break (CAL-42a: the break is a blank of its own), and every
+//!   formula fmformula or cal01 refuses but FileMaker accepts (`True`,
+//!   `Location ( 1 )`, `Lookup` of an unrelated occurrence, `Let` on a `$`
+//!   variable, `$x[2]`, unary `+`, `Furigana ( t )` …);
+//! - writing `06`, always: cal01's tree loses what FileMaker's `06` keeps
+//!   (`¶` as `24`, the `[ … ]` groups of `Case` and `Let`, `Evaluate`'s
+//!   argument order, a Let slot repeated after `E3`, a comment-only
+//!   formula as `00`, the stored bytes of a text), so [`compiled`] derives
+//!   it from `05` with the earlier compiler.
+//!
+//! fmp12 names an occurrence `128 + n` (`03 D0 hi lo`); fmformula by the
+//! key number of `D0 hi lo` ([`occ`], [`to_of`]).
 
-pub use crate::calc_compile::{
-    CompileError, Compiled, Resolve, compile, compile_function, compiled, function_names,
-};
-use crate::calc_tables::{EXTERNAL, FUNCTIONS, FUNCTIONS2, GET_FLAGS, OPS};
 use crate::graph::to_ref;
-use crate::{path_int, text};
+use fmformula::{Error, FieldRef, Form, Str, Tok};
 
 /// Resolves names referenced by a calculation.
 pub trait Names {
@@ -25,272 +45,331 @@ pub trait Names {
     }
 }
 
-/// Custom function reference after a `1B` token: `14 len 01 id` (the
-/// id spelled as a path element). Returns (id, bytes).
-pub(crate) fn custom_ref(b: &[u8]) -> Option<(u32, usize)> {
-    if *b.first()? != 0x14 {
-        return None;
+/// Names a calculation can refer to.
+pub trait Resolve {
+    /// Table occurrences: (id, name).
+    fn occurrences(&self) -> Vec<(u32, String)>;
+    /// Fields (id, name) of the base table behind occurrence `to`.
+    fn fields(&self, to: u32) -> Vec<(u32, String)>;
+    /// Custom functions: (id, name, parameter count).
+    fn custom_functions(&self) -> Vec<(u32, String, usize)> {
+        Vec::new()
     }
-    let n = *b.get(1)? as usize;
-    if n < 2 || *b.get(2)? != 1 {
-        return None;
-    }
-    Some((path_int(b.get(3..2 + n)?)?, 2 + n))
+}
+
+/// Keys 5 and 6 of a calculation node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compiled {
+    pub tokens: Vec<u8>,
+    pub compiled: Vec<u8>,
+    /// Fields referred to: (table occurrence, field id).
+    pub fields: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CalcError {
+pub struct CompileError {
+    /// Character offset in the source.
     pub at: usize,
-    pub token: u8,
+    pub message: String,
 }
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (at character {})", self.message, self.at)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// A source form [`decompile`] cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalcError(pub Error);
 
 impl std::fmt::Display for CalcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "unknown calculation token 0x{:02X} at {}",
-            self.token, self.at
-        )
+        write!(f, "calculation: {}", self.0)
     }
 }
 
 impl std::error::Error for CalcError {}
 
-/// Length of a text run at `b[i]`: one byte, or two with the top bit set
-/// (from 128 UTF-16 units). Returns (length, bytes used).
-pub(crate) fn run_len(b: &[u8], i: usize) -> Option<(usize, usize)> {
-    let x = *b.get(i)? as usize;
-    if x < 0x80 {
-        Some((x, 1))
+/// fmformula's id of occurrence `to`.
+fn occ(to: u32) -> u32 {
+    if to == 0 {
+        0
     } else {
-        Some((((x & 0x7F) << 8) | *b.get(i + 1)? as usize, 2))
+        crate::valuelists::occ(to)
     }
 }
 
-/// A text run in a token stream: `len` counts UTF-16 units, not bytes, and
-/// the run is followed by a 0x00 byte. Returns the text and the byte length.
-pub(crate) fn run(b: &[u8], start: usize, len: usize) -> Option<(String, usize)> {
-    (len..=len * 3 + 3).find_map(|n| {
-        let bytes = b.get(start..start + n)?;
-        let s = text(bytes);
-        (s.encode_utf16().count() == len && b.get(start + n) == Some(&0)).then_some((s, n))
-    })
+/// The occurrence `to` of fmformula's id.
+fn to_of(id: u32) -> u32 {
+    fmstore::tables::key_number(id)
+        .and_then(|k| to_ref(&[&[3][..], &k].concat()))
+        .unwrap_or(0)
 }
 
-fn lookup<T: Copy + PartialEq>(table: &[(T, &'static str)], k: T) -> Option<&'static str> {
-    table.iter().find(|(t, _)| *t == k).map(|(_, n)| *n)
-}
-
-/// Length of a number literal token at the start of `b`, in its compiled
-/// form (key 5 adds two flag bytes): `10 02`, u16 n, u16 l, n u32 groups of
-/// nine integer digits, then ⌈(l+2)/9⌉ u32 groups of nine decimals (l ≥ 16
-/// decimals, plus two guard digits).
-pub(crate) fn number_len(b: &[u8]) -> Option<usize> {
-    let u = |i: usize| Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as usize);
-    let (n, l) = (u(2)?, u(4)?);
-    Some(6 + 4 * n + 4 * (l + 2).div_ceil(9))
-}
-
-/// Value of the number literal token at the start of `b`, as plain decimal text.
-fn number(b: &[u8]) -> Option<String> {
-    let len = number_len(b)?;
-    let v = b.get(..len)?;
-    let n = u16::from_be_bytes([v[2], v[3]]) as usize;
-    let groups: Vec<String> = v[6..]
-        .chunks(4)
-        .map(|w| format!("{:09}", u32::from_be_bytes([w[0], w[1], w[2], w[3]])))
-        .collect();
-    let int = groups[..n].concat();
-    let int = int.trim_start_matches('0');
-    let frac = groups[n..].concat();
-    let frac = frac.trim_end_matches('0');
-    let int = if int.is_empty() { "0" } else { int };
-    Some(if frac.is_empty() {
-        int.to_string()
-    } else {
-        format!("{int}.{frac}")
-    })
-}
-
-/// `1000` → `1E3`, `0.01` → `1E-2`, `150` → `1.5E2`.
-fn scientific(plain: &str) -> String {
-    let (int, frac) = plain.split_once('.').unwrap_or((plain, ""));
-    let digits: String = format!("{int}{frac}");
-    let lead = digits.len() - digits.trim_start_matches('0').len();
-    let sig = digits.trim_matches('0');
-    if sig.is_empty() {
-        return "0".into();
-    }
-    let exp = int.len() as i64 - lead as i64 - 1;
-    let (a, b) = sig.split_at(1);
-    if b.is_empty() {
-        format!("{a}E{exp}")
-    } else {
-        format!("{a}.{b}E{exp}")
+fn compile_error(src: &str, e: Error) -> CompileError {
+    match e {
+        Error::Syntax(s) => CompileError {
+            at: src.get(..s.span.start).map_or(0, |p| p.chars().count()),
+            message: s
+                .message()
+                .map_or_else(|| format!("syntax error {}", s.code), str::to_string),
+        },
+        Error::Unresolved(n) => CompileError {
+            at: src.find(&n).map_or(0, |p| src[..p].chars().count()),
+            message: format!("unknown name {n:?}"),
+        },
+        e => CompileError {
+            at: 0,
+            message: e.to_string(),
+        },
     }
 }
 
-/// Decompiles a token stream. `context` is the calculation's table occurrence.
-pub fn decompile(b: &[u8], context: u32, names: &dyn Names) -> Result<String, CalcError> {
-    let mut out = String::new();
-    let mut i = 0;
-    let err = |at: usize| CalcError {
-        at,
-        token: b.get(at).copied().unwrap_or(0),
-    };
-    let get = |i: usize| b.get(i).copied();
-    while i < b.len() {
-        let t = b[i];
-        match t {
-            // Text literal: 13 len text 00
-            0x13 => {
-                let (len, l) = run_len(b, i + 1).ok_or_else(|| err(i))?;
-                let (s, n) = run(b, i + 1 + l, len).ok_or_else(|| err(i))?;
-                out.push('"');
-                // A pilcrow character is written `\¶` (a bare ¶ means a return).
-                let s = s.replace('\\', "\\\\").replace('"', "\\\"");
-                out.push_str(&s.replace('¶', "\\¶"));
-                out.push('"');
-                i += 2 + l + n;
+/// [`Names`] as fmformula's, for display: what the file no longer has
+/// shows as FileMaker shows it.
+struct Shown<'a> {
+    names: &'a dyn Names,
+    context: u32,
+}
+
+impl fmformula::Names for Shown<'_> {
+    fn context(&self) -> u32 {
+        occ(self.context)
+    }
+    fn occurrence_name(&self, o: u32) -> Option<String> {
+        Some(
+            self.names
+                .occurrence(to_of(o))
+                .unwrap_or_else(|| "<Table Missing>".into()),
+        )
+    }
+    fn field_name(&self, r: FieldRef) -> Option<String> {
+        Some(
+            self.names
+                .field(to_of(r.occurrence), r.field)
+                .unwrap_or_else(|| "<Field Missing>".into()),
+        )
+    }
+    fn field_id(&self, _: Option<&str>, _: &str) -> Option<FieldRef> {
+        None
+    }
+    fn custom_function_name(&self, id: u32) -> Option<String> {
+        Some(
+            self.names
+                .custom_function(id)
+                .unwrap_or_else(|| "<Function Missing>".into()),
+        )
+    }
+}
+
+/// [`Resolve`] as fmformula's, for compiling.
+struct Typed<'a> {
+    names: &'a dyn Resolve,
+    occurrences: Vec<(u32, String)>,
+    context: u32,
+    params: &'a [String],
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+impl fmformula::Names for Typed<'_> {
+    fn context(&self) -> u32 {
+        occ(self.context)
+    }
+    fn occurrence_name(&self, o: u32) -> Option<String> {
+        let to = to_of(o);
+        Some(self.occurrences.iter().find(|t| t.0 == to)?.1.clone())
+    }
+    fn field_name(&self, r: FieldRef) -> Option<String> {
+        let fields = self.names.fields(to_of(r.occurrence));
+        Some(fields.into_iter().find(|f| f.0 == r.field)?.1)
+    }
+    fn field_id(&self, table: Option<&str>, name: &str) -> Option<FieldRef> {
+        let to = match table {
+            None if self.context == 0 => return None,
+            None => self.context,
+            Some(t) => self.occurrences.iter().find(|o| same(&o.1, t))?.0,
+        };
+        let field = self
+            .names
+            .fields(to)
+            .into_iter()
+            .find(|f| same(&f.1, name))?
+            .0;
+        Some(FieldRef {
+            occurrence: occ(to),
+            field,
+        })
+    }
+    fn custom_function_id(&self, name: &str) -> Option<(u32, usize)> {
+        let fs = self.names.custom_functions();
+        let f = fs.into_iter().find(|f| same(&f.1, name))?;
+        Some((f.0, f.2))
+    }
+    fn custom_function_name(&self, id: u32) -> Option<String> {
+        let fs = self.names.custom_functions();
+        Some(fs.into_iter().find(|f| f.0 == id)?.1)
+    }
+    fn parameters(&self) -> Vec<String> {
+        self.params.to_vec()
+    }
+}
+
+/// The en-US syntax stored formulas are shown and typed in.
+fn loc() -> &'static cal01::LocaleElements {
+    fmlocale::en_us()
+}
+
+/// `and`, `or`, `xor` and `not` are words: without a blank around them
+/// (a stream written without trivia) `2or$i` would read as one name
+/// (CAL-01 §2.1).
+fn spaced(toks: Vec<Tok>) -> Vec<Tok> {
+    let keyword = |t: &Tok| matches!(t, Tok::Op(0x1E..=0x21));
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    for (i, t) in toks.iter().enumerate() {
+        if keyword(t) {
+            if out.last().is_some_and(|p| !p.is_trivia()) {
+                out.push(Tok::Space(Str::new(" ")));
             }
-            // Whitespace (0C), /* comment */ (0D), // comment (0E, with its
-            // line break): a text run, emitted verbatim.
-            0x0C..=0x0E => {
-                if get(i + 1) != Some(0x13) {
-                    return Err(err(i));
-                }
-                let (len, l) = run_len(b, i + 2).ok_or_else(|| err(i))?;
-                let (s, n) = run(b, i + 2 + l, len).ok_or_else(|| err(i))?;
-                match t {
-                    0x0D => {
-                        out.push_str("/*");
-                        out.push_str(&s);
-                        out.push_str("*/");
-                    }
-                    0x0E => {
-                        out.push_str("//");
-                        out.push_str(&s);
-                    }
-                    _ => out.push_str(&s),
-                }
-                i += 3 + l + n;
+            out.push(t.clone());
+            if toks.get(i + 1).is_some_and(|n| !n.is_trivia()) {
+                out.push(Tok::Space(Str::new(" ")));
             }
-            // Let variable name: 0B len name 00 + 1 byte.
-            0x0B => {
-                let (len, l) = run_len(b, i + 1).ok_or_else(|| err(i))?;
-                let (s, n) = run(b, i + 1 + l, len).ok_or_else(|| err(i))?;
-                out.push_str(&s);
-                i += 3 + l + n;
-            }
-            0x24 => {
-                out.push('¶');
-                i += 1;
-            }
-            // Library function: 1D 00 00 15, library name, u16 index.
-            0x1D => {
-                let lib = b.get(i + 4..i + 8).ok_or_else(|| err(i))?;
-                let idx = b
-                    .get(i + 8..i + 10)
-                    .map(|x| u16::from_be_bytes([x[0], x[1]]))
-                    .ok_or_else(|| err(i))?;
-                let name = EXTERNAL
-                    .iter()
-                    .find(|(l, x, _)| l.as_slice() == lib && *x == idx)
-                    .map(|(_, _, n)| *n)
-                    .ok_or_else(|| err(i))?;
-                out.push_str(name);
-                i += 10;
-            }
-            // Custom function: 1B 14 len 01 id (FORMAT.md §16).
-            0x1B => {
-                let (id, n) = custom_ref(&b[i + 1..]).ok_or_else(|| err(i))?;
-                let name = names
-                    .custom_function(id)
-                    .unwrap_or_else(|| "<Function Missing>".into());
-                out.push_str(&name);
-                i += 1 + n;
-            }
-            // Variable ($local, $$global): 1A len name, no terminator.
-            0x1A => {
-                let len = get(i + 1).ok_or_else(|| err(i))? as usize;
-                let (s, n) = (len..=len * 3 + 3)
-                    .find_map(|n| {
-                        let s = text(b.get(i + 2..i + 2 + n)?);
-                        (s.encode_utf16().count() == len).then_some((s, n))
-                    })
-                    .ok_or_else(|| err(i))?;
-                out.push_str(&s);
-                i += 2 + n;
-            }
-            // Number literal: 10 02 n l, groups of nine digits, two flag bytes.
-            0x10 => {
-                let len = number_len(&b[i..]).ok_or_else(|| err(i))?;
-                let n = number(&b[i..]).ok_or_else(|| err(i))?;
-                // Flags 0x40: the literal was written with an exponent.
-                out.push_str(&if b.get(i + len + 1) == Some(&0x40) {
-                    scientific(&n)
-                } else {
-                    n
-                });
-                i += len + 2;
-            }
-            // Field reference: 16 flags | 04 TOref | len (01 field) | u16 repetition
-            0x16 => {
-                let to = b.get(i + 3..i + 7).and_then(to_ref).ok_or_else(|| err(i))?;
-                let n = get(i + 7).ok_or_else(|| err(i))? as usize;
-                let field = b
-                    .get(i + 9..i + 8 + n)
-                    .and_then(path_int)
-                    .ok_or_else(|| err(i))?;
-                let fname = names
-                    .field(to, field)
-                    .unwrap_or_else(|| "<Field Missing>".into());
-                // Flag 04: written `TO::Field`.
-                if to != context || get(i + 1).is_some_and(|f| f & 4 != 0) {
-                    let tname = names
-                        .occurrence(to)
-                        .unwrap_or_else(|| "<Table Missing>".into());
-                    out.push_str(&tname);
-                    out.push_str("::");
-                }
-                out.push_str(&fname);
-                i += 8 + n + 2;
-            }
-            // Get ( flag )
-            0x9C => {
-                let f = get(i + 1).ok_or_else(|| err(i))?;
-                out.push_str(lookup(GET_FLAGS, f).ok_or_else(|| err(i))?);
-                i += 2;
-            }
-            0xF8..=0xFE => {
-                let v = get(i + 1).ok_or_else(|| err(i))?;
-                let n = FUNCTIONS2
-                    .iter()
-                    .find(|(p, x, _)| *p == t && *x == v)
-                    .map(|(_, _, n)| *n)
-                    .ok_or_else(|| err(i))?;
-                out.push_str(n);
-                i += 2;
-            }
-            _ => {
-                let s = lookup(OPS, t)
-                    .or_else(|| lookup(FUNCTIONS, t))
-                    .ok_or_else(|| err(i))?;
-                // A keyword operator is a word: without a blank around it
-                // `2or$i` would read as one name (CAL-01 §2.1).
-                let keyword = matches!(t, 0x1E..=0x21);
-                if keyword && !out.is_empty() && !out.ends_with(char::is_whitespace) {
-                    out.push(' ');
-                }
-                out.push_str(s);
-                if keyword && !get(i + 1).is_some_and(|b| (0x0C..=0x0E).contains(&b)) {
-                    out.push(' ');
-                }
-                i += 1;
-            }
+        } else {
+            out.push(t.clone());
         }
     }
-    Ok(out)
+    out
+}
+
+/// Decompiles a source form. `context` is the calculation's table occurrence.
+pub fn decompile(b: &[u8], context: u32, names: &dyn Names) -> Result<String, CalcError> {
+    let clean = fmformula::decode(b, Form::Source)
+        .and_then(|t| fmformula::source_text(&spaced(t), loc(), &Shown { names, context }));
+    // A form outside CAL-42a/b: the earlier reader (module docs).
+    clean.or_else(|e| crate::calc_legacy::decompile(b, context, names).map_err(|_| CalcError(e)))
+}
+
+/// Compiles `src` for a calculation evaluated from occurrence `context`
+/// (0 for scripts and layouts: every field is then written `TO::Field`).
+pub fn compile(src: &str, context: u32, names: &dyn Resolve) -> Result<Compiled, CompileError> {
+    compile_with(src, context, &[], names)
+}
+
+/// Compiles the calculation of a custom function with parameters
+/// `params`: a parameter is written like a Let variable (`0B` name in key
+/// 5, `18 slot` in key 6), numbered from 0 in order. No context: fields
+/// are written `TO::Field`.
+pub fn compile_function(
+    src: &str,
+    params: &[String],
+    names: &dyn Resolve,
+) -> Result<Compiled, CompileError> {
+    compile_with(src, 0, params, names)
+}
+
+fn compile_with(
+    src: &str,
+    context: u32,
+    params: &[String],
+    names: &dyn Resolve,
+) -> Result<Compiled, CompileError> {
+    if src.trim().is_empty() {
+        return Err(CompileError {
+            at: 0,
+            message: "empty calculation".into(),
+        });
+    }
+    let typed = Typed {
+        names,
+        occurrences: names.occurrences(),
+        context,
+        params,
+    };
+    let clean = fmformula::compile(src, loc(), &typed);
+    let tokens = match &clean {
+        Ok(c) if !legacy_source(&c.source) => c.source.clone(),
+        // FileMaker accepts or writes it otherwise (module docs); when
+        // both refuse, cal01's error.
+        _ => {
+            return crate::calc_legacy::compile_with(src, context, params, names)
+                .map_err(|old| clean.err().map_or(old, |e| compile_error(src, e)));
+        }
+    };
+    let toks = fmformula::decode(&tokens, Form::Source).map_err(|e| compile_error(src, e))?;
+    let mut fields: Vec<(u32, u32)> = toks
+        .iter()
+        .filter_map(|t| match t {
+            Tok::Field { r, .. } => Some((to_of(r.occurrence), r.field)),
+            _ => None,
+        })
+        .collect();
+    fields.sort_unstable();
+    fields.dedup();
+    Ok(Compiled {
+        compiled: crate::calc_legacy::compiled(&tokens, params)?,
+        tokens,
+        fields,
+    })
+}
+
+/// Whether fmformula writes `05` otherwise than FileMaker: a `//`
+/// comment, a module function, a number whose decimals FileMaker stores
+/// with two guard digits (module docs).
+fn legacy_source(source: &[u8]) -> bool {
+    let Ok(toks) = fmformula::decode(source, Form::Source) else {
+        return true;
+    };
+    toks.iter().any(|t| match t {
+        Tok::Line(_) => true,
+        Tok::Function {
+            code: fmformula::Code::Module { .. },
+            ..
+        } => true,
+        Tok::Num(n) => {
+            let l = usize::from(n.scale);
+            (l + 2).div_ceil(9) != l.div_ceil(9)
+        }
+        _ => false,
+    })
+}
+
+/// Key 6 of a stored source form (key 5), by the earlier compiler (module
+/// docs). Scripts keep only key 5 in memory ([`crate::scripts::Calc`]);
+/// the writer derives key 6 with this.
+pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
+    crate::calc_legacy::compiled(tokens, &[])
+}
+
+/// The text of a source form that is one text constant.
+pub(crate) fn literal(tokens: &[u8]) -> Option<String> {
+    match fmformula::decode(tokens, Form::Source).ok()?.as_slice() {
+        [Tok::Text(s)] => Some(s.as_str().to_string()),
+        _ => None,
+    }
+}
+
+/// Every function name the compiler knows, and every `Get` parameter,
+/// sorted (for a calculation editor's function list).
+pub fn function_names() -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut f: Vec<&str> = fmformula::codes_table::FUNCS
+        .iter()
+        .map(|f| f.name)
+        .filter(|n| *n != "Get")
+        .collect();
+    f.sort_unstable_by_key(|n| n.to_lowercase());
+    f.dedup();
+    let mut g: Vec<&str> = fmformula::codes_table::GET_PARAMS
+        .iter()
+        .map(|(_, n)| *n)
+        .collect();
+    g.sort_unstable_by_key(|n| n.to_lowercase());
+    (f, g)
 }
 
 /// The names of a file's schema, for [`decompile`] and [`compile`].
@@ -298,8 +377,8 @@ pub fn decompile(b: &[u8], context: u32, names: &dyn Names) -> Result<String, Ca
 pub struct FileNames {
     pub tables: Vec<crate::schema::Table>,
     pub occurrences: Vec<crate::graph::TableOccurrence>,
-    /// Custom functions: (id, name).
-    pub custom_functions: Vec<(u32, String)>,
+    /// Custom functions: (id, name, parameter count).
+    pub custom_functions: Vec<(u32, String, usize)>,
 }
 
 impl FileNames {
@@ -310,7 +389,7 @@ impl FileNames {
             custom_functions: crate::custom_functions::read(file)?
                 .into_iter()
                 .filter(|f| f.kind == crate::custom_functions::Kind::Function)
-                .map(|f| (f.id, f.name))
+                .map(|f| (f.id, f.name, f.params.len()))
                 .collect(),
         })
     }
@@ -329,7 +408,7 @@ impl Names for FileNames {
         Some(self.occurrences.iter().find(|t| t.id == to)?.name.clone())
     }
     fn custom_function(&self, id: u32) -> Option<String> {
-        let (_, n) = self.custom_functions.iter().find(|(i, _)| *i == id)?;
+        let (_, n, _) = self.custom_functions.iter().find(|f| f.0 == id)?;
         Some(n.clone())
     }
 }
@@ -346,7 +425,7 @@ impl Resolve for FileNames {
             t.fields.iter().map(|(i, f)| (*i, f.name.clone())).collect()
         })
     }
-    fn custom_functions(&self) -> Vec<(u32, String)> {
+    fn custom_functions(&self) -> Vec<(u32, String, usize)> {
         self.custom_functions.clone()
     }
 }
@@ -378,6 +457,14 @@ mod tests {
     }
 
     #[test]
+    fn occurrence_ids_map_both_ways() {
+        for to in [129, 130, 132, 128 + 0x3FFF] {
+            assert_eq!(to_of(occ(to)), to);
+        }
+        assert_eq!(occ(129), 1_065_089);
+    }
+
+    #[test]
     fn get_uuid_with_spacing() {
         let b = hex("9b0c13017a00040c13017a009c650c13017a0005");
         assert_eq!(decompile(&b, 130, &N).unwrap(), "Get ( UUID )");
@@ -400,6 +487,13 @@ mod tests {
     }
 
     #[test]
+    fn keywords_get_blanks() {
+        // 2or$i: 2, or, $i without trivia.
+        let b = hex("1002000100100000000200000000000000000020201a027e33");
+        assert_eq!(decompile(&b, 0, &N).unwrap(), "2 or $i");
+    }
+
+    #[test]
     fn number_literals() {
         let one = hex("1002000100100000000100000000000000000020");
         assert_eq!(decompile(&one, 130, &N).unwrap(), "1");
@@ -415,9 +509,10 @@ mod tests {
         let fine = hex("10020001001900000000075bcd1500bc614e35b7bf440020");
         assert_eq!(
             decompile(&fine, 130, &N).unwrap(),
-            "0.1234567890123456789012345"
+            ".1234567890123456789012345"
         );
+        // CAL-42a §2.1: an exponent shows one digit, a decimal and its sign.
         let exp = hex("100200040010000003e800000000000000000000000000000000000000000040");
-        assert_eq!(decompile(&exp, 130, &N).unwrap(), "1E30");
+        assert_eq!(decompile(&exp, 130, &N).unwrap(), "1.0E+30");
     }
 }

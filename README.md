@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 87 are already integrated (fully or in part) into the engine.
+specified, and 90 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -125,8 +125,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | — |
-| CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | — |
-| CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | — |
+| CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
+| CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | 🟡 `calc` (not Length, Trim, TrimAll, Proper, GetAsText) |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | 🟡 `calc` (not SortValues) |
@@ -223,7 +223,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
-| CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 
