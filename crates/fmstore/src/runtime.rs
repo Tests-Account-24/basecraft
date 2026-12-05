@@ -368,6 +368,9 @@ pub mod callstack;
 pub use callstack::KEEPS_LAST_ERROR;
 use callstack::{Session, Stack};
 
+/// The data file steps' formats and positions (SCR-17).
+#[path = "datasteps.rs"]
+pub mod datasteps;
 /// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
@@ -785,45 +788,9 @@ pub struct DataFile {
     pub pos: usize,
 }
 
-/// SCR-17 Write formats (param): UTF-16 little-endian without BOM, UTF-8.
-pub const WRITE_UTF16: u16 = 1;
-pub const WRITE_UTF8: u16 = 2;
-/// SCR-17 Read formats (param): UTF-16 (amount in characters), UTF-8
-/// (amount in bytes), bytes.
-pub const READ_UTF16: u16 = 1;
-pub const READ_UTF8: u16 = 2;
-pub const READ_BYTES: u16 = 3;
-
-/// `data` read in `format` ([`READ_UTF16`] …): invalid sequences become
-/// U+FFFD, a zero byte stays NUL; bytes map one to one onto U+0000–U+00FF
-/// (🔸 a container is expected).
-pub fn decode_data(data: &[u8], format: u16) -> String {
-    match format {
-        READ_UTF16 => {
-            let units: Vec<u16> = data
-                .chunks(2)
-                .map(|c| match c {
-                    [a, b] => u16::from_le_bytes([*a, *b]),
-                    _ => 0xFFFD,
-                })
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        READ_UTF8 => String::from_utf8_lossy(data).into_owned(),
-        _ => data.iter().map(|&b| char::from(b)).collect(),
-    }
-}
-
-/// `text` in Write format `format`, with a LF when `newline`.
-pub fn encode_data(text: &str, format: u16, newline: bool) -> Vec<u8> {
-    let nl = if newline { "\n" } else { "" };
-    let t = format!("{text}{nl}");
-    if format == WRITE_UTF16 {
-        t.encode_utf16().flat_map(u16::to_le_bytes).collect()
-    } else {
-        t.into_bytes()
-    }
-}
+pub use datasteps::{
+    READ_BYTES, READ_UTF8, READ_UTF16, WRITE_UTF8, WRITE_UTF16, decode_data, encode_data,
+};
 
 /// SEC-06: the check of [`Runtime::check_reference`].
 pub type CheckReference = Box<dyn FnMut(&Path, bool) -> Result<(), u16>>;
@@ -3832,18 +3799,7 @@ impl Runtime {
                 };
                 let f = self.data_files[&id].clone();
                 let data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
-                let (from, to) = match amount {
-                    None => (0, data.len()),
-                    Some(n) => {
-                        let bytes = if step.param == READ_UTF16 {
-                            n.saturating_mul(2)
-                        } else {
-                            n
-                        };
-                        let at = f.pos.min(data.len());
-                        (at, at.saturating_add(bytes).min(data.len()))
-                    }
-                };
+                let (from, to) = datasteps::read_range(data.len(), f.pos, amount, step.param);
                 if let Some(d) = self.data_files.get_mut(&id) {
                     d.pos = to;
                 }

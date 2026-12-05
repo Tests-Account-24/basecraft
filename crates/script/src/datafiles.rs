@@ -6,6 +6,7 @@
 //! (option `0x8000`), the target a variable (`[160]` key 1) or the inline
 //! field, the character set in bytes 22–23.
 
+use fmstore::runtime::datasteps;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -110,11 +111,15 @@ pub(crate) fn write_result(r: Result<(), u32>, path: &str) -> Result<Flow, u32> 
     }
 }
 
-fn encode(text: &str, charset: u16) -> Vec<u8> {
-    if charset == 2 {
-        return text.as_bytes().to_vec();
-    }
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+/// Text in Write format `charset` (UTF-8 for 2, else UTF-16), a LF after
+/// it when `lf` ([`datasteps::encode_data`]).
+fn encode(text: &str, charset: u16, lf: bool) -> Vec<u8> {
+    let f = if charset == datasteps::WRITE_UTF8 {
+        datasteps::WRITE_UTF8
+    } else {
+        datasteps::WRITE_UTF16
+    };
+    datasteps::encode_data(text, f, lf)
 }
 
 /// The new path of Rename File: `name` in the folder of `path`.
@@ -195,13 +200,11 @@ impl Engine {
                     }
                     Target::None => Value::empty(),
                 };
-                let mut bytes = match (&v, s.arg) {
-                    (Value::Container(c), 0 | 3) => c.data.clone(),
-                    _ => encode(&v.to_text(), s.arg),
+                let lf = o & APPEND_LINE_FEED != 0;
+                let bytes = match (&v, s.arg) {
+                    (Value::Container(c), 0 | 3) => [&c.data[..], &encode("", s.arg, lf)].concat(),
+                    _ => encode(&v.to_text(), s.arg, lf),
                 };
-                if o & APPEND_LINE_FEED != 0 {
-                    bytes.extend(encode("\n", s.arg));
-                }
                 let f = self.more.files.get(&id).ok_or(FILE_MISSING)?.clone();
                 let mut data = host.file_read(&f.path)?;
                 if data.len() < f.pos {
@@ -222,25 +225,12 @@ impl Engine {
                 let f = self.more.files.get(&id).ok_or(FILE_MISSING)?.clone();
                 let data = host.file_read(&f.path)?;
                 // No count: the whole file, whatever the position.
-                let (from, want) = match self.second(host, frame, s)? {
-                    None => (0, None),
-                    Some(n) => (f.pos, Some(n.max(0.0) as usize)),
-                };
-                let unit = if s.arg == 1 { 2 } else { 1 };
-                let len = want.map_or(data.len().saturating_sub(from), |n| n * unit);
-                let start = from.min(data.len());
-                let end = (from + len).min(data.len());
+                let want = self.second(host, frame, s)?.map(|n| n.max(0.0) as usize);
+                let (start, end) = datasteps::read_range(data.len(), f.pos, want, s.arg);
+                let len = want.map_or(0, |n| if s.arg == 1 { n * 2 } else { n });
                 let chunk = &data[start..end];
                 let v = match s.arg {
-                    1 => Value::text(String::from_utf16_lossy(
-                        &chunk
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|c| u16::from_le_bytes(*c))
-                            .collect::<Vec<_>>(),
-                    )),
-                    2 => Value::text(String::from_utf8_lossy(chunk).into_owned()),
+                    1 | 2 => Value::text(datasteps::decode_data(chunk, s.arg)),
                     _ => {
                         let name = f.path.rsplit(['/', ':', '\\']).next().unwrap_or_default();
                         Value::Container(calc::value::Container {

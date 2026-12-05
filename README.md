@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 85 are already integrated (fully or in part) into the engine.
+specified, and 86 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -158,7 +158,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
-| SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | — |
+| SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (partial: name and ID lists, value list items, field functions; not LayoutObjectNames, RelationInfo) |
