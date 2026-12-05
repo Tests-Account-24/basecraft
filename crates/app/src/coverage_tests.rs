@@ -188,6 +188,7 @@ fn error_code_coverage() {
     println!("NEVER RAISED {}: {missing:?}", missing.len());
     assert_eq!(codes.len(), 300);
     // 717, 718 (XML import) and 700, 708 (folder import) come from fmstore
-    // constants, which this count does not see; 719 is no longer raised.
-    assert_eq!((done.len(), missing.len()), (68, 232));
+    // constants, which this count does not see, as is 414 (Go to Related
+    // Record, `fmstore::runtime::navsteps`); 719 is no longer raised.
+    assert_eq!((done.len(), missing.len()), (67, 233));
 }

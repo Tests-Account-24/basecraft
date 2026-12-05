@@ -309,3 +309,28 @@ fn fnd04_v11_vectors() {
     assert_eq!(n, 3);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// §2.9.1, V1203–V1205: the list `vl` = `b`, `c`, `a` over the values
+/// `b`, `a`, `y`, `c`, empty and `x`; direction `00` and `02` give the
+/// list order, `01` its exact reverse.
+#[test]
+fn fnd04_v12_value_list_direction() {
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("t", FieldType::Text, Language::French);
+    for (id, v) in [(1, "b"), (2, "a"), (3, "y"), (4, "c"), (5, ""), (6, "x")] {
+        t.add_record(id, &[("t", v)]);
+    }
+    let vl: Vec<String> = ["b", "c", "a"].iter().map(|s| s.to_string()).collect();
+    let order = |o: Order| {
+        let mut win = FoundSet::new((1..=6).collect());
+        let r = win.sort(&t, &Srt(&t), SortSpec::new(vec![SortKey::new("t", o)]));
+        assert!(r.is_ok());
+        win.records
+            .iter()
+            .map(|&r| t.value(r, "t"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    assert_eq!(order(Order::ValueList(vl.clone())), "b,c,a,,x,y");
+    assert_eq!(order(Order::ReversedValueList(vl)), "y,x,,a,c,b");
+}

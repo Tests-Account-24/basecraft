@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::scripts::{
-    Calc, FieldRef, GoTo, Kind, ObjRef, ScriptDef, Step, TreeNode, commit_records, create_folder,
-    create_script, create_separator, decode_ref, decode_steps, else_, encode_ref, encode_step,
-    end_if, exit_script, go_to_layout, go_to_record, halt_script, if_, link_branches,
+    Calc, FieldRef, GoTo, Kind, ObjRef, SET_FIELD, ScriptDef, Step, TreeNode, commit_records,
+    create_folder, create_script, create_separator, decode_ref, decode_steps, else_, encode_ref,
+    encode_step, end_if, exit_script, go_to_layout, go_to_record, halt_script, if_, link_branches,
     perform_script, read_script_header, read_script_tree, read_scripts, replace_steps,
     set_error_capture, set_field, set_next_serial, set_variable,
 };
@@ -913,4 +913,76 @@ fn scr01_summary() {
     t.skip("FC count 0x36, header 08: not specified (🔸); catalog 19: out of scope");
     t.skip("sc2 ids 18, 23, 26: not in the spec, filled with separators");
     t.report("SCR-01 storage");
+}
+
+/// v1.2 §2.3.1, V1202: the Tasks starter solution's Set Field, with the
+/// fillers `BE` (bytes 4, 5, 15) and `BF EF` (bytes 16–17), is Set Field
+/// [occurrence `D00004`, field 11].
+#[test]
+fn v1202_fillers_are_not_checked() {
+    let r = hex("02011700BEBE0403D000047F02010BBEBFEF0001004C000000004001");
+    let s = decode_steps(&r).unwrap_or_default();
+    let Some(st) = s.first() else {
+        panic!("not decoded")
+    };
+    let want = ObjRef::Field(FieldRef {
+        occurrence: 1_065_092,
+        field: 11,
+    });
+    assert_eq!(st.reference, Some(want));
+    assert_eq!((st.code, st.number, st.repetition), (SET_FIELD, 23, 1));
+    // Written back, the fillers after the reference are zeros.
+    let back = encode_step(st).unwrap_or([0; 28]);
+    assert_eq!(x(&back[6..16]), "0403D000047F02010B00");
+}
+
+/// v1.2 §2.3.1, V1201: the references of `st1` (fields 19, 128, 158;
+/// scripts 127, 128, 141; Go to Field 158), fillers `FB` and `00`.
+#[test]
+fn v1201_references() {
+    let field = |n| {
+        Some(ObjRef::Field(FieldRef {
+            occurrence: 1_065_089,
+            field: n,
+        }))
+    };
+    for (b, want) in [
+        ("0403D000017F02011300", field(19)),
+        ("0403D000017F03028000", field(128)),
+        ("0403D000017F0302801E", field(158)),
+        ("02017FFB000000000000", Some(ObjRef::Object(127))),
+        ("03028000000000000000", Some(ObjRef::Object(128))),
+        ("0302800D000000000000", Some(ObjRef::Object(141))),
+        ("0403D00001000302801E", field(158)),
+        // Fillers that do not form an identifier after a script.
+        ("020113BEBFEF00000000", Some(ObjRef::Object(19))),
+    ] {
+        let a: [u8; 10] = hex(b).try_into().unwrap_or_default();
+        assert_eq!(decode_ref(&a).map(|r| r.0), Ok(want), "{b}");
+    }
+}
+
+/// v1.2 §2.3, V1203: the step numbers are kept in the record order
+/// given (5, 1, 3, 4), and `05/00` is the highest.
+#[test]
+fn v1203_step_numbers_kept() {
+    let mut f = sc1().unwrap_or_default();
+    let steps: Vec<Step> = [5u16, 1, 3, 4]
+        .into_iter()
+        .map(|n| Step {
+            number: n,
+            ..set_variable("$a", num(1), num(1))
+        })
+        .collect();
+    assert_eq!(
+        replace_steps(&mut f, 1, &steps, WHO, Layout::default()),
+        Ok(())
+    );
+    let back: Vec<u16> = read_scripts(&f).unwrap_or_default()[&1]
+        .steps
+        .iter()
+        .map(|s| s.number)
+        .collect();
+    assert_eq!(back, [5, 1, 3, 4]);
+    assert_eq!(is(&f, "11/05/01/05/00", Some("01 0D")), Ok(()));
 }

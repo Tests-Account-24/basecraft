@@ -25,7 +25,8 @@ use fmstore::records::{FieldInfo, RecordError, create_record};
 use fmstore::runtime::{Calc, Runtime};
 use fmstore::scripts::{
     self, FieldRef, GoTo, ScriptDef, Step, commit_records, create_script, enter_browse_mode,
-    enter_find_mode, exit_script, go_to_field, go_to_layout, go_to_record, set_field, set_variable,
+    enter_find_mode, exit_script, go_to_field, go_to_layout, go_to_record, select_window,
+    set_error_capture, set_field, set_variable,
 };
 use fmstore::tables::{Author, create_table, key_number};
 use fmstore::tree::{build_items, lookup};
@@ -137,6 +138,7 @@ impl Calc for Lg {
                 .into())
             }
             "MARK" => v(format!("{t}#")),
+            "ERR" => v(rt.last_error().to_string()),
             "NEXT" => v((rt.record_number() + 1).to_string()),
             _ => v(src.trim_matches('"').into()),
         }
@@ -328,6 +330,21 @@ fn storage(t: &mut Tally, g: &Trg) {
         "G07 OnModeEnter, script 9, all modes (07)",
         me.encode() == g07 && Trigger::decode(&g07, None) == Some(me.clone()),
         || format!("{:02X?}", me.encode()),
+    );
+    // v1.2 G08: script 141 is `03 02 800D` (17 bytes); `03 02 80 23` is
+    // script 163 in the key-number form, not 32 803.
+    let g08 = hex("0001 0302800D 00000000 01 000000000000");
+    let p141 = Trigger::new(tr::ON_OBJECT_ENTER, 141, None);
+    t.check(
+        "G08 script 141: 17 bytes, key-number form (v1.2)",
+        p141.encode() == g08 && Trigger::decode(&g08, None) == Some(p141.clone()),
+        || format!("{:02X?}", p141.encode()),
+    );
+    let s163 = hex("0065 03028023 00000000 01 000000000000");
+    t.check(
+        "§2.5 v1.2: 03 02 80 23 is script 163",
+        Trigger::decode(&s163, None).map(|x| x.script) == Some(163),
+        || format!("{:?}", Trigger::decode(&s163, None)),
     );
     let odd = hex("0065 0201 09 01020304 05 0A0B0C0D0E0F");
     t.check(
@@ -751,6 +768,53 @@ fn during_script(t: &mut Tally, g: &mut Trg) {
         codes(&log) == "LX" && rt.layout_name().as_deref() == Some("P") && rt.last_error() == 0,
         || log.clone(),
     );
+}
+
+/// v1.2 G09: OnObjectEnter fired by Go to Field runs as a sub-script for
+/// errors: its `Get ( LastError )` starts at 0 although the caller's was
+/// 112, and the caller then reads the trigger script's last error.
+#[test]
+fn g09_last_error_around_a_trigger() {
+    let g = trg();
+    for (ends, want) in [
+        (go_to_record(GoTo::ByCalc(c("9999"))), "101"),
+        (set_variable("$$x", c("1"), c("1")), "0"),
+    ] {
+        let mut f = g.f.clone();
+        let t1 = script(
+            &mut f,
+            "T1",
+            vec![set_variable("$$in", c("ERR"), c("1")), ends],
+        );
+        let oe = Trigger::new(tr::ON_OBJECT_ENTER, t1, None);
+        ok(set_triggers(&mut f, g.p, Some(g.obj), &[oe], WHO, lay()));
+        let caller = script(
+            &mut f,
+            "C",
+            vec![
+                set_error_capture(true),
+                commit_records(false),
+                select_window(scripts::Target::named(c("zz"))),
+                set_variable("$$before", c("ERR"), c("1")),
+                select_window(scripts::Target::named(c("zz"))),
+                go_to_field(Some((g.n, 1)), false, None),
+                set_variable("$$after", c("ERR"), c("1")),
+            ],
+        );
+        let lg = &mut Lg {
+            n: ok(u16::try_from(g.n.field)),
+        };
+        let mut rt = ok(Runtime::new(f, lay(), T));
+        ok(rt.enter_layout(g.p));
+        ok(rt.run(caller, Value::empty(), lg));
+        let got = [
+            text(&rt.variable("$$before", 1)),
+            text(&rt.variable("$$in", 1)),
+            text(&rt.variable("$$after", 1)),
+        ];
+        assert_eq!(got, ["112", "0", want]);
+        assert!(rt.error_capture());
+    }
 }
 
 #[test]

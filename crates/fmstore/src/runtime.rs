@@ -53,8 +53,6 @@
 //!   `Get ( LastError )` unchanged (only If was observed); a disabled step
 //!   is skipped and leaves it too; a step the runtime and [`Calc::step`]
 //!   do not know also leaves it;
-//! - an If / Else If / Exit Loop If whose condition fails to evaluate is
-//!   false;
 //! - Pause/Resume Script and Install OnTimer Script do nothing (error 0);
 //!   Allow User Abort only sets [`Runtime::user_abort`] (on at launch);
 //! - a script that ends without *Fin de script* gives an empty result;
@@ -98,13 +96,17 @@
 //! left by commits made outside a script. Commits made by its own script
 //! do not run it again. Choices (🔸): its « Nom de rubrique » is kept
 //! raw and its JSON parameter is not built (empty); Close Window on the
-//! last window closes nothing and runs nothing; deleting a record is not a
-//! commit; OnFileAVPlayerChange never runs (no media).
+//! last window closes the file (SCR-16 v1.1: [`Runtime::close_file`],
+//! then [`Runtime::file_closed`] and the script ends); deleting a record
+//! is not a commit; OnFileAVPlayerChange never runs (no media).
 //!
 //! Layout and object triggers (SCR-04 v1.1), from [`Runtime::triggers`]
 //! (read by [`Runtime::new`], [`crate::triggers`]). A trigger runs as a
 //! file trigger does, nested, with its parameter evaluated first, when the
-//! window's mode (browse 01, find 02) is in its modes; an object trigger
+//! window's mode (browse 01, find 02) is in its modes; fired by a script
+//! step it is a sub-script for errors (v1.2 §2.7): `Get ( LastError )` 0
+//! at its start, error capture shared, nothing restored, and the step's
+//! `Get ( LastError )` is its script's last error; an object trigger
 //! belongs to the active object. `Get ( TriggerKeystroke )`
 //! ([`Runtime::trigger_keystroke`]) is the key inside the keystroke
 //! triggers only. A *Fin de script* result that is false cancels the
@@ -201,11 +203,11 @@
 //!   evaluate in another record's context); Go to Portal Row with no
 //!   portal on the layout is 101; Next past the last row with « exit after
 //!   last » leaves the portal, still 101;
-//! - Go to Related Record onto a layout of another table: the related
-//!   record ids taken as records of that table (the spec's 10 `fnd`
-//!   records whose first has `fnd::id` = 10); without « show only », a
+//! - Go to Related Record onto a layout of another table than the related
+//!   occurrence's is 414 and changes nothing (SCR-11 v1.2 §2.5; tables
+//!   compared, 🔸 also for a chosen layout); without « show only », a
 //!   chosen record outside the target's found set makes the related set
-//!   its found set; window names and styles are not modelled; a missing
+//!   its found set; window styles are not modelled; a missing
 //!   relationship path is 101.
 //!
 //! Windows (SCR-16): each [`Window`] has a name (`None` = the file's),
@@ -213,7 +215,8 @@
 //! `WindowNames` ([`Runtime::window_names`]) lists front first and leaves
 //! out empty names. Sizes are raised to 136 × 144, positions may be
 //! negative, an empty value leaves its value. A missing window by name is
-//! 112. Choices (🔸): a name matches exactly, front-most first; « limit to
+//! 112. A name matches without regard to case, otherwise exactly, front-most
+//! first (SCR-16 v1.1). Choices (🔸): « limit to
 //! this file » changes nothing (one file); a new window copies its
 //! parent's geometry and has no name of its own; Adjust Window « Resize
 //! to Fit » only moves the window to 0, 0 (the layout's size is not
@@ -1003,6 +1006,15 @@ pub struct Runtime {
     pub triggers: Triggers,
     /// SCR-04: `Get ( TriggerKeystroke )`.
     keystroke: String,
+    /// SCR-16 v1.1: a Close Window step closed the file's last window,
+    /// which closed the file (the host closes it).
+    pub file_closed: bool,
+    /// SCR-04 v1.2 §2.7: a layout or object trigger fired by a script step
+    /// runs as a sub-script for errors (no launch, `Get ( LastError )` 0).
+    in_step_trigger: bool,
+    /// The last error of such a trigger's script, which becomes the
+    /// triggering step's `Get ( LastError )`.
+    trigger_error: Option<u16>,
     /// The value of the *Fin de script* that ended the last script run at
     /// the top level, `None` without one (a trigger's result).
     exit_result: Option<Value>,
@@ -1089,6 +1101,9 @@ impl Runtime {
             edits: crate::undo::History::default(),
             triggers,
             keystroke: String::new(),
+            file_closed: false,
+            in_step_trigger: false,
+            trigger_error: None,
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
             step_alert: None,
@@ -1311,7 +1326,11 @@ impl Runtime {
         locals: &[(String, Value)],
         calc: &mut dyn Calc,
     ) -> Result<(), RecordError> {
-        self.session.launch();
+        if std::mem::take(&mut self.in_step_trigger) {
+            self.session.last_error = 0;
+        } else {
+            self.session.launch();
+        }
         self.tx = Transaction::new();
         self.start_layout = self.window().layout;
         self.exit_result = None;
@@ -1335,6 +1354,11 @@ impl Runtime {
             }
             if let Some(code) = self.exec(step, calc)? {
                 self.finish(code)?;
+            }
+            // SCR-04 v1.2 §2.7: after a step that fired a trigger, the
+            // trigger script's last error (no alert: it is passed back).
+            if let Some(e) = self.trigger_error.take() {
+                self.session.last_error = e;
             }
             self.run_pending(calc)?;
         }
@@ -1367,6 +1391,7 @@ impl Runtime {
             return Ok(None);
         };
         self.fired += 1;
+        let sub = self.in_step_trigger;
         let stack = std::mem::take(&mut self.stack);
         let tx = std::mem::take(&mut self.tx);
         let saved = (self.tx_owner, self.session.save(), self.start_layout);
@@ -1378,7 +1403,11 @@ impl Runtime {
         self.tx = tx;
         let session;
         (self.tx_owner, session, self.start_layout) = saved;
-        self.session.restore(session);
+        if sub {
+            self.trigger_error = Some(self.session.last_error);
+        } else {
+            self.session.restore(session);
+        }
         Ok(result)
     }
 
@@ -1570,8 +1599,14 @@ impl Runtime {
     }
 
     /// A condition in part `0000`; an error is false.
+    /// A condition that fails to evaluate is true, and leaves
+    /// `Get ( LastError )` (SCR-03 v1.2 §2.5).
     fn test(&mut self, step: &Step, calc: &mut dyn Calc) -> bool {
-        matches!(self.eval(step, 0, calc), Some(Ok(v)) if calc.truth(&v))
+        match self.eval(step, 0, calc) {
+            Some(Ok(v)) => calc.truth(&v),
+            Some(Err(_)) => true,
+            None => false,
+        }
     }
 
     /// One step: `Some(error)`, or `None` when `Get ( LastError )` stays.
@@ -1638,7 +1673,7 @@ impl Runtime {
             OPEN_RECORD => self.open_record()?,
             REVERT_RECORD => self.revert_with_triggers(calc)?,
             SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
-            INSERT_CALC_RESULT => self.set_field(step, calc)?,
+            INSERT_CALC_RESULT => self.insert(step, calc)?,
             NEW_WINDOW => {
                 let name = match self.text_part(step, 0, calc) {
                     Ok(n) => n.filter(|n| !n.is_empty()),
@@ -1661,6 +1696,14 @@ impl Runtime {
                 0
             }
             CLOSE_WINDOW => match self.target(step, calc) {
+                // SCR-16 v1.1 (W11): the file's last window closes the
+                // file, and the running script with it.
+                Ok(_) if self.windows.len() == 1 => {
+                    self.close_file(calc)?;
+                    self.file_closed = true;
+                    self.pop_to(0)?;
+                    0
+                }
                 Ok(i) => {
                     self.bring_front(i);
                     self.close_window_run(calc)?
@@ -1896,7 +1939,7 @@ impl Runtime {
             | EXTEND_FOUND_SET => self.found_step(step, calc)?,
             quickfind::PERFORM_QUICK_FIND => self.quick_find(step, calc)?,
             INSERT_TEXT | INSERT_CURRENT_DATE | INSERT_CURRENT_TIME | INSERT_CURRENT_USER => {
-                self.insert(step)?
+                self.insert(step, calc)?
             }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
@@ -2219,10 +2262,22 @@ impl Runtime {
                             let Some(name) = self.local_name(&st, e.occ, e.field)? else {
                                 return Ok(FIELD_MISSING);
                             };
-                            // 🔸 no value list order here: ascending.
+                            // FND-04 v1.2 §2.9.1; a list's custom values only
+                            // (🔸 a list of field values sorts as ascending).
+                            let items = |v| {
+                                crate::valuelists::read_value_lists(&self.file)
+                                    .ok()
+                                    .and_then(|mut l| l.remove(&v))
+                                    .map(|l| l.values)
+                                    .unwrap_or_default()
+                            };
                             let dir = match foundsteps::sort_order(e) {
                                 foundsteps::SortDir::Descending => Order::Descending,
-                                _ => Order::Ascending,
+                                foundsteps::SortDir::Ascending => Order::Ascending,
+                                foundsteps::SortDir::ValueList(v) => Order::ValueList(items(v)),
+                                foundsteps::SortDir::ReversedValueList(v) => {
+                                    Order::ReversedValueList(items(v))
+                                }
                             };
                             keys.push(SortKey {
                                 language: e.lang(),
@@ -2287,9 +2342,12 @@ impl Runtime {
 
     // ---- SCR-13: field steps ----
 
-    /// Insert Text / Current Date / Current Time / Current User Name, then
-    /// commit.
-    fn insert(&mut self, step: &Step) -> Result<u16, RecordError> {
+    /// Insert Text / Calculated Result / Current Date / Current Time /
+    /// Current User Name (SCR-13 v1.1 §2.3): a named field that is not
+    /// active is entered first (its triggers run), the insertion point at
+    /// its end; the text goes at the active field's selection, all of it
+    /// with « Sélectionner tout ». The record is not committed.
+    fn insert(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let (fid, field) = match writable(self.field_of(step)?) {
             Ok(t) => t,
             Err(c) => return Ok(c),
@@ -2300,14 +2358,30 @@ impl Runtime {
                 .get(&0)
                 .and_then(|p| p.name.clone())
                 .unwrap_or_default(),
+            INSERT_CALC_RESULT => match self.eval(step, 0, calc) {
+                Some(Ok(v)) => calc.text(&v),
+                Some(Err(c)) => return Ok(c),
+                None => String::new(),
+            },
             INSERT_CURRENT_DATE => (self.clock)().date,
             INSERT_CURRENT_TIME => (self.clock)().time,
             _ => self.user_name.clone(),
         };
         let rep = step.repetition.max(1);
-        let w = self.window();
-        let into_active = matches!(step.reference, Some(ObjRef::Field(fr))
-            if w.active.field == Some(fr) && w.active.repetition.max(1) == rep);
+        let active = |w: &Window| {
+            matches!(step.reference, Some(ObjRef::Field(fr))
+                if w.active.field == Some(fr) && w.active.repetition.max(1) == rep)
+        };
+        if !active(self.window())
+            && let Some(ObjRef::Field(fr)) = step.reference
+        {
+            let go = scripts::go_to_field(Some((fr, rep)), false, None);
+            let c = self.go_to_field_step(&go, calc)?;
+            if c != 0 && c != FIELD_MISSING {
+                return Ok(c);
+            }
+        }
+        let into_active = active(self.window());
         let c = match self.edit_target()?.filter(|_| into_active) {
             // APP-04 §2.4: into the active field, at its selection (all of
             // it with « Sélectionner tout »), undoable as typing.
@@ -2323,14 +2397,14 @@ impl Runtime {
                 }
                 c
             }
-            None => self.write_value(fid, &field, rep, &text)?,
+            // A field the layout does not show: appended (🔸).
+            None => {
+                let old = self.field_text(Some(&(u32::from(fid), field.clone())), rep)?;
+                let sel = editsteps::target(selects_all(step), None, old.chars().count() as u32);
+                self.write_value(fid, &field, rep, &splice(&old, sel, &text).0)?
+            }
         };
-        if c != 0 {
-            return Ok(c);
-        }
-        // SCR-13 🔸: the insert steps commit; the field stays active and
-        // its undo history is kept (APP-04 §2.4).
-        self.commit_records()
+        Ok(c)
     }
 
     /// *Remplacer contenu rubrique* over the found set (module notes).
@@ -2725,12 +2799,13 @@ impl Runtime {
 
     /// *Sélectionner fenêtre* by name, for callers: 112 when missing.
     pub fn select_window(&mut self, name: &str) -> u16 {
-        match self.windows.iter().rposition(|w| self.name_of(w) == name) {
-            Some(i) => {
+        let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+        match windowsteps::target(&names, Some(name)) {
+            Ok(i) => {
                 self.bring_front(i);
                 0
             }
-            None => WINDOW_MISSING,
+            Err(c) => c,
         }
     }
 
@@ -3758,14 +3833,13 @@ impl Runtime {
                 let bytes = encode_data(&text, step.param, step.flags & NEWLINE_OR_FOLDERS != 0);
                 let f = self.data_files[&id].clone();
                 let mut data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
-                let at = f.pos.min(data.len());
-                let end = (at + bytes.len()).min(data.len());
-                data.splice(at..end, bytes.iter().copied());
+                // 🔸 a position past the end writes at the end.
+                let pos = datasteps::write_at(&mut data, f.pos, &bytes);
                 if !self.fs.write(&f.path, &data) {
                     return Err(FILE_MISSING);
                 }
                 if let Some(d) = self.data_files.get_mut(&id) {
-                    d.pos = at + bytes.len();
+                    d.pos = pos;
                 }
             }
             _ => {
@@ -3785,6 +3859,9 @@ impl Runtime {
                 }
                 let text = decode_data(&data[from..to], step.param);
                 self.put(step, Value::Text(text));
+                if datasteps::short_read((from, to), amount, step.param) {
+                    return Err(datasteps::DATA_MISSING);
+                }
             }
         }
         Ok(())
@@ -4106,11 +4183,18 @@ impl Runtime {
         } else {
             Some(step.repetition.max(1))
         };
+        // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
+        // field's own repetitions, 102 and no field active.
+        let wanted = navsteps::wanted_repetition(rep, self.field_repetitions(f));
         let all = step.flags & SELECT_ALL != 0;
         let Some(objs) = self.layout_objects() else {
+            let Some(rep) = wanted else {
+                self.front().active = Active::default();
+                return FIELD_MISSING;
+            };
             self.front().active = Active {
                 field: Some(f),
-                repetition: rep.unwrap_or(1),
+                repetition: rep,
                 ..Active::default()
             };
             self.place_cursor(all);
@@ -4125,11 +4209,31 @@ impl Runtime {
         let Some(o) = obj else {
             return FIELD_MISSING;
         };
-        if !self.enter_field(&objs, &o, rep) {
-            self.enter_field(&objs, &o, None);
+        // A repetition the object does not show: its first one, as on an
+        // object that shows one repetition (v1.0, also beyond the field's
+        // own: 🔸 N07 against N20); on one that shows several, beyond the
+        // field's own is 102.
+        let one = o.field.is_none_or(|fo| fo.repetitions.unwrap_or(1) <= 1);
+        match wanted {
+            None if !one => {
+                self.front().active = Active::default();
+                return FIELD_MISSING;
+            }
+            Some(rep) if self.enter_field(&objs, &o, Some(rep)) => {}
+            _ => {
+                self.enter_field(&objs, &o, None);
+            }
         }
         self.place_cursor(all);
         0
+    }
+
+    /// The number of repetitions of field `f` (1 when unknown).
+    fn field_repetitions(&self, f: scripts::FieldRef) -> u16 {
+        self.occurrence_table(f.occurrence)
+            .and_then(|t| read_fields(&self.file, t).ok())
+            .and_then(|fc| fc.fields.get(&f.field)?.definition)
+            .map_or(1, |d| d.repetitions().max(1))
     }
 
     /// The route from the window's occurrence to `to` (SCH-04 §2.4), with
@@ -4283,6 +4387,21 @@ impl Runtime {
     /// *Activer enregistrements liés* (SCR-11 §2.5).
     fn go_to_related(&mut self, step: &Step) -> Result<u16, RecordError> {
         let r = related_of(step);
+        // SCR-11 v1.2 §2.5: a layout of another table is 414, nothing
+        // changes.
+        let here = self.window().record.table;
+        let dest = match r.layout {
+            Some(l) => crate::layouts::read_layouts(&self.file)
+                .ok()
+                .and_then(|mut m| m.remove(&l))
+                .and_then(|l| l.occurrence())
+                .and_then(|o| self.occurrence_table(o))
+                .or(Some(here)),
+            None => Some(here),
+        };
+        if let Err(c) = navsteps::related_layout(dest, self.occurrence_table(r.table)) {
+            return Ok(c);
+        }
         let active = self.window().active.clone();
         let from_row = self
             .layout_objects()
@@ -4309,7 +4428,7 @@ impl Runtime {
                 (ids, first)
             }
         };
-        let Some(mut chosen) = chosen else {
+        let Some(chosen) = chosen else {
             return Ok(RECORD_MISSING);
         };
         let c = self.commit_records()?;
@@ -4325,19 +4444,9 @@ impl Runtime {
                 return Ok(c);
             }
         }
-        let table = self.window().record.table;
-        let mut set = ids;
-        if self.occurrence_table(r.table) != Some(table) {
-            let have = record_ids(&self.file, table)?;
-            set.retain(|id| have.contains(id));
-            match set.first() {
-                Some(&f) => chosen = f,
-                None => return Ok(RECORD_MISSING),
-            }
-        }
         let w = self.front();
         let to = u64::from(chosen);
-        let set = set.into_iter().map(u64::from).collect();
+        let set = ids.into_iter().map(u64::from).collect();
         if let Some(set) = navsteps::related_set(&w.found.records, set, &to, r.show_only) {
             w.found = FoundSet::new(set);
         }
@@ -4378,8 +4487,11 @@ impl Runtime {
         else {
             return OBJECT_MISSING;
         };
-        if o.field.is_some() {
-            if !self.enter_field(&objs, &o, rep) {
+        if let Some(fo) = o.field {
+            // SCR-11 v1.2 §2.4: the repetition given, or 1; beyond the
+            // field's own, 102 as for one the object does not show.
+            let rep = navsteps::wanted_repetition(rep, self.field_repetitions(fo.field));
+            if rep.is_none() || !self.enter_field(&objs, &o, rep) {
                 // 🔸 §2.4: the field is left and the first portal is active.
                 let po = objs
                     .objects
@@ -4571,13 +4683,24 @@ impl Runtime {
     /// Cut, Copy, Paste, Clear, Select All and Set Selection (SCR-12
     /// §2.2–§2.5).
     fn edit(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        if step.reference.is_some() {
+        // v1.2 §2.5.1: a named field that is not active is entered first,
+        // the insertion point at its end.
+        let entered = match step.reference {
+            Some(ObjRef::Field(fr)) => self.window().active.field != Some(fr),
+            _ => false,
+        };
+        if entered {
             let c = self.go_to_field(step, calc);
             if c != 0 {
                 return Ok(c);
             }
         }
         let Some(t) = self.edit_target()? else {
+            // v1.2 §2.5: Copy with « select entire contents » and no field
+            // copies the record.
+            if step.code == COPY && selects_all(step) && step.reference.is_none() {
+                return self.copy_record();
+            }
             return Ok(COMMAND_UNAVAILABLE);
         };
         let len = t.text.chars().count() as u32;
@@ -4599,8 +4722,9 @@ impl Runtime {
             CUT => Edit::Cut,
             CLEAR => Edit::Clear,
             _ => {
-                let Some(c) = self.clipboard.text() else {
-                    return Ok(0);
+                // An empty clipboard has nothing to paste (v1.2 F03): 3.
+                let Some(c) = self.clipboard.text().filter(|c| !c.is_empty()) else {
+                    return Ok(COMMAND_UNAVAILABLE);
                 };
                 clip = c;
                 Edit::Paste(&clip)
@@ -4614,6 +4738,11 @@ impl Runtime {
         let after = e.selection;
         let Some(text) = e.text else {
             self.front().active.selection = after;
+            // v1.2 F05: Clear in a field it entered marks the record
+            // modified.
+            if entered && step.code == CLEAR {
+                return self.write_value(t.fid, &t.field, t.rep, &t.text);
+            }
             return Ok(0);
         };
         let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
@@ -4627,6 +4756,21 @@ impl Runtime {
         };
         self.record_edit(action, (t.text, sel), (text, after));
         self.front().active.selection = after;
+        Ok(0)
+    }
+
+    /// Copy with no field (SCR-12 v1.2 §2.5): the current record's values
+    /// separated by tabs (🔸 the fields of its table in id order,
+    /// repetition 1).
+    fn copy_record(&mut self) -> Result<u16, RecordError> {
+        if !self.has_record()? {
+            return Ok(COMMAND_UNAVAILABLE);
+        }
+        let mut values = vec![];
+        for f in read_fields(&self.file, self.window().record.table)?.fields {
+            values.push(self.field_text(Some(&f), 1)?);
+        }
+        self.clipboard.set_text(&values.join("\t"));
         Ok(0)
     }
 
@@ -4739,7 +4883,11 @@ impl Runtime {
             Some(p) => calc.eval(p, self).unwrap_or_else(|_| Value::empty()),
             None => Value::empty(),
         };
+        // SCR-04 v1.2 §2.7: fired by a script step, nothing of the error
+        // state is saved or restored around it.
+        self.in_step_trigger = !self.stack.is_empty();
         let r = self.fire_with(Some(t.script), param, calc);
+        self.in_step_trigger = false;
         self.keystroke = old;
         Ok(r?.is_none_or(|v| calc.truth(&v)))
     }

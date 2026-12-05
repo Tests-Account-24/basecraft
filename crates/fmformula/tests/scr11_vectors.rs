@@ -670,11 +670,12 @@ fn related(t: &mut Tally, nav: &Nav) {
     t.check("new window", ok_new, || {
         format!("{} windows, {}", rt.windows().len(), rt.found_count())
     });
-    // 🔸 Onto a layout of `fnd`: 10 `fnd` records, the first with id 10.
+    // v1.2 N21: here `C` is a table of its own, so a layout of `fnd` is
+    // 414 and nothing changes (layout P, 50 records, record 1).
     for (id, layout, external) in [
-        ("current layout P", None, false),
-        ("chosen layout fnd", Some(nav.l_fnd), false),
-        ("current + external layouts", None, true),
+        ("N21 current layout P", None, false),
+        ("N21 chosen layout fnd", Some(nav.l_fnd), false),
+        ("N21 current + external layouts", None, true),
     ] {
         let s = go_to_related_record(Related {
             table: nav.c,
@@ -684,13 +685,12 @@ fn related(t: &mut Tally, nav: &Nav) {
             ..Related::default()
         });
         let rt = nav.run(vec![s]);
-        let want_layout = if layout.is_some() { "fnd" } else { "P" };
         t.check(
             id,
-            rt.layout_name().as_deref() == Some(want_layout)
-                && rt.found_count() == 10
-                && rt.window().record.id == 10
-                && rt.last_error() == 0,
+            rt.layout_name().as_deref() == Some("P")
+                && rt.found_count() == 50
+                && rt.window().record.id == 1
+                && rt.last_error() == 414,
             || {
                 format!(
                     "{:?} {} {}",

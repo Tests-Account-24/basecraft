@@ -207,16 +207,16 @@ impl Engine {
                 };
                 let f = self.more.files.get(&id).ok_or(FILE_MISSING)?.clone();
                 let mut data = host.file_read(&f.path)?;
+                // 🔸 a position moved past the end: zeros up to it.
                 if data.len() < f.pos {
                     data.resize(f.pos, 0);
                 }
-                let end = (f.pos + bytes.len()).min(data.len());
-                data.splice(f.pos..end, bytes.iter().copied());
+                let pos = datasteps::write_at(&mut data, f.pos, &bytes);
                 if let Err(e) = host.file_write(&f.path, &data, false) {
                     return write_result(Err(e), &f.path);
                 }
                 if let Some(x) = self.more.files.get_mut(&id) {
-                    x.pos = f.pos + bytes.len();
+                    x.pos = pos;
                 }
                 Ok(Flow::Next)
             }
@@ -227,7 +227,6 @@ impl Engine {
                 // No count: the whole file, whatever the position.
                 let want = self.second(host, frame, s)?.map(|n| n.max(0.0) as usize);
                 let (start, end) = datasteps::read_range(data.len(), f.pos, want, s.arg);
-                let len = want.map_or(0, |n| if s.arg == 1 { n * 2 } else { n });
                 let chunk = &data[start..end];
                 let v = match s.arg {
                     1 | 2 => Value::text(datasteps::decode_data(chunk, s.arg)),
@@ -244,7 +243,7 @@ impl Engine {
                 if let Some(x) = self.more.files.get_mut(&id) {
                     x.pos = end;
                 }
-                if want.is_some() && end - start < len {
+                if datasteps::short_read((start, end), want, s.arg) {
                     return Err(err::DATA_MISSING);
                 }
                 Ok(Flow::Next)

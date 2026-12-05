@@ -30,9 +30,10 @@ use fmstore::runtime::{
 };
 use fmstore::scripts::{
     self, FieldRef, GoTo, PERFORM_FIND, ScriptDef, Step, close_window, commit_records,
-    create_script, end_if, exit_script, go_to_layout, go_to_record, halt_script, if_,
-    link_branches, new_record, new_window, open_record, perform_find, perform_script,
-    replace_steps, revert_record, set_error_capture, set_field, set_next_serial, set_variable,
+    create_script, else_, else_if, end_if, end_loop, exit_loop_if, exit_script, go_to_layout,
+    go_to_record, halt_script, if_, link_branches, loop_, new_record, new_window, open_record,
+    perform_find, perform_script, replace_steps, revert_record, set_error_capture, set_field,
+    set_next_serial, set_variable,
 };
 use fmstore::tables::{Author, create_table};
 use fmstore::transactions::reverts_on_error;
@@ -163,6 +164,10 @@ impl Calc for Table {
         let src = String::from_utf8_lossy(&f.source).into_owned();
         if let Some(g) = self.0.get(src.as_str()) {
             return Ok(g(rt));
+        }
+        // SCR-03 v1.2 §2.5: a condition that fails to evaluate.
+        if src == r#"Evaluate ( "1+" )"# {
+            return Err(1204);
         }
         if let Some(label) = src.strip_prefix("LOG ") {
             let l = text(&rt.variable("$$L", 1));
@@ -538,6 +543,49 @@ fn scr03_errors() {
             log("afterS6"),
         ],
     );
+    // v1.2 H01: the sub-script's failing find shows one alert; the
+    // caller reads 401 and shows none.
+    let e8s = er.script("e8s", vec![find()]);
+    let e8 = er.script(
+        "e8",
+        vec![
+            set_error_capture(false),
+            perform_script(e8s, None),
+            log("after"),
+        ],
+    );
+    // v1.2 H02: a condition that fails to evaluate (`?`, an evaluation
+    // error) is true for If, Else If and Exit Loop If, and leaves
+    // `Get ( LastError )`.
+    let mut h02 = vec![set_error_capture(true)];
+    for (tag, before) in [("E0", sv("$$x", "1")), ("E1", go(9999))] {
+        for (c0, cond) in [("e", r#"Evaluate ( "1+" )"#), ("q", r#""?""#)] {
+            let k = format!("{tag}{c0}");
+            h02.extend([
+                before.clone(),
+                if_(c(cond)),
+                log(&format!("{k}.ifT")),
+                else_(),
+                log(&format!("{k}.ifF")),
+                end_if(),
+                log(&format!("{k}.after")),
+                before.clone(),
+                if_(c("0")),
+                else_if(c(cond)),
+                log(&format!("{k}.eiT")),
+                else_(),
+                log(&format!("{k}.eiF")),
+                end_if(),
+                sv("$$i", "0"),
+                loop_(),
+                exit_loop_if(c(cond)),
+                sv("$$i", "1"),
+                end_loop(),
+                log(&format!("{k}.loop$$i")),
+            ]);
+        }
+    }
+    let h02 = er.script("q7", h02);
     let mut rt = er.runtime();
     let vector = |rt: &mut Runtime, script: u32| {
         let before = rt.alerts.len();
@@ -612,6 +660,20 @@ fn scr03_errors() {
             && alerts[0].text.as_deref() == Some(text),
         || format!("{on} {s6} {alerts:?}"),
     );
+
+    let (got, alerts) = vector(&mut rt, e8);
+    tally.check(
+        "H01",
+        got == "after=401;" && alerts.len() == 1 && alerts[0].script == e8s,
+        || format!("{got} {alerts:?}"),
+    );
+
+    let (got, alerts) = vector(&mut rt, h02);
+    let i = var(&rt, "$$i");
+    let want = "E0e.ifT=0;E0e.after=0;E0e.eiT=0;E0e.loop$$i=0;E0q.ifT=0;E0q.after=0;E0q.eiT=0;E0q.loop$$i=0;E1e.ifT=101;E1e.after=0;E1e.eiT=101;E1e.loop$$i=0;E1q.ifT=101;E1q.after=0;E1q.eiT=101;E1q.loop$$i=0;";
+    tally.check("H02", got == want && i == "0" && alerts.is_empty(), || {
+        format!("{got} {i} {alerts:?}")
+    });
 
     tally.report("SCR-03");
 }

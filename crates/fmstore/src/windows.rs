@@ -18,9 +18,9 @@
 //!   bar 20, the toolbar 84 from 700 px wide and 103 below (179 − 20 − 56
 //!   at 400 wide), the preview toolbar 17 less (357 vs 340); a Card frame
 //!   17 × 17 with no bars;
-//! - Adjust Window options by the dialog's order: 1 Resize to Fit, 2 Hide,
-//!   3 Maximize, 4 Minimize, 5 Restore; every option but Hide shows the
-//!   window again;
+//! - Adjust Window options (SCR-16 v1.1): 1 Resize to Fit, 2 Maximize,
+//!   3 Minimize, 4 Restore, 5 Hide; 🔸 their effect: every option but
+//!   Hide shows the window again;
 //! - Install Menu Set always installs the standard set (custom sets are
 //!   SCH-08; the step's set reference was not read).
 
@@ -30,8 +30,7 @@ pub const STYLE_FLOATING: u8 = 1;
 pub const STYLE_DIALOG: u8 = 2;
 pub const STYLE_CARD: u8 = 3;
 
-/// Adjust Window « Masquer » (🔸 by the dialog order).
-pub const ADJUST_HIDE: u16 = 2;
+pub use crate::scripts::ADJUST_HIDE;
 
 /// New Window's part `0000` key `03` for `style` (🔸 byte 0).
 pub fn style_bytes(style: u8) -> Vec<u8> {

@@ -10,15 +10,19 @@ use crate::layouts::Views;
 use crate::scripts::{HIDE, SHOW, TOGGLE, VIEW_CYCLE, ZOOM_LEVELS};
 
 /// The window a step acts on among `names` (back to front): the front one
-/// without a name; else the front-most named `name` (🔸 compared exactly);
+/// without a name; else the front-most named `name`, without regard to
+/// case and otherwise exactly: no trimming, no prefix (SCR-16 v1.1, W10);
 /// 112 when none is.
 pub fn target<S: AsRef<str>>(names: &[S], name: Option<&str>) -> Result<usize, u16> {
     match name {
         None => names.len().checked_sub(1).ok_or(WINDOW_MISSING),
-        Some(n) => names
-            .iter()
-            .rposition(|w| w.as_ref() == n)
-            .ok_or(WINDOW_MISSING),
+        Some(n) => {
+            let n = n.to_lowercase();
+            names
+                .iter()
+                .rposition(|w| w.as_ref().to_lowercase() == n)
+                .ok_or(WINDOW_MISSING)
+        }
     }
 }
 
@@ -96,6 +100,17 @@ pub fn zoom(param: u16) -> Option<u16> {
 mod tests {
     use super::*;
 
+    /// SCR-16 v1.1 W10: windows `Abc` and `w` (front last).
+    #[test]
+    fn window_names_ignore_case() {
+        let names = ["w", "Abc"];
+        assert_eq!(target(&names, Some("W")), Ok(0));
+        assert_eq!(target(&names, Some("abc")), Ok(1));
+        assert_eq!(target(&names, Some("ABC ")), Err(112));
+        assert_eq!(target(&names, Some("Ab")), Err(112));
+        assert_eq!(target(&names, None), Ok(1));
+    }
+
     #[test]
     fn new_windows_and_fit() {
         assert_eq!(new_window_name("nav", 1), "nav - 2");
@@ -127,7 +142,7 @@ mod tests {
         let w = ["nav", "W2", "nav"];
         assert_eq!(target(&w, None), Ok(2));
         assert_eq!(target(&w, Some("W2")), Ok(1));
-        assert_eq!(target(&w, Some("w2")), Err(112));
+        assert_eq!(target(&w, Some("w2")), Ok(1));
         let g = place([300, 400, 0, 0], [Some(10), None, Some(-5), None]);
         assert_eq!(g, [MIN_HEIGHT, 400, -5, 0]);
         assert!(dialog_commits(&[true, false], 1));

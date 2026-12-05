@@ -196,8 +196,8 @@ fn literal(c: &Calc) -> Option<String> {
 
 /// `u32 count`, then the stored sort entries, encoded by `fmstore`
 /// (SCR-15 §2.2, FND-04 §2.9): no summary field, no language. A value
-/// list order keeps direction `00`, as the FileMaker templates store it
-/// (FND-04 §2.9 has `02`).
+/// list order is written with direction `02`, reversed with `01` (FND-04
+/// v1.2 §2.9.1).
 fn encode_sort(keys: &[(FieldRef, SortOrder)]) -> Vec<u8> {
     use fmstore::relations::SortEntry;
     let mut list = Vec::new();
@@ -209,8 +209,16 @@ fn encode_sort(keys: &[(FieldRef, SortOrder)]) -> Vec<u8> {
             *o == SortOrder::Descending,
         );
         e.rep = f.repetition.to_be_bytes();
-        if let SortOrder::Custom(v) = o {
-            e.value_list = Some(*v);
+        match o {
+            SortOrder::Custom(v) => {
+                e.value_list = Some(*v);
+                e.direction = fmstore::relations::VALUE_LIST;
+            }
+            SortOrder::CustomReversed(v) => {
+                e.value_list = Some(*v);
+                e.direction = fmstore::relations::DESCENDING;
+            }
+            _ => {}
         }
         // An identifier too large for a key number is left out.
         let mut b = Vec::new();
@@ -530,9 +538,16 @@ impl Step {
             } => {
                 set_bit(&mut o, opt::NO_DIALOG, !*dialog);
                 set_bit(&mut o, opt::RESTORE, *restore);
-                p.kv.remove(&(vec![], 10));
-                if !keys.is_empty() {
-                    p.put(&[], 10, encode_sort(keys));
+                // Stored keys that read the same are kept as they are (a
+                // value-list key of FileMaker's templates holds `00`).
+                let same = p
+                    .get(&[], 10)
+                    .is_some_and(|b| crate::scripts::sort_spec(&b) == *keys);
+                if !same {
+                    p.kv.remove(&(vec![], 10));
+                    if !keys.is_empty() {
+                        p.put(&[], 10, encode_sort(keys));
+                    }
                 }
             }
             StepParams::RefreshWindow {
@@ -601,24 +616,30 @@ pub fn block_links(steps: &mut [Step]) {
 
 /// The step list (28-byte records, the last one's trailing zeros trimmed)
 /// and the parameter nodes of `script`, as entries under `[17].[5].[S]`.
-/// FileMaker finds a step's parameters by its position, not by bytes 0–3:
-/// step *i* (0-based) always gets node `[S].[5].[i + 1]` (checked in
-/// FileMaker 26: a new step numbered otherwise shows no parameters).
-/// Steps without a parameter node, or sharing one with an earlier step,
-/// get a new UUID. Returns the entries and the step count (key 0 of
-/// `[S].[5]`).
+/// A step keeps its number (bytes 0–3) and its parameter node
+/// `[S].[5].[n]` (SCR-01 v1.2 §2.3: FileMaker does not renumber on
+/// save); a step without one, or sharing one with an earlier step, gets
+/// the next unused number and a new UUID. Returns the entries and the
+/// highest number used (key 0 of `[S].[5]`).
 pub fn step_entries(script: &Script) -> (Vec<Entry>, u32) {
     let s = script.id;
     let mut steps = script.steps.clone();
     block_links(&mut steps);
     let mut used = BTreeSet::new();
+    let kept: Vec<Option<u32>> = steps
+        .iter()
+        .map(|st| step_number(&st.raw).filter(|&m| m > 0 && used.insert(m)))
+        .collect();
+    let mut last = used.last().copied().unwrap_or(0);
     let mut list = Vec::new();
     let mut out = Vec::new();
-    let last = steps.len() as u32;
-    for (i, st) in steps.iter_mut().enumerate() {
+    for (st, kept) in steps.iter_mut().zip(kept) {
         st.sync();
-        let n = i as u32 + 1;
-        if !step_number(&st.raw).is_some_and(|m| used.insert(m)) {
+        let n = kept.unwrap_or_else(|| {
+            last += 1;
+            last
+        });
+        if kept.is_none() {
             st.raw_params.kv.remove(&(vec![], 217));
             st.raw_params
                 .put(&[], 216, fresh_uuid(((s as u64) << 32) | n as u64));
@@ -680,8 +701,8 @@ fn entry_kvl(e: &Entry) -> Option<(Vec<u8>, Vec<u8>)> {
 /// `[17].[1].[3]`, a name index entry `[17].[1].[1]` (the key of
 /// `fmstore::tables::collation_key`) and a script node `[17].[5].[S]` modelled on
 /// what FileMaker writes for a new script; scripts missing from the list
-/// are deleted. When scripts are added, deleted or renamed, `[17].[1]`
-/// key 8 is recomputed ([`catalog_digest`]).
+/// are deleted. When scripts are added or deleted, `[17].[1]` key 8 is
+/// recomputed ([`catalog_digest`]); otherwise it is kept.
 pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     let old = crate::scripts::scripts(file)?;
     // Nothing to write: the file as it is (a rewrite costs seconds on a
@@ -693,7 +714,6 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     let olds: BTreeMap<u32, &Script> = old.iter().map(|s| (s.id, s)).collect();
     let news: BTreeSet<u32> = scripts.iter().map(|s| s.id).collect();
     let mut add: Vec<Entry> = Vec::new();
-    let mut renamed = false;
     let in_script =
         |e: &Entry, s: u32| ipath(e).is_some_and(|p| p.len() >= 3 && p[..3] == [17, 5, s]);
     // Catalog keys copied onto new scripts: user, account, timestamp.
@@ -725,7 +745,6 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
             Some(o) if *o == s => {}
             Some(o) => {
                 if o.name != s.name {
-                    renamed = true;
                     rename(&mut entries, &mut add, s);
                 }
                 if o.steps != s.steps {
@@ -817,7 +836,12 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
         }
     }
     entries.extend(add);
-    if renamed || ids != old_ids {
+    // SCR-01 v1.2 §2.6: key 8 covers the set of scripts and their
+    // full-access flags, not names, steps or order: kept unless scripts
+    // were added or deleted. Then it is recomputed by BaseCraft's own
+    // [`catalog_digest`] (🔸 the spec has no formula).
+    let set = |v: &[u32]| v.iter().copied().collect::<BTreeSet<u32>>();
+    if set(&ids) != set(&old_ids) {
         entries.retain(|e| {
             !(ipath(e).as_deref() == Some(&[17, 1]) && entry_kv(e).is_some_and(|(k, _)| k == 8))
         });
@@ -896,5 +920,27 @@ fn rename(entries: &mut Vec<Entry>, add: &mut Vec<Entry>, s: &Script) {
             let k = fmstore::tables::collation_key(&s.name).0;
             *e = kvl(&[17, 1, 1], k, idv.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FND-04 v1.2 §2.9.1: a value-list key is written with direction
+    /// `02`, its reverse with `01`, and both read back.
+    #[test]
+    fn value_list_sort_directions() {
+        let f = FieldRef {
+            to: 130,
+            field: 4,
+            repetition: 1,
+        };
+        let keys = [(f, SortOrder::Custom(2)), (f, SortOrder::CustomReversed(2))];
+        let b = encode_sort(&keys);
+        let entry = |dir: u8| [2, 1, 2, dir, 0, 0, 0, 0];
+        assert!(b.windows(8).any(|w| w == entry(2)));
+        assert!(b.ends_with(&entry(1)));
+        assert_eq!(crate::scripts::sort_spec(&b), keys);
     }
 }

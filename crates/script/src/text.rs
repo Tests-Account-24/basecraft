@@ -581,6 +581,7 @@ pub fn sort_key_text(k: &(FieldRef, SortOrder), n: &Names) -> String {
         SortOrder::Ascending => "ascending",
         SortOrder::Descending => "descending",
         SortOrder::Custom(_) => "custom",
+        SortOrder::CustomReversed(_) => "custom, reversed",
     };
     format!("{} ({o})", n.field_ref(&k.0))
 }

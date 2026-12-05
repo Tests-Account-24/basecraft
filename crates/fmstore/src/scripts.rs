@@ -32,6 +32,8 @@
 //!   1) and [`Step::param2`] (Set Error Capture `0000 0003`);
 //! - the leftover bytes (v1.1: 4–5, 16–17, the byte after the
 //!   reference's first identifier) are kept as read and zero when built;
+//!   the fillers after the reference (v1.2 §2.3.1) are not checked when
+//!   read and written as zeros;
 //! - a reference is a field when a second identifier follows the leftover
 //!   byte, else a script or layout; padded with zeros to 10 bytes, one
 //!   that does not fit is refused;
@@ -39,16 +41,19 @@
 //! - script and folder names follow the table name rules (SCH-01 §2.3),
 //!   unique among scripts and folders; a separator or folder end only
 //!   takes a name index entry whose key is free;
-//! - header `20` = `04` is written on the first create; header `08` is not
-//!   written (16 bytes, unknown);
+//! - header `20` = `04` is written on the first create; header `08` (v1.2
+//!   §2.6: a digest of the script list and its full-access flags, 🔸 its
+//!   formula) is never written: kept as it is, also when a script is
+//!   created or its full access changes (FileMaker then refuses the file);
 //! - `05` (with `05/00`) is written only for a script that has steps;
 //! - [`replace_steps`] keeps the numbers given, numbers 0 get new ones;
 //!   [`add_steps`] always numbers anew;
 //! - SCR-15 `06/05` (🔸 its meaning): written as observed, key `01` empty
 //!   for one request, key `00` = `00000006` for more; not read back;
-//! - SCR-13 Replace Field Contents' parts `0004`–`0006` (🔸): chosen
-//!   `0004` « use entry options », `0005` « update entry options », `0006`
-//!   unknown (always `00`); `01` when on;
+//! - SCR-13 v1.1 §2.1.1 Replace Field Contents' parts: `0004` « update
+//!   entry options », `0005` « use entry options », `0006` « perform
+//!   auto-enter options », `01` when on; `0006` is written off, as in the
+//!   stored vector (V05);
 //! - Insert From Index and Relookup flags were not read: chosen `1001`
 //!   (« Sélectionner tout », like the other inserts) and `0080` (no
 //!   dialog).
@@ -414,34 +419,31 @@ pub fn encode_ref(r: Option<ObjRef>, leftover: u8) -> Result<[u8; 10], ScriptErr
 }
 
 /// The reference in bytes 6–15 and its leftover byte; `None` for zeros.
-/// A form that would not re-encode identically is refused.
+/// The bytes after the reference are fillers and are not checked
+/// (v1.2 §2.3.1: `BE BF EF` in FileMaker's own files).
 pub fn decode_ref(b: &[u8; 10]) -> Result<(Option<ObjRef>, u8), ScriptError> {
     if b.iter().all(|&x| x == 0) {
         return Ok((None, 0));
     }
-    if *b == VARIABLE_REF {
-        return Ok((Some(ObjRef::Variable), 0));
-    }
-    let bad = ScriptError::Malformed("object reference");
     let lp = |at: usize| -> Option<(u32, usize)> {
         let n = usize::from(*b.get(at)?);
         Some((parse_id_value(b.get(at + 1..at + 1 + n)?)?, at + 1 + n))
     };
-    let (first, at) = lp(0).ok_or(bad.clone())?;
-    let leftover = *b.get(at).ok_or(bad.clone())?;
-    let r = match b.get(at + 1) {
-        Some(&n) if n != 0 => {
-            let (field, _) = lp(at + 1).ok_or(bad.clone())?;
-            ObjRef::Field(FieldRef {
-                occurrence: first,
-                field,
-            })
-        }
+    let (first, at) = lp(0).ok_or(ScriptError::Malformed("object reference"))?;
+    // A variable target (SCR-17 §2.2): object 0, then `02 01 20` at byte
+    // 12, the bytes between being fillers.
+    if first == 0 && b[6..9] == VARIABLE_REF[6..9] {
+        return Ok((Some(ObjRef::Variable), 0));
+    }
+    let leftover = b[at.min(9)];
+    let r = match lp(at + 1) {
+        Some((field, _)) if b[at + 1] != 0 => ObjRef::Field(FieldRef {
+            occurrence: first,
+            field,
+        }),
         _ => ObjRef::Object(first),
     };
-    (encode_ref(Some(r), leftover)? == *b)
-        .then_some((Some(r), leftover))
-        .ok_or(bad)
+    Ok((Some(r), leftover))
 }
 
 /// A stored calculation: CAL-42a's two forms (`05`, `06`); `04` is always
@@ -1073,6 +1075,11 @@ pub const HIDE: u16 = 2;
 pub const TOGGLE: u16 = 3;
 /// Adjust Window « Resize to Fit », Scroll Window « Home ».
 pub const RESIZE_TO_FIT: u16 = 1;
+/// Adjust Window's other options (SCR-16 v1.1, W09).
+pub const ADJUST_MAXIMIZE: u16 = 2;
+pub const ADJUST_MINIMIZE: u16 = 3;
+pub const ADJUST_RESTORE: u16 = 4;
+pub const ADJUST_HIDE: u16 = 5;
 pub const SCROLL_HOME: u16 = 1;
 
 /// Set Zoom Level's param for `percent`.
@@ -1566,9 +1573,9 @@ pub enum Replace {
         start: String,
         /// Part `0002` key `03`.
         increment: u32,
-        /// « use entry options » (part `0004`, 🔸).
+        /// « use entry options » (part `0005`, SCR-13 v1.1 §2.1.1).
         entry_options: bool,
-        /// « update entry options » (part `0005`, 🔸).
+        /// « update entry options » (part `0004`).
         update: bool,
     },
     /// Mode 3: a calculation in part `0000`.
@@ -1588,8 +1595,8 @@ pub fn replace_mode(s: &Step) -> Option<Replace> {
         2 => Some(Replace::Serial {
             start: s.parts.get(&3)?.name.clone().unwrap_or_default(),
             increment: word(2).unwrap_or(1),
-            entry_options: on(4),
-            update: on(5),
+            entry_options: on(5),
+            update: on(4),
         }),
         3 => Some(Replace::Calc(s.parts.get(&0)?.calc.clone()?)),
         _ => None,
@@ -1624,8 +1631,8 @@ pub fn replace_field_contents(field: FieldRef, how: Replace) -> Step {
                     mode(2),
                     (2, k03(increment.to_be_bytes().to_vec())),
                     (3, start),
-                    (4, flag(entry_options)),
-                    (5, flag(update)),
+                    (4, flag(update)),
+                    (5, flag(entry_options)),
                     (6, flag(false)),
                 ],
             )

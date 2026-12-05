@@ -1680,10 +1680,15 @@ impl Engine {
         let (steps, l) = (&code.steps[..], &code.links);
         let s = &steps[pc];
         let after = |i: Option<usize>| Flow::Jump(i.map_or(usize::MAX, |e| e + 1));
-        // The block steps (SCR-10); a condition that fails to evaluate is
-        // false.
+        // The block steps (SCR-10); a condition that fails to evaluate, or
+        // whose result is `?`, is true and leaves `Get ( LastError )`
+        // (SCR-03 v1.2 §2.5).
         let test = |i: usize| match &steps[i].params {
-            StepParams::Condition(c) => self.truth(host, frame, c).unwrap_or(false),
+            StepParams::Condition(c) => match self.eval_opt(host, frame, c) {
+                Ok(Some(v)) => v.truth() || matches!(&v, Value::Text(t) if t == "?"),
+                Ok(None) => false,
+                Err(_) => true,
+            },
             _ => false,
         };
         if let Some(next) = callstack::control(code, pc, test) {
@@ -2047,13 +2052,32 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, select }, _) => {
-                if !host.go_to_field(*field, *select) {
+                // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
+                // field's own repetitions, 102 and no field active. A field
+                // of one repetition enters it (v1.0, an object that shows
+                // one repetition; 🔸 N07 against N20).
+                let mut field = *field;
+                if let Some(f) = &mut field {
+                    let count = host
+                        .db()
+                        .table_of(f.to)
+                        .and_then(|t| t.field(f.field))
+                        .map_or(1, |d| d.def.max_repetitions());
+                    let rep = (f.repetition > 0).then_some(f.repetition);
+                    let one = (count <= 1).then_some(1);
+                    let Some(rep) = navsteps::wanted_repetition(rep, count).or(one) else {
+                        host.window().field = None;
+                        return Err(error::FIELD_MISSING);
+                    };
+                    f.repetition = rep;
+                }
+                if !host.go_to_field(field, *select) {
                     return Err(error::FIELD_MISSING);
                 }
-                host.window().field = *field;
+                host.window().field = field;
                 host.window().object.clear();
                 let len = match field {
-                    Some(f) => self.field_value(host, *f).map_or(0, |v| v.chars().count()),
+                    Some(f) => self.field_value(host, f).map_or(0, |v| v.chars().count()),
                     None => 0,
                 };
                 // SCR-12 §2.2: all of it, else the insertion point at the end.
@@ -2075,6 +2099,22 @@ impl Engine {
                     },
                 );
                 let (n, field) = named.map_err(u32::from)?;
+                // SCR-11 v1.2 §2.4: beyond the field's own repetitions, 102
+                // and no field or object active.
+                if let Some((t, f, _)) = field {
+                    let count = host
+                        .db()
+                        .table_of((t & 0xFFF) as u32)
+                        .and_then(|t| t.field(f as u32))
+                        .map_or(1, |d| d.def.max_repetitions());
+                    let r = u16::try_from(r).ok();
+                    if navsteps::wanted_repetition(r, count).is_none() {
+                        let w = host.window();
+                        w.field = None;
+                        w.object.clear();
+                        return Err(error::FIELD_MISSING);
+                    }
+                }
                 if !host.go_to_object(&n, r as u32) {
                     return Err(error::OBJECT_MISSING);
                 }
@@ -2535,8 +2575,10 @@ impl Engine {
         Some(db.value(t.id, r, f.field).to_text())
     }
 
-    /// Insert steps: `text` replaces the field's contents (`select`) or
-    /// goes after them.
+    /// Insert steps (SCR-13 v1.1 §2.3, through fmstore's `editsteps`):
+    /// all of the field with « select »; else at the selection of the
+    /// active field, or at the end of a field that was not active, which
+    /// becomes the active one. The record stays open.
     fn insert(
         &mut self,
         host: &mut dyn Host,
@@ -2545,13 +2587,25 @@ impl Engine {
         select: bool,
     ) -> Result<(), u32> {
         let action = fmstore::undo::Action::Typing;
-        // fmstore::runtime::editsteps: all of the field with « select »,
-        // else the end (the engine appends, even into the active field).
         let old = self.field_value(host, f).unwrap_or_default();
         let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
-        let sel = editsteps::target(select, None, len);
-        let (new, _) = editsteps::splice(&old, sel, text);
-        self.edit_field(host, f, Value::text(new), action, None)
+        let w = host.window();
+        let active = (w.field == Some(f)).then(|| {
+            let (at, n) = w.selection;
+            (at as u32 + 1, n as u32)
+        });
+        let sel = editsteps::target(select, active, len);
+        let (new, at) = editsteps::splice(&old, sel, text);
+        let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
+        let sels = Some((zero(sel), zero((at, 0))));
+        self.edit_field(host, f, Value::text(new), action, sels)?;
+        let w = host.window();
+        if active.is_none() {
+            w.object.clear();
+        }
+        w.field = Some(f);
+        w.selection = zero((at, 0));
+        Ok(())
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
@@ -2782,6 +2836,7 @@ pub fn sort(db: &Database, from: u32, found: &mut [usize], keys: &[(FieldRef, So
                 SortOrder::Ascending => Order::Ascending,
                 SortOrder::Descending => Order::Descending,
                 SortOrder::Custom(v) => Order::ValueList(db.value_list_values(*v)),
+                SortOrder::CustomReversed(v) => Order::ReversedValueList(db.value_list_values(*v)),
             };
             let key = if f.to == from {
                 f.field

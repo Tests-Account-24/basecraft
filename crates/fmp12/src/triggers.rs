@@ -154,16 +154,22 @@ fn slot(b: &[u8], i: usize) -> Option<(Option<u32>, usize)> {
     Some((id, 1 + n))
 }
 
-/// Decodes a trigger record (key 1 of `[48].[5].[n]`).
+/// Decodes a trigger record (key 1 of `[48].[5].[n]`) with
+/// `fmstore::triggers::Trigger::decode` (SCR-04 v1.2 §2.5). A record
+/// without the four bytes after the script (🔸 not in the spec, BaseCraft's
+/// earlier reading of older files) is still read here.
 pub fn parse_record(b: &[u8]) -> Option<Trigger> {
+    if let Some(t) = fmstore::triggers::Trigger::decode(b, None) {
+        return Some(Trigger {
+            event: t.event,
+            script: t.script,
+            modes: u32::from(t.modes),
+            parameter: None,
+        });
+    }
     let event = u16::from_be_bytes([*b.first()?, *b.get(1)?]);
     let (script, n) = slot(b, 2)?;
-    let mut i = 2 + n;
-    // FileMaker 26 puts an empty slot before the modes (16-byte record).
-    if b.len() - i > 10 {
-        i += slot(b, i)?.1;
-    }
-    let m = b.get(i..i + 4)?;
+    let m = b.get(2 + n..6 + n)?;
     Some(Trigger {
         event,
         script: script?,
@@ -172,17 +178,14 @@ pub fn parse_record(b: &[u8]) -> Option<Trigger> {
     })
 }
 
-/// Encodes a trigger record as FileMaker 26 writes it.
+/// Encodes a trigger record as FileMaker 26 writes it
+/// (`fmstore::triggers::Trigger::encode`).
 pub fn encode_record(t: &Trigger) -> Vec<u8> {
-    let mut out = t.event.to_be_bytes().to_vec();
-    let e = crate::save::path_elem(t.script);
-    out.push(1 + e.len() as u8);
-    out.push(e.len() as u8);
-    out.extend(e);
-    out.push(0);
-    out.extend(t.modes.to_be_bytes());
-    out.extend([0; 6]);
-    out
+    fmstore::triggers::Trigger {
+        modes: t.modes as u8,
+        ..fmstore::triggers::Trigger::new(t.event, t.script, None)
+    }
+    .encode()
 }
 
 /// File triggers in the file options record (`[2]` key 24): u32, two

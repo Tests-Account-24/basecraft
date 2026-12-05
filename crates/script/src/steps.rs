@@ -118,7 +118,7 @@ pub const UNSUPPORTED: &[u16] = &[
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
-mod bit {
+pub(crate) mod bit {
     /// "With dialog: Off".
     pub const NO_DIALOG: u32 = 0x80;
     /// Go to Portal Row, Insert…, Cut/Copy/Paste/Clear: select entire contents.
@@ -145,8 +145,6 @@ mod err {
     pub const UNKNOWN_COMMAND: u32 = 4;
     pub const WINDOW_MISSING: u32 = 112;
     pub const TABLE_MISSING: u32 = 106;
-    /// Go to Related Record with a layout not based on the related table.
-    pub const WRONG_LAYOUT: u32 = 414;
 }
 
 /// The output path stored in parameter `[128]` key 130 (the first of
@@ -504,11 +502,13 @@ impl Engine {
                 Ok(Flow::Next)
             })(),
             ADJUST_WINDOW => {
+                use fmstore::scripts as fs;
+                // SCR-16 v1.1 (W09).
                 let a = match s.arg {
-                    2 => Adjust::Maximize,
-                    3 => Adjust::Minimize,
-                    4 => Adjust::Restore,
-                    5 => Adjust::Hide,
+                    fs::ADJUST_MAXIMIZE => Adjust::Maximize,
+                    fs::ADJUST_MINIMIZE => Adjust::Minimize,
+                    fs::ADJUST_RESTORE => Adjust::Restore,
+                    fs::ADJUST_HIDE => Adjust::Hide,
                     _ => Adjust::ResizeToFit,
                 };
                 host.window().hidden = matches!(a, Adjust::Minimize | Adjust::Hide);
@@ -960,23 +960,25 @@ impl Engine {
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Flow, u32> {
-        self.commit(host)?;
         let p = &s.raw_params;
         let target = p
             .get(&[128], 17)
             .and_then(|b| fmp12::graph::to_ref(&b))
             .ok_or(err::TABLE_MISSING)?;
+        let layout = match s.inline_id().filter(|_| s.arg == 5) {
+            Some(l) => l,
+            None => host.window().layout,
+        };
+        // SCR-11 v1.2 §2.5: a layout of another table is 414, before
+        // anything changes.
+        let db = host.db();
+        let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
+        let lt = layout_table(db, layout).map(|(_, t)| t.id);
+        navsteps::related_layout(lt, Some(tt)).map_err(u32::from)?;
+        self.commit(host)?;
         let (_, to, rec) = Self::context(host);
         let w = host.window().clone();
         let db = host.db();
-        let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
-        let layout = match s.inline_id().filter(|_| s.arg == 5) {
-            Some(l) => l,
-            None => w.layout,
-        };
-        if layout_table(db, layout).map(|(_, t)| t.id) != Some(tt) {
-            return Err(err::WRONG_LAYOUT);
-        }
         let match_all = s.options & bit::MATCH_ALL != 0;
         let from: Vec<usize> = if match_all {
             w.found.clone()
@@ -1015,12 +1017,13 @@ impl Engine {
         Ok(Flow::Next)
     }
 
-    /// Cut, Copy, Clear: the step's field or the active one; Copy with
-    /// neither copies the record.
+    /// Cut, Copy, Clear: the step's field or the active one; with
+    /// neither, Copy with « select entire contents » copies the record,
+    /// otherwise 3 (SCR-12 v1.2 §2.5).
     fn cut_copy_clear(&mut self, host: &mut dyn Host, s: &Step) -> Result<Flow, u32> {
         let f = s.inline_field().or(host.window().field);
         let Some(f) = f else {
-            if s.id == sid::COPY {
+            if s.id == sid::COPY && s.options & bit::SELECT != 0 {
                 return self.copy_records(host, false);
             }
             return Err(error::UNAVAILABLE);
@@ -1036,9 +1039,10 @@ impl Engine {
 
     /// Cut, Copy, Clear and Paste on field `f` (SCR-12 §2.3) through
     /// [`editsteps::edit`]: all of it with « select entire contents », else
-    /// the active field's selection. The engine's own (no spec row): a
-    /// step naming a field that is not active cuts, copies or clears all
-    /// of it, and pastes at its end.
+    /// the active field's selection. A field that is not active is
+    /// entered first, the insertion point at its end (v1.2 §2.5.1): Copy
+    /// and Cut there empty the clipboard, Clear marks the record modified,
+    /// Paste inserts at the end.
     pub(crate) fn clip_edit(
         &mut self,
         host: &mut dyn Host,
@@ -1053,8 +1057,7 @@ impl Engine {
             let (at, n) = w.selection;
             (at as u32 + 1, n as u32)
         });
-        let paste = matches!(op, Edit::Paste(_));
-        let all = s.options & bit::SELECT != 0 || (active.is_none() && !paste);
+        let all = s.options & bit::SELECT != 0;
         let sel = editsteps::target(all, active, len);
         let e = editsteps::edit(&v, sel, op);
         if let Some(c) = e.copied {
@@ -1062,9 +1065,15 @@ impl Engine {
             host.set_clipboard(c);
         }
         let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
+        let w = host.window();
+        if active.is_none() {
+            w.object.clear();
+        }
+        w.field = Some(f);
+        w.selection = zero(e.selection);
         let Some(text) = e.text else {
-            if active.is_some() {
-                host.window().selection = zero(e.selection);
+            if active.is_none() && op == Edit::Clear {
+                self.edit_field(host, f, Value::text(v), fmstore::undo::Action::Clear, None)?;
             }
             return Ok(());
         };

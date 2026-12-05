@@ -1,6 +1,10 @@
 //! The storage-independent rules of the data file steps (SCR-17): the
-//! Write and Read formats and which bytes a read takes. The files and
-//! their positions are the host's.
+//! Write and Read formats, where a write goes and which bytes a read
+//! takes. The files and their positions are the host's.
+
+/// « Requested data is missing »: a read that stops at the end of the
+/// file short of its amount (SCR-17 v1.1 §2.4, F13).
+pub const DATA_MISSING: u16 = 10;
 
 /// SCR-17 Write formats (param): UTF-16 little-endian without BOM, UTF-8.
 pub const WRITE_UTF16: u16 = 1;
@@ -61,9 +65,57 @@ pub fn read_range(len: usize, pos: usize, amount: Option<usize>, format: u16) ->
     }
 }
 
+/// Write to Data File (SCR-17 v1.1 §2.4): `bytes` overwrite `data` from
+/// `pos` (at most its end) and extend it past the end; the new position,
+/// after them.
+pub fn write_at(data: &mut Vec<u8>, pos: usize, bytes: &[u8]) -> usize {
+    let at = pos.min(data.len());
+    let end = (at + bytes.len()).min(data.len());
+    data.splice(at..end, bytes.iter().copied());
+    at + bytes.len()
+}
+
+/// Whether a read of `amount` that took `range` ([`read_range`]) stopped
+/// short at the end of the file: error [`DATA_MISSING`] (v1.1 F13; 🔸 a
+/// read that ends exactly at the end gives 0 here).
+pub fn short_read(range: (usize, usize), amount: Option<usize>, format: u16) -> bool {
+    let want = |n: usize| {
+        if format == READ_UTF16 {
+            n.saturating_mul(2)
+        } else {
+            n
+        }
+    };
+    amount.is_some_and(|n| range.1 - range.0 < want(n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v1.1 F10–F13.
+    #[test]
+    fn writes_and_short_reads() {
+        let mut d = b"abcdef".to_vec();
+        assert_eq!(write_at(&mut d, 0, b"XY"), 2);
+        assert_eq!(write_at(&mut d, 2, b"XY"), 4);
+        assert_eq!(d, b"XYXYef");
+        assert_eq!(write_at(&mut d, 4, b"1234567"), 11);
+        assert_eq!(d, b"XYXY1234567");
+        assert_eq!(write_at(&mut d, 11, b"1234567"), 18);
+        assert_eq!(d, b"XYXY12345671234567");
+        let r = read_range(11, 0, Some(100), READ_UTF8);
+        assert_eq!((r, short_read(r, Some(100), READ_UTF8)), ((0, 11), true));
+        let r = read_range(11, 11, Some(5), READ_UTF8);
+        assert_eq!((r, short_read(r, Some(5), READ_UTF8)), ((11, 11), true));
+        let r = read_range(11, 0, Some(4), READ_UTF8);
+        assert!(!short_read(r, Some(4), READ_UTF8));
+        assert!(!short_read(
+            read_range(11, 4, None, READ_UTF8),
+            None,
+            READ_UTF8
+        ));
+    }
 
     #[test]
     fn ranges() {

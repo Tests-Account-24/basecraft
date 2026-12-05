@@ -555,8 +555,10 @@ fn perform_find_related_field() {
 fn editing_steps() {
     let mut h = TestHost::new(PEOPLE);
     with_fields(&mut h);
+    // SCR-12 v1.2 §2.5.1: a field that is not active is acted on whole
+    // only with « select entire contents » (0x1000).
     let steps = vec![
-        rawf(sid::COPY, NAME, &[], 0),
+        rawf(sid::COPY, NAME, &[], 0x1000),
         rawf(id::PASTE, CITY, &[], 0x1000),
         step(
             id::GO_TO_FIELD,
@@ -577,7 +579,7 @@ fn editing_steps() {
             "$b",
             "Get ( ActiveSelectionStart ) & \"/\" & Get ( ActiveSelectionSize )",
         ),
-        rawf(sid::CLEAR, AGE, &[], 0),
+        rawf(sid::CLEAR, AGE, &[], 0x1000),
         var_c(&h, "$c", "People::Age"),
         rawp(sid::UNDO_REDO, &[], 0, 1),
         var_c(&h, "$d", "People::Age"),

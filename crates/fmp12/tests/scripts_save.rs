@@ -519,3 +519,75 @@ fn script_ids_from_128_in_the_catalog() {
     assert_eq!(back.len(), 130);
     assert_eq!((back[129].id, back[129].name.as_str()), (130, "S130"));
 }
+
+/// SCR-01 v1.2 §2.6: renaming a script or editing its steps keeps key 8
+/// as it is (FileMaker does not change it, and opens the file).
+#[test]
+fn rename_and_edit_keep_key8() {
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let list = vec![Script {
+        id: 1,
+        name: "A".into(),
+        options: 8,
+        steps: vec![Step::new(id::BEEP)],
+    }];
+    let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    let before = key8(&one);
+    assert!(before.is_some());
+    let mut list = scripts(&one).unwrap();
+    list[0].name = "Renamed".into();
+    list[0].steps.push(Step::new(id::HALT_SCRIPT));
+    let out = fmp12::File::from_bytes(save_scripts(&one, &list).unwrap()).unwrap();
+    assert_eq!(scripts(&out).unwrap()[0].name, "Renamed");
+    assert_eq!(key8(&out), before);
+}
+
+/// SCR-01 v1.2 §2.3, V1203: the steps keep their numbers when reordered
+/// (5, 1, 3, 4 after moving step 5 up and deleting step 2) and their
+/// parameters; `[S].[5]` key 0 is the highest number.
+#[test]
+fn step_numbers_are_kept_on_save() {
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let names = fmp12::calc::FileNames::load(&blank).unwrap();
+    let steps: Vec<Step> = (1..=5)
+        .map(|i| {
+            let mut s = Step::new(id::SET_VARIABLE);
+            s.params = StepParams::SetVariable {
+                name: format!("$v{i}"),
+                value: Some(Calc(
+                    fmp12::calc::compile(&i.to_string(), 0, &names)
+                        .unwrap()
+                        .tokens,
+                )),
+                repetition: None,
+            };
+            s
+        })
+        .collect();
+    let list = vec![Script {
+        id: 1,
+        name: "nm".into(),
+        options: 8,
+        steps,
+    }];
+    let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    let mut list = scripts(&one).unwrap();
+    let st = &mut list[0].steps;
+    st.remove(1);
+    let five = st.pop().unwrap();
+    st.insert(0, five);
+    let out = fmp12::File::from_bytes(save_scripts(&one, &list).unwrap()).unwrap();
+    let back = &scripts(&out).unwrap()[0];
+    let numbers: Vec<u8> = back.steps.iter().map(|s| s.raw[2]).collect();
+    assert_eq!(numbers, [5, 1, 3, 4]);
+    let vars: Vec<String> = back
+        .steps
+        .iter()
+        .map(|s| match &s.params {
+            StepParams::SetVariable { name, .. } => name.clone(),
+            p => panic!("{p:?}"),
+        })
+        .collect();
+    assert_eq!(vars, ["$v5", "$v1", "$v3", "$v4"]);
+    assert_eq!(step_entries(back).1, 5);
+}
