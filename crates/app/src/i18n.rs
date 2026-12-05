@@ -287,6 +287,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Font" => "Police",
         "Size" => "Taille",
         "Bold" => "Gras",
+        "Condition on" => "Condition activée",
         "Italic" => "Italique",
         "Underline" => "Souligné",
         "Strikethrough" => "Barré",

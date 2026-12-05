@@ -4,9 +4,9 @@
 
 use calc::Value;
 use engine::Database;
-use fmp12::layouts::{Condition, LayoutObject, MASK_FILL, op};
+use fmp12::layouts::{Condition, LayoutObject, op};
 use fmp12::theme::{self, prop};
-use fmstore::layouts::{CondStyle, Effects, PROP_FILL, Prop};
+use fmstore::layouts::{CondStyle, Effects};
 
 /// Where a calculation of the object is evaluated: table, layout
 /// occurrence, record.
@@ -98,9 +98,9 @@ fn literal(s: &str) -> String {
 /// LAY-05 §2.2: « Value is » operator `op` between `Self` and `x` (`y`:
 /// the second value of 1 and 2), as `fmformula::script_calc` builds it:
 /// 1 with both bounds included, 9–10 `PatternCount`, 11–12 `Left` /
-/// `Right`, 13 `IsEmpty`, 14–16 against `Get ( CurrentDate )`, 17 `Self >
-/// today + x`. 2 and 18–20 have no known storage in LAY-05 (never true in
-/// fmformula): BaseCraft's own tests are kept for them.
+/// `Right`, 13 `IsEmpty`, 14–16 against `Get ( CurrentDate )`, 17–20
+/// against today ± `x` days, 2 the negation of 1 (v1.2; the tests of 1,
+/// 2 and 17–20 are 🔸 there too).
 fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
     let today = "Get ( CurrentDate )";
     Some(match op {
@@ -130,24 +130,17 @@ fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
 
 /// LAY-05 §2.3: the object's style with what its true conditions set
 /// (`fmstore::layouts::Effects::style`, in list order, a later condition
-/// winning per property) as local properties over its own. The fill
-/// colour is applied under [`MASK_FILL`] (🔸, not in fmstore's
-/// `CondStyle`); the icon colour never.
+/// winning per property; v1.2: the fill under mask bit 4, a condition
+/// whose checkbox is off skipped) as local properties over its own. The
+/// icon colour is never applied (🔸).
 pub fn conditional_style(db: &Database, o: &LayoutObject, value: &Value, c: Context) -> Vec<u8> {
     let mut style = CondStyle::default();
-    let mut fill = None;
     for k in &o.conditions {
-        let Some(fx) = Effects::decode(&k.format) else {
+        let Some(fx) = Effects::decode(&k.format).filter(Effects::is_on) else {
             continue;
         };
-        if !holds(db, k, value, c) {
-            continue;
-        }
-        style = style.then(fx.style());
-        if fx.mask & MASK_FILL != 0
-            && let Some(Prop::Color(f)) = fx.prop(PROP_FILL)
-        {
-            fill = Some(f);
+        if holds(db, k, value, c) {
+            style = style.then(fx.style());
         }
     }
     let rgba = |c: [f64; 4]| {
@@ -165,7 +158,7 @@ pub fn conditional_style(db: &Database, o: &LayoutObject, value: &Value, c: Cont
         (prop::COLOR, style.text_color.map(rgba)),
         (prop::STRIKETHROUGH, on(style.strike, 1)),
         (prop::UNDERLINE, on(style.underline, 1)),
-        (prop::BACKGROUND_COLOR, fill.map(rgba)),
+        (prop::BACKGROUND_COLOR, style.fill.map(rgba)),
     ];
     let mut out = o.style_raw.clone();
     for (id, v) in set {

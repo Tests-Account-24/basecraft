@@ -509,3 +509,59 @@ fn lay06_lay09_vectors() {
     println!("  total: {}/{total} pass", t.pass);
     assert!(t.fails.is_empty(), "{:#?}", t.fails);
 }
+
+/// LAY-06 v1.1 §2.4 (A01): the four 150 × 19 objects at layout left 712
+/// (window left = layout + 8) in content areas 1247, 1067, 867 and 667
+/// wide, for the 1024-wide layout; the tops do not move.
+#[test]
+fn lay06_v11_smaller_windows_and_centred_objects() {
+    let anchored = |flags: u64| {
+        let mut o = fmstore::layouts::Object::new(
+            fmstore::layouts::OBJ_TEXT,
+            1,
+            Bounds {
+                top: 110.0,
+                left: 712.0,
+                bottom: 129.0,
+                right: 862.0,
+            },
+        );
+        o.flags = flags;
+        o
+    };
+    let objects = [
+        ("aDef", anchored(0)),
+        ("aR", anchored(ANCHOR_LEFT | ANCHOR_RIGHT)),
+        ("aLR", anchored(ANCHOR_RIGHT)),
+        ("aB", anchored(ANCHOR_TOP | ANCHOR_BOTTOM)),
+    ];
+    // Content width, height, then left … right of each object.
+    type Row = (f64, f64, [(i64, i64); 4]);
+    let want: [Row; 4] = [
+        (
+            1247.0,
+            657.0,
+            [(832, 982), (720, 1093), (943, 1093), (832, 982)],
+        ),
+        (
+            1067.0,
+            657.0,
+            [(742, 892), (720, 913), (763, 913), (742, 892)],
+        ),
+        (867.0, 640.0, [(720, 870); 4]),
+        (667.0, 640.0, [(720, 870); 4]),
+    ];
+    for (w, h, expect) in want {
+        for ((name, o), e) in objects.iter().zip(expect) {
+            let b = o
+                .bounds_in((1024.0, 768.0), (w, h))
+                .unwrap_or_else(|| panic!("{name}: no bounds"));
+            let got = (
+                (b.left + 8.0).round() as i64,
+                (b.right + 8.0).round() as i64,
+            );
+            assert_eq!(got, e, "{name} at {w} wide");
+            assert_eq!(b.top, 110.0, "{name} top at {w} wide");
+        }
+    }
+}

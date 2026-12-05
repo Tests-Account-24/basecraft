@@ -84,8 +84,11 @@
 //!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12), `IsEmpty`
 //!   (13), `Get ( CurrentDate )` (14–16); v1.1: 1 (between `05` and the
 //!   month/day/year value of `06`, bounds included 🔸) and 17 (`Self >
-//!   Get ( CurrentDate ) + days` 🔸); 2 and 18–20 (storage 🔸) are never
-//!   true. [`value_condition`], [`between_condition`],
+//!   Get ( CurrentDate ) + days` 🔸); v1.2 (stored as 1 and 17): 2 (the
+//!   negation of 1), 18 (`Self < today − days`), 19 (`Self < today +
+//!   days`), 20 (`Self > today − days`), all 🔸 as to their exact test.
+//!   A condition whose checkbox is off (mask bit 1 clear, v1.2) applies
+//!   nothing. [`value_condition`], [`between_condition`],
 //!   [`formula_condition`], [`operand_source`] and [`stored_value`] build
 //!   conditions. A failed evaluation hides nothing and applies nothing
 //!   (🔸).
@@ -119,8 +122,8 @@ use fmstore::layouts::{
     CondStyle, Condition, DEFAULT_WIDTH, DISPLAY_EDIT, Effects, LayoutObjects, OBJ_BUTTON,
     OBJ_BUTTON_BAR, OBJ_FIELD, OBJ_LINE, OBJ_POPOVER, OBJ_POPOVER_BUTTON, OBJ_PORTAL,
     OBJ_RECTANGLE, OBJ_SLIDE_CONTROL, OBJ_SLIDE_PANEL, OBJ_TAB_CONTROL, OBJ_TAB_PANEL, OBJ_TEXT,
-    OBJ_WEB_VIEWER, OP_BETWEEN, OP_MORE_DAYS_AFTER, decode_format, display_area, read_layout_list,
-    read_layouts, read_objects,
+    OBJ_WEB_VIEWER, OP_BETWEEN, OP_LESS_DAYS_AFTER, OP_LESS_DAYS_BEFORE, OP_MORE_DAYS_AFTER,
+    OP_NOT_BETWEEN, decode_format, display_area, read_layout_list, read_layouts, read_objects,
 };
 use fmstore::merge::{self, SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
 use fmstore::occurrences::{read_occurrences, read_sources};
@@ -467,7 +470,7 @@ impl ScriptCalc {
             let Some(fx) = Effects::decode(&c.effects) else {
                 continue;
             };
-            if self.condition_true(c, fx.operator, rt, this) {
+            if fx.is_on() && self.condition_true(c, fx.operator, rt, this) {
                 style = style.then(fx.style());
             }
         }
@@ -492,7 +495,7 @@ impl ScriptCalc {
         let Ok((ctx, operand)) = decoded else {
             return false;
         };
-        let second = (op == OP_BETWEEN)
+        let second = matches!(op, OP_BETWEEN | OP_NOT_BETWEEN)
             .then(|| self.second_operand(&c.second, this))
             .flatten();
         let test = if op == 0 {
@@ -564,9 +567,8 @@ fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts:
 }
 
 /// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x` (and
-/// `y` for « est comprise entre », both bounds included 🔸) (module
-/// notes); 17 is `Self > Get ( CurrentDate ) + x` (🔸); `None` for 2 and
-/// 18–20, whose storage is unknown.
+/// `y` for « est (non) comprise entre », both bounds included 🔸) (module
+/// notes); 17–20 against `Get ( CurrentDate )` ± `x` days (🔸).
 fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
     let s = || Expr::Call("Self", Vec::new());
     let cmp = |c, a: Expr, b: Expr| Expr::Binary(BinOp::Cmp(c), Box::new(a), Box::new(b));
@@ -597,11 +599,24 @@ fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
             Box::new(cmp(Cmp::Ge, s(), x)),
             Box::new(cmp(Cmp::Le, s(), y?)),
         ),
-        OP_MORE_DAYS_AFTER => cmp(
-            Cmp::Gt,
-            s(),
-            Expr::Binary(BinOp::Add, Box::new(today()), Box::new(x)),
+        OP_NOT_BETWEEN => Expr::Binary(
+            BinOp::Or,
+            Box::new(cmp(Cmp::Lt, s(), x)),
+            Box::new(cmp(Cmp::Gt, s(), y?)),
         ),
+        OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => {
+            let after = matches!(op, OP_MORE_DAYS_AFTER | OP_LESS_DAYS_AFTER);
+            let day = Expr::Binary(
+                if after { BinOp::Add } else { BinOp::Sub },
+                Box::new(today()),
+                Box::new(x),
+            );
+            let c = match op {
+                OP_MORE_DAYS_AFTER | OP_LESS_DAYS_BEFORE => Cmp::Gt,
+                _ => Cmp::Lt,
+            };
+            cmp(c, s(), day)
+        }
         _ => return None,
     })
 }
@@ -666,13 +681,12 @@ fn compiled(
     })
 }
 
-/// LAY-05: a « La valeur » condition, operator `op` (3–17, §2.2) with
+/// LAY-05: a « La valeur » condition, operator `op` (3–20, §2.2) with
 /// the typed `text`: the operand compiled from [`operand_source`], the
 /// text kept for `01` (v1.1: a date as month/day/year), `op` in the
 /// effects. Operators 13–16 take no value (empty text, empty calculation
-/// 🔸); 17 takes a day count (`01`, compiled as a number). 1 goes through
-/// [`between_condition`]; 2 and 18–20 are refused, their storage being
-/// unknown (🔸).
+/// 🔸); 17–20 take a day count (`01`, compiled as a number; v1.2 §2.5:
+/// `06` empty). 1 and 2 go through [`between_condition`].
 pub fn value_condition(
     op: u64,
     text: &str,
@@ -681,12 +695,12 @@ pub fn value_condition(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<Condition, Error> {
-    if !(3..=OP_MORE_DAYS_AFTER).contains(&op) {
+    if !(3..=OP_LESS_DAYS_BEFORE).contains(&op) {
         return Err(Error::Unsupported("LAY-05 operator without known storage"));
     }
     let (text, calc) = match op {
         13..=16 => (String::new(), scripts::Calc::default()),
-        OP_MORE_DAYS_AFTER => (
+        OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => (
             text.to_string(),
             compiled(&operand_source(text, DataType::Number, loc), loc, names)?,
         ),
@@ -703,10 +717,12 @@ pub fn value_condition(
     })
 }
 
-/// LAY-05 v1.1: « est comprise entre » `first` and `second` (operator 1):
-/// `01` and `06` hold the values (a date as month/day/year), `05` the
-/// first operand compiled (🔸 its exact form).
+/// LAY-05 v1.1: « est comprise entre » `first` and `second` (operator 1,
+/// or v1.2 « est non comprise entre », 2, when `not`): `01` and `06` hold
+/// the values (a date as month/day/year), `05` the first operand compiled
+/// (🔸 its exact form).
 pub fn between_condition(
+    not: bool,
     first: &str,
     second: &str,
     ty: DataType,
@@ -718,7 +734,7 @@ pub fn between_condition(
         text: stored_value(first, ty, loc),
         second: stored_value(second, ty, loc),
         calc: compiled(&operand_source(first, ty, loc), loc, names)?,
-        effects: Effects::new(style, OP_BETWEEN).encode(),
+        effects: Effects::new(style, if not { OP_NOT_BETWEEN } else { OP_BETWEEN }).encode(),
     })
 }
 

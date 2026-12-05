@@ -1128,7 +1128,7 @@ pub(crate) mod tests {
         // A part changed to a fixed kind goes to its place: the header
         // becomes a title footer, after the footer.
         let ds = h.state_mut().designer.as_mut().unwrap();
-        ds.change_part(1, part::TITLE_FOOTER, None);
+        ds.change_part(1, part::TITLE_FOOTER, None, None);
         assert_eq!(
             part_labels(&h),
             [

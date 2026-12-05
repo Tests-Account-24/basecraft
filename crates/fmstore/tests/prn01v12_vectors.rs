@@ -271,9 +271,11 @@ fn prn01_v12_vectors() {
         PartKind::TrailingSubSummary("g".into()),
         PartKind::GrandSummary,
         PartKind::Footer,
-        PartKind::Other(2),
+        PartKind::LeadingGrandSummary,
     ];
-    t.check("types 1/3/4/5/6/7", kinds == want, || format!("{kinds:?}"));
+    t.check("types 1/3/4/5/6/7/2", kinds == want, || {
+        format!("{kinds:?}")
+    });
 
     // q1: footer and grand summary.
     let (rt, _, _) = setup(Case::default(), true);

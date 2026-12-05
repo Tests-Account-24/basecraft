@@ -536,6 +536,7 @@ fn lay05_vectors() {
     // v1.1: « est comprise entre » (1) and « x jours après » (17).
     let m = t.mark();
     let between = ok(between_condition(
+        false,
         "10/01/2020",
         "20/01/2020",
         DataType::Date,
@@ -615,6 +616,123 @@ fn lay05_vectors() {
         );
     }
     t.section("v1.1 operators 1 and 17", m);
+
+    // v1.2 §2.5, M01: the mask's bits (on, text colour, fill).
+    let m = t.mark();
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let fill = CondStyle {
+        fill: Some(grey),
+        ..CondStyle::default()
+    };
+    let masks: Vec<u64> = [
+        fill,
+        style(false, false, Some(RED)),
+        style(true, false, None),
+    ]
+    .iter()
+    .map(|s| Effects::new(s, 0).mask)
+    .collect();
+    t.check("M01 masks 05, 03, 01", masks == [5, 3, 1], || {
+        format!("{masks:?}")
+    });
+    let fx = Effects::decode(&Effects::new(&fill, 0).encode()).unwrap_or_default();
+    t.check(
+        "M01 fill under bit 4: property 7 applied",
+        fx.prop(PROP_FILL) == Some(Prop::Color(grey)) && fx.style().fill == Some(grey),
+        || format!("{fx:?}"),
+    );
+    let white = Effects::decode(&ex3).unwrap_or_default();
+    t.check(
+        "§2.4 condition 3 (mask 3): its white property 7 not applied",
+        white.style().fill.is_none() && white.style().text_color == Some(RED),
+        || format!("{:?}", white.style()),
+    );
+    let mut off = Effects::new(&style(false, true, None), 0);
+    off.mask = 0;
+    let off_fx = Effects::decode(&off.encode()).unwrap_or_default();
+    t.check(
+        "M01 cleared checkbox: mask 00, italic still stored (67 = 2)",
+        !off_fx.is_on() && off_fx.prop(PROP_ITALIC) == Some(Prop::Int(2)),
+        || format!("{off_fx:?}"),
+    );
+    // A cleared condition applies nothing: bold on, italic off, both `1`.
+    let on = ok(formula_condition(
+        "1",
+        &style(true, false, None),
+        loc(),
+        &cf.names,
+    ));
+    let mut cleared = ok(formula_condition(
+        "1",
+        &style(false, true, None),
+        loc(),
+        &cf.names,
+    ));
+    cleared.effects = off.encode();
+    let mut f = cf.f.clone();
+    ok(set_conditions(
+        &mut f,
+        cf.lc,
+        cf.gd,
+        &[on, cleared],
+        WHO,
+        lay(),
+    ));
+    let (mut rt, mut calc) = cf.at(&f, by_rec(2), "1");
+    let got = calc.object_style(&mut rt, cf.lc, cf.gd);
+    t.check(
+        "M01 a condition that is off is not applied",
+        got == style(true, false, None),
+        || format!("{got:?}"),
+    );
+    t.section("v1.2 mask bits", m);
+
+    // v1.2 §2.5, M02: operators 2 and 18–20 as stored.
+    let m = t.mark();
+    let not = ok(between_condition(
+        true,
+        "1",
+        "5",
+        DataType::Number,
+        &style(true, false, None),
+        loc(),
+        &cf.names,
+    ));
+    let last = |c: &fmstore::layouts::Condition| c.effects[c.effects.len() - 2..].to_vec();
+    let xor = |s: &str| x(&s.bytes().map(|b| b ^ 0x5A).collect::<Vec<_>>());
+    t.check(
+        "M02 operator 2: last field 18 02, 01 = 1, 06 = 5",
+        last(&not) == [0x18, 0x02] && xor(&not.text) == "6B" && xor(&not.second) == "6F",
+        || format!("{:02X?} {:?} {:?}", last(&not), not.text, not.second),
+    );
+    for (op, byte) in [(18, 0x12), (19, 0x13), (20, 0x14)] {
+        let c = ok(value_condition(
+            op,
+            "3",
+            DataType::Number,
+            &style(true, false, None),
+            loc(),
+            &cf.names,
+        ));
+        t.check(
+            &format!("M02 operator {op}: last field 18 {byte:02X}, 01 = 3 (69), 06 empty"),
+            last(&c) == [0x18, byte] && xor(&c.text) == "69" && c.second.is_empty(),
+            || format!("{:02X?} {:?}", last(&c), c.text),
+        );
+    }
+    // Operator 2 evaluated on `gn` (`n` = 1 on record 2, 100 on record 8).
+    let mut f = cf.f.clone();
+    ok(set_conditions(&mut f, cf.lc, cf.gn, &[not], WHO, lay()));
+    for (rec, bold) in [(2, false), (8, true)] {
+        let (mut rt, mut calc) = cf.at(&f, by_rec(rec), "1");
+        let got = calc.object_style(&mut rt, cf.lc, cf.gn);
+        t.check(
+            &format!("v1.2 record {rec}: not between 1 and 5 → bold {bold} (🔸 bounds)"),
+            got.bold == bold.then_some(true),
+            || format!("{got:?}"),
+        );
+    }
+    t.section("v1.2 operators 2, 18–20", m);
 
     println!("LAY-05 summary:");
     for l in &t.lines {
