@@ -502,11 +502,13 @@ impl Engine {
                 Ok(Flow::Next)
             })(),
             ADJUST_WINDOW => {
+                use fmstore::scripts as fs;
+                // SCR-16 v1.1 (W09).
                 let a = match s.arg {
-                    2 => Adjust::Maximize,
-                    3 => Adjust::Minimize,
-                    4 => Adjust::Restore,
-                    5 => Adjust::Hide,
+                    fs::ADJUST_MAXIMIZE => Adjust::Maximize,
+                    fs::ADJUST_MINIMIZE => Adjust::Minimize,
+                    fs::ADJUST_RESTORE => Adjust::Restore,
+                    fs::ADJUST_HIDE => Adjust::Hide,
                     _ => Adjust::ResizeToFit,
                 };
                 host.window().hidden = matches!(a, Adjust::Minimize | Adjust::Hide);

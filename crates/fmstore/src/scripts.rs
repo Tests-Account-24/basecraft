@@ -1075,6 +1075,11 @@ pub const HIDE: u16 = 2;
 pub const TOGGLE: u16 = 3;
 /// Adjust Window « Resize to Fit », Scroll Window « Home ».
 pub const RESIZE_TO_FIT: u16 = 1;
+/// Adjust Window's other options (SCR-16 v1.1, W09).
+pub const ADJUST_MAXIMIZE: u16 = 2;
+pub const ADJUST_MINIMIZE: u16 = 3;
+pub const ADJUST_RESTORE: u16 = 4;
+pub const ADJUST_HIDE: u16 = 5;
 pub const SCROLL_HOME: u16 = 1;
 
 /// Set Zoom Level's param for `percent`.

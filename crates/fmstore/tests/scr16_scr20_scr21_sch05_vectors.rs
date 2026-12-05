@@ -852,3 +852,51 @@ fn sch05_sources() {
     );
     t.report("SCH-05");
 }
+
+/// SCR-16 v1.1: W09 (the five Adjust Window values), W10 (window names
+/// without regard to case) and W11 (Close Window on the file's last window
+/// closes the file).
+#[test]
+fn scr16_v11() {
+    for n in 1..=5u16 {
+        let r = ok(encode_step(&window_option(scripts::ADJUST_WINDOW, n)));
+        assert_eq!(h(&r[22..28]), format!("000{n}00000002"), "W09 {n}");
+    }
+    assert_eq!(fmstore::windows::ADJUST_HIDE, 5);
+    let (mut f, _, _) = file();
+    let named = |n: &str| Target::named(c(n));
+    let ids = scripts(
+        &mut f,
+        vec![
+            vec![
+                set_error_capture(true),
+                new_window_with(Some(c("Abc")), geo("400", "600", "50", "70")),
+            ],
+            captured(select_window(named("W"))),
+            captured(select_window(named("abc"))),
+            captured(select_window(named("ABC "))),
+            captured(select_window(named("Ab"))),
+            captured(close_window_target(named("ABC"))),
+            captured(close_window_target(Target::current())),
+        ],
+    );
+    let mut rt = ok(Runtime::new(f, lay(), T));
+    rt.path = PathBuf::from("w.fmp12");
+    let got: Vec<String> = ids
+        .iter()
+        .map(|&id| format!("{}/{}", run(&mut rt, id), names(&rt)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "0/Abc,w",
+            "0/w,Abc",
+            "0/Abc,w",
+            "112/Abc,w",
+            "112/Abc,w",
+            "0/w",
+            "0/w"
+        ]
+    );
+    assert!(rt.file_closed, "W11: the last window closed the file");
+}

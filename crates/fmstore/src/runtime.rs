@@ -96,8 +96,9 @@
 //! left by commits made outside a script. Commits made by its own script
 //! do not run it again. Choices (🔸): its « Nom de rubrique » is kept
 //! raw and its JSON parameter is not built (empty); Close Window on the
-//! last window closes nothing and runs nothing; deleting a record is not a
-//! commit; OnFileAVPlayerChange never runs (no media).
+//! last window closes the file (SCR-16 v1.1: [`Runtime::close_file`],
+//! then [`Runtime::file_closed`] and the script ends); deleting a record
+//! is not a commit; OnFileAVPlayerChange never runs (no media).
 //!
 //! Layout and object triggers (SCR-04 v1.1), from [`Runtime::triggers`]
 //! (read by [`Runtime::new`], [`crate::triggers`]). A trigger runs as a
@@ -211,7 +212,8 @@
 //! `WindowNames` ([`Runtime::window_names`]) lists front first and leaves
 //! out empty names. Sizes are raised to 136 × 144, positions may be
 //! negative, an empty value leaves its value. A missing window by name is
-//! 112. Choices (🔸): a name matches exactly, front-most first; « limit to
+//! 112. A name matches without regard to case, otherwise exactly, front-most
+//! first (SCR-16 v1.1). Choices (🔸): « limit to
 //! this file » changes nothing (one file); a new window copies its
 //! parent's geometry and has no name of its own; Adjust Window « Resize
 //! to Fit » only moves the window to 0, 0 (the layout's size is not
@@ -1001,6 +1003,9 @@ pub struct Runtime {
     pub triggers: Triggers,
     /// SCR-04: `Get ( TriggerKeystroke )`.
     keystroke: String,
+    /// SCR-16 v1.1: a Close Window step closed the file's last window,
+    /// which closed the file (the host closes it).
+    pub file_closed: bool,
     /// SCR-04 v1.2 §2.7: a layout or object trigger fired by a script step
     /// runs as a sub-script for errors (no launch, `Get ( LastError )` 0).
     in_step_trigger: bool,
@@ -1093,6 +1098,7 @@ impl Runtime {
             edits: crate::undo::History::default(),
             triggers,
             keystroke: String::new(),
+            file_closed: false,
             in_step_trigger: false,
             trigger_error: None,
             exit_result: None,
@@ -1687,6 +1693,14 @@ impl Runtime {
                 0
             }
             CLOSE_WINDOW => match self.target(step, calc) {
+                // SCR-16 v1.1 (W11): the file's last window closes the
+                // file, and the running script with it.
+                Ok(_) if self.windows.len() == 1 => {
+                    self.close_file(calc)?;
+                    self.file_closed = true;
+                    self.pop_to(0)?;
+                    0
+                }
                 Ok(i) => {
                     self.bring_front(i);
                     self.close_window_run(calc)?
@@ -2782,12 +2796,13 @@ impl Runtime {
 
     /// *Sélectionner fenêtre* by name, for callers: 112 when missing.
     pub fn select_window(&mut self, name: &str) -> u16 {
-        match self.windows.iter().rposition(|w| self.name_of(w) == name) {
-            Some(i) => {
+        let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+        match windowsteps::target(&names, Some(name)) {
+            Ok(i) => {
                 self.bring_front(i);
                 0
             }
-            None => WINDOW_MISSING,
+            Err(c) => c,
         }
     }
 
