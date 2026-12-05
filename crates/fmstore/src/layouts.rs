@@ -1716,90 +1716,260 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
     })
 }
 
-/// LAY-03 v1.1 §2.7: the data format of a key `0D` value; `None` when
-/// shorter than its byte 151. Only the identified bytes are read; the rest
-/// stays opaque in [`Object::format`]. Choices (🔸):
-/// - number type: byte 3 `20` Booléen, `10` Pourcentage; byte 2 `81`
-///   scientific, `01` Général, `02` Devise; else byte 3 bit `01` Tel que
-///   saisi (`40 05`), else Décimal;
-/// - byte 2 `20` zero hidden; byte 3 `08` fixed decimals, byte 27 their
-///   number; byte 5 the negative form (3–5 expected `<>`, CR, `▲`);
-///   bytes 6–7 the symbol. No bit is known for the thousands separator or
-///   the notation position: neither is set. Custom Boolean labels (byte 31
-///   on) are not read: `Oui` / `Non`;
-/// - byte 60: `00` as entered, `02` `25/12/24`, `04` `25 décembre 2024`,
-///   `07` `25/12/2024`, `09` system long; other numbers as entered;
-/// - byte 151: `08` as entered; else `01` / `02` / `04` hours, minutes,
-///   seconds (h:m:s, h:m, h, m:s, m, s), `10` 24 hours.
+/// LAY-03 v1.2 §2.8: the length of a key `0D` value (older objects: 179).
+pub const FORMAT_LEN: usize = 213;
+
+const NEGATIVES: [cal01::display::Negative; 8] = {
+    use cal01::display::Negative::*;
+    [
+        Minus, Trailing, Parens, Angle, Cr, Triangle, Absolute6, Absolute7,
+    ]
+};
+const DATES: [cal01::display::DateFormat; 10] = {
+    use cal01::display::DateFormat::*;
+    [
+        AsEntered,
+        Custom,
+        Short2,
+        AbbrevMonth,
+        LongMonth,
+        AbbrevWeekday,
+        LongWeekday,
+        Short4,
+        SystemShort,
+        SystemLong,
+    ]
+};
+const LEADS: [cal01::display::Lead; 3] = {
+    use cal01::display::Lead::*;
+    [None, Zero, Space]
+};
+
+/// §2.8.2: bytes 2–3 for a number format.
+fn number_flags(n: &cal01::display::NumberFormat) -> u16 {
+    use cal01::display::{Notation, NumberStyle as N};
+    let mut f = match n.style {
+        N::AsEntered => 0x0001,
+        N::General => 0x0100,
+        N::Boolean => 0x0020,
+        N::Decimal => 0,
+        N::Currency => 0x0204,
+        N::Percent => 0x0014,
+        N::Scientific => 0x8104,
+    };
+    f |= match n.notation {
+        Notation::None => 0,
+        Notation::After => 0x0004,
+        Notation::SignSymbol => 0x0804,
+        Notation::SymbolSign => 0x0C04,
+    };
+    for (on, bit) in [
+        (n.thousands, 0x0002),
+        (n.decimals.is_some(), 0x0008),
+        (n.negative_color, 0x1000),
+        (n.hide_zero, 0x2000),
+        (n.system_separators, 0x4000),
+    ] {
+        if on {
+            f |= bit;
+        }
+    }
+    f
+}
+
+/// §2.8.6: byte 151 for a time format (both system formats `90`, 🔸).
+fn time_flags(t: &cal01::display::TimeFormat) -> u8 {
+    use cal01::display::TimeStyle as T;
+    let parts = match t.style {
+        T::AsEntered => 0x0F,
+        T::Hms => 0x07,
+        T::Hm => 0x03,
+        T::Ms => 0x06,
+        T::H => 0x01,
+        T::M => 0x02,
+        T::S => 0x04,
+        T::SystemShort | T::SystemLong => 0,
+    };
+    0x80 | parts | if t.twelve_hour { 0 } else { 0x10 }
+}
+
+/// LAY-03 v1.2 §2.8: the data format of a key `0D` value (213 bytes;
+/// older 179-byte values are read with the same map, the missing bytes as
+/// zero); `None` when shorter than byte 151. Choices (🔸):
+/// - number type, first match: `8000` scientific, `0020` Booléen, `0010`
+///   Pourcentage, `0200` with `0004` Devise (`0200` without a symbol shows
+///   as Décimal), `0100` Général, `0001` Tel que saisi, else Décimal;
+/// - byte 5 above 7, byte 60 above 9 and leading characters above 2 read
+///   as `-1234`, as entered and none;
+/// - byte 151 with neither `08` nor an hours/minutes/seconds bit reads as
+///   « Heure système courte » (the long one differs in a byte not known);
+///   `01 04` alone as `hhmmss`.
 pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
     use cal01::display::{
-        DateFormat as D, FieldFormat, Negative, NumberFormat, NumberStyle as N, TimeFormat,
+        DateOptions, FieldFormat, Notation, NumberFormat, NumberStyle as N, TimeFormat,
         TimeStyle as T,
     };
-    let t = *v.get(151)?;
-    let (b2, b3, b5) = (v[2], v[3], v[5]);
-    let style = if b3 & 0x20 != 0 {
-        N::Boolean
-    } else if b3 & 0x10 != 0 {
-        N::Percent
-    } else if b2 & 0x81 == 0x81 {
+    v.get(151)?;
+    let at = |i: usize| v.get(i).copied().unwrap_or(0);
+    let unit = |i: usize| u16::from_be_bytes([at(i), at(i + 1)]);
+    let ch = |i: usize| char::from_u32(u32::from(unit(i))).unwrap_or('\0');
+    let text = |i: usize, n: usize| {
+        let units: Vec<u16> = (0..n / 2)
+            .map(|k| unit(i + 2 * k))
+            .take_while(|u| *u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let lead = |i: usize| LEADS.get(usize::from(at(i))).copied().unwrap_or_default();
+    let f = unit(2);
+    let has = |bit: u16| f & bit != 0;
+    let style = if has(0x8000) {
         N::Scientific
-    } else if b2 & 0x01 != 0 {
-        N::General
-    } else if b2 & 0x02 != 0 {
+    } else if has(0x0020) {
+        N::Boolean
+    } else if has(0x0010) {
+        N::Percent
+    } else if has(0x0200) && has(0x0004) {
         N::Currency
-    } else if b3 & 0x01 != 0 {
+    } else if has(0x0100) {
+        N::General
+    } else if has(0x0001) {
         N::AsEntered
     } else {
         N::Decimal
     };
-    let negative = match b5 {
-        1 => Negative::Trailing,
-        2 => Negative::Parens,
-        3 => Negative::Angle,
-        4 => Negative::Cr,
-        5 => Negative::Triangle,
-        _ => Negative::Minus,
+    let notation = match (has(0x0004), f & 0x0C00) {
+        (false, _) => Notation::None,
+        (true, 0x0C00) => Notation::SymbolSign,
+        (true, 0x0800) => Notation::SignSymbol,
+        (true, _) => Notation::After,
     };
-    let symbol = char::from_u32(u32::from(u16::from_be_bytes([v[6], v[7]])))
-        .map(String::from)
-        .unwrap_or_default();
-    let date = match v.get(60)? {
-        2 => D::Short2,
-        4 => D::LongMonth,
-        7 => D::Short4,
-        9 => D::SystemLong,
-        _ => D::AsEntered,
-    };
-    let style_t = if t & 0x08 != 0 {
+    let t = at(151);
+    let time_style = if t & 0x08 != 0 {
         T::AsEntered
     } else {
         match t & 0x07 {
-            7 => T::Hms,
+            7 | 5 => T::Hms,
             3 => T::Hm,
-            1 => T::H,
             6 => T::Ms,
+            1 => T::H,
             2 => T::M,
             4 => T::S,
-            _ => T::AsEntered,
+            _ => T::SystemShort,
         }
     };
     Some(FieldFormat {
         number: NumberFormat {
             style,
-            decimals: (b3 & 0x08 != 0).then(|| u32::from(v[27])),
-            hide_zero: b2 & 0x20 != 0,
-            negative,
-            symbol,
-            ..NumberFormat::default()
+            decimals: has(0x0008).then(|| u32::from(at(27))),
+            hide_zero: has(0x2000),
+            thousands: has(0x0002),
+            system_separators: has(0x4000),
+            thousands_sep: ch(18),
+            decimal_sep: ch(20),
+            negative: NEGATIVES
+                .get(usize::from(at(5)))
+                .copied()
+                .unwrap_or_default(),
+            notation,
+            symbol: text(6, 2),
+            negative_color: has(0x1000),
+            color: [at(22), at(23), at(24), at(25)],
+            true_label: text(28, 16),
+            false_label: text(44, 16),
         },
-        date,
+        date: DATES.get(usize::from(at(60))).copied().unwrap_or_default(),
+        date_opts: DateOptions {
+            day_lead: lead(63),
+            month_lead: lead(62),
+            separator: ch(64),
+            elements: [at(66), at(67), at(68), at(69)],
+            separators: std::array::from_fn(|k| text(70 + 16 * k, 16)),
+        },
         time: TimeFormat {
-            style: style_t,
+            style: time_style,
             twelve_hour: t & 0x10 == 0,
-            ..TimeFormat::default()
+            am: text(158, 16),
+            pm: text(174, 16),
+            hour_lead: lead(153),
+            minsec_lead: lead(154),
+            separator: ch(155),
         },
     })
+}
+
+/// LAY-03 v1.2 §2.8: the key `0D` value of `f`. `base` (the value as
+/// read) is returned unchanged when it decodes to `f`; otherwise its
+/// unidentified bytes (🔸) are kept and it grows to [`FORMAT_LEN`]. A new
+/// value starts `00 0C` with zeros elsewhere (2 decimals at byte 27).
+/// Bytes 2–3 and 151 keep their stored bits when they decode to the same
+/// settings.
+pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Vec<u8> {
+    let old = base.and_then(decode_format);
+    let mut b = match (base, &old) {
+        (Some(b), Some(o)) if o == f => return b.to_vec(),
+        (Some(b), Some(_)) => b.to_vec(),
+        _ => {
+            let mut b = vec![0; FORMAT_LEN];
+            b[1] = 0x0C;
+            b[27] = 2;
+            b
+        }
+    };
+    if b.len() < FORMAT_LEN {
+        b.resize(FORMAT_LEN, 0);
+    }
+    let put_unit =
+        |b: &mut Vec<u8>, i: usize, u: u16| b[i..i + 2].copy_from_slice(&u.to_be_bytes());
+    let put_ch = |b: &mut Vec<u8>, i: usize, c: char| {
+        put_unit(b, i, u16::try_from(u32::from(c)).unwrap_or(0));
+    };
+    let put_text = |b: &mut Vec<u8>, i: usize, n: usize, s: &str| {
+        b[i..i + n].fill(0);
+        for (k, u) in s.encode_utf16().take(n / 2).enumerate() {
+            put_unit(b, i + 2 * k, u);
+        }
+    };
+    let n = &f.number;
+    if old
+        .as_ref()
+        .is_none_or(|o| number_flags(&o.number) != number_flags(n))
+    {
+        put_unit(&mut b, 2, number_flags(n));
+    }
+    b[5] = NEGATIVES.iter().position(|x| *x == n.negative).unwrap_or(0) as u8;
+    put_text(&mut b, 6, 2, &n.symbol);
+    put_ch(&mut b, 18, n.thousands_sep);
+    put_ch(&mut b, 20, n.decimal_sep);
+    b[22..26].copy_from_slice(&n.color);
+    if let Some(d) = n.decimals {
+        b[27] = u8::try_from(d).unwrap_or(u8::MAX);
+    }
+    put_text(&mut b, 28, 16, &n.true_label);
+    put_text(&mut b, 44, 16, &n.false_label);
+    let d = &f.date_opts;
+    let lead = |l| LEADS.iter().position(|x| *x == l).unwrap_or(0) as u8;
+    b[60] = DATES.iter().position(|x| *x == f.date).unwrap_or(0) as u8;
+    b[62] = lead(d.month_lead);
+    b[63] = lead(d.day_lead);
+    put_ch(&mut b, 64, d.separator);
+    b[66..70].copy_from_slice(&d.elements);
+    for (k, s) in d.separators.iter().enumerate() {
+        put_text(&mut b, 70 + 16 * k, 16, s);
+    }
+    let t = &f.time;
+    if old
+        .as_ref()
+        .is_none_or(|o| time_flags(&o.time) != time_flags(t))
+    {
+        b[151] = time_flags(t);
+    }
+    b[153] = lead(t.hour_lead);
+    b[154] = lead(t.minsec_lead);
+    put_ch(&mut b, 155, t.separator);
+    put_text(&mut b, 158, 16, &t.am);
+    put_text(&mut b, 174, 16, &t.pm);
+    b
 }
 
 // ---------------------------------------------------------------- LAY-05

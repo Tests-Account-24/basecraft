@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
 use fmformula::script_calc::{operand_source, stored_value};
-use fmp12::formats::{Format, num, time};
+use fmp12::formats::{DateFormat, Format, Lead, Negative, Notation, NumberStyle, TimeStyle};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
 use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
 use fmstore::charts::{self as ch, Chart, ChartKind as Kind, Source};
@@ -708,8 +708,7 @@ impl CondRow {
     }
 }
 
-/// Number format choices of the Inspector: name, and the option bits set
-/// (the others keep theirs).
+/// Number format choices of the Inspector (LAY-03 §2.2).
 const NUMBER_FORMATS: [&str; 6] = [
     "As entered",
     "General",
@@ -718,42 +717,79 @@ const NUMBER_FORMATS: [&str; 6] = [
     "Percent",
     "Boolean",
 ];
+const NUMBER_STYLES: [NumberStyle; 6] = [
+    NumberStyle::AsEntered,
+    NumberStyle::General,
+    NumberStyle::Decimal,
+    NumberStyle::Currency,
+    NumberStyle::Percent,
+    NumberStyle::Boolean,
+];
+/// The negative styles of the inspector's list (§2.3); 6 and 7 are kept.
+const NEGATIVES: [Negative; 6] = [
+    Negative::Minus,
+    Negative::Trailing,
+    Negative::Parens,
+    Negative::Angle,
+    Negative::Cr,
+    Negative::Triangle,
+];
+const NEGATIVE_NAMES: [&str; 6] = [
+    "-1234",
+    "1234-",
+    "(1234)",
+    "<1234>",
+    "1234 CR",
+    "\u{25B2}1234",
+];
+/// The inspector's date list order (§2.8.4).
+const DATE_FORMATS: [DateFormat; 10] = {
+    use DateFormat::*;
+    [
+        AsEntered,
+        Short2,
+        Short4,
+        AbbrevMonth,
+        LongMonth,
+        AbbrevWeekday,
+        LongWeekday,
+        SystemShort,
+        SystemLong,
+        Custom,
+    ]
+};
+const LEADS: [Lead; 3] = [Lead::None, Lead::Zero, Lead::Space];
+/// Time styles and their hours / minutes / seconds bits (§2.8.6).
+const TIME_PARTS: [(TimeStyle, u8); 6] = [
+    (TimeStyle::Hms, 7),
+    (TimeStyle::Hm, 3),
+    (TimeStyle::Ms, 6),
+    (TimeStyle::H, 1),
+    (TimeStyle::M, 2),
+    (TimeStyle::S, 4),
+];
 
-fn number_kind(flags: u16) -> usize {
-    if flags & num::AS_ENTERED != 0 {
-        0
-    } else if flags & num::GENERAL != 0 {
-        1
-    } else if flags & num::BOOLEAN != 0 {
-        5
-    } else if flags & num::NOTATION != 0 && flags & num::PERCENT != 0 {
-        4
-    } else if flags & num::NOTATION != 0 {
-        3
-    } else {
-        2
-    }
+/// A combo box over `values` named `name(i)`; `v` changes only when one
+/// is picked (a value outside the list is kept).
+fn pick<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    values: &[T],
+    v: &mut T,
+    name: impl Fn(usize) -> String,
+) {
+    let cur = values.iter().position(|x| x == v);
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(cur.map(&name).unwrap_or_default())
+        .show_ui(ui, |ui| {
+            for (i, x) in values.iter().enumerate() {
+                if ui.selectable_label(cur == Some(i), name(i)).clicked() {
+                    *v = *x;
+                }
+            }
+        });
 }
 
-fn with_number_kind(flags: u16, k: usize) -> u16 {
-    let f = flags
-        & !(num::AS_ENTERED
-            | num::GENERAL
-            | num::BOOLEAN
-            | num::NOTATION
-            | num::PERCENT
-            | num::CURRENCY);
-    match k {
-        0 => f | num::AS_ENTERED,
-        1 => f | num::GENERAL,
-        3 => f | num::NOTATION | num::CURRENCY,
-        4 => f | num::NOTATION | num::PERCENT,
-        5 => f | num::BOOLEAN,
-        _ => f,
-    }
-}
-
-const DATE_FORMATS: [u8; 10] = [0, 2, 7, 3, 4, 5, 6, 8, 9, 1];
 const DATE_ELEMENTS: [&str; 11] = [
     "None",
     "Day",
@@ -2812,88 +2848,63 @@ impl Designer {
     }
 }
 
-/// Number, date, time and graphic formats of a field object.
+/// Number, date, time and graphic formats of a field object (LAY-03 §2.8).
 fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
     let loc = &doc.db.locale;
+    let leads = |i: usize| tr(PADS[i]).to_string();
     egui::CollapsingHeader::new(tr("Number"))
         .default_open(true)
         .show(ui, |ui| {
-            let n = &mut f.number;
-            let mut k = number_kind(n.flags);
-            egui::ComboBox::from_id_salt("num_kind")
-                .selected_text(tr(NUMBER_FORMATS[k]))
-                .show_ui(ui, |ui| {
-                    for (i, name) in NUMBER_FORMATS.iter().enumerate() {
-                        ui.selectable_value(&mut k, i, tr(name));
-                    }
-                });
-            n.flags = with_number_kind(n.flags, k);
-            let bit = |ui: &mut egui::Ui, flags: &mut u16, b: u16, name: &'static str| {
-                let mut on = *flags & b != 0;
-                if ui.checkbox(&mut on, tr(name)).changed() {
-                    *flags ^= b;
-                }
-            };
-            match k {
-                2..=4 => {
+            let n = &mut f.fmt.number;
+            pick(ui, "num_kind", &NUMBER_STYLES, &mut n.style, |i| {
+                tr(NUMBER_FORMATS[i]).to_string()
+            });
+            match n.style {
+                NumberStyle::Decimal | NumberStyle::Currency | NumberStyle::Percent => {
                     ui.horizontal(|ui| {
-                        bit(
-                            ui,
-                            &mut n.flags,
-                            num::FIXED_DIGITS,
-                            "Fixed number of decimal digits",
-                        );
-                        ui.add(egui::DragValue::new(&mut n.digits).range(0..=15));
+                        let mut on = n.decimals.is_some();
+                        let mut d = n.decimals.unwrap_or(2);
+                        ui.checkbox(&mut on, tr("Fixed number of decimal digits"));
+                        ui.add(egui::DragValue::new(&mut d).range(0..=15));
+                        n.decimals = on.then_some(d);
                     });
-                    bit(ui, &mut n.flags, num::THOUSANDS, "Use thousands separator");
-                    bit(
-                        ui,
-                        &mut n.flags,
-                        num::SYSTEM_SEPARATORS,
-                        "Use system separators",
-                    );
+                    ui.checkbox(&mut n.thousands, tr("Use thousands separator"));
+                    ui.checkbox(&mut n.system_separators, tr("Use system separators"));
                     ui.horizontal(|ui| {
                         ui.label(tr("Decimal"));
-                        char_edit(ui, &mut n.decimal);
+                        char_edit(ui, &mut n.decimal_sep);
                         ui.label(tr("Thousands"));
-                        char_edit(ui, &mut n.thousands);
+                        char_edit(ui, &mut n.thousands_sep);
                     });
-                    if k == 3 {
+                    if n.style == NumberStyle::Currency {
                         ui.horizontal(|ui| {
                             ui.label(tr("Currency symbol"));
-                            ui.add(egui::TextEdit::singleline(&mut n.currency).desired_width(40.0));
-                            bit(ui, &mut n.flags, num::LEADING, "Leading");
+                            ui.add(egui::TextEdit::singleline(&mut n.symbol).desired_width(40.0));
+                            let mut lead = n.notation == Notation::SignSymbol;
+                            if ui.checkbox(&mut lead, tr("Leading")).changed() {
+                                n.notation = if lead {
+                                    Notation::SignSymbol
+                                } else {
+                                    Notation::After
+                                };
+                            }
                         });
                     }
                     ui.horizontal(|ui| {
                         ui.label(tr("Negative"));
-                        let styles = [
-                            "-1234",
-                            "1234-",
-                            "(1234)",
-                            "<1234>",
-                            "1234 CR",
-                            "\u{25B2}1234",
-                        ];
-                        let mut s = n.negative_style.min(5) as usize;
-                        egui::ComboBox::from_id_salt("num_neg")
-                            .selected_text(styles[s])
-                            .show_ui(ui, |ui| {
-                                for (i, x) in styles.iter().enumerate() {
-                                    ui.selectable_value(&mut s, i, *x);
-                                }
-                            });
-                        n.negative_style = s as u8;
+                        pick(ui, "num_neg", &NEGATIVES, &mut n.negative, |i| {
+                            NEGATIVE_NAMES[i].into()
+                        });
                     });
-                    bit(ui, &mut n.flags, num::NEGATIVE_COLOR, "Negative in red");
-                    bit(ui, &mut n.flags, num::HIDE_ZERO, "Hide zero");
+                    ui.checkbox(&mut n.negative_color, tr("Negative in red"));
+                    ui.checkbox(&mut n.hide_zero, tr("Hide zero"));
                 }
-                5 => {
+                NumberStyle::Boolean => {
                     ui.horizontal(|ui| {
                         ui.label(tr("Non-zero"));
-                        ui.add(egui::TextEdit::singleline(&mut n.true_text).desired_width(60.0));
+                        ui.add(egui::TextEdit::singleline(&mut n.true_label).desired_width(60.0));
                         ui.label(tr("Zero"));
-                        ui.add(egui::TextEdit::singleline(&mut n.false_text).desired_width(60.0));
+                        ui.add(egui::TextEdit::singleline(&mut n.false_label).desired_width(60.0));
                     });
                 }
                 _ => {}
@@ -2905,53 +2916,42 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
             print::format::apply(f, &sample, loc)
                 .map_or_else(|| tr("As entered").to_string(), |x| x.0)
         };
-        let mut fmt = f.date.format;
-        egui::ComboBox::from_id_salt("date_fmt")
-            .selected_text(if fmt == 1 {
-                tr("Custom").to_string()
-            } else {
-                show(f)
-            })
-            .show_ui(ui, |ui| {
-                for v in DATE_FORMATS {
-                    let mut g = f.clone();
-                    g.date.format = v;
-                    let name = if v == 1 {
-                        tr("Custom").to_string()
-                    } else {
-                        show(&g)
-                    };
-                    ui.selectable_value(&mut fmt, v, name);
+        let names: Vec<String> = DATE_FORMATS
+            .iter()
+            .map(|v| {
+                let mut g = f.clone();
+                g.fmt.date = *v;
+                if *v == DateFormat::Custom {
+                    tr("Custom").to_string()
+                } else {
+                    show(&g)
                 }
-            });
-        f.date.format = fmt;
-        let d = &mut f.date;
-        if matches!(fmt, 1 | 2 | 7) {
+            })
+            .collect();
+        pick(ui, "date_fmt", &DATE_FORMATS, &mut f.fmt.date, |i| {
+            names[i].clone()
+        });
+        let fmt = f.fmt.date;
+        let d = &mut f.fmt.date_opts;
+        use DateFormat::{Custom, Short2, Short4};
+        if matches!(fmt, Custom | Short2 | Short4) {
             for (label, v, salt) in [
-                ("Day", &mut d.day_style, "ds"),
-                ("Month", &mut d.month_style, "ms"),
+                ("Day", &mut d.day_lead, "ds"),
+                ("Month", &mut d.month_lead, "ms"),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(tr(label));
-                    let mut s = (*v).min(2) as usize;
-                    egui::ComboBox::from_id_salt(salt)
-                        .selected_text(tr(PADS[s]))
-                        .show_ui(ui, |ui| {
-                            for (i, p) in PADS.iter().enumerate() {
-                                ui.selectable_value(&mut s, i, tr(p));
-                            }
-                        });
-                    *v = s as u8;
+                    pick(ui, salt, &LEADS, v, leads);
                 });
             }
         }
-        if matches!(fmt, 2 | 7) {
+        if matches!(fmt, Short2 | Short4) {
             ui.horizontal(|ui| {
                 ui.label(tr("Separator"));
                 char_edit(ui, &mut d.separator);
             });
         }
-        if fmt == 1 {
+        if fmt == Custom {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut d.separators[0]).desired_width(24.0));
                 for k in 0..4 {
@@ -2964,7 +2964,9 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
                                 ui.selectable_value(&mut e, i, tr(n));
                             }
                         });
-                    d.elements[k] = e as u8;
+                    if e != d.elements[k].min(10) as usize {
+                        d.elements[k] = e as u8;
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut d.separators[k + 1]).desired_width(24.0),
                     );
@@ -2974,33 +2976,48 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
         }
     });
     ui.collapsing(tr("Time"), |ui| {
-        let t = &mut f.time;
-        let mut custom = t.flags & time::FORMATTED != 0 && t.flags & time::H24 == 0;
+        let t = &mut f.fmt.time;
+        let mut custom = t.style != TimeStyle::AsEntered;
         ui.horizontal(|ui| {
             ui.radio_value(&mut custom, false, tr("As entered"));
             ui.radio_value(&mut custom, true, tr("Custom"));
         });
         if !custom {
-            t.flags = 0x8F;
+            t.style = TimeStyle::AsEntered;
             return;
         }
-        let mut f2 = t.flags & !(time::H24) | time::FORMATTED;
+        if t.style == TimeStyle::AsEntered {
+            t.style = TimeStyle::Hms;
+        }
+        let bits = TIME_PARTS
+            .iter()
+            .find(|p| p.0 == t.style)
+            .map_or(0, |p| p.1);
+        let mut b = bits;
         ui.horizontal(|ui| {
-            for (b, n) in [
-                (time::HOURS, "Hours"),
-                (time::MINUTES, "Minutes"),
-                (time::SECONDS, "Seconds"),
-            ] {
-                let mut on = f2 & b != 0;
+            for (bit, n) in [(1, "Hours"), (2, "Minutes"), (4, "Seconds")] {
+                let mut on = b & bit != 0;
                 if ui.checkbox(&mut on, tr(n)).changed() {
-                    f2 ^= b;
+                    b ^= bit;
                 }
             }
+            let mut h24 = !t.twelve_hour;
+            ui.checkbox(&mut h24, tr("24-hour"));
+            t.twelve_hour = !h24;
         });
-        if f2 & (time::HOURS | time::MINUTES | time::SECONDS) == 0 {
-            f2 |= time::HOURS | time::MINUTES;
+        if b != bits {
+            let b = if b == 5 {
+                7
+            } else if b == 0 {
+                3
+            } else {
+                b
+            };
+            t.style = TIME_PARTS
+                .iter()
+                .find(|p| p.1 == b)
+                .map_or(t.style, |p| p.0);
         }
-        t.flags = f2;
         ui.horizontal(|ui| {
             ui.label(tr("Separator"));
             char_edit(ui, &mut t.separator);
@@ -3010,20 +3027,12 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
             ui.add(egui::TextEdit::singleline(&mut t.pm).desired_width(40.0));
         });
         for (label, v, salt) in [
-            ("Hours", &mut t.hour_style, "hs"),
-            ("Minutes and seconds", &mut t.minsec_style, "mss"),
+            ("Hours", &mut t.hour_lead, "hs"),
+            ("Minutes and seconds", &mut t.minsec_lead, "mss"),
         ] {
             ui.horizontal(|ui| {
                 ui.label(tr(label));
-                let mut s = (*v).min(2) as usize;
-                egui::ComboBox::from_id_salt(salt)
-                    .selected_text(tr(PADS[s]))
-                    .show_ui(ui, |ui| {
-                        for (i, p) in PADS.iter().enumerate() {
-                            ui.selectable_value(&mut s, i, tr(p));
-                        }
-                    });
-                *v = s as u8;
+                pick(ui, salt, &LEADS, v, leads);
             });
         }
     });
@@ -3165,15 +3174,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::design::{LayoutOp, run_layout_op};
 
-    #[test]
-    fn number_kinds_round_trip() {
-        for k in 0..6 {
-            assert_eq!(number_kind(with_number_kind(0x0A0C, k)), k);
-        }
-        // Currency keeps the leading symbol and fixed digits.
-        assert_eq!(with_number_kind(0x0900, 3), 0x0A04);
-    }
-
     fn b(t: f64, l: f64, bt: f64, r: f64) -> Bounds {
         Bounds {
             top: t,
@@ -3262,11 +3262,14 @@ pub(crate) mod tests {
         );
         let price = last(&ds);
         let mut fmt = Format::new_default();
-        fmt.number.flags =
-            with_number_kind(0x0800, 3) | num::FIXED_DIGITS | num::THOUSANDS | num::NEGATIVE_COLOR;
-        fmt.number.currency = "$".into();
-        fmt.number.digits = 2;
-        fmt.number.negative_style = 2;
+        let n = &mut fmt.fmt.number;
+        n.style = NumberStyle::Currency;
+        n.notation = Notation::SignSymbol;
+        n.decimals = Some(2);
+        n.thousands = true;
+        n.negative_color = true;
+        n.symbol = "$".into();
+        n.negative = Negative::Parens;
         ds.object_mut(price)?.format = Some(fmt);
         // Purchase Date: "Saturday, March 7, 2026".
         ds.insert_field(
@@ -3278,16 +3281,17 @@ pub(crate) mod tests {
         );
         let date = last(&ds);
         let mut df = Format::new_default();
-        df.date.format = 6;
+        df.fmt.date = DateFormat::LongWeekday;
         ds.object_mut(date)?.format = Some(df);
         // Creation timestamp: "Mar 7, 2026 2:05 PM".
         let r = b(y + 150.0, 140.0, y + 194.0, 400.0);
         ds.insert_field(&d, r, to, f("CreationTimestamp"), true);
         let stamp = last(&ds);
         let mut tf = Format::new_default();
-        tf.date.format = 4;
-        tf.time.flags = 0x83;
-        tf.time.minsec_style = 1;
+        tf.fmt.date = DateFormat::AbbrevMonth;
+        tf.fmt.time.style = TimeStyle::Hm;
+        tf.fmt.time.twelve_hour = true;
+        tf.fmt.time.minsec_lead = Lead::Zero;
         ds.object_mut(stamp)?.format = Some(tf);
         // Description: hidden when the price is over 1,000; slides up.
         ds.insert_field(

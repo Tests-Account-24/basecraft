@@ -167,7 +167,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-19 Containers and encodings | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (encodings and digests) |
 | CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (path conversion) |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
-| LAY-03 Field data formats | ✅ v1.1 | ✅ `cal01` + `fmstore` | 🟡 partial: scientific numbers and 24-hour times shown by `cal01::display` from `fmstore`'s decoding; the other formats keep the old rules (FileMaker-observed output differs) |
+| LAY-03 Field data formats | ✅ v1.2 | ✅ `cal01` + `fmstore` | ✅ yes: key 13 read and written by `fmstore`, every format shown by `cal01::display` (dates of non-French files kept) |
 | LAY-05 Conditional formatting and hiding | ✅ v1.1 | ✅ `fmstore` + `cal01` | 🟡 `print` / `app`: effects, last-wins stack and value conditions on the stored operand; fill kept under mask bit 4 |
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 | ✅ `fmstore` + `cal01` | 🟡 `fmp12` / `engine` / `print`: anchor bits, merge field references, numbered symbols, Tab skips hidden fields; no window-size moves yet |
 | IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export; XML import (app, Import Records step, CLI) reads FMPXMLRESULT with `fmstore::xmlimport` (717/718) |

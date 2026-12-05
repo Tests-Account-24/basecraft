@@ -1,21 +1,23 @@
-//! LAY-03 v1.0: what a field object displays under its data format.
+//! LAY-03 v1.2: what a field object displays under its data format.
 //!
 //! [`display`] turns a field's stored text, its data type and the object's
-//! [`FieldFormat`] into the shown text, as observed for fr-FR (names,
-//! separators and the currency symbol come from the [`LocaleElements`]).
-//! The stored form (LAY-03 v1.1 §2.7, key `0D`) is decoded into this model
-//! by the storage layer (`fmstore::layouts::decode_format`).
+//! [`FieldFormat`] into the shown text, as observed for fr-FR. Names and
+//! the « Paramètres système » separators come from the [`LocaleElements`];
+//! every other label and separator is the object's own (§2.8.1). The
+//! stored form (key `0D`, §2.8) is read and written by the storage layer
+//! (`fmstore::layouts::{decode_format, encode_format}`).
 //!
 //! Choices (🔸):
 //! - « Tel que saisi » and « Général » show the stored text; every other
 //!   number format shows empty when CAL-02 text → number finds no digit.
-//! - Fixed decimals, the thousands separator, the negative form and
-//!   « Si valeur = 0 » apply to Décimal, Devise and Pourcentage alike.
-//! - With `-1234`, the notation `#-1234` writes the symbol before the
-//!   minus; every other negative form encloses symbol and number.
-//! - A 12-hour marker text is appended as is; the system formats ignore
-//!   the 12-hour option and wrap at 24 hours.
-//! - Fractions of a second are dropped by the FileMaker time formats.
+//! - Fixed decimals, grouping, the negative form and « Si valeur = 0 »
+//!   apply to Décimal, Devise and Pourcentage alike; `%` always follows.
+//! - A 12-hour marker is appended to every FileMaker time format; the
+//!   system formats ignore the 12-hour option and wrap at 24 hours.
+//! - Fixed decimals on seconds are written as zeros (§2.8.6, only ,25
+//!   was tried).
+//! - Quarter names: `T1`…`T4`, `1er trimestre`, then `<n>ème trimestre`
+//!   (2 and 3 not seen).
 
 use cal02::Decimal;
 use cal15::cal;
@@ -27,6 +29,8 @@ use fmlocale::LocaleElements;
 pub struct FieldFormat {
     pub number: NumberFormat,
     pub date: DateFormat,
+    /// Leading characters, separators and the custom date (§2.8.4–2.8.5).
+    pub date_opts: DateOptions,
     pub time: TimeFormat,
 }
 
@@ -37,7 +41,7 @@ pub enum NumberStyle {
     AsEntered,
     /// « Général ».
     General,
-    /// « Booléen »: `Non` / `Oui`.
+    /// « Booléen »: the object's labels.
     Boolean,
     /// « Décimal ».
     Decimal,
@@ -49,74 +53,150 @@ pub enum NumberStyle {
     Scientific,
 }
 
-/// The negative forms (§2.3).
+/// The negative styles (byte 5, §2.3 and §2.8.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Negative {
-    /// `-1234`.
+    /// 0 `-1234`.
     #[default]
     Minus,
-    /// `1234-`.
+    /// 1 `1234-`.
     Trailing,
-    /// `(1234)`.
+    /// 2 `(1234)`.
     Parens,
-    /// `<1234>`.
+    /// 3 `<1234>`.
     Angle,
-    /// `1234 CR`.
+    /// 4 `1234 CR`.
     Cr,
-    /// `▲1234`.
+    /// 5 `▲1234`.
     Triangle,
+    /// 6: not in the inspector's list; the absolute value, no mark.
+    Absolute6,
+    /// 7: the same.
+    Absolute7,
 }
 
-/// The notation (symbol) of Décimal (§2.3).
+/// Where the symbol goes (bits `0004`, `0800`, `0C00`, §2.8.2), for
+/// Décimal (notation) and Devise (currency position).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Notation {
-    /// « Aucun ».
+    /// « Aucun »: no symbol (Devise: after, the French default).
     #[default]
     None,
-    /// `#-1234`.
+    /// `#-1234`: before the minus sign, outside the negative form.
     SymbolSign,
-    /// `-#1234`.
+    /// `-#1234`: before the number, after the minus sign.
     SignSymbol,
-    /// `-1234#`.
+    /// `-1234#`: after the number.
     After,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberFormat {
     pub style: NumberStyle,
-    /// « Nombre fixe de décimales ».
+    /// « Nombre fixe de décimales » (byte 27 the count).
     pub decimals: Option<u32>,
     /// « Si valeur = 0, ne pas afficher ».
     pub hide_zero: bool,
-    /// The locale's thousands separator (« Paramètres système »: U+202F).
+    /// « Utiliser le séparateur de milliers » (bit `0002`).
     pub thousands: bool,
+    /// « Paramètres système »: both separators from the locale.
+    pub system_separators: bool,
+    /// The object's separators (bytes 18–19, 20–21), used without
+    /// « Paramètres système ».
+    pub thousands_sep: char,
+    pub decimal_sep: char,
     pub negative: Negative,
     pub notation: Notation,
-    /// The notation's symbol.
+    /// The symbol (bytes 6–7): currency or notation.
     pub symbol: String,
+    /// A colour for negative values (bit `1000`); `color` is bytes 22–25.
+    pub negative_color: bool,
+    pub color: [u8; 4],
+    /// The Booléen labels (bytes 28–43, 44–59).
+    pub true_label: String,
+    pub false_label: String,
 }
 
-/// The date formats (§2.4), named by the inspector's examples.
+impl Default for NumberFormat {
+    /// The fr-FR defaults of §2.2 and §2.8.1.
+    fn default() -> Self {
+        NumberFormat {
+            style: NumberStyle::AsEntered,
+            decimals: None,
+            hide_zero: false,
+            thousands: false,
+            system_separators: true,
+            thousands_sep: '\u{202F}',
+            decimal_sep: ',',
+            negative: Negative::Minus,
+            notation: Notation::None,
+            symbol: "€".into(),
+            negative_color: false,
+            color: [0xDD, 0, 0, 0],
+            true_label: "Oui".into(),
+            false_label: "Non".into(),
+        }
+    }
+}
+
+/// The date formats (byte 60, §2.8.4), named by the inspector's examples.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DateFormat {
+    /// 0.
     #[default]
     AsEntered,
-    /// `25/12/24`.
+    /// 1 « Personnalisé » ([`DateOptions::elements`]).
+    Custom,
+    /// 2 `25/12/24`.
     Short2,
-    /// `25/12/2024`.
+    /// 7 `25/12/2024`.
     Short4,
-    /// `25 déc. 2024`.
+    /// 3 `25 déc. 2024`.
     AbbrevMonth,
-    /// `25 décembre 2024`.
+    /// 4 `25 décembre 2024`.
     LongMonth,
-    /// `mer. 25 déc. 2024`.
+    /// 5 `mer. 25 déc. 2024`.
     AbbrevWeekday,
-    /// `mercredi 25 décembre 2024`.
+    /// 6 `mercredi 25 décembre 2024`.
     LongWeekday,
-    /// « Date système courte ».
+    /// 8 « Date système courte ».
     SystemShort,
-    /// « Date système longue »: the day without a leading zero.
+    /// 9 « Date système longue »: the day without a leading zero.
     SystemLong,
+}
+
+/// A leading character (0 none, 1 zero, 2 space).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lead {
+    #[default]
+    None,
+    Zero,
+    Space,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateOptions {
+    /// Byte 63 / 62 (default zero).
+    pub day_lead: Lead,
+    pub month_lead: Lead,
+    /// Bytes 64–65: the separator of formats 2 and 7.
+    pub separator: char,
+    /// Bytes 66–69: the custom date's elements (codes 0–10).
+    pub elements: [u8; 4],
+    /// Bytes 70–149: before element 1, then after elements 1–4.
+    pub separators: [String; 5],
+}
+
+impl Default for DateOptions {
+    fn default() -> Self {
+        DateOptions {
+            day_lead: Lead::Zero,
+            month_lead: Lead::Zero,
+            separator: '/',
+            elements: [0; 4],
+            separators: Default::default(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,14 +221,34 @@ pub enum TimeStyle {
     SystemLong,
 }
 
-/// A time format (§2.5): style, 12 hours, and the « avant midi » /
-/// « après midi » texts (empty by default in fr-FR).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A time format (§2.5, §2.8.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeFormat {
     pub style: TimeStyle,
+    /// 12 hours (byte 151 bit `10` cleared).
     pub twelve_hour: bool,
+    /// The « avant midi » / « après midi » texts (bytes 158–189).
     pub am: String,
     pub pm: String,
+    /// Bytes 153 (default none) and 154 (default zero).
+    pub hour_lead: Lead,
+    pub minsec_lead: Lead,
+    /// Bytes 155–156.
+    pub separator: char,
+}
+
+impl Default for TimeFormat {
+    fn default() -> Self {
+        TimeFormat {
+            style: TimeStyle::AsEntered,
+            twelve_hour: false,
+            am: String::new(),
+            pm: String::new(),
+            hour_lead: Lead::None,
+            minsec_lead: Lead::Zero,
+            separator: ':',
+        }
+    }
 }
 
 /// The displayed text of `stored` for a field of type `data_type`
@@ -169,11 +269,11 @@ pub fn display(
         "Number" => number(stored, &fmt.number, loc),
         "Date" if fmt.date == DateFormat::AsEntered => stored.into(),
         "Date" => cal15::text::parse_date(stored, &ctx)
-            .map(|(s, _)| date_text(s, fmt.date, loc))
+            .map(|(s, _)| date_text(s, fmt, loc))
             .unwrap_or_default(),
         "Time" if fmt.time.style == TimeStyle::AsEntered => stored.into(),
         "Time" => cal15::text::parse_time(stored, &ctx)
-            .map(|(us, _)| time_text(us, &fmt.time, loc))
+            .map(|(us, _)| time_text(us, fmt, loc))
             .unwrap_or_default(),
         "Timestamp"
             if fmt.date == DateFormat::AsEntered && fmt.time.style == TimeStyle::AsEntered =>
@@ -185,8 +285,8 @@ pub fn display(
                 let serial = i64::try_from(us.div_euclid(DAY_US)).unwrap_or(0) + 1;
                 format!(
                     "{} {}",
-                    date_text(serial, fmt.date, loc),
-                    time_text(us.rem_euclid(DAY_US), &fmt.time, loc)
+                    date_text(serial, fmt, loc),
+                    time_text(us.rem_euclid(DAY_US), fmt, loc)
                 )
             })
             .unwrap_or_default(),
@@ -195,6 +295,15 @@ pub fn display(
 }
 
 const DAY_US: i128 = 86_400 * 1_000_000;
+
+/// The (thousands, decimal) separators the number format uses (§2.8.3).
+fn separators(f: &NumberFormat, loc: &LocaleElements) -> (String, char) {
+    if f.system_separators {
+        (loc.thousands_sep.clone(), loc.decimal_sep)
+    } else {
+        (f.thousands_sep.to_string(), f.decimal_sep)
+    }
+}
 
 fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> String {
     use NumberStyle as N;
@@ -209,9 +318,17 @@ fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> Strin
         return String::new();
     };
     let mut x = n.visible();
+    let (tsep, dsep) = separators(f, loc);
     match f.style {
-        N::Boolean => return if x.is_zero() { "Non" } else { "Oui" }.into(),
-        N::Scientific => return scientific(&x, loc.decimal_sep),
+        N::Boolean => {
+            return if x.is_zero() {
+                &f.false_label
+            } else {
+                &f.true_label
+            }
+            .clone();
+        }
+        N::Scientific => return scientific(&x, dsep),
         N::Percent => x = x.mul(&Decimal::from_i64(100)),
         _ => {}
     }
@@ -221,41 +338,34 @@ fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> Strin
     if f.hide_zero && x.is_zero() {
         return String::new();
     }
-    let body = plain(&x, f.decimals, f.thousands, loc);
-    // (symbol, written after the number)
-    let (sym, after) = match f.style {
-        N::Currency => (loc.currency_symbol.as_str(), !loc.currency_leading),
-        N::Percent => ("%", true),
-        _ => match f.notation {
-            Notation::None => ("", true),
-            Notation::After => (f.symbol.as_str(), true),
-            Notation::SymbolSign | Notation::SignSymbol => (f.symbol.as_str(), false),
-        },
-    };
-    let inner = if after {
-        format!("{body}{sym}")
-    } else {
-        format!("{sym}{body}")
+    let body = plain(&x, f.decimals, f.thousands.then_some(tsep.as_str()), dsep);
+    let sym = f.symbol.as_str();
+    // The symbol and its position; `outside`: before the negative form.
+    let (inner, outside) = match (f.style, f.notation) {
+        (N::Percent, _) => (format!("{body}%"), ""),
+        (N::Decimal, Notation::None) => (body, ""),
+        (_, Notation::None | Notation::After) => (format!("{body}{sym}"), ""),
+        (_, Notation::SignSymbol) => (format!("{sym}{body}"), ""),
+        (_, Notation::SymbolSign) => (body, sym),
     };
     if !x.is_negative() {
-        return inner;
+        return format!("{outside}{inner}");
     }
-    match f.negative {
-        Negative::Minus if f.style == N::Decimal && f.notation == Notation::SymbolSign => {
-            format!("{sym}-{body}")
-        }
+    let signed = match f.negative {
         Negative::Minus => format!("-{inner}"),
         Negative::Trailing => format!("{inner}-"),
         Negative::Parens => format!("({inner})"),
         Negative::Angle => format!("<{inner}>"),
         Negative::Cr => format!("{inner} CR"),
         Negative::Triangle => format!("▲{inner}"),
-    }
+        Negative::Absolute6 | Negative::Absolute7 => inner,
+    };
+    format!("{outside}{signed}")
 }
 
 /// |x| in positional form: `decimals` fixed (padded), else as few as
-/// needed; the integer part grouped by threes when `thousands`.
-fn plain(x: &Decimal, decimals: Option<u32>, thousands: bool, loc: &LocaleElements) -> String {
+/// needed; the integer part grouped by threes with `thousands`.
+fn plain(x: &Decimal, decimals: Option<u32>, thousands: Option<&str>, dec: char) -> String {
     let (ds, e) = x.abs().digits();
     let (int, mut frac) = if e >= 0 {
         (ds + &"0".repeat(e as usize), String::new())
@@ -274,23 +384,24 @@ fn plain(x: &Decimal, decimals: Option<u32>, thousands: bool, loc: &LocaleElemen
     if let Some(d) = decimals {
         frac = format!("{frac:0<width$}", width = d as usize);
     }
-    let int = if thousands {
-        let n = int.len();
-        let mut s = String::new();
-        for (i, c) in int.chars().enumerate() {
-            if i > 0 && (n - i) % 3 == 0 {
-                s.push_str(&loc.thousands_sep);
+    let int = match thousands {
+        Some(sep) => {
+            let n = int.len();
+            let mut s = String::new();
+            for (i, c) in int.chars().enumerate() {
+                if i > 0 && (n - i) % 3 == 0 {
+                    s.push_str(sep);
+                }
+                s.push(c);
             }
-            s.push(c);
+            s
         }
-        s
-    } else {
-        int.to_string()
+        None => int.to_string(),
     };
     if frac.is_empty() {
         int
     } else {
-        format!("{int}{}{frac}", loc.decimal_sep)
+        format!("{int}{dec}{frac}")
     }
 }
 
@@ -308,28 +419,70 @@ fn scientific(x: &Decimal, dec: char) -> String {
     format!("{sign}{}{dec}{rest}E{es}{}", &t[..1], exp.unsigned_abs())
 }
 
-fn date_text(serial: i64, f: DateFormat, loc: &'static LocaleElements) -> String {
+fn lead(n: i128, l: Lead) -> String {
+    match l {
+        Lead::None => n.to_string(),
+        Lead::Zero => format!("{n:02}"),
+        Lead::Space => format!("{n:>2}"),
+    }
+}
+
+fn quarter(m: i64, long: bool) -> String {
+    let q = (m - 1) / 3 + 1;
+    match (long, q) {
+        (false, _) => format!("T{q}"),
+        (true, 1) => "1er trimestre".into(),
+        (true, _) => format!("{q}ème trimestre"),
+    }
+}
+
+fn date_text(serial: i64, fmt: &FieldFormat, loc: &'static LocaleElements) -> String {
     use DateFormat::*;
+    let o = &fmt.date_opts;
     let (y, m, d) = cal::ymd(serial);
     let wd = (cal::day_of_week(serial) - 1) as usize;
     let mi = (m - 1) as usize;
     let (mo, mab) = (&loc.month_names[mi], &loc.month_abbrevs[mi]);
     let (dn, dab) = (&loc.day_names[wd], &loc.day_abbrevs[wd]);
-    let s = loc.date_sep;
-    match f {
+    let dd = lead(i128::from(d), o.day_lead);
+    let mm = lead(i128::from(m), o.month_lead);
+    let s = o.separator;
+    match fmt.date {
         AsEntered => cal15::text::format_date(serial, None, loc),
-        Short2 => format!("{d:02}{s}{m:02}{s}{:02}", y.rem_euclid(100)),
-        Short4 | SystemShort => format!("{d:02}{s}{m:02}{s}{y:04}"),
-        AbbrevMonth => format!("{d:02} {mab} {y}"),
-        LongMonth => format!("{d:02} {mo} {y}"),
-        AbbrevWeekday => format!("{dab} {d:02} {mab} {y}"),
-        LongWeekday => format!("{dn} {d:02} {mo} {y}"),
+        Custom => {
+            let mut out = o.separators[0].clone();
+            for (e, sep) in o.elements.iter().zip(&o.separators[1..]) {
+                out += &match e {
+                    1 => dd.clone(),
+                    2 => dab.clone(),
+                    3 => dn.clone(),
+                    4 => mm.clone(),
+                    5 => mab.clone(),
+                    6 => mo.clone(),
+                    7 => format!("{:02}", y.rem_euclid(100)),
+                    8 => y.to_string(),
+                    9 => quarter(m, false),
+                    10 => quarter(m, true),
+                    _ => String::new(),
+                };
+                out += sep;
+            }
+            out
+        }
+        Short2 => format!("{dd}{s}{mm}{s}{:02}", y.rem_euclid(100)),
+        Short4 => format!("{dd}{s}{mm}{s}{y:04}"),
+        SystemShort => format!("{d:02}{}{m:02}{}{y:04}", loc.date_sep, loc.date_sep),
+        AbbrevMonth => format!("{dd} {mab} {y}"),
+        LongMonth => format!("{dd} {mo} {y}"),
+        AbbrevWeekday => format!("{dab} {dd} {mab} {y}"),
+        LongWeekday => format!("{dn} {dd} {mo} {y}"),
         SystemLong => format!("{dn} {d} {mo} {y}"),
     }
 }
 
-fn time_text(us: i128, f: &TimeFormat, loc: &'static LocaleElements) -> String {
+fn time_text(us: i128, fmt: &FieldFormat, loc: &'static LocaleElements) -> String {
     use TimeStyle::*;
+    let f = &fmt.time;
     let sign = if us < 0 { "-" } else { "" };
     let t = us.abs() / 1_000_000;
     let (h, m, s, mins) = (t / 3600, t / 60 % 60, t % 60, t / 60);
@@ -340,16 +493,25 @@ fn time_text(us: i128, f: &TimeFormat, loc: &'static LocaleElements) -> String {
     } else {
         (h, "")
     };
+    // §2.8.6: fixed decimals give the seconds zero decimals and no lead.
+    let secs = |s: i128| match fmt.number.decimals {
+        Some(d) if d > 0 => {
+            let (_, dec) = separators(&fmt.number, loc);
+            format!("{s}{dec}{}", "0".repeat(d as usize))
+        }
+        _ => lead(s, f.minsec_lead),
+    };
+    let (hl, ml, sep) = (f.hour_lead, f.minsec_lead, f.separator);
     let body = match f.style {
         AsEntered => return cal15::text::format_time(us, false, loc),
-        Hms => format!("{h}:{m:02}:{s:02}{mark}"),
-        Hm => format!("{h}:{m:02}{mark}"),
-        H => format!("{h}{mark}"),
-        Ms => format!("{mins:02}:{s:02}"),
-        M => format!("{mins:02}"),
-        S => format!("{t:02}"),
-        SystemShort => format!("{:02}:{m:02}", t / 3600 % 24),
-        SystemLong => format!("{:02}:{m:02}:{s:02}", t / 3600 % 24),
+        Hms => format!("{}{sep}{}{sep}{}", lead(h, hl), lead(m, ml), secs(s)),
+        Hm => format!("{}{sep}{}", lead(h, hl), lead(m, ml)),
+        H => lead(h, hl),
+        Ms => format!("{}{sep}{}", lead(mins, ml), secs(s)),
+        M => lead(mins, ml),
+        S => secs(t),
+        SystemShort => return format!("{sign}{:02}:{m:02}", t / 3600 % 24),
+        SystemLong => return format!("{sign}{:02}:{m:02}:{s:02}", t / 3600 % 24),
     };
-    format!("{sign}{body}")
+    format!("{sign}{body}{mark}")
 }
