@@ -118,7 +118,7 @@ pub const FUNCS: &[Func] = &[
     Func { name: "JSONSetElement", category: "JSON", code: Code::Var(0x07), shape: Shape::D, arity: 4, reversed: true, whole: 0x00 },
     Func { name: "Case", category: "Logical", code: Code::Byte(0x4C), shape: Shape::B, arity: 2, reversed: false, whole: 0x00 },
     Func { name: "Choose", category: "Logical", code: Code::Byte(0x4D), shape: Shape::B, arity: 2, reversed: false, whole: 0x00 },
-    Func { name: "Evaluate", category: "Logical", code: Code::Byte(0xDC), shape: Shape::B, arity: 1, reversed: true, whole: 0x00 },
+    Func { name: "Evaluate", category: "Logical", code: Code::Byte(0xDC), shape: Shape::B, arity: 1, reversed: false, whole: 0x00 },
     Func { name: "EvaluationError", category: "Logical", code: Code::Byte(0x4A), shape: Shape::A, arity: 1, reversed: false, whole: 0x00 },
     Func { name: "ExecuteSQL", category: "Logical", code: Code::Var(0x02), shape: Shape::D, arity: 3, reversed: true, whole: 0x00 },
     Func { name: "ExecuteSQLe", category: "Logical", code: Code::Var(0x0C), shape: Shape::D, arity: 3, reversed: true, whole: 0x00 },

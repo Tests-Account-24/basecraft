@@ -50,8 +50,10 @@ fn function_args(
     hints: &BTreeMap<u8, usize>,
 ) -> Result<usize, Error> {
     let f = codes::function(code);
-    if code == Code::Byte(codes::WHILE) {
-        return Err(Error::Unsupported("While (layout uncertain, CAL-42b §2.1)"));
+    match code {
+        Code::Byte(codes::ASSIGN) => return Ok(3),
+        Code::Byte(codes::VAR_REP) => return Ok(2),
+        _ => {}
     }
     if let Some(n) = count {
         let n = usize::from(n);
@@ -88,7 +90,34 @@ pub fn parse_exec(bytes: &[u8], hints: &BTreeMap<u8, usize>) -> Result<Node, Err
 
 fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Result<Node, Error> {
     let tok = it.next().ok_or(Error::Truncated)?;
-    let n = match &tok {
+    if let Tok::Function {
+        code: Code::Byte(codes::WHILE),
+        count: Some(k),
+    } = tok
+    {
+        // The initial bindings and the condition, the loop count, the
+        // loop bindings and the result (see [`codes::WHILE`]).
+        let mut args = Vec::new();
+        for _ in 0..=k {
+            args.push(build(it, hints)?);
+        }
+        let Some(Tok::Count(m)) = it.next() else {
+            return Err(Error::Malformed("While count"));
+        };
+        args.push(Node::leaf(Tok::Count(m)));
+        for _ in 0..=m {
+            args.push(build(it, hints)?);
+        }
+        return Ok(Node { tok, args });
+    }
+    let n = operands(&tok, hints)?;
+    let args = (0..n).map(|_| build(it, hints)).collect::<Result<_, _>>()?;
+    Ok(Node { tok, args })
+}
+
+/// The operand count of a token in `06` (not `While`'s, see [`build`]).
+pub(crate) fn operands(tok: &Tok, hints: &BTreeMap<u8, usize>) -> Result<usize, Error> {
+    Ok(match tok {
         Tok::Num(_)
         | Tok::Text(_)
         | Tok::Field { .. }
@@ -98,6 +127,7 @@ fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Res
         | Tok::Const(_)
         | Tok::Local(_)
         | Tok::Missing
+        | Tok::Count(_)
         | Tok::Word(_) => 0,
         Tok::Op(c) if *c == codes::NEG || *c == codes::NOT => 1,
         Tok::Op(_) => 2,
@@ -105,9 +135,7 @@ fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Res
         Tok::Custom { count: Some(n), .. } => usize::from(*n),
         Tok::Custom { .. } => return Err(Error::Malformed("call without count in 06")),
         _ => return Err(Error::Malformed("source-only token in 06")),
-    };
-    let args = (0..n).map(|_| build(it, hints)).collect::<Result<_, _>>()?;
-    Ok(Node { tok, args })
+    })
 }
 
 /// The next token that is not whitespace or a comment, from `i`.
@@ -158,42 +186,60 @@ pub fn arity_hints(source: &[Tok]) -> BTreeMap<u8, usize> {
 }
 
 /// From `05`: the Let names in order of definition (the `0B` tokens in a
-/// definition place), lower-cased as cal01 holds them.
+/// definition place: a `Let`'s bindings, a `While`'s initial and loop
+/// bindings), lower-cased as cal01 holds them.
 pub fn let_names(source: &[Tok]) -> Vec<String> {
-    #[derive(PartialEq)]
     enum Frame {
-        Let { defs: bool },
+        /// A `Let` or `While` call: its argument number, and whether that
+        /// argument is a binding list.
+        Call {
+            is_while: bool,
+            arg: u8,
+            defs: bool,
+        },
         List,
         Other,
     }
     let mut frames: Vec<Frame> = Vec::new();
-    let (mut names, mut def_pos, mut let_next) = (Vec::new(), false, false);
+    let (mut names, mut def_pos) = (Vec::new(), false);
+    let mut let_next: Option<bool> = None;
     for t in source.iter().filter(|t| !t.is_trivia()) {
         match t {
             Tok::Function {
-                code: Code::Byte(codes::LET),
+                code: Code::Byte(c @ (codes::LET | codes::WHILE)),
                 ..
             } => {
-                let_next = true;
+                let_next = Some(*c == codes::WHILE);
                 def_pos = false;
                 continue;
             }
             Tok::LParen => {
-                frames.push(if let_next {
-                    Frame::Let { defs: true }
-                } else {
-                    Frame::Other
+                frames.push(match let_next {
+                    Some(is_while) => Frame::Call {
+                        is_while,
+                        arg: 0,
+                        defs: true,
+                    },
+                    None => Frame::Other,
                 });
-                def_pos = let_next;
+                def_pos = let_next.is_some();
             }
             Tok::LBracket => {
-                let list = def_pos && frames.last() == Some(&Frame::Let { defs: true });
+                let list = def_pos && matches!(frames.last(), Some(Frame::Call { defs: true, .. }));
                 frames.push(if list { Frame::List } else { Frame::Other });
                 def_pos = list;
             }
             Tok::Semi => match frames.last_mut() {
                 Some(Frame::List) => def_pos = true,
-                Some(Frame::Let { defs }) => *defs = false,
+                Some(Frame::Call {
+                    is_while,
+                    arg,
+                    defs,
+                }) => {
+                    *arg = arg.saturating_add(1);
+                    *defs = *is_while && *arg == 2;
+                    def_pos = *defs;
+                }
                 _ => {}
             },
             Tok::RParen | Tok::RBracket => {
@@ -206,7 +252,7 @@ pub fn let_names(source: &[Tok]) -> Vec<String> {
             }
             _ => def_pos = false,
         }
-        let_next = false;
+        let_next = None;
     }
     names
 }

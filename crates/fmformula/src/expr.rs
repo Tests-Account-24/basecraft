@@ -113,13 +113,19 @@ fn exec(
             ));
         }
         Expr::Var { name, rep: None } => out.push(Tok::Var(Str::new(name))),
-        Expr::Var { .. } => return Err(Error::Unsupported("variable repetition")),
+        // `E4` repetition variable (CAL-42a §2.3 v1.2).
+        Expr::Var { name, rep: Some(r) } => {
+            out.push(Tok::func(Code::Byte(codes::VAR_REP)));
+            go(r, scope, out)?;
+            out.push(Tok::Var(Str::new(name)));
+        }
         Expr::Unary(op, a) => {
-            out.push(Tok::Op(match op {
-                UnOp::Neg => codes::NEG,
-                UnOp::Not => codes::NOT,
-                UnOp::Pos => return Err(Error::Unsupported("unary +")),
-            }));
+            out.push(match op {
+                UnOp::Neg => Tok::Op(codes::NEG),
+                UnOp::Not => Tok::Op(codes::NOT),
+                // CAL-42a §2.4 v1.2: `GetAsNumber`.
+                UnOp::Pos => Tok::func(Code::Byte(codes::GET_AS_NUMBER)),
+            });
             go(a, scope, out)?;
         }
         Expr::Binary(op, a, b) => {
@@ -134,16 +140,58 @@ fn exec(
             out.push(counted(Code::Byte(codes::LET), defs.len())?);
             let mark = scope.len();
             for (t, v) in defs {
-                let Target::Local(n) = t else {
-                    return Err(Error::Unsupported("Let on a variable"));
-                };
-                go(v, scope, out)?;
-                scope.push(n.clone());
+                binding(t, v, names, scope, out)?;
             }
             exec(body, names, scope, out, tail)?;
             scope.truncate(mark);
         }
-        Expr::While { .. } => return Err(Error::Unsupported("While")),
+        // CAL-42b §2.1 v1.2; slots as CAL-42a §2.7.
+        Expr::While {
+            init,
+            cond,
+            logic,
+            result,
+        } => {
+            out.push(counted(Code::Byte(codes::WHILE), init.len())?);
+            let mark = scope.len();
+            for (t, v) in init {
+                binding(t, v, names, scope, out)?;
+            }
+            go(cond, scope, out)?;
+            out.push(Tok::Count(
+                u16::try_from(logic.len()).map_err(|_| Error::Unsupported("count"))?,
+            ));
+            for (t, v) in logic {
+                out.push(Tok::func(Code::Byte(codes::ASSIGN)));
+                go(v, scope, out)?;
+                match t {
+                    Target::Local(n) => {
+                        out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
+                        // The defining binding's slot; 🔸 a new name gets
+                        // the number it uses up.
+                        let slot = match scope.iter().rposition(|s| s == n) {
+                            Some(s) => s,
+                            None => scope.len(),
+                        };
+                        scope.push(if slot == scope.len() {
+                            n.clone()
+                        } else {
+                            String::new()
+                        });
+                        out.push(Tok::Slot(
+                            u16::try_from(slot).map_err(|_| Error::Unsupported("slots"))?,
+                        ));
+                    }
+                    Target::Var(name, rep) => {
+                        repetition(rep.as_deref(), names, scope, out)?;
+                        out.push(Tok::Var(Str::new(name)));
+                        scope.push(String::new());
+                    }
+                }
+            }
+            go(result, scope, out)?;
+            scope.truncate(mark);
+        }
         Expr::Custom { name, args } => {
             out.push(Tok::Custom {
                 flag: if tail { codes::CALL } else { codes::CALL_NEW },
@@ -206,7 +254,9 @@ fn exec(
                 let mut arg = Vec::new();
                 let branch = tail && matches!(code, Code::Byte(codes::IF | codes::CHOOSE)) && i > 0;
                 exec(&args[i], names, scope, &mut arg, branch)?;
-                if func.whole_arg(i)
+                // `Lookup`'s field is whole (CAL-42b §2.6 v1.2).
+                let lookup = code == Code::Byte(codes::LOOKUP) && i == 0;
+                if (func.whole_arg(i) || lookup)
                     && let [Tok::Field { whole, .. }] = arg.as_mut_slice()
                 {
                     *whole = true;
@@ -219,6 +269,48 @@ fn exec(
         }
     }
     Ok(())
+}
+
+/// A `Let` or `While` initial binding: a local name is its value and takes
+/// the next slot; a variable is `E3` value repetition variable and uses
+/// up a slot (CAL-42a §2.3, §2.7 v1.2).
+fn binding(
+    t: &Target,
+    v: &Expr,
+    names: &dyn Names,
+    scope: &mut Vec<String>,
+    out: &mut Vec<Tok>,
+) -> Result<(), Error> {
+    match t {
+        Target::Local(n) => {
+            exec(v, names, scope, out, false)?;
+            scope.push(n.clone());
+        }
+        Target::Var(name, rep) => {
+            out.push(Tok::func(Code::Byte(codes::ASSIGN)));
+            exec(v, names, scope, out, false)?;
+            repetition(rep.as_deref(), names, scope, out)?;
+            out.push(Tok::Var(Str::new(name)));
+            scope.push(String::new());
+        }
+    }
+    Ok(())
+}
+
+/// The repetition of an assignment: 1 when none is written.
+fn repetition(
+    rep: Option<&Expr>,
+    names: &dyn Names,
+    scope: &mut Vec<String>,
+    out: &mut Vec<Tok>,
+) -> Result<(), Error> {
+    match rep {
+        Some(r) => exec(r, names, scope, out, false),
+        None => {
+            out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
+            Ok(())
+        }
+    }
 }
 
 fn lower(v: Vec<String>) -> Vec<String> {
@@ -277,6 +369,125 @@ impl Back<'_> {
         Ok(Expr::Field { table, name })
     }
 
+    /// A constant written as a word, as cal01 reads its name.
+    fn constant(&self, name: &str) -> Result<Expr, Error> {
+        cal01::parse_function(
+            name,
+            &[],
+            fmlocale::en_us(),
+            &crate::source::Resolve(self.names),
+        )
+        .map_err(Error::Syntax)
+    }
+
+    /// The next Let name of `05`, or `_k`.
+    fn next_name(&mut self) -> String {
+        self.defs += 1;
+        self.let_names
+            .get(self.defs - 1)
+            .cloned()
+            .unwrap_or_else(|| format!("_{}", self.defs))
+    }
+
+    /// A `Let` or `While` initial binding; each takes a slot (CAL-42a
+    /// §2.7), a variable's without a name.
+    fn binding(&mut self, v: &Node) -> Result<(Target, Expr), Error> {
+        if let Some((value, target)) = self.assignment(v)? {
+            self.scope.push(String::new());
+            return Ok((target, value));
+        }
+        let name = self.next_name();
+        let value = self.expr(v)?;
+        self.scope.push(name.clone());
+        Ok((Target::Local(name), value))
+    }
+
+    /// `E3` value repetition variable, when `v` is one with a variable
+    /// target.
+    fn assignment(&mut self, v: &Node) -> Result<Option<(Expr, Target)>, Error> {
+        if v.tok != Tok::func(Code::Byte(codes::ASSIGN)) {
+            return Ok(None);
+        }
+        let [
+            value,
+            rep,
+            Node {
+                tok: Tok::Var(s), ..
+            },
+        ] = v.args.as_slice()
+        else {
+            return Ok(None);
+        };
+        let rep = match Some(&rep.tok) == one().map(Tok::Num).as_ref() {
+            true => None,
+            false => Some(Box::new(self.expr(rep)?)),
+        };
+        let value = self.expr(value)?;
+        Ok(Some((value, Target::Var(s.as_str().into(), rep))))
+    }
+
+    /// The initial bindings, the condition, the loop count and bindings
+    /// (`E3`), the result ([`codes::WHILE`]).
+    fn while_(&mut self, n: &Node) -> Result<Expr, Error> {
+        let a = &n.args;
+        let Tok::Function { count: Some(k), .. } = n.tok else {
+            return Err(Error::Malformed("While count"));
+        };
+        let k = usize::from(k);
+        let m = match a.get(k + 1).map(|x| &x.tok) {
+            Some(Tok::Count(m)) => usize::from(*m),
+            _ => return Err(Error::Malformed("While count")),
+        };
+        if a.len() != k + m + 3 {
+            return Err(Error::Malformed("While operands"));
+        }
+        let mark = self.scope.len();
+        let mut init = Vec::new();
+        for v in &a[..k] {
+            init.push(self.binding(v)?);
+        }
+        let cond = Box::new(self.expr(&a[k])?);
+        let mut logic = Vec::new();
+        for v in &a[k + 2..k + 2 + m] {
+            if let Some((value, target)) = self.assignment(v)? {
+                self.scope.push(String::new());
+                logic.push((target, value));
+                continue;
+            }
+            let [
+                value,
+                _,
+                Node {
+                    tok: Tok::Slot(s), ..
+                },
+            ] = v.args.as_slice()
+            else {
+                return Err(Error::Malformed("While loop binding"));
+            };
+            // The loop binding's name in `05`; it writes to slot `s`.
+            let name = self.next_name();
+            let value = self.expr(value)?;
+            let s = usize::from(*s);
+            let target = match self.scope.get(s) {
+                Some(t) if !t.is_empty() => t.clone(),
+                _ => name,
+            };
+            self.scope.push(match s == self.scope.len() {
+                true => target.clone(),
+                false => String::new(),
+            });
+            logic.push((Target::Local(target), value));
+        }
+        let result = Box::new(self.expr(&a[k + 2 + m])?);
+        self.scope.truncate(mark);
+        Ok(Expr::While {
+            init,
+            cond,
+            logic,
+            result,
+        })
+    }
+
     fn expr(&mut self, n: &Node) -> Result<Expr, Error> {
         let bx = Box::new;
         Ok(match &n.tok {
@@ -295,9 +506,39 @@ impl Back<'_> {
             ),
             Tok::Const(codes::PILCROW) => Expr::Lit(Value::Text("\r".into())),
             Tok::Const(codes::TRUE) => Expr::Lit(Value::boolean(true)),
+            Tok::Const(codes::FALSE) => Expr::Lit(Value::boolean(false)),
             Tok::Const(codes::PI) => Expr::Lit(Value::number(pi())),
-            // Never a guess: an unknown stored constant fails the decoding.
-            Tok::Const(_) => return Err(Error::Malformed("unknown constant")),
+            // A style constant: cal01's value of its name.
+            Tok::Const(c) => {
+                self.constant(codes::constant(*c).ok_or(Error::Malformed("unknown constant"))?)?
+            }
+            // A JSON type constant (CAL-42b §4.3), likewise.
+            Tok::Function {
+                code: code @ Code::Fixed { .. },
+                ..
+            } if codes::function(*code).is_none() => {
+                self.constant(codes::function_name(*code).ok_or(Error::UnknownFunction(*code))?)?
+            }
+            // `$x[n]`: `E4` n `$x`.
+            Tok::Function {
+                code: Code::Byte(codes::VAR_REP),
+                ..
+            } => match n.args.as_slice() {
+                [
+                    rep,
+                    Node {
+                        tok: Tok::Var(s), ..
+                    },
+                ] => Expr::Var {
+                    name: s.as_str().into(),
+                    rep: Some(bx(self.expr(rep)?)),
+                },
+                _ => return Err(Error::Malformed("variable repetition")),
+            },
+            Tok::Function {
+                code: Code::Byte(codes::WHILE),
+                ..
+            } => self.while_(n)?,
             Tok::Get(c) => Expr::Get(
                 codes::get_param(*c).ok_or(Error::Unsupported("Get parameter not in CAL-42b"))?,
             ),
@@ -324,14 +565,7 @@ impl Back<'_> {
                 let (values, body) = n.args.split_at(usize::from(*c));
                 let mut defs = Vec::new();
                 for v in values {
-                    self.defs += 1;
-                    let name = self
-                        .let_names
-                        .get(self.defs - 1)
-                        .cloned()
-                        .unwrap_or_else(|| format!("_{}", self.defs));
-                    defs.push((Target::Local(name.clone()), self.expr(v)?));
-                    self.scope.push(name);
+                    defs.push(self.binding(v)?);
                 }
                 let body = self.expr(body.first().ok_or(Error::Malformed("Let body"))?)?;
                 self.scope.truncate(mark);
@@ -541,6 +775,7 @@ mod tests {
         let names = crate::NameTable::default();
         let expr = |c| to_expr(&Node::leaf(Tok::Const(c)), &names, &[]);
         assert_eq!(expr(codes::PI), Ok(Expr::Lit(Value::number(pi()))));
-        assert_eq!(expr(0x23), Err(Error::Malformed("unknown constant")));
+        assert_eq!(expr(codes::FALSE), Ok(Expr::Lit(Value::boolean(false))));
+        assert_eq!(expr(0xC9), Err(Error::Malformed("unknown constant")));
     }
 }

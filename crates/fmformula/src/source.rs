@@ -13,15 +13,43 @@ pub struct Compiled {
 }
 
 /// cal01's parse-time name resolution through [`Names`].
-struct Resolve<'a>(&'a dyn Names);
+pub(crate) struct Resolve<'a>(pub(crate) &'a dyn Names);
 
 impl Context for Resolve<'_> {
     /// 🔸 Any unknown name is 102 (cal01 reports it as 106 at entry).
     fn field(&self, table: Option<&str>, name: &str) -> Result<Value, u32> {
+        // `True` and `False` are constants (CAL-42a §2.3, CAL-42b §2.6).
+        if table.is_none() && codes::constant_named(name).is_some() {
+            return Ok(Value::empty());
+        }
         self.0
             .field_id(table, name)
             .map(|_| Value::empty())
             .ok_or(102)
+    }
+    /// CAL-42b §2.6 v1.2: `Lookup` is accepted on any occurrence, related
+    /// or not.
+    fn is_related(&self, _table: &str) -> bool {
+        true
+    }
+    /// A function of CAL-42b (§4.1, §4.3) that cal01 does not hold: its
+    /// accepted form's count, exact for the fixed shapes A and C. 🔸 A
+    /// counted shape (B, D, E) stores any count: from that count up.
+    fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
+        let f = codes::function_named(name)?;
+        let most = match f.shape {
+            codes::Shape::A | codes::Shape::C => f.arity,
+            _ => usize::MAX,
+        };
+        Some((f.name, f.arity, most))
+    }
+    /// CAL-42b §2.6 v1.2: `Location ( 1 )`, `LocationValues ( 1 )` and
+    /// `Furigana ( "漢字" )` are accepted with one parameter (cal01: two).
+    fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
+        let f = ["Location", "LocationValues", "Furigana"]
+            .into_iter()
+            .find(|f| f.eq_ignore_ascii_case(name))?;
+        Some((f, 1, 2))
     }
     fn variable(&self, _: &str, _: i64) -> Value {
         Value::empty()
@@ -51,11 +79,18 @@ pub fn compile(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<Compiled, Error> {
-    let expr = cal01::parse_function(src, &names.parameters(), loc, &Resolve(names))
-        .map_err(Error::Syntax)?;
+    let toks = lex_source(src, loc, names)?;
+    // A formula that is only comments: `06` = `00` (CAL-42a §2.4 v1.2).
+    if !toks.iter().all(Tok::is_trivia) {
+        cal01::parse_function(src, &names.parameters(), loc, &Resolve(names))
+            .map_err(Error::Syntax)?;
+    }
     Ok(Compiled {
-        source: encode(&lex_source(src, loc, names)?, Form::Source)?,
-        exec: encode(&crate::exec_tokens(&expr, names)?, Form::Exec)?,
+        source: encode(&toks, Form::Source)?,
+        exec: encode(
+            &crate::exec_of_source(&toks, &names.parameters())?,
+            Form::Exec,
+        )?,
     })
 }
 
@@ -109,7 +144,14 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                 while at(i).is_some_and(|c| c != '\r' && c != '\n') {
                     i += 1;
                 }
-                Tok::Line(Str::new(&text(start + 2, i)))
+                // CAL-42a §2.4 v1.2: the line break that ends the comment
+                // is part of its text, as CR.
+                let mut s = text(start + 2, i);
+                if let Some(c) = at(i) {
+                    i += 1 + usize::from(c == '\r' && at(i + 1) == Some('\n'));
+                    s.push('\r');
+                }
+                Tok::Line(Str::new(&s))
             }
             '/' if next == Some('*') => {
                 let mut depth = 0;
@@ -394,8 +436,10 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     Tok::func(code)
                 } else if lw == "pi" {
                     Tok::Const(codes::PI)
-                } else if lw == "true" {
-                    Tok::Const(codes::TRUE)
+                } else if let Some(c) = codes::constant_named(w) {
+                    // `True`, `False`, the styles, the JSON types
+                    // (CAL-42b §4.3 v1.2).
+                    c
                 } else if let Some(f) = codes::function_named(w).filter(|f| f.arity == 0) {
                     // `Random`, `Self`: written without parentheses.
                     Tok::func(f.code)
@@ -537,7 +581,7 @@ pub fn source_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Res
             Tok::Semi => s.push(';'),
             Tok::Block(c) => s += &format!("/*{}*/", c.as_str()),
             Tok::Line(c) => s += &format!("//{}", c.as_str()),
-            Tok::Slot(_) | Tok::Get(_) | Tok::Missing | Tok::Word(_) => {
+            Tok::Slot(_) | Tok::Get(_) | Tok::Missing | Tok::Word(_) | Tok::Count(_) => {
                 return Err(Error::Malformed("executable-only token in 05"));
             }
         }

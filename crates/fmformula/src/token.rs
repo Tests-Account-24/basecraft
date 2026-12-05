@@ -225,6 +225,9 @@ pub enum Tok {
     Missing,
     /// `06`: the 2-byte word after the count of `Evaluate`.
     Word(u16),
+    /// `06`: the 2-byte count of `While`'s loop bindings (see
+    /// [`codes::WHILE`]).
+    Count(u16),
     LParen,
     RParen,
     LBracket,
@@ -410,7 +413,13 @@ impl Reader<'_> {
             }
             0x1A => Tok::Var(self.text(false)?),
             codes::MODULE => {
-                let count = self.count16(form)?;
+                // CAL-42b §2.1 v1.2: the count is in both forms, always
+                // `00 00` in `05`.
+                let count = match self.u16()? {
+                    n if form == Form::Exec => Some(n),
+                    0 => None,
+                    _ => return Err(Error::Malformed("module count in 05")),
+                };
                 self.expect(&[0x15], "module 15")?;
                 let m = self.take(4)?;
                 let module = [m[0], m[1], m[2], m[3]];
@@ -434,6 +443,16 @@ impl Reader<'_> {
             }),
             codes::GET if form == Form::Exec => Tok::Get(self.u8()?),
             0x9C => Tok::GetParam(self.u8()?),
+            codes::ASSIGN | codes::VAR_REP if form == Form::Exec => Tok::func(Code::Byte(b)),
+            // `F8 00` in both forms, then in `06` the 2-byte count of the
+            // initial bindings (see [`codes::WHILE`]).
+            codes::WHILE => {
+                self.expect(&[0], "While 00")?;
+                Tok::Function {
+                    code: Code::Byte(b),
+                    count: self.count16(form)?,
+                }
+            }
             _ if codes::op(b).is_some() => Tok::Op(b),
             _ if codes::constant(b).is_some() => Tok::Const(b),
             _ => {
@@ -456,20 +475,60 @@ pub fn decode(bytes: &[u8], form: Form) -> Result<Vec<Tok>, Error> {
     let mut r = Reader { b: bytes, i: 0 };
     let mut out = Vec::new();
     while r.i < bytes.len() {
-        let t = r.tok(form)?;
-        let word = matches!(
-            t,
-            Tok::Function {
-                code: Code::Byte(codes::EVALUATE),
-                count: Some(_)
-            }
-        );
-        out.push(t);
-        if word {
-            out.push(Tok::Word(r.u16()?));
-        }
+        r.one(form, &mut out)?;
     }
     Ok(out)
+}
+
+impl Reader<'_> {
+    /// One token and what follows it in place: `Evaluate`'s word, and for
+    /// a `While` in `06` its initial bindings and its condition (read as
+    /// whole expressions, to find the loop count), and its loop count.
+    /// Outside a `While` decoding stays flat, so an unknown code is still
+    /// read.
+    fn one(&mut self, form: Form, out: &mut Vec<Tok>) -> Result<(), Error> {
+        let t = self.tok(form)?;
+        let code = match &t {
+            Tok::Function {
+                code: Code::Byte(c),
+                count: Some(n),
+            } => Some((*c, *n)),
+            _ => None,
+        };
+        out.push(t);
+        match code {
+            Some((codes::EVALUATE, _)) => out.push(Tok::Word(self.u16()?)),
+            Some((codes::WHILE, k)) => {
+                for _ in 0..=k {
+                    self.expr(form, out)?;
+                }
+                out.push(Tok::Count(self.u16()?));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// One whole expression of `06`.
+    fn expr(&mut self, form: Form, out: &mut Vec<Tok>) -> Result<(), Error> {
+        let at = out.len();
+        self.one(form, out)?;
+        let n = match &out[at] {
+            Tok::Function {
+                code: Code::Byte(codes::WHILE),
+                ..
+            } => match out.last() {
+                Some(Tok::Count(m)) => usize::from(*m) + 1,
+                _ if form == Form::Source => 0,
+                _ => return Err(Error::Malformed("While")),
+            },
+            t => crate::tree::operands(t, &Default::default())?,
+        };
+        for _ in 0..n {
+            self.expr(form, out)?;
+        }
+        Ok(())
+    }
 }
 
 fn put_text(out: &mut Vec<u8>, s: &Str, terminated: bool) -> Result<(), Error> {
@@ -563,6 +622,7 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
             Tok::Op(c) | Tok::Const(c) => out.push(*c),
             Tok::Missing => out.push(0x00),
             Tok::Word(w) => out.extend_from_slice(&w.to_be_bytes()),
+            Tok::Count(n) => out.extend_from_slice(&n.to_be_bytes()),
             Tok::Function { code, count } => {
                 let count = |out: &mut Vec<u8>| {
                     if let Some(n) = count {
@@ -572,6 +632,9 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 match code {
                     Code::Byte(b) => {
                         out.push(*b);
+                        if *b == codes::WHILE {
+                            out.push(0);
+                        }
                         count(&mut out);
                     }
                     Code::Fixed { prefix, rank } => out.extend_from_slice(&[*prefix, *rank]),
@@ -581,7 +644,10 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                     }
                     Code::Module { module, number } => {
                         out.push(codes::MODULE);
-                        count(&mut out);
+                        match form {
+                            Form::Exec => count(&mut out),
+                            Form::Source => out.extend_from_slice(&[0, 0]),
+                        }
                         out.push(0x15);
                         out.extend_from_slice(module);
                         out.extend_from_slice(&[0x00, *number]);
