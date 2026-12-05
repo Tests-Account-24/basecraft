@@ -11,6 +11,9 @@ use crate::error::{ParseError, code};
 use crate::functions;
 use crate::value::Locale;
 use cal01::Expr;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The names of the file's custom functions, with their number of
 /// parameters (matched without case).
@@ -41,6 +44,64 @@ pub fn parse_in(src: &str, custom: Custom, loc: Locale) -> Result<Expr, ParseErr
 /// which reports the same codes, so `EvaluationError` can read them.
 pub fn parse_stored(src: &str, custom: Custom, loc: Locale) -> Result<Expr, ParseError> {
     read(src, &[], custom, loc, true)
+}
+
+/// One [`parse_stored`]: the custom function lookups it made, with their
+/// answers, and its result.
+struct Parsed {
+    lookups: Vec<(String, Option<usize>)>,
+    result: Result<Rc<Expr>, ParseError>,
+}
+
+/// Parses kept per thread, by formula text, then by locale.
+type Cache = HashMap<String, Vec<(usize, Rc<Parsed>)>>;
+
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
+}
+
+/// Formulas the cache holds before it starts over.
+// ponytail: dropped whole when full, an LRU if a file ever evaluates more
+// distinct formulas than this in a loop.
+const CACHE_SIZE: usize = 4096;
+
+/// [`parse_stored`], each formula parsed once per thread and locale. A
+/// parse is reused while `custom` still answers each name it asked about
+/// as it did then, so a custom function added, removed or given another
+/// parameter count is read again; an edited formula is another text.
+pub fn parse_stored_cached(src: &str, custom: Custom, loc: Locale) -> Result<Rc<Expr>, ParseError> {
+    let key = std::ptr::from_ref(loc) as usize;
+    let hit = CACHE.with(|c| {
+        let c = c.borrow();
+        let (_, p) = c.get(src)?.iter().find(|(l, _)| *l == key)?;
+        Some(p.clone())
+    });
+    if let Some(p) = hit
+        && p.lookups.iter().all(|(n, count)| custom(n) == *count)
+    {
+        return p.result.clone();
+    }
+    let lookups = RefCell::new(Vec::new());
+    let seen = |n: &str| {
+        let count = custom(n);
+        lookups.borrow_mut().push((n.to_string(), count));
+        count
+    };
+    let result = parse_stored(src, &seen, loc).map(Rc::new);
+    let parsed = Rc::new(Parsed {
+        lookups: lookups.into_inner(),
+        result: result.clone(),
+    });
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= CACHE_SIZE {
+            c.clear();
+        }
+        let e = c.entry(src.to_string()).or_default();
+        e.retain(|(l, _)| *l != key);
+        e.push((key, parsed));
+    });
+    result
 }
 
 /// The formula of a custom function whose parameters are `params`, read
