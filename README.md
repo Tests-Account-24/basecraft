@@ -150,7 +150,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
-| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count (`foundsteps`) |
+| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |

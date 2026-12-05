@@ -225,6 +225,54 @@ pub struct FindRequest {
     pub criteria: Vec<(FieldRef, String)>,
 }
 
+/// fmstore's stored criterion field (SCR-15 §2.3), in fmstore's
+/// identifiers: the same field, repetition 1.
+impl From<fmstore::scripts::FieldRef> for FieldRef {
+    fn from(f: fmstore::scripts::FieldRef) -> Self {
+        FieldRef {
+            to: crate::store_id(f.occurrence),
+            field: crate::store_id(f.field),
+            repetition: 1,
+        }
+    }
+}
+
+impl From<FieldRef> for fmstore::scripts::FieldRef {
+    fn from(f: FieldRef) -> Self {
+        fmstore::scripts::FieldRef {
+            occurrence: crate::valuelists::occ(f.to),
+            field: f.field,
+        }
+    }
+}
+
+/// fmstore's stored request: the same criteria in the same order.
+impl From<&fmstore::scripts::StoredRequest> for FindRequest {
+    fn from(q: &fmstore::scripts::StoredRequest) -> Self {
+        FindRequest {
+            omit: q.omit,
+            criteria: q
+                .criteria
+                .iter()
+                .map(|(f, t)| ((*f).into(), t.clone()))
+                .collect(),
+        }
+    }
+}
+
+impl From<&FindRequest> for fmstore::scripts::StoredRequest {
+    fn from(q: &FindRequest) -> Self {
+        fmstore::scripts::StoredRequest {
+            omit: q.omit,
+            criteria: q
+                .criteria
+                .iter()
+                .map(|(f, t)| ((*f).into(), t.clone()))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
     Ascending,
@@ -556,10 +604,11 @@ pub(crate) fn sort_spec(b: &[u8]) -> Vec<(FieldRef, SortOrder)> {
             break;
         };
         r = rest;
-        let order = match (e.value_list, e.direction) {
-            (Some(v), _) => SortOrder::Custom(crate::store_id(v)),
-            (None, fmstore::relations::DESCENDING) => SortOrder::Descending,
-            _ => SortOrder::Ascending,
+        use fmstore::runtime::foundsteps::{SortDir, sort_order};
+        let order = match sort_order(&e) {
+            SortDir::ValueList(v) => SortOrder::Custom(crate::store_id(v)),
+            SortDir::Descending => SortOrder::Descending,
+            SortDir::Ascending => SortOrder::Ascending,
         };
         let field = FieldRef {
             to: crate::store_id(e.occ),
@@ -779,6 +828,35 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn stored_requests_convert_both_ways() {
+        // SCR-15 §2.3: `fnd::t` is occurrence D00001, field 6 (`to` 129).
+        let q = FindRequest {
+            omit: true,
+            criteria: vec![
+                (
+                    FieldRef {
+                        to: 129,
+                        field: 6,
+                        repetition: 1,
+                    },
+                    ">5".into(),
+                ),
+                (
+                    FieldRef {
+                        to: 130,
+                        field: 200,
+                        repetition: 1,
+                    },
+                    "a".into(),
+                ),
+            ],
+        };
+        let stored = fmstore::scripts::StoredRequest::from(&q);
+        assert_eq!(stored.criteria[0].0.occurrence, 1_065_089);
+        assert_eq!(FindRequest::from(&stored), q);
     }
 
     #[test]

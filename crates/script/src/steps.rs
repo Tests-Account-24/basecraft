@@ -389,11 +389,7 @@ impl Engine {
             MODIFY_LAST_FIND => (|| {
                 self.commit(host)?;
                 let w = host.window();
-                w.requests = if w.last_find.is_empty() {
-                    vec![Request::default()]
-                } else {
-                    w.last_find.clone()
-                };
+                w.requests = foundsteps::modify_last_find(&w.last_find);
                 w.current_request = 0;
                 w.mode = Mode::Find;
                 Ok(Flow::Next)

@@ -25,6 +25,7 @@ use fmstore::runtime::callstack::{self, Session, Stack};
 use fmstore::runtime::foundsteps::{self, Dest};
 use fmstore::runtime::navsteps;
 use fmstore::runtime::recordsteps as rs;
+use fmstore::runtime::{editsteps, fieldsteps};
 use recordsteps::Recs;
 
 mod accounts;
@@ -1855,23 +1856,39 @@ impl Engine {
                     host.window().current = w.current;
                     return Ok(Flow::Next);
                 }
-                let with = if p.byte(1) == Some(2) {
+                if p.byte(1) == Some(2) {
                     let (initial, increment) = match &field {
                         // "Use Entry Options": the field's next serial and increment.
-                        Some(fd) if p.byte(5) == Some(1) => {
-                            (fd.def.serial_next.clone(), fd.def.serial_increment() as i64)
-                        }
+                        Some(fd) if p.byte(5) == Some(1) => (
+                            fd.def.serial_next.clone(),
+                            u16::try_from(fd.def.serial_increment()).unwrap_or(u16::MAX),
+                        ),
                         _ => (
                             p.text(3).unwrap_or_else(|| "1".into()),
-                            p.byte(2).map_or(1, i64::from),
+                            p.byte(2).map_or(1, u16::from),
                         ),
                     };
-                    ReplaceWith::Serial {
-                        initial,
-                        increment,
-                        update_entry: p.byte(4) == Some(1),
+                    // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
+                    let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
+                    for (&r, v) in w.found.iter().zip(values) {
+                        let with = ReplaceWith::Value(v);
+                        replace_field_contents(host.db(), table, &[r], f.field, &with, auto_enter)
+                            .map_err(|_| error::FIELD_MISSING)?;
                     }
-                } else {
+                    let db = host.db();
+                    if p.byte(4) == Some(1)
+                        && let Some(fd) = db
+                            .tables
+                            .iter_mut()
+                            .find(|t| t.id == table)
+                            .and_then(|t| t.fields.iter_mut().find(|x| x.id == f.field))
+                            .filter(|fd| fd.def.auto_serial())
+                    {
+                        fd.def.serial_next = next;
+                    }
+                    return Ok(Flow::Next);
+                }
+                let with = {
                     let r = rec.ok_or(error::RECORD_MISSING)?;
                     let v = db.value(table, r, f.field);
                     ReplaceWith::Value(engine::stored_text(&v, &db.locale))
@@ -2439,24 +2456,24 @@ impl Engine {
     ) -> Vec<Request> {
         let db = host.db();
         let table = db.table_of(to).map(|t| t.id);
-        stored
-            .iter()
-            .map(|r| Request {
-                omit: r.omit,
-                criteria: r
-                    .criteria
-                    .iter()
-                    .map(|(f, t)| {
-                        let local = f.to == to || db.table_of(f.to).map(|t| t.id) == table;
-                        let k = if local {
-                            f.field
-                        } else {
-                            engine::related_key(f.to, f.field)
-                        };
-                        (k, t.clone())
-                    })
-                    .collect(),
-            })
+        // SCR-15 §2.3 through fmstore's stored requests
+        // ([`foundsteps::requests`]); every field has a key here.
+        let stored: Vec<fmstore::scripts::StoredRequest> = stored.iter().map(Into::into).collect();
+        let key = |f: fmstore::scripts::FieldRef| {
+            let f = FieldRef::from(f);
+            let local = f.to == to || db.table_of(f.to).map(|t| t.id) == table;
+            Ok::<_, std::convert::Infallible>(Some(if local {
+                f.field
+            } else {
+                engine::related_key(f.to, f.field)
+            }))
+        };
+        let reqs = match foundsteps::requests(&stored, key) {
+            Ok(Ok(r)) => r,
+            _ => Vec::new(),
+        };
+        reqs.into_iter()
+            .map(|(omit, criteria)| Request { omit, criteria })
             .collect()
     }
 
@@ -2539,12 +2556,13 @@ impl Engine {
         select: bool,
         action: fmstore::undo::Action,
     ) -> Result<(), u32> {
-        let old = if select {
-            String::new()
-        } else {
-            self.field_value(host, f).unwrap_or_default()
-        };
-        self.edit_field(host, f, Value::text(format!("{old}{text}")), action)
+        // fmstore::runtime::editsteps: all of the field with « select »,
+        // else the end (the engine appends, even into the active field).
+        let old = self.field_value(host, f).unwrap_or_default();
+        let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
+        let sel = editsteps::target(select, None, len);
+        let (new, _) = editsteps::splice(&old, sel, text);
+        self.edit_field(host, f, Value::text(new), action)
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {

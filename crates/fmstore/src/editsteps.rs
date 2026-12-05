@@ -25,6 +25,18 @@ pub fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
     (start, sel.1.min(len + 1 - start))
 }
 
+/// The selection an editing or insert step acts on in a field of `len`
+/// characters: all of it with « select entire contents » (SCR-12 §2.3,
+/// SCR-13 §2.1), else `active` (the field's selection, when the host
+/// uses it) within the text, else the insertion point at the end.
+pub fn target(select_all: bool, active: Option<(u32, u32)>, len: u32) -> (u32, u32) {
+    if select_all {
+        (1, len)
+    } else {
+        clamp_selection(active.unwrap_or((0, 0)), len)
+    }
+}
+
 /// `text` with selection `sel` replaced by `with`, and the cursor after it.
 pub fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
     let chars: Vec<char> = text.chars().collect();
