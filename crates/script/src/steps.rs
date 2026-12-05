@@ -4,6 +4,7 @@
 //! was read from steps pasted into FileMaker Pro 26 (FORMAT.md §8).
 
 use super::*;
+use fmstore::runtime::editsteps::Edit;
 use fmstore::runtime::windowsteps;
 
 /// Step ids handled here.
@@ -389,11 +390,7 @@ impl Engine {
             MODIFY_LAST_FIND => (|| {
                 self.commit(host)?;
                 let w = host.window();
-                w.requests = if w.last_find.is_empty() {
-                    vec![Request::default()]
-                } else {
-                    w.last_find.clone()
-                };
+                w.requests = foundsteps::modify_last_find(&w.last_find);
                 w.current_request = 0;
                 w.mode = Mode::Find;
                 Ok(Flow::Next)
@@ -524,10 +521,15 @@ impl Engine {
                         let h = l.parts.iter().map(|p| p.top + p.height).fold(0.0, f64::max);
                         (l.width, h)
                     });
-                    if let Some((w, h)) = size.filter(|s| s.0 > 0.0 && s.1 > 0.0) {
-                        let win = host.window();
-                        (win.width, win.height) = (w, h);
-                    }
+                    // SCR-16 §2.3: at (0, 0), in whole points.
+                    let r = |v: f64| v.round() as i32;
+                    let size = size
+                        .filter(|s| s.0 > 0.0 && s.1 > 0.0)
+                        .map(|(w, h)| (r(h), r(w)));
+                    let win = host.window();
+                    let cur = [win.height, win.width, win.top, win.left].map(r);
+                    let fit = windowsteps::resize_to_fit(cur, size).map(f64::from);
+                    [win.height, win.width, win.top, win.left] = fit;
                 }
                 ui(UiRequest::Adjust(a))
             }
@@ -1023,20 +1025,56 @@ impl Engine {
             }
             return Err(error::UNAVAILABLE);
         };
-        let v = self.field_value(host, f).ok_or(error::RECORD_MISSING)?;
-        if s.id != sid::CLEAR {
-            self.clipboard = Some(v.clone());
-            host.set_clipboard(v);
-        }
-        if s.id != sid::COPY {
-            let action = if s.id == sid::CUT {
-                fmstore::undo::Action::Cut
-            } else {
-                fmstore::undo::Action::Clear
-            };
-            self.edit_field(host, f, Value::text(""), action)?;
-        }
+        let op = match s.id {
+            sid::COPY => Edit::Copy,
+            sid::CUT => Edit::Cut,
+            _ => Edit::Clear,
+        };
+        self.clip_edit(host, f, s, op)?;
         Ok(Flow::Next)
+    }
+
+    /// Cut, Copy, Clear and Paste on field `f` (SCR-12 §2.3) through
+    /// [`editsteps::edit`]: all of it with « select entire contents », else
+    /// the active field's selection. The engine's own (no spec row): a
+    /// step naming a field that is not active cuts, copies or clears all
+    /// of it, and pastes at its end.
+    pub(crate) fn clip_edit(
+        &mut self,
+        host: &mut dyn Host,
+        f: FieldRef,
+        s: &Step,
+        op: Edit,
+    ) -> Result<(), u32> {
+        let v = self.field_value(host, f).ok_or(error::RECORD_MISSING)?;
+        let len = u32::try_from(v.chars().count()).unwrap_or(u32::MAX);
+        let w = host.window();
+        let active = (w.field == Some(f)).then(|| {
+            let (at, n) = w.selection;
+            (at as u32 + 1, n as u32)
+        });
+        let paste = matches!(op, Edit::Paste(_));
+        let all = s.options & bit::SELECT != 0 || (active.is_none() && !paste);
+        let sel = editsteps::target(all, active, len);
+        let e = editsteps::edit(&v, sel, op);
+        if let Some(c) = e.copied {
+            self.clipboard = Some(c.clone());
+            host.set_clipboard(c);
+        }
+        let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
+        let Some(text) = e.text else {
+            if active.is_some() {
+                host.window().selection = zero(e.selection);
+            }
+            return Ok(());
+        };
+        let action = match op {
+            Edit::Cut => fmstore::undo::Action::Cut,
+            Edit::Clear => fmstore::undo::Action::Clear,
+            _ => fmstore::undo::Action::Paste,
+        };
+        let sels = Some((zero(sel), zero(e.selection)));
+        self.edit_field(host, f, Value::text(text), action, sels)
     }
 
     /// Copy Record (`all` = Copy All Records): the layout's fields of the
@@ -1206,9 +1244,8 @@ impl Engine {
         let geo = self.geometry(host, frame, s)?;
         let base = host.window().name.clone();
         let name = if name.is_empty() {
-            let n = self.windows.len() + 2;
-            let base = base.rsplit_once(" - ").map_or(base.as_str(), |b| b.0);
-            format!("{base} - {n}")
+            // The back windows and the front one are open.
+            windowsteps::new_window_name(&base, self.windows.len() + 1)
         } else {
             name
         };

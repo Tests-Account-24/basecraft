@@ -142,10 +142,17 @@ pub fn undo_redo(action: UndoAction) -> Step {
 
 /// An Undo/Redo step's action (an unknown value is Undo).
 pub fn undo_action(s: &Step) -> UndoAction {
-    match s.param {
-        2 => UndoAction::Redo,
-        3 => UndoAction::Toggle,
-        _ => UndoAction::Undo,
+    UndoAction::of(s.param)
+}
+
+impl UndoAction {
+    /// Undo/Redo's parameter (bytes 22–23): 2 redo, 3 toggle, else undo.
+    pub fn of(param: u16) -> UndoAction {
+        match param {
+            2 => UndoAction::Redo,
+            3 => UndoAction::Toggle,
+            _ => UndoAction::Undo,
+        }
     }
 }
 

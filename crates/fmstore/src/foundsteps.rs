@@ -1,7 +1,67 @@
 //! The storage-independent rules of the steps that move in or cut the
-//! found set: where Go to Record goes (SCR-11 §2.8), and how many records
-//! Omit Multiple omits (SCR-15). Positions are 0-based; the found set,
-//! the page list or the find requests are the host's.
+//! found set: where Go to Record goes (SCR-11 §2.8), how many records
+//! Omit Multiple omits, what a stored sort entry's order is, the stored
+//! requests a find runs and what Modify Last Find starts from (SCR-15).
+//! Positions are 0-based; the found set, the page list and the fields are
+//! the host's.
+
+use super::FIELD_MISSING;
+use crate::scripts::{FieldRef, SortEntry, StoredRequest};
+use fmfind::sort::stored::DESCENDING;
+
+/// A stored sort entry's order (SCR-15 §2.2, FND-04 §2.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDir {
+    Ascending,
+    Descending,
+    /// By the order of this value list.
+    ValueList(u32),
+}
+
+/// The order of entry `e`: its value list when it has one (direction
+/// `02`, or `00` as FileMaker's templates store it), else its direction.
+pub fn sort_order(e: &SortEntry) -> SortDir {
+    match (e.value_list, e.direction) {
+        (Some(v), _) => SortDir::ValueList(v),
+        (None, DESCENDING) => SortDir::Descending,
+        // 🔸 `02` without a value list: ascending.
+        (None, _) => SortDir::Ascending,
+    }
+}
+
+/// One request as a find runs it: omit, then (field key, criterion).
+pub type Criteria<K> = (bool, Vec<(K, String)>);
+
+/// The stored requests of a step (SCR-15 §2.3), in order, each field as
+/// `key` gives it; a field `key` cannot give (`Ok(None)`: one of another
+/// table) makes the step 102.
+pub fn requests<K, E>(
+    stored: &[StoredRequest],
+    mut key: impl FnMut(FieldRef) -> Result<Option<K>, E>,
+) -> Result<Result<Vec<Criteria<K>>, u16>, E> {
+    let mut out = Vec::with_capacity(stored.len());
+    for q in stored {
+        let mut criteria = Vec::with_capacity(q.criteria.len());
+        for (f, text) in &q.criteria {
+            let Some(k) = key(*f)? else {
+                return Ok(Err(FIELD_MISSING));
+            };
+            criteria.push((k, text.clone()));
+        }
+        out.push((q.omit, criteria));
+    }
+    Ok(Ok(out))
+}
+
+/// Modify Last Find's requests: those of the last Perform Find, Constrain
+/// or Extend (SCR-15 §2.4), one empty request without any.
+pub fn modify_last_find<R: Clone + Default>(last: &[R]) -> Vec<R> {
+    if last.is_empty() {
+        vec![R::default()]
+    } else {
+        last.to_vec()
+    }
+}
 
 /// Go to Record's destination.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,5 +120,38 @@ mod tests {
         assert_eq!(omit_count(Some(9.0), 3, 1), 2);
         assert_eq!(omit_count(Some(0.0), 3, 0), 0);
         assert_eq!(omit_count(None, 3, 0), 0);
+    }
+
+    #[test]
+    fn stored_orders_and_requests() {
+        let mut e = SortEntry::new(1_065_089, 7, true);
+        assert_eq!(sort_order(&e), SortDir::Descending);
+        e.value_list = Some(3);
+        assert_eq!(sort_order(&e), SortDir::ValueList(3));
+        // SCR-15 §2.3: include t = jean, then omit n > 5.
+        let f = |field| FieldRef {
+            occurrence: 1_065_089,
+            field,
+        };
+        let stored = [
+            StoredRequest {
+                omit: false,
+                criteria: vec![(f(6), "jean".into())],
+            },
+            StoredRequest {
+                omit: true,
+                criteria: vec![(f(7), ">5".into())],
+            },
+        ];
+        let local = |r: FieldRef| Ok::<_, ()>(Some(r.field));
+        let want = vec![
+            (false, vec![(6, "jean".to_string())]),
+            (true, vec![(7, ">5".to_string())]),
+        ];
+        assert_eq!(requests(&stored, local), Ok(Ok(want)));
+        let other = |r: FieldRef| Ok::<_, ()>((r.field == 6).then_some(r.field));
+        assert_eq!(requests(&stored, other), Ok(Err(FIELD_MISSING)));
+        assert_eq!(modify_last_find::<u8>(&[]), vec![0]);
+        assert_eq!(modify_last_find(&[4u8, 5]), vec![4, 5]);
     }
 }

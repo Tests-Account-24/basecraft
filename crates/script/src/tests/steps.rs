@@ -598,6 +598,40 @@ fn editing_steps() {
     assert_eq!(e.clipboard.as_deref(), Some("Ann"));
 }
 
+/// SCR-12 annex A (D, E, L0, L) through fmstore's editsteps: Cut of the
+/// selection, Undo with it, Paste at the insertion point Go to Field
+/// leaves at the end.
+#[test]
+fn editing_steps_on_the_selection() {
+    let mut h = TestHost::new(PEOPLE);
+    with_fields(&mut h);
+    let sel = "Get ( ActiveSelectionStart ) & \"/\" & Get ( ActiveSelectionSize )";
+    let enter = step(
+        id::GO_TO_FIELD,
+        StepParams::GoToField {
+            field: Some(field(NAME)),
+            select: false,
+        },
+    );
+    let steps = vec![
+        rawf(sid::SET_SELECTION, NAME, &[calc(&h, "1"), calc(&h, "2")], 0),
+        rawp(sid::CUT, &[], 0, 0),
+        var_c(&h, "$a", &format!("People::Name & \"@\" & {sel}")),
+        rawp(sid::UNDO_REDO, &[], 0, 1),
+        var_c(&h, "$b", &format!("People::Name & \"@\" & {sel}")),
+        enter,
+        var_c(&h, "$c", sel),
+        rawp(id::PASTE, &[], 0, 0),
+        exit_c(
+            &h,
+            &format!("$a & \"|\" & $b & \"|\" & $c & \"|\" & People::Name & \"@\" & {sel}"),
+        ),
+    ];
+    let (e, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "n@1/0|Ann@1/2|4/0|AnnAn@6/0");
+    assert_eq!(e.clipboard.as_deref(), Some("An"));
+}
+
 /// CAL-34 §2.1 and CAL-37 through cal01 (`host_gets.rs`): no active
 /// field, no selection; the screen in logical units, its scale a number;
 /// the neutral defaults without a host value.

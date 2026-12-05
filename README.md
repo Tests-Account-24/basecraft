@@ -150,13 +150,13 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
-| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count (`foundsteps`) |
+| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
-| SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit (`windowsteps`) |
+| SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
 | APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
@@ -222,7 +222,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
-| SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range (`editsteps`) |
+| SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |

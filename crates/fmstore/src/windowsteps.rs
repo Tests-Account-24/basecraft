@@ -35,6 +35,22 @@ pub fn place(cur: [i32; 4], g: [Option<i32>; 4]) -> [i32; 4] {
     ]
 }
 
+/// Adjust Window, Resize to Fit (SCR-16 §2.3): `[height, width, top,
+/// left]` at (0, 0), sized to `size` (height, width) when the host gives
+/// the layout's size in its own frame, else the size kept.
+pub fn resize_to_fit(cur: [i32; 4], size: Option<(i32, i32)>) -> [i32; 4] {
+    let (h, w) = size.unwrap_or((cur[0], cur[1]));
+    [h, w, 0, 0]
+}
+
+/// The name of a window New Window opens without one (SCR-11 §2.5:
+/// `nav - 2`): the front window's name, less a ` - …` suffix, then ` - `
+/// and the number of windows it makes (`open` + 1).
+pub fn new_window_name(front: &str, open: usize) -> String {
+    let base = front.rsplit_once(" - ").map_or(front, |b| b.0);
+    format!("{base} - {}", open + 1)
+}
+
 /// Show Custom Dialog writes its input only for a button (pressed, from
 /// 1) with « valider » (`commits`, by button).
 pub fn dialog_commits(commits: &[bool], button: usize) -> bool {
@@ -79,6 +95,17 @@ pub fn zoom(param: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_windows_and_fit() {
+        assert_eq!(new_window_name("nav", 1), "nav - 2");
+        assert_eq!(new_window_name("nav - 2", 2), "nav - 3");
+        assert_eq!(resize_to_fit([984, 1400, 5, 7], None), [984, 1400, 0, 0]);
+        assert_eq!(
+            resize_to_fit([1, 2, 5, 7], Some((300, 400))),
+            [300, 400, 0, 0]
+        );
+    }
 
     #[test]
     fn params() {

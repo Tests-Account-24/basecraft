@@ -374,13 +374,17 @@ pub mod datasteps;
 /// The editing steps' selections (SCR-12).
 #[path = "editsteps.rs"]
 pub mod editsteps;
-/// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
+/// Replace Field Contents' serial numbers (SCR-13).
+#[path = "fieldsteps.rs"]
+pub mod fieldsteps;
+/// Go to Record's destination, Omit Multiple's count, stored sort orders
+/// and requests (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
 /// Go to Layout, Field, Portal Row, Object and Related Record (SCR-11).
 #[path = "navsteps.rs"]
 pub mod navsteps;
-use editsteps::{clamp_selection, splice};
+use editsteps::{Edit, clamp_selection, splice};
 /// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
 #[path = "windowsteps.rs"]
 pub mod windowsteps;
@@ -392,7 +396,6 @@ pub mod recordsteps;
 /// FND-07: Quick Find (step 150, the layout setting).
 #[path = "quickfind.rs"]
 pub mod quickfind;
-use fmfind::sort::stored::DESCENDING;
 use fmfind::sort::{FoundSet, Order, SortKey, SortSpec};
 use fmfind::{FindError, Request, Scope};
 use fmlocale::LocaleElements;
@@ -1646,12 +1649,13 @@ impl Runtime {
                     Err(c) => return Ok(Some(c)),
                 };
                 let chrome = self.window().chrome.child(crate::windows::step_style(step));
+                let name = name.unwrap_or_else(|| {
+                    windowsteps::new_window_name(&self.name_of(self.window()), self.windows.len())
+                });
                 self.new_window();
                 let w = self.front();
                 w.chrome = chrome;
-                if name.is_some() {
-                    w.name = name;
-                }
+                w.name = Some(name);
                 place(w, g);
                 self.fire(self.trigger(|o| o.on_window_open), calc)?;
                 0
@@ -1723,7 +1727,8 @@ impl Runtime {
             ADJUST_WINDOW => {
                 let w = self.front();
                 if step.param == scripts::RESIZE_TO_FIT {
-                    (w.top, w.left) = (0, 0);
+                    let cur = [w.height, w.width, w.top, w.left];
+                    [w.height, w.width, w.top, w.left] = windowsteps::resize_to_fit(cur, None);
                 }
                 w.chrome.adjust(step.param);
                 0
@@ -2106,28 +2111,19 @@ impl Runtime {
         }
     }
 
-    /// `requests` as fmfind's, by field name; `Err(102)` for a field of
-    /// another table.
+    /// `requests` as fmfind's, by field name ([`foundsteps::requests`]):
+    /// `Err(102)` for a field of another table.
     fn requests(
         &self,
         st: &StoreTable,
         requests: &[scripts::StoredRequest],
     ) -> Result<Result<Vec<Request>, u16>, RecordError> {
-        let mut out = vec![];
-        for q in requests {
-            let mut criteria = vec![];
-            for (f, text) in &q.criteria {
-                let Some(name) = self.local_name(st, f.occurrence, f.field)? else {
-                    return Ok(Err(FIELD_MISSING));
-                };
-                criteria.push((name, text.clone()));
-            }
-            out.push(Request {
-                omit: q.omit,
-                criteria,
-            });
-        }
-        Ok(Ok(out))
+        let name = |f: scripts::FieldRef| self.local_name(st, f.occurrence, f.field);
+        Ok(foundsteps::requests(requests, name)?.map(|qs| {
+            qs.into_iter()
+                .map(|(omit, criteria)| Request { omit, criteria })
+                .collect()
+        }))
     }
 
     /// FND-08 🔸: the saved find this Perform Find is set to.
@@ -2223,10 +2219,10 @@ impl Runtime {
                             let Some(name) = self.local_name(&st, e.occ, e.field)? else {
                                 return Ok(FIELD_MISSING);
                             };
-                            let dir = if e.direction == DESCENDING {
-                                Order::Descending
-                            } else {
-                                Order::Ascending
+                            // 🔸 no value list order here: ascending.
+                            let dir = match foundsteps::sort_order(e) {
+                                foundsteps::SortDir::Descending => Order::Descending,
+                                _ => Order::Ascending,
                             };
                             keys.push(SortKey {
                                 language: e.lang(),
@@ -2245,11 +2241,7 @@ impl Runtime {
             }
             ENTER_FIND_MODE => self.windows[n].find = Some(vec![Request::default()]),
             MODIFY_LAST_FIND => {
-                let mut reqs = self.last_find.clone();
-                if reqs.is_empty() {
-                    reqs.push(Request::default());
-                }
-                self.windows[n].find = Some(reqs);
+                self.windows[n].find = Some(foundsteps::modify_last_find(&self.last_find));
             }
             _ => {
                 let mode = self.windows[n].find.take();
@@ -2321,11 +2313,8 @@ impl Runtime {
             // it with « Sélectionner tout »), undoable as typing.
             Some(t) => {
                 let len = t.text.chars().count() as u32;
-                let sel = if selects_all(step) {
-                    (1, len)
-                } else {
-                    clamp_selection(self.window().active.selection, len)
-                };
+                let active = Some(self.window().active.selection);
+                let sel = editsteps::target(selects_all(step), active, len);
                 let (new, at) = splice(&t.text, sel, &text);
                 let c = self.write_value(t.fid, &t.field, t.rep, &new)?;
                 if c == 0 {
@@ -2365,7 +2354,9 @@ impl Runtime {
             }
             _ => None,
         };
-        let mut serial = match &how {
+        let back = self.window().found.current;
+        let n = self.window().found.records.len();
+        let serial = match &how {
             Replace::Serial {
                 start,
                 increment,
@@ -2373,24 +2364,19 @@ impl Runtime {
                 ..
             } => Some(if *entry_options {
                 let next = field.side.next_serial.clone().unwrap_or_default();
-                (next, field.options().serial_increment())
+                fieldsteps::serials(&next, field.options().serial_increment(), n)
             } else {
-                (start.clone(), u16::try_from(*increment).unwrap_or(u16::MAX))
+                let by = u16::try_from(*increment).unwrap_or(u16::MAX);
+                fieldsteps::serials(start, by, n)
             }),
             _ => None,
         };
-        let back = self.window().found.current;
-        let n = self.window().found.records.len();
         let mut code = 0;
         for i in 0..n {
             self.front().found.current = i;
             self.follow();
-            let text = match (&how, &mut serial) {
-                (Replace::Serial { .. }, Some((s, by))) => {
-                    let v = s.clone();
-                    *s = crate::options::next_serial(s, *by);
-                    v
-                }
+            let text = match (&how, &serial) {
+                (Replace::Serial { .. }, Some((values, _))) => values[i].clone(),
                 (Replace::Calc(_), _) => match self.eval(step, 0, calc) {
                     Some(Ok(v)) => calc.text(&v),
                     Some(Err(c)) => {
@@ -2412,7 +2398,7 @@ impl Runtime {
         if code == 0 {
             self.front().found.current = back;
             self.follow();
-            if let (Replace::Serial { update: true, .. }, Some((next, _))) = (&how, serial) {
+            if let (Replace::Serial { update: true, .. }, Some((_, next))) = (&how, serial) {
                 let table = self.window().record.table;
                 set_next_serial_value(&mut self.file, table, u32::from(fid), &next, self.storage)?;
             }
@@ -4594,22 +4580,10 @@ impl Runtime {
         let Some(t) = self.edit_target()? else {
             return Ok(COMMAND_UNAVAILABLE);
         };
-        let chars: Vec<char> = t.text.chars().collect();
-        let len = chars.len() as u32;
-        let sel = if selects_all(step) {
-            (1, len)
-        } else {
-            clamp_selection(self.window().active.selection, len)
-        };
-        let (s, n) = ((sel.0 - 1) as usize, sel.1 as usize);
-        let picked: String = chars[s..s + n].iter().collect();
-        let splice = |with: &str| -> String {
-            let mut out: String = chars[..s].iter().collect();
-            out.push_str(with);
-            out.extend(&chars[s + n..]);
-            out
-        };
-        let (text, after) = match step.code {
+        let len = t.text.chars().count() as u32;
+        let sel = editsteps::target(selects_all(step), Some(self.window().active.selection), len);
+        let clip;
+        let op = match step.code {
             SELECT_ALL_STEP => {
                 self.front().active.selection = (1, len);
                 return Ok(0);
@@ -4621,27 +4595,26 @@ impl Runtime {
                 }
                 return Ok(0);
             }
-            COPY | CUT | CLEAR if n == 0 => {
-                self.front().active.selection = sel;
-                return Ok(0);
-            }
-            COPY => {
-                self.clipboard.set_text(&picked);
-                self.front().active.selection = sel;
-                return Ok(0);
-            }
-            CUT => {
-                self.clipboard.set_text(&picked);
-                (splice(""), (sel.0, 0))
-            }
-            CLEAR => (splice(""), (sel.0, 0)),
+            COPY => Edit::Copy,
+            CUT => Edit::Cut,
+            CLEAR => Edit::Clear,
             _ => {
-                let Some(clip) = self.clipboard.text().filter(|c| !c.is_empty()) else {
+                let Some(c) = self.clipboard.text() else {
                     return Ok(0);
                 };
-                let end = sel.0 + clip.chars().count() as u32;
-                (splice(&clip), (end, 0))
+                clip = c;
+                Edit::Paste(&clip)
             }
+        };
+        // SCR-12 §2.3 through fmstore::runtime::editsteps.
+        let e = editsteps::edit(&t.text, sel, op);
+        if let Some(c) = &e.copied {
+            self.clipboard.set_text(c);
+        }
+        let after = e.selection;
+        let Some(text) = e.text else {
+            self.front().active.selection = after;
+            return Ok(0);
         };
         let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
         if c != 0 {
