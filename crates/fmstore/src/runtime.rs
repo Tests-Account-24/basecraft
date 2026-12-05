@@ -368,6 +368,10 @@ pub mod callstack;
 pub use callstack::KEEPS_LAST_ERROR;
 use callstack::{Session, Stack};
 
+/// The record steps' rules (SCR-14; [`Runtime`] runs on them).
+#[path = "recordsteps.rs"]
+pub mod recordsteps;
+
 /// FND-07: Quick Find (step 150, the layout setting).
 #[path = "quickfind.rs"]
 pub mod quickfind;
@@ -2658,96 +2662,29 @@ impl Runtime {
         Ok(0)
     }
 
-    /// *Nouvel enreg./requête*: the open record is committed first; the new
-    /// one is open (and locked) in the front window.
+    /// *Nouvel enreg./requête* ([`recordsteps::new_record`]).
     pub fn new_record(&mut self) -> Result<u16, RecordError> {
-        if let Err(c) = self.may(crate::privileges::RecordOp::Create) {
-            return Ok(c);
-        }
-        let c = self.commit_records()?;
-        if c != 0 {
-            return Ok(c);
-        }
-        let table = self.window().record.table;
-        let how = WriteWith {
-            auto: Some(&NO_AUTO),
-            ..WriteWith::default()
-        };
-        let id =
-            self.with_tx(|tx, f, _, l| tx.create_record(f, table, &Record::default(), how, l))?;
-        self.front().record = Browse::created(table, id);
-        self.add_found(id);
-        Ok(self.lock().err().unwrap_or(0))
+        recordsteps::new_record(self)
     }
 
-    /// *Ouvrir enreg./requête*: 301 when another window holds it.
+    /// *Ouvrir enreg./requête* ([`recordsteps::open_record`]).
     pub fn open_record(&mut self) -> Result<u16, RecordError> {
-        if !self.has_record()? {
-            return Ok(RECORD_MISSING);
-        }
-        if let Err(c) = self.lock() {
-            return Ok(c);
-        }
-        self.front().record.open();
-        Ok(0)
+        recordsteps::open_record(self)
     }
 
-    /// *Dupliquer enreg./requête*: the open record is committed first; the
-    /// copy (serials per REC-06) is open as new in the front window.
+    /// *Dupliquer enreg./requête* ([`recordsteps::duplicate_record`]).
     pub fn duplicate_record(&mut self) -> Result<u16, RecordError> {
-        if let Err(c) = self.may(crate::privileges::RecordOp::Create) {
-            return Ok(c);
-        }
-        let c = self.commit_records()?;
-        if c != 0 {
-            return Ok(c);
-        }
-        if !self.has_record()? {
-            return Ok(RECORD_MISSING);
-        }
-        let (table, src) = (self.window().record.table, self.window().record.id);
-        let how = WriteWith {
-            auto: Some(&NO_AUTO),
-            ..WriteWith::default()
-        };
-        let id = self.with_tx(|tx, f, _, l| tx.duplicate_record(f, table, src, how, l))?;
-        self.front().record = Browse::created(table, id);
-        self.add_found(id);
-        Ok(self.lock().err().unwrap_or(0))
+        recordsteps::duplicate_record(self)
     }
 
-    /// *Supprimer enreg./requête*: the record goes (pending values too);
-    /// the one now at its position, or the last, is current.
+    /// *Supprimer enreg./requête* ([`recordsteps::delete_record`]).
     pub fn delete_record(&mut self) -> Result<u16, RecordError> {
-        if let Err(c) = self.may(crate::privileges::RecordOp::Delete) {
-            return Ok(c);
-        }
-        if !self.has_record()? {
-            return Ok(RECORD_MISSING);
-        }
-        if let Err(c) = self.lock() {
-            return Ok(c);
-        }
-        let (t, id) = (self.window().record.table, self.window().record.id);
-        self.release();
-        self.front().record.revert();
-        self.with_tx(|tx, f, _, l| tx.delete_record(f, t, id, l))?;
-        self.settle()?;
-        Ok(0)
+        recordsteps::delete_record(self)
     }
 
-    /// *Rétablir enreg./requête*: the pending values go; a new record is
-    /// deleted (SCR-05 §2: after 504 the record is not kept).
+    /// *Rétablir enreg./requête* ([`recordsteps::revert_record`]).
     pub fn revert_record(&mut self) -> Result<u16, RecordError> {
-        let was_new = self.window().record.open_state() == 1;
-        self.release();
-        self.front().record.revert();
-        if was_new {
-            let (t, id) = (self.window().record.table, self.window().record.id);
-            self.with_tx(|tx, f, _, l| tx.delete_record(f, t, id, l))?;
-            self.settle()?;
-        }
-        Ok(0)
+        recordsteps::revert_record(self)
     }
 
     /// *Nouvelle fenêtre*: a window in front on the same record and found
@@ -4616,6 +4553,55 @@ fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
     }
     let start = sel.0.min(len + 1);
     (start, sel.1.min(len + 1 - start))
+}
+
+/// The file's records, as the record steps see them (SCR-14).
+impl recordsteps::Records for Runtime {
+    fn may(&mut self, op: crate::privileges::RecordOp) -> Result<(), u16> {
+        Runtime::may(self, op)
+    }
+    fn commit(&mut self) -> Result<u16, RecordError> {
+        self.commit_records()
+    }
+    fn has_record(&mut self) -> Result<bool, RecordError> {
+        Runtime::has_record(self)
+    }
+    fn open_state(&mut self) -> u8 {
+        self.window().record.open_state()
+    }
+    fn lock(&mut self) -> Result<(), u16> {
+        Runtime::lock(self)
+    }
+    fn release(&mut self) {
+        Runtime::release(self)
+    }
+    fn open(&mut self) -> Result<u16, RecordError> {
+        self.front().record.open();
+        Ok(0)
+    }
+    fn create(&mut self, copy: bool) -> Result<u16, RecordError> {
+        let (table, src) = (self.window().record.table, self.window().record.id);
+        let how = WriteWith {
+            auto: Some(&NO_AUTO),
+            ..WriteWith::default()
+        };
+        let id = if copy {
+            self.with_tx(|tx, f, _, l| tx.duplicate_record(f, table, src, how, l))?
+        } else {
+            self.with_tx(|tx, f, _, l| tx.create_record(f, table, &Record::default(), how, l))?
+        };
+        self.front().record = Browse::created(table, id);
+        self.add_found(id);
+        Ok(0)
+    }
+    fn discard(&mut self) {
+        self.front().record.revert();
+    }
+    fn delete(&mut self) -> Result<(), RecordError> {
+        let (t, id) = (self.window().record.table, self.window().record.id);
+        self.with_tx(|tx, f, _, l| tx.delete_record(f, t, id, l))?;
+        self.settle()
+    }
 }
 
 // ---- SCR-12: editing ----

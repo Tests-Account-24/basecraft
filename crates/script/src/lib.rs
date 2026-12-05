@@ -22,6 +22,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
+use fmstore::runtime::recordsteps as rs;
+use recordsteps::Recs;
 
 mod accounts;
 pub mod datafiles;
@@ -30,6 +32,7 @@ mod host_gets;
 mod hostfns;
 pub mod io;
 mod net;
+mod recordsteps;
 mod steps;
 pub mod text;
 mod triggers;
@@ -602,7 +605,9 @@ enum Pending {
         inputs: Vec<FieldRef>,
         commits: Vec<bool>,
     },
-    /// Delete Record / Delete All Records confirmation (button 1 deletes).
+    /// Delete Record's confirmation (button 1 deletes).
+    DeleteRecord,
+    /// Delete All Records / Truncate Table confirmation (button 1 deletes).
     Delete {
         table: u32,
         records: Vec<usize>,
@@ -1401,18 +1406,24 @@ impl Engine {
                 }
                 self.complete(run, host, Flow::Next, err);
             }
-            (Pending::Delete { table, records }, a) => {
+            (p @ (Pending::Delete { .. } | Pending::DeleteRecord), a) => {
                 let yes = match a {
                     Answer::Dialog(d) => d.button == 1,
                     Answer::Cancel => false,
                     _ => true,
                 };
-                if yes {
-                    delete_records(host, table, &records);
-                    self.complete(run, host, Flow::Next, 0);
-                } else {
-                    self.complete(run, host, Flow::Next, error::USER_CANCELED);
-                }
+                let err = match p {
+                    _ if !yes => error::USER_CANCELED,
+                    Pending::Delete { table, records } => {
+                        self.open = None;
+                        delete_records(host, table, &records);
+                        0
+                    }
+                    _ => recordsteps::code(rs::delete_record(&mut Recs { e: self, host }))
+                        .err()
+                        .unwrap_or(0),
+                };
+                self.complete(run, host, Flow::Next, err);
             }
         }
     }
@@ -2139,28 +2150,18 @@ impl Engine {
                 return Ok(Flow::Suspend(Suspend::Pause(secs), Pending::Pause));
             }
             (_, id::NEW_RECORD) => {
-                self.commit(host)?;
-                let (table, _, _) = Self::context(host);
                 if host.window().mode == Mode::Find {
+                    self.commit(host)?;
                     let w = host.window();
                     w.requests.push(Request::default());
                     w.current_request = w.requests.len() - 1;
                 } else {
-                    let auto = self.auto_enter();
-                    let r = host
-                        .db()
-                        .new_record_with(table, auto)
-                        .ok_or(error::RECORD_MISSING)?;
-                    let w = host.window();
-                    w.found.push(r);
-                    w.current = w.found.len() - 1;
-                    self.open = Some((table, r, None));
+                    recordsteps::code(rs::new_record(&mut Recs { e: self, host }))?;
                 }
             }
             (_, id::DUPLICATE_RECORD) => {
-                self.commit(host)?;
-                let (table, _, rec) = Self::context(host);
                 if host.window().mode == Mode::Find {
+                    self.commit(host)?;
                     let w = host.window();
                     let q = w
                         .requests
@@ -2170,19 +2171,12 @@ impl Engine {
                     w.requests.push(q);
                     w.current_request = w.requests.len() - 1;
                 } else {
-                    let src = rec.ok_or(error::RECORD_MISSING)?;
-                    let r = host
-                        .db()
-                        .duplicate_record(table, src)
-                        .ok_or(error::RECORD_MISSING)?;
-                    let w = host.window();
-                    w.found.insert(w.current + 1, r);
-                    w.current += 1;
+                    recordsteps::code(rs::duplicate_record(&mut Recs { e: self, host }))?;
                 }
             }
             (StepParams::Records { dialog, .. }, id::DELETE_RECORD) => {
-                self.open = None;
                 if host.window().mode == Mode::Find {
+                    self.open = None;
                     let w = host.window();
                     if w.current_request < w.requests.len() {
                         w.requests.remove(w.current_request);
@@ -2191,17 +2185,16 @@ impl Engine {
                         w.requests.push(Request::default());
                     }
                     w.current_request = w.current_request.min(w.requests.len() - 1);
+                } else if *dialog {
+                    Self::context(host).2.ok_or(error::RECORD_MISSING)?;
+                    let d = Dialog {
+                        message: "Permanently delete this ENTIRE record?".into(),
+                        buttons: vec!["Delete".into(), "Cancel".into()],
+                        ..Default::default()
+                    };
+                    return Ok(Flow::Suspend(Suspend::Dialog(d), Pending::DeleteRecord));
                 } else {
-                    let (table, _, rec) = Self::context(host);
-                    let r = rec.ok_or(error::RECORD_MISSING)?;
-                    if *dialog {
-                        return Ok(confirm_delete(
-                            "Permanently delete this ENTIRE record?",
-                            table,
-                            vec![r],
-                        ));
-                    }
-                    delete_records(host, table, &[r]);
+                    recordsteps::code(rs::delete_record(&mut Recs { e: self, host }))?;
                 }
             }
             (StepParams::Records { dialog, .. }, id::DELETE_ALL_RECORDS) => {
@@ -2218,16 +2211,7 @@ impl Engine {
                 delete_records(host, table, &found);
             }
             (_, id::REVERT_RECORD) => {
-                if let Some((table, r, old)) = self.open.take() {
-                    match old {
-                        Some(rec) => {
-                            if let Some(t) = host.db().tables.iter_mut().find(|t| t.id == table) {
-                                t.records[r] = rec;
-                            }
-                        }
-                        None => delete_records(host, table, &[r]),
-                    }
-                }
+                recordsteps::code(rs::revert_record(&mut Recs { e: self, host }))?
             }
             (
                 StepParams::Commit {

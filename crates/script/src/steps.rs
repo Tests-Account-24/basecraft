@@ -328,20 +328,11 @@ impl Engine {
                 })
             })(),
             // Records.
-            OPEN_RECORD => (|| {
-                let (table, _, rec) = Self::context(host);
-                let r = rec.ok_or(error::RECORD_MISSING)?;
-                if !matches!(&self.open, Some((t, x, _)) if *t == table && *x == r) {
-                    self.commit(host)?;
-                    let old = host
-                        .db()
-                        .table(table)
-                        .and_then(|t| t.records.get(r))
-                        .cloned();
-                    self.open = Some((table, r, old));
-                }
-                Ok(Flow::Next)
-            })(),
+            OPEN_RECORD => {
+                let r =
+                    fmstore::runtime::recordsteps::open_record(&mut crate::Recs { e: self, host });
+                crate::recordsteps::code(r).map(|()| Flow::Next)
+            }
             COPY_RECORD | COPY_ALL_RECORDS => self.copy_records(host, s.id == COPY_ALL_RECORDS),
             TRUNCATE_TABLE => (|| {
                 // Inline slot `03 02 <path int>`: a base table (arg 1).
