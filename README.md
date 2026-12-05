@@ -85,7 +85,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M4 GUI (browse/find/views) | 15 | 75 % | never compared object by object with FileMaker Pro |
 | M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 139 `Get` flags; 22 of 26 triggers |
 | M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
-| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) in the desktop app and CLI |
+| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) only behind an option (`in_place_saves`, CLI `--in-place`): saves swap in a whole new file until crash recovery is written |
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
@@ -155,7 +155,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
-| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app and CLI (no Recuperer.log) |
+| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app option `in_place_saves` and CLI `--in-place`; default saves swap in a whole file |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |

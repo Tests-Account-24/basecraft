@@ -330,6 +330,8 @@ pub(crate) fn saved_bytes(
 /// after the header flag went to `00`; closing the window closes the
 /// session (counter, flag `AC`, page 0 last). A crash in between leaves
 /// flag `00`: the next opening checks the file ([`unclean_check`]).
+/// Only with [`prefs::in_place_saves`] on; by default the file is
+/// replaced whole ([`write_atomic`]).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct OnDisk(
@@ -418,8 +420,8 @@ fn unclean_check(bytes: &[u8]) -> Option<String> {
 /// Writes `bytes` to `path` so that a crash leaves either the old file or
 /// the new one, never half of it: a temporary file next to it, flushed,
 /// then renamed over it (an atomic replace on Windows and Unix). Used for
-/// copies, new files and encrypted files; the open file's own writes go
-/// through [`OnDisk`].
+/// every save by default; with [`prefs::in_place_saves`] on, the open
+/// file's own writes go through [`OnDisk`].
 #[cfg(not(target_arch = "wasm32"))]
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -891,9 +893,13 @@ impl App {
                     .save_file(),
             };
             let Some(t) = target else { return };
-            // The file's own pages in place (STO-05); copies, new and
-            // encrypted files whole.
-            let own = !as_copy && d.path.as_ref() == Some(&t) && !d.file.is_encrypted();
+            // A whole new file swapped in, unless in-place saves are on
+            // (STO-05): then the file's own pages in place; copies, new
+            // and encrypted files are always written whole.
+            let own = prefs::in_place_saves()
+                && !as_copy
+                && d.path.as_ref() == Some(&t)
+                && !d.file.is_encrypted();
             let in_place = match own {
                 true => self.disk.commit(&t, &bytes),
                 false => Ok(false),

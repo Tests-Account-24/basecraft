@@ -214,16 +214,20 @@ impl Doc {
         Ok(json!({ "saved": out }))
     }
 
-    fn save(&mut self, out: &str) -> Res<Json> {
+    /// Writes the file to `out`. With `in_place` (`--in-place`, no `-o`),
+    /// the file's changed pages in place, as FileMaker does (STO-05,
+    /// `fmstore::session`), then closed; otherwise a whole file.
+    /// ponytail: the app saves in place only on request (`in_place_saves`)
+    /// until crash recovery (STO-05 recovery) is written.
+    fn save(&mut self, out: &str, in_place: bool) -> Res<Json> {
         let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
         // An encrypted file is written encrypted again (FORMAT.md §17).
         let disk = self
             .file
             .to_disk(bytes.clone())
             .map_err(|e| e.to_string())?;
-        // The file itself (`--in-place`) is written as FileMaker does
-        // (STO-05): its changed pages in place, stamped, then closed.
-        let in_place = out == self.path
+        let in_place = in_place
+            && out == self.path
             && !self.file.is_encrypted()
             && fmstore::session::Session::open_path(out).is_ok_and(|mut s| {
                 s.commit(|img| {
@@ -759,7 +763,7 @@ fn run(d: &mut Doc, cmd: &str, o: &Opts) -> Res<Json> {
         ),
         "save" => {
             let out = o.out.clone().unwrap_or_else(|| d.path.clone());
-            d.save(&out)
+            d.save(&out, o.in_place && o.out.is_none())
         }
         "save-xml" => {
             let out = o.out.clone().ok_or("save-xml: give -o <out.xml>")?;
@@ -881,7 +885,7 @@ fn main_inner() -> Res<Json> {
                     "note": "dry run: add -o <out.fmp12> or --in-place to write" }));
             }
         };
-        d.save(&target)?;
+        d.save(&target, o.in_place && o.out.is_none())?;
         return Ok(json!({ "result": result, "saved": target }));
     }
     Ok(result)
