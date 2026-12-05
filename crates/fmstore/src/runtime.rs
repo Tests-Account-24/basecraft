@@ -371,6 +371,10 @@ use callstack::{Session, Stack};
 /// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
+/// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
+#[path = "windowsteps.rs"]
+pub mod windowsteps;
+use windowsteps::show_hide;
 /// The record steps' rules (SCR-14; [`Runtime`] runs on them).
 #[path = "recordsteps.rs"]
 pub mod recordsteps;
@@ -864,16 +868,6 @@ fn place(w: &mut Window, g: [Option<i32>; 4]) {
     }
     if let Some(l) = l {
         w.left = l;
-    }
-}
-
-/// Show (1), Hide (2), Toggle (3); other values leave `on`.
-fn show_hide(on: bool, param: u16) -> bool {
-    match param {
-        scripts::SHOW => true,
-        scripts::HIDE => false,
-        scripts::TOGGLE => !on,
-        _ => on,
     }
 }
 
@@ -1746,8 +1740,7 @@ impl Runtime {
                 Err(c) => c,
             },
             SET_ZOOM_LEVEL => {
-                let z = usize::from(step.param).checked_sub(1);
-                if let Some(&z) = z.and_then(|i| scripts::ZOOM_LEVELS.get(i)) {
+                if let Some(z) = windowsteps::zoom(step.param) {
                     self.front().zoom = z;
                 }
                 0
@@ -1755,11 +1748,8 @@ impl Runtime {
             VIEW_AS => {
                 // LAY-07 §2.3: any view, allowed or not, error 0; Cycle
                 // goes to the next allowed one; in any mode.
-                let to = match step.param {
-                    p @ 1..=3 => Some(p as u8 - 1),
-                    scripts::VIEW_CYCLE => self.next_view(),
-                    _ => None,
-                };
+                let (views, cur) = (self.layout_views(), self.window().view);
+                let to = windowsteps::view_as(step.param, views, cur);
                 if let Some(v) = to {
                     self.front().view = v;
                 }
@@ -2766,12 +2756,6 @@ impl Runtime {
     pub fn layout_views(&self) -> crate::layouts::Views {
         self.current_layout()
             .map_or(crate::layouts::Views::decode(0), |l| l.views())
-    }
-    /// *Répéter* (LAY-07 §2.3): the next allowed view after the current
-    /// one, in the order Form, List, Table; `None` when there is none.
-    fn next_view(&self) -> Option<u8> {
-        let (views, cur) = (self.layout_views(), self.window().view);
-        (1..=3).map(|d| (cur + d) % 3).find(|&v| views.allows(v))
     }
 
     /// `Get ( TextRulerVisible )`.
