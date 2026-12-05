@@ -221,7 +221,22 @@ impl Doc {
             .file
             .to_disk(bytes.clone())
             .map_err(|e| e.to_string())?;
-        std::fs::write(out, &disk).map_err(|e| format!("{out}: {e}"))?;
+        // The file itself (`--in-place`) is written as FileMaker does
+        // (STO-05): its changed pages in place, stamped, then closed.
+        let in_place = out == self.path
+            && !self.file.is_encrypted()
+            && fmstore::session::Session::open_path(out).is_ok_and(|mut s| {
+                s.commit(|img| {
+                    img.clear();
+                    img.extend_from_slice(&bytes);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .is_ok()
+                    && s.close().is_ok()
+            });
+        if !in_place {
+            std::fs::write(out, &disk).map_err(|e| format!("{out}: {e}"))?;
+        }
         if let Some(dir) = std::path::Path::new(out).parent() {
             self.db
                 .write_external_containers(dir)
