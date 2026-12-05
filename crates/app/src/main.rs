@@ -192,6 +192,9 @@ struct App {
     /// Writing to the file's own path failed (read-only): Save asks for
     /// a path, Close asks before dropping changes.
     write_failed: bool,
+    /// The file on disk while it is written to (STO-05).
+    #[cfg(not(target_arch = "wasm32"))]
+    disk: OnDisk,
     /// Record modified since its last commit (table, record index).
     editing: Option<(u32, usize)>,
     /// Record made by New Record and not committed yet: its first commit
@@ -321,9 +324,104 @@ pub(crate) fn saved_bytes(
     }
 }
 
+/// The open file as FileMaker writes it (STO-05, `fmstore::session`): a
+/// session opened at the first write to the file's own path; each write
+/// puts only the pages that changed, in place, each with a new stamp,
+/// after the header flag went to `00`; closing the window closes the
+/// session (counter, flag `AC`, page 0 last). A crash in between leaves
+/// flag `00`: the next opening checks the file ([`unclean_check`]).
+/// Only with [`prefs::in_place_saves`] on; by default the file is
+/// replaced whole ([`write_atomic`]).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct OnDisk(
+    Option<(
+        std::path::PathBuf,
+        fmstore::session::Session<fmstore::session::FileIo>,
+    )>,
+);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OnDisk {
+    /// Writes `bytes` (a plain image) as the file at `path`. `Ok(false)`
+    /// when no session opens on it (no file there yet, or one damaged or not ours):
+    /// the caller replaces it whole.
+    fn commit(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<bool> {
+        use fmstore::session::{Session, SessionError};
+        // A file deleted or moved away since: its session is left.
+        if self.0.as_ref().is_none_or(|(p, _)| p != path) || !path.exists() {
+            self.close();
+            // No file there yet (a new path): written whole.
+            match std::fs::metadata(path) {
+                Ok(m) if m.permissions().readonly() => {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            match Session::open_path(path) {
+                Ok(s) => self.0 = Some((path.to_path_buf(), s)),
+                Err(SessionError::Io(e)) => return Err(e),
+                Err(_) => return Ok(false),
+            }
+        }
+        let Some((_, s)) = self.0.as_mut() else {
+            return Ok(false);
+        };
+        let r = s.commit(|img| {
+            img.clear();
+            img.extend_from_slice(bytes);
+            Ok::<_, std::convert::Infallible>(())
+        });
+        match r {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                // Left as after a crash (flag `00`): checked when reopened.
+                self.0 = None;
+                Err(std::io::Error::other(e.to_string()))
+            }
+        }
+    }
+
+    /// Closes the session, if any: the file is consistent on disk again.
+    fn close(&mut self) {
+        if let Some((_, s)) = self.0.take() {
+            let _ = s.close();
+        }
+    }
+
+    /// Whether a session is open on `path`.
+    fn holds(&self, path: &std::path::Path) -> bool {
+        self.0.as_ref().is_some_and(|(p, _)| p == path)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OnDisk {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// STO-05 §2.4: a file left open (flag `00`, a crash) is checked when it
+/// is opened again (`fmstore::recover::check`); the alert when the check
+/// finds damage, else nothing (FileMaker opens it without a message).
+#[cfg(not(target_arch = "wasm32"))]
+fn unclean_check(bytes: &[u8]) -> Option<String> {
+    let h = fmstore::header::Header::parse(bytes).ok()?;
+    if h.closed_cleanly() {
+        return None;
+    }
+    let report = fmstore::recover::check(bytes);
+    (!report.ok()).then(|| report.alert())
+}
+
 /// Writes `bytes` to `path` so that a crash leaves either the old file or
 /// the new one, never half of it: a temporary file next to it, flushed,
-/// then renamed over it (an atomic replace on Windows and Unix).
+/// then renamed over it (an atomic replace on Windows and Unix). Used for
+/// every save by default; with [`prefs::in_place_saves`] on, the open
+/// file's own writes go through [`OnDisk`].
 #[cfg(not(target_arch = "wasm32"))]
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -515,8 +613,12 @@ impl App {
                 let name = p
                     .file_stem()
                     .map_or("BaseCraft".into(), |s| s.to_string_lossy().into_owned());
+                let damaged = unclean_check(&b);
                 self.open(name, b);
                 if let Some(d) = self.doc.as_mut() {
+                    if damaged.is_some() {
+                        self.error = damaged;
+                    }
                     d.path = Some(p.to_path_buf());
                     // Container files kept in open external storage.
                     if let Some(dir) = p.parent() {
@@ -791,7 +893,28 @@ impl App {
                     .save_file(),
             };
             let Some(t) = target else { return };
-            if let Err(e) = write_atomic(&t, &bytes) {
+            // A whole new file swapped in, unless in-place saves are on
+            // (STO-05): then the file's own pages in place; copies, new
+            // and encrypted files are always written whole.
+            let own = prefs::in_place_saves()
+                && !as_copy
+                && d.path.as_ref() == Some(&t)
+                && !d.file.is_encrypted();
+            let in_place = match own {
+                true => self.disk.commit(&t, &bytes),
+                false => Ok(false),
+            };
+            let r = match in_place {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    if self.disk.holds(&t) {
+                        self.disk.close();
+                    }
+                    write_atomic(&t, &bytes)
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
                 self.error = Some(e.to_string());
                 return;
             }

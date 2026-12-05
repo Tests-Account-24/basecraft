@@ -60,12 +60,20 @@ pub fn read_len_int(b: &[u8]) -> Option<u64> {
     Some(v.iter().fold(0, |a, x| (a << 8) | *x as u64))
 }
 
-/// Text as FileMaker stores it: SCSU, XOR-ed with 0x5A.
+/// Text as FileMaker stores it: SCSU, XOR-ed with 0x5A
+/// (`fmstore::text::encode_text`, STO-04 §2.3). Except a text of one
+/// character that fmstore writes in Unicode mode (`0F hi lo`): FileMaker
+/// quotes it (`0E hi lo`, SQU), as the templates' `姓`, `名`, `市`, `성`
+/// show (the spec has no such case).
 pub fn encode_text(s: &str) -> Vec<u8> {
-    crate::scsu::encode(s)
-        .into_iter()
-        .map(|b| b ^ XOR)
-        .collect()
+    let mut units = s.encode_utf16();
+    if let (Some(u), None) = (units.next(), units.next())
+        && fmstore::text::scsu_encode(s).first() == Some(&0x0F)
+    {
+        let [hi, lo] = u.to_be_bytes();
+        return vec![0x0E ^ XOR, hi ^ XOR, lo ^ XOR];
+    }
+    fmstore::text::encode_text(s)
 }
 
 /// A Kv item whose key is spelled `key` (1, 2 or 3 bytes: ops 01–07,
@@ -119,46 +127,43 @@ pub(crate) fn item_raw_key(item: &[u8]) -> Option<&[u8]> {
 }
 
 /// Entries storing `value` at value key `key` ([`schema::rep_key`]: a field
-/// id, or one of its repetitions) of the record at path `rec`.
-/// A value is inline when its SCSU form has one byte per UTF-16 unit and
-/// at most 1000 bytes. Otherwise it moves to the sub-path `[rec].[key]`:
-/// key 0 = byte count, UTF-16 count (u32 BE each, plus a u32 4 for values
-/// over 1000 bytes), keys 1… = 1000-byte chunks.
+/// id, or one of its repetitions) of the record at path `rec`, in the
+/// three forms of STO-04 §2.4 (`fmstore::text::store_text`): direct when
+/// the stored text has one byte per UTF-16 unit and at most 1000 bytes,
+/// else a node `[rec].[key]` (marker, header under key 0, 1000-byte
+/// slices, `fmstore::stream::slice_value`).
 pub fn value_entries(rec: &[Vec<u8>], key: u32, value: &str) -> Vec<Entry> {
+    use fmstore::stream::{Event, SliceHeader, slice_value};
+    use fmstore::text::DIRECT_MAX;
     let (field, rep) = schema::split_rep_key(key);
     let kb = schema::value_key_bytes(field, rep);
     let b = encode_text(value);
-    let units = value.encode_utf16().count();
-    let entry = |path: Vec<Vec<u8>>, key, data: &[u8]| Entry {
-        path,
-        item: write::encode(&Item::Kv {
-            key,
-            data: data.to_vec(),
-        }),
-    };
-    if b.len() == units && b.len() <= INLINE_MAX {
+    let chars = value.encode_utf16().count();
+    if b.len() == chars && b.len() <= DIRECT_MAX {
         return vec![Entry {
             path: rec.to_vec(),
             item: kv_raw(&kb, &b),
         }];
     }
+    let chars = chars as u32;
+    let form = match b.len() <= fmstore::stream::SLICE_LEN {
+        true => SliceHeader::ShortText { chars },
+        false => SliceHeader::Text { chars },
+    };
     let mut path = rec.to_vec();
     path.push(kb);
-    let mut head = (b.len() as u32).to_be_bytes().to_vec();
-    head.extend_from_slice(&(units as u32).to_be_bytes());
-    if b.len() > INLINE_MAX {
-        // ponytail: always 4 in our samples; its meaning is unknown.
-        head.extend_from_slice(&4u32.to_be_bytes());
-    }
-    let mut out = vec![
-        Entry {
-            path: path.clone(),
-            item: vec![0x80],
-        },
-        entry(path.clone(), 0, &head),
-    ];
-    for (i, c) in b.chunks(INLINE_MAX).enumerate() {
-        out.push(entry(path.clone(), i as u32 + 1, c));
+    let mut out = vec![Entry {
+        path: path.clone(),
+        item: vec![0x80],
+    }];
+    // A text too long for 2-byte slice keys (32 GB) is not stored.
+    for ev in slice_value(&b, form).unwrap_or_default() {
+        if let Event::Value { key, value, .. } = ev {
+            out.push(Entry {
+                path: path.clone(),
+                item: kv_raw(&key, &value),
+            });
+        }
     }
     out
 }

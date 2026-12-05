@@ -148,17 +148,7 @@ impl Header {
 
     /// Steps 1–3 of [`Header::open`]: page 0 and page 1 only.
     pub fn parse(file: &[u8]) -> Result<Self, HeaderError> {
-        // Too short to hold signature + page size: empty or text file (C12).
-        let Some(head) = file.get(..PAGE_SIZE_OFFSET + 4) else {
-            return Err(HeaderError::NotFileMaker);
-        };
-        let differs = |i: &usize| head[*i] != SIGNATURE[*i];
-        if STRUCTURE_BYTES.iter().any(differs) {
-            return Err(HeaderError::NotFileMaker);
-        }
-        if (0..SIGNATURE.len()).any(|i| differs(&i)) {
-            return Err(HeaderError::UnsupportedVersion);
-        }
+        signature(file)?;
         // Page 0 alone (C17). Spec silent on where this sits against the
         // page size, and on a file with fewer than two *full* pages plus
         // some trailing bytes. Chosen: before the page size (it is the
@@ -178,6 +168,21 @@ impl Header {
         }
         let mut page = Box::new([0u8; PAGE_SIZE]);
         page.copy_from_slice(&file[..PAGE_SIZE]);
+        Ok(Self { page })
+    }
+
+    /// Page 0 alone, for a writer that keeps it over a new body: steps 1
+    /// and 3 of [`Header::open`] without page 1 (signature, page size).
+    pub fn from_page(page0: &[u8]) -> Result<Self, HeaderError> {
+        signature(page0)?;
+        let Some(bytes) = page0.get(..PAGE_SIZE) else {
+            return Err(HeaderError::UnsupportedVersion);
+        };
+        if read_u32(bytes, PAGE_SIZE_OFFSET) != Some(PAGE_SIZE as u32) {
+            return Err(HeaderError::Damaged(Damage::NeedsRecovery));
+        }
+        let mut page = Box::new([0u8; PAGE_SIZE]);
+        page.copy_from_slice(bytes);
         Ok(Self { page })
     }
 
@@ -293,6 +298,22 @@ pub fn max_page_stamp(file: &[u8]) -> u32 {
         .filter_map(|p| read_u32(p, PAGE_STAMP_OFFSET))
         .max()
         .unwrap_or(0)
+}
+
+/// Step 1 and the signature part of step 2 of [`Header::open`].
+fn signature(file: &[u8]) -> Result<(), HeaderError> {
+    // Too short to hold signature + page size: empty or text file (C12).
+    let Some(head) = file.get(..PAGE_SIZE_OFFSET + 4) else {
+        return Err(HeaderError::NotFileMaker);
+    };
+    let differs = |i: &usize| head[*i] != SIGNATURE[*i];
+    if STRUCTURE_BYTES.iter().any(differs) {
+        return Err(HeaderError::NotFileMaker);
+    }
+    if (0..SIGNATURE.len()).any(|i| differs(&i)) {
+        return Err(HeaderError::UnsupportedVersion);
+    }
+    Ok(())
 }
 
 pub(crate) fn read_u32(b: &[u8], at: usize) -> Option<u32> {

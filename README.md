@@ -85,12 +85,12 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M4 GUI (browse/find/views) | 15 | 75 % | never compared object by object with FileMaker Pro |
 | M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 139 `Get` flags; 22 of 26 triggers |
 | M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
-| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) not yet wired in |
+| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) only behind an option (`in_place_saves`, CLI `--in-place`): saves swap in a whole new file until crash recovery is written |
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 90 are already integrated (fully or in part) into the engine.
+specified, and 96 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -113,18 +113,18 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 error values on cal01's evaluator; stored `?` |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | 🟡 stored results and recalculation through `cal01::recalc`; auto-enter references |
-| STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | — |
+| STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | ✅ `fmp12` opening and writing |
 | STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | ✅ `fmp12` reading |
 | STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | 🟡 `fmp12` reading |
 | STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | 🟡 `fmp12` reading |
-| STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | — |
-| STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | — |
+| STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | ✅ `fmp12` writer |
+| STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | 🟡 `fmp12` text (one-character CJK texts kept) |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | — |
 | REC-01 Record storage | ✅ v1.1 | ✅ `fmstore`: 16 vectors | — |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
-| REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | — |
+| REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
@@ -153,9 +153,9 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
-| REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
+| REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
-| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |
+| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app option `in_place_saves` and CLI `--in-place`; default saves swap in a whole file |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
