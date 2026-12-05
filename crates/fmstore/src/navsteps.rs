@@ -1,0 +1,173 @@
+//! The storage-independent rules of the navigation steps (SCR-11 §2.1–2.5):
+//! which layout Go to Layout goes to and the found set it shows there,
+//! the repetition Go to Field enters, the rows Go to Portal Row reaches,
+//! the object Go to Object finds, and the found set Go to Related Record
+//! leaves. The layouts, objects and records are the host's.
+
+use super::foundsteps::Dest;
+use super::{COMMAND_INVALID, OBJECT_MISSING};
+
+/// Go to Layout by name: the first layout (`true`; folders and
+/// separators are `false`) named `name`, case ignored, not trimmed.
+pub fn layout_named<S: AsRef<str>>(
+    layouts: impl IntoIterator<Item = (u32, S, bool)>,
+    name: &str,
+) -> Option<u32> {
+    let name = name.to_lowercase();
+    layouts
+        .into_iter()
+        .find(|(_, n, is)| *is && n.as_ref().to_lowercase() == name)
+        .map(|l| l.0)
+}
+
+/// Go to Layout by number: entry `n` of the layout list (folders and
+/// separators counted) when it is a layout; `n` a whole number from 1.
+pub fn layout_numbered(
+    layouts: impl IntoIterator<Item = (u32, bool)>,
+    n: Option<f64>,
+) -> Option<u32> {
+    let n = n.filter(|n| *n >= 1.0 && n.fract() == 0.0)?;
+    layouts
+        .into_iter()
+        .nth(n as usize - 1)
+        .filter(|l| l.1)
+        .map(|l| l.0)
+}
+
+/// The found set a window shows on entering a layout (§2.1: each layout
+/// keeps its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entered {
+    /// The one the layout had when it was left.
+    Saved,
+    /// The window's, on the same table.
+    Kept,
+    /// Every record of the layout's table.
+    All,
+}
+
+/// What a window entering a layout on `table` from one on `here` shows;
+/// `saved` is the table of the found set the layout kept, if any.
+pub fn entered(saved: Option<u32>, table: u32, here: u32) -> Entered {
+    match saved {
+        Some(t) if t == table => Entered::Saved,
+        _ if table == here => Entered::Kept,
+        _ => Entered::All,
+    }
+}
+
+/// The repetition a field object showing `count` repetitions from
+/// `first` enters: `rep`, or its first one for `None`; `None` when it
+/// does not show `rep` (§2.2, §2.4).
+pub fn shown_repetition(rep: Option<u16>, first: u16, count: u16) -> Option<u16> {
+    let rep = rep.unwrap_or(first);
+    (rep >= first && rep - first < count.max(1)).then_some(rep)
+}
+
+/// The rows a portal reaches among `related` records: its initial row to
+/// initial row + rows − 1 (§2.3); `first_row` and `rows` from 1.
+pub fn reachable(first_row: u32, rows: u32, related: usize) -> (u32, u32) {
+    let first = first_row.max(1);
+    let n = u32::try_from(related).unwrap_or(u32::MAX);
+    (first, (first + rows.max(1) - 1).min(n))
+}
+
+/// Go to Portal Row's row from row `cur` (0 = none) within `reach`; by
+/// calculation the number is truncated. `None` is 101, the row unchanged.
+pub fn portal_row(to: Dest, cur: u32, (first, last): (u32, u32)) -> Option<u32> {
+    let row = match to {
+        Dest::First => Some(first),
+        Dest::Last => Some(last),
+        Dest::Previous => cur.checked_sub(1),
+        Dest::Next => Some(cur + 1),
+        Dest::Nth(n) => u32::try_from(n.trunc() as i64).ok(),
+    };
+    row.filter(|r| first <= *r && *r <= last)
+}
+
+/// Next with « exit after last » from the last row leaves the portal.
+pub fn leaves_portal(to: Dest, exit_after_last: bool, cur: u32, last: u32) -> bool {
+    to == Dest::Next && exit_after_last && cur == last
+}
+
+/// Go to Object: the first object named `name`, case ignored (§2.4);
+/// 5 for an empty name, 116 when none is.
+pub fn object_named<I, S: AsRef<str>>(
+    objects: impl IntoIterator<Item = (I, Option<S>)>,
+    name: &str,
+) -> Result<I, u16> {
+    if name.is_empty() {
+        return Err(COMMAND_INVALID);
+    }
+    let name = name.to_lowercase();
+    objects
+        .into_iter()
+        .find(|(_, n)| {
+            n.as_ref()
+                .is_some_and(|n| n.as_ref().to_lowercase() == name)
+        })
+        .map(|o| o.0)
+        .ok_or(OBJECT_MISSING)
+}
+
+/// The found set Go to Related Record leaves on the layout (§2.5): the
+/// related records `set` with « show only », or when the record made
+/// current (`chosen`) is not in the layout's `found` set; `None` keeps
+/// `found`.
+pub fn related_set<T: PartialEq>(
+    found: &[T],
+    set: Vec<T>,
+    chosen: &T,
+    show_only: bool,
+) -> Option<Vec<T>> {
+    (show_only || !found.contains(chosen)).then_some(set)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules() {
+        // §2.1: case ignored, not trimmed; by number among folders.
+        let l = [(1, "P", true), (2, "dir", false), (3, "fnd", true)];
+        assert_eq!(layout_named(l, "FND"), Some(3));
+        assert_eq!(layout_named(l, " P "), None);
+        let n = l.map(|x| (x.0, x.2));
+        assert_eq!(layout_numbered(n, Some(3.0)), Some(3));
+        assert_eq!(layout_numbered(n, Some(2.0)), None);
+        assert_eq!(layout_numbered(n, Some(1.7)), None);
+        assert_eq!(entered(Some(7), 7, 9), Entered::Saved);
+        assert_eq!(entered(Some(8), 7, 7), Entered::Kept);
+        assert_eq!(entered(None, 7, 9), Entered::All);
+        // §2.2: repetition 2 of an object showing one.
+        assert_eq!(shown_repetition(Some(2), 1, 1), None);
+        assert_eq!(shown_repetition(None, 1, 1), Some(1));
+        // §2.3: initial row 2, 5 rows, 10 related.
+        let r = reachable(2, 5, 10);
+        assert_eq!(r, (2, 6));
+        assert_eq!(portal_row(Dest::First, 0, r), Some(2));
+        assert_eq!(portal_row(Dest::Last, 0, r), Some(6));
+        assert_eq!(portal_row(Dest::Next, 6, r), None);
+        assert_eq!(portal_row(Dest::Previous, 2, r), None);
+        assert_eq!(portal_row(Dest::Nth(2.6), 0, r), Some(2));
+        assert_eq!(portal_row(Dest::Nth(-1.0), 0, r), None);
+        assert_eq!(portal_row(Dest::First, 0, reachable(2, 5, 0)), None);
+        assert!(leaves_portal(Dest::Next, true, 6, 6));
+        // §2.4.
+        let o = [(4, Some("fn")), (5, None)];
+        assert_eq!(object_named(o, "FN"), Ok(4));
+        assert_eq!(object_named(o, ""), Err(5));
+        assert_eq!(object_named(o, "zz"), Err(116));
+        // §2.5: show only, or a record outside the found set.
+        assert_eq!(related_set(&[1, 2, 3], vec![3, 9], &3, false), None);
+        assert_eq!(
+            related_set(&[1, 2], vec![3, 9], &3, false),
+            Some(vec![3, 9])
+        );
+        assert_eq!(
+            related_set(&[1, 2, 3], vec![9, 3], &3, true),
+            Some(vec![9, 3])
+        );
+    }
+}

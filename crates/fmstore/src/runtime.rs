@@ -371,6 +371,9 @@ use callstack::{Session, Stack};
 /// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
+/// Go to Layout, Field, Portal Row, Object and Related Record (SCR-11).
+#[path = "navsteps.rs"]
+pub mod navsteps;
 /// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
 #[path = "windowsteps.rs"]
 pub mod windowsteps;
@@ -4069,9 +4072,13 @@ impl Runtime {
         if let Some(cur) = w.layout {
             w.saved.insert(cur, (w.record.table, w.found.clone()));
         }
-        w.found = match w.saved.remove(&id) {
-            Some((t, f)) if t == table => f,
-            _ if table == here => w.found.clone(),
+        let saved = w.saved.remove(&id);
+        w.found = match (
+            navsteps::entered(saved.as_ref().map(|s| s.0), table, here),
+            saved,
+        ) {
+            (navsteps::Entered::Saved, Some((_, f))) => f,
+            (navsteps::Entered::Kept, _) => w.found.clone(),
             _ => FoundSet::new(all.into_iter().map(u64::from).collect()),
         };
         let current = w.found.current_record().and_then(|r| u32::try_from(r).ok());
@@ -4127,22 +4134,18 @@ impl Runtime {
             1 => self.start_layout,
             3 => {
                 let name = match self.eval(step, 5, calc) {
-                    Some(Ok(v)) => calc.text(&v).to_lowercase(),
+                    Some(Ok(v)) => calc.text(&v),
                     Some(Err(c)) => return Ok(c),
                     None => String::new(),
                 };
-                layouts(&self.file)
-                    .into_iter()
-                    .find(|(_, n, is)| *is && n.to_lowercase() == name)
-                    .map(|l| l.0)
+                navsteps::layout_named(layouts(&self.file), &name)
             }
             4 => match self.number_of(step, 5, calc) {
                 Err(c) => return Ok(c),
-                Ok(n) => n
-                    .filter(|n| *n >= 1.0 && n.fract() == 0.0)
-                    .and_then(|n| layouts(&self.file).into_iter().nth(n as usize - 1))
-                    .filter(|l| l.2)
-                    .map(|l| l.0),
+                Ok(n) => navsteps::layout_numbered(
+                    layouts(&self.file).into_iter().map(|l| (l.0, l.2)),
+                    n,
+                ),
             },
             5 => match step.reference {
                 Some(ObjRef::Object(id)) => Some(id),
@@ -4174,10 +4177,9 @@ impl Runtime {
         let Some(fo) = o.field else { return false };
         let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
         let count = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
-        let rep = rep.unwrap_or(first);
-        if rep < first || rep - first >= count {
+        let Some(rep) = navsteps::shown_repetition(rep, first, count) else {
             return false;
-        }
+        };
         self.front().active = Active {
             field: Some(fo.field),
             repetition: rep,
@@ -4317,10 +4319,9 @@ impl Runtime {
         let p = portal.portal;
         let first = p
             .and_then(|p| p.first_row)
-            .map_or(1, |r| u32::try_from(r).unwrap_or(1).max(1));
+            .map_or(1, |r| u32::try_from(r).unwrap_or(1));
         let shown = p.and_then(|p| p.rows).map_or(1.0, |r| r.max(1.0)) as u32;
-        let n = u32::try_from(related).unwrap_or(u32::MAX);
-        (first, (first + shown - 1).min(n))
+        navsteps::reachable(first, shown, related)
     }
 
     /// *Activer rangée externe* (SCR-11 §2.3).
@@ -4344,19 +4345,20 @@ impl Runtime {
         } else {
             0
         };
-        let target = match step.param {
-            1 => Some(first),
-            2 => Some(last),
-            3 => cur.checked_sub(1),
-            4 => Some(cur + 1),
+        use foundsteps::Dest;
+        let to = match step.param {
+            1 => Dest::First,
+            2 => Dest::Last,
+            3 => Dest::Previous,
+            4 => Dest::Next,
             5 => match self.number_of(step, 0, calc) {
                 Err(c) => return c,
-                Ok(n) => n.and_then(|n| u32::try_from(n.trunc() as i64).ok()),
+                Ok(n) => Dest::Nth(n.unwrap_or(0.0)),
             },
             _ => return 0,
         };
-        let Some(row) = target.filter(|r| first <= *r && *r <= last) else {
-            if step.param == 4 && step.flags & EXIT_AFTER_LAST != 0 && cur == last {
+        let Some(row) = navsteps::portal_row(to, cur, (first, last)) else {
+            if navsteps::leaves_portal(to, step.flags & EXIT_AFTER_LAST != 0, cur, last) {
                 self.front().active = Active::default();
             }
             return RECORD_MISSING;
@@ -4435,8 +4437,9 @@ impl Runtime {
         }
         let w = self.front();
         let to = u64::from(chosen);
-        if r.show_only || !w.found.records.contains(&to) {
-            w.found = FoundSet::new(set.into_iter().map(u64::from).collect());
+        let set = set.into_iter().map(u64::from).collect();
+        if let Some(set) = navsteps::related_set(&w.found.records, set, &to, r.show_only) {
+            w.found = FoundSet::new(set);
         }
         w.found.current = w.found.records.iter().position(|&x| x == to).unwrap_or(0);
         w.active = Active::default();
@@ -4447,30 +4450,32 @@ impl Runtime {
     /// *Aller à l'objet* (SCR-11 §2.4).
     fn go_to_object(&mut self, step: &Step, calc: &mut dyn Calc) -> u16 {
         let name = match self.eval(step, 0, calc) {
-            Some(Ok(v)) => calc.text(&v).to_lowercase(),
+            Some(Ok(v)) => calc.text(&v),
             Some(Err(c)) => return c,
             None => String::new(),
         };
-        if name.is_empty() {
+        let layout = self.window().layout;
+        let objs = self.layout_objects().unwrap_or_default();
+        let named = navsteps::object_named(
+            objs.objects.iter().map(|o| {
+                let n = layout.and_then(|l| self.object_names.get(&(l, o.id)));
+                (o.id, n.or(o.name.as_ref()))
+            }),
+            &name,
+        );
+        if named == Err(COMMAND_INVALID) {
             return COMMAND_INVALID;
         }
         let rep = match self.number_of(step, 1, calc) {
             Err(c) => return c,
             Ok(n) => n.map(|n| u16::try_from(n.trunc() as i64).unwrap_or(0)),
         };
-        let Some(layout) = self.window().layout else {
-            return OBJECT_MISSING;
-        };
-        let objs = self.layout_objects().unwrap_or_default();
-        let id = objs
-            .objects
-            .iter()
-            .find(|o| {
-                let n = self.object_names.get(&(layout, o.id)).or(o.name.as_ref());
-                n.is_some_and(|n| n.to_lowercase() == name)
-            })
-            .map(|o| o.id);
-        let Some(o) = id.and_then(|id| objs.get(id)).cloned() else {
+        let Some(o) = named
+            .ok()
+            .filter(|_| layout.is_some())
+            .and_then(|id| objs.get(id))
+            .cloned()
+        else {
             return OBJECT_MISSING;
         };
         if o.field.is_some() {

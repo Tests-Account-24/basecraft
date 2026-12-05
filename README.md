@@ -152,7 +152,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count (`foundsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
-| SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`) |
+| SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | — |

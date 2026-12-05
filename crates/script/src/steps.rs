@@ -862,6 +862,15 @@ impl Engine {
     /// The portal holding the active field, or the layout's first portal:
     /// its occurrence and the current record's related records.
     fn active_portal(&mut self, host: &mut dyn Host) -> Result<(u32, Vec<usize>), u32> {
+        self.active_portal_rows(host).map(|p| (p.0, p.1))
+    }
+
+    /// [`Engine::active_portal`] with the portal's rows shown and its
+    /// initial row.
+    fn active_portal_rows(
+        &mut self,
+        host: &mut dyn Host,
+    ) -> Result<(u32, Vec<usize>, (u32, u32)), u32> {
         let (_, to, rec) = Self::context(host);
         let w = host.window().clone();
         let db = host.db();
@@ -892,58 +901,50 @@ impl Engine {
             None => portals.first(),
         }
         .ok_or(error::UNAVAILABLE)?;
-        let pto = portal.portal.map_or(0, |p| (p.0 & 0xFFF) as u32);
+        let (pto, shown) = portal
+            .portal
+            .map_or((0, (1, 1)), |p| ((p.0 & 0xFFF) as u32, (p.1, p.2)));
         let related = rec.map_or(Vec::new(), |r| db.related(to, r, pto));
-        Ok((pto, related))
+        Ok((pto, related, shown))
     }
 
     /// Go to Portal Row: the portal holding the active field, or the
-    /// layout's first portal.
+    /// layout's first portal; the rows it shows (SCR-11 §2.3).
     fn go_to_portal_row(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Flow, u32> {
+        use fmstore::runtime::foundsteps::Dest;
         self.commit(host)?;
-        let (_, related) = self.active_portal(host)?;
-        let rows = related.len();
-        // No related records: nothing to go to, no error (FileMaker 26).
-        if rows == 0 {
-            return Ok(Flow::Next);
-        }
-        let w = host.window().clone();
-        let cur = w.portal_row;
-        let exit_after_last = s.options & bit::EXIT_AFTER_LAST != 0;
-        let to_row = match s.arg {
-            1 => 1,
-            2 => rows,
-            3 | 4 => {
-                let next = if s.arg == 3 {
-                    cur.checked_sub(1).filter(|r| *r >= 1)
-                } else {
-                    Some(cur + 1).filter(|r| *r <= rows)
-                };
-                match next {
-                    Some(r) => r,
-                    None if exit_after_last => return Ok(Flow::Next),
-                    None => return Err(error::RECORD_MISSING),
-                }
-            }
-            _ => {
-                let n = match s.raw_params.calc(0) {
-                    Some(c) => self
-                        .eval(host, frame, &c)?
-                        .to_text()
-                        .trim()
-                        .parse::<f64>()
-                        .unwrap_or(0.0),
-                    None => 0.0,
-                };
-                (n as usize).clamp(1, rows)
-            }
+        let (_, related, (rows, first)) = self.active_portal_rows(host)?;
+        let reach = navsteps::reachable(first, rows, related.len());
+        let to = match s.arg {
+            1 => Dest::First,
+            2 => Dest::Last,
+            3 => Dest::Previous,
+            4 => Dest::Next,
+            _ => Dest::Nth(match s.raw_params.calc(0) {
+                Some(c) => self
+                    .eval(host, frame, &c)?
+                    .to_text()
+                    .trim()
+                    .parse()
+                    .unwrap_or(0.0),
+                None => 0.0,
+            }),
         };
-        host.window().portal_row = to_row;
+        let cur = u32::try_from(host.window().portal_row).unwrap_or(u32::MAX);
+        let Some(row) = navsteps::portal_row(to, cur, reach) else {
+            let exit = s.options & bit::EXIT_AFTER_LAST != 0;
+            if navsteps::leaves_portal(to, exit, cur, reach.1) {
+                host.window().portal_row = 0;
+                return Ok(Flow::Next);
+            }
+            return Err(error::RECORD_MISSING);
+        };
+        host.window().portal_row = row as usize;
         Ok(Flow::Next)
     }
 
@@ -972,7 +973,8 @@ impl Engine {
         if layout_table(db, layout).map(|(_, t)| t.id) != Some(tt) {
             return Err(err::WRONG_LAYOUT);
         }
-        let from: Vec<usize> = if s.options & bit::MATCH_ALL != 0 {
+        let match_all = s.options & bit::MATCH_ALL != 0;
+        let from: Vec<usize> = if match_all {
             w.found.clone()
         } else {
             rec.into_iter().collect()
@@ -983,24 +985,28 @@ impl Engine {
             .collect();
         related.sort_unstable();
         related.dedup();
-        if related.is_empty() {
+        // SCR-11 §2.5: from a row of a portal on the related table, that
+        // row's record.
+        let row = w.portal_row.checked_sub(1).filter(|_| !match_all);
+        let chosen = match row.map(|_| self.active_portal(host)) {
+            Some(Ok((pto, rows))) if pto == target => rows.get(w.portal_row - 1).copied(),
+            _ => None,
+        };
+        let Some(chosen) = chosen.or(related.first().copied()) else {
             return Err(error::RECORD_MISSING);
-        }
+        };
         if s.options & bit::NEW_WINDOW != 0 {
             self.new_window(host, frame, s, None)?;
         }
         self.go_to_layout(host, layout)?;
-        let n = host.db().table(tt).map_or(0, |t| t.records.len());
+        let show_only = s.options & bit::ONLY_RELATED != 0;
         let w = host.window();
-        if s.options & bit::ONLY_RELATED != 0 {
-            w.found = related;
-            w.current = 0;
-        } else {
-            w.found = (0..n).collect();
-            w.current = related[0];
+        if let Some(set) = navsteps::related_set(&w.found, related, &chosen, show_only) {
+            w.found = set;
+            w.sorted = false;
+            w.sort.clear();
         }
-        w.sorted = false;
-        w.sort.clear();
+        w.current = w.found.iter().position(|&r| r == chosen).unwrap_or(0);
         w.mode = Mode::Browse;
         Ok(Flow::Next)
     }

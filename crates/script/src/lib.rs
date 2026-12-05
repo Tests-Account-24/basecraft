@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
 use fmstore::runtime::foundsteps::{self, Dest};
+use fmstore::runtime::navsteps;
 use fmstore::runtime::recordsteps as rs;
 use recordsteps::Recs;
 
@@ -1982,21 +1983,14 @@ impl Engine {
                     LayoutDest::NameByCalc(c) => {
                         let name = self.eval(host, frame, c)?.to_text();
                         let db = host.db();
-                        db.layouts
-                            .iter()
-                            .find(|l| l.name.eq_ignore_ascii_case(&name))
-                            .map_or(0, |l| l.id)
+                        let all = db.layouts.iter().map(|l| (l.id, &l.name, l.is_layout()));
+                        navsteps::layout_named(all, &name).unwrap_or(0)
                     }
                     LayoutDest::NumberByCalc(c) => {
-                        let n = self
-                            .eval(host, frame, c)?
-                            .to_text()
-                            .parse::<usize>()
-                            .unwrap_or(0);
+                        let n = self.eval(host, frame, c)?.to_text().trim().parse().ok();
                         let db = host.db();
-                        n.checked_sub(1)
-                            .and_then(|i| db.layouts.get(i))
-                            .map_or(0, |l| l.id)
+                        let all = db.layouts.iter().map(|l| (l.id, l.is_layout()));
+                        navsteps::layout_numbered(all, n).unwrap_or(0)
                     }
                 };
                 self.go_to_layout(host, target)?;
@@ -2052,18 +2046,16 @@ impl Engine {
                     .map(|v| v.to_text())
                     .unwrap_or_default();
                 let r = self.repetition(host, frame, repetition)?;
-                // No object of that name on the layout: 116 (FileMaker 26).
+                // SCR-11 §2.4: case ignored; 5 for no name, 116 for none.
                 let layout = host.window().layout;
-                let named = host
-                    .db()
-                    .layouts
-                    .iter()
-                    .find(|l| l.id == layout)
-                    .and_then(|l| l.objects.iter().find(|o| o.name == n))
-                    .map(|o| o.field);
-                let Some(field) = named else {
-                    return Err(error::OBJECT_MISSING);
-                };
+                let named = host.db().layouts.iter().find(|l| l.id == layout).map_or(
+                    Err(error::OBJECT_MISSING as u16),
+                    |l| {
+                        let all = l.objects.iter().map(|o| (o, Some(&o.name)));
+                        navsteps::object_named(all, &n).map(|o| (o.name.clone(), o.field))
+                    },
+                );
+                let (n, field) = named.map_err(u32::from)?;
                 if !host.go_to_object(&n, r as u32) {
                     return Err(error::OBJECT_MISSING);
                 }
@@ -2423,8 +2415,10 @@ impl Engine {
         let old = layout_table(db, current).map(|(_, t)| t.id);
         let w = host.window();
         w.layout = layout;
-        // ponytail: one found set per window; switching tables shows all records.
-        if old != Some(new.0) {
+        // ponytail: one found set per window (no saved set per layout:
+        // record indexes shift on delete); another table shows all records.
+        let here = old.unwrap_or(u32::MAX);
+        if navsteps::entered(None, new.0, here) == navsteps::Entered::All {
             w.found = (0..new.1).collect();
             w.current = 0;
             w.sorted = false;
