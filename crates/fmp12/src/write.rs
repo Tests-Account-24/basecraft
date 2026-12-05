@@ -311,8 +311,13 @@ pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Result<V
         items.extend(leaf_item(e)?);
     }
     // ItemKey order (a marker before a value of the same full key);
-    // entries come sorted, so this is one pass.
+    // entries come sorted, so this is one pass. A tree holds one item per
+    // key: of two entries with the same key (two scripts named `--` in
+    // the name index), the later one is kept.
     items.sort_by(|a, b| a.0.cmp(&b.0));
+    items.reverse();
+    items.dedup_by(|a, b| a.0 == b.0);
+    items.reverse();
     // Pages stamped 1, 2, … and the header counter kept when it is above
     // them (any stamp up to the counter is valid, STO-03c §2.3): page 0
     // stays FileMaker's.

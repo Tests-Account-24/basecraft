@@ -342,14 +342,21 @@ struct OnDisk(
 #[cfg(not(target_arch = "wasm32"))]
 impl OnDisk {
     /// Writes `bytes` (a plain image) as the file at `path`. `Ok(false)`
-    /// when no session opens on it (a file damaged or not ours on disk):
+    /// when no session opens on it (no file there yet, or one damaged or not ours):
     /// the caller replaces it whole.
     fn commit(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<bool> {
         use fmstore::session::{Session, SessionError};
-        if self.0.as_ref().is_none_or(|(p, _)| p != path) {
+        // A file deleted or moved away since: its session is left.
+        if self.0.as_ref().is_none_or(|(p, _)| p != path) || !path.exists() {
             self.close();
-            if std::fs::metadata(path)?.permissions().readonly() {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
+            // No file there yet (a new path): written whole.
+            match std::fs::metadata(path) {
+                Ok(m) if m.permissions().readonly() => {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
             }
             match Session::open_path(path) {
                 Ok(s) => self.0 = Some((path.to_path_buf(), s)),
