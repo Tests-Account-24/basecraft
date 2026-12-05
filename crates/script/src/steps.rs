@@ -467,9 +467,8 @@ impl Engine {
             })(),
             CLOSE_WINDOW => (|| {
                 if let Some(name) = self.window_name(host, frame, s)?
-                    && !host.window().name.eq_ignore_ascii_case(&name)
+                    && let Some(i) = self.window_at(host, &name)?
                 {
-                    let i = self.window_index(&name).ok_or(err::WINDOW_MISSING)?;
                     self.windows.remove(i);
                     return Ok(Flow::Next);
                 }
@@ -1130,18 +1129,21 @@ impl Engine {
         }
     }
 
-    fn window_index(&self, name: &str) -> Option<usize> {
-        self.windows
-            .iter()
-            .rposition(|w| w.name.eq_ignore_ascii_case(name))
+    /// The window named `name` ([`windowsteps::target`]): `None` the
+    /// front (the host's) one, else back window `i`; 112 when none is.
+    fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
+        let front = host.window().name.clone();
+        let mut names: Vec<&str> = self.windows.iter().map(|w| w.name.as_str()).collect();
+        names.push(&front);
+        let i = windowsteps::target(&names, Some(name)).map_err(u32::from)?;
+        Ok((i < self.windows.len()).then_some(i))
     }
 
     /// Brings the window named `name` to the front.
     pub(crate) fn select_window(&mut self, host: &mut dyn Host, name: &str) -> Result<(), u32> {
-        if host.window().name.eq_ignore_ascii_case(name) {
+        let Some(i) = self.window_at(host, name)? else {
             return Ok(());
-        }
-        let i = self.window_index(name).ok_or(err::WINDOW_MISSING)?;
+        };
         self.commit(host)?;
         let w = self.windows.remove(i);
         let old = std::mem::replace(host.window(), w);
@@ -1157,12 +1159,13 @@ impl Engine {
         s: &Step,
         f: impl FnOnce(&mut Window),
     ) -> Result<(), u32> {
-        match self.window_name(host, frame, s)? {
-            Some(n) if !host.window().name.eq_ignore_ascii_case(&n) => {
-                let i = self.window_index(&n).ok_or(err::WINDOW_MISSING)?;
-                f(&mut self.windows[i]);
-            }
-            _ => f(host.window()),
+        let at = match self.window_name(host, frame, s)? {
+            Some(n) => self.window_at(host, &n)?,
+            None => None,
+        };
+        match at {
+            Some(i) => f(&mut self.windows[i]),
+            None => f(host.window()),
         }
         Ok(())
     }
@@ -1222,18 +1225,19 @@ impl Engine {
     }
 }
 
-fn apply_geometry(w: &mut Window, [h, wd, t, l]: [Option<f64>; 4]) {
-    if let Some(h) = h {
-        w.height = h;
-    }
-    if let Some(x) = wd {
-        w.width = x;
-    }
-    if let Some(t) = t {
-        w.top = t;
-    }
-    if let Some(l) = l {
-        w.left = l;
+/// Sets the given values of `g` (height, width, top, left), in whole
+/// points, sizes at least the minimum ([`windowsteps::place`]).
+fn apply_geometry(w: &mut Window, g: [Option<f64>; 4]) {
+    let r = |v: f64| v.round() as i32;
+    let cur = [w.height, w.width, w.top, w.left].map(r);
+    let new = windowsteps::place(cur, g.map(|v| v.map(r)));
+    for (i, x) in [&mut w.height, &mut w.width, &mut w.top, &mut w.left]
+        .into_iter()
+        .enumerate()
+    {
+        if g[i].is_some() {
+            *x = f64::from(new[i]);
+        }
     }
 }
 

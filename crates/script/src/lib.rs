@@ -1399,7 +1399,7 @@ impl Engine {
                 };
                 self.last_choice = a.button;
                 let mut err = 0;
-                if commits.get(a.button.wrapping_sub(1)) == Some(&true) {
+                if fmstore::runtime::windowsteps::dialog_commits(&commits, a.button) {
                     for (f, v) in inputs.iter().zip(a.inputs) {
                         if let Err(e) = self.set_field(host, *f, Value::text(v)) {
                             err = e;

@@ -855,23 +855,10 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Sets the given values of `g` (height, width, top, left) on `w`; sizes
-/// are raised to [`MIN_WIDTH`] × [`MIN_HEIGHT`], positions may be
-/// negative.
+/// Sets the given values of `g` (height, width, top, left) on `w`
+/// ([`windowsteps::place`]).
 fn place(w: &mut Window, g: [Option<i32>; 4]) {
-    let [h, wd, t, l] = g;
-    if let Some(h) = h {
-        w.height = h.max(MIN_HEIGHT);
-    }
-    if let Some(wd) = wd {
-        w.width = wd.max(MIN_WIDTH);
-    }
-    if let Some(t) = t {
-        w.top = t;
-    }
-    if let Some(l) = l {
-        w.left = l;
-    }
+    [w.height, w.width, w.top, w.left] = windowsteps::place([w.height, w.width, w.top, w.left], g);
 }
 
 /// A file name's stem.
@@ -2802,10 +2789,8 @@ impl Runtime {
         };
         let v = calc.eval(&f, self)?;
         let name = calc.text(&v);
-        self.windows
-            .iter()
-            .rposition(|w| self.name_of(w) == name)
-            .ok_or(WINDOW_MISSING)
+        let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+        windowsteps::target(&names, Some(&name))
     }
 
     /// Window `i` comes to the front.
@@ -2901,10 +2886,12 @@ impl Runtime {
         self.dialogs.push(shown.title.clone());
         let answer = (self.respond)(&shown);
         self.last_message_choice = answer.button;
-        let commit = usize::from(answer.button)
-            .checked_sub(1)
-            .and_then(|i| d.buttons.get(i)?.as_ref())
-            .is_some_and(|b| b.commit);
+        let commits: Vec<bool> = d
+            .buttons
+            .iter()
+            .map(|b| b.as_ref().is_some_and(|b| b.commit))
+            .collect();
+        let commit = windowsteps::dialog_commits(&commits, usize::from(answer.button));
         match answer.input {
             Some(text) if commit && d.input.is_some() => {
                 let (fid, field) = match writable(target) {
