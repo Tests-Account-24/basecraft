@@ -489,6 +489,8 @@ struct CondRow {
     underline: bool,
     strike: bool,
     icon: Option<Color32>,
+    /// LAY-05 v1.2: the row's checkbox (mask bit 1).
+    enabled: bool,
     /// The condition as read (kept when nothing changed).
     orig: Option<Condition>,
 }
@@ -559,9 +561,9 @@ impl CondRow {
                 .unwrap_or_default(),
         );
         let props = rules.get(&(SELF, NORMAL)).cloned().unwrap_or_default();
-        // LAY-05 §2.4: the text colour counts under mask bit 2, the fill
-        // under bit 4 (as drawn, `print::objects::conditional_style`).
-        let mask = Effects::decode(&k.format).map_or(0, |e| e.mask);
+        // LAY-05 v1.2 §2.5: on under mask bit 1, the text colour counts
+        // under bit 2, the fill under bit 4.
+        let mask = Effects::decode(&k.format).map_or(ly::MASK_ON, |e| e.mask);
         let (text_on, fill_on) = (mask & MASK_TEXT_COLOR != 0, mask & ly::MASK_FILL != 0);
         use theme::PropsExt;
         CondRow {
@@ -592,6 +594,7 @@ impl CondRow {
                 .get(&(theme::ICON, NORMAL))
                 .and_then(|p| p.color(theme::prop::ICON_COLOR))
                 .map(color32),
+            enabled: mask & ly::MASK_ON != 0,
             orig: Some(k.clone()),
         }
     }
@@ -609,13 +612,14 @@ impl CondRow {
             underline: false,
             strike: false,
             icon: None,
+            enabled: true,
             orig: None,
         }
     }
 
     /// The condition, its style built as FileMaker's dialog does (local
-    /// properties of `.self` in the normal state, mask 1, + 2 with a text
-    /// colour, + 4 with a fill); its formula compiled. A value condition
+    /// properties of `.self` in the normal state, mask 1 when on, + 2 with
+    /// a text colour, + 4 with a fill); its formula compiled. A value condition
     /// (LAY-05 §2.4) stores its operand in `05` and its values in `01` /
     /// `06` (a date as month/day/year), read for a field of type `ty`
     /// ([`operand_source`], [`stored_value`]); kept as read while the
@@ -688,12 +692,13 @@ impl CondRow {
                 format: base.format,
             }
         };
-        let mask =
-            1 | if self.color.is_some() {
+        let mask = if self.enabled { ly::MASK_ON } else { 0 }
+            | if self.color.is_some() {
                 MASK_TEXT_COLOR
             } else {
                 0
-            } | if self.fill.is_some() {
+            }
+            | if self.fill.is_some() {
                 ly::MASK_FILL
             } else {
                 0
@@ -2358,7 +2363,7 @@ impl Designer {
                         );
                         wpf::text(&clip, o, x + 2.0, 109.0, t, INK);
                     }
-                    for (i, r) in rows.iter().enumerate() {
+                    for (i, r) in rows.iter_mut().enumerate() {
                         let y = 127.0 + 20.0 * i as f32;
                         let rr = r_at(o, [18.0, y, 536.0, 20.0]);
                         let resp = wpf::row(&clip, rr, ("cond_row", i));
@@ -2381,9 +2386,18 @@ impl Designer {
                                     .to_string()
                             }
                         };
+                        // LAY-05 v1.2: the row's checkbox turns it off
+                        // without deleting it.
+                        wpf::check_bare(
+                            &clip,
+                            r_at(o, [22.0, y + 3.0, 13.0, 13.0]),
+                            tr("Condition on"),
+                            &mut r.enabled,
+                            true,
+                        );
                         wpf::text_in(
                             &clip,
-                            r_at(o, [22.0, y + 2.0, 296.0, 15.0]),
+                            r_at(o, [40.0, y + 2.0, 278.0, 15.0]),
                             &text,
                             &text,
                             wpf::ROW_INK,

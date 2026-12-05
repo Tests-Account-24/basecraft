@@ -3084,7 +3084,7 @@ pub(crate) mod tests {
     #[test]
     fn merge_names_spell_references() {
         let db = sample();
-        let r = |to, f| fmp12::layouts::merge_ref_text(to, f, to != T);
+        let r = |to, f| fmp12::layouts::merge_ref_text(to, f);
         let text = format!("Hi <<{}>>, <<{}>> <<Nope>>", r(T, NAME), r(PETS, 1));
         assert_eq!(
             db.merge_names(&text, T),

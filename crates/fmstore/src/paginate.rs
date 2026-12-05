@@ -1,20 +1,33 @@
-//! PRN-01 v1.2: a list report split into pages (preview and print).
+//! PRN-01 v1.2–1.3: a list report split into pages (preview and print).
 //!
 //! [`paginate`] stacks the parts from the top of the printable area: on
-//! each page the header, then, in found-set order, each record's leading
-//! sub-summaries (at a group's first record, only when the found set is
-//! sorted by their field), its body, and its trailing sub-summaries (at a
-//! group's last record); after the last record, the trailing grand
-//! summary once (§2.4–2.5). A part is placed only when it fits entirely
-//! above the footer (or the bottom of the printable area); it may end
-//! exactly on that limit. A part that does not fit starts the next page,
-//! after its header. The footer sits at the bottom of every page. A
-//! sub-summary with « Saut de page avant chaque occurrence » starts a new
-//! page for each occurrence but the first.
+//! each page the header (page 1: the title header in its place when the
+//! layout has one, v1.3 §2.6), then on page 1 the leading grand summary
+//! once; then, in found-set order, each record's leading sub-summaries
+//! (at a group's first record, only when the found set is sorted by their
+//! field), its body, and its trailing sub-summaries (at a group's last
+//! record); after the last record, the trailing grand summary once
+//! (§2.4–2.6). Several sub-summaries print in sort order, not layout
+//! order (v1.3). A part is placed only when it fits entirely above the
+//! footer (or the bottom of the printable area); it may end exactly on
+//! that limit. A part that does not fit starts the next page, after its
+//! header. The footer sits at the bottom of every page (page 1: the title
+//! footer in its place, even an empty one).
 //!
-//! [`report_parts`] maps a layout's parts (LAY-01) by type. 🔸 Title
-//! header and footer, leading grand summary and navigation parts map to
-//! [`PartKind::Other`] and are skipped.
+//! Part options (field 2, v1.3 §2.6):
+//! - « Saut de page avant chaque occurrence » (sub-summaries): a new page
+//!   for each occurrence but the first;
+//! - « Saut de page après *n* occurrence(s) »: after every *n*-th
+//!   occurrence of the part, counted through the whole report, the next
+//!   part starts a new page;
+//! - « N° de page initial après chaque occurrence »: the page after a page
+//!   holding an occurrence of the part is printed as page 1
+//!   ([`Page::printed`]);
+//! - « Autoriser le chevauchement… » / « Ne pas placer le reste… »: no
+//!   effect (🔸).
+//!
+//! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
+//! Navigation parts map to [`PartKind::Other`] and are skipped.
 //!
 //! [`print_objects`] is the object pass for one placed part: « Masquer à
 //! l'impression » and « Glisser vers la gauche » (§2.5).
@@ -26,15 +39,21 @@ use fmfind::summary::{groups, sort_keys};
 use fmfind::{RecordId, Table};
 
 use crate::layouts::{
-    Bounds, Object, PART_BODY, PART_FOOTER, PART_HEADER, PART_SUB_SUMMARY_ABOVE,
-    PART_SUB_SUMMARY_BELOW, PART_TRAILING_SUMMARY, Part,
+    Bounds, Object, PART_BODY, PART_FOOTER, PART_HEADER, PART_LEADING_SUMMARY,
+    PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
+    PART_SUB_SUMMARY_ABOVE, PART_SUB_SUMMARY_BELOW, PART_TITLE_FOOTER, PART_TITLE_HEADER,
+    PART_TRAILING_SUMMARY, Part,
 };
 use crate::scripts::FieldRef;
 
 /// A part as the paginator sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartKind {
+    /// Type 0: the header of page 1.
+    TitleHeader,
     Header,
+    /// Type 2: once, after page 1's header.
+    LeadingGrandSummary,
     Body,
     /// A sub-summary printed before its group, by this field (type 3).
     LeadingSubSummary(String),
@@ -43,6 +62,8 @@ pub enum PartKind {
     /// The trailing grand summary (type 6).
     GrandSummary,
     Footer,
+    /// Type 8: the footer of page 1.
+    TitleFooter,
     /// Any other part: not printed.
     Other(u64),
 }
@@ -51,8 +72,37 @@ pub enum PartKind {
 pub struct ReportPart {
     pub kind: PartKind,
     pub height: f64,
-    /// « Saut de page avant chaque occurrence » (sub-summaries).
-    pub page_break_before: bool,
+    /// Field 2 (module notes).
+    pub options: u64,
+    /// Field 3: the *n* of « Saut de page après *n* occurrence(s) ».
+    pub every: u64,
+}
+
+impl ReportPart {
+    /// A part without options.
+    pub fn new(kind: PartKind, height: f64) -> Self {
+        Self {
+            kind,
+            height,
+            options: 0,
+            every: 0,
+        }
+    }
+
+    /// « Saut de page avant chaque occurrence ».
+    pub fn page_break_before(&self) -> bool {
+        self.options & PART_PAGE_BREAK_BEFORE != 0
+    }
+
+    /// « Saut de page après *n* occurrence(s) »: *n*.
+    pub fn break_after(&self) -> Option<u64> {
+        (self.options & PART_PAGE_BREAK_AFTER != 0 && self.every > 0).then_some(self.every)
+    }
+
+    /// « N° de page initial après chaque occurrence ».
+    pub fn restarts_page_numbers(&self) -> bool {
+        self.options & PART_RESTART_PAGE_NUMBERS != 0
+    }
 }
 
 /// The page and its printable area, in points (y going down).
@@ -86,10 +136,14 @@ impl PageSetup {
 /// What a placed part shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Placed {
+    TitleHeader,
     Header,
+    /// The leading grand summary (its fields show the found set's first
+    /// record, v1.3).
+    LeadingGrandSummary,
     Body(RecordId),
-    /// A sub-summary by `field`: leading at its group's first record,
-    /// trailing at its last.
+    /// A sub-summary by `field`, showing `record`: leading at its group's
+    /// first record, trailing at its last (v1.3).
     SubSummary {
         field: String,
         record: RecordId,
@@ -97,6 +151,7 @@ pub enum Placed {
     },
     GrandSummary,
     Footer,
+    TitleFooter,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,8 +164,11 @@ pub struct PlacedPart {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
-    /// From 1 (`{{NuméroPage}}`, `Get ( PageNumber )`).
+    /// From 1, the page's place (`Get ( PageNumber )` in preview).
     pub number: usize,
+    /// The number printed on it (`{{NuméroPage}}`): [`Page::number`]
+    /// unless « N° de page initial après chaque occurrence » restarted it.
+    pub printed: usize,
     pub parts: Vec<PlacedPart>,
 }
 
@@ -127,9 +185,9 @@ impl Page {
     }
 }
 
-/// A layout's parts, top to bottom, for [`paginate`], by type (§2.5).
-/// `field` names a sub-summary's sort field; a sub-summary without one
-/// is [`PartKind::Other`].
+/// A layout's parts, top to bottom, for [`paginate`], by type (LAY-01
+/// v1.4 §2.6). `field` names a sub-summary's sort field; a sub-summary
+/// without one is [`PartKind::Other`].
 pub fn report_parts(parts: &[Part], field: impl Fn(FieldRef) -> Option<String>) -> Vec<ReportPart> {
     parts
         .iter()
@@ -137,9 +195,12 @@ pub fn report_parts(parts: &[Part], field: impl Fn(FieldRef) -> Option<String>) 
             let k = p.kind().unwrap_or(0);
             let sub = || p.sort_field().and_then(&field);
             let kind = match k {
+                PART_TITLE_HEADER => PartKind::TitleHeader,
                 PART_HEADER => PartKind::Header,
+                PART_LEADING_SUMMARY => PartKind::LeadingGrandSummary,
                 PART_BODY => PartKind::Body,
                 PART_FOOTER => PartKind::Footer,
+                PART_TITLE_FOOTER => PartKind::TitleFooter,
                 PART_TRAILING_SUMMARY => PartKind::GrandSummary,
                 PART_SUB_SUMMARY_ABOVE => {
                     sub().map_or(PartKind::Other(k), PartKind::LeadingSubSummary)
@@ -152,7 +213,8 @@ pub fn report_parts(parts: &[Part], field: impl Fn(FieldRef) -> Option<String>) 
             ReportPart {
                 kind,
                 height: p.height().unwrap_or(0.0),
-                page_break_before: p.page_break_before(),
+                options: p.options(),
+                every: p.every(),
             }
         })
         .collect()
@@ -160,15 +222,143 @@ pub fn report_parts(parts: &[Part], field: impl Fn(FieldRef) -> Option<String>) 
 
 /// A sub-summary to print, with the found set's groups by its field.
 struct Sub<'a> {
+    /// Its index in the parts.
+    part: usize,
     field: &'a str,
-    height: f64,
-    page_break: bool,
     leading: bool,
+    /// Its sort key's position.
+    level: usize,
     groups: Vec<Range<usize>>,
 }
 
+/// The pages being filled.
+struct Pages<'a> {
+    parts: &'a [ReportPart],
+    setup: &'a PageSetup,
+    pages: Vec<Page>,
+    /// Occurrences placed, by part index.
+    count: Vec<u64>,
+    /// « Saut de page après *n* »: the next part starts a page.
+    pending: bool,
+    /// Pages holding a part that restarts the numbering.
+    restart: Vec<bool>,
+}
+
+impl Pages<'_> {
+    fn part(&self, k: &PartKind) -> Option<usize> {
+        self.parts.iter().position(|p| &p.kind == k)
+    }
+
+    /// The header of page `n`: page 1 has the title header when there is one.
+    fn header(&self, n: usize) -> Option<(Placed, f64)> {
+        match self.part(&PartKind::TitleHeader).filter(|_| n == 1) {
+            Some(i) => Some((Placed::TitleHeader, self.parts[i].height)),
+            None => Some((
+                Placed::Header,
+                self.parts[self.part(&PartKind::Header)?].height,
+            )),
+        }
+    }
+
+    /// The footer of page `n`, likewise.
+    fn footer(&self, n: usize) -> Option<(Placed, f64)> {
+        match self.part(&PartKind::TitleFooter).filter(|_| n == 1) {
+            Some(i) => Some((Placed::TitleFooter, self.parts[i].height)),
+            None => Some((
+                Placed::Footer,
+                self.parts[self.part(&PartKind::Footer)?].height,
+            )),
+        }
+    }
+
+    /// Where records stop on page `n`: above its footer.
+    fn limit(&self, n: usize) -> f64 {
+        self.setup.bottom() - self.footer(n).map_or(0.0, |f| f.1)
+    }
+
+    fn new_page(&mut self) {
+        let number = self.pages.len() + 1;
+        let parts = self
+            .header(number)
+            .map(|(placed, height)| PlacedPart {
+                placed,
+                y: self.setup.top(),
+                height,
+            })
+            .into_iter()
+            .collect();
+        self.pages.push(Page {
+            number,
+            printed: number,
+            parts,
+        });
+        self.restart.push(false);
+    }
+
+    /// Places an occurrence of part `i`; `brk` starts a new page unless
+    /// this one is empty.
+    fn place(&mut self, placed: Placed, i: usize, brk: bool) {
+        let p = &self.parts[i];
+        let brk = brk || std::mem::take(&mut self.pending);
+        let fits = self.pages.last().is_some_and(|page| {
+            // ponytail: a part taller than the printable area is placed
+            // alone and overflows, instead of looping (🔸).
+            let alone = page
+                .parts
+                .iter()
+                .all(|x| matches!(x.placed, Placed::Header | Placed::TitleHeader));
+            alone || (!brk && next_y(page, self.setup) + p.height <= self.limit(page.number))
+        });
+        if !fits {
+            self.new_page();
+        }
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        let y = next_y(page, self.setup);
+        page.parts.push(PlacedPart {
+            placed,
+            y,
+            height: p.height,
+        });
+        self.count[i] += 1;
+        if p.break_after()
+            .is_some_and(|n| self.count[i].is_multiple_of(n))
+        {
+            self.pending = true;
+        }
+        if p.restarts_page_numbers()
+            && let Some(r) = self.restart.last_mut()
+        {
+            *r = true;
+        }
+    }
+
+    /// The footers, and the printed numbers.
+    fn finish(mut self) -> Vec<Page> {
+        let footers: Vec<_> = self.pages.iter().map(|p| self.footer(p.number)).collect();
+        for (p, f) in self.pages.iter_mut().zip(footers) {
+            if let Some((placed, height)) = f {
+                p.parts.push(PlacedPart {
+                    placed,
+                    y: self.setup.bottom() - height,
+                    height,
+                });
+            }
+        }
+        for k in 1..self.pages.len() {
+            self.pages[k].printed = if self.restart[k - 1] {
+                1
+            } else {
+                self.pages[k - 1].printed + 1
+            };
+        }
+        self.pages
+    }
+}
+
 /// Splits `found` into pages (module notes). An empty found set gives one
-/// page with its header, grand summary and footer (🔸).
+/// page with its headers, grand summaries and footer (🔸).
 pub fn paginate<T: Table + ?Sized>(
     parts: &[ReportPart],
     table: &T,
@@ -176,103 +366,68 @@ pub fn paginate<T: Table + ?Sized>(
     setup: &PageSetup,
 ) -> Vec<Page> {
     let records = &found.records;
-    let height = |k: &PartKind| parts.iter().find(|p| &p.kind == k).map(|p| p.height);
-    let header = height(&PartKind::Header);
-    let body = height(&PartKind::Body);
-    let footer = height(&PartKind::Footer);
-    let grand = height(&PartKind::GrandSummary);
-    // Records stop above the footer.
-    let limit = setup.bottom() - footer.unwrap_or(0.0);
     // Sub-summaries with their groups; none when the found set is not
-    // sorted by their field.
+    // sorted by their field. In sort order (v1.3 §2.6).
     let keys = sort_keys(found);
-    let subs: Vec<Sub> = parts
+    let mut subs: Vec<Sub> = parts
         .iter()
-        .filter_map(|p| {
+        .enumerate()
+        .filter_map(|(part, p)| {
             let (field, leading) = match &p.kind {
                 PartKind::LeadingSubSummary(f) => (f.as_str(), true),
                 PartKind::TrailingSubSummary(f) => (f.as_str(), false),
                 _ => return None,
             };
             Some(Sub {
+                part,
                 field,
-                height: p.height,
-                page_break: p.page_break_before,
                 leading,
+                level: keys.iter().position(|k| k.field == field)?,
                 groups: groups(table, records, keys, field)?,
             })
         })
         .collect();
+    subs.sort_by_key(|s| s.level);
 
-    let mut pages = vec![new_page(1, header, setup)];
-    // Places a part; `brk` starts a new page unless this one is empty.
-    let mut place = |placed, h: f64, brk: bool| {
-        let fits = pages.last().is_some_and(|p| {
-            // ponytail: a part taller than the printable area is placed
-            // alone and overflows, instead of looping (🔸).
-            let alone = p.parts.iter().all(|x| x.placed == Placed::Header);
-            alone || (!brk && next_y(p, setup) + h <= limit)
-        });
-        if !fits {
-            pages.push(new_page(pages.len() + 1, header, setup));
-        }
-        let Some(page) = pages.last_mut() else {
-            return;
-        };
-        let y = next_y(page, setup);
-        page.parts.push(PlacedPart {
-            placed,
-            y,
-            height: h,
-        });
+    let mut pages = Pages {
+        parts,
+        setup,
+        pages: Vec::new(),
+        count: vec![0; parts.len()],
+        pending: false,
+        restart: Vec::new(),
     };
+    pages.new_page();
+    if let Some(i) = pages.part(&PartKind::LeadingGrandSummary) {
+        pages.place(Placed::LeadingGrandSummary, i, false);
+    }
     // The sub-summaries on one side of record `i`.
-    let place_subs =
-        |i: usize, r: RecordId, leading: bool, place: &mut dyn FnMut(Placed, f64, bool)| {
-            for s in subs.iter().filter(|s| s.leading == leading) {
-                let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
-                if let Some(n) = s.groups.iter().position(|g| at(g) == i) {
-                    let placed = Placed::SubSummary {
-                        field: s.field.to_string(),
-                        record: r,
-                        leading,
-                    };
-                    place(placed, s.height, s.page_break && n > 0);
-                }
+    let place_subs = |i: usize, r: RecordId, leading: bool, pages: &mut Pages| {
+        for s in subs.iter().filter(|s| s.leading == leading) {
+            let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
+            if let Some(n) = s.groups.iter().position(|g| at(g) == i) {
+                let placed = Placed::SubSummary {
+                    field: s.field.to_string(),
+                    record: r,
+                    leading,
+                };
+                let brk = parts[s.part].page_break_before() && n > 0;
+                pages.place(placed, s.part, brk);
             }
-        };
+        }
+    };
+    let body = pages.part(&PartKind::Body);
     for (i, &r) in records.iter().enumerate() {
-        place_subs(i, r, true, &mut place);
-        if let Some(h) = body {
-            place(Placed::Body(r), h, false);
+        place_subs(i, r, true, &mut pages);
+        if let Some(b) = body {
+            pages.place(Placed::Body(r), b, false);
         }
-        place_subs(i, r, false, &mut place);
+        place_subs(i, r, false, &mut pages);
     }
-    if let Some(h) = grand {
-        place(Placed::GrandSummary, h, false);
+    if let Some(i) = pages.part(&PartKind::GrandSummary) {
+        pages.place(Placed::GrandSummary, i, false);
     }
-    if let Some(h) = footer {
-        for p in &mut pages {
-            p.parts.push(PlacedPart {
-                placed: Placed::Footer,
-                y: limit,
-                height: h,
-            });
-        }
-    }
-    pages
-}
-
-fn new_page(number: usize, header: Option<f64>, setup: &PageSetup) -> Page {
-    let parts = header
-        .map(|h| PlacedPart {
-            placed: Placed::Header,
-            y: setup.top(),
-            height: h,
-        })
-        .into_iter()
-        .collect();
-    Page { number, parts }
+    pages.finish()
 }
 
 /// Where the next part goes: below the last one.

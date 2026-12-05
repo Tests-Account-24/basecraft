@@ -5,6 +5,9 @@
 //! - `<<C::n>>` is `<<0003D000020107>>`: 5 bytes for the occurrence
 //!   (`00` + its [`id_value`], `03 D00002`), then 2 for the field
 //!   (`01 07`), in upper-case hex ([`encode_ref`], [`decode_ref`]);
+//!   v1.1 §2.4: the starter solutions put U+0001 U+0001 U+000E before the
+//!   hex ([`MERGE_PREFIX`], 🔸 its meaning); both forms are read, the bare
+//!   one is written, as FileMaker 26 does;
 //! - symbols are numbers: `{{1015}}` page, `{{1020}}` record, `{{1002}}`
 //!   date, `{{1029}}` time ([`SYMBOLS`], French names);
 //! - everything else (`<<$$v>>`, an unknown `<<v>>`, `{{PageNumber}}`) is
@@ -75,8 +78,14 @@ pub fn encode_ref(r: FieldRef) -> Option<String> {
     Some(b.iter().map(|b| format!("{b:02X}")).collect())
 }
 
-/// The field of a stored merge field's hex; `None` when it is not one.
+/// LAY-09 v1.1 §2.4: the three control characters some stored merge
+/// fields have before their hex.
+pub const MERGE_PREFIX: &str = "\u{1}\u{1}\u{e}";
+
+/// The field of a stored merge field's hex, with or without
+/// [`MERGE_PREFIX`]; `None` when it is not one.
 pub fn decode_ref(s: &str) -> Option<FieldRef> {
+    let s = s.strip_prefix(MERGE_PREFIX).unwrap_or(s);
     if s.len() < 14 || !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -182,6 +191,18 @@ mod tests {
         };
         assert_eq!(encode_ref(c).as_deref(), Some("0003D000020107"));
         assert_eq!(decode_ref("0003D000020107"), Some(c));
+        // v1.1 §2.4, MF01: the prefixed form of the starter solutions.
+        let tasks = FieldRef {
+            occurrence: parse_id_value(&[3, 0xD0, 0, 4]).unwrap_or(0),
+            field: 9,
+        };
+        assert_eq!(decode_ref("\u{1}\u{1}\u{e}0003D000040109"), Some(tasks));
+        assert_eq!(decode_ref("\u{1}\u{2}\u{e}0003D000040109"), None);
+        // FileMaker 26 writes the bare form (§2.3).
+        assert_eq!(
+            to_stored_with("<<a::b>>", |_, _| Some(c)),
+            "<<0003D000020107>>"
+        );
         assert_eq!(decode_ref("v"), None);
         let s = scan("a<<<x>> {{y}} <<z", |o, i| Some(format!("[{o}{i}]")));
         assert_eq!(s, "a[<<x] [{y] <<z");

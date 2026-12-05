@@ -6,8 +6,10 @@
 //! preselected, the break field of a sub-summary, then above or below.
 //! Every change is one `Formatage` step of the layout history (APP-04).
 //!
-//! 🔸 The part options (page breaks, page numbers, row states) are shown
-//! greyed: `fmp12::layouts::Part` does not hold them.
+//! The part options are PRN-01 v1.3 §2.6's field 2 bits (page break
+//! before, after *n* with *n* in field 3, restart page numbers, allow to
+//! break and discard the remainder); 🔸 the row states have no known
+//! storage and are shown greyed.
 
 use eframe::egui;
 use fmp12::layouts::part;
@@ -114,13 +116,15 @@ pub(super) fn movable(kind: u64) -> bool {
 }
 
 /// *Elément* being edited: the part changed (`None`: a new one), kind,
-/// occurrence and break field.
+/// occurrence, break field and options (field 2, and *n* as typed).
 #[derive(Clone, Debug)]
 pub(super) struct Edit {
     at: Option<usize>,
     kind: u64,
     to: u32,
     field: Option<u32>,
+    options: u64,
+    every: String,
 }
 
 /// The dialogs' state.
@@ -167,6 +171,8 @@ impl Designer {
             kind,
             to: (self.layout.table_occurrence & 0xFFF) as u32,
             field: None,
+            options: 0,
+            every: "1".into(),
         }
     }
 
@@ -208,8 +214,15 @@ impl Designer {
         self.arrange_parts(&order);
     }
 
-    /// *Modifier…*: part `i` becomes `kind` (with its break field).
-    pub(crate) fn change_part(&mut self, i: usize, kind: u64, break_field: Option<(u32, u32)>) {
+    /// *Modifier…*: part `i` becomes `kind` (with its break field, and
+    /// with `options`: field 2 and *n*, PRN-01 v1.3 §2.6).
+    pub(crate) fn change_part(
+        &mut self,
+        i: usize,
+        kind: u64,
+        break_field: Option<(u32, u32)>,
+        options: Option<(u64, u64)>,
+    ) {
         if i >= self.layout.parts.len() {
             return;
         }
@@ -217,6 +230,9 @@ impl Designer {
         let p = &mut self.layout.parts[i];
         p.kind = kind;
         p.break_field = if is_sub(kind) { break_field } else { None };
+        if let Some((o, n)) = options {
+            (p.options, p.every) = (o, n);
+        }
         self.sort_parts();
     }
 
@@ -376,10 +392,19 @@ impl Designer {
     /// Creates or changes a part from *Elément*.
     fn apply_edit(&mut self, e: &Edit, kind: u64, st: &mut Parts) {
         let bf = e.field.map(|f| (e.to, f));
+        // *n* as typed; kept as stored when not a number.
+        let old =
+            e.at.and_then(|i| self.layout.parts.get(i))
+                .map_or(0, |p| p.every);
+        let options = (e.options, e.every.trim().parse().unwrap_or(old));
         match e.at {
-            Some(i) => self.change_part(i, kind, bf),
+            Some(i) => self.change_part(i, kind, bf, Some(options)),
             None => {
                 self.add_part(kind, bf);
+                // The new part is selected; the options join its step.
+                if let Some(p) = self.sel_part.and_then(|i| self.layout.parts.get_mut(i)) {
+                    (p.options, p.every) = options;
+                }
             }
         }
         st.selected = self.sel_part.or(st.selected);
@@ -491,6 +516,8 @@ impl Designer {
                 .break_field
                 .map_or((self.layout.table_occurrence & 0xFFF) as u32, |b| b.0),
             field: p.break_field.map(|b| b.1),
+            options: p.options,
+            every: p.every.max(1).to_string(),
         }
     }
 
@@ -591,43 +618,100 @@ impl Designer {
                 let line = at(o, [1.0, 268.0, 366.0, 1.0]);
                 ui.painter()
                     .hline(line.x_range(), line.top() + 0.5, (1.0, rgb(0xA0A0A0)));
-                // 🔸 not stored by `fmp12` yet: shown greyed.
-                let mut off = false;
-                for (x, y, w, label) in [
-                    (25.0, 279.0, 224.0, "Page break before each occurrence"),
-                    (25.0, 301.0, 119.0, "Page break after every"),
+                // PRN-01 v1.3 §2.6: field 2's bits; « Discard… » only
+                // with « Allow… » (stored together, 320).
+                use fmstore::layouts::{
+                    PART_ALLOW_BREAK, PART_DISCARD_REMAINDER, PART_PAGE_BREAK_AFTER,
+                    PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
+                };
+                let allow = e.options & PART_ALLOW_BREAK != 0;
+                for (x, y, w, label, bit, enabled) in [
+                    (
+                        25.0,
+                        279.0,
+                        224.0,
+                        "Page break before each occurrence",
+                        PART_PAGE_BREAK_BEFORE,
+                        true,
+                    ),
+                    (
+                        25.0,
+                        301.0,
+                        119.0,
+                        "Page break after every",
+                        PART_PAGE_BREAK_AFTER,
+                        true,
+                    ),
                     (
                         25.0,
                         324.0,
                         246.0,
                         "Restart page numbers after each occurrence",
+                        PART_RESTART_PAGE_NUMBERS,
+                        true,
                     ),
                     (
                         25.0,
                         347.0,
                         249.0,
                         "Allow part to break across page boundaries",
+                        PART_ALLOW_BREAK,
+                        true,
                     ),
                     (
                         41.0,
                         370.0,
                         238.0,
                         "Discard remainder of part before new page",
+                        PART_DISCARD_REMAINDER,
+                        allow,
                     ),
-                    (25.0, 392.0, 169.0, "Use alternate row state"),
-                    (25.0, 415.0, 158.0, "Use active row state"),
                 ] {
-                    wpf::check_in(ui, at(o, [x, y, w, 15.0]), t(label), true, &mut off, false);
+                    let mut on = e.options & bit != 0;
+                    if wpf::check_in(ui, at(o, [x, y, w, 15.0]), t(label), true, &mut on, enabled)
+                        .changed()
+                    {
+                        e.options = if on {
+                            e.options | bit
+                        } else {
+                            e.options & !bit
+                        };
+                        if e.options & PART_ALLOW_BREAK == 0 {
+                            e.options &= !PART_DISCARD_REMAINDER;
+                        }
+                    }
                 }
-                let mut one = "1".to_string();
+                // 🔸 the row states have no known storage: greyed.
+                let mut off = false;
+                for (y, w, label) in [
+                    (392.0, 169.0, "Use alternate row state"),
+                    (415.0, 158.0, "Use active row state"),
+                ] {
+                    wpf::check_in(
+                        ui,
+                        at(o, [25.0, y, w, 15.0]),
+                        t(label),
+                        true,
+                        &mut off,
+                        false,
+                    );
+                }
+                let after = e.options & PART_PAGE_BREAK_AFTER != 0;
                 wpf::text_box(
                     ui,
                     at(o, [173.0, 299.0, 30.0, 20.0]),
-                    &mut one,
+                    &mut e.every,
                     "occurrences",
-                    false,
+                    after,
                 );
-                wpf::text(ui, o, 211.0, 301.0, t("occurrence(s)"), grey);
+                wpf::text(
+                    ui,
+                    o,
+                    211.0,
+                    301.0,
+                    t("occurrence(s)"),
+                    if after { wpf::ROW_INK } else { grey },
+                );
                 let ok = !sub || e.field.is_some();
                 if wpf::button(ui, at(o, [202.0, 442.0, 75.0, 22.0]), "OK", ok, true).clicked() {
                     *close = Some(true);

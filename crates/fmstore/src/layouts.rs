@@ -93,14 +93,15 @@
 //! 504, 505 } }, 1 = { 1 = 4, 2 = 1, 3 = { 1 = 514 } } }, 3 = 0 }, 3 =
 //! operator; [`Condition::second`] is key `06`. Choices (🔸):
 //! - [`Effects::style`] applies bold / italic on 2, strikethrough (504) /
-//!   underline (505) on 1, and the text colour when mask bit 2 is set;
-//!   fill (7) and icon (514) are read but never applied, and a new block
-//!   writes them as observed (white, `0,0,0,0`); field 3 of field 2 is
+//!   underline (505) on 1, the text colour when mask bit 2 is set and
+//!   (v1.2 §2.5) the fill (7) when bit 4 is; the icon (514) is read but
+//!   never applied (🔸 its bit), and a new block writes it as observed
+//!   (`0,0,0,0`), the fill white when unused; field 3 of field 2 is
 //!   always 0;
+//! - v1.2: mask bit 1 is the condition's on/off checkbox
+//!   ([`Effects::is_on`]); a new block is on;
 //! - [`set_conditions`] rewrites `8A` whole (unknown keys of the old
-//!   condition nodes are not kept); no condition writes no `8A`; the
-//!   condition's on/off checkbox has no known slot, so every stored
-//!   condition is on.
+//!   condition nodes are not kept); no condition writes no `8A`.
 //!
 //! LAY-06 v1.0 (anchors, tab order): field 3's high bits
 //! ([`ANCHOR_LEFT`] …) through [`set_anchors`] and [`Object::bounds_in`];
@@ -226,9 +227,17 @@ pub const ANCHORS: u64 = 0xF000_0000;
 /// vers la gauche » bits.
 pub const OBJ_HIDE_WHEN_PRINTING: u64 = 0x0000_0200;
 pub const OBJ_SLIDE_LEFT: u64 = 0x0000_0020;
-/// PRN-01 v1.2 §2.5: a part's field 2 bit « Saut de page avant chaque
-/// occurrence ». The other bits are kept as read (🔸 the body's 128).
+/// PRN-01 v1.2 §2.5 / v1.3 §2.6: a part's field 2 bits: « Saut de page
+/// avant chaque occurrence » (1), « Saut de page après *n* occurrence(s) »
+/// (2, *n* in field 3), « N° de page initial après chaque occurrence »
+/// (4), « Autoriser le chevauchement sur deux pages » (64) and « Ne pas
+/// placer le reste sur la page suivante » (256, stored with 64). The
+/// other bits are kept as read (🔸 the body's 128 and 1024).
 pub const PART_PAGE_BREAK_BEFORE: u64 = 1;
+pub const PART_PAGE_BREAK_AFTER: u64 = 2;
+pub const PART_RESTART_PAGE_NUMBERS: u64 = 4;
+pub const PART_ALLOW_BREAK: u64 = 64;
+pub const PART_DISCARD_REMAINDER: u64 = 256;
 /// LAY-06 §2.3: field 3 bits set with a hide condition (`8D`) and with
 /// conditional formatting (`8A`).
 pub const HAS_HIDE: u64 = 0x0000_0004;
@@ -477,6 +486,18 @@ impl Part {
     /// Sets field 2 to `options`.
     pub fn with_options(mut self, options: u64) -> Self {
         self.block.set(2, Value::Int(options));
+        self
+    }
+
+    /// Field 3, the *n* of « Saut de page après *n* occurrence(s) »
+    /// (PRN-01 v1.3 §2.6), 0 when absent.
+    pub fn every(&self) -> u64 {
+        self.block.int(3).unwrap_or(0)
+    }
+
+    /// Sets field 3 to `n`.
+    pub fn with_every(mut self, n: u64) -> Self {
+        self.block.set(3, Value::Int(n));
         self
     }
 
@@ -1358,12 +1379,14 @@ impl Object {
         self.flags & OBJ_SLIDE_LEFT != 0
     }
 
-    /// LAY-06 §2.1: the bounds in a display area of `area` (width,
-    /// height) for a layout of `layout` (width, height). A right or bottom
-    /// anchor moves its edge by the area's growth over the layout (never
-    /// negative 🔸); with the opposite anchor the object stretches, else
-    /// it moves. Without left nor right (or top nor bottom) the object
-    /// stays (🔸).
+    /// LAY-06 §2.1, v1.1 §2.4: the bounds in a display area of `area`
+    /// (width, height) for a layout of `layout` (width, height). A right or
+    /// bottom anchor moves its edge by the area's growth over the layout,
+    /// never negative: an area smaller than the layout leaves every object
+    /// at its layout position. With the opposite anchor the object
+    /// stretches, else it moves. Without left nor right the object moves by
+    /// half the growth (centred, v1.1); without top nor bottom it stays
+    /// (🔸).
     pub fn bounds_in(&self, layout: (f64, f64), area: (f64, f64)) -> Option<Bounds> {
         let mut b = self.bounds?;
         let (dx, dy) = ((area.0 - layout.0).max(0.0), (area.1 - layout.1).max(0.0));
@@ -1373,6 +1396,9 @@ impl Object {
             if f & ANCHOR_LEFT == 0 {
                 b.left += dx;
             }
+        } else if f & ANCHOR_LEFT == 0 {
+            b.left += dx / 2.0;
+            b.right += dx / 2.0;
         }
         if f & ANCHOR_BOTTOM != 0 {
             b.bottom += dy;
@@ -1813,11 +1839,20 @@ pub const PROP_STRIKE: u64 = 504;
 /// v1.1: *Souligné*, 1 = on, 0 = off.
 pub const PROP_UNDERLINE: u64 = 505;
 pub const PROP_ICON_COLOR: u64 = 514;
-/// Mask bit: the text colour is applied.
+/// Mask bits (v1.2 §2.5): the condition is on (its checkbox ticked), the
+/// text colour is applied, the fill colour is applied.
+pub const MASK_ON: u64 = 1;
 pub const MASK_TEXT_COLOR: u64 = 2;
-/// Value operators (§2.2) with a known storage beyond 3–16 (v1.1).
+pub const MASK_FILL: u64 = 4;
+/// Value operators (§2.2) beyond 3–16: two values (1, 2, keys `01` and
+/// `06`) and « x jours » (17–20, days in `01`); stored as their number
+/// (v1.1, v1.2 §2.5: `18 02`, `18 12` … `18 14`).
 pub const OP_BETWEEN: u64 = 1;
+pub const OP_NOT_BETWEEN: u64 = 2;
 pub const OP_MORE_DAYS_AFTER: u64 = 17;
+pub const OP_MORE_DAYS_BEFORE: u64 = 18;
+pub const OP_LESS_DAYS_AFTER: u64 = 19;
+pub const OP_LESS_DAYS_BEFORE: u64 = 20;
 
 /// The typed view of an effects block `0D`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1836,6 +1871,8 @@ pub struct CondStyle {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub text_color: Option<[f64; 4]>,
+    /// v1.2: the fill colour (property 7 under mask bit 4).
+    pub fill: Option<[f64; 4]>,
     pub strike: Option<bool>,
     pub underline: Option<bool>,
 }
@@ -1847,6 +1884,7 @@ impl CondStyle {
             bold: later.bold.or(self.bold),
             italic: later.italic.or(self.italic),
             text_color: later.text_color.or(self.text_color),
+            fill: later.fill.or(self.fill),
             strike: later.strike.or(self.strike),
             underline: later.underline.or(self.underline),
         }
@@ -1914,10 +1952,13 @@ impl Effects {
     pub fn new(style: &CondStyle, operator: u64) -> Self {
         let on = |b: Option<bool>| Prop::Int(if b == Some(true) { 2 } else { 1 });
         let flag = |b: Option<bool>| Prop::Int(u64::from(b == Some(true)));
+        let bit = |on: bool, b: u64| if on { b } else { 0 };
         Self {
-            mask: if style.text_color.is_some() { 3 } else { 1 },
+            mask: MASK_ON
+                | bit(style.text_color.is_some(), MASK_TEXT_COLOR)
+                | bit(style.fill.is_some(), MASK_FILL),
             props: vec![
-                (PROP_FILL, Prop::Color([1.0; 4])),
+                (PROP_FILL, Prop::Color(style.fill.unwrap_or([1.0; 4]))),
                 (PROP_BOLD, on(style.bold)),
                 (PROP_ITALIC, on(style.italic)),
                 (
@@ -1965,18 +2006,26 @@ impl Effects {
         self.props.iter().find(|p| p.0 == n).map(|p| p.1)
     }
 
+    /// v1.2 §2.5: the condition's checkbox is ticked (mask bit 1). A
+    /// condition that is off applies nothing.
+    pub fn is_on(&self) -> bool {
+        self.mask & MASK_ON != 0
+    }
+
     /// What this condition sets when true (module notes): bold and
     /// italic at 2, strikethrough and underline at 1, the text colour
-    /// under mask bit 2.
+    /// under mask bit 2, the fill under bit 4 (v1.2).
     pub fn style(&self) -> CondStyle {
         let is = |n, v| (self.prop(n) == Some(Prop::Int(v))).then_some(true);
+        let color = |n, bit| match self.prop(n) {
+            Some(Prop::Color(c)) if self.mask & bit != 0 => Some(c),
+            _ => None,
+        };
         CondStyle {
             bold: is(PROP_BOLD, 2),
             italic: is(PROP_ITALIC, 2),
-            text_color: match self.prop(PROP_TEXT_COLOR) {
-                Some(Prop::Color(c)) if self.mask & MASK_TEXT_COLOR != 0 => Some(c),
-                _ => None,
-            },
+            text_color: color(PROP_TEXT_COLOR, MASK_TEXT_COLOR),
+            fill: color(PROP_FILL, MASK_FILL),
             strike: is(PROP_STRIKE, 1),
             underline: is(PROP_UNDERLINE, 1),
         }

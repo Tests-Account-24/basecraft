@@ -2160,22 +2160,32 @@ impl App {
                     origin + Vec2::new(ab.right as f32, (ab.bottom + dy) as f32),
                 );
                 let oc = objects::context(t, layout_to, rec);
+                let find = mode == Mode::Find;
+                // The conditions' context: in Find mode no record is
+                // behind the request (LAY-05 v1.2).
+                let cc = objects::context(t, layout_to, if find { None } else { rec });
                 let skip = if browse {
                     objects::skipped(doc, &layout, o, &self.objs, &self.tabs, oc)
                 } else {
-                    // Find mode: no record to test "hide object when" on.
                     o.kind == fmp12::layouts::kind::SLIDE_PANEL
                         || objects::popover_of(&layout, o)
                             .is_some_and(|p| self.objs.popover != Some(p))
+                        || find && objects::hidden_in_find(&doc.db, &layout, o, cc)
                 };
                 if skip {
                     continue;
                 }
+                // LAY-05 v1.2 §2.5: conditional formatting applies in
+                // Find mode too, `Self` being the typed request.
                 let cond_look;
-                let lk = if browse && !o.conditions.is_empty() {
-                    let owner = owner_of(doc, o, t, layout_to, rec);
-                    let v = objects::object_value(doc, o, owner);
-                    cond_look = objects::conditional_look(doc, theme.as_ref(), o, &v, oc);
+                let lk = if (browse || find) && !o.conditions.is_empty() {
+                    let v = if find {
+                        objects::request_value(&doc.db, o, t, &self.request)
+                    } else {
+                        let owner = owner_of(doc, o, t, layout_to, rec);
+                        objects::object_value(doc, o, owner)
+                    };
+                    cond_look = objects::conditional_look(doc, theme.as_ref(), o, &v, cc);
                     &cond_look
                 } else {
                     lk

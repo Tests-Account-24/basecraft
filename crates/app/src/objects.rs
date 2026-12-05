@@ -108,6 +108,43 @@ pub fn skipped(
     false
 }
 
+/// Find mode (LAY-05 v1.2 §2.5): hidden by a "hide object when"
+/// calculation (on it or a container) only with « Apply in Find mode »
+/// (`HIDE_IN_FIND`, 🔸 its bit is BaseCraft's, not in the spec).
+pub fn hidden_in_find(
+    db: &engine::Database,
+    l: &Layout,
+    o: &LayoutObject,
+    c: print::objects::Context,
+) -> bool {
+    let mut cur = Some(o);
+    while let Some(x) = cur {
+        if x.options & fmp12::layouts::HIDE_IN_FIND != 0 && print::objects::hidden(db, x, c) {
+            return true;
+        }
+        cur = x.parent.and_then(|p| by_id(l, p));
+    }
+    false
+}
+
+/// Find mode (LAY-05 v1.2 §2.5): what a field object's conditional
+/// formats test, the text typed in the request (`request`, keyed as the
+/// find request keys it; `table` is the layout's).
+pub fn request_value(
+    db: &engine::Database,
+    o: &LayoutObject,
+    table: u32,
+    request: &BTreeMap<u32, String>,
+) -> calc::Value {
+    let Some((to, f, _)) = o.field else {
+        return calc::Value::text(o.text.clone().unwrap_or_default());
+    };
+    let (to, f) = ((to & 0xFFF) as u32, f as u32);
+    let own = db.table_of(to).map(|x| x.id) == Some(table);
+    let key = if own { f } else { engine::related_key(to, f) };
+    calc::Value::text(request.get(&key).cloned().unwrap_or_default())
+}
+
 /// The object's look with its conditional formats applied for `value`.
 pub fn conditional_look(
     doc: &Doc,
@@ -567,5 +604,65 @@ mod tests {
         };
         assert!(print::objects::hidden(&db, &text("secret"), c));
         assert!(!print::objects::hidden(&db, &text("public"), c));
+    }
+
+    /// LAY-05 v1.2 M03: in Find mode a condition « La formule est `1` »
+    /// (bold and underline) formats the typed request `123`; « hide object
+    /// when » `1` hides only an object with « Apply in Find mode ».
+    #[test]
+    fn find_mode_formats_and_hides() {
+        use fmp12::layouts::{Condition, HIDE_IN_FIND, op};
+        use fmp12::theme::{self, NORMAL, SELF};
+        let file =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let db = engine::Database::load(&file).unwrap();
+        let one = fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens;
+        let c = print::objects::Context {
+            table: 0,
+            to: 0,
+            record: None,
+        };
+        let mut style = Vec::new();
+        for (id, v) in [(theme::prop::FONT_WEIGHT, 2), (theme::prop::UNDERLINE, 1)] {
+            style = theme::with_local_prop(&style, SELF, NORMAL, id, Some(&theme::Value::Enum(v)));
+        }
+        let k = Condition {
+            op: op::FORMULA,
+            calc: Some(one.clone()),
+            ..Default::default()
+        };
+        let n = LayoutObject {
+            kind: kind::TEXT,
+            conditions: vec![Condition {
+                format: k.with_style(&style, 1),
+                ..k
+            }],
+            ..Default::default()
+        };
+        let request: BTreeMap<u32, String> = BTreeMap::new();
+        let v = request_value(&db, &n, 0, &request);
+        let got =
+            fmp12::theme::ObjectStyle::parse(&print::objects::conditional_style(&db, &n, &v, c));
+        let want = fmp12::theme::ObjectStyle::parse(&style);
+        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        let hide = |options| LayoutObject {
+            id: options + 1,
+            kind: kind::FIELD,
+            hide: Some(one.clone()),
+            options,
+            ..Default::default()
+        };
+        let (d, h) = (hide(0), hide(HIDE_IN_FIND));
+        let l = Layout {
+            objects: vec![d.clone(), h.clone()],
+            ..Default::default()
+        };
+        assert!(!hidden_in_find(&db, &l, &d, c), "d shown in Find mode");
+        assert!(hidden_in_find(&db, &l, &h, c), "h hidden in Find mode");
+        assert!(
+            print::objects::hidden(&db, &d, c),
+            "both hidden in Browse mode"
+        );
     }
 }

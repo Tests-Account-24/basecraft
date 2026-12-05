@@ -74,8 +74,9 @@ pub fn draw(
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .map_or(0, |t| t.id);
     let layout_to = (layout.table_occurrence & 0xFFF) as u32;
-    // Get ( PageNumber ) for this page; PageCount only while printing.
-    calc::functions::set_page(page.min(pages.len().saturating_sub(1)) + 1, None);
+    // The page's printed number (PRN-01 v1.3: restarted by « N° de page
+    // initial… ») for `{{NuméroPage}}`; PageCount only while printing.
+    calc::functions::set_page(p.number, None);
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let found_set = engine::FoundSet {
         table,

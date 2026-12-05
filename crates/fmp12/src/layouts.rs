@@ -21,21 +21,17 @@ use std::collections::BTreeMap;
 use crate::pb::{Field, MsgBuf};
 use crate::{Chunk, Error, File, int_path, pb::Msg, text};
 
-/// Part kinds (field 1). Header, leading sub-summary, body, footer and top
-/// navigation are seen in the templates; the others follow FileMaker's
-/// part order and are unverified.
+/// Part kinds (field 1): `fmstore::layouts`' (LAY-01 v1.4 §2.6, title
+/// header 0, title footer 8).
 pub mod part {
-    pub const HEADER: u64 = 1;
-    pub const LEADING_GRAND_SUMMARY: u64 = 2;
-    pub const LEADING_SUB_SUMMARY: u64 = 3;
-    pub const BODY: u64 = 4;
-    pub const TRAILING_SUB_SUMMARY: u64 = 5;
-    pub const TRAILING_GRAND_SUMMARY: u64 = 6;
-    pub const FOOTER: u64 = 7;
-    pub const TITLE_HEADER: u64 = 8;
-    pub const TITLE_FOOTER: u64 = 9;
-    pub const TOP_NAVIGATION: u64 = 12;
-    pub const BOTTOM_NAVIGATION: u64 = 13;
+    pub use fmstore::layouts::{
+        PART_BODY as BODY, PART_BOTTOM_NAVIGATION as BOTTOM_NAVIGATION, PART_FOOTER as FOOTER,
+        PART_HEADER as HEADER, PART_LEADING_SUMMARY as LEADING_GRAND_SUMMARY,
+        PART_SUB_SUMMARY_ABOVE as LEADING_SUB_SUMMARY,
+        PART_SUB_SUMMARY_BELOW as TRAILING_SUB_SUMMARY, PART_TITLE_FOOTER as TITLE_FOOTER,
+        PART_TITLE_HEADER as TITLE_HEADER, PART_TOP_NAVIGATION as TOP_NAVIGATION,
+        PART_TRAILING_SUMMARY as TRAILING_GRAND_SUMMARY,
+    };
 }
 
 /// Autosizing anchors (LAY-06 §2.3): the top four bits of the object
@@ -246,11 +242,9 @@ pub struct Condition {
     pub format: Vec<u8>,
 }
 
-/// Effects mask bit: the fill colour (property 7) is applied. Deduced from
-/// FileMaker's templates (🔸 LAY-05 §5 leaves the other bits open): every
-/// non-white fill sits under mask 5 or 7, the white fills FileMaker writes
-/// by default under mask 3.
-pub const MASK_FILL: u64 = 4;
+/// Effects mask bits (LAY-05 v1.2 §2.5): the condition is on, its text
+/// colour and its fill are applied.
+pub use fmstore::layouts::{MASK_FILL, MASK_ON, MASK_TEXT_COLOR};
 
 /// Value operators (LAY-05 §2.2, effects field 3): 0 formula, then the
 /// « Value is » choices in the order of the Conditional Formatting dialog.
@@ -324,7 +318,7 @@ pub fn part_style_type(kind: u64) -> u32 {
 
 /// Position of a part kind in FileMaker's fixed part order (top to bottom).
 pub fn part_rank(kind: u64) -> usize {
-    [12, 8, 1, 2, 3, 4, 5, 6, 7, 9, 13]
+    [12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 13]
         .iter()
         .position(|k| *k == kind)
         .unwrap_or(5)
@@ -344,9 +338,11 @@ pub struct Part {
     pub style_raw: Vec<u8>,
     /// Break field of a sub-summary: (table occurrence id, field id).
     pub break_field: Option<(u32, u32)>,
-    /// Field 2, the options (PRN-01 §2.5): bit 1 « Page break before each
-    /// occurrence » ([`fmstore::layouts::PART_PAGE_BREAK_BEFORE`]).
+    /// Field 2, the options (PRN-01 v1.3 §2.6,
+    /// `fmstore::layouts::PART_PAGE_BREAK_BEFORE` …).
     pub options: u64,
+    /// Field 3: the *n* of « Page break after every *n* occurrences ».
+    pub every: u64,
 }
 
 /// Part field 6: `08 len 00 <TO ref> len <path-int field>`.
@@ -669,27 +665,26 @@ struct Raw {
 /// Occurrence and field id of a merge field stored by reference in a text
 /// object's `.[1]` node (the text between `<<` and `>>`), read by
 /// `fmstore::merge::decode_ref` (LAY-09 §2.3: `0003D000020106` is
-/// occurrence `03 D00002`, field 6). FileMaker's own files put U+0001,
-/// U+0001 (a field of the layout's table) or U+0002 (related) and the
-/// length of the rest as a character before the hex (`\u{1}\u{1}\u{e}`,
-/// every template); those control characters are skipped. `None` for a
-/// merge field by name.
+/// occurrence `03 D00002`, field 6; v1.1 §2.4: also after U+0001 U+0001
+/// U+000E). `None` for a merge field by name.
+///
+/// 🔸 Kept from the old reader: any other leading control characters
+/// (U+0001 U+0002 U+000E, seen before related fields in files BaseCraft
+/// met, not in LAY-09) are skipped too.
 pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
-    let r = fmstore::merge::decode_ref(inner.trim_start_matches(|c: char| c < ' '))?;
+    let r = fmstore::merge::decode_ref(inner)
+        .or_else(|| fmstore::merge::decode_ref(inner.trim_start_matches(|c: char| c < ' ')))?;
     Some((crate::store_id(r.occurrence), crate::store_id(r.field)))
 }
 
 /// The stored reference of field `field` of occurrence `to` (the inverse
-/// of [`merge_ref`], with FileMaker's prefix); `related` when `to` is not
-/// the layout's occurrence.
-pub fn merge_ref_text(to: u32, field: u32, related: bool) -> String {
-    let hex: String = break_field_bytes(to, field)
+/// of [`merge_ref`]): the bare hex FileMaker 26 writes (LAY-09 v1.1 §2.4).
+pub fn merge_ref_text(to: u32, field: u32) -> String {
+    break_field_bytes(to, field)
         .iter()
         .skip(2)
         .map(|b| format!("{b:02X}"))
-        .collect();
-    let rel = if related { '\u{2}' } else { '\u{1}' };
-    format!("\u{1}{rel}{}{hex}", char::from(hex.len() as u8))
+        .collect()
 }
 
 /// Character style of a run of a text object (`.[1].[255]` key 1,
@@ -1143,6 +1138,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                     style_raw: m.bytes(10).unwrap_or_default().to_vec(),
                     break_field: m.bytes(6).and_then(break_field),
                     options: m.uint(2).unwrap_or(0),
+                    every: m.uint(3).unwrap_or(0),
                 })
                 .collect();
             let blob: Vec<u8> = r.objects.values().flatten().copied().collect();
@@ -1784,6 +1780,9 @@ pub fn patch_part(raw: &[u8], old: &Part, new: &Part) -> Vec<u8> {
     if old.options != new.options {
         m.set(2, Field::Varint(new.options));
     }
+    if old.every != new.every {
+        m.set(3, Field::Varint(new.every));
+    }
     if old.break_field != new.break_field {
         match new.break_field {
             Some((to, f)) => {
@@ -1796,8 +1795,8 @@ pub fn patch_part(raw: &[u8], old: &Part, new: &Part) -> Vec<u8> {
     m.encode()
 }
 
-/// Message of a new part, as FileMaker writes one: `{1 kind, 2: 0, 3: 0,
-/// 4 top, 5 height, [6 break field], 10 style, 11 alternate-row style}`.
+/// Message of a new part, as FileMaker writes one: `{1 kind, 2 options,
+/// 3 n, 4 top, 5 height, [6 break field], 10 style, 11 alternate-row style}`.
 pub fn new_part(p: &Part) -> Vec<u8> {
     let ty = part_style_type(p.kind);
     let style = if p.style_raw.is_empty() {
@@ -1808,8 +1807,8 @@ pub fn new_part(p: &Part) -> Vec<u8> {
     let alt = if p.kind == part::BODY { 35 } else { ty };
     let mut m = MsgBuf(vec![
         (1, Field::Varint(p.kind)),
-        (2, Field::Varint(0)),
-        (3, Field::Varint(0)),
+        (2, Field::Varint(p.options)),
+        (3, Field::Varint(p.every)),
         (4, Field::F64(p.top)),
         (5, Field::F64(p.height)),
     ]);
@@ -1834,5 +1833,39 @@ mod option_bit_tests {
         assert_eq!(0x800D & web::NO_ENCODE_URL, 0, "a new viewer encodes URLs");
         assert_eq!(0xA0421 & !field_flags::OTHER, 0xA0420);
         assert_eq!(0xA0421 | field_flags::EDIT_VALUES, 0xA0429);
+    }
+
+    /// PRN-01 v1.3 PR07: the body `4,2,5` (break after 5 occurrences)
+    /// and a title header `0,0,0`, written and patched in fields 1–3.
+    #[test]
+    fn part_options_and_title_types() {
+        use super::{Msg, Part, new_part, part, patch_part};
+        let body = Part {
+            kind: part::BODY,
+            options: 2,
+            every: 5,
+            height: 44.0,
+            ..Default::default()
+        };
+        let rb = new_part(&body);
+        let m = Msg::parse(&rb).unwrap_or_default();
+        assert_eq!(
+            (m.uint(1), m.uint(2), m.uint(3)),
+            (Some(4), Some(2), Some(5))
+        );
+        let title = Part {
+            kind: part::TITLE_HEADER,
+            ..Default::default()
+        };
+        let raw = new_part(&title);
+        assert_eq!(Msg::parse(&raw).and_then(|m| m.uint(1)), Some(0));
+        let footer = Part {
+            kind: part::TITLE_FOOTER,
+            options: 320,
+            ..title.clone()
+        };
+        let rf = patch_part(&raw, &title, &footer);
+        let m = Msg::parse(&rf).unwrap_or_default();
+        assert_eq!((m.uint(1), m.uint(2)), (Some(8), Some(320)));
     }
 }
