@@ -236,27 +236,29 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
-                let num =
-                    |e: &mut Self, h: &mut dyn Host, fr: &mut Frame, i| -> Result<usize, u32> {
-                        Ok(match p.calc(i) {
-                            Some(c) => e
-                                .eval(h, fr, &c)?
-                                .to_text()
-                                .trim()
-                                .parse::<f64>()
-                                .unwrap_or(1.0) as usize,
-                            None => 1,
-                        })
-                    };
-                let start = num(self, host, frame, 0)?.max(1);
-                let end = num(self, host, frame, 1)?.max(start - 1);
+                let num = |e: &mut Self,
+                           h: &mut dyn Host,
+                           fr: &mut Frame,
+                           i|
+                 -> Result<Option<f64>, u32> {
+                    Ok(match p.calc(i) {
+                        Some(c) => e.eval(h, fr, &c)?.to_text().trim().parse().ok(),
+                        None => None,
+                    })
+                };
+                let start = num(self, host, frame, 0)?;
+                let end = num(self, host, frame, 1)?;
                 if !host.go_to_field(Some(f), false) {
                     return Err(error::FIELD_MISSING);
                 }
+                // SCR-12: from 1, inclusive end, within the text.
+                let len = self.field_value(host, f).map_or(0, |v| v.chars().count());
+                let len = u32::try_from(len).unwrap_or(u32::MAX);
+                let (at, size) = fmstore::runtime::editsteps::selection(start, end, len);
                 let w = host.window();
                 w.field = Some(f);
                 w.object.clear();
-                w.selection = (start - 1, end + 1 - start);
+                w.selection = (at as usize - 1, size as usize);
                 Ok(Flow::Next)
             })(),
             UNDO_REDO => {

@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 86 are already integrated (fully or in part) into the engine.
+specified, and 87 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -222,7 +222,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
-| SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | — |
+| SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range (`editsteps`) |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |

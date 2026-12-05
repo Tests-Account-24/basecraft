@@ -371,12 +371,16 @@ use callstack::{Session, Stack};
 /// The data file steps' formats and positions (SCR-17).
 #[path = "datasteps.rs"]
 pub mod datasteps;
+/// The editing steps' selections (SCR-12).
+#[path = "editsteps.rs"]
+pub mod editsteps;
 /// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
 /// Go to Layout, Field, Portal Row, Object and Related Record (SCR-11).
 #[path = "navsteps.rs"]
 pub mod navsteps;
+use editsteps::{clamp_selection, splice};
 /// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
 #[path = "windowsteps.rs"]
 pub mod windowsteps;
@@ -4446,27 +4450,6 @@ fn type_into(text: &str, sel: (u32, u32), ch: char) -> (String, u32) {
     splice(text, sel, &ch.to_string())
 }
 
-/// `with` put over selection `sel` of `text`: the new text and the
-/// insertion point after it.
-fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
-    let chars: Vec<char> = text.chars().collect();
-    let (start, size) = clamp_selection(sel, chars.len() as u32);
-    let (s, n) = ((start - 1) as usize, size as usize);
-    let mut out: String = chars[..s].iter().collect();
-    out.push_str(with);
-    out.extend(&chars[s + n..]);
-    (out, start + with.chars().count() as u32)
-}
-
-/// `sel` within a text of `len` characters; (0, 0) is the end.
-fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
-    if sel.0 == 0 {
-        return (len + 1, 0);
-    }
-    let start = sel.0.min(len + 1);
-    (start, sel.1.min(len + 1 - start))
-}
-
 /// The file's records, as the record steps see them (SCR-14).
 /// Set Field By Name's names: an occurrence of the front window's table
 /// and a field of that table, case ignored.
@@ -4606,13 +4589,7 @@ impl Runtime {
     ) -> Result<(u32, u32), u16> {
         let start = self.number_of(step, 0, calc)?;
         let end = self.number_of(step, 1, calc)?;
-        let len = i64::from(len);
-        let s = start.map_or(1, |n| n.trunc() as i64);
-        if s < 1 || s > len + 1 {
-            return Ok((len as u32 + 1, 0));
-        }
-        let size = end.map_or(0, |e| ((e.trunc() as i64).min(len) - s + 1).max(0));
-        Ok((s as u32, size as u32))
+        Ok(editsteps::selection(start, end, len))
     }
 
     /// Cut, Copy, Paste, Clear, Select All and Set Selection (SCR-12
