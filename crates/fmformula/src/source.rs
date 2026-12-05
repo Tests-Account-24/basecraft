@@ -43,14 +43,6 @@ impl Context for Resolve<'_> {
         };
         Some((f.name, f.arity, most))
     }
-    /// CAL-42b §2.6 v1.2: `Location ( 1 )`, `LocationValues ( 1 )` and
-    /// `Furigana ( "漢字" )` are accepted with one parameter (cal01: two).
-    fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
-        let f = ["Location", "LocationValues", "Furigana"]
-            .into_iter()
-            .find(|f| f.eq_ignore_ascii_case(name))?;
-        Some((f, 1, 2))
-    }
     fn variable(&self, _: &str, _: i64) -> Value {
         Value::empty()
     }

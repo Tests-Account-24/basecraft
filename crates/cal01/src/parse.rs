@@ -411,8 +411,6 @@ struct Parser<'a> {
     scope: Vec<String>,
     /// English function names only.
     english: bool,
-    /// The first `params` names of `scope` are custom function parameters.
-    params: usize,
     /// Nesting of [`Parser::unary`].
     depth: usize,
 }
@@ -460,7 +458,6 @@ fn parse_scoped(
         ctx,
         scope: params.iter().map(|n| n.to_lowercase()).collect(),
         english,
-        params: params.len(),
         depth: 0,
     };
     // A formula made only of comments (or nothing) is empty.
@@ -498,13 +495,9 @@ impl Parser<'_> {
             _ => false,
         }
     }
-    /// A function: the host's override, this crate's, then the host's
-    /// other functions.
+    /// A function: this crate's, then the host's other functions.
     fn function(&self, w: &str, lw: &str) -> Option<(&'static str, usize, usize)> {
-        self.ctx
-            .function_override(w)
-            .or_else(|| function(lw, self.english))
-            .or_else(|| self.ctx.extra_function(w))
+        function(lw, self.english).or_else(|| self.ctx.extra_function(w))
     }
     fn in_scope(&self, lw: &str) -> bool {
         self.scope.iter().any(|n| n == lw)
@@ -834,9 +827,11 @@ impl Parser<'_> {
                         return self.err(1202, i); // the extra separator
                     }
                     self.bump();
-                    // A function without a maximum ignores a trailing
-                    // separator: `Case ( 1 ; 2 ; )` is 2 (FileMaker oracle).
-                    if max == MANY && self.peek() == &Tok::RParen {
+                    // An empty last argument is accepted only as `Case`'s
+                    // default result: `Case ( 1 ; 2 ; )` is 2, while
+                    // `Case ( 1 ; )` and `Case ( 1 ; 2 ; 3 ; )` are 1204
+                    // (v1.4 §2.8, SY01, SY02).
+                    if f == "Case" && args.len() % 2 == 0 && self.peek() == &Tok::RParen {
                         break;
                     }
                     continue;
@@ -865,24 +860,16 @@ impl Parser<'_> {
     /// The field parameters of CAL-17 (§2.1, §2.8, §2.9).
     fn check_args(&self, f: &str, args: &[Expr], starts: &[usize]) -> P<()> {
         let field = |e: &Expr| matches!(e, Expr::Field { .. });
-        // CAL-16 v1.2 §2.1: a lone bare name is read as a field name: a Let
-        // name or a variable is refused as a missing field (shown
-        // `<Rubrique manquante>`, 102 through `Evaluate`), a custom function
-        // parameter is accepted (bound to a field at run time); one
-        // repetition of a field is accepted.
+        // CAL-16 v1.2 §2.1: a lone bare name is read as a field name. A Let
+        // name is accepted, and evaluates to 102 (shown `<Rubrique
+        // manquante>`, CAL-01 v1.4 §2.8 SY07); a custom function parameter
+        // is accepted (bound to a field at run time); a variable is refused
+        // as a missing field; one repetition of a field is accepted.
         let single = AGGREGATES.contains(&f) || matches!(f, "Last" | "Extend");
         if single && args.len() == 1 {
             match &args[0] {
-                Expr::LetRef(n)
-                    if self
-                        .scope
-                        .iter()
-                        .rposition(|s| s == n)
-                        .is_some_and(|i| i < self.params) =>
-                {
-                    return Ok(());
-                }
-                Expr::LetRef(_) | Expr::Var { .. } => {
+                Expr::LetRef(_) => return Ok(()),
+                Expr::Var { .. } => {
                     return self.err(crate::MISSING_FIELD, starts[0]);
                 }
                 Expr::Call("GetRepetition", a) if field(&a[0]) => return Ok(()),
@@ -957,8 +944,9 @@ impl Parser<'_> {
                 None => return self.err(1215, i),
             },
             Tok::Err(c) => return self.err(*c, i),
-            // `Get ( 1 )` is an invalid parameter (FileMaker oracle).
-            Tok::Num(_) => return self.err(1215, i),
+            // Not a parameter name: `Get ( 1 )`, `Get ( "FoundCount" )`
+            // (v1.4 §2.8, SY04).
+            Tok::Num(_) | Tok::Str(_) => return self.err(1215, i),
             _ => return self.err(1204, i),
         };
         self.close(&Tok::RParen)?;

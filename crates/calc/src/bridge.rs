@@ -11,10 +11,6 @@ use crate::functions;
 use crate::value::{Container, Locale, LocaleScope, Value, from_cal};
 use std::cell::RefCell;
 
-/// calc functions whose first parameter is text, which reads an error
-/// value as `?` (cal01's own do so already).
-const TEXT_FIRST: &[&str] = &["Length", "Trim", "TrimAll", "Proper"];
-
 pub(crate) struct Bridge<'a> {
     ctx: RefCell<&'a mut dyn Context>,
     loc: Locale,
@@ -158,10 +154,6 @@ impl cal01::Context for Bridge<'_> {
     }
 
     fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<cal01::Value, u32> {
-        if table.is_some() && name.is_empty() {
-            // `x::`: FileMaker looks the table up first (oracle).
-            return Err(code::TABLE_MISSING);
-        }
         let r = self
             .ctx
             .borrow_mut()
@@ -205,10 +197,6 @@ impl cal01::Context for Bridge<'_> {
         v.map(|v| self.out(v)).ok_or(code::NOT_SUPPORTED)
     }
 
-    fn custom_call_limit(&self) -> Option<u32> {
-        Some(crate::eval::CUSTOM_CALL_LIMIT)
-    }
-
     fn custom_function(&self, name: &str) -> Option<cal01::CustomFunction> {
         let f = self.ctx.borrow().custom_function(name)?;
         Some(cal01::CustomFunction {
@@ -246,6 +234,11 @@ impl cal01::Context for Bridge<'_> {
             .map_err(|e| e.code)
     }
 
+    fn lookup_next(&self, table: &str, name: &str, higher: bool) -> Result<cal01::Value, u32> {
+        let v = self.ctx.borrow_mut().lookup_next(Some(table), name, higher);
+        v.map(|v| self.out(v)).map_err(|e| e.code)
+    }
+
     fn record_field(
         &self,
         table: Option<&str>,
@@ -262,10 +255,6 @@ impl cal01::Context for Bridge<'_> {
 
     fn is_number_field(&self, table: Option<&str>, name: &str) -> bool {
         self.ctx.borrow_mut().is_number_field(table, name)
-    }
-
-    fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
-        crate::parser::function_override(name)
     }
 
     fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
@@ -286,25 +275,21 @@ impl cal01::Context for Bridge<'_> {
     /// too with a parameter count out of range, for calc's checks (the
     /// formula was read with [`cal01::Context::deferred_checks`]).
     ///
-    /// An aggregate given a lone Let name stays calc's too: it sums the
-    /// value, where cal01 refuses it as at entry (CAL-16 v1.2 §2.1).
-    ///
     /// The value functions calc already ran on cal01 ([`functions::Imp::Cal01`])
-    /// are cal01's directly, but the design ones (calc's schema) and
-    /// UniqueValues (the file's language by default).
+    /// are cal01's directly, but the design ones (calc's schema),
+    /// UniqueValues and SortValues (the file's language by default).
     fn host_function(&self, name: &str, args: &[cal01::Expr]) -> bool {
         let native = |f: &functions::Func| match f.imp {
             functions::Imp::Native(_) => true,
             functions::Imp::Cal01 => {
-                name != "UniqueValues" && !cal01::design::FUNCTIONS.iter().any(|(n, _)| *n == name)
+                !matches!(name, "UniqueValues" | "SortValues")
+                    && !cal01::design::FUNCTIONS.iter().any(|(n, _)| *n == name)
             }
             _ => false,
         };
         match functions::lookup(name) {
             Some(f) if native(f) => {
-                args.len() < f.min.max(1)
-                    || args.len() > f.max
-                    || matches!(args, [cal01::Expr::LetRef(_)])
+                args.len() < f.min.max(1) || args.len() > f.max
             }
             _ => true,
         }
@@ -322,17 +307,9 @@ impl cal01::Context for Bridge<'_> {
             rep,
         };
         let mut locals = std::collections::HashMap::new();
-        let mut read_as_q = 0;
         let args: Vec<Expr> = args
             .into_iter()
-            .enumerate()
-            .map(|(i, a)| match a {
-                // CAL-04 §2.2: a text parameter reads an error value as `?`
-                // (`Length ( 1/0 )` = 1, code 15).
-                cal01::Arg::Value(Err(c)) if i == 0 && TEXT_FIRST.contains(&name) => {
-                    read_as_q = c;
-                    Expr::Value(Ok(Value::text("?")))
-                }
+            .map(|a| match a {
                 cal01::Arg::Field(table, name) => field(table, name, None),
                 cal01::Arg::Repetition(table, name, n) => {
                     let n = Expr::Value(n.map(|v| self.back(v)).map_err(error));
@@ -355,7 +332,7 @@ impl cal01::Context for Bridge<'_> {
             ev.push_scope(locals);
         }
         let r = functions::call(&mut ev, name, &args);
-        let error = ev.sticky.take().map_or(read_as_q, |e| e.code);
+        let error = ev.sticky.take().map_or(0, |e| e.code);
         drop(ev);
         cal01::Outcome {
             result: r.map(|v| self.out(v)).map_err(|e| e.code),

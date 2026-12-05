@@ -39,11 +39,6 @@ impl CustomFunction {
     }
 }
 
-/// Custom function calls one calculation may make: FileMaker Pro 26
-/// returns "?" on the 50,000th (nested or not; an Evaluate counts its
-/// own), and EvaluationError cannot catch it.
-pub const CUSTOM_CALL_LIMIT: u32 = 50_000;
-
 /// What the engine needs from its host. Field and table names arrive as
 /// written in the formula; FileMaker treats them case-insensitively.
 pub trait Context {
@@ -259,6 +254,20 @@ fn field_key(table: Option<&str>, name: &str) -> String {
 }
 
 impl MemoryContext {
+    /// 106 for an occurrence no field or record belongs to (`x::`,
+    /// `x::y`, CAL-01 v1.4 §2.8), else 102.
+    fn missing(&self, table: Option<&str>, name: &str) -> EvalError {
+        let known = |t: &str| {
+            let t = t.to_lowercase();
+            let prefix = format!("{t}::");
+            self.tables.contains_key(&t) || self.fields.keys().any(|k| k.starts_with(&prefix))
+        };
+        match table {
+            Some(t) if !known(t) => EvalError::new(code::TABLE_MISSING, format!("table {t} is missing")),
+            _ => EvalError::new(code::FIELD_MISSING, format!("field {name} is missing")),
+        }
+    }
+
     pub fn with_field(mut self, name: &str, values: Vec<Value>) -> Self {
         self.fields.insert(name.to_lowercase(), values);
         self
@@ -284,10 +293,7 @@ impl Context for MemoryContext {
                 .get(repetition.wrapping_sub(1))
                 .cloned()
                 .unwrap_or_else(Value::empty)),
-            None => Err(EvalError::new(
-                code::FIELD_MISSING,
-                format!("field {name} is missing"),
-            )),
+            None => Err(self.missing(table, name)),
         }
     }
 
@@ -295,7 +301,7 @@ impl Context for MemoryContext {
         self.fields
             .get(&field_key(table, name))
             .cloned()
-            .ok_or_else(|| EvalError::new(code::FIELD_MISSING, format!("field {name} is missing")))
+            .ok_or_else(|| self.missing(table, name))
     }
 
     fn get(&mut self, flag: &str) -> Option<Value> {
@@ -319,6 +325,28 @@ impl Context for MemoryContext {
 
     fn current_occurrence(&mut self) -> Option<String> {
         self.current_occurrence.clone()
+    }
+
+    /// The rows of the occurrence in `tables`, else the most values a
+    /// related field (`table::name` in `fields`) holds, else 1.
+    fn record_count(&mut self, table: Option<&str>) -> Result<usize, EvalError> {
+        let to = table
+            .map(str::to_string)
+            .or(self.current_occurrence.clone())
+            .map(|t| t.to_lowercase());
+        if let Some(r) = to.as_ref().and_then(|t| self.tables.get(t)) {
+            return Ok(r.rows.len());
+        }
+        let prefix = table.map(|t| format!("{}::", t.to_lowercase()));
+        Ok(prefix
+            .and_then(|p| {
+                self.fields
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&p))
+                    .map(|(_, v)| v.len())
+                    .max()
+            })
+            .unwrap_or(1))
     }
 
     /// Related fields come from `fields` (one value per related record);

@@ -214,11 +214,8 @@ struct Names<'a> {
 }
 
 impl cal01::Context for Names<'_> {
-    fn field(&self, table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {
-        if table.is_some() && name.is_empty() {
-            // `x::`: FileMaker looks the table up first (oracle).
-            Err(code::TABLE_MISSING)
-        } else if name.starts_with(|c: char| c.is_ascii_digit()) {
+    fn field(&self, _table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {
+        if name.starts_with(|c: char| c.is_ascii_digit()) {
             Err(code::FIELD_MISSING)
         } else {
             Ok(cal01::Value::empty())
@@ -238,9 +235,6 @@ impl cal01::Context for Names<'_> {
     fn is_related(&self, _table: &str) -> bool {
         true
     }
-    fn function_override(&self, name: &str) -> Option<(&'static str, usize, usize)> {
-        function_override(name)
-    }
     fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
         functions::signature(name)
     }
@@ -252,26 +246,11 @@ impl cal01::Context for Names<'_> {
     }
 }
 
-/// Functions whose parameter counts cal01 gives narrower than
-/// FileMaker's (oracle and the reference signatures): calc's are kept.
-pub(crate) fn function_override(name: &str) -> Option<(&'static str, usize, usize)> {
-    [
-        "Location",
-        "LocationValues",
-        "Furigana",
-        "GetRecordIDsFromFoundSet",
-    ]
-    .iter()
-    .any(|f| f.eq_ignore_ascii_case(name))
-    .then(|| functions::signature(name))
-    .flatten()
-}
-
 /// A [`cal01::SyntaxError`] as calc reports it: the code `Evaluate`
 /// gives, at a character offset.
 fn syntax_error(src: &str, e: &cal01::SyntaxError) -> ParseError {
     let code = match e.code {
-        // A lone Let name or variable given to an aggregate (CAL-16 v1.2).
+        // A lone variable given to an aggregate (CAL-16 v1.2).
         cal01::MISSING_FIELD => code::FIELD_MISSING,
         cal01::UNRELATED_TABLE => code::TABLE_MISSING,
         c => c,

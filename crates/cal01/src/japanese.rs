@@ -10,7 +10,7 @@
 /// Name and parameter range of each function.
 pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("DayNameJ", 1, 1),
-    ("Furigana", 2, 2),
+    ("Furigana", 1, 2),
     ("Hiragana", 1, 1),
     ("KanaHankaku", 1, 1),
     ("KanaZenkaku", 1, 1),

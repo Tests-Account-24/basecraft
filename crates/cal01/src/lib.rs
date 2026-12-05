@@ -16,7 +16,7 @@
 //!
 //! SCH-07 custom functions: [`Context::custom_function`] resolves a name
 //! (without case) to a [`CustomFunction`]; calls may recurse, up to
-//! [`MAX_CUSTOM_DEPTH`] nested calls.
+//! [`MAX_CUSTOM_CALLS`] calls in one evaluation.
 
 mod collate;
 pub mod container;
@@ -82,7 +82,8 @@ pub enum Value {
 pub const UNCATCHABLE: u32 = u32::MAX;
 /// A whole-expression failure shown as `<Rubrique manquante>`: `GetField`
 /// with an unknown name (CAL-17 §2.7); as a [`SyntaxError`], an aggregate
-/// whose lone argument is a Let name or a variable (CAL-16 v1.2 §2.1).
+/// whose lone argument is a variable (CAL-16 v1.2 §2.1; a Let name is
+/// accepted since CAL-01 v1.4 §2.8).
 /// Not a FileMaker code.
 pub const MISSING_FIELD: u32 = u32::MAX - 1;
 /// The entry refusal « Table non liée » (`Lookup` of an occurrence that is
@@ -119,12 +120,14 @@ pub struct CustomFunction {
     pub body: String,
 }
 
-/// The nested custom function call that fails (SCH-07 §2.5): a chain may
-/// hold 49 999 calls, tail calls included, and the 50 000th makes the
-/// whole expression `?` ([`UNCATCHABLE`]: `EvaluationError` gives `?` too).
-/// Calls run on a heap work stack, so the depth needs no large native
-/// stack (none per level for operators, `If`, `Case`, `Choose` and `Let`).
-pub const MAX_CUSTOM_DEPTH: u32 = 50_000;
+/// The custom function call that fails (CAL-04 v1.2 §2.7, SCH-07 §2.5):
+/// one evaluation may make 49 999 calls, nested or not and counted over
+/// the whole evaluation (`Evaluate` texts included), and the 50 000th
+/// makes the whole expression `?` ([`UNCATCHABLE`]: `EvaluationError`
+/// gives `?` too). Calls run on a heap work stack, so the depth needs no
+/// large native stack (none per level for operators, `If`, `Case`,
+/// `Choose` and `Let`).
+pub const MAX_CUSTOM_CALLS: u32 = 50_000;
 
 /// Fields, variables and `Get` values. Names arrive as written; matching
 /// them case-insensitively (§2.1) is the implementation's job.
@@ -259,11 +262,6 @@ pub trait Context {
     fn extra_function(&self, _name: &str) -> Option<(&'static str, usize, usize)> {
         None
     }
-    /// Integration hook: a function whose parameter counts the host
-    /// gives instead of this crate's.
-    fn function_override(&self, _name: &str) -> Option<(&'static str, usize, usize)> {
-        None
-    }
     /// Integration hook: when true, the parser leaves parameter counts,
     /// unknown `Get` parameters and the field-parameter rules (§2.3,
     /// CAL-16 §2.1, CAL-17) to the host's evaluator, for formulas already
@@ -304,13 +302,6 @@ pub trait Context {
     /// error value ([`Context::host_gets`]).
     fn host_get(&self, param: &str) -> Result<Value, u32> {
         Ok(self.get(param))
-    }
-    /// Integration hook: the number of custom function calls, nested or
-    /// not, at which a formula fails as a whole ([`UNCATCHABLE`]); an
-    /// `Evaluate` text counts its own. `None`: only the nesting limit
-    /// [`MAX_CUSTOM_DEPTH`].
-    fn custom_call_limit(&self) -> Option<u32> {
-        None
     }
     /// Integration hook: a function that runs each nested `Evaluate`, so
     /// the host can give it more stack.

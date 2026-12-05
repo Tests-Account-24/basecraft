@@ -250,8 +250,8 @@ pub(crate) struct Eval<'c> {
     field_params: Vec<(usize, String, Expr)>,
     /// Error 102 was met inside a custom function body (CAL-40 §2.4).
     cf_missing: bool,
-    /// Custom function calls made by the formula (or `Evaluate` text),
-    /// for [`Context::custom_call_limit`].
+    /// Custom function calls made by the whole evaluation, `Evaluate`
+    /// texts included ([`crate::MAX_CUSTOM_CALLS`]).
     cf_calls: u32,
     /// Parsed custom function formulas, by lower-cased name.
     bodies: HashMap<String, Rc<Body>>,
@@ -689,7 +689,6 @@ impl<'c> Eval<'c> {
                 let e = parse_in(&src, self.loc, &*self.ctx, true)
                     .map_err(|e| if e.code == MISSING_FIELD { 102 } else { e.code })?;
                 self.depth += 1;
-                let calls = std::mem::take(&mut self.cf_calls);
                 let r = match self.ctx.nested() {
                     Some(run) => {
                         let mut r = Err(UNCATCHABLE);
@@ -698,7 +697,6 @@ impl<'c> Eval<'c> {
                     }
                     None => self.eval(&e),
                 };
-                self.cf_calls = calls;
                 self.depth -= 1;
                 r
             }
@@ -961,13 +959,11 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Counts a custom function call; true past the host's limit
-    /// ([`Context::custom_call_limit`]).
+    /// Counts a custom function call; true from the
+    /// [`crate::MAX_CUSTOM_CALLS`]th of the evaluation.
     pub(crate) fn call_limit_reached(&mut self) -> bool {
         self.cf_calls += 1;
-        self.ctx
-            .custom_call_limit()
-            .is_some_and(|n| self.cf_calls >= n)
+        self.cf_calls >= crate::MAX_CUSTOM_CALLS
     }
 
     /// A function the host evaluates ([`Context::call_host`]).
@@ -1087,6 +1083,11 @@ impl<'c> Eval<'c> {
         // Numbers; a non-empty text without a digit is `texts`, with
         // whether it is a constant argument.
         let (mut nums, mut texts) = (Vec::new(), Vec::new());
+        // The values behind `nums`, for Min and Max.
+        let mut originals = Vec::new();
+        // Only constant texts: Min and Max compare them as texts (v1.5
+        // §2.8, MM01: `Max ( "10" ; "9" )` = 9).
+        let mut all_texts = true;
         let mut count = 0;
         for (v, number_field, constant) in vals
             .iter()
@@ -1096,9 +1097,13 @@ impl<'c> Eval<'c> {
                 continue;
             }
             count += 1;
+            all_texts &= constant && matches!(v, Value::Text(_));
             // A stored `?` is `?` (CAL-04 §2.5), but counted by Count.
             match self.number(v) {
-                Ok(Some(n)) => nums.push(n),
+                Ok(Some(n)) => {
+                    nums.push(n);
+                    originals.push(v);
+                }
                 Ok(None) => {
                     // 🔸 §2.2 v1.1: Count leaves out a text in a related
                     // number field (`17, 18, 19, abc` → 3; 4 in an earlier
@@ -1134,22 +1139,34 @@ impl<'c> Eval<'c> {
             // `Max ( "x" ; 5 )` = 5, `Min ( "a" ; "b" )` = a). A field's
             // text is ignored when numbers are present (§2.2: related
             // `17, 18, 19, abc`; 🔸 repetitions taken alike).
+            // v1.5 §2.8: two texts compare as texts, and a date, time or
+            // timestamp result keeps its type (MM01–MM03).
             "Min" | "Max" => {
                 let want = if f == "Min" {
                     Ordering::Less
                 } else {
                     Ordering::Greater
                 };
-                let texts: Vec<&Value> = texts
-                    .iter()
-                    .filter(|(_, c)| *c || nums.is_empty())
-                    .map(|(v, _)| *v)
-                    .collect();
-                let num = nums
-                    .into_iter()
-                    .reduce(|a, n| if n.compare(&a) == want { n } else { a });
+                let texts: Vec<&Value> = if all_texts {
+                    vals.iter()
+                        .filter_map(|(r, ..)| r.as_ref().ok())
+                        .filter(|v| present(v))
+                        .collect()
+                } else {
+                    texts
+                        .iter()
+                        .filter(|(_, c)| *c || nums.is_empty())
+                        .map(|(v, _)| *v)
+                        .collect()
+                };
+                let num = (0..nums.len())
+                    .filter(|_| !all_texts)
+                    .reduce(|a, i| if nums[i].compare(&nums[a]) == want { i } else { a });
                 match num {
-                    Some(n) if f == "Max" || texts.is_empty() => Value::number(n),
+                    Some(i) if f == "Max" || texts.is_empty() => match originals[i] {
+                        t @ Value::Temporal(_) => t.clone(),
+                        _ => Value::number(nums[i].clone()),
+                    },
                     _ => texts
                         .into_iter()
                         .reduce(|a, b| {
@@ -1279,7 +1296,16 @@ impl<'c> Eval<'c> {
             // unconverted, converted, empties.
             let (empty, rest): (Vec<usize>, Vec<usize>) =
                 idx.into_iter().partition(|&i| vals[i].is_empty());
-            let nums: Vec<Option<Number>> = vals.iter().map(|v| self.typed(v, t)).collect();
+            // Sorting dates descending, an integer is a date below the
+            // others, 🔸 as its day number (v1.0.3 §2.3.1, SC01–SC04).
+            let day = |v: &str| {
+                let digits = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+                (desc && t == 3 && digits).then(|| v.parse().ok().map(Number::from_i64))
+            };
+            let nums: Vec<Option<Number>> = vals
+                .iter()
+                .map(|v| day(v).unwrap_or_else(|| self.typed(v, t)))
+                .collect();
             let (mut ok, bad): (Vec<usize>, Vec<usize>) =
                 rest.into_iter().partition(|&i| nums[i].is_some());
             ok.sort_by(|&a, &b| match (&nums[a], &nums[b]) {
@@ -1330,7 +1356,11 @@ impl<'c> Eval<'c> {
         Ok(match f {
             // CAL-10a. A number parameter in error counts as 0
             // (`Left("Bonjour";1/0)` is empty, `Middle("abc";1/0;1)` is `a`).
-            "Length" => Value::number(Number::from_i64(text::length(&text(0)) as i64)),
+            // A container's length is its size in bytes (CAL-19 v1.2 §2.8).
+            "Length" => Value::number(Number::from_i64(match &v[0] {
+                Ok(Value::Container { bytes, .. }) => bytes.len(),
+                _ => text::length(&text(0)),
+            } as i64)),
             "Upper" => Value::Text(text::upper(&text(0))),
             "Lower" => Value::Text(text::lower(&text(0))),
             // 🔸 the apostrophe joins words in en-US, splits them in fr-FR;
@@ -1897,6 +1927,9 @@ impl<'c> Eval<'c> {
                 (Some(n), Some(k)) => Ok(Value::number(combination(&n, &k, p)?)),
                 _ => Ok(Value::Number(None)),
             },
+            // An empty divisor is not 0: it fails like `Div ( x ; 0 )`
+            // (CAL-02 v1.6 §2.11, MI01).
+            "Mod" if self.number(&v[1])?.is_none() => Err(code(CalcError::DivisionByZero)),
             "Mod" => two(&Number::modulo),
             "Div" => two(&|a, b| a.div_int(b, p)),
             _ if f.starts_with("JSON") => self.json(f, v),
@@ -1925,6 +1958,9 @@ impl<'c> Eval<'c> {
                 };
                 r.map(Value::Text)
             }
+            // The second argument parses, but fails with 10 (CAL-01 v1.4
+            // §2.8, SY03).
+            "GetRecordIDsFromFoundSet" if v.len() > 1 => Err(10),
             "GetRecordIDsFromFoundSet" => misc::record_ids(&self.ctx.found_ids(), self.int(&v[0])?)
                 .map(Value::Text)
                 .ok_or(0),
