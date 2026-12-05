@@ -130,6 +130,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),
+        recalc: Default::default(),
         layouts: vec![layout],
         themes: vec![],
         value_lists: vec![],
