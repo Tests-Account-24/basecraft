@@ -323,6 +323,42 @@ fn block_steps_keep_last_error() {
     assert_eq!(got, error::FIELD_MISSING.to_string());
 }
 
+/// SCR-03 v1.2 §2.5 (H02, H03): a condition whose result is `?` is true
+/// for If, Else If and Exit Loop If, and leaves `Get ( LastError )`;
+/// `"abc"` is false.
+#[test]
+fn failed_conditions_are_true() {
+    // `"?"`, and a calculation that does not evaluate.
+    for c in [self::c("\"?\""), Calc(vec![0xFE])] {
+        let fails = |id| step(id, StepParams::Condition(Some(c.clone())));
+        let steps = vec![
+            step(id::SET_ERROR_CAPTURE, StepParams::Switch(true)),
+            step(
+                id::SET_FIELD,
+                StepParams::SetField {
+                    field: None,
+                    value: None,
+                    repetition: None,
+                },
+            ),
+            cond(id::IF, "0"),
+            plain(id::END_IF),
+            cond(id::IF, "\"abc\""),
+            exit("\"abc\""),
+            fails(id::ELSE_IF),
+            plain(id::LOOP),
+            fails(id::EXIT_LOOP_IF),
+            exit("\"looped\""),
+            plain(id::END_LOOP),
+            exit("Get(LastError)"),
+            plain(id::END_IF),
+            exit("\"false\""),
+        ];
+        let (got, ..) = run(vec![script(1, steps)], "");
+        assert_eq!(got, error::FIELD_MISSING.to_string(), "{c:?}");
+    }
+}
+
 /// An unclosed If whose condition is false ends the script; an Exit Loop
 /// If in an unclosed loop leaves it to the end too.
 #[test]

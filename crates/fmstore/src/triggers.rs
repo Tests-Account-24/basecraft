@@ -8,9 +8,9 @@
 //!   the parameter calculation (CAL-42a `04` / `05` / `06`).
 //!
 //! The firing itself is in [`crate::runtime`]. Choices (🔸):
-//! - the script is a reference as in APP-02 (length, `01`, the id
-//!   big-endian in as few bytes as it needs): a script above 255 makes the
-//!   value longer than 16 bytes;
+//! - a script identifier of 16 512 or more (a 3-byte key number, v1.2
+//!   §2.5 tested up to 16 511) is written in the same form, one byte
+//!   longer;
 //! - bytes 5–8 (a file reference, probably) and 10–15 are kept opaque;
 //! - an entry whose `01` is not in this form is skipped when read;
 //! - writing replaces the whole `30` node; no trigger removes it; the
@@ -89,21 +89,20 @@ impl Trigger {
         }
     }
 
-    /// Decodes key `01`; `None` when it is not in the §2.5 form.
+    /// Decodes key `01`, field by field (v1.2 §2.5: the script is a
+    /// length byte, then a key in the key-number form, `03 02 80 23` =
+    /// 163); `None` when it is not in that form.
     pub fn decode(v: &[u8], param: Option<Calc>) -> Option<Self> {
         let (ev, r) = v.split_first_chunk::<2>()?;
         let (&n, r) = r.split_first()?;
         let (id, r) = r.split_at_checked(usize::from(n))?;
-        let (&tag, id) = id.split_first()?;
-        if tag != 1 || id.is_empty() || id.len() > 4 {
-            return None;
-        }
+        let script = crate::tables::parse_id_value(id)?;
         let (file_ref, r) = r.split_first_chunk::<4>()?;
         let (&modes, r) = r.split_first()?;
         let tail: [u8; 6] = r.try_into().ok()?;
         Some(Self {
             event: u16::from_be_bytes(*ev),
-            script: id.iter().fold(0, |a, &b| a << 8 | u32::from(b)),
+            script,
             file_ref: *file_ref,
             modes,
             tail,
@@ -111,14 +110,11 @@ impl Trigger {
         })
     }
 
-    /// Key `01` (16 bytes for a script up to 255).
+    /// Key `01`: 16 bytes for a script below 128, 17 from 128 to 16 511
+    /// (v1.2 §2.5).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = self.event.to_be_bytes().to_vec();
-        let be = self.script.to_be_bytes();
-        let skip = be.iter().take(3).take_while(|&&b| b == 0).count();
-        out.push((5 - skip) as u8);
-        out.push(1);
-        out.extend_from_slice(&be[skip..]);
+        out.extend(crate::scripts::length_prefixed(self.script).unwrap_or_default());
         out.extend_from_slice(&self.file_ref);
         out.push(self.modes);
         out.extend_from_slice(&self.tail);

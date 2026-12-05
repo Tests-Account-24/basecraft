@@ -53,8 +53,6 @@
 //!   `Get ( LastError )` unchanged (only If was observed); a disabled step
 //!   is skipped and leaves it too; a step the runtime and [`Calc::step`]
 //!   do not know also leaves it;
-//! - an If / Else If / Exit Loop If whose condition fails to evaluate is
-//!   false;
 //! - Pause/Resume Script and Install OnTimer Script do nothing (error 0);
 //!   Allow User Abort only sets [`Runtime::user_abort`] (on at launch);
 //! - a script that ends without *Fin de script* gives an empty result;
@@ -1003,6 +1001,12 @@ pub struct Runtime {
     pub triggers: Triggers,
     /// SCR-04: `Get ( TriggerKeystroke )`.
     keystroke: String,
+    /// SCR-04 v1.2 §2.7: a layout or object trigger fired by a script step
+    /// runs as a sub-script for errors (no launch, `Get ( LastError )` 0).
+    in_step_trigger: bool,
+    /// The last error of such a trigger's script, which becomes the
+    /// triggering step's `Get ( LastError )`.
+    trigger_error: Option<u16>,
     /// The value of the *Fin de script* that ended the last script run at
     /// the top level, `None` without one (a trigger's result).
     exit_result: Option<Value>,
@@ -1089,6 +1093,8 @@ impl Runtime {
             edits: crate::undo::History::default(),
             triggers,
             keystroke: String::new(),
+            in_step_trigger: false,
+            trigger_error: None,
             exit_result: None,
             pdf: crate::pdfsteps::PdfSession::default(),
             step_alert: None,
@@ -1311,7 +1317,11 @@ impl Runtime {
         locals: &[(String, Value)],
         calc: &mut dyn Calc,
     ) -> Result<(), RecordError> {
-        self.session.launch();
+        if std::mem::take(&mut self.in_step_trigger) {
+            self.session.last_error = 0;
+        } else {
+            self.session.launch();
+        }
         self.tx = Transaction::new();
         self.start_layout = self.window().layout;
         self.exit_result = None;
@@ -1335,6 +1345,11 @@ impl Runtime {
             }
             if let Some(code) = self.exec(step, calc)? {
                 self.finish(code)?;
+            }
+            // SCR-04 v1.2 §2.7: after a step that fired a trigger, the
+            // trigger script's last error (no alert: it is passed back).
+            if let Some(e) = self.trigger_error.take() {
+                self.session.last_error = e;
             }
             self.run_pending(calc)?;
         }
@@ -1367,6 +1382,7 @@ impl Runtime {
             return Ok(None);
         };
         self.fired += 1;
+        let sub = self.in_step_trigger;
         let stack = std::mem::take(&mut self.stack);
         let tx = std::mem::take(&mut self.tx);
         let saved = (self.tx_owner, self.session.save(), self.start_layout);
@@ -1378,7 +1394,11 @@ impl Runtime {
         self.tx = tx;
         let session;
         (self.tx_owner, session, self.start_layout) = saved;
-        self.session.restore(session);
+        if sub {
+            self.trigger_error = Some(self.session.last_error);
+        } else {
+            self.session.restore(session);
+        }
         Ok(result)
     }
 
@@ -1570,8 +1590,14 @@ impl Runtime {
     }
 
     /// A condition in part `0000`; an error is false.
+    /// A condition that fails to evaluate is true, and leaves
+    /// `Get ( LastError )` (SCR-03 v1.2 §2.5).
     fn test(&mut self, step: &Step, calc: &mut dyn Calc) -> bool {
-        matches!(self.eval(step, 0, calc), Some(Ok(v)) if calc.truth(&v))
+        match self.eval(step, 0, calc) {
+            Some(Ok(v)) => calc.truth(&v),
+            Some(Err(_)) => true,
+            None => false,
+        }
     }
 
     /// One step: `Some(error)`, or `None` when `Get ( LastError )` stays.
@@ -4751,7 +4777,11 @@ impl Runtime {
             Some(p) => calc.eval(p, self).unwrap_or_else(|_| Value::empty()),
             None => Value::empty(),
         };
+        // SCR-04 v1.2 §2.7: fired by a script step, nothing of the error
+        // state is saved or restored around it.
+        self.in_step_trigger = !self.stack.is_empty();
         let r = self.fire_with(Some(t.script), param, calc);
+        self.in_step_trigger = false;
         self.keystroke = old;
         Ok(r?.is_none_or(|v| calc.truth(&v)))
     }

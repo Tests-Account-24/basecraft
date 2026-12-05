@@ -9,8 +9,10 @@
 //! Set Error Capture). "Post" triggers (OnObjectEnter, OnLayoutEnter,
 //! OnModeEnter, OnRecordLoad, OnViewChange, OnWindowOpen) run after the
 //! step, before the next one: the running script waits for them (it is
-//! not interrupted in the middle of a step), and `Get ( LastError )` is
-//! the step's again afterwards.
+//! not interrupted in the middle of a step). For errors a trigger's
+//! script is a sub-script of the step (SCR-04 v1.2 §2.7, SCR-03 v1.2
+//! §2.2): `Get ( LastError )` is 0 at its start, and nothing is restored
+//! after it: the caller reads the trigger script's last error.
 //!
 //! Not fired by steps, as FileMaker documents ("Actions that don't
 //! activate script triggers"): OnObjectModify for Set Field, Set Field By
@@ -38,9 +40,8 @@ pub(crate) enum Kind {
     Script,
     /// A pre trigger's script: its result lets the step run or cancels it.
     Pre,
-    /// A post trigger's script; the step's error state to restore after
-    /// it (`callstack::Session::save`).
-    Post(fmstore::runtime::callstack::Saved),
+    /// A post trigger's script.
+    Post,
 }
 
 /// What a step may change that fires post triggers.
@@ -241,10 +242,9 @@ impl Engine {
                 evs.push((event::OBJECT_ENTER, Some(o)));
             }
         }
-        let saved = self.session.save();
         let mut any = false;
         for ev in evs.into_iter().rev() {
-            any |= self.push_trigger(run, host, ev, Kind::Post(saved));
+            any |= self.push_trigger(run, host, ev, Kind::Post);
         }
         any
     }
@@ -267,12 +267,12 @@ impl Engine {
         if let Some(c) = run.stack.top_mut() {
             c.body.kind = kind;
         }
+        self.session.last_error = 0;
         true
     }
 
     /// A triggered call returned with `result`: a pre trigger's False
-    /// cancels its step (error 20); after a post trigger, the step's
-    /// error again.
+    /// cancels its step (error 20).
     pub(crate) fn trigger_returned(
         &mut self,
         run: &mut Run,
@@ -280,12 +280,8 @@ impl Engine {
         kind: Kind,
         result: &calc::Value,
     ) {
-        match kind {
-            Kind::Pre if !(result.is_empty() || result.truth()) => {
-                self.complete(run, host, crate::Flow::Next, CANCELED)
-            }
-            Kind::Post(saved) => self.session.restore(saved),
-            _ => {}
+        if kind == Kind::Pre && !(result.is_empty() || result.truth()) {
+            self.complete(run, host, crate::Flow::Next, CANCELED)
         }
     }
 }

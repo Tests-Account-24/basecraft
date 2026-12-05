@@ -1680,10 +1680,15 @@ impl Engine {
         let (steps, l) = (&code.steps[..], &code.links);
         let s = &steps[pc];
         let after = |i: Option<usize>| Flow::Jump(i.map_or(usize::MAX, |e| e + 1));
-        // The block steps (SCR-10); a condition that fails to evaluate is
-        // false.
+        // The block steps (SCR-10); a condition that fails to evaluate, or
+        // whose result is `?`, is true and leaves `Get ( LastError )`
+        // (SCR-03 v1.2 §2.5).
         let test = |i: usize| match &steps[i].params {
-            StepParams::Condition(c) => self.truth(host, frame, c).unwrap_or(false),
+            StepParams::Condition(c) => match self.eval_opt(host, frame, c) {
+                Ok(Some(v)) => v.truth() || matches!(&v, Value::Text(t) if t == "?"),
+                Ok(None) => false,
+                Err(_) => true,
+            },
             _ => false,
         };
         if let Some(next) = callstack::control(code, pc, test) {

@@ -86,7 +86,7 @@ fn global(e: &Engine, name: &str) -> String {
 
 /// Go to Record on a modified record: OnRecordCommit before it (False
 /// cancels with error 20, the record stays), OnRecordLoad after it and
-/// before the next step; `Get ( LastError )` is the step's again.
+/// before the next step.
 #[test]
 fn record_commit_and_load() {
     let main = vec![
@@ -119,6 +119,37 @@ fn record_commit_and_load() {
     assert_eq!(global(&e, "$$err"), "0");
     assert_eq!(h.h.win.current, 1);
     assert!(h.h.errors.is_empty());
+}
+
+/// SCR-04 v1.2 §2.7 (G09): a trigger fired by a step is a sub-script
+/// for errors: `Get ( LastError )` is 0 at its start, and the caller then
+/// reads its last error (here 102), not the step's own 0.
+#[test]
+fn trigger_last_error_is_passed_back() {
+    let no_field = || {
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field: None,
+                value: None,
+                repetition: None,
+            },
+        )
+    };
+    let main = vec![
+        step(id::SET_ERROR_CAPTURE, StepParams::Switch(true)),
+        next_record(),
+        var("$$err", "Get(LastError)"),
+    ];
+    let mut e = engine(main, true);
+    e.scripts.push(script(
+        6,
+        vec![var("$$in", "Get(LastError)"), no_field()],
+    ));
+    let mut h = host(&[(event::RECORD_LOAD, None, 6)]);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$in"), "0");
+    assert_eq!(global(&e, "$$err"), error::FIELD_MISSING.to_string());
 }
 
 /// Enter Find Mode: OnModeExit (False keeps Browse mode), OnModeEnter
