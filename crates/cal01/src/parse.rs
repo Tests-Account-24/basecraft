@@ -354,7 +354,10 @@ pub(crate) fn arity_error(f: &str, n: usize) -> Option<u32> {
     // Bracketed lists go past the plain maximum (CAL-10a §2.9, CAL-18
     // §2.7, CAL-17 §2.1).
     let lists = matches!(f, "Substitute" | "JSONSetElement" | "Evaluate");
-    if n < lo || (f == "Substitute" && n % 2 == 0) || (f == "JSONSetElement" && (n - 1) % 3 != 0) {
+    if n < lo
+        || (f == "Substitute" && n.is_multiple_of(2))
+        || (f == "JSONSetElement" && !(n - 1).is_multiple_of(3))
+    {
         Some(1201)
     } else if n > hi && !lists {
         Some(1202)

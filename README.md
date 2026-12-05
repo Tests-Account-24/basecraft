@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 80 are already integrated (fully or in part) into the engine.
+specified, and 81 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
