@@ -18,7 +18,6 @@
 use super::{Eval, R, catchable};
 use crate::parse::{BinOp, Expr, Target, UnOp};
 use crate::{MAX_CUSTOM_DEPTH, UNCATCHABLE, Value};
-use cal02::Number;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -177,12 +176,7 @@ impl Eval<'_> {
             Task::Record => self.record(val),
             Task::Unary(op) => {
                 let v = std::mem::replace(val, Ok(Value::empty()));
-                let zero = Value::number(Number::zero());
-                *val = match op {
-                    UnOp::Neg => v.and_then(|v| self.arith(&zero, BinOp::Sub, &v)),
-                    UnOp::Pos => v.and_then(|v| self.arith(&zero, BinOp::Add, &v)),
-                    UnOp::Not => self.truth_r(v).map(|t| Value::boolean(!t)),
-                };
+                *val = self.unary(op, v);
             }
             Task::Right(op, b) => {
                 let a = std::mem::replace(val, Ok(Value::empty()));
@@ -351,7 +345,11 @@ impl Eval<'_> {
                     Ordering::Less => Err(1201),
                     Ordering::Greater => Err(1202),
                     // The 50 000th nested call fails (SCH-07 §2.5).
-                    Ordering::Equal if self.cf_depth + 1 >= MAX_CUSTOM_DEPTH => Err(UNCATCHABLE),
+                    Ordering::Equal
+                        if self.cf_depth + 1 >= MAX_CUSTOM_DEPTH || self.call_limit_reached() =>
+                    {
+                        Err(UNCATCHABLE)
+                    }
                     Ordering::Equal => {
                         match args.first() {
                             None => self.enter(body, args, Vec::new(), todo),

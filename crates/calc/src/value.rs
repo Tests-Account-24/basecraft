@@ -237,7 +237,7 @@ pub fn cal_ctx(loc: Locale) -> cal15::Ctx<Locale> {
     }
 }
 
-fn current_year() -> i32 {
+pub(crate) fn current_year() -> i32 {
     // The wasm32-unknown-unknown target has no clock.
     if cfg!(target_arch = "wasm32") {
         return 2026;
@@ -314,11 +314,19 @@ pub fn to_cal(v: &Value) -> cal15::Value {
                     .find(|c| !c.is_ascii_digit())
                     .filter(|c| *c != '/'),
             },
+            // 12-hour, or the time of a timestamp (written without its
+            // seconds in fr-FR: `01:30`).
             C::Time { micros, .. } => C::Time {
                 micros,
-                twelve_hour: text.ends_with('M'),
+                twelve_hour: text.ends_with('M') || text.matches(':').count() == 1,
                 hour_only: text.ends_with('M') && !text.contains(':'),
             },
+            C::Timestamp(us, _) => C::Timestamp(
+                us,
+                text.chars()
+                    .find(|c| !c.is_ascii_digit())
+                    .filter(|c| *c != '/'),
+            ),
             c => c,
         },
     }

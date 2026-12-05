@@ -1,57 +1,21 @@
-//! The syntax tree calc's evaluator runs, built from cal01's parse
-//! ([`crate::parser`]).
-
-use crate::num::Num;
+//! The arguments cal01's evaluator hands to calc's own functions
+//! ([`crate::bridge`]): fields not yet read, and values.
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
-    Number(Num),
-    Text(String),
     /// `Table::Field`, `Field`, `Field[2]`. A bare name (no table, no
-    /// repetition) may also be a Let variable or a constant like JSONString;
-    /// the evaluator decides.
+    /// repetition) may also be a Let name the bridge bound, or a constant
+    /// like JSONString.
     Field {
         table: Option<String>,
         name: String,
         rep: Option<Box<Expr>>,
     },
-    /// `$local` or `$$global`; `name` keeps the dollar signs.
-    Var {
-        name: String,
-        rep: Option<Box<Expr>>,
-    },
-    Call {
-        name: String,
-        args: Vec<Expr>,
-    },
-    /// `[a ; b ; c]` as used by Let, While and Substitute.
+    /// A call calc builds itself (`Status` reads `Get`).
+    Call { name: String, args: Vec<Expr> },
+    /// `[a ; b ; c]` groups of JSONSetElement, Substitute and the
+    /// Evaluate trigger fields.
     List(Vec<Expr>),
-    Unary(UnOp, Box<Expr>),
-    Binary(BinOp, Box<Expr>, Box<Expr>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnOp {
-    Neg,
-    Plus,
-    Not,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BinOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Pow,
-    Concat,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    And,
-    Or,
-    Xor,
+    /// An argument cal01 already evaluated.
+    Value(Result<crate::Value, crate::EvalError>),
 }

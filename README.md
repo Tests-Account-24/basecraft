@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 80 are already integrated (fully or in part) into the engine.
+specified, and 81 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -111,7 +111,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale fixed at fr-FR, no File Options dialog) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
-| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 syntax error codes |
+| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 error values on cal01's evaluator; no stored `?` yet |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | 🟡 auto-enter references |
 | STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | — |
 | STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | ✅ `fmp12` reading |
@@ -131,7 +131,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | 🟡 `calc` (not Length, Trim, TrimAll, Proper, GetAsText) |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | 🟡 `calc` (not SortValues) |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Mod, Pi, SetPrecision) |
-| CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | — |
+| CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | 🟡 If/Case/Choose, While, Evaluate, IsValid… on cal01 |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
 | FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
@@ -148,7 +148,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | — |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
-| CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (rules, own code) |
+| CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | — |
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |

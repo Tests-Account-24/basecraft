@@ -51,7 +51,16 @@ fn n15_to_02(n: cal15::Num) -> Option<Number> {
 // ponytail: E-notation texts (|x| >= 1e9 round, < 1e-9) go through
 // cal15's lenient text parse; exact conversion when cal15 needs big values.
 fn n02_to_15(n: &Number) -> cal15::Num {
-    let s = decimal_to_text(&n.visible(), '.');
+    // Plain digits: from 10^9 the shown text is in E-notation, which the
+    // lenient parse reads wrong (`Date ( 1 ; 2 ; 2003 ) + 1000000000`).
+    let v = n.visible();
+    let (digits, e) = v.digits();
+    let sign = if v.is_negative() { "-" } else { "" };
+    let s = if e >= 0 && digits.len() as i64 + e <= 30 {
+        format!("{sign}{digits}{}", "0".repeat(e as usize))
+    } else {
+        decimal_to_text(&v, '.')
+    };
     cal15::Num::parse_exact(&s, '.')
         .or_else(|| cal15::Num::from_text(&s, fmlocale::en_us()))
         .unwrap_or(cal15::Num::ZERO)
@@ -241,6 +250,9 @@ pub(crate) struct Eval<'c> {
     field_params: Vec<(usize, String, Expr)>,
     /// Error 102 was met inside a custom function body (CAL-40 §2.4).
     cf_missing: bool,
+    /// Custom function calls made by the formula (or `Evaluate` text),
+    /// for [`Context::custom_call_limit`].
+    cf_calls: u32,
     /// Parsed custom function formulas, by lower-cased name.
     bodies: HashMap<String, Rc<Body>>,
     /// The first error code met, shown by `EvaluationError` (CAL-04 §2.2).
@@ -266,6 +278,7 @@ impl<'c> Eval<'c> {
             cf_depth: 0,
             field_params: Vec::new(),
             cf_missing: false,
+            cf_calls: 0,
             bodies: HashMap::new(),
             recorded: None,
             depth: 0,
@@ -281,7 +294,11 @@ impl<'c> Eval<'c> {
         self.prec = prec;
         match (f, v.split_last()) {
             ("NPV", Some((rate, pays))) => self.npv(pays, rate),
-            _ => self.function(f, v.iter().cloned().map(Ok).collect()),
+            ("NPV", None) => Err(1201),
+            _ => match crate::parse::arity_error(f, v.len()) {
+                Some(c) => Err(c),
+                None => self.function(f, v.iter().cloned().map(Ok).collect()),
+            },
         }
     }
 
@@ -340,9 +357,10 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Boolean conversion (CAL-02 §2.8).
+    /// Boolean conversion (CAL-02 §2.8): the stored value, so `1/10^17`
+    /// is true (CAL-02 vectors QA19, QB42).
     pub(crate) fn truth(&self, v: &Value) -> Result<bool, u32> {
-        Ok(self.number(v)?.is_some_and(|n| !n.visible().is_zero()))
+        Ok(self.number(v)?.is_some_and(|n| !n.is_zero()))
     }
 
     /// A test: an error value is true (CAL-04 §2.2).
@@ -408,6 +426,7 @@ impl<'c> Eval<'c> {
                 let r = self.rep(rep)?;
                 Ok(self.ctx.variable(name, r))
             }
+            Expr::Get(p) if self.ctx.host_gets() => self.ctx.host_get(p),
             // REC-06 §2.4–§2.5: a new value on every call.
             Expr::Get("UUID") => Ok(Value::Text(crate::uuid_text(&self.uuid()))),
             Expr::Get("UUIDNumber") => {
@@ -419,13 +438,7 @@ impl<'c> Eval<'c> {
             Expr::Get(p) => Ok(crate::get::typed(p, self.ctx.get(p))),
             Expr::Unary(op, x) => {
                 let v = self.eval(x);
-                let zero = Value::number(Number::zero());
-                match op {
-                    // `-"a"` is 0 (§2.2): one operand, so as `0 - x`.
-                    UnOp::Neg => self.arith(&zero, BinOp::Sub, &v?),
-                    UnOp::Pos => self.arith(&zero, BinOp::Add, &v?),
-                    UnOp::Not => Ok(Value::boolean(!self.truth_r(v)?)),
-                }
+                self.unary(*op, v)
             }
             // Short-circuit (§2.4).
             Expr::Binary(BinOp::And, a, b) => {
@@ -472,7 +485,8 @@ impl<'c> Eval<'c> {
             return Ok(b.clone());
         }
         let cf = self.ctx.custom_function(name).ok_or(1208u32)?;
-        let e = parse_function(&cf.body, &cf.params, self.loc, &*self.ctx).map_err(|e| e.code)?;
+        let loc = self.ctx.body_locale().unwrap_or(self.loc);
+        let e = parse_function(&cf.body, &cf.params, loc, &*self.ctx).map_err(|e| e.code)?;
         let b = Rc::new(Body::new(&cf.params, e));
         self.bodies.insert(key, b.clone());
         Ok(b)
@@ -536,6 +550,20 @@ impl<'c> Eval<'c> {
         self.eval(result)
     }
 
+    pub(crate) fn unary(&self, op: UnOp, v: R) -> R {
+        let zero = Value::number(Number::zero());
+        match op {
+            // Empty stays empty (FileMaker oracle: `-""` is empty).
+            UnOp::Neg | UnOp::Pos if matches!(&v, Ok(x) if x.to_c02().is_empty()) => {
+                Ok(Value::Number(None))
+            }
+            // `-"a"` is 0 (§2.2): one operand, so as `0 - x`.
+            UnOp::Neg => self.arith(&zero, BinOp::Sub, &v?),
+            UnOp::Pos => self.arith(&zero, BinOp::Add, &v?),
+            UnOp::Not => Ok(Value::boolean(!self.truth_r(v)?)),
+        }
+    }
+
     fn arith(&self, a: &Value, op: BinOp, b: &Value) -> R {
         let (a, b) = (&self.plain(a)?, &self.plain(b)?);
         if matches!(op, BinOp::Add | BinOp::Sub) && (a.is_temporal() || b.is_temporal()) {
@@ -585,8 +613,17 @@ impl<'c> Eval<'c> {
             }
             BinOp::Xor => Ok(Value::boolean(self.truth_r(a)? != self.truth_r(b)?)),
             BinOp::Cmp(c) => {
-                // An error value compares as the text `?` (`1/0 = 1/0` is 1).
-                let (a, b) = (or_q(catchable(a)?), or_q(catchable(b)?));
+                let (a, b) = (catchable(a)?, catchable(b)?);
+                // An invalid date or time stays an error (CAL-15 YN28:
+                // `Date(25;1;-1) = Date(1;1;1)` is error 500).
+                for r in [&a, &b] {
+                    if let Err(e @ (500 | 501)) = r {
+                        return Err(*e);
+                    }
+                }
+                // Any other error value compares as the text `?` (`1/0 =
+                // 1/0` is 1).
+                let (a, b) = (or_q(a), or_q(b));
                 let ord = if a.is_temporal() || b.is_temporal() {
                     cal15::ordering(&a.to_c15(), &b.to_c15(), self.loc)
                 } else {
@@ -606,6 +643,12 @@ impl<'c> Eval<'c> {
     }
 
     fn call(&mut self, f: &str, args: &[Expr]) -> R {
+        if self.ctx.host_function(f, args) {
+            return self.host(f, args);
+        }
+        if let Some(c) = crate::parse::arity_error(f, args.len()) {
+            return Err(c);
+        }
         match f {
             // Only the chosen branch is evaluated (§2.4).
             "If" => {
@@ -646,7 +689,16 @@ impl<'c> Eval<'c> {
                 let e = parse_in(&src, self.loc, &*self.ctx, true)
                     .map_err(|e| if e.code == MISSING_FIELD { 102 } else { e.code })?;
                 self.depth += 1;
-                let r = self.eval(&e);
+                let calls = std::mem::take(&mut self.cf_calls);
+                let r = match self.ctx.nested() {
+                    Some(run) => {
+                        let mut r = Err(UNCATCHABLE);
+                        run(&mut || r = self.eval(&e));
+                        r
+                    }
+                    None => self.eval(&e),
+                };
+                self.cf_calls = calls;
                 self.depth -= 1;
                 r
             }
@@ -909,6 +961,40 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Counts a custom function call; true past the host's limit
+    /// ([`Context::custom_call_limit`]).
+    pub(crate) fn call_limit_reached(&mut self) -> bool {
+        self.cf_calls += 1;
+        self.ctx
+            .custom_call_limit()
+            .is_some_and(|n| self.cf_calls >= n)
+    }
+
+    /// A function the host evaluates ([`Context::call_host`]).
+    fn host(&mut self, f: &str, args: &[Expr]) -> R {
+        use crate::Arg;
+        let mut a = Vec::with_capacity(args.len());
+        for e in args {
+            a.push(match e {
+                Expr::Field { table, name } => Arg::Field(table.as_deref(), name),
+                Expr::LetRef(n) => Arg::Local(n, catchable(self.eval(e))?),
+                Expr::Call("GetRepetition", r) => match r.as_slice() {
+                    [Expr::Field { table, name }, n] => {
+                        Arg::Repetition(table.as_deref(), name, catchable(self.eval(n))?)
+                    }
+                    _ => Arg::Value(catchable(self.eval(e))?),
+                },
+                e => Arg::Value(catchable(self.eval(e))?),
+            });
+        }
+        let prec = self.prec;
+        let out = self.ctx.call_host(f, a, &prec);
+        if out.error != 0 {
+            self.recorded.get_or_insert(out.error);
+        }
+        out.result
+    }
+
     /// The CAL-16 aggregates and `Last`. A field stands for all its values:
     /// those of every related record (CAL-03 §2.6) for a related
     /// occurrence, else every repetition in the current record; any other
@@ -916,6 +1002,14 @@ impl<'c> Eval<'c> {
     /// recorded (CAL-04 §2.2); `List` shows them as `?`.
     fn aggregate(&mut self, f: &str, args: &[Expr]) -> R {
         // (value, read from a related number field, a constant argument)
+        // §2.1: a single argument that is not a field is refused (1214),
+        // here when the parser left the check to evaluation.
+        if let [a] = args
+            && !matches!(a, Expr::Field { .. } | Expr::LetRef(_))
+            && !matches!(a, Expr::Call("GetRepetition", r) if matches!(r.first(), Some(Expr::Field { .. })))
+        {
+            return Err(1214);
+        }
         let mut vals: Vec<(R, bool, bool)> = Vec::new();
         let mut related = false;
         for a in args {

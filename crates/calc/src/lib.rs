@@ -7,6 +7,7 @@
 //! ```
 
 pub mod ast;
+mod bridge;
 pub mod collate;
 pub mod error;
 pub mod eval;
@@ -26,13 +27,7 @@ pub use value::Value;
 /// Parses and evaluates `src`.
 /// The formula is read in the context's [`Context::formula_locale`].
 pub fn evaluate(src: &str, ctx: &mut dyn Context) -> Result<Value, EvalError> {
-    let e = parser::parse_stored(
-        src,
-        &|n| ctx.custom_function(n).map(|f| f.params.len()),
-        ctx.formula_locale(),
-    )?;
-    let loc = ctx.locale();
-    Evaluator::new(ctx).eval(&e).map(|v| v.number_shown(loc))
+    evaluate_with_code(src, ctx).map(|(v, _)| v)
 }
 
 /// Like [`evaluate`], with the code EvaluationError would report for a
@@ -44,11 +39,7 @@ pub fn evaluate_with_code(src: &str, ctx: &mut dyn Context) -> Result<(Value, u3
         &|n| ctx.custom_function(n).map(|f| f.params.len()),
         ctx.formula_locale(),
     )?;
-    let loc = ctx.locale();
-    let mut ev = Evaluator::new(ctx);
-    let v = ev.eval(&e)?;
-    let code = ev.sticky.as_ref().map_or(0, |e| e.code);
-    Ok((v.number_shown(loc), code))
+    bridge::run(&e, ctx)
 }
 
 /// The result as FileMaker displays it: text, or `?` on any error.

@@ -1,12 +1,12 @@
 //! Evaluator: operators, name resolution, Let/While scopes, and the
 //! [`Context`] the host implements to supply fields, variables and `Get()`.
 
-use crate::ast::{BinOp, Expr, UnOp};
+use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::functions;
 use crate::num::{self, Precision};
 use crate::schema::{Rows, Schema};
-use crate::value::{Locale, LocaleScope, Value, from_cal, to_cal};
+use crate::value::{Locale, LocaleScope, Value, to_cal};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,34 +18,22 @@ pub type R = Result<Value, EvalError>;
 pub struct CustomFunction {
     pub name: String,
     pub params: Vec<String>,
-    /// The calculation; `None` when it does not parse.
-    pub body: Option<Expr>,
-    /// Its text, as given to [`CustomFunction::new`].
+    /// Its formula (en-US syntax), which cal01 parses when it is called.
     pub formula: String,
 }
 
 impl CustomFunction {
-    /// Parses `formula`; `custom(name)` gives the parameter count of the
-    /// other custom functions it may call.
+    /// `custom` (the parameter counts of the other custom functions) is no
+    /// longer needed: cal01 parses the formula when it is first called.
     pub fn new(
         name: &str,
         params: Vec<String>,
         formula: &str,
-        custom: crate::parser::Custom,
+        _custom: crate::parser::Custom,
     ) -> Self {
-        let n = params.len();
-        let custom = |f: &str| {
-            if f.eq_ignore_ascii_case(name) {
-                Some(n)
-            } else {
-                custom(f)
-            }
-        };
-        let body = crate::parser::parse_function(formula, &params, &custom, fmlocale::en_us()).ok();
         CustomFunction {
             name: name.into(),
             params,
-            body,
             formula: formula.into(),
         }
     }
@@ -55,9 +43,6 @@ impl CustomFunction {
 /// returns "?" on the 50,000th (nested or not; an Evaluate counts its
 /// own), and EvaluationError cannot catch it.
 pub const CUSTOM_CALL_LIMIT: u32 = 50_000;
-
-/// Message of the error past [`CUSTOM_CALL_LIMIT`].
-pub const CUSTOM_LIMIT: &str = "custom functions called too many times";
 
 /// What the engine needs from its host. Field and table names arrive as
 /// written in the formula; FileMaker treats them case-insensitively.
@@ -79,6 +64,35 @@ pub trait Context {
     /// field. Defaults to the single value.
     fn field_values(&mut self, table: Option<&str>, name: &str) -> Result<Vec<Value>, EvalError> {
         Ok(vec![self.field(table, name, 1)?])
+    }
+
+    /// CAL-16: the repetitions of a field of the current record, which an
+    /// aggregate reads one by one ([`Context::field`]). Defaults to how
+    /// many values [`Context::field_values`] gives.
+    fn repetitions(&mut self, table: Option<&str>, name: &str) -> usize {
+        self.field_values(table, name).map_or(1, |v| v.len().max(1))
+    }
+
+    /// CAL-16: whether `table` is an occurrence related to the current
+    /// one; an aggregate then reads every related record
+    /// ([`Context::record_count`], [`Context::nth_record`]).
+    fn is_related(&mut self, table: &str) -> bool {
+        let _ = table;
+        false
+    }
+
+    /// The number of related records of `table` (or of the found set for
+    /// `None`).
+    fn record_count(&mut self, table: Option<&str>) -> Result<usize, EvalError> {
+        let _ = table;
+        Ok(1)
+    }
+
+    /// Whether a field has the number type: over related records, `Count`
+    /// leaves out its values that are text without a digit (CAL-16 §2.2).
+    fn is_number_field(&mut self, table: Option<&str>, name: &str) -> bool {
+        let _ = (table, name);
+        false
     }
 
     /// Extend ( field ): in repetition n of a repeating calculation, the
@@ -365,20 +379,13 @@ impl Context for MemoryContext {
     }
 }
 
+/// What calc's own functions run with: the host, the precision cal01's
+/// evaluator is at, and the arguments' Let names ([`crate::bridge`]).
 pub struct Evaluator<'a> {
     pub ctx: &'a mut dyn Context,
     scopes: Vec<HashMap<String, Value>>,
     /// Precision of inexact operations (SetPrecision).
     pub prec: Precision,
-    /// Iteration limit for While (SetRecursion).
-    pub max_iterations: u64,
-    /// Nesting of Evaluate() calls, bounded so self-evaluating text fails
-    /// instead of overflowing the stack.
-    pub(crate) evaluate_depth: u32,
-    /// Custom function calls made so far ([`CUSTOM_CALL_LIMIT`]).
-    pub(crate) custom_calls: u32,
-    /// Custom function calls not returned yet.
-    custom_depth: u32,
     /// An error a function absorbed while still returning a value
     /// (`Count ( 1 ; 1/0 )` is 1, with error 15): EvaluationError reports it.
     pub sticky: Option<EvalError>,
@@ -387,7 +394,7 @@ pub struct Evaluator<'a> {
 }
 
 /// Named constants usable as bare words in formulas.
-fn constant(name: &str) -> Option<Value> {
+pub(crate) fn constant(name: &str) -> Option<Value> {
     let n = name.to_ascii_lowercase();
     let v = match n.as_str() {
         "true" => 1,
@@ -441,32 +448,16 @@ impl<'a> Evaluator<'a> {
             ctx,
             scopes: Vec::new(),
             prec: Precision::default(),
-            max_iterations: 50_000,
-            evaluate_depth: 0,
-            custom_calls: 0,
-            custom_depth: 0,
             sticky: None,
             _locale: locale,
         }
     }
 
+    /// An argument: dates and times show in the file's locale wherever
+    /// they came from (fields, Get, functions).
     pub fn eval(&mut self, e: &Expr) -> R {
-        // Recursive custom functions nest 50,000 calls deep: grow the
-        // stack instead of overflowing it.
-        #[cfg(not(target_arch = "wasm32"))]
-        let r = stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, || self.eval_node(e));
-        #[cfg(target_arch = "wasm32")]
-        let r = self.eval_node(e);
-        // Dates and times show in the file's locale wherever they came from
-        // (fields, Get, functions).
-        let loc = self.ctx.locale();
-        r.map(|v| v.localized(loc))
-    }
-
-    fn eval_node(&mut self, e: &Expr) -> R {
-        match e {
-            Expr::Number(n) => Ok(Value::Number(n.clone())),
-            Expr::Text(s) => Ok(Value::Text(s.clone())),
+        let r = match e {
+            Expr::Value(r) => r.clone(),
             Expr::List(_) => Err(EvalError::new(
                 code::OPERAND_EXPECTED,
                 "list usage is not allowed here",
@@ -477,19 +468,13 @@ impl<'a> Evaluator<'a> {
                 rep: None,
             } => match self.local(name) {
                 Some(v) => Ok(v),
-                None => match self.ctx.field(None, name, 1) {
-                    // A custom function without parameters is written bare.
-                    Err(e) if e.code == code::FIELD_MISSING => {
-                        match self.ctx.custom_function(name) {
-                            Some(f) => self.call_custom(&f, &[]),
-                            None => Err(e),
-                        }
-                    }
-                    r => r,
-                },
+                None => self.ctx.field(None, name, 1),
             },
             Expr::Field { table, name, rep } => {
-                let rep = self.repetition(rep)?;
+                let rep = match rep {
+                    None => 1,
+                    Some(e) => to_index(&self.eval(e)?)?.max(0) as usize,
+                };
                 // `field[0]`, as `GetRepetition ( field ; 0 )` (CAL-16 §2.5).
                 if rep == 0 {
                     return Err(EvalError::new(
@@ -499,80 +484,13 @@ impl<'a> Evaluator<'a> {
                 }
                 self.ctx.field(table.as_deref(), name, rep)
             }
-            Expr::Var { name, rep } => {
-                let rep = self.repetition(rep)?;
-                Ok(self.ctx.variable(name, rep))
-            }
             Expr::Call { name, args } => functions::call(self, name, args),
-            Expr::Unary(op, e) => {
-                let v = self.eval(e)?.plain();
-                Ok(match (op, v) {
-                    (UnOp::Not, v) => Value::bool(!v.truth()),
-                    // -Date ( … ) and -Time ( … ) are numbers (CAL-15 §2.4);
-                    // empty stays empty, a text without a number is 0
-                    // (CAL-02 §2.5: -"abc" = 0).
-                    (UnOp::Neg, v) if v.is_empty() => v,
-                    (UnOp::Neg, v) => Value::num(v.try_num()?.unwrap_or_else(|| num::int(0)).neg()),
-                    (UnOp::Plus, v @ (Value::Date(_) | Value::Time(_) | Value::Timestamp(_))) => v,
-                    (UnOp::Plus, v) => Value::num(v.num_or_zero()),
-                })
-            }
-            Expr::Binary(op, l, r) => match op {
-                BinOp::And => Ok(Value::bool(self.eval(l)?.truth() && self.eval(r)?.truth())),
-                BinOp::Or => Ok(Value::bool(self.eval(l)?.truth() || self.eval(r)?.truth())),
-                BinOp::Xor => Ok(Value::bool(self.eval(l)?.truth() != self.eval(r)?.truth())),
-                _ => {
-                    let (l, r) = (self.eval(l)?, self.eval(r)?);
-                    binary(*op, l, r, &self.prec, self.ctx.locale())
-                }
-            },
-        }
-    }
-
-    /// Calls custom function `f`: its parameters are evaluated here, then
-    /// its calculation runs with only them as variables.
-    pub fn call_custom(&mut self, f: &CustomFunction, args: &[Expr]) -> R {
-        match args.len().cmp(&f.params.len()) {
-            Ordering::Less => {
-                return Err(EvalError::new(
-                    code::TOO_FEW_PARAMS,
-                    format!("too few parameters in {}", f.name),
-                ));
-            }
-            Ordering::Greater => {
-                return Err(EvalError::new(
-                    code::TOO_MANY_PARAMS,
-                    format!("too many parameters in {}", f.name),
-                ));
-            }
-            Ordering::Equal => {}
-        }
-        self.custom_calls += 1;
-        // ponytail: without stacker (wasm) the stack bounds the nesting;
-        // 2,000 calls fit in the browser's default stack.
-        let deep = cfg!(target_arch = "wasm32") && self.custom_depth >= 2_000;
-        if self.custom_calls >= CUSTOM_CALL_LIMIT || deep {
-            return Err(EvalError::generic(CUSTOM_LIMIT));
-        }
-        let mut scope = HashMap::new();
-        for (p, a) in f.params.iter().zip(args) {
-            scope.insert(p.to_lowercase(), self.eval(a)?);
-        }
-        let Some(body) = &f.body else {
-            return Err(EvalError::new(
-                code::GENERIC,
-                format!("{} has a calculation error", f.name),
-            ));
         };
-        let saved = std::mem::replace(&mut self.scopes, vec![scope]);
-        self.custom_depth += 1;
-        let r = self.eval(body);
-        self.custom_depth -= 1;
-        self.scopes = saved;
-        r
+        let loc = self.ctx.locale();
+        r.map(|v| v.localized(loc))
     }
 
-    /// A bare name that is a Let variable or a named constant.
+    /// A bare name that is a Let name the bridge bound, or a constant.
     pub fn local(&self, name: &str) -> Option<Value> {
         let key = name.to_lowercase();
         self.scopes
@@ -583,69 +501,9 @@ impl<'a> Evaluator<'a> {
             .or_else(|| constant(name))
     }
 
-    fn repetition(&mut self, rep: &Option<Box<Expr>>) -> Result<usize, EvalError> {
-        match rep {
-            None => Ok(1),
-            Some(e) => {
-                let v = self.eval(e)?;
-                Ok(to_index(&v)?.max(0) as usize)
-            }
-        }
-    }
-
-    /// Runs `f` inside a fresh Let/While scope.
-    pub fn scoped<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, EvalError>,
-    ) -> Result<T, EvalError> {
-        self.scopes.push(HashMap::new());
-        let r = f(self);
-        self.scopes.pop();
-        r
-    }
-
-    /// Runs `f` with no Let variables visible (Evaluate).
-    pub fn isolated<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::take(&mut self.scopes);
-        let r = f(self);
-        self.scopes = saved;
-        r
-    }
-
-    /// Evaluates `name = expr` bindings (a single one or a `[...]` list)
-    /// into the innermost scope, in order.
-    pub fn bind(&mut self, bindings: &Expr) -> Result<(), EvalError> {
-        let list = match bindings {
-            Expr::List(items) => items.as_slice(),
-            one => std::slice::from_ref(one),
-        };
-        for b in list {
-            let Expr::Binary(BinOp::Eq, target, value) = b else {
-                return Err(EvalError::new(
-                    code::OPERAND_EXPECTED,
-                    "\"=\" expected in variable definition",
-                ));
-            };
-            let v = self.eval(value)?;
-            match &**target {
-                Expr::Field {
-                    table: None,
-                    name,
-                    rep: None,
-                } => {
-                    self.scopes
-                        .last_mut()
-                        .ok_or_else(|| EvalError::generic("Let binding outside a scope"))?
-                        .insert(name.to_lowercase(), v);
-                }
-                Expr::Var { name, rep } => {
-                    let rep = self.repetition(rep)?;
-                    self.ctx.set_variable(name, rep, v);
-                }
-                _ => return Err(EvalError::new(code::NAME_MISSING, "variable name expected")),
-            }
-        }
-        Ok(())
+    /// Makes `vars` (lower-cased Let names) visible.
+    pub(crate) fn push_scope(&mut self, vars: HashMap<String, Value>) {
+        self.scopes.push(vars);
     }
 }
 
@@ -700,62 +558,4 @@ pub fn compare(l: &Value, r: &Value) -> Ordering {
         return cal15::ordering(&to_cal(l), &to_cal(r), fmlocale::en_us());
     }
     num::cmp(&l.num_or_zero(), &r.num_or_zero())
-}
-
-/// Applies a binary operator; date and time operands follow CAL-15 in
-/// file locale `loc`, numbers CAL-02 at precision `p`.
-pub fn binary(op: BinOp, l: Value, r: Value, p: &Precision, loc: Locale) -> R {
-    use BinOp::*;
-    use Value::*;
-    if op == Concat {
-        return Ok(Text(l.to_text() + &r.to_text()));
-    }
-    let cal_op = match op {
-        Add => Some(cal15::Op::Add),
-        Sub => Some(cal15::Op::Sub),
-        Eq => Some(cal15::Op::Eq),
-        Ne => Some(cal15::Op::Ne),
-        Lt => Some(cal15::Op::Lt),
-        Le => Some(cal15::Op::Le),
-        Gt => Some(cal15::Op::Gt),
-        Ge => Some(cal15::Op::Ge),
-        _ => None,
-    };
-    if let Some(op) = cal_op
-        && (temporal(&l) || temporal(&r))
-    {
-        return from_cal(cal15::binary(op, &to_cal(&l), &to_cal(&r), loc), loc);
-    }
-    let (l, r) = (l.plain(), r.plain());
-    let cmp = |o: fn(Ordering) -> bool| Ok(Value::bool(o(compare(&l, &r))));
-    match op {
-        Eq => return cmp(Ordering::is_eq),
-        Ne => return cmp(Ordering::is_ne),
-        Lt => return cmp(Ordering::is_lt),
-        Le => return cmp(Ordering::is_le),
-        Gt => return cmp(Ordering::is_gt),
-        Ge => return cmp(Ordering::is_ge),
-        _ => {}
-    }
-    // CAL-02 §2.5: no number counts as 0; with both empty the result is
-    // empty ("abc" * "abc" = 0).
-    let (a, b) = (l.try_num()?, r.try_num()?);
-    if l.is_empty() && r.is_empty() {
-        return Ok(Value::empty());
-    }
-    let (a, b) = (
-        a.unwrap_or_else(|| num::int(0)),
-        b.unwrap_or_else(|| num::int(0)),
-    );
-    let r = match op {
-        Add => a.add(&b),
-        Sub => a.sub(&b),
-        Mul => a.mul(&b),
-        Div => a.div(&b, p),
-        Pow => a.pow(&b, p),
-        Concat | And | Or | Xor | Eq | Ne | Lt | Le | Gt | Ge => {
-            unreachable!("handled above or short-circuited in eval")
-        }
-    };
-    r.map(Number).map_err(num::err)
 }

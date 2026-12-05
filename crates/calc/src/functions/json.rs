@@ -43,7 +43,13 @@ pub fn to_cal01(v: &Value) -> cal01::Value {
     match v {
         Value::Number(n) => cal01::Value::number(n.clone()),
         Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => cal01::Value::Temporal(to_cal(v)),
-        Value::Shown { value, .. } => to_cal01(value),
+        // A date or time keeps its shown form (separator, 12-hour).
+        Value::Shown { value, .. } => match **value {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+                cal01::Value::Temporal(to_cal(v))
+            }
+            _ => to_cal01(value),
+        },
         // A reference keeps its path as its text, with no bytes.
         Value::Container(c) => cal01::Value::Container {
             name: v.to_text(),
