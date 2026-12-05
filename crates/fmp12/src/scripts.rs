@@ -427,7 +427,10 @@ impl Step {
         let fmstore::scripts::ObjRef::Field(f) = self.reference()? else {
             return None;
         };
-        let rep = self.raw.get(18..20).map_or(0, |r| u16::from_be_bytes([r[0], r[1]]));
+        let rep = self
+            .raw
+            .get(18..20)
+            .map_or(0, |r| u16::from_be_bytes([r[0], r[1]]));
         Some(FieldRef {
             repetition: rep,
             ..FieldRef::from(f)

@@ -79,7 +79,13 @@ pub fn write_at(data: &mut Vec<u8>, pos: usize, bytes: &[u8]) -> usize {
 /// short at the end of the file: error [`DATA_MISSING`] (v1.1 F13; 🔸 a
 /// read that ends exactly at the end gives 0 here).
 pub fn short_read(range: (usize, usize), amount: Option<usize>, format: u16) -> bool {
-    let want = |n: usize| if format == READ_UTF16 { n.saturating_mul(2) } else { n };
+    let want = |n: usize| {
+        if format == READ_UTF16 {
+            n.saturating_mul(2)
+        } else {
+            n
+        }
+    };
     amount.is_some_and(|n| range.1 - range.0 < want(n))
 }
 
@@ -104,7 +110,11 @@ mod tests {
         assert_eq!((r, short_read(r, Some(5), READ_UTF8)), ((11, 11), true));
         let r = read_range(11, 0, Some(4), READ_UTF8);
         assert!(!short_read(r, Some(4), READ_UTF8));
-        assert!(!short_read(read_range(11, 4, None, READ_UTF8), None, READ_UTF8));
+        assert!(!short_read(
+            read_range(11, 4, None, READ_UTF8),
+            None,
+            READ_UTF8
+        ));
     }
 
     #[test]

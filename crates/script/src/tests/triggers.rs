@@ -142,10 +142,8 @@ fn trigger_last_error_is_passed_back() {
         var("$$err", "Get(LastError)"),
     ];
     let mut e = engine(main, true);
-    e.scripts.push(script(
-        6,
-        vec![var("$$in", "Get(LastError)"), no_field()],
-    ));
+    e.scripts
+        .push(script(6, vec![var("$$in", "Get(LastError)"), no_field()]));
     let mut h = host(&[(event::RECORD_LOAD, None, 6)]);
     e.perform(&mut h, 1, None);
     assert_eq!(global(&e, "$$in"), "0");

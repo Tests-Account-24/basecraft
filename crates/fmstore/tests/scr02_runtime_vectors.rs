@@ -30,9 +30,10 @@ use fmstore::runtime::{
 };
 use fmstore::scripts::{
     self, FieldRef, GoTo, PERFORM_FIND, ScriptDef, Step, close_window, commit_records,
-    create_script, else_, else_if, end_if, end_loop, exit_loop_if, exit_script, loop_, go_to_layout, go_to_record, halt_script, if_,
-    link_branches, new_record, new_window, open_record, perform_find, perform_script,
-    replace_steps, revert_record, set_error_capture, set_field, set_next_serial, set_variable,
+    create_script, else_, else_if, end_if, end_loop, exit_loop_if, exit_script, go_to_layout,
+    go_to_record, halt_script, if_, link_branches, loop_, new_record, new_window, open_record,
+    perform_find, perform_script, replace_steps, revert_record, set_error_capture, set_field,
+    set_next_serial, set_variable,
 };
 use fmstore::tables::{Author, create_table};
 use fmstore::transactions::reverts_on_error;
@@ -670,15 +671,12 @@ fn scr03_errors() {
     let (got, alerts) = vector(&mut rt, h02);
     let i = var(&rt, "$$i");
     let want = "E0e.ifT=0;E0e.after=0;E0e.eiT=0;E0e.loop$$i=0;E0q.ifT=0;E0q.after=0;E0q.eiT=0;E0q.loop$$i=0;E1e.ifT=101;E1e.after=0;E1e.eiT=101;E1e.loop$$i=0;E1q.ifT=101;E1q.after=0;E1q.eiT=101;E1q.loop$$i=0;";
-    tally.check(
-        "H02",
-        got == want && i == "0" && alerts.is_empty(),
-        || format!("{got} {i} {alerts:?}"),
-    );
+    tally.check("H02", got == want && i == "0" && alerts.is_empty(), || {
+        format!("{got} {i} {alerts:?}")
+    });
 
     tally.report("SCR-03");
 }
-
 
 #[test]
 fn rec07_v11_and_scr05() {

@@ -776,9 +776,16 @@ fn during_script(t: &mut Tally, g: &mut Trg) {
 #[test]
 fn g09_last_error_around_a_trigger() {
     let g = trg();
-    for (ends, want) in [(go_to_record(GoTo::ByCalc(c("9999"))), "101"), (set_variable("$$x", c("1"), c("1")), "0")] {
+    for (ends, want) in [
+        (go_to_record(GoTo::ByCalc(c("9999"))), "101"),
+        (set_variable("$$x", c("1"), c("1")), "0"),
+    ] {
         let mut f = g.f.clone();
-        let t1 = script(&mut f, "T1", vec![set_variable("$$in", c("ERR"), c("1")), ends]);
+        let t1 = script(
+            &mut f,
+            "T1",
+            vec![set_variable("$$in", c("ERR"), c("1")), ends],
+        );
         let oe = Trigger::new(tr::ON_OBJECT_ENTER, t1, None);
         ok(set_triggers(&mut f, g.p, Some(g.obj), &[oe], WHO, lay()));
         let caller = script(
@@ -800,7 +807,11 @@ fn g09_last_error_around_a_trigger() {
         let mut rt = ok(Runtime::new(f, lay(), T));
         ok(rt.enter_layout(g.p));
         ok(rt.run(caller, Value::empty(), lg));
-        let got = [text(&rt.variable("$$before", 1)), text(&rt.variable("$$in", 1)), text(&rt.variable("$$after", 1))];
+        let got = [
+            text(&rt.variable("$$before", 1)),
+            text(&rt.variable("$$in", 1)),
+            text(&rt.variable("$$after", 1)),
+        ];
         assert_eq!(got, ["112", "0", want]);
         assert!(rt.error_capture());
     }

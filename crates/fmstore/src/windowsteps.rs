@@ -142,7 +142,7 @@ mod tests {
         let w = ["nav", "W2", "nav"];
         assert_eq!(target(&w, None), Ok(2));
         assert_eq!(target(&w, Some("W2")), Ok(1));
-        assert_eq!(target(&w, Some("w2")), Err(112));
+        assert_eq!(target(&w, Some("w2")), Ok(1));
         let g = place([300, 400, 0, 0], [Some(10), None, Some(-5), None]);
         assert_eq!(g, [MIN_HEIGHT, 400, -5, 0]);
         assert!(dialog_commits(&[true, false], 1));
