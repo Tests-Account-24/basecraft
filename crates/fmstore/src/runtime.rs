@@ -368,6 +368,9 @@ pub mod callstack;
 pub use callstack::KEEPS_LAST_ERROR;
 use callstack::{Session, Stack};
 
+/// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
+#[path = "foundsteps.rs"]
+pub mod foundsteps;
 /// The record steps' rules (SCR-14; [`Runtime`] runs on them).
 #[path = "recordsteps.rs"]
 pub mod recordsteps;
@@ -2284,14 +2287,14 @@ impl Runtime {
             }
             OMIT_MULTIPLE => {
                 let count = match self.eval(step, 0, calc) {
-                    Some(Ok(v)) => number(&calc.text(&v)).unwrap_or(0.0),
+                    Some(Ok(v)) => number(&calc.text(&v)),
                     Some(Err(c)) => return Ok(c),
-                    None => 1.0,
+                    None => Some(1.0),
                 };
                 let f = &mut self.windows[n].found;
-                let max = f.records.len().saturating_sub(f.current);
-                if count >= 1.0 && max > 0 {
-                    let _ = f.omit_multiple((count as usize).min(max));
+                let k = foundsteps::omit_count(count, f.records.len(), f.current);
+                if k > 0 {
+                    let _ = f.omit_multiple(k);
                 }
             }
             SORT_RECORDS => {
@@ -2525,20 +2528,20 @@ impl Runtime {
                 self.window().found.current,
             ),
         };
-        let target = match step.param {
-            1 => (len > 0).then_some(0),
-            2 => len.checked_sub(1),
-            3 => cur.checked_sub(1).filter(|_| len > 0),
-            4 => Some(cur + 1).filter(|&n| n < len),
+        use foundsteps::Dest;
+        let to = match step.param {
+            1 => Dest::First,
+            2 => Dest::Last,
+            3 => Dest::Previous,
+            4 => Dest::Next,
             5 => match self.eval(step, 0, calc) {
-                Some(Ok(v)) => number(&calc.text(&v))
-                    .filter(|n| *n >= 1.0 && (*n as usize) <= len)
-                    .map(|n| n as usize - 1),
+                Some(Ok(v)) => Dest::Nth(number(&calc.text(&v)).unwrap_or(0.0)),
                 Some(Err(c)) => return Ok(c),
-                None => None,
+                None => Dest::Nth(0.0),
             },
             _ => return Ok(0),
         };
+        let target = foundsteps::record_target(to, len, cur);
         let Some(at) = target else {
             // SCR-11 v1.1 §2.8: « Sortie après dernière » at the end leaves
             // the innermost loop as Exit Loop If does (SCR-10); 🔸 error 0.

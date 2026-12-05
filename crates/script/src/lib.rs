@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
+use fmstore::runtime::foundsteps::{self, Dest};
 use fmstore::runtime::recordsteps as rs;
 use recordsteps::Recs;
 
@@ -2018,30 +2019,12 @@ impl Engine {
                     Mode::Preview => (w.pages, w.page),
                     Mode::Browse => (w.found.len(), w.current),
                 };
-                if len == 0 {
-                    return Err(error::RECORD_MISSING);
-                }
-                let to = match n {
-                    Dest::First => 0,
-                    Dest::Last => len - 1,
-                    Dest::Previous if cur == 0 => {
-                        return if *exit_after_last {
-                            Ok(after(l.end_loop(steps, pc)))
-                        } else {
-                            Err(error::RECORD_MISSING)
-                        };
-                    }
-                    Dest::Previous => cur - 1,
-                    Dest::Next if cur + 1 >= len => {
-                        return if *exit_after_last {
-                            Ok(after(l.end_loop(steps, pc)))
-                        } else {
-                            Err(error::RECORD_MISSING)
-                        };
-                    }
-                    Dest::Next => cur + 1,
-                    Dest::Nth(k) if k >= 1 && k <= len => k - 1,
-                    Dest::Nth(_) => return Err(error::RECORD_MISSING),
+                let Some(to) = foundsteps::record_target(n, len, cur) else {
+                    return if *exit_after_last && matches!(n, Dest::Previous | Dest::Next) {
+                        Ok(after(l.end_loop(steps, pc)))
+                    } else {
+                        Err(error::RECORD_MISSING)
+                    };
                 };
                 match w.mode {
                     Mode::Find => w.current_request = to,
@@ -2328,13 +2311,15 @@ impl Engine {
             (StepParams::Records { count, .. }, id::OMIT_MULTIPLE) => {
                 self.commit(host)?;
                 let n = match self.eval_opt(host, frame, count)? {
-                    Some(v) => v.to_text().parse::<usize>().unwrap_or(1),
-                    None => 1,
+                    Some(v) => v.to_text().trim().parse::<f64>().ok(),
+                    None => Some(1.0),
                 };
                 let w = host.window();
                 // A script omits what remains past n (no dialog to refuse it).
-                let n = n.clamp(1, w.found.len().saturating_sub(w.current).max(1));
-                let _ = engine::omit(&mut w.found, &mut w.current, n);
+                let n = foundsteps::omit_count(n, w.found.len(), w.current);
+                if n > 0 {
+                    let _ = engine::omit(&mut w.found, &mut w.current, n);
+                }
             }
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
@@ -2424,7 +2409,7 @@ impl Engine {
             RecordDest::Next => Dest::Next,
             RecordDest::ByCalc(c) => {
                 let v = self.eval(host, frame, c)?.to_text();
-                Dest::Nth(v.trim().parse::<f64>().map_or(0, |n| n as usize))
+                Dest::Nth(v.trim().parse::<f64>().unwrap_or(0.0))
             }
         })
     }
@@ -2718,14 +2703,6 @@ fn confirm_delete(message: &str, table: u32, records: Vec<usize>) -> Flow {
         ..Default::default()
     };
     Flow::Suspend(Suspend::Dialog(d), Pending::Delete { table, records })
-}
-
-enum Dest {
-    First,
-    Last,
-    Previous,
-    Next,
-    Nth(usize),
 }
 
 /// Deletes records (table indexes) and fixes the window's found set.
