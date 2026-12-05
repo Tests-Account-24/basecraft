@@ -103,7 +103,10 @@
 //! Layout and object triggers (SCR-04 v1.1), from [`Runtime::triggers`]
 //! (read by [`Runtime::new`], [`crate::triggers`]). A trigger runs as a
 //! file trigger does, nested, with its parameter evaluated first, when the
-//! window's mode (browse 01, find 02) is in its modes; an object trigger
+//! window's mode (browse 01, find 02) is in its modes; fired by a script
+//! step it is a sub-script for errors (v1.2 §2.7): `Get ( LastError )` 0
+//! at its start, error capture shared, nothing restored, and the step's
+//! `Get ( LastError )` is its script's last error; an object trigger
 //! belongs to the active object. `Get ( TriggerKeystroke )`
 //! ([`Runtime::trigger_keystroke`]) is the key inside the keystroke
 //! triggers only. A *Fin de script* result that is false cancels the
