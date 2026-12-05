@@ -700,12 +700,20 @@ fn scr13_scr15_vectors() {
             named("V01ins"),
             insert_current_date(sf.fr["d"]),
             insert_current_time(sf.fr["h"]),
+            // V01 read open state 0 here and after the Revert, which
+            // v1.1 says is not a rule of the insert steps (they do not
+            // commit, V06–V08; 🔸 unexplained): committed explicitly to
+            // keep the state the later vectors were read on.
+            commit_records(false),
             named("V01dt"),
             insert_current_user_name(t),
+            commit_records(false),
             revert_record(false),
             named("V01user"),
         ],
     );
+    let g6 = Sf::script(&mut sf.f, "g6", vec![go(2), insert_text(t, "XX")]);
+    let g6r = Sf::script(&mut sf.f, "g6r", vec![revert_record(false)]);
     let mut rep_calc = set_field(sf.fr["r"], c("\"v\""));
     rep_calc.parts.insert(
         0x000A,
@@ -823,6 +831,17 @@ fn scr13_scr15_vectors() {
         rt.window().record.id == 3 && ev.field(&rt, "t", 1) == "user1ab",
         || ev.field(&rt, "t", 1),
     );
+    // v1.1 V06: an insert step alone leaves the record open (2), and
+    // Revert Record gives the old value back.
+    run(&mut rt, g6, &mut ev);
+    let open = rt.window().record.open_state();
+    let inserted = ev.field(&rt, "t", 1);
+    run(&mut rt, g6r, &mut ev);
+    s13.check(
+        "V06 insert does not commit",
+        open == 2 && inserted == "XX" && ev.field(&rt, "t", 1) == "Jean Dupont",
+        || format!("{open} {inserted} {}", ev.field(&rt, "t", 1)),
+    );
 
     let got = run(&mut rt, g2, &mut ev);
     exact(&mut s13, "V02", &got, "rep=0/v,abc,3;");
@@ -900,4 +919,26 @@ fn scr13_scr15_vectors() {
 
     s15.report("SCR-15");
     s13.report("SCR-13");
+}
+
+/// SCR-13 v1.1 §2.1.1: part `0004` is « update entry options », `0005`
+/// « use entry options », `0006` « perform auto-enter options ».
+#[test]
+fn replace_option_parts() {
+    let f = FieldRef {
+        occurrence: 1_065_089,
+        field: 7,
+    };
+    let how = Replace::Serial {
+        start: "100".into(),
+        increment: 2,
+        entry_options: true,
+        update: false,
+    };
+    let s = replace_field_contents(f, how.clone());
+    let k03 = |p: u16| s.parts.get(&p).and_then(|p| p.k03.clone());
+    assert_eq!(k03(4), Some(vec![0]));
+    assert_eq!(k03(5), Some(vec![1]));
+    assert_eq!(k03(6), Some(vec![0]));
+    assert_eq!(scripts::replace_mode(&s), Some(how));
 }

@@ -1664,7 +1664,7 @@ impl Runtime {
             OPEN_RECORD => self.open_record()?,
             REVERT_RECORD => self.revert_with_triggers(calc)?,
             SET_FIELD_BY_NAME => self.set_field_by_name(step, calc)?,
-            INSERT_CALC_RESULT => self.set_field(step, calc)?,
+            INSERT_CALC_RESULT => self.insert(step, calc)?,
             NEW_WINDOW => {
                 let name = match self.text_part(step, 0, calc) {
                     Ok(n) => n.filter(|n| !n.is_empty()),
@@ -1922,7 +1922,7 @@ impl Runtime {
             | EXTEND_FOUND_SET => self.found_step(step, calc)?,
             quickfind::PERFORM_QUICK_FIND => self.quick_find(step, calc)?,
             INSERT_TEXT | INSERT_CURRENT_DATE | INSERT_CURRENT_TIME | INSERT_CURRENT_USER => {
-                self.insert(step)?
+                self.insert(step, calc)?
             }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
@@ -2325,9 +2325,12 @@ impl Runtime {
 
     // ---- SCR-13: field steps ----
 
-    /// Insert Text / Current Date / Current Time / Current User Name, then
-    /// commit.
-    fn insert(&mut self, step: &Step) -> Result<u16, RecordError> {
+    /// Insert Text / Calculated Result / Current Date / Current Time /
+    /// Current User Name (SCR-13 v1.1 §2.3): a named field that is not
+    /// active is entered first (its triggers run), the insertion point at
+    /// its end; the text goes at the active field's selection, all of it
+    /// with « Sélectionner tout ». The record is not committed.
+    fn insert(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let (fid, field) = match writable(self.field_of(step)?) {
             Ok(t) => t,
             Err(c) => return Ok(c),
@@ -2338,14 +2341,30 @@ impl Runtime {
                 .get(&0)
                 .and_then(|p| p.name.clone())
                 .unwrap_or_default(),
+            INSERT_CALC_RESULT => match self.eval(step, 0, calc) {
+                Some(Ok(v)) => calc.text(&v),
+                Some(Err(c)) => return Ok(c),
+                None => String::new(),
+            },
             INSERT_CURRENT_DATE => (self.clock)().date,
             INSERT_CURRENT_TIME => (self.clock)().time,
             _ => self.user_name.clone(),
         };
         let rep = step.repetition.max(1);
-        let w = self.window();
-        let into_active = matches!(step.reference, Some(ObjRef::Field(fr))
-            if w.active.field == Some(fr) && w.active.repetition.max(1) == rep);
+        let active = |w: &Window| {
+            matches!(step.reference, Some(ObjRef::Field(fr))
+                if w.active.field == Some(fr) && w.active.repetition.max(1) == rep)
+        };
+        if !active(self.window())
+            && let Some(ObjRef::Field(fr)) = step.reference
+        {
+            let go = scripts::go_to_field(Some((fr, rep)), false, None);
+            let c = self.go_to_field_step(&go, calc)?;
+            if c != 0 && c != FIELD_MISSING {
+                return Ok(c);
+            }
+        }
+        let into_active = active(self.window());
         let c = match self.edit_target()?.filter(|_| into_active) {
             // APP-04 §2.4: into the active field, at its selection (all of
             // it with « Sélectionner tout »), undoable as typing.
@@ -2361,14 +2380,14 @@ impl Runtime {
                 }
                 c
             }
-            None => self.write_value(fid, &field, rep, &text)?,
+            // A field the layout does not show: appended (🔸).
+            None => {
+                let old = self.field_text(Some(&(u32::from(fid), field.clone())), rep)?;
+                let sel = editsteps::target(selects_all(step), None, old.chars().count() as u32);
+                self.write_value(fid, &field, rep, &splice(&old, sel, &text).0)?
+            }
         };
-        if c != 0 {
-            return Ok(c);
-        }
-        // SCR-13 🔸: the insert steps commit; the field stays active and
-        // its undo history is kept (APP-04 §2.4).
-        self.commit_records()
+        Ok(c)
     }
 
     /// *Remplacer contenu rubrique* over the found set (module notes).
@@ -4644,13 +4663,24 @@ impl Runtime {
     /// Cut, Copy, Paste, Clear, Select All and Set Selection (SCR-12
     /// §2.2–§2.5).
     fn edit(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        if step.reference.is_some() {
+        // v1.2 §2.5.1: a named field that is not active is entered first,
+        // the insertion point at its end.
+        let entered = match step.reference {
+            Some(ObjRef::Field(fr)) => self.window().active.field != Some(fr),
+            _ => false,
+        };
+        if entered {
             let c = self.go_to_field(step, calc);
             if c != 0 {
                 return Ok(c);
             }
         }
         let Some(t) = self.edit_target()? else {
+            // v1.2 §2.5: Copy with « select entire contents » and no field
+            // copies the record.
+            if step.code == COPY && selects_all(step) && step.reference.is_none() {
+                return self.copy_record();
+            }
             return Ok(COMMAND_UNAVAILABLE);
         };
         let len = t.text.chars().count() as u32;
@@ -4672,8 +4702,9 @@ impl Runtime {
             CUT => Edit::Cut,
             CLEAR => Edit::Clear,
             _ => {
-                let Some(c) = self.clipboard.text() else {
-                    return Ok(0);
+                // An empty clipboard has nothing to paste (v1.2 F03): 3.
+                let Some(c) = self.clipboard.text().filter(|c| !c.is_empty()) else {
+                    return Ok(COMMAND_UNAVAILABLE);
                 };
                 clip = c;
                 Edit::Paste(&clip)
@@ -4687,6 +4718,11 @@ impl Runtime {
         let after = e.selection;
         let Some(text) = e.text else {
             self.front().active.selection = after;
+            // v1.2 F05: Clear in a field it entered marks the record
+            // modified.
+            if entered && step.code == CLEAR {
+                return self.write_value(t.fid, &t.field, t.rep, &t.text);
+            }
             return Ok(0);
         };
         let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
@@ -4700,6 +4736,21 @@ impl Runtime {
         };
         self.record_edit(action, (t.text, sel), (text, after));
         self.front().active.selection = after;
+        Ok(0)
+    }
+
+    /// Copy with no field (SCR-12 v1.2 §2.5): the current record's values
+    /// separated by tabs (🔸 the fields of its table in id order,
+    /// repetition 1).
+    fn copy_record(&mut self) -> Result<u16, RecordError> {
+        if !self.has_record()? {
+            return Ok(COMMAND_UNAVAILABLE);
+        }
+        let mut values = vec![];
+        for f in read_fields(&self.file, self.window().record.table)?.fields {
+            values.push(self.field_text(Some(&f), 1)?);
+        }
+        self.clipboard.set_text(&values.join("\t"));
         Ok(0)
     }
 

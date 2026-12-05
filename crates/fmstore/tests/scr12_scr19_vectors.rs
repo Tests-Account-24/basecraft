@@ -514,3 +514,68 @@ fn scr12_scr19_vectors() {
 
     s.report("SCR-12/SCR-19");
 }
+
+const TABBED: &str = "\t\t\t\t\tJean Dupont";
+
+/// SCR-12 v1.2 F01–F08 (§2.5, §2.5.1) and SCR-13 v1.1 §2.3: Copy with no
+/// field, a named field that is not active, and where Insert Text writes.
+#[test]
+fn v12_named_fields_and_no_field() {
+    let (mut f, t) = ed();
+    let gf = || go_to_field(Some((t, 1)), false, None);
+    let ins = |select: bool| {
+        let mut s = scripts::insert_text(t, "XX");
+        if !select {
+            s.flags &= !scripts::SELECT_ALL;
+        }
+        s
+    };
+    let cases: Vec<(&str, Vec<Step>, &str, Option<&str>, u8)> = vec![
+        // (label, steps, log, clipboard after, open state)
+        // The table's five default fields come before `t` (🔸 the order).
+        ("F01", vec![copy(None, true)], "Jean Dupont|,||0", Some(TABBED), 0),
+        ("F02", vec![copy(None, false)], "Jean Dupont|,||3", Some(TABBED), 0),
+        ("F03", vec![copy(Some(t), false)], "Jean Dupont|12,0|t|0", Some(""), 0),
+        ("F03 paste", vec![paste(None, false, true, false)], "Jean Dupont|12,0|t|3", Some(""), 0),
+        ("F04", vec![cut(Some(t), false)], "Jean Dupont|12,0|t|0", Some(""), 0),
+        ("F05", vec![clear(Some(t), false)], "Jean Dupont|12,0|t|0", Some(""), 2),
+        ("F08", vec![gf(), sel("1", "4"), copy(Some(t), false)], "Jean Dupont|1,4|t|0", Some("Jean"), 0),
+        ("F06", vec![paste(Some(t), false, true, false)], "Jean DupontJean|16,0|t|0", Some("Jean"), 2),
+        ("V insert at end", vec![ins(false)], "Jean DupontXX|14,0|t|0", Some("Jean"), 2),
+        ("V insert at point", vec![gf(), sel("6", ""), ins(false)], "Jean XXDupont|8,0|t|0", Some("Jean"), 2),
+        ("V insert on selection", vec![gf(), sel("1", "4"), ins(false)], "XX Dupont|3,0|t|0", Some("Jean"), 2),
+        ("V insert all", vec![gf(), ins(true)], "XX|3,0|t|0", Some("Jean"), 2),
+    ];
+    let mut ids = vec![];
+    for (label, steps, ..) in &cases {
+        let mut all = vec![
+            set_error_capture(true),
+            scripts::revert_record(false),
+            go(2),
+            commit_records(false),
+        ];
+        if *label == "F03 paste" {
+            all.clear();
+            all.push(set_error_capture(true));
+        }
+        all.extend(steps.iter().cloned());
+        all.push(lg("x"));
+        ids.push(script(&mut f, label, all));
+    }
+    let mut rt = ok(Runtime::new(f, lay(), T));
+    rt.clipboard = Box::new(MemClipboard::default());
+    let mut ev = Eval {
+        fid: ok(u16::try_from(t.field)),
+    };
+    for ((label, _, log, clip, open), id) in cases.iter().zip(ids) {
+        rt.set_variable("$$L", 1, Value::empty());
+        ok(rt.run(id, Value::empty(), &mut ev));
+        let got = text(&rt.variable("$$L", 1));
+        let state = rt.window().record.open_state();
+        assert_eq!(
+            (got.as_str(), rt.clipboard.text().as_deref(), state),
+            (format!("x={log};").as_str(), *clip, *open),
+            "{label}"
+        );
+    }
+}

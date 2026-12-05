@@ -50,9 +50,10 @@
 //!   [`add_steps`] always numbers anew;
 //! - SCR-15 `06/05` (🔸 its meaning): written as observed, key `01` empty
 //!   for one request, key `00` = `00000006` for more; not read back;
-//! - SCR-13 Replace Field Contents' parts `0004`–`0006` (🔸): chosen
-//!   `0004` « use entry options », `0005` « update entry options », `0006`
-//!   unknown (always `00`); `01` when on;
+//! - SCR-13 v1.1 §2.1.1 Replace Field Contents' parts: `0004` « update
+//!   entry options », `0005` « use entry options », `0006` « perform
+//!   auto-enter options », `01` when on; `0006` is written off, as in the
+//!   stored vector (V05);
 //! - Insert From Index and Relookup flags were not read: chosen `1001`
 //!   (« Sélectionner tout », like the other inserts) and `0080` (no
 //!   dialog).
@@ -1567,9 +1568,9 @@ pub enum Replace {
         start: String,
         /// Part `0002` key `03`.
         increment: u32,
-        /// « use entry options » (part `0004`, 🔸).
+        /// « use entry options » (part `0005`, SCR-13 v1.1 §2.1.1).
         entry_options: bool,
-        /// « update entry options » (part `0005`, 🔸).
+        /// « update entry options » (part `0004`).
         update: bool,
     },
     /// Mode 3: a calculation in part `0000`.
@@ -1589,8 +1590,8 @@ pub fn replace_mode(s: &Step) -> Option<Replace> {
         2 => Some(Replace::Serial {
             start: s.parts.get(&3)?.name.clone().unwrap_or_default(),
             increment: word(2).unwrap_or(1),
-            entry_options: on(4),
-            update: on(5),
+            entry_options: on(5),
+            update: on(4),
         }),
         3 => Some(Replace::Calc(s.parts.get(&0)?.calc.clone()?)),
         _ => None,
@@ -1625,8 +1626,8 @@ pub fn replace_field_contents(field: FieldRef, how: Replace) -> Step {
                     mode(2),
                     (2, k03(increment.to_be_bytes().to_vec())),
                     (3, start),
-                    (4, flag(entry_options)),
-                    (5, flag(update)),
+                    (4, flag(update)),
+                    (5, flag(entry_options)),
                     (6, flag(false)),
                 ],
             )

@@ -68,8 +68,10 @@ pub struct Edited {
 
 /// `op` on `text` at `sel` (SCR-12 §2.3): Copy and Cut put the selection
 /// on the clipboard, Cut and Clear remove it (the cursor where it was),
-/// Paste replaces it (the cursor after). An empty selection (Copy, Cut,
-/// Clear) or clipboard (Paste) changes nothing.
+/// Paste replaces it (the cursor after). An empty selection changes no
+/// text, and Copy or Cut of it leaves no pasteable text on the clipboard
+/// (`Some("")`, v1.2 F03, F04); an empty clipboard (Paste) changes
+/// nothing (the step is 3, the host's).
 pub fn edit(text: &str, sel: (u32, u32), op: Edit) -> Edited {
     let chars: Vec<char> = text.chars().collect();
     let sel = clamp_selection(sel, chars.len() as u32);
@@ -89,7 +91,11 @@ pub fn edit(text: &str, sel: (u32, u32), op: Edit) -> Edited {
                 copied: None,
             }
         }
-        _ if n == 0 => same,
+        Edit::Clear if n == 0 => same,
+        _ if n == 0 => Edited {
+            copied: Some(String::new()),
+            ..same
+        },
         _ => {
             let picked: String = chars[s..s + n].iter().collect();
             let copied = (op != Edit::Clear).then_some(picked);
@@ -139,6 +145,12 @@ mod tests {
             (Some("eanJean"), (8, 0))
         );
         assert_eq!(edit(t, (12, 0), Edit::Cut).text, None);
+        // v1.2 F03, F04: Copy or Cut of an insertion point empties the
+        // clipboard.
+        for op in [Edit::Copy, Edit::Cut] {
+            assert_eq!(edit(t, (12, 0), op).copied.as_deref(), Some(""));
+        }
+        assert_eq!(edit(t, (12, 0), Edit::Clear).copied, None);
         assert_eq!(edit(t, (1, 2), Edit::Paste("")).text, None);
         assert_eq!(target(true, None, 4), (1, 4));
         assert_eq!(target(false, None, 4), (5, 0));

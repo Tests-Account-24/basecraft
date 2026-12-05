@@ -118,7 +118,7 @@ pub const UNSUPPORTED: &[u16] = &[
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
-mod bit {
+pub(crate) mod bit {
     /// "With dialog: Off".
     pub const NO_DIALOG: u32 = 0x80;
     /// Go to Portal Row, Insert…, Cut/Copy/Paste/Clear: select entire contents.
@@ -1015,12 +1015,13 @@ impl Engine {
         Ok(Flow::Next)
     }
 
-    /// Cut, Copy, Clear: the step's field or the active one; Copy with
-    /// neither copies the record.
+    /// Cut, Copy, Clear: the step's field or the active one; with
+    /// neither, Copy with « select entire contents » copies the record,
+    /// otherwise 3 (SCR-12 v1.2 §2.5).
     fn cut_copy_clear(&mut self, host: &mut dyn Host, s: &Step) -> Result<Flow, u32> {
         let f = s.inline_field().or(host.window().field);
         let Some(f) = f else {
-            if s.id == sid::COPY {
+            if s.id == sid::COPY && s.options & bit::SELECT != 0 {
                 return self.copy_records(host, false);
             }
             return Err(error::UNAVAILABLE);
@@ -1036,9 +1037,10 @@ impl Engine {
 
     /// Cut, Copy, Clear and Paste on field `f` (SCR-12 §2.3) through
     /// [`editsteps::edit`]: all of it with « select entire contents », else
-    /// the active field's selection. The engine's own (no spec row): a
-    /// step naming a field that is not active cuts, copies or clears all
-    /// of it, and pastes at its end.
+    /// the active field's selection. A field that is not active is
+    /// entered first, the insertion point at its end (v1.2 §2.5.1): Copy
+    /// and Cut there empty the clipboard, Clear marks the record modified,
+    /// Paste inserts at the end.
     pub(crate) fn clip_edit(
         &mut self,
         host: &mut dyn Host,
@@ -1053,8 +1055,7 @@ impl Engine {
             let (at, n) = w.selection;
             (at as u32 + 1, n as u32)
         });
-        let paste = matches!(op, Edit::Paste(_));
-        let all = s.options & bit::SELECT != 0 || (active.is_none() && !paste);
+        let all = s.options & bit::SELECT != 0;
         let sel = editsteps::target(all, active, len);
         let e = editsteps::edit(&v, sel, op);
         if let Some(c) = e.copied {
@@ -1062,9 +1063,15 @@ impl Engine {
             host.set_clipboard(c);
         }
         let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
+        let w = host.window();
+        if active.is_none() {
+            w.object.clear();
+        }
+        w.field = Some(f);
+        w.selection = zero(e.selection);
         let Some(text) = e.text else {
-            if active.is_some() {
-                host.window().selection = zero(e.selection);
+            if active.is_none() && op == Edit::Clear {
+                self.edit_field(host, f, Value::text(v), fmstore::undo::Action::Clear, None)?;
             }
             return Ok(());
         };

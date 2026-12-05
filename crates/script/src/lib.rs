@@ -2575,8 +2575,10 @@ impl Engine {
         Some(db.value(t.id, r, f.field).to_text())
     }
 
-    /// Insert steps: `text` replaces the field's contents (`select`) or
-    /// goes after them.
+    /// Insert steps (SCR-13 v1.1 §2.3, through fmstore's `editsteps`):
+    /// all of the field with « select »; else at the selection of the
+    /// active field, or at the end of a field that was not active, which
+    /// becomes the active one. The record stays open.
     fn insert(
         &mut self,
         host: &mut dyn Host,
@@ -2585,13 +2587,25 @@ impl Engine {
         select: bool,
     ) -> Result<(), u32> {
         let action = fmstore::undo::Action::Typing;
-        // fmstore::runtime::editsteps: all of the field with « select »,
-        // else the end (the engine appends, even into the active field).
         let old = self.field_value(host, f).unwrap_or_default();
         let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
-        let sel = editsteps::target(select, None, len);
-        let (new, _) = editsteps::splice(&old, sel, text);
-        self.edit_field(host, f, Value::text(new), action, None)
+        let w = host.window();
+        let active = (w.field == Some(f)).then(|| {
+            let (at, n) = w.selection;
+            (at as u32 + 1, n as u32)
+        });
+        let sel = editsteps::target(select, active, len);
+        let (new, at) = editsteps::splice(&old, sel, text);
+        let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
+        let sels = Some((zero(sel), zero((at, 0))));
+        self.edit_field(host, f, Value::text(new), action, sels)?;
+        let w = host.window();
+        if active.is_none() {
+            w.object.clear();
+        }
+        w.field = Some(f);
+        w.selection = zero((at, 0));
+        Ok(())
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {

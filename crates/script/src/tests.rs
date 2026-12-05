@@ -1335,3 +1335,58 @@ mod datafiles;
 mod net;
 mod steps;
 mod triggers;
+
+/// SCR-13 v1.1 §2.3 (V06–V08): Insert Text without « select » writes at
+/// the active field's selection; into a field that is not active it goes
+/// at the end, and that field becomes active. The record stays open.
+#[test]
+fn insert_text_where() {
+    let ins = |text: &str, select: bool| {
+        step(
+            id::INSERT_TEXT,
+            StepParams::InsertText {
+                target: fmp12::scripts::Target::Field(field(NAME)),
+                text: text.into(),
+                select,
+            },
+        )
+    };
+    let mut h = TestHost::new(PEOPLE);
+    let mut e = Engine::new(vec![]);
+    assert_eq!(e.run_step(&mut h, &ins("XX", false)).last_error, 0);
+    assert_eq!(h.db.value(T, 0, NAME).to_text(), "AnnXX");
+    assert_eq!((h.win.field, h.win.selection), (Some(field(NAME)), (5, 0)));
+    // Active, the insertion point after "A".
+    h.win.selection = (1, 0);
+    e.run_step(&mut h, &ins("y", false));
+    assert_eq!(h.db.value(T, 0, NAME).to_text(), "AynnXX");
+    // A selection is replaced; « select » replaces the whole field.
+    h.win.selection = (0, 2);
+    e.run_step(&mut h, &ins("Z", false));
+    assert_eq!(h.db.value(T, 0, NAME).to_text(), "ZnnXX");
+    e.run_step(&mut h, &ins("W", true));
+    assert_eq!(h.db.value(T, 0, NAME).to_text(), "W");
+    assert!(e.open.is_some(), "not committed");
+}
+
+/// SCR-12 v1.2 §2.5, §2.5.1 (F01–F05): with no field, Copy is 3 unless
+/// « select entire contents » is on (then it copies the record); a named
+/// field that is not active is entered, the insertion point at its end,
+/// and Copy there empties the clipboard.
+#[test]
+fn editing_with_no_or_another_field() {
+    use crate::steps::{bit, sid};
+    let mut h = TestHost::new(PEOPLE);
+    let mut e = Engine::new(vec![]);
+    let mut none = raw_step(sid::COPY, T, NAME, &[], 0);
+    none.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &none).last_error, error::UNAVAILABLE);
+    assert_eq!(e.clipboard, None);
+    none.options = bit::SELECT;
+    assert_eq!(e.run_step(&mut h, &none).last_error, 0);
+    assert!(e.clipboard.is_some(), "the record was copied");
+    let named = raw_step(sid::COPY, T, NAME, &[], 0);
+    assert_eq!(e.run_step(&mut h, &named).last_error, 0);
+    assert_eq!(e.clipboard.as_deref(), Some(""));
+    assert_eq!((h.win.field, h.win.selection), (Some(field(NAME)), (3, 0)));
+}
