@@ -157,6 +157,10 @@ pub fn stored_path(p: &fmp12::scripts::RawParams) -> Option<String> {
         .next()
 }
 
+/// A portal's occurrence, its related records, and its rows shown and
+/// initial row.
+type PortalRows = (u32, Vec<usize>, (u32, u32));
+
 impl Engine {
     /// Runs the steps of this module; `None` for any other step.
     pub(crate) fn exec_more(
@@ -868,10 +872,7 @@ impl Engine {
 
     /// [`Engine::active_portal`] with the portal's rows shown and its
     /// initial row.
-    fn active_portal_rows(
-        &mut self,
-        host: &mut dyn Host,
-    ) -> Result<(u32, Vec<usize>, (u32, u32)), u32> {
+    fn active_portal_rows(&mut self, host: &mut dyn Host) -> Result<PortalRows, u32> {
         let (_, to, rec) = Self::context(host);
         let w = host.window().clone();
         let db = host.db();
