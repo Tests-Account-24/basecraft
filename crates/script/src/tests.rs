@@ -708,7 +708,7 @@ fn calculations_see_the_found_set() {
     let report = step(
         id::EXIT_SCRIPT,
         StepParams::ExitScript(Some(calc(
-            "GetNthRecord ( People::Name ; 1 ) & \"|\" & Get ( FoundCount ) & \"|\" & Get ( SortState )",
+            "GetNthRecord ( People::Name ; 1 ) & \"|\" & Get(FoundCount) & \"|\" & Get ( SortState )",
         ))),
     );
     let (r, _, h) = run(
@@ -1274,6 +1274,23 @@ fn perf_script_loop() {
     let nested_time = t.elapsed();
     assert_eq!(r, "10000");
     println!("loop of 100000 Set Variable: {loop_time:?}; 10000 nested calls: {nested_time:?}");
+    let records = script(
+        1,
+        vec![
+            plain(id::LOOP),
+            plain(id::NEW_RECORD),
+            set_field(NAME, "\"N\" & Get(FoundCount)"),
+            cond(id::EXIT_LOOP_IF, "Get(FoundCount) >= 10004"),
+            plain(id::END_LOOP),
+            plain(id::COMMIT),
+            exit("Get(FoundCount)"),
+        ],
+    );
+    let t = std::time::Instant::now();
+    let (r, _, _) = run(vec![records], "");
+    let records_time = t.elapsed();
+    assert_eq!(r, "10004");
+    println!("loop of 10000 New Record + Set Field: {records_time:?}");
 }
 
 mod datafiles;
