@@ -133,3 +133,46 @@ fn compiled_from_key5() {
         assert_eq!(calc::compiled(&hex(k5)).unwrap(), hex(k6), "{k5}");
     }
 }
+
+/// CAL-42a/b on FileMaker's own formulas: every source form (key 5) and
+/// executable form (key 6) of the templates, scripts and layouts included,
+/// decodes with `fmformula` and encodes back byte for byte.
+#[test]
+fn template_formulas_reencode() {
+    use fmformula::{Form, decode, encode};
+    let (mut n, mut fails) = (0, Vec::new());
+    for path in template_files() {
+        let file = fmp12::File::open(&path).unwrap();
+        let mut nodes: BTreeMap<Vec<u32>, [Option<Vec<u8>>; 3]> = BTreeMap::new();
+        file.walk(|p, c| {
+            let (Some(p), Chunk::Kv { key, data }) = (fmp12::int_path(p), c) else {
+                return;
+            };
+            if (4..=6).contains(key) {
+                nodes.entry(p).or_default()[*key as usize - 4] = Some(data.to_vec());
+            }
+        })
+        .unwrap();
+        for (p, [k4, k5, k6]) in nodes {
+            let (Some(k4), Some(k5), Some(k6)) = (k4, k5, k6) else {
+                continue;
+            };
+            // Calculation nodes: key 4 is a context occurrence or `01 00`.
+            if k4 != [1, 0] && calc::context(&k4).is_none() {
+                continue;
+            }
+            n += 1;
+            for (bytes, form) in [(&k5, Form::Source), (&k6, Form::Exec)] {
+                match decode(bytes, form) {
+                    Ok(t) if encode(&t, form).as_ref() == Ok(bytes) => {}
+                    r => fails.push(format!("{p:?} {form:?}: {:?}", r.err())),
+                }
+            }
+        }
+    }
+    eprintln!("{n} formulas, {} not re-encoded", fails.len());
+    for f in fails.iter().take(20) {
+        eprintln!("{f}");
+    }
+    assert!(fails.is_empty());
+}

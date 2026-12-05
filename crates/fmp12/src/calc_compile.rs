@@ -1,4 +1,5 @@
-//! Calculation compiler: source text → token stream (key 5, keeps the
+//! The calculation compiler fmp12 had before `fmformula` (see
+//! [`crate::calc_legacy`]): source text → token stream (key 5, keeps the
 //! formatting) and compiled form (key 6, what FileMaker evaluates). Without
 //! key 6 FileMaker evaluates a calculation to "?" (FORMAT.md §11).
 //!
@@ -10,41 +11,7 @@
 use crate::calc_tables::{EXTERNAL, FUNCTIONS, FUNCTIONS2, GET_FLAGS};
 use crate::save::{encode_text, path_elem};
 
-/// Names a calculation can refer to.
-pub trait Resolve {
-    /// Table occurrences: (id, name).
-    fn occurrences(&self) -> Vec<(u32, String)>;
-    /// Fields (id, name) of the base table behind occurrence `to`.
-    fn fields(&self, to: u32) -> Vec<(u32, String)>;
-    /// Custom functions: (id, name).
-    fn custom_functions(&self) -> Vec<(u32, String)> {
-        Vec::new()
-    }
-}
-
-/// Keys 5 and 6 of a calculation node.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Compiled {
-    pub tokens: Vec<u8>,
-    pub compiled: Vec<u8>,
-    /// Fields referred to: (table occurrence, field id).
-    pub fields: Vec<(u32, u32)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompileError {
-    /// Character offset in the source.
-    pub at: usize,
-    pub message: String,
-}
-
-impl std::fmt::Display for CompileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (at character {})", self.message, self.at)
-    }
-}
-
-impl std::error::Error for CompileError {}
+use crate::calc::{CompileError, Compiled, Resolve};
 
 type Res<T> = Result<T, CompileError>;
 
@@ -56,24 +23,11 @@ fn err<T>(at: usize, message: impl Into<String>) -> Res<T> {
 }
 
 /// Compiles `src` for a calculation evaluated from occurrence `context`
-/// (0 for scripts and layouts: every field is then written `TO::Field`).
-pub fn compile(src: &str, context: u32, names: &dyn Resolve) -> Result<Compiled, CompileError> {
-    compile_with(src, context, &[], names)
-}
-
-/// Compiles the calculation of a custom function with parameters
-/// `params`: a parameter is written like a Let variable (`0B` name in key
-/// 5, `18 slot` in key 6), numbered from 0 in order. No context: fields
-/// are written `TO::Field`.
-pub fn compile_function(
-    src: &str,
-    params: &[String],
-    names: &dyn Resolve,
-) -> Result<Compiled, CompileError> {
-    compile_with(src, 0, params, names)
-}
-
-fn compile_with(
+/// (0 for scripts and layouts: every field is then written `TO::Field`),
+/// a custom function's with its parameters `params`: a parameter is
+/// written like a Let variable (`0B` name in key 5, `18 slot` in key 6),
+/// numbered from 0 in order.
+pub(crate) fn compile_with(
     src: &str,
     context: u32,
     params: &[String],
@@ -100,25 +54,8 @@ fn compile_with(
 
 /// Key 6 of a stored token stream (key 5). Scripts keep only key 5 in
 /// memory ([`crate::scripts::Calc`]); the writer derives key 6 with this.
-pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
-    Ok(parse(scan(tokens)?, &[])?.0)
-}
-
-/// Every function name the compiler knows, and every `Get` flag, sorted
-/// (for a calculation editor's function list).
-pub fn function_names() -> (Vec<&'static str>, Vec<&'static str>) {
-    let mut f: Vec<&str> = FUNCTIONS
-        .iter()
-        .map(|(_, n)| *n)
-        .chain(FUNCTIONS2.iter().map(|(_, _, n)| *n))
-        .chain(EXTERNAL.iter().map(|(_, _, n)| *n))
-        .filter(|n| *n != "Get")
-        .collect();
-    f.sort_unstable_by_key(|n| n.to_lowercase());
-    f.dedup();
-    let mut g: Vec<&str> = GET_FLAGS.iter().map(|(_, n)| *n).collect();
-    g.sort_unstable_by_key(|n| n.to_lowercase());
-    (f, g)
+pub fn compiled(tokens: &[u8], params: &[String]) -> Result<Vec<u8>, CompileError> {
+    Ok(parse(scan(tokens)?, params)?.0)
 }
 
 fn parse(toks: Vec<Tok>, params: &[String]) -> Res<(Vec<u8>, Parser)> {
@@ -166,7 +103,7 @@ fn parse(toks: Vec<Tok>, params: &[String]) -> Res<(Vec<u8>, Parser)> {
 /// Tokens of a stored key-5 stream, as [`lex`] makes them from text
 /// (`at` is a byte offset). Names stand for their token byte.
 fn scan(b: &[u8]) -> Res<Vec<Tok>> {
-    use crate::calc::{run, run_len};
+    use crate::calc_legacy::{run, run_len};
     let mut out = Vec::new();
     let mut i = 0;
     let bad = |i: usize| CompileError {
@@ -208,7 +145,7 @@ fn scan(b: &[u8]) -> Res<Vec<Tok>> {
             0x1B => {
                 let (id, n) = b
                     .get(i + 1..)
-                    .and_then(crate::calc::custom_ref)
+                    .and_then(crate::calc_legacy::custom_ref)
                     .ok_or_else(|| bad(i))?;
                 ((Kind::Custom(id), String::new()), 1 + n)
             }
@@ -225,7 +162,7 @@ fn scan(b: &[u8]) -> Res<Vec<Tok>> {
             0x10 => {
                 let n = b
                     .get(i..)
-                    .and_then(crate::calc::number_len)
+                    .and_then(crate::calc_legacy::number_len)
                     .ok_or_else(|| bad(i))?;
                 let c = b.get(i..i + n).ok_or_else(|| bad(i))?;
                 ((Kind::Num(c.to_vec()), String::new()), n + 2)
@@ -656,7 +593,8 @@ fn lex(src: &str, context: u32, names: &dyn Resolve) -> Res<Vec<Tok>> {
                 k5,
                 text: w,
             });
-        } else if let Some((id, _)) = customs.iter().find(|(_, n)| n.eq_ignore_ascii_case(&w)) {
+        } else if let Some((id, _, _)) = customs.iter().find(|(_, n, _)| n.eq_ignore_ascii_case(&w))
+        {
             out.push(Tok {
                 kind: Kind::Custom(*id),
                 at,

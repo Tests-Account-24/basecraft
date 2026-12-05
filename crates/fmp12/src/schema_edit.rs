@@ -1023,7 +1023,7 @@ impl Editor {
                 .custom_functions()
                 .into_iter()
                 .filter(|f| f.kind == custom_functions::Kind::Function)
-                .map(|f| (f.id, f.name))
+                .map(|f| (f.id, f.name, f.params.len()))
                 .collect(),
         }
     }
