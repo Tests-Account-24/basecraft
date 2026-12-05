@@ -295,7 +295,7 @@ pub(crate) fn sort_body(
                         let kind = match st.order[i].1 {
                             SortOrder::Ascending => 0,
                             SortOrder::Descending => 1,
-                            SortOrder::Custom(_) => 2,
+                            SortOrder::Custom(_) | SortOrder::CustomReversed(_) => 2,
                         };
                         order_icon(ui.painter(), at(o, [x + 207.0, 71.0, 16.0, 16.0]), kind);
                     }
@@ -344,7 +344,7 @@ pub(crate) fn sort_body(
     let active = st.pick.is_some() || st.sel.is_some();
     let before = st.kind;
     let custom = match st.kind {
-        SortOrder::Custom(v) => Some(v),
+        SortOrder::Custom(v) | SortOrder::CustomReversed(v) => Some(v),
         _ => None,
     };
     let orders = [

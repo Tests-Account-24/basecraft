@@ -2219,10 +2219,22 @@ impl Runtime {
                             let Some(name) = self.local_name(&st, e.occ, e.field)? else {
                                 return Ok(FIELD_MISSING);
                             };
-                            // 🔸 no value list order here: ascending.
+                            // FND-04 v1.2 §2.9.1; a list's custom values only
+                            // (🔸 a list of field values sorts as ascending).
+                            let items = |v| {
+                                crate::valuelists::read_value_lists(&self.file)
+                                    .ok()
+                                    .and_then(|mut l| l.remove(&v))
+                                    .map(|l| l.values)
+                                    .unwrap_or_default()
+                            };
                             let dir = match foundsteps::sort_order(e) {
                                 foundsteps::SortDir::Descending => Order::Descending,
-                                _ => Order::Ascending,
+                                foundsteps::SortDir::Ascending => Order::Ascending,
+                                foundsteps::SortDir::ValueList(v) => Order::ValueList(items(v)),
+                                foundsteps::SortDir::ReversedValueList(v) => {
+                                    Order::ReversedValueList(items(v))
+                                }
                             };
                             keys.push(SortKey {
                                 language: e.lang(),

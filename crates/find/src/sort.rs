@@ -29,6 +29,9 @@ pub enum Order {
     /// « Tri selon liste de valeurs »: the list's items, in order. An item
     /// `-` is a separator, where the empty values go (🔸 §2.4).
     ValueList(Vec<String>),
+    /// A value-list key stored with the direction `01` (§2.9.1): the exact
+    /// reverse of [`Order::ValueList`].
+    ReversedValueList(Vec<String>),
 }
 
 /// One line of *Ordre de tri*.
@@ -213,10 +216,17 @@ struct Column {
     vals: Vec<(usize, Val)>,
     descending: bool,
     value_list: bool,
+    /// §2.9.1: a value-list order reversed as a whole.
+    reversed: bool,
 }
 
 impl Column {
     fn cmp(&self, a: usize, b: usize, blanks_last: bool) -> Ordering {
+        let o = self.cmp_forward(a, b, blanks_last);
+        if self.reversed { o.reverse() } else { o }
+    }
+
+    fn cmp_forward(&self, a: usize, b: usize, blanks_last: bool) -> Ordering {
         let ((ra, va), (rb, vb)) = (&self.vals[a], &self.vals[b]);
         let rank = ra.cmp(rb);
         if rank.is_ne() || (self.value_list && *ra < usize::MAX) {
@@ -264,7 +274,7 @@ pub fn sort<T: Table + ?Sized>(
             _ => index_lang,
         };
         let items: Option<Vec<Val>> = match &k.order {
-            Order::ValueList(items) => Some(
+            Order::ValueList(items) | Order::ReversedValueList(items) => Some(
                 items
                     .iter()
                     .map(|i| match i.as_str() {
@@ -294,6 +304,7 @@ pub fn sort<T: Table + ?Sized>(
             vals,
             descending: k.order == Order::Descending,
             value_list: items.is_some(),
+            reversed: matches!(k.order, Order::ReversedValueList(_)),
         });
     }
     let blanks = spec.blanks_last;

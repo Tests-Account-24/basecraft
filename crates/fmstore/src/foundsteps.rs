@@ -16,12 +16,16 @@ pub enum SortDir {
     Descending,
     /// By the order of this value list.
     ValueList(u32),
+    /// The exact reverse of [`SortDir::ValueList`] (FND-04 v1.2 §2.9.1).
+    ReversedValueList(u32),
 }
 
-/// The order of entry `e`: its value list when it has one (direction
-/// `02`, or `00` as FileMaker's templates store it), else its direction.
+/// The order of entry `e` (FND-04 v1.2 §2.9.1): with a value list,
+/// direction `00` or `02` is the list's order and `01` its reverse;
+/// without one, its direction.
 pub fn sort_order(e: &SortEntry) -> SortDir {
     match (e.value_list, e.direction) {
+        (Some(v), DESCENDING) => SortDir::ReversedValueList(v),
         (Some(v), _) => SortDir::ValueList(v),
         (None, DESCENDING) => SortDir::Descending,
         // 🔸 `02` without a value list: ascending.
@@ -127,7 +131,13 @@ mod tests {
         let mut e = SortEntry::new(1_065_089, 7, true);
         assert_eq!(sort_order(&e), SortDir::Descending);
         e.value_list = Some(3);
-        assert_eq!(sort_order(&e), SortDir::ValueList(3));
+        // FND-04 v1.2 §2.9.1: `01` with a value list is the reverse; `00`
+        // (Tasks' « Sort by Status ») is the same as `02`.
+        assert_eq!(sort_order(&e), SortDir::ReversedValueList(3));
+        for d in [0, 2] {
+            e.direction = d;
+            assert_eq!(sort_order(&e), SortDir::ValueList(3));
+        }
         // SCR-15 §2.3: include t = jean, then omit n > 5.
         let f = |field| FieldRef {
             occurrence: 1_065_089,

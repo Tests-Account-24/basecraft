@@ -2782,6 +2782,9 @@ pub fn sort(db: &Database, from: u32, found: &mut [usize], keys: &[(FieldRef, So
                 SortOrder::Ascending => Order::Ascending,
                 SortOrder::Descending => Order::Descending,
                 SortOrder::Custom(v) => Order::ValueList(db.value_list_values(*v)),
+                SortOrder::CustomReversed(v) => {
+                    Order::ReversedValueList(db.value_list_values(*v))
+                }
             };
             let key = if f.to == from {
                 f.field

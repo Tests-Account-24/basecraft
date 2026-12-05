@@ -279,6 +279,9 @@ pub enum SortOrder {
     Descending,
     /// By the order of a value list.
     Custom(u32),
+    /// The exact reverse of [`SortOrder::Custom`]: a value-list key stored
+    /// with direction `01` (FND-04 v1.2 §2.9.1).
+    CustomReversed(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,34 +403,34 @@ impl Step {
         step_name(self.id)
     }
 
-    /// Bytes 6–19 of the record: inline references.
-    fn block(&self) -> [u8; 14] {
-        let mut b = [0; 14];
-        if let Some(s) = self.raw.get(6..20.min(self.raw.len())) {
+    /// The object reference of bytes 6–15, read by
+    /// `fmstore::scripts::decode_ref` (SCR-01 §2.3.1: the fillers after
+    /// it are not checked).
+    fn reference(&self) -> Option<fmstore::scripts::ObjRef> {
+        let mut b = [0; 10];
+        if let Some(s) = self.raw.get(6..16.min(self.raw.len())) {
             b[..s.len()].copy_from_slice(s);
         }
-        b
+        fmstore::scripts::decode_ref(&b).ok()?.0
     }
 
-    /// Length-prefixed value at `off` of the inline block.
-    fn slot(&self, off: usize) -> Vec<u8> {
-        let b = self.block();
-        let n = b[off] as usize;
-        b.get(off + 1..off + 1 + n).unwrap_or_default().to_vec()
-    }
-
-    /// Object id of the first slot (`01` + path integer): layout, script.
+    /// The script or layout the step names.
     pub fn inline_id(&self) -> Option<u32> {
-        id_ref(&self.slot(0))
+        match self.reference()? {
+            fmstore::scripts::ObjRef::Object(id) => Some(crate::store_id(id)),
+            _ => None,
+        }
     }
 
-    /// Field of the inline block: TO at 0, field at 6, repetition at 12.
+    /// The field the step names, with the repetition of bytes 18–19.
     pub fn inline_field(&self) -> Option<FieldRef> {
-        let b = self.block();
+        let fmstore::scripts::ObjRef::Field(f) = self.reference()? else {
+            return None;
+        };
+        let rep = self.raw.get(18..20).map_or(0, |r| u16::from_be_bytes([r[0], r[1]]));
         Some(FieldRef {
-            to: to_ref(&self.slot(0))?,
-            field: id_ref(&self.slot(6))?,
-            repetition: u16::from_be_bytes([b[12], b[13]]),
+            repetition: rep,
+            ..FieldRef::from(f)
         })
     }
 
@@ -607,6 +610,7 @@ pub(crate) fn sort_spec(b: &[u8]) -> Vec<(FieldRef, SortOrder)> {
         use fmstore::runtime::foundsteps::{SortDir, sort_order};
         let order = match sort_order(&e) {
             SortDir::ValueList(v) => SortOrder::Custom(crate::store_id(v)),
+            SortDir::ReversedValueList(v) => SortOrder::CustomReversed(crate::store_id(v)),
             SortDir::Descending => SortOrder::Descending,
             SortDir::Ascending => SortOrder::Ascending,
         };

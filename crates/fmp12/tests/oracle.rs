@@ -712,7 +712,7 @@ fn check_step(
                 let ty = match o {
                     SortOrder::Ascending => "Ascending",
                     SortOrder::Descending => "Descending",
-                    SortOrder::Custom(v) => {
+                    SortOrder::Custom(v) | SortOrder::CustomReversed(v) => {
                         let vl = x
                             .descendants()
                             .find(|c| c.has_tag_name("ValueListReference"))
