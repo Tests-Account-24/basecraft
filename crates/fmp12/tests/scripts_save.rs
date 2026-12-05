@@ -542,6 +542,41 @@ fn rename_and_edit_keep_key8() {
     assert_eq!(key8(&out), before);
 }
 
+/// SCR-01 v1.3 §2.6, V1213: reordering scripts or moving one into a
+/// folder keeps key 8; creating a folder changes it (🔸 BaseCraft's own
+/// digest, the formula is unknown).
+#[test]
+fn reorder_and_folders_keep_key8() {
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let s = |id, name: &str, options| Script {
+        id,
+        name: name.into(),
+        options,
+        steps: vec![],
+    };
+    let list = vec![s(1, "p001", 8), s(2, "nm", 8)];
+    let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    let before = key8(&one);
+    // `nm` dragged to the top.
+    let mut list = scripts(&one).unwrap();
+    list.reverse();
+    let out = fmp12::File::from_bytes(save_scripts(&one, &list).unwrap()).unwrap();
+    assert_eq!(scripts(&out).unwrap()[0].name, "nm");
+    assert_eq!(key8(&out), before);
+    // Creating folder `FX`: changed.
+    list.push(s(3, "FX", 9));
+    let fx = fmp12::File::from_bytes(save_scripts(&out, &list).unwrap()).unwrap();
+    let with_folder = key8(&fx);
+    assert_ne!(with_folder, before);
+    // `p001` moved after the folder: unchanged.
+    let mut list = scripts(&fx).unwrap();
+    let p = list.remove(1);
+    list.push(p);
+    let moved = fmp12::File::from_bytes(save_scripts(&fx, &list).unwrap()).unwrap();
+    assert_eq!(scripts(&moved).unwrap()[2].name, "p001");
+    assert_eq!(key8(&moved), with_folder);
+}
+
 /// SCR-01 v1.2 §2.3, V1203: the steps keep their numbers when reordered
 /// (5, 1, 3, 4 after moving step 5 up and deleting step 2) and their
 /// parameters; `[S].[5]` key 0 is the highest number.

@@ -1017,6 +1017,30 @@ impl engine::Env for ScriptEnv<'_> {
     }
 }
 
+/// Whether a field object showing `count` repetitions (field 8.3) from
+/// `first` (8.2.3) shows repetition `r` (SCR-11 v1.3 §2.2).
+fn object_shows(first: u64, count: u64, r: u16) -> bool {
+    let first = u16::try_from(first.max(1)).unwrap_or(1);
+    let count = u16::try_from(count.max(1)).unwrap_or(u16::MAX);
+    navsteps::shown_repetition(Some(r), first, count).is_some()
+}
+
+/// The (first repetition, repetitions shown) of each object of the
+/// current layout that shows field `field` of occurrence `to`.
+fn field_objects(host: &mut dyn Host, to: u32, field: u32) -> Vec<(u64, u64)> {
+    let layout = host.window().layout;
+    let db = host.db();
+    let Some(l) = db.layouts.iter().find(|l| l.id == layout) else {
+        return vec![];
+    };
+    l.objects
+        .iter()
+        .filter_map(|o| Some((o.field?, o.repetitions)))
+        .filter(|((t, f, _), _)| (t & 0xFFF) as u32 == to && *f as u32 == field)
+        .map(|((_, _, first), n)| (first, n))
+        .collect()
+}
+
 fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
@@ -1765,7 +1789,7 @@ impl Engine {
                 _,
             ) => match target {
                 Target::Variable(name) => self.put_var(frame, name, 1, Value::text(text)),
-                Target::Field(f) => self.insert(host, *f, text, *select)?,
+                Target::Field(f) => self.insert_step(host, *f, text, *select)?,
                 Target::None => return Err(error::FIELD_MISSING),
             },
             (
@@ -1800,7 +1824,7 @@ impl Engine {
                     }
                     (None, Some(f)) => {
                         let text = engine::stored_text(&v, &host.db().locale);
-                        self.insert(host, f, &text, select)?;
+                        self.insert_step(host, f, &text, select)?;
                     }
                     // SCR-12 §2.5: Paste with no active field is 3.
                     (None, None) if s.id == id::PASTE => return Err(error::UNAVAILABLE),
@@ -2052,10 +2076,10 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, select }, _) => {
-                // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
-                // field's own repetitions, 102 and no field active. A field
-                // of one repetition enters it (v1.0, an object that shows
-                // one repetition; 🔸 N07 against N20).
+                // SCR-11 v1.3 §2.2: the repetition given, or 1, provided
+                // some object on the layout shows it; otherwise 102 and no
+                // field active. Whether the field is on the layout at all
+                // stays the host's (`Host::go_to_field`).
                 let mut field = *field;
                 if let Some(f) = &mut field {
                     let count = host
@@ -2064,8 +2088,10 @@ impl Engine {
                         .and_then(|t| t.field(f.field))
                         .map_or(1, |d| d.def.max_repetitions());
                     let rep = (f.repetition > 0).then_some(f.repetition);
-                    let one = (count <= 1).then_some(1);
-                    let Some(rep) = navsteps::wanted_repetition(rep, count).or(one) else {
+                    let objs = field_objects(host, f.to, f.field);
+                    let shows =
+                        |r| objs.is_empty() || objs.iter().any(|&(a, n)| object_shows(a, n, r));
+                    let Some(rep) = navsteps::wanted_repetition(rep, count, shows) else {
                         host.window().field = None;
                         return Err(error::FIELD_MISSING);
                     };
@@ -2095,20 +2121,23 @@ impl Engine {
                     Err(error::OBJECT_MISSING as u16),
                     |l| {
                         let all = l.objects.iter().map(|o| (o, Some(&o.name)));
-                        navsteps::object_named(all, &n).map(|o| (o.name.clone(), o.field))
+                        navsteps::object_named(all, &n)
+                            .map(|o| (o.name.clone(), o.field, o.repetitions))
                     },
                 );
-                let (n, field) = named.map_err(u32::from)?;
-                // SCR-11 v1.2 §2.4: beyond the field's own repetitions, 102
-                // and no field or object active.
-                if let Some((t, f, _)) = field {
+                let (n, field, shown) = named.map_err(u32::from)?;
+                // SCR-11 v1.3 §2.4: beyond the field's own repetitions, or
+                // one the object does not show, 102 and no field or object
+                // active.
+                if let Some((t, f, first)) = field {
                     let count = host
                         .db()
                         .table_of((t & 0xFFF) as u32)
                         .and_then(|t| t.field(f as u32))
                         .map_or(1, |d| d.def.max_repetitions());
                     let r = u16::try_from(r).ok();
-                    if navsteps::wanted_repetition(r, count).is_none() {
+                    let shows = |r| object_shows(first, shown, r);
+                    if navsteps::wanted_repetition(r, count, shows).is_none() {
                         let w = host.window();
                         w.field = None;
                         w.object.clear();
@@ -2573,6 +2602,23 @@ impl Engine {
             *db.related(to, rec?, f.to).first()?
         };
         Some(db.value(t.id, r, f.field).to_text())
+    }
+
+    /// Insert Text, Insert Calculated Result, Insert Current Date, Time
+    /// and User Name (SCR-13): into a field that is not active and that no
+    /// object of the layout shows, 102 and nothing written (v1.2 §2.3,
+    /// V13); otherwise [`Self::insert`].
+    fn insert_step(
+        &mut self,
+        host: &mut dyn Host,
+        f: FieldRef,
+        text: &str,
+        select: bool,
+    ) -> Result<(), u32> {
+        if host.window().field != Some(f) && field_objects(host, f.to, f.field).is_empty() {
+            return Err(error::FIELD_MISSING);
+        }
+        self.insert(host, f, text, select)
     }
 
     /// Insert steps (SCR-13 v1.1 §2.3, through fmstore's `editsteps`):

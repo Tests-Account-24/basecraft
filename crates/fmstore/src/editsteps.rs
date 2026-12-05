@@ -111,9 +111,25 @@ pub fn edit(text: &str, sel: (u32, u32), op: Edit) -> Edited {
     }
 }
 
+/// The order Copy with no field copies the record's fields in (SCR-12
+/// v1.3 §2.5, F10): its field objects, given with their top, from top to
+/// bottom on the layout; not the tab order, object order or field
+/// creation order. 🔸 Objects on one row keep their given order.
+pub fn copy_order<T>(mut objects: Vec<(f64, T)>) -> Vec<T> {
+    objects.sort_by(|a, b| a.0.total_cmp(&b.0));
+    objects.into_iter().map(|o| o.1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v1.3 F10: `n`, `t`, `d` placed top to bottom as `t`, `d`, `n`.
+    #[test]
+    fn record_copy_order() {
+        let objs = vec![(90.0, "n"), (10.0, "t"), (50.0, "d")];
+        assert_eq!(copy_order(objs), ["t", "d", "n"]);
+    }
 
     #[test]
     fn selections() {

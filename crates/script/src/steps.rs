@@ -1072,7 +1072,9 @@ impl Engine {
         w.field = Some(f);
         w.selection = zero(e.selection);
         let Some(text) = e.text else {
-            if active.is_none() && op == Edit::Clear {
+            // v1.2 F05, v1.3 F11: Clear of an empty selection marks the
+            // record modified, whether the field was active or not.
+            if op == Edit::Clear {
                 self.edit_field(host, f, Value::text(v), fmstore::undo::Action::Clear, None)?;
             }
             return Ok(());
@@ -1087,10 +1089,11 @@ impl Engine {
     }
 
     /// Copy Record (`all` = Copy All Records): the layout's fields of the
-    /// table, tab-separated, one record per line.
+    /// table, tab-separated, one record per line; the fields top to bottom
+    /// (SCR-12 v1.3 F10, `editsteps::copy_order`).
     fn copy_records(&mut self, host: &mut dyn Host, all: bool) -> Result<Flow, u32> {
         let (table, _, rec) = Self::context(host);
-        let fields = layout_fields(host);
+        let fields = editsteps::copy_order(layout_field_objects(host));
         let records = if all {
             host.window().found.clone()
         } else {
@@ -1313,6 +1316,14 @@ fn ui(r: UiRequest) -> Result<Flow, u32> {
 /// Fields of the current layout in object order (FileMaker's default tab
 /// order; ponytail: a custom tab order is not decoded).
 fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
+    layout_field_objects(host)
+        .into_iter()
+        .map(|f| f.1)
+        .collect()
+}
+
+/// The current layout's field objects in object order, with their top.
+fn layout_field_objects(host: &mut dyn Host) -> Vec<(f64, FieldRef)> {
     let layout = host.window().layout;
     host.db()
         .layouts
@@ -1322,11 +1333,14 @@ fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
             l.objects
                 .iter()
                 .filter(|o| o.kind == 1)
-                .filter_map(|o| o.field)
-                .map(|(t, f, r)| FieldRef {
-                    to: (t & 0xFFF) as u32,
-                    field: f as u32,
-                    repetition: r.max(1) as u16,
+                .filter_map(|o| Some((o.bounds.top, o.field?)))
+                .map(|(top, (t, f, r))| {
+                    let f = FieldRef {
+                        to: (t & 0xFFF) as u32,
+                        field: f as u32,
+                        repetition: r.max(1) as u16,
+                    };
+                    (top, f)
                 })
                 .collect()
         })

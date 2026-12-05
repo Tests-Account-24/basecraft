@@ -449,7 +449,7 @@ fn fields(t: &mut Tally, nav: &Nav) {
     );
     t.log(
         nav,
-        "§2.2 table + N07",
+        "§2.2 table; v1.3: n[2] not shown is 102 (N07 withdrawn)",
         vec![
             gf("n", 1),
             nav.lg("a"),
@@ -463,7 +463,7 @@ fn fields(t: &mut Tally, nav: &Nav) {
             nav.lg("e"),
         ],
         &(line("a", "0/P/n/1/0/fn/50/1")
-            + &line("b", "0/P/n/1/0/fn/50/1")
+            + &line("b", "102/P//0/0//50/1")
             + &line("c", "0/P/t/1/0//50/1")
             + &line("d", "0/P/t/1/0/pt/50/1")
             + &line("e", ON_P)),
