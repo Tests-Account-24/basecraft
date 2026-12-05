@@ -957,9 +957,10 @@ pub(crate) mod tests {
 
         // Amount shown with two fixed decimals on layout 1.
         let mut f = fmp12::formats::Format::new_default();
-        f.number.flags = fmp12::formats::num::FIXED_DIGITS;
-        f.number.digits = 2;
-        f.number.decimal = '.';
+        f.fmt.number.style = cal01::display::NumberStyle::Decimal;
+        f.fmt.number.decimals = Some(2);
+        f.fmt.number.system_separators = false;
+        f.fmt.number.decimal_sep = '.';
         db.layouts.push(fmp12::layouts::Layout {
             id: 1,
             table_occurrence: T as u64,

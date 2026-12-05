@@ -597,6 +597,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Hours" => "Heures",
         "Minutes" => "Minutes",
         "Seconds" => "Secondes",
+        "24-hour" => "24 heures",
         "Minutes and seconds" => "Minutes et secondes",
         "Only objects directly above" => "Uniquement les objets situés juste au-dessus",
         "Also resize enclosing part" => "Redimensionner aussi la partie englobante",

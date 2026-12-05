@@ -1382,7 +1382,7 @@ fn cal20_cal31_35_39_runtime() {
 /// LAY-03 §2.1 through the runtime: `fnd::n` of record 1 set to the text
 /// `1,50`, then `GetLayoutObjectAttribute ( "fn" ; "content" )` under each
 /// format of [`Runtime::object_formats`] (none: the value's own text),
-/// then from the object's stored key `0D` (v1.1 §2.7; the map wins).
+/// then from the object's stored key `0D` (v1.2 §2.8; the map wins).
 #[test]
 fn lay03_content() {
     use cal01::display::{FieldFormat, NumberFormat, NumberStyle as N};
@@ -1402,6 +1402,9 @@ fn lay03_content() {
         v[6..8].copy_from_slice(&[0x20, 0xAC]);
         v[18..22].copy_from_slice(&[0x20, 0x2F, 0x00, 0x2C]);
         v[27] = 2;
+        // v1.2 §2.8.1: the Boolean labels at 28 and 44.
+        v[28..34].copy_from_slice(&[0, b'O', 0, b'u', 0, b'i']);
+        v[44..50].copy_from_slice(&[0, b'N', 0, b'o', 0, b'n']);
         v[151] = 0x9F;
         v
     };

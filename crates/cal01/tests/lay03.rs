@@ -369,3 +369,293 @@ fn lay03_vectors() {
     }
     assert!(t.fails.is_empty(), "{:#?}", t.fails);
 }
+
+/// LAY-03 v1.2 §2.8.3–2.8.6 (V01–V32): records n = −1234,5 / 1234,5 / 0;
+/// d = 2020-01-05 / 2020-11-25 / 2019-12-31; h = 8:05:03,25 / 0:05:03 /
+/// 13:45:30. An empty want is a cell the spec leaves blank.
+#[test]
+fn lay03_v12_vectors() {
+    use cal01::display::{DateOptions, Lead};
+    let mut t = Tally::default();
+    let ns = ["-1234,5", "1234,5", "0"];
+    let n2 = |f: NumberFormat| {
+        numf(NumberFormat {
+            decimals: Some(2),
+            ..f
+        })
+    };
+    let objsep = NumberFormat {
+        system_separators: false,
+        thousands_sep: '.',
+        decimal_sep: '_',
+        ..NumberFormat::default()
+    };
+    let cur = |notation, negative| NumberFormat {
+        style: N::Currency,
+        notation,
+        negative,
+        ..NumberFormat::default()
+    };
+    let rows: Vec<(&str, FieldFormat, [&str; 3])> = vec![
+        (
+            "V01",
+            n2(NumberFormat {
+                style: N::Decimal,
+                thousands: true,
+                ..objsep.clone()
+            }),
+            ["-1.234_50", "1.234_50", "0_00"],
+        ),
+        (
+            "V02",
+            n2(NumberFormat {
+                style: N::Decimal,
+                thousands: true,
+                ..NumberFormat::default()
+            }),
+            ["-1\u{202F}234,50", "1\u{202F}234,50", "0,00"],
+        ),
+        (
+            "V03",
+            n2(NumberFormat {
+                style: N::Decimal,
+                ..objsep
+            }),
+            ["-1234_50", "1234_50", "0_00"],
+        ),
+        (
+            "V04",
+            n2(cur(Notation::After, Negative::Minus)),
+            ["-1234,50€", "1234,50€", "0,00€"],
+        ),
+        (
+            "V05",
+            n2(cur(Notation::SignSymbol, Negative::Minus)),
+            ["-€1234,50", "€1234,50", "€0,00"],
+        ),
+        (
+            "V06",
+            n2(cur(Notation::SymbolSign, Negative::Minus)),
+            ["€-1234,50", "€1234,50", "€0,00"],
+        ),
+        (
+            "V07",
+            n2(cur(Notation::After, Negative::Parens)),
+            ["(1234,50€)", "", ""],
+        ),
+        (
+            "V08",
+            n2(cur(Notation::SymbolSign, Negative::Parens)),
+            ["€(1234,50)", "€1234,50", "€0,00"],
+        ),
+        (
+            "V09",
+            numf(NumberFormat {
+                style: N::Boolean,
+                true_label: "VRAI".into(),
+                false_label: "FAUX".into(),
+                ..NumberFormat::default()
+            }),
+            ["VRAI", "VRAI", "FAUX"],
+        ),
+        (
+            "V10 6",
+            n2(NumberFormat {
+                style: N::Decimal,
+                negative: Negative::Absolute6,
+                ..NumberFormat::default()
+            }),
+            ["1234,50", "1234,50", "0,00"],
+        ),
+        (
+            "V10 7",
+            n2(NumberFormat {
+                style: N::Decimal,
+                negative: Negative::Absolute7,
+                ..NumberFormat::default()
+            }),
+            ["1234,50", "", ""],
+        ),
+        (
+            "V11",
+            n2(NumberFormat {
+                style: N::Decimal,
+                negative_color: true,
+                color: [0xFF, 0, 0, 0],
+                ..NumberFormat::default()
+            }),
+            ["-1234,50", "", ""],
+        ),
+    ];
+    for (id, f, wants) in &rows {
+        for (v, w) in ns.iter().zip(wants) {
+            if !w.is_empty() {
+                t.is(id, v, "Number", f, w);
+            }
+        }
+    }
+
+    // §2.8.4–2.8.5: dates.
+    let ds = ["05/01/2020", "25/11/2020", "31/12/2019"];
+    let df = |date, day_lead, month_lead| FieldFormat {
+        date,
+        date_opts: DateOptions {
+            day_lead,
+            month_lead,
+            ..DateOptions::default()
+        },
+        ..FieldFormat::default()
+    };
+    let custom = |elements, seps: [&str; 5], day_lead| FieldFormat {
+        date: D::Custom,
+        date_opts: DateOptions {
+            day_lead,
+            elements,
+            separators: seps.map(String::from),
+            ..DateOptions::default()
+        },
+        ..FieldFormat::default()
+    };
+    let (no, sp, z) = (Lead::None, Lead::Space, Lead::Zero);
+    let rows: Vec<(&str, FieldFormat, [&str; 3])> = vec![
+        ("V13", df(D::Short2, no, no), ["5/1/20", "25/11/20", ""]),
+        (
+            "V14",
+            df(D::Short2, sp, sp),
+            [" 5/ 1/20", "25/11/20", "31/12/19"],
+        ),
+        ("V15", df(D::Short4, no, no), ["5/1/2020", "25/11/2020", ""]),
+        (
+            "V16",
+            df(D::Short4, sp, sp),
+            [" 5/ 1/2020", "25/11/2020", ""],
+        ),
+        (
+            "V17",
+            df(D::AbbrevMonth, no, no),
+            ["5 janv. 2020", "25 nov. 2020", ""],
+        ),
+        (
+            "V18",
+            df(D::AbbrevWeekday, no, no),
+            ["dim. 5 janv. 2020", "mer. 25 nov. 2020", ""],
+        ),
+        (
+            "V19",
+            df(D::LongWeekday, sp, sp),
+            ["dimanche  5 janvier 2020", "mercredi 25 novembre 2020", ""],
+        ),
+        (
+            "V20",
+            custom([3, 1, 6, 8], ["", ", ", " ", " ", ""], no),
+            ["dimanche, 5 janvier 2020", "mercredi, 25 novembre 2020", ""],
+        ),
+        (
+            "V21",
+            custom([1, 4, 7, 0], ["", "-", "-", "", ""], z),
+            ["05-01-20", "25-11-20", "31-12-19"],
+        ),
+        (
+            "V22",
+            custom([9, 10, 2, 5], ["[", "|", "|", "|", "]"], z),
+            [
+                "[T1|1er trimestre|dim.|janv.]",
+                "[T4|4ème trimestre|mer.|nov.]",
+                "",
+            ],
+        ),
+    ];
+    for (id, f, wants) in &rows {
+        for (v, w) in ds.iter().zip(wants) {
+            if !w.is_empty() {
+                t.is(id, v, "Date", f, w);
+            }
+        }
+    }
+
+    // §2.8.6: times.
+    let hs = ["08:05:03,25", "00:05:03", "13:45:30"];
+    let tf = |style, twelve_hour, hour_lead, minsec_lead, decimals| FieldFormat {
+        number: NumberFormat {
+            decimals,
+            ..NumberFormat::default()
+        },
+        time: TimeFormat {
+            style,
+            twelve_hour,
+            am: "AM".into(),
+            pm: "PM".into(),
+            hour_lead,
+            minsec_lead,
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    let rows: Vec<(&str, FieldFormat, [&str; 3])> = vec![
+        (
+            "V23",
+            tf(T::Hms, true, no, z, None),
+            ["8:05:03AM", "12:05:03AM", "1:45:30PM"],
+        ),
+        (
+            "V24",
+            tf(T::Hms, true, z, z, None),
+            ["08:05:03AM", "12:05:03AM", "01:45:30PM"],
+        ),
+        (
+            "V25",
+            tf(T::Hms, true, sp, no, None),
+            [" 8:5:3AM", "12:5:3AM", " 1:45:30PM"],
+        ),
+        (
+            "hms spaces",
+            tf(T::Hms, false, sp, sp, None),
+            [" 8: 5: 3", " 0: 5: 3", "13:45:30"],
+        ),
+        (
+            "hms",
+            tf(T::Hms, false, no, z, None),
+            ["8:05:03", "0:05:03", "13:45:30"],
+        ),
+        (
+            "V26",
+            tf(T::Hms, false, no, z, Some(2)),
+            ["8:05:3,00", "0:05:3,00", "13:45:30,00"],
+        ),
+        (
+            "12 h fixed",
+            tf(T::Hms, true, no, z, Some(2)),
+            ["8:05:3,00AM", "12:05:3,00AM", "1:45:30,00PM"],
+        ),
+        (
+            "mmss",
+            tf(T::Ms, false, no, z, None),
+            ["485:03", "05:03", "825:30"],
+        ),
+        (
+            "mmss fixed",
+            tf(T::Ms, false, no, z, Some(3)),
+            ["485:3,000", "05:3,000", "825:30,000"],
+        ),
+        (
+            "as entered",
+            tf(T::AsEntered, false, no, z, None),
+            ["08:05:03,25", "00:05:03", "13:45:30"],
+        ),
+    ];
+    for (id, f, wants) in &rows {
+        for (v, w) in hs.iter().zip(wants) {
+            t.is(id, v, "Time", f, w);
+        }
+    }
+
+    println!(
+        "LAY-03 v1.2: {} / {} checks pass",
+        t.pass,
+        t.pass + t.fails.len()
+    );
+    for f in &t.fails {
+        println!("  FAIL {f}");
+    }
+    assert!(t.fails.is_empty(), "{:#?}", t.fails);
+}

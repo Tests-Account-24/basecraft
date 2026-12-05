@@ -1,35 +1,51 @@
-//! LAY-03 v1.1 §2.7: the samples of a field object's key `0D` decoded by
-//! [`decode_format`]. The spec gives offsets, not whole values: each sample
-//! is a 179-byte value with §2.7's fixed parts and the bytes read after
-//! that change. Run with `--nocapture` for the summary.
+//! LAY-03 §2.7 (v1.1, with the v1.2 corrections) and §2.8 (v1.2): a field
+//! object's key `0D` read by [`decode_format`] and written by
+//! [`encode_format`]. The spec gives offsets, not whole values: each sample
+//! is built from the fixed parts and the bytes of one setting. The v1.2
+//! objects are also shown through `cal01::display` against V01–V26. Run
+//! with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
 use cal01::display::{
-    DateFormat as D, FieldFormat, Negative, NumberStyle as N, TimeFormat, TimeStyle as T,
+    DateFormat as D, FieldFormat, Lead, Negative, Notation, NumberStyle as N, TimeFormat,
+    TimeStyle as T, display,
 };
-use fmstore::layouts::decode_format;
+use fmstore::layouts::{FORMAT_LEN, decode_format, encode_format};
 
-/// The fixed parts: `00 0C`, Décimal (`40 00`), symbol `€`, separators
-/// U+202F and `,`, 2 decimals, `Oui` / `Non`, date as entered, time
-/// `9F` (as entered).
-fn base() -> Vec<u8> {
-    let mut v = vec![0u8; 179];
+/// The fixed parts in `len` bytes: `00 0C`, Décimal with system separators
+/// (`40 00`), symbol `€`, separators U+202F and `,`, colour `DD`, 2
+/// decimals, `Oui` / `Non` at 28 and 44 (§2.8.1's correction), date as
+/// entered with zero leading characters and `/`, time `9F` with `:`.
+fn base(len: usize) -> Vec<u8> {
+    let mut v = vec![0u8; len];
     v[..4].copy_from_slice(&[0x00, 0x0C, 0x40, 0x00]);
     v[6..8].copy_from_slice(&[0x20, 0xAC]);
     v[18..22].copy_from_slice(&[0x20, 0x2F, 0x00, 0x2C]);
+    v[22] = 0xDD;
     v[27] = 2;
-    v[31..37].copy_from_slice(&[0x00, 0x4F, 0x00, 0x75, 0x00, 0x69]);
-    v[60] = 0;
+    v[28..34].copy_from_slice(&[0x00, 0x4F, 0x00, 0x75, 0x00, 0x69]);
+    v[44..50].copy_from_slice(&[0x00, 0x4E, 0x00, 0x6F, 0x00, 0x6E]);
+    v[62] = 1;
+    v[63] = 1;
+    v[64..66].copy_from_slice(&[0x00, 0x2F]);
     v[151] = 0x9F;
+    v[154] = 1;
+    v[155..157].copy_from_slice(&[0x00, 0x3A]);
     v
 }
 
-fn with(changes: &[(usize, u8)]) -> Vec<u8> {
-    let mut v = base();
+fn with(len: usize, changes: &[(usize, u8)]) -> Vec<u8> {
+    let mut v = base(len);
     for &(i, b) in changes {
         v[i] = b;
     }
     v
+}
+
+fn utf16(v: &mut [u8], at: usize, s: &str) {
+    for (k, u) in s.encode_utf16().enumerate() {
+        v[at + 2 * k..at + 2 * k + 2].copy_from_slice(&u.to_be_bytes());
+    }
 }
 
 fn dec(v: &[u8]) -> FieldFormat {
@@ -48,7 +64,7 @@ fn lay03_storage() {
         }
     };
 
-    // Number format type: bytes 2 and 3.
+    // §2.7 (179 bytes): number format type, bytes 2 and 3.
     for (id, b2, b3, want) in [
         ("Décimal", 0x40, 0x00, N::Decimal),
         ("Général", 0x41, 0x00, N::General),
@@ -58,11 +74,27 @@ fn lay03_storage() {
         ("Notation scientifique", 0xC1, 0x04, N::Scientific),
         ("Tel que saisi", 0x40, 0x05, N::AsEntered),
     ] {
-        let f = dec(&with(&[(2, b2), (3, b3)]));
+        let f = dec(&with(179, &[(2, b2), (3, b3)]));
         check(id, f.number.style == want, format!("{:?}", f.number.style));
     }
-    // Zero hidden: byte 2 bit 20.
-    let f = dec(&with(&[(2, 0x60)]));
+    let f = dec(&base(179));
+    check(
+        "179: system separators, labels at 28, symbol",
+        f.number.system_separators
+            && f.number.true_label == "Oui"
+            && f.number.false_label == "Non"
+            && f.number.symbol == "€"
+            && f.number.thousands_sep == '\u{202F}'
+            && f.number.decimal_sep == ',',
+        format!("{:?}", f.number),
+    );
+    check(
+        "179: separators and time as entered",
+        f.date_opts.separator == '/' && f.time.separator == ':' && f.time.style == T::AsEntered,
+        format!("{:?} {:?}", f.date_opts, f.time),
+    );
+    // Zero hidden: bit 2000 (byte 2 `60`).
+    let f = dec(&with(179, &[(2, 0x60)]));
     check(
         "zero hidden 60",
         f.number.hide_zero && f.number.style == N::Decimal,
@@ -70,17 +102,17 @@ fn lay03_storage() {
     );
     check(
         "zero shown 40",
-        !dec(&base()).number.hide_zero,
+        !dec(&base(179)).number.hide_zero,
         String::new(),
     );
-    // Fixed decimals: byte 3 bit 08, count at 27.
-    let f = dec(&with(&[(3, 0x08)]));
+    // Fixed decimals: bit 0008, count at 27.
+    let f = dec(&with(179, &[(3, 0x08)]));
     check(
         "fixed 2",
         f.number.decimals == Some(2),
         format!("{:?}", f.number.decimals),
     );
-    let f = dec(&with(&[(3, 0x08), (27, 3)]));
+    let f = dec(&with(179, &[(3, 0x08), (27, 3)]));
     check(
         "fixed 3",
         f.number.decimals == Some(3),
@@ -88,57 +120,72 @@ fn lay03_storage() {
     );
     check(
         "not fixed",
-        dec(&base()).number.decimals.is_none(),
+        dec(&base(179)).number.decimals.is_none(),
         String::new(),
     );
-    // Negative form: byte 5.
+    // Negative styles 0–7: byte 5 in the list order.
     for (b, want) in [
         (0, Negative::Minus),
         (1, Negative::Trailing),
         (2, Negative::Parens),
+        (3, Negative::Angle),
+        (4, Negative::Cr),
+        (5, Negative::Triangle),
+        (6, Negative::Absolute6),
+        (7, Negative::Absolute7),
     ] {
-        let f = dec(&with(&[(5, b)]));
+        let f = dec(&with(213, &[(5, b)]));
         check(
             &format!("negative {b:02X}"),
             f.number.negative == want,
             format!("{:?}", f.number.negative),
         );
     }
-    // Symbol: bytes 6–7.
-    check("symbol €", dec(&base()).number.symbol == "€", String::new());
-    let f = dec(&with(&[(6, 0x00), (7, 0x23)]));
+    let f = dec(&with(179, &[(6, 0x00), (7, 0x23)]));
     check("symbol #", f.number.symbol == "#", f.number.symbol.clone());
-    // Date: byte 60.
+    // Date: byte 60, 0–9.
     for (b, want) in [
-        (0x00, D::AsEntered),
-        (0x02, D::Short2),
-        (0x04, D::LongMonth),
-        (0x07, D::Short4),
-        (0x09, D::SystemLong),
+        (0, D::AsEntered),
+        (1, D::Custom),
+        (2, D::Short2),
+        (3, D::AbbrevMonth),
+        (4, D::LongMonth),
+        (5, D::AbbrevWeekday),
+        (6, D::LongWeekday),
+        (7, D::Short4),
+        (8, D::SystemShort),
+        (9, D::SystemLong),
     ] {
-        let f = dec(&with(&[(60, b)]));
+        let f = dec(&with(179, &[(60, b)]));
         check(
             &format!("date {b:02X}"),
             f.date == want,
             format!("{:?}", f.date),
         );
     }
-    // Time: byte 151.
+    // Time: byte 151; `08` as entered, `10` 24 hours.
     for (b, style, twelve) in [
         (0x97, T::Hms, false),
         (0x87, T::Hms, true),
         (0x93, T::Hm, false),
+        (0x96, T::Ms, false),
+        (0x91, T::H, false),
+        (0x92, T::M, false),
+        (0x94, T::S, false),
+        (0x90, T::SystemShort, false),
         (0x9F, T::AsEntered, false),
     ] {
-        let f = dec(&with(&[(151, b)]));
+        let f = dec(&with(179, &[(151, b)]));
         let want = TimeFormat {
             style,
             twelve_hour: twelve,
             ..TimeFormat::default()
         };
-        // As entered has no 12-hour meaning.
-        let good = f.time.style == style && (style == T::AsEntered || f.time == want);
-        check(&format!("time {b:02X}"), good, format!("{:?}", f.time));
+        check(
+            &format!("time {b:02X}"),
+            f.time == want,
+            format!("{:?}", f.time),
+        );
     }
     check(
         "short value",
@@ -146,7 +193,204 @@ fn lay03_storage() {
         String::new(),
     );
 
-    println!("LAY-03 §2.7 storage: {pass}/{} pass", pass + fails.len());
+    // §2.8.2: flags.
+    for (flags, style, notation) in [
+        (0x0204, N::Currency, Notation::After),
+        (0x0A04, N::Currency, Notation::SignSymbol),
+        (0x0E04, N::Currency, Notation::SymbolSign),
+        (0x0004, N::Decimal, Notation::After),
+        (0x0000, N::Decimal, Notation::None),
+        (0x0100, N::General, Notation::None),
+        (0x0001, N::AsEntered, Notation::None),
+        (0x8104, N::Scientific, Notation::After),
+    ] {
+        let [b2, b3] = u16::to_be_bytes(flags);
+        let f = dec(&with(213, &[(2, b2), (3, b3)]));
+        check(
+            &format!("flags {flags:04X}"),
+            f.number.style == style && f.number.notation == notation,
+            format!("{:?} {:?}", f.number.style, f.number.notation),
+        );
+    }
+    let f = dec(&with(213, &[(2, 0x10), (3, 0x02)]));
+    check(
+        "flags 1002: grouping, colour, object separators",
+        f.number.thousands && f.number.negative_color && !f.number.system_separators,
+        format!("{:?}", f.number),
+    );
+
+    // Round trip: unchanged values come back as read, 🔸 bytes included.
+    let mut odd = with(179, &[(4, 0x55), (150, 0x02), (152, 0x33), (157, 0x44)]);
+    odd[10] = 0x66;
+    check(
+        "179 unchanged",
+        encode_format(&dec(&odd), Some(&odd)) == odd,
+        String::new(),
+    );
+    let mut f = dec(&odd);
+    f.number.true_label = "VRAI".into();
+    let b = encode_format(&f, Some(&odd));
+    check(
+        "179 changed: 213 bytes, 🔸 kept",
+        b.len() == FORMAT_LEN && b[..28] == odd[..28] && b[60..179] == odd[60..179] && dec(&b) == f,
+        format!("{b:02X?}"),
+    );
+    // The stored bits of a type are kept (Tel que saisi `40 05`).
+    let mut f = dec(&with(213, &[(3, 0x05)]));
+    f.number.false_label = "FAUX".into();
+    let b = encode_format(&f, Some(&with(213, &[(3, 0x05)])));
+    check(
+        "flags kept",
+        b[2..4] == [0x40, 0x05],
+        format!("{:02X?}", &b[2..4]),
+    );
+    f.number.style = N::Percent;
+    let b = encode_format(&f, Some(&with(213, &[(3, 0x05)])));
+    check(
+        "flags written",
+        b[2..4] == [0x40, 0x14],
+        format!("{:02X?}", &b[2..4]),
+    );
+
+    // A new value: `00 0C`, zeros in the 🔸 bytes.
+    let f = FieldFormat::default();
+    let b = encode_format(&f, None);
+    let zero = |r: std::ops::Range<usize>| b[r].iter().all(|x| *x == 0);
+    check(
+        "new value",
+        b.len() == FORMAT_LEN
+            && b[..2] == [0x00, 0x0C]
+            && b[2..4] == [0x40, 0x01]
+            && b[22..26] == [0xDD, 0, 0, 0]
+            && b[27] == 2
+            && b[151] == 0x9F
+            && b[155..157] == [0x00, 0x3A]
+            && zero(8..18)
+            && b[4] == 0
+            && b[26] == 0
+            && b[61] == 0
+            && b[150] == 0
+            && b[152] == 0
+            && b[157] == 0
+            && zero(190..213)
+            && dec(&b)
+                == FieldFormat {
+                    number: cal01::display::NumberFormat {
+                        notation: Notation::None,
+                        ..f.number.clone()
+                    },
+                    ..f.clone()
+                },
+        format!("{b:02X?}"),
+    );
+    // Every field written is read back.
+    let mut g = FieldFormat::default();
+    g.number.style = N::Currency;
+    g.number.notation = Notation::SymbolSign;
+    g.number.negative = Negative::Absolute7;
+    g.number.decimals = Some(3);
+    g.number.system_separators = false;
+    g.number.thousands_sep = '.';
+    g.number.decimal_sep = '_';
+    g.number.negative_color = true;
+    g.number.color = [0xFF, 0, 0, 0];
+    g.date = D::Custom;
+    g.date_opts.elements = [9, 10, 2, 5];
+    g.date_opts.separators = ["[", "|", "|", "|", "]"].map(String::from);
+    g.date_opts.day_lead = Lead::Space;
+    g.time.style = T::Hms;
+    g.time.twelve_hour = true;
+    g.time.am = "AM".into();
+    g.time.pm = "12345678".into();
+    let b = encode_format(&g, None);
+    check(
+        "all fields",
+        dec(&b) == g && b[2..4] == [0x1E, 0x0C] && b[151] == 0x87,
+        format!("{:?}", dec(&b)),
+    );
+
+    // v1.2 objects (§3) shown through cal01::display.
+    let loc = fmlocale::fr_fr();
+    let ns = ["-1234,5", "1234,5", "0"];
+    let mut obj = |id: &str, v: Vec<u8>, ty: &str, values: [&str; 3], wants: [&str; 3]| {
+        let f = dec(&v);
+        for (x, w) in values.iter().zip(wants) {
+            if !w.is_empty() {
+                let got = display(x, ty, &f, 2026, loc);
+                check(&format!("{id} [{x}]"), got == w, got);
+            }
+        }
+    };
+    let mut n01 = with(213, &[(2, 0x00), (3, 0x0A)]);
+    utf16(&mut n01, 18, "._");
+    obj("V01", n01, "Number", ns, ["-1.234_50", "1.234_50", "0_00"]);
+    obj(
+        "V02",
+        with(213, &[(2, 0x40), (3, 0x0A)]),
+        "Number",
+        ns,
+        ["-1\u{202F}234,50", "1\u{202F}234,50", "0,00"],
+    );
+    obj(
+        "V05",
+        with(213, &[(2, 0x4A), (3, 0x0C)]),
+        "Number",
+        ns,
+        ["-€1234,50", "€1234,50", "€0,00"],
+    );
+    obj(
+        "V08",
+        with(213, &[(2, 0x4E), (3, 0x0C), (5, 2)]),
+        "Number",
+        ns,
+        ["€(1234,50)", "€1234,50", "€0,00"],
+    );
+    obj(
+        "V10",
+        with(213, &[(3, 0x08), (5, 6)]),
+        "Number",
+        ns,
+        ["1234,50", "1234,50", "0,00"],
+    );
+    obj(
+        "V10",
+        with(213, &[(3, 0x08), (5, 7)]),
+        "Number",
+        ns,
+        ["1234,50", "", ""],
+    );
+    let ds = ["05/01/2020", "25/11/2020", "31/12/2019"];
+    obj(
+        "V14",
+        with(213, &[(60, 2), (62, 2), (63, 2)]),
+        "Date",
+        ds,
+        [" 5/ 1/20", "25/11/20", "31/12/19"],
+    );
+    let mut d09 = with(213, &[(60, 1), (66, 1), (67, 4), (68, 7)]);
+    utf16(&mut d09, 86, "-");
+    utf16(&mut d09, 102, "-");
+    obj("V21", d09, "Date", ds, ["05-01-20", "25-11-20", "31-12-19"]);
+    let hs = ["08:05:03,25", "00:05:03", "13:45:30"];
+    let mut t01 = with(213, &[(151, 0x87)]);
+    utf16(&mut t01, 158, "AM");
+    utf16(&mut t01, 174, "PM");
+    obj(
+        "V23",
+        t01,
+        "Time",
+        hs,
+        ["8:05:03AM", "12:05:03AM", "1:45:30PM"],
+    );
+    obj(
+        "V26",
+        with(213, &[(3, 0x08), (151, 0x97)]),
+        "Time",
+        hs,
+        ["8:05:3,00", "0:05:3,00", "13:45:30,00"],
+    );
+
+    println!("LAY-03 storage: {pass}/{} pass", pass + fails.len());
     for f in &fails {
         println!("  FAIL {f}");
     }
