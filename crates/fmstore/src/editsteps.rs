@@ -48,6 +48,63 @@ pub fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
     (out, start + with.chars().count() as u32)
 }
 
+/// Cut, Copy, Clear or Paste (with the clipboard's text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit<'a> {
+    Cut,
+    Copy,
+    Clear,
+    Paste(&'a str),
+}
+
+/// What an editing step leaves: the field's new text (`None`: unchanged),
+/// its selection, and the text for the clipboard (`None`: left as is).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edited {
+    pub text: Option<String>,
+    pub selection: (u32, u32),
+    pub copied: Option<String>,
+}
+
+/// `op` on `text` at `sel` (SCR-12 §2.3): Copy and Cut put the selection
+/// on the clipboard, Cut and Clear remove it (the cursor where it was),
+/// Paste replaces it (the cursor after). An empty selection (Copy, Cut,
+/// Clear) or clipboard (Paste) changes nothing.
+pub fn edit(text: &str, sel: (u32, u32), op: Edit) -> Edited {
+    let chars: Vec<char> = text.chars().collect();
+    let sel = clamp_selection(sel, chars.len() as u32);
+    let (s, n) = ((sel.0 - 1) as usize, sel.1 as usize);
+    let same = Edited {
+        text: None,
+        selection: sel,
+        copied: None,
+    };
+    match op {
+        Edit::Paste("") => same,
+        Edit::Paste(clip) => {
+            let (t, at) = splice(text, sel, clip);
+            Edited {
+                text: Some(t),
+                selection: (at, 0),
+                copied: None,
+            }
+        }
+        _ if n == 0 => same,
+        _ => {
+            let picked: String = chars[s..s + n].iter().collect();
+            let copied = (op != Edit::Clear).then_some(picked);
+            if op == Edit::Copy {
+                return Edited { copied, ..same };
+            }
+            Edited {
+                text: Some(splice(text, sel, "").0),
+                selection: (sel.0, 0),
+                copied,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +117,30 @@ mod tests {
         assert_eq!(selection(Some(2.0), None, 4), (2, 0));
         assert_eq!(splice("Lyon", (2, 2), "X"), ("LXn".to_string(), 3));
         assert_eq!(splice("ab", (0, 0), "c"), ("abc".to_string(), 4));
+    }
+
+    #[test]
+    fn clipboard_steps() {
+        // SCR-12 annex A: B, D, H, L.
+        let t = "Jean Dupont";
+        let copy = edit(t, (2, 3), Edit::Copy);
+        assert_eq!((copy.text, copy.copied), (None, Some("ean".into())));
+        let cut = edit(t, (1, 4), Edit::Cut);
+        assert_eq!(cut.text.as_deref(), Some(" Dupont"));
+        assert_eq!(
+            (cut.selection, cut.copied.as_deref()),
+            ((1, 0), Some("Jean"))
+        );
+        let clear = edit(" Dupont", (1, 7), Edit::Clear);
+        assert_eq!((clear.text.as_deref(), clear.copied), (Some(""), None));
+        let paste = edit("ean", (4, 0), Edit::Paste("Jean"));
+        assert_eq!(
+            (paste.text.as_deref(), paste.selection),
+            (Some("eanJean"), (8, 0))
+        );
+        assert_eq!(edit(t, (12, 0), Edit::Cut).text, None);
+        assert_eq!(edit(t, (1, 2), Edit::Paste("")).text, None);
+        assert_eq!(target(true, None, 4), (1, 4));
+        assert_eq!(target(false, None, 4), (5, 0));
     }
 }

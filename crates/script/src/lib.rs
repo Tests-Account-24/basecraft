@@ -1789,15 +1789,16 @@ impl Engine {
                 let active = host.window().field;
                 match (s.raw_params.text(32), s.inline_field().or(active)) {
                     (Some(name), _) => self.put_var(frame, &name, 1, v),
+                    // SCR-12 §2.3: Paste at the selection.
+                    (None, Some(f)) if s.id == id::PASTE => {
+                        self.clip_edit(host, f, s, editsteps::Edit::Paste(&v.to_text()))?;
+                    }
                     (None, Some(f)) => {
                         let text = engine::stored_text(&v, &host.db().locale);
-                        let action = if s.id == id::PASTE {
-                            fmstore::undo::Action::Paste
-                        } else {
-                            fmstore::undo::Action::Typing
-                        };
-                        self.insert_as(host, f, &text, select, action)?;
+                        self.insert(host, f, &text, select)?;
                     }
+                    // SCR-12 §2.5: Paste with no active field is 3.
+                    (None, None) if s.id == id::PASTE => return Err(error::UNAVAILABLE),
                     (None, None) => return Err(error::FIELD_MISSING),
                 }
             }
@@ -2052,12 +2053,11 @@ impl Engine {
                 host.window().field = *field;
                 host.window().object.clear();
                 let len = match field {
-                    Some(f) if *select => {
-                        self.field_value(host, *f).map_or(0, |v| v.chars().count())
-                    }
-                    _ => 0,
+                    Some(f) => self.field_value(host, *f).map_or(0, |v| v.chars().count()),
+                    None => 0,
                 };
-                host.window().selection = (0, len);
+                // SCR-12 §2.2: all of it, else the insertion point at the end.
+                host.window().selection = if *select { (0, len) } else { (len, 0) };
             }
             (StepParams::GoToObject { name, repetition }, _) => {
                 let n = self
@@ -2544,25 +2544,14 @@ impl Engine {
         text: &str,
         select: bool,
     ) -> Result<(), u32> {
-        self.insert_as(host, f, text, select, fmstore::undo::Action::Typing)
-    }
-
-    /// [`Engine::insert`] recorded as `action` (Paste).
-    fn insert_as(
-        &mut self,
-        host: &mut dyn Host,
-        f: FieldRef,
-        text: &str,
-        select: bool,
-        action: fmstore::undo::Action,
-    ) -> Result<(), u32> {
+        let action = fmstore::undo::Action::Typing;
         // fmstore::runtime::editsteps: all of the field with « select »,
         // else the end (the engine appends, even into the active field).
         let old = self.field_value(host, f).unwrap_or_default();
         let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
         let sel = editsteps::target(select, None, len);
         let (new, _) = editsteps::splice(&old, sel, text);
-        self.edit_field(host, f, Value::text(new), action)
+        self.edit_field(host, f, Value::text(new), action, None)
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
@@ -2626,13 +2615,16 @@ impl Engine {
 
     /// An editing step's change of field `f` (Cut, Paste, Clear, Insert):
     /// the step goes to the field (as fmstore's SCR-12 runtime), and the
-    /// change joins the active field's undo history (APP-04).
+    /// change joins the active field's undo history (APP-04). `sels`: the
+    /// selection before and after (0-based), else the active field's, or
+    /// the end, before and the end after.
     fn edit_field(
         &mut self,
         host: &mut dyn Host,
         f: FieldRef,
         v: Value,
         action: fmstore::undo::Action,
+        sels: Option<((usize, usize), (usize, usize))>,
     ) -> Result<(), u32> {
         let before = self.field_value(host, f);
         self.set_field(host, f, v)?;
@@ -2641,13 +2633,16 @@ impl Engine {
         };
         let after = self.field_value(host, f).unwrap_or_default();
         let w = host.window();
-        let sel = if w.field == Some(f) {
-            w.selection
-        } else {
-            (before.chars().count(), 0)
-        };
+        let (sel, now) = sels.unwrap_or_else(|| {
+            let sel = if w.field == Some(f) {
+                w.selection
+            } else {
+                (before.chars().count(), 0)
+            };
+            (sel, (after.chars().count(), 0))
+        });
         w.field = Some(f);
-        w.selection = (after.chars().count(), 0);
+        w.selection = now;
         if self.edits.top_key() != Some(&key) {
             self.edits.clear();
         }
@@ -2664,10 +2659,11 @@ impl Engine {
         if here.is_none() || self.edits.top_key() != here.as_ref() {
             return;
         }
-        let redo = match arg {
-            2 => true,
-            3 => self.edits.toggle_redoes(),
-            _ => false,
+        use fmstore::editing::UndoAction;
+        let redo = match UndoAction::of(arg) {
+            UndoAction::Redo => true,
+            UndoAction::Toggle => self.edits.toggle_redoes(),
+            UndoAction::Undo => false,
         };
         let e = if redo {
             self.edits.redo()

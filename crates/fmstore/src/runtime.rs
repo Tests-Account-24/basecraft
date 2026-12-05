@@ -384,7 +384,7 @@ pub mod foundsteps;
 /// Go to Layout, Field, Portal Row, Object and Related Record (SCR-11).
 #[path = "navsteps.rs"]
 pub mod navsteps;
-use editsteps::{clamp_selection, splice};
+use editsteps::{Edit, clamp_selection, splice};
 /// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
 #[path = "windowsteps.rs"]
 pub mod windowsteps;
@@ -4578,22 +4578,10 @@ impl Runtime {
         let Some(t) = self.edit_target()? else {
             return Ok(COMMAND_UNAVAILABLE);
         };
-        let chars: Vec<char> = t.text.chars().collect();
-        let len = chars.len() as u32;
-        let sel = if selects_all(step) {
-            (1, len)
-        } else {
-            clamp_selection(self.window().active.selection, len)
-        };
-        let (s, n) = ((sel.0 - 1) as usize, sel.1 as usize);
-        let picked: String = chars[s..s + n].iter().collect();
-        let splice = |with: &str| -> String {
-            let mut out: String = chars[..s].iter().collect();
-            out.push_str(with);
-            out.extend(&chars[s + n..]);
-            out
-        };
-        let (text, after) = match step.code {
+        let len = t.text.chars().count() as u32;
+        let sel = editsteps::target(selects_all(step), Some(self.window().active.selection), len);
+        let clip;
+        let op = match step.code {
             SELECT_ALL_STEP => {
                 self.front().active.selection = (1, len);
                 return Ok(0);
@@ -4605,27 +4593,26 @@ impl Runtime {
                 }
                 return Ok(0);
             }
-            COPY | CUT | CLEAR if n == 0 => {
-                self.front().active.selection = sel;
-                return Ok(0);
-            }
-            COPY => {
-                self.clipboard.set_text(&picked);
-                self.front().active.selection = sel;
-                return Ok(0);
-            }
-            CUT => {
-                self.clipboard.set_text(&picked);
-                (splice(""), (sel.0, 0))
-            }
-            CLEAR => (splice(""), (sel.0, 0)),
+            COPY => Edit::Copy,
+            CUT => Edit::Cut,
+            CLEAR => Edit::Clear,
             _ => {
-                let Some(clip) = self.clipboard.text().filter(|c| !c.is_empty()) else {
+                let Some(c) = self.clipboard.text() else {
                     return Ok(0);
                 };
-                let end = sel.0 + clip.chars().count() as u32;
-                (splice(&clip), (end, 0))
+                clip = c;
+                Edit::Paste(&clip)
             }
+        };
+        // SCR-12 §2.3 through fmstore::runtime::editsteps.
+        let e = editsteps::edit(&t.text, sel, op);
+        if let Some(c) = &e.copied {
+            self.clipboard.set_text(c);
+        }
+        let after = e.selection;
+        let Some(text) = e.text else {
+            self.front().active.selection = after;
+            return Ok(0);
         };
         let c = self.write_value(t.fid, &t.field, t.rep, &text)?;
         if c != 0 {
