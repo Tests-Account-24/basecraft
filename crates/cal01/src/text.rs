@@ -288,7 +288,8 @@ pub fn proper(s: &str, apostrophe: bool) -> String {
         .iter()
         .map(|e| e.chars().next().unwrap_or(' '))
         .collect();
-    let word = |c: char| (c.is_alphabetic() && !non_roman(c)) || c.is_numeric();
+    // The no-break space is not a separator (v1.1 §2.15, IC01).
+    let word = |c: char| (c.is_alphabetic() && !non_roman(c)) || c.is_numeric() || c == '\u{A0}';
     let joiner = |c: char| c == '.' || (apostrophe && (c == '\'' || c == '\u{2019}'));
     let is_word: Vec<bool> = (0..base.len())
         .map(|i| {
@@ -397,8 +398,11 @@ pub fn position(s: &str, search: &str, start: i64, occ: i64) -> i64 {
 
 // ------------------------------------------------------------------ spaces
 
+/// `Trim` (§2.10; v1.1 §2.15: also U+200B, U+2002 and U+2003). 🔸 The
+/// other Unicode spaces (U+2000–U+200A, U+202F, U+205F) are untested:
+/// not removed.
 pub fn trim(s: &str) -> &str {
-    s.trim_matches([' ', '\u{A0}', '\u{3000}'])
+    s.trim_matches([' ', '\u{A0}', '\u{3000}', '\u{200B}', '\u{2002}', '\u{2003}'])
 }
 
 #[derive(PartialEq)]
@@ -408,12 +412,15 @@ enum Script {
     Other,
 }
 
-/// Roman: Latin letters and digits (🔸 other alphabets, punctuation).
+/// Roman: Latin letters and digits (🔸 other alphabets, punctuation; `.`
+/// taken as Roman, which v1.1 §2.15 IC06 cannot tell from non-Roman).
+/// Non-Roman also: the ideographic comma `、` and full-width Latin
+/// letters (v1.1 §2.15, IC04, IC05).
 fn script(c: char) -> Script {
     let latin = c.is_alphabetic() && matches!(c as u32, 0xC0..=0x24F | 0x1E00..=0x1EFF);
-    if c.is_ascii_alphanumeric() || latin {
+    if c.is_ascii_alphanumeric() || latin || c == '.' {
         Script::Roman
-    } else if non_roman(c) {
+    } else if non_roman(c) || matches!(c, '\u{3001}' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ') {
         Script::NonRoman
     } else {
         Script::Other

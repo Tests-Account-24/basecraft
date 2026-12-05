@@ -454,16 +454,20 @@ fn relationships_and_ddl() {
 fn records() {
     check(&[
         ("GetNthRecord ( Name ; 2 )", "bob"),
-        ("GetNthRecord ( Name ; 9 )", ""),
+        // Beyond the found set: `?`, error 14 (CAL-16 v1.5 §2.8, MM04).
+        ("GetNthRecord ( Name ; 9 )", "?"),
+        ("EvaluationError ( GetNthRecord ( Name ; 9 ) )", "14"),
         ("GetNthRecord ( Lines::Price ; 2 )", "2"),
         ("GetNthRecord ( Name ; 0 )", "?"),
         ("Lookup ( Lines::Price )", "1.5"),
         ("Lookup ( Empty::Rel ; \"none\" )", "none"),
         ("Lookup ( Empty::Rel )", ""),
-        ("LookupNext ( Lines::Price ; Higher )", "?"),
+        // With related records, the first one, as Lookup (CAL-17 v1.3
+        // §2.12, LK10).
+        ("LookupNext ( Lines::Price ; Higher )", "1.5"),
         (
             "EvaluationError ( LookupNext ( Lines::Price ; Lower ) )",
-            "3",
+            "0",
         ),
         ("GetSummary ( Total ; Total )", "100"),
         ("GetSummary ( Total ; City )", "60"),

@@ -134,7 +134,9 @@ fn logic_functions() {
         ("IsEmpty ( \"\" )", "1"),
         ("IsEmpty ( 0 )", "0"),
         ("IsEmpty ( T::Empty )", "1"),
-        ("IsEmpty ( NoSuchField )", "1"),
+        // CAL-17 v1.3 §2.12 (LK12): `?` with 102, as a whole.
+        ("Evaluate ( \"IsEmpty ( NoSuchField )\" )", "?"),
+        ("EvaluationError ( Evaluate ( \"IsEmpty ( NoSuchField )\" ) )", "102"),
         ("IsValid ( Name )", "1"),
         ("IsValid ( NoSuchField )", "0"),
         ("IsValidExpression ( \"1 + 1\" )", "1"),
@@ -218,7 +220,9 @@ fn fields_and_variables() {
         ("VarianceP ( 3 ; \"\" )", "?"),
         // §2.5: repetition 0 is `?`.
         ("GetRepetition ( Amount ; 0 )", "?"),
-        ("Let ( Amount = 5 ; Sum ( Amount ) )", "5"),
+        // A Let name where a field is required: 102 (CAL-01 v1.4 §2.8, SY07).
+        ("Let ( Amount = 5 ; Sum ( Amount ) )", "?"),
+        ("EvaluationError ( Evaluate ( \"Let ( Amount = 5 ; Sum ( Amount ) )\" ) )", "102"),
         ("GetField ( \"Name\" )", "William Smith"),
         ("GetField ( \"Lines::Price\" )", "1.5"),
         ("GetFieldName ( Lines::Price )", "Lines::Price"),
@@ -665,8 +669,9 @@ fn encodings() {
             "héllo wörld",
         ),
         (
+            // 80 characters and two CR LF, each one text element (CAL-10a §2.1).
             "Length ( Base64Encode ( Left ( \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" ; 60 ) ) )",
-            "84",
+            "82",
         ),
         (
             "Length ( Base64EncodeRFC ( 4648 ; Left ( \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" ; 60 ) ) )",
@@ -908,8 +913,9 @@ fn custom_functions_match_filemaker() {
 }
 
 /// FileMaker allows 49,999 custom function calls in one calculation, deep
-/// or not; the 50,000th makes it "?", which EvaluationError does not catch.
-/// An Evaluate counts its own calls.
+/// or not, counted over the whole evaluation (`Evaluate` texts included);
+/// the 50,000th makes it "?", which EvaluationError does not catch
+/// (CAL-04 v1.2 §2.7).
 #[test]
 fn custom_function_call_limit() {
     let r = |src: &str| eval_text(src, &mut custom_ctx());
@@ -922,7 +928,11 @@ fn custom_function_call_limit() {
     assert_eq!(r("IsEmpty ( Tail ( 49999 ; 0 ) )"), "?");
     assert_eq!(
         r("Evaluate ( \"Tail ( 30000 ; 0 )\" ) + Evaluate ( \"Tail ( 30000 ; 0 )\" )"),
-        "60000"
+        "?"
+    );
+    assert_eq!(
+        r("Evaluate ( \"Tail ( 20000 ; 0 )\" ) + Evaluate ( \"Tail ( 20000 ; 0 )\" )"),
+        "40000"
     );
     assert_eq!(r("EvaluationError ( Deep ( 20000 ) )"), "0");
 }

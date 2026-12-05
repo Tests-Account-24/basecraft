@@ -111,7 +111,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale fixed at fr-FR, no File Options dialog) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
-| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 error values on cal01's evaluator; stored `?` |
+| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | ✅ error values on cal01's evaluator; stored `?` |
 | CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | 🟡 stored results and recalculation through `cal01::recalc`; auto-enter references |
 | STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | ✅ `fmp12` opening and writing |
 | STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | ✅ `fmp12` reading |
@@ -128,9 +128,9 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |
 | SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
-| CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | 🟡 `calc` (not Length, Trim, TrimAll, Proper, GetAsText) |
-| CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | 🟡 `calc` (not SortValues) |
-| CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Mod, Pi, SetPrecision) |
+| CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | ✅ `calc` |
+| CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | ✅ `calc` |
+| CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Pi, SetPrecision) |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | 🟡 If/Case/Choose, While, Evaluate, IsValid… on cal01 |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
 | FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |

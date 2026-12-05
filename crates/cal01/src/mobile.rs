@@ -6,8 +6,8 @@
 pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("GetAVPlayerAttribute", 1, 2),
     ("GetSensor", 1, 2),
-    ("Location", 2, 2),
-    ("LocationValues", 2, 2),
+    ("Location", 1, 2),
+    ("LocationValues", 1, 2),
     ("RangeBeacons", 1, 4),
 ];
 

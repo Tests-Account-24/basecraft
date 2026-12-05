@@ -11,7 +11,7 @@
 #![allow(clippy::panic)]
 
 use cal01::{
-    Context, CustomFunction, LocaleElements, MAX_CUSTOM_DEPTH, MemoryContext, UNCATCHABLE, Value,
+    Context, CustomFunction, LocaleElements, MAX_CUSTOM_CALLS, MemoryContext, UNCATCHABLE, Value,
     data_viewer, evaluate,
 };
 
@@ -346,11 +346,11 @@ fn sch07_summary() {
 
 // ------------------------------------------------ beyond the vectors
 
-/// The [`MAX_CUSTOM_DEPTH`]th nested call fails the whole expression:
+/// The [`MAX_CUSTOM_CALLS`]th call fails the whole expression:
 /// `cfR ( n )` makes n + 1 calls.
 #[test]
 fn depth_limit() {
-    let n = MAX_CUSTOM_DEPTH;
+    let n = MAX_CUSTOM_CALLS;
     let r = thread(move || {
         let mut c = Cf::session(1);
         (

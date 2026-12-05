@@ -42,7 +42,7 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("GetLayoutObjectAttribute", 2, 4),
     ("GetLayoutObjectOwnerInfo", 1, 1),
     ("GetPersistentData", 2, 2),
-    ("GetRecordIDsFromFoundSet", 1, 1),
+    ("GetRecordIDsFromFoundSet", 1, 2),
     ("ListPersistentDataIDs", 1, 1),
 ];
 

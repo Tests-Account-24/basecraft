@@ -17,7 +17,7 @@
 
 use super::{Eval, R, catchable};
 use crate::parse::{BinOp, Expr, Target, UnOp};
-use crate::{MAX_CUSTOM_DEPTH, UNCATCHABLE, Value};
+use crate::{UNCATCHABLE, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -140,7 +140,8 @@ impl Eval<'_> {
     /// Evaluates the custom function call `root` (SCH-07 §4): the arguments
     /// in the caller's scope, bound to the parameters in order (an error
     /// value like any value), then the formula in a scope of its own. The
-    /// [`MAX_CUSTOM_DEPTH`]th nested call fails the whole expression.
+    /// [`MAX_CUSTOM_CALLS`]th call of the evaluation fails the whole
+    /// expression.
     pub(super) fn run(&mut self, root: &Expr) -> R {
         let held = self.reachable(root);
         let mut todo = vec![Task::Eval(root)];
@@ -344,10 +345,9 @@ impl Eval<'_> {
                 *val = match args.len().cmp(&body.params.len()) {
                     Ordering::Less => Err(1201),
                     Ordering::Greater => Err(1202),
-                    // The 50 000th nested call fails (SCH-07 §2.5).
-                    Ordering::Equal
-                        if self.cf_depth + 1 >= MAX_CUSTOM_DEPTH || self.call_limit_reached() =>
-                    {
+                    // The 50 000th call of the evaluation fails (CAL-04
+                    // v1.2 §2.7).
+                    Ordering::Equal if self.call_limit_reached() => {
                         Err(UNCATCHABLE)
                     }
                     Ordering::Equal => {

@@ -1,23 +1,10 @@
-//! The number functions calc still answers itself; the CAL-12 ones are
-//! cal01's (`Mod` stays here: FileMaker gives `Mod ( 5 ; "" )` error 15).
+//! The number functions calc still answers itself; the CAL-12 ones and
+//! `Mod` are cal01's.
 
-use super::number;
 use crate::error::EvalError;
 use crate::eval::{Evaluator, R};
-use crate::num::{self, Num};
+use crate::num::Num;
 use crate::value::Value;
-
-fn divide_by_zero() -> EvalError {
-    num::err(cal02::CalcError::DivisionByZero)
-}
-
-/// Mod ( n ; 0 ) is n, but an empty divisor is a division by zero.
-pub fn modulo(_: &mut Evaluator, a: &[Value]) -> R {
-    if a[1].is_empty() {
-        return Err(divide_by_zero());
-    }
-    Ok(Value::num(num::modulo(&number(a, 0), &number(a, 1))?))
-}
 
 pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
     Ok(Value::Number(Num::pi(&ev.prec)))

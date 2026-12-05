@@ -5,7 +5,7 @@
 use super::txt;
 use crate::ast::Expr;
 use crate::error::{EvalError, code};
-use crate::eval::{Evaluator, R, to_index};
+use crate::eval::{Evaluator, R};
 use crate::schema::{DataType, Field, Layout, LayoutObject, Occurrence, Schema, Storage};
 use crate::value::Value;
 use serde_json::{Map, Value as J};
@@ -350,52 +350,6 @@ fn field_ref(e: &Expr, what: &str) -> Result<(Option<String>, String), EvalError
             format!("{what} needs a field"),
         )),
     }
-}
-
-pub fn get_nth_record(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let Expr::Field { table, name, rep } = &a[0] else {
-        return Err(EvalError::new(
-            code::NAME_MISSING,
-            "GetNthRecord needs a field",
-        ));
-    };
-    let rep = match rep {
-        Some(r) => to_index(&ev.eval(r)?)?.max(0) as usize,
-        None => 1,
-    };
-    let n = to_index(&ev.eval(&a[1])?)?;
-    if n < 1 {
-        return Err(EvalError::generic("record number must be at least 1"));
-    }
-    ev.ctx.nth_record(table.as_deref(), name, rep, n as usize)
-}
-
-/// Lookup ( sourceField {; failExpression} ): the first related value, or
-/// failExpression when there is no related record.
-pub fn lookup(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let (table, name) = field_ref(&a[0], "Lookup")?;
-    let vals = ev.ctx.field_values(table.as_deref(), &name)?;
-    match vals.into_iter().next() {
-        Some(v) => Ok(v),
-        None => a.get(1).map_or(Ok(Value::empty()), |e| ev.eval(e)),
-    }
-}
-
-/// LookupNext ( sourceField ; Lower | Higher ).
-pub fn lookup_next(ev: &mut Evaluator, a: &[Expr]) -> R {
-    let (table, name) = field_ref(&a[0], "LookupNext")?;
-    let flag = match &a[1] {
-        Expr::Field {
-            table: None, name, ..
-        } if ev.local(name).is_none() => name.clone(),
-        e => ev.eval(e)?.to_text(),
-    };
-    let higher = match flag.to_ascii_lowercase().as_str() {
-        "higher" => true,
-        "lower" => false,
-        _ => return Err(EvalError::generic("LookupNext needs Lower or Higher")),
-    };
-    ev.ctx.lookup_next(table.as_deref(), &name, higher)
 }
 
 pub fn get_summary(ev: &mut Evaluator, a: &[Expr]) -> R {

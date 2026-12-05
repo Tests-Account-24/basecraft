@@ -107,7 +107,7 @@ pub static FUNCTIONS: &[Func] = &[
     n("While", 4, 4),
     n("Evaluate", 1, 2),
     n("EvaluationError", 1, 1),
-    l("IsEmpty", 1, 1, is_empty),
+    n("IsEmpty", 1, 1),
     n("IsValid", 1, 1),
     n("IsValidExpression", 1, 1),
     n("SetPrecision", 2, 2),
@@ -123,8 +123,8 @@ pub static FUNCTIONS: &[Func] = &[
     n_or("Sum", 1, N, sum),
     n_or("Average", 1, N, average),
     n_or("Count", 1, N, count),
-    l("Min", 1, N, min),
-    l("Max", 1, N, max),
+    n("Min", 1, N),
+    n("Max", 1, N),
     n_or("StDev", 1, N, stdev),
     n_or("StDevP", 1, N, stdevp),
     n_or("Variance", 1, N, variance),
@@ -149,7 +149,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("Lg", 1, 1),
     c("Ln", 1, 1),
     c("Log", 1, 1),
-    e("Mod", 2, 2, number::modulo),
+    c("Mod", 2, 2),
     e("Pi", 0, 0, number::pi),
     c("PMT", 3, 3),
     c("PV", 3, 3),
@@ -174,14 +174,14 @@ pub static FUNCTIONS: &[Func] = &[
     c("Left", 2, 2),
     c("LeftValues", 2, 2),
     c("LeftWords", 2, 2),
-    e("Length", 1, 1, text::length),
+    c("Length", 1, 1),
     c("Lower", 1, 1),
     c("Middle", 3, 3),
     c("MiddleValues", 3, 3),
     c("MiddleWords", 3, 3),
     c("PatternCount", 2, 2),
     c("Position", 4, 4),
-    e("Proper", 1, 1, text::proper),
+    c("Proper", 1, 1),
     c("Quote", 1, 1),
     c("Replace", 4, 4),
     c("Right", 2, 2),
@@ -190,10 +190,10 @@ pub static FUNCTIONS: &[Func] = &[
     e("RomanHankaku", 1, 1, text::roman_hankaku),
     e("RomanZenkaku", 1, 1, text::roman_zenkaku),
     c("SerialIncrement", 2, 2),
-    e("SortValues", 1, 3, text::sort_values),
+    c("SortValues", 1, 3),
     l("Substitute", 2, N, text::substitute),
-    e("Trim", 1, 1, text::trim),
-    e("TrimAll", 3, 3, text::trim_all),
+    c("Trim", 1, 1),
+    c("TrimAll", 3, 3),
     c("UniqueValues", 1, 3),
     c("Upper", 1, 1),
     c("ValueCount", 1, 1),
@@ -226,10 +226,10 @@ pub static FUNCTIONS: &[Func] = &[
     e("WeekOfYearFiscal", 2, 2, datetime::week_of_year_fiscal),
     e("Year", 1, 1, datetime::year),
     // conversion
-    e("GetAsBoolean", 1, 1, get_as_boolean),
+    c("GetAsBoolean", 1, 1),
     e("GetAsDate", 1, 1, datetime::get_as_date),
     c("GetAsNumber", 1, 1),
-    e("GetAsText", 1, 1, get_as_text),
+    c("GetAsText", 1, 1),
     e("GetAsTime", 1, 1, datetime::get_as_time),
     e("GetAsTimestamp", 1, 1, datetime::get_as_timestamp),
     c("GetAsURLEncoded", 1, 1),
@@ -313,10 +313,10 @@ pub static FUNCTIONS: &[Func] = &[
     c("ValueListItems", 2, 2),
     c("ValueListNames", 1, 1),
     // records (through Context)
-    l("GetNthRecord", 2, 2, design::get_nth_record),
+    n("GetNthRecord", 2, 2),
     l("GetSummary", 2, 2, design::get_summary),
-    l("Lookup", 1, 2, design::lookup),
-    l("LookupNext", 2, 2, design::lookup_next),
+    n("Lookup", 1, 2),
+    n("LookupNext", 2, 2),
     e(
         "GetRecordIDsFromFoundSet",
         1,
@@ -525,9 +525,9 @@ fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     }
     let loc = crate::value::current_locale();
     let mut args: Vec<cal01::Value> = a.iter().map(json::to_cal01).collect();
-    // UniqueValues with no `locale` uses the file's language (cal01 takes
-    // English), as calc did.
-    if name == "UniqueValues" && a.get(2).is_none_or(Value::is_empty) {
+    // UniqueValues and SortValues with no `locale` use the file's language
+    // (cal01 takes English), as calc did.
+    if matches!(name, "UniqueValues" | "SortValues") && a.get(2).is_none_or(Value::is_empty) {
         let lang = crate::collate::file_language(loc).name().to_string();
         if args.len() < 2 {
             args.push(cal01::Value::number(num::int(1)));
@@ -609,12 +609,6 @@ pub(crate) fn txt(a: &[Value], i: usize) -> String {
     a.get(i).map(Value::to_text).unwrap_or_default()
 }
 
-pub(crate) fn number(a: &[Value], i: usize) -> Num {
-    a.get(i)
-        .map(Value::num_or_zero)
-        .unwrap_or_else(|| num::int(0))
-}
-
 pub(crate) fn int(a: &[Value], i: usize) -> Result<i64, EvalError> {
     a.get(i).map(to_index).unwrap_or(Ok(0))
 }
@@ -630,18 +624,6 @@ fn absorb(ev: &mut Evaluator, e: EvalError) -> R {
     }
     ev.sticky.get_or_insert(e);
     Ok(Value::empty())
-}
-
-/// A failed value is "?", not empty (`IsEmpty ( 1/0 )` is 0, error 15);
-/// a missing field is empty.
-fn is_empty(ev: &mut Evaluator, a: &[Expr]) -> R {
-    match ev.eval(&a[0]) {
-        Ok(v) => Ok(Value::bool(v.is_empty())),
-        Err(e) if matches!(e.code, code::FIELD_MISSING | code::TABLE_MISSING) => {
-            Ok(Value::bool(true))
-        }
-        Err(e) => absorb(ev, e).map(|_| Value::bool(false)),
-    }
 }
 
 fn get(ev: &mut Evaluator, a: &[Expr]) -> R {
@@ -845,56 +827,6 @@ fn count(ev: &mut Evaluator, a: &[Expr]) -> R {
     ))
 }
 
-/// Min / Max: text values compare as text (collation order) when every
-/// value is text, otherwise as numbers (text without a number counts as
-/// 0); on a tie the later value wins. Beside numbers, a field's text
-/// without a number is ignored (CAL-16 §2.2: repetitions `1, x, 3` and
-/// related `17, 18, 19, abc` give min 1 and 17); an argument's is not
-/// (oracle: `Min ( "a" ; 1 )` = a).
-fn extreme(ev: &mut Evaluator, a: &[Expr], want: std::cmp::Ordering) -> R {
-    let tagged: Vec<(Value, bool)> = tagged_values(ev, a)?
-        .into_iter()
-        .filter_map(|(v, field)| Some((v?, field)))
-        .filter(|(v, _)| !v.is_empty())
-        .collect();
-    let any_number = tagged.iter().any(|(v, _)| v.to_num().is_some());
-    let vals: Vec<Value> = tagged
-        .into_iter()
-        .filter(|(v, field)| !(any_number && *field && v.to_num().is_none()))
-        .map(|(v, _)| v)
-        .collect();
-    let all_text = vals.iter().all(|v| {
-        matches!(
-            v,
-            Value::Text(_) | Value::Json { .. } | Value::Styled { .. }
-        )
-    });
-    let mut best: Option<Value> = None;
-    for v in vals {
-        let better = best.as_ref().is_none_or(|b| {
-            let o = if all_text {
-                let lang = crate::collate::file_language(crate::value::current_locale());
-                let key = |v: &Value| crate::collate::Key::new(lang, &v.to_text());
-                key(&v).cmp(&key(b))
-            } else {
-                num::cmp(&v.num_or_zero(), &b.num_or_zero())
-            };
-            o == want || o.is_eq()
-        });
-        if better {
-            best = Some(v);
-        }
-    }
-    Ok(best.unwrap_or_else(Value::empty))
-}
-fn min(ev: &mut Evaluator, a: &[Expr]) -> R {
-    extreme(ev, a, std::cmp::Ordering::Less)
-}
-
-fn max(ev: &mut Evaluator, a: &[Expr]) -> R {
-    extreme(ev, a, std::cmp::Ordering::Greater)
-}
-
 /// Sum of squared deviations / (n - sample).
 fn var(ev: &mut Evaluator, a: &[Expr], sample: bool, root: bool) -> Result<Option<Num>, EvalError> {
     let n = numbers(ev, a)?;
@@ -965,14 +897,6 @@ fn npv(ev: &mut Evaluator, a: &[Expr]) -> R {
 }
 
 // ---- conversion ----------------------------------------------------------------
-
-fn get_as_text(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::Text(a[0].to_text()))
-}
-
-fn get_as_boolean(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::bool(a[0].truth()))
-}
 
 /// A function cal01's evaluator runs: never handed to calc
 /// ([`crate::bridge`] keeps it unless its parameter count is wrong, which
