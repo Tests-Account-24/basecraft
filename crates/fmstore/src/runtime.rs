@@ -1366,26 +1366,16 @@ impl Runtime {
         self.fired += 1;
         let stack = std::mem::take(&mut self.stack);
         let tx = std::mem::take(&mut self.tx);
-        let saved = (
-            self.tx_owner,
-            self.session.capture,
-            self.session.user_abort,
-            self.session.last_error,
-            self.start_layout,
-        );
+        let saved = (self.tx_owner, self.session.save(), self.start_layout);
         let r = self.run(id, param, calc);
         self.fired -= 1;
         r?;
         let result = self.exit_result.take();
         self.stack = stack;
         self.tx = tx;
-        (
-            self.tx_owner,
-            self.session.capture,
-            self.session.user_abort,
-            self.session.last_error,
-            self.start_layout,
-        ) = saved;
+        let session;
+        (self.tx_owner, session, self.start_layout) = saved;
+        self.session.restore(session);
         Ok(result)
     }
 

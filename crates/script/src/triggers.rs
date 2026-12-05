@@ -38,8 +38,9 @@ pub(crate) enum Kind {
     Script,
     /// A pre trigger's script: its result lets the step run or cancels it.
     Pre,
-    /// A post trigger's script; the step's error to restore after it.
-    Post(u32),
+    /// A post trigger's script; the step's error state to restore after
+    /// it (`callstack::Session::save`).
+    Post(fmstore::runtime::callstack::Saved),
 }
 
 /// What a step may change that fires post triggers.
@@ -240,10 +241,10 @@ impl Engine {
                 evs.push((event::OBJECT_ENTER, Some(o)));
             }
         }
-        let err = self.last_error();
+        let saved = self.session.save();
         let mut any = false;
         for ev in evs.into_iter().rev() {
-            any |= self.push_trigger(run, host, ev, Kind::Post(err));
+            any |= self.push_trigger(run, host, ev, Kind::Post(saved));
         }
         any
     }
@@ -283,7 +284,7 @@ impl Engine {
             Kind::Pre if !(result.is_empty() || result.truth()) => {
                 self.complete(run, host, crate::Flow::Next, CANCELED)
             }
-            Kind::Post(err) => self.session.last_error = err as u16,
+            Kind::Post(saved) => self.session.restore(saved),
             _ => {}
         }
     }
