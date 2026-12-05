@@ -387,6 +387,9 @@ pub struct LayoutObject {
     pub style_raw: Vec<u8>,
     /// (table occurrence id as in XML, field id, repetition)
     pub field: Option<(u64, u64, u64)>,
+    /// Field objects: the repetitions shown from `field`'s (field 8.3;
+    /// 0 when not stored, read as 1).
+    pub repetitions: u64,
     /// Text as stored: merge fields by reference ([`merge_ref`]), CR (U+000D)
     /// between paragraphs.
     pub text: Option<String>,
@@ -881,6 +884,7 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
         display: m.msg(8).and_then(|f| f.uint(5)).unwrap_or(0),
         value_list: m.msg(8).and_then(|f| f.uint(6)).map(|v| v as u32),
         field_flags: m.msg(8).and_then(|f| f.uint(1)).unwrap_or(0),
+        repetitions: m.msg(8).and_then(|f| f.uint(3)).unwrap_or(0),
         active_child: m.uint(6),
         portal: m.msg(15).map(|p| {
             (

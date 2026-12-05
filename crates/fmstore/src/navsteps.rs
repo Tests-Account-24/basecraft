@@ -136,25 +136,36 @@ pub fn related_layout(layout: Option<u32>, related: Option<u32>) -> Result<(), u
         .ok_or(WRONG_LAYOUT_TABLE)
 }
 
-/// The repetition Go to Field and Go to Object activate (SCR-11 v1.2
-/// §2.2, §2.4): the one given, or 1; `None` (102, no field active) for one
-/// beyond the field's own `count` repetitions.
-pub fn wanted_repetition(rep: Option<u16>, count: u16) -> Option<u16> {
+/// The repetition Go to Field and Go to Object activate (SCR-11 v1.3
+/// §2.2, §2.4): the one given, or 1, provided it is one of the field's
+/// own `count` repetitions and some object on the layout `shown` it;
+/// `None` otherwise (102, no field active).
+pub fn wanted_repetition(rep: Option<u16>, count: u16, shown: impl Fn(u16) -> bool) -> Option<u16> {
     let rep = rep.unwrap_or(1);
-    (1..=count.max(1)).contains(&rep).then_some(rep)
+    ((1..=count.max(1)).contains(&rep) && shown(rep)).then_some(rep)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// SCR-11 v1.2 N20, N21.
+    /// SCR-11 v1.2 N20, N21; v1.3 N22, N23.
     #[test]
     fn repetitions_and_related_layouts() {
-        assert_eq!(wanted_repetition(None, 3), Some(1));
-        assert_eq!(wanted_repetition(Some(2), 3), Some(2));
-        assert_eq!(wanted_repetition(Some(3), 3), Some(3));
-        assert_eq!(wanted_repetition(Some(5), 3), None);
+        // N20: `orp` shows the 3 repetitions of `rp`.
+        let all = |r| shown_repetition(Some(r), 1, 3).is_some();
+        assert_eq!(wanted_repetition(None, 3, all), Some(1));
+        assert_eq!(wanted_repetition(Some(2), 3, all), Some(2));
+        assert_eq!(wanted_repetition(Some(3), 3, all), Some(3));
+        assert_eq!(wanted_repetition(Some(5), 3, all), None);
+        // N22: objects showing one repetition, of `t` (1) and `rp` (3).
+        let one = |r| shown_repetition(Some(r), 1, 1).is_some();
+        assert_eq!(wanted_repetition(Some(2), 1, one), None);
+        for r in 2..=4 {
+            assert_eq!(wanted_repetition(Some(r), 3, one), None);
+        }
+        assert_eq!(wanted_repetition(None, 3, one), Some(1));
+        // N23: a chosen layout of another table, either way.
         assert_eq!(related_layout(Some(7), Some(7)), Ok(()));
         assert_eq!(related_layout(Some(7), Some(8)), Err(414));
         assert_eq!(related_layout(None, Some(8)), Err(414));

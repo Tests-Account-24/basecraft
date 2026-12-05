@@ -654,3 +654,144 @@ fn v12_named_fields_and_no_field() {
         );
     }
 }
+
+/// (label, layout, steps, error, active field/repetition, open state)
+type LayoutCase<'a> = (&'a str, u32, Vec<Step>, u16, &'a str, u8);
+
+/// SCR-11 v1.3 N22, SCR-13 v1.2 V13 and SCR-12 v1.3 F10, F11 on layouts:
+/// `PP` shows `t` and `rp` (3 repetitions) one repetition each, not
+/// `f001`; `CP` holds `n`, `t`, `d`, placed top to bottom `t`, `d`, `n`.
+#[test]
+fn v13_layout_cases() {
+    use fmstore::layouts::{
+        Bounds, NewKind, Place, add_object, create_layout, field_record, set_object_name,
+    };
+    let (mut f, t) = ed();
+    let field = |f: &mut Vec<u8>, name: &str, reps: u16| {
+        let def = NewField {
+            repetitions: reps,
+            ..NewField::standard(DataType::Text)
+        };
+        FieldRef {
+            occurrence: t.occurrence,
+            field: ok(create_field(f, T, name, &def, WHO, lay())).0,
+        }
+    };
+    let rp = field(&mut f, "rp", 3);
+    let f001 = field(&mut f, "f001", 1);
+    let n = field(&mut f, "n", 1);
+    let d = field(&mut f, "d", 1);
+    let b = |top: f64| Bounds {
+        top,
+        left: 10.0,
+        bottom: top + 22.0,
+        right: 200.0,
+    };
+    let layout = |f: &mut Vec<u8>, name: &str, objs: &[(f64, FieldRef)]| {
+        let kind = NewKind::Form;
+        let l = ok(create_layout(
+            f,
+            name,
+            t.occurrence,
+            kind,
+            true,
+            None,
+            WHO,
+            lay(),
+        ));
+        let mut ids = vec![];
+        for &(top, fr) in objs {
+            let o = field_record(b(top), fr, 0, None);
+            ids.push(ok(add_object(f, l, o, Place::Auto, WHO, lay())));
+        }
+        (l, ids)
+    };
+    let (pp, ids) = layout(&mut f, "PP", &[(130.0, t), (160.0, rp)]);
+    ok(set_object_name(
+        &mut f,
+        pp,
+        ids[1],
+        Some("orp1"),
+        WHO,
+        lay(),
+    ));
+    let (cp, _) = layout(&mut f, "CP", &[(90.0, n), (10.0, t), (50.0, d)]);
+    let start = |l: u32| {
+        vec![
+            set_error_capture(true),
+            scripts::go_to_layout(l),
+            go(2),
+            scripts::revert_record(false),
+            commit_records(false),
+        ]
+    };
+    let gtf = |fr: FieldRef, rep: u16| go_to_field(Some((fr, rep)), false, None);
+    let gto = |rep: &str| scripts::go_to_object(c("\"orp1\""), Some(c(rep)));
+    let ins_calc = scripts::insert_calculated_result(f001, c("\"YY\""));
+    let cases: Vec<LayoutCase> = vec![
+        ("N22 t[2]", pp, vec![gtf(t, 2)], 102, "/0", 0),
+        ("N22 rp[1]", pp, vec![gtf(rp, 1)], 0, "rp/1", 0),
+        ("N22 rp[2]", pp, vec![gtf(rp, 1), gtf(rp, 2)], 102, "/0", 0),
+        ("N22 rp[3]", pp, vec![gtf(rp, 3)], 102, "/0", 0),
+        ("N22 rp[4]", pp, vec![gtf(rp, 4)], 102, "/0", 0),
+        ("N22 gto 2", pp, vec![gto("2")], 102, "/0", 0),
+        ("N22 gto 3", pp, vec![gto("3")], 102, "/0", 0),
+        (
+            "V13 insert text",
+            pp,
+            vec![scripts::insert_text(f001, "ZZ")],
+            102,
+            "/0",
+            0,
+        ),
+        ("V13 insert calc", pp, vec![ins_calc], 102, "/0", 0),
+        ("F11", pp, vec![gtf(t, 1), clear(None, false)], 0, "t/1", 2),
+        (
+            "F11 [t]",
+            pp,
+            vec![gtf(t, 1), clear(Some(t), false)],
+            0,
+            "t/1",
+            2,
+        ),
+    ];
+    let mut ids = vec![];
+    for (label, l, steps, ..) in &cases {
+        let mut all = start(*l);
+        all.extend(steps.iter().cloned());
+        ids.push(script(&mut f, label, all));
+    }
+    let mut all = start(cp);
+    all.extend([
+        scripts::set_field(n, c("\"77\"")),
+        scripts::set_field(d, c("\"04/03/2021\"")),
+        scripts::set_field(t, c("\"TT\"")),
+        copy(None, true),
+    ]);
+    let copy_id = script(&mut f, "F10", all);
+    let mut rt = ok(Runtime::new(f, lay(), T));
+    rt.clipboard = Box::new(MemClipboard::default());
+    let mut ev = Eval {
+        fid: ok(u16::try_from(t.field)),
+    };
+    let f001_id = ok(u16::try_from(f001.field));
+    for ((label, _, _, err, af, open), id) in cases.iter().zip(ids) {
+        ok(rt.run(id, Value::empty(), &mut ev));
+        let got = (
+            rt.last_error(),
+            format!(
+                "{}/{}",
+                rt.active_field_name(),
+                rt.active_repetition_number()
+            ),
+            rt.window().record.open_state(),
+        );
+        assert_eq!(got, (*err, af.to_string(), *open), "{label}");
+        // V13: nothing written to `f001`.
+        let rec = ok(rt.window().record.record(&rt.file));
+        assert!(!rec.fields.contains_key(&f001_id), "{label}");
+    }
+    ok(rt.run(copy_id, Value::empty(), &mut ev));
+    assert_eq!(rt.last_error(), 0);
+    assert_eq!(rt.clipboard.text().as_deref(), Some("TT\t04/03/2021\t77"));
+}

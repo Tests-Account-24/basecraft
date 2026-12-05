@@ -76,8 +76,8 @@ pub fn write_at(data: &mut Vec<u8>, pos: usize, bytes: &[u8]) -> usize {
 }
 
 /// Whether a read of `amount` that took `range` ([`read_range`]) stopped
-/// short at the end of the file: error [`DATA_MISSING`] (v1.1 F13; 🔸 a
-/// read that ends exactly at the end gives 0 here).
+/// short at the end of the file: error [`DATA_MISSING`] (v1.1 F13). A read
+/// of exactly the bytes left gives 0 (v1.2 F14).
 pub fn short_read(range: (usize, usize), amount: Option<usize>, format: u16) -> bool {
     let want = |n: usize| {
         if format == READ_UTF16 {
@@ -115,6 +115,21 @@ mod tests {
             None,
             READ_UTF8
         ));
+    }
+
+    /// v1.2 F14: `abcdef`, Read 6; Read 4 then Read 2; Read 1 at the end;
+    /// Read 7.
+    #[test]
+    fn read_to_the_end() {
+        let read = |pos, n| {
+            let r = read_range(6, pos, Some(n), READ_UTF8);
+            (r, short_read(r, Some(n), READ_UTF8))
+        };
+        assert_eq!(read(0, 6), ((0, 6), false));
+        assert_eq!(read(0, 4), ((0, 4), false));
+        assert_eq!(read(4, 2), ((4, 6), false));
+        assert_eq!(read(6, 1), ((6, 6), true));
+        assert_eq!(read(0, 7), ((0, 6), true));
     }
 
     #[test]

@@ -156,8 +156,10 @@ fn slot(b: &[u8], i: usize) -> Option<(Option<u32>, usize)> {
 
 /// Decodes a trigger record (key 1 of `[48].[5].[n]`) with
 /// `fmstore::triggers::Trigger::decode` (SCR-04 v1.2 §2.5). A record
-/// without the four bytes after the script (🔸 not in the spec, BaseCraft's
-/// earlier reading of older files) is still read here.
+/// without the four bytes after the script (15 bytes: event, script,
+/// `00 00 00 01`) is still read here: 🔸 SCR-04 v1.3 §2.5 found none in
+/// 176 files and has no older version to make one; BaseCraft's earlier
+/// reading of older files, kept.
 pub fn parse_record(b: &[u8]) -> Option<Trigger> {
     if let Some(t) = fmstore::triggers::Trigger::decode(b, None) {
         return Some(Trigger {

@@ -2376,8 +2376,10 @@ impl Runtime {
             && let Some(ObjRef::Field(fr)) = step.reference
         {
             let go = scripts::go_to_field(Some((fr, rep)), false, None);
+            // SCR-13 v1.2 §2.3, V13: a field the layout does not show is
+            // 102, nothing written.
             let c = self.go_to_field_step(&go, calc)?;
-            if c != 0 && c != FIELD_MISSING {
+            if c != 0 {
                 return Ok(c);
             }
         }
@@ -2397,7 +2399,8 @@ impl Runtime {
                 }
                 c
             }
-            // A field the layout does not show: appended (🔸).
+            // A field active but not editable here (another table's):
+            // appended (🔸).
             None => {
                 let old = self.field_text(Some(&(u32::from(fid), field.clone())), rep)?;
                 let sel = editsteps::target(selects_all(step), None, old.chars().count() as u32);
@@ -4183,12 +4186,12 @@ impl Runtime {
         } else {
             Some(step.repetition.max(1))
         };
-        // SCR-11 v1.2 §2.2: the repetition given, or 1; beyond the
-        // field's own repetitions, 102 and no field active.
-        let wanted = navsteps::wanted_repetition(rep, self.field_repetitions(f));
+        // SCR-11 v1.3 §2.2: the repetition given, or 1, provided some
+        // object on the layout shows it; otherwise 102 and no field active.
+        let count = self.field_repetitions(f);
         let all = step.flags & SELECT_ALL != 0;
         let Some(objs) = self.layout_objects() else {
-            let Some(rep) = wanted else {
+            let Some(rep) = navsteps::wanted_repetition(rep, count, |_| true) else {
                 self.front().active = Active::default();
                 return FIELD_MISSING;
             };
@@ -4200,30 +4203,32 @@ impl Runtime {
             self.place_cursor(all);
             return 0;
         };
-        let obj = objs
+        let shows = |o: &Object, r: u16| {
+            o.field.is_some_and(|fo| {
+                let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
+                let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+                navsteps::shown_repetition(Some(r), first, n).is_some()
+            })
+        };
+        let objects: Vec<Object> = objs
             .field_index
             .iter()
             .filter(|e| e.occurrence == f.occurrence && e.field == f.field && e.value != [9])
-            .find_map(|e| objs.get(e.object).filter(|o| o.field.is_some()))
-            .cloned();
-        let Some(o) = obj else {
+            .filter_map(|e| objs.get(e.object).filter(|o| o.field.is_some()))
+            .cloned()
+            .collect();
+        if objects.is_empty() {
+            return FIELD_MISSING;
+        }
+        let wanted =
+            navsteps::wanted_repetition(rep, count, |r| objects.iter().any(|o| shows(o, r)));
+        let Some((o, rep)) =
+            wanted.and_then(|r| objects.iter().find(|o| shows(o, r)).map(|o| (o, r)))
+        else {
+            self.front().active = Active::default();
             return FIELD_MISSING;
         };
-        // A repetition the object does not show: its first one, as on an
-        // object that shows one repetition (v1.0, also beyond the field's
-        // own: 🔸 N07 against N20); on one that shows several, beyond the
-        // field's own is 102.
-        let one = o.field.is_none_or(|fo| fo.repetitions.unwrap_or(1) <= 1);
-        match wanted {
-            None if !one => {
-                self.front().active = Active::default();
-                return FIELD_MISSING;
-            }
-            Some(rep) if self.enter_field(&objs, &o, Some(rep)) => {}
-            _ => {
-                self.enter_field(&objs, &o, None);
-            }
-        }
+        self.enter_field(&objs, o, Some(rep));
         self.place_cursor(all);
         0
     }
@@ -4488,9 +4493,9 @@ impl Runtime {
             return OBJECT_MISSING;
         };
         if let Some(fo) = o.field {
-            // SCR-11 v1.2 §2.4: the repetition given, or 1; beyond the
-            // field's own, 102 as for one the object does not show.
-            let rep = navsteps::wanted_repetition(rep, self.field_repetitions(fo.field));
+            // SCR-11 v1.3 §2.4: the repetition given, or 1; beyond the
+            // field's own, or one the object does not show, 102.
+            let rep = navsteps::wanted_repetition(rep, self.field_repetitions(fo.field), |_| true);
             if rep.is_none() || !self.enter_field(&objs, &o, rep) {
                 // 🔸 §2.4: the field is left and the first portal is active.
                 let po = objs
@@ -4738,9 +4743,9 @@ impl Runtime {
         let after = e.selection;
         let Some(text) = e.text else {
             self.front().active.selection = after;
-            // v1.2 F05: Clear in a field it entered marks the record
-            // modified.
-            if entered && step.code == CLEAR {
+            // v1.2 F05, v1.3 F11: Clear of an empty selection marks the
+            // record modified, in a field it entered or one already active.
+            if step.code == CLEAR {
                 return self.write_value(t.fid, &t.field, t.rep, &t.text);
             }
             return Ok(0);
@@ -4760,15 +4765,31 @@ impl Runtime {
     }
 
     /// Copy with no field (SCR-12 v1.2 §2.5): the current record's values
-    /// separated by tabs (🔸 the fields of its table in id order,
-    /// repetition 1).
+    /// separated by tabs, its table's field objects top to bottom on the
+    /// layout (v1.3 F10, `editsteps::copy_order`; 🔸 repetition 1, merge
+    /// fields left out); with no layout, its table's fields in id order.
     fn copy_record(&mut self) -> Result<u16, RecordError> {
         if !self.has_record()? {
             return Ok(COMMAND_UNAVAILABLE);
         }
+        let table = self.window().record.table;
+        let fields = read_fields(&self.file, table)?.fields;
+        let order: Vec<u32> = match self.layout_objects() {
+            Some(objs) => editsteps::copy_order(
+                objs.objects
+                    .iter()
+                    .filter_map(|o| Some((o.bounds.as_ref()?.top, o.field?.field)))
+                    .filter(|(_, f)| self.occurrence_table(f.occurrence) == Some(table))
+                    .map(|(top, f)| (top, f.field))
+                    .collect(),
+            ),
+            None => fields.keys().copied().collect(),
+        };
         let mut values = vec![];
-        for f in read_fields(&self.file, self.window().record.table)?.fields {
-            values.push(self.field_text(Some(&f), 1)?);
+        for id in order {
+            if let Some(f) = fields.get(&id) {
+                values.push(self.field_text(Some(&(id, f.clone())), 1)?);
+            }
         }
         self.clipboard.set_text(&values.join("\t"));
         Ok(0)

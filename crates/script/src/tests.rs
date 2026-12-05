@@ -1143,6 +1143,14 @@ fn script_steps_run_lookups() {
     assert_eq!(e.run_step(&mut h, &by_name).last_error, 0);
     assert_eq!(names(&h), ["Ada", "Ada"]);
     let select = fmp12::scripts::opt::SELECT;
+    // SCR-13 v1.2 V13: the field must be on the layout.
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects.push(fmp12::layouts::LayoutObject {
+        kind: 1,
+        field: Some((ito as u64, cid as u64, 1)),
+        ..Default::default()
+    });
     let insert = raw_step(id::INSERT_CALCULATED_RESULT, ito, cid, &[c("2")], select);
     assert_eq!(e.run_step(&mut h, &insert).last_error, 0);
     assert_eq!(names(&h), ["Bob", "Ada"]);
@@ -1352,6 +1360,12 @@ fn insert_text_where() {
         )
     };
     let mut h = TestHost::new(PEOPLE);
+    // SCR-13 v1.2 V13: the field must be on the layout.
+    h.db.layouts[0].objects = vec![fmp12::layouts::LayoutObject {
+        kind: 1,
+        field: Some((T as u64, NAME as u64, 1)),
+        ..Default::default()
+    }];
     let mut e = Engine::new(vec![]);
     assert_eq!(e.run_step(&mut h, &ins("XX", false)).last_error, 0);
     assert_eq!(h.db.value(T, 0, NAME).to_text(), "AnnXX");
@@ -1389,4 +1403,70 @@ fn editing_with_no_or_another_field() {
     assert_eq!(e.run_step(&mut h, &named).last_error, 0);
     assert_eq!(e.clipboard.as_deref(), Some(""));
     assert_eq!((h.win.field, h.win.selection), (Some(field(NAME)), (3, 0)));
+}
+
+/// On a layout showing `Age`, `City`, `Name` from top to bottom (objects
+/// stored Name, Age, City), each one repetition: SCR-11 v1.3 N22 (a
+/// repetition no object shows is 102, no field active), SCR-13 v1.2 V13
+/// (an insert into a field not on the layout is 102, nothing written),
+/// SCR-12 v1.3 F11 (Clear of an empty selection in the active field opens
+/// the record) and F10 (Copy of the record, top to bottom).
+#[test]
+fn v13_layout_cases() {
+    use crate::steps::{bit, sid};
+    let mut h = TestHost::new(PEOPLE);
+    let obj = |id: u64, f: u32, top: f64| fmp12::layouts::LayoutObject {
+        id,
+        kind: 1,
+        field: Some((T as u64, f as u64, 1)),
+        bounds: fmp12::layouts::Bounds {
+            top,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    h.db.layouts[0].objects = vec![obj(1, NAME, 90.0), obj(2, AGE, 10.0), obj(3, CITY, 50.0)];
+    let mut e = Engine::new(vec![]);
+    // N22: Name[2].
+    let gtf = |f: FieldRef| {
+        step(
+            id::GO_TO_FIELD,
+            StepParams::GoToField {
+                field: Some(f),
+                select: false,
+            },
+        )
+    };
+    let name2 = FieldRef {
+        repetition: 2,
+        ..field(NAME)
+    };
+    assert_eq!(e.run_step(&mut h, &gtf(field(NAME))).last_error, 0);
+    assert_eq!(e.run_step(&mut h, &gtf(name2)).last_error, 102);
+    assert_eq!(h.win.field, None);
+    // F10: Age, City, Name.
+    let mut none = raw_step(sid::COPY, T, NAME, &[], bit::SELECT);
+    none.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &none).last_error, 0);
+    assert_eq!(e.clipboard.as_deref(), Some("34\tParis\tAnn"));
+    // F11: Clear in the active field, insertion point at the end.
+    assert_eq!(e.run_step(&mut h, &gtf(field(NAME))).last_error, 0);
+    assert!(e.open.is_none());
+    let mut clear = raw_step(sid::CLEAR, T, NAME, &[], 0);
+    clear.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &clear).last_error, 0);
+    assert_eq!(h.db.value(T, 0, NAME).to_text(), "Ann");
+    assert!(e.open.is_some(), "the record is modified");
+    // V13: City no longer on the layout.
+    h.db.layouts[0].objects.pop();
+    let ins = step(
+        id::INSERT_TEXT,
+        StepParams::InsertText {
+            target: fmp12::scripts::Target::Field(field(CITY)),
+            text: "ZZ".into(),
+            select: false,
+        },
+    );
+    assert_eq!(e.run_step(&mut h, &ins).last_error, 102);
+    assert_eq!(h.db.value(T, 0, CITY).to_text(), "Paris");
 }
