@@ -1651,7 +1651,7 @@ impl Engine {
             .db()
             .validate_script(table, r)
             .into_iter()
-            .find(|e| !skip || e.always)
+            .find(|e| rs::validates(skip, e.always))
         {
             return Err(e.rule.code());
         }
@@ -1812,7 +1812,9 @@ impl Engine {
                     Some(v) => self.eval(host, frame, &v)?,
                     None => Value::empty(),
                 };
-                let f = field_named(host.db(), &name).ok_or(error::FIELD_MISSING)?;
+                let f = rs::field_named(&mut ByName { host }, &name)
+                    .unwrap_or(Err(fmstore::runtime::FIELD_MISSING))
+                    .map_err(u32::from)?;
                 self.set_field(host, f, v)?;
             }
             (StepParams::Other, id::REPLACE_FIELD_CONTENTS) => {
@@ -2674,19 +2676,39 @@ fn now(host: &mut dyn Host, flag: &str) -> Value {
         .eval_source(&format!("Get ( {flag} )"), table, to, rec)
 }
 
-/// The field named `TO::Field` (Set Field By Name).
-fn field_named(db: &Database, name: &str) -> Option<FieldRef> {
-    let (to, field) = name.split_once("::")?;
-    let to = db
-        .occurrences
-        .iter()
-        .find(|o| o.name.eq_ignore_ascii_case(to.trim()))?;
-    let f = db.table(to.base_table)?.field_by_name(field.trim())?;
-    Some(FieldRef {
-        to: to.id,
-        field: f.id,
-        repetition: 1,
-    })
+/// Set Field By Name's names ([`rs::Names`]): any occurrence of the
+/// file (a related field too), else the layout's; names trimmed, ASCII
+/// case ignored.
+struct ByName<'a> {
+    host: &'a mut dyn Host,
+}
+
+impl rs::Names for ByName<'_> {
+    type Field = FieldRef;
+
+    fn field(
+        &mut self,
+        occ: Option<&str>,
+        field: &str,
+    ) -> Result<Option<FieldRef>, fmstore::records::RecordError> {
+        let (_, here, _) = Engine::context(self.host);
+        let db = self.host.db();
+        let to = db.occurrences.iter().find(|o| match occ {
+            Some(n) => o.name.eq_ignore_ascii_case(n.trim()),
+            None => o.id == here,
+        });
+        let f = to.and_then(|to| {
+            Some((
+                to.id,
+                db.table(to.base_table)?.field_by_name(field.trim())?.id,
+            ))
+        });
+        Ok(f.map(|(to, field)| FieldRef {
+            to,
+            field,
+            repetition: 1,
+        }))
+    }
 }
 
 /// FileMaker's delete confirmation: Delete (button 1) or Cancel.

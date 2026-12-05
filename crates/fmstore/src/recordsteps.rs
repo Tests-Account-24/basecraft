@@ -4,11 +4,14 @@
 //! host's ([`Records`]): [`crate::runtime::Runtime`] runs on its file
 //! bytes, and an engine on another database can run on its own.
 //!
-//! Commit Records is the host's [`Records::commit`] alone (its unique
-//! « always, no override » check cannot be skipped, §2.2).
+//! Commit Records is the host's [`Records::commit`], with [`validates`]
+//! for « skip validation » (a unique « always, no override » check cannot
+//! be skipped, §2.2). Set Field By Name finds its field through
+//! [`field_named`] and the host's [`Names`].
 
 use crate::privileges::RecordOp;
 use crate::records::RecordError;
+use crate::runtime::FIELD_MISSING;
 use crate::transactions::RECORD_MISSING;
 
 /// The front window's current record and found set, as the record steps
@@ -40,6 +43,39 @@ pub trait Records {
     /// Deletes the current record; it leaves every found set, and the
     /// record now at its position (or the last) is current.
     fn delete(&mut self) -> Result<(), RecordError>;
+}
+
+/// Commit Records: is a validation checked? Always without « skip
+/// validation »; with it, only one set to « always, no override » (W07;
+/// 🔸 the option against the other settings).
+pub fn validates(skip: bool, always: bool) -> bool {
+    !skip || always
+}
+
+/// The fields a step can name, as the host resolves them (which
+/// occurrences it reaches, how names compare).
+pub trait Names {
+    type Field;
+    /// Field `field` of occurrence `occurrence` (`None`: the window's
+    /// own); `None` when there is none.
+    fn field(
+        &mut self,
+        occurrence: Option<&str>,
+        field: &str,
+    ) -> Result<Option<Self::Field>, RecordError>;
+}
+
+/// *Définir rubrique par nom* (W08): `occurrence::field`, or a bare field
+/// name; 102 when the name finds no field.
+pub fn field_named<N: Names + ?Sized>(
+    n: &mut N,
+    name: &str,
+) -> Result<Result<N::Field, u16>, RecordError> {
+    let f = match name.split_once("::") {
+        Some((occ, field)) => n.field(Some(occ), field)?,
+        None => n.field(None, name)?,
+    };
+    Ok(f.ok_or(FIELD_MISSING))
 }
 
 /// *Nouvel enreg./requête*: the open record is committed first; the new
@@ -217,5 +253,32 @@ mod tests {
         m.pending = Some("x".into());
         assert_eq!(delete_record(&mut m).unwrap(), 0);
         assert!(m.found.is_empty() && m.pending.is_none());
+        // W07: « always, no override » is checked even when skipped.
+        assert!(validates(true, true) && validates(false, false));
+        assert!(!validates(true, false));
+    }
+
+    struct Table;
+
+    impl Names for Table {
+        type Field = &'static str;
+        fn field(
+            &mut self,
+            occ: Option<&str>,
+            field: &str,
+        ) -> Result<Option<&'static str>, RecordError> {
+            Ok(match (occ, field) {
+                (Some("fnd") | None, "t") => Some("t"),
+                _ => None,
+            })
+        }
+    }
+
+    #[test]
+    fn by_name() {
+        // W08: "fnd::t" sets fnd::t; "fnd::nope" is 102.
+        assert_eq!(field_named(&mut Table, "fnd::t").unwrap(), Ok("t"));
+        assert_eq!(field_named(&mut Table, "t").unwrap(), Ok("t"));
+        assert_eq!(field_named(&mut Table, "fnd::nope").unwrap(), Err(102));
     }
 }

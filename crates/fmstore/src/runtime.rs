@@ -2049,29 +2049,6 @@ impl Runtime {
         Ok(record_ids(&self.file, b.table)?.contains(&b.id))
     }
 
-    /// The field named `occurrence::field` (or a bare field name) in the
-    /// front window's table.
-    fn field_named(&self, name: &str) -> Result<Option<(u32, Field)>, RecordError> {
-        let table = self.window().record.table;
-        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-        let field = match name.split_once("::") {
-            Some((occ, field)) => {
-                let here = read_occurrences(&self.file)?
-                    .values()
-                    .any(|o| same(&o.name, occ) && o.def.as_ref().map(|d| d.table) == Some(table));
-                if !here {
-                    return Ok(None);
-                }
-                field
-            }
-            None => name,
-        };
-        Ok(read_fields(&self.file, table)?
-            .fields
-            .into_iter()
-            .find(|(_, f)| same(&f.name, field)))
-    }
-
     /// *Définir rubrique par nom* (SCR-14 W08): an unknown name is 102.
     fn set_field_by_name(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let name = match self.eval(step, 0, calc) {
@@ -2079,7 +2056,7 @@ impl Runtime {
             Some(Err(c)) => return Ok(c),
             None => String::new(),
         };
-        let target = self.field_named(&name)?;
+        let target = recordsteps::field_named(self, &name)?.ok();
         self.set_value(target, step, 1, 1, calc)
     }
 
@@ -4535,6 +4512,33 @@ fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
 }
 
 /// The file's records, as the record steps see them (SCR-14).
+/// Set Field By Name's names: an occurrence of the front window's table
+/// and a field of that table, case ignored.
+impl recordsteps::Names for Runtime {
+    type Field = (u32, Field);
+
+    fn field(
+        &mut self,
+        occ: Option<&str>,
+        field: &str,
+    ) -> Result<Option<(u32, Field)>, RecordError> {
+        let table = self.window().record.table;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if let Some(occ) = occ {
+            let here = read_occurrences(&self.file)?
+                .values()
+                .any(|o| same(&o.name, occ) && o.def.as_ref().map(|d| d.table) == Some(table));
+            if !here {
+                return Ok(None);
+            }
+        }
+        Ok(read_fields(&self.file, table)?
+            .fields
+            .into_iter()
+            .find(|(_, f)| same(&f.name, field)))
+    }
+}
+
 impl recordsteps::Records for Runtime {
     fn may(&mut self, op: crate::privileges::RecordOp) -> Result<(), u16> {
         Runtime::may(self, op)

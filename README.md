@@ -146,7 +146,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`) |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts (`callstack`) |
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
-| SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert (`recordsteps`) |
+| SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
