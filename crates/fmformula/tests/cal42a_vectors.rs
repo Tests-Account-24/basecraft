@@ -294,7 +294,8 @@ fn tokens_and_functions() -> R {
     let c = compile("1 // c\r+ 2", loc(), &n)?;
     assert_eq!(
         c.source,
-        h("N1 _ 0E 1302 7A39 00 0C 1301 57 00 25 _ N2", true)
+        // V06 (v1.2): the line break is part of the comment.
+        h("N1 _ 0E 1303 7A3957 00 25 _ N2", true)
     );
     Ok(())
 }
@@ -303,16 +304,16 @@ fn tokens_and_functions() -> R {
 /// operand count `05` shows.
 #[test]
 fn unknown_function() -> R {
-    // `05`: B0 ( 1 ; 2 ), `06`: B0 1 2 (B0, B1: no CAL-42b code).
-    let s = h("B0 04 N1 03 N2 05", true);
-    let x = h("B0 N1 N2", false);
+    // `05`: C5 ( 1 ; 2 ), `06`: C5 1 2 (C5, C6: no CAL-42b code).
+    let s = h("C5 04 N1 03 N2 05", true);
+    let x = h("C5 N1 N2", false);
     let src = roundtrip(&s, Form::Source)?;
     roundtrip(&x, Form::Exec)?;
     let node = parse_exec(&x, &arity_hints(&src))?;
     assert_eq!(
         node.tok,
         Tok::Function {
-            code: Code::Byte(0xB0),
+            code: Code::Byte(0xC5),
             count: None
         }
     );
@@ -320,18 +321,18 @@ fn unknown_function() -> R {
     assert_eq!(node.encode()?, x);
     assert_eq!(
         to_expr(&node, &names(), &[]),
-        Err(Error::UnknownFunction(Code::Byte(0xB0)))
+        Err(Error::UnknownFunction(Code::Byte(0xC5)))
     );
     assert_eq!(
         parse_exec(&x, &BTreeMap::new()),
-        Err(Error::UnknownFunction(Code::Byte(0xB0)))
+        Err(Error::UnknownFunction(Code::Byte(0xC5)))
     );
     // A counted unknown code (followed by 00).
-    let x = h("B1 0002 N1 N2", false);
+    let x = h("C6 0002 N1 N2", false);
     assert_eq!(
         roundtrip(&x, Form::Exec)?[0],
         Tok::Function {
-            code: Code::Byte(0xB1),
+            code: Code::Byte(0xC6),
             count: Some(2)
         }
     );
@@ -491,8 +492,11 @@ fn random_expr(r: &mut Rng, depth: usize, scope: &mut Vec<String>) -> Expr {
         3 => {
             let mark = scope.len();
             let mut defs = Vec::new();
-            for _ in 0..=r.below(3) {
-                let name = ["a", "b", "c"][r.below(3)].to_string();
+            // Distinct names: a list that binds a name twice has no
+            // described `06` (CAL-42a §2.7).
+            let first = r.below(3);
+            for k in 0..=r.below(3) {
+                let name = ["a", "b", "c"][(first + k) % 3].to_string();
                 defs.push((Target::Local(name.clone()), sub(r, scope)));
                 scope.push(name);
             }

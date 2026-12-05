@@ -3,28 +3,9 @@
 //! formatting) and key 6 (the executable form `06`).
 //!
 //! The clean-room codec of CAL-42a and CAL-42b (`fmformula`) reads and
-//! writes `05`: [`decompile`] shows it as text, [`compile`] checks a
-//! formula with cal01's parser (its error codes and alert texts) and writes
-//! it. fmp12's earlier codec (`calc_legacy`, `calc_compile`) stays for what
-//! the clean one does not cover or writes otherwise than FileMaker, each
-//! case found in FileMaker's own files (`tests/fixtures/compiled.tsv`, the
-//! starter templates):
-//!
-//! - reading: `While`, the constants and functions CAL-42b §4 does not list
-//!   (`Bold`, `JSONString`, `False`, `JSONValueExists`, …), plug-in and
-//!   design functions in FileMaker's form `1D 00 00 15` (CAL-42b: `1D 15`),
-//!   numbers of 17 or 18 decimals (FileMaker adds a group for two guard
-//!   digits);
-//! - writing `05`: the same, a `//` comment, which FileMaker 26 ends with
-//!   its line break (CAL-42a: the break is a blank of its own), and every
-//!   formula fmformula or cal01 refuses but FileMaker accepts (`True`,
-//!   `Location ( 1 )`, `Lookup` of an unrelated occurrence, `Let` on a `$`
-//!   variable, `$x[2]`, unary `+`, `Furigana ( t )` …);
-//! - writing `06`, always: cal01's tree loses what FileMaker's `06` keeps
-//!   (`¶` as `24`, the `[ … ]` groups of `Case` and `Let`, `Evaluate`'s
-//!   argument order, a Let slot repeated after `E3`, a comment-only
-//!   formula as `00`, the stored bytes of a text), so [`compiled`] derives
-//!   it from `05` with the earlier compiler.
+//! writes both forms: [`decompile`] shows `05` as text, [`compile`] checks
+//! a formula with cal01's parser (its error codes and alert texts) and
+//! writes `05` and `06`; [`compiled`] derives `06` from `05`.
 //!
 //! fmp12 names an occurrence `128 + n` (`03 D0 hi lo`); fmformula by the
 //! key number of `D0 hi lo` ([`occ`], [`to_of`]).
@@ -291,17 +272,17 @@ fn compile_with(
         context,
         params,
     };
-    let clean = fmformula::compile(src, loc(), &typed);
-    let tokens = match &clean {
-        Ok(c) if !legacy_source(&c.source) => c.source.clone(),
-        // FileMaker accepts or writes it otherwise (module docs); when
-        // both refuse, cal01's error.
-        _ => {
+    let c = match fmformula::compile(src, loc(), &typed) {
+        Ok(c) if !legacy_number(&c.source) => c,
+        // Outside CAL-42a/b, or a number FileMaker stores otherwise
+        // (module docs): the earlier compiler; when both refuse, cal01's
+        // error.
+        clean => {
             return crate::calc_legacy::compile_with(src, context, params, names)
                 .map_err(|old| clean.err().map_or(old, |e| compile_error(src, e)));
         }
     };
-    let toks = fmformula::decode(&tokens, Form::Source).map_err(|e| compile_error(src, e))?;
+    let toks = fmformula::decode(&c.source, Form::Source).map_err(|e| compile_error(src, e))?;
     let mut fields: Vec<(u32, u32)> = toks
         .iter()
         .filter_map(|t| match t {
@@ -312,38 +293,36 @@ fn compile_with(
     fields.sort_unstable();
     fields.dedup();
     Ok(Compiled {
-        compiled: crate::calc_legacy::compiled(&tokens, params)?,
-        tokens,
+        compiled: c.exec,
+        tokens: c.source,
         fields,
     })
 }
 
-/// Whether fmformula writes `05` otherwise than FileMaker: a `//`
-/// comment, a module function, a number whose decimals FileMaker stores
-/// with two guard digits (module docs).
-fn legacy_source(source: &[u8]) -> bool {
+/// Key 6 of a stored source form (key 5). Scripts keep only key 5 in
+/// memory ([`crate::scripts::Calc`]); the writer derives key 6 with this.
+pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
+    fmformula::decode(tokens, Form::Source)
+        .and_then(|t| fmformula::exec_of_source(&t, &[]))
+        .and_then(|t| fmformula::encode(&t, Form::Exec))
+        .or_else(|_| crate::calc_legacy::compiled(tokens, &[]))
+}
+
+/// A number of 17, 18, 26, 27 … decimals: CAL-42b §2.5 v1.2 stores
+/// ⌈decimals / 9⌉ groups, FileMaker's own files one more (two guard
+/// digits, `tests/fixtures/compiled.tsv`), so the earlier compiler writes
+/// it until the analyst settles it.
+fn legacy_number(source: &[u8]) -> bool {
     let Ok(toks) = fmformula::decode(source, Form::Source) else {
         return true;
     };
     toks.iter().any(|t| match t {
-        Tok::Line(_) => true,
-        Tok::Function {
-            code: fmformula::Code::Module { .. },
-            ..
-        } => true,
         Tok::Num(n) => {
             let l = usize::from(n.scale);
             (l + 2).div_ceil(9) != l.div_ceil(9)
         }
         _ => false,
     })
-}
-
-/// Key 6 of a stored source form (key 5), by the earlier compiler (module
-/// docs). Scripts keep only key 5 in memory ([`crate::scripts::Calc`]);
-/// the writer derives key 6 with this.
-pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
-    crate::calc_legacy::compiled(tokens, &[])
 }
 
 /// The text of a source form that is one text constant.

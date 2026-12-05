@@ -96,7 +96,7 @@ def main():
             assert reversed_ or idx == sorted(idx), name
         else:
             # One argument: the order its shape shows elsewhere.
-            reversed_ = sh in "DE" or (sh == "B" and cb[0] not in (0x4C, 0x4D, 0xDF))
+            reversed_ = sh in "DE" or (sh == "B" and cb[0] not in (0x4C, 0x4D, 0xDC, 0xDF))
         if sh == "B" and whole & 1:
             whole = 0xFF  # aggregates: every argument
         lines.append(

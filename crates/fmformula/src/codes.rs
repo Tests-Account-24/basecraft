@@ -30,11 +30,67 @@ pub const OPS: &[(u8, &str)] = &[
 pub const NEG: u8 = 0x2C;
 pub const NOT: u8 = 0x1E;
 
-/// `¶`, `True`, `Pi`.
-pub const CONSTS: &[(u8, &str)] = &[(0x24, "¶"), (0x22, "True"), (0x97, "Pi")];
+/// The one-byte constants (CAL-42a §2.3, CAL-42b §4.3 v1.2), the same
+/// token in `05` and `06`.
+pub const CONSTS: &[(u8, &str)] = &[
+    (0x24, "¶"),
+    (0x22, "True"),
+    (0x23, "False"),
+    (0x97, "Pi"),
+    (0xAA, "Plain"),
+    (0xAB, "Bold"),
+    (0xAC, "Italic"),
+    (0xAD, "Underline"),
+    (0xAE, "Condense"),
+    (0xAF, "Extend"),
+    (0xB0, "Strikethrough"),
+    (0xB1, "SmallCaps"),
+    (0xB2, "Superscript"),
+    (0xB3, "Subscript"),
+    (0xB4, "Uppercase"),
+    (0xB5, "Lowercase"),
+    (0xB6, "Titlecase"),
+    (0xB7, "WordUnderline"),
+    (0xB8, "DoubleUnderline"),
+    (0xB9, "AllStyles"),
+    (0xC8, "HighlightYellow"),
+];
 pub const PILCROW: u8 = 0x24;
 pub const TRUE: u8 = 0x22;
+pub const FALSE: u8 = 0x23;
 pub const PI: u8 = 0x97;
+
+/// The JSON type constants (CAL-42b §4.3 v1.2): shape C without argument,
+/// `FA` + rank.
+pub const JSON_TYPES: &[(u8, &str)] = &[
+    (0x01, "JSONString"),
+    (0x02, "JSONNumber"),
+    (0x03, "JSONObject"),
+    (0x04, "JSONArray"),
+    (0x05, "JSONBoolean"),
+    (0x06, "JSONNull"),
+    (0x07, "JSONRaw"),
+];
+
+/// A constant written as a word (not `¶`), case-insensitive: its token,
+/// the same in `05` and `06`.
+pub fn constant_named(name: &str) -> Option<crate::Tok> {
+    let find = |t: &[(u8, &'static str)]| {
+        t.iter()
+            .find(|c| c.1.eq_ignore_ascii_case(name))
+            .map(|c| c.0)
+    };
+    match find(CONSTS) {
+        Some(PILCROW) => None,
+        Some(c) => Some(crate::Tok::Const(c)),
+        None => find(JSON_TYPES).map(|rank| {
+            crate::Tok::func(Code::Fixed {
+                prefix: FIXED0,
+                rank,
+            })
+        }),
+    }
+}
 
 /// A function's code (CAL-42b §2.1). In `06`, shapes B, D and E add a
 /// 2-byte count ([`crate::Tok::Function`]); 🔸 `05` holds the code alone.
@@ -114,6 +170,20 @@ impl Func {
 
 pub use crate::codes_table::{FUNCS, GET_PARAMS};
 
+/// Functions added in CAL-42b v1.2 (§4.3, §2.6), outside the 230, with
+/// the argument counts tried (`JSONUniqueValues`: 2 or 3).
+#[rustfmt::skip]
+pub const ADDED: &[Func] = &[
+    Func { name: "JSONValueExists", category: "JSON", code: Code::Fixed { prefix: 0xFD, rank: 0x05 }, shape: Shape::C, arity: 3, reversed: false, whole: 0x00 },
+    Func { name: "JSONAnyValuesExist", category: "JSON", code: Code::Fixed { prefix: 0xFD, rank: 0x07 }, shape: Shape::C, arity: 3, reversed: false, whole: 0x00 },
+    Func { name: "JSONUniqueValues", category: "JSON", code: Code::Var(0x0D), shape: Shape::D, arity: 2, reversed: true, whole: 0x00 },
+];
+
+/// The functions of CAL-42b §4.1, then [`ADDED`].
+pub fn all_functions() -> impl Iterator<Item = &'static Func> {
+    FUNCS.iter().chain(ADDED)
+}
+
 pub const FIXED0: u8 = 0xFA;
 pub const VAR: u8 = 0xF9;
 pub const MODULE: u8 = 0x1D;
@@ -123,6 +193,7 @@ pub const CASE: u8 = 0x4C;
 pub const CHOOSE: u8 = 0x4D;
 pub const LIST: u8 = 0x87;
 pub const LET: u8 = 0xDF;
+pub const LOOKUP: u8 = 0xE0;
 /// `Get`: not one of the 230 (§2.2); `9B` + parameter in `06`.
 pub const GET: u8 = 0x9B;
 pub const GET_REPETITION: u8 = 0x89;
@@ -132,8 +203,20 @@ pub const SET_PRECISION: u8 = 0x3D;
 pub const EVALUATE: u8 = 0xDC;
 /// `GetField`: 🔸 its count is the arguments after the first, as `Choose`.
 pub const GET_FIELD: u8 = 0xDD;
-/// `While`: 🔸 layout uncertain (§2.1); kept as tokens, not as a tree.
+/// `While` (CAL-42b §2.1 v1.2): in `06` `F8 00`, the 2-byte count of the
+/// initial bindings, the bindings, the condition, the 2-byte count of the
+/// loop bindings ([`crate::Tok::Count`]), the loop bindings, the result;
+/// in `05` `F8 00`. 🔸 §2.1's text and §2.7 give 1-byte counts after
+/// `F8 0000`; §4.1's row (`… N3 00 01 E3 …`) and FileMaker's own files
+/// (`F8 00` in `05`, `00 01` before the loop bindings) give these.
 pub const WHILE: u8 = 0xF8;
+/// `06`: the assignment of a `Let` / `While` binding, `E3` value
+/// repetition target (CAL-42a §2.3 v1.2).
+pub const ASSIGN: u8 = 0xE3;
+/// `06`: a variable's repetition, `E4` repetition variable.
+pub const VAR_REP: u8 = 0xE4;
+/// `GetAsNumber`, also the unary plus in `06` (CAL-42a §2.4 v1.2).
+pub const GET_AS_NUMBER: u8 = 0x68;
 /// A custom function call (SCH-07 §2.3 v1.1): the source form always, and
 /// the executable form for a call nested in another expression.
 pub const CALL_NEW: u8 = 0x1B;
@@ -153,18 +236,22 @@ pub fn constant(c: u8) -> Option<&'static str> {
 
 /// A function by code. `Get` (`9B`) is not in the table: see [`GET`].
 pub fn function(c: Code) -> Option<&'static Func> {
-    FUNCS.iter().find(|f| f.code == c)
+    all_functions().find(|f| f.code == c)
 }
 
 /// A function by name, case-insensitive.
 pub fn function_named(name: &str) -> Option<&'static Func> {
-    FUNCS.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+    all_functions().find(|f| f.name.eq_ignore_ascii_case(name))
 }
 
 /// The name shown for a function code (`Get` included).
 pub fn function_name(c: Code) -> Option<&'static str> {
     match c {
         Code::Byte(GET) => Some("Get"),
+        Code::Fixed {
+            prefix: FIXED0,
+            rank,
+        } if function(c).is_none() => JSON_TYPES.iter().find(|t| t.0 == rank).map(|t| t.1),
         _ => function(c).map(|f| f.name),
     }
 }

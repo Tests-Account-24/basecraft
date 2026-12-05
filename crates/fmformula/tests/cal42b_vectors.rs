@@ -122,20 +122,14 @@ fn structure() -> R {
     )?;
     check("Sum ( fN ; fT )", &h("85 0002 fT* fN*", false))?;
     check("Evaluate ( 1 )", &h("DC 0001 0000 N1", false))?;
-    // While: decoded and re-encoded as tokens; its layout is uncertain.
-    let x = h(
-        "F8 00 00 01 N0 41 18 00 00 N3 00 01 E3 25 18 00 00 N1 N1 18 00 00 18 00 00",
-        false,
-    );
-    roundtrip(&x, Form::Exec)?;
-    assert!(matches!(
-        parse_exec(&x, &Default::default()),
-        Err(Error::Unsupported(_))
-    ));
-    let text = "While ( [ i = 0 ] ; i < 3 ; [ i = i + 1 ] ; i )";
-    let s = encode(&lex_source(text, loc(), &names())?, Form::Source)?;
-    let src = roundtrip(&s, Form::Source)?;
-    assert_eq!(source_text(&src, loc(), &names())?, text);
+    // While, as §4.1's row (v1.2).
+    check(
+        "While ( [ i = 0 ] ; i < 3 ; [ i = i + 1 ] ; i )",
+        &h(
+            "F8 00 00 01 N0 41 18 00 00 N3 00 01 E3 25 18 00 00 N1 N1 18 00 00 18 00 00",
+            false,
+        ),
+    )?;
     Ok(())
 }
 
@@ -225,7 +219,12 @@ fn function_table() -> R {
     for &(name, form, code, exec) in FUNCTION_ROWS {
         let f = codes::function_named(name).ok_or(Error::Unresolved(name.into()))?;
         assert_eq!(f.name, name);
-        let c = roundtrip(&h(code, false), Form::Exec)?;
+        // `While`'s code column (`F8 00 00 01`) is not whole: its count
+        // announces bindings; its `06` column starts with it.
+        let c = roundtrip(
+            &h(if name == "While" { exec } else { code }, false),
+            Form::Exec,
+        )?;
         // `Pi` is the constant token 97 (CAL-42a §2.3).
         assert!(
             matches!(c[0], Tok::Function { code, .. } if code == f.code)
