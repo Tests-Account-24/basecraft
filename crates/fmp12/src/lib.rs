@@ -22,7 +22,6 @@ pub mod schema;
 pub mod schema_edit;
 pub mod scripts;
 pub mod scripts_save;
-pub mod scsu;
 pub mod security;
 pub mod theme;
 pub mod triggers;
@@ -32,7 +31,6 @@ pub mod write;
 pub use chunk::{Chunk, path_int};
 
 pub const SECTOR: usize = 4096;
-const MAGIC: [u8; 15] = [0, 1, 0, 0, 0, 2, 0, 1, 0, 5, 0, 2, 0, 2, 0xC0];
 /// Most byte strings are obfuscated by XOR with this mask.
 pub const XOR: u8 = 0x5A;
 
@@ -40,6 +38,8 @@ pub const XOR: u8 = 0x5A;
 pub enum Error {
     Io(std::io::Error),
     NotFmp12,
+    /// Refused by FileMaker's opening checks (STO-01 §2.3).
+    Header(fmstore::header::HeaderError),
     /// The file uses encryption at rest: open it with
     /// [`File::open_encrypted`] and its encryption password.
     Encrypted,
@@ -84,6 +84,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "I/O error: {e}"),
             Error::NotFmp12 => f.write_str("not an .fmp12 file"),
+            Error::Header(e) => e.fmt(f),
             Error::Encrypted => {
                 f.write_str("this file is encrypted: open it with its encryption password")
             }
@@ -246,28 +247,25 @@ impl File {
         }
     }
 
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Error> {
-        if bytes.len() < 2 * SECTOR || bytes[..15] != MAGIC {
-            return Err(Error::NotFmp12);
+    /// Opens an image with FileMaker's opening checks (STO-01 §2.3,
+    /// `fmstore::header::Header::open`). Bytes after the last full page
+    /// are ignored (M07), and page 1's last-page field is not used (M10).
+    pub fn from_bytes(mut bytes: Vec<u8>) -> Result<Self, Error> {
+        use fmstore::header::{Header, SIGNATURE};
+        if bytes
+            .get(..SIGNATURE.len())
+            .is_some_and(|h| h[..15] == SIGNATURE[..15] && h[15..] == *b"HBAMe")
+        {
+            return Err(Error::Encrypted);
         }
-        match &bytes[15..20] {
-            b"HBAM7" => {}
-            b"HBAMe" => return Err(Error::Encrypted),
-            _ => return Err(Error::NotFmp12),
-        }
-        let f = File {
+        Header::open(&bytes).map_err(Error::Header)?;
+        bytes.truncate(fmstore::pages::page_count(&bytes) * SECTOR);
+        Ok(File {
             bytes,
             encryption: None,
             tops: std::sync::OnceLock::new(),
             tables: std::sync::OnceLock::new(),
-        };
-        // Sector 1's "next" field holds the number of body sectors.
-        if !f.bytes.len().is_multiple_of(SECTOR)
-            || (f.sector(1).next as usize + 1) * SECTOR != f.bytes.len()
-        {
-            return Err(Error::BadSize);
-        }
-        Ok(f)
+        })
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -488,10 +486,10 @@ impl File {
     }
 }
 
-/// XOR-decodes then SCSU-decodes a FileMaker string.
+/// A FileMaker string: XOR, then SCSU (`fmstore::text::decode_text`,
+/// STO-04 §2.3). Bytes that are no valid SCSU read as U+FFFD.
 pub fn text(data: &[u8]) -> String {
-    let plain: Vec<u8> = data.iter().map(|b| b ^ XOR).collect();
-    scsu::decode(&plain)
+    fmstore::text::decode_text(data).unwrap_or_else(|_| "\u{FFFD}".into())
 }
 
 /// fmp12's id of an `fmstore` key number: the [`path_int`] of the same

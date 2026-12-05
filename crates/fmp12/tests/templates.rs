@@ -141,54 +141,37 @@ fn rewrite_preserves_content() {
     }
 }
 
-/// FileMaker's own index sectors decode and re-encode byte for byte.
+/// FileMaker's own pages, leaves and index pages, decode and re-encode
+/// byte for byte with the encoder the writer uses (`fmstore::stream`,
+/// shortest forms).
 #[test]
-fn index_sectors_reencode_byte_for_byte() {
+fn sectors_reencode_byte_for_byte() {
+    use fmstore::stream::{decode, decode_index, encode};
     let Some(dir) = template_dir() else { return };
     let mut n = 0;
     for f in template_files(&dir) {
         let file = fmp12::File::open(&f).unwrap();
         for id in 1..=file.sector_count() {
-            let s = file.sector(id);
-            if s.level == 0 || s.deleted {
+            let Some(page) = fmstore::pages::Page::at(file.bytes(), id) else {
                 continue;
+            };
+            let data = page.data();
+            let instrs = match page.kind() {
+                0 => decode(data),
+                _ => decode_index(data),
             }
-            let h = &file.bytes()[id as usize * fmp12::SECTOR..];
-            let free = u16::from_be_bytes([h[14], h[15]]) as usize;
-            let orig = &s.payload[..s.payload.len() - free];
-            let seps = fmp12::write::decode_index(orig).unwrap();
-            let again = fmp12::write::encode_index(&seps);
-            assert!(again == orig, "{} sector {id}", f.display());
+            .unwrap();
+            let events: Vec<_> = instrs.into_iter().map(|i| i.event).collect();
+            assert!(
+                encode(&events).unwrap() == data,
+                "{} sector {id}",
+                f.display()
+            );
             n += 1;
         }
     }
     assert!(n > 0);
-    eprintln!("{n} index sectors re-encoded");
-}
-
-/// Every FileMaker leaf re-packs to its own bytes, except the pops it may
-/// end with (they depend on the next sector, which `pack` is not given).
-#[test]
-fn leaf_sectors_reencode_byte_for_byte() {
-    let Some(dir) = template_dir() else { return };
-    let mut n = 0;
-    for f in template_files(&dir) {
-        let file = fmp12::File::open(&f).unwrap();
-        for s in file.leaves() {
-            let h = &file.bytes()[s.id as usize * fmp12::SECTOR..];
-            let free = u16::from_be_bytes([h[14], h[15]]) as usize;
-            let orig = &s.payload[..s.payload.len() - free];
-            let es = fmp12::write::leaf_entries(orig).unwrap();
-            let pages = fmp12::write::pack(&es).unwrap();
-            assert_eq!(pages.len(), 1);
-            let p = &pages[0].0;
-            let same = orig.starts_with(p) && orig[p.len()..].iter().all(|b| *b == 0x40);
-            assert!(same, "{} sector {}", f.display(), s.id);
-            n += 1;
-        }
-    }
-    assert!(n > 0);
-    eprintln!("{n} leaf sectors re-encoded");
+    eprintln!("{n} sectors re-encoded");
 }
 
 #[test]
