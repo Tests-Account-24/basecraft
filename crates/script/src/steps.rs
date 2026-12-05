@@ -4,6 +4,7 @@
 //! was read from steps pasted into FileMaker Pro 26 (FORMAT.md §8).
 
 use super::*;
+use fmstore::runtime::windowsteps;
 
 /// Step ids handled here.
 pub mod sid {
@@ -328,20 +329,11 @@ impl Engine {
                 })
             })(),
             // Records.
-            OPEN_RECORD => (|| {
-                let (table, _, rec) = Self::context(host);
-                let r = rec.ok_or(error::RECORD_MISSING)?;
-                if !matches!(&self.open, Some((t, x, _)) if *t == table && *x == r) {
-                    self.commit(host)?;
-                    let old = host
-                        .db()
-                        .table(table)
-                        .and_then(|t| t.records.get(r))
-                        .cloned();
-                    self.open = Some((table, r, old));
-                }
-                Ok(Flow::Next)
-            })(),
+            OPEN_RECORD => {
+                let r =
+                    fmstore::runtime::recordsteps::open_record(&mut crate::Recs { e: self, host });
+                crate::recordsteps::code(r).map(|()| Flow::Next)
+            }
             COPY_RECORD | COPY_ALL_RECORDS => self.copy_records(host, s.id == COPY_ALL_RECORDS),
             TRUNCATE_TABLE => (|| {
                 // Inline slot `03 02 <path int>`: a base table (arg 1).
@@ -542,12 +534,7 @@ impl Engine {
                     SHOW_HIDE_MENUBAR => &mut w.menubar,
                     _ => &mut w.ruler,
                 };
-                // Bytes 22–23: 1 show, 2 hide, 3 toggle.
-                *v = match s.arg {
-                    1 => true,
-                    2 => false,
-                    _ => !*v,
-                };
+                *v = windowsteps::show_hide(*v, s.arg);
                 Ok(Flow::Next)
             }
             VIEW_AS => {
@@ -563,28 +550,26 @@ impl Engine {
                         fmstore::layouts::Views::decode(l.options)
                     });
                 let w = host.window();
-                let to = match s.arg {
-                    a @ 1..=3 => Some(a as u8 - 1),
-                    4 => (1..=3)
-                        .map(|d| (w.view as u8 + d) % 3)
-                        .find(|&v| views.allows(v)),
-                    _ => None,
-                };
+                let to = windowsteps::view_as(s.arg, views, w.view as u8);
                 if let Some(v) = to {
                     w.view = [View::Form, View::List, View::Table][usize::from(v)];
                 }
                 Ok(Flow::Next)
             }
             SET_ZOOM_LEVEL => {
-                const LEVELS: [u32; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
+                use fmstore::scripts::ZOOM_LEVELS as LEVELS;
                 let w = host.window();
-                let at = LEVELS.iter().position(|z| *z >= w.zoom).unwrap_or(3);
-                w.zoom = match s.arg {
-                    k @ 1..=8 => LEVELS[k as usize - 1],
-                    9 => LEVELS[(at + 1).min(7)],
-                    10 => LEVELS[at.saturating_sub(1)],
-                    _ => w.zoom,
+                let at = LEVELS.iter().position(|z| u32::from(*z) >= w.zoom);
+                let at = at.unwrap_or(3);
+                // 9 and 10 (zoom in, out) are the engine's own.
+                let z = match s.arg {
+                    9 => Some(LEVELS[(at + 1).min(7)]),
+                    10 => Some(LEVELS[at.saturating_sub(1)]),
+                    k => windowsteps::zoom(k),
                 };
+                if let Some(z) = z {
+                    w.zoom = u32::from(z);
+                }
                 Ok(Flow::Next)
             }
             // Files.

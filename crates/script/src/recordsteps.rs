@@ -1,0 +1,129 @@
+//! The record steps (SCR-14) through fmstore's rules
+//! ([`fmstore::runtime::recordsteps`]): the engine's database, window
+//! and open record as [`Records`].
+
+use engine::Action;
+use fmstore::privileges::RecordOp;
+use fmstore::records::RecordError;
+use fmstore::runtime::recordsteps::Records;
+
+use crate::{Engine, Host, delete_records, error};
+
+pub(crate) struct Recs<'a> {
+    pub e: &'a mut Engine,
+    pub host: &'a mut dyn Host,
+}
+
+/// A record step's result as the engine's: 0 is `Ok`.
+pub(crate) fn code(r: Result<u16, RecordError>) -> Result<(), u32> {
+    match r {
+        Ok(0) => Ok(()),
+        Ok(c) => Err(c.into()),
+        Err(_) => Err(error::RECORD_MISSING),
+    }
+}
+
+impl Records for Recs<'_> {
+    fn may(&mut self, op: RecordOp) -> Result<(), u16> {
+        let (table, _, rec) = Engine::context(self.host);
+        let (a, rec) = match op {
+            RecordOp::Create => (Action::Create, None),
+            RecordOp::Edit => (Action::Edit, rec),
+            RecordOp::Delete => (Action::Delete, rec),
+        };
+        if self.host.db().can(a, table, rec) {
+            Ok(())
+        } else {
+            Err(engine::RECORD_DENIED as u16)
+        }
+    }
+
+    fn commit(&mut self) -> Result<u16, RecordError> {
+        Ok(self.e.commit(self.host).err().map_or(0, |c| c as u16))
+    }
+
+    fn has_record(&mut self) -> Result<bool, RecordError> {
+        Ok(Engine::context(self.host).2.is_some())
+    }
+
+    /// The app's own open record counts as existing: a script's Revert
+    /// leaves it to the app.
+    fn open_state(&mut self) -> u8 {
+        match &self.e.open {
+            None => 0,
+            Some((_, _, None)) => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// No other window holds a record here: the edit privilege only.
+    fn lock(&mut self) -> Result<(), u16> {
+        self.may(RecordOp::Edit)
+    }
+
+    fn release(&mut self) {}
+
+    /// Another open record (a related one) is committed first.
+    fn open(&mut self) -> Result<u16, RecordError> {
+        let (table, _, rec) = Engine::context(self.host);
+        let Some(r) = rec else {
+            return Ok(error::RECORD_MISSING as u16);
+        };
+        if !matches!(&self.e.open, Some((t, x, _)) if (*t, *x) == (table, r)) {
+            let c = self.commit()?;
+            if c != 0 {
+                return Ok(c);
+            }
+            let old = self
+                .host
+                .db()
+                .table(table)
+                .and_then(|t| t.records.get(r))
+                .cloned();
+            self.e.open = Some((table, r, old));
+        }
+        Ok(0)
+    }
+
+    /// A new record goes last in the found set, a copy right after its
+    /// original.
+    fn create(&mut self, copy: bool) -> Result<u16, RecordError> {
+        let (table, _, rec) = Engine::context(self.host);
+        let auto = self.e.auto_enter();
+        let db = self.host.db();
+        let made = match (copy, rec) {
+            (true, Some(src)) => db.duplicate_record(table, src),
+            (true, None) => None,
+            (false, _) => db.new_record_with(table, auto),
+        };
+        let Some(r) = made else {
+            return Ok(error::RECORD_MISSING as u16);
+        };
+        let w = self.host.window();
+        if copy {
+            w.found.insert(w.current + 1, r);
+            w.current += 1;
+        } else {
+            w.found.push(r);
+            w.current = w.found.len() - 1;
+        }
+        self.e.open = Some((table, r, None));
+        Ok(0)
+    }
+
+    fn discard(&mut self) {
+        if let Some((table, r, Some(rec))) = self.e.open.take()
+            && let Some(t) = self.host.db().tables.iter_mut().find(|t| t.id == table)
+            && let Some(x) = t.records.get_mut(r)
+        {
+            *x = rec;
+        }
+    }
+
+    fn delete(&mut self) -> Result<(), RecordError> {
+        if let (table, _, Some(r)) = Engine::context(self.host) {
+            delete_records(self.host, table, &[r]);
+        }
+        Ok(())
+    }
+}
