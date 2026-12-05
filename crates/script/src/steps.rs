@@ -157,6 +157,10 @@ pub fn stored_path(p: &fmp12::scripts::RawParams) -> Option<String> {
         .next()
 }
 
+/// A portal's occurrence, its related records, and its rows shown and
+/// initial row.
+type PortalRows = (u32, Vec<usize>, (u32, u32));
+
 impl Engine {
     /// Runs the steps of this module; `None` for any other step.
     pub(crate) fn exec_more(
@@ -236,27 +240,29 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
-                let num =
-                    |e: &mut Self, h: &mut dyn Host, fr: &mut Frame, i| -> Result<usize, u32> {
-                        Ok(match p.calc(i) {
-                            Some(c) => e
-                                .eval(h, fr, &c)?
-                                .to_text()
-                                .trim()
-                                .parse::<f64>()
-                                .unwrap_or(1.0) as usize,
-                            None => 1,
-                        })
-                    };
-                let start = num(self, host, frame, 0)?.max(1);
-                let end = num(self, host, frame, 1)?.max(start - 1);
+                let num = |e: &mut Self,
+                           h: &mut dyn Host,
+                           fr: &mut Frame,
+                           i|
+                 -> Result<Option<f64>, u32> {
+                    Ok(match p.calc(i) {
+                        Some(c) => e.eval(h, fr, &c)?.to_text().trim().parse().ok(),
+                        None => None,
+                    })
+                };
+                let start = num(self, host, frame, 0)?;
+                let end = num(self, host, frame, 1)?;
                 if !host.go_to_field(Some(f), false) {
                     return Err(error::FIELD_MISSING);
                 }
+                // SCR-12: from 1, inclusive end, within the text.
+                let len = self.field_value(host, f).map_or(0, |v| v.chars().count());
+                let len = u32::try_from(len).unwrap_or(u32::MAX);
+                let (at, size) = fmstore::runtime::editsteps::selection(start, end, len);
                 let w = host.window();
                 w.field = Some(f);
                 w.object.clear();
-                w.selection = (start - 1, end + 1 - start);
+                w.selection = (at as usize - 1, size as usize);
                 Ok(Flow::Next)
             })(),
             UNDO_REDO => {
@@ -467,9 +473,8 @@ impl Engine {
             })(),
             CLOSE_WINDOW => (|| {
                 if let Some(name) = self.window_name(host, frame, s)?
-                    && !host.window().name.eq_ignore_ascii_case(&name)
+                    && let Some(i) = self.window_at(host, &name)?
                 {
-                    let i = self.window_index(&name).ok_or(err::WINDOW_MISSING)?;
                     self.windows.remove(i);
                     return Ok(Flow::Next);
                 }
@@ -862,6 +867,12 @@ impl Engine {
     /// The portal holding the active field, or the layout's first portal:
     /// its occurrence and the current record's related records.
     fn active_portal(&mut self, host: &mut dyn Host) -> Result<(u32, Vec<usize>), u32> {
+        self.active_portal_rows(host).map(|p| (p.0, p.1))
+    }
+
+    /// [`Engine::active_portal`] with the portal's rows shown and its
+    /// initial row.
+    fn active_portal_rows(&mut self, host: &mut dyn Host) -> Result<PortalRows, u32> {
         let (_, to, rec) = Self::context(host);
         let w = host.window().clone();
         let db = host.db();
@@ -892,58 +903,50 @@ impl Engine {
             None => portals.first(),
         }
         .ok_or(error::UNAVAILABLE)?;
-        let pto = portal.portal.map_or(0, |p| (p.0 & 0xFFF) as u32);
+        let (pto, shown) = portal
+            .portal
+            .map_or((0, (1, 1)), |p| ((p.0 & 0xFFF) as u32, (p.1, p.2)));
         let related = rec.map_or(Vec::new(), |r| db.related(to, r, pto));
-        Ok((pto, related))
+        Ok((pto, related, shown))
     }
 
     /// Go to Portal Row: the portal holding the active field, or the
-    /// layout's first portal.
+    /// layout's first portal; the rows it shows (SCR-11 §2.3).
     fn go_to_portal_row(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Flow, u32> {
+        use fmstore::runtime::foundsteps::Dest;
         self.commit(host)?;
-        let (_, related) = self.active_portal(host)?;
-        let rows = related.len();
-        // No related records: nothing to go to, no error (FileMaker 26).
-        if rows == 0 {
-            return Ok(Flow::Next);
-        }
-        let w = host.window().clone();
-        let cur = w.portal_row;
-        let exit_after_last = s.options & bit::EXIT_AFTER_LAST != 0;
-        let to_row = match s.arg {
-            1 => 1,
-            2 => rows,
-            3 | 4 => {
-                let next = if s.arg == 3 {
-                    cur.checked_sub(1).filter(|r| *r >= 1)
-                } else {
-                    Some(cur + 1).filter(|r| *r <= rows)
-                };
-                match next {
-                    Some(r) => r,
-                    None if exit_after_last => return Ok(Flow::Next),
-                    None => return Err(error::RECORD_MISSING),
-                }
-            }
-            _ => {
-                let n = match s.raw_params.calc(0) {
-                    Some(c) => self
-                        .eval(host, frame, &c)?
-                        .to_text()
-                        .trim()
-                        .parse::<f64>()
-                        .unwrap_or(0.0),
-                    None => 0.0,
-                };
-                (n as usize).clamp(1, rows)
-            }
+        let (_, related, (rows, first)) = self.active_portal_rows(host)?;
+        let reach = navsteps::reachable(first, rows, related.len());
+        let to = match s.arg {
+            1 => Dest::First,
+            2 => Dest::Last,
+            3 => Dest::Previous,
+            4 => Dest::Next,
+            _ => Dest::Nth(match s.raw_params.calc(0) {
+                Some(c) => self
+                    .eval(host, frame, &c)?
+                    .to_text()
+                    .trim()
+                    .parse()
+                    .unwrap_or(0.0),
+                None => 0.0,
+            }),
         };
-        host.window().portal_row = to_row;
+        let cur = u32::try_from(host.window().portal_row).unwrap_or(u32::MAX);
+        let Some(row) = navsteps::portal_row(to, cur, reach) else {
+            let exit = s.options & bit::EXIT_AFTER_LAST != 0;
+            if navsteps::leaves_portal(to, exit, cur, reach.1) {
+                host.window().portal_row = 0;
+                return Ok(Flow::Next);
+            }
+            return Err(error::RECORD_MISSING);
+        };
+        host.window().portal_row = row as usize;
         Ok(Flow::Next)
     }
 
@@ -972,7 +975,8 @@ impl Engine {
         if layout_table(db, layout).map(|(_, t)| t.id) != Some(tt) {
             return Err(err::WRONG_LAYOUT);
         }
-        let from: Vec<usize> = if s.options & bit::MATCH_ALL != 0 {
+        let match_all = s.options & bit::MATCH_ALL != 0;
+        let from: Vec<usize> = if match_all {
             w.found.clone()
         } else {
             rec.into_iter().collect()
@@ -983,24 +987,28 @@ impl Engine {
             .collect();
         related.sort_unstable();
         related.dedup();
-        if related.is_empty() {
+        // SCR-11 §2.5: from a row of a portal on the related table, that
+        // row's record.
+        let row = w.portal_row.checked_sub(1).filter(|_| !match_all);
+        let chosen = match row.map(|_| self.active_portal(host)) {
+            Some(Ok((pto, rows))) if pto == target => rows.get(w.portal_row - 1).copied(),
+            _ => None,
+        };
+        let Some(chosen) = chosen.or(related.first().copied()) else {
             return Err(error::RECORD_MISSING);
-        }
+        };
         if s.options & bit::NEW_WINDOW != 0 {
             self.new_window(host, frame, s, None)?;
         }
         self.go_to_layout(host, layout)?;
-        let n = host.db().table(tt).map_or(0, |t| t.records.len());
+        let show_only = s.options & bit::ONLY_RELATED != 0;
         let w = host.window();
-        if s.options & bit::ONLY_RELATED != 0 {
-            w.found = related;
-            w.current = 0;
-        } else {
-            w.found = (0..n).collect();
-            w.current = related[0];
+        if let Some(set) = navsteps::related_set(&w.found, related, &chosen, show_only) {
+            w.found = set;
+            w.sorted = false;
+            w.sort.clear();
         }
-        w.sorted = false;
-        w.sort.clear();
+        w.current = w.found.iter().position(|&r| r == chosen).unwrap_or(0);
         w.mode = Mode::Browse;
         Ok(Flow::Next)
     }
@@ -1124,18 +1132,21 @@ impl Engine {
         }
     }
 
-    fn window_index(&self, name: &str) -> Option<usize> {
-        self.windows
-            .iter()
-            .rposition(|w| w.name.eq_ignore_ascii_case(name))
+    /// The window named `name` ([`windowsteps::target`]): `None` the
+    /// front (the host's) one, else back window `i`; 112 when none is.
+    fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
+        let front = host.window().name.clone();
+        let mut names: Vec<&str> = self.windows.iter().map(|w| w.name.as_str()).collect();
+        names.push(&front);
+        let i = windowsteps::target(&names, Some(name)).map_err(u32::from)?;
+        Ok((i < self.windows.len()).then_some(i))
     }
 
     /// Brings the window named `name` to the front.
     pub(crate) fn select_window(&mut self, host: &mut dyn Host, name: &str) -> Result<(), u32> {
-        if host.window().name.eq_ignore_ascii_case(name) {
+        let Some(i) = self.window_at(host, name)? else {
             return Ok(());
-        }
-        let i = self.window_index(name).ok_or(err::WINDOW_MISSING)?;
+        };
         self.commit(host)?;
         let w = self.windows.remove(i);
         let old = std::mem::replace(host.window(), w);
@@ -1151,12 +1162,13 @@ impl Engine {
         s: &Step,
         f: impl FnOnce(&mut Window),
     ) -> Result<(), u32> {
-        match self.window_name(host, frame, s)? {
-            Some(n) if !host.window().name.eq_ignore_ascii_case(&n) => {
-                let i = self.window_index(&n).ok_or(err::WINDOW_MISSING)?;
-                f(&mut self.windows[i]);
-            }
-            _ => f(host.window()),
+        let at = match self.window_name(host, frame, s)? {
+            Some(n) => self.window_at(host, &n)?,
+            None => None,
+        };
+        match at {
+            Some(i) => f(&mut self.windows[i]),
+            None => f(host.window()),
         }
         Ok(())
     }
@@ -1216,18 +1228,19 @@ impl Engine {
     }
 }
 
-fn apply_geometry(w: &mut Window, [h, wd, t, l]: [Option<f64>; 4]) {
-    if let Some(h) = h {
-        w.height = h;
-    }
-    if let Some(x) = wd {
-        w.width = x;
-    }
-    if let Some(t) = t {
-        w.top = t;
-    }
-    if let Some(l) = l {
-        w.left = l;
+/// Sets the given values of `g` (height, width, top, left), in whole
+/// points, sizes at least the minimum ([`windowsteps::place`]).
+fn apply_geometry(w: &mut Window, g: [Option<f64>; 4]) {
+    let r = |v: f64| v.round() as i32;
+    let cur = [w.height, w.width, w.top, w.left].map(r);
+    let new = windowsteps::place(cur, g.map(|v| v.map(r)));
+    for (i, x) in [&mut w.height, &mut w.width, &mut w.top, &mut w.left]
+        .into_iter()
+        .enumerate()
+    {
+        if g[i].is_some() {
+            *x = f64::from(new[i]);
+        }
     }
 }
 

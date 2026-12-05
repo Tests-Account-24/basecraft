@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
 use fmstore::runtime::foundsteps::{self, Dest};
+use fmstore::runtime::navsteps;
 use fmstore::runtime::recordsteps as rs;
 use recordsteps::Recs;
 
@@ -1398,7 +1399,7 @@ impl Engine {
                 };
                 self.last_choice = a.button;
                 let mut err = 0;
-                if commits.get(a.button.wrapping_sub(1)) == Some(&true) {
+                if fmstore::runtime::windowsteps::dialog_commits(&commits, a.button) {
                     for (f, v) in inputs.iter().zip(a.inputs) {
                         if let Err(e) = self.set_field(host, *f, Value::text(v)) {
                             err = e;
@@ -1650,7 +1651,7 @@ impl Engine {
             .db()
             .validate_script(table, r)
             .into_iter()
-            .find(|e| !skip || e.always)
+            .find(|e| rs::validates(skip, e.always))
         {
             return Err(e.rule.code());
         }
@@ -1811,7 +1812,9 @@ impl Engine {
                     Some(v) => self.eval(host, frame, &v)?,
                     None => Value::empty(),
                 };
-                let f = field_named(host.db(), &name).ok_or(error::FIELD_MISSING)?;
+                let f = rs::field_named(&mut ByName { host }, &name)
+                    .unwrap_or(Err(fmstore::runtime::FIELD_MISSING))
+                    .map_err(u32::from)?;
                 self.set_field(host, f, v)?;
             }
             (StepParams::Other, id::REPLACE_FIELD_CONTENTS) => {
@@ -1982,21 +1985,14 @@ impl Engine {
                     LayoutDest::NameByCalc(c) => {
                         let name = self.eval(host, frame, c)?.to_text();
                         let db = host.db();
-                        db.layouts
-                            .iter()
-                            .find(|l| l.name.eq_ignore_ascii_case(&name))
-                            .map_or(0, |l| l.id)
+                        let all = db.layouts.iter().map(|l| (l.id, &l.name, l.is_layout()));
+                        navsteps::layout_named(all, &name).unwrap_or(0)
                     }
                     LayoutDest::NumberByCalc(c) => {
-                        let n = self
-                            .eval(host, frame, c)?
-                            .to_text()
-                            .parse::<usize>()
-                            .unwrap_or(0);
+                        let n = self.eval(host, frame, c)?.to_text().trim().parse().ok();
                         let db = host.db();
-                        n.checked_sub(1)
-                            .and_then(|i| db.layouts.get(i))
-                            .map_or(0, |l| l.id)
+                        let all = db.layouts.iter().map(|l| (l.id, l.is_layout()));
+                        navsteps::layout_numbered(all, n).unwrap_or(0)
                     }
                 };
                 self.go_to_layout(host, target)?;
@@ -2052,18 +2048,16 @@ impl Engine {
                     .map(|v| v.to_text())
                     .unwrap_or_default();
                 let r = self.repetition(host, frame, repetition)?;
-                // No object of that name on the layout: 116 (FileMaker 26).
+                // SCR-11 §2.4: case ignored; 5 for no name, 116 for none.
                 let layout = host.window().layout;
-                let named = host
-                    .db()
-                    .layouts
-                    .iter()
-                    .find(|l| l.id == layout)
-                    .and_then(|l| l.objects.iter().find(|o| o.name == n))
-                    .map(|o| o.field);
-                let Some(field) = named else {
-                    return Err(error::OBJECT_MISSING);
-                };
+                let named = host.db().layouts.iter().find(|l| l.id == layout).map_or(
+                    Err(error::OBJECT_MISSING as u16),
+                    |l| {
+                        let all = l.objects.iter().map(|o| (o, Some(&o.name)));
+                        navsteps::object_named(all, &n).map(|o| (o.name.clone(), o.field))
+                    },
+                );
+                let (n, field) = named.map_err(u32::from)?;
                 if !host.go_to_object(&n, r as u32) {
                     return Err(error::OBJECT_MISSING);
                 }
@@ -2423,8 +2417,10 @@ impl Engine {
         let old = layout_table(db, current).map(|(_, t)| t.id);
         let w = host.window();
         w.layout = layout;
-        // ponytail: one found set per window; switching tables shows all records.
-        if old != Some(new.0) {
+        // ponytail: one found set per window (no saved set per layout:
+        // record indexes shift on delete); another table shows all records.
+        let here = old.unwrap_or(u32::MAX);
+        if navsteps::entered(None, new.0, here) == navsteps::Entered::All {
             w.found = (0..new.1).collect();
             w.current = 0;
             w.sorted = false;
@@ -2680,19 +2676,39 @@ fn now(host: &mut dyn Host, flag: &str) -> Value {
         .eval_source(&format!("Get ( {flag} )"), table, to, rec)
 }
 
-/// The field named `TO::Field` (Set Field By Name).
-fn field_named(db: &Database, name: &str) -> Option<FieldRef> {
-    let (to, field) = name.split_once("::")?;
-    let to = db
-        .occurrences
-        .iter()
-        .find(|o| o.name.eq_ignore_ascii_case(to.trim()))?;
-    let f = db.table(to.base_table)?.field_by_name(field.trim())?;
-    Some(FieldRef {
-        to: to.id,
-        field: f.id,
-        repetition: 1,
-    })
+/// Set Field By Name's names ([`rs::Names`]): any occurrence of the
+/// file (a related field too), else the layout's; names trimmed, ASCII
+/// case ignored.
+struct ByName<'a> {
+    host: &'a mut dyn Host,
+}
+
+impl rs::Names for ByName<'_> {
+    type Field = FieldRef;
+
+    fn field(
+        &mut self,
+        occ: Option<&str>,
+        field: &str,
+    ) -> Result<Option<FieldRef>, fmstore::records::RecordError> {
+        let (_, here, _) = Engine::context(self.host);
+        let db = self.host.db();
+        let to = db.occurrences.iter().find(|o| match occ {
+            Some(n) => o.name.eq_ignore_ascii_case(n.trim()),
+            None => o.id == here,
+        });
+        let f = to.and_then(|to| {
+            Some((
+                to.id,
+                db.table(to.base_table)?.field_by_name(field.trim())?.id,
+            ))
+        });
+        Ok(f.map(|(to, field)| FieldRef {
+            to,
+            field,
+            repetition: 1,
+        }))
+    }
 }
 
 /// FileMaker's delete confirmation: Delete (button 1) or Cancel.

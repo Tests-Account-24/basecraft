@@ -68,7 +68,33 @@ impl<V> Default for Session<V> {
     }
 }
 
+/// The error state a trigger's script leaves as it found it (SCR-03,
+/// SCR-04): error capture, user abort and `Get ( LastError )`, as the
+/// step that fired it left them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    capture: bool,
+    user_abort: bool,
+    last_error: u16,
+}
+
 impl<V> Session<V> {
+    /// Before a trigger's script runs.
+    pub fn save(&self) -> Saved {
+        Saved {
+            capture: self.capture,
+            user_abort: self.user_abort,
+            last_error: self.last_error,
+        }
+    }
+
+    /// After a trigger's script returned.
+    pub fn restore(&mut self, s: Saved) {
+        self.capture = s.capture;
+        self.user_abort = s.user_abort;
+        self.last_error = s.last_error;
+    }
+
     /// A run of an outermost script starts: error capture off (SCR-03
     /// v1.1), user abort on, `Get ( LastError )` 0.
     pub fn launch(&mut self) {

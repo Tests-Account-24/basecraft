@@ -1,0 +1,52 @@
+//! The storage-independent rules of the editing steps (SCR-12): the
+//! selection Set Selection makes, and what replacing a selection gives.
+//! Selections are (start, size) in characters from 1; (0, 0) is not
+//! placed (the end of the text). The fields are the host's.
+
+/// Set Selection on a text of `len` characters: from `start` (1 without
+/// it) to `end` inclusive, truncated, at most the text; a start outside
+/// the text puts the cursor at its end; no end selects nothing.
+pub fn selection(start: Option<f64>, end: Option<f64>, len: u32) -> (u32, u32) {
+    let len = i64::from(len);
+    let s = start.map_or(1, |n| n.trunc() as i64);
+    if s < 1 || s > len + 1 {
+        return (len as u32 + 1, 0);
+    }
+    let size = end.map_or(0, |e| ((e.trunc() as i64).min(len) - s + 1).max(0));
+    (s as u32, size as u32)
+}
+
+/// `sel` within a text of `len` characters ((0, 0): the end).
+pub fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
+    if sel.0 == 0 {
+        return (len + 1, 0);
+    }
+    let start = sel.0.min(len + 1);
+    (start, sel.1.min(len + 1 - start))
+}
+
+/// `text` with selection `sel` replaced by `with`, and the cursor after it.
+pub fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
+    let chars: Vec<char> = text.chars().collect();
+    let (start, size) = clamp_selection(sel, chars.len() as u32);
+    let (s, n) = ((start - 1) as usize, size as usize);
+    let mut out: String = chars[..s].iter().collect();
+    out.push_str(with);
+    out.extend(&chars[s + n..]);
+    (out, start + with.chars().count() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selections() {
+        // Set Selection 2..3 of "Lyon": "yo" (inclusive end).
+        assert_eq!(selection(Some(2.0), Some(3.0), 4), (2, 2));
+        assert_eq!(selection(Some(9.0), Some(3.0), 4), (5, 0));
+        assert_eq!(selection(Some(2.0), None, 4), (2, 0));
+        assert_eq!(splice("Lyon", (2, 2), "X"), ("LXn".to_string(), 3));
+        assert_eq!(splice("ab", (0, 0), "c"), ("abc".to_string(), 4));
+    }
+}

@@ -368,9 +368,19 @@ pub mod callstack;
 pub use callstack::KEEPS_LAST_ERROR;
 use callstack::{Session, Stack};
 
+/// The data file steps' formats and positions (SCR-17).
+#[path = "datasteps.rs"]
+pub mod datasteps;
+/// The editing steps' selections (SCR-12).
+#[path = "editsteps.rs"]
+pub mod editsteps;
 /// Go to Record's destination and Omit Multiple's count (SCR-11, SCR-15).
 #[path = "foundsteps.rs"]
 pub mod foundsteps;
+/// Go to Layout, Field, Portal Row, Object and Related Record (SCR-11).
+#[path = "navsteps.rs"]
+pub mod navsteps;
+use editsteps::{clamp_selection, splice};
 /// Show/Hide, View As and Set Zoom Level's parameters (SCR-16).
 #[path = "windowsteps.rs"]
 pub mod windowsteps;
@@ -782,45 +792,9 @@ pub struct DataFile {
     pub pos: usize,
 }
 
-/// SCR-17 Write formats (param): UTF-16 little-endian without BOM, UTF-8.
-pub const WRITE_UTF16: u16 = 1;
-pub const WRITE_UTF8: u16 = 2;
-/// SCR-17 Read formats (param): UTF-16 (amount in characters), UTF-8
-/// (amount in bytes), bytes.
-pub const READ_UTF16: u16 = 1;
-pub const READ_UTF8: u16 = 2;
-pub const READ_BYTES: u16 = 3;
-
-/// `data` read in `format` ([`READ_UTF16`] …): invalid sequences become
-/// U+FFFD, a zero byte stays NUL; bytes map one to one onto U+0000–U+00FF
-/// (🔸 a container is expected).
-pub fn decode_data(data: &[u8], format: u16) -> String {
-    match format {
-        READ_UTF16 => {
-            let units: Vec<u16> = data
-                .chunks(2)
-                .map(|c| match c {
-                    [a, b] => u16::from_le_bytes([*a, *b]),
-                    _ => 0xFFFD,
-                })
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        READ_UTF8 => String::from_utf8_lossy(data).into_owned(),
-        _ => data.iter().map(|&b| char::from(b)).collect(),
-    }
-}
-
-/// `text` in Write format `format`, with a LF when `newline`.
-pub fn encode_data(text: &str, format: u16, newline: bool) -> Vec<u8> {
-    let nl = if newline { "\n" } else { "" };
-    let t = format!("{text}{nl}");
-    if format == WRITE_UTF16 {
-        t.encode_utf16().flat_map(u16::to_le_bytes).collect()
-    } else {
-        t.into_bytes()
-    }
-}
+pub use datasteps::{
+    READ_BYTES, READ_UTF8, READ_UTF16, WRITE_UTF8, WRITE_UTF16, decode_data, encode_data,
+};
 
 /// SEC-06: the check of [`Runtime::check_reference`].
 pub type CheckReference = Box<dyn FnMut(&Path, bool) -> Result<(), u16>>;
@@ -852,23 +826,10 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Sets the given values of `g` (height, width, top, left) on `w`; sizes
-/// are raised to [`MIN_WIDTH`] × [`MIN_HEIGHT`], positions may be
-/// negative.
+/// Sets the given values of `g` (height, width, top, left) on `w`
+/// ([`windowsteps::place`]).
 fn place(w: &mut Window, g: [Option<i32>; 4]) {
-    let [h, wd, t, l] = g;
-    if let Some(h) = h {
-        w.height = h.max(MIN_HEIGHT);
-    }
-    if let Some(wd) = wd {
-        w.width = wd.max(MIN_WIDTH);
-    }
-    if let Some(t) = t {
-        w.top = t;
-    }
-    if let Some(l) = l {
-        w.left = l;
-    }
+    [w.height, w.width, w.top, w.left] = windowsteps::place([w.height, w.width, w.top, w.left], g);
 }
 
 /// A file name's stem.
@@ -1405,26 +1366,16 @@ impl Runtime {
         self.fired += 1;
         let stack = std::mem::take(&mut self.stack);
         let tx = std::mem::take(&mut self.tx);
-        let saved = (
-            self.tx_owner,
-            self.session.capture,
-            self.session.user_abort,
-            self.session.last_error,
-            self.start_layout,
-        );
+        let saved = (self.tx_owner, self.session.save(), self.start_layout);
         let r = self.run(id, param, calc);
         self.fired -= 1;
         r?;
         let result = self.exit_result.take();
         self.stack = stack;
         self.tx = tx;
-        (
-            self.tx_owner,
-            self.session.capture,
-            self.session.user_abort,
-            self.session.last_error,
-            self.start_layout,
-        ) = saved;
+        let session;
+        (self.tx_owner, session, self.start_layout) = saved;
+        self.session.restore(session);
         Ok(result)
     }
 
@@ -2059,29 +2010,6 @@ impl Runtime {
         Ok(record_ids(&self.file, b.table)?.contains(&b.id))
     }
 
-    /// The field named `occurrence::field` (or a bare field name) in the
-    /// front window's table.
-    fn field_named(&self, name: &str) -> Result<Option<(u32, Field)>, RecordError> {
-        let table = self.window().record.table;
-        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-        let field = match name.split_once("::") {
-            Some((occ, field)) => {
-                let here = read_occurrences(&self.file)?
-                    .values()
-                    .any(|o| same(&o.name, occ) && o.def.as_ref().map(|d| d.table) == Some(table));
-                if !here {
-                    return Ok(None);
-                }
-                field
-            }
-            None => name,
-        };
-        Ok(read_fields(&self.file, table)?
-            .fields
-            .into_iter()
-            .find(|(_, f)| same(&f.name, field)))
-    }
-
     /// *Définir rubrique par nom* (SCR-14 W08): an unknown name is 102.
     fn set_field_by_name(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let name = match self.eval(step, 0, calc) {
@@ -2089,7 +2017,7 @@ impl Runtime {
             Some(Err(c)) => return Ok(c),
             None => String::new(),
         };
-        let target = self.field_named(&name)?;
+        let target = recordsteps::field_named(self, &name)?.ok();
         self.set_value(target, step, 1, 1, calc)
     }
 
@@ -2799,10 +2727,8 @@ impl Runtime {
         };
         let v = calc.eval(&f, self)?;
         let name = calc.text(&v);
-        self.windows
-            .iter()
-            .rposition(|w| self.name_of(w) == name)
-            .ok_or(WINDOW_MISSING)
+        let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+        windowsteps::target(&names, Some(&name))
     }
 
     /// Window `i` comes to the front.
@@ -2898,10 +2824,12 @@ impl Runtime {
         self.dialogs.push(shown.title.clone());
         let answer = (self.respond)(&shown);
         self.last_message_choice = answer.button;
-        let commit = usize::from(answer.button)
-            .checked_sub(1)
-            .and_then(|i| d.buttons.get(i)?.as_ref())
-            .is_some_and(|b| b.commit);
+        let commits: Vec<bool> = d
+            .buttons
+            .iter()
+            .map(|b| b.as_ref().is_some_and(|b| b.commit))
+            .collect();
+        let commit = windowsteps::dialog_commits(&commits, usize::from(answer.button));
         match answer.input {
             Some(text) if commit && d.input.is_some() => {
                 let (fid, field) = match writable(target) {
@@ -3865,18 +3793,7 @@ impl Runtime {
                 };
                 let f = self.data_files[&id].clone();
                 let data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
-                let (from, to) = match amount {
-                    None => (0, data.len()),
-                    Some(n) => {
-                        let bytes = if step.param == READ_UTF16 {
-                            n.saturating_mul(2)
-                        } else {
-                            n
-                        };
-                        let at = f.pos.min(data.len());
-                        (at, at.saturating_add(bytes).min(data.len()))
-                    }
-                };
+                let (from, to) = datasteps::read_range(data.len(), f.pos, amount, step.param);
                 if let Some(d) = self.data_files.get_mut(&id) {
                     d.pos = to;
                 }
@@ -4069,9 +3986,13 @@ impl Runtime {
         if let Some(cur) = w.layout {
             w.saved.insert(cur, (w.record.table, w.found.clone()));
         }
-        w.found = match w.saved.remove(&id) {
-            Some((t, f)) if t == table => f,
-            _ if table == here => w.found.clone(),
+        let saved = w.saved.remove(&id);
+        w.found = match (
+            navsteps::entered(saved.as_ref().map(|s| s.0), table, here),
+            saved,
+        ) {
+            (navsteps::Entered::Saved, Some((_, f))) => f,
+            (navsteps::Entered::Kept, _) => w.found.clone(),
             _ => FoundSet::new(all.into_iter().map(u64::from).collect()),
         };
         let current = w.found.current_record().and_then(|r| u32::try_from(r).ok());
@@ -4127,22 +4048,18 @@ impl Runtime {
             1 => self.start_layout,
             3 => {
                 let name = match self.eval(step, 5, calc) {
-                    Some(Ok(v)) => calc.text(&v).to_lowercase(),
+                    Some(Ok(v)) => calc.text(&v),
                     Some(Err(c)) => return Ok(c),
                     None => String::new(),
                 };
-                layouts(&self.file)
-                    .into_iter()
-                    .find(|(_, n, is)| *is && n.to_lowercase() == name)
-                    .map(|l| l.0)
+                navsteps::layout_named(layouts(&self.file), &name)
             }
             4 => match self.number_of(step, 5, calc) {
                 Err(c) => return Ok(c),
-                Ok(n) => n
-                    .filter(|n| *n >= 1.0 && n.fract() == 0.0)
-                    .and_then(|n| layouts(&self.file).into_iter().nth(n as usize - 1))
-                    .filter(|l| l.2)
-                    .map(|l| l.0),
+                Ok(n) => navsteps::layout_numbered(
+                    layouts(&self.file).into_iter().map(|l| (l.0, l.2)),
+                    n,
+                ),
             },
             5 => match step.reference {
                 Some(ObjRef::Object(id)) => Some(id),
@@ -4174,10 +4091,9 @@ impl Runtime {
         let Some(fo) = o.field else { return false };
         let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
         let count = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
-        let rep = rep.unwrap_or(first);
-        if rep < first || rep - first >= count {
+        let Some(rep) = navsteps::shown_repetition(rep, first, count) else {
             return false;
-        }
+        };
         self.front().active = Active {
             field: Some(fo.field),
             repetition: rep,
@@ -4317,10 +4233,9 @@ impl Runtime {
         let p = portal.portal;
         let first = p
             .and_then(|p| p.first_row)
-            .map_or(1, |r| u32::try_from(r).unwrap_or(1).max(1));
+            .map_or(1, |r| u32::try_from(r).unwrap_or(1));
         let shown = p.and_then(|p| p.rows).map_or(1.0, |r| r.max(1.0)) as u32;
-        let n = u32::try_from(related).unwrap_or(u32::MAX);
-        (first, (first + shown - 1).min(n))
+        navsteps::reachable(first, shown, related)
     }
 
     /// *Activer rangée externe* (SCR-11 §2.3).
@@ -4344,19 +4259,20 @@ impl Runtime {
         } else {
             0
         };
-        let target = match step.param {
-            1 => Some(first),
-            2 => Some(last),
-            3 => cur.checked_sub(1),
-            4 => Some(cur + 1),
+        use foundsteps::Dest;
+        let to = match step.param {
+            1 => Dest::First,
+            2 => Dest::Last,
+            3 => Dest::Previous,
+            4 => Dest::Next,
             5 => match self.number_of(step, 0, calc) {
                 Err(c) => return c,
-                Ok(n) => n.and_then(|n| u32::try_from(n.trunc() as i64).ok()),
+                Ok(n) => Dest::Nth(n.unwrap_or(0.0)),
             },
             _ => return 0,
         };
-        let Some(row) = target.filter(|r| first <= *r && *r <= last) else {
-            if step.param == 4 && step.flags & EXIT_AFTER_LAST != 0 && cur == last {
+        let Some(row) = navsteps::portal_row(to, cur, (first, last)) else {
+            if navsteps::leaves_portal(to, step.flags & EXIT_AFTER_LAST != 0, cur, last) {
                 self.front().active = Active::default();
             }
             return RECORD_MISSING;
@@ -4435,8 +4351,9 @@ impl Runtime {
         }
         let w = self.front();
         let to = u64::from(chosen);
-        if r.show_only || !w.found.records.contains(&to) {
-            w.found = FoundSet::new(set.into_iter().map(u64::from).collect());
+        let set = set.into_iter().map(u64::from).collect();
+        if let Some(set) = navsteps::related_set(&w.found.records, set, &to, r.show_only) {
+            w.found = FoundSet::new(set);
         }
         w.found.current = w.found.records.iter().position(|&x| x == to).unwrap_or(0);
         w.active = Active::default();
@@ -4447,30 +4364,32 @@ impl Runtime {
     /// *Aller à l'objet* (SCR-11 §2.4).
     fn go_to_object(&mut self, step: &Step, calc: &mut dyn Calc) -> u16 {
         let name = match self.eval(step, 0, calc) {
-            Some(Ok(v)) => calc.text(&v).to_lowercase(),
+            Some(Ok(v)) => calc.text(&v),
             Some(Err(c)) => return c,
             None => String::new(),
         };
-        if name.is_empty() {
+        let layout = self.window().layout;
+        let objs = self.layout_objects().unwrap_or_default();
+        let named = navsteps::object_named(
+            objs.objects.iter().map(|o| {
+                let n = layout.and_then(|l| self.object_names.get(&(l, o.id)));
+                (o.id, n.or(o.name.as_ref()))
+            }),
+            &name,
+        );
+        if named == Err(COMMAND_INVALID) {
             return COMMAND_INVALID;
         }
         let rep = match self.number_of(step, 1, calc) {
             Err(c) => return c,
             Ok(n) => n.map(|n| u16::try_from(n.trunc() as i64).unwrap_or(0)),
         };
-        let Some(layout) = self.window().layout else {
-            return OBJECT_MISSING;
-        };
-        let objs = self.layout_objects().unwrap_or_default();
-        let id = objs
-            .objects
-            .iter()
-            .find(|o| {
-                let n = self.object_names.get(&(layout, o.id)).or(o.name.as_ref());
-                n.is_some_and(|n| n.to_lowercase() == name)
-            })
-            .map(|o| o.id);
-        let Some(o) = id.and_then(|id| objs.get(id)).cloned() else {
+        let Some(o) = named
+            .ok()
+            .filter(|_| layout.is_some())
+            .and_then(|id| objs.get(id))
+            .cloned()
+        else {
             return OBJECT_MISSING;
         };
         if o.field.is_some() {
@@ -4521,28 +4440,34 @@ fn type_into(text: &str, sel: (u32, u32), ch: char) -> (String, u32) {
     splice(text, sel, &ch.to_string())
 }
 
-/// `with` put over selection `sel` of `text`: the new text and the
-/// insertion point after it.
-fn splice(text: &str, sel: (u32, u32), with: &str) -> (String, u32) {
-    let chars: Vec<char> = text.chars().collect();
-    let (start, size) = clamp_selection(sel, chars.len() as u32);
-    let (s, n) = ((start - 1) as usize, size as usize);
-    let mut out: String = chars[..s].iter().collect();
-    out.push_str(with);
-    out.extend(&chars[s + n..]);
-    (out, start + with.chars().count() as u32)
-}
-
-/// `sel` within a text of `len` characters; (0, 0) is the end.
-fn clamp_selection(sel: (u32, u32), len: u32) -> (u32, u32) {
-    if sel.0 == 0 {
-        return (len + 1, 0);
-    }
-    let start = sel.0.min(len + 1);
-    (start, sel.1.min(len + 1 - start))
-}
-
 /// The file's records, as the record steps see them (SCR-14).
+/// Set Field By Name's names: an occurrence of the front window's table
+/// and a field of that table, case ignored.
+impl recordsteps::Names for Runtime {
+    type Field = (u32, Field);
+
+    fn field(
+        &mut self,
+        occ: Option<&str>,
+        field: &str,
+    ) -> Result<Option<(u32, Field)>, RecordError> {
+        let table = self.window().record.table;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if let Some(occ) = occ {
+            let here = read_occurrences(&self.file)?
+                .values()
+                .any(|o| same(&o.name, occ) && o.def.as_ref().map(|d| d.table) == Some(table));
+            if !here {
+                return Ok(None);
+            }
+        }
+        Ok(read_fields(&self.file, table)?
+            .fields
+            .into_iter()
+            .find(|(_, f)| same(&f.name, field)))
+    }
+}
+
 impl recordsteps::Records for Runtime {
     fn may(&mut self, op: crate::privileges::RecordOp) -> Result<(), u16> {
         Runtime::may(self, op)
@@ -4654,13 +4579,7 @@ impl Runtime {
     ) -> Result<(u32, u32), u16> {
         let start = self.number_of(step, 0, calc)?;
         let end = self.number_of(step, 1, calc)?;
-        let len = i64::from(len);
-        let s = start.map_or(1, |n| n.trunc() as i64);
-        if s < 1 || s > len + 1 {
-            return Ok((len as u32 + 1, 0));
-        }
-        let size = end.map_or(0, |e| ((e.trunc() as i64).min(len) - s + 1).max(0));
-        Ok((s as u32, size as u32))
+        Ok(editsteps::selection(start, end, len))
     }
 
     /// Cut, Copy, Paste, Clear, Select All and Set Selection (SCR-12
