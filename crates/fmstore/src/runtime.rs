@@ -3830,14 +3830,13 @@ impl Runtime {
                 let bytes = encode_data(&text, step.param, step.flags & NEWLINE_OR_FOLDERS != 0);
                 let f = self.data_files[&id].clone();
                 let mut data = self.fs.read(&f.path).ok_or(FILE_MISSING)?;
-                let at = f.pos.min(data.len());
-                let end = (at + bytes.len()).min(data.len());
-                data.splice(at..end, bytes.iter().copied());
+                // 🔸 a position past the end writes at the end.
+                let pos = datasteps::write_at(&mut data, f.pos, &bytes);
                 if !self.fs.write(&f.path, &data) {
                     return Err(FILE_MISSING);
                 }
                 if let Some(d) = self.data_files.get_mut(&id) {
-                    d.pos = at + bytes.len();
+                    d.pos = pos;
                 }
             }
             _ => {
@@ -3857,6 +3856,9 @@ impl Runtime {
                 }
                 let text = decode_data(&data[from..to], step.param);
                 self.put(step, Value::Text(text));
+                if datasteps::short_read((from, to), amount, step.param) {
+                    return Err(datasteps::DATA_MISSING);
+                }
             }
         }
         Ok(())
