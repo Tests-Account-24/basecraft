@@ -111,8 +111,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale fixed at fr-FR, no File Options dialog) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
-| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 error values on cal01's evaluator; no stored `?` yet |
-| CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | 🟡 auto-enter references |
+| CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | 🟡 error values on cal01's evaluator; stored `?` |
+| CAL-03 Evaluation and dependencies | ✅ v1.0 | ✅ `cal01` | 🟡 stored results and recalculation through `cal01::recalc`; auto-enter references |
 | STO-01 File header | ✅ v1.1 | ✅ `fmstore`: 74 vectors | — |
 | STO-02 Pages and chaining | ✅ v1.0 | ✅ `fmstore`: 39 vectors | ✅ `fmp12` reading |
 | STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | 🟡 `fmp12` reading |

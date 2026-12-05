@@ -335,5 +335,28 @@ fn perf_large_file() {
         d.db.tables[0].records[3].values.get(&f).map(String::as_str),
         Some("changed")
     );
+
+    // Replace Field Contents of `Id` over the 30 000 records: the stored
+    // calculations `C… = Id * 2` follow (CAL-03).
+    let d = app.doc.as_mut().unwrap();
+    let t = &d.db.tables[0];
+    let id = t.field_by_name("Id").unwrap().id;
+    let c = t.field_by_name("C10").unwrap().id;
+    let all: Vec<usize> = (0..t.records.len()).collect();
+    for (auto, v) in [(false, "21"), (true, "22")] {
+        let with = engine::replace::ReplaceWith::Value(v.into());
+        let t = Instant::now();
+        engine::replace::replace_field_contents(&mut d.db, tid, &all, id, &with, auto).unwrap();
+        println!(
+            "Replace Field Contents over {} records (auto-enter {auto}): {} ms",
+            all.len(),
+            ms(t)
+        );
+    }
+    assert_eq!(d.db.value(tid, 29_999, c).to_text(), "44");
+    let t = Instant::now();
+    app.dirty = true;
+    app.flush();
+    println!("autosave after the replace: {} ms", ms(t));
     let _ = std::fs::remove_dir_all(&dir);
 }

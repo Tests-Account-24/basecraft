@@ -565,6 +565,9 @@ pub fn import(
                     db.touch(table, r);
                 }
             }
+            // Stored calculations follow the values imported (CAL-03).
+            let keys = crate::stored::changed_keys(&before, &db.tables[ti].records[r].values);
+            db.recalc(table, r, &keys);
             let mut rejected = false;
             for e in db.validate(table, r) {
                 rejected |= e.always;

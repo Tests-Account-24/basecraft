@@ -12,6 +12,7 @@ mod host;
 pub mod import;
 pub mod odbc;
 pub mod replace;
+mod stored;
 pub mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,7 @@ pub use find::{
 pub use fmfind;
 pub use fmp12::containers::Stored;
 pub use fmp12::schema::{rep_key, split_rep_key};
+pub use stored::{FROM_FILE, Recalc};
 pub use summary::{groups, paginate, summarize, summarize_sorted, summary_at};
 
 #[derive(Debug, Clone)]
@@ -62,6 +64,14 @@ pub struct Record {
     /// Written back on save (`Database::save`; an edited record counts at
     /// least one commit more than the file had).
     pub modifications: u32,
+    /// Whether `values` holds the results of the stored calculations
+    /// (CAL-03): [`FROM_FILE`] as read from the file, else the
+    /// fingerprint of `values` when they were last evaluated here (a
+    /// record changed since without [`Database::set_values`] has its
+    /// calculations evaluated when read, and all evaluated again at its
+    /// next change). `None` for a record built in code
+    /// ([`Table::new_record`]): its calculations are evaluated when read.
+    pub calc_basis: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +174,8 @@ pub struct Database {
     /// What the file last loaded or saved holds, so that a save reads
     /// only the records changed since ([`Database::save`]).
     pub saved: SavedRecords,
+    /// What the stored calculations depend on, per table (CAL-03).
+    pub recalc: Recalc,
 }
 
 /// Fingerprints of the records of the last file images loaded or saved
@@ -423,6 +435,8 @@ impl Database {
                         id,
                         values,
                         modifications: counts.get(&id).copied().unwrap_or(0),
+                        // FileMaker stores the results in the record.
+                        calc_basis: Some(FROM_FILE),
                     })
                     .collect()
             };
@@ -454,6 +468,7 @@ impl Database {
         saved.put(fingerprint(&file.bytes()), prints);
         Ok(Database {
             saved,
+            recalc: Recalc::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -536,10 +551,30 @@ impl Database {
         let new = file.replaced(bytes)?;
         let kept = self.tables.iter().map(|t| t.id).collect();
         let mut fresh = Database::load_except(&new, self.access.session.clone(), &kept)?;
+        // Calculations defined or changed, by table (CAL-03 §2.1).
+        let mut defined = Vec::new();
         for t in fresh.tables.iter_mut() {
             let Some(old) = self.tables.iter_mut().find(|o| o.id == t.id) else {
                 continue;
             };
+            let changed: Vec<u32> = t
+                .fields
+                .iter()
+                .filter(|f| f.kind == FieldKind::Calculated)
+                .filter(|f| {
+                    old.field(f.id).is_none_or(|o| {
+                        o.kind != f.kind
+                            || o.calc != f.calc
+                            || o.def.stored() != f.def.stored()
+                            || o.def.global() != f.def.global()
+                            || repetitions(o) != repetitions(f)
+                            || o.def.store_options().skip_if_refs_empty()
+                                != f.def.store_options().skip_if_refs_empty()
+                    })
+                })
+                .map(|f| f.id)
+                .collect();
+            defined.push((t.id, changed));
             let ids: BTreeSet<u32> = t.fields.iter().map(|f| f.id).collect();
             t.records = std::mem::take(&mut old.records);
             for r in t.records.iter_mut() {
@@ -550,6 +585,9 @@ impl Database {
         }
         *self = fresh;
         *file = new;
+        for (t, fields) in defined {
+            self.redefine(t, &fields);
+        }
         Ok(())
     }
 
@@ -1072,7 +1110,11 @@ impl Database {
                 }
             };
         }
-        if let Some(src) = &f.calc {
+        // A stored calculation's result is read from the record (CAL-03
+        // §2.2); an unstored one is evaluated.
+        if let Some(src) = &f.calc
+            && !self.holds(table, record, field)
+        {
             let scope = Scope {
                 found,
                 self_value: None,
@@ -1083,6 +1125,14 @@ impl Database {
                 .map(Value::plain)
                 .unwrap_or_else(|_| Value::text("?"));
         }
+        self.raw_value(table, record, field, rep)
+    }
+
+    /// The typed value of the text a record holds for a field.
+    fn raw_value(&self, table: u32, record: usize, field: u32, rep: u32) -> Value {
+        let Some((t, f)) = self.table(table).and_then(|t| Some((t, t.field(field)?))) else {
+            return Value::empty();
+        };
         let raw = t
             .raw(record, rep_key(field, rep))
             .map_or("", |s| s.as_str());
@@ -1434,17 +1484,17 @@ impl Database {
         }
         let ti = self.tables.iter().position(|t| t.id == table)?;
         let r = self.tables[ti].new_record();
-        if !auto {
-            return Some(r);
-        }
-        let fields = self.tables[ti].fields.clone();
-        for f in &fields {
-            if let Some(v) = self.auto_value(table, r, f, true) {
-                self.tables[ti].records[r].values.insert(f.id, v);
+        if auto {
+            let fields = self.tables[ti].fields.clone();
+            for f in &fields {
+                if let Some(v) = self.auto_value(table, r, f, true) {
+                    self.tables[ti].records[r].values.insert(f.id, v);
+                }
             }
+            self.apply_lookups(table, r, None);
+            self.touch(table, r);
         }
-        self.apply_lookups(table, r, None);
-        self.touch(table, r);
+        self.settle(table, r);
         Some(r)
     }
 
@@ -1467,6 +1517,8 @@ impl Database {
         t.records[r]
             .values
             .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        // Its stored calculations follow its own values.
+        self.settle(table, r);
         Some(r)
     }
 
@@ -1505,13 +1557,23 @@ impl Database {
         for (f, v) in &values {
             rec.values.insert(*f, v.clone());
         }
-        let changed: Vec<u32> = values.iter().map(|(f, _)| *f).collect();
-        if changed.is_empty() || !auto {
+        let mut changed: Vec<u32> = values.iter().map(|(f, _)| *f).collect();
+        if changed.is_empty() {
             return;
         }
-        self.apply_lookups(table, record, Some(&changed));
-        self.reevaluate_auto(table, record, &changed);
-        self.touch(table, record);
+        if auto {
+            // What lookups, auto-enter and stamps change too.
+            let before = rec.calc_basis.map(|_| rec.values.clone());
+            self.apply_lookups(table, record, Some(&changed));
+            self.reevaluate_auto(table, record, &changed);
+            self.touch(table, record);
+            if let Some(before) = before
+                && let Some(after) = self.table(table).and_then(|t| t.records.get(record))
+            {
+                changed.extend(stored::changed_keys(&before, &after.values));
+            }
+        }
+        self.recalc(table, record, &changed);
     }
 
     /// Auto-enter calculations that use a changed field evaluate again, as
@@ -1568,11 +1630,18 @@ impl Database {
     /// modification stamps.
     pub fn relookup(&mut self, table: u32, records: &[usize], field: u32) {
         for &r in records {
-            let before = self.table(table).and_then(|t| t.records.get(r)).cloned();
+            let values = |db: &Self| {
+                db.table(table)
+                    .and_then(|t| t.records.get(r))
+                    .map(|x| x.values.clone())
+            };
+            let before = values(self);
             self.apply_lookups(table, r, Some(&[field]));
-            let after = self.table(table).and_then(|t| t.records.get(r));
-            if before.map(|b| b.values) != after.map(|a| a.values.clone()) {
+            if before != values(self) {
                 self.touch(table, r);
+                let after = values(self).unwrap_or_default();
+                let keys = stored::changed_keys(&before.unwrap_or_default(), &after);
+                self.recalc(table, r, &keys);
             }
         }
     }
@@ -2466,6 +2535,9 @@ struct RecordContext<'a, 'e> {
     env: Option<&'e mut dyn Env>,
     found: Option<FoundSet<'a>>,
     self_value: Option<Value>,
+    /// Stored calculations of this record still to evaluate in a
+    /// recalculation: they read as empty (CAL-03 §2.5).
+    pending: Vec<u32>,
 }
 
 impl<'a, 'e> RecordContext<'a, 'e> {
@@ -2487,6 +2559,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             env,
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
+            pending: Vec::new(),
         }
     }
 
@@ -2583,6 +2656,9 @@ impl RecordContext<'_, '_> {
         extended: bool,
     ) -> Result<Value, calc::EvalError> {
         let (t, records, f, own) = self.resolve(table, name)?;
+        if own && self.pending.contains(&f.id) {
+            return Ok(Value::empty());
+        }
         let rep = match (repetition, self.rep) {
             (1, n) if n > 1 && repetitions(f) > 1 => n,
             (1, n) if n > 1 && !extended => return Ok(Value::empty()),
@@ -2639,6 +2715,9 @@ impl calc::Context for RecordContext<'_, '_> {
         name: &str,
     ) -> Result<Vec<Value>, calc::EvalError> {
         let (t, records, f, own) = self.resolve(table, name)?;
+        if own && self.pending.contains(&f.id) {
+            return Ok(vec![Value::empty(); repetitions(f) as usize]);
+        }
         if own && repetitions(f) > 1 {
             return Ok((1..=repetitions(f))
                 .map(|n| self.db.value_rep(t, self.record, f.id, n))
@@ -2998,6 +3077,7 @@ pub(crate) mod tests {
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),
+            recalc: Default::default(),
         }
     }
 

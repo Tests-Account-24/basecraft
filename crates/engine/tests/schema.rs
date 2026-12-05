@@ -587,3 +587,47 @@ fn import_from_fmp12_file() {
     assert_eq!(rep.added.len(), 2);
     assert_eq!(dst.value(t, 1, name).to_text(), "Bob");
 }
+
+/// CAL-03: a stored calculation keeps its result in the record. A field
+/// edit recomputes it (and the calculation reading it), the save writes
+/// the new results, and the file reopened reads them without evaluating;
+/// a failed formula stores `?` (CAL-04 §2.5); a changed formula is
+/// evaluated again in every record.
+#[test]
+fn stored_calculation_follows_an_edit_through_save() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let name = db
+        .add_field(&mut file, t, &FieldSpec::new("Name", DataType::Text))
+        .unwrap();
+    let up = FieldSpec::calculated("Up", DataType::Text, "Upper ( Name )");
+    let up = db.add_field(&mut file, t, &up).unwrap();
+    let bang = FieldSpec::calculated("Bang", DataType::Text, "Up & \"!\"");
+    let bang = db.add_field(&mut file, t, &bang).unwrap();
+    let err = FieldSpec::calculated("Err", DataType::Number, "Length ( Name ) / 0");
+    let err = db.add_field(&mut file, t, &err).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(name, "ada".into())]);
+    assert_eq!(db.tables[0].records[r].values[&up], "ADA");
+    assert_eq!(db.value(t, r, bang).to_text(), "ADA!");
+    assert_eq!(db.tables[0].records[r].values[&err], "?");
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    assert_eq!(db.value(t, 0, bang).to_text(), "ADA!");
+    assert_eq!(db.value(t, 0, err).to_text(), "?");
+    // Read from the record, not evaluated: what the record holds shows.
+    db.tables[0].records[0].values.insert(up, "KEPT".into());
+    assert_eq!(db.value(t, 0, up).to_text(), "KEPT");
+    db.set_values(t, 0, &[(name, "bob".into())]);
+    assert_eq!(db.value(t, 0, up).to_text(), "BOB");
+    let mut file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let p = &db.tables[0].records[0].values;
+    assert_eq!((p[&up].as_str(), p[&bang].as_str()), ("BOB", "BOB!"));
+    // The formula changed in Manage Database: every record follows.
+    let lower = FieldSpec::calculated("Up", DataType::Text, "Lower ( Name )");
+    db.set_field(&mut file, t, up, &lower).unwrap();
+    assert_eq!(db.tables[0].records[0].values[&up], "bob");
+    assert_eq!(db.value(t, 0, bang).to_text(), "bob!");
+}

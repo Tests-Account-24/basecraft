@@ -310,6 +310,7 @@ pub fn replace_field_contents(
             .and_then(|t| t.records.get_mut(r))
         {
             rec.values.insert(field, v);
+            db.recalc(table, r, &[field]);
         }
     }
     if let ReplaceWith::Serial {

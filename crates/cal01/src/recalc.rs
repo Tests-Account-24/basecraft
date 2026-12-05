@@ -18,7 +18,10 @@
 //!   repeating field wait for their source repetition (§2.7, v1.1);
 //! - [`Db::read`]: an unstored calculation is evaluated on each read;
 //! - cycles (§2.5): the members of a cycle are evaluated once each, in
-//!   definition order, a member not yet evaluated reading as empty.
+//!   definition order, a member not yet evaluated reading as empty;
+//! - [`Db::recompute_in`]: the same recalculation on a record held
+//!   elsewhere ([`Slots`], an engine's records), the model giving only
+//!   the schema.
 //!
 //! The evaluation context (§2.6) is one record of one table; a related
 //! field `occ::f` is read in the first related record (creation order),
@@ -209,8 +212,8 @@ entraînera la perte de toutes les données existantes de la rubrique. Poursuivr
 pub type Node = (usize, usize);
 
 /// Why stored calculations are evaluated.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Why {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
     Create,
     Change,
     Define,
@@ -455,45 +458,77 @@ impl Db {
         pending: &[usize],
         why: Why,
     ) -> Value {
+        let own = Own { db: self, t, rec };
+        self.compute_in(t, f, rep as usize, pending, why, &own)
+    }
+
+    /// [`Db::compute`] in a record that `s` holds.
+    fn compute_in<S: Slots>(
+        &self,
+        t: usize,
+        f: usize,
+        rep: usize,
+        pending: &[usize],
+        why: Why,
+        s: &S,
+    ) -> S::Value {
         let Some(c) = self.calc((t, f)) else {
-            return Value::empty();
+            return s.empty();
         };
-        let mut ctx = self.ctx(t, Some(rec), pending);
-        ctx.rep = rep;
         let skip = c.skip_empty
             && !c.refs.is_empty()
-            && c.refs.iter().all(|r| {
-                ctx.field(r.table.as_deref(), &r.name)
-                    .is_ok_and(|v| is_empty(&v, self.loc))
-            });
+            && c.refs
+                .iter()
+                .all(|r| s.field(r, rep, pending).is_some_and(|v| s.is_empty(&v)));
         if skip && why != Why::Change {
-            return Value::empty();
+            return s.empty();
         }
-        let out = eval(&c.expr, self.loc, &mut ctx);
+        let out = s.eval(f, rep, pending);
         if skip {
-            return Value::empty();
+            return s.empty();
         }
-        // CAL-04 §2.5: a failed formula holds `?`.
-        out.result.unwrap_or(Value::Invalid { temporal: false })
+        out
     }
 
     /// Evaluates the stored calculations `order` in a record, in that
     /// order. Each one still to do reads as empty (cycles, §2.5). Outside
     /// a definition, a repetition > 1 not [`Db::rep_due`] keeps its value.
     fn recompute(&mut self, t: usize, rec: usize, order: &[usize], why: Why) {
-        for (i, &f) in order.iter().enumerate() {
-            let pending = &order[i..];
-            let vals: Vec<Value> = (1..=self.tables[t].fields[f].reps)
-                .map(|rep| {
-                    if why == Why::Define || rep == 1 || self.rep_due(t, rec, f, rep, pending) {
-                        self.compute(t, rec, f, rep as i64, pending, why)
-                    } else {
-                        self.tables[t].records[rec][f][rep - 1].clone()
-                    }
-                })
-                .collect();
-            self.tables[t].records[rec][f] = vals;
+        for i in 0..order.len() {
+            let vals = self.recompute_one(t, order, i, why, &Own { db: self, t, rec });
+            self.tables[t].records[rec][order[i]] = vals;
         }
+    }
+
+    /// [`Db::recompute`] in a record that `s` holds: the schema is this
+    /// model's (its records unused), the values and the evaluation `s`'s.
+    pub fn recompute_in<S: Slots>(&self, t: usize, order: &[usize], why: Why, s: &mut S) {
+        for i in 0..order.len() {
+            let vals = self.recompute_one(t, order, i, why, s);
+            s.hold(order[i], vals);
+        }
+    }
+
+    /// The repetitions of `order[i]`, the calculations from `i` on still
+    /// to do.
+    fn recompute_one<S: Slots>(
+        &self,
+        t: usize,
+        order: &[usize],
+        i: usize,
+        why: Why,
+        s: &S,
+    ) -> Vec<S::Value> {
+        let (f, pending) = (order[i], &order[i..]);
+        (1..=self.tables[t].fields[f].reps)
+            .map(|rep| {
+                if why == Why::Define || rep == 1 || self.rep_due(t, f, rep, pending, s) {
+                    self.compute_in(t, f, rep, pending, why, s)
+                } else {
+                    s.held(f, rep)
+                }
+            })
+            .collect()
     }
 
     /// §2.7 (v1.1): after a creation or a change, repetition `rep` > 1 of a
@@ -503,15 +538,13 @@ impl Db {
     // ponytail: "computed" is judged by emptiness, no per-repetition flag;
     // a repetition computed as empty is redone only once a source holds a
     // value at `rep`. Add a flag if a vector needs the difference.
-    fn rep_due(&self, t: usize, rec: usize, f: usize, rep: usize, pending: &[usize]) -> bool {
-        if !is_empty(&self.tables[t].records[rec][f][rep - 1], self.loc) {
+    fn rep_due<S: Slots>(&self, t: usize, f: usize, rep: usize, pending: &[usize], s: &S) -> bool {
+        if !s.is_empty(&s.held(f, rep)) {
             return true;
         }
         let Some(c) = self.calc((t, f)) else {
             return false;
         };
-        let mut ctx = self.ctx(t, Some(rec), pending);
-        ctx.rep = rep as i64;
         let mut repeating = c
             .refs
             .iter()
@@ -521,14 +554,11 @@ impl Db {
             })
             .peekable();
         repeating.peek().is_none()
-            || repeating.any(|r| {
-                ctx.field(r.table.as_deref(), &r.name)
-                    .is_ok_and(|v| !is_empty(&v, self.loc))
-            })
+            || repeating.any(|r| s.field(r, rep, pending).is_some_and(|v| !s.is_empty(&v)))
     }
 
     /// The stored calculations of `t` among `nodes`, in evaluation order.
-    fn stored_order(&self, t: usize, nodes: &[Node]) -> Vec<usize> {
+    pub fn stored_order(&self, t: usize, nodes: &[Node]) -> Vec<usize> {
         self.order()
             .into_iter()
             .filter(|n| n.0 == t && nodes.contains(n) && self.stored(*n))
@@ -719,6 +749,70 @@ impl Db {
             pending,
             extra: None,
         }
+    }
+}
+
+/// One record of a table whose schema a [`Db`] models, held elsewhere
+/// (an engine's records): [`Db::recompute_in`] applies the rules of this
+/// module to it. Fields are the model's indices in that table; `pending`
+/// are the stored calculations of the record still to evaluate, which
+/// read as empty (cycles, §2.5).
+pub trait Slots {
+    type Value;
+    /// What reference `r` reads in repetition `rep` of a calculation of
+    /// the record (§2.7); `None` when it names no field.
+    fn field(&self, r: &Ref, rep: usize, pending: &[usize]) -> Option<Self::Value>;
+    /// Calculation `f` evaluated at repetition `rep`: its result, or the
+    /// value a failed formula holds (CAL-04 §2.5).
+    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Self::Value;
+    /// The value field `f` holds at repetition `rep`.
+    fn held(&self, f: usize, rep: usize) -> Self::Value;
+    /// Stores the repetitions of calculation `f`.
+    fn hold(&mut self, f: usize, values: Vec<Self::Value>);
+    fn is_empty(&self, v: &Self::Value) -> bool;
+    fn empty(&self) -> Self::Value;
+}
+
+/// A record of the model itself.
+struct Own<'a> {
+    db: &'a Db,
+    t: usize,
+    rec: usize,
+}
+
+impl Own<'_> {
+    fn ctx<'p>(&'p self, rep: usize, pending: &'p [usize]) -> RecordCtx<'p> {
+        let mut ctx = self.db.ctx(self.t, Some(self.rec), pending);
+        ctx.rep = rep as i64;
+        ctx
+    }
+}
+
+impl Slots for Own<'_> {
+    type Value = Value;
+    fn field(&self, r: &Ref, rep: usize, pending: &[usize]) -> Option<Value> {
+        self.ctx(rep, pending)
+            .field(r.table.as_deref(), &r.name)
+            .ok()
+    }
+    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Value {
+        let Some(c) = self.db.calc((self.t, f)) else {
+            return Value::empty();
+        };
+        let out = eval(&c.expr, self.db.loc, &mut self.ctx(rep, pending));
+        // CAL-04 §2.5: a failed formula holds `?`.
+        out.result.unwrap_or(Value::Invalid { temporal: false })
+    }
+    fn held(&self, f: usize, rep: usize) -> Value {
+        self.db.tables[self.t].records[self.rec][f][rep - 1].clone()
+    }
+    /// Unused: [`Db::recompute`] stores the values itself.
+    fn hold(&mut self, _: usize, _: Vec<Value>) {}
+    fn is_empty(&self, v: &Value) -> bool {
+        is_empty(v, self.db.loc)
+    }
+    fn empty(&self) -> Value {
+        Value::empty()
     }
 }
 
