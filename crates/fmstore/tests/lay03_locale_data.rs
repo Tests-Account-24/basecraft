@@ -15,7 +15,15 @@ use fmstore::text::encode_text;
 /// number, byte 5 the time flags, 2-byte characters from byte 9 (list
 /// separator, quotes, thousands, decimal, date and time separators), byte
 /// 24 the date order.
-fn header(n: u8, flags: u8, list: char, thousands: char, decimal: char, date: char, order: u8) -> Vec<u8> {
+fn header(
+    n: u8,
+    flags: u8,
+    list: char,
+    thousands: char,
+    decimal: char,
+    date: char,
+    order: u8,
+) -> Vec<u8> {
     let mut v = vec![0, 0, 0, n, 0, flags, 0x80, 0, 0];
     for c in [list, '“', '”', thousands, decimal, date, ':'] {
         v.extend(u16::try_from(u32::from(c)).unwrap().to_be_bytes());
@@ -160,7 +168,10 @@ fn length_counts_characters() {
         );
     }
     let v = ja();
-    let at = v.windows(7).position(|w| w == encode_text("日曜日")).unwrap();
+    let at = v
+        .windows(7)
+        .position(|w| w == encode_text("日曜日"))
+        .unwrap();
     assert_eq!(v[at - 1], 3);
 }
 
@@ -179,7 +190,15 @@ fn read_a_french_file() {
     // v1.8 header: `F3`, `;`, `“ ”`, U+202F, `,`, `/`, `:`, day-month-year.
     assert_eq!(f.time_flags, 0xF3);
     assert_eq!(
-        [f.list_sep, f.quote_lead, f.quote_trail, f.thousands_sep, f.decimal_sep, f.date_sep, f.time_sep],
+        [
+            f.list_sep,
+            f.quote_lead,
+            f.quote_trail,
+            f.thousands_sep,
+            f.decimal_sep,
+            f.date_sep,
+            f.time_sep
+        ],
         [';', '“', '”', '\u{202F}', ',', '/', ':']
     );
     assert_eq!(f.date_order, DateOrderByte::Order(fmlocale::DateOrder::Dmy));
@@ -232,19 +251,33 @@ fn header_time_flags() {
             header(0x18, flags, ';', '\u{202F}', ',', '/', 1),
             fr,
             &[],
-            ["1er trimestre", "2ème trimestre", "3ème trimestre", "4ème trimestre"],
+            [
+                "1er trimestre",
+                "2ème trimestre",
+                "3ème trimestre",
+                "4ème trimestre",
+            ],
             ["T1", "T2", "T3", "T4"],
             ["", " ", " ", " ", ""],
         )
     };
-    assert_eq!(produced(locale(&fr_file(0xF3), fr), "06/12/2026 15:04:05"), "06/12/2026 15:04:05");
-    assert_eq!(produced(locale(&fr_file(0xFB), fr), "06/12/2026 15:04:05"), "06/12/2026 03:04:05");
+    assert_eq!(
+        produced(locale(&fr_file(0xF3), fr), "06/12/2026 15:04:05"),
+        "06/12/2026 15:04:05"
+    );
+    assert_eq!(
+        produced(locale(&fr_file(0xFB), fr), "06/12/2026 15:04:05"),
+        "06/12/2026 03:04:05"
+    );
     // The date order (byte 24) and separators reach the locale.
     let ja = LocaleData::decode(&ja()).unwrap().apply(fmlocale::ja_jp());
     assert_eq!(ja.date_order, fmlocale::DateOrder::Ymd);
     assert!(!ja.twelve_hour && ja.pad_day && ja.pad_month);
     let de = LocaleData::decode(&de()).unwrap().apply(fmlocale::de_de());
-    assert_eq!((de.date_sep, de.decimal_sep, de.thousands_sep.as_str()), ('.', ',', "."));
+    assert_eq!(
+        (de.date_sep, de.decimal_sep, de.thousands_sep.as_str()),
+        ('.', ',', ".")
+    );
 }
 
 /// LAY-03 v1.10 §2.11 (V53, V56): the record keeps a timestamp as text in
@@ -265,7 +298,15 @@ fn as_entered_shows_the_stored_text() {
         ..FieldFormat::default()
     };
     let show = |stored, use_system| {
-        display(stored, "Timestamp", &f, 2026, el, fmlocale::fr_fr(), use_system)
+        display(
+            stored,
+            "Timestamp",
+            &f,
+            2026,
+            el,
+            fmlocale::fr_fr(),
+            use_system,
+        )
     };
     assert_eq!(show("12/6/2026 2:03:51 AM", false), "12/6/2026 2:03:51 AM");
     assert_eq!(show("12/6/2026 7:07:17", false), "12/6/2026 7:07:17");
@@ -276,7 +317,18 @@ fn as_entered_shows_the_stored_text() {
         date: D::AsEntered,
         ..FieldFormat::default()
     };
-    assert_eq!(display("12/6/2026", "Date", &date, 2026, el, fmlocale::fr_fr(), false), "12/6/2026");
+    assert_eq!(
+        display(
+            "12/6/2026",
+            "Date",
+            &date,
+            2026,
+            el,
+            fmlocale::fr_fr(),
+            false
+        ),
+        "12/6/2026"
+    );
 }
 
 /// LAY-03 v1.10 §2.11 (V54, V55): byte 4 has no visible role; byte 24 is
@@ -284,8 +336,8 @@ fn as_entered_shows_the_stored_text() {
 /// parse), 3 and 4 as 0, 5 refused at open, 6 to 255 no dates (v1.11).
 #[test]
 fn header_date_order() {
-    use fmlocale::DateOrder::{Dmy, Mdy, Ymd};
     use DateOrderByte::{NoDates, Order, Refused};
+    use fmlocale::DateOrder::{Dmy, Mdy, Ymd};
     for (b, want) in [
         (0, Order(Mdy)),
         (1, Order(Dmy)),
@@ -322,8 +374,16 @@ fn header_date_order() {
             current_year: 2026,
         };
         let date = |y, m, d| cal15::text::format_date(cal15::cal::serial(y, m, d), None, el);
-        assert_eq!((date(2026, 12, 6), date(2003, 2, 1)), (dec6.into(), feb1.into()), "{order}");
-        assert_eq!(cal15::text::parse_date("1/2/2003", &ctx).is_none(), order == 2, "{order}");
+        assert_eq!(
+            (date(2026, 12, 6), date(2003, 2, 1)),
+            (dec6.into(), feb1.into()),
+            "{order}"
+        );
+        assert_eq!(
+            cal15::text::parse_date("1/2/2003", &ctx).is_none(),
+            order == 2,
+            "{order}"
+        );
     }
     // V54: byte 4 = `FF` changes nothing.
     let mut v4 = en();

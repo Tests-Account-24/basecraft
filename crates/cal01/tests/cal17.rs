@@ -330,8 +330,7 @@ impl Context for S17 {
             .copied()
             .reduce(|a, b| if higher { a.min(b) } else { a.max(b) });
         // v1.5 (LK15): no lower or higher key is `?` with 401.
-        near
-            .and_then(|k| keys.iter().position(|&x| x == Some(k)))
+        near.and_then(|k| keys.iter().position(|&x| x == Some(k)))
             .map(|j| self.value(cb, j, name, 1))
             .ok_or(401)
     }

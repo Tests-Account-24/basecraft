@@ -336,7 +336,8 @@ impl P<'_> {
             .map(|(i, mut a)| {
                 // `Lookup`'s field is a whole-field reference (CAL-42b
                 // §2.6 v1.2: `E0 0001 17 …`).
-                let lookup = matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
+                let lookup =
+                    matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
                 if (f.whole_arg(i) || lookup)
                     && let Tok::Field { whole, .. } = &mut a.tok
                 {

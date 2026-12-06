@@ -319,8 +319,10 @@ pub fn display(
         "Timestamp"
             if fmt.date == DateFormat::AsEntered || fmt.time.style == TimeStyle::AsEntered =>
         {
-            cal15::text::parse_timestamp(stored, &ctx)
-                .map_or_else(|| stored.into(), |us| cal15::text::format_timestamp(us, loc))
+            cal15::text::parse_timestamp(stored, &ctx).map_or_else(
+                || stored.into(),
+                |us| cal15::text::format_timestamp(us, loc),
+            )
         }
         "Timestamp" => cal15::text::parse_timestamp(stored, &ctx)
             .map(|us| {

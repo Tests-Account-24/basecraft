@@ -277,8 +277,10 @@ fn ctx() -> MemoryContext {
     c.summaries.insert("total|city".into(), Value::int(60));
     c.self_value = Some(Value::int(5));
     c.flags.insert("recordid".into(), Value::int(7));
-    c.flags
-        .insert("currentprivilegesetname".into(), Value::text("[Full Access]"));
+    c.flags.insert(
+        "currentprivilegesetname".into(),
+        Value::text("[Full Access]"),
+    );
     c
 }
 

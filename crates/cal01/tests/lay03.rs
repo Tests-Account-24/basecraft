@@ -915,27 +915,52 @@ fn lay03_v15_vectors() {
             fails.push(format!("{id}: got {got:?}, want {want:?}"));
         }
     };
-    let formats = [D::AbbrevMonth, D::LongMonth, D::AbbrevWeekday, D::LongWeekday];
+    let formats = [
+        D::AbbrevMonth,
+        D::LongMonth,
+        D::AbbrevWeekday,
+        D::LongWeekday,
+    ];
     for (file, stored, wants) in [
         (
             fmlocale::de_de(),
             "25.11.2020",
-            ["25. Nov ", "25. November ", "Mi, 25. Nov Mi", "Mittwoch, 25. November Mittwoch"],
+            [
+                "25. Nov ",
+                "25. November ",
+                "Mi, 25. Nov Mi",
+                "Mittwoch, 25. November Mittwoch",
+            ],
         ),
         (
             fmlocale::en_us(),
             "11/25/2020",
-            ["Nov 25, 2020", "November 25, 2020", "Wed, Nov 25, 2020", "Wednesday, November 25, 2020"],
+            [
+                "Nov 25, 2020",
+                "November 25, 2020",
+                "Wed, Nov 25, 2020",
+                "Wednesday, November 25, 2020",
+            ],
         ),
         (
             fmlocale::ja_jp(),
             "2020/11/25",
-            ["2020年11月25日2020", "令和2年11月25日令和2", "2020年11月25日2020", "令和2年11月25日令和2"],
+            [
+                "2020年11月25日2020",
+                "令和2年11月25日令和2",
+                "2020年11月25日2020",
+                "令和2年11月25日令和2",
+            ],
         ),
         (
             fmlocale::fr_fr(),
             "25/11/2020",
-            ["25 nov. 2020", "25 novembre 2020", "mer. 25 nov. 2020", "mercredi 25 novembre 2020"],
+            [
+                "25 nov. 2020",
+                "25 novembre 2020",
+                "mer. 25 nov. 2020",
+                "mercredi 25 novembre 2020",
+            ],
         ),
     ] {
         for (f, want) in formats.iter().zip(wants) {
@@ -944,7 +969,15 @@ fn lay03_v15_vectors() {
         }
     }
     let ja = fmlocale::ja_jp();
-    let got = display("2020/11/25", "Date", &date(D::AsEntered), 2026, ja, loc(), false);
+    let got = display(
+        "2020/11/25",
+        "Date",
+        &date(D::AsEntered),
+        2026,
+        ja,
+        loc(),
+        false,
+    );
     is("V46 as entered", got, "2020/11/25");
 
     // V47: a Japanese file's creation timestamp, system then file settings.
@@ -958,8 +991,16 @@ fn lay03_v15_vectors() {
     };
     let stored = "2026/12/06 3:57:14";
     for (f, system, file) in [
-        (ts(D::AsEntered, T::AsEntered), "06/12/2026 03:57:14", "2026/12/06 3:57:14"),
-        (ts(D::Short4, T::Hms), "06/12/2026 3:57:14", "2026/12/06 3:57:14"),
+        (
+            ts(D::AsEntered, T::AsEntered),
+            "06/12/2026 03:57:14",
+            "2026/12/06 3:57:14",
+        ),
+        (
+            ts(D::Short4, T::Hms),
+            "06/12/2026 3:57:14",
+            "2026/12/06 3:57:14",
+        ),
     ] {
         let got = display(stored, "Timestamp", &f, 2026, ja, loc(), true);
         is("V47 system", got, system);
@@ -978,9 +1019,27 @@ fn lay03_v16_vectors() {
     let mut fails = Vec::new();
     let ja = fmlocale::ja_jp();
     for (lead, w3, w4, w2, w7) in [
-        (Lead::Zero, "2020年01月05日2020", "令和2年01月05日令和2", "20/01/05", "2020/01/05"),
-        (Lead::None, "2020年1月5日2020", "令和2年1月5日令和2", "20/1/5", "2020/1/5"),
-        (Lead::Space, "2020年 1月 5日2020", "令和2年 1月 5日令和2", "20/ 1/ 5", "2020/ 1/ 5"),
+        (
+            Lead::Zero,
+            "2020年01月05日2020",
+            "令和2年01月05日令和2",
+            "20/01/05",
+            "2020/01/05",
+        ),
+        (
+            Lead::None,
+            "2020年1月5日2020",
+            "令和2年1月5日令和2",
+            "20/1/5",
+            "2020/1/5",
+        ),
+        (
+            Lead::Space,
+            "2020年 1月 5日2020",
+            "令和2年 1月 5日令和2",
+            "20/ 1/ 5",
+            "2020/ 1/ 5",
+        ),
     ] {
         let wants = [
             (D::AbbrevMonth, w3),
@@ -1092,7 +1151,9 @@ fn lay03_v17_vectors() {
             for (use_system, want) in [(false, wants_file[i]), (true, wants_system[i])] {
                 let got = display(stored, "Timestamp", f, 2026, file, loc(), use_system);
                 if got != want {
-                    fails.push(format!("{id} #{i} system={use_system}: got {got:?}, want {want:?}"));
+                    fails.push(format!(
+                        "{id} #{i} system={use_system}: got {got:?}, want {want:?}"
+                    ));
                 }
             }
         }

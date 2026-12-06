@@ -263,7 +263,9 @@ impl MemoryContext {
             self.tables.contains_key(&t) || self.fields.keys().any(|k| k.starts_with(&prefix))
         };
         match table {
-            Some(t) if !known(t) => EvalError::new(code::TABLE_MISSING, format!("table {t} is missing")),
+            Some(t) if !known(t) => {
+                EvalError::new(code::TABLE_MISSING, format!("table {t} is missing"))
+            }
             _ => EvalError::new(code::FIELD_MISSING, format!("field {name} is missing")),
         }
     }

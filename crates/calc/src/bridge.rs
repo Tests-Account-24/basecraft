@@ -63,7 +63,9 @@ impl<'a> Bridge<'a> {
                 from_cal(t, self.loc).unwrap_or_else(|e| Value::Text(e.message))
             }
             // A date field's unreadable text (V74) keeps it.
-            cal01::Value::Invalid { text: Some(text), .. } => Value::Shown {
+            cal01::Value::Invalid {
+                text: Some(text), ..
+            } => Value::Shown {
                 value: Box::new(Value::text("?")),
                 text,
             },
@@ -313,9 +315,7 @@ impl cal01::Context for Bridge<'_> {
             _ => false,
         };
         match functions::lookup(name) {
-            Some(f) if native(f) => {
-                args.len() < f.min.max(1) || args.len() > f.max
-            }
+            Some(f) if native(f) => args.len() < f.min.max(1) || args.len() > f.max,
             _ => true,
         }
     }

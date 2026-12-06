@@ -401,7 +401,12 @@ pub fn position(s: &str, search: &str, start: i64, occ: i64) -> i64 {
 /// `Trim` (§2.10; v1.2 §2.15): U+0020, U+00A0, U+2000–U+200B, U+205F and
 /// U+3000 at both ends, not U+202F (IC02, IC03, IC09).
 pub fn trim(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\u{A0}' | '\u{2000}'..='\u{200B}' | '\u{205F}' | '\u{3000}'))
+    s.trim_matches(|c| {
+        matches!(
+            c,
+            ' ' | '\u{A0}' | '\u{2000}'..='\u{200B}' | '\u{205F}' | '\u{3000}'
+        )
+    })
 }
 
 #[derive(PartialEq)]

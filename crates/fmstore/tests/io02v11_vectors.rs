@@ -976,12 +976,17 @@ fn scr12v15_record_copy() {
     ok(rt.enter_layout(p));
     ok(rt.run(s[0], Value::empty(), &mut Lit));
     // Record 1: no related record, 11 empty values on one line.
-    assert_eq!(rt.clipboard.text().as_deref(), Some("\t".repeat(10).as_str()));
+    assert_eq!(
+        rt.clipboard.text().as_deref(),
+        Some("\t".repeat(10).as_str())
+    );
     ok(rt.run(s[1], Value::empty(), &mut Lit));
     ok(rt.run(s[0], Value::empty(), &mut Lit));
     // Record 4: `n` abc, `C::t`, `t` × 7, the portal, `t`.
     let e = |n| vec![""; n];
-    let one = [vec!["abc", "c4_1"], e(7), vec!["c4_1", ""]].concat().join("\t");
+    let one = [vec!["abc", "c4_1"], e(7), vec!["c4_1", ""]]
+        .concat()
+        .join("\t");
     let two = [e(9), vec!["c4_2", ""]].concat().join("\t");
     assert_eq!(rt.clipboard.text(), Some(format!("{one}\r{two}")));
 }

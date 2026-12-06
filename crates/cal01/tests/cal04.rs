@@ -15,8 +15,20 @@ fn file() -> (&'static LocaleElements, MemoryContext) {
             "Clé primaire",
             Value::Text("AA266BF6-9253-444F-90E0-43C8DEA465CE".into()),
         ),
-        ("cE1", Value::Invalid { temporal: false, text: None }),
-        ("cE2", Value::Invalid { temporal: true, text: None }),
+        (
+            "cE1",
+            Value::Invalid {
+                temporal: false,
+                text: None,
+            },
+        ),
+        (
+            "cE2",
+            Value::Invalid {
+                temporal: true,
+                text: None,
+            },
+        ),
     ];
     let ctx = MemoryContext {
         table: table.into(),

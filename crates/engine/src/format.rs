@@ -262,9 +262,18 @@ mod tests {
         for system in [true, false] {
             calc::functions::set_use_system_formats(system);
             let got = |v: &Value| apply(&f, v, &fr()).map(|x| x.0);
-            assert_eq!(got(&Value::Timestamp(ts.clone())).as_deref(), Some("05/01/2020 08:05:03"));
-            assert_eq!(got(&at(2020, 11, 25, "49530.5")).as_deref(), Some("25/11/2020 13:45:30,5"));
-            assert_eq!(got(&at(2019, 12, 31, "0")).as_deref(), Some("31/12/2019 00:00"));
+            assert_eq!(
+                got(&Value::Timestamp(ts.clone())).as_deref(),
+                Some("05/01/2020 08:05:03")
+            );
+            assert_eq!(
+                got(&at(2020, 11, 25, "49530.5")).as_deref(),
+                Some("25/11/2020 13:45:30,5")
+            );
+            assert_eq!(
+                got(&at(2019, 12, 31, "0")).as_deref(),
+                Some("31/12/2019 00:00")
+            );
         }
         calc::functions::set_use_system_formats(true);
         f.fmt.time.style = TimeStyle::Hms;

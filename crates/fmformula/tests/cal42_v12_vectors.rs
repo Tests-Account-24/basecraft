@@ -426,7 +426,10 @@ fn r2_q2_name_bound_twice() -> R {
         "Let ( [ x = 1 ; x = 2 ; z = 3 ] ; z )",
         "DF 0003 N1 E3 N2 N1 S0 N3 S2",
     )?;
-    same_expr("Let ( x = 1 ; Let ( x = 2 ; x ) )", "DF 0001 N1 DF 0001 N2 S1")?;
+    same_expr(
+        "Let ( x = 1 ; Let ( x = 2 ; x ) )",
+        "DF 0001 N1 DF 0001 N2 S1",
+    )?;
     same_expr(
         "Let ( x = 1 ; Let ( [ y = 2 ; x = 3 ] ; x + y ) )",
         "DF 0001 N1 DF 0002 N2 N3 25 S2 S1",
@@ -509,7 +512,13 @@ fn r2_q6_more_codes() -> R {
         both(name, Some(token), token)?;
     }
     // Their values (CAL-21 §2.1, v1.1.2 §2.3).
-    for (token, value) in [("FA0A", 2), ("FA08", 1), ("FA09", 3), ("FA0F", 1), ("FA10", 33)] {
+    for (token, value) in [
+        ("FA0A", 2),
+        ("FA08", 1),
+        ("FA09", 3),
+        ("FA0F", 1),
+        ("FA10", 33),
+    ] {
         let node = parse_exec(&h(token, false), &Default::default())?;
         let want = Expr::Lit(cal01::Value::number(cal02::Number::from_i64(value)));
         assert_eq!(to_expr(&node, &names(), &[])?, want, "{token}");

@@ -396,4 +396,3 @@ pub fn status(ev: &mut Evaluator, a: &[Expr]) -> R {
         r => r,
     }
 }
-

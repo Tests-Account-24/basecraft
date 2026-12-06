@@ -3580,7 +3580,10 @@ pub(crate) mod tests {
         assert_eq!(eval(&db, probe, &ts), "?|?|?");
         // V75
         let e = Value::empty();
-        assert_eq!(eval(&db, "GetAsTimestamp ( \"1/31/2024 1:45 PM\" )", &e), "?");
+        assert_eq!(
+            eval(&db, "GetAsTimestamp ( \"1/31/2024 1:45 PM\" )", &e),
+            "?"
+        );
         for arg in ["\"1:45 PM\"", "\" 1:45 PM\"", "49500"] {
             let f = format!(
                 "Let ( t = GetAsTimestamp ( {arg} ) ; \"[\" & t & \"]\" & GetAsNumber ( t ) & \

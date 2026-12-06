@@ -1134,11 +1134,7 @@ impl Paster<'_> {
 
     /// Pastes `o`; returns its XML `key`, its new id and a field's
     /// non-zero `LabelKey` ([`PastedObject`]).
-    fn object(
-        &mut self,
-        layout: u32,
-        o: &Element,
-    ) -> Result<Option<PastedObject>, ClipError> {
+    fn object(&mut self, layout: u32, o: &Element) -> Result<Option<PastedObject>, ClipError> {
         let b = kid(o, "Bounds").map_or(
             Bounds {
                 top: 0.0,

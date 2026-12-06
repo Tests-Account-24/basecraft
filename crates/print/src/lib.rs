@@ -491,7 +491,8 @@ impl Ctx<'_> {
         if to != layout_to(self.layout) {
             return None;
         }
-        self.db.stored_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
+        self.db
+            .stored_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
     }
 
     /// `<<Field>>`, `<<TO::Field>>` and the `{{Symbol}}`s ([`symbols`]) in layout text.
@@ -1407,21 +1408,19 @@ fn draw(
     }
     let text = if o.field.is_some() {
         match (&value, &o.format) {
-            (Some(v), Some(f)) => match format::apply_stored(
-                f,
-                v,
-                ctx.field_stored(o.field, record),
-                &ctx.db.locale,
-            ) {
-                Some((s, Some(c))) => {
-                    let mut red = lk.clone();
-                    red.color = look::rgb(c);
-                    out.text(&red, r, &s);
-                    return;
+            (Some(v), Some(f)) => {
+                match format::apply_stored(f, v, ctx.field_stored(o.field, record), &ctx.db.locale)
+                {
+                    Some((s, Some(c))) => {
+                        let mut red = lk.clone();
+                        red.color = look::rgb(c);
+                        out.text(&red, r, &s);
+                        return;
+                    }
+                    Some((s, None)) => s,
+                    None => ctx.text(v),
                 }
-                Some((s, None)) => s,
-                None => ctx.text(v),
-            },
+            }
             (Some(v), None) => ctx.text(v),
             (None, _) => String::new(),
         }

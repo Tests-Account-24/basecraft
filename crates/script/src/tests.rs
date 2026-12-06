@@ -1522,7 +1522,11 @@ fn v14_layout_cases() {
     }
     for (n, a) in [("c", "12,5"), ("", ""), ("x", "20"), ("y", "7")] {
         let r = db.new_record(i).unwrap();
-        db.set_values(i, r, &[(cid, "1".into()), (note, n.into()), (amt, a.into())]);
+        db.set_values(
+            i,
+            r,
+            &[(cid, "1".into()), (note, n.into()), (amt, a.into())],
+        );
     }
     let layout = db.layouts.iter().find(|l| l.name == "Clients").unwrap().id;
     let obj = |id: u64, top: f64, parent: Option<u64>| LayoutObject {
@@ -1639,7 +1643,11 @@ fn v14_layout_cases() {
         bounds: Bounds { left, ..o.bounds },
         ..o
     };
-    h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap().objects = vec![
+    h.db.layouts
+        .iter_mut()
+        .find(|l| l.id == layout)
+        .unwrap()
+        .objects = vec![
         field(1, 10.0, None, cto, name, 1),
         LayoutObject {
             repetitions: 3,
@@ -1682,7 +1690,11 @@ fn v14_layout_cases() {
         fmp12::layouts::merge_ref_text(cto, name, true),
         fmp12::layouts::merge_ref_text(cto, id, true)
     );
-    h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap().objects = vec![
+    h.db.layouts
+        .iter_mut()
+        .find(|l| l.id == layout)
+        .unwrap()
+        .objects = vec![
         field(1, 10.0, None, u, name, 1),
         field(2, 20.0, None, cto, name, 1),
         LayoutObject {

@@ -3558,8 +3558,7 @@ fn draw_field(
                         // Clicking the refusal alert leaves nothing.
                         left &= !refusing;
                         let edit = (edit_id, (t, rec, key), focused, refusing);
-                        if let Some(b) =
-                            system_edit_end(ui, edit, s, held, &mut left, &mut changed)
+                        if let Some(b) = system_edit_end(ui, edit, s, held, &mut left, &mut changed)
                         {
                             edit_before = Some(b);
                             read = true;

@@ -884,7 +884,10 @@ impl<'c> Eval<'c> {
                 self.cf_missing |= missing;
                 self.recorded = if keep { saved.or(Some(102)) } else { saved };
                 let n = if f == "IsValid" {
-                    i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true, .. })))
+                    i64::from(!matches!(
+                        r,
+                        Err(_) | Ok(Value::Invalid { temporal: true, .. })
+                    ))
                 } else if c == crate::MINUS_ONE {
                     -1
                 } else {
@@ -1307,9 +1310,8 @@ impl<'c> Eval<'c> {
             // then the numbers, each in input order.
             let mut numbers = Vec::new();
             if desc && t == 3 {
-                let number = |i: &usize| {
-                    matches!(self.number(&Value::Text(vals[*i].into())), Ok(Some(_)))
-                };
+                let number =
+                    |i: &usize| matches!(self.number(&Value::Text(vals[*i].into())), Ok(Some(_)));
                 (numbers, bad) = bad.into_iter().partition(number);
             }
             idx = if desc {

@@ -279,13 +279,10 @@ pub fn draw(
                 lk.paint_text(&painter, r, &url);
                 continue;
             }
-            if let Some((s, color)) = value
-                .as_ref()
-                .and_then(|v| {
-                    let stored = at.and_then(|(t, r, f)| doc.db.stored_rep(t, r, f, 1));
-                    crate::objects::formatted(doc, o, v, stored)
-                })
-            {
+            if let Some((s, color)) = value.as_ref().and_then(|v| {
+                let stored = at.and_then(|(t, r, f)| doc.db.stored_rep(t, r, f, 1));
+                crate::objects::formatted(doc, o, v, stored)
+            }) {
                 let mut l2 = lk.clone();
                 l2.color = color.unwrap_or(lk.color);
                 let ink = l2.paint_text_ink(&painter, r, &s);

@@ -136,7 +136,10 @@ fn logic_functions() {
         ("IsEmpty ( T::Empty )", "1"),
         // CAL-17 v1.3 §2.12 (LK12): `?` with 102, as a whole.
         ("Evaluate ( \"IsEmpty ( NoSuchField )\" )", "?"),
-        ("EvaluationError ( Evaluate ( \"IsEmpty ( NoSuchField )\" ) )", "102"),
+        (
+            "EvaluationError ( Evaluate ( \"IsEmpty ( NoSuchField )\" ) )",
+            "102",
+        ),
         ("IsValid ( Name )", "1"),
         ("IsValid ( NoSuchField )", "0"),
         ("IsValidExpression ( \"1 + 1\" )", "1"),
@@ -222,7 +225,10 @@ fn fields_and_variables() {
         ("GetRepetition ( Amount ; 0 )", "?"),
         // A Let name where a field is required: 102 (CAL-01 v1.4 §2.8, SY07).
         ("Let ( Amount = 5 ; Sum ( Amount ) )", "?"),
-        ("EvaluationError ( Evaluate ( \"Let ( Amount = 5 ; Sum ( Amount ) )\" ) )", "102"),
+        (
+            "EvaluationError ( Evaluate ( \"Let ( Amount = 5 ; Sum ( Amount ) )\" ) )",
+            "102",
+        ),
         ("GetField ( \"Name\" )", "William Smith"),
         ("GetField ( \"Lines::Price\" )", "1.5"),
         ("GetFieldName ( Lines::Price )", "Lines::Price"),

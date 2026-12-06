@@ -79,12 +79,18 @@ impl Context for File {
     }
     /// `rp`: a repeating text field, `10`, `9`, empty (MM06).
     fn repetitions(&self, _table: Option<&str>, name: &str) -> usize {
-        if name.eq_ignore_ascii_case("rp") { 3 } else { 1 }
+        if name.eq_ignore_ascii_case("rp") {
+            3
+        } else {
+            1
+        }
     }
     fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<Value, u32> {
         if name.eq_ignore_ascii_case("rp") {
             let r = ["10", "9", ""];
-            return Ok(Value::Text(r.get(rep as usize - 1).unwrap_or(&"").to_string()));
+            return Ok(Value::Text(
+                r.get(rep as usize - 1).unwrap_or(&"").to_string(),
+            ));
         }
         self.record_field(table, name, 1, rep)
     }
@@ -128,7 +134,9 @@ fn check(loc: &'static LocaleElements, rows: &[(&str, &str, u32)]) {
         let out = evaluate(src, loc, &mut File::new());
         let got = (out.text(loc), out.error);
         if got != (text.to_string(), code) {
-            fail.push(format!("{src}\n    want {text:?} ({code})\n    got  {got:?}"));
+            fail.push(format!(
+                "{src}\n    want {text:?} ({code})\n    got  {got:?}"
+            ));
         }
     }
     assert!(fail.is_empty(), "{}", fail.join("\n"));
@@ -214,7 +222,11 @@ fn sy06_argument_counts() {
         en(),
         &[
             (&ev("Substitute ( \"a\" ; \"b\" )"), "1201", 0),
-            (&ev("Substitute ( \"a\" ; \"b\" ; \"c\" ; \"d\" )"), "1202", 0),
+            (
+                &ev("Substitute ( \"a\" ; \"b\" ; \"c\" ; \"d\" )"),
+                "1202",
+                0,
+            ),
             (
                 "Substitute ( \"a\" ; [ \"a\" ; \"b\" ] ; [ \"b\" ; \"c\" ] )",
                 "c",
@@ -234,7 +246,10 @@ fn sy07_let_name_in_aggregate() {
     let src = "Let ( Amount = 5 ; Sum ( Amount ) )";
     check(
         en(),
-        &[(&ev(src), "102", 0), ("Let ( Amount = 5 ; Amount )", "5", 0)],
+        &[
+            (&ev(src), "102", 0),
+            ("Let ( Amount = 5 ; Amount )", "5", 0),
+        ],
     );
     let mut f = File::new();
     assert!(cal01::parse(src, fr(), &f).is_ok());
@@ -280,7 +295,11 @@ fn cf01_cf06_custom_call_limit() {
     let rows: Vec<(String, &str, u32)> = vec![
         (cf01.clone(), "49998", 0),
         (format!("cfa ( 1 ) + {cf01}"), "49999", 0),
-        (format!("cfa ( 1 ) + cfa ( 1 ) + {cf01}"), "?", cal01::UNCATCHABLE),
+        (
+            format!("cfa ( 1 ) + cfa ( 1 ) + {cf01}"),
+            "?",
+            cal01::UNCATCHABLE,
+        ),
         (w(16667, three), "?", cal01::UNCATCHABLE),
         (w2.clone(), "?", cal01::UNCATCHABLE),
         (joined(24999), "24999 0", 0),
@@ -293,7 +312,11 @@ fn cf01_cf06_custom_call_limit() {
             cal01::UNCATCHABLE,
         ),
         // The While limit alone: 50 000 iterations work.
-        ("While ( [ i = 0 ] ; i < 50000 ; [ i = i + 1 ] ; i )".into(), "50000", 0),
+        (
+            "While ( [ i = 0 ] ; i < 50000 ; [ i = i + 1 ] ; i )".into(),
+            "50000",
+            0,
+        ),
     ];
     let rows: Vec<(&str, &str, u32)> = rows.iter().map(|(s, t, c)| (s.as_str(), *t, *c)).collect();
     std::thread::scope(|s| {
@@ -315,7 +338,11 @@ fn ic01_ic06() {
             &[
                 ("Proper ( \"a\" & Char ( 160 ) & \"b\" )", "A\u{a0}b", 0),
                 ("Code ( Trim ( Char ( 8203 ) & \"a\" ) )", "97", 0),
-                ("Code ( Trim ( Char ( 8194 ) & \"a\" & Char ( 8195 ) ) )", "97", 0),
+                (
+                    "Code ( Trim ( Char ( 8194 ) & \"a\" & Char ( 8195 ) ) )",
+                    "97",
+                    0,
+                ),
                 ("TrimAll ( \"a、b\" ; 0 ; 1 )", "a 、 b", 0),
                 ("TrimAll ( \"Ａ a\" ; 0 ; 0 )", "Ａa", 0),
                 ("TrimAll ( \"漢字 .\" ; 0 ; 0 )", "漢字.", 0),
@@ -331,9 +358,21 @@ fn sc01_sc04() {
         check(
             loc,
             &[
-                ("SortValues ( \"2¶1¶x¶1/1/2003\" ; -3 )", "x\r1/1/2003\r2\r1\r", 0),
-                ("SortValues ( \"x¶1/1/2003¶2¶1\" ; -3 )", "x\r1/1/2003\r2\r1\r", 0),
-                ("SortValues ( \"1/1/2003¶2¶x\" ; -3 )", "x\r1/1/2003\r2\r", 0),
+                (
+                    "SortValues ( \"2¶1¶x¶1/1/2003\" ; -3 )",
+                    "x\r1/1/2003\r2\r1\r",
+                    0,
+                ),
+                (
+                    "SortValues ( \"x¶1/1/2003¶2¶1\" ; -3 )",
+                    "x\r1/1/2003\r2\r1\r",
+                    0,
+                ),
+                (
+                    "SortValues ( \"1/1/2003¶2¶x\" ; -3 )",
+                    "x\r1/1/2003\r2\r",
+                    0,
+                ),
                 ("SortValues ( \"2¶x¶1\" ; -3 )", "x\r2\r1\r", 0),
             ],
         );
@@ -360,12 +399,24 @@ fn ds01_ds07() {
         fr(),
         &[
             ("GetAsText ( GetAsDate ( \"1.15.2024\" ) )", "?", 500),
-            ("GetAsText ( GetAsDate ( \"31.12.2019\" ) )", "31.12.2019", 0),
+            (
+                "GetAsText ( GetAsDate ( \"31.12.2019\" ) )",
+                "31.12.2019",
+                0,
+            ),
             ("GetAsNumber ( GetAsDate ( \"31.12.2019\" ) )", "737424", 0),
             ("GetAsText ( GetAsDate ( \"1/15/2024\" ) )", "?", 500),
             ("GetAsText ( GetAsDate ( \"15-1-2024\" ) )", "15-01-2024", 0),
-            ("GetAsText ( GetAsDate ( \"015/01/2024\" ) )", "15/01/2024", 0),
-            ("GetAsText ( GetAsDate ( \"15/01/2024\" ) + 0 )", "15/01/2024", 0),
+            (
+                "GetAsText ( GetAsDate ( \"015/01/2024\" ) )",
+                "15/01/2024",
+                0,
+            ),
+            (
+                "GetAsText ( GetAsDate ( \"15/01/2024\" ) + 0 )",
+                "15/01/2024",
+                0,
+            ),
         ],
     );
 }
@@ -377,15 +428,31 @@ fn mm01_mm04() {
         ("Max ( \"10\" ; \"9\" )".into(), "9".into(), 0),
         ("Min ( \"10\" ; \"9\" )".into(), "10".into(), 0),
         ("Max ( \"abc\" ; \"9\" )".into(), "abc".into(), 0),
-        ("Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) )".into(), "1/1/2001".into(), 0),
+        (
+            "Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) )".into(),
+            "1/1/2001".into(),
+            0,
+        ),
         (
             "GetAsNumber ( Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) ) )".into(),
             "730486".into(),
             0,
         ),
-        ("Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) ) + 1".into(), "1/2/2001".into(), 0),
-        ("Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) )".into(), "2:00:00".into(), 0),
-        ("Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) ) + 1".into(), "2:00:01".into(), 0),
+        (
+            "Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) ) + 1".into(),
+            "1/2/2001".into(),
+            0,
+        ),
+        (
+            "Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) )".into(),
+            "2:00:00".into(),
+            0,
+        ),
+        (
+            "Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) ) + 1".into(),
+            "2:00:01".into(),
+            0,
+        ),
         ("Count ( C::t )".into(), "8".into(), 0),
         ("GetNthRecord ( fnd::t ; 99 )".into(), "?".into(), 14),
     ];
@@ -405,10 +472,26 @@ fn mm01_mm04() {
     check(
         fr(),
         &[
-            ("Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) )", "01/01/2001", 0),
-            ("Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) ) + 1", "02/01/2001", 0),
-            ("Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) )", "02:00:00", 0),
-            ("Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) ) + 1", "02:00:01", 0),
+            (
+                "Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) )",
+                "01/01/2001",
+                0,
+            ),
+            (
+                "Max ( Date ( 1 ; 1 ; 2001 ) ; Date ( 1 ; 1 ; 2000 ) ) + 1",
+                "02/01/2001",
+                0,
+            ),
+            (
+                "Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) )",
+                "02:00:00",
+                0,
+            ),
+            (
+                "Max ( Time ( 1 ; 0 ; 0 ) ; Time ( 2 ; 0 ; 0 ) ) + 1",
+                "02:00:01",
+                0,
+            ),
         ],
     );
 }
@@ -433,7 +516,10 @@ fn lk10_lk12() {
 #[test]
 fn hx01() {
     for loc in [en(), fr()] {
-        check(loc, &[("Length ( HexDecode ( \"414243\" ; \"x.bin\" ) )", "3", 0)]);
+        check(
+            loc,
+            &[("Length ( HexDecode ( \"414243\" ; \"x.bin\" ) )", "3", 0)],
+        );
     }
 }
 
@@ -514,13 +600,29 @@ fn ic07_ic09() {
         fr(),
         &[
             ("Code ( Proper ( Char ( 160 ) & \"a\" ) )", "9700160", 0),
-            ("Code ( Proper ( Char ( 160 ) & \"ab\" ) )", "980009700160", 0),
+            (
+                "Code ( Proper ( Char ( 160 ) & \"ab\" ) )",
+                "980009700160",
+                0,
+            ),
             ("TrimAll ( \"漢字.\" ; 0 ; 1 )", "漢字 .", 0),
             ("TrimAll ( \"a.漢字\" ; 0 ; 1 )", "a. 漢字", 0),
             ("TrimAll ( \"a .\" ; 0 ; 1 )", "a .", 0),
-            ("Code ( Trim ( Char ( 8239 ) & \"a\" & Char ( 8239 ) ) )", "82390009708239", 0),
-            ("Code ( Trim ( Char ( 8192 ) & \"a\" & Char ( 8202 ) ) )", "97", 0),
-            ("Code ( Trim ( Char ( 8287 ) & \"a\" & Char ( 8197 ) ) )", "97", 0),
+            (
+                "Code ( Trim ( Char ( 8239 ) & \"a\" & Char ( 8239 ) ) )",
+                "82390009708239",
+                0,
+            ),
+            (
+                "Code ( Trim ( Char ( 8192 ) & \"a\" & Char ( 8202 ) ) )",
+                "97",
+                0,
+            ),
+            (
+                "Code ( Trim ( Char ( 8287 ) & \"a\" & Char ( 8197 ) ) )",
+                "97",
+                0,
+            ),
         ],
     );
 }
@@ -534,7 +636,11 @@ fn r01_record_ids_of_an_occurrence() {
         &[
             ("GetRecordIDsFromFoundSet ( 3 )", "1-33\r52-68", 0),
             ("GetRecordIDsFromFoundSet ( 3 ; \"fnd\" )", "1-33\r52-68", 0),
-            ("GetRecordIDsFromFoundSet ( 2 ; \"C\" )", "[10,11,12,13,14,15,16,17,18,19]", 0),
+            (
+                "GetRecordIDsFromFoundSet ( 2 ; \"C\" )",
+                "[10,11,12,13,14,15,16,17,18,19]",
+                0,
+            ),
             ("GetRecordIDsFromFoundSet ( 2 ; \"zz\" )", "?", 10),
             ("GetRecordIDsFromFoundSet ( 2 ; \"\" )", "?", 10),
             ("GetRecordIDsFromFoundSet ( 2 ; 2 )", "?", 10),
@@ -544,7 +650,11 @@ fn r01_record_ids_of_an_occurrence() {
                 "0134/33",
                 0,
             ),
-            ("Left ( GetRecordIDsFromFoundSet ( ROWID ) ; 8 )", "[\"1\",\"2\"", 0),
+            (
+                "Left ( GetRecordIDsFromFoundSet ( ROWID ) ; 8 )",
+                "[\"1\",\"2\"",
+                0,
+            ),
             ("GetRecordIDsFromFoundSet ( ROWMODID )", "?", 1708),
         ],
     );
@@ -583,27 +693,84 @@ fn json_unlisted_functions() {
         &[
             ("JSONValueExists ( \"[1,2,3]\" ; \"\" ; 2 )", "1", 0),
             ("JSONValueExists ( \"[1,2,3]\" ; \"\" ; \"2\" )", "1", 0),
-            ("JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 2 )", "1", 0),
-            ("JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 5 )", "0", 0),
-            ("JSONValueExists ( \"[\\\"x\\\",\\\"y\\\"]\" ; \"\" ; \"y\" )", "1", 0),
+            (
+                "JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 2 )",
+                "1",
+                0,
+            ),
+            (
+                "JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 5 )",
+                "0",
+                0,
+            ),
+            (
+                "JSONValueExists ( \"[\\\"x\\\",\\\"y\\\"]\" ; \"\" ; \"y\" )",
+                "1",
+                0,
+            ),
             ("JSONValueExists ( \"{\\\"a\\\":1}\" ; \"a\" ; 1 )", "0", 0),
-            ("JSONValueExists ( \"{\\\"a\\\":1}\" ; \"a\" ; JSONNumber )", "0", 0),
-            ("JSONValueExists ( \"{\\\"a\\\":{\\\"b\\\":1}}\" ; \"a.b\" ; JSONNumber )", "0", 0),
-            ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,2]\" )", "1", 0),
-            ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,6]\" )", "0", 0),
-            ("JSONAnyValuesExist ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; \"[2]\" )", "1", 0),
+            (
+                "JSONValueExists ( \"{\\\"a\\\":1}\" ; \"a\" ; JSONNumber )",
+                "0",
+                0,
+            ),
+            (
+                "JSONValueExists ( \"{\\\"a\\\":{\\\"b\\\":1}}\" ; \"a.b\" ; JSONNumber )",
+                "0",
+                0,
+            ),
+            (
+                "JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,2]\" )",
+                "1",
+                0,
+            ),
+            (
+                "JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,6]\" )",
+                "0",
+                0,
+            ),
+            (
+                "JSONAnyValuesExist ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; \"[2]\" )",
+                "1",
+                0,
+            ),
             ("JSONUniqueValues ( \"[1,2,2,3,1]\" ; \"\" )", "[1,2,3]", 0),
-            ("JSONUniqueValues ( \"[\\\"b\\\",\\\"a\\\",\\\"b\\\"]\" ; \"\" )", "[\"b\",\"a\"]", 0),
-            ("JSONUniqueValues ( \"{\\\"a\\\":[1,1,2]}\" ; \"a\" )", "[1,2]", 0),
-            ("JSONUniqueValues ( \"[1,\\\"1\\\",1.0,true]\" ; \"\" )", "[1,1.0,true]", 0),
-            ("JSONUniqueValues ( \"[{\\\"a\\\":1},{\\\"a\\\":2}]\" ; \"a\" )", "", 0),
+            (
+                "JSONUniqueValues ( \"[\\\"b\\\",\\\"a\\\",\\\"b\\\"]\" ; \"\" )",
+                "[\"b\",\"a\"]",
+                0,
+            ),
+            (
+                "JSONUniqueValues ( \"{\\\"a\\\":[1,1,2]}\" ; \"a\" )",
+                "[1,2]",
+                0,
+            ),
+            (
+                "JSONUniqueValues ( \"[1,\\\"1\\\",1.0,true]\" ; \"\" )",
+                "[1,1.0,true]",
+                0,
+            ),
+            (
+                "JSONUniqueValues ( \"[{\\\"a\\\":1},{\\\"a\\\":2}]\" ; \"a\" )",
+                "",
+                0,
+            ),
         ],
     );
     let text = |src: &str| evaluate(src, en(), &mut File::new()).text(en());
     for (src, start) in [
-        ("JSONValueExists ( \"nope\" ; \"a\" ; JSONString )", "? * Line 1, Column 1"),
-        ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"5¶2\" ; JSONNumber )", "? * Line 1, Column 1"),
-        ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"[5,2]\" ; \"[5]\" )", "? * Offset 2 in \"[5,2]\""),
+        (
+            "JSONValueExists ( \"nope\" ; \"a\" ; JSONString )",
+            "? * Line 1, Column 1",
+        ),
+        (
+            "JSONAnyValuesExist ( \"[1,2,3]\" ; \"5¶2\" ; JSONNumber )",
+            "? * Line 1, Column 1",
+        ),
+        (
+            "JSONAnyValuesExist ( \"[1,2,3]\" ; \"[5,2]\" ; \"[5]\" )",
+            "? * Offset 2 in \"[5,2]\"",
+        ),
     ] {
         assert!(text(src).starts_with(start), "{src}: {}", text(src));
     }
@@ -783,18 +950,38 @@ fn json_object_elements_and_remove_values_paths() {
             (r#"JSONUniqueValues ( "[[1],[1]]" ; "" )"#, "?", u),
             (r#"JSONValueExists ( "[[1]]" ; "" ; "[1]" )"#, "?", u),
             (r#"JSONValueCount ( "[1,{\"a\":1}]" ; "" ; 1 )"#, "?", u),
-            (r#"JSONGetElement ( "[{\"a\":1}]" ; "[0]" )"#, r#"{"a":1}"#, 0),
-            (r#"JSONRemoveValues ( "{\"a\":[1,2]}" ; "zz" ; "[1]" )"#, "", 0),
+            (
+                r#"JSONGetElement ( "[{\"a\":1}]" ; "[0]" )"#,
+                r#"{"a":1}"#,
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "{\"a\":[1,2]}" ; "zz" ; "[1]" )"#,
+                "",
+                0,
+            ),
             (r#"JSONRemoveValues ( "[1,2]" ; "[5]" ; "[1]" )"#, "", 0),
             (r#"JSONRemoveValues ( "{\"a\":5}" ; "a" ; "[5]" )"#, "5", 0),
-            (r#"JSONRemoveValues ( "{\"a\":\"t\"}" ; "a" ; "[1]" )"#, "t", 0),
-            (r#"JSONRemoveValues ( "{\"a\":null}" ; "a" ; "[1]" )"#, "", 0),
+            (
+                r#"JSONRemoveValues ( "{\"a\":\"t\"}" ; "a" ; "[1]" )"#,
+                "t",
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "{\"a\":null}" ; "a" ; "[1]" )"#,
+                "",
+                0,
+            ),
             (
                 r#"JSONRemoveValues ( "{\"a\":{\"k\":1}}" ; "a" ; "[1]" )"#,
                 r#"{"k":1}"#,
                 0,
             ),
-            (r#"JSONRemoveValues ( "[[1,2],3]" ; "[0]" ; "[1]" )"#, "[2]", 0),
+            (
+                r#"JSONRemoveValues ( "[[1,2],3]" ; "[0]" ; "[1]" )"#,
+                "[2]",
+                0,
+            ),
         ],
     );
 }
@@ -814,10 +1001,18 @@ fn json_object_elements_through_evaluate_and_other_functions() {
             (&format!("EvaluationError ( Evaluate ( {q} ) )"), "?", u),
             (&format!("\"x\" & Evaluate ( {q} ) & \"y\""), "?", u),
             (r#"JSONAnyValuesExist ( "[[1],2]" ; "" ; "[2]" )"#, "?", u),
-            (r#"JSONRemoveValues ( "[{\"a\":1},2]" ; "" ; "[2]" )"#, "?", u),
+            (
+                r#"JSONRemoveValues ( "[{\"a\":1},2]" ; "" ; "[2]" )"#,
+                "?",
+                u,
+            ),
             (r#"JSONValueCount ( "[[1],2]" ; "" ; 2 )"#, "?", u),
             (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "[[1]]" )"#, "?", u),
-            (r#"JSONRemoveValues ( "[1,2]" ; "" ; "[{\"a\":1}]" )"#, "?", u),
+            (
+                r#"JSONRemoveValues ( "[1,2]" ; "" ; "[{\"a\":1}]" )"#,
+                "?",
+                u,
+            ),
             (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "[2]" )"#, "1", 0),
         ],
     );
@@ -867,8 +1062,7 @@ fn json_unreadable_values_order() {
     let wrap = |e: &str| format!("\"<\" & {e} & \">\"");
     let extra = "<? * Line 2, Column 1\r  Extra non-whitespace after JSON value.>";
     let open = "<? * Line 1, Column 3\r  Missing ',' or ']' in array declaration>";
-    let scalar =
-        "<? * Line 1, Column 1\r  A valid JSON document must be either an array or an object value.>";
+    let scalar = "<? * Line 1, Column 1\r  A valid JSON document must be either an array or an object value.>";
     let mut rows: Vec<(String, String)> = Vec::new();
     for f in ["JSONAnyValuesExist", "JSONRemoveValues"] {
         // J61: a path to an array, to nothing, to a value, to an object,
@@ -880,7 +1074,10 @@ fn json_unreadable_values_order() {
             (r#"{\"a\":{\"k\":1}}"#, "a"),
             (r"[[1],2]", ""),
         ] {
-            rows.push((format!(r#"{f} ( "{doc}" ; "{path}" ; "5¶2" )"#), extra.into()));
+            rows.push((
+                format!(r#"{f} ( "{doc}" ; "{path}" ; "5¶2" )"#),
+                extra.into(),
+            ));
         }
         // J62: the path error, and the JSON error, come first.
         rows.push((
@@ -893,12 +1090,21 @@ fn json_unreadable_values_order() {
         ));
         // J63.
         rows.push((format!(r#"{f} ( "[1,2,3]" ; "" ; "[1" )"#), open.into()));
-        rows.push((format!(r#"{f} ( "{{\"a\":[1,2]}}" ; "zz" ; "[1" )"#), open.into()));
+        rows.push((
+            format!(r#"{f} ( "{{\"a\":[1,2]}}" ; "zz" ; "[1" )"#),
+            open.into(),
+        ));
         rows.push((format!(r#"{f} ( "[1,2,3]" ; "" ; "3" )"#), scalar.into()));
     }
     // J64.
-    rows.push((r#"JSONAnyValuesExist ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(), "<0>".into()));
-    rows.push((r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(), "<[1,2,3]>".into()));
+    rows.push((
+        r#"JSONAnyValuesExist ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(),
+        "<0>".into(),
+    ));
+    rows.push((
+        r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(),
+        "<[1,2,3]>".into(),
+    ));
     let exprs: Vec<String> = rows.iter().map(|(e, _)| wrap(e)).collect();
     let rows: Vec<(&str, &str, u32)> = exprs
         .iter()

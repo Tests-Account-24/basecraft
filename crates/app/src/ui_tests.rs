@@ -642,7 +642,11 @@ fn table_view_refusal_alert() {
             .map(|n| n.accesskit_node().value().unwrap_or_default())
     };
     click_input(&mut h, 1);
-    assert_eq!(cell(&h).as_deref(), Some("31/01/2024 10:00"), "the system's form");
+    assert_eq!(
+        cell(&h).as_deref(),
+        Some("31/01/2024 10:00"),
+        "the system's form"
+    );
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("31/01/2024".into()));
     h.run_steps(2);
@@ -663,7 +667,10 @@ fn table_view_refusal_alert() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(cell(&h).as_deref(), Some("31/01/2024"));
-    let id = h.ctx.memory(|m| m.focused()).expect("the cell stays active");
+    let id = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("the cell stays active");
     let st = egui::TextEdit::load_state(&h.ctx, id).unwrap();
     assert_eq!(st.cursor.char_range().unwrap().primary.index.0, 10);
     // Leaving again asks again; Rétablir gives the value back.
@@ -676,9 +683,11 @@ fn table_view_refusal_alert() {
     // V71, V76: in Segoe UI (the app's font on Windows) the messages wrap
     // after « … 1 et 4000 » and « … l'an 1 et l'an »: 515 × 152 for the
     // timestamp message, 506 × 152 for the date one; a short one keeps
-    // the buttons apart.
-    assert_eq!(crate::refused_alert_size(&h.ctx, ts_msg), [515.0, 152.0]);
-    assert_eq!(crate::refused_alert_size(&h.ctx, date), [506.0, 152.0]);
+    // the buttons apart. Other systems have no Segoe UI, so other widths.
+    if cfg!(windows) {
+        assert_eq!(crate::refused_alert_size(&h.ctx, ts_msg), [515.0, 152.0]);
+        assert_eq!(crate::refused_alert_size(&h.ctx, date), [506.0, 152.0]);
+    }
     assert_eq!(crate::refused_alert_size(&h.ctx, "Non."), [237.0, 152.0]);
 }
 

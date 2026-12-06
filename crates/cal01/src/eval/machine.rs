@@ -347,9 +347,7 @@ impl Eval<'_> {
                     Ordering::Greater => Err(1202),
                     // The 50 000th call of the evaluation fails (CAL-04
                     // v1.2 §2.7).
-                    Ordering::Equal if self.call_limit_reached() => {
-                        Err(UNCATCHABLE)
-                    }
+                    Ordering::Equal if self.call_limit_reached() => Err(UNCATCHABLE),
                     Ordering::Equal => {
                         match args.first() {
                             None => self.enter(body, args, Vec::new(), todo),

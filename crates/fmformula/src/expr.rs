@@ -230,7 +230,8 @@ fn exec(
                 let branch = tail && matches!(code, Code::Byte(codes::IF | codes::CHOOSE)) && i > 0;
                 exec(&args[i], names, scope, &mut arg, branch)?;
                 // `Lookup`'s field is whole (CAL-42b §2.6 v1.2).
-                let lookup = matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
+                let lookup =
+                    matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
                 if (func.whole_arg(i) || lookup)
                     && let [Tok::Field { whole, .. }] = arg.as_mut_slice()
                 {
@@ -478,7 +479,12 @@ impl Back<'_> {
             Tok::Const(codes::PI) => Expr::Lit(Value::number(pi())),
             // `LookupNext`'s direction, as cal01 reads the keyword.
             Tok::Const(c @ (codes::LOWER | codes::HIGHER)) => Expr::Lit(Value::Text(
-                if *c == codes::LOWER { "lower" } else { "higher" }.into(),
+                if *c == codes::LOWER {
+                    "lower"
+                } else {
+                    "higher"
+                }
+                .into(),
             )),
             // A style constant: cal01's value of its name.
             Tok::Const(c) => {
