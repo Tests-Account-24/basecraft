@@ -183,10 +183,14 @@ pub fn draw(
         let part = &layout.parts[band.part];
         let dy = mt + band.y - part.top - band.from;
         // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part moved up
-        // by `from`, clipped to the piece (objects 1 px in, as below).
+        // by `from`, clipped to the piece (objects 1 px in, as below); v1.7
+        // (PR14) down to the page's limit when the cut was raised to a
+        // line's top (line positions are the PDF writer's, `print`).
+        // ponytail: egui paints a text object whole, so the lower part of a
+        // line above a raised cut also shows at the next page's top.
         let painter = if band.cut(part) {
             let top = page_rect.min.y + (mt + band.y) as f32 + 1.0;
-            let clip = Rect::from_x_y_ranges(page_rect.x_range(), top..=top + band.height as f32);
+            let clip = Rect::from_x_y_ranges(page_rect.x_range(), top..=top + band.clip as f32);
             painter.with_clip_rect(clip.intersect(painter.clip_rect()))
         } else {
             painter.clone()

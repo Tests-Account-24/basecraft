@@ -482,6 +482,7 @@ fn page(shapes: Vec<Shape>) -> PdfPage {
         groups: vec![Group {
             bounds: b(20.0, 12.0, 800.0, 583.0),
             shapes,
+            cut: None,
         }],
     }
 }

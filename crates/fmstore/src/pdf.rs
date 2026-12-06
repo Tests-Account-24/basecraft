@@ -224,11 +224,15 @@ pub struct PdfPage {
 }
 
 /// A placed part: clipped to `bounds` (page coordinates), its shapes
-/// translated to its top-left corner.
+/// translated to its top-left corner. Text lines are drawn when their top
+/// is inside the clip, above `cut` when given (PRN-01 v1.7 PR14: the
+/// piece's raised cut, in page coordinates; the clip reaches past it so
+/// that the lines above it are drawn whole).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub bounds: Bounds,
     pub shapes: Vec<Shape>,
+    pub cut: Option<f64>,
 }
 
 /// One object, in its part's coordinates, clipped to `bounds`.
@@ -495,10 +499,11 @@ pub fn draw_pages(
                         bounds: Bounds {
                             top: placed.y,
                             left: setup.margin,
-                            bottom: placed.y + placed.height,
+                            bottom: placed.y + placed.clip,
                             right: setup.width - setup.margin,
                         },
                         shapes,
+                        cut: (placed.clip > placed.height).then_some(placed.y + placed.height),
                     })
                 })
                 .collect(),
@@ -816,9 +821,9 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
                 right: bounds.right + pad,
             });
             let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
-            // The group's clip in the shape's coordinates: text lines
-            // wholly outside it are left out (PRN-01 v1.6, a cut part).
-            let vis = -bounds.top..b.bottom - b.top - bounds.top;
+            // Where text lines may start, in the shape's coordinates: the
+            // others are left out (PRN-01 v1.6–1.7, a cut part).
+            let vis = -bounds.top..g.cut.unwrap_or(b.bottom) - b.top - bounds.top;
             match shape {
                 Shape::Fill { rgb: c, .. } => {
                     o.s += &rgb(c);
@@ -873,9 +878,11 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
     o
 }
 
-/// Whether a text line from `top` to `bottom` shows in `vis`.
-fn shown(top: f64, bottom: f64, vis: &Range<f64>) -> bool {
-    bottom > vis.start + 1e-6 && top < vis.end - 1e-6
+/// Whether a text line whose top is `top` is drawn in `vis`: PRN-01 v1.7
+/// (PR14, PR15), a line is drawn whole on the page holding its top, and
+/// not written on the others.
+fn shown(top: f64, vis: &Range<f64>) -> bool {
+    top > vis.start - 1e-6 && top < vis.end - 1e-6
 }
 
 /// v1.0 text: one face, one line per `\n` / `\r`; lines outside `vis`
@@ -904,7 +911,7 @@ fn plain_text(
             f.glyphs.entry(g).or_insert(ch);
             let _ = write!(gids, "{g:04X}");
         }
-        if !gids.is_empty() && shown(base - asc, base - asc + line, vis) {
+        if !gids.is_empty() && shown(base - asc, vis) {
             let n = o.font(font);
             o.s += "BT\r\n";
             o.s += &rgb(c);
@@ -1218,7 +1225,7 @@ fn block(o: &mut Out, b: &TextBlock, fonts: &mut [FontUse], vis: &Range<f64>) {
             base += LEADING * size;
         }
         // Wrapped lines too: a line outside the clip is left out.
-        if !shown(base - asc, base - asc + LEADING * size, vis) {
+        if !shown(base - asc, vis) {
             continue;
         }
         // Pieces: consecutive characters of one run.

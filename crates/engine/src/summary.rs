@@ -242,7 +242,8 @@ pub fn groups(db: &Database, table: u32, found: &[usize], fields: &[u32]) -> Vec
 
 /// PRN-01: `found` (records of `table`, sorted by the keys `sort`: field
 /// ids in decimal; a name that is no field is the same for every record)
-/// split into pages by the clean-room `fmstore::paginate`.
+/// split into pages by the clean-room `fmstore::paginate`; `lines` gives
+/// the text lines of a placed part (`fmstore::paginate::paginate_lines`).
 pub fn paginate(
     db: &Database,
     table: u32,
@@ -250,6 +251,7 @@ pub fn paginate(
     sort: &[String],
     parts: &[fmstore::paginate::ReportPart],
     setup: &fmstore::paginate::PageSetup,
+    lines: &dyn Fn(&fmstore::paginate::Placed) -> Vec<(f64, f64)>,
 ) -> Vec<fmstore::paginate::Page> {
     let mut set = fmfind::sort::FoundSet::new(ids(found));
     if !sort.is_empty() {
@@ -260,7 +262,7 @@ pub fn paginate(
             .collect();
         set.spec = Some(fmfind::sort::SortSpec::new(keys));
     }
-    fmstore::paginate::paginate(parts, &Tbl { db, table }, &set, setup)
+    fmstore::paginate::paginate_lines(parts, &Tbl { db, table }, &set, setup, lines)
 }
 
 #[cfg(test)]

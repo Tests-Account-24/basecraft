@@ -614,25 +614,72 @@ fn io08_vectors() {
     t.check("LAY-06 copied objects carry flags", written == 26, || {
         format!("{written}")
     });
-    // v1.4: `flags` after `type` and `name`, before the other attributes.
+    // LAY-06 v1.5 §2.5 (V20) / IO-08 v1.1: each `Object` carries exactly
+    // `type`, `key` (the stored id, not renumbered), `LabelKey`, `name`
+    // (named objects only), `flags`, `rotation`, in that order.
     let c1s = String::from_utf8_lossy(&c1b);
     let tags: Vec<&str> = c1s
         .split("<Object ")
         .skip(1)
         .filter_map(|s| s.split('>').next())
         .collect();
-    let ordered = tags.iter().all(|a| {
-        let at = |k: &str| {
-            a.find(&format!(" {k}=\""))
-                .or(a.starts_with(&format!("{k}=\"")).then_some(0))
-        };
-        matches!((at("type"), at("name"), at("flags"), at("kind")),
-            (Some(t), Some(n), Some(f), Some(k)) if t < n && n < f && f < k)
+    let names = |a: &str| -> Vec<String> {
+        a.split("=\"")
+            .filter_map(|p| p.rsplit([' ', '"']).next())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let shape = tags.iter().all(|a| {
+        let n = names(a);
+        n == ["type", "key", "LabelKey", "flags", "rotation"]
+            || n == ["type", "key", "LabelKey", "name", "flags", "rotation"]
     });
+    let keys: Vec<u32> = tags
+        .iter()
+        .filter_map(|a| a.split(" key=\"").nth(1)?.split('"').next()?.parse().ok())
+        .collect();
     t.check(
-        "LAY-06 v1.4 flags after type and name",
-        !tags.is_empty() && ordered,
-        || format!("{:?}", tags.first()),
+        "LAY-06 v1.5 V20 Object attributes and keys",
+        !tags.is_empty()
+            && shape
+            && keys == fx.objects
+            && tags.iter().all(|a| a.contains(" LabelKey=\"0\" ")),
+        || format!("{:?} {keys:?}", tags.first()),
+    );
+    // `flags` is a signed 32-bit decimal: `-1879048192` is the word
+    // `90000000`, read like its unsigned form and written back signed.
+    let flags_of = |v: &str| {
+        let mut g = f.clone();
+        let x = format!(
+            "<fmxmlsnippet type=\"LayoutObjectList\"><Layout><Object type=\"Text\" key=\"7\" LabelKey=\"0\" flags=\"{v}\" rotation=\"0\"><Bounds top=\"0\" left=\"0\" bottom=\"8\" right=\"40\"/><Text><StyledText><Data>sg</Data></StyledText></Text></Object></Layout></fmxmlsnippet>"
+        );
+        ok(paste(&mut g, &x, Target::Layout(fx.layout), None, WHO, lay));
+        let o = ok(read_objects(&g, fx.layout))
+            .objects
+            .into_iter()
+            .find(|o| o.text.as_deref() == Some("sg"));
+        let copy = o.as_ref().map(|o| {
+            let ids = [o.id];
+            copied(
+                &g,
+                Selection::LayoutObjects {
+                    layout: fx.layout,
+                    ids: &ids,
+                },
+            )
+            .1
+        });
+        (o.map(|o| o.flags), copy.unwrap_or_default())
+    };
+    let (signed, copy) = flags_of("-1879048192");
+    let (unsigned, _) = flags_of("2415919104");
+    t.check(
+        "LAY-06 v1.5 signed flags",
+        signed.is_some()
+            && signed == unsigned
+            && copy.contains(" flags=\"-1879048192\" rotation=\"0\">"),
+        || format!("{signed:X?} {unsigned:X?} {copy}"),
     );
 
     // A formula the compiler refuses is retried as a comment (LOC-01).

@@ -1528,14 +1528,6 @@ impl Ctx<'_> {
     }
 
     fn object(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
-        let path = [
-            vec![layouts::LAYOUTS],
-            vec![0x05],
-            key_number(layout).unwrap_or_default(),
-            vec![0x05],
-            key_number(o.id).unwrap_or_default(),
-        ];
-        let (uid, _) = self.node(&path);
         x.hashed("LayoutObject", |x| {
             x.el(
                 "LayoutObject",
@@ -1545,30 +1537,41 @@ impl Ctx<'_> {
                     "name" => o.name.as_deref().unwrap_or_default(),
                     "kind" => o.kind,
                 ],
-                |x| {
-                    x.text("UUID", &[], &uuid_text(uid.as_deref()));
-                    let b = o
-                        .bounds
-                        .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
-                    x.empty(
-                        "Bounds",
-                        at!["top" => b[0], "left" => b[1], "bottom" => b[2], "right" => b[3]],
-                    );
-                    x.text("Options", &[], &o.flags.to_string());
-                    self.object_kind(x, layout, objs, o);
-                    if let Some(css) = crate::themes::object_style(o)
-                        .filter(|s| s.has_local())
-                        .map(|s| local_css(&s.local, &self.fonts))
-                    {
-                        x.cdata(
-                            "LocalCSS",
-                            at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
-                            &css,
-                        );
-                    }
-                },
+                |x| self.object_content(x, layout, objs, o),
             );
         });
+    }
+
+    /// The children of a `LayoutObject` (IO-07) or clipboard `Object`.
+    fn object_content(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        let path = [
+            vec![layouts::LAYOUTS],
+            vec![0x05],
+            key_number(layout).unwrap_or_default(),
+            vec![0x05],
+            key_number(o.id).unwrap_or_default(),
+        ];
+        let (uid, _) = self.node(&path);
+        x.text("UUID", &[], &uuid_text(uid.as_deref()));
+        let b = o
+            .bounds
+            .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
+        x.empty(
+            "Bounds",
+            at!["top" => b[0], "left" => b[1], "bottom" => b[2], "right" => b[3]],
+        );
+        x.text("Options", &[], &o.flags.to_string());
+        self.object_kind(x, layout, objs, o);
+        if let Some(css) = crate::themes::object_style(o)
+            .filter(|s| s.has_local())
+            .map(|s| local_css(&s.local, &self.fonts))
+        {
+            x.cdata(
+                "LocalCSS",
+                at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
+                &css,
+            );
+        }
     }
 
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
@@ -2649,8 +2652,9 @@ pub fn escape_text(v: &str) -> String {
 }
 
 /// IO-08 §2.2: objects `ids` of `layout` (unknown ids left out) in IO-07's
-/// `LayoutObject` form, the element named `Object` (🔸 the clipboard's
-/// children of `Object` are not specified), one element per line,
+/// `LayoutObject` children, in an `Object` element with IO-08 v1.1's
+/// attributes (🔸 the clipboard's children of `Object` are not
+/// specified), one element per line,
 /// indented by `depth` tabs.
 pub fn layout_objects(
     file: &[u8],
@@ -2679,27 +2683,30 @@ pub fn layout_objects(
         s: String::new(),
         depth,
     };
-    for ob in ids.iter().filter_map(|id| objs.get(*id)) {
-        ctx.object(&mut x, layout, objs, ob);
-    }
-    // LAY-06 v1.3 §2.5: each `Object` carries its `flags` in the XML form,
-    // v1.4: after `type` and `name`, before the other attributes.
-    let mut parts = x.s.split("<LayoutObject ");
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for p in parts {
-        let id = p
-            .split_once(" id=\"")
-            .and_then(|(_, r)| r.split('"').next()?.parse().ok());
-        out.push_str("<Object ");
-        match (id.and_then(|id| objs.get(id)), p.split_once(" kind=\"")) {
-            (Some(o), Some((head, rest))) => {
-                let f = layouts::flags_from_xml(o.flags);
-                out.push_str(&format!("{head} flags=\"{f}\" kind=\"{rest}"));
-            }
-            _ => out.push_str(p),
+    for o in ids.iter().filter_map(|id| objs.get(*id)) {
+        // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
+        // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
+        // the XML form), `rotation` (tenths of a degree). 🔸 Where the
+        // label link and the rotation are stored is not specified:
+        // `LabelKey` and `rotation` are written 0.
+        let ty = match o.kind {
+            layouts::OBJ_FIELD => "Field".to_string(),
+            _ => object_type(o),
+        };
+        let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
+        let mut attrs = vec![
+            ("type", ty),
+            ("key", o.id.to_string()),
+            ("LabelKey", "0".to_string()),
+        ];
+        if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
+            attrs.push(("name", n.to_string()));
         }
+        attrs.push(("flags", flags.to_string()));
+        attrs.push(("rotation", "0".to_string()));
+        x.el("Object", &attrs, |x| ctx.object_content(x, layout, objs, o));
     }
-    Ok(out.replace("</LayoutObject>", "</Object>"))
+    Ok(x.s)
 }
 
 #[cfg(test)]

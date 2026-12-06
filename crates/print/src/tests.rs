@@ -618,6 +618,52 @@ fn cut_text_splits_between_lines() {
     }
 }
 
+/// PRN-01 v1.7 §2.7 (PR14): beside the 30 lines (15 pt from 15 in the
+/// body), a text `G1…G12` half a line lower (from 22.5). The cut (60)
+/// falls inside G3 (52.5–67.5): it is raised to G3's top, L3 (45–60) is
+/// printed whole on page 1, G3 and L4 on page 2; no line is printed
+/// twice or split.
+#[test]
+fn line_across_the_cut_moves_whole() {
+    let mut db = cut_db();
+    let g: Vec<String> = (1..=12).map(|k| format!("G{k}")).collect();
+    let mut t = obj(10, 80.5, 450.0, None, Some(&g.join("\r")));
+    // 12 lines of 15 pt and 2 pt of padding: lines from 82.5.
+    t.bounds.bottom = 264.5;
+    db.layouts[0].objects.push(t);
+    let paper = Paper::letter();
+    let (bytes, n) = pdf(&db, &Charts::new(), 1, &[0, 1], &[], &paper, None).unwrap();
+    assert_eq!(n, 2);
+    let pages = page_views(&bytes);
+    let count = |p: &str, s: &str| p.matches(&format!("({s}) Tj")).count();
+    let first = |pre: &str, n: usize| -> Vec<usize> {
+        (1..=n)
+            .filter(|&k| count(&pages[0], &format!("{pre}{k}")) == 2)
+            .collect()
+    };
+    assert_eq!(first("L", 30), [1, 2, 3]);
+    assert_eq!(first("G", 12), [1, 2]);
+    for (pre, n) in [("L", 30), ("G", 12)] {
+        for k in 1..=n {
+            let s = format!("{pre}{k}");
+            assert_eq!(count(&pages[0], &s) + count(&pages[1], &s), 2, "{s}");
+        }
+    }
+    // Page 1's piece: clipped at the page's limit (60), lines from the
+    // raised cut (52.5) on left out.
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0, 1], &[], &paper).unwrap();
+    let g1 = out.pages[0]
+        .groups
+        .iter()
+        .find(|g| g.cut.is_some())
+        .unwrap();
+    let top = g1.bounds.top;
+    assert_eq!(
+        (g1.bounds.bottom - top, g1.cut.map(|c| c - top)),
+        (60.0, Some(52.5))
+    );
+}
+
 /// PRN-01 v1.6 §2.7 (PR13): a text with a fill and a 2-point border
 /// crossing the cut is drawn on both pages, clipped at the cut: page 1
 /// keeps the fill and the top and side borders (the bottom one is past
@@ -796,20 +842,50 @@ fn charts_in_pdf() {
         "/../fmp12/tests/fixtures/charts.fmp12"
     ))
     .unwrap();
-    let db = engine::Database::load(&f).unwrap();
+    let mut db = engine::Database::load(&f).unwrap();
     let charts = Charts::new();
-    let layout = db.layouts.iter().find(|l| l.name == "Sales").unwrap();
+    let l = db.layouts.iter().position(|l| l.name == "Sales").unwrap();
+    // The body (110–768, 658 pt) holds four rows of charts; with
+    // « Autoriser le chevauchement » (64), as in PR16, it is cut across
+    // pages.
+    db.layouts[l].parts[1].options = 64;
+    let layout = &db.layouts[l];
     let t = db
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .unwrap();
     let found: Vec<usize> = (0..t.records.len()).collect();
-    // Landscape, made tall enough that the lowest chart (labels at 680)
-    // is on the page: text wholly outside the page is not written.
-    let paper = Paper {
-        height: 792.0,
-        ..Paper::letter().landscape()
-    };
+    // Letter landscape (612 pt tall, 540 printable): page 1 holds the
+    // body's first 540 pt, so the lowest row of charts (485–635 in the
+    // body) is cut and its labels (680) are on page 2.
+    let paper = Paper::letter().landscape();
     let (bytes, _) = pdf(&db, &charts, layout.id, &found, &[], &paper, None).unwrap();
+    let pv = page_views(&bytes);
+    assert!(!pv[0].contains("(North) Tj") && pv[1].contains("(North) Tj"));
+    // PRN-01 v1.7 (PR16): a chart crossing the cut is drawn on both pages,
+    // clipped, at the same place and scale: its shapes on page 2 are those
+    // of page 1 moved up by the cut.
+    let (out, _, _) = drawn(&db, &charts, layout.id, &found, &[], &paper).unwrap();
+    let cut_group = |i: usize| {
+        out.pages[i]
+            .groups
+            .iter()
+            .find(|g| g.bounds.top > 0.0)
+            .unwrap()
+    };
+    let (g1, g2) = (cut_group(0), cut_group(1));
+    let cut = g1.bounds.bottom - g1.bounds.top;
+    let across = g1.shapes.iter().any(|s| {
+        let b = s.bounds();
+        b.top < cut
+            && b.bottom > cut
+            && g2.shapes.iter().any(|t| {
+                let c = t.bounds();
+                (c.top - (b.top - cut)).abs() < 1e-6
+                    && (c.bottom - c.top - (b.bottom - b.top)).abs() < 1e-6
+                    && c.left == b.left
+            })
+    });
+    assert!(across && cut == 540.0, "{cut}");
     for s in [
         "(Two series) Tj",
         "(Cost) Tj",

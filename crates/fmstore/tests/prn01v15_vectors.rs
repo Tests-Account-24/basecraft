@@ -64,6 +64,7 @@ fn prn01_v15_vectors() {
         y: 0.0,
         from,
         height,
+        clip: height,
     };
     let (p1, p2) = (p(0.0, 100.0), p(100.0, 300.0));
     t.check(

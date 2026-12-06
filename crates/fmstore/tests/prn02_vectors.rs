@@ -956,12 +956,14 @@ fn prn01_v16_cut() {
         y: 122.0,
         from,
         height,
+        clip: height,
     };
     let header = PlacedPart {
         placed: Placed::Header,
         y: 12.0,
         from: 0.0,
         height: 110.0,
+        clip: 110.0,
     };
     let page = |number, body| Page {
         number,
@@ -1039,6 +1041,7 @@ fn prn01_v16_cut() {
                 align: Align::Left,
                 wrap: true,
             })],
+            cut: None,
         }],
     };
     let bytes = ok(write_pdf(
@@ -1057,4 +1060,115 @@ fn prn01_v16_cut() {
         || format!("{w:?}"),
     );
     t.report("PRN-01 v1.6");
+}
+
+/// PRN-01 v1.7 §2.7 (PR14, PR15): beside `L01…L20` (12-point lines from
+/// 10), `G01…G12` half a line lower (from 16); 70 points of room. The
+/// page bottom falls inside G05 (64–76): the cut is raised to its top,
+/// L05 (58–70) is drawn whole on page 1, and a line hidden by a page's
+/// clip is not written into that page's content.
+#[test]
+fn prn01_v17_line_across_the_cut() {
+    use fmfind::MemTable;
+    use fmstore::paginate::{PartKind, Placed, paginate_lines};
+    use fmstore::pdf::{Group, PdfPage, Shape, write_pdf};
+    let mut t = Tally::default();
+    let font = synthetic_font();
+    let fonts = [Font {
+        name: FONT_NAME,
+        family: FONT_NAME,
+        data: &font,
+    }];
+    let opts = PdfOptions {
+        date: date(),
+        ..PdfOptions::default()
+    };
+    let l: Vec<String> = (1..=20).map(|k| format!("L{k:02}")).collect();
+    let g: Vec<String> = (1..=12).map(|k| format!("G{k:02}")).collect();
+    let boxes = |top: f64, n: usize| {
+        (0..n).map(move |k| (top + 12.0 * k as f64, top + 12.0 * (k + 1) as f64))
+    };
+    let lines: Vec<(f64, f64)> = boxes(10.0, 20).chain(boxes(16.0, 12)).collect();
+    let mut mt = MemTable::new(fmlocale::fr_fr());
+    mt.add_field("t", FieldType::Text, Language::French);
+    mt.add_record(1, &[("t", "x")]);
+    let parts = [
+        ReportPart::new(PartKind::Header, 100.0),
+        ReportPart {
+            options: 64,
+            ..ReportPart::new(PartKind::Body, 300.0)
+        },
+    ];
+    let setup = PageSetup {
+        width: 595.0,
+        height: 170.0,
+        margin: 0.0,
+    };
+    let pages = paginate_lines(&parts, &mt, &FoundSet::new(vec![1]), &setup, &|_| {
+        lines.clone()
+    });
+    let text = |top: f64, s: &[String]| Shape::Text {
+        bounds: Bounds {
+            top,
+            left: 0.0,
+            bottom: top + 12.0 * s.len() as f64,
+            right: 100.0,
+        },
+        text: s.join("\r"),
+        font: 0,
+        size: 12.0,
+        rgb: [0.0; 3],
+    };
+    // As `draw_pages` draws a piece: clipped to `clip`, lines below the
+    // cut left out.
+    let drawn: Vec<PdfPage> = pages
+        .iter()
+        .map(|p| PdfPage {
+            groups: p
+                .parts
+                .iter()
+                .filter(|x| x.placed == Placed::Body(1))
+                .map(|x| Group {
+                    bounds: Bounds {
+                        top: x.y,
+                        left: 0.0,
+                        bottom: x.y + x.clip,
+                        right: 595.0,
+                    },
+                    shapes: vec![text(10.0 - x.from, &l), text(16.0 - x.from, &g)],
+                    cut: (x.clip > x.height).then_some(x.y + x.height),
+                })
+                .collect(),
+        })
+        .collect();
+    let first = pages[0].parts.iter().find(|x| x.placed == Placed::Body(1));
+    t.check(
+        "PR14 the cut raised to G05's top",
+        first.is_some_and(|x| x.height == 64.0 && x.clip == 70.0),
+        || format!("{first:?}"),
+    );
+    let bytes = ok(write_pdf(&drawn, &setup, &fonts, &opts));
+    let texts = page_texts(&bytes);
+    let on = |i: usize, s: &str| texts.get(i).is_some_and(|p| p.iter().any(|x| x == s));
+    t.check(
+        "PR14 L05 and G04 end page 1; G05 and L06 start page 2",
+        on(0, "L05")
+            && on(0, "G04")
+            && !on(0, "G05")
+            && !on(0, "L06")
+            && on(1, "G05")
+            && on(1, "L06")
+            && !on(1, "L05"),
+        || format!("{texts:?}"),
+    );
+    let once = l
+        .iter()
+        .chain(&g)
+        .all(|s| texts.iter().flatten().filter(|x| *x == s).count() == 1);
+    t.check(
+        "PR15 each line written once, on the page where it shows",
+        once,
+        || format!("{texts:?}"),
+    );
+    t.report("PRN-01 v1.7");
 }
