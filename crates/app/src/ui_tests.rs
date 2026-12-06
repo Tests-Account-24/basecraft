@@ -2460,9 +2460,59 @@ fn quick_find_in_toolbar() {
     assert_eq!(toolbar_inputs(&h).len(), 1);
 }
 
+/// LAY-06 v1.7 §2.5 (V26–V27): Arrange › Rotate turns a 120 × 30 text a
+/// quarter clockwise (2700, bounds swapped about the centre); it is drawn
+/// turned in Layout mode, Browse and Preview (`BASECRAFT_SHOTS`).
+#[test]
+fn rotated_text_drawn_turned() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    h.state_mut().enter_layout();
+    h.run_steps(3);
+    let style = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_TEXT);
+    let top = designer(&h).layout.parts.iter().find(|p| p.kind == 4).unwrap().top;
+    let text = fmp12::layouts::LayoutObject {
+        kind: 2,
+        bounds: fmp12::layouts::Bounds {
+            top: top + 60.0,
+            left: 30.0,
+            bottom: top + 90.0,
+            right: 150.0,
+        },
+        style_raw: style.encode().encode(),
+        text: Some("ROT ABC".into()),
+        ..Default::default()
+    };
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.paste_objects(vec![text], 0.0);
+    ds.rotate();
+    h.run_steps(3);
+    shot(&mut h, "lay06_rotated_layout");
+    h.get_by_label(tr("Exit Layout")).click();
+    h.run_steps(6);
+    h.get_by_label(tr("Save")).click();
+    h.run_steps(3);
+    let d = h.state().doc.as_ref().unwrap();
+    let o = d.layouts[h.state().layout]
+        .objects
+        .iter()
+        .find(|o| o.text.as_deref() == Some("ROT ABC"))
+        .unwrap();
+    assert_eq!(fmstore::themes::style_rotation(&o.style_raw), 2700);
+    let b = &o.bounds;
+    assert_eq!(
+        (b.top, b.left, b.bottom, b.right),
+        (top + 15.0, 75.0, top + 135.0, 105.0)
+    );
+    shot(&mut h, "lay06_rotated_browse");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    shot(&mut h, "lay06_rotated_preview");
+}
+
 /// FND-07 §2.1, §2.5: Inspector › Data › Behavior « Include field for
-/// Quick Find » cleared on Job (stored as 8.1 bit 8000 and object flag
-/// 00400000, one « Formatage » undo step), « Reset Quick Find » with its
+/// Quick Find » cleared on Job (stored as 8.1 bit 8000, one « Formatage »
+/// undo step; saved selected, Job carries 00400000, LAY-06 v1.7), « Reset Quick Find » with its
 /// question; once saved, "prof" no longer finds the professors.
 #[test]
 fn quick_find_excluded_field() {
@@ -2480,12 +2530,12 @@ fn quick_find_excluded_field() {
     let job = |h: &Harness<'_, App>| {
         let o = designer(h).layout.objects.iter().find(|o| o.id == 101);
         let o = o.unwrap();
-        (o.field_flags & 0x8000 != 0, o.options & 0x0040_0000 != 0)
+        o.field_flags & 0x8000 != 0
     };
     let include = layout_setup::t("Include field for Quick Find");
     h.get_by_label(include).click();
     h.run_steps(2);
-    assert_eq!(job(&h), (true, true));
+    assert!(job(&h));
     shot(&mut h, "fnd07_inspector_behavior");
     // One « Formatage » step (APP-04).
     let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
@@ -2499,7 +2549,7 @@ fn quick_find_excluded_field() {
     ));
     h.get_by_label(layout_setup::t("Yes")).click();
     h.run_steps(2);
-    assert_eq!(job(&h), (false, false));
+    assert!(!job(&h));
     // Excluded again, and saved.
     h.get_by_label(include).click();
     h.run_steps(2);
@@ -2508,6 +2558,20 @@ fn quick_find_excluded_field() {
     h.get_by_label(tr("Save")).click();
     h.run_steps(3);
     assert!(h.state().designer.is_none());
+    // LAY-06 v1.7 (V24): saved from layout mode, the selected object (and
+    // only it) carries 00400000.
+    let d = h.state().doc.as_ref().unwrap();
+    let sel: Vec<u64> = d
+        .layouts
+        .iter()
+        .find(|l| l.objects.iter().any(|o| o.id == 101))
+        .unwrap()
+        .objects
+        .iter()
+        .filter(|o| o.options & 0x0040_0000 != 0)
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(sel, [101]);
     h.state_mut().quick_find("prof");
     h.run_steps(2);
     assert_eq!(people(&mut h).len(), 4, "401: the found set stays");

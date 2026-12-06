@@ -285,6 +285,16 @@ pub enum Shape {
         size: f64,
         paths: Vec<IconPath>,
     },
+    /// LAY-06 v1.7 §2.5: an object rotated by `tenths` (counter-clockwise):
+    /// `shapes`, laid out in its unrotated rectangle
+    /// ([`Bounds::unrotated`](crate::layouts::Bounds::unrotated)), turned
+    /// about the centre of `bounds` (the stored, rotated rectangle) with a
+    /// transform matrix, text included. 🔸 Only multiples of 90° turn.
+    Rotated {
+        bounds: Bounds,
+        tenths: u64,
+        shapes: Vec<Shape>,
+    },
 }
 
 impl Shape {
@@ -295,7 +305,8 @@ impl Shape {
             | Shape::Path { bounds, .. }
             | Shape::Image { bounds, .. }
             | Shape::ChartImage { bounds, .. }
-            | Shape::Icon { bounds, .. } => bounds,
+            | Shape::Icon { bounds, .. }
+            | Shape::Rotated { bounds, .. } => bounds,
             Shape::Block(b) => &b.bounds,
         }
     }
@@ -802,80 +813,112 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
         o.s += &rect(b);
         let _ = write!(o.s, "1 0 0 1 {} {} cm\r\n", num(b.left), num(b.top));
         for shape in &g.shapes {
-            let bounds = shape.bounds();
-            let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-            // A line's stroke reaches past its bounds.
-            let pad = match shape {
-                Shape::Path {
-                    geometry: Geometry::Line,
-                    stroke: Some(s),
-                    ..
-                } => s.width,
-                _ => 0.0,
-            };
-            o.s += "q\r\n";
-            o.s += &rect(&Bounds {
-                top: bounds.top - pad,
-                left: bounds.left - pad,
-                bottom: bounds.bottom + pad,
-                right: bounds.right + pad,
-            });
-            let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
-            // Where text lines may start, in the shape's coordinates: the
-            // others are left out (PRN-01 v1.6–1.7, a cut part).
-            let vis = -bounds.top..g.cut.unwrap_or(b.bottom) - b.top - bounds.top;
-            match shape {
-                Shape::Fill { rgb: c, .. } => {
-                    o.s += &rgb(c);
-                    let _ = write!(o.s, "0 0 {} re\r\nf\r\n", pt(w, h));
-                }
-                Shape::Text {
-                    text,
-                    font,
-                    size,
-                    rgb: c,
-                    ..
-                } => plain_text(&mut o, text, *font, *size, c, fonts, &vis),
-                Shape::Path {
-                    geometry,
-                    fill,
-                    stroke,
-                    dash,
-                    ..
-                } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
-                Shape::Block(blk) => block(&mut o, blk, fonts, &vis),
-                Shape::Image { data, .. } => {
-                    let size = jpeg_info(data)
-                        .map(|(a, b, _)| (a, b))
-                        .or_else(|| decode_png(data).map(|p| (p.width, p.height)));
-                    if let Some((pw, ph)) = size {
-                        let (pw, ph) = (f64::from(pw), f64::from(ph));
-                        let m = format!("1 0 0 -1 {}", pt((w - pw) / 2.0, (h - ph) / 2.0 + ph));
-                        o.pic(Pic::File(data.clone()), &m);
-                    }
-                }
-                Shape::ChartImage {
-                    width,
-                    height,
-                    rgba,
-                    ..
-                } => {
-                    let k = 1.0 / CHART_PX_PER_PT;
-                    let m = format!(
-                        "{} 0 0 {} 0 {}",
-                        num(k),
-                        num(-k),
-                        num(f64::from(*height) * k)
-                    );
-                    o.pic(Pic::Raster(rgba.clone(), *width, *height), &m);
-                }
-                Shape::Icon { size, paths, .. } => o.s += &icon(w, h, *size, paths),
-            }
-            o.s += "Q\r\n";
+            put_shape(&mut o, shape, g, fonts);
         }
         o.s += "Q\r\n";
     }
     o
+}
+
+/// One shape of group `g`, clipped to its bounds; a rotated object's
+/// shapes inside its turn.
+fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
+    let b = &g.bounds;
+    if let Shape::Rotated {
+        bounds,
+        tenths,
+        shapes,
+    } = shape
+    {
+        // y is down here: q clockwise quarter turns about the centre are
+        // (x, y) → (x cos − y sin, x sin + y cos).
+        let q = crate::layouts::clockwise_quarters(*tenths).unwrap_or(0);
+        let (cos, sin) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][usize::from(q)];
+        let (cx, cy) = (
+            (bounds.left + bounds.right) / 2.0,
+            (bounds.top + bounds.bottom) / 2.0,
+        );
+        let (e, f) = (cx - cos * cx + sin * cy, cy - sin * cx - cos * cy);
+        o.s += "q\r\n";
+        let m = [cos, sin, -sin, cos, e, f].map(num).join(" ");
+        let _ = write!(o.s, "{m} cm\r\n");
+        for s in shapes {
+            put_shape(o, s, g, fonts);
+        }
+        o.s += "Q\r\n";
+        return;
+    }
+    let bounds = shape.bounds();
+    let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    // A line's stroke reaches past its bounds.
+    let pad = match shape {
+        Shape::Path {
+            geometry: Geometry::Line,
+            stroke: Some(s),
+            ..
+        } => s.width,
+        _ => 0.0,
+    };
+    o.s += "q\r\n";
+    o.s += &rect(&Bounds {
+        top: bounds.top - pad,
+        left: bounds.left - pad,
+        bottom: bounds.bottom + pad,
+        right: bounds.right + pad,
+    });
+    let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
+    // Where text lines may start, in the shape's coordinates: the
+    // others are left out (PRN-01 v1.6–1.7, a cut part).
+    let vis = -bounds.top..g.cut.unwrap_or(b.bottom) - b.top - bounds.top;
+    match shape {
+        Shape::Fill { rgb: c, .. } => {
+            o.s += &rgb(c);
+            let _ = write!(o.s, "0 0 {} re\r\nf\r\n", pt(w, h));
+        }
+        Shape::Text {
+            text,
+            font,
+            size,
+            rgb: c,
+            ..
+        } => plain_text(o, text, *font, *size, c, fonts, &vis),
+        Shape::Path {
+            geometry,
+            fill,
+            stroke,
+            dash,
+            ..
+        } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
+        Shape::Block(blk) => block(o, blk, fonts, &vis),
+        Shape::Image { data, .. } => {
+            let size = jpeg_info(data)
+                .map(|(a, b, _)| (a, b))
+                .or_else(|| decode_png(data).map(|p| (p.width, p.height)));
+            if let Some((pw, ph)) = size {
+                let (pw, ph) = (f64::from(pw), f64::from(ph));
+                let m = format!("1 0 0 -1 {}", pt((w - pw) / 2.0, (h - ph) / 2.0 + ph));
+                o.pic(Pic::File(data.clone()), &m);
+            }
+        }
+        Shape::ChartImage {
+            width,
+            height,
+            rgba,
+            ..
+        } => {
+            let k = 1.0 / CHART_PX_PER_PT;
+            let m = format!(
+                "{} 0 0 {} 0 {}",
+                num(k),
+                num(-k),
+                num(f64::from(*height) * k)
+            );
+            o.pic(Pic::Raster(rgba.clone(), *width, *height), &m);
+        }
+        Shape::Icon { size, paths, .. } => o.s += &icon(w, h, *size, paths),
+        Shape::Rotated { .. } => {}
+    }
+    o.s += "Q\r\n";
 }
 
 /// Whether a text line whose top is `top` is drawn in `vis`: PRN-01 v1.7

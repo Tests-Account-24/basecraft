@@ -302,8 +302,9 @@ fn fnd07_runtime() {
     tally.check("X01", got == (0, "3".into()), || format!("{got:?}"));
     x(&mut rt, "t", true);
 
-    // S05: excluding `n` from 32 / 30000000 (BaseCraft's new objects carry
-    // 00400000; putting `n` back in first clears it, as nothing keeps it).
+    // S05: excluding `n` from 32 (8.1 only; LAY-06 v1.7: the flags'
+    // 00400000 marks the objects selected at saving and is kept as read,
+    // here a new object's).
     let obj = |f: &[u8], key: &str| {
         let objs = ok(read_objects(f, q.layout));
         objs.objects
@@ -316,7 +317,7 @@ fn fnd07_runtime() {
     tally.check(
         "S05in",
         field_quick_find(&a)
-            && a.flags == 0x3000_0000
+            && a.flags == 0x3040_0000
             && a.field.as_ref().and_then(|f| f.flags) == Some(32),
         || format!("{:#X}", a.flags),
     );
@@ -332,7 +333,6 @@ fn fnd07_runtime() {
             && {
                 // Nothing else in the record changed.
                 let mut r = b.record.clone();
-                r.set(3, BlockValue::Int(a.flags));
                 r.set(8, a.record.get(8).cloned().unwrap_or(BlockValue::Int(0)));
                 r == a.record
             },
@@ -344,8 +344,7 @@ fn fnd07_runtime() {
         let got = run(&mut rt, sid);
         tally.check(id, got == (0, want.into()), || format!("{got:?}"));
     }
-    // LAY-04: a local style keeps 00400000 once `n` is back in; removing
-    // the style while `n` is excluded keeps it too.
+    // LAY-04: a local style leaves the flags as they are (LAY-06 v1.7).
     ok(set_local_bold(
         &mut rt.file,
         q.layout,
@@ -384,12 +383,12 @@ fn fnd07_runtime() {
     let n = obj(&rt.file, "n");
     tally.check(
         "S06",
-        c1 & 0x0040_0000 != 0
+        c1 == 0x3040_0000
             && enabled
             && left == [q.objects["t"]]
             && objs.iter().all(field_quick_find)
             && !quick_find_reset_enabled(&objs)
-            && n.flags == 0x3000_0000,
+            && n.flags == 0x3040_0000,
         || format!("{c1:#X} {left:?} {:#X}", n.flags),
     );
     ok(set_local_bold(
@@ -405,7 +404,7 @@ fn fnd07_runtime() {
     let n = obj(&rt.file, "n");
     tally.check(
         "LAY04",
-        n.flags & 0x0040_0000 != 0 && field_quick_find(&n),
+        n.flags == 0x3040_0000 && field_quick_find(&n),
         || format!("{:#X}", n.flags),
     );
     tally.check(

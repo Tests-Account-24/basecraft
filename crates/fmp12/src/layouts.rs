@@ -456,6 +456,9 @@ pub struct LayoutObject {
     pub icon: Option<Icon>,
     /// Object script triggers (node `.[48]`, [`crate::triggers`]).
     pub triggers: Vec<crate::triggers::Trigger>,
+    /// Field objects: the id of their label text object (field 51, LAY-06
+    /// v1.6–1.7 §2.5).
+    pub label_key: Option<u64>,
 }
 
 impl Bounds {
@@ -926,6 +929,7 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
             .find_map(|f| m.msg(*f).and_then(|x| x.uint(1)))
             .unwrap_or(0),
         selected: m.msg(21).and_then(|x| x.uint(2)),
+        label_key: m.uint(51),
         // Buttons: field 16; popover buttons: field 17, the same numbers.
         icon: m.msg(16).or_else(|| m.msg(17)).and_then(|b| {
             Some(Icon {
@@ -1373,6 +1377,10 @@ pub fn patch_object(
         m.set(5, Field::Bytes(new.style_raw.clone()));
         changed = true;
     }
+    if new.label_key != old.label_key {
+        set_label_key(&mut m, new.label_key);
+        changed = true;
+    }
     if (new.field, new.display, new.value_list, new.field_flags)
         != (old.field, old.display, old.value_list, old.field_flags)
     {
@@ -1535,6 +1543,14 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
     }
 }
 
+/// Field 51 (LAY-06 v1.6 §2.5): the label's id, none without one.
+fn set_label_key(m: &mut MsgBuf, label: Option<u64>) {
+    match label {
+        Some(k) => m.set(51, Field::Varint(k)),
+        None => m.remove(51),
+    }
+}
+
 /// Message of a new object, built on `proto` (an existing object of the
 /// same kind and style type, whose unknown fields FileMaker expects) or
 /// from scratch.
@@ -1547,16 +1563,20 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
     m.remove(15);
     m.set(1, Field::Varint(o.kind));
     m.set(2, Field::Varint(o.id));
-    if o.options != 0 {
+    // LAY-06 v1.7: bit 00400000 (selected when saved) is the object's
+    // own, never the prototype's.
+    let sel = fmstore::layouts::SELECTED_AT_SAVE;
+    if o.options & !sel != 0 {
         m.set(3, Field::Varint(effective_options(o)));
-    } else if m.get(3).is_none() {
-        m.set(
-            3,
-            Field::Varint(effective_options(&LayoutObject {
+    } else {
+        let base = match m.get(3) {
+            Some(Field::Varint(v)) => *v,
+            _ => effective_options(&LayoutObject {
                 options: anchor::LEFT | anchor::TOP,
                 ..o.clone()
-            })),
-        );
+            }),
+        };
+        m.set(3, Field::Varint(base & !sel | o.options & sel));
     }
     let b = bounds_msg(m.msg(4), &o.bounds);
     m.set_msg(4, &b);
@@ -1636,6 +1656,8 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
         }
     }
     kind_fields(&mut m, o);
+    // Not the prototype's label.
+    set_label_key(&mut m, o.label_key);
     match &o.button {
         None if o.kind == kind::BUTTON && m.get(16).is_none() => {
             // A button without an action (a new button bar segment), as

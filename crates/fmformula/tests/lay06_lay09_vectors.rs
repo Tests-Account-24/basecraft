@@ -285,7 +285,7 @@ fn lay06_lay09_vectors() {
 
     let m = t.mark();
     let objs = ok(read_objects(&f, an.lc));
-    // The new-object flags carry LAY-02's 00400000 besides §2.3's bits.
+    // New objects carry 00400000 (selected at saving, LAY-06 v1.7).
     let flags = |id: u32| objs.get(id).map_or(0, |o| o.flags & !0x0040_0000);
     for (id, obj, want) in [
         ("§2.3 gn flags 70000004", gn, 0x7000_0004),
@@ -393,6 +393,39 @@ fn lay06_lay09_vectors() {
         );
     }
     t.section("§2.1 / A01–A03 anchors", m);
+
+    // LAY-06 v1.7 (V25): `rotation` in degrees (2700 → 270), the same
+    // angle as the fifth value of `bounds`; 0 for an unrotated object.
+    let m = t.mark();
+    let tx = an.id("tx");
+    let mut st = ok(objs
+        .get(tx)
+        .and_then(fmstore::themes::object_style)
+        .ok_or("no style"));
+    st.local.insert(
+        fmstore::themes::PROP_ROTATION,
+        fmstore::layouts::Prop::Int(2700),
+    );
+    let mut g = f.clone();
+    ok(fmstore::themes::set_object_style(
+        &mut g,
+        an.lc,
+        tx,
+        &st,
+        WHO,
+        lay(),
+    ));
+    let (mut rt2, mut calc2) = an.at(&g, 2);
+    ok(rt2.user_resize(1100, 700, &mut calc2));
+    let rot = attr(&mut rt2, &mut calc2, "tx", "rotation");
+    let b = attr(&mut rt2, &mut calc2, "tx", "bounds");
+    let plain = attr(&mut rt2, &mut calc2, "gn", "rotation");
+    t.check(
+        "V25 rotation 270, bounds' fifth value 270",
+        rot == "270" && b.split(' ').nth(4) == Some("270") && plain == "0",
+        || format!("{rot} / {b} / {plain}"),
+    );
+    t.section("LAY-06 v1.7 V25 rotation", m);
 
     // A04–A05: Tab from no active field.
     let m = t.mark();

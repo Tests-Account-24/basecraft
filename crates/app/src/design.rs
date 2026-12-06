@@ -604,6 +604,16 @@ impl Designer {
     /// Copies the edited layout into the document (FileMaker's "Save").
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
+        // LAY-06 v1.7 (V24): saved from layout mode, bit 00400000 marks
+        // the selected objects, and only them.
+        let sel = fmstore::layouts::SELECTED_AT_SAVE;
+        for o in &mut self.layout.objects {
+            if self.sel.contains(&o.id) {
+                o.options |= sel;
+            } else {
+                o.options &= !sel;
+            }
+        }
         let to = (self.layout.table_occurrence & 0xFFF) as u32;
         for id in std::mem::take(&mut self.typed) {
             if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id)
@@ -1863,6 +1873,39 @@ impl Designer {
         }
     }
 
+    /// *Organiser › Rotation* (LAY-06 v1.7 §2.5): each selected object
+    /// turns a quarter clockwise about its centre: 270° more in style
+    /// entry 613, its bounds swapped (four turns give them back). One
+    /// « Formatage » step.
+    pub fn rotate(&mut self) {
+        let ids = self.movable_or_locked();
+        if ids.is_empty() {
+            return;
+        }
+        self.checkpoint_as(Action::Format);
+        for o in self
+            .layout
+            .objects
+            .iter_mut()
+            .filter(|o| ids.contains(&o.id))
+        {
+            let r = fmstore::themes::style_rotation(&o.style_raw);
+            o.style_raw = fmstore::themes::with_rotation(
+                &o.style_raw,
+                (r + fmstore::layouts::ROTATE_STEP) % 3600,
+            );
+            let b = fmstore::layouts::Bounds {
+                top: o.bounds.top,
+                left: o.bounds.left,
+                bottom: o.bounds.bottom,
+                right: o.bounds.right,
+            }
+            .quarter_turn();
+            (o.bounds.top, o.bounds.left, o.bounds.bottom, o.bounds.right) =
+                (b.top, b.left, b.bottom, b.right);
+        }
+    }
+
     // ---- Clipboard -------------------------------------------------------
 
     /// Edit › Copy: the selected objects with their contents.
@@ -1952,7 +1995,10 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
-                o.options &= !fmp12::layouts::LOCKED;
+                // LAY-06 v1.7 (V23): a label pasted with its field gets
+                // its new id; any other link is dropped.
+                o.label_key = o.label_key.and_then(|k| map.get(&k).copied());
+                o.options &= !(fmp12::layouts::LOCKED | fmstore::layouts::SELECTED_AT_SAVE);
                 if o.parent.is_none() {
                     shift(&mut o.bounds, d, d);
                 }
@@ -2142,6 +2188,8 @@ impl Designer {
                     Rect::from_x_y_ranges(pr.left()..=(pr.right() - 31.0), pr.y_range())
                 });
             let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
+            // LAY-06 v1.7: a rotated object is drawn turned, text included.
+            let (r, _turn) = crate::display::Turn::start(&painter, o, r);
             paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
             crate::chrome::object_node(ui, doc, o, &lk, r);
         }
@@ -3900,6 +3948,7 @@ impl Designer {
     pub fn insert_field(&mut self, doc: &Doc, rect: Bounds, to: u32, f: u32, label: bool) {
         self.checkpoint();
         let mut ids = Vec::new();
+        let mut label_key = None;
         if label {
             let name = doc
                 .db
@@ -3913,20 +3962,24 @@ impl Designer {
                 bottom: rect.bottom,
                 right: (rect.left - 6.0).max(w.min(rect.left)),
             };
-            ids.push(self.add(LayoutObject {
+            let id = self.add(LayoutObject {
                 kind: kind::TEXT,
                 bounds: lb,
                 style_raw: new_style(70),
                 text: Some(name),
                 ..Default::default()
-            }));
+            });
+            ids.push(id);
+            label_key = Some(id);
         }
+        // LAY-02 v1.8: the field's 51 is the label made with it.
         ids.push(self.add(LayoutObject {
             kind: kind::FIELD,
             bounds: rect,
             style_raw: new_style(61),
             field: Some((0x104000 | to as u64, f as u64, 1)),
             format: Some(new_field_format(doc)),
+            label_key,
             ..Default::default()
         }));
         for id in &ids {
@@ -4825,6 +4878,82 @@ pub(crate) mod tests {
         ds.nudge(5.0, 0.0);
         ds.delete_selection();
         assert_eq!(bounds(&ds, 10), before.1);
+    }
+
+    /// LAY-06 v1.7 / LAY-02 v1.8: Arrange › Rotate (V26), the label link
+    /// of a field placed with its label, its fate on paste (V23), and the
+    /// selection stored at saving (V24).
+    #[test]
+    fn rotation_label_link_and_selection_at_save() {
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        ds.sel = BTreeSet::from([9]);
+        let (t, l, b, r) = bounds(&ds, 9);
+        ds.rotate();
+        let rot = |ds: &Designer| fmstore::themes::style_rotation(&ds.object(9).unwrap().style_raw);
+        assert_eq!(rot(&ds), 2700);
+        assert_eq!(ds.undo_steps().0, Some(Action::Format));
+        let (t2, l2, b2, r2) = bounds(&ds, 9);
+        assert_eq!((b2 - t2, r2 - l2), (r - l, b - t));
+        assert_eq!(((t2 + b2) / 2.0).round(), ((t + b) / 2.0).round());
+        for _ in 0..3 {
+            ds.rotate();
+        }
+        assert_eq!(rot(&ds), 0);
+        let (t4, l4, b4, r4) = bounds(&ds, 9);
+        assert_eq!((b4 - t4, r4 - l4), (b - t, r - l));
+        // Insert Field with « Create label »: 51 = the label.
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let f = ds.object(9).unwrap().field.unwrap().1 as u32;
+        let at = Bounds {
+            top: 400.0,
+            left: 300.0,
+            bottom: 420.0,
+            right: 500.0,
+        };
+        ds.insert_field(&d, at, to, f, true);
+        let made: Vec<&LayoutObject> = ds
+            .layout
+            .objects
+            .iter()
+            .filter(|o| ds.sel.contains(&o.id))
+            .collect();
+        let label = made.iter().find(|o| o.kind == kind::TEXT).unwrap().id;
+        let field = made.iter().find(|o| o.kind == kind::FIELD).unwrap().id;
+        assert_eq!(ds.object(field).unwrap().label_key, Some(label));
+        // V23: pasted with its label, the link follows; alone, it goes.
+        ds.copy();
+        ds.paste();
+        let pasted = |ds: &Designer, k| {
+            ds.layout
+                .objects
+                .iter()
+                .find(|o| ds.sel.contains(&o.id) && o.kind == k)
+                .cloned()
+        };
+        let (pl, pf) = (
+            pasted(&ds, kind::TEXT).unwrap(),
+            pasted(&ds, kind::FIELD).unwrap(),
+        );
+        assert_eq!(pf.label_key, Some(pl.id));
+        ds.sel = BTreeSet::from([field]);
+        ds.copy();
+        ds.paste();
+        assert_eq!(pasted(&ds, kind::FIELD).unwrap().label_key, None);
+        // V24: saved with field selected, it alone has 00400000.
+        ds.sel = BTreeSet::from([field]);
+        ds.apply(&mut d);
+        let (_, back) = saved(&d);
+        let l = back.iter().find(|l| l.name == "Contact List").unwrap();
+        let marked: Vec<u64> = l
+            .objects
+            .iter()
+            .filter(|o| o.options & fmstore::layouts::SELECTED_AT_SAVE != 0)
+            .map(|o| o.id)
+            .collect();
+        assert_eq!(marked, [field]);
+        let saved_field = l.objects.iter().find(|o| o.id == field).unwrap();
+        assert_eq!(saved_field.label_key, Some(label));
     }
 
     #[test]

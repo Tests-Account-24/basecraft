@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, DISPLAY_EDIT, HOLDS_OBJECTS, LayoutObjects, NewKind, OBJ_FLAGS, OBJ_RECTANGLE, Place,
-    add_button_bar, add_object, add_popover, add_slide_control, add_tab_control, add_web_viewer,
-    create_layout, field_record, read_objects, set_default_tab, set_object_name, shape_record,
-    text_calc,
+    Bounds, DISPLAY_EDIT, LayoutObjects, NewKind, OBJ_FLAGS, OBJ_RECTANGLE, Place,
+    SELECTED_AT_SAVE, add_button_bar, add_object, add_popover, add_slide_control, add_tab_control,
+    add_web_viewer, create_layout, field_record, read_objects, set_default_tab, set_object_name,
+    shape_record, text_calc,
 };
 use fmstore::scripts::{FieldRef, GoTo, go_to_record};
 use fmstore::stream::FullKey;
@@ -253,16 +253,18 @@ fn front() -> R {
     })
 }
 
-/// Bit 00400000 on the tab control and on the panel holding the field
-/// (🔸), kept from [`OBJ_FLAGS`] and set again when the field goes in.
+/// Bit 00400000 on the tab control and on the panel holding the field:
+/// LAY-02 v1.8, the objects selected when the layout was saved. New
+/// objects carry it ([`OBJ_FLAGS`], left selected) and adding an object
+/// into a container leaves its flags as they were.
 fn holds_bit() -> R {
     let (_, _, o) = named()?;
-    check(OBJ_FLAGS & HOLDS_OBJECTS == HOLDS_OBJECTS, || {
+    check(OBJ_FLAGS & SELECTED_AT_SAVE == SELECTED_AT_SAVE, || {
         "flags".into()
     })?;
     for id in [2, 3] {
         let fl = o.get(id).map_or(0, |x| x.flags);
-        check(fl & HOLDS_OBJECTS != 0, || format!("{id}: {fl:#X}"))?;
+        check(fl == OBJ_FLAGS, || format!("{id}: {fl:#X}"))?;
     }
     Ok(())
 }
@@ -279,7 +281,7 @@ const LAY02V14: &[Vector] = &[
     ("popover link 17.3 = 9, popover before button", popover_link),
     ("default tab 13.5 = 3, then 4", default_tab),
     ("front panel: default tab, first slide panel", front),
-    ("bit 00400000 on tab control and panel", holds_bit),
+    ("bit 00400000 (selected at saving) kept", holds_bit),
 ];
 
 #[test]

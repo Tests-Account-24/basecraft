@@ -10,15 +10,10 @@
 //! - **Field objects** (§2.1, S05): a field object is left out of Quick
 //!   Find when field 8.1 (the « FieldObj flags », 32 by default) has bit
 //!   [`QF_EXCLUDED`] (`8000`, 32 → 32800): [`field_quick_find`].
-//!   [`set_field_quick_find`] writes 8.1 and the object flags' bit
-//!   [`HAS_LOCAL`] (`00400000`, `30000000` → `30400000`) together. That
-//!   bit is also LAY-04's « has local properties » and LAY-02's
-//!   [`crate::layouts::HOLDS_OBJECTS`], so it is **set** whenever any of
-//!   the three reasons holds and **cleared only when none does**: a field
-//!   put back into Quick Find keeps it when the object has a local
-//!   property other than 613, children or a portal (🔸 the rule is ours;
-//!   [`crate::themes::set_object_style`] keeps it for an excluded field).
-//!   The undo label of the change is « Formatage » (APP-04); nothing of
+//!   [`set_field_quick_find`] writes 8.1, the flags kept as read: the
+//!   bit `00400000` seen with the change (`30000000` → `30400000`) marks
+//!   the objects selected when the layout was saved (LAY-06 v1.7,
+//!   [`crate::layouts::SELECTED_AT_SAVE`]). The undo label of the change is « Formatage » (APP-04); nothing of
 //!   it is stored.
 //! - **« Réinitialiser la recherche rapide »**: [`quick_find_reset_enabled`]
 //!   when some field object is excluded; [`reset_quick_find`] (after the
@@ -44,13 +39,12 @@ use fmfind::{FindContext, RecordId, Table};
 use super::{Calc, Hops, Runtime};
 use crate::found::StoreTable;
 use crate::layouts::{
-    Block, LayoutEntry, OBJ_FLAGS, Object, Value, edit_f1, edit_layout, objects_of, record_slot,
+    Block, LayoutEntry, Object, Value, edit_f1, edit_layout, objects_of, record_slot,
     write_object_bytes,
 };
 use crate::records::RecordError;
 use crate::scripts::{self, HAS_CALC, ScriptError, Step};
 use crate::tables::{Author, TableError};
-use crate::themes::{HAS_LOCAL, ObjectStyle};
 use crate::update::Layout as Storage;
 
 /// *Exécuter une recherche rapide*.
@@ -130,17 +124,6 @@ fn put_field_quick_find(block: &mut Block, o: &Object, include: bool) -> Result<
     };
     f.set(1, Value::Int(ff));
     r.set(8, Value::Bytes(f.encode()));
-    let keep = !include
-        || !o.children.is_empty()
-        || o.portal.is_some()
-        || ObjectStyle::of(&o.record).is_some_and(|s| s.has_local());
-    let flags = r.int(3).unwrap_or(OBJ_FLAGS);
-    let flags = if keep {
-        flags | HAS_LOCAL
-    } else {
-        flags & !HAS_LOCAL
-    };
-    r.set(3, Value::Int(flags));
     let new = r.encode();
     let changed = *slot != new;
     *slot = new;

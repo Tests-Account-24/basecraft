@@ -663,10 +663,6 @@ pub fn apply(to: &mut Layout, from: &Layout) -> bool {
     !same || reset
 }
 
-/// Object flag bit set with a Quick Find exclusion (FND-07 §2.1; LAY-04's
-/// « has local properties »).
-const HAS_LOCAL: u64 = 0x0040_0000;
-
 /// FND-07: field object `o` is searched by Quick Find.
 pub fn in_quick_find(o: &LayoutObject) -> bool {
     o.field_flags & QF_EXCLUDED == 0
@@ -674,25 +670,16 @@ pub fn in_quick_find(o: &LayoutObject) -> bool {
 
 /// Inspector › Data › Behavior « Inclure la rubrique dans la recherche
 /// rapide », stored as `fmstore::runtime::quickfind` does: field 8.1 bit
-/// `8000` (from its default 32) and object flag `00400000`, which stays
-/// while the object has local style rules, children or a portal.
+/// `8000` (from its default 32); the object flags are kept (LAY-06 v1.7:
+/// their `00400000` marks the objects selected at saving).
 pub fn set_quick_find(o: &mut LayoutObject, include: bool) {
     if include {
         o.field_flags &= !QF_EXCLUDED;
-        let local = !fmp12::theme::ObjectStyle::parse(&o.style_raw)
-            .local
-            .is_empty()
-            || o.active_child.is_some()
-            || o.portal.is_some();
-        if !local {
-            o.options &= !HAS_LOCAL;
-        }
     } else {
         if o.field_flags == 0 {
             o.field_flags = 32;
         }
         o.field_flags |= QF_EXCLUDED;
-        o.options |= HAS_LOCAL;
     }
 }
 

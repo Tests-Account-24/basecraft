@@ -2175,6 +2175,10 @@ impl App {
                 if skip {
                     continue;
                 }
+                // LAY-06 v1.7: a rotated object is drawn turned, text
+                // included (🔸 its editor and clicks keep the unrotated
+                // rectangle).
+                let (r, _turn) = display::Turn::start(&painter, o, r);
                 // LAY-05 v1.2 §2.5: conditional formatting applies in
                 // Find mode too, `Self` being the typed request.
                 let cond_look;

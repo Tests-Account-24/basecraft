@@ -56,7 +56,8 @@ impl Seen<'_> {
     /// GetLayoutObjectAttribute ( objectName ; attributeName ;
     /// repetition ; portalRow ); empty for an unknown object or attribute
     /// (FileMaker 26 for an unknown object).
-    // ponytail: rotation is 0 (not decoded); the window's chrome is taken
+    // LAY-06 v1.7 (V25): rotation in degrees from style entry 613, the
+    // fifth value of `bounds` too. ponytail: the window's chrome is taken
     // to sit above the content; a graphic's source and a chart's content
     // are empty, a web viewer's content is empty until its page has
     // loaded in the desktop app (`web_pages`); the front tab panel is the stored
@@ -85,16 +86,23 @@ impl Seen<'_> {
         };
         let (left, top, right, bottom) = (b.left + dx, b.top + dy, b.right + dx, b.bottom + dy);
         let bool = |b: bool| Value::int(b as i64);
+        let deg = fmstore::themes::style_rotation(&o.style_raw) / 10;
         Value::Text(match attr.to_ascii_lowercase().as_str() {
             "objecttype" => kind(o).into(),
-            "bounds" => format!("{} {} {} {} 0", pt(left), pt(top), pt(right), pt(bottom)),
+            "bounds" => format!(
+                "{} {} {} {} {deg}",
+                pt(left),
+                pt(top),
+                pt(right),
+                pt(bottom)
+            ),
             "left" => pt(left),
             "top" => pt(top),
             "right" => pt(right),
             "bottom" => pt(bottom),
             "width" => pt(b.right - b.left),
             "height" => pt(b.bottom - b.top),
-            "rotation" => "0".into(),
+            "rotation" => deg.to_string(),
             "startpoint" => format!("{} {}", pt(left), pt(top)),
             "endpoint" => format!("{} {}", pt(right), pt(bottom)),
             "hasfocus" => return bool(self.focus(o)),

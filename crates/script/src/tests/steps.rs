@@ -1357,6 +1357,15 @@ fn layout_object_attributes() {
     assert_eq!(a(&mut h, "box", "containsFocus"), "1");
     assert_eq!(a(&mut h, "Age", "isObjectHidden"), "0");
     assert_eq!(a(&mut h, "nope", "content"), "");
+    // LAY-06 v1.7 (V25): style entry 613 = 2700 gives 270 degrees, also
+    // the fifth value of `bounds` (the stored, rotated rectangle).
+    let style = fmstore::themes::ObjectStyle::default_for(70)
+        .encode()
+        .encode();
+    h.db.layouts[0].objects[1].style_raw = fmstore::themes::with_rotation(&style, 2700);
+    assert_eq!(a(&mut h, "Age", "rotation"), "270");
+    assert!(a(&mut h, "Age", "bounds").ends_with(" 270"));
+    assert_eq!(a(&mut h, "Name", "rotation"), "0");
 }
 
 /// Get ( RecordOpenState ) and Get ( RecordOpenCount ): a record a

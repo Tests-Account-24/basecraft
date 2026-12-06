@@ -70,7 +70,8 @@
 //!   items) and the runtime's windows and open files. Choices (🔸): object
 //!   order is the stacking order (back to front); an object inside a
 //!   portal is the portal's child (the portal whose first object it is,
-//!   else the first portal); rotation 0, repetitions shown vertically;
+//!   else the first portal); rotation in degrees from style entry 613
+//!   (LAY-06 v1.7), repetitions shown vertically;
 //!   `FieldStyle` `Standard` for an edit box, empty for other controls;
 //!   an external occurrence has no fields; `BaseTableComment` is empty.
 //!
@@ -1327,7 +1328,10 @@ impl Design for Live<'_> {
                     OBJ_WEB_VIEWER => self.rt.web_viewer_source(layout, o.id),
                     _ => o.text.clone(),
                 },
-                rotation: 0,
+                // LAY-06 v1.7 §2.5 (V25): degrees (2700 → 270), also the
+                // fifth value of `bounds`, whose rectangle is the stored,
+                // rotated one.
+                rotation: (o.rotation() / 10) as i64,
                 repetitions: o
                     .field
                     .and_then(|f| f.repetitions)
