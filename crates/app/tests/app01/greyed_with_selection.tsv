@@ -126,7 +126,6 @@ field,portal	Format > Button Setup	state: the selection is not a button
 *	Arrange > Ungroup	state: the selection is not a group
 *	Arrange > Add to Group	BaseCraft lacks it: no Add to Group
 *	Arrange > Remove from Group	BaseCraft lacks it: no Remove from Group
-*	Arrange > Rotate	BaseCraft lacks it: no rotation
 *	Arrange > Align > Left Edges	state: one object selected (needs two)
 *	Arrange > Align > Centers	state: one object selected (needs two)
 *	Arrange > Align > Right Edges	state: one object selected (needs two)

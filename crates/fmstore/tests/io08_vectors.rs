@@ -17,8 +17,8 @@ use fmstore::customfunctions::{CfDef, create_custom_function, read_custom_functi
 use fmstore::fields::{DataType, Kind as FieldKind, NewField, create_field, read_fields};
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, NewKind, NewObject, OBJ_RECTANGLE, Place, add_object, create_layout, field_record,
-    read_objects, shape_record, text_record,
+    Bounds, NewKind, NewObject, OBJ_FIELD, OBJ_RECTANGLE, Place, SELECTED_AT_SAVE, add_object,
+    create_layout, field_record, read_objects, shape_record, text_record,
 };
 use fmstore::scripts::{
     Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
@@ -683,21 +683,38 @@ fn io08_vectors() {
         || format!("{signed:X?} {unsigned:X?} {copy}"),
     );
 
-    // LAY-06 v1.6 §2.5 (V21–V22): a field's `LabelKey` is field 51 (none
-    // for 0), `rotation` the style's entry 613; both kept on paste and
-    // written back on copy, the bounds as given (the rotated rectangle).
+    // LAY-06 v1.6 §2.5 (V21–V22): a field's `LabelKey` is field 51, its
+    // `rotation` the style's entry 613, written back on copy, the bounds
+    // as given (the rotated rectangle). v1.7 (V23): on paste, a
+    // `LabelKey` naming an object of the same clipboard becomes its new
+    // id; `999` (no such object) and `1` (an object of the target layout
+    // only) are dropped. The « selected at saving » bit is dropped too.
     let field_xml = c1s
         .split("<Object type=\"Field\"")
         .nth(1)
         .and_then(|s| s.split("</Object>").next())
         .map(|s| format!("<Object type=\"Field\"{s}</Object>"))
         .unwrap_or_default();
-    let rotated = field_xml
-        .replacen("LabelKey=\"0\"", "LabelKey=\"5\"", 1)
-        .replacen("rotation=\"0\"", "rotation=\"2700\"", 1);
+    let key = field_xml
+        .split(" key=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_default();
+    let field = |k: u32, label: u32, rot: u32| {
+        field_xml
+            .replacen(&format!(" key=\"{key}\""), &format!(" key=\"{k}\""), 1)
+            .replacen("LabelKey=\"0\"", &format!("LabelKey=\"{label}\""), 1)
+            .replacen("rotation=\"0\"", &format!("rotation=\"{rot}\""), 1)
+    };
+    let label = "<Object type=\"Text\" key=\"950\" LabelKey=\"0\" flags=\"4194304\" rotation=\"0\"><Bounds top=\"0\" left=\"0\" bottom=\"8\" right=\"40\"/><Text><StyledText><Data>lb</Data></StyledText></Text></Object>";
+    let has_one = ok(read_objects(f, fx.layout)).get(1).is_some();
     let mut g = f.clone();
     let x = format!(
-        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{rotated}{field_xml}</Layout></fmxmlsnippet>"
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{}{}{}{label}{}</Layout></fmxmlsnippet>",
+        field(960, 950, 2700),
+        field(961, 0, 0),
+        field(962, 999, 0),
+        field(963, 1, 0),
     );
     let p = ok(paste(&mut g, &x, Target::Layout(fx.layout), None, WHO, lay));
     let objs = ok(read_objects(&g, fx.layout)).objects;
@@ -706,11 +723,22 @@ fn io08_vectors() {
         .iter()
         .filter_map(|c| objs.iter().find(|o| o.id == c.1))
         .collect();
-    let stored: Vec<_> = new.iter().map(|o| (o.label_key(), o.rotation())).collect();
+    let text_id = new
+        .iter()
+        .find(|o| o.text.as_deref() == Some("lb"))
+        .map(|o| o.id);
+    let stored: Vec<_> = new
+        .iter()
+        .filter(|o| o.kind == OBJ_FIELD)
+        .map(|o| (o.label_key(), o.rotation()))
+        .collect();
     t.check(
-        "LAY-06 v1.6 V21-V22 LabelKey in field 51, rotation in entry 613",
-        stored == [(Some(5), 2700), (None, 0)],
-        || format!("{stored:?} {x}"),
+        "LAY-06 v1.7 V23 LabelKey renumbered or dropped, rotation in entry 613",
+        has_one
+            && text_id.is_some()
+            && stored == [(text_id, 2700), (None, 0), (None, 0), (None, 0)]
+            && new.iter().all(|o| o.flags & SELECTED_AT_SAVE == 0),
+        || format!("{stored:?} {text_id:?} {has_one}"),
     );
     let ids: Vec<u32> = new.iter().map(|o| o.id).collect();
     let back = copied(
@@ -721,10 +749,13 @@ fn io08_vectors() {
         },
     )
     .1;
+    let want = format!(
+        " LabelKey=\"{}\" flags=\"0\" rotation=\"2700\">",
+        text_id.unwrap_or(0)
+    );
     t.check(
         "LAY-06 v1.6 LabelKey and rotation copied back",
-        back.contains(" LabelKey=\"5\" flags=\"0\" rotation=\"2700\">")
-            && back.contains(" LabelKey=\"0\" flags=\"0\" rotation=\"0\">"),
+        back.contains(&want) && back.contains(" LabelKey=\"0\" flags=\"0\" rotation=\"0\">"),
         || back.clone(),
     );
     // Writing the object's style back (Gras on, then off; a new style
@@ -750,7 +781,7 @@ fn io08_vectors() {
         .map(|o| (o.label_key(), o.rotation()));
     t.check(
         "LAY-06 v1.6 a style write keeps the rotation",
-        kept == Some((Some(5), 2700)),
+        kept == Some((text_id, 2700)),
         || format!("{kept:?}"),
     );
 

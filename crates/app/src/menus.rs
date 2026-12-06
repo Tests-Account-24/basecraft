@@ -182,6 +182,8 @@ enum Act {
     Group,
     Ungroup,
     Lock(bool),
+    /// Arrange › Rotate (LAY-06 v1.7).
+    Rotate,
     Order {
         front: bool,
         all_the_way: bool,
@@ -1738,7 +1740,7 @@ impl App {
                 false,
             ),
             Sep,
-            grey("Rotation", "Rotate", "Ctrl+Alt+R"),
+            it("Rotation", "Rotate", "Ctrl+Alt+R", any, Act::Rotate),
             Sep,
             sub(
                 "Aligner",
@@ -2039,6 +2041,7 @@ impl App {
             Act::Group => ds.group(),
             Act::Ungroup => ds.ungroup(),
             Act::Lock(on) => ds.set_locked(*on),
+            Act::Rotate => ds.rotate(),
             Act::Order { front, all_the_way } => ds.arrange_z(*front, *all_the_way),
             Act::Align(x) => ds.align(*x),
             Act::Distribute { horizontal } => ds.distribute(*horizontal),

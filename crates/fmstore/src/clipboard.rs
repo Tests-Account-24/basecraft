@@ -50,9 +50,12 @@
 //!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸).
 //!   An `Object` carries `type`, `key`, `LabelKey`, `name`, `flags`,
 //!   `rotation` (LAY-06 v1.5); `key` is ignored on paste (new objects get
-//!   new keys); a field's `LabelKey` is kept as written (field 51) and
-//!   `rotation` stored in the style's entry 613 (v1.6), the bounds as
-//!   given (already the rotated rectangle);
+//!   new keys); a field's `LabelKey` naming an object of the same
+//!   clipboard becomes that object's new id (field 51), any other is
+//!   dropped (v1.7, V23); `rotation` is stored in the style's entry 613
+//!   (v1.6), the bounds as given (already the rotated rectangle, kept
+//!   even when they are not); the flags' bit
+//!   [`layouts::SELECTED_AT_SAVE`] is dropped (v1.7);
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
 use std::collections::BTreeMap;
@@ -706,6 +709,9 @@ fn data_type(word: &str) -> Option<DataType> {
     }
 }
 
+/// A pasted layout object: XML `key`, new id, `LabelKey`.
+type PastedObject = (Option<u64>, u32, Option<u64>);
+
 struct Paster<'a> {
     file: &'a mut Vec<u8>,
     compile: Option<Compiler<'a>>,
@@ -1126,7 +1132,13 @@ impl Paster<'_> {
         scripts::replace_steps(self.file, script, &steps, self.who, self.storage).map_err(file_err)
     }
 
-    fn object(&mut self, layout: u32, o: &Element) -> Result<(), ClipError> {
+    /// Pastes `o`; returns its XML `key`, its new id and a field's
+    /// non-zero `LabelKey` ([`PastedObject`]).
+    fn object(
+        &mut self,
+        layout: u32,
+        o: &Element,
+    ) -> Result<Option<PastedObject>, ClipError> {
         let b = kid(o, "Bounds").map_or(
             Bounds {
                 top: 0.0,
@@ -1182,7 +1194,7 @@ impl Paster<'_> {
                     self.out
                         .skipped
                         .push(format!("layout object {t}: unknown field"));
-                    return Ok(());
+                    return Ok(None);
                 };
                 let display = fe
                     .and_then(|f| kid(f, "Display"))
@@ -1192,24 +1204,21 @@ impl Paster<'_> {
             }
             k => {
                 self.out.skipped.push(format!("layout object {t} ({k})"));
-                return Ok(());
+                return Ok(None);
             }
         };
         // LAY-06 v1.3 §2.5: the XML `flags` give field 3; v1.5: written
         // as a signed 32-bit decimal (an unsigned one is read too).
-        if let Some(f) = num::<i64>(o, "flags") {
-            let f = u64::from(f as u32);
-            obj.record
-                .set(3, layouts::Value::Int(layouts::flags_from_xml(f)));
-        }
-        // LAY-06 v1.6 §2.5: a field's `LabelKey` is kept as written (field
-        // 51, none for 0); `rotation` goes to the style's entry 613.
-        if kind == layouts::OBJ_FIELD
-            && let Some(k) = num::<u64>(o, "LabelKey").filter(|&k| k != 0)
-        {
-            obj.record
-                .set(layouts::OBJ_LABEL_KEY, layouts::Value::Int(k));
-        }
+        // v1.7: the « selected at saving » bit is dropped either way.
+        let f = num::<i64>(o, "flags")
+            .map(|f| layouts::flags_from_xml(u64::from(f as u32)))
+            .or(obj.record.int(3))
+            .unwrap_or(layouts::OBJ_FLAGS);
+        obj.record
+            .set(3, layouts::Value::Int(f & !layouts::SELECTED_AT_SAVE));
+        // LAY-06 v1.6 §2.5: `rotation` goes to the style's entry 613; v1.7
+        // (V23): a field's `LabelKey` is resolved after the whole paste.
+        let label = num::<u64>(o, "LabelKey").filter(|&k| k != 0 && kind == layouts::OBJ_FIELD);
         if let Some(r) = num::<u64>(o, "rotation").filter(|&r| r != 0)
             && let Some(mut s) = ObjectStyle::of(&obj.record)
         {
@@ -1233,7 +1242,7 @@ impl Paster<'_> {
                 .map_err(file_err)?;
         }
         self.out.created.push(("Object".into(), id, given.into()));
-        Ok(())
+        Ok(Some((num(o, "key"), id, label)))
     }
 
     fn run(&mut self, root: &Element, target: Target) -> Result<(), ClipError> {
@@ -1269,8 +1278,21 @@ impl Paster<'_> {
             let Target::Layout(layout) = target else {
                 return Err(ClipError::Target("a layout"));
             };
+            let mut pasted = vec![];
             for o in kids(l, "Object") {
-                self.object(layout, o)?;
+                pasted.extend(self.object(layout, o)?);
+            }
+            // LAY-06 v1.7 (V23): a `LabelKey` naming an object pasted with
+            // it becomes that object's new id; any other is dropped.
+            for (_, field, label) in &pasted {
+                let new = pasted
+                    .iter()
+                    .find(|(key, ..)| key.is_some() && *key == *label)
+                    .map(|(_, id, _)| *id);
+                if let Some(new) = new.filter(|_| label.is_some()) {
+                    layouts::set_label_key(self.file, layout, *field, new, self.who, self.storage)
+                        .map_err(file_err)?;
+                }
             }
         }
         Ok(())

@@ -228,6 +228,8 @@ pub fn draw(
                 page_rect.min + Vec2::new((b.right + ml) as f32, (b.bottom + dy) as f32),
             )
             .translate(Vec2::splat(1.0));
+            // LAY-06 v1.7: a rotated object is drawn turned, text included.
+            let (r, _turn) = crate::display::Turn::start(&painter, o, r);
             if crate::chart::draw(ui.ctx(), &painter, doc, layout, o, r, found, band.record) {
                 continue;
             }

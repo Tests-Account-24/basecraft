@@ -400,6 +400,115 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
                 }
             }
         }
+        Shape::Rotated {
+            bounds,
+            tenths,
+            shapes,
+        } => {
+            let (_, _turn) = Turn::by(painter, *tenths, rect(bounds));
+            for sh in shapes {
+                let it = DisplayItem {
+                    object: it.object,
+                    clip: *sh.bounds(),
+                    shape: sh.clone(),
+                };
+                paint(painter, &it, fonts);
+            }
+        }
+    }
+}
+
+/// LAY-06 v1.7 §2.5: an object drawn rotated. While the guard lives, the
+/// object is painted in its unrotated rectangle; when it is dropped,
+/// every shape painted since (text included) is turned about the centre,
+/// by quarter turns (🔸 other angles are drawn unrotated).
+pub struct Turn {
+    painter: egui::Painter,
+    from: usize,
+    frame: Rect,
+    quarters: u8,
+}
+
+impl Turn {
+    /// For object `o` whose stored (rotated) rectangle is at `r`: the
+    /// rectangle to paint it in, and the guard (`None` when unrotated).
+    pub fn start(painter: &egui::Painter, o: &LayoutObject, r: Rect) -> (Rect, Option<Turn>) {
+        Self::by(painter, fmstore::themes::style_rotation(&o.style_raw), r)
+    }
+
+    /// [`Turn::start`] for a rotation of `tenths` of a degree.
+    pub fn by(painter: &egui::Painter, tenths: u64, r: Rect) -> (Rect, Option<Turn>) {
+        let quarters = fmstore::layouts::clockwise_quarters(tenths).unwrap_or(0);
+        if quarters == 0 {
+            return (r, None);
+        }
+        let frame = rect(&bounds(r).unrotated(tenths));
+        let layer = painter.layer_id();
+        let from = painter
+            .ctx()
+            .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
+        let t = Turn {
+            painter: painter.clone(),
+            from,
+            frame,
+            quarters,
+        };
+        (frame, Some(t))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        use egui::epaint::Shape as S;
+        let (c, q) = (self.frame.center(), self.quarters);
+        // y is down: a clockwise quarter turn takes (dx, dy) to (−dy, dx).
+        let pt = |p: Pos2| {
+            let mut d = p - c;
+            for _ in 0..q {
+                d = Vec2::new(-d.y, d.x);
+            }
+            c + d
+        };
+        let rc = |r: Rect| Rect::from_two_pos(pt(r.min), pt(r.max));
+        fn turn(s: &mut S, pt: &dyn Fn(Pos2) -> Pos2, rc: &dyn Fn(Rect) -> Rect, q: u8) {
+            match s {
+                S::Vec(v) => v.iter_mut().for_each(|s| turn(s, pt, rc, q)),
+                S::Circle(c) => c.center = pt(c.center),
+                S::Ellipse(e) => {
+                    e.center = pt(e.center);
+                    if q % 2 == 1 {
+                        e.radius = Vec2::new(e.radius.y, e.radius.x);
+                    }
+                }
+                S::LineSegment { points, .. } => points.iter_mut().for_each(|p| *p = pt(*p)),
+                S::Path(p) => p.points.iter_mut().for_each(|p| *p = pt(*p)),
+                S::Rect(r) => r.rect = rc(r.rect),
+                S::Text(t) => {
+                    t.pos = pt(t.pos);
+                    t.angle += f32::from(q) * std::f32::consts::FRAC_PI_2;
+                }
+                S::Mesh(m) => std::sync::Arc::make_mut(m)
+                    .vertices
+                    .iter_mut()
+                    .for_each(|v| v.pos = pt(v.pos)),
+                S::QuadraticBezier(b) => b.points.iter_mut().for_each(|p| *p = pt(*p)),
+                S::CubicBezier(b) => b.points.iter_mut().for_each(|p| *p = pt(*p)),
+                S::Callback(cb) => cb.rect = rc(cb.rect),
+                _ => {}
+            }
+        }
+        let (layer, outer) = (self.painter.layer_id(), self.painter.clip_rect());
+        // A clip inside the object turns with it; the panel's stays.
+        let frame = self.frame.expand(1.0);
+        self.painter.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in self.from..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
+                    cs.clip_rect = rc(cs.clip_rect.intersect(frame)).intersect(outer);
+                    turn(&mut cs.shape, &pt, &rc, q);
+                });
+            }
+        });
     }
 }
 

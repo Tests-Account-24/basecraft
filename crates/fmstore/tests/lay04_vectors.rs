@@ -11,15 +11,15 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, DISPLAY_EDIT, NewKind, PROP_BOLD, Prop, add_object, create_layout, field_record,
-    read_layouts, read_objects, set_layout_theme,
+    Bounds, DISPLAY_EDIT, NewKind, OBJ_FLAGS, PROP_BOLD, Prop, add_object, create_layout,
+    field_record, read_layouts, read_objects, set_layout_theme,
 };
 use fmstore::scripts::FieldRef;
 use fmstore::stream::FullKey;
 use fmstore::tables::Author;
 use fmstore::text::decode_text;
 use fmstore::themes::{
-    BASECRAFT_ID, BASECRAFT_NAME, CLASS_FIELD, CUSTOM_ID_PREFIX, HAS_LOCAL, ObjectStyle, PROP_FONT,
+    BASECRAFT_ID, BASECRAFT_NAME, CLASS_FIELD, CUSTOM_ID_PREFIX, ObjectStyle, PROP_FONT,
     PROP_ROTATION, Theme, add_theme, basecraft_theme, ensure_font, object_style, read_fonts,
     read_theme_catalogue, save_style_to_theme, set_local_bold, write_theme,
 };
@@ -191,7 +191,9 @@ fn t04() -> R {
             && s.local[&PROP_ROTATION] == Prop::Int(0),
         || format!("{s:?}"),
     )?;
-    check(r.flags & HAS_LOCAL != 0, || format!("{:#X}", r.flags))
+    // LAY-06 v1.7: bit 00400000 marks the objects selected at saving, not
+    // local properties: the flags are kept as read.
+    check(r.flags == OBJ_FLAGS, || format!("{:#X}", r.flags))
 }
 
 /// T05: the font entry `Arial` / `Arial-BoldMT` / `0100`, 2-byte key.
@@ -219,7 +221,7 @@ fn t05() -> R {
 }
 
 /// T06: after saving `St1`: 5.2 = `FM-` GUID, 5.4 = `St1` twice, local
-/// properties gone (613 only), flag cleared.
+/// properties gone (613 only), flags kept (LAY-06 v1.7).
 fn t06() -> R {
     let (f, l, o, id) = saved()?;
     let obj = e(read_objects(&f, l))?;
@@ -245,7 +247,7 @@ fn t06() -> R {
     check(s.local.keys().eq([&PROP_ROTATION]), || {
         format!("{:?}", s.local)
     })?;
-    check(r.flags & HAS_LOCAL == 0, || format!("{:#X}", r.flags))
+    check(r.flags == OBJ_FLAGS, || format!("{:#X}", r.flags))
 }
 
 /// T07: the theme becomes file-personal: new `10`, `18` = the old id, `19`

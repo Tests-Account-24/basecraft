@@ -81,8 +81,7 @@
 //! the popover button's 17.3 is its popover, added before it
 //! ([`LayoutObjects::popover_of`], [`LayoutObjects::button_of`]); the tab
 //! control's 13.5 is its default front tab ([`LayoutObjects::front_panel`],
-//! [`LayoutObjects::is_front`], [`set_default_tab`]); [`HOLDS_OBJECTS`]
-//! is set on a container (and its containers) when an object goes in.
+//! [`LayoutObjects::is_front`], [`set_default_tab`]).
 //!
 //! LAY-05 v1.0 (« Masquer objet quand », conditional formatting):
 //! [`Object::hide`] (`05/<id>/8D`), [`Object::conditions`] (`05/<id>/8A`)
@@ -212,10 +211,12 @@ pub const WEB_DEFAULT_OPTIONS: u64 = 0x800D;
 pub const OBJ_FLAGS: u64 = 0x3040_0000;
 /// Field 3's extra bit for an object inside a portal.
 pub const IN_PORTAL: u64 = 0x0002_0000;
-/// v1.4 §2.9 (🔸): field 3 bit seen on a tab control and on the panel
-/// holding a field; set on a container (and its own containers) when an
-/// object is added into it. Part of [`OBJ_FLAGS`], so new records have it.
-pub const HOLDS_OBJECTS: u64 = 0x0040_0000;
+/// LAY-06 v1.7 §2.5 (V24), LAY-02 v1.8: field 3 bit of the objects that
+/// were selected in layout mode when the layout was saved (not tied to
+/// rotation, local styles or containers). Part of [`OBJ_FLAGS`], as
+/// FileMaker leaves a new object selected; writers outside layout mode
+/// keep it as read, paste drops it.
+pub const SELECTED_AT_SAVE: u64 = 0x0040_0000;
 /// LAY-06 §2.3: the anchors, field 3's four high bits (default left +
 /// top).
 pub const ANCHOR_LEFT: u64 = 0x1000_0000;
@@ -1259,6 +1260,61 @@ pub struct Bounds {
     pub right: f64,
 }
 
+/// LAY-06 v1.7 §2.5: *Organiser › Rotation* adds 270° (a quarter turn
+/// clockwise; angles are counter-clockwise, in tenths of a degree).
+pub const ROTATE_STEP: u64 = 2700;
+
+impl Bounds {
+    /// The same centre, width and height swapped.
+    fn swapped(self) -> Bounds {
+        let (cy, cx) = (
+            (self.top + self.bottom) / 2.0,
+            (self.left + self.right) / 2.0,
+        );
+        let (hw, hh) = (
+            (self.bottom - self.top) / 2.0,
+            (self.right - self.left) / 2.0,
+        );
+        Bounds {
+            top: cy - hh,
+            left: cx - hw,
+            bottom: cy + hh,
+            right: cx + hw,
+        }
+    }
+
+    /// LAY-06 v1.7 §2.5 (V20, V26): the bounds after a quarter turn about
+    /// their centre, edges rounded to whole points as FileMaker stores
+    /// them (`159, 27, 189, 147` → `114, 72, 234, 102`).
+    pub fn quarter_turn(self) -> Bounds {
+        let b = self.swapped();
+        Bounds {
+            top: b.top.round(),
+            left: b.left.round(),
+            bottom: b.bottom.round(),
+            right: b.right.round(),
+        }
+    }
+
+    /// LAY-06 v1.7 §2.5: the rectangle an object rotated by `tenths` is
+    /// drawn in before it is turned about the centre: the stored (rotated)
+    /// bounds with width and height swapped for 90° and 270°.
+    pub fn unrotated(self, tenths: u64) -> Bounds {
+        match clockwise_quarters(tenths) {
+            Some(1 | 3) => self.swapped(),
+            _ => self,
+        }
+    }
+}
+
+/// LAY-06 v1.7 §2.5: the clockwise quarter turns (0–3) that draw a
+/// counter-clockwise rotation of `tenths` (2700 → 1, 900 → 3); `None`
+/// when it is not a multiple of 90°.
+pub fn clockwise_quarters(tenths: u64) -> Option<u8> {
+    let t = tenths % 3600;
+    t.is_multiple_of(900).then(|| ((3600 - t) / 900 % 4) as u8)
+}
+
 /// A field object's field 8 (§2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldObject {
@@ -1410,11 +1466,7 @@ impl Object {
     /// entry 613 of the style field (clipboard `rotation`); 0 without it.
     /// The bounds stored are already the rotated rectangle.
     pub fn rotation(&self) -> u64 {
-        let s = crate::themes::ObjectStyle::of(&self.record);
-        match s.and_then(|s| s.local.get(&crate::themes::PROP_ROTATION).copied()) {
-            Some(Prop::Int(r)) => r,
-            _ => 0,
-        }
+        crate::themes::ObjectStyle::of(&self.record).map_or(0, |s| s.rotation())
     }
 
     /// LAY-06 §2.1, v1.1 §2.4: the bounds in a display area of `area`
@@ -2431,6 +2483,26 @@ fn set_flag_bits(
     write_object_bytes(m, e, &objs.block.encode())
 }
 
+/// LAY-06 v1.7 §2.5: field 51 of field object `field` = `label`, the
+/// id of its label text object.
+pub(crate) fn set_label_key(
+    file: &mut Vec<u8>,
+    layout: u32,
+    field: u32,
+    label: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let mut objs = objects_of(m, e)?;
+        let slot = record_slot(&mut objs.block, field).ok_or(TableError::NotFound(field))?;
+        let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+        r.set(OBJ_LABEL_KEY, Value::Int(u64::from(label)));
+        *slot = r.encode();
+        write_object_bytes(m, e, &objs.block.encode())
+    })
+}
+
 /// Tab-order position `pos` (from 1) = `object`, in both places (§2.3):
 /// `15/<pos>` = `00 02 01 <id> 00000000 01`, `05/<id>/07` = `pos`.
 fn put_tab_entry(m: &mut Items, e: &[Key], pos: u16, object: u32) -> Result<(), ScriptError> {
@@ -3057,16 +3129,6 @@ pub fn add_object(
         let at = cr.0.iter().rposition(|f| f.0 <= 6).map_or(0, |i| i + 1);
         cr.0.insert(at, (6, Value::Int(u64::from(new))));
         *slot = cr.encode();
-        // v1.4 §2.9 (🔸): the container and its own containers hold objects.
-        let mut up = Some(c);
-        for _ in 0..=objs.objects.len() {
-            let Some(id) = up else { break };
-            let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
-            let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
-            r.set(3, Value::Int(r.int(3).unwrap_or(OBJ_FLAGS) | HOLDS_OBJECTS));
-            *slot = r.encode();
-            up = objs.parent(id);
-        }
     }
     write_object_bytes(&mut m, &e, &objs.block.encode())?;
     // 05: last id, the object's node, its text.

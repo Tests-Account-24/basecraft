@@ -626,6 +626,26 @@ impl Out {
         }
     }
 
+    fn shape_count(&self) -> usize {
+        self.pages
+            .last()
+            .and_then(|p| p.groups.last())
+            .map_or(0, |g| g.shapes.len())
+    }
+
+    /// The shapes added since `from`, turned by `tenths` about the centre
+    /// of `b` (LAY-06 v1.7, [`Shape::Rotated`]).
+    fn turn_since(&mut self, from: usize, b: fmstore::layouts::Bounds, tenths: u64) {
+        if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
+            let shapes = g.shapes.split_off(from.min(g.shapes.len()));
+            g.shapes.push(Shape::Rotated {
+                bounds: b,
+                tenths,
+                shapes,
+            });
+        }
+    }
+
     fn shape(&mut self, s: Shape) {
         if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
             g.shapes.push(s);
@@ -1181,9 +1201,18 @@ fn draw_band(
             }
             continue;
         }
-        draw(out, ctx, o, lk, r, band.record, &group, body);
+        // LAY-06 v1.7 §2.5: a rotated object is drawn in its unrotated
+        // rectangle, then turned about the centre (a transform matrix).
+        let tenths = fmstore::themes::style_rotation(&o.style_raw);
+        let from = out.shape_count();
+        let ur = bounds(r).unrotated(tenths);
+        let fr = (ur.left, ur.top, ur.right - ur.left, ur.bottom - ur.top);
+        draw(out, ctx, o, lk, fr, band.record, &group, body);
         if o.kind == 9 {
-            portal(out, ctx, o, looks, r, band.record);
+            portal(out, ctx, o, looks, fr, band.record);
+        }
+        if !tenths.is_multiple_of(3600) {
+            out.turn_since(from, bounds(r), tenths);
         }
     }
     if cut {

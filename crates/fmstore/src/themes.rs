@@ -42,11 +42,9 @@
 //! - fonts: key `19/05/<2-byte id>` from `0000`; header `01/<sort key of
 //!   the face, else the name>` = `02` + the 2-byte id, `04` = the last id
 //!   (4 bytes); `02` = `0100`;
-//! - bit [`HAS_LOCAL`] (`00400000`) is set when an object has a local
-//!   property other than 613 (the rotation, kept by every writer here)
-//!   and cleared otherwise, except on an object with children (the same bit is LAY-02's
-//!   [`crate::layouts::HOLDS_OBJECTS`]) and on a field object left out of
-//!   Quick Find (FND-07 §2.1, [`crate::runtime::quickfind`]).
+//! - the object flags are kept as read: bit `00400000` marks the objects
+//!   selected when the layout was saved in layout mode (LAY-06 v1.7,
+//!   [`crate::layouts::SELECTED_AT_SAVE`]), not local properties.
 
 use std::collections::BTreeMap;
 
@@ -120,8 +118,6 @@ pub const PROP_RADIUS: u64 = 32;
 /// Property 613, always present in 5.1: the object's rotation in tenths
 /// of a degree, 0 when not rotated (LAY-02 v1.7, LAY-06 v1.6 §2.5).
 pub const PROP_ROTATION: u64 = 613;
-/// Object flag bit: « has local overrides » (🔸).
-pub const HAS_LOCAL: u64 = 0x0040_0000;
 
 /// Field 2 of our `16` and `17`.
 pub const STYLE_MAGIC: &[u8] = b"BaseCraft styles 1";
@@ -250,6 +246,37 @@ impl ObjectStyle {
     pub fn has_local(&self) -> bool {
         self.local.keys().any(|&n| n != PROP_ROTATION)
     }
+
+    /// LAY-06 v1.6 §2.5: entry 613, the rotation in tenths of a degree
+    /// (counter-clockwise); 0 without it.
+    pub fn rotation(&self) -> u64 {
+        match self.local.get(&PROP_ROTATION) {
+            Some(Prop::Int(r)) => *r,
+            _ => 0,
+        }
+    }
+
+    /// The style of an object's field 5 bytes `raw`.
+    fn of_raw(raw: &[u8]) -> Option<Self> {
+        Self::of(&Block(vec![(5, Value::Bytes(raw.to_vec()))]))
+    }
+}
+
+/// [`ObjectStyle::rotation`] of an object's field 5 bytes.
+pub fn style_rotation(raw: &[u8]) -> u64 {
+    ObjectStyle::of_raw(raw).map_or(0, |s| s.rotation())
+}
+
+/// An object's field 5 bytes `raw` with entry 613 set to `tenths`;
+/// unchanged when they are not in the LAY-05 form.
+pub fn with_rotation(raw: &[u8], tenths: u64) -> Vec<u8> {
+    match ObjectStyle::of_raw(raw) {
+        Some(mut s) => {
+            s.local.insert(PROP_ROTATION, Prop::Int(tenths));
+            s.encode().encode()
+        }
+        None => raw.to_vec(),
+    }
 }
 
 /// [`ObjectStyle::of`] on an object's record.
@@ -264,28 +291,15 @@ fn put_object_style(
     style: &ObjectStyle,
 ) -> Result<(), ScriptError> {
     let mut objs = layouts::objects_of(m, e)?;
-    let o = objs.get(object).ok_or(TableError::NotFound(object))?;
-    // FND-07 §2.1: a field left out of Quick Find needs the bit too.
-    let holds = !o.children.is_empty()
-        || o.portal.is_some()
-        || !crate::runtime::quickfind::field_quick_find(o);
     let slot = layouts::record_slot(&mut objs.block, object).ok_or(TableError::NotFound(object))?;
     let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
     r.set(5, nested(&style.encode()));
-    let flags = r.int(3).unwrap_or(layouts::OBJ_FLAGS);
-    let flags = match (style.has_local(), holds) {
-        (true, _) => flags | HAS_LOCAL,
-        (false, false) => flags & !HAS_LOCAL,
-        // The same bit is HOLDS_OBJECTS on a container: kept.
-        (false, true) => flags,
-    };
-    r.set(3, Value::Int(flags));
     *slot = r.encode();
     layouts::write_object_bytes(m, e, &objs.block.encode())
 }
 
-/// Writes `style` as `object`'s field 5 on layout `layout`, and
-/// [`HAS_LOCAL`] (module notes).
+/// Writes `style` as `object`'s field 5 on layout `layout` (the flags
+/// kept as read).
 pub fn set_object_style(
     file: &mut Vec<u8>,
     layout: u32,
@@ -312,7 +326,7 @@ fn current_style(m: &Items, e: &[Key], object: u32) -> Result<ObjectStyle, Scrip
 
 /// *Format › Style › Gras* (§2.3): with `Some((font, face))`, property
 /// 65 = 2 and 64 = the face's id in `19` ([`ensure_font`]); with `None`,
-/// both are removed. [`HAS_LOCAL`] follows.
+/// both are removed.
 pub fn set_local_bold(
     file: &mut Vec<u8>,
     layout: u32,
@@ -985,7 +999,7 @@ fn guid() -> String {
 /// *Enreg. modif. dans thème* (§2.5), on the layout's theme, which must
 /// be ours ([`decode_styles`]). The object gets 5.2 and 5.4, its local
 /// properties move into the new style (5.1 back to `{613: rotation}`) and
-/// [`HAS_LOCAL`] is cleared; the theme becomes file-personal (new `10`,
+/// the flags are kept; the theme becomes file-personal (new `10`,
 /// `18`, `19`, `0D`; first save only) with `16` / `17` rewritten; its id
 /// and `0A` are kept. Returns the style's `FM-` id.
 pub fn save_style_to_theme(
