@@ -391,6 +391,15 @@ impl OnDisk {
         }
     }
 
+    /// Opens a session on `path` now, before any write (a file opened
+    /// after a crash: closing the window then closes it cleanly, §2.4).
+    fn hold(&mut self, path: &std::path::Path) {
+        self.close();
+        if let Ok(s) = fmstore::session::Session::open_path(path) {
+            self.0 = Some((path.to_path_buf(), s));
+        }
+    }
+
     /// Whether a session is open on `path`.
     fn holds(&self, path: &std::path::Path) -> bool {
         self.0.as_ref().is_some_and(|(p, _)| p == path)
@@ -405,16 +414,24 @@ impl Drop for OnDisk {
 }
 
 /// STO-05 §2.4: a file left open (flag `00`, a crash) is checked when it
-/// is opened again (`fmstore::recover::check`); the alert when the check
-/// finds damage, else nothing (FileMaker opens it without a message).
+/// is opened again (`fmstore::session::recover_at_open`): every page but
+/// page 0, nothing written to the file, the lines appended to
+/// `Recuperer.log` next to it when the file is writable. Returns whether
+/// it was unclean, and the alert when the check finds damage (else
+/// nothing: FileMaker opens it without a message).
 #[cfg(not(target_arch = "wasm32"))]
-fn unclean_check(bytes: &[u8]) -> Option<String> {
-    let h = fmstore::header::Header::parse(bytes).ok()?;
-    if h.closed_cleanly() {
-        return None;
+fn unclean_check(path: &std::path::Path, bytes: &[u8], writable: bool) -> (bool, Option<String>) {
+    let r = fmstore::session::recover_at_open(
+        &mut fmstore::runtime::RealFs,
+        path,
+        bytes,
+        recover_ui::now(),
+        writable,
+    );
+    match r {
+        Some(r) => (true, (!r.check.ok()).then(|| r.check.alert())),
+        None => (false, None),
     }
-    let report = fmstore::recover::check(bytes);
-    (!report.ok()).then(|| report.alert())
 }
 
 /// Writes `bytes` to `path` so that a crash leaves either the old file or
@@ -613,11 +630,20 @@ impl App {
                 let name = p
                     .file_stem()
                     .map_or("BaseCraft".into(), |s| s.to_string_lossy().into_owned());
-                let damaged = unclean_check(&b);
+                let writable = std::fs::metadata(p).is_ok_and(|m| !m.permissions().readonly());
+                let (unclean, damaged) = unclean_check(p, &b, writable);
+                // In-place saves hold the file from now on, so that the
+                // next clean close writes the counter and flag `AC`.
+                let hold =
+                    unclean && writable && prefs::in_place_saves() && !fmp12::ear::is_encrypted(&b);
+                self.disk.close();
                 self.open(name, b);
                 if let Some(d) = self.doc.as_mut() {
                     if damaged.is_some() {
                         self.error = damaged;
+                    }
+                    if hold {
+                        self.disk.hold(p);
                     }
                     d.path = Some(p.to_path_buf());
                     // Container files kept in open external storage.

@@ -83,6 +83,19 @@ struct Doc {
 impl Doc {
     fn open(path: &str, login: Option<&Login>) -> Res<Doc> {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        // STO-05 §2.4: a file left open by a crash (flag `00`) is checked,
+        // and the check logged in `Recuperer.log` when the file is writable.
+        let writable = std::fs::metadata(path).is_ok_and(|m| !m.permissions().readonly());
+        if let Some(r) = fmstore::session::recover_at_open(
+            &mut fmstore::runtime::RealFs,
+            std::path::Path::new(path),
+            &bytes,
+            recover::now(),
+            writable,
+        ) && !r.check.ok()
+        {
+            eprintln!("{path}: {}", r.check.alert());
+        }
         let file = if fmp12::ear::is_encrypted(&bytes) {
             let pw = encryption_password(path, fmp12::ear::hint(&bytes))?;
             fmp12::File::from_encrypted_bytes(bytes, &pw)
@@ -217,8 +230,9 @@ impl Doc {
     /// Writes the file to `out`. With `in_place` (`--in-place`, no `-o`),
     /// the file's changed pages in place, as FileMaker does (STO-05,
     /// `fmstore::session`), then closed; otherwise a whole file.
-    /// ponytail: the app saves in place only on request (`in_place_saves`)
-    /// until crash recovery (STO-05 recovery) is written.
+    /// ponytail: the app saves in place only on request (`in_place_saves`):
+    /// a crash in the middle of a commit can leave a file that passes the
+    /// check with records lost (`fmstore` test `sto05_crash`).
     fn save(&mut self, out: &str, in_place: bool) -> Res<Json> {
         let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
         // An encrypted file is written encrypted again (FORMAT.md §17).
