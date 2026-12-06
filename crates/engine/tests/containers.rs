@@ -1,0 +1,172 @@
+//! REC-08 test vectors through BaseCraft's own paths: `Database::
+//! insert_file` / `store_value`, `save`, `write_external_containers`,
+//! `GetAsText`, then the saved file read back by the clean reader
+//! (`fmstore::containers::read_store_of`) and by `Database::load`.
+//! The file: the secure-storage fixture (`fmp12/tests/fixtures/secure`)
+//! with its field `Photo` set to open storage, plus an embedded field.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use calc::Value;
+use engine::Database;
+use fmp12::containers::{Storage, set_field_storage};
+use fmp12::schema::DataType;
+use fmp12::schema_edit::FieldSpec;
+use fmstore::containers::{FILE, FNAM, encode_remote, md5, read_store_of, swap_case};
+
+const FIX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fmp12/tests/fixtures/secure/plain/sec.fmp12"
+);
+
+/// A 1 × 1 grey PNG, no `pHYs` (so no `DPI_`, as the spec's `p.png`).
+const PNG: &str = "89504e470d0a1a0a0000000d4948445200000001000000010800000000\
+3a7e9b550000000a4944415478da63600000000200015ee5e6e10000000049454e44ae426082";
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn rec08_vectors_round_trip() {
+    let out = std::env::temp_dir().join(format!("basecraft-rec08-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let plain = fmp12::File::open(FIX).unwrap();
+    let secure = Storage::Secure {
+        fewer_folders: false,
+    };
+    let mut file =
+        fmp12::File::from_bytes(set_field_storage(&plain, secure, Storage::Open).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, fe) = (db.tables[0].id, db.tables[0].fields[0].id);
+    let fc = db
+        .add_field(&mut file, t, &FieldSpec::new("fC", DataType::Container))
+        .unwrap();
+    let hello = b"Hello world".to_vec();
+    let png = unhex(PNG);
+    let big: Vec<u8> = (0..2306).map(|i| b'a' + (i % 26) as u8).collect();
+    let mut recs = Vec::new();
+    for (name, data) in [
+        ("hello.txt", hello.clone()),
+        ("p.png", png.clone()),
+        ("big.txt", big.clone()),
+        ("hello.txt", hello.clone()),
+    ] {
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, fc, 1, name, data.clone());
+        db.insert_file(t, r, fe, 1, name, data);
+        recs.push(r);
+    }
+    // C07: a reference is the two path lines, in either field.
+    let r3 = db.new_record(t).unwrap();
+    let path = "file:ref.txt\rfilewin:/C:/db/ref.txt";
+    for f in [fc, fe] {
+        let v = Value::Container(calc::value::Container {
+            path: path.into(),
+            ..Default::default()
+        });
+        let text = db.store_value(t, f, &v);
+        db.set_values(t, r3, &[(f, text)]);
+    }
+    // C09: a name outside ASCII.
+    let r6 = db.new_record(t).unwrap();
+    db.insert_file(t, r6, fe, 1, "é€.txt", b"Hi".to_vec());
+
+    let saved = db.save(&file).unwrap();
+    std::fs::write(out.join("sec.fmp12"), &saved).unwrap();
+    db.write_external_containers(&out).unwrap();
+    let file = file.replaced(saved.clone()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    db.read_external_containers(&out);
+
+    let raw = |db: &Database, r: usize, f: u32| db.tables[0].raw(r, f).cloned().unwrap_or_default();
+    let id = |s: String| -> u32 {
+        // C06: two decimal digits, then U+E000.
+        let d = s.strip_suffix('\u{E000}').expect("store reference");
+        assert_eq!(d.len(), 2, "{s:?}");
+        d.parse().unwrap()
+    };
+    let store = read_store_of(&saved, t).unwrap();
+    let entry = |r: usize, f: u32| &store.entries[&id(raw(&db, r, f))];
+    // C01 / C02 / C03: k5 shares k1's entries, counted twice.
+    assert_eq!(raw(&db, recs[0], fc), raw(&db, recs[3], fc));
+    assert_eq!(raw(&db, recs[0], fe), raw(&db, recs[3], fe));
+    assert_ne!(raw(&db, recs[0], fc), raw(&db, recs[0], fe));
+    assert_eq!(entry(recs[0], fc).refs, 2);
+    assert_eq!(entry(recs[0], fe).refs, 2);
+    assert_eq!(entry(recs[0], fc).streams[&FILE], hello);
+    // C04: size, MD5 of `Hello world`, name.
+    let md5_hello = unhex("3E25960A79DBC69B674CD4EC67A72C62");
+    assert_eq!(md5(&hello).to_vec(), md5_hello);
+    assert_eq!(
+        entry(recs[0], fe).streams[&swap_case(FILE)],
+        encode_remote(11, md5(&hello), "hello.txt")
+    );
+    // C05: big.txt whole after its pieces are joined.
+    assert_eq!(entry(recs[2], fc).streams[&FILE], big);
+    // C09: FNAM counts characters; the remote name is raw UTF-8.
+    let e9 = entry(r6, fe);
+    assert!(e9.streams[&FNAM].ends_with(&unhex("0006B35C76742E222E")));
+    assert!(
+        e9.streams[&swap_case(FILE)].ends_with(&unhex("C3A9E282AC2E74787400")),
+        "{:02x?}",
+        e9.streams[&swap_case(FILE)]
+    );
+
+    // §2.6 / C08: GetAsText of each form.
+    let to = db
+        .occurrences
+        .iter()
+        .find(|o| o.base_table == t)
+        .unwrap()
+        .id;
+    let text = |r: usize, f: &str| {
+        db.eval_source(&format!("GetAsText ( {f} )"), t, to, Some(r))
+            .to_text()
+    };
+    assert_eq!(text(recs[0], "fC"), "hello.txt");
+    assert_eq!(text(recs[1], "fC"), "p.png");
+    assert_eq!(
+        text(recs[0], "Photo"),
+        "remote:hello.txt\rFILE:T/Photo/hello.txt"
+    );
+    assert_eq!(
+        text(recs[1], "Photo"),
+        "remote:p.png\rsize:1,1\rPNGf:T/Photo/p.png"
+    );
+    assert_eq!(text(r3, "fC"), path);
+    assert_eq!(text(r3, "Photo"), path);
+    // The content is read through (§2.6, Base64Encode of either copy).
+    let b64 = |f: &str| {
+        db.eval_source(
+            &format!("Length ( Base64Encode ( {f} ) )"),
+            t,
+            to,
+            Some(recs[2]),
+        )
+        .to_text()
+    };
+    assert_eq!(b64("fC"), b64("Photo"));
+
+    // §2.5: the files on disk, byte for byte; read back the same.
+    let base = out.join("Files/sec/T/Photo");
+    assert_eq!(std::fs::read(base.join("hello.txt")).unwrap(), hello);
+    assert_eq!(std::fs::read(base.join("p.png")).unwrap(), png);
+    assert_eq!(std::fs::read(base.join("big.txt")).unwrap(), big);
+    assert_eq!(std::fs::read(base.join("é€.txt")).unwrap(), b"Hi");
+    let photo = |db: &Database, r: usize| match db.value(t, r, fe) {
+        Value::Container(c) => c.data,
+        v => panic!("{v:?}"),
+    };
+    assert_eq!(photo(&db, recs[2]), big);
+
+    // Saved again unchanged: the same store, the same files.
+    let again = db.save(&file).unwrap();
+    assert_eq!(read_store_of(&again, t).unwrap(), store);
+    assert!(db.write_external_containers(&out).unwrap().is_empty());
+    std::fs::remove_dir_all(&out).unwrap();
+}

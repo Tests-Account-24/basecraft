@@ -861,7 +861,6 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
 /// ponytail: the 8 bytes are "private flags" in the public description;
 /// no member in any file we have carries a key for them, so they are zero.
 pub fn catalog_digest(entries: &[Entry]) -> Option<[u8; 16]> {
-    use md5::{Digest, Md5};
     // id → inline name; (id, key) → chunks of a long name.
     let mut names: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     let mut long: BTreeMap<(u32, u32), Vec<u8>> = BTreeMap::new();
@@ -882,21 +881,19 @@ pub fn catalog_digest(entries: &[Entry]) -> Option<[u8; 16]> {
     if names.is_empty() {
         return None;
     }
-    let mut h = Md5::new();
+    let mut h = Vec::new();
     for (id, inline) in names {
         let chunks: Vec<u8> = long
             .range((id, 1)..=(id, u32::MAX))
             .flat_map(|(_, c)| c.iter().copied())
             .collect();
         let b = if chunks.is_empty() { inline } else { chunks };
-        h.update([0u8; 8]);
+        h.extend([0u8; 8]);
         for u in crate::text(&b).encode_utf16() {
-            h.update(u.to_be_bytes());
+            h.extend(u.to_be_bytes());
         }
     }
-    let mut out = [0; 16];
-    out.copy_from_slice(&h.finalize());
-    Some(out)
+    Some(fmstore::containers::md5(&h))
 }
 
 /// New name in the catalog, the script node and the name index.

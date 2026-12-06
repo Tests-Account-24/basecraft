@@ -1787,7 +1787,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "icu_normalizer",
- "md-5",
  "pbkdf2",
  "roxmltree",
  "sha1",

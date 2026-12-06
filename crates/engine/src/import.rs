@@ -487,7 +487,7 @@ pub fn import(
                         let c = calc::value::Container {
                             name: name.clone(),
                             data: data.clone(),
-                            path: String::new(),
+                            ..Default::default()
                         };
                         db.store_value(table, f, &calc::Value::Container(c))
                     }

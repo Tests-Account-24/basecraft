@@ -25,7 +25,6 @@ sha2 = "0.11.2"
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
 # NFD of the encryption password (already in the tree via url/idna).
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-md-5 = "0.11.0"
 sha1 = "0.11.0"
 # Word index: UAX #29 word boundaries, as FileMaker splits words.
 # Text index keys: the collation weights of the index languages (REC-03c).

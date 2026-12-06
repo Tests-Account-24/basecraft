@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use fmp12::containers::{Storage, read, secure_files};
-use md5::Digest;
+use fmstore::containers::md5;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/secure/");
 
@@ -54,9 +54,9 @@ fn check(dir: &str, file: fmp12::File) {
         assert_eq!(x.file, "_129");
         let raw = std::fs::read(&found[&x.md5]).unwrap();
         let data = s.decrypt_secure(&raw).unwrap();
-        let (name, size, md5) = FILES.iter().find(|f| f.0 == s.name).unwrap();
+        let (name, size, want) = FILES.iter().find(|f| f.0 == s.name).unwrap();
         assert_eq!((data.len() as u64, x.size), (*size, *size));
-        assert_eq!(hex(&md5::Md5::digest(&data)), *md5);
+        assert_eq!(hex(&md5(&data)), *want);
         // PKCS #7: the file is the content padded to the next block.
         assert_eq!(raw.len(), (data.len() / 16 + 1) * 16);
         // The folder FileMaker chose, and the very bytes it wrote.
@@ -104,7 +104,7 @@ fn new_secure_round_trips() {
         assert_eq!((x.file.as_str(), x.size), ("_130", 2));
         let enc = s.encrypt_secure().unwrap();
         assert_eq!(enc.len(), 16);
-        assert_eq!(x.md5, <[u8; 16]>::from(md5::Md5::digest(&enc)));
+        assert_eq!(x.md5, md5(&enc));
         assert_eq!(s.decrypt_secure(&enc).unwrap(), b"hi");
         let p = s.secure_path().unwrap();
         let parts: Vec<_> = p.split('/').map(str::len).collect();

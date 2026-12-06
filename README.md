@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 99 are already integrated (fully or in part) into the engine.
+specified, and 100 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -154,7 +154,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
-| REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | — |
+| REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | 🟡 record values, new streams, MD5, GetAsText of open storage |
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app option `in_place_saves` and CLI `--in-place`; default saves swap in a whole file |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |

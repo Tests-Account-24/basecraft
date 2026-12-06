@@ -51,6 +51,9 @@ pub struct Container {
     pub data: Vec<u8>,
     /// Path of a file stored by reference; empty for embedded data.
     pub path: String,
+    /// `GetAsText` of a file kept in open external storage (REC-08 §2.6,
+    /// `remote:…`); empty otherwise.
+    pub remote: String,
 }
 
 impl Value {
@@ -97,6 +100,7 @@ impl Value {
             }
             // GetAsText: the path of a reference, else the file name.
             Value::Container(c) if !c.path.is_empty() => c.path.clone(),
+            Value::Container(c) if !c.remote.is_empty() => c.remote.clone(),
             Value::Container(c) => c.name.clone(),
             Value::Shown { text, .. } => text.clone(),
         }
