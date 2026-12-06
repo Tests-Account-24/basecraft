@@ -198,7 +198,8 @@ pub fn disk_path(base: &str, folder: &str, name: &str) -> String {
 /// (v1.3 §2.1): catalogue 38, entry 0, key `10` (XOR-5A text), `fnd/` in
 /// the analyst's files; empty when the file has none.
 pub fn base_folder(file: &[u8]) -> Result<String, ContainerError> {
-    Ok(base_folder_in(&tables::items(file)?))
+    let cat = [vec![BASE_DIRECTORIES]];
+    Ok(base_folder_in(&tables::items_under(file, &cat)?))
 }
 
 fn base_folder_in(m: &Items) -> String {
