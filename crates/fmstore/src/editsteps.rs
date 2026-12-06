@@ -138,11 +138,10 @@ pub fn record_copy(mut columns: Vec<((f64, f64), Vec<String>)>) -> String {
 
 /// The one value of an object showing several repetitions in a
 /// whole-record copy (SCR-12 v1.5 F15): the repetitions shown, joined
-/// by U+001D. 🔸 Trailing empty repetitions are left out, so empty ones
-/// give an empty value (F16, F17 as written).
+/// by U+001D, empty ones keeping their separators (v1.6 F18), on each
+/// row of a portal too (F19).
 pub fn repetitions_value(shown: &[String]) -> String {
-    let n = shown.iter().rposition(|v| !v.is_empty()).map_or(0, |i| i + 1);
-    shown[..n].join("\u{1d}")
+    shown.join("\u{1d}")
 }
 
 /// The fields of a text object's merge fields, in order, through
@@ -224,13 +223,38 @@ mod tests {
             "88",
             "a",
         );
-        let want = "T2\t\t9\ta\t9\t88\ta\r\t\t\ty\t11\t\t\r\t\t\tc\t1,50\t\t";
+        // v1.6 F18: the empty repetitions keep their separators.
+        let want = "T2\t\u{1d}\u{1d}\t9\ta\t9\t88\ta\r\t\t\ty\t11\t\t\r\t\t\tc\t1,50\t\t";
         assert_eq!(f16, want);
-        let f17 = cq("c", &["", "", ""], "", &[""], &[""], "10", "");
-        assert_eq!(f17, "c\t\t\t\t\t10\t");
-        assert_eq!(repetitions_value(&v(&["", "R2", ""])), "\u{1d}R2");
+        // F18 (record 4, only `rp[1]`).
+        let f17 = cq("c", &["R1", "", ""], "", &[""], &[""], "10", "");
+        assert_eq!(f17, "c\tR1\u{1d}\u{1d}\t\t\t\t10\t");
+        assert_eq!(repetitions_value(&v(&["", "R2", ""])), "\u{1d}R2\u{1d}");
         let text = "MM <<\u{1}\u{2}\u{e}0003D000020107>> {{1015}} <<$$v>>";
         assert_eq!(merge_fields(text, crate::merge::decode_ref).len(), 1);
+    }
+
+    /// v1.6 F19–F20 and §2.8: a portal column `C::rp` showing 2
+    /// repetitions gives them joined on every row (`P2␝`, then `␝`);
+    /// a text `M2 <<fnd::t>> mid <<fnd::n>>` one value per merge field,
+    /// in text order; one line per related record (4 of 10 rows shown).
+    #[test]
+    fn record_copy_v16() {
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let rp = |a: &str| repetitions_value(&v(&[a, ""]));
+        let mut rows = vec![rp("P2")];
+        rows.extend((0..3).map(|_| rp("")));
+        let merged = merge_fields("M2 <<fnd::t>> mid <<fnd::n>>", |s| match s {
+            "fnd::t" => Some("TT".to_string()),
+            "fnd::n" => Some("77".to_string()),
+            _ => None,
+        });
+        assert_eq!(merged, v(&["TT", "77"]));
+        let mut cols = vec![((10.0, 0.0), rows)];
+        cols.extend(merged.into_iter().map(|m| ((300.0, 0.0), vec![m])));
+        let copy = record_copy(cols);
+        assert_eq!(copy, "P2\u{1d}\tTT\t77\r\u{1d}\t\t\r\u{1d}\t\t\r\u{1d}\t\t");
+        assert_eq!(copy.split('\r').count(), 4);
     }
 
     #[test]

@@ -1659,7 +1659,8 @@ fn v14_layout_cases() {
     ];
     assert_eq!(e.run_step(&mut h, &all).last_error, 0);
     let f15 = "TT\tR1\u{1d}R2\u{1d}R3\tc\t12,5\tc\t1\tc\tTT\r\t\t\t\t\t\t\t\r\t\t\t20\tx\t\t\t";
-    let f17 = "T2\t\t\t\t\t2\t\tT2";
+    // v1.6 F18: record 2's empty repetitions keep their separators.
+    let f17 = "T2\t\u{1d}\u{1d}\t\t\t\t2\t\tT2";
     let want = format!("{f15}\r{f17}");
     assert_eq!(e.clipboard.as_deref(), Some(want.as_str()));
     // SCR-13 v1.4 V16: after record 2, Insert from Last Visited takes
@@ -1670,4 +1671,37 @@ fn v14_layout_cases() {
     assert_eq!(h.db.value(c_t, 0, name).to_text(), "TT");
     assert_eq!(e.run_step(&mut h, &last(cto)).last_error, 0);
     assert_eq!(h.db.value(c_t, 0, name).to_text(), "T2");
+    // v1.6 F19–F21 and §2.8: `U::Name` of an unrelated occurrence of
+    // Clients is empty (F21); a 10-row portal of `Note` showing 2
+    // repetitions gives one line per related record (4, F20), each
+    // row's repetitions joined (F19); a text `M2 <<Name>> mid <<Id>>`
+    // one value per merge field, in text order.
+    let u = h.db.add_occurrence(&mut file, c_t, "U").unwrap();
+    let two = format!(
+        "M2 <<{}>> mid <<{}>>",
+        fmp12::layouts::merge_ref_text(cto, name, true),
+        fmp12::layouts::merge_ref_text(cto, id, true)
+    );
+    h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap().objects = vec![
+        field(1, 10.0, None, u, name, 1),
+        field(2, 20.0, None, cto, name, 1),
+        LayoutObject {
+            portal: Some((ito as u64, 10, 1)),
+            ..obj(3, 100.0, None)
+        },
+        LayoutObject {
+            repetitions: 2,
+            ..field(4, 0.0, Some(3), ito, note, 1)
+        },
+        LayoutObject {
+            kind: 2,
+            text: Some(two),
+            ..obj(5, 200.0, None)
+        },
+    ];
+    let mut rec = raw_step(sid::COPY_RECORD, cto, name, &[], 0);
+    rec.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &rec).last_error, 0);
+    let v16 = "\tT2\tc\u{1d}\tT2\t1\r\t\t\u{1d}\t\t\r\t\tx\u{1d}\t\t\r\t\ty\u{1d}\t\t";
+    assert_eq!(e.clipboard.as_deref(), Some(v16));
 }
