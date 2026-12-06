@@ -577,13 +577,13 @@ fn running_totals_in_bodies_and_sub_summaries() {
     assert_eq!(body, ["40", "60", "70", "100", "100"]);
 }
 
-/// PRN-01 v1.5 §2.7 (PR12): a body cut across pages (option 64) splits
-/// its 40-line text between its lines; no line is printed twice.
-#[test]
-fn cut_text_splits_between_lines() {
+/// Two records on a layout whose body is 600 pt with option 64 and holds a
+/// 30-line text filling 73–527 (lines of 15 pt from 75, padding 2):
+/// record 2 has 60 pt left on page 1 (720 − 40 − 600 − 20), so its cut
+/// falls after L3.
+fn cut_db() -> Database {
     let mut db = db(&[("Ada", "X", "1"), ("Bob", "X", "1")]);
     let l = &mut db.layouts[0];
-    // Body 600 pt: record 2 has 60 pt left on page 1 (720 − 40 − 20).
     l.parts[2].height = 600.0;
     l.parts[2].options = 64;
     for p in &mut l.parts[3..] {
@@ -593,21 +593,105 @@ fn cut_text_splits_between_lines() {
         o.bounds.top += 580.0;
         o.bounds.bottom += 580.0;
     }
-    let text: Vec<String> = (1..=40).map(|k| format!("L{k}")).collect();
-    let mut t = obj(9, 61.0, 300.0, None, Some(&text.join("\r")));
-    t.bounds.bottom = 640.0;
+    let text: Vec<String> = (1..=30).map(|k| format!("L{k}")).collect();
+    let mut t = obj(9, 73.0, 300.0, None, Some(&text.join("\r")));
+    t.bounds.bottom = 527.0;
     l.objects.push(t);
+    db
+}
+
+/// PRN-01 v1.6 §2.7 (PR12, PR13): a body cut across pages (option 64) is
+/// drawn on both, clipped at the cut: its text splits between its lines,
+/// each line wholly on one page, none printed twice.
+#[test]
+fn cut_text_splits_between_lines() {
+    let db = cut_db();
     let (bytes, n) = pdf(&db, &Charts::new(), 1, &[0, 1], &[], &Paper::letter(), None).unwrap();
     assert_eq!(n, 2);
     let pages = page_views(&bytes);
     let count = |p: &str, k: usize| p.matches(&format!("(L{k}) Tj")).count();
-    let first: Vec<usize> = (1..=40).filter(|&k| count(&pages[0], k) == 2).collect();
+    let first: Vec<usize> = (1..=30).filter(|&k| count(&pages[0], k) == 2).collect();
     // Page 1: record 1 whole, record 2's first lines; page 2 the rest.
-    assert!(!first.is_empty() && first.len() < 10, "{first:?}");
-    for k in 1..=40 {
+    assert_eq!(first, [1, 2, 3]);
+    for k in 1..=30 {
         assert_eq!(count(&pages[0], k) + count(&pages[1], k), 2, "L{k}");
     }
-    assert_eq!(count(&pages[1], 40), 1);
+}
+
+/// PRN-01 v1.6 §2.7 (PR13): a text with a fill and a 2-point border
+/// crossing the cut is drawn on both pages, clipped at the cut: page 1
+/// keeps the fill and the top and side borders (the bottom one is past
+/// the clip), page 2 the fill, sides and bottom (the top one above it).
+#[test]
+fn cut_box_open_at_the_cut() {
+    use fmp12::theme::{Length, NORMAL, Rgba, SELF, Theme, Unit, Value, prop};
+    let mut db = cut_db();
+    let mut own = fmp12::theme::Props::new();
+    let red = Value::Color(Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    own.insert(prop::BACKGROUND_COLOR, red.clone());
+    for i in 0..4 {
+        own.insert(prop::BORDER_COLOR + i, red.clone());
+        let w = Length {
+            value: 2.0,
+            unit: Unit::Pt,
+        };
+        own.insert(prop::BORDER_WIDTH + i, Value::Length(w));
+    }
+    let mut theme = Theme::default();
+    theme
+        .styles
+        .insert((0, String::new()), [((SELF, NORMAL), own)].into());
+    db.themes = vec![theme];
+    let paper = Paper::letter();
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0, 1], &[], &paper).unwrap();
+    let ml = paper.margins[3];
+    // The cut band's group on page `i`: its height, the text's fill and
+    // its horizontal borders' y, in the group's coordinates.
+    let piece = |i: usize| {
+        let g = out.pages[i]
+            .groups
+            .iter()
+            .find(|g| g.bounds.top > 0.0)
+            .unwrap();
+        let ours = |s: &&Shape| (s.bounds().left - (ml + 300.0)).abs() < 1e-6;
+        let fill = g
+            .shapes
+            .iter()
+            .filter(ours)
+            .any(|s| matches!(s, Shape::Path { fill: Some(_), .. }));
+        let mut rules: Vec<f64> = g
+            .shapes
+            .iter()
+            .filter(ours)
+            .filter(|s| {
+                matches!(
+                    s,
+                    Shape::Path {
+                        geometry: Geometry::Line,
+                        ..
+                    }
+                )
+            })
+            .filter(|s| s.bounds().top == s.bounds().bottom)
+            .map(|s| s.bounds().top)
+            .collect();
+        rules.sort_by(f64::total_cmp);
+        (g.bounds.bottom - g.bounds.top, fill, rules)
+    };
+    let (h1, fill1, r1) = piece(0);
+    let (h2, fill2, r2) = piece(1);
+    assert!(fill1 && fill2);
+    assert_eq!(r1.len(), 2, "{r1:?}");
+    assert_eq!(r2.len(), 2, "{r2:?}");
+    // Page 1: top border inside, bottom border past the clip.
+    assert!(r1[0] >= 0.0 && r1[0] < h1 && r1[1] > h1, "{h1} {r1:?}");
+    // Page 2: top border above the clip, bottom border inside.
+    assert!(r2[0] < 0.0 && r2[1] > 0.0 && r2[1] <= h2, "{h2} {r2:?}");
 }
 
 #[test]
@@ -719,7 +803,12 @@ fn charts_in_pdf() {
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .unwrap();
     let found: Vec<usize> = (0..t.records.len()).collect();
-    let paper = Paper::letter().landscape();
+    // Landscape, made tall enough that the lowest chart (labels at 680)
+    // is on the page: text wholly outside the page is not written.
+    let paper = Paper {
+        height: 792.0,
+        ..Paper::letter().landscape()
+    };
     let (bytes, _) = pdf(&db, &charts, layout.id, &found, &[], &paper, None).unwrap();
     for s in [
         "(Two series) Tj",

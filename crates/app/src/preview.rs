@@ -182,6 +182,15 @@ pub fn draw(
     for band in &p.bands {
         let part = &layout.parts[band.part];
         let dy = mt + band.y - part.top - band.from;
+        // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part moved up
+        // by `from`, clipped to the piece (objects 1 px in, as below).
+        let painter = if band.cut(part) {
+            let top = page_rect.min.y + (mt + band.y) as f32 + 1.0;
+            let clip = Rect::from_x_y_ranges(page_rect.x_range(), top..=top + band.height as f32);
+            painter.with_clip_rect(clip.intersect(painter.clip_rect()))
+        } else {
+            painter.clone()
+        };
         // PRN-01 §2.5: hide when printing, slide left.
         let at = print::printed(
             layout,
@@ -215,44 +224,6 @@ pub fn draw(
                 page_rect.min + Vec2::new((b.right + ml) as f32, (b.bottom + dy) as f32),
             )
             .translate(Vec2::splat(1.0));
-            // PRN-01 v1.5 §2.7 (PR12): an object crossing the cut shows
-            // the text lines ending in this piece (lines of the font size
-            // × LEADING from the top padding), moved down to its top when
-            // the first crossed the cut; its box only where its top is.
-            let holds = band.holds(part, layout.absolute(o).top);
-            let (rel, rel_bottom) = (b.top - part.top, b.bottom - part.top);
-            let cut = rel < band.from || rel_bottom > band.from + band.height;
-            let (r, painter) = if cut {
-                let lh = f64::from(lk.font_size.max(4.0)) * fmstore::pdf::LEADING;
-                let pad = f64::from(lk.padding[0]);
-                let kept: Vec<f64> = (0..((rel_bottom - rel - pad) / lh).ceil().max(0.0) as usize)
-                    .map(|k| rel + pad + k as f64 * lh)
-                    .filter(|t| {
-                        fmstore::paginate::line_in_piece(
-                            band.from,
-                            band.height,
-                            part.height,
-                            t + lh,
-                        )
-                    })
-                    .collect();
-                match (kept.first(), kept.last()) {
-                    (Some(&first), Some(&last)) => {
-                        let shift = fmstore::paginate::line_shift(band.from, first) as f32;
-                        let r = r.translate(Vec2::new(0.0, shift));
-                        let y = |t: f64| r.min.y + (t - rel) as f32;
-                        let clip = Rect::from_x_y_ranges(r.x_range(), y(first)..=y(last + lh));
-                        (
-                            r,
-                            painter.with_clip_rect(clip.intersect(painter.clip_rect())),
-                        )
-                    }
-                    _ if holds => (r, painter.clone()),
-                    _ => continue,
-                }
-            } else {
-                (r, painter.clone())
-            };
             if crate::chart::draw(ui.ctx(), &painter, doc, layout, o, r, found, band.record) {
                 continue;
             }
@@ -286,17 +257,11 @@ pub fn draw(
                 cond_look = crate::objects::conditional_look(doc, theme, o, &v, oc);
                 &cond_look
             };
-            if holds {
-                lk.paint_box(&painter, r);
-            }
+            lk.paint_box(&painter, r);
             if o.kind == fmp12::layouts::kind::PORTAL {
                 chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
             }
-            if let Some(p) = o
-                .picture
-                .and_then(|id| doc.db.pictures.get(&id))
-                .filter(|_| holds)
-            {
+            if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
                 crate::container::picture(ui.ctx(), &painter, r, p.data());
             }
             if let Some(u) = o.url.as_ref() {

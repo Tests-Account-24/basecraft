@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use fmfind::sort::FoundSet;
 use fmfind::{RecordId, Table};
@@ -440,11 +441,6 @@ pub fn draw_pages(
     opts: &PdfOptions,
 ) -> Vec<PdfPage> {
     let measure = |t: &str| font.width(t, opts.font_size);
-    // One text line's height, as `plain_text` steps it.
-    let units = f64::from(font.units);
-    let line = (f64::from(font.ascent) - f64::from(font.descent) + f64::from(font.line_gap))
-        * opts.font_size
-        / units;
     pages
         .iter()
         .map(|page| PdfPage {
@@ -454,9 +450,9 @@ pub fn draw_pages(
                 .filter_map(|placed| {
                     let i = part_index(report, &placed.placed)?;
                     let part = parts.get(i)?;
-                    // A cut piece (PRN-01 v1.4 §2.7) shows the objects
-                    // whose top is in it, moved up by where it starts; a
-                    // text reaching into it, the lines it keeps (v1.5).
+                    // A cut piece (PRN-01 v1.6 §2.7, PR13) draws the part
+                    // moved up by where it starts, clipped to the piece
+                    // (the group's bounds): objects reaching into it too.
                     let part_top = part.top().unwrap_or(0.0);
                     let top = part_top + placed.from;
                     let height = report.get(i).map_or(0.0, |r| r.height);
@@ -475,36 +471,20 @@ pub fn draw_pages(
                         .iter()
                         .filter_map(|d| {
                             let o = objs.iter().find(|o| o.id == d.id)?;
-                            let mut bounds = Bounds {
+                            let bounds = Bounds {
                                 top: d.bounds.top - top,
                                 bottom: d.bounds.bottom - top,
                                 ..d.bounds
                             };
-                            let rel = d.bounds.top - part_top;
                             if o.kind == OBJ_LINE {
-                                return placed.holds(rel, height).then_some(Shape::Fill {
+                                return Some(Shape::Fill {
                                     bounds,
                                     rgb: opts.line_rgb,
                                 });
                             }
-                            // v1.5 PR12: the lines ending in this piece.
-                            let all = content(page, placed, o)?;
-                            let lines: Vec<(usize, &str)> = all
-                                .split(['\r', '\n'])
-                                .enumerate()
-                                .filter(|(k, _)| {
-                                    placed.keeps_line(rel + (*k as f64 + 1.0) * line, height)
-                                })
-                                .collect();
-                            let first = lines.first()?.0 as f64 * line;
-                            let dy = first + crate::paginate::line_shift(placed.from, rel + first);
-                            bounds.top += dy;
-                            bounds.bottom = (bounds.bottom + dy - first)
-                                .max(bounds.top + lines.len() as f64 * line);
-                            let text: Vec<&str> = lines.iter().map(|l| l.1).collect();
                             Some(Shape::Text {
                                 bounds,
-                                text: text.join("\n"),
+                                text: content(page, placed, o)?,
                                 font: 0,
                                 size: opts.font_size,
                                 rgb: opts.text_rgb,
@@ -836,6 +816,9 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
                 right: bounds.right + pad,
             });
             let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
+            // The group's clip in the shape's coordinates: text lines
+            // wholly outside it are left out (PRN-01 v1.6, a cut part).
+            let vis = -bounds.top..b.bottom - b.top - bounds.top;
             match shape {
                 Shape::Fill { rgb: c, .. } => {
                     o.s += &rgb(c);
@@ -847,7 +830,7 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
                     size,
                     rgb: c,
                     ..
-                } => plain_text(&mut o, text, *font, *size, c, fonts),
+                } => plain_text(&mut o, text, *font, *size, c, fonts, &vis),
                 Shape::Path {
                     geometry,
                     fill,
@@ -855,7 +838,7 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
                     dash,
                     ..
                 } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
-                Shape::Block(blk) => block(&mut o, blk, fonts),
+                Shape::Block(blk) => block(&mut o, blk, fonts, &vis),
                 Shape::Image { data, .. } => {
                     let size = jpeg_info(data)
                         .map(|(a, b, _)| (a, b))
@@ -890,7 +873,13 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
     o
 }
 
-/// v1.0 text: one face, one line per `\n` / `\r`.
+/// Whether a text line from `top` to `bottom` shows in `vis`.
+fn shown(top: f64, bottom: f64, vis: &Range<f64>) -> bool {
+    bottom > vis.start + 1e-6 && top < vis.end - 1e-6
+}
+
+/// v1.0 text: one face, one line per `\n` / `\r`; lines outside `vis`
+/// left out.
 fn plain_text(
     o: &mut Out,
     text: &str,
@@ -898,6 +887,7 @@ fn plain_text(
     size: f64,
     c: &[f64; 3],
     fonts: &mut [FontUse],
+    vis: &Range<f64>,
 ) {
     let Some(f) = fonts.get_mut(font) else {
         return;
@@ -914,7 +904,7 @@ fn plain_text(
             f.glyphs.entry(g).or_insert(ch);
             let _ = write!(gids, "{g:04X}");
         }
-        if !gids.is_empty() {
+        if !gids.is_empty() && shown(base - asc, base - asc + line, vis) {
             let n = o.font(font);
             o.s += "BT\r\n";
             o.s += &rgb(c);
@@ -1202,7 +1192,7 @@ pub fn wrap_runs_split(
 }
 
 /// §2.8.4–2.8.5: one `q q BT … ET Q Q` per run piece of each line.
-fn block(o: &mut Out, b: &TextBlock, fonts: &mut [FontUse]) {
+fn block(o: &mut Out, b: &TextBlock, fonts: &mut [FontUse], vis: &Range<f64>) {
     let width = b.bounds.right - b.bounds.left;
     let lines = lines_of(b, fonts);
     let mut base = 0.0;
@@ -1214,17 +1204,22 @@ fn block(o: &mut Out, b: &TextBlock, fonts: &mut [FontUse]) {
             .fold(0.0, f64::max);
         let size = if size > 0.0 { size } else { last_size };
         last_size = size;
+        let asc = line
+            .iter()
+            .filter_map(|&(i, _)| {
+                let r = &b.runs[i];
+                let f = fonts.get(r.font)?;
+                Some(f64::from(f.tt.ascent) * r.size / f64::from(f.tt.units))
+            })
+            .fold(0.0, f64::max);
         if li == 0 {
-            base = line
-                .iter()
-                .filter_map(|&(i, _)| {
-                    let r = &b.runs[i];
-                    let f = fonts.get(r.font)?;
-                    Some(f64::from(f.tt.ascent) * r.size / f64::from(f.tt.units))
-                })
-                .fold(0.0, f64::max);
+            base = asc;
         } else {
             base += LEADING * size;
+        }
+        // Wrapped lines too: a line outside the clip is left out.
+        if !shown(base - asc, base - asc + LEADING * size, vis) {
+            continue;
         }
         // Pieces: consecutive characters of one run.
         let mut pieces: Vec<(usize, String)> = vec![];
