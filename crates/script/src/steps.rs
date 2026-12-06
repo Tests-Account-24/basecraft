@@ -313,7 +313,17 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
-                let (t, r) = self.last_visited.ok_or(error::RECORD_MISSING)?;
+                // SCR-13 v1.3 §2.4, V14: a field not on the layout is 102,
+                // nothing written; with no earlier value, 0 and nothing
+                // changed, the field entered.
+                if crate::off_layout(host, f) {
+                    return Err(error::FIELD_MISSING);
+                }
+                let Some((t, r)) = self.last_visited else {
+                    host.window().field = Some(f);
+                    host.window().object.clear();
+                    return Ok(Flow::Next);
+                };
                 let db = host.db();
                 if db.table_of(f.to).map(|x| x.id) != Some(t) {
                     return Err(error::RECORD_MISSING);
@@ -1088,28 +1098,56 @@ impl Engine {
         self.edit_field(host, f, Value::text(text), action, sels)
     }
 
-    /// Copy Record (`all` = Copy All Records): the layout's fields of the
-    /// table, tab-separated, one record per line; the fields top to bottom
-    /// (SCR-12 v1.3 F10, `editsteps::copy_order`).
+    /// Copy Record (`all` = Copy All Records, the same order, one record
+    /// after the other): each record through `editsteps::record_copy`
+    /// (SCR-12 v1.3 F10, v1.4 §2.8): one value per field object of the
+    /// table, the repetition it shows, top to bottom; a portal's field
+    /// objects its shown rows; hidden tab panels included. 🔸 Related
+    /// fields outside a portal left out.
     fn copy_records(&mut self, host: &mut dyn Host, all: bool) -> Result<Flow, u32> {
-        let (table, _, rec) = Self::context(host);
-        let fields = editsteps::copy_order(layout_field_objects(host));
+        let (table, to, rec) = Self::context(host);
         let records = if all {
             host.window().found.clone()
         } else {
             vec![rec.ok_or(error::RECORD_MISSING)?]
         };
+        let layout = host.window().layout;
         let db = host.db();
+        let l = db.layouts.iter().find(|l| l.id == layout);
+        let copy = |r: usize| {
+            let Some(l) = l else { return String::new() };
+            let mut columns = vec![];
+            for o in l.objects.iter().filter(|o| o.kind == 1) {
+                let Some((t, f, rep)) = o.field else { continue };
+                let tid = db.table_of((t & 0xFFF) as u32).map(|t| t.id);
+                let value = |tid, r| {
+                    let v = db.value_rep(tid, r, f as u32, rep.max(1) as u32);
+                    v.to_text().replace('\r', "\u{b}")
+                };
+                let portal = o
+                    .parent
+                    .and_then(|p| l.objects.iter().find(|x| x.id == p))
+                    .and_then(|p| Some((p, p.portal?)));
+                if let Some((p, (pto, rows, first))) = portal {
+                    let related = db.related(to, r, (pto & 0xFFF) as u32);
+                    let (a, b) = navsteps::reachable(first, rows, related.len());
+                    let mut vals: Vec<String> = (a..=b)
+                        .filter_map(|i| related.get(i as usize - 1))
+                        .map(|&rr| tid.map_or(String::new(), |t| value(t, rr)))
+                        .collect();
+                    if vals.is_empty() {
+                        vals.push(String::new());
+                    }
+                    columns.push((l.absolute(p).top, vals));
+                } else if tid == Some(table) {
+                    columns.push((l.absolute(o).top, vec![value(table, r)]));
+                }
+            }
+            editsteps::record_copy(columns)
+        };
         let text = records
             .iter()
-            .map(|&r| {
-                fields
-                    .iter()
-                    .filter(|f| db.table_of(f.to).is_some_and(|t| t.id == table))
-                    .map(|f| db.value(table, r, f.field).to_text().replace('\r', "\u{b}"))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
+            .map(|&r| copy(r))
             .collect::<Vec<_>>()
             .join("\r");
         self.clipboard = Some(text.clone());
@@ -1316,14 +1354,6 @@ fn ui(r: UiRequest) -> Result<Flow, u32> {
 /// Fields of the current layout in object order (FileMaker's default tab
 /// order; ponytail: a custom tab order is not decoded).
 fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
-    layout_field_objects(host)
-        .into_iter()
-        .map(|f| f.1)
-        .collect()
-}
-
-/// The current layout's field objects in object order, with their top.
-fn layout_field_objects(host: &mut dyn Host) -> Vec<(f64, FieldRef)> {
     let layout = host.window().layout;
     host.db()
         .layouts
@@ -1333,14 +1363,11 @@ fn layout_field_objects(host: &mut dyn Host) -> Vec<(f64, FieldRef)> {
             l.objects
                 .iter()
                 .filter(|o| o.kind == 1)
-                .filter_map(|o| Some((o.bounds.top, o.field?)))
-                .map(|(top, (t, f, r))| {
-                    let f = FieldRef {
-                        to: (t & 0xFFF) as u32,
-                        field: f as u32,
-                        repetition: r.max(1) as u16,
-                    };
-                    (top, f)
+                .filter_map(|o| o.field)
+                .map(|(t, f, r)| FieldRef {
+                    to: (t & 0xFFF) as u32,
+                    field: f as u32,
+                    repetition: r.max(1) as u16,
                 })
                 .collect()
         })

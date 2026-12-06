@@ -546,7 +546,9 @@ fn objects(t: &mut Tally, nav: &Nav) {
             + &line("b", "0/P/n/1/0/fn/50/1")
             + &line("c", "0/P//0/2/po/50/1")
             + &line("d", "0/P/t/1/0/pt/50/1")
-            + &line("e", "102/P//0/0/po/50/1")),
+            // v1.4 §2.9, N24: after 102 no object is active (the v1.0
+            // row « po » withdrawn).
+            + &line("e", "102/P//0/0//50/1")),
     );
     t.log(
         nav,

@@ -170,6 +170,10 @@ pub const INSERT_CURRENT_DATE: u16 = 13;
 pub const INSERT_CURRENT_TIME: u16 = 14;
 pub const INSERT_CURRENT_USER: u16 = 60;
 pub const INSERT_FROM_INDEX: u16 = 11;
+/// SCR-13 v1.3 §2.4.
+pub const INSERT_FROM_URL: u16 = 160;
+pub const INSERT_FROM_DEVICE: u16 = 161;
+pub const INSERT_FROM_LAST_VISITED: u16 = 12;
 pub const RELOOKUP: u16 = 40;
 pub const REPLACE_FIELD_CONTENTS: u16 = 91;
 /// Navigation steps (SCR-11 §1).
