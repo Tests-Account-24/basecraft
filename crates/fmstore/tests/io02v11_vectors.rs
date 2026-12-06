@@ -961,3 +961,27 @@ fn io02v13_column_order() {
     );
     t.report("IO-02 v1.3 §2.5.1");
 }
+
+/// SCR-12 v1.5 F15–F17 through the runtime on layout `P`: `C::t` placed
+/// on the layout copies the first related record's value; the portal
+/// (5 rows) gives one line per related record; with none, one line.
+#[test]
+fn scr12v15_record_copy() {
+    let (f, _, _, p) = db();
+    let next = go_to_record(GoTo::Next {
+        exit_after_last: false,
+    });
+    let copy = fmstore::editing::copy(None, true);
+    let (mut rt, s) = runtime(&f, vec![vec![copy], vec![next.clone(), next.clone(), next]]);
+    ok(rt.enter_layout(p));
+    ok(rt.run(s[0], Value::empty(), &mut Lit));
+    // Record 1: no related record, 11 empty values on one line.
+    assert_eq!(rt.clipboard.text().as_deref(), Some("\t".repeat(10).as_str()));
+    ok(rt.run(s[1], Value::empty(), &mut Lit));
+    ok(rt.run(s[0], Value::empty(), &mut Lit));
+    // Record 4: `n` abc, `C::t`, `t` × 7, the portal, `t`.
+    let e = |n| vec![""; n];
+    let one = [vec!["abc", "c4_1"], e(7), vec!["c4_1", ""]].concat().join("\t");
+    let two = [e(9), vec!["c4_2", ""]].concat().join("\t");
+    assert_eq!(rt.clipboard.text(), Some(format!("{one}\r{two}")));
+}

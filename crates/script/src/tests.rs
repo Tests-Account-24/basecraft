@@ -1502,18 +1502,27 @@ fn v14_layout_cases() {
     let note = db
         .add_field(&mut file, i, &FieldSpec::new("Note", DataType::Text))
         .unwrap();
+    let amt = db
+        .add_field(&mut file, i, &FieldSpec::new("Amt", DataType::Text))
+        .unwrap();
     let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
     let (cto, ito) = (to(&db, "Clients"), to(&db, "Invoices"));
     let rel = RelationshipSpec::equal(cto, id, ito, cid);
+    db.add_relationship(&mut file, &rel).unwrap();
+    // SCR-13 v1.4 V16: `C2`, another occurrence of Clients (a self-join).
+    let c2 = db.add_occurrence(&mut file, c_t, "C2").unwrap();
+    let rel = RelationshipSpec::equal(cto, id, c2, id);
     db.add_relationship(&mut file, &rel).unwrap();
     for (k, n) in [("1", "TT"), ("2", "T2")] {
         let r = db.new_record(c_t).unwrap();
         db.set_values(c_t, r, &[(id, k.into()), (name, n.into())]);
     }
-    db.set_values(c_t, 0, &[(engine::rep_key(rp, 2), "R2".into())]);
-    for n in ["c", "", "x", "y"] {
+    for (k, v) in [(1, "R1"), (2, "R2"), (3, "R3")] {
+        db.set_values(c_t, 0, &[(engine::rep_key(rp, k), v.into())]);
+    }
+    for (n, a) in [("c", "12,5"), ("", ""), ("x", "20"), ("y", "7")] {
         let r = db.new_record(i).unwrap();
-        db.set_values(i, r, &[(cid, "1".into()), (note, n.into())]);
+        db.set_values(i, r, &[(cid, "1".into()), (note, n.into()), (amt, a.into())]);
     }
     let layout = db.layouts.iter().find(|l| l.name == "Clients").unwrap().id;
     let obj = |id: u64, top: f64, parent: Option<u64>| LayoutObject {
@@ -1615,4 +1624,50 @@ fn v14_layout_cases() {
     assert_eq!(e.run_step(&mut h, &all).last_error, 0);
     let both = format!("{one}\rT2\t\t\tT2");
     assert_eq!(e.clipboard.as_deref(), Some(both.as_str()));
+    // SCR-12 v1.5 F15–F17 (layout `CQ`): `Rp` showing 1 to 3, `Note`
+    // on the layout, a portal holding `Note` right of `Amt`, texts
+    // `MM <<Id>>` and `MR <<Invoices::Note>>`.
+    let text = |id, top, to, f| LayoutObject {
+        kind: 2,
+        text: Some(format!(
+            "M <<{}>>",
+            fmp12::layouts::merge_ref_text(to, f, true)
+        )),
+        ..obj(id, top, None)
+    };
+    let left = |o: LayoutObject, left| LayoutObject {
+        bounds: Bounds { left, ..o.bounds },
+        ..o
+    };
+    h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap().objects = vec![
+        field(1, 10.0, None, cto, name, 1),
+        LayoutObject {
+            repetitions: 3,
+            ..field(2, 40.0, None, cto, rp, 1)
+        },
+        field(3, 70.0, None, ito, note, 1),
+        LayoutObject {
+            portal: Some((ito as u64, 3, 1)),
+            ..obj(4, 100.0, None)
+        },
+        left(field(5, 0.0, Some(4), ito, note, 1), 80.0),
+        left(field(6, 0.0, Some(4), ito, amt, 1), 10.0),
+        text(7, 200.0, cto, id),
+        text(8, 230.0, ito, note),
+        // V16's `C2::Name`.
+        field(9, 400.0, None, c2, name, 1),
+    ];
+    assert_eq!(e.run_step(&mut h, &all).last_error, 0);
+    let f15 = "TT\tR1\u{1d}R2\u{1d}R3\tc\t12,5\tc\t1\tc\tTT\r\t\t\t\t\t\t\t\r\t\t\t20\tx\t\t\t";
+    let f17 = "T2\t\t\t\t\t2\t\tT2";
+    let want = format!("{f15}\r{f17}");
+    assert_eq!(e.clipboard.as_deref(), Some(want.as_str()));
+    // SCR-13 v1.4 V16: after record 2, Insert from Last Visited takes
+    // `T2` for `Name`, the current record's `TT` for `C2::Name`.
+    e.last_visited = Some((c_t, 1));
+    let last = |to| raw_step(sid::INSERT_FROM_LAST_VISITED, to, name, &[], bit::SELECT);
+    assert_eq!(e.run_step(&mut h, &last(c2)).last_error, 0);
+    assert_eq!(h.db.value(c_t, 0, name).to_text(), "TT");
+    assert_eq!(e.run_step(&mut h, &last(cto)).last_error, 0);
+    assert_eq!(h.db.value(c_t, 0, name).to_text(), "T2");
 }

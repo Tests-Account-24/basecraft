@@ -4775,10 +4775,12 @@ impl Runtime {
 
     /// Copy with no field (SCR-12 v1.2 §2.5): the current record through
     /// `editsteps::record_copy` (v1.3 F10, v1.4 §2.8): one value per field
-    /// object of its table, the repetition it shows, top to bottom; a
-    /// portal's field objects its shown rows; hidden tab panels included.
-    /// 🔸 Merge fields and related fields outside a portal left out. With
-    /// no layout, its table's fields in id order, repetition 1.
+    /// object, the repetitions it shows joined by U+001D (v1.5), top to
+    /// bottom; a portal's field objects their shown rows, left to right;
+    /// a related field outside a portal and each merge field of a text
+    /// object its first related record's value (v1.5 F15); hidden tab
+    /// panels included. With no layout, its table's fields in id order,
+    /// repetition 1.
     fn copy_record(&mut self) -> Result<u16, RecordError> {
         if !self.has_record()? {
             return Ok(COMMAND_UNAVAILABLE);
@@ -4789,29 +4791,66 @@ impl Runtime {
         let Some(objs) = self.layout_objects() else {
             for (i, (id, f)) in fields.iter().enumerate() {
                 let v = self.field_text(Some(&(*id, f.clone())), 1)?;
-                columns.push((i as f64, vec![v]));
+                columns.push(((i as f64, 0.0), vec![v]));
             }
             self.clipboard.set_text(&editsteps::record_copy(columns));
             return Ok(0);
         };
-        let top = |id| objs.absolute_bounds(id).map(|b| b.top);
+        let own = self.context_occurrence();
+        let at = |id| objs.absolute_bounds(id);
         for o in &objs.objects {
+            if o.kind == crate::layouts::OBJ_TEXT
+                && let (Some(text), Some(b)) = (&o.text, at(o.id))
+            {
+                for fr in editsteps::merge_fields(text, crate::merge::decode_ref) {
+                    let v = self.copy_value(fr, own, &fields, 1)?;
+                    columns.push(((b.top, 0.0), vec![v]));
+                }
+                continue;
+            }
             let Some(fo) = o.field else { continue };
             let rep = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
             if let Some(p) = Self::portal_of(&objs, o).and_then(|p| objs.get(p)) {
-                if let Some(at) = top(p.id) {
-                    columns.push((at, self.portal_column(p, fo.field, rep)));
+                if let (Some(pb), Some(b)) = (at(p.id), at(o.id)) {
+                    columns.push(((pb.top, b.left), self.portal_column(p, fo.field, rep)));
                 }
-            } else if self.occurrence_table(fo.field.occurrence) == Some(table)
-                && let Some(f) = fields.get(&fo.field.field)
-                && let Some(at) = top(o.id)
-            {
-                let v = self.field_text(Some(&(fo.field.field, f.clone())), rep)?;
-                columns.push((at, vec![v]));
+            } else if let Some(b) = at(o.id) {
+                let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+                let shown = (rep..rep.saturating_add(n))
+                    .map(|r| self.copy_value(fo.field, own, &fields, r))
+                    .collect::<Result<Vec<_>, _>>()?;
+                columns.push(((b.top, 0.0), vec![editsteps::repetitions_value(&shown)]));
             }
         }
         self.clipboard.set_text(&editsteps::record_copy(columns));
         Ok(0)
+    }
+
+    /// Repetition `rep` of field `f` in a whole-record copy: the current
+    /// record's when `f` is of the layout's occurrence `own`, else the
+    /// first related record's (SCR-12 v1.5 F15), empty without one.
+    fn copy_value(
+        &self,
+        f: scripts::FieldRef,
+        own: Option<u32>,
+        fields: &BTreeMap<u32, Field>,
+        rep: u16,
+    ) -> Result<String, RecordError> {
+        if own == Some(f.occurrence) {
+            return match fields.get(&f.field) {
+                Some(d) => self.field_text(Some(&(f.field, d.clone())), rep),
+                None => Ok(String::new()),
+            };
+        }
+        let fid = u16::try_from(f.field).unwrap_or(0);
+        let v = self
+            .related(f.occurrence, &[self.window().record.id])
+            .and_then(|(ids, t)| {
+                let id = *ids.first()?;
+                let r = &t.records.iter().find(|r| r.0 == id)?.1;
+                r.fields.get(&fid)?.get(&rep).cloned()
+            });
+        Ok(v.unwrap_or_default())
     }
 
     /// What a field object in `portal` copies (SCR-12 v1.4 §2.8, F12):
