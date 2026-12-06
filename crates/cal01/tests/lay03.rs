@@ -902,3 +902,69 @@ fn lay03_v14_vectors() {
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// LAY-03 v1.5 §2.11 (V43, V46, V47): formats 3–6 in the locale's order,
+/// each element followed by its separator, in German, English, Japanese
+/// and French files with the file's settings; « as entered » and format 7
+/// timestamps in the active locale's form.
+#[test]
+fn lay03_v15_vectors() {
+    let mut fails = Vec::new();
+    let mut is = |id: &str, got: String, want: &str| {
+        if got != want {
+            fails.push(format!("{id}: got {got:?}, want {want:?}"));
+        }
+    };
+    let formats = [D::AbbrevMonth, D::LongMonth, D::AbbrevWeekday, D::LongWeekday];
+    for (file, stored, wants) in [
+        (
+            fmlocale::de_de(),
+            "25.11.2020",
+            ["25. Nov ", "25. November ", "Mi, 25. Nov Mi", "Mittwoch, 25. November Mittwoch"],
+        ),
+        (
+            fmlocale::en_us(),
+            "11/25/2020",
+            ["Nov 25, 2020", "November 25, 2020", "Wed, Nov 25, 2020", "Wednesday, November 25, 2020"],
+        ),
+        (
+            fmlocale::ja_jp(),
+            "2020/11/25",
+            ["2020年11月25日2020", "令和2年11月25日令和2", "2020年11月25日2020", "令和2年11月25日令和2"],
+        ),
+        (
+            fmlocale::fr_fr(),
+            "25/11/2020",
+            ["25 nov. 2020", "25 novembre 2020", "mer. 25 nov. 2020", "mercredi 25 novembre 2020"],
+        ),
+    ] {
+        for (f, want) in formats.iter().zip(wants) {
+            let got = display(stored, "Date", &date(*f), 2026, file, loc(), false);
+            is(&format!("{} {f:?}", file.id_str), got, want);
+        }
+    }
+    let ja = fmlocale::ja_jp();
+    let got = display("2020/11/25", "Date", &date(D::AsEntered), 2026, ja, loc(), false);
+    is("V46 as entered", got, "2020/11/25");
+
+    // V47: a Japanese file's creation timestamp, system then file settings.
+    let ts = |date, style| FieldFormat {
+        date,
+        time: TimeFormat {
+            style,
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    let stored = "2026/12/06 3:57:14";
+    for (f, system, file) in [
+        (ts(D::AsEntered, T::AsEntered), "06/12/2026 03:57:14", "2026/12/06 3:57:14"),
+        (ts(D::Short4, T::Hms), "06/12/2026 3:57:14", "2026/12/06 3:57:14"),
+    ] {
+        let got = display(stored, "Timestamp", &f, 2026, ja, loc(), true);
+        is("V47 system", got, system);
+        let got = display(stored, "Timestamp", &f, 2026, ja, loc(), false);
+        is("V47 file", got, file);
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

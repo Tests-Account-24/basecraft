@@ -10,12 +10,40 @@ use calc::Value;
 use fmp12::formats::Format;
 use fmp12::schema::Locale;
 
+/// The file locale: its own stored names, quarters and long-date
+/// separators when it holds them (LAY-03 v1.5 §2.11), else its language's
+/// LOC-01 preset.
+pub fn elements(loc: &Locale) -> calc::Locale {
+    loc.elements
+        .unwrap_or_else(|| calc::value::preset(loc.language))
+}
+
+/// The elements of a file of `language` whose bytes are `file`, when its
+/// stored locale data differs from the preset's.
+pub fn read_elements(file: &[u8], language: u32) -> Option<calc::Locale> {
+    use std::sync::Mutex;
+    // ponytail: one copy per distinct locale, kept for the process.
+    static SEEN: Mutex<Vec<calc::Locale>> = Mutex::new(Vec::new());
+    let base = calc::value::preset(language);
+    let el = fmstore::locale_data::read(file).ok()??.apply(base);
+    if el == *base {
+        return None;
+    }
+    let mut seen = SEEN.lock().ok()?;
+    if let Some(&e) = seen.iter().find(|e| ***e == el) {
+        return Some(e);
+    }
+    let e: calc::Locale = Box::leak(Box::new(el));
+    seen.push(e);
+    Some(e)
+}
+
 /// The text a field shows for `v`, and the negative colour (RGB, bytes
 /// 22–24) when the number format asks for it. `None`: the value shows as
 /// stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
     let cf = &f.fmt;
-    let el = calc::value::preset(loc.language);
+    let el = elements(loc);
     let year = calc::value::cal_ctx(el).current_year;
     let system = fmlocale::system_locale();
     let use_system = calc::functions::use_system_formats().0;
@@ -25,6 +53,13 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
     };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
     let text = |s: String| Some((s, None));
+    // LAY-03 §2.9.6: either part of a timestamp as entered shows the whole
+    // as entered.
+    let entered = match v {
+        Value::Date(_) => cf.date == D::AsEntered,
+        Value::Timestamp(_) => cf.date == D::AsEntered || time_as_entered,
+        _ => false,
+    };
     match v {
         Value::Number(_)
             if matches!(
@@ -41,12 +76,13 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
             let color = (neg && cf.number.negative_color).then_some([c[0], c[1], c[2]]);
             Some((s, color))
         }
-        Value::Date(_) if cf.date == D::AsEntered => None,
+        // « As entered » shows in the file's form (as stored) unless the
+        // system's settings apply and differ (LAY-03 v1.4 §2.10, v1.5
+        // §2.11 V47).
+        Value::Date(_) | Value::Timestamp(_) if entered && (!use_system || el == system) => None,
         Value::Date(_) => text(show(v, "Date")),
         Value::Time(_) if time_as_entered => None,
         Value::Time(_) => text(show(v, "Time")),
-        // LAY-03 §2.9.6: either part as entered shows the whole as entered.
-        Value::Timestamp(_) if cf.date == D::AsEntered || time_as_entered => None,
         Value::Timestamp(_) => text(show(v, "Timestamp")),
         _ => None,
     }

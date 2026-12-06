@@ -744,3 +744,57 @@ fn json_unlisted_functions_continued() {
     }
     assert!(text(r#"JSONValueCount ( "nope" ; "" ; 1 )"#).starts_with("? * Line 1, Column 1"));
 }
+
+// ---------------------------------------------------------------- round 4
+// The round-4 answers (2026-12-06): CAL-16 v1.8 (MM08), CAL-18 v1.6
+// §2.10 (J45, J46).
+
+/// CAL-16 v1.8 §2.8 (MM08): on a tie the first argument is kept.
+#[test]
+fn mm08_ties_keep_the_first() {
+    check(
+        fr(),
+        &[
+            (r#"Max ( "abc" ; 0 )"#, "abc", 0),
+            (r#"Min ( "abc" ; 0 )"#, "abc", 0),
+            (r#"Max ( 0 ; "abc" )"#, "0", 0),
+            (r#"Min ( 0 ; "abc" )"#, "0", 0),
+            (r#"Max ( "abc" ; "0" )"#, "abc", 0),
+            (r#"Min ( "" ; 0 )"#, "0", 0),
+            (r#"Max ( "abc" ; "def" ; 0 )"#, "def", 0),
+        ],
+    );
+}
+
+/// CAL-18 v1.6 §2.10: object or array elements make JSONUniqueValues,
+/// JSONValueExists and JSONValueCount fail past `Let` and
+/// `EvaluationError` (J45); JSONRemoveValues at paths that are not
+/// arrays (J46).
+#[test]
+fn json_object_elements_and_remove_values_paths() {
+    let u = cal01::UNCATCHABLE;
+    let j45 = r#"JSONUniqueValues ( "[{\"a\":1},{\"a\":1}]" ; "" )"#;
+    check(
+        en(),
+        &[
+            (j45, "?", u),
+            (&format!("Let ( x = {j45} ; Length ( x ) )"), "?", u),
+            (&format!("EvaluationError ( {j45} )"), "?", u),
+            (r#"JSONUniqueValues ( "[[1],[1]]" ; "" )"#, "?", u),
+            (r#"JSONValueExists ( "[[1]]" ; "" ; "[1]" )"#, "?", u),
+            (r#"JSONValueCount ( "[1,{\"a\":1}]" ; "" ; 1 )"#, "?", u),
+            (r#"JSONGetElement ( "[{\"a\":1}]" ; "[0]" )"#, r#"{"a":1}"#, 0),
+            (r#"JSONRemoveValues ( "{\"a\":[1,2]}" ; "zz" ; "[1]" )"#, "", 0),
+            (r#"JSONRemoveValues ( "[1,2]" ; "[5]" ; "[1]" )"#, "", 0),
+            (r#"JSONRemoveValues ( "{\"a\":5}" ; "a" ; "[5]" )"#, "5", 0),
+            (r#"JSONRemoveValues ( "{\"a\":\"t\"}" ; "a" ; "[1]" )"#, "t", 0),
+            (r#"JSONRemoveValues ( "{\"a\":null}" ; "a" ; "[1]" )"#, "", 0),
+            (
+                r#"JSONRemoveValues ( "{\"a\":{\"k\":1}}" ; "a" ; "[1]" )"#,
+                r#"{"k":1}"#,
+                0,
+            ),
+            (r#"JSONRemoveValues ( "[[1,2],3]" ; "[0]" ; "[1]" )"#, "[2]", 0),
+        ],
+    );
+}

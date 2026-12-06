@@ -621,7 +621,7 @@ fn convert(v: &str, dt: DataType, format: Format, loc: &fmp12::schema::Locale) -
     }
     let cell = fmstore::xlsx::XCell::Num(v.to_string());
     let ty = crate::export::store_type(dt);
-    fmstore::xlsx::import_text(&cell, ty, calc::value::preset(loc.language))
+    fmstore::xlsx::import_text(&cell, ty, crate::format::elements(loc))
 }
 
 #[cfg(test)]

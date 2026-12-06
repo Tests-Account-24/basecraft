@@ -476,7 +476,11 @@ impl Database {
             value_lists: fmp12::valuelists::value_lists(file)?,
             accounts: fmp12::security::accounts(file)?,
             privilege_sets: fmp12::security::privilege_sets(file)?,
-            locale: fmp12::schema::locale(file)?,
+            locale: {
+                let mut l = fmp12::schema::locale(file)?;
+                l.elements = format::read_elements(file.bytes(), l.language);
+                l
+            },
             data_entry: fmstore::file_options::read_data_entry(file.bytes())
                 .ok()
                 .flatten()
@@ -503,7 +507,7 @@ impl Database {
     /// The file locale (LOC-01): the preset nearest the file's language.
     /// Conversions and `Evaluate` follow it.
     pub fn file_locale(&self) -> calc::Locale {
-        calc::value::preset(self.locale.language)
+        format::elements(&self.locale)
     }
 
     /// The Use System Formats state on opening the file (LOC-01 §2.3):
@@ -2713,7 +2717,7 @@ impl calc::Context for RecordContext<'_, '_> {
     /// The LOC-01 preset nearest the file's language (French, German,
     /// Japanese, else en-US).
     fn locale(&self) -> calc::Locale {
-        calc::value::preset(self.db.locale.language)
+        crate::format::elements(&self.db.locale)
     }
 
     fn custom_function(&self, name: &str) -> Option<std::sync::Arc<calc::CustomFunction>> {
