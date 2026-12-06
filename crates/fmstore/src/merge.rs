@@ -2,12 +2,13 @@
 //! object's text (`05/<object>/01`, XOR-5A).
 //!
 //! What is stored is not what layout mode shows:
-//! - `<<C::n>>` is `<<0003D000020107>>`: 5 bytes for the occurrence
-//!   (`00` + its [`id_value`], `03 D00002`), then 2 for the field
-//!   (`01 07`), in upper-case hex ([`encode_ref`], [`decode_ref`]);
-//!   v1.1 §2.4: the starter solutions put U+0001 U+0001 U+000E before the
-//!   hex ([`MERGE_PREFIX`], 🔸 its meaning); both forms are read, the bare
-//!   one is written, as FileMaker 26 does;
+//! - `<<C::n>>` is `<<` U+0001 U+0002 U+000E `0003D000020107>>` (v1.2
+//!   §2.4): a prefix, then 5 bytes for the occurrence (`00` + its
+//!   [`id_value`], `03 D00002`), then 2 for the field (`01 07`), in
+//!   upper-case hex ([`encode_ref`], [`decode_ref`]). The prefix's second
+//!   character is U+0001 for a field written without its occurrence
+//!   (`<<t>>`, [`MERGE_OWN`]), U+0002 with it ([`MERGE_QUALIFIED`]). Both
+//!   prefixes and the bare hex are read; the prefix is always written;
 //! - symbols are numbers: `{{1015}}` page, `{{1020}}` record, `{{1002}}`
 //!   date, `{{1029}}` time ([`SYMBOLS`], French names);
 //! - everything else (`<<$$v>>`, an unknown `<<v>>`, `{{PageNumber}}`) is
@@ -15,10 +16,10 @@
 //!
 //! [`scan`] finds the `<<…>>` / `{{…}}` placeholders; [`to_stored`] and
 //! [`to_display`] convert between the two forms over the file's names.
-//! Choices (🔸): a merge field must be qualified (`<<occurrence::field>>`)
-//! and names match without case; a field id above 127 (3-byte key) is
-//! written unpadded (16 digits); `{{NomUtilisateur}}`'s number is unknown,
-//! so it stays as typed.
+//! Choices (🔸): names match without case; an unqualified `<<field>>`
+//! is a field of the layout's occurrence (`own`); a field id above 127
+//! (3-byte key) is written unpadded (16 digits) after the same prefix;
+//! `{{NomUtilisateur}}`'s number is unknown, so it stays as typed.
 
 use crate::fields::read_fields;
 use crate::occurrences::read_occurrences;
@@ -78,14 +79,30 @@ pub fn encode_ref(r: FieldRef) -> Option<String> {
     Some(b.iter().map(|b| format!("{b:02X}")).collect())
 }
 
-/// LAY-09 v1.1 §2.4: the three control characters some stored merge
-/// fields have before their hex.
-pub const MERGE_PREFIX: &str = "\u{1}\u{1}\u{e}";
+/// LAY-09 v1.2 §2.4: the prefix of a merge field written without its
+/// occurrence name (`<<t>>`).
+pub const MERGE_OWN: &str = "\u{1}\u{1}\u{e}";
+/// The prefix of a merge field written with it (`<<fnd::t>>`).
+pub const MERGE_QUALIFIED: &str = "\u{1}\u{2}\u{e}";
 
-/// The field of a stored merge field's hex, with or without
-/// [`MERGE_PREFIX`]; `None` when it is not one.
+/// The stored inside of `<<…>>` for field `r`: the prefix (`qualified`:
+/// written with its occurrence name) and the hex.
+pub fn encode_merge(r: FieldRef, qualified: bool) -> Option<String> {
+    let prefix = if qualified {
+        MERGE_QUALIFIED
+    } else {
+        MERGE_OWN
+    };
+    Some(format!("{prefix}{}", encode_ref(r)?))
+}
+
+/// The field of a stored merge field's hex, after [`MERGE_OWN`],
+/// [`MERGE_QUALIFIED`] or bare; `None` when it is not one.
 pub fn decode_ref(s: &str) -> Option<FieldRef> {
-    let s = s.strip_prefix(MERGE_PREFIX).unwrap_or(s);
+    let s = [MERGE_OWN, MERGE_QUALIFIED]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+        .unwrap_or(s);
     if s.len() < 14 || !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -110,18 +127,26 @@ pub fn symbol_name(n: u32) -> Option<&'static str> {
     SYMBOLS.iter().find(|s| s.0 == n).map(|s| s.1)
 }
 
-/// Display form → stored form; `field` resolves `occurrence::field`.
-pub fn to_stored_with(display: &str, field: impl Fn(&str, &str) -> Option<FieldRef>) -> String {
+/// Display form → stored form; `field` resolves `<<occurrence::field>>`
+/// (`Some(occurrence)`) and `<<field>>` (`None`).
+pub fn to_stored_with(
+    display: &str,
+    field: impl Fn(Option<&str>, &str) -> Option<FieldRef>,
+) -> String {
     scan(display, |open, inner| match open {
         '<' => {
-            let (o, f) = inner.split_once("::")?;
-            Some(format!("<<{}>>", encode_ref(field(o, f)?)?))
+            let (o, f) = match inner.split_once("::") {
+                Some((o, f)) => (Some(o), f),
+                None => (None, inner),
+            };
+            Some(format!("<<{}>>", encode_merge(field(o, f)?, o.is_some())?))
         }
         _ => Some(format!("{{{{{}}}}}", symbol_number(inner)?)),
     })
 }
 
-/// Stored form → display form; `name` gives `(occurrence, field)`.
+/// Stored form → display form; `name` gives `(occurrence, field)`. A
+/// field stored after [`MERGE_OWN`] shows without its occurrence.
 pub fn to_display_with(
     stored: &str,
     name: impl Fn(FieldRef) -> Option<(String, String)>,
@@ -129,7 +154,11 @@ pub fn to_display_with(
     scan(stored, |open, inner| match open {
         '<' => {
             let (o, f) = name(decode_ref(inner)?)?;
-            Some(format!("<<{o}::{f}>>"))
+            Some(if inner.starts_with(MERGE_OWN) {
+                format!("<<{f}>>")
+            } else {
+                format!("<<{o}::{f}>>")
+            })
         }
         _ => Some(format!("{{{{{}}}}}", symbol_name(inner.parse().ok()?)?)),
     })
@@ -155,12 +184,16 @@ fn names(file: &[u8]) -> Vec<Named> {
         .collect()
 }
 
-/// [`to_stored_with`] over `file`'s occurrences and fields.
-pub fn to_stored(file: &[u8], display: &str) -> String {
+/// [`to_stored_with`] over `file`'s occurrences and fields; `own` is
+/// the layout's occurrence, for `<<field>>`.
+pub fn to_stored(file: &[u8], own: Option<u32>, display: &str) -> String {
     let all = names(file);
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     to_stored_with(display, |o, f| {
-        let (occ, _, fields) = all.iter().find(|x| same(&x.1, o))?;
+        let (occ, _, fields) = all.iter().find(|x| match o {
+            Some(o) => same(&x.1, o),
+            None => Some(x.0) == own,
+        })?;
         let (field, _) = fields.iter().find(|x| same(&x.1, f))?;
         Some(FieldRef {
             occurrence: *occ,
@@ -197,12 +230,18 @@ mod tests {
             field: 9,
         };
         assert_eq!(decode_ref("\u{1}\u{1}\u{e}0003D000040109"), Some(tasks));
-        assert_eq!(decode_ref("\u{1}\u{2}\u{e}0003D000040109"), None);
-        // FileMaker 26 writes the bare form (§2.3).
+        // v1.2 §2.4, MF03: U+0002 for a field written with its occurrence;
+        // the writer writes the prefix.
+        assert_eq!(decode_ref("\u{1}\u{2}\u{e}0003D000040109"), Some(tasks));
         assert_eq!(
-            to_stored_with("<<a::b>>", |_, _| Some(c)),
-            "<<0003D000020107>>"
+            to_stored_with("QD <<n>> <<C::t>>", |_, _| Some(c)),
+            "QD <<\u{1}\u{1}\u{e}0003D000020107>> <<\u{1}\u{2}\u{e}0003D000020107>>"
         );
+        let shown = to_display_with(
+            "<<\u{1}\u{1}\u{e}0003D000020107>> <<\u{1}\u{2}\u{e}0003D000020107>>",
+            |_| Some(("C".into(), "n".into())),
+        );
+        assert_eq!(shown, "<<n>> <<C::n>>");
         assert_eq!(decode_ref("v"), None);
         let s = scan("a<<<x>> {{y}} <<z", |o, i| Some(format!("[{o}{i}]")));
         assert_eq!(s, "a[<<x] [{y] <<z");

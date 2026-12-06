@@ -673,7 +673,11 @@ impl CondRow {
             let operand = |t| Some(operand_source(&self.value1, t, loc));
             let (src, value1, value2) = match self.op {
                 op::FORMULA => (Some(self.formula.clone()), String::new(), String::new()),
-                op::EMPTY..=op::AFTER_TODAY => (None, String::new(), String::new()),
+                // LAY-05 v1.3 §2.6: a confirmed condition stores a
+                // calculation (🔸 its form here; the operand is not read).
+                op::EMPTY..=op::AFTER_TODAY => {
+                    (operand(DataType::Text), String::new(), String::new())
+                }
                 op::MORE_DAYS_AFTER..=op::LESS_DAYS_BEFORE => (
                     operand(DataType::Number),
                     self.value1.clone(),

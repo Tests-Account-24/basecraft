@@ -449,10 +449,17 @@ pub fn draw_pages(
                 .filter_map(|placed| {
                     let i = part_index(report, &placed.placed)?;
                     let part = parts.get(i)?;
-                    let top = part.top().unwrap_or(0.0);
+                    // A cut piece (PRN-01 v1.4 §2.7) shows the objects
+                    // whose top is in it, moved up by where it starts.
+                    let top = part.top().unwrap_or(0.0) + placed.from;
+                    let height = report.get(i).map_or(0.0, |r| r.height);
                     let objs: Vec<&Object> = objects
                         .iter()
                         .filter(|o| part.objects.contains(&o.id))
+                        .filter(|o| {
+                            o.bounds
+                                .is_none_or(|b| placed.holds(b.top - top + placed.from, height))
+                        })
                         .collect();
                     let text = |o: &Object| content(page, placed, o);
                     let drawn = print_objects(objs.iter().copied(), text, &measure);

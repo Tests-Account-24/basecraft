@@ -46,8 +46,9 @@ fn para(mask: u16, align: u16) -> Vec<u8> {
 /// "end" bold 24 pt (Ctrl+Shift+B, Format › Size): offsets count the
 /// stored reference's characters.
 fn sample() -> (String, Vec<u8>) {
-    // The prefixed form of the templates (LAY-09 v1.1 §2.4).
-    let text = format!("C <<\u{1}\u{1}\u{e}{}>> end", merge_ref_text(130, 2));
+    // The prefixed form of the templates (LAY-09 v1.2 §2.4).
+    let text = format!("C <<{}>> end", merge_ref_text(130, 2, false));
+    assert!(text.starts_with("C <<\u{1}\u{1}\u{e}"));
     let b = block(
         &[(0, 2), (2, 0), (24, 1)],
         &[
@@ -187,7 +188,7 @@ fn styled_text_oracle_file() {
     l.objects[i].text_runs.clear();
     let (_, b) = sample();
     copy.id = l.objects.iter().map(|o| o.id).max().unwrap() + 1;
-    copy.text = Some(format!("C <<{}>> end", merge_ref_text(to, 1)));
+    copy.text = Some(format!("C <<{}>> end", merge_ref_text(to, 1, false)));
     copy.text_runs = vec![(1, b)];
     copy.bounds.left += 450.0;
     copy.bounds.right += 450.0;
