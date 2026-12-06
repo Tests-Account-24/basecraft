@@ -330,7 +330,7 @@ pub(crate) fn saved_bytes(
 /// after the header flag went to `00`; closing the window closes the
 /// session (counter, flag `AC`, page 0 last). A crash in between leaves
 /// flag `00`: the next opening checks the file ([`unclean_check`]).
-/// Only with [`prefs::in_place_saves`] on; by default the file is
+/// The default ([`prefs::in_place_saves`]); with it off, the file is
 /// replaced whole ([`write_atomic`]).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -413,23 +413,31 @@ impl Drop for OnDisk {
     }
 }
 
-/// STO-05 §2.4: a file left open (flag `00`, a crash) is checked when it
-/// is opened again (`fmstore::session::recover_at_open`): every page but
-/// page 0, nothing written to the file, the lines appended to
-/// `Recuperer.log` next to it when the file is writable. Returns whether
-/// it was unclean, and the alert when the check finds damage (else
+/// STO-05 v1.1 §2.4.2: a file left open (flag `00`, a crash) is checked
+/// when it is opened again (`fmstore::session::recover_at_open`): every
+/// page but page 0, nothing written to the file, the lines appended to
+/// `Recuperer.log` next to it (also for a read-only file; none when the
+/// folder takes no new file). Returns whether it was unclean, and the
+/// alert when the check finds damage: the file is then not opened (else
 /// nothing: FileMaker opens it without a message).
 #[cfg(not(target_arch = "wasm32"))]
-fn unclean_check(path: &std::path::Path, bytes: &[u8], writable: bool) -> (bool, Option<String>) {
+fn unclean_check(path: &std::path::Path, bytes: &[u8]) -> (bool, Option<String>) {
     let r = fmstore::session::recover_at_open(
         &mut fmstore::runtime::RealFs,
         path,
         bytes,
         recover_ui::now(),
-        writable,
     );
+    let name = || {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     match r {
-        Some(r) => (true, (!r.check.ok()).then(|| r.check.alert())),
+        Some(r) => (
+            true,
+            (!r.ok()).then(|| fmstore::session::damaged_alert(&name())),
+        ),
         None => (false, None),
     }
 }
@@ -437,8 +445,9 @@ fn unclean_check(path: &std::path::Path, bytes: &[u8], writable: bool) -> (bool,
 /// Writes `bytes` to `path` so that a crash leaves either the old file or
 /// the new one, never half of it: a temporary file next to it, flushed,
 /// then renamed over it (an atomic replace on Windows and Unix). Used for
-/// every save by default; with [`prefs::in_place_saves`] on, the open
-/// file's own writes go through [`OnDisk`].
+/// copies, new paths and encrypted files, and for every save with
+/// [`prefs::in_place_saves`] off; otherwise the open file's own writes go
+/// through [`OnDisk`].
 #[cfg(not(target_arch = "wasm32"))]
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -631,17 +640,20 @@ impl App {
                     .file_stem()
                     .map_or("BaseCraft".into(), |s| s.to_string_lossy().into_owned());
                 let writable = std::fs::metadata(p).is_ok_and(|m| !m.permissions().readonly());
-                let (unclean, damaged) = unclean_check(p, &b, writable);
+                let (unclean, damaged) = unclean_check(p, &b);
+                // §2.4.2: a damaged file is not opened; one OK button.
+                if let Some(alert) = damaged {
+                    self.messages.push((String::new(), alert));
+                    return;
+                }
                 // In-place saves hold the file from now on, so that the
-                // next clean close writes the counter and flag `AC`.
+                // next clean close writes the counter and flag `AC` (§2.4,
+                // T09, T13). A read-only file is never written (T12).
                 let hold =
                     unclean && writable && prefs::in_place_saves() && !fmp12::ear::is_encrypted(&b);
                 self.disk.close();
                 self.open(name, b);
                 if let Some(d) = self.doc.as_mut() {
-                    if damaged.is_some() {
-                        self.error = damaged;
-                    }
                     if hold {
                         self.disk.hold(p);
                     }
@@ -919,9 +931,9 @@ impl App {
                     .save_file(),
             };
             let Some(t) = target else { return };
-            // A whole new file swapped in, unless in-place saves are on
-            // (STO-05): then the file's own pages in place; copies, new
-            // and encrypted files are always written whole.
+            // The file's own pages in place (STO-05, the default); a whole
+            // new file swapped in with in-place saves off. Copies, new and
+            // encrypted files are always written whole.
             let own = prefs::in_place_saves()
                 && !as_copy
                 && d.path.as_ref() == Some(&t)

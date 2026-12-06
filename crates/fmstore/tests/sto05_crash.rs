@@ -147,10 +147,10 @@ fn crash_after_commit() {
     );
 
     // Reopening: check, log, nothing written to the database.
-    let r = recover_at_open(&mut RealFs, &path, &c1, AT, true);
+    let r = recover_at_open(&mut RealFs, &path, &c1, AT);
     let r = r.unwrap_or_else(|| panic!("no recovery on flag 00"));
     let blocks = page_count(&c1) - 1;
-    assert!(r.check.ok(), "{:?}", r.check.errors);
+    assert!(r.ok(), "{:?}", r.before);
     assert_eq!((r.blocks, r.max_stamp), (blocks, max_page_stamp(&c1)));
     let log = ok(std::fs::read_to_string(recover::log_path(&path)));
     let name = "crash.fmp12";
@@ -174,13 +174,19 @@ fn crash_after_commit() {
     assert!(counter(&c4) >= u128::from(max_page_stamp(&c4)));
     assert!(recover::check(&c4).ok());
     assert_eq!(value(&c4, table, field, id).as_deref(), Some("edit2"));
-    assert!(recover_at_open(&mut RealFs, &path, &c4, AT, true).is_none());
+    assert!(recover_at_open(&mut RealFs, &path, &c4, AT).is_none());
 
-    // A file that cannot be written: no log.
+    // A folder where the log cannot be created: the check runs, no log.
+    struct NoCreate;
+    impl fmstore::runtime::FileSystem for NoCreate {
+        fn is_file(&self, _: &std::path::Path) -> bool {
+            false
+        }
+    }
     let ro = dir.join("ro.fmp12");
     ok(std::fs::write(&ro, &c1));
     let _ = std::fs::remove_file(recover::log_path(&path));
-    assert!(recover_at_open(&mut RealFs, &ro, &c1, AT, false).is_some());
+    assert!(recover_at_open(&mut NoCreate, &ro, &c1, AT).is_some());
     assert!(!recover::log_path(&ro).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -251,7 +257,7 @@ fn outcome(torn: &[u8], old: &Items, new: &Items) -> Outcome {
     let opens = s.is_ok();
     let check_ok = s.is_ok_and(|s| {
         s.recovery()
-            .map_or_else(|| recover::check(torn).ok(), |r| r.check.ok())
+            .map_or_else(|| recover::check(torn).ok(), |r| r.ok())
     });
     let items: Items = scan_items(torn).ok();
     Outcome {

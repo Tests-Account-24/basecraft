@@ -2,7 +2,11 @@
 //!
 //! Every command prints one JSON document on stdout. Errors print
 //! `{"error": "..."}` and exit with status 1. Nothing is written to disk
-//! unless `-o <out.fmp12>` or `--in-place` is given.
+//! unless `-o <out.fmp12>` or `--in-place` is given. `--in-place` writes
+//! the file it opened as FileMaker does: only the changed pages, in place
+//! (STO-05); `--whole-file` writes it as a whole new file instead. A file
+//! left open by a crash is checked at opening (`Recuperer.log` next to
+//! it) and refused when damaged.
 //!
 //! ```text
 //! basecraft-cli info    <file>
@@ -83,18 +87,22 @@ struct Doc {
 impl Doc {
     fn open(path: &str, login: Option<&Login>) -> Res<Doc> {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        // STO-05 §2.4: a file left open by a crash (flag `00`) is checked,
-        // and the check logged in `Recuperer.log` when the file is writable.
-        let writable = std::fs::metadata(path).is_ok_and(|m| !m.permissions().readonly());
+        // STO-05 §2.4.2: a file left open by a crash (flag `00`) is checked
+        // and the check logged in `Recuperer.log`; a damaged one is not
+        // opened.
+        let p = std::path::Path::new(path);
         if let Some(r) = fmstore::session::recover_at_open(
             &mut fmstore::runtime::RealFs,
-            std::path::Path::new(path),
+            p,
             &bytes,
             recover::now(),
-            writable,
-        ) && !r.check.ok()
+        ) && !r.ok()
         {
-            eprintln!("{path}: {}", r.check.alert());
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            return Err(fmstore::session::damaged_alert(&name));
         }
         let file = if fmp12::ear::is_encrypted(&bytes) {
             let pw = encryption_password(path, fmp12::ear::hint(&bytes))?;
@@ -227,12 +235,10 @@ impl Doc {
         Ok(json!({ "saved": out }))
     }
 
-    /// Writes the file to `out`. With `in_place` (`--in-place`, no `-o`),
-    /// the file's changed pages in place, as FileMaker does (STO-05,
-    /// `fmstore::session`), then closed; otherwise a whole file.
-    /// ponytail: the app saves in place only on request (`in_place_saves`):
-    /// a crash in the middle of a commit can leave a file that passes the
-    /// check with records lost (`fmstore` test `sto05_crash`).
+    /// Writes the file to `out`. With `in_place` (the file it opened, no
+    /// `-o`, no `--whole-file`), only the changed pages, in place, as
+    /// FileMaker does (STO-05, `fmstore::session`), then closed; otherwise
+    /// a whole file (also when no session opens on it).
     fn save(&mut self, out: &str, in_place: bool) -> Res<Json> {
         let bytes = self.db.save(&self.file).map_err(|e| e.to_string())?;
         // An encrypted file is written encrypted again (FORMAT.md §17).
@@ -578,6 +584,8 @@ struct Opts {
     answer: usize,
     out: Option<String>,
     in_place: bool,
+    /// `--whole-file`: write the opened file as a whole new file.
+    whole_file: bool,
     kind: Option<String>,
     // export / import / print-pdf
     format: Option<String>,
@@ -624,6 +632,7 @@ fn opts(args: &[String]) -> Res<Opts> {
         answer: 1,
         out: None,
         in_place: false,
+        whole_file: false,
         kind: None,
         format: None,
         fields: Vec::new(),
@@ -678,6 +687,7 @@ fn opts(args: &[String]) -> Res<Opts> {
             "--layout" => o.layout = Some(val("--layout")?),
             "--answer" => o.answer = val("--answer")?.parse().map_err(|_| "bad --answer")?,
             "--in-place" => o.in_place = true,
+            "--whole-file" => o.whole_file = true,
             "--kind" => o.kind = Some(val("--kind")?),
             "--format" => o.format = Some(val("--format")?),
             "--field" => o.fields.push(val("--field")?),
@@ -779,7 +789,7 @@ fn run(d: &mut Doc, cmd: &str, o: &Opts) -> Res<Json> {
         ),
         "save" => {
             let out = o.out.clone().unwrap_or_else(|| d.path.clone());
-            d.save(&out, o.in_place && o.out.is_none())
+            d.save(&out, !o.whole_file && o.out.is_none())
         }
         "save-xml" => {
             let out = o.out.clone().ok_or("save-xml: give -o <out.xml>")?;
@@ -893,15 +903,15 @@ fn main_inner() -> Res<Json> {
             "new" | "set" | "delete" | "run-script" | "import" | "schema"
         )
     {
-        let target = match (&o.out, o.in_place) {
+        let target = match (&o.out, o.in_place || o.whole_file) {
             (Some(p), _) => p.clone(),
             (None, true) => file.clone(),
             (None, false) => {
                 return Ok(json!({ "result": result, "saved": null,
-                    "note": "dry run: add -o <out.fmp12> or --in-place to write" }));
+                    "note": "dry run: add -o <out.fmp12>, --in-place or --whole-file to write" }));
             }
         };
-        d.save(&target, o.in_place && o.out.is_none())?;
+        d.save(&target, !o.whole_file && o.out.is_none())?;
         return Ok(json!({ "result": result, "saved": target }));
     }
     Ok(result)

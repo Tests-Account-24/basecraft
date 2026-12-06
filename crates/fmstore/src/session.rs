@@ -1,13 +1,13 @@
-//! STO-05 v1.0: consistent writing to an open file (§2.5).
+//! STO-05 v1.1: consistent writing to an open file (§2.5).
 //!
 //! A [`Session`] is one opening of a file, over a [`PageIo`] (a real file,
 //! [`FileIo`], or memory, [`MemIo`]):
 //! - [`Session::open`] reads the file and writes nothing (§2.1). A file
-//!   left with flag `00` is checked (every page but page 0,
-//!   [`crate::recover::check`]): the counter restarts from the largest
-//!   page stamp, nothing is written, and a [`Recovery`] gives the lines
-//!   FileMaker puts in `Recuperer.log` (§2.4); [`recover_at_open`]
-//!   appends them next to a writable file;
+//!   left with flag `00` is checked (every page but page 0, [`Recovery`],
+//!   §2.4.2): the counter restarts from the largest page stamp, in memory
+//!   only, and a [`Recovery`] gives the lines FileMaker puts in
+//!   `Recuperer.log`; [`recover_at_open`] appends them next to the file.
+//!   A damaged file is refused ([`SessionError::Damaged`]);
 //! - [`Session::commit`] runs an edit on a copy of the file (any of the
 //!   crate's whole-file functions: [`crate::update::put`], the record and
 //!   schema writers …) and writes at once, in place, only the pages whose
@@ -17,7 +17,10 @@
 //!   header counter is not updated. An edit that fails writes nothing;
 //! - [`Session::close_with`] writes the session data (a hook, 🔸 §2.3),
 //!   restamps its pages with old stamp + (new counter − old counter), then
-//!   writes page 0 last: counter = the largest stamp, flag `AC`.
+//!   writes page 0 last: counter = the largest stamp, flag `AC`. A
+//!   session on a cleanly closed file that wrote nothing writes nothing
+//!   (v1.1 §2.4.2, T08); a file opened with flag `00` gets its clean
+//!   close (§2.4, T09, T13).
 //!
 //! No other file is created during a session (§2.3); `Recuperer.log` only
 //! by [`recover_at_open`], at an unclean opening. Choices where the spec is silent
@@ -33,7 +36,7 @@ use crate::header::{
     FLAG_DIRTY, FLAG_OFFSET, Header, HeaderError, PAGE_SIZE, PAGE_STAMP_OFFSET, max_page_stamp,
 };
 use crate::pages::{Page, ROOT_PAGE, chain, page_count};
-use crate::recover::{self, CheckReport, LogLine, LogTime};
+use crate::recover::{self, LogLine, LogTime};
 use crate::runtime::FileSystem;
 
 /// Page-level access to the stored file.
@@ -151,6 +154,9 @@ pub enum SessionError<E = std::convert::Infallible> {
     Edit(E),
     /// Reading or writing the file failed.
     Io(io::Error),
+    /// The check at an unclean opening found damage (§2.4.2): the file is
+    /// not opened and not written.
+    Damaged(Box<Recovery>),
 }
 
 impl<E: fmt::Display> fmt::Display for SessionError<E> {
@@ -159,6 +165,9 @@ impl<E: fmt::Display> fmt::Display for SessionError<E> {
             Self::Open(e) => e.fmt(f),
             Self::Edit(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
+            Self::Damaged(_) => f.write_str(
+                "the file is damaged (consistency check failed, error 805): use Recover",
+            ),
         }
     }
 }
@@ -171,58 +180,128 @@ impl<E> From<io::Error> for SessionError<E> {
     }
 }
 
-/// The consistency check run on a file opened with flag `00` (§2.4).
+/// « page 0, niveau physique L incorrect » (§2.4.2, T11).
+pub const PHYSICAL_LEVEL: u16 = 8436;
+
+/// The check run on a file opened with flag `00` (§2.4.2). Rules where
+/// the spec shows only its two damages (🔸):
+/// - every page 1 … N−1 gets the structure test of the consistency check
+///   (8440, [`crate::recover`]), logged before the « Réinitialiser »
+///   line (T10);
+/// - a page 2 … N−1 whose next link (0x04) names a page past the end of
+///   the file gives 8436 « page 0, niveau physique L incorrect », L its
+///   kind, once per level, after the « Réinitialiser » line (T11);
+/// - the reset value is the largest stamp of the pages that pass the
+///   structure test (T10: one less than the file's largest, 🔸 §5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovery {
     /// Pages checked: every page but page 0.
     pub blocks: usize,
     /// The largest page stamp, where the counter restarts.
     pub max_stamp: u32,
-    /// The check of pages 1 … N−1 ([`recover::check`]); its alert when it
-    /// finds damage (STO-06).
-    pub check: CheckReport,
+    /// Error lines written before the « Réinitialiser » line.
+    pub before: Vec<LogLine>,
+    /// Error lines written after it.
+    pub after: Vec<LogLine>,
 }
 
 impl Recovery {
     /// The check of `file` when its flag is `00`, `None` when it was
-    /// closed cleanly (or has no header). Reads only.
+    /// closed cleanly (or has no header): no check, no log. Reads only.
     pub fn of(file: &[u8]) -> Option<Self> {
         if Header::parse(file).ok()?.closed_cleanly() {
             return None;
         }
-        let check = recover::check(file);
+        let n = page_count(file) as u32;
+        let mut before = Vec::new();
+        let mut max_stamp = 0;
+        for p in 1..n {
+            if recover::page_sound(file, p) {
+                max_stamp = max_stamp.max(stamp_of(file, p));
+            } else {
+                before.push(LogLine {
+                    code: recover::STRUCTURE,
+                    message: format!("ERREUR : page {p}, structure incorrecte"),
+                });
+            }
+        }
+        let levels: BTreeSet<u16> = (2..n)
+            .filter_map(|p| Page::at(file, p))
+            .filter(|p| p.next() >= n)
+            .map(|p| p.kind())
+            .collect();
+        let after = levels
+            .into_iter()
+            .map(|l| LogLine {
+                code: PHYSICAL_LEVEL,
+                message: format!("ERREUR : page 0, niveau physique {l} incorrect"),
+            })
+            .collect();
         Some(Self {
-            blocks: check.total as usize,
-            max_stamp: max_page_stamp(file),
-            check,
+            blocks: n.saturating_sub(1) as usize,
+            max_stamp,
+            before,
+            after,
         })
     }
 
-    /// The lines FileMaker appends to `Recuperer.log` (§2.4, STO-06 §2.5):
-    /// « … démarré sur un fichier incorrectement fermé … », the counter
-    /// reset when the header counter is below the largest stamp, then the
-    /// closing line (or the check's errors and 805).
+    /// Whether the check found no damage: the file opens silently.
+    pub fn ok(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// The lines FileMaker appends to `Recuperer.log` (§2.4.2): « démarré
+    /// sur un fichier incorrectement fermé », the errors and the
+    /// « Réinitialiser » line (always), then « terminé » or « ECHEC …,
+    /// erreur 805 ».
     pub fn log_lines(&self) -> Vec<LogLine> {
-        self.check.log_lines(true)
+        let n = self.blocks;
+        let info = |message: String| LogLine { code: 0, message };
+        let mut out = vec![info(format!(
+            "*** Contrôle de cohérence démarré sur un fichier incorrectement fermé, {n} bloc(s) à contrôler au total"
+        ))];
+        out.extend(self.before.iter().cloned());
+        out.push(info(format!(
+            "Réinitialiser numéro de séquence de bloc maximum à {}",
+            self.max_stamp
+        )));
+        out.extend(self.after.iter().cloned());
+        out.push(if self.ok() {
+            info(format!(
+                "*** Contrôle de cohérence terminé, {n} bloc(s) contrôlé(s)"
+            ))
+        } else {
+            LogLine {
+                code: recover::CHECK_FAILED_CODE,
+                message: "ECHEC du contrôle de cohérence, erreur 805".into(),
+            }
+        });
+        out
     }
 }
 
-/// §2.4 at the opening of the file at `path`, read as `file`: `None` when
-/// it was closed cleanly. Otherwise every page but page 0 is checked and,
-/// when `writable`, the lines are appended to `Recuperer.log` next to it
-/// at `at`. The database itself is not written. The text is French
-/// whatever the application's language: the spec gives no other.
+/// The alert shown instead of opening a damaged file (§2.4.2), one `OK`
+/// button; `file_name` with its extension.
+pub fn damaged_alert(file_name: &str) -> String {
+    format!(
+        "\u{201C}{file_name}\u{201D} ne peut être ouvert car il est endommagé. Utilisez la commande Récupérer pour récupérer le fichier."
+    )
+}
+
+/// §2.4.2 at the opening of the file at `path`, read as `file`: `None`
+/// when it was closed cleanly. Otherwise every page but page 0 is checked
+/// and the lines are appended to `Recuperer.log` next to it at `at`, also
+/// for a read-only file; a folder where the log cannot be created gets
+/// none, silently. The database itself is not written. The text is
+/// French whatever the application's language: the spec gives no other.
 pub fn recover_at_open(
     fs: &mut dyn FileSystem,
     path: &Path,
     file: &[u8],
     at: LogTime,
-    writable: bool,
 ) -> Option<Recovery> {
     let r = Recovery::of(file)?;
-    if writable {
-        recover::append_log(fs, path, at, &r.log_lines());
-    }
+    recover::append_log(fs, path, at, &r.log_lines());
     Some(r)
 }
 
@@ -247,7 +326,8 @@ impl Session<FileIo> {
 
 impl<I: PageIo> Session<I> {
     /// Reads the file and runs the opening checks ([`Header::open`]).
-    /// Writes nothing, also when the flag is `00` (C2 = C3).
+    /// Writes nothing, also when the flag is `00` (C2 = C3). A flag-`00`
+    /// file that fails the check is refused (§2.4.2).
     pub fn open(mut io: I) -> Result<Self, SessionError> {
         let mut image = io.read_all()?;
         let header = Header::open(&image).map_err(SessionError::Open)?;
@@ -255,6 +335,9 @@ impl<I: PageIo> Session<I> {
         // and left on disk until a write changes the page count.
         image.truncate(page_count(&image) * PAGE_SIZE);
         let recovery = Recovery::of(&image);
+        if let Some(r) = recovery.as_ref().filter(|r| !r.ok()) {
+            return Err(SessionError::Damaged(Box::new(r.clone())));
+        }
         // Spec: reset to the largest stamp. Spec silent on a header counter
         // above it (bits beyond 32, or no page written after a crash):
         // the larger is kept, so no stamp is ever reused.
@@ -348,11 +431,15 @@ impl<I: PageIo> Session<I> {
     ///    `AC`.
     ///
     /// A session that wrote nothing, on a file that was closed cleanly,
-    /// writes nothing at close either.
+    /// writes nothing at close, not even its session data (v1.1 §2.4.2,
+    /// T08): `session_data` is then not called.
     pub fn close_with<E>(
         mut self,
         session_data: impl FnOnce(&mut Vec<u8>) -> Result<Vec<u32>, E>,
     ) -> Result<I, SessionError<E>> {
+        if self.image[FLAG_OFFSET] != FLAG_DIRTY {
+            return Ok(self.io);
+        }
         let mut work = self.image.clone();
         let extra = session_data(&mut work).map_err(SessionError::Edit)?;
         work.truncate(self.image.len());
@@ -361,10 +448,6 @@ impl<I: PageIo> Session<I> {
             .into_iter()
             .chain(extra.into_iter().filter(|&p| (1..n).contains(&p)))
             .collect();
-        if pages.is_empty() && self.image[FLAG_OFFSET] != FLAG_DIRTY {
-            return Ok(self.io);
-        }
-        self.begin_write()?;
         let old = self.header.counter();
         let delta = (self.counter + 1).saturating_sub(old);
         for p in pages {

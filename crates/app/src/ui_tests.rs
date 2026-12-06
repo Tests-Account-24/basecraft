@@ -3119,9 +3119,15 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 /// The Invoices sizes of the file on disk at `p`.
+/// Read from a copy in its own folder: the file is written in place and
+/// has flag `00` while open, so opening it again would run the unclean
+/// opening check (and log) next to it.
 fn sizes_on_disk(p: &std::path::Path) -> Vec<String> {
+    let owner = p.parent().and_then(|d| d.file_name()).unwrap();
+    let peek = temp_dir(&format!("peek_{}", owner.to_string_lossy())).join("Shop.fmp12");
+    std::fs::copy(p, &peek).unwrap();
     let mut a = App::default();
-    a.open_path(p);
+    a.open_path(&peek);
     let db = &a.doc.as_ref().expect("reopened").db;
     let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
     let f = t.field_by_name("Size").unwrap().id;
@@ -3227,6 +3233,135 @@ fn read_only_file_asks_on_close() {
     #[allow(clippy::permissions_set_readonly_false)]
     perm.set_readonly(false);
     std::fs::set_permissions(&p, perm).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The Shop fixture written to `name`/Shop.fmp12, flag `AC`.
+fn shop_on_disk(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
+    let dir = temp_dir(name);
+    let p = dir.join("Shop.fmp12");
+    let shop = shop_app();
+    let bytes = saved_bytes(shop.doc.as_ref().unwrap(), None).unwrap();
+    assert_eq!(bytes[0x800], 0xAC);
+    std::fs::write(&p, &bytes).unwrap();
+    (dir, p, bytes)
+}
+
+/// STO-05: an autosave writes the open file itself, in place (a handle
+/// opened before sees the new bytes; no temporary file), flag `00` while
+/// it is open, `AC` once closed, and it reopens with the edit.
+#[test]
+fn saves_in_place_by_default() {
+    use std::io::{Read, Seek};
+    let (dir, p, bytes) = shop_on_disk("inplace");
+    let mut held = std::fs::File::open(&p).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    let (tid, f) = {
+        let t = &app.doc.as_ref().unwrap().db.tables[0];
+        (t.id, t.field_by_name("Name").unwrap().id)
+    };
+    let d = app.doc.as_mut().unwrap();
+    assert!(!d.db.tables[0].records.is_empty());
+    d.db.set_values(tid, 0, &[(f, "in place".into())]);
+    app.editing = Some((tid, 0));
+    app.dirty = true;
+    assert!(app.commit_record());
+    app.flush();
+    assert!(!app.dirty, "{:?}", app.error);
+    let now = std::fs::read(&p).unwrap();
+    assert_ne!(now, bytes);
+    assert_eq!(now[0x800], 0, "flag 00 while open");
+    let mut seen = Vec::new();
+    held.rewind().unwrap();
+    held.read_to_end(&mut seen).unwrap();
+    assert_eq!(seen, now, "the same file was rewritten");
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["Shop.fmp12"]);
+    drop(held);
+    drop(app);
+    let end = std::fs::read(&p).unwrap();
+    assert_eq!(end[0x800], 0xAC, "closed cleanly");
+    let mut app = App::default();
+    app.open_path(&p);
+    let t = &app.doc.as_ref().unwrap().db.tables[0];
+    assert_eq!(
+        t.records[0].values.get(&f).map(String::as_str),
+        Some("in place")
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// STO-05 v1.1 §2.4.2 through the app's open path: a crashed file is
+/// checked and logged and opens silently; its clean close writes `AC`
+/// (T09); a read-only one is never written (T12); a damaged one is not
+/// opened and gets FileMaker's alert (T11).
+#[test]
+fn crashed_file_opening() {
+    let (dir, p, mut bytes) = shop_on_disk("crashed");
+    bytes[0x800] = 0;
+    std::fs::write(&p, &bytes).unwrap();
+    let log = fmstore::recover::log_path(&p);
+    let mut app = App::default();
+    app.open_path(&p);
+    assert!(app.doc.is_some() && app.messages.is_empty());
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("Réinitialiser")
+    );
+    assert_eq!(
+        std::fs::read(&p).unwrap(),
+        bytes,
+        "nothing written at opening"
+    );
+    drop(app);
+    assert_eq!(std::fs::read(&p).unwrap()[0x800], 0xAC);
+
+    // Read-only: opens, logged, unchanged after close.
+    std::fs::write(&p, &bytes).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let mut perm = std::fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&p, perm.clone()).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    assert!(app.doc.is_some() && app.messages.is_empty());
+    assert!(log.exists());
+    drop(app);
+    assert_eq!(
+        std::fs::read(&p).unwrap(),
+        bytes,
+        "read-only: flag stays 00"
+    );
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&p, perm).unwrap();
+
+    // Damaged: a next link past the end of the file.
+    bytes[2 * 4096 + 4..2 * 4096 + 8].copy_from_slice(&9999u32.to_be_bytes());
+    std::fs::write(&p, &bytes).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    assert!(app.doc.is_none());
+    assert_eq!(
+        app.messages,
+        [(
+            String::new(),
+            "“Shop.fmp12” ne peut être ouvert car il est endommagé. Utilisez la commande Récupérer pour récupérer le fichier.".to_string()
+        )]
+    );
+    drop(app);
+    assert_eq!(std::fs::read(&p).unwrap(), bytes, "damaged: not written");
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("ECHEC du contrôle de cohérence, erreur 805")
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

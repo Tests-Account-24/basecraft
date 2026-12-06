@@ -245,14 +245,13 @@ pub fn get() -> Prefs {
 }
 
 /// Whether the open file is saved in place, page by page, as FileMaker
-/// does (STO-05, `fmstore::session`): `in_place_saves=true` in the
-/// settings file. Off by default: a save writes a whole new file and
-/// swaps it in, so a crash never damages the file.
-/// ponytail: in-place becomes the default once crash recovery (STO-05
-/// recovery) is written.
+/// does (STO-05, `fmstore::session`). On by default, like FileMaker (no
+/// journal: a crash in the middle of a commit can leave it half written,
+/// v1.1 §2.4.1). `in_place_saves=false` in the settings file turns it
+/// off: each save then writes a whole new file and swaps it in.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn in_place_saves() -> bool {
-    get().flag("in_place_saves", false)
+    get().flag("in_place_saves", true)
 }
 
 /// Changes the preferences: applied at once and written to the settings file.
