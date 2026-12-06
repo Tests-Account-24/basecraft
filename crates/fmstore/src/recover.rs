@@ -211,6 +211,13 @@ impl CheckReport {
     }
 }
 
+/// Page `p` passes the structure test of 8440: [`structure_ok`], or a
+/// zeroed header (not page 1), or no such page.
+pub(crate) fn page_sound(file: &[u8], p: u32) -> bool {
+    Page::at(file, p)
+        .is_none_or(|page| (p != ROOT_PAGE && zero_header(&page)) || structure_ok(file, &page))
+}
+
 fn zero_header(p: &Page<'_>) -> bool {
     p.bytes()[..PAGE_HEADER_LEN].iter().all(|&b| b == 0)
 }
@@ -362,10 +369,7 @@ pub fn check(file: &[u8]) -> CheckReport {
     }
     // Structure of every page.
     for p in 1..n as u32 {
-        let Some(page) = Page::at(file, p) else {
-            continue;
-        };
-        if (p != ROOT_PAGE && zero_header(&page)) || structure_ok(file, &page) {
+        if page_sound(file, p) {
             continue;
         }
         charge(

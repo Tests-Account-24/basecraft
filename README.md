@@ -85,7 +85,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M4 GUI (browse/find/views) | 15 | 75 % | never compared object by object with FileMaker Pro |
 | M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 138 `Get` flags; 22 of 26 triggers |
 | M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
-| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) only behind an option (`in_place_saves`, CLI `--in-place`): saves swap in a whole new file until crash recovery is written |
+| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
@@ -155,7 +155,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
 | REC-08 Containers | ✅ v1.3 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage |
-| STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app option `in_place_saves` and CLI `--in-place`; default saves swap in a whole file |
+| STO-05 Consistent writing | ✅ v1.1 | ✅ `fmstore` | ✅ in place by default (app and CLI `--in-place`); check at an unclean opening with `Recuperer.log`, damaged files refused; opt-out `in_place_saves=false` / `--whole-file`; encrypted files and the web build are written whole |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
@@ -186,7 +186,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-34 Field and object Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` active field, object, portal row, selection and record through `cal01` (fields a script entered) |
 | PRN-02 PDF output | ✅ v1.1 | ✅ `fmstore` | ✅ yes: File › Print, Save Records as PDF, `print-pdf` and MCP `print_pdf` draw `fmstore::pdf` shapes (paths, styled runs, images, icons) and write them with `fmstore::pdf`; the old writer is deleted. Charts are vector shapes, not `ChartImage`. Fonts: installed TrueType faces, else egui's bundled Ubuntu Light / Hack (always on the web) |
 | SCR-23 PDF script steps | ✅ v1.0 | ✅ `fmstore` | ✅ yes: script steps 243–247 build the PDF with `fmstore::pdfsteps::PdfDoc`; not a PDF gives 830 |
-| STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; no check at opening) |
+| STO-06 Verify and Recover | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: the app's File › Recover… (desktop), `basecraft-cli check` / `recover` and MCP `check_file` / `recover_file` run `fmstore::recover`, write `Recuperer.log` and never touch the source (French alerts only; the check at an unclean opening is STO-05's) |
 | APP-04 Undo and Redo | ✅ v1.2 | ✅ `fmstore` | ✅ yes: Edit › Undo / Redo labels from `fmstore::undo`; Browse typing, cut and paste per field being edited (egui's TextEdit undo bypassed, emptied on leaving the field); Layout mode Nouveau / Déplacer / Supprimer and the named §2.3.1 steps (Redimensionner, Aligner, Associer, Réorganiser, Verrouiller, Formatage for every property change), kept over Browse; step 45 on the same history |
 | APP-06 Manage Value Lists dialogs | ✅ v1.0 | — (UI) | ✅ yes: File › Manage › Value Lists… creates, edits, duplicates and deletes lists (custom values or fields), written on OK; another file's list and language re-sort greyed |
 | APP-07 Portal setup and portals in Browse mode | ✅ v1.0 | — (UI) | 🟡 partial: « Table externe » (occurrence, sort, filter, rows 1–1000) written through the layout writer; row selection and Ctrl+E deletion of the related record; creation row; deletion / scroll bar / row-state options greyed (storage unknown) |
@@ -310,6 +310,14 @@ pages, run it on XWayland: `env -u WAYLAND_DISPLAY basecraft`.
 `basecraft-cli` drives BaseCraft without a GUI. Every command prints **JSON**,
 so tools and AI agents can read the results directly. Nothing is written to disk unless
 you pass `-o <out.fmp12>` or `--in-place`; without them, writes are dry runs.
+`--in-place` writes the file it opened as FileMaker does: only the pages that
+changed, in place (like FileMaker, with no journal: a crash in the middle of a
+write can leave it half written). `--whole-file` writes it as a whole new file
+instead. A file left open by a crash is checked when opened (lines appended to
+`Recuperer.log` next to it) and refused when the check finds damage: use
+`recover`. The app saves in place too; `in_place_saves=false` in its settings
+file (`%APPDATA%\BaseCraft\preferences.txt`, `~/.config/basecraft/preferences.txt`)
+makes it write whole files.
 
 ```sh
 basecraft-cli info    Contacts.fmp12                       # tables, fields, relationships, layouts, value lists

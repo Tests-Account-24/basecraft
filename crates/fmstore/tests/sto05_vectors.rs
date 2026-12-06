@@ -272,7 +272,7 @@ fn sto05_vectors() {
     t.check(
         "C3-recovery",
         s.recovery()
-            .is_some_and(|r| r.blocks == 99 && r.max_stamp == 14820 && r.check.ok())
+            .is_some_and(|r| r.blocks == 99 && r.max_stamp == 14820 && r.ok())
             && s.counter() == 14820,
         || format!("{:?}", s.recovery()),
     );
