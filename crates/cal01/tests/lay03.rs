@@ -1022,3 +1022,80 @@ fn lay03_v16_vectors() {
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// LAY-03 v1.7 §2.11 (V49, V50): a 12-hour object shows its own AM/PM
+/// texts, appended with no space, and none when they are empty; the
+/// file's texts (` AM`, ` 午前`, leading space included) appear only in
+/// the English file's « as entered » form under file settings.
+#[test]
+fn lay03_v17_vectors() {
+    let mut fails = Vec::new();
+    let obj = |date, style, twelve_hour, am: &str, pm: &str| FieldFormat {
+        date,
+        time: TimeFormat {
+            style,
+            twelve_hour,
+            am: am.into(),
+            pm: pm.into(),
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    let objs = [
+        obj(D::Short4, T::Hms, true, "", ""),
+        obj(D::Short4, T::Hms, true, "AM", "PM"),
+        obj(D::Short4, T::Hms, true, "xa", "xp"),
+        obj(D::AsEntered, T::AsEntered, false, "", ""),
+        obj(D::Short4, T::Hms, false, "", ""),
+    ];
+    for (id, file, stored, wants_file, wants_system) in [
+        (
+            "V49",
+            fmlocale::en_us(),
+            "12/6/2026 2:03:51 AM",
+            [
+                "12/06/2026 2:03:51",
+                "12/06/2026 2:03:51AM",
+                "12/06/2026 2:03:51xa",
+                "12/6/2026 2:03:51 AM",
+                "12/06/2026 2:03:51",
+            ],
+            [
+                "06/12/2026 2:03:51",
+                "06/12/2026 2:03:51AM",
+                "06/12/2026 2:03:51xa",
+                "06/12/2026 02:03:51",
+                "06/12/2026 2:03:51",
+            ],
+        ),
+        (
+            "V50",
+            fmlocale::ja_jp(),
+            "2026/12/06 3:57:14",
+            [
+                "2026/12/06 3:57:14",
+                "2026/12/06 3:57:14AM",
+                "2026/12/06 3:57:14xa",
+                "2026/12/06 3:57:14",
+                "2026/12/06 3:57:14",
+            ],
+            [
+                "06/12/2026 3:57:14",
+                "06/12/2026 3:57:14AM",
+                "06/12/2026 3:57:14xa",
+                "06/12/2026 03:57:14",
+                "06/12/2026 3:57:14",
+            ],
+        ),
+    ] {
+        for (i, f) in objs.iter().enumerate() {
+            for (use_system, want) in [(false, wants_file[i]), (true, wants_system[i])] {
+                let got = display(stored, "Timestamp", f, 2026, file, loc(), use_system);
+                if got != want {
+                    fails.push(format!("{id} #{i} system={use_system}: got {got:?}, want {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
