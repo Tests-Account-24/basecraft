@@ -8,7 +8,7 @@
 
 use cal01::display::{DateFormat as D, FieldFormat, display};
 use fmlocale::LocaleElements;
-use fmstore::locale_data::{LocaleData, read};
+use fmstore::locale_data::{DateOrderByte, LocaleData, read};
 use fmstore::text::encode_text;
 
 /// A 29-byte header as §2.11's table gives it (v1.8–v1.9): the 4-byte
@@ -182,31 +182,35 @@ fn read_a_french_file() {
         [f.list_sep, f.quote_lead, f.quote_trail, f.thousands_sep, f.decimal_sep, f.date_sep, f.time_sep],
         [';', '“', '”', '\u{202F}', ',', '/', ':']
     );
-    assert_eq!(f.date_order, Some(fmlocale::DateOrder::Dmy));
+    assert_eq!(f.date_order, DateOrderByte::Order(fmlocale::DateOrder::Dmy));
 }
 
-/// LAY-03 v1.9 §2.11 (V51–V53): header byte 5 `08` makes the file's own
-/// time form 12-hour (with its AM/PM texts), `20` pads the month, `40`
-/// the day; `10`, `01`, `02` change nothing. Shown « as entered » under
-/// the file's settings.
+/// The locale of a value `v` built on `base`.
+fn locale(v: &[u8], base: &LocaleElements) -> &'static LocaleElements {
+    Box::leak(Box::new(LocaleData::decode(v).unwrap().apply(base)))
+}
+
+/// A timestamp text read and written again in `el`'s form: how a
+/// calculation result is produced under the file's settings (the Data
+/// Viewer of V51–V52).
+fn produced(el: &'static LocaleElements, text: &str) -> String {
+    let ctx = cal15::Ctx {
+        locale: el,
+        current_year: 2026,
+    };
+    cal15::text::format_timestamp(cal15::text::parse_timestamp(text, &ctx).unwrap(), el)
+}
+
+/// LAY-03 v1.9–v1.10 §2.11 (V51–V52): header byte 5 `08` makes the
+/// file's own time form 12-hour (with its AM/PM texts), `20` pads the
+/// month, `40` the day; `10`, `01`, `02` change nothing. V51 clarified
+/// (v1.10): under `2A` the parsed `6/12/2026 15:04:05` (12 June, M-D-Y)
+/// is `06/12/2026 3:04:05 PM` and the current timestamp (6 December)
+/// stays `12/6/2026 …`; under `4A` 6 December is `12/06/2026 …` and 12
+/// June stays `6/12/2026 …`.
 #[test]
 fn header_time_flags() {
-    use cal01::display::{TimeFormat, TimeStyle};
-    let shown = |v: Vec<u8>, base: &LocaleElements, stored: &str| {
-        let el: &'static LocaleElements =
-            Box::leak(Box::new(LocaleData::decode(&v).unwrap().apply(base)));
-        let f = FieldFormat {
-            date: D::AsEntered,
-            time: TimeFormat {
-                style: TimeStyle::AsEntered,
-                ..TimeFormat::default()
-            },
-            ..FieldFormat::default()
-        };
-        display(stored, "Timestamp", &f, 2026, el, fmlocale::fr_fr(), false)
-    };
     let en = fmlocale::en_us();
-    // V51: June 12, 3:04:05 PM, and the current timestamp (Dec 6).
     for (flags, june, dec) in [
         (0x0A, "6/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
         (0x1A, "6/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
@@ -215,14 +219,12 @@ fn header_time_flags() {
         (0x4A, "6/12/2026 3:04:05 PM", "12/06/2026 2:03:51 AM"),
         (0x02, "6/12/2026 15:04:05", "12/6/2026 2:03:51"),
     ] {
-        assert_eq!(shown(en_with(flags), en, "6/12/2026 15:04:05"), june, "{flags:02X}");
-        assert_eq!(shown(en_with(flags), en, "12/6/2026 2:03:51"), dec, "{flags:02X}");
+        let el = locale(&en_with(flags), en);
+        assert_eq!(produced(el, "6/12/2026 15:04:05"), june, "{flags:02X}");
+        assert_eq!(produced(el, "12/6/2026 2:03:51"), dec, "{flags:02X}");
     }
     // V51 `73` (the Japanese flags) in the English file: no marker.
-    assert!(!shown(en_with(0x73), en, "12/6/2026 2:03:51").ends_with('M'));
-    // V53: a record made after clearing the bit (🔸 an older record's
-    // form of entry is not kept: it takes the current header's).
-    assert_eq!(shown(en_with(0x02), en, "12/6/2026 7:07:17"), "12/6/2026 7:07:17");
+    assert!(!produced(locale(&en_with(0x73), en), "12/6/2026 2:03:51").ends_with('M'));
     // V52: the French file, `F3` then `FB`: 12 hours with no marker.
     let fr = fmlocale::fr_fr();
     let fr_file = |flags| {
@@ -235,14 +237,92 @@ fn header_time_flags() {
             ["", " ", " ", " ", ""],
         )
     };
-    assert_eq!(shown(fr_file(0xF3), fr, "06/12/2026 15:04:05"), "06/12/2026 15:04:05");
-    assert_eq!(shown(fr_file(0xFB), fr, "06/12/2026 15:04:05"), "06/12/2026 03:04:05");
+    assert_eq!(produced(locale(&fr_file(0xF3), fr), "06/12/2026 15:04:05"), "06/12/2026 15:04:05");
+    assert_eq!(produced(locale(&fr_file(0xFB), fr), "06/12/2026 15:04:05"), "06/12/2026 03:04:05");
     // The date order (byte 24) and separators reach the locale.
     let ja = LocaleData::decode(&ja()).unwrap().apply(fmlocale::ja_jp());
     assert_eq!(ja.date_order, fmlocale::DateOrder::Ymd);
     assert!(!ja.twelve_hour && ja.pad_day && ja.pad_month);
     let de = LocaleData::decode(&de()).unwrap().apply(fmlocale::de_de());
     assert_eq!((de.date_sep, de.decimal_sep, de.thousands_sep.as_str()), ('.', ',', "."));
+}
+
+/// LAY-03 v1.10 §2.11 (V53, V56): the record keeps a timestamp as text in
+/// the form it was produced, and « as entered » under the file's settings
+/// shows that text: after the 12-hour bit is cleared (`02`), the old
+/// record still shows ` AM`, a new one has no marker. Under the system's
+/// settings the value is shown in the system's form (V49).
+#[test]
+fn as_entered_shows_the_stored_text() {
+    use cal01::display::{TimeFormat, TimeStyle};
+    let el = locale(&en_with(0x02), fmlocale::en_us());
+    let f = FieldFormat {
+        date: D::AsEntered,
+        time: TimeFormat {
+            style: TimeStyle::AsEntered,
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    let show = |stored, use_system| {
+        display(stored, "Timestamp", &f, 2026, el, fmlocale::fr_fr(), use_system)
+    };
+    assert_eq!(show("12/6/2026 2:03:51 AM", false), "12/6/2026 2:03:51 AM");
+    assert_eq!(show("12/6/2026 7:07:17", false), "12/6/2026 7:07:17");
+    assert_eq!(produced(el, "12/6/2026 7:07:17"), "12/6/2026 7:07:17");
+    assert_eq!(show("12/6/2026 2:03:51 AM", true), "06/12/2026 02:03:51");
+    // A date « as entered » too.
+    let date = FieldFormat {
+        date: D::AsEntered,
+        ..FieldFormat::default()
+    };
+    assert_eq!(display("12/6/2026", "Date", &date, 2026, el, fmlocale::fr_fr(), false), "12/6/2026");
+}
+
+/// LAY-03 v1.10 §2.11 (V54, V55): byte 4 has no visible role; byte 24 is
+/// the date order: 0 M-D-Y, 1 D-M-Y, 2 Y-M-D (where `1/2/2003` does not
+/// parse), 3 and 4 as 0, 5 refused at open, 6 and 255 no dates.
+#[test]
+fn header_date_order() {
+    use fmlocale::DateOrder::{Dmy, Mdy, Ymd};
+    use DateOrderByte::{NoDates, Order, Refused, Unknown};
+    for (b, want) in [
+        (0, Order(Mdy)),
+        (1, Order(Dmy)),
+        (2, Order(Ymd)),
+        (3, Order(Mdy)),
+        (4, Order(Mdy)),
+        (5, Refused),
+        (6, NoDates),
+        (255, NoDates),
+        (7, Unknown),
+    ] {
+        assert_eq!(DateOrderByte::decode(b), want, "{b}");
+    }
+    // V55: the current date and `Date ( 2 ; 1 ; 2003 )` under 0 to 4.
+    let en_el = fmlocale::en_us();
+    let mut v = en();
+    for (order, dec6, feb1) in [
+        (0, "12/6/2026", "2/1/2003"),
+        (1, "6/12/2026", "1/2/2003"),
+        (2, "2026/12/6", "2003/2/1"),
+        (3, "12/6/2026", "2/1/2003"),
+        (4, "12/6/2026", "2/1/2003"),
+    ] {
+        v[24] = order;
+        let el = locale(&v, en_el);
+        let ctx = cal15::Ctx {
+            locale: el,
+            current_year: 2026,
+        };
+        let date = |y, m, d| cal15::text::format_date(cal15::cal::serial(y, m, d), None, el);
+        assert_eq!((date(2026, 12, 6), date(2003, 2, 1)), (dec6.into(), feb1.into()), "{order}");
+        assert_eq!(cal15::text::parse_date("1/2/2003", &ctx).is_none(), order == 2, "{order}");
+    }
+    // V54: byte 4 = `FF` changes nothing.
+    let mut v4 = en();
+    v4[4] = 0xFF;
+    assert_eq!(locale(&v4, en_el), locale(&en(), en_el));
 }
 
 /// The file's data replaces the names, quarters and separators of its

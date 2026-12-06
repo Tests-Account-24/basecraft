@@ -189,7 +189,8 @@ mod tests {
         assert_eq!(rows[0], ["Name", "Born", "Seen", "At"]);
         assert_eq!(rows[1][0], "Ann");
         assert_eq!(rows[1][1], "5/1/1990");
-        assert_eq!(rows[1][2], "1/31/2024 1:45:00 PM");
+        // LAY-03 v1.10 V56: stored in the produced form (LOC-01: `:SS` omitted when 0).
+        assert_eq!(rows[1][2], "1/31/2024 1:45 PM");
         assert_eq!(rows[1][3], "8:30:00 AM");
         assert_eq!(rows[2], ["", "", "not a date", ""]);
     }
