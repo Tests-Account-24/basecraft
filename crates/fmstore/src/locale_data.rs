@@ -1,5 +1,7 @@
-//! LAY-03 v1.5–v1.6 §2.11: the file's own locale data, key `0D` of root
-//! node `02`: a fixed 29-byte header (🔸 not decoded), then 57 texts in a
+//! LAY-03 v1.5–v1.9 §2.11: the file's own locale data, key `0D` of root
+//! node `02`: a fixed 29-byte header (v1.8–v1.9: byte 5 the time flags,
+//! 2-byte separators from byte 9, byte 24 the date order; 🔸 the other
+//! bytes not decoded), then 57 texts in a
 //! fixed order, the last ending the value: AM, PM, a third text (🔸),
 //! the currency symbol, `+`, `-`, the 7 weekdays (Sunday first) and their
 //! 7 abbreviations, the 12 months and their 12 abbreviations, the 4
@@ -9,7 +11,7 @@
 //! `5A`). The order of the long-date elements is not stored where it was
 //! looked for (§2.11 🔸): it stays the language preset's.
 
-use fmlocale::LocaleElements;
+use fmlocale::{DateOrder, LocaleElements};
 
 use crate::stream::FileError;
 use crate::text::decode_text_chars;
@@ -35,6 +37,20 @@ pub struct LocaleData {
     pub quarter_abbrevs: [String; 4],
     /// Before element 1, then after elements 1, 2, 3 and 4.
     pub long_date_seps: [String; 5],
+    /// Header byte 5 (v1.9): `08` 12-hour, `20` a leading zero on the
+    /// month, `40` on the day; 🔸 `01`, `02`, `10` no visible effect.
+    pub time_flags: u8,
+    /// Header bytes 9–22, 2-byte characters (v1.8).
+    pub list_sep: char,
+    pub quote_lead: char,
+    pub quote_trail: char,
+    pub thousands_sep: char,
+    pub decimal_sep: char,
+    pub date_sep: char,
+    pub time_sep: char,
+    /// Header byte 24 (v1.8): 0 M-D-Y, 1 D-M-Y, 2 Y-M-D; `None` for
+    /// another value (the preset's kept).
+    pub date_order: Option<DateOrder>,
 }
 
 /// The fixed header (v1.6).
@@ -65,6 +81,7 @@ impl LocaleData {
         if at != v.len() {
             return None;
         }
+        let ch = |i: usize| char::from_u32(u32::from(u16::from_be_bytes([v[i], v[i + 1]])));
         let it = &mut all.into_iter();
         let [am, pm, _, currency_symbol, _, _] = take(it);
         Some(LocaleData {
@@ -78,11 +95,28 @@ impl LocaleData {
             quarter_names: take(it),
             quarter_abbrevs: take(it),
             long_date_seps: take(it),
+            time_flags: v[5],
+            list_sep: ch(9)?,
+            quote_lead: ch(11)?,
+            quote_trail: ch(13)?,
+            thousands_sep: ch(15)?,
+            decimal_sep: ch(17)?,
+            date_sep: ch(19)?,
+            time_sep: ch(21)?,
+            date_order: match v[24] {
+                0 => Some(DateOrder::Mdy),
+                1 => Some(DateOrder::Dmy),
+                2 => Some(DateOrder::Ymd),
+                _ => None,
+            },
         })
     }
 
     /// `base` with this file's AM/PM texts, currency symbol, names,
-    /// quarters and long-date separators.
+    /// quarters, long-date separators, and the header's 12-hour form,
+    /// leading zeros, separators and date order (v1.8–v1.9). 🔸 An « as
+    /// entered » value keeps the form it was entered in (v1.9), stored
+    /// somewhere not found: it takes the current header's.
     pub fn apply(&self, base: &LocaleElements) -> LocaleElements {
         LocaleElements {
             am: self.am.clone(),
@@ -95,6 +129,17 @@ impl LocaleData {
             quarter_names: self.quarter_names.clone(),
             quarter_abbrevs: self.quarter_abbrevs.clone(),
             format_seps: self.long_date_seps.clone(),
+            twelve_hour: self.time_flags & 0x08 != 0,
+            pad_month: self.time_flags & 0x20 != 0,
+            pad_day: self.time_flags & 0x40 != 0,
+            list_sep: self.list_sep,
+            smart_quote_lead: self.quote_lead.into(),
+            smart_quote_trail: self.quote_trail.into(),
+            thousands_sep: self.thousands_sep.into(),
+            decimal_sep: self.decimal_sep,
+            date_sep: self.date_sep,
+            time_sep: self.time_sep,
+            date_order: self.date_order.unwrap_or(base.date_order),
             ..base.clone()
         }
     }

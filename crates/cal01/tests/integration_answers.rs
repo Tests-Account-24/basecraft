@@ -858,3 +858,52 @@ fn json_check_order_with_object_values() {
     rows.extend(rest.iter().zip(wants).map(|(e, w)| (e.as_str(), w, 0)));
     check(en(), &rows);
 }
+
+/// CAL-18 v1.9 §2.10 step 2b (J61–J64): an unreadable values text gives
+/// its own parse error after invalid JSON and a path syntax error, ahead
+/// of every path outcome; values that are an object count as no values.
+#[test]
+fn json_unreadable_values_order() {
+    let wrap = |e: &str| format!("\"<\" & {e} & \">\"");
+    let extra = "<? * Line 2, Column 1\r  Extra non-whitespace after JSON value.>";
+    let open = "<? * Line 1, Column 3\r  Missing ',' or ']' in array declaration>";
+    let scalar =
+        "<? * Line 1, Column 1\r  A valid JSON document must be either an array or an object value.>";
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for f in ["JSONAnyValuesExist", "JSONRemoveValues"] {
+        // J61: a path to an array, to nothing, to a value, to an object,
+        // to an array holding an array.
+        for (doc, path) in [
+            (r"[1,2,3]", ""),
+            (r#"{\"a\":[1,2]}"#, "zz"),
+            (r#"{\"a\":5}"#, "a"),
+            (r#"{\"a\":{\"k\":1}}"#, "a"),
+            (r"[[1],2]", ""),
+        ] {
+            rows.push((format!(r#"{f} ( "{doc}" ; "{path}" ; "5¶2" )"#), extra.into()));
+        }
+        // J62: the path error, and the JSON error, come first.
+        rows.push((
+            format!(r#"{f} ( "[1,2]" ; "[-1]" ; "5¶2" )"#),
+            "<? * Offset 1 in \"[-1]\"\r  JSON path syntax error.>".into(),
+        ));
+        rows.push((
+            format!(r#"{f} ( "[1,2" ; "" ; "5¶2" )"#),
+            "<? * Line 1, Column 5\r  Missing ',' or ']' in array declaration>".into(),
+        ));
+        // J63.
+        rows.push((format!(r#"{f} ( "[1,2,3]" ; "" ; "[1" )"#), open.into()));
+        rows.push((format!(r#"{f} ( "{{\"a\":[1,2]}}" ; "zz" ; "[1" )"#), open.into()));
+        rows.push((format!(r#"{f} ( "[1,2,3]" ; "" ; "3" )"#), scalar.into()));
+    }
+    // J64.
+    rows.push((r#"JSONAnyValuesExist ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(), "<0>".into()));
+    rows.push((r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "{\"a\":3}" )"#.into(), "<[1,2,3]>".into()));
+    let exprs: Vec<String> = rows.iter().map(|(e, _)| wrap(e)).collect();
+    let rows: Vec<(&str, &str, u32)> = exprs
+        .iter()
+        .zip(&rows)
+        .map(|(e, (_, w))| (e.as_str(), w.as_str(), 0))
+        .collect();
+    check(en(), &rows);
+}
