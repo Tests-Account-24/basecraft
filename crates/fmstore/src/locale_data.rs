@@ -167,6 +167,7 @@ impl LocaleData {
                 DateOrderByte::Order(o) => o,
                 _ => base.date_order,
             },
+            no_dates: self.date_order == DateOrderByte::NoDates,
             ..base.clone()
         }
     }

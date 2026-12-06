@@ -14,21 +14,35 @@ use fmp12::schema::Locale;
 /// separators when it holds them (LAY-03 v1.5 §2.11), else its language's
 /// LOC-01 preset.
 pub fn elements(loc: &Locale) -> calc::Locale {
-    loc.elements
-        .unwrap_or_else(|| calc::value::preset(loc.language))
+    let el = loc
+        .elements
+        .unwrap_or_else(|| calc::value::preset(loc.language));
+    // A date-order byte of 6–255 (LAY-03 v1.13 V70) also when the file's
+    // own elements were not read.
+    if loc.no_dates && !el.no_dates {
+        let mut e = el.clone();
+        e.no_dates = true;
+        return keep(e).unwrap_or(el);
+    }
+    el
 }
 
 /// The elements of a file of `language` whose bytes are `file`, when its
 /// stored locale data differs from the preset's.
 pub fn read_elements(file: &[u8], language: u32) -> Option<calc::Locale> {
-    use std::sync::Mutex;
-    // ponytail: one copy per distinct locale, kept for the process.
-    static SEEN: Mutex<Vec<calc::Locale>> = Mutex::new(Vec::new());
     let base = calc::value::preset(language);
     let el = fmstore::locale_data::read(file).ok()??.apply(base);
     if el == *base {
         return None;
     }
+    keep(el)
+}
+
+/// `el` for the process's life, one copy per distinct locale.
+fn keep(el: fmlocale::LocaleElements) -> Option<calc::Locale> {
+    use std::sync::Mutex;
+    // ponytail: one copy per distinct locale, kept for the process.
+    static SEEN: Mutex<Vec<calc::Locale>> = Mutex::new(Vec::new());
     let mut seen = SEEN.lock().ok()?;
     if let Some(&e) = seen.iter().find(|e| ***e == el) {
         return Some(e);

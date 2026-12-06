@@ -2556,6 +2556,14 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
             |t| Value::Timestamp(calc::value::make_ts(1, &t)),
         );
     }
+    // V70: a date stored earlier no longer reads as a date: `?`, 0 as a
+    // number (cal01's invalid date); it still shows its text.
+    if dt == DataType::Date && loc.no_dates && !raw.trim().is_empty() {
+        return Value::Shown {
+            value: Box::new(Value::text("?")),
+            text: raw.to_string(),
+        };
+    }
     typed(&to_us(raw, dt, loc), dt)
 }
 
@@ -3506,5 +3514,37 @@ pub(crate) mod tests {
         let want = fmlocale::default_index_language(db.file_locale());
         assert_eq!(lang, u32::from(want));
         assert_eq!(db.data_entry, fmlocale::DataEntryOption::AlwaysSystem);
+    }
+
+    /// LAY-03 v1.13 V70, byte 24 = 6 (`n116`): a date text stored earlier
+    /// no longer reads as a date; a date made by a calculation is valid
+    /// but its text is empty.
+    #[test]
+    fn get_as_date_with_no_date_order() {
+        let mut db = sample();
+        db.locale.no_dates = true;
+        let compile = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
+        let stored = typed_in("6/12/2026", DataType::Date, &db.locale);
+        let probe = "\"[\" & GetAsDate ( Self ) & \"]\" & GetAsNumber ( GetAsDate ( Self ) ) & \
+                     \"|\" & GetAsNumber ( Self ) & \"|\" & Day ( Self )";
+        let got = db
+            .eval_with_self(&compile(probe), T, 0, Some(0), &stored, None)
+            .to_text();
+        assert_eq!(got, "[?]?|0|?");
+        let text = compile("GetAsDate ( \"6/12/2026\" )");
+        let got = db.eval_with_self(&text, T, 0, Some(0), &Value::empty(), None);
+        assert_eq!(got.to_text(), "?");
+        for made in ["Date ( 6 ; 12 ; 2026 )", "GetAsDate ( 739779 )"] {
+            let f = format!(
+                "Let ( d = {made} ; \"[\" & d & \"]\" & IsEmpty ( d ) & \"|\" & \
+                 GetAsNumber ( d ) & \"|\" & Day ( d ) )"
+            );
+            let got = db.eval_with_self(&compile(&f), T, 0, Some(0), &Value::empty(), None);
+            assert_eq!(got.to_text(), "[]0|739779|12", "{made}");
+        }
+        // The other files read and write dates as before.
+        db.locale.no_dates = false;
+        let got = db.eval_with_self(&text, T, 0, Some(0), &Value::empty(), None);
+        assert_eq!(got.to_text(), "6/12/2026");
     }
 }

@@ -44,10 +44,13 @@ pub fn to_cal01(v: &Value) -> cal01::Value {
         Value::Number(n) => cal01::Value::number(n.clone()),
         Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => cal01::Value::Temporal(to_cal(v)),
         // A date or time keeps its shown form (separator, 12-hour).
-        Value::Shown { value, .. } => match **value {
+        Value::Shown { value, .. } => match &**value {
             Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
                 cal01::Value::Temporal(to_cal(v))
             }
+            // A date field's text that does not read as a date (LAY-03
+            // v1.13 V70): `?`, 0 as a number.
+            Value::Text(t) if t == "?" => cal01::Value::Invalid { temporal: true },
             _ => to_cal01(value),
         },
         // A reference keeps its path as its text, with no bytes.

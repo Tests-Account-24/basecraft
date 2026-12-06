@@ -30,7 +30,7 @@ pub fn dialog(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, [false, true, true], add)
+    dialog_with(ctx, key, title, size, [false, true, true, false], add)
 }
 
 /// [`dialog`] without the title bar's close box (VIS-53, VIS-54).
@@ -41,7 +41,7 @@ pub fn dialog_no_close(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) {
-    dialog_with(ctx, key, title, size, [false, true, false], add);
+    dialog_with(ctx, key, title, size, [false, true, false, false], add);
 }
 
 /// [`dialog`] without the main window waiting behind it (Find/Replace,
@@ -53,7 +53,7 @@ pub fn modeless_dialog(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, [false, false, true], add)
+    dialog_with(ctx, key, title, size, [false, false, true, false], add)
 }
 
 /// A resizable modal dialog (only a close box; VIS-31, VIS-52): as
@@ -65,7 +65,7 @@ pub fn sizable_dialog(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, [true, true, true], add)
+    dialog_with(ctx, key, title, size, [true, true, true, false], add)
 }
 
 /// A resizable, modeless window (minimise and maximise boxes; VIS-06):
@@ -78,7 +78,7 @@ pub fn window(
     size: [f32; 2],
     add: impl FnMut(&mut Ui),
 ) -> bool {
-    dialog_with(ctx, key, title, size, [true, false, true], add)
+    dialog_with(ctx, key, title, size, [true, false, true, false], add)
 }
 
 fn dialog_with(
@@ -86,14 +86,14 @@ fn dialog_with(
     key: &'static str,
     title: &str,
     size: [f32; 2],
-    [resizable, modal, close_box]: [bool; 3],
+    [resizable, modal, close_box, centred]: [bool; 4],
     mut add: impl FnMut(&mut Ui),
 ) -> bool {
     let id = egui::Id::NULL.with(key);
     let mut closed = false;
-    // (The browser draws every dialog at its size.)
+    // (The browser draws every dialog at its size, centred.)
     #[cfg(target_arch = "wasm32")]
-    let _ = resizable;
+    let _ = (resizable, centred);
     #[cfg(not(target_arch = "wasm32"))]
     if !ctx.embed_viewports() {
         if modal {
@@ -113,6 +113,11 @@ fn dialog_with(
             .with_app_id("basecraft");
         if let Some(i) = crate::icon() {
             b = b.with_icon(i);
+        }
+        // Centred on the window it was opened from, frame included.
+        if let Some(w) = ctx.input(|i| i.viewport().outer_rect).filter(|_| centred) {
+            let outer = vec2(size[0] + 2.0 * CLIENT.x, size[1] + CLIENT.y + CLIENT.x);
+            b = b.with_position((w.min + (w.size() - outer) / 2.0).round());
         }
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ui, _| {
             closed = ui.input(|i| i.viewport().close_requested());
@@ -1321,6 +1326,31 @@ pub fn alert(
     ctx: &egui::Context,
     key: &'static str,
     size: [f32; 2],
+    msg: (&str, [f32; 2]),
+    check: Option<(&str, [f32; 4], &mut bool)>,
+    buttons: &[(&str, [f32; 4])],
+) -> Option<usize> {
+    alert_with(ctx, key, (size, false), [11.0, 41.0], msg, check, buttons)
+}
+
+/// [`alert`] centred on the window it was opened from, its warning icon
+/// at `icon` (LAY-03 v1.13 V71, the refused-entry alert).
+pub fn centred_alert(
+    ctx: &egui::Context,
+    key: &'static str,
+    size: [f32; 2],
+    icon: [f32; 2],
+    msg: (&str, [f32; 2]),
+    buttons: &[(&str, [f32; 4])],
+) -> Option<usize> {
+    alert_with(ctx, key, (size, true), icon, msg, None, buttons)
+}
+
+fn alert_with(
+    ctx: &egui::Context,
+    key: &'static str,
+    (size, centred): ([f32; 2], bool),
+    icon: [f32; 2],
     (msg, from): (&str, [f32; 2]),
     mut check: Option<(&str, [f32; 4], &mut bool)>,
     buttons: &[(&str, [f32; 4])],
@@ -1328,9 +1358,10 @@ pub fn alert(
     let client = [size[0] - 2.0 * CLIENT.x, size[1] - CLIENT.y - CLIENT.x];
     let mut hit = None;
     let default = buttons.iter().position(|(_, r)| r[0] > size[0] / 2.0);
-    let shut = dialog(ctx, key, ALERT_TITLE, client, |ui| {
+    let flags = [false, true, true, centred];
+    let shut = dialog_with(ctx, key, ALERT_TITLE, client, flags, |ui| {
         let o = origin(ui);
-        warning(ui.painter(), at(o, [11.0, 41.0, 32.0, 32.0]));
+        warning(ui.painter(), at(o, [icon[0], icon[1], 32.0, 32.0]));
         let shown = breaks(ui, msg, size[0] - 81.0);
         let g = layout(ui, &shown, INK, None, Some(15.0));
         // WPF's text block: 2 px wider than the text (VIS-55 to VIS-59).
