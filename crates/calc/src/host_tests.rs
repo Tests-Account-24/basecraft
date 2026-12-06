@@ -4,7 +4,7 @@
 //! some.
 
 use crate::schema::*;
-use crate::{Context, EvalError, MemoryContext, Value, eval_text};
+use crate::{Context, MemoryContext, Value, eval_text};
 use std::sync::Arc;
 
 fn field(id: u64, name: &str, data_type: DataType) -> Field {
@@ -1005,40 +1005,36 @@ fn containers_and_paths() {
     ]);
 }
 
-/// A host that knows where it is.
-struct Gps(MemoryContext);
-
-impl Context for Gps {
-    fn variable(&mut self, name: &str, repetition: usize) -> Value {
-        self.0.variable(name, repetition)
-    }
-    fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
-        self.0.set_variable(name, repetition, value)
-    }
-    fn host_function(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, EvalError>> {
-        (name == "Location").then(|| Ok(Value::text(format!("48.85,2.35 ±{}", args[0].to_text()))))
-    }
-}
-
 #[test]
 fn platform_functions() {
     check(&[
+        // The Mobile functions on a desktop are cal01's (CAL-22).
         ("Location ( 10 )", ""),
-        ("EvaluationError ( GetSensor ( \"battery\" ) )", "3"),
+        ("EvaluationError ( GetSensor ( \"battery\" ) )", "1208"),
         (
             "EvaluationError ( GetEmbedding ( \"a\" ; \"m\" ; \"t\" ) )",
             "3",
         ),
         ("EvaluationError ( Furigana ( \"漢字\" ) )", "0"),
     ]);
-    let mut host = Gps(MemoryContext::default());
-    assert_eq!(eval_text("Location ( 10 )", &mut host), "48.85,2.35 ±10");
-    assert_eq!(eval_text("LocationValues ( 10 )", &mut host), "");
     // Without a schema the design functions answer empty text (FileMaker
     // does so for a file that is not open); records say "not available".
+    let mut host = Bare(MemoryContext::default());
     assert_eq!(eval_text("TableNames ( \"\" )", &mut host), "");
     assert_eq!(
         eval_text("EvaluationError ( GetNthRecord ( x ; 1 ) )", &mut host),
         "3"
     );
+}
+
+/// A host with variables only.
+struct Bare(MemoryContext);
+
+impl Context for Bare {
+    fn variable(&mut self, name: &str, repetition: usize) -> Value {
+        self.0.variable(name, repetition)
+    }
+    fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
+        self.0.set_variable(name, repetition, value)
+    }
 }

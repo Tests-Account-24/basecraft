@@ -258,9 +258,12 @@ fn get_coverage() {
         uncompiled.join(", ")
     );
     assert_eq!(flags.len(), 138);
+    // Every flag now has a value: a `Get` no host answers is cal01's value
+    // outside a script (CAL-33 … CAL-39), not error 3, so the 24 flags no
+    // host answers count as answered (empty, cal01's default).
     assert_eq!(
         (answered.len(), PARTIAL_GET.len(), missing.len()),
-        (106, 8, 24)
+        (130, 8, 0)
     );
 }
 
