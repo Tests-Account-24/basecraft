@@ -274,7 +274,7 @@ fn file_name(p: &Path) -> String {
 }
 
 /// Now, on the computer's clock.
-fn now() -> recover::LogTime {
+pub(crate) fn now() -> recover::LogTime {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);

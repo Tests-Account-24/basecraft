@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use common::{PAGE, Tally, build, get_u32, loc_de_order};
 use fmstore::header::{Header, max_page_stamp};
 use fmstore::pages::check_links;
-use fmstore::session::{IoOp, MemIo, Recovery, Session, SessionError};
+use fmstore::session::{IoOp, MemIo, Session, SessionError};
 use fmstore::tree::{Item, ItemKey, build_items, scan_items};
 use fmstore::update::{Layout, check_layout, put};
 
@@ -263,25 +263,28 @@ fn sto05_vectors() {
 
     // C3: reopening checks 99 blocks, restarts from 14820, writes nothing.
     let s = open(&c1);
-    let lines = s.recovery().map(|r| r.log_lines());
+    let lines = s.recovery().map(|r| {
+        r.log_lines()
+            .into_iter()
+            .map(|l| (l.code, l.message))
+            .collect::<Vec<_>>()
+    });
     t.check(
         "C3-recovery",
         s.recovery()
-            == Some(Recovery {
-                blocks: 99,
-                max_stamp: 14820,
-            })
+            .is_some_and(|r| r.blocks == 99 && r.max_stamp == 14820 && r.check.ok())
             && s.counter() == 14820,
         || format!("{:?}", s.recovery()),
     );
     t.check(
         "C3-log-text",
         lines.as_ref().is_some_and(|l| {
-            l == &[
-                "*** Contrôle de cohérence démarré sur un fichier incorrectement fermé, 99 bloc(s) à contrôler au total",
-                "Réinitialiser numéro de séquence de bloc maximum à 14820",
-                "*** Contrôle de cohérence terminé, 99 bloc(s) contrôlé(s)",
-            ]
+            l.iter().map(|(c, m)| (*c, m.as_str())).collect::<Vec<_>>()
+                == [
+                    (0, "*** Contrôle de cohérence démarré sur un fichier incorrectement fermé, 99 bloc(s) à contrôler au total"),
+                    (0, "Réinitialiser numéro de séquence de bloc maximum à 14820"),
+                    (0, "*** Contrôle de cohérence terminé, 99 bloc(s) contrôlé(s)"),
+                ]
         }),
         || format!("{lines:?}"),
     );
