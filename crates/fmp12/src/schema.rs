@@ -778,6 +778,10 @@ pub struct Locale {
     /// The file's data formats (`[2]` key 134; empty when the file has
     /// none): what FileMaker gives a new field object (`formats::Format::for_new_object`).
     pub formats: Vec<u8>,
+    /// The file's LOC-01 elements with its own stored names, quarters and
+    /// long-date separators (LAY-03 v1.5 §2.11), set by the engine when
+    /// the file holds them; `None`: its language's preset.
+    pub elements: Option<&'static fmlocale::LocaleElements>,
 }
 
 impl Default for Locale {
@@ -794,6 +798,7 @@ impl Default for Locale {
             am: " AM".into(),
             pm: " PM".into(),
             formats: Vec::new(),
+            elements: None,
         }
     }
 }
@@ -827,6 +832,7 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         am,
         pm,
         formats: Vec::new(),
+        elements: None,
     })
 }
 

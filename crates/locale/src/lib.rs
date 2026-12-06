@@ -64,6 +64,16 @@ pub struct LocaleElements {
     /// `Date.<order>.ElementArray.NameList` / `.SepList`.
     pub long_date_elements: Vec<String>,
     pub long_date_seps: Vec<String>,
+    /// LAY-03 v1.5 §2.11: the four elements of date formats 3–6, in the
+    /// locale's order, as LOC-01 element names (`D$` the weekday, `D#`,
+    /// `M$`, `M#`, `YYYY#`). German and Japanese repeat their first
+    /// element in the fourth place. 🔸 Not decoded from the file: the
+    /// language's.
+    pub format_order: [&'static str; 4],
+    /// LAY-03 v1.5 §2.11: the five separator texts of formats 3–6 (before
+    /// element 1, then after elements 1–4); a file's own when it holds
+    /// them (`fmstore::locale_data`).
+    pub format_seps: [String; 5],
     /// `Date.<order>.MustUseLocalesSep`.
     pub must_use_locales_sep: bool,
     /// `Date.DateNums.0d` / `.0m` / `.YYyy`.
@@ -153,6 +163,8 @@ fn build_fr_fr() -> LocaleElements {
         quarter_abbrevs: strs(["T1", "T2", "T3", "T4"]),
         long_date_elements: vstrs(&["D#", "M$", "YYYY#", "D$"]),
         long_date_seps: vstrs(&[" ", " ", " ", ""]),
+        format_order: ["D$", "D#", "M$", "YYYY#"],
+        format_seps: strs(["", " ", " ", " ", ""]),
         must_use_locales_sep: false,
         pad_day: true,
         pad_month: true,
@@ -217,6 +229,8 @@ fn build_en_us() -> LocaleElements {
         quarter_abbrevs: strs(QUARTERS_EN_AB),
         long_date_elements: vstrs(&["M$", "D#", "YYYY#", "D$"]),
         long_date_seps: vstrs(&[", ", " ", ", ", ""]),
+        format_order: ["D$", "M$", "D#", "YYYY#"],
+        format_seps: strs(["", ", ", " ", ", ", ""]),
         pad_day: false,
         pad_month: false,
         date_order: DateOrder::Mdy,
@@ -271,6 +285,8 @@ fn build_de_de() -> LocaleElements {
         quarter_names: strs(["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"]),
         quarter_abbrevs: strs(QUARTERS_EN_AB),
         long_date_seps: vstrs(&[", ", ". ", " ", ""]),
+        format_order: ["D$", "D#", "M$", "D$"],
+        format_seps: strs(["", ", ", ". ", " ", ""]),
         date_sep: '.',
         id_num: 25,
         id_str: "German".into(),
@@ -306,6 +322,8 @@ fn build_ja_jp() -> LocaleElements {
         quarter_abbrevs: strs(QUARTERS_EN_AB),
         long_date_elements: vstrs(&["M#", "D#"]),
         long_date_seps: vstrs(&["年", "月"]),
+        format_order: ["YYYY#", "M#", "D#", "YYYY#"],
+        format_seps: strs(["", "年", "月", "日", ""]),
         date_order: DateOrder::Ymd,
         id_num: 31,
         id_str: "Japanese".into(),

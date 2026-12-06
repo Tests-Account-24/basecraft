@@ -1591,6 +1591,14 @@ impl<'c> Eval<'c> {
             Err(e) => return Ok(Value::Text(e)),
         };
         let lines = |items: Vec<String>| Value::Text(items.join("\r"));
+        // v1.6 §2.10 (J45): an object or array element makes these three
+        // fail, and neither `Let` nor `EvaluationError` catches it.
+        if matches!(f, "JSONValueExists" | "JSONValueCount" | "JSONUniqueValues")
+            && matches!(json::get(&doc, &path), Some(Json::Arr(a))
+                if a.iter().any(|j| matches!(j, Json::Obj(_) | Json::Arr(_))))
+        {
+            return Err(crate::UNCATCHABLE);
+        }
         Ok(match f {
             // Each (path, value, type) triplet in turn (§2.7).
             "JSONSetElement" => {
@@ -1659,16 +1667,17 @@ impl<'c> Eval<'c> {
                 _ => Value::empty(),
             },
             // v1.5 §2.9 (J42): the array at the path (not the document)
-            // without the values; anything else at the path unchanged.
-            // 🔸 A path to nothing is empty (unobserved).
+            // without the values. v1.6 §2.10 (J46): an object unchanged, a
+            // single value as itself (a null empty), nothing empty.
             "JSONRemoveValues" => match json::get(&doc, &path) {
                 Some(Json::Arr(a)) => Value::Text(json::element_array(
                     &a.iter()
                         .filter(|j| !want.contains(&json::same_key(j)))
                         .collect::<Vec<_>>(),
                 )),
+                Some(Json::Str(s)) => Value::Text(s.clone()),
+                Some(Json::Null) | None => Value::empty(),
                 Some(j) => Value::Text(json::compact(j)),
-                None => Value::empty(),
             },
             "JSONListKeys" => match json::get(&doc, &path) {
                 Some(Json::Obj(m)) => lines(json::entries(m).iter().map(|e| e.0.clone()).collect()),

@@ -666,7 +666,7 @@ impl Export<'_> {
             author: String::new(),
             utc: now_utc(),
         };
-        let loc = calc::value::preset(self.db.locale.language);
+        let loc = crate::format::elements(&self.db.locale);
         fmstore::xlsx::xlsx_file(&fields, &rows, loc, &meta)
     }
 }

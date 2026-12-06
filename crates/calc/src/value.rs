@@ -180,8 +180,9 @@ pub type Locale = &'static fmlocale::LocaleElements;
 
 /// The nearest LOC-01 preset of a file's language number (24 French, 25
 /// German, 31 Japanese, any other en-US).
-// ponytail: a file's own locale elements are stored in it too; they are
-// not read yet, the preset of its language stands in for them.
+// A file's own names, quarters and long-date separators replace the
+// preset's when it holds them (`engine::format::elements`, LAY-03 v1.5
+// §2.11); the rest of a file's elements are still the preset's.
 pub fn preset(language: u32) -> Locale {
     match language {
         24 => fmlocale::fr_fr(),

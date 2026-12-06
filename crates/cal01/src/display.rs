@@ -16,10 +16,11 @@
 //! - Fixed decimals, grouping, the negative form and « Si valeur = 0 »
 //!   apply to Décimal, Devise and Pourcentage alike.
 //! - The system formats ignore the 12-hour option and wrap at 24 hours.
-//! - Formats 3–6 (v1.4 §2.10): the weekday, then the active locale's
-//!   long-date elements other than the weekday, in order, the locale's
-//!   separator `i` after position `i`. This reading of the LOC-01
-//!   elements is deduced from the French and English results.
+//! - Formats 3–6 (v1.5 §2.11): the four elements of the active locale's
+//!   order ([`LocaleElements::format_order`], 🔸 the language's, not read
+//!   from the file), each followed by its separator
+//!   ([`LocaleElements::format_seps`], the file's own when stored); the
+//!   day and month numbers take the object's leading characters.
 
 use cal02::Decimal;
 use cal15::cal;
@@ -293,11 +294,14 @@ pub fn display(
         "Time" => cal15::text::parse_time(stored, &ctx)
             .map(|(us, _)| time_text(us, fmt, loc, system))
             .unwrap_or_default(),
-        // §2.9.6: either part as entered shows the whole as entered.
+        // §2.9.6: either part as entered shows the whole as entered, in
+        // the active locale's form (v1.5 §2.11, V47); 🔸 an unreadable
+        // text as stored.
         "Timestamp"
             if fmt.date == DateFormat::AsEntered || fmt.time.style == TimeStyle::AsEntered =>
         {
-            stored.into()
+            cal15::text::parse_timestamp(stored, &ctx)
+                .map_or_else(|| stored.into(), |us| cal15::text::format_timestamp(us, loc))
         }
         "Timestamp" => cal15::text::parse_timestamp(stored, &ctx)
             .map(|us| {
@@ -482,25 +486,26 @@ fn date_text(
     // v1.4 §2.10: the active locale's quarter names (`T4` / `4ème
     // trimestre`, `Q4` / `4th Quarter`, `Q4` / `4. Quartal`).
     let (qi, year) = (mi / 3, y.to_string());
-    // Formats 3–6: the weekday (when shown), then the other elements.
+    // Formats 3–6 (v1.5 §2.11): the four elements in the locale's order,
+    // each followed by its separator; 3 and 4 leave out the weekday and
+    // its separator. Japanese full forms (4, 6) write the era year.
+    let era = crate::japanese::year_name(serial, 0);
     let long = |abbrev: bool, weekday: bool| {
-        let rest = loc.long_date_elements.iter().filter(|e| *e != "D$");
-        let mut out = String::new();
-        for (i, e) in std::iter::once(&"D$".to_string()).chain(rest).enumerate() {
-            if i == 0 && !weekday {
-                continue;
-            }
-            out += match (e.as_str(), abbrev) {
+        let mut out = loc.format_seps[0].clone();
+        for (e, sep) in loc.format_order.iter().zip(&loc.format_seps[1..]) {
+            out += match (*e, abbrev) {
+                ("D$", _) if !weekday => continue,
                 ("D$", true) => dab,
                 ("D$", false) => dn,
                 ("M$", true) => mab,
                 ("M$", false) => mo,
                 ("D#", _) => &dd,
                 ("M#", _) => &mm,
+                ("YYYY#", false) if loc.iso_lang_code == "ja" => &era,
                 ("YYYY#", _) => &year,
                 _ => "",
             };
-            out += loc.long_date_seps.get(i).map_or("", String::as_str);
+            out += sep;
         }
         out
     };

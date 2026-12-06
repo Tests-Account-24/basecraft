@@ -586,7 +586,8 @@ pub(crate) fn text_key(j: &Json) -> String {
 }
 
 /// What the value-search functions compare: the text form without regard
-/// to case (CAL-18 v1.5 §2.9, J40). 🔸 Case is ignored inside objects too.
+/// to case (CAL-18 v1.5 §2.9, J40). JSONValueExists, JSONValueCount and
+/// JSONUniqueValues fail on object and array elements (v1.6 §2.10, J45).
 pub(crate) fn same_key(j: &Json) -> String {
     text_key(j).to_lowercase()
 }
