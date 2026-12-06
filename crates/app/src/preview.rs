@@ -181,14 +181,14 @@ pub fn draw(
     };
     for band in &p.bands {
         let part = &layout.parts[band.part];
-        let dy = mt + band.y - part.top;
+        let dy = mt + band.y - part.top - band.from;
         // PRN-01 §2.5: hide when printing, slide left.
         let at = print::printed(
             layout,
-            layout.objects.iter().filter(|o| {
-                let top = layout.absolute(o).top;
-                top >= part.top && top < part.top + part.height && visible(o)
-            }),
+            layout
+                .objects
+                .iter()
+                .filter(|o| band.holds(part, layout.absolute(o).top) && visible(o)),
             |o| {
                 o.field
                     .map(|f| print::field_text(&doc.db, layout, found, sort, band, f))

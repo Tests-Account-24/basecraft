@@ -110,7 +110,7 @@ pub fn skipped(
 
 /// Find mode (LAY-05 v1.2 §2.5): hidden by a "hide object when"
 /// calculation (on it or a container) only with « Apply in Find mode »
-/// (`HIDE_IN_FIND`, 🔸 its bit is BaseCraft's, not in the spec).
+/// (`HIDE_IN_FIND`, flag bit `0x100`, LAY-05 v1.3 §2.6).
 pub fn hidden_in_find(
     db: &engine::Database,
     l: &Layout,

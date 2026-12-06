@@ -111,8 +111,8 @@
 //! by [`set_tab_order`] and [`add_object`] (key `15` is read first, the
 //! ranks only without it). Choices (🔸): [`display_area`]'s frame (16 ×
 //! 143 points, a 17-point scroll bar when the layout is taller) fits the
-//! three measured windows; growth is never negative; no anchor on either
-//! side keeps the object in place.
+//! three measured windows; growth is never negative. v1.2 §2.5: no anchor
+//! on top nor bottom moves the object down by half the vertical growth.
 //!
 //! LAY-07 v1.0 (views): [`Views`] from key `F1` (8 bytes, big-endian in
 //! [`LayoutEntry::f1`]): byte 7 the default view (`08` Form, `0A` List,
@@ -242,6 +242,10 @@ pub const PART_DISCARD_REMAINDER: u64 = 256;
 /// conditional formatting (`8A`).
 pub const HAS_HIDE: u64 = 0x0000_0004;
 pub const HAS_CONDITIONS: u64 = 0x0000_0001;
+/// LAY-05 v1.3 §2.6 / LAY-06 v1.2 §2.5: « Appliquer en mode Recherche »
+/// on the object's hide condition (M04: `30000004` without, `30000104`
+/// with it).
+pub const HIDE_IN_FIND: u64 = 0x0000_0100;
 /// LAY-06 (🔸 measured on one window): the display area is the window
 /// less 8 points left and right, 135 above (CAL-21's origin) and 8 below,
 /// less a 17-point vertical scroll bar when the layout is taller.
@@ -1385,8 +1389,8 @@ impl Object {
     /// never negative: an area smaller than the layout leaves every object
     /// at its layout position. With the opposite anchor the object
     /// stretches, else it moves. Without left nor right the object moves by
-    /// half the growth (centred, v1.1); without top nor bottom it stays
-    /// (🔸).
+    /// half the growth (centred, v1.1); likewise without top nor bottom
+    /// (v1.2 §2.5).
     pub fn bounds_in(&self, layout: (f64, f64), area: (f64, f64)) -> Option<Bounds> {
         let mut b = self.bounds?;
         let (dx, dy) = ((area.0 - layout.0).max(0.0), (area.1 - layout.1).max(0.0));
@@ -1405,6 +1409,9 @@ impl Object {
             if f & ANCHOR_TOP == 0 {
                 b.top += dy;
             }
+        } else if f & ANCHOR_TOP == 0 {
+            b.top += dy / 2.0;
+            b.bottom += dy / 2.0;
         }
         Some(b)
     }
@@ -1990,7 +1997,9 @@ pub struct Condition {
     /// 1), in the same form; empty otherwise.
     pub second: String,
     /// `05`: the formula, or a value condition's operand (`Date(1;1;2021)`).
-    pub calc: Calc,
+    /// `None` when absent, as in conditions pasted as clipboard XML
+    /// (v1.3 §2.6): such a condition applies nothing.
+    pub calc: Option<Calc>,
     /// `0D` as stored, read through [`Effects::decode`].
     pub effects: Vec<u8>,
 }
@@ -2213,14 +2222,14 @@ fn conditions_of(m: &Items, at: &[Key]) -> Vec<Condition> {
         _ => 0,
     });
     (0..n)
-        .filter_map(|i| {
+        .map(|i| {
             let c = join(at, &[&i.to_be_bytes()]);
-            Some(Condition {
+            Condition {
                 text: get_text(m, &join(&c, &[&[TEXT]])).unwrap_or_default(),
                 second: get_text(m, &join(&c, &[&[0x06]])).unwrap_or_default(),
-                calc: calc_at(m, &join(&c, &[&[0x05]]))?,
+                calc: calc_at(m, &join(&c, &[&[0x05]])),
                 effects: get(m, join(&c, &[&[FORMAT]])).cloned().unwrap_or_default(),
-            })
+            }
         })
         .collect()
 }
@@ -2340,7 +2349,9 @@ pub fn set_conditions(
             if !c.text.is_empty() {
                 set_text(m, &text, &c.text)?;
             }
-            put_calc(m, &join(&ci, &[&[0x05]]), &c.calc);
+            if let Some(calc) = &c.calc {
+                put_calc(m, &join(&ci, &[&[0x05]]), calc);
+            }
             let second = join(&ci, &[&[0x06]]);
             m.insert(ItemKey::value(second.clone()), vec![]);
             if !c.second.is_empty() {

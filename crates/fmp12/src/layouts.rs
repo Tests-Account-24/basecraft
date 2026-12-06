@@ -55,8 +55,8 @@ pub const HIDE_WHEN_PRINTING: u64 = 0x200;
 pub use fmstore::layouts::{HAS_CONDITIONS, HAS_HIDE};
 /// The object has a tooltip (node `.[3]`), checked on the templates.
 pub const HAS_TOOLTIP: u64 = 0x4000;
-/// "Hide object when" applies in Find mode too.
-pub const HIDE_IN_FIND: u64 = 0x100;
+/// "Hide object when" applies in Find mode too (LAY-05 v1.3 §2.6).
+pub use fmstore::layouts::HIDE_IN_FIND;
 /// Sliding up: "resize enclosing part" too.
 pub const RESIZE_PART: u64 = 0x40;
 /// Sliding up based on the objects directly above only (with [`SLIDE_UP`]).
@@ -668,12 +668,12 @@ struct Raw {
 /// Occurrence and field id of a merge field stored by reference in a text
 /// object's `.[1]` node (the text between `<<` and `>>`), read by
 /// `fmstore::merge::decode_ref` (LAY-09 §2.3: `0003D000020106` is
-/// occurrence `03 D00002`, field 6; v1.1 §2.4: also after U+0001 U+0001
-/// U+000E). `None` for a merge field by name.
+/// occurrence `03 D00002`, field 6; v1.2 §2.4: bare or after U+0001
+/// U+0001 / U+0002 U+000E). `None` for a merge field by name.
 ///
-/// 🔸 Kept from the old reader: any other leading control characters
-/// (U+0001 U+0002 U+000E, seen before related fields in files BaseCraft
-/// met, not in LAY-09) are skipped too.
+/// 🔸 Kept from the old reader: other leading control characters (U+0001
+/// U+0002 U+0010 before a 16-digit reference, not in LAY-09) are skipped
+/// too.
 pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
     let r = fmstore::merge::decode_ref(inner)
         .or_else(|| fmstore::merge::decode_ref(inner.trim_start_matches(|c: char| c < ' ')))?;
@@ -681,13 +681,20 @@ pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
 }
 
 /// The stored reference of field `field` of occurrence `to` (the inverse
-/// of [`merge_ref`]): the bare hex FileMaker 26 writes (LAY-09 v1.1 §2.4).
-pub fn merge_ref_text(to: u32, field: u32) -> String {
-    break_field_bytes(to, field)
+/// of [`merge_ref`]): LAY-09 v1.2 §2.4's prefix (`qualified`: written
+/// with its occurrence name, `<<TO::Field>>`), then the hex.
+pub fn merge_ref_text(to: u32, field: u32, qualified: bool) -> String {
+    let hex: String = break_field_bytes(to, field)
         .iter()
         .skip(2)
         .map(|b| format!("{b:02X}"))
-        .collect()
+        .collect();
+    let prefix = if qualified {
+        fmstore::merge::MERGE_QUALIFIED
+    } else {
+        fmstore::merge::MERGE_OWN
+    };
+    format!("{prefix}{hex}")
 }
 
 /// Character style of a run of a text object (`.[1].[255]` key 1,

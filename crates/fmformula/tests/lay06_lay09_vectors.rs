@@ -157,7 +157,7 @@ impl An6 {
             ("tv", 500.0, "V=<<$$v>>"),
             ("tr", 530.0, "W=<<R::x>>"),
         ] {
-            let text = to_stored(&f, display);
+            let text = to_stored(&f, Some(c.occurrence), display);
             let o = NewObject {
                 text: Some(text),
                 ..NewObject::from(text_record(bx(359.0, top, 1200.0, top + 23.0)))
@@ -424,9 +424,9 @@ fn lay06_lay09_vectors() {
     let m = t.mark();
     let cn = ok(encode_ref(an.n).ok_or("ref"));
     let stored_tx = format!(
-        "J=<<{cn}>> K={{{{1015}}}} L={{{{1020}}}} M={{{{1002}}}} N=<<v>> P={{{{PageNumber}}}} Q={{{{1029}}}}"
+        "J=<<\u{1}\u{2}\u{e}{cn}>> K={{{{1015}}}} L={{{{1020}}}} M={{{{1002}}}} N=<<v>> P={{{{PageNumber}}}} Q={{{{1029}}}}"
     );
-    let got = to_stored(&f, TX);
+    let got = to_stored(&f, None, TX);
     t.check("M06/M07 stored form of tx", got == stored_tx, || {
         got.clone()
     });
@@ -457,8 +457,17 @@ fn lay06_lay09_vectors() {
     );
     t.check(
         "{{NomUtilisateur}} unknown, kept as typed",
-        to_stored(&f, "{{NomUtilisateur}}") == "{{NomUtilisateur}}",
-        || to_stored(&f, "{{NomUtilisateur}}"),
+        to_stored(&f, None, "{{NomUtilisateur}}") == "{{NomUtilisateur}}",
+        || to_stored(&f, None, "{{NomUtilisateur}}"),
+    );
+    // v1.2 MF03: `<<n>>` (the layout's occurrence) gets U+0001 U+0001
+    // U+000E, `<<C::n>>` U+0001 U+0002 U+000E; both read back.
+    let qd = to_stored(&f, Some(an.n.occurrence), "QD <<n>> <<C::n>>");
+    t.check(
+        "MF03 QD prefixes 01 01 0E, 01 02 0E",
+        qd == format!("QD <<\u{1}\u{1}\u{e}{cn}>> <<\u{1}\u{2}\u{e}{cn}>>")
+            && to_display(&f, &qd) == "QD <<n>> <<C::n>>",
+        || format!("{qd:?}"),
     );
     t.section("§2.3 / M06–M07 storage", m);
 
@@ -562,6 +571,40 @@ fn lay06_v11_smaller_windows_and_centred_objects() {
             );
             assert_eq!(got, e, "{name} at {w} wide");
             assert_eq!(b.top, 110.0, "{name} top at {w} wide");
+        }
+    }
+}
+
+/// LAY-06 v1.2 §2.5 (V01): on a layout 931 points tall, the tops of `vN`
+/// (left + top), `vT` (no anchor) and `vB` (top + bottom) in content areas
+/// 657, 857, 1057 and 1247 high: `vT` moves down by half the growth.
+#[test]
+fn lay06_v12_vertical_centring() {
+    let anchored = |flags: u64| {
+        let mut o = fmstore::layouts::Object::new(
+            fmstore::layouts::OBJ_TEXT,
+            1,
+            Bounds {
+                top: 500.0,
+                left: 1500.0,
+                bottom: 519.0,
+                right: 1650.0,
+            },
+        );
+        o.flags = flags;
+        o
+    };
+    let objects = [
+        ("vN", anchored(ANCHOR_LEFT | ANCHOR_TOP), [0.0; 4]),
+        ("vT", anchored(0), [0.0, 0.0, 63.0, 158.0]),
+        ("vB", anchored(ANCHOR_TOP | ANCHOR_BOTTOM), [0.0; 4]),
+    ];
+    for (name, o, moves) in &objects {
+        for (h, dy) in [657.0, 857.0, 1057.0, 1247.0].into_iter().zip(moves) {
+            let b = o
+                .bounds_in((1830.0, 931.0), (1830.0, h))
+                .unwrap_or_else(|| panic!("{name}: no bounds"));
+            assert_eq!(b.top, 500.0 + dy, "{name} top at {h} high");
         }
     }
 }

@@ -75,10 +75,25 @@ pub struct Band {
     pub part: usize,
     /// Top of the part, from the top margin.
     pub y: f64,
+    /// PRN-01 v1.4 §2.7: the piece printed, from `from` points below the
+    /// part's top, `height` tall (the whole part unless it was cut).
+    pub from: f64,
+    pub height: f64,
     /// Record whose fields the part shows (index into the table).
     pub record: Option<usize>,
     /// Records summary fields summarize, as a range of the found set.
     pub group: Range<usize>,
+}
+
+impl Band {
+    /// Whether an object whose top is `top` (layout coordinates) prints
+    /// in this band of part `p`: inside the part, and in the piece
+    /// printed (`fmstore::paginate::PlacedPart::holds`).
+    pub fn holds(&self, p: &fmp12::layouts::Part, top: f64) -> bool {
+        let whole = self.from == 0.0 && self.height >= p.height;
+        let piece = (self.from..self.from + self.height).contains(&(top - p.top));
+        top >= p.top && top < p.top + p.height && (whole || piece)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -223,6 +238,8 @@ pub fn paginate(
                     Some(Band {
                         part,
                         y: pp.y,
+                        from: pp.from,
+                        height: pp.height,
                         record,
                         group,
                     })
@@ -1034,17 +1051,17 @@ pub fn pdf(
             let p = &layout.parts[band.part];
             let group: Vec<usize> = found[band.group.clone()].to_vec();
             let body = p.kind == part::BODY;
-            let dy = mt + band.y - p.top;
+            let dy = mt + band.y - p.top - band.from;
             let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
             if let Some(bg) = plook.background {
-                out.fill_rect((ml, mt + band.y, layout.width.max(1.0), p.height), bg);
+                out.fill_rect((ml, mt + band.y, layout.width.max(1.0), band.height), bg);
             }
             let at = printed(
                 layout,
-                layout.objects.iter().filter(|o| {
-                    let top = layout.absolute(o).top;
-                    top >= p.top && top < p.top + p.height && !ctx.skipped(o)
-                }),
+                layout
+                    .objects
+                    .iter()
+                    .filter(|o| band.holds(p, layout.absolute(o).top) && !ctx.skipped(o)),
                 |o| {
                     o.field
                         .map(|f| ctx.field_text(f, band.record, &group, body))

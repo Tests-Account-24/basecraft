@@ -45,21 +45,23 @@ fn self_value(db: &Database, o: &LayoutObject, c: Context) -> Value {
 
 /// Whether condition `k` holds for the object's `value` (LAY-05 §2.2): a
 /// formula, or a value condition testing `Self` against its stored
-/// operand (key `05`) through [`value_test`]. A failed evaluation is false.
+/// operand (key `05`) through [`value_test`]. A failed evaluation is false;
+/// so is a condition without `05` (pasted as XML, LAY-05 v1.3 §2.6).
 pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
+    let Some(calc) = &k.calc else {
+        return false;
+    };
     let src = match k.op {
         op::FORMULA => {
-            return k.calc.as_ref().is_some_and(|t| {
-                db.eval_with_self(t, c.table, c.to, c.record, value, None)
-                    .truth()
-            });
+            return db
+                .eval_with_self(calc, c.table, c.to, c.record, value, None)
+                .truth();
         }
         op::EMPTY..=op::AFTER_TODAY => value_test(k.op, "", ""),
         _ => {
-            let x = k
-                .calc
-                .as_ref()
-                .and_then(|t| db.calc_source(t, c.to).ok())
+            let x = db
+                .calc_source(calc, c.to)
+                .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| literal(&k.value1));
             // A whole test on `Self`: value conditions BaseCraft wrote
@@ -99,8 +101,8 @@ fn literal(s: &str) -> String {
 /// the second value of 1 and 2), as `fmformula::script_calc` builds it:
 /// 1 with both bounds included, 9–10 `PatternCount`, 11–12 `Left` /
 /// `Right`, 13 `IsEmpty`, 14–16 against `Get ( CurrentDate )`, 17–20
-/// against today ± `x` days, 2 the negation of 1 (v1.2; the tests of 1,
-/// 2 and 17–20 are 🔸 there too).
+/// strictly against today ∓ `x` days (LAY-05 v1.3 §2.6), 2 the negation
+/// of 1 (v1.2; the tests of 1 and 2 are 🔸 there too).
 fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
     let today = "Get ( CurrentDate )";
     Some(match op {
@@ -120,10 +122,10 @@ fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
         op::BEFORE_TODAY => format!("Self < {today}"),
         op::TODAY => format!("Self = {today}"),
         op::AFTER_TODAY => format!("Self > {today}"),
-        op::MORE_DAYS_AFTER => format!("Self > {today} + ( {x} )"),
-        op::MORE_DAYS_BEFORE => format!("Self < {today} - ( {x} )"),
-        op::LESS_DAYS_AFTER => format!("Self < {today} + ( {x} )"),
-        op::LESS_DAYS_BEFORE => format!("Self > {today} - ( {x} )"),
+        op::MORE_DAYS_AFTER => format!("Self < {today} - ( {x} )"),
+        op::MORE_DAYS_BEFORE => format!("Self > {today} + ( {x} )"),
+        op::LESS_DAYS_AFTER => format!("Self > {today} - ( {x} )"),
+        op::LESS_DAYS_BEFORE => format!("Self < {today} + ( {x} )"),
         _ => return None,
     })
 }
@@ -181,5 +183,14 @@ mod tests {
         assert_eq!(value_test(op::EQUAL, "0", "").unwrap(), "Self = ( 0 )");
         assert_eq!(value_test(op::EMPTY, "", "").unwrap(), "IsEmpty ( Self )");
         assert!(value_test(21, "", "").is_none());
+        // LAY-05 v1.3 §2.6 (M05): 17 today − v > x, 20 v − today < x.
+        assert_eq!(
+            value_test(op::MORE_DAYS_AFTER, "3", "").unwrap(),
+            "Self < Get ( CurrentDate ) - ( 3 )"
+        );
+        assert_eq!(
+            value_test(op::LESS_DAYS_BEFORE, "3", "").unwrap(),
+            "Self < Get ( CurrentDate ) + ( 3 )"
+        );
     }
 }

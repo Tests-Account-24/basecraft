@@ -1,4 +1,4 @@
-//! PRN-01 v1.2–1.3: a list report split into pages (preview and print).
+//! PRN-01 v1.2–1.4: a list report split into pages (preview and print).
 //!
 //! [`paginate`] stacks the parts from the top of the printable area: on
 //! each page the header (page 1: the title header in its place when the
@@ -7,12 +7,14 @@
 //! (at a group's first record, only when the found set is sorted by their
 //! field), its body, and its trailing sub-summaries (at a group's last
 //! record); after the last record, the trailing grand summary once
-//! (§2.4–2.6). Several sub-summaries print in sort order, not layout
-//! order (v1.3). A part is placed only when it fits entirely above the
-//! footer (or the bottom of the printable area); it may end exactly on
-//! that limit. A part that does not fit starts the next page, after its
-//! header. The footer sits at the bottom of every page (page 1: the title
-//! footer in its place, even an empty one).
+//! (§2.4–2.6). Several leading sub-summaries print in sort order, not
+//! layout order (v1.3); several trailing ones in reverse sort order, the
+//! innermost first (v1.4 §2.7). A part is placed only when it fits
+//! entirely above the footer (or the bottom of the printable area); it
+//! may end exactly on that limit. A part that does not fit starts the
+//! next page, after its header, unless it may break (below). The footer
+//! sits at the bottom of every page (page 1: the title footer in its
+//! place, even an empty one).
 //!
 //! Part options (field 2, v1.3 §2.6):
 //! - « Saut de page avant chaque occurrence » (sub-summaries): a new page
@@ -23,8 +25,13 @@
 //! - « N° de page initial après chaque occurrence »: the page after a page
 //!   holding an occurrence of the part is printed as page 1
 //!   ([`Page::printed`]);
-//! - « Autoriser le chevauchement… » / « Ne pas placer le reste… »: no
-//!   effect (🔸).
+//! - « Autoriser le chevauchement sur deux pages » (64, v1.4 §2.7): a
+//!   part that does not fit is cut at the limit and continues at the top
+//!   of the next page, after its header ([`PlacedPart::from`]); with
+//!   « Ne pas placer le reste sur la page suivante » (256) the rest is not
+//!   placed at all. A part with no room left on the page is not cut.
+//!   Choice (🔸 how a text cut in the middle is drawn): an object prints
+//!   in the piece holding its top ([`PlacedPart::holds`]).
 //!
 //! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
@@ -39,8 +46,8 @@ use fmfind::summary::{groups, sort_keys};
 use fmfind::{RecordId, Table};
 
 use crate::layouts::{
-    Bounds, Object, PART_BODY, PART_FOOTER, PART_HEADER, PART_LEADING_SUMMARY,
-    PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
+    Bounds, Object, PART_ALLOW_BREAK, PART_BODY, PART_DISCARD_REMAINDER, PART_FOOTER, PART_HEADER,
+    PART_LEADING_SUMMARY, PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
     PART_SUB_SUMMARY_ABOVE, PART_SUB_SUMMARY_BELOW, PART_TITLE_FOOTER, PART_TITLE_HEADER,
     PART_TRAILING_SUMMARY, Part,
 };
@@ -103,6 +110,16 @@ impl ReportPart {
     pub fn restarts_page_numbers(&self) -> bool {
         self.options & PART_RESTART_PAGE_NUMBERS != 0
     }
+
+    /// « Autoriser le chevauchement sur deux pages » (v1.4 §2.7).
+    pub fn allows_break(&self) -> bool {
+        self.options & PART_ALLOW_BREAK != 0
+    }
+
+    /// « Ne pas placer le reste sur la page suivante », with 64 (v1.4).
+    pub fn discards_remainder(&self) -> bool {
+        self.allows_break() && self.options & PART_DISCARD_REMAINDER != 0
+    }
 }
 
 /// The page and its printable area, in points (y going down).
@@ -159,7 +176,20 @@ pub struct PlacedPart {
     pub placed: Placed,
     /// Its top, from the top of the page.
     pub y: f64,
+    /// The height printed: the part's, or a cut piece's (v1.4 §2.7).
     pub height: f64,
+    /// Where the piece starts in the part, from its top: 0 unless it is
+    /// the rest of a part cut on the page before.
+    pub from: f64,
+}
+
+impl PlacedPart {
+    /// Whether an object whose top is `top` points below the top of a
+    /// part `part_height` tall prints in this piece (module notes).
+    pub fn holds(&self, top: f64, part_height: f64) -> bool {
+        let whole = self.from == 0.0 && self.height >= part_height;
+        whole || (self.from..self.from + self.height).contains(&top)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -284,6 +314,7 @@ impl Pages<'_> {
                 placed,
                 y: self.setup.top(),
                 height,
+                from: 0.0,
             })
             .into_iter()
             .collect();
@@ -296,31 +327,52 @@ impl Pages<'_> {
     }
 
     /// Places an occurrence of part `i`; `brk` starts a new page unless
-    /// this one is empty.
+    /// this one is empty. A part allowed to break is cut at the limit
+    /// (v1.4 §2.7).
     fn place(&mut self, placed: Placed, i: usize, brk: bool) {
         let p = &self.parts[i];
-        let brk = brk || std::mem::take(&mut self.pending);
-        let fits = self.pages.last().is_some_and(|page| {
-            // ponytail: a part taller than the printable area is placed
-            // alone and overflows, instead of looping (🔸).
+        let mut brk = brk || std::mem::take(&mut self.pending);
+        let mut from = 0.0;
+        loop {
+            let Some(page) = self.pages.last() else {
+                return;
+            };
             let alone = page
                 .parts
                 .iter()
                 .all(|x| matches!(x.placed, Placed::Header | Placed::TitleHeader));
-            alone || (!brk && next_y(page, self.setup) + p.height <= self.limit(page.number))
-        });
-        if !fits {
+            if std::mem::take(&mut brk) && !alone {
+                self.new_page();
+                continue;
+            }
+            let rest = p.height - from;
+            let room = self.limit(page.number) - next_y(page, self.setup);
+            // ponytail: a part taller than the printable area that may not
+            // break is placed alone and overflows, instead of looping (🔸).
+            let height = if rest <= room || (alone && (room <= 0.0 || !p.allows_break())) {
+                rest
+            } else if p.allows_break() && room > 0.0 {
+                room
+            } else {
+                self.new_page();
+                continue;
+            };
+            let Some(page) = self.pages.last_mut() else {
+                return;
+            };
+            let y = next_y(page, self.setup);
+            page.parts.push(PlacedPart {
+                placed: placed.clone(),
+                y,
+                height,
+                from,
+            });
+            from += height;
+            if from >= p.height || p.discards_remainder() {
+                break;
+            }
             self.new_page();
         }
-        let Some(page) = self.pages.last_mut() else {
-            return;
-        };
-        let y = next_y(page, self.setup);
-        page.parts.push(PlacedPart {
-            placed,
-            y,
-            height: p.height,
-        });
         self.count[i] += 1;
         if p.break_after()
             .is_some_and(|n| self.count[i].is_multiple_of(n))
@@ -343,6 +395,7 @@ impl Pages<'_> {
                     placed,
                     y: self.setup.bottom() - height,
                     height,
+                    from: 0.0,
                 });
             }
         }
@@ -403,7 +456,14 @@ pub fn paginate<T: Table + ?Sized>(
     }
     // The sub-summaries on one side of record `i`.
     let place_subs = |i: usize, r: RecordId, leading: bool, pages: &mut Pages| {
-        for s in subs.iter().filter(|s| s.leading == leading) {
+        // v1.4 §2.7: trailing ones innermost first.
+        let side = subs.iter().filter(|s| s.leading == leading);
+        let order: Vec<&Sub> = if leading {
+            side.collect()
+        } else {
+            side.rev().collect()
+        };
+        for s in order {
             let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
             if let Some(n) = s.groups.iter().position(|g| at(g) == i) {
                 let placed = Placed::SubSummary {

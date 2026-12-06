@@ -316,6 +316,10 @@ pub struct Designer {
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
     /// as stored (by reference), to store them back the same way.
     text_refs: Vec<(String, String)>,
+    /// Text objects whose text was typed (or plain text pasted) in place
+    /// since the last [`Designer::apply`]: their merge fields by name are
+    /// stored by reference there (LAY-09 v1.2 §2.4).
+    typed: BTreeSet<u64>,
     dialog: Option<Dialog>,
     /// Layout Setup dialog (`layout_setup.rs`).
     setup: Option<crate::layout_setup::Setup>,
@@ -519,6 +523,7 @@ impl Designer {
             tab: Tab::Position,
             text_edit: None,
             text_refs: Vec::new(),
+            typed: BTreeSet::new(),
             dialog: None,
             setup: None,
             ask: None,
@@ -599,6 +604,14 @@ impl Designer {
     /// Copies the edited layout into the document (FileMaker's "Save").
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        for id in std::mem::take(&mut self.typed) {
+            if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id)
+                && let Some(t) = &o.text
+            {
+                o.text = Some(doc.db.merge_stored(t, to));
+            }
+        }
         doc.layouts[self.index] = self.layout.clone();
         let l = self.layout.id;
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
@@ -1020,6 +1033,7 @@ impl Designer {
                 self.checkpoint();
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
                     o.text = Some(t);
+                    self.typed.insert(id);
                     // ponytail: style runs index the old text; an edited
                     // text loses them (FileMaker keeps them per character).
                     o.text_runs.clear();

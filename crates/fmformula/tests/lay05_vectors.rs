@@ -551,7 +551,7 @@ fn lay05_vectors() {
     );
     let days = ok(value_condition(
         17,
-        "-2400",
+        "2400",
         DataType::Date,
         &style(true, false, None),
         loc(),
@@ -559,7 +559,7 @@ fn lay05_vectors() {
     ));
     t.check(
         "v1.1 x days: 01 = the day count",
-        days.text == "-2400",
+        days.text == "2400",
         || days.text.clone(),
     );
     let mut f = cf.f.clone();
@@ -578,7 +578,7 @@ fn lay05_vectors() {
     for (id, k, want) in [
         ("01", at(0, 0x01), xor("01/10/2020")),
         ("06", at(0, 0x06), xor("01/20/2020")),
-        ("x days 01", at(1, 0x01), xor("-2400")),
+        ("x days 01", at(1, 0x01), xor("2400")),
     ] {
         let v = get(&k);
         t.check(&format!("v1.1 stored {id} (XOR-5A)"), x(&v) == want, || {
@@ -602,15 +602,15 @@ fn lay05_vectors() {
         offset_secs: 0,
     };
     for (rec, want) in [
-        (2, style(false, false, None).then(su)),
-        (8, style(true, false, None)),
-        (22, CondStyle::default()),
+        (2, style(true, false, None).then(su)),
+        (8, CondStyle::default()),
+        (22, style(true, false, None)),
     ] {
         let (mut rt, mut calc) = cf.at(&f, by_rec(rec), "1");
         calc.clock = Box::new(move || today);
         let got = calc.object_style(&mut rt, cf.lc, cf.gd);
         t.check(
-            &format!("v1.1 record {rec}: between 10–20/01/2020, > today − 2400 days"),
+            &format!("v1.1 record {rec}: between 10–20/01/2020; v1.3 17: today − v > 2400 days"),
             got == want,
             || format!("got {got:?}, want {want:?}"),
         );
@@ -733,6 +733,88 @@ fn lay05_vectors() {
         );
     }
     t.section("v1.2 operators 2, 18–20", m);
+
+    // v1.3 §2.6, M04: « Appliquer en mode Recherche » is flag 0x100.
+    let m = t.mark();
+    t.check(
+        "M04 flags 30000004 / 30000104",
+        (0x3000_0004 | fmstore::layouts::HIDE_IN_FIND) == 0x3000_0104,
+        || format!("{:X}", fmstore::layouts::HIDE_IN_FIND),
+    );
+    // M05: operators 14–20, x = 3, on `gd` = 15/01/2020 (record 2, day
+    // 18 276 from 1970) = today + k, k from −7 to +7.
+    let matched: [(u64, &[i64]); 7] = [
+        (14, &[-7, -6, -5, -4, -3, -2, -1]),
+        (15, &[0]),
+        (16, &[1, 2, 3, 4, 5, 6, 7]),
+        (17, &[-7, -6, -5, -4]),
+        (18, &[4, 5, 6, 7]),
+        (19, &[-2, -1, 0, 1, 2, 3, 4, 5, 6, 7]),
+        (20, &[-7, -6, -5, -4, -3, -2, -1, 0, 1, 2]),
+    ];
+    for (op, want) in matched {
+        let x = if op >= 17 { "3" } else { "" };
+        let c = ok(value_condition(
+            op,
+            x,
+            DataType::Date,
+            &style(true, false, None),
+            loc(),
+            &cf.names,
+        ));
+        let mut f = cf.f.clone();
+        ok(set_conditions(&mut f, cf.lc, cf.gd, &[c], WHO, lay()));
+        let got: Vec<i64> = (-7i64..=7)
+            .filter(|k| {
+                let today = Clock {
+                    utc_us: UNIX_EPOCH_US + (18_276 - i128::from(*k)) * 86_400_000_000,
+                    offset_secs: 0,
+                };
+                let (mut rt, mut calc) = cf.at(&f, by_rec(2), "1");
+                calc.clock = Box::new(move || today);
+                calc.object_style(&mut rt, cf.lc, cf.gd).bold == Some(true)
+            })
+            .collect();
+        t.check(
+            &format!("M05 operator {op}: k {want:?}"),
+            got == want,
+            || format!("{got:?}"),
+        );
+    }
+    // M06: the same condition pasted, without its calculation `05`.
+    let mut pasted = ok(value_condition(
+        15,
+        "",
+        DataType::Date,
+        &style(true, false, None),
+        loc(),
+        &cf.names,
+    ));
+    pasted.calc = None;
+    let mut f = cf.f.clone();
+    ok(set_conditions(
+        &mut f,
+        cf.lc,
+        cf.gd,
+        &[pasted.clone()],
+        WHO,
+        lay(),
+    ));
+    let back = ok(read_objects(&f, cf.lc));
+    let today = Clock {
+        utc_us: UNIX_EPOCH_US + 18_276 * 86_400_000_000,
+        offset_secs: 0,
+    };
+    let (mut rt, mut calc) = cf.at(&f, by_rec(2), "1");
+    calc.clock = Box::new(move || today);
+    let got = calc.object_style(&mut rt, cf.lc, cf.gd);
+    t.check(
+        "M06 pasted « est aujourd'hui » without 05: kept, not applied",
+        back.get(cf.gd).map(|o| o.conditions.clone()) == Some(vec![pasted])
+            && got == CondStyle::default(),
+        || format!("{got:?}"),
+    );
+    t.section("v1.3 Find-mode flag, operators 14–20, pasted conditions", m);
 
     println!("LAY-05 summary:");
     for l in &t.lines {

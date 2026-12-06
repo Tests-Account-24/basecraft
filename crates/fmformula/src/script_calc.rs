@@ -83,12 +83,12 @@
 //!   operator (effects field 3): `Self` is compared with the operand
 //!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12), `IsEmpty`
 //!   (13), `Get ( CurrentDate )` (14–16); v1.1: 1 (between `05` and the
-//!   month/day/year value of `06`, bounds included 🔸) and 17 (`Self >
-//!   Get ( CurrentDate ) + days` 🔸); v1.2 (stored as 1 and 17): 2 (the
-//!   negation of 1), 18 (`Self < today − days`), 19 (`Self < today +
-//!   days`), 20 (`Self > today − days`), all 🔸 as to their exact test.
-//!   A condition whose checkbox is off (mask bit 1 clear, v1.2) applies
-//!   nothing. [`value_condition`], [`between_condition`],
+//!   month/day/year value of `06`, bounds included 🔸); v1.2: 2 (the
+//!   negation of 1); v1.3 §2.6, strict: 17 `Self < today − days`, 18
+//!   `Self > today + days`, 19 `Self > today − days`, 20 `Self < today +
+//!   days` (🔸 other day counts, timestamps, empty values). A condition
+//!   whose checkbox is off (mask bit 1 clear, v1.2) or without its
+//!   calculation `05` (pasted as XML, v1.3) applies nothing. [`value_condition`], [`between_condition`],
 //!   [`formula_condition`], [`operand_source`] and [`stored_value`] build
 //!   conditions. A failed evaluation hides nothing and applies nothing
 //!   (🔸).
@@ -485,12 +485,16 @@ impl ScriptCalc {
         rt: &mut Runtime,
         this: Option<FieldRef>,
     ) -> bool {
+        // v1.3 §2.6: a condition without its calculation (`05`, as pasted
+        // in clipboard XML) applies nothing.
+        let Some(calc) = &c.calc else {
+            return false;
+        };
         // 13–16 take no value: their operand is not read.
         let decoded = if (13..=16).contains(&op) {
             self.context(rt).map(|ctx| (ctx, Expr::Lit(Value::empty())))
         } else {
-            self.decoded(&c.calc, rt)
-                .map(|(ctx, e)| (ctx, (*e).clone()))
+            self.decoded(calc, rt).map(|(ctx, e)| (ctx, (*e).clone()))
         };
         let Ok((ctx, operand)) = decoded else {
             return false;
@@ -568,7 +572,9 @@ fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts:
 
 /// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x` (and
 /// `y` for « est (non) comprise entre », both bounds included 🔸) (module
-/// notes); 17–20 against `Get ( CurrentDate )` ± `x` days (🔸).
+/// notes); v1.3 §2.6, all strict: 14 `v < today`, 15 `v = today`, 16
+/// `v > today`, 17 `today − v > x`, 18 `v − today > x`, 19 `today − v <
+/// x`, 20 `v − today < x`.
 fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
     let s = || Expr::Call("Self", Vec::new());
     let cmp = |c, a: Expr, b: Expr| Expr::Binary(BinOp::Cmp(c), Box::new(a), Box::new(b));
@@ -605,15 +611,17 @@ fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
             Box::new(cmp(Cmp::Gt, s(), y?)),
         ),
         OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => {
+            // « après » (17, 19): today is after the value, `v` vs today − x;
+            // « avant » (18, 20): `v` vs today + x.
             let after = matches!(op, OP_MORE_DAYS_AFTER | OP_LESS_DAYS_AFTER);
             let day = Expr::Binary(
-                if after { BinOp::Add } else { BinOp::Sub },
+                if after { BinOp::Sub } else { BinOp::Add },
                 Box::new(today()),
                 Box::new(x),
             );
             let c = match op {
-                OP_MORE_DAYS_AFTER | OP_LESS_DAYS_BEFORE => Cmp::Gt,
-                _ => Cmp::Lt,
+                OP_MORE_DAYS_AFTER | OP_LESS_DAYS_BEFORE => Cmp::Lt,
+                _ => Cmp::Gt,
             };
             cmp(c, s(), day)
         }
@@ -684,7 +692,7 @@ fn compiled(
 /// LAY-05: a « La valeur » condition, operator `op` (3–20, §2.2) with
 /// the typed `text`: the operand compiled from [`operand_source`], the
 /// text kept for `01` (v1.1: a date as month/day/year), `op` in the
-/// effects. Operators 13–16 take no value (empty text, empty calculation
+/// effects. Operators 13–16 take no value (empty text; `05` holds `""`
 /// 🔸); 17–20 take a day count (`01`, compiled as a number; v1.2 §2.5:
 /// `06` empty). 1 and 2 go through [`between_condition`].
 pub fn value_condition(
@@ -699,7 +707,12 @@ pub fn value_condition(
         return Err(Error::Unsupported("LAY-05 operator without known storage"));
     }
     let (text, calc) = match op {
-        13..=16 => (String::new(), scripts::Calc::default()),
+        // v1.3 §2.6: confirmed conditions store a calculation; 🔸 its
+        // form for these operators (an empty text here, never read).
+        13..=16 => (
+            String::new(),
+            compiled(&operand_source("", DataType::Text, loc), loc, names)?,
+        ),
         OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => (
             text.to_string(),
             compiled(&operand_source(text, DataType::Number, loc), loc, names)?,
@@ -711,7 +724,7 @@ pub fn value_condition(
     };
     Ok(Condition {
         text,
-        calc,
+        calc: Some(calc),
         effects: Effects::new(style, op).encode(),
         ..Condition::default()
     })
@@ -733,7 +746,7 @@ pub fn between_condition(
     Ok(Condition {
         text: stored_value(first, ty, loc),
         second: stored_value(second, ty, loc),
-        calc: compiled(&operand_source(first, ty, loc), loc, names)?,
+        calc: Some(compiled(&operand_source(first, ty, loc), loc, names)?),
         effects: Effects::new(style, if not { OP_NOT_BETWEEN } else { OP_BETWEEN }).encode(),
     })
 }
@@ -766,7 +779,7 @@ pub fn formula_condition(
     names: &dyn Names,
 ) -> Result<Condition, Error> {
     Ok(Condition {
-        calc: compiled(src, loc, names)?,
+        calc: Some(compiled(src, loc, names)?),
         effects: Effects::new(style, 0).encode(),
         ..Condition::default()
     })

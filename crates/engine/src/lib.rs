@@ -1060,6 +1060,35 @@ impl Database {
         })
     }
 
+    /// `text` typed in Layout mode with its merge fields by name
+    /// (`<<Field>>`, `<<TO::Field>>`) stored by reference, as FileMaker
+    /// stores typed and plain pasted text (LAY-09 v1.2 §2.4): the prefix
+    /// says whether the occurrence was written. References already stored,
+    /// variables and unknown names stay as they are.
+    pub fn merge_stored(&self, text: &str, layout_to: u32) -> String {
+        fmstore::merge::scan(text, |open, inner| {
+            if open != '<' || fmp12::layouts::merge_ref(inner).is_some() {
+                return None;
+            }
+            let qualified = inner.contains("::");
+            if qualified
+                && !self.occurrences.iter().any(|o| {
+                    inner
+                        .split("::")
+                        .next()
+                        .is_some_and(|n| o.name.eq_ignore_ascii_case(n))
+                })
+            {
+                return None;
+            }
+            let (to, f) = self.merge_field(inner, layout_to)?;
+            Some(format!(
+                "<<{}>>",
+                fmp12::layouts::merge_ref_text(to, f, qualified)
+            ))
+        })
+    }
+
     /// Base table of a table occurrence.
     pub fn table_of(&self, to: u32) -> Option<&Table> {
         self.table(self.occurrences.iter().find(|o| o.id == to)?.base_table)
@@ -3084,13 +3113,18 @@ pub(crate) mod tests {
     #[test]
     fn merge_names_spell_references() {
         let db = sample();
-        let r = |to, f| fmp12::layouts::merge_ref_text(to, f);
+        let r = |to, f| fmp12::layouts::merge_ref_text(to, f, to != T);
         let text = format!("Hi <<{}>>, <<{}>> <<Nope>>", r(T, NAME), r(PETS, 1));
         assert_eq!(
             db.merge_names(&text, T),
             "Hi <<Name>>, <<Pets::Owner>> <<Nope>>"
         );
         assert_eq!(db.merge_field(&r(PETS, 1), T), Some((PETS, 1)));
+        // LAY-09 v1.2 MF03: typed names stored with U+0001 / U+0002.
+        assert_eq!(
+            db.merge_stored("Hi <<Name>>, <<Pets::Owner>> <<Nope>> <<$$v>>", T),
+            format!("{text} <<$$v>>")
+        );
     }
 
     /// Adds a summary field of `op` over `target` to People; returns its id.
