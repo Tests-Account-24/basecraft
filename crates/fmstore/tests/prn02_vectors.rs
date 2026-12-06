@@ -882,3 +882,179 @@ fn get_ids(rd: &PdfReader) -> (Vec<u8>, Vec<u8>) {
         _ => panic!("ID"),
     }
 }
+
+/// Each page's text runs, in drawing order (synthetic face: glyph `g` is
+/// the character `g + 0x1F`).
+fn page_texts(pdf: &[u8]) -> Vec<Vec<String>> {
+    let rd = some(PdfReader::parse(pdf), "reader");
+    page_list(&rd)
+        .iter()
+        .map(|&p| {
+            let c = some(
+                rd.object(p).and_then(|o| o.get("Contents")?.reference()),
+                "contents",
+            );
+            let data = some(rd.object(c).and_then(|o| o.decoded()), "content");
+            String::from_utf8_lossy(&data)
+                .split("\r\n")
+                .filter_map(|l| {
+                    let h = l.strip_prefix('<')?.strip_suffix("> Tj")?;
+                    let s: String = (0..h.len())
+                        .step_by(4)
+                        .filter_map(|i| {
+                            let g = u16::from_str_radix(&h[i..i + 4], 16).ok()?;
+                            char::from_u32(u32::from(g) + 0x1F)
+                        })
+                        .collect();
+                    Some(s.trim().to_string())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// PRN-01 v1.6 §2.7 (PR12, PR13): a body cut across two pages is drawn
+/// on both, the rest moved up so the cut lies at the top of the free area
+/// and clipped there; each line lands wholly on one page, none twice; a
+/// wrapped paragraph is split between its wrapped lines.
+#[test]
+fn prn01_v16_cut() {
+    use fmstore::paginate::{PartKind, Placed};
+    use fmstore::pdf::{
+        Align, Group, LEADING, PdfPage, Run, Shape, TextBlock, draw_pages, write_pdf,
+    };
+    let mut t = Tally::default();
+    let mut fx = fixture();
+    let font = synthetic_font();
+    let tt = some(TrueType::parse(&font), "font");
+    let opts = PdfOptions {
+        date: date(),
+        ..PdfOptions::default()
+    };
+    // Body 110–510, `t` from 120 to 360 holding L01…L20, lines of 12 pt
+    // (size 12, the face's ascent − descent = 1 em): line k ends at
+    // 10 + 12 k in the part. The cut falls after L05, at 70.
+    for r in &mut fx.report {
+        if r.kind == PartKind::Body {
+            r.height = 400.0;
+        }
+    }
+    let tid = some(fx.names.iter().find(|n| n.1 == "t"), "t").0;
+    let obj = some(
+        fx.objects
+            .iter_mut()
+            .find(|o| o.field.is_some_and(|f| f.field.field == tid)),
+        "t object",
+    );
+    let mut b = some(obj.bounds, "bounds");
+    b.bottom = 360.0;
+    obj.bounds = Some(b);
+    let oid = obj.id;
+    let text: Vec<String> = (1..=20).map(|k| format!("L{k:02}")).collect();
+    let placed = |from, height| PlacedPart {
+        placed: Placed::Body(1),
+        y: 122.0,
+        from,
+        height,
+    };
+    let header = PlacedPart {
+        placed: Placed::Header,
+        y: 12.0,
+        from: 0.0,
+        height: 110.0,
+    };
+    let page = |number, body| Page {
+        number,
+        printed: number,
+        parts: vec![header.clone(), body],
+    };
+    let pages = [page(1, placed(0.0, 70.0)), page(2, placed(70.0, 330.0))];
+    let content = |_: &Page, _: &PlacedPart, o: &Object| (o.id == oid).then(|| text.join("\r"));
+    let drawn = draw_pages(
+        &pages,
+        &fx.parts,
+        &fx.report,
+        &fx.objects,
+        content,
+        &tt,
+        &PageSetup::default(),
+        &opts,
+    );
+    let body = |i: usize| -> Option<(Bounds, f64)> {
+        let g = drawn.get(i)?.groups.get(1)?;
+        let s = g.shapes.iter().find(|s| matches!(s, Shape::Text { .. }))?;
+        Some((g.bounds, s.bounds().top))
+    };
+    let (p1, p2) = (body(0), body(1));
+    t.check(
+        "PR13 page 1 clipped at the cut, page 2 from the top of the free area",
+        p1.is_some_and(|(g, _)| g.top == 122.0 && g.bottom == 192.0)
+            && p2.is_some_and(|(g, _)| g.top == 122.0 && g.bottom == 452.0),
+        || format!("{p1:?} {p2:?}"),
+    );
+    t.check(
+        "PR13 the rest drawn at its own place, moved up by the cut",
+        p1.is_some_and(|x| x.1 == 10.0) && p2.is_some_and(|x| x.1 == -60.0),
+        || format!("{p1:?} {p2:?}"),
+    );
+    let fonts = [Font {
+        name: FONT_NAME,
+        family: FONT_NAME,
+        data: &font,
+    }];
+    let bytes = ok(write_pdf(&drawn, &PageSetup::default(), &fonts, &opts));
+    let texts = page_texts(&bytes);
+    let lines = |i: usize| -> Vec<String> {
+        texts
+            .get(i)
+            .map(|p| p.iter().filter(|s| s.starts_with('L')).cloned().collect())
+            .unwrap_or_default()
+    };
+    t.check(
+        "PR12 L01–L05 on page 1, L06–L20 on page 2, none twice",
+        lines(0) == text[..5] && lines(1) == text[5..],
+        || format!("{:?} {:?}", lines(0), lines(1)),
+    );
+
+    // PR13: a paragraph wrapped one word per line (`W01` is 18 pt, the
+    // block 20 wide), lines of 1.25 × 12 pt, cut after its 5th line.
+    let words: Vec<String> = (1..=26).map(|k| format!("W{k:02}")).collect();
+    let l = LEADING * 12.0;
+    let wrapped = |top: f64, bottom: f64, at: f64| PdfPage {
+        groups: vec![Group {
+            bounds: Bounds {
+                top,
+                left: 12.0,
+                bottom,
+                right: 583.0,
+            },
+            shapes: vec![Shape::Block(TextBlock {
+                bounds: Bounds {
+                    top: at,
+                    left: 0.0,
+                    bottom: at + 26.0 * l,
+                    right: 20.0,
+                },
+                runs: vec![Run::new(&words.join(" "), 0, 12.0)],
+                align: Align::Left,
+                wrap: true,
+            })],
+        }],
+    };
+    let bytes = ok(write_pdf(
+        &[
+            wrapped(100.0, 100.0 + 5.0 * l, 0.0),
+            wrapped(100.0, 700.0, -5.0 * l),
+        ],
+        &PageSetup::default(),
+        &fonts,
+        &opts,
+    ));
+    let w = page_texts(&bytes);
+    t.check(
+        "PR13 a wrapped paragraph is split between its wrapped lines",
+        w.first().is_some_and(|p| *p == words[..5]) && w.get(1).is_some_and(|p| *p == words[5..]),
+        || format!("{w:?}"),
+    );
+    t.report("PRN-01 v1.6");
+}

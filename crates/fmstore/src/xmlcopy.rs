@@ -2682,7 +2682,8 @@ pub fn layout_objects(
     for ob in ids.iter().filter_map(|id| objs.get(*id)) {
         ctx.object(&mut x, layout, objs, ob);
     }
-    // LAY-06 v1.3 §2.5: each `Object` carries its `flags` in the XML form.
+    // LAY-06 v1.3 §2.5: each `Object` carries its `flags` in the XML form,
+    // v1.4: after `type` and `name`, before the other attributes.
     let mut parts = x.s.split("<LayoutObject ");
     let mut out = parts.next().unwrap_or_default().to_string();
     for p in parts {
@@ -2690,10 +2691,13 @@ pub fn layout_objects(
             .split_once(" id=\"")
             .and_then(|(_, r)| r.split('"').next()?.parse().ok());
         out.push_str("<Object ");
-        if let Some(o) = id.and_then(|id| objs.get(id)) {
-            out.push_str(&format!("flags=\"{}\" ", layouts::flags_from_xml(o.flags)));
+        match (id.and_then(|id| objs.get(id)), p.split_once(" kind=\"")) {
+            (Some(o), Some((head, rest))) => {
+                let f = layouts::flags_from_xml(o.flags);
+                out.push_str(&format!("{head} flags=\"{f}\" kind=\"{rest}"));
+            }
+            _ => out.push_str(p),
         }
-        out.push_str(p);
     }
     Ok(out.replace("</LayoutObject>", "</Object>"))
 }

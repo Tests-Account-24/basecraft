@@ -96,27 +96,19 @@ impl Band {
     }
 
     /// Whether an object from `top` to `bottom` (layout coordinates) in
-    /// part `p` reaches into this band: PRN-01 v1.5 §2.7, a text crossing
-    /// the cut prints the lines ending in each piece ([`Cut`]).
+    /// part `p` reaches into this band: PRN-01 v1.6 §2.7, an object
+    /// crossing the cut is drawn in each piece, clipped ([`Band::cut`]).
     pub fn meets(&self, p: &fmp12::layouts::Part, top: f64, bottom: f64) -> bool {
         let inside = top >= p.top && top < p.top + p.height;
         self.holds(p, top)
             || (inside && top - p.top < self.from + self.height && bottom - p.top > self.from)
     }
-}
 
-/// PRN-01 v1.5 §2.7 (PR12): the band piece an object is drawn into. Text
-/// lines keep those ending in it (`fmstore::paginate::line_in_piece`),
-/// moved down to its top when the first crossed the cut; an object whose
-/// top is in an earlier piece draws its text only.
-#[derive(Debug, Clone, Copy)]
-struct Cut {
-    /// The page y of the part's top (as if it were not cut).
-    origin: f64,
-    from: f64,
-    height: f64,
-    part: f64,
-    text_only: bool,
+    /// PRN-01 v1.6 §2.7 (PR13): whether this band is a piece of a part
+    /// cut across pages, drawn moved up by `from` and clipped to the piece.
+    pub fn cut(&self, p: &fmp12::layouts::Part) -> bool {
+        self.from > 0.0 || self.height < p.height
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -597,32 +589,35 @@ struct FontFile {
     ascent: f64,
 }
 
-/// The pages drawn as `fmstore::pdf` shapes (one group per page, in page
-/// coordinates), and the installed fonts they use.
+/// The pages drawn as `fmstore::pdf` shapes (a group per page in page
+/// coordinates, and one per cut band, clipped to it), and the installed
+/// fonts they use.
 #[derive(Default)]
 struct Out {
     pages: Vec<PdfPage>,
     fonts: Vec<FontFile>,
     /// (family list, bold, italic) → index into `fonts`.
     keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
-    /// The piece of a cut part being drawn (v1.5 §2.7).
-    cut: Option<Cut>,
 }
 
 impl Out {
     fn page(&mut self, paper: &Paper) {
-        self.pages.push(PdfPage {
-            groups: vec![fp::Group {
-                bounds: bounds((0.0, 0.0, paper.width, paper.height)),
+        self.pages.push(PdfPage::default());
+        self.group(bounds((0.0, 0.0, paper.width, paper.height)));
+    }
+
+    /// Starts a group on the current page: shapes after it are drawn
+    /// from its top-left corner and clipped to it.
+    fn group(&mut self, b: fmstore::layouts::Bounds) {
+        if let Some(p) = self.pages.last_mut() {
+            p.groups.push(fp::Group {
+                bounds: b,
                 shapes: Vec::new(),
-            }],
-        });
+            });
+        }
     }
 
     fn shape(&mut self, s: Shape) {
-        if self.cut.is_some_and(|c| c.text_only) && !matches!(s, Shape::Block(_)) {
-            return;
-        }
         if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
             g.shapes.push(s);
         }
@@ -789,23 +784,10 @@ impl Out {
             2 => cy + ch - block,
             _ => cy + (ch - block) / 2.0,
         };
-        let (cut, mut shift) = (self.cut, None);
         for ((runs, align, _), lh) in lines.into_iter().zip(heights) {
-            let kept = cut.is_none_or(|c| {
-                fmstore::paginate::line_in_piece(c.from, c.height, c.part, top + lh - c.origin)
-            });
-            let s = if kept {
-                *shift.get_or_insert_with(|| {
-                    cut.map_or(0.0, |c| {
-                        fmstore::paginate::line_shift(c.from, top - c.origin)
-                    })
-                })
-            } else {
-                0.0
-            };
-            if kept && !runs.is_empty() {
+            if !runs.is_empty() {
                 self.shape(Shape::Block(fp::TextBlock {
-                    bounds: bounds((cx, top + s, cw, lh.max(ch))),
+                    bounds: bounds((cx, top, cw, lh.max(ch))),
                     runs,
                     align,
                     wrap: false,
@@ -1063,6 +1045,19 @@ pub fn pdf(
     paper: &Paper,
     existing: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), String> {
+    let (out, opts, n) = drawn(db, charts, layout_id, found, sort, paper)?;
+    Ok((out.finish(paper, &opts, existing)?, n))
+}
+
+/// [`pdf`]'s pages as drawn, before writing.
+fn drawn(
+    db: &Database,
+    charts: &Charts,
+    layout_id: u32,
+    found: &[usize],
+    sort: &[(u32, Order)],
+    paper: &Paper,
+) -> Result<(Out, fp::PdfOptions, usize), String> {
     let layout = db
         .layouts
         .iter()
@@ -1092,10 +1087,21 @@ pub fn pdf(
             let p = &layout.parts[band.part];
             let group: Vec<usize> = found[band.group.clone()].to_vec();
             let body = p.kind == part::BODY;
-            let dy = mt + band.y - p.top - band.from;
+            // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
+            // moved up by `from`, in a group clipped to the piece (its
+            // shapes from the group's top).
+            let cut = band.cut(p);
+            let oy = if cut { mt + band.y } else { 0.0 };
+            if cut {
+                out.group(bounds((0.0, oy, paper.width, band.height)));
+            }
+            let dy = mt + band.y - p.top - band.from - oy;
             let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
             if let Some(bg) = plook.background {
-                out.fill_rect((ml, mt + band.y, layout.width.max(1.0), band.height), bg);
+                out.fill_rect(
+                    (ml, mt + band.y - oy, layout.width.max(1.0), band.height),
+                    bg,
+                );
             }
             let at = printed(
                 layout,
@@ -1123,13 +1129,6 @@ pub fn pdf(
                 let Some(ab) = at.get(&o.id) else {
                     continue;
                 };
-                out.cut = Some(Cut {
-                    origin: mt + band.y - band.from,
-                    from: band.from,
-                    height: band.height,
-                    part: p.height,
-                    text_only: !band.holds(p, layout.absolute(o).top),
-                });
                 let r = (
                     ml + ab.left,
                     ab.top + dy,
@@ -1146,7 +1145,9 @@ pub fn pdf(
                     portal(&mut out, &ctx, o, &looks, r, band.record);
                 }
             }
-            out.cut = None;
+            if cut {
+                out.group(bounds((0.0, 0.0, paper.width, paper.height)));
+            }
         }
     }
     calc::functions::set_page(0, None);
@@ -1155,7 +1156,7 @@ pub fn pdf(
         date: pdf_date_in(db, t, layout_to(layout)),
         ..Default::default()
     };
-    Ok((out.finish(paper, &opts, existing)?, pages.len()))
+    Ok((out, opts, pages.len()))
 }
 
 /// The local date and time, for a PDF's `/CreationDate`.

@@ -614,6 +614,26 @@ fn io08_vectors() {
     t.check("LAY-06 copied objects carry flags", written == 26, || {
         format!("{written}")
     });
+    // v1.4: `flags` after `type` and `name`, before the other attributes.
+    let c1s = String::from_utf8_lossy(&c1b);
+    let tags: Vec<&str> = c1s
+        .split("<Object ")
+        .skip(1)
+        .filter_map(|s| s.split('>').next())
+        .collect();
+    let ordered = tags.iter().all(|a| {
+        let at = |k: &str| {
+            a.find(&format!(" {k}=\""))
+                .or(a.starts_with(&format!("{k}=\"")).then_some(0))
+        };
+        matches!((at("type"), at("name"), at("flags"), at("kind")),
+            (Some(t), Some(n), Some(f), Some(k)) if t < n && n < f && f < k)
+    });
+    t.check(
+        "LAY-06 v1.4 flags after type and name",
+        !tags.is_empty() && ordered,
+        || format!("{:?}", tags.first()),
+    );
 
     // A formula the compiler refuses is retried as a comment (LOC-01).
     let mut g = f.clone();
