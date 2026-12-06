@@ -822,3 +822,39 @@ fn json_object_elements_through_evaluate_and_other_functions() {
         ],
     );
 }
+
+/// CAL-18 v1.8 §2.10 (J57–J60): invalid JSON, then a path syntax error
+/// (an ordinary text), then a path to nothing or to a non-array, and
+/// only then an object among the values fails the whole expression.
+#[test]
+fn json_check_order_with_object_values() {
+    let bad_path = "<? * Offset 1 in \"[-1]\"\r  JSON path syntax error.>";
+    let wrap = |e: &str| format!("\"<\" & {e} & \">\"");
+    let j57: Vec<String> = [
+        r#"JSONRemoveValues ( "[1,2]" ; "[-1]" ; "[{\"a\":1}]" )"#,
+        r#"JSONRemoveValues ( "[1,2]" ; "[-1]" ; "[2]" )"#,
+        r#"JSONRemoveValues ( "[1,2]" ; "[-1]" ; "5¶2" )"#,
+        r#"JSONAnyValuesExist ( "[1,2]" ; "[-1]" ; "[[1]]" )"#,
+        r#"JSONAnyValuesExist ( "[1,2]" ; "[-1]" ; "[1]" )"#,
+    ]
+    .iter()
+    .map(|e| wrap(e))
+    .collect();
+    let mut rows: Vec<(&str, &str, u32)> = j57.iter().map(|e| (e.as_str(), bad_path, 0)).collect();
+    let rest = [
+        wrap(r#"JSONRemoveValues ( "{\"a\":[1,2]}" ; "zz" ; "[{\"a\":1}]" )"#),
+        wrap(r#"JSONAnyValuesExist ( "{\"a\":[1,2]}" ; "zz" ; "[[1]]" )"#),
+        wrap(r#"JSONAnyValuesExist ( "{\"a\":[1,2]}" ; "zz" ; "[1]" )"#),
+        wrap(r#"JSONRemoveValues ( "{\"a\":5}" ; "a" ; "[{\"a\":1}]" )"#),
+        wrap(r#"JSONRemoveValues ( "[1,2" ; "" ; "[{\"a\":1}]" )"#),
+    ];
+    let wants = [
+        "<>",
+        "<0>",
+        "<0>",
+        "<5>",
+        "<? * Line 1, Column 5\r  Missing ',' or ']' in array declaration>",
+    ];
+    rows.extend(rest.iter().zip(wants).map(|(e, w)| (e.as_str(), w, 0)));
+    check(en(), &rows);
+}

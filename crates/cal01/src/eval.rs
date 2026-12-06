@@ -1568,9 +1568,18 @@ impl<'c> Eval<'c> {
         if (f == "JSONUniqueValues" && v.len() > 2) || (f == "JSONRemoveValues" && v.len() > 3) {
             return Err(crate::MINUS_ONE);
         }
+        // v1.8 §2.10 (J57): a path syntax error comes before the values.
+        let path = match self.json_path(&v[1]) {
+            Ok(p) => p,
+            Err(e) => return Ok(Value::Text(e)),
+        };
+        // An object or array among the values fails only when the path
+        // leads to an array (v1.7–v1.8 §2.10, J58–J60).
+        let mut values_container = false;
         // CAL-18 v1.4 §2.8, v1.5 §2.9: the values a search looks for, by
-        // text without regard to case; a values array is read before the
-        // path (J09), and an object there is no values (J44).
+        // text without regard to case; an unreadable values text comes
+        // before the path's result (J09), and an object there is no
+        // values (J44).
         let want: Vec<String> = match f {
             "JSONValueExists" | "JSONValueCount" => vec![
                 match &v[2] {
@@ -1580,19 +1589,14 @@ impl<'c> Eval<'c> {
                 .to_lowercase(),
             ],
             "JSONAnyValuesExist" | "JSONRemoveValues" => match json::parse_doc(&text(2)) {
-                // v1.7 §2.10: an object or array among the values fails.
-                Ok(Json::Arr(a)) if a.iter().any(json::is_container) => {
-                    return Err(crate::UNCATCHABLE);
+                Ok(Json::Arr(a)) => {
+                    values_container = a.iter().any(json::is_container);
+                    a.iter().map(json::same_key).collect()
                 }
-                Ok(Json::Arr(a)) => a.iter().map(json::same_key).collect(),
                 Ok(_) => Vec::new(),
                 Err(e) => return Ok(Value::Text(e)),
             },
             _ => Vec::new(),
-        };
-        let path = match self.json_path(&v[1]) {
-            Ok(p) => p,
-            Err(e) => return Ok(Value::Text(e)),
         };
         let lines = |items: Vec<String>| Value::Text(items.join("\r"));
         // v1.6–v1.7 §2.10 (J45, J47): an object or array element makes the
@@ -1606,7 +1610,7 @@ impl<'c> Eval<'c> {
                 | "JSONAnyValuesExist"
                 | "JSONRemoveValues"
         ) && matches!(json::get(&doc, &path), Some(Json::Arr(a))
-                if a.iter().any(json::is_container))
+                if values_container || a.iter().any(json::is_container))
         {
             return Err(crate::UNCATCHABLE);
         }
