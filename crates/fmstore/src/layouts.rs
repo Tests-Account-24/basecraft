@@ -1283,16 +1283,21 @@ impl Bounds {
         }
     }
 
-    /// LAY-06 v1.7 §2.5 (V20, V26): the bounds after a quarter turn about
-    /// their centre, edges rounded to whole points as FileMaker stores
-    /// them (`159, 27, 189, 147` → `114, 72, 234, 102`).
+    /// LAY-06 v1.8 §2.5 (V20, V26, V28): the bounds after a quarter turn
+    /// about their centre: `top = t + (H − W) / 2`, `left = l + (W − H) / 2`,
+    /// a half point rounded up (604.5 → 605, −20.5 → −20), width and
+    /// height swapped; a rectangle starting above or left of the layout is
+    /// moved to 0 on that side, size kept (🔸 right and bottom edges not
+    /// measured). With `W − H` odd the centre drifts by +½ point a turn.
     pub fn quarter_turn(self) -> Bounds {
-        let b = self.swapped();
+        let (w, h) = (self.right - self.left, self.bottom - self.top);
+        let up = |x: f64| (x + 0.5).floor().max(0.0);
+        let (top, left) = (up(self.top + (h - w) / 2.0), up(self.left + (w - h) / 2.0));
         Bounds {
-            top: b.top.round(),
-            left: b.left.round(),
-            bottom: b.bottom.round(),
-            right: b.right.round(),
+            top,
+            left,
+            bottom: top + w,
+            right: left + h,
         }
     }
 

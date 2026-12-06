@@ -85,6 +85,8 @@ mod kind {
     pub const BUTTON: u64 = 10;
     pub const TAB_CONTROL: u64 = 11;
     pub const TAB_PANEL: u64 = 12;
+    /// Web viewer or chart.
+    pub const EXTERNAL: u64 = 13;
     pub const SLIDE_PANEL: u64 = 17;
 }
 
@@ -1873,12 +1875,36 @@ impl Designer {
         }
     }
 
+    /// LAY-06 v1.8 (V31): *Organiser › Rotation* is greyed for a portal,
+    /// a tab control, a web viewer and a chart; active for other objects.
+    fn rotatable(o: &LayoutObject) -> bool {
+        !matches!(o.kind, kind::PORTAL | kind::TAB_CONTROL | kind::EXTERNAL)
+    }
+
+    /// The selected objects *Organiser › Rotation* turns.
+    fn rotatable_selection(&self) -> BTreeSet<u64> {
+        let ids = self.movable_or_locked();
+        self.layout
+            .objects
+            .iter()
+            .filter(|o| ids.contains(&o.id) && Self::rotatable(o))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Whether *Organiser › Rotation* is enabled (V31).
+    pub fn can_rotate(&self) -> bool {
+        !self.rotatable_selection().is_empty()
+    }
+
     /// *Organiser › Rotation* (LAY-06 v1.7 §2.5): each selected object
     /// turns a quarter clockwise about its centre: 270° more in style
-    /// entry 613, its bounds swapped (four turns give them back). One
+    /// entry 613 (modulo 360°, any angle, v1.8 V29), its bounds turned by
+    /// [`fmstore::layouts::Bounds::quarter_turn`]. Portals, tab controls,
+    /// web viewers and charts are left as they are (V31). One
     /// « Formatage » step.
     pub fn rotate(&mut self) {
-        let ids = self.movable_or_locked();
+        let ids = self.rotatable_selection();
         if ids.is_empty() {
             return;
         }
@@ -4878,6 +4904,36 @@ pub(crate) mod tests {
         ds.nudge(5.0, 0.0);
         ds.delete_selection();
         assert_eq!(bounds(&ds, 10), before.1);
+    }
+
+    /// LAY-06 v1.8 V31: Arrange › Rotate is greyed for a portal, a tab
+    /// control, a web viewer and a chart (kind 13), active for a text;
+    /// posted anyway it changes nothing.
+    #[test]
+    fn rotation_greyed_for_portal_tab_web_viewer_chart() {
+        let Some(d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        let at = Bounds {
+            top: 400.0,
+            left: 300.0,
+            bottom: 600.0,
+            right: 700.0,
+        };
+        for (k, ok) in [(9, false), (11, false), (13, false), (2, true)] {
+            let o = LayoutObject {
+                kind: k,
+                bounds: at.clone(),
+                ..Default::default()
+            };
+            ds.paste_objects(vec![o], 0.0);
+            assert_eq!(ds.can_rotate(), ok, "kind {k}");
+            let id = *ds.sel.iter().next().unwrap();
+            let before = ds.object(id).unwrap().bounds.clone();
+            ds.rotate();
+            let o = ds.object(id).unwrap();
+            let turned = fmstore::themes::style_rotation(&o.style_raw) != 0 || o.bounds != before;
+            assert_eq!(turned, ok, "kind {k}");
+        }
     }
 
     /// LAY-06 v1.7 / LAY-02 v1.8: Arrange › Rotate (V26), the label link

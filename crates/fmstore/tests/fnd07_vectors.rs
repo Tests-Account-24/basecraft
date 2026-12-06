@@ -338,6 +338,13 @@ fn fnd07_runtime() {
             },
         || format!("{:#X} {:?}", b.flags, b.field),
     );
+    // S08 (v1.2): the exclusion is stored in 8.1 alone; the object flags
+    // are the same before and after.
+    tally.check(
+        "S08",
+        b.flags == a.flags && b.field.as_ref().and_then(|f| f.flags) == Some(32800),
+        || format!("{:#X} → {:#X}", a.flags, b.flags),
+    );
     // S03 / S04 (without `un`, `uR`): record 4 (n = 10) and 31 (n = 18)
     // are no longer found; `C::n` still is searched.
     for (id, sid, want) in [("S03", sids[5], "2 10 25"), ("S04", sids[q20], "3 18")] {

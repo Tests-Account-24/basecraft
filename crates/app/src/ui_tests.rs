@@ -2470,7 +2470,13 @@ fn rotated_text_drawn_turned() {
     h.state_mut().enter_layout();
     h.run_steps(3);
     let style = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_TEXT);
-    let top = designer(&h).layout.parts.iter().find(|p| p.kind == 4).unwrap().top;
+    let top = designer(&h)
+        .layout
+        .parts
+        .iter()
+        .find(|p| p.kind == 4)
+        .unwrap()
+        .top;
     let text = fmp12::layouts::LayoutObject {
         kind: 2,
         bounds: fmp12::layouts::Bounds {
@@ -2508,6 +2514,79 @@ fn rotated_text_drawn_turned() {
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
     shot(&mut h, "lay06_rotated_preview");
+}
+
+/// LAY-06 v1.8 V30: a field rotated once (Job, 190 × 22 turned to
+/// 22 × 190) takes clicks in its rotated rectangle only; while edited it
+/// is a horizontal box of its unrotated size at the rotated rectangle's
+/// top-left; committed, it is drawn turned again.
+#[test]
+fn rotated_field_clicks_and_editing() {
+    let mut app = people_app();
+    {
+        let li = app.layout;
+        let lay = &mut app.doc.as_mut().unwrap().layouts[li];
+        let o = lay.objects.iter_mut().find(|o| o.id == 101).unwrap();
+        let style = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD);
+        o.style_raw = fmstore::themes::with_rotation(&style.encode().encode(), 2700);
+        let b = &mut o.bounds;
+        let t = fmstore::layouts::Bounds {
+            top: b.top + 150.0,
+            left: b.left,
+            bottom: b.bottom + 150.0,
+            right: b.right,
+        }
+        .quarter_turn();
+        (b.top, b.left, b.bottom, b.right) = (t.top, t.left, t.bottom, t.right);
+    }
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let node = |h: &Harness<'_, App>| h.get_by_label("People::Job").rect();
+    let click = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.hover_at(at);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(3);
+    };
+    // Not edited: drawn turned in its unrotated frame about the centre.
+    let frame = node(&h);
+    let c = frame.center();
+    assert!((frame.width() - 190.0).abs() < 1.0, "{frame:?}");
+    let rotated = egui::Rect::from_center_size(c, egui::vec2(frame.height(), frame.width()));
+    // Inside the unrotated frame only: nothing entered.
+    click(&mut h, c + egui::vec2(70.0, 0.0));
+    assert!(h.ctx.memory(|m| m.focused()).is_none());
+    // Inside the rotated rectangle only: the field is entered.
+    click(&mut h, c + egui::vec2(0.0, 70.0));
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    let ed = node(&h);
+    assert!((ed.min - rotated.min).length() < 1.0, "{ed:?} {rotated:?}");
+    assert!((ed.size() - frame.size()).length() < 1.0, "{ed:?}");
+    shot(&mut h, "lay06_rotated_field_editing");
+    h.event(egui::Event::Text("ABCDEF".into()));
+    h.run_steps(2);
+    assert!(h.state_mut().commit_record());
+    h.run_steps(3);
+    let job = people_field(&h, "Job");
+    let app = h.state();
+    let t = app.table().unwrap();
+    let v = app.doc.as_ref().unwrap().db.value(t, 0, job).to_text();
+    assert!(v.contains("ABCDEF"), "{v}");
+    // Out of the field: drawn turned again.
+    h.ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.run_steps(3);
+    assert_eq!(node(&h).center(), c);
+    shot(&mut h, "lay06_rotated_field_committed");
 }
 
 /// FND-07 §2.1, §2.5: Inspector › Data › Behavior « Include field for

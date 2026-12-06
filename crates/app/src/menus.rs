@@ -1740,7 +1740,13 @@ impl App {
                 false,
             ),
             Sep,
-            it("Rotation", "Rotate", "Ctrl+Alt+R", any, Act::Rotate),
+            it(
+                "Rotation",
+                "Rotate",
+                "Ctrl+Alt+R",
+                ds.can_rotate(),
+                Act::Rotate,
+            ),
             Sep,
             sub(
                 "Aligner",
