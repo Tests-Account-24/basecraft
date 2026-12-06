@@ -244,7 +244,7 @@ fn graphic_objects_resolve_to_pictures() {
                     .unwrap_or_else(|| panic!("{f:?} {} obj {}", l.name, o.id));
                 let p = &pictures[&id];
                 assert!(
-                    fmp12::containers::image_tag(p.data()).is_some(),
+                    fmstore::containers::image_info(p.data()).is_some(),
                     "{f:?} picture {id}"
                 );
             }

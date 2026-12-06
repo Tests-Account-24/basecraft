@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 
 use fmstore::containers::{
-    self as rec08, FILE, FNAM, PNGF, REMO, SIZE, encode_fnam, encode_remote, md5, swap_case,
+    self as rec08, FILE, FNAM, REMO, encode_fnam, encode_remote, md5, swap_case,
 };
 
 use crate::{Chunk, Error, File, path_int};
@@ -199,45 +199,19 @@ impl Stored {
         Stored::build(name, data, Some((dir, file_name)))
     }
 
-    /// The streams of REC-08 §2.3 from `fmstore::containers::streams_of`
-    /// for PNG pictures and other files; JPEG and GIF pictures (not in the
-    /// spec) the same way under their own tag. Outside the spec too: `DPI_`
-    /// when the picture gives its resolution, and an external file name
-    /// other than the content's (`red_1.png`, FORMAT.md §13).
+    /// The streams of REC-08 §2.3 from `fmstore::containers::streams_of`:
+    /// PNG, JPEG and GIF pictures with `SIZE` and, when the file states
+    /// one, `DPI_`; other files; external under (folder, name on disk),
+    /// which differs from `name` after a clash (`p_1.png`, v1.3 §2.5).
     fn build(name: &str, data: Vec<u8>, external: Option<(&str, &str)>) -> Stored {
-        let tag = image_tag(&data);
-        let kind = if tag.is_some() { "image" } else { "file" };
-        let spec = rec08::streams_of(name, &data, external.map(|e| e.0))
-            .filter(|s| tag.is_none() || tag == Some(PNGF) && s.contains_key(&SIZE));
-        let mut streams = spec.unwrap_or_else(|| {
-            let mut s = BTreeMap::new();
-            s.insert(FNAM, encode_fnam(kind, name).unwrap_or_default());
-            if let Some((w, h)) = image_size(&data) {
-                s.insert(
-                    SIZE,
-                    [(w as u16).to_be_bytes(), (h as u16).to_be_bytes()].concat(),
-                );
-            }
-            let tag = tag.unwrap_or(FILE);
-            match external {
-                None => s.insert(tag, data.clone()),
-                Some((dir, _)) => {
-                    s.insert(REMO, rec08::encode_remo(dir));
-                    s.insert(
-                        swap_case(tag),
-                        encode_remote(data.len() as u64, md5(&data), name),
-                    )
-                }
-            };
-            s
-        });
-        if let Some(dpi) = image_dpi(&data) {
-            streams.insert(*b"DPI_", [dpi.to_be_bytes(), dpi.to_be_bytes()].concat());
-        }
-        if let Some((_, file)) = external.filter(|e| e.1 != name) {
-            let t = swap_case(tag.unwrap_or(FILE));
-            streams.insert(t, encode_remote(data.len() as u64, md5(&data), file));
-        }
+        let kind = if rec08::image_info(&data).is_some() {
+            "image"
+        } else {
+            "file"
+        };
+        // ponytail: a name `FNAM` cannot hold keeps the bytes alone.
+        let streams = rec08::streams_of(name, &data, external)
+            .unwrap_or_else(|| BTreeMap::from([(FILE, data.clone())]));
         Stored {
             kind: kind.into(),
             name: name.into(),
@@ -399,27 +373,21 @@ impl Stored {
         self.streams.keys().find(|t| !META.contains(t)).copied()
     }
 
-    /// Key 4: MD5 over every stream's tag and bytes, in tag order.
-    /// For a file stored outside, the reference stream counts as the
-    /// embedded stream would (`PNGf` + the file's bytes), and the key of
-    /// secure storage (`ENCR`) does not.
+    /// Key 4, `fmstore::containers::entry_md5` (REC-08 v1.3 §2.3): the
+    /// MD5 of every stream's tag and bytes in tag order, an external
+    /// file's stream counted in its embedded form. The key of secure
+    /// storage (`ENCR`, outside the spec) does not count; without the
+    /// file's bytes the streams count as stored.
     pub fn hash(&self) -> [u8; 16] {
-        let mut streams: BTreeMap<[u8; 4], &[u8]> = self
-            .streams
-            .iter()
-            .filter(|(t, _)| *t != b"ENCR")
-            .map(|(t, d)| (*t, d.as_slice()))
-            .collect();
-        if let (Some(data), Some(tag)) = (&self.external_data, self.tag()) {
-            streams.remove(&tag);
-            streams.insert(swap_case(tag), data);
+        let mut streams = self.streams.clone();
+        streams.remove(b"ENCR");
+        match &self.external_data {
+            Some(data) => rec08::entry_md5(&streams, data),
+            None => md5(&streams
+                .iter()
+                .flat_map(|(t, d)| [t.as_slice(), d].concat())
+                .collect::<Vec<u8>>()),
         }
-        let mut all = Vec::new();
-        for (t, d) in streams {
-            all.extend(t);
-            all.extend(d);
-        }
-        md5(&all)
     }
 
     /// Key 2, the stream directory (REC-08 §2.3).
@@ -438,57 +406,6 @@ impl Stored {
             .get(b"DPI_")
             .and_then(|d| Some(u16::from_be_bytes([*d.first()?, *d.get(1)?])))
             .unwrap_or(72)
-    }
-}
-
-/// Stream tag of picture data FileMaker shows: PNG, JPEG, GIF.
-pub fn image_tag(d: &[u8]) -> Option<[u8; 4]> {
-    if d.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(*b"PNGf")
-    } else if d.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some(*b"JPEG")
-    } else if d.starts_with(b"GIF8") {
-        Some(*b"GIFf")
-    } else {
-        None
-    }
-}
-
-/// Pixel size of PNG, GIF and JPEG data.
-pub fn image_size(d: &[u8]) -> Option<(u32, u32)> {
-    let be16 = |i: usize| Some(u16::from_be_bytes([*d.get(i)?, *d.get(i + 1)?]) as u32);
-    let be32 = |i: usize| Some(u32::from_be_bytes(d.get(i..i + 4)?.try_into().ok()?));
-    let le16 = |i: usize| Some(u16::from_le_bytes([*d.get(i)?, *d.get(i + 1)?]) as u32);
-    match image_tag(d)? {
-        [b'P', ..] => Some((be32(16)?, be32(20)?)),
-        [b'G', ..] => Some((le16(6)?, le16(8)?)),
-        _ => {
-            let mut i = 2;
-            while i + 9 < d.len() {
-                let marker = *d.get(i + 1)?;
-                // SOF0–SOF15, except DHT (C4), JPG (C8) and DAC (CC).
-                if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
-                    return Some((be16(i + 7)?, be16(i + 5)?));
-                }
-                i += 2 + be16(i + 2)? as usize;
-            }
-            None
-        }
-    }
-}
-
-/// Resolution of PNG (`pHYs`) and JPEG (JFIF density) data, `None` when
-/// the data does not say (FileMaker then writes no `DPI_` stream).
-pub fn image_dpi(d: &[u8]) -> Option<u16> {
-    if d.starts_with(b"\x89PNG") {
-        let at = d.windows(4).position(|w| w == b"pHYs")?;
-        let ppm = u32::from_be_bytes(d.get(at + 4..at + 8)?.try_into().ok()?);
-        (*d.get(at + 12)? == 1).then(|| (ppm as f64 * 0.0254).round() as u16)
-    } else if d.starts_with(&[0xFF, 0xD8]) && d.get(6..11) == Some(b"JFIF\0") {
-        let x = u16::from_be_bytes([*d.get(14)?, *d.get(15)?]);
-        (*d.get(13)? == 1).then_some(x)
-    } else {
-        None
     }
 }
 

@@ -154,7 +154,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
-| REC-08 Containers | ✅ v1.0 | ✅ `fmstore` | 🟡 record values, new streams, MD5, GetAsText of open storage |
+| REC-08 Containers | ✅ v1.3 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage |
 | STO-05 Consistent writing | ✅ v1.0 | ✅ `fmstore` | 🟡 app option `in_place_saves` and CLI `--in-place`; default saves swap in a whole file |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |

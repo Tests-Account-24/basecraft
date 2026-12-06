@@ -752,7 +752,7 @@ fn rec08_v11(t: &mut Tally) {
         || format!("{marker:?}"),
     );
     let name = "\u{E9}\u{20AC}.txt";
-    let s = containers::streams_of(name, b"Hi", Some("fnd/fE/"));
+    let s = containers::streams_of(name, b"Hi", Some(("fnd/fE/", name)));
     let stream = |tag: &[u8; 4]| s.as_ref().and_then(|s| s.get(tag)).cloned();
     let fnam_tail = hex("0006 B35C76742E222E");
     t.check(

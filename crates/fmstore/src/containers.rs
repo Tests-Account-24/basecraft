@@ -1,4 +1,4 @@
-//! REC-08 v1.1: container fields.
+//! REC-08 v1.3: container fields.
 //!
 //! - [`create_container_field`]: a container field (§2.1), embedded or
 //!   with open external storage (definition byte 10 = `30`, key `26`,
@@ -20,7 +20,7 @@
 //!   system, [`MemDisk`] in memory.
 //!
 //! Choices where the spec is silent, each marked "chosen":
-//! - sharing compares every stream of an entry (name, kind, bytes or
+//! - (v1.3) sharing is by key `04`, [`entry_md5`] (name, kind, bytes,
 //!   size + MD5, folder): the store has no field key, so two fields of a
 //!   table with the same form share too (🔸 §2.4);
 //! - an entry whose reference count falls to 0 is removed, with its
@@ -28,7 +28,7 @@
 //! - (v1.1) `REMO` and the remote stream's name are raw UTF-8, not XOR-5A;
 //!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
-//! - an id above 99 is written with all its digits (🔸 §5).
+//! - an id above `FF` is written with all its hex digits (🔸 §5).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,8 +37,8 @@ use std::path::PathBuf;
 use crate::fields::{self, DataType, FieldError, NewField};
 use crate::stream::{EncodeError, Event, FileError, FullKey, Key, SliceHeader, View, join_slices};
 use crate::tables::{
-    self, Author, Items, Name, commit, get, id_value, join, key_number, marker, new_uid,
-    parse_id_value, parse_key_number, remove_under,
+    self, Author, Items, Name, commit, get, id_value, join, key_number, marker, parse_id_value,
+    parse_key_number, remove_under,
 };
 use crate::text::{char_count, decode_text, encode_text};
 use crate::tree::{ItemKey, ItemKind};
@@ -252,6 +252,80 @@ pub fn png_size(bytes: &[u8]) -> Option<(u16, u16)> {
     Some((be(16)?, be(20)?))
 }
 
+/// `JPEG`, `GIFf`, `DPI_` (v1.3 §2.3, H03–H05).
+pub const JPEG: [u8; 4] = *b"JPEG";
+pub const GIFF: [u8; 4] = *b"GIFf";
+pub const DPI: [u8; 4] = *b"DPI_";
+/// The content tags in their embedded form (external: [`swap_case`]).
+pub const CONTENT: [[u8; 4]; 4] = [FILE, PNGF, JPEG, GIFF];
+
+/// An entry's content tag in its embedded form, whether it is stored
+/// embedded or external.
+fn content_tag(streams: &Streams) -> Option<[u8; 4]> {
+    CONTENT
+        .into_iter()
+        .find(|t| streams.contains_key(t) || streams.contains_key(&swap_case(*t)))
+}
+
+/// What the store keeps of an image (v1.3 H03–H05): its content tag
+/// (`PNGf`, `JPEG`, `GIFf`), width and height, and the resolution the
+/// file states (PNG `pHYs` in metres, JPEG JFIF density in inches), x
+/// then y; `None` without one (GIF never states one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Image {
+    pub tag: [u8; 4],
+    pub size: (u16, u16),
+    pub dpi: Option<(u16, u16)>,
+}
+
+/// The image `bytes` is, by signature: PNG, JPEG or GIF.
+pub fn image_info(bytes: &[u8]) -> Option<Image> {
+    let be16 = |i: usize| Some(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
+    let le16 = |i: usize| Some(u16::from_le_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
+    let be32 = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+    if let Some(size) = png_size(bytes) {
+        // pHYs: x and y pixels per unit, unit 1 = the metre.
+        let dpi = bytes.windows(4).position(|w| w == b"pHYs").and_then(|at| {
+            let per_inch = |ppm: u32| (f64::from(ppm) * 0.0254).round() as u16;
+            (*bytes.get(at + 12)? == 1)
+                .then_some((per_inch(be32(at + 4)?), per_inch(be32(at + 8)?)))
+        });
+        return Some(Image {
+            tag: PNGF,
+            size,
+            dpi,
+        });
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some(Image {
+            tag: GIFF,
+            size: (le16(6)?, le16(8)?),
+            dpi: None,
+        });
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return None;
+    }
+    // JFIF: APP0 `JFIF\0`, units (1 = per inch), x and y density.
+    let dpi = (bytes.get(6..11) == Some(b"JFIF\0") && bytes.get(13) == Some(&1))
+        .then(|| Some((be16(14)?, be16(16)?)))
+        .flatten();
+    let mut i = 2;
+    while i + 9 < bytes.len() {
+        let m = *bytes.get(i + 1)?;
+        // A start of frame: C0–CF but C4, C8, CC.
+        if (0xC0..=0xCF).contains(&m) && ![0xC4, 0xC8, 0xCC].contains(&m) {
+            return Some(Image {
+                tag: JPEG,
+                size: (be16(i + 7)?, be16(i + 5)?),
+                dpi,
+            });
+        }
+        i += 2 + usize::from(be16(i + 2)?);
+    }
+    None
+}
+
 /// A tag with every letter's case swapped (`FILE` → `file`, `PNGf` →
 /// `pngF`): the external form of a content stream (§2.3).
 pub fn swap_case(tag: [u8; 4]) -> [u8; 4] {
@@ -342,32 +416,78 @@ pub fn parse_remote(v: &[u8]) -> Option<(u64, [u8; 16], String)> {
     ))
 }
 
-/// The streams of a content (§2.3): embedded with `folder` `None`, else
-/// external under that folder.
-pub fn streams_of(name: &str, bytes: &[u8], folder: Option<&str>) -> Option<Streams> {
-    let image = png_size(bytes);
+/// The streams of a content (§2.3): embedded with `external` `None`,
+/// else external under (folder, name on disk). An image ([`image_info`])
+/// gets its tag, `SIZE` (width then height) and, when the file states a
+/// resolution, `DPI_` (x then y, v1.3); the name on disk differs from
+/// `name` after a clash (`p_1.png`, v1.3 §2.5), `FNAM` keeps `name`.
+pub fn streams_of(name: &str, bytes: &[u8], external: Option<(&str, &str)>) -> Option<Streams> {
+    let image = image_info(bytes);
     let (kind, tag) = match image {
-        Some(_) => ("image", PNGF),
+        Some(i) => ("image", i.tag),
         None => ("file", FILE),
     };
     let mut s = Streams::new();
     s.insert(FNAM, encode_fnam(kind, name)?);
-    if let Some((w, h)) = image {
-        s.insert(SIZE, [w.to_be_bytes(), h.to_be_bytes()].concat());
+    if let Some(i) = image {
+        s.insert(
+            SIZE,
+            [i.size.0.to_be_bytes(), i.size.1.to_be_bytes()].concat(),
+        );
+        if let Some((x, y)) = i.dpi {
+            s.insert(DPI, [x.to_be_bytes(), y.to_be_bytes()].concat());
+        }
     }
-    match folder {
+    match external {
         None => {
             s.insert(tag, bytes.to_vec());
         }
-        Some(f) => {
+        Some((f, on_disk)) => {
             s.insert(REMO, encode_remo(f));
             s.insert(
                 swap_case(tag),
-                encode_remote(bytes.len() as u64, md5(bytes), name),
+                encode_remote(bytes.len() as u64, md5(bytes), on_disk),
             );
         }
     }
     Some(s)
+}
+
+/// Key `04` of an entry (v1.3 §2.3): the MD5 of its streams in tag
+/// order, each its tag then its bytes. An external entry's content
+/// stream counts in its embedded form, the upper-case tag followed by
+/// `content` (the file's bytes); `REMO` and the rest as stored.
+pub fn entry_md5(streams: &Streams, content: &[u8]) -> [u8; 16] {
+    let mut s: BTreeMap<[u8; 4], &[u8]> = streams.iter().map(|(t, v)| (*t, v.as_slice())).collect();
+    if streams.contains_key(&REMO)
+        && let Some(t) = content_tag(streams)
+    {
+        s.remove(&swap_case(t));
+        s.insert(t, content);
+    }
+    let mut all = Vec::new();
+    for (t, v) in s {
+        all.extend(t);
+        all.extend(v);
+    }
+    md5(&all)
+}
+
+/// The name a new external file takes in its folder (v1.3 §2.5, H06):
+/// `name`, or `<stem>_1.<ext>` when `taken` (a file of that name with
+/// other content is there). 🔸 Chosen: `_2`, `_3`… after that.
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let mut n = name.to_string();
+    let mut i = 1;
+    while taken(&n) {
+        n = format!("{stem}_{i}{ext}");
+        i += 1;
+    }
+    n
 }
 
 /// Stream tag → bytes.
@@ -493,6 +613,7 @@ fn add_entry(
     base: &[Key],
     store: &mut Store,
     streams: Streams,
+    uid: [u8; 16],
     refs: u32,
 ) -> Result<u32, ContainerError> {
     let id = store
@@ -509,7 +630,7 @@ fn add_entry(
     let entry = Entry {
         id,
         directory: Vec::new(),
-        uid: new_uid(),
+        uid: uid.to_vec(),
         refs,
         streams,
     };
@@ -573,7 +694,7 @@ impl Value {
     /// (CR-separated).
     pub fn text(&self) -> String {
         match self {
-            Self::Entry(id) => format!("{id:02}{MARKER}"),
+            Self::Entry(id) => format!("{id:02X}{MARKER}"),
             Self::Reference { relative, absolute } => {
                 format!("file:{relative}\rfilewin:{absolute}")
             }
@@ -605,8 +726,9 @@ impl Value {
     /// Reads a record's text.
     pub fn parse(text: &str) -> Option<Self> {
         if let Some(d) = text.strip_suffix(MARKER) {
-            return (d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| d.parse().ok().map(Self::Entry))
+            let hex = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
+            return (d.len() >= 2 && d.bytes().all(hex))
+                .then(|| u32::from_str_radix(d, 16).ok().map(Self::Entry))
                 .flatten();
         }
         if let Some(p) = text.strip_prefix("image:") {
@@ -642,9 +764,12 @@ pub fn insert(
     let before = tables::items(file)?;
     let mut m = before.clone();
     let mut store = read_store(&m, &base);
-    let streams = streams_of(name, bytes, folder).ok_or(ContainerError::NoId)?;
+    let streams = streams_of(name, bytes, folder.map(|f| (f, name))).ok_or(ContainerError::NoId)?;
+    // v1.3: a duplicate is found by key `04` (header `08`), the content
+    // not compared (B02).
+    let uid = entry_md5(&streams, bytes);
     let e = join(&base, &[&[ENTRIES]]);
-    if let Some(found) = store.entries.values().find(|x| x.streams == streams) {
+    if let Some(found) = store.entries.values().find(|x| x.uid == uid) {
         let mut entry = found.clone();
         entry.refs += 1;
         let at = join(&e, &[&key_number(entry.id).ok_or(ContainerError::NoId)?]);
@@ -655,9 +780,22 @@ pub fn insert(
         commit(file, &before, &m, layout)?;
         return Ok(Value::Entry(entry.id));
     }
-    let id = add_entry(&mut m, &base, &mut store, streams, 1)?;
+    // A name taken on disk by other content: `p_1.png` (H06).
+    let on_disk = match folder {
+        Some(f) => free_name(name, |n| {
+            disk.read(&disk_path(f, n)).is_ok_and(|b| b != bytes)
+        }),
+        None => name.to_string(),
+    };
+    let streams = match folder {
+        Some(f) if on_disk != name => {
+            streams_of(name, bytes, Some((f, &on_disk))).ok_or(ContainerError::NoId)?
+        }
+        _ => streams,
+    };
+    let id = add_entry(&mut m, &base, &mut store, streams, uid, 1)?;
     if let Some(f) = folder {
-        disk.write(&disk_path(f, name), bytes)?;
+        disk.write(&disk_path(f, &on_disk), bytes)?;
     }
     commit(file, &before, &m, layout)?;
     Ok(Value::Entry(id))
@@ -718,7 +856,7 @@ fn embedded_bytes(e: &Entry) -> Option<&Vec<u8>> {
     if e.streams.contains_key(&REMO) {
         return None;
     }
-    e.streams.get(&FILE).or_else(|| e.streams.get(&PNGF))
+    e.streams.get(&content_tag(&e.streams)?)
 }
 
 /// The embedded entry whose content is `bytes`, compared byte for byte
@@ -783,12 +921,8 @@ pub fn embed_external(
             remap.insert(id, to);
             changed.insert(to);
         } else if let Some(e) = store.entries.get_mut(&id) {
-            let tag = if e.streams.remove(&swap_case(PNGF)).is_some() {
-                PNGF
-            } else {
-                e.streams.remove(&swap_case(FILE));
-                FILE
-            };
+            let tag = content_tag(&e.streams).unwrap_or(FILE);
+            e.streams.remove(&swap_case(tag));
             e.streams.remove(&REMO);
             e.streams.insert(tag, bytes);
             changed.insert(id);
@@ -831,7 +965,8 @@ pub fn embed_external(
                                 let name = relative.rsplit('/').next().unwrap_or_default();
                                 let streams =
                                     streams_of(name, &bytes, None).ok_or(ContainerError::NoId)?;
-                                add_entry(&mut m, &base, &mut store, streams, 1)?
+                                let uid = entry_md5(&streams, &bytes);
+                                add_entry(&mut m, &base, &mut store, streams, uid, 1)?
                             }
                         };
                         changed.insert(id);
@@ -865,10 +1000,7 @@ pub fn embed_external(
 /// An external entry's (folder, size, name, MD5).
 fn remote_of(e: &Entry) -> Option<(String, u64, String, [u8; 16])> {
     let folder = parse_remo(e.streams.get(&REMO)?)?;
-    let v = e
-        .streams
-        .get(&swap_case(FILE))
-        .or_else(|| e.streams.get(&swap_case(PNGF)))?;
+    let v = e.streams.get(&swap_case(content_tag(&e.streams)?))?;
     let (size, hash, name) = parse_remote(v)?;
     Some((folder, size, name, hash))
 }
@@ -977,10 +1109,8 @@ pub fn read(
             bytes,
         });
     }
-    let bytes = e
-        .streams
-        .get(&FILE)
-        .or_else(|| e.streams.get(&PNGF))
+    let bytes = content_tag(&e.streams)
+        .and_then(|t| e.streams.get(&t))
         .cloned()
         .ok_or(ContainerError::BadEntry(id))?;
     Ok(Container {
@@ -1008,14 +1138,15 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
     let Some((folder, _, rname, _)) = remote_of(&e) else {
         return Ok(name);
     };
-    let tag = if e.streams.contains_key(&swap_case(PNGF)) {
-        PNGF
-    } else {
-        FILE
-    };
+    let tag = content_tag(&e.streams).unwrap_or(FILE);
     let size = image_of(&e).map_or(String::new(), |(w, h)| format!("size:{w},{h}\r"));
+    // v1.3: a stated resolution, `DPI:<x>`, before the tag line.
+    let dpi = match e.streams.get(&DPI).map(Vec::as_slice) {
+        Some(&[a, b, ..]) => format!("DPI:{}\r", u16::from_be_bytes([a, b])),
+        _ => String::new(),
+    };
     Ok(format!(
-        "remote:{name}\r{size}{}:{folder}{rname}",
+        "remote:{name}\r{size}{dpi}{}:{folder}{rname}",
         String::from_utf8_lossy(&tag)
     ))
 }
@@ -1157,7 +1288,8 @@ mod tests {
     #[test]
     fn value_forms() {
         assert_eq!(Value::Entry(1).text(), "01\u{E000}");
-        assert_eq!(Value::parse("12\u{E000}"), Some(Value::Entry(12)));
+        // v1.3 H01: upper-case hexadecimal.
+        assert_eq!(Value::parse("12\u{E000}"), Some(Value::Entry(18)));
         assert_eq!(Value::parse("1\u{E000}"), None);
         assert_eq!(Value::parse("abc"), None);
         assert_eq!(swap_case(PNGF), *b"pngF");

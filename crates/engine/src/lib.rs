@@ -2625,17 +2625,8 @@ fn external_name(t: &Table, dir: &str, name: &str, data: &[u8]) -> String {
             })
         })
     };
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
-        _ => (name, String::new()),
-    };
-    let mut n = name.to_string();
-    let mut i = 1;
-    while taken(&n) {
-        n = format!("{stem}_{i}{ext}");
-        i += 1;
-    }
-    n
+    // REC-08 v1.3 §2.5 (H06): `p_1.png`.
+    fmstore::containers::free_name(name, taken)
 }
 
 /// Number of repetitions of a field (1 for a non-repeating one).
