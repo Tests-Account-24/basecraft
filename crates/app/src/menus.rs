@@ -2650,6 +2650,10 @@ mod tests {
             i18n::set_french(Some(true));
             let bar = app.menu_bar_model(&ctx);
             for d in diff(&annex(text), &rows(&bar)) {
+                // Greyed where the machine has no ODBC driver (CI on Linux).
+                if !cfg!(windows) && d.contains("ODBC") {
+                    continue;
+                }
                 found.push(format!("{mode}\t{d}"));
             }
         }

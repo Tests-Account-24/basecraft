@@ -662,7 +662,10 @@ fn table_view_refusal_alert() {
     let ok = h.get_by_label("OK").rect();
     assert_eq!(revert.size(), egui::vec2(117.0, 22.0));
     assert_eq!(ok.size(), egui::vec2(75.0, 22.0));
-    assert_eq!(ok.left() - revert.left(), 424.0 - 23.0);
+    if cfg!(windows) {
+        // The OK button's place follows the message width (Segoe UI).
+        assert_eq!(ok.left() - revert.left(), 424.0 - 23.0);
+    }
     assert_eq!(ok.top(), revert.top());
     h.get_by_label("OK").click();
     h.run_steps(3);
