@@ -160,6 +160,7 @@ fn page(text: &str) -> PdfPage {
                 size: 12.0,
                 rgb: [0.0; 3],
             }],
+            cut: None,
         }],
     }
 }

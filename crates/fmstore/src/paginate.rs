@@ -34,7 +34,12 @@
 //!   grand summaries, never seen cut, are treated the same). Each piece
 //!   draws the whole part moved up by [`PlacedPart::from`], clipped to the
 //!   piece (v1.6 PR13): an object crossing the cut is drawn on both pages
-//!   ([`PlacedPart::meets`]).
+//!   ([`PlacedPart::meets`]). No text line is split between two pages
+//!   (v1.7 PR14): the cut is raised to the top of the highest line that
+//!   crosses the limit, across the part's texts ([`paginate_lines`] gives
+//!   them); a line is drawn on the page that holds its top, wholly: the
+//!   first piece is clipped at the limit ([`PlacedPart::clip`]), not at
+//!   the raised cut. 🔸 Lines of different heights follow the same rule.
 //!
 //! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
@@ -184,6 +189,10 @@ pub struct PlacedPart {
     /// Where the piece starts in the part, from its top: 0 unless it is
     /// the rest of a part cut on the page before.
     pub from: f64,
+    /// The height of its clip: [`PlacedPart::height`], or down to the
+    /// page's limit for a piece whose cut was raised to a line's top
+    /// (v1.7 PR14), so that lines above the cut are drawn whole.
+    pub clip: f64,
 }
 
 impl PlacedPart {
@@ -281,6 +290,8 @@ struct Pages<'a> {
     pending: bool,
     /// Pages holding a part that restarts the numbering.
     restart: Vec<bool>,
+    /// The text lines of a placed part ([`paginate_lines`]).
+    lines: &'a dyn Fn(&Placed) -> Vec<(f64, f64)>,
 }
 
 impl Pages<'_> {
@@ -324,6 +335,7 @@ impl Pages<'_> {
                 y: self.setup.top(),
                 height,
                 from: 0.0,
+                clip: height,
             })
             .into_iter()
             .collect();
@@ -337,7 +349,7 @@ impl Pages<'_> {
 
     /// Places an occurrence of part `i`; `brk` starts a new page unless
     /// this one is empty. A part allowed to break is cut at the limit
-    /// (v1.4 §2.7).
+    /// (v1.4 §2.7), raised to the top of a line crossing it (v1.7).
     fn place(&mut self, placed: Placed, i: usize, brk: bool) {
         let p = &self.parts[i];
         let mut brk = brk || std::mem::take(&mut self.pending);
@@ -361,7 +373,12 @@ impl Pages<'_> {
             let height = if rest <= room || (alone && (room <= 0.0 || !p.allows_break())) {
                 rest
             } else if p.allows_break() && room > 0.0 {
-                room
+                let cut = from + room;
+                (self.lines)(&placed)
+                    .iter()
+                    .filter(|&&(top, bottom)| top > from && top < cut && bottom > cut)
+                    .fold(cut, |c, l| c.min(l.0))
+                    - from
             } else {
                 self.new_page();
                 continue;
@@ -375,6 +392,7 @@ impl Pages<'_> {
                 y,
                 height,
                 from,
+                clip: if height < rest { room } else { height },
             });
             from += height;
             if from >= p.height || p.discards_remainder() {
@@ -405,6 +423,7 @@ impl Pages<'_> {
                     y: self.setup.bottom() - height,
                     height,
                     from: 0.0,
+                    clip: height,
                 });
             }
         }
@@ -420,12 +439,26 @@ impl Pages<'_> {
 }
 
 /// Splits `found` into pages (module notes). An empty found set gives one
-/// page with its headers, grand summaries and footer (🔸).
+/// page with its headers, grand summaries and footer (🔸). No text line
+/// is known: a cut is never raised ([`paginate_lines`]).
 pub fn paginate<T: Table + ?Sized>(
     parts: &[ReportPart],
     table: &T,
     found: &FoundSet,
     setup: &PageSetup,
+) -> Vec<Page> {
+    paginate_lines(parts, table, found, setup, &|_| Vec::new())
+}
+
+/// [`paginate`], `lines` giving the text lines (top, bottom) of a placed
+/// part, from the part's top, as its texts are laid out (v1.7 PR14): a
+/// cut is raised to the top of the highest line crossing it.
+pub fn paginate_lines<T: Table + ?Sized>(
+    parts: &[ReportPart],
+    table: &T,
+    found: &FoundSet,
+    setup: &PageSetup,
+    lines: &dyn Fn(&Placed) -> Vec<(f64, f64)>,
 ) -> Vec<Page> {
     let records = &found.records;
     // Sub-summaries with their groups; none when the found set is not
@@ -458,6 +491,7 @@ pub fn paginate<T: Table + ?Sized>(
         count: vec![0; parts.len()],
         pending: false,
         restart: Vec::new(),
+        lines,
     };
     pages.new_page();
     if let Some(i) = pages.part(&PartKind::LeadingGrandSummary) {

@@ -47,7 +47,11 @@
 //!   name), rectangles and lines, at their bounds, in the part holding
 //!   their top; other objects are skipped. `Object`'s `flags` attribute
 //!   maps to the stored flags through [`layouts::flags_from_xml`] (LAY-06
-//!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸);
+//!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸).
+//!   An `Object` carries `type`, `key`, `LabelKey`, `name`, `flags`,
+//!   `rotation` (LAY-06 v1.5); `key` is ignored on paste (new objects get
+//!   new keys); 🔸 `LabelKey` and `rotation` are not stored (their
+//!   storage is not specified), so a re-copy writes 0;
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
 use std::collections::BTreeMap;
@@ -1189,8 +1193,10 @@ impl Paster<'_> {
                 return Ok(());
             }
         };
-        // LAY-06 v1.3 §2.5: the XML `flags` give field 3.
-        if let Some(f) = num(o, "flags") {
+        // LAY-06 v1.3 §2.5: the XML `flags` give field 3; v1.5: written
+        // as a signed 32-bit decimal (an unsigned one is read too).
+        if let Some(f) = num::<i64>(o, "flags") {
+            let f = u64::from(f as u32);
             obj.record
                 .set(3, layouts::Value::Int(layouts::flags_from_xml(f)));
         }

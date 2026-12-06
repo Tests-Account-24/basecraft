@@ -79,6 +79,9 @@ pub struct Band {
     /// part's top, `height` tall (the whole part unless it was cut).
     pub from: f64,
     pub height: f64,
+    /// The height of its clip (`fmstore::paginate::PlacedPart::clip`):
+    /// past `height` when the cut was raised to a line's top (v1.7).
+    pub clip: f64,
     /// Record whose fields the part shows (index into the table).
     pub record: Option<usize>,
     /// Records summary fields summarize, as a range of the found set.
@@ -175,7 +178,6 @@ pub fn paginate(
         height: paper.height - paper.margins[0] - paper.margins[2],
         margin: 0.0,
     };
-    let pages = engine::paginate(db, table, found, &keys, &parts, &setup);
     let all = 0..found.len();
     let index = |k: &PartKind| parts.iter().position(|p| &p.kind == k);
     // A sub-summary's groups, by the record that places it: its group's
@@ -198,6 +200,54 @@ pub fn paginate(
         .collect();
     let first = |r: &Range<usize>| found.get(r.start).copied();
     let rec = |r: Option<&u64>| r.map(|r| *r as usize);
+    // The layout part, record and summary group of a placed part; `recs`
+    // the records of its page's bodies.
+    let locate = |placed: &Placed, recs: &[u64]| {
+        Some(match placed {
+            Placed::Body(r) => (index(&PartKind::Body)?, Some(*r as usize), all.clone()),
+            Placed::SubSummary {
+                field,
+                record,
+                leading,
+            } => {
+                let k = if *leading {
+                    PartKind::LeadingSubSummary(field.clone())
+                } else {
+                    PartKind::TrailingSubSummary(field.clone())
+                };
+                let i = index(&k)?;
+                let g = groups.iter().find(|(p, _)| *p == i)?.1.get(record)?.clone();
+                (i, Some(*record as usize), g)
+            }
+            Placed::LeadingGrandSummary => (
+                index(&PartKind::LeadingGrandSummary)?,
+                first(&all),
+                all.clone(),
+            ),
+            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, first(&all), all.clone()),
+            // Headers and footers show the page's first and last record.
+            Placed::Header => (index(&PartKind::Header)?, rec(recs.first()), all.clone()),
+            Placed::TitleHeader => (
+                index(&PartKind::TitleHeader)?,
+                rec(recs.first()),
+                all.clone(),
+            ),
+            Placed::Footer => (index(&PartKind::Footer)?, rec(recs.last()), all.clone()),
+            Placed::TitleFooter => (
+                index(&PartKind::TitleFooter)?,
+                rec(recs.last()),
+                all.clone(),
+            ),
+        })
+    };
+    // PRN-01 v1.7 (PR14): the text lines of a part being cut, as drawn
+    // (`text_lines`); looked up only when a cut is made.
+    let lines = |placed: &Placed| {
+        locate(placed, &[]).map_or_else(Vec::new, |(part, record, group)| {
+            text_lines(db, layout, found, &sort_fields, paper, part, record, group)
+        })
+    };
+    let pages = engine::paginate(db, table, found, &keys, &parts, &setup, &lines);
     pages
         .into_iter()
         .map(|page| {
@@ -206,55 +256,13 @@ pub fn paginate(
                 .parts
                 .iter()
                 .filter_map(|pp| {
-                    let (part, record, group) = match &pp.placed {
-                        Placed::Body(r) => {
-                            (index(&PartKind::Body)?, Some(*r as usize), all.clone())
-                        }
-                        Placed::SubSummary {
-                            field,
-                            record,
-                            leading,
-                        } => {
-                            let k = if *leading {
-                                PartKind::LeadingSubSummary(field.clone())
-                            } else {
-                                PartKind::TrailingSubSummary(field.clone())
-                            };
-                            let i = index(&k)?;
-                            let g = groups.iter().find(|(p, _)| *p == i)?.1.get(record)?.clone();
-                            (i, Some(*record as usize), g)
-                        }
-                        Placed::LeadingGrandSummary => (
-                            index(&PartKind::LeadingGrandSummary)?,
-                            first(&all),
-                            all.clone(),
-                        ),
-                        Placed::GrandSummary => {
-                            (index(&PartKind::GrandSummary)?, first(&all), all.clone())
-                        }
-                        // Headers and footers show the page's first and last record.
-                        Placed::Header => {
-                            (index(&PartKind::Header)?, rec(recs.first()), all.clone())
-                        }
-                        Placed::TitleHeader => (
-                            index(&PartKind::TitleHeader)?,
-                            rec(recs.first()),
-                            all.clone(),
-                        ),
-                        Placed::Footer => {
-                            (index(&PartKind::Footer)?, rec(recs.last()), all.clone())
-                        }
-                        Placed::TitleFooter => (
-                            index(&PartKind::TitleFooter)?,
-                            rec(recs.last()),
-                            all.clone(),
-                        ),
-                    };
+                    let (part, record, group) = locate(&pp.placed, &recs)?;
                     Some(Band {
                         part,
                         y: pp.y,
                         from: pp.from,
                         height: pp.height,
+                        clip: pp.clip,
                         record,
                         group,
                     })
@@ -613,6 +621,7 @@ impl Out {
             p.groups.push(fp::Group {
                 bounds: b,
                 shapes: Vec::new(),
+                cut: None,
             });
         }
     }
@@ -1078,76 +1087,12 @@ fn drawn(
         .map(|o| resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw)))
         .collect();
     let mut out = Out::default();
-    let [mt, _, _, ml] = paper.margins;
     for page in &pages {
         // `{{NuméroPage}}`: the number printed on the page.
         calc::functions::set_page(page.number, Some(pages.len()));
         out.page(paper);
         for band in &page.bands {
-            let p = &layout.parts[band.part];
-            let group: Vec<usize> = found[band.group.clone()].to_vec();
-            let body = p.kind == part::BODY;
-            // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
-            // moved up by `from`, in a group clipped to the piece (its
-            // shapes from the group's top).
-            let cut = band.cut(p);
-            let oy = if cut { mt + band.y } else { 0.0 };
-            if cut {
-                out.group(bounds((0.0, oy, paper.width, band.height)));
-            }
-            let dy = mt + band.y - p.top - band.from - oy;
-            let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
-            if let Some(bg) = plook.background {
-                out.fill_rect(
-                    (ml, mt + band.y - oy, layout.width.max(1.0), band.height),
-                    bg,
-                );
-            }
-            let at = printed(
-                layout,
-                layout.objects.iter().filter(|o| {
-                    let b = layout.absolute(o);
-                    band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
-                }),
-                |o| {
-                    o.field
-                        .map(|f| ctx.field_text(f, band.record, &group, body))
-                },
-                |o, s| {
-                    let lk = layout
-                        .objects
-                        .iter()
-                        .position(|x| x.id == o.id)
-                        .map(|i| &looks[i]);
-                    lk.map_or(0.0, |lk| {
-                        f64::from(chart::text_width(s, lk.font_size, lk.bold))
-                    })
-                },
-            );
-            // Objects are stored front to back: paint them in reverse.
-            for (o, lk) in layout.objects.iter().zip(&looks).rev() {
-                let Some(ab) = at.get(&o.id) else {
-                    continue;
-                };
-                let r = (
-                    ml + ab.left,
-                    ab.top + dy,
-                    ab.right - ab.left,
-                    ab.bottom - ab.top,
-                );
-                if let Some(c) = charts.get(&(layout.id, o.id)).or(o.chart.as_deref()) {
-                    let d = chart::data(db, c, layout_to(layout), found, band.record);
-                    out.chart(&chart::shapes(c, &d, r));
-                    continue;
-                }
-                draw(&mut out, &ctx, o, lk, r, band.record, &group, body);
-                if o.kind == 9 {
-                    portal(&mut out, &ctx, o, &looks, r, band.record);
-                }
-            }
-            if cut {
-                out.group(bounds((0.0, 0.0, paper.width, paper.height)));
-            }
+            draw_band(&mut out, &ctx, &looks, Some(charts), band, paper);
         }
     }
     calc::functions::set_page(0, None);
@@ -1157,6 +1102,154 @@ fn drawn(
         ..Default::default()
     };
     Ok((out, opts, pages.len()))
+}
+
+/// Draws `band` on `out`'s current page. `charts` `None`: charts left out.
+fn draw_band(
+    out: &mut Out,
+    ctx: &Ctx,
+    looks: &[Look],
+    charts: Option<&Charts>,
+    band: &Band,
+    paper: &Paper,
+) {
+    let (db, layout, found) = (ctx.db, ctx.layout, ctx.found);
+    let [mt, _, _, ml] = paper.margins;
+    let p = &layout.parts[band.part];
+    let group: Vec<usize> = found[band.group.clone()].to_vec();
+    let body = p.kind == part::BODY;
+    // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
+    // moved up by `from`, in a group clipped to the piece (its
+    // shapes from the group's top).
+    let cut = band.cut(p);
+    let oy = if cut { mt + band.y } else { 0.0 };
+    if cut {
+        out.group(bounds((0.0, oy, paper.width, band.clip)));
+        if band.clip > band.height
+            && let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut())
+        {
+            g.cut = Some(oy + band.height);
+        }
+    }
+    let dy = mt + band.y - p.top - band.from - oy;
+    let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
+    if let Some(bg) = plook.background {
+        out.fill_rect(
+            (ml, mt + band.y - oy, layout.width.max(1.0), band.height),
+            bg,
+        );
+    }
+    let at = printed(
+        layout,
+        layout.objects.iter().filter(|o| {
+            let b = layout.absolute(o);
+            band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
+        }),
+        |o| {
+            o.field
+                .map(|f| ctx.field_text(f, band.record, &group, body))
+        },
+        |o, s| {
+            let lk = layout
+                .objects
+                .iter()
+                .position(|x| x.id == o.id)
+                .map(|i| &looks[i]);
+            lk.map_or(0.0, |lk| {
+                f64::from(chart::text_width(s, lk.font_size, lk.bold))
+            })
+        },
+    );
+    // Objects are stored front to back: paint them in reverse.
+    for (o, lk) in layout.objects.iter().zip(looks).rev() {
+        let Some(ab) = at.get(&o.id) else {
+            continue;
+        };
+        let r = (
+            ml + ab.left,
+            ab.top + dy,
+            ab.right - ab.left,
+            ab.bottom - ab.top,
+        );
+        let ours = charts.and_then(|m| m.get(&(layout.id, o.id)));
+        if let Some(c) = ours.or(o.chart.as_deref()) {
+            // PRN-01 v1.7 (PR16): at its place and scale, cut by the
+            // band's clip like a box.
+            if charts.is_some() {
+                let d = chart::data(db, c, layout_to(layout), found, band.record);
+                out.chart(&chart::shapes(c, &d, r));
+            }
+            continue;
+        }
+        draw(out, ctx, o, lk, r, band.record, &group, body);
+        if o.kind == 9 {
+            portal(out, ctx, o, looks, r, band.record);
+        }
+    }
+    if cut {
+        out.group(bounds((0.0, 0.0, paper.width, paper.height)));
+    }
+}
+
+/// PRN-01 v1.7 (PR14): the text lines (top, bottom), from the part's top,
+/// of layout part `part` showing `record`, laid out as [`pdf`] draws them
+/// (one line per `\r` / `\n`, `LEADING` × size tall); charts left out.
+#[allow(clippy::too_many_arguments)]
+fn text_lines(
+    db: &Database,
+    layout: &Layout,
+    found: &[usize],
+    sort: &[u32],
+    paper: &Paper,
+    part: usize,
+    record: Option<usize>,
+    group: Range<usize>,
+) -> Vec<(f64, f64)> {
+    let Some(p) = layout.parts.get(part) else {
+        return Vec::new();
+    };
+    let ctx = Ctx {
+        db,
+        layout,
+        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        found,
+        sort,
+    };
+    let looks: Vec<Look> = layout
+        .objects
+        .iter()
+        .map(|o| resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw)))
+        .collect();
+    let band = Band {
+        part,
+        y: 0.0,
+        from: 0.0,
+        height: p.height,
+        clip: p.height,
+        record,
+        group,
+    };
+    // The part alone at the page's top-left corner: shapes in part
+    // coordinates.
+    let flat = Paper {
+        margins: [0.0; 4],
+        ..*paper
+    };
+    let mut out = Out::default();
+    out.page(&flat);
+    draw_band(&mut out, &ctx, &looks, None, &band, &flat);
+    out.pages
+        .iter()
+        .flat_map(|pg| &pg.groups)
+        .flat_map(|g| &g.shapes)
+        .filter_map(|s| match s {
+            Shape::Block(b) => {
+                let size = b.runs.iter().map(|r| r.size).fold(0.0, f64::max);
+                Some((b.bounds.top, b.bounds.top + size * fp::LEADING))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The local date and time, for a PDF's `/CreationDate`.
