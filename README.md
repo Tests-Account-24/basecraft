@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 101 are already integrated (fully or in part) into the engine.
+specified, and 104 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -119,11 +119,11 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | 🟡 `fmp12` reading |
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | ✅ `fmp12` writer |
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | 🟡 `fmp12` text (one-character CJK texts kept) |
-| SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | — |
-| SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | — |
+| SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | 🟡 reading, Manage Database's create / rename / delete (occurrence, layout and default fields kept in `fmp12`) |
+| SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | 🟡 reading; create, rename, delete, type change between text / number / date / time / timestamp (kind changes, type index key kept in `fmp12`) |
 | REC-01 Record storage | ✅ v1.1 | ✅ `fmstore`: 16 vectors | — |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
-| SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | — |
+| SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | 🟡 reading; option words, side keys and auto-enter lists written by `set_options` (bits outside SCH-03 and calculations' `FF00` / `FF01` kept in `fmp12`) |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |

@@ -24,7 +24,7 @@ use crate::graph::{JoinOp, Predicate, Relationship, SortKey, TableOccurrence};
 use crate::save::{
     AUTHOR, encode_text, entry_kv, fresh_uuid, id_ref, len_int, path_elem, read_len_int,
 };
-use crate::schema::{self, AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
+use crate::schema::{self, AutoStamp, DataType, Field, FieldKind, Indexing, SummaryOp};
 pub use crate::schema::{Lookup, NoMatch};
 use crate::valuelists::{Source, ValueList};
 use crate::write::{self, Entry, Item};
@@ -2127,7 +2127,8 @@ impl Editor {
         let old = tb
             .fields
             .get(&f)
-            .ok_or_else(|| EditError::NotFound(format!("field {f}")))?;
+            .ok_or_else(|| EditError::NotFound(format!("field {f}")))?
+            .clone();
         if tb
             .fields
             .iter()
@@ -2135,22 +2136,44 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
+        let before = (self.header.clone(), self.entries.clone());
+        let r = self.change_field(t, f, &old, spec);
+        if r.is_err() {
+            (self.header, self.entries) = before;
+        }
+        r
+    }
+
+    /// [`Editor::set_field`] once checked: SCH-02's type change and rename
+    /// through `fmstore`, then [`Editor::write_field`].
+    fn change_field(&mut self, t: u32, f: u32, old: &Field, spec: &FieldSpec) -> Res<()> {
+        // SCH-02 §2.5: a standard field's type change between text, number,
+        // date, time and timestamp (definition byte 1, type index, `FB`, its
+        // index dropped). Container and kind changes stay `write_field`'s.
+        let plain = |d: DataType| !matches!(d, DataType::Container | DataType::Unknown(_));
+        if old.kind() == FieldKind::Normal
+            && spec.field_type == FieldType::Normal
+            && old.data_type() != spec.data_type
+            && plain(old.data_type())
+            && plain(spec.data_type)
+        {
+            let ty = fmstore::fields::DataType::from_byte(type_code(spec.data_type))
+                .ok_or_else(|| EditError::Invalid("data type".into()))?;
+            self.store(&[&[3], &[t, 3], &[t, 1, f]], |b| {
+                Ok(fmstore::fields::set_type(b, t, f, ty, storage())?)
+            })?;
+        }
         if old.name == spec.name {
             self.write_field(t, f, spec)?;
             self.bump(sp(&[t, 3, 1]));
             return Ok(());
         }
-        let before = (self.header.clone(), self.entries.clone());
         // SCH-02: the name and its name and type index keys.
         self.store(&[&[3], &[t, 3]], |b| {
             fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
             Ok(())
         })?;
-        if let Err(e) = self.write_field(t, f, spec) {
-            (self.header, self.entries) = before;
-            return Err(e);
-        }
-        Ok(())
+        self.write_field(t, f, spec)
     }
 
     /// Renames field `f` of table `t`.
@@ -2393,22 +2416,14 @@ impl Editor {
         // Node: keep the keys BaseCraft does not write (UUIDs, tags,
         // metadata…) and the sub-nodes other than the calculations.
         let uuid = self.get(&node, 216);
-        let count = self
-            .get(&node, 252)
-            .and_then(|d| read_len_int(&d))
-            .unwrap_or(0);
         let calcs = [5u32, 25, 32].map(|k| [node.clone(), vec![path_elem(k)]].concat());
         self.entries.retain(|e| {
             if !e.path.starts_with(&node) {
                 return true;
             }
             if e.path.len() == node.len() {
-                return !entry_kv(e).is_some_and(|(k, _)| {
-                    matches!(
-                        k,
-                        2 | 3 | 7 | 8 | 9 | 11 | 12 | 13 | 16 | 24 | 33 | 34 | 252
-                    )
-                });
+                return !entry_kv(e)
+                    .is_some_and(|(k, _)| matches!(k, 2 | 3 | 7 | 8 | 9 | 11 | 16 | 24));
             }
             !calcs.iter().any(|c| e.path.starts_with(c))
         });
@@ -2428,16 +2443,6 @@ impl Editor {
         }
         let a = &spec.auto_enter;
         if spec.field_type == FieldType::Normal {
-            if let Some(s) = &a.serial {
-                self.set(node.clone(), 12, encode_text(s));
-            }
-            if let Some(c) = &a.constant {
-                self.set(node.clone(), 13, encode_text(c));
-            }
-            if let Some((lo, hi)) = &spec.validation.range {
-                self.set(node.clone(), 33, encode_text(lo));
-                self.set(node.clone(), 34, encode_text(hi));
-            }
             if let Some(l) = &a.lookup {
                 self.set(node.clone(), 8, lookup_block(l));
                 if let NoMatch::Constant(c) = &l.no_match {
@@ -2457,7 +2462,6 @@ impl Editor {
             None => self.uuid(),
         };
         self.set(node.clone(), 216, uuid);
-        self.set(node.clone(), 252, len_int(count + 1));
         for (k, c) in [(5, &main), (25, &check), (32, &message)] {
             if let Some(c) = c {
                 let mut p = node.clone();
@@ -2500,28 +2504,15 @@ impl Editor {
         let mut deps: Vec<(u32, u8)> = Vec::new();
         // Keys naming a field through an occurrence: `00 TOref len field`.
         let mut long_deps: Vec<(Vec<u8>, u8)> = Vec::new();
-        if spec.field_type == FieldType::Normal {
-            let auto = a.stamp.is_some()
-                || a.serial.is_some()
-                || a.constant.is_some()
-                || a.calculation.is_some();
-            if auto {
-                deps.push((32640, 1));
-            }
-            if a.stamp.is_some_and(|s| stamp_code(s) >= 5) {
-                deps.push((32642, 1));
-            }
-        }
+        // (`FF00` / `FF01` / `FF02` are `fmstore`'s, below.)
         if let Some(c) = &main {
             deps.extend(same_table(c).into_iter().map(|x| (x, 1)));
         }
         // A stored calculation that uses no field of its table (a constant,
-        // custom functions, Get): FF00 = 00 and FF01 = 00, as FileMaker Pro
-        // 26 writes; without them it never computes the value.
-        if matches!(spec.field_type, FieldType::Calculated { stored: true, .. }) && deps.is_empty()
-        {
-            deps.extend([(32640, 0), (32641, 0)]);
-        }
+        // custom functions, Get) keeps FF00 = FF01 = 00, as FileMaker Pro 26
+        // writes; without them it never computes the value.
+        let calc_lists = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
+            && deps.is_empty();
         if let FieldType::Summary { field, op, by, .. } = spec.field_type {
             match by {
                 Some(b) if op == SummaryOp::Average => {
@@ -2573,6 +2564,46 @@ impl Editor {
         }
         // The graph's dependency cache of the table: FileMaker rebuilds it.
         self.remove_tree(&sp(&[3, 17, 1, 14, t]));
+        // SCH-03: the option words, the side keys `0C` / `0D` / `21` / `22`,
+        // the `FF00` / `FF01` / `FF02` lists and the entry's metadata.
+        let normal = spec.field_type == FieldType::Normal;
+        let range = spec.validation.range.clone().filter(|_| normal);
+        let side = fmstore::fields::SideKeys {
+            next_serial: a.serial.clone().filter(|_| normal),
+            data: a.constant.clone().filter(|_| normal),
+            range_low: range.as_ref().map(|r| r.0.clone()),
+            range_high: range.map(|r| r.1),
+        };
+        let mut words = [0; 22];
+        words.copy_from_slice(&options[2..24]);
+        let words = fmstore::options::Options::from_bytes(&words);
+        self.store(&[&[3], &[t, 3]], |b| {
+            Ok(fmstore::fields::set_options(
+                b,
+                t,
+                f,
+                words,
+                &side,
+                AUTHOR,
+                storage(),
+            )?)
+        })?;
+        // Kept (🔸 conflict): SCH-03 §2.3 gives every calculation FF00 =
+        // FF01 = 00; FileMaker's own files have them on calculations
+        // without fields of their table only, or `01` / none. Only those
+        // keep them, as before.
+        if matches!(spec.field_type, FieldType::Calculated { .. }) && !calc_lists {
+            let p = sp(&[t, 3, 1, 14, 32880, f]);
+            self.remove_kv(&p, 32640);
+            self.remove_kv(&p, 32641);
+            if !self
+                .entries
+                .iter()
+                .any(|e| e.path.starts_with(&p) && e.item != [0x80])
+            {
+                self.remove_tree(&p);
+            }
+        }
         Ok(())
     }
 }

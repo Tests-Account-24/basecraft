@@ -64,15 +64,30 @@ fn editor_reads_the_schema_as_the_file() {
         s2.auto_enter.serial = Some("5".into());
         ed.add_field(t, &s2).unwrap();
         ed.rename_field(t, a, "a2").unwrap();
+        // A type change (SCH-02 set_type) and new options (SCH-03
+        // set_options) in one edit; the spec reads back as written.
+        let mut s3 = ed.field_spec(t, a).unwrap();
+        s3.data_type = schema::DataType::Text;
+        s3.auto_enter.constant = None;
+        s3.auto_enter.stamp = Some(schema::AutoStamp::ModificationTimestamp);
+        s3.validation.not_empty = true;
+        ed.set_field(t, a, &s3).unwrap();
+        assert_eq!(ed.field_spec(t, a).unwrap(), s3, "{name}");
         let back = File::from_bytes(ed.finish().unwrap()).unwrap();
+        let fc = fmstore::fields::read_fields(back.bytes(), t).unwrap();
+        let x = &fc.fields[&a];
+        assert_eq!(x.fb.as_deref(), Some(&[1, 1][..]), "{name}: FB");
+        assert!(x.at_create() && x.at_commit(), "{name}: FF00 / FF02");
+        assert_eq!(x.side.data, None, "{name}: 0D");
         check(&format!("{name} edited"), &back);
         let tb = schema::tables(&back).unwrap();
         let x = &tb.iter().find(|x| x.id == t).unwrap().fields[&a];
         assert_eq!(
             (x.name.as_str(), x.comment.as_str(), x.auto_data.as_str()),
-            ("a2", "c", "7")
+            ("a2", "c", "")
         );
         assert_eq!(x.range, ("1".into(), "9".into()));
+        assert_eq!(x.data_type(), schema::DataType::Text);
     }
     assert!(n >= 3, "{n} files");
 }
