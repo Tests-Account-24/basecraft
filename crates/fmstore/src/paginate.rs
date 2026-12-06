@@ -39,7 +39,15 @@
 //!   crosses the limit, across the part's texts ([`paginate_lines`] gives
 //!   them); a line is drawn on the page that holds its top, wholly: the
 //!   first piece is clipped at the limit ([`PlacedPart::clip`]), not at
-//!   the raised cut. 🔸 Lines of different heights follow the same rule.
+//!   the raised cut, and the next piece starts at the raised cut, so the
+//!   band between them is drawn on both pages (v1.8 PR17: boxes show
+//!   there twice; each text line is written once, on the page holding
+//!   its top). 🔸 Lines of different heights follow the same rule.
+//! - A part that can never fit (v1.8 PR18), without option 64: it first
+//!   moves whole to a new page, then is cut there at the limit as if it
+//!   had the option, the rest under the next page's header; nothing is
+//!   placed past the limit (🔸 a part taller than the whole printable
+//!   area, header included, likewise).
 //!
 //! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
@@ -368,11 +376,13 @@ impl Pages<'_> {
             }
             let rest = p.height - from;
             let room = self.limit(page.number) - next_y(page, self.setup);
-            // ponytail: a part taller than the printable area that may not
-            // break is placed alone and overflows, instead of looping (🔸).
-            let height = if rest <= room || (alone && (room <= 0.0 || !p.allows_break())) {
+            // v1.8 PR18: a part that does not fit on a page holding only
+            // its header is cut anyway, option 64 or not. A header that
+            // leaves no room at all lets the part overflow instead of
+            // looping (🔸).
+            let height = if rest <= room || (alone && room <= 0.0) {
                 rest
-            } else if p.allows_break() && room > 0.0 {
+            } else if (p.allows_break() || alone) && room > 0.0 {
                 let cut = from + room;
                 (self.lines)(&placed)
                     .iter()

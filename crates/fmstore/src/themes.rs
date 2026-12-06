@@ -43,8 +43,8 @@
 //!   the face, else the name>` = `02` + the 2-byte id, `04` = the last id
 //!   (4 bytes); `02` = `0100`;
 //! - bit [`HAS_LOCAL`] (`00400000`) is set when an object has a local
-//!   property other than 613 and cleared otherwise, except on an object
-//!   with children (the same bit is LAY-02's
+//!   property other than 613 (the rotation, kept by every writer here)
+//!   and cleared otherwise, except on an object with children (the same bit is LAY-02's
 //!   [`crate::layouts::HOLDS_OBJECTS`]) and on a field object left out of
 //!   Quick Find (FND-07 §2.1, [`crate::runtime::quickfind`]).
 
@@ -117,8 +117,9 @@ pub const PROP_BORDER_COLOR: u64 = 20;
 pub const PROP_BORDER_WIDTH: u64 = 28;
 /// Corner radius, top right, whole points; then 33–35.
 pub const PROP_RADIUS: u64 = 32;
-/// Property 613, always present (= 0) in 5.1.
-pub const PROP_ALWAYS: u64 = 613;
+/// Property 613, always present in 5.1: the object's rotation in tenths
+/// of a degree, 0 when not rotated (LAY-02 v1.7, LAY-06 v1.6 §2.5).
+pub const PROP_ROTATION: u64 = 613;
 /// Object flag bit: « has local overrides » (🔸).
 pub const HAS_LOCAL: u64 = 0x0040_0000;
 
@@ -200,7 +201,7 @@ impl ObjectStyle {
     pub fn default_for(class: u64) -> Self {
         Self {
             class: Some(class),
-            local: BTreeMap::from([(PROP_ALWAYS, Prop::Int(0))]),
+            local: BTreeMap::from([(PROP_ROTATION, Prop::Int(0))]),
             custom: None,
             name: None,
         }
@@ -247,7 +248,7 @@ impl ObjectStyle {
 
     /// Whether a local property other than 613 is set.
     pub fn has_local(&self) -> bool {
-        self.local.keys().any(|&n| n != PROP_ALWAYS)
+        self.local.keys().any(|&n| n != PROP_ROTATION)
     }
 }
 
@@ -333,7 +334,7 @@ pub fn set_local_bold(
                 s.local.remove(&layouts::PROP_BOLD);
             }
         }
-        s.local.entry(PROP_ALWAYS).or_insert(Prop::Int(0));
+        s.local.entry(PROP_ROTATION).or_insert(Prop::Int(0));
         put_object_style(m, e, object, &s)
     })
 }
@@ -983,7 +984,7 @@ fn guid() -> String {
 /// *Enreg. sous Nv style…* `name` on `object` of layout `layout`, then
 /// *Enreg. modif. dans thème* (§2.5), on the layout's theme, which must
 /// be ours ([`decode_styles`]). The object gets 5.2 and 5.4, its local
-/// properties move into the new style (5.1 back to `{613: 0}`) and
+/// properties move into the new style (5.1 back to `{613: rotation}`) and
 /// [`HAS_LOCAL`] is cleared; the theme becomes file-personal (new `10`,
 /// `18`, `19`, `0D`; first save only) with `16` / `17` rewritten; its id
 /// and `0A` are kept. Returns the style's `FM-` id.
@@ -1005,7 +1006,7 @@ pub fn save_style_to_theme(
         let mut s = current_style(m, e, object)?;
         let id = new_style_id();
         let mut props = s.local.clone();
-        props.remove(&PROP_ALWAYS);
+        props.remove(&PROP_ROTATION);
         styles.push(Style {
             class: s.class.unwrap_or_default(),
             custom: Some(id.clone()),
@@ -1025,7 +1026,8 @@ pub fn save_style_to_theme(
         put_theme(m, &t, who)?;
         s.custom = Some(id.clone());
         s.name = Some(name.to_string());
-        s.local = ObjectStyle::default_for(0).local;
+        s.local.retain(|&n, _| n == PROP_ROTATION);
+        s.local.entry(PROP_ROTATION).or_insert(Prop::Int(0));
         put_object_style(m, e, object, &s)?;
         out = id;
         Ok(())

@@ -19,9 +19,9 @@ use fmstore::stream::FullKey;
 use fmstore::tables::Author;
 use fmstore::text::decode_text;
 use fmstore::themes::{
-    BASECRAFT_ID, BASECRAFT_NAME, CLASS_FIELD, CUSTOM_ID_PREFIX, HAS_LOCAL, ObjectStyle,
-    PROP_ALWAYS, PROP_FONT, Theme, add_theme, basecraft_theme, ensure_font, object_style,
-    read_fonts, read_theme_catalogue, save_style_to_theme, set_local_bold, write_theme,
+    BASECRAFT_ID, BASECRAFT_NAME, CLASS_FIELD, CUSTOM_ID_PREFIX, HAS_LOCAL, ObjectStyle, PROP_FONT,
+    PROP_ROTATION, Theme, add_theme, basecraft_theme, ensure_font, object_style, read_fonts,
+    read_theme_catalogue, save_style_to_theme, set_local_bold, write_theme,
 };
 use fmstore::tree::{ItemKey, build_items, scan_items};
 use fmstore::update::Layout;
@@ -182,13 +182,13 @@ fn t04() -> R {
         .map(|f| f.id)
         .ok_or("no font")?;
     let keys: Vec<u64> = s.local.keys().copied().collect();
-    check(keys == [PROP_FONT, PROP_BOLD, PROP_ALWAYS], || {
+    check(keys == [PROP_FONT, PROP_BOLD, PROP_ROTATION], || {
         format!("{keys:?}")
     })?;
     check(
         s.local[&PROP_FONT] == Prop::Int(u64::from(font))
             && s.local[&PROP_BOLD] == Prop::Int(2)
-            && s.local[&PROP_ALWAYS] == Prop::Int(0),
+            && s.local[&PROP_ROTATION] == Prop::Int(0),
         || format!("{s:?}"),
     )?;
     check(r.flags & HAS_LOCAL != 0, || format!("{:#X}", r.flags))
@@ -242,7 +242,7 @@ fn t06() -> R {
     check(fives.bytes(2) == Some(id.as_bytes()), || {
         "5.2 not ASCII".into()
     })?;
-    check(s.local.keys().eq([&PROP_ALWAYS]), || {
+    check(s.local.keys().eq([&PROP_ROTATION]), || {
         format!("{:?}", s.local)
     })?;
     check(r.flags & HAS_LOCAL == 0, || format!("{:#X}", r.flags))

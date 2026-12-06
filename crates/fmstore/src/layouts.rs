@@ -240,6 +240,8 @@ pub fn flags_from_xml(xml: u64) -> u64 {
 /// vers la gauche » bits.
 pub const OBJ_HIDE_WHEN_PRINTING: u64 = 0x0000_0200;
 pub const OBJ_SLIDE_LEFT: u64 = 0x0000_0020;
+/// LAY-06 v1.6 §2.5: field 51 of a field object, its label's id.
+pub const OBJ_LABEL_KEY: u8 = 51;
 /// PRN-01 v1.2 §2.5 / v1.3 §2.6: a part's field 2 bits: « Saut de page
 /// avant chaque occurrence » (1), « Saut de page après *n* occurrence(s) »
 /// (2, *n* in field 3), « N° de page initial après chaque occurrence »
@@ -1394,6 +1396,25 @@ impl Object {
     /// « Glisser vers la gauche » (PRN-01 v1.2 §2.5).
     pub fn slides_left(&self) -> bool {
         self.flags & OBJ_SLIDE_LEFT != 0
+    }
+
+    /// LAY-06 v1.6 §2.5 (V21): field 51 of a field object, the id of its
+    /// label text object (clipboard `LabelKey`); `None` without a label.
+    pub fn label_key(&self) -> Option<u32> {
+        self.record
+            .int(OBJ_LABEL_KEY)
+            .and_then(|k| u32::try_from(k).ok())
+    }
+
+    /// LAY-06 v1.6 §2.5 (V22): the rotation in tenths of a degree, state
+    /// entry 613 of the style field (clipboard `rotation`); 0 without it.
+    /// The bounds stored are already the rotated rectangle.
+    pub fn rotation(&self) -> u64 {
+        let s = crate::themes::ObjectStyle::of(&self.record);
+        match s.and_then(|s| s.local.get(&crate::themes::PROP_ROTATION).copied()) {
+            Some(Prop::Int(r)) => r,
+            _ => 0,
+        }
     }
 
     /// LAY-06 §2.1, v1.1 §2.4: the bounds in a display area of `area`
