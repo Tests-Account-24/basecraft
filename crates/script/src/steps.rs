@@ -1108,10 +1108,13 @@ impl Engine {
     /// Copy Record (`all` = Copy All Records, the same order, one record
     /// after the other): each record through `editsteps::record_copy`
     /// (SCR-12 v1.3 F10, v1.4–v1.5 §2.8): one value per field object,
-    /// the repetitions it shows joined by U+001D, top to bottom; a
-    /// portal's field objects their shown rows, left to right; a related
-    /// field outside a portal and each merge field of a text object its
-    /// first related record's value; hidden tab panels included.
+    /// the repetitions it shows joined by U+001D (empty ones keep their
+    /// separators, v1.6 F18), top to bottom; a portal's field objects
+    /// their shown rows, left to right, one per related record (F20),
+    /// each row's repetitions joined (F19); a related field outside a
+    /// portal and each merge field of a text object its first related
+    /// record's value, empty with no relationship (F21); hidden tab
+    /// panels included.
     fn copy_records(&mut self, host: &mut dyn Host, all: bool) -> Result<Flow, u32> {
         let (_, to, rec) = Self::context(host);
         let records = if all {
@@ -1162,9 +1165,14 @@ impl Engine {
                 if let Some((p, (pto, rows, first))) = portal {
                     let related = db.related(to, r, (pto & 0xFFF) as u32);
                     let (a, b) = navsteps::reachable(first, rows, related.len());
+                    let n = o.repetitions.max(1) as u32;
                     let mut vals: Vec<String> = (a..=b)
                         .filter_map(|i| related.get(i as usize - 1))
-                        .map(|&rr| value(occ, f, rep, Some(rr)))
+                        .map(|&rr| {
+                            let shown: Vec<String> =
+                                (rep..rep + n).map(|i| value(occ, f, i, Some(rr))).collect();
+                            editsteps::repetitions_value(&shown)
+                        })
                         .collect();
                     if vals.is_empty() {
                         vals.push(String::new());

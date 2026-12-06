@@ -4775,11 +4775,12 @@ impl Runtime {
 
     /// Copy with no field (SCR-12 v1.2 §2.5): the current record through
     /// `editsteps::record_copy` (v1.3 F10, v1.4 §2.8): one value per field
-    /// object, the repetitions it shows joined by U+001D (v1.5), top to
-    /// bottom; a portal's field objects their shown rows, left to right;
-    /// a related field outside a portal and each merge field of a text
-    /// object its first related record's value (v1.5 F15); hidden tab
-    /// panels included. With no layout, its table's fields in id order,
+    /// object, the repetitions it shows joined by U+001D (v1.5; empty
+    /// ones keep their separators, v1.6 F18), top to bottom; a portal's
+    /// field objects their shown rows, left to right (F19, F20); a
+    /// related field outside a portal and each merge field of a text
+    /// object its first related record's value (v1.5 F15), empty with no
+    /// relationship (v1.6 F21); hidden tab panels included. With no layout, its table's fields in id order,
     /// repetition 1.
     fn copy_record(&mut self) -> Result<u16, RecordError> {
         if !self.has_record()? {
@@ -4810,12 +4811,12 @@ impl Runtime {
             }
             let Some(fo) = o.field else { continue };
             let rep = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
+            let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
             if let Some(p) = Self::portal_of(&objs, o).and_then(|p| objs.get(p)) {
                 if let (Some(pb), Some(b)) = (at(p.id), at(o.id)) {
-                    columns.push(((pb.top, b.left), self.portal_column(p, fo.field, rep)));
+                    columns.push(((pb.top, b.left), self.portal_column(p, fo.field, rep, n)));
                 }
             } else if let Some(b) = at(o.id) {
-                let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
                 let shown = (rep..rep.saturating_add(n))
                     .map(|r| self.copy_value(fo.field, own, &fields, r))
                     .collect::<Result<Vec<_>, _>>()?;
@@ -4854,22 +4855,34 @@ impl Runtime {
     }
 
     /// What a field object in `portal` copies (SCR-12 v1.4 §2.8, F12):
-    /// repetition `rep` of field `f` in each row the portal shows; one
-    /// empty value when it shows none.
-    fn portal_column(&self, portal: &Object, f: scripts::FieldRef, rep: u16) -> Vec<String> {
+    /// the `n` repetitions of field `f` it shows from `rep`, joined (v1.6
+    /// F19), in each row the portal shows, one per related record (F20);
+    /// one empty value when it shows none.
+    fn portal_column(
+        &self,
+        portal: &Object,
+        f: scripts::FieldRef,
+        rep: u16,
+        n: u16,
+    ) -> Vec<String> {
         let rows = self.portal_rows(portal);
         let (first, last) = Self::reachable(portal, rows.len());
         let t = self
             .occurrence_table(f.occurrence)
             .and_then(|t| table_data(&self.file, t).ok());
         let fid = u16::try_from(f.field).unwrap_or(0);
-        let value = |id: &u32| {
+        let value = |id: &u32, rep: u16| {
             let r = &t.as_ref()?.records.iter().find(|r| r.0 == *id)?.1;
             r.fields.get(&fid)?.get(&rep).cloned()
         };
         let mut out: Vec<String> = (first..=last)
             .filter_map(|r| rows.get(r as usize - 1))
-            .map(|id| value(id).unwrap_or_default())
+            .map(|id| {
+                let shown: Vec<String> = (rep..rep.saturating_add(n))
+                    .map(|r| value(id, r).unwrap_or_default())
+                    .collect();
+                editsteps::repetitions_value(&shown)
+            })
             .collect();
         if out.is_empty() {
             out.push(String::new());
