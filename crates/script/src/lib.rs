@@ -915,6 +915,9 @@ pub struct Engine {
     revert_on_error: bool,
     /// Revert Transaction's custom error message (`Get ( LastErrorDetail )`).
     error_detail: String,
+    /// Insert Text is running in a block that skips data entry validation:
+    /// « always » ranges wait for the commit (REC-07 v1.3 §2.10, X45).
+    entry_skip: bool,
     /// `Get ( LastErrorDetail )` a step sets for itself (Insert from URL,
     /// Execute FileMaker Data API); taken when the step ends.
     step_detail: String,
@@ -953,6 +956,9 @@ struct Transaction {
     /// data entry validation" (`0x100`).
     skip_auto: bool,
     skip_validation: bool,
+    /// (table, record, field) put in by Insert Text, which counts as data
+    /// entry: checked with the data-entry rules at commit (v1.3 §2.10).
+    entered: Vec<(u32, usize, u32)>,
 }
 
 enum Flow {
@@ -1066,6 +1072,12 @@ fn off_layout(host: &mut dyn Host, f: FieldRef) -> bool {
     host.window().field != Some(f) && field_objects(host, f.to, f.field).is_empty()
 }
 
+/// FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail ) of a
+/// transaction that fails or reverts: script ¶ step ¶ line (REC-07 v1.3).
+fn location(f: &Frame, s: &Step) -> String {
+    format!("{}\r{}\r{}", f.name, s.name().unwrap_or_default(), f.pc + 1)
+}
+
 fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
@@ -1108,6 +1120,7 @@ impl Engine {
             transaction: None,
             revert_on_error: true,
             error_detail: String::new(),
+            entry_skip: false,
             step_detail: String::new(),
             more: Default::default(),
             fetch: Default::default(),
@@ -1316,41 +1329,36 @@ impl Engine {
         let Some(s) = code.steps.get(top.pc) else {
             return;
         };
-        // FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail )
-        // of a transaction that fails or reverts: script, step, line.
-        let location = format!(
-            "{}\r{}\r{}",
-            top.name,
-            s.name().unwrap_or_default(),
-            top.pc + 1
-        );
+        let location = location(top, s);
         // Comment, and a block step that succeeds, leave it (SCR-03 §2.1).
         let set = callstack::step_error(s.id, err as u16);
-        let alert = self.session.finish(set);
+        // Revert Transaction outside a block: 3 and no alert (REC-07 v1.3
+        // §2.8, X30).
+        let silent = s.id == steps::sid::REVERT_TRANSACTION
+            && err == u32::from(fmstore::transactions::NO_TRANSACTION);
+        let alert = self.session.finish(set) && !silent;
         if set.is_some() {
             let detail = std::mem::take(&mut self.step_detail);
-            match flow {
-                // Revert Transaction's custom message, else where it reverted.
-                Flow::Reverted(..) if self.error_detail.is_empty() => {
-                    self.error_detail = location.clone()
-                }
-                Flow::Reverted(..) => {}
-                _ => self.error_detail = detail,
+            // A revert's detail is the step's own (REC-07 v1.3 §2.9, §2.10).
+            if !matches!(flow, Flow::Reverted(..)) {
+                self.error_detail = detail;
             }
         }
         if err != 0 {
-            self.last_error_location = location;
+            self.last_error_location = location.clone();
             if alert && !host.error(s, err) {
                 Self::halt(run);
                 return;
             }
-            // REC-07 §2.4: an error reverts an open transaction, unless
-            // revert on error is off (fmstore's rule: not 101).
+            // REC-07 v1.3 §2.4: an error of a step that changes data
+            // reverts an open transaction, unless revert on error is off
+            // (`fmstore::transactions::reverts_on_error`); the detail names
+            // the step.
             if reverts_on_error(err as u16)
                 && self.revert_on_error
                 && let Some(level) = self.revert_transaction(host)
             {
-                self.error_detail = self.last_error_location.clone();
+                self.error_detail = location;
                 return self.after_revert(run, level);
             }
         }
@@ -1439,8 +1447,13 @@ impl Engine {
         let Some(top) = run.stack.top_mut() else {
             return;
         };
-        let from = top.pc + 1;
         let steps = &top.body.code.steps;
+        // A failing Commit Transaction is itself the block's end (v1.3
+        // §2.10).
+        let at_commit = steps
+            .get(top.pc)
+            .is_some_and(|s| s.id == steps::sid::COMMIT_TRANSACTION);
+        let from = top.pc + usize::from(!at_commit);
         top.pc = steps[from.min(steps.len())..]
             .iter()
             .position(|s| s.id == steps::sid::COMMIT_TRANSACTION)
@@ -1791,6 +1804,25 @@ impl Engine {
         {
             return Err(e.rule.code());
         }
+        // Fields Insert Text put in during a block: the data-entry rules
+        // (REC-07 v1.3 §2.10, X44–X48).
+        if let Some(t) = &self.transaction {
+            let entered: Vec<u32> = t
+                .entered
+                .iter()
+                .filter(|e| (e.0, e.1) == (table, r))
+                .map(|e| e.2)
+                .collect();
+            if !entered.is_empty()
+                && let Some(e) = host
+                    .db()
+                    .validate(table, r)
+                    .into_iter()
+                    .find(|e| entered.contains(&e.field) && rs::validates(skip, e.always))
+            {
+                return Err(e.rule.code());
+            }
+        }
         // Counted when an existing record changed (`old` is `None` for a
         // record this edit created).
         let now = host.db().table(table).and_then(|t| t.records.get(r));
@@ -1905,7 +1937,21 @@ impl Engine {
                 _,
             ) => match target {
                 Target::Variable(name) => self.put_var(frame, name, 1, Value::text(text)),
-                Target::Field(f) => self.insert_step(host, *f, text, *select)?,
+                Target::Field(f) => {
+                    // REC-07 v1.3 §2.10: in a block, Insert Text is data
+                    // entry. « Always » rules are checked at the step, or
+                    // at commit when the block skips validation; the
+                    // others at commit.
+                    self.entry_skip = self.transaction.as_ref().is_some_and(|t| t.skip_validation);
+                    let r = self.insert_step(host, *f, text, *select);
+                    self.entry_skip = false;
+                    r?;
+                    if let (Some(t), Some((tid, r, _))) =
+                        (self.transaction.as_mut(), Self::field_key(host, *f))
+                    {
+                        t.entered.push((tid, r, f.field));
+                    }
+                }
                 Target::None => return Err(error::FIELD_MISSING),
             },
             (
@@ -2168,7 +2214,6 @@ impl Engine {
                 },
                 _,
             ) => {
-                self.commit(host)?;
                 let n = self.eval_dest(host, frame, dest)?;
                 let w = host.window();
                 // LAY-07 §2.4: in Preview it moves by page and keeps the
@@ -2178,13 +2223,18 @@ impl Engine {
                     Mode::Preview => (w.pages, w.page),
                     Mode::Browse => (w.found.len(), w.current),
                 };
-                let Some(to) = foundsteps::record_target(n, len, cur) else {
-                    return if *exit_after_last && matches!(n, Dest::Previous | Dest::Next) {
-                        Ok(after(l.end_loop(steps, pc)))
-                    } else {
-                        Err(error::RECORD_MISSING)
-                    };
+                let target = foundsteps::record_target(n, len, cur);
+                let exit = *exit_after_last && matches!(n, Dest::Previous | Dest::Next);
+                // A record that does not exist: 101, the open record stays
+                // open (REC-07 v1.3 X26).
+                if target.is_none() && !exit {
+                    return Err(error::RECORD_MISSING);
+                }
+                self.commit(host)?;
+                let Some(to) = target else {
+                    return Ok(after(l.end_loop(steps, pc)));
                 };
+                let w = host.window();
                 match w.mode {
                     Mode::Find => w.current_request = to,
                     Mode::Preview => w.page = to,
@@ -2779,26 +2829,35 @@ impl Engine {
         Ok(())
     }
 
-    fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
-        let (table, to, rec) = Self::context(host);
-        let mode = host.window().mode;
-        let db = host.db();
-        let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
-        let fd = t.field(f.field).ok_or(error::FIELD_MISSING)?;
-        let kind = fd.kind;
-        // A value out of a range validated « always » without override:
-        // 503 from the step itself, nothing written (REC-07 v1.1 X17,
-        // X18; fmstore's runtime does the same).
+    /// Whether `text` is out of field `f`'s range validated « always »
+    /// without override: 503 from a Set Field step itself, nothing written
+    /// (REC-07 v1.1 X17, X18; fmstore's runtime does the same).
+    fn out_of_range(host: &mut dyn Host, f: FieldRef, v: &Value) -> bool {
+        let Some(fd) = host.db().table_of(f.to).and_then(|t| t.field(f.field)) else {
+            return false;
+        };
         let o = fd.def.store_options();
-        let out_of_range = o.in_range() && o.validate_always() && o.no_override() && {
-            let text = v.to_text();
-            let n = |s: &str| s.trim().parse::<f64>().ok();
-            fd.range.as_ref().is_some_and(|(lo, hi)| {
+        let n = |s: &str| s.trim().parse::<f64>().ok();
+        o.in_range()
+            && o.validate_always()
+            && o.no_override()
+            && fd.range.as_ref().is_some_and(|(lo, hi)| {
+                let text = v.to_text();
                 !text.is_empty()
                     && !(n(lo).is_none_or(|b| n(&text).is_some_and(|x| x >= b))
                         && n(hi).is_none_or(|b| n(&text).is_some_and(|x| x <= b)))
             })
-        };
+    }
+
+    fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
+        let (table, to, rec) = Self::context(host);
+        let mode = host.window().mode;
+        // Insert Text in a block that skips validation: checked at commit.
+        let out_of_range = !self.entry_skip && Self::out_of_range(host, f, &v);
+        let db = host.db();
+        let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
+        let fd = t.field(f.field).ok_or(error::FIELD_MISSING)?;
+        let kind = fd.kind;
         let tid = t.id;
         if mode != Mode::Find
             && matches!(

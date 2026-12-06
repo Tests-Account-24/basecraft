@@ -21,7 +21,9 @@
 //!   the step's error across the jump (X09), while the *Annuler la
 //!   transaction* step itself leaves 0 (X02).
 //! - [`check_blocks`]: the script editor's refusal of unbalanced or
-//!   nested blocks (X14).
+//!   nested blocks (X14, X24).
+//! - [`revert_error`]: the error code and message options of *Annuler la
+//!   transaction* (v1.3 §2.9).
 //! - [`Locks`]: a record opened in one window is locked for the other
 //!   windows of the session (X10, error 301).
 //!
@@ -49,13 +51,35 @@ pub const RECORD_LOCKED: u16 = 301;
 /// The editor's alert for a bad transaction block (§2.1).
 pub const INVALID_STEP: &str = "Action de script incorrecte.";
 
+/// `Get ( LastError )` of *Annuler la transaction* outside a block: the
+/// script goes on, with no alert even without error capture (v1.3 §2.8,
+/// X25, X30).
+pub const NO_TRANSACTION: u16 = 3;
+
 /// Whether error `code`, inside a block with revert on error on, reverts
-/// the transaction. 201 does, 101 does not (§2.4). 🔸 Only those two were
-/// observed; chosen: every other non-zero code does too (the spec's guess
-/// is "errors of steps that change data"; 101 is the one navigation error
-/// known).
+/// the transaction (v1.3 §2.4): the errors of steps that change data do
+/// (201, 301, 503, and 509 at commit were seen), navigation, window and
+/// find errors do not (101, 112, 400, 401 were seen).
+/// 🔸 Codes not tried: by that rule, the field-access, lock and validation
+/// classes 200–399 and 500–599 revert; every other code does not (102,
+/// 104, 105 and the custom 5000–5499 among them).
 pub fn reverts_on_error(code: u16) -> bool {
-    code != 0 && code != RECORD_MISSING
+    matches!(code, 200..=399 | 500..=599)
+}
+
+/// *Annuler la transaction* with its options on (v1.3 §2.9), once it
+/// reverts: its *Code d'erreur* (`code`, the calculation's text) and
+/// *Message d'erreur* give `Get ( LastError )` and `Get (
+/// LastErrorDetail )`. Only a code from 5000 to 5499 counts; any other
+/// (42, 5500, `abc`, none) gives 0 and an empty detail (X37–X41). The
+/// detail is `location` (script ¶ step ¶ line) then the message, if any
+/// (X32, X36).
+pub fn revert_error(code: Option<&str>, message: &str, location: &str) -> (u16, String) {
+    match code.and_then(|c| c.trim().parse::<u16>().ok()) {
+        Some(c @ 5000..=5499) if message.is_empty() => (c, location.into()),
+        Some(c @ 5000..=5499) => (c, format!("{location}\r{message}")),
+        _ => (0, String::new()),
+    }
 }
 
 /// Where the script goes after a step.
@@ -139,7 +163,7 @@ impl Transaction {
     /// *Annuler la transaction*: `b`'s pending values are dropped and every
     /// record change since *Ouvrir une transaction* is undone, last first;
     /// serial numbers and globals stay. Outside a block, nothing
-    /// ([`Flow::Continue`]).
+    /// ([`Flow::Continue`]; the step's error is [`NO_TRANSACTION`]).
     pub fn revert(
         &mut self,
         file: &mut Vec<u8>,
@@ -270,19 +294,18 @@ pub enum StepKind {
     Other,
 }
 
-/// The script editor's check on save (§2.1, X14): every *Ouvrir une
-/// transaction* is closed by a *Valider la transaction* before the next
-/// one and before the end, and *Annuler la transaction* sits inside a
-/// block. Otherwise the script is not saved: [`INVALID_STEP`].
-/// 🔸 A *Valider la transaction* without a block was not tested; chosen:
-/// refused too (unbalanced, §4).
+/// The script editor's check on save (§2.1 v1.3, X14, X24, X25): every
+/// *Ouvrir une transaction* is closed by a *Valider la transaction* before
+/// the next one and before the end, and every *Valider la transaction*
+/// has its *Ouvrir une transaction*. *Annuler la transaction* may stand
+/// anywhere. Otherwise the script is not saved: [`INVALID_STEP`].
 pub fn check_blocks(steps: &[StepKind]) -> Result<(), &'static str> {
     let mut open = false;
     for s in steps {
         match (s, open) {
             (StepKind::Open, false) => open = true,
             (StepKind::Commit, true) => open = false,
-            (StepKind::Revert, true) | (StepKind::Other, _) => {}
+            (StepKind::Revert | StepKind::Other, _) => {}
             _ => return Err(INVALID_STEP),
         }
     }

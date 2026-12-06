@@ -544,3 +544,344 @@ fn rec06_duplicate_open_record() {
         ]
     );
 }
+
+/// `vD`: a number validated « only during data entry » to 1–10, without
+/// override (REC-07 v1.3 §2.10).
+const VD: u32 = 14;
+
+/// [`host`] with `vD`, and `vD` and `vR` on the layout (Insert Text needs
+/// them there).
+fn host13() -> TestHost {
+    let mut h = host();
+    let o = Options::PLAIN;
+    let mut vd = field_def(VD, "vD", 1, 2, o.with_in_range(true).with_no_override(true));
+    vd.range = Some(("1".into(), "10".into()));
+    h.db.tables[0].fields.push(vd);
+    h.db.layouts[0].objects = [VD, VR]
+        .map(|f| fmp12::layouts::LayoutObject {
+            kind: 1,
+            field: Some((T as u64, f as u64, 1)),
+            ..Default::default()
+        })
+        .to_vec();
+    h
+}
+
+/// `label=error/transaction state/record open state;`, as v1.3 logs;
+/// `$$D` gets `Get ( LastErrorDetail )`.
+fn lo(h: &TestHost, label: &str) -> Step {
+    var_c(
+        h,
+        "$$L",
+        &format!(
+            "Let ( $$D = Get(LastErrorDetail) ; $$L & \"{label}=\" & Get(LastError) & \"/\" & Get(TransactionOpenState) & \"/\" & Get(RecordOpenState) & \";\" )"
+        ),
+    )
+}
+
+fn insert(f: u32, text: &str) -> Step {
+    step(
+        id::INSERT_TEXT,
+        StepParams::InsertText {
+            target: fmp12::scripts::Target::Field(field(f)),
+            text: text.into(),
+            select: true,
+        },
+    )
+}
+
+/// Revert Transaction with its options: `o` 0x100 condition, 0x200 code
+/// and message (`None` slots left out).
+fn revert_opt(h: &TestHost, o: u32, slots: [Option<&str>; 3]) -> Step {
+    let mut s = rawp(
+        sid::REVERT_TRANSACTION,
+        &slots.map(|c| calc(h, c.unwrap_or("0"))),
+        o,
+        0,
+    );
+    for (i, c) in slots.iter().enumerate() {
+        if c.is_none() {
+            s.raw_params.set_calc(i as u32, None);
+        }
+    }
+    s
+}
+
+/// Runs `steps` after error capture on and `$$L` cleared: (`$$L`, `Get (
+/// LastErrorDetail )` at the last log, record count).
+fn x13(h: &mut TestHost, steps: Vec<Step>) -> (String, String, usize) {
+    let mut all = vec![var_c(h, "$$L", "\"\""), var_c(h, "$$D", "\"\"")];
+    all.extend(steps);
+    let (e, _) = go(h, all);
+    let g = |n: &str| {
+        e.session
+            .globals
+            .get(&(n.into(), 1))
+            .map(|v| v.to_text())
+            .unwrap_or_default()
+    };
+    (g("$$l"), g("$$d"), h.db.tables[0].records.len())
+}
+
+/// REC-07 v1.3: a record already open, Revert outside a block and in a
+/// sub-script, the options of Revert Transaction and Open Transaction,
+/// errors that do or do not revert, errors at commit.
+#[test]
+fn rec07_v13() {
+    let mut h = host13();
+    // X22, X23: Open Transaction commits the open record first.
+    let s = vec![
+        goto(&h, "1"),
+        set_field(NAME, "\"pre\""),
+        lo(&h, "set"),
+        open(),
+        lo(&h, "open"),
+        revert(),
+        commit(),
+        lo(&h, "after"),
+    ];
+    assert_eq!(x13(&mut h, s).0, "set=0/0/2;open=0/1/0;after=0/0/0;", "X22");
+    assert_eq!(h.db.tables[0].records[0].values[&NAME], "pre");
+    let s = vec![
+        set_field(NAME, "\"pre2\""),
+        open(),
+        set_field(NAME, "\"inTx\""),
+        lo(&h, "set2"),
+        revert(),
+        commit(),
+        lo(&h, "after"),
+    ];
+    assert_eq!(x13(&mut h, s).0, "set2=0/1/2;after=0/0/0;", "X23");
+    assert_eq!(h.db.tables[0].records[0].values[&NAME], "pre2");
+    // X25: Revert outside a block: 3, the script goes on.
+    let s = vec![
+        revert(),
+        lo(&h, "revert"),
+        open(),
+        commit(),
+        revert(),
+        lo(&h, "revert2"),
+    ];
+    assert_eq!(x13(&mut h, s).0, "revert=3/0/0;revert2=3/0/0;", "X25");
+    // X30: no alert without error capture.
+    let s = vec![var_c(&h, "$$L", "\"\""), revert(), lo(&h, "rev")];
+    let mut e = Engine::new(vec![script(1, s)]);
+    h.errors.clear();
+    e.perform(&mut h, 1, None);
+    let l = e.session.globals[&("$$l".into(), 1)].to_text();
+    assert_eq!((l.as_str(), h.errors.len()), ("rev=3/0/0;", 0), "X30");
+    // X26: 101 does not revert (112, 400, 401: `reverts_on_error`).
+    let n0 = h.db.tables[0].records.len();
+    let s = vec![
+        open(),
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"a\""),
+        goto(&h, "9999"),
+        lo(&h, "go"),
+        plain(id::NEW_RECORD),
+        commit(),
+        lo(&h, "commit"),
+    ];
+    assert_eq!(x13(&mut h, s).0, "go=101/1/1;commit=0/0/0;", "X26");
+    assert_eq!(h.db.tables[0].records.len(), n0 + 2);
+    for c in [101, 112, 400, 401] {
+        assert!(!fmstore::transactions::reverts_on_error(c), "{c}");
+    }
+    for c in [201, 301, 503, 509] {
+        assert!(fmstore::transactions::reverts_on_error(c), "{c}");
+    }
+    // X31: Revert in a sub-script reverts the caller's block; the caller
+    // goes on after its Commit with 0.
+    let n0 = h.db.tables[0].records.len();
+    let main = vec![
+        step(id::SET_ERROR_CAPTURE, StepParams::Switch(true)),
+        var_c(&h, "$$L", "\"\""),
+        open(),
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"c6\""),
+        perform(2, None),
+        lo(&h, "afterSub"),
+        commit(),
+        lo(&h, "commit"),
+    ];
+    let sub = vec![lo(&h, "subStart"), revert(), lo(&h, "subRev")];
+    let mut e = Engine::new(vec![script(1, main), script(2, sub)]);
+    e.perform(&mut h, 1, None);
+    let l = e.session.globals[&("$$l".into(), 1)].to_text();
+    assert_eq!(l, "subStart=0/1/1;commit=0/0/0;", "X31");
+    assert_eq!(h.db.tables[0].records.len(), n0);
+    // X32: a false condition does nothing; a true one reverts with the
+    // code, and the detail is script ¶ step ¶ line ¶ message.
+    let s = vec![
+        open(),
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"d2\""),
+        revert_opt(&h, 0x300, [Some("1 = 0"), Some("5001"), Some("\"no\"")]),
+        lo(&h, "condFalse"),
+        revert_opt(&h, 0x300, [Some("1 = 1"), Some("5001"), Some("\"boom\"")]),
+        lo(&h, "skipped"),
+        commit(),
+        lo(&h, "after"),
+    ];
+    assert_eq!(
+        x13(&mut h, s),
+        (
+            "condFalse=0/1/1;after=5001/0/0;".into(),
+            "S1\rRevert Transaction\r9\rboom".into(),
+            n0
+        ),
+        "X32"
+    );
+    // X33, X34: options on with no condition, or a text one: never.
+    for (label, slots, o) in [
+        ("X33", [None, Some("5002"), None], 0x200),
+        ("X34", [Some("\"abc\""), Some("5003"), None], 0x300),
+    ] {
+        let s = vec![
+            open(),
+            plain(id::NEW_RECORD),
+            revert_opt(&h, o, slots),
+            lo(&h, "skipped"),
+            commit(),
+        ];
+        let (l, _, n) = x13(&mut h, s);
+        assert_eq!((l.as_str(), n), ("skipped=0/1/1;", n0 + 1), "{label}");
+        h.db.tables[0].records.pop();
+    }
+    // X36–X41: the code counts in 5000–5499 only; the detail only then.
+    let x36 = ("5499", "S1\rRevert Transaction\r6");
+    for (label, slots, o, want) in [
+        ("X36", [Some("1"), Some("5499"), None], 0x300, x36),
+        (
+            "X37",
+            [Some("1"), Some("42"), Some("\"m42\"")],
+            0x300,
+            ("0", ""),
+        ),
+        ("X38", [Some("1"), Some("\"abc\""), None], 0x300, ("0", "")),
+        ("X39", [Some("1"), Some("5500"), None], 0x300, ("0", "")),
+        ("X40", [Some("1"), None, None], 0x100, ("0", "")),
+        ("X41", [Some("1"), None, Some("\"msg\"")], 0x300, ("0", "")),
+    ] {
+        let s = vec![
+            open(),
+            plain(id::NEW_RECORD),
+            revert_opt(&h, o, slots),
+            commit(),
+            lo(&h, "after"),
+        ];
+        let (l, d, n) = x13(&mut h, s);
+        assert_eq!(
+            (l, d.as_str(), n),
+            (format!("after={}/0/0;", want.0), want.1, n0),
+            "{label}"
+        );
+    }
+    // X35: without error capture, the alert of the custom code; the
+    // script goes on after the Commit.
+    let s = vec![
+        open(),
+        plain(id::NEW_RECORD),
+        revert_opt(&h, 0x300, [Some("1"), Some("5002"), Some("\"b\"")]),
+        commit(),
+        exit_c(&h, "Get(LastError)"),
+    ];
+    let mut e = Engine::new(vec![script(1, s)]);
+    h.errors.clear();
+    assert_eq!(e.perform(&mut h, 1, None).result.to_text(), "5002", "X35");
+    assert_eq!(h.errors, [5002]);
+    // X43: skip auto-enter takes no serial.
+    let s = vec![
+        rawp(sid::OPEN_TRANSACTION, &[], 0x1000, 0),
+        plain(id::NEW_RECORD),
+        commit(),
+        lo(&h, "commit"),
+    ];
+    let next = |h: &TestHost| {
+        let f = h.db.tables[0].fields.iter().find(|f| f.id == SN).unwrap();
+        f.def.serial_next.clone()
+    };
+    let before = next(&h);
+    assert_eq!(x13(&mut h, s).0, "commit=0/0/0;", "X43");
+    assert_eq!(next(&h), before);
+    let last = h.db.tables[0].records.last().unwrap();
+    assert!(!last.values.contains_key(&SN));
+    h.db.tables[0].records.pop();
+    // X44–X50: Insert Text in a block is data entry.
+    let skip = 0x100;
+    let both = || {
+        vec![
+            insert(VD, "50"),
+            lo(&h, "insD"),
+            insert(VR, "50"),
+            lo(&h, "insR"),
+        ]
+    };
+    let commit503 = "commit=503/0/0;";
+    for (label, o, s, want) in [
+        ("X44", 0, both(), format!("insD=0/1/1;{commit503}")),
+        (
+            "X45",
+            skip,
+            both(),
+            format!("insD=0/1/1;insR=0/1/1;{commit503}"),
+        ),
+        (
+            "X46",
+            0,
+            vec![insert(VD, "50"), lo(&h, "insD")],
+            format!("insD=0/1/1;{commit503}"),
+        ),
+        (
+            "X47",
+            skip,
+            vec![insert(VD, "50"), lo(&h, "insD")],
+            "insD=0/1/1;commit=0/0/0;".into(),
+        ),
+        (
+            "X48",
+            skip,
+            vec![insert(VR, "50"), lo(&h, "insR")],
+            format!("insR=0/1/1;{commit503}"),
+        ),
+        ("X49", 0, vec![set_field(VR, "50")], commit503.into()),
+        ("X50", skip, vec![set_field(VR, "50")], commit503.into()),
+    ] {
+        let mut all = vec![
+            rawp(sid::OPEN_TRANSACTION, &[], o, 0),
+            plain(id::NEW_RECORD),
+        ];
+        let n = s.len();
+        all.extend(s);
+        all.extend([commit(), lo(&h, "commit")]);
+        let (l, d, count) = x13(&mut h, all);
+        let saved = label == "X47";
+        assert_eq!((l, count), (want, n0 + usize::from(saved)), "{label}");
+        // The detail names the commit (X46) or the failing step (X49).
+        let at = match label {
+            "X47" => String::new(),
+            "X44" => "S1\rInsert Text\r8".into(),
+            "X49" | "X50" => "S1\rSet Field\r6".into(),
+            _ => format!("S1\rCommit Transaction\r{}", 6 + n),
+        };
+        assert_eq!(d, at, "{label}");
+        if saved {
+            let last = h.db.tables[0].records.last().unwrap();
+            assert_eq!(last.values[&VD], "50");
+            h.db.tables[0].records.pop();
+        }
+    }
+}
+
+/// X24, X25: Commit Transaction needs its Open; Revert stands anywhere.
+#[test]
+fn rec07_v13_editor_check() {
+    let bad = Err(fmstore::transactions::INVALID_STEP);
+    assert_eq!(check_transaction_blocks(&[commit()]), bad);
+    assert_eq!(check_transaction_blocks(&[open(), commit(), commit()]), bad);
+    assert_eq!(check_transaction_blocks(&[revert()]), Ok(()));
+    assert_eq!(
+        check_transaction_blocks(&[open(), commit(), revert()]),
+        Ok(())
+    );
+}

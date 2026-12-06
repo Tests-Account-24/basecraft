@@ -295,3 +295,66 @@ fn rec02_held_global_while_typing() {
     g.db.tables[0].held_globals.clear();
     assert_eq!(kl(&g), "marié|50", "H07: exited");
 }
+
+/// v1.3 K01–K06: `kU` = `t & "zz"`, unstored, with « Ne pas évaluer si
+/// toutes les rubriques référencées sont vides » (W5 `0020`), beside
+/// `kU0` without it: where `t` is empty, `kU` has no value in every
+/// context.
+#[test]
+fn rec02_do_not_evaluate_if_all_empty() {
+    use fmp12::schema_edit::FieldType;
+    let mut g = Glb::new();
+    for name in ["kU", "kU0"] {
+        let spec = FieldSpec {
+            field_type: FieldType::Calculated {
+                formula: "t & \"zz\"".into(),
+                stored: false,
+            },
+            ..FieldSpec::new(name, DataType::Text)
+        };
+        g.db.add_field(&mut g.file, g.t, &spec).unwrap();
+    }
+    let ku = g.f("kU");
+    let f = g.db.tables[0]
+        .fields
+        .iter_mut()
+        .find(|f| f.id == ku)
+        .unwrap();
+    f.def.options[11] |= 0x20;
+    assert!(f.def.store_options().skip_if_refs_empty());
+    g.db.recalc = Default::default();
+    // Records 1 and 2 with `t` empty.
+    for r in [0, 1] {
+        g.set(r, "t", 1, "");
+    }
+    let to = g.fnd;
+    let eval = |g: &Glb, r: usize, src: &str| g.db.eval_source(src, g.t, to, Some(r)).to_text();
+    let k01 = "kU & \"|\" & kU0 & \"|\" & Length ( kU ) & \"|\" & IsEmpty ( kU ) & \"|\" & GetField ( \"fnd::kU\" ) & \"|\" & Evaluate ( \"fnd::kU\" )";
+    assert_eq!(eval(&g, 0, k01), "|zz|0|1||", "K01");
+    assert_eq!(eval(&g, 3, "kU"), "n4zz");
+    let find = |g: &Glb, f: u32, q: &str| -> Vec<usize> {
+        let req = engine::Request {
+            criteria: vec![(f, q.into())],
+            omit: false,
+        };
+        engine::find_from(&g.db, to, &[req]).unwrap_or_default()
+    };
+    assert!(find(&g, ku, "==zz").is_empty(), "K02");
+    assert_eq!(find(&g, ku, "="), [0, 1], "K03");
+    assert_eq!(find(&g, g.f("kU0"), "==zz"), [0, 1], "K04");
+    assert!(find(&g, g.f("kU0"), "=").is_empty(), "K04");
+    let mut all: Vec<usize> = (2..50).chain([0, 1]).collect();
+    engine::sort(&g.db, g.t, &mut all, &[(ku, engine::Order::Ascending)]);
+    assert_eq!(all[..2], [0, 1], "K05");
+    let sql = |q: &str| eval(&g, 0, &format!("ExecuteSQL ( \"{q}\" ; \"\" ; \"\" )"));
+    assert_eq!(
+        [
+            sql("SELECT COUNT(*) FROM fnd WHERE kU IS NULL"),
+            sql("SELECT COUNT(*) FROM fnd WHERE kU0 IS NULL"),
+            sql("SELECT COUNT(*) FROM fnd WHERE kU = 'zz'"),
+            sql("SELECT COUNT(*) FROM fnd WHERE kU0 = 'zz'"),
+        ],
+        ["2", "0", "0", "2"],
+        "K06"
+    );
+}

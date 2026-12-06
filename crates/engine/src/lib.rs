@@ -1221,6 +1221,11 @@ impl Database {
         if let Some(src) = &f.calc
             && !self.holds(table, record, field)
         {
+            if f.def.store_options().skip_if_refs_empty()
+                && self.refs_all_empty(table, record, field, rep)
+            {
+                return Value::empty();
+            }
             let scope = Scope {
                 found,
                 self_value: None,

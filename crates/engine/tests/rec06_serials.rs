@@ -324,11 +324,13 @@ fn rec06_e_vectors() {
     s.new_record();
     assert_eq!(probe(&s), "abc1|-5|A8|2|next=abc2,-7,,A9,3|1", "E06");
     // v1.2 V04: `A8` in a number field reads as 8 in calculations
-    // (`Database::value`). Gap: `Length ( eE )` is 1 here, 2 in FileMaker
-    // (the calculation values keep no typed text for a number).
+    // (`Database::value`).
     let v04 = "eE + 0 & \"|\" & GetAsNumber ( eE ) & \"|\" & eE * 1 & \"|\" & (eE = 7) & \"|\" & (eE > 5)";
     assert_eq!(s.eval(v04), "8|8|8|0|1", "V04");
     assert_eq!(s.db.value(s.t, s.record(), s.field("eE")).to_text(), "8");
+    // Gap (v1.3 V11–V15): text functions should see the stored text
+    // (`Length ( eE )` = 2, `eE & ""` = `A8`); cal01's number value keeps
+    // no typed text, so here they see `8`.
     // V05: ExecuteSQL.
     let sql = |q: &str| s.eval(&format!("ExecuteSQL ( \"{q}\" ; \",\" ; \"\" )"));
     assert_eq!(

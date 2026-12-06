@@ -1109,7 +1109,7 @@ fn transactions() {
         open(),
         set_field(NAME, "\"Yves\""),
         commit(),
-        // No transaction open: nothing, 0 (REC-07, fmstore).
+        // No transaction open: nothing, 3.
         rawp(sid::REVERT_TRANSACTION, &[], 0, 0),
         var_c(&h, "$b", "Get(LastError)"),
         open(),
@@ -1127,7 +1127,12 @@ fn transactions() {
         ),
     ];
     let (_, o) = go(&mut h, steps);
-    assert_eq!(o.result.to_text(), "Ann410Yves05001Nope");
+    // Revert outside a block: 3 (REC-07 v1.3 §2.8); the detail is
+    // script ¶ step ¶ line ¶ message (§2.9).
+    assert_eq!(
+        o.result.to_text(),
+        "Ann410Yves35001S1\rRevert Transaction\r18\rNope"
+    );
     assert_eq!(h.db.tables[0].records.len(), 4);
     // Halt Script reverts.
     let steps = vec![

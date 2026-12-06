@@ -533,12 +533,40 @@ fn rec07_vectors() {
     }
 }
 
-/// [`fmstore::transactions::reverts_on_error`]: 201 yes, 101 no, 0 no.
+/// [`fmstore::transactions::reverts_on_error`] (v1.3 §2.4): 201, 301, 503
+/// and 509 revert; 101, 112, 400 and 401 do not (X26–X29).
 #[test]
 fn revert_on_error_codes() {
     use fmstore::transactions::reverts_on_error;
-    assert!(reverts_on_error(201));
-    assert!(!reverts_on_error(101));
-    assert!(!reverts_on_error(0));
-    assert!(reverts_on_error(301));
+    for c in [201, 301, 503, 509] {
+        assert!(reverts_on_error(c), "{c}");
+    }
+    for c in [0, 101, 112, 400, 401, 5001] {
+        assert!(!reverts_on_error(c), "{c}");
+    }
+}
+
+/// v1.3 §2.1 (X24, X25): Commit needs its Open; Revert stands anywhere.
+#[test]
+fn editor_check_v13() {
+    use StepKind::{Commit, Open, Other, Revert};
+    assert_eq!(check_blocks(&[Commit]), Err(INVALID_STEP));
+    assert_eq!(check_blocks(&[Open, Commit, Commit]), Err(INVALID_STEP));
+    assert_eq!(check_blocks(&[Revert, Other]), Ok(()));
+    assert_eq!(check_blocks(&[Open, Commit, Revert, Other]), Ok(()));
+}
+
+/// v1.3 §2.9 (X32, X36–X41): the code counts in 5000–5499 only.
+#[test]
+fn revert_options_v13() {
+    use fmstore::transactions::revert_error;
+    let at = "d2\rAnnuler la transaction\r8";
+    assert_eq!(
+        revert_error(Some("5001"), "boom", at),
+        (5001, format!("{at}\rboom"))
+    );
+    assert_eq!(revert_error(Some("5499"), "", at), (5499, at.into()));
+    for c in [Some("42"), Some("5500"), Some("abc"), None] {
+        assert_eq!(revert_error(c, "msg", at), (0, String::new()), "{c:?}");
+    }
 }
