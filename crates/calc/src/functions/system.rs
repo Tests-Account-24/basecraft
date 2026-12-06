@@ -74,29 +74,23 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
         "SystemLanguage" => Value::text(system_language()),
         "SystemVersion" => Value::text(system_version()),
         "HostName" => Value::text(host_name()),
-        "Device" => Value::int(match std::env::consts::OS {
-            "macos" => 1,
-            "windows" => 2,
-            "ios" => 3,
-            "android" => 5,
-            "linux" => 6,
-            _ => 0,
+        // CAL-31 §2.1: text (`2` on Windows). 🔸 The other platforms' values.
+        "Device" => Value::text(match std::env::consts::OS {
+            "macos" => "1",
+            "windows" => "2",
+            "ios" => "3",
+            "android" => "5",
+            "linux" => "6",
+            _ => "0",
         }),
-        // A local file with network sharing off: one user, no connection.
-        "MultiUserState" | "ConnectionState" => Value::int(0),
-        "UserCount" => Value::int(1),
-        "NetworkProtocol" => Value::text("TCP/IP"),
-        "InstalledFMPlugins" => Value::text(""),
         // Claris: "0 if the database is not encrypted", "1 and the shared
         // ID as a return delimited list if the database is encrypted".
         "EncryptionState" => ENCRYPTION.with(|e| match &*e.borrow() {
             Some(id) => Value::text(format!("1\r{id}")),
             None => Value::int(0),
         }),
-        // CAL-37 Annex A: cal01's, its fixed version and variant bits.
-        "UUIDNumber" => super::cal01_get(flag, &mut cal01::MemoryContext::default())
-            .and_then(|v| crate::num::parse(&v.to_text()))
-            .map_or_else(Value::empty, Value::Number),
+        // CAL-38 §2.2: every address; cal01 keeps the IPv4 ones.
+        "SystemIPAddress" => Value::text(ip_addresses()),
         "DesktopPath" => path(home().map(|h| h.join("Desktop"))),
         "DocumentsPath" => path(home().map(|h| h.join("Documents"))),
         "PreferencesPath" => path(preferences()),
@@ -236,6 +230,42 @@ pub fn nic_addresses() -> String {
         mac_lines(&text)
     })
     .clone()
+}
+
+/// The machine's IPv4 addresses for `Get ( SystemIPAddress )` (CAL-38
+/// §2.2), one per line in the system's adapter order, read once (Windows
+/// `ipconfig`, macOS `ifconfig`, Linux `hostname -I`); cal01 drops the
+/// loopback. Empty when none is known (and in the browser).
+fn ip_addresses() -> String {
+    static IPS: OnceLock<String> = OnceLock::new();
+    IPS.get_or_init(|| {
+        let (out, marker) = if cfg!(windows) {
+            (command("ipconfig", &[]), "IPv4")
+        } else if cfg!(target_os = "macos") {
+            (command("ifconfig", &[]), "inet ")
+        } else {
+            (command("hostname", &["-I"]), "")
+        };
+        ipv4_lines(&out.unwrap_or_default(), marker)
+    })
+    .clone()
+}
+
+/// The IPv4 addresses of the lines of `text` that contain `marker`: the
+/// first of each line (`IPv4 Address. . : 192.0.2.7`, `inet 192.0.2.7
+/// netmask … broadcast …`), or every one with no marker.
+fn ipv4_lines(text: &str, marker: &str) -> String {
+    let ip = |w: &&str| w.parse::<std::net::Ipv4Addr>().is_ok();
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| l.contains(marker)) {
+        let mut words = line.split_whitespace().filter(ip);
+        if marker.is_empty() {
+            out.extend(words);
+        } else {
+            out.extend(words.next());
+        }
+    }
+    out.join("\n")
 }
 
 /// The `hh?hh?hh?hh?hh?hh` words of `text` (`-` or `:` between the pairs),
@@ -450,6 +480,21 @@ mod tests {
     }
 
     #[test]
+    fn ipv4_lines() {
+        let ipconfig = "Carte Ethernet :\r\n   Adresse IPv6 de liaison locale. : fe80::1%4\r\n   Adresse IPv4. . . . . . . . . . . . . .: 192.0.2.7\r\n   Masque de sous-réseau. . . : 255.255.255.0\r\n   Passerelle par défaut. . . : 192.0.2.1\r\n   IPv4 Address. . . . . : 198.51.100.3\r\n";
+        assert_eq!(
+            super::ipv4_lines(ipconfig, "IPv4"),
+            "192.0.2.7\n198.51.100.3"
+        );
+        let ifconfig = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet6 fe80::1\n\tinet 192.0.2.9 netmask 0xffffff00 broadcast 192.0.2.255\n";
+        assert_eq!(super::ipv4_lines(ifconfig, "inet "), "127.0.0.1\n192.0.2.9");
+        assert_eq!(
+            super::ipv4_lines("192.0.2.4 10.0.0.2 fe80::1 \n", ""),
+            "192.0.2.4\n10.0.0.2"
+        );
+    }
+
+    #[test]
     fn fm_paths() {
         if cfg!(windows) {
             assert_eq!(
@@ -503,11 +548,8 @@ mod tests {
         set_encryption_state(Some("31725".into()));
         assert_eq!(t("EncryptionState"), "1\r31725");
         set_encryption_state(None);
-        assert_eq!(t("UserCount"), "1");
-        assert_eq!(t("MultiUserState"), "0");
-        let n = t("UUIDNumber");
-        assert!(n.len() > 40 && n.chars().all(|c| c.is_ascii_digit()), "{n}");
-        assert_ne!(n, t("UUIDNumber"));
+        // A local file's constants are cal01's.
+        assert_eq!(system_get("UserCount"), None);
         assert!(t("DesktopPath").ends_with("/Desktop/"));
         assert!(t("TemporaryPath").starts_with('/') && t("TemporaryPath").ends_with('/'));
         assert_eq!(language_name("fr-fr"), "French");

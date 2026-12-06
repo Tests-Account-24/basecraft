@@ -12,12 +12,7 @@ use crate::value::{Container, Value};
 /// Functions FileMaker Pro on a desktop answers with empty text, not an
 /// error, when there is nothing to report (oracle on Windows).
 /// GetAddonInfo with no add-on installed is assumed empty (not checked).
-const EMPTY_BY_DEFAULT: [&str; 8] = [
-    "Location",
-    "LocationValues",
-    "RangeBeacons",
-    "Furigana",
-    "GetAVPlayerAttribute",
+const EMPTY_BY_DEFAULT: [&str; 3] = [
     "ListPersistentDataIDs",
     "GetLayoutObjectAttribute",
     "GetAddonInfo",
@@ -45,16 +40,10 @@ macro_rules! host_fns {
 }
 
 host_fns! {
-    location => "Location",
-    location_values => "LocationValues",
-    get_sensor => "GetSensor",
-    range_beacons => "RangeBeacons",
-    furigana => "Furigana",
     get_live_text => "GetLiveText",
     get_live_text_as_json => "GetLiveTextAsJSON",
     read_qr_code => "ReadQRCode",
     get_text_from_pdf => "GetTextFromPDF",
-    get_av_player_attribute => "GetAVPlayerAttribute",
     get_layout_object_owner_info => "GetLayoutObjectOwnerInfo",
     get_embedding => "GetEmbedding",
     get_token_count => "GetTokenCount",

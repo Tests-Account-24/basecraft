@@ -1,8 +1,7 @@
-//! The text functions calc still answers itself: Substitute (its
-//! `[search ; replace]` lists, for cal01), RomanHankaku and RomanZenkaku.
-//! The other CAL-10a/10b functions are cal01's.
+//! The text function calc still answers itself: Substitute (its
+//! `[search ; replace]` lists, for cal01). The other CAL-10a/10b functions
+//! and the Japanese ones (CAL-23) are cal01's.
 
-use super::txt;
 use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
@@ -39,36 +38,46 @@ pub fn substitute(ev: &mut Evaluator, a: &[Expr]) -> R {
     super::cal01(ev, "Substitute", &vals)
 }
 
-// ---- Japanese width / kana -------------------------------------------------------
+// ---- Japanese: cal01's (CAL-23), but where FileMaker's rows differ ----------
 
-fn shift(c: char, from: std::ops::RangeInclusive<u32>, delta: i64) -> char {
-    if from.contains(&(c as u32)) {
-        char::from_u32((c as i64 + delta) as u32).unwrap_or(c)
-    } else {
-        c
-    }
-}
-
-pub fn roman_zenkaku(_: &mut Evaluator, a: &[Value]) -> R {
-    map_chars(a, |c| {
-        if c == ' ' {
-            '\u{3000}'
-        } else {
-            shift(c, 0x21..=0x7E, 0xFEE0)
+/// NumToJText on cal01, with two rows of FileMaker 26 (oracle.tsv) that
+/// cal01 answers otherwise (questions to the analyst): daiji 6–9 are
+/// 六七八九 (`NumToJText ( 9 ; 0 ; 3 )` = 九), and separator 3 in type 0
+/// leaves out a leading 1 before 千百十 as type 2 does (`1234 ; 3 ; 0` =
+/// 千2百3十4).
+pub fn num_to_j_text(ev: &mut Evaluator, a: &[Value]) -> R {
+    let v = super::cal01(ev, "NumToJText", a)?;
+    let opt = |i: usize| a[i].to_num().and_then(|n| crate::num::to_i64(&n));
+    let (sep, ty) = (opt(1), opt(2));
+    let s = v.to_text();
+    let s: String = match ty {
+        Some(3) => s
+            .chars()
+            .map(|c| match c {
+                '陸' => '六',
+                '漆' => '七',
+                '捌' => '八',
+                '玖' => '九',
+                c => c,
+            })
+            .collect(),
+        Some(0) if sep == Some(3) => {
+            let c: Vec<char> = s.chars().collect();
+            let unit = |i: usize| matches!(c.get(i), Some('千' | '百' | '十'));
+            (0..c.len())
+                .filter(|&i| !(c[i] == '1' && unit(i + 1)))
+                .map(|i| c[i])
+                .collect()
         }
-    })
+        _ => return Ok(v),
+    };
+    Ok(Value::Text(s))
 }
 
-pub fn roman_hankaku(_: &mut Evaluator, a: &[Value]) -> R {
-    map_chars(a, |c| {
-        if c == '\u{3000}' {
-            ' '
-        } else {
-            shift(c, 0xFF01..=0xFF5E, -0xFEE0)
-        }
-    })
-}
-
-fn map_chars(a: &[Value], f: impl FnMut(char) -> char) -> R {
-    Ok(Value::Text(txt(a, 0).chars().map(f).collect()))
+/// KanaHankaku on cal01, with FileMaker 26's half-width middle dot
+/// (`KanaHankaku ( "ヴァ・ヵ" )` = ｳﾞｧ･ヵ, oracle.tsv; a question to the
+/// analyst).
+pub fn kana_hankaku(ev: &mut Evaluator, a: &[Value]) -> R {
+    let v = super::cal01(ev, "KanaHankaku", a)?;
+    Ok(Value::Text(v.to_text().replace('・', "･")))
 }

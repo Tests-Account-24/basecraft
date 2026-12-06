@@ -41,32 +41,6 @@ cal15_functions! {
     get_as_timestamp => "GetAsTimestamp",
 }
 
-/// A function outside CAL-15 on the date of `a[0]`, coerced as CAL-15
-/// coerces (empty stays empty, invalid is error 500).
-pub(crate) fn on_date(ev: &mut Evaluator, a: &[Value], f: impl FnOnce(i64) -> Value) -> R {
-    let loc = ev.ctx.locale();
-    match cal15::as_date(&to_cal(&a[0]), &cal_ctx(loc)) {
-        Ok(d) => Ok(d.map(f).unwrap_or_else(Value::empty)),
-        Err(code) => from_cal(cal15::Value::Error(code), loc),
-    }
-}
-
-const DAYS_J: [&str; 7] = [
-    "日曜日",
-    "月曜日",
-    "火曜日",
-    "水曜日",
-    "木曜日",
-    "金曜日",
-    "土曜日",
-];
-
-pub fn day_name_j(ev: &mut Evaluator, a: &[Value]) -> R {
-    on_date(ev, a, |d| {
-        Value::text(DAYS_J[value::day_of_week(d) as usize - 1])
-    })
-}
-
 // ---- Get() flags that need no database -----------------------------------------
 
 fn now_utc_micros() -> i128 {
@@ -96,10 +70,12 @@ fn user_name() -> String {
         .unwrap_or_default()
 }
 
-/// Clock and platform flags. CurrentDate, CurrentTime, CurrentTimestamp
-/// and CurrentHostTimestamp (a local file's host is this computer) are in
-/// the computer's local time, as in FileMaker; the UTC milliseconds and
-/// microseconds are UTC.
+/// The machine's values for `Get` (clock, platform, folders): cal01 gives
+/// them their result type, and has the rest (constants of a local file,
+/// UUIDs). CurrentDate, CurrentTime, CurrentTimestamp and
+/// CurrentHostTimestamp (a local file's host is this computer) are in the
+/// computer's local time, whole seconds (CAL-35 §2.2); the UTC
+/// milliseconds and microseconds count from 0001-01-01 UTC.
 pub fn builtin_get(flag: &str) -> Option<Value> {
     let micros = now_utc_micros();
     let local = micros / 1_000_000 + super::system::utc_offset_secs() as i128;
@@ -110,12 +86,6 @@ pub fn builtin_get(flag: &str) -> Option<Value> {
         "CurrentTimestamp" | "CurrentHostTimestamp" => Value::Timestamp(secs),
         "CurrentTimeUTCMilliseconds" => Value::int((micros / 1000) as i64),
         "CurrentTimeUTCMicroseconds" => Value::int(micros as i64),
-        // REC-06 §2.4: cal01's format (the `4` third in the third
-        // group); calc's random bits, which the web build has too.
-        "UUID" => Value::Text(cal01::uuid_text(&cal01::uuid_bytes(
-            &mut super::number::random_u64,
-        ))),
-        "CalculationRepetitionNumber" => Value::int(1),
         "UserName" => Value::Text(user_name()),
         "SystemPlatform" => Value::int(match std::env::consts::OS {
             "macos" => 1,

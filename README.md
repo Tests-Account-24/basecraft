@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 101 are already integrated (fully or in part) into the engine.
+specified, and 109 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -147,7 +147,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts, the error state around trigger scripts (`callstack`) |
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |
-| CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: result types and outside-a-script values from `cal01`, the record, window and script values from `engine` and `script` |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
@@ -202,17 +202,17 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | APP-05 Manage Database dialog | ✅ v1.1 | — (UI) | 🟡 `app`: File › Manage › Database… (Ctrl+Shift+D, Layout mode's Manage button): Tables, Fields (8 types, Ctrl+letter, Options… for auto-enter, validation, storage, calculation, summary), occurrences and relationships as a list, « Modifier le lien » (several pairs, create / delete / sort options per side); a working copy committed on OK through `reload_schema`; APP-05's messages; no Copy/Paste, Import, Print, graph |
 | CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `script` screen, modifier keys and NIC addresses through `cal01`; UUIDNumber from `cal01` |
 | LOC-03 Spelling | ✅ v1.1 | ✅ `fmstore` | ✅ yes: Edit › Spelling (Check Selection / Record / All, Select Dictionaries, Edit User Dictionary with Import / Export), File › File Options › Spelling, underline while typing. No dictionary is shipped: pick a word list (one word per line) in Select Dictionaries; the user dictionary is `User.upr` in BaseCraft's settings folder |
-| CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-23 Japanese functions | ✅ v1.0 | ✅ `cal01` | 🟡 partial: all 12 on `cal01` through `calc`; NumToJText (daiji 6–9, separator 3 type 0) and KanaHankaku (`・`) keep FileMaker's oracle rows |
 | SCR-18 Account script steps (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | FND-07 Quick Find | ✅ v1.1 | ✅ `fmfind`, `fmstore` | ✅ yes: the Browse toolbar box (shown only when the layout has Quick Find on) and step 150 run `fmfind::quick_find` over the layout's included fields (related ones too); 400/401 keep the found set, 401 shows the no-records alert; Layout Setup « Activer la recherche rapide » (F1) and « Réinitialiser la recherche rapide »; Inspector › Data › Behavior « Inclure la rubrique dans la recherche rapide » (8.1 bit 8000 and object flag 00400000), undone as Formatage |
-| CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-22 Mobile functions (desktop) | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: the five Mobile functions are `cal01`'s |
 | FND-08 Saved and recent finds | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: finds performed in the app and by Perform Find are recorded in the file (`02/5d/10`) with `fmstore::savedfinds`; Records › Saved Finds lists saved finds and the 10 newest recent finds by label, runs them (a saved find moves to the top), clears the recent list for the session; Save Current Find… proposes the label as name; Edit Saved Finds… (menu and step 149) lists, orders and deletes. Gaps: no request editor (Advanced…, New…, Edit…, Duplicate greyed); recent finds reach the disk with the next File › Save |
 | ADD-01 Add-ons | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Tools › Create Add-on… and step 96 into BaseCraft's `Extensions` folder (or one you pick); Tools › Add-ons… installs and uninstalls |
 | ADD-02 Theme packages | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Change Theme… with Import Themes… (personal themes only; Cancel undoes, OK applies) |
 | ADD-03 Starter templates | ✅ v1.0 | — | ✅ yes: Launch Center › Create › BaseCraft's own Contacts and Tasks templates |
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
-| CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: local-file values from `cal01`, SystemIPAddress from the machine's list filtered by `cal01` |
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
@@ -224,7 +224,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
-| CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | — |
+| CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system); not SystemStorageAvailable or the cache file, FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the

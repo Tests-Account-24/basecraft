@@ -198,19 +198,35 @@ impl cal01::Context for Bridge<'_> {
             .set_variable(name, rep.max(0) as usize, v);
     }
 
+    /// The host's value (the record, the window, the script, the machine's
+    /// clock and folders), else cal01's value outside a script. cal01 gives
+    /// it its result type (CAL-31, 33, 35, 36, 38, 39).
     fn get(&self, param: &str) -> cal01::Value {
-        self.host_get(param)
-            .unwrap_or_else(|_| cal01::get_default(param))
-    }
-
-    fn host_gets(&self) -> bool {
-        true
-    }
-
-    /// calc's `Get`: the host's value, else the built-in one, else 1225.
-    fn host_get(&self, param: &str) -> Result<cal01::Value, u32> {
         let v = functions::get_value(&mut **self.ctx.borrow_mut(), param);
-        v.map(|v| self.out(v)).ok_or(code::NOT_SUPPORTED)
+        v.map_or_else(|| cal01::get_default(param), |v| self.out(v))
+    }
+
+    /// FileLocaleElements keeps LOC-01 §2.8's `Misc.Active`, which follows
+    /// the Use System Formats state (cal01 writes the default state's);
+    /// UUIDNumber is cal01's digits as a number (CAL-39 §2.2; cal01 gives
+    /// text).
+    fn host_gets(&self, param: &str) -> bool {
+        matches!(param, "FileLocaleElements" | "UUIDNumber")
+    }
+
+    fn host_get(&self, param: &str) -> Result<cal01::Value, u32> {
+        if param != "UUIDNumber" {
+            return Ok(self.get(param));
+        }
+        let mut bits = functions::random_u64;
+        let digits = cal01::uuid_number(bits().to_be_bytes(), &cal01::uuid_bytes(&mut bits));
+        Ok(cal01::Value::Number(crate::num::parse(&digits)))
+    }
+
+    /// `Get ( UUID )` and `Get ( UUIDNumber )`'s bits (REC-06), which the
+    /// web build has too.
+    fn random(&mut self) -> u64 {
+        functions::random_u64()
     }
 
     fn custom_function(&self, name: &str) -> Option<cal01::CustomFunction> {

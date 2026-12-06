@@ -309,8 +309,8 @@ pub trait Context {
     fn body_locale(&self) -> Option<&'static LocaleElements> {
         None
     }
-    /// Integration hook: when true, every `Get` is [`Context::host_get`]'s.
-    fn host_gets(&self) -> bool {
+    /// Integration hook: when true, `Get ( param )` is [`Context::host_get`]'s.
+    fn host_gets(&self, _param: &str) -> bool {
         false
     }
     /// Integration hook: `Get(param)` by its canonical name, possibly an

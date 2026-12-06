@@ -6,7 +6,6 @@ mod datetime;
 mod design;
 mod encode;
 pub(crate) mod host;
-mod jp;
 mod json;
 mod number;
 mod sql;
@@ -15,6 +14,7 @@ mod text;
 
 pub use datetime::{builtin_get, set_user_name};
 pub use json::to_cal01;
+pub(crate) use number::random_u64;
 pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, nic_addresses, set_application_language,
     set_encryption_state, set_page, set_use_system_formats, use_system_formats, utc_offset_secs,
@@ -169,8 +169,8 @@ pub static FUNCTIONS: &[Func] = &[
     c("Filter", 2, 2),
     c("FilterValues", 2, 2),
     c("GetValue", 2, 2),
-    e("Hiragana", 1, 1, jp::hiragana),
-    e("Katakana", 1, 1, jp::katakana),
+    c("Hiragana", 1, 1),
+    c("Katakana", 1, 1),
     c("Left", 2, 2),
     c("LeftValues", 2, 2),
     c("LeftWords", 2, 2),
@@ -187,8 +187,8 @@ pub static FUNCTIONS: &[Func] = &[
     c("Right", 2, 2),
     c("RightValues", 2, 2),
     c("RightWords", 2, 2),
-    e("RomanHankaku", 1, 1, text::roman_hankaku),
-    e("RomanZenkaku", 1, 1, text::roman_zenkaku),
+    c("RomanHankaku", 1, 1),
+    c("RomanZenkaku", 1, 1),
     c("SerialIncrement", 2, 2),
     c("SortValues", 1, 3),
     l("Substitute", 2, N, text::substitute),
@@ -212,7 +212,7 @@ pub static FUNCTIONS: &[Func] = &[
     e("Date", 3, 3, datetime::date),
     e("Day", 1, 1, datetime::day),
     e("DayName", 1, 1, datetime::day_name),
-    e("DayNameJ", 1, 1, datetime::day_name_j),
+    c("DayNameJ", 1, 1),
     e("DayOfWeek", 1, 1, datetime::day_of_week),
     e("DayOfYear", 1, 1, datetime::day_of_year),
     e("Hour", 1, 1, datetime::hour),
@@ -263,12 +263,12 @@ pub static FUNCTIONS: &[Func] = &[
     c("GetAsCSS", 1, 1),
     c("GetAsSVG", 1, 1),
     // Japanese
-    e("KanaHankaku", 1, 1, jp::kana_hankaku),
-    e("KanaZenkaku", 1, 1, jp::kana_zenkaku),
-    e("KanjiNumeral", 1, 1, jp::kanji_numeral),
-    e("NumToJText", 3, 3, jp::num_to_j_text),
-    e("YearName", 2, 2, jp::year_name),
-    e("MonthNameJ", 1, 1, jp::month_name_j),
+    e("KanaHankaku", 1, 1, text::kana_hankaku),
+    c("KanaZenkaku", 1, 1),
+    c("KanjiNumeral", 1, 1),
+    e("NumToJText", 3, 3, text::num_to_j_text),
+    c("YearName", 2, 2),
+    c("MonthNameJ", 1, 1),
     // encryption and signatures
     e("CryptEncrypt", 2, 2, crypt::crypt_encrypt),
     e("CryptDecrypt", 2, 2, crypt::crypt_decrypt),
@@ -333,18 +333,20 @@ pub static FUNCTIONS: &[Func] = &[
     e("GetEmbeddingAsFile", 1, 2, host::get_embedding_as_file),
     c("ConvertFromFileMakerPath", 2, 2),
     c("ConvertToFileMakerPath", 2, 2),
-    // platform and services (Context::host_function; "not available" by default)
-    e("Location", 1, 2, host::location),
-    e("LocationValues", 1, 2, host::location_values),
-    e("GetSensor", 1, 3, host::get_sensor),
-    e("RangeBeacons", 1, 4, host::range_beacons),
-    e("Furigana", 1, 2, host::furigana),
+    // platform and services: the Mobile ones (CAL-22, desktop) and
+    // Furigana are cal01's, the rest Context::host_function's ("not
+    // available" by default)
+    c("Location", 1, 2),
+    c("LocationValues", 1, 2),
+    c("GetSensor", 1, 2),
+    c("RangeBeacons", 1, 4),
+    c("Furigana", 1, 2),
     e("GetLiveText", 2, 2, host::get_live_text),
     e("GetLiveTextAsJSON", 2, 2, host::get_live_text_as_json),
     e("ReadQRCode", 1, 1, host::read_qr_code),
     e("GetTextFromPDF", 1, 1, host::get_text_from_pdf),
     e("GetThumbnail", 3, 3, host::get_thumbnail),
-    e("GetAVPlayerAttribute", 1, 1, host::get_av_player_attribute),
+    c("GetAVPlayerAttribute", 1, 2),
     e("GetAddonInfo", 1, 1, host::get_addon_info),
     e("GetPersistentData", 2, 2, host::get_persistent_data),
     e(

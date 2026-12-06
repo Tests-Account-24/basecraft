@@ -426,7 +426,7 @@ impl<'c> Eval<'c> {
                 let r = self.rep(rep)?;
                 Ok(self.ctx.variable(name, r))
             }
-            Expr::Get(p) if self.ctx.host_gets() => self.ctx.host_get(p),
+            Expr::Get(p) if self.ctx.host_gets(p) => self.ctx.host_get(p),
             // REC-06 §2.4–§2.5: a new value on every call.
             Expr::Get("UUID") => Ok(Value::Text(crate::uuid_text(&self.uuid()))),
             Expr::Get("UUIDNumber") => {

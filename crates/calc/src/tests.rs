@@ -237,7 +237,8 @@ fn fields_and_variables() {
         ("Get ( CalculationRepetitionNumber )", "1"),
         ("Length ( Get ( UUID ) )", "36"),
         ("Get ( CurrentDate ) - Get ( CurrentDate )", "0"),
-        ("Get ( AccountName )", "?"),
+        // No session account without a host: cal01's empty default.
+        ("Get ( AccountName )", ""),
     ]);
     let mut c = ctx();
     c.flags.insert("accountname".into(), Value::text("Admin"));
@@ -815,7 +816,7 @@ fn registry_coverage() {
     println!("missing: {missing:?}");
     println!("Get() flags built in: {builtin} / {}", flags.len());
     assert_eq!(reference.len(), 234);
-    assert_eq!((implemented, partial.len()), (234, 34));
+    assert_eq!((implemented, partial.len()), (234, 28));
     assert_eq!(flags.len(), 138); // CAL-42b §4.2: 138 parameters
 }
 
