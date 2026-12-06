@@ -968,3 +968,57 @@ fn lay03_v15_vectors() {
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// LAY-03 v1.6 §2.11: the object's leading characters in a Japanese file's
+/// formats 2–7 (V48), and « as entered » timestamps under system settings
+/// with the rules of V39.
+#[test]
+fn lay03_v16_vectors() {
+    use cal01::display::Lead;
+    let mut fails = Vec::new();
+    let ja = fmlocale::ja_jp();
+    for (lead, w3, w4, w2, w7) in [
+        (Lead::Zero, "2020年01月05日2020", "令和2年01月05日令和2", "20/01/05", "2020/01/05"),
+        (Lead::None, "2020年1月5日2020", "令和2年1月5日令和2", "20/1/5", "2020/1/5"),
+        (Lead::Space, "2020年 1月 5日2020", "令和2年 1月 5日令和2", "20/ 1/ 5", "2020/ 1/ 5"),
+    ] {
+        let wants = [
+            (D::AbbrevMonth, w3),
+            (D::LongMonth, w4),
+            (D::AbbrevWeekday, w3),
+            (D::LongWeekday, w4),
+            (D::Short4, w7),
+        ];
+        for (f, want) in wants {
+            let mut fmt = date(f);
+            fmt.date_opts.day_lead = lead;
+            fmt.date_opts.month_lead = lead;
+            let got = display("2020/01/05", "Date", &fmt, 2026, ja, loc(), false);
+            if got != want {
+                fails.push(format!("V48 {lead:?} {f:?}: got {got:?}, want {want:?}"));
+            }
+        }
+        // Format 2: the spec gives `20/01/05` (zero), and the other leads
+        // in the same way as format 7.
+        let mut fmt = date(D::Short2);
+        fmt.date_opts.day_lead = lead;
+        fmt.date_opts.month_lead = lead;
+        let got = display("2020/01/05", "Date", &fmt, 2026, ja, loc(), false);
+        if got != w2 {
+            fails.push(format!("V48 {lead:?} Short2: got {got:?}, want {w2:?}"));
+        }
+    }
+    // A French file under system settings: the stored fraction and the
+    // `00:00` midnight form (V39).
+    let entered = FieldFormat::default();
+    for (v, want) in [
+        ("25/11/2020 13:45:30,5", "25/11/2020 13:45:30,5"),
+        ("31/12/2019 00:00:00", "31/12/2019 00:00"),
+    ] {
+        let got = display(v, "Timestamp", &entered, 2026, loc(), loc(), true);
+        if got != want {
+            fails.push(format!("V39 system: got {got:?}, want {want:?}"));
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

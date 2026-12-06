@@ -1580,6 +1580,10 @@ impl<'c> Eval<'c> {
                 .to_lowercase(),
             ],
             "JSONAnyValuesExist" | "JSONRemoveValues" => match json::parse_doc(&text(2)) {
+                // v1.7 §2.10: an object or array among the values fails.
+                Ok(Json::Arr(a)) if a.iter().any(json::is_container) => {
+                    return Err(crate::UNCATCHABLE);
+                }
                 Ok(Json::Arr(a)) => a.iter().map(json::same_key).collect(),
                 Ok(_) => Vec::new(),
                 Err(e) => return Ok(Value::Text(e)),
@@ -1591,11 +1595,18 @@ impl<'c> Eval<'c> {
             Err(e) => return Ok(Value::Text(e)),
         };
         let lines = |items: Vec<String>| Value::Text(items.join("\r"));
-        // v1.6 §2.10 (J45): an object or array element makes these three
-        // fail, and neither `Let` nor `EvaluationError` catches it.
-        if matches!(f, "JSONValueExists" | "JSONValueCount" | "JSONUniqueValues")
-            && matches!(json::get(&doc, &path), Some(Json::Arr(a))
-                if a.iter().any(|j| matches!(j, Json::Obj(_) | Json::Arr(_))))
+        // v1.6–v1.7 §2.10 (J45, J47): an object or array element makes the
+        // five value searches fail, and neither `Let` nor
+        // `EvaluationError` catches it.
+        if matches!(
+            f,
+            "JSONValueExists"
+                | "JSONValueCount"
+                | "JSONUniqueValues"
+                | "JSONAnyValuesExist"
+                | "JSONRemoveValues"
+        ) && matches!(json::get(&doc, &path), Some(Json::Arr(a))
+                if a.iter().any(json::is_container))
         {
             return Err(crate::UNCATCHABLE);
         }

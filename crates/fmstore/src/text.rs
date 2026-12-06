@@ -6,7 +6,8 @@
 //! - [`scsu_encode`]: an SCSU encoder making FileMaker Pro's observed
 //!   choices (§2.3 table); where its heuristic is unknown (🔸), a simple
 //!   valid choice, marked "chosen".
-//! - [`encode_text`] / [`decode_text`]: SCSU, then every byte XOR `5A`.
+//! - [`encode_text`] / [`decode_text`]: SCSU, then every byte XOR `5A`;
+//!   [`decode_text_chars`] stops after a number of characters.
 //! - [`store_text`] / [`load_text`]: the three storage forms of §2.4;
 //!   [`text_items`]: the leaf items of a text at a full key, a node with its
 //!   `80` marker (v1.1). Headers are never XORed, only the text bytes.
@@ -103,12 +104,28 @@ fn push_cp(out: &mut Vec<u16>, cp: u32) {
 /// window 0 active, default dynamic windows. UTF-16 pairs may be split
 /// across quotes and modes; a lone surrogate is an error.
 pub fn scsu_decode(bytes: &[u8]) -> Result<String, TextError> {
+    scsu_decode_chars(bytes, usize::MAX).map(|(s, _)| s)
+}
+
+/// As [`scsu_decode`], stopping once `chars` characters are decoded:
+/// the text and the number of bytes it took.
+pub fn scsu_decode_chars(bytes: &[u8], chars: usize) -> Result<(String, usize), TextError> {
     let mut units: Vec<u16> = Vec::with_capacity(bytes.len());
     let mut win = DYNAMIC;
     let mut active = 0usize;
     let mut unicode = false;
     let mut i = 0;
+    // Characters so far: units that do not open a surrogate pair.
+    let (mut seen, mut done) = (0, 0);
     while i < bytes.len() {
+        done += units[seen..]
+            .iter()
+            .filter(|u| !(0xD800..0xDC00).contains(*u))
+            .count();
+        seen = units.len();
+        if done >= chars {
+            break;
+        }
         let at = i;
         let b = bytes[i];
         let arg = |n: usize| -> Result<&[u8], TextError> {
@@ -207,7 +224,8 @@ pub fn scsu_decode(bytes: &[u8]) -> Result<String, TextError> {
         }
         push_cp(&mut units, cp);
     }
-    String::from_utf16(&units).map_err(|_| TextError::LoneSurrogate)
+    let text = String::from_utf16(&units).map_err(|_| TextError::LoneSurrogate)?;
+    Ok((text, i))
 }
 
 /// The window offset code for a window holding BMP character `c`, if one
@@ -328,9 +346,15 @@ pub fn encode_text(text: &str) -> Vec<u8> {
 
 /// Undoes [`encode_text`] on any valid SCSU.
 pub fn decode_text(stored: &[u8]) -> Result<String, TextError> {
+    decode_text_chars(stored, usize::MAX).map(|(s, _)| s)
+}
+
+/// As [`decode_text`], stopping once `chars` characters are decoded: the
+/// text and the number of stored bytes it took.
+pub fn decode_text_chars(stored: &[u8], chars: usize) -> Result<(String, usize), TextError> {
     let mut b = stored.to_vec();
     xor(&mut b);
-    scsu_decode(&b)
+    scsu_decode_chars(&b, chars)
 }
 
 /// How a text value is stored under its field key (§2.4).
