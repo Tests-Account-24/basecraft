@@ -1577,9 +1577,9 @@ impl<'c> Eval<'c> {
         // leads to an array (v1.7–v1.8 §2.10, J58–J60).
         let mut values_container = false;
         // CAL-18 v1.4 §2.8, v1.5 §2.9: the values a search looks for, by
-        // text without regard to case; an unreadable values text comes
-        // before the path's result (J09), and an object there is no
-        // values (J44).
+        // text without regard to case; an unreadable values text (a bare
+        // scalar too) comes before every path outcome (J09, v1.9 J61–J63),
+        // and an object there is no values (J44, J64).
         let want: Vec<String> = match f {
             "JSONValueExists" | "JSONValueCount" => vec![
                 match &v[2] {

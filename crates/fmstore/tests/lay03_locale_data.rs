@@ -1,4 +1,4 @@
-//! LAY-03 v1.5–v1.6 §2.11: the file's locale data (key `02 0D`), read
+//! LAY-03 v1.5–v1.9 §2.11: the file's locale data (key `02 0D`), read
 //! from values built with the spec's layout (a 29-byte header, then 57
 //! texts whose length bytes count characters) and German, English, French
 //! and Japanese quarters and long-date separators, and from a file made by
@@ -11,13 +11,24 @@ use fmlocale::LocaleElements;
 use fmstore::locale_data::{LocaleData, read};
 use fmstore::text::encode_text;
 
-/// The 29-byte header (its first 4 bytes a number that is not its length;
-/// some later bytes look like length-prefixed texts), then `texts`, each
-/// a length byte counting characters and its stored bytes.
-fn value(texts: &[&str]) -> Vec<u8> {
-    let mut v = vec![0, 0, 0, 0x18, 0, 0xF3, 0x3B, 0x20, 0x2F, 0, 0x3A, 2, 1, 3];
-    v.extend([1, 0x71, 1, 0x77]);
-    v.resize(29, 0);
+/// A 29-byte header as §2.11's table gives it (v1.8–v1.9): the 4-byte
+/// number, byte 5 the time flags, 2-byte characters from byte 9 (list
+/// separator, quotes, thousands, decimal, date and time separators), byte
+/// 24 the date order.
+fn header(n: u8, flags: u8, list: char, thousands: char, decimal: char, date: char, order: u8) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, n, 0, flags, 0x80, 0, 0];
+    for c in [list, '“', '”', thousands, decimal, date, ':'] {
+        v.extend(u16::try_from(u32::from(c)).unwrap().to_be_bytes());
+    }
+    v.extend([2, order, 3, 1, 6, 8]);
+    assert_eq!(v.len(), 29);
+    v
+}
+
+/// `header`, then `texts`, each a length byte counting characters and
+/// its stored bytes.
+fn value(header: Vec<u8>, texts: &[&str]) -> Vec<u8> {
+    let mut v = header;
     for t in texts {
         v.push(u8::try_from(t.chars().count()).unwrap());
         v.extend(encode_text(t));
@@ -29,6 +40,7 @@ fn value(texts: &[&str]) -> Vec<u8> {
 /// separators: AM and PM (empty when not given), the third text, the
 /// currency symbol, `+`, `-`, then the 51 names and separators.
 fn file(
+    header: Vec<u8>,
     base: &LocaleElements,
     ampm: &[&str],
     quarters: [&str; 4],
@@ -51,11 +63,12 @@ fn file(
     t.extend(quarters);
     t.extend(q_ab);
     t.extend(seps);
-    value(&t)
+    value(header, &t)
 }
 
 fn de() -> Vec<u8> {
     file(
+        header(0x19, 0xF3, ';', '.', ',', '.', 1),
         fmlocale::de_de(),
         &[],
         ["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"],
@@ -65,7 +78,13 @@ fn de() -> Vec<u8> {
 }
 
 fn en() -> Vec<u8> {
+    en_with(0x0A)
+}
+
+/// The English file with header byte 5 = `flags`.
+fn en_with(flags: u8) -> Vec<u8> {
     file(
+        header(0x15, flags, ',', ',', '.', '/', 0),
         fmlocale::en_us(),
         &[" AM", " PM"],
         ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
@@ -76,6 +95,7 @@ fn en() -> Vec<u8> {
 
 fn ja() -> Vec<u8> {
     file(
+        header(0x1F, 0x73, ',', ',', '.', '/', 2),
         fmlocale::ja_jp(),
         &[" 午前", " 午後"],
         ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
@@ -156,6 +176,73 @@ fn read_a_french_file() {
     assert_eq!(f.day_names[3], "mercredi");
     assert_eq!(f.month_abbrevs[10], "nov.");
     assert_eq!(f.apply(fmlocale::fr_fr()), *fmlocale::fr_fr());
+    // v1.8 header: `F3`, `;`, `“ ”`, U+202F, `,`, `/`, `:`, day-month-year.
+    assert_eq!(f.time_flags, 0xF3);
+    assert_eq!(
+        [f.list_sep, f.quote_lead, f.quote_trail, f.thousands_sep, f.decimal_sep, f.date_sep, f.time_sep],
+        [';', '“', '”', '\u{202F}', ',', '/', ':']
+    );
+    assert_eq!(f.date_order, Some(fmlocale::DateOrder::Dmy));
+}
+
+/// LAY-03 v1.9 §2.11 (V51–V53): header byte 5 `08` makes the file's own
+/// time form 12-hour (with its AM/PM texts), `20` pads the month, `40`
+/// the day; `10`, `01`, `02` change nothing. Shown « as entered » under
+/// the file's settings.
+#[test]
+fn header_time_flags() {
+    use cal01::display::{TimeFormat, TimeStyle};
+    let shown = |v: Vec<u8>, base: &LocaleElements, stored: &str| {
+        let el: &'static LocaleElements =
+            Box::leak(Box::new(LocaleData::decode(&v).unwrap().apply(base)));
+        let f = FieldFormat {
+            date: D::AsEntered,
+            time: TimeFormat {
+                style: TimeStyle::AsEntered,
+                ..TimeFormat::default()
+            },
+            ..FieldFormat::default()
+        };
+        display(stored, "Timestamp", &f, 2026, el, fmlocale::fr_fr(), false)
+    };
+    let en = fmlocale::en_us();
+    // V51: June 12, 3:04:05 PM, and the current timestamp (Dec 6).
+    for (flags, june, dec) in [
+        (0x0A, "6/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
+        (0x1A, "6/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
+        (0x0B, "6/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
+        (0x2A, "06/12/2026 3:04:05 PM", "12/6/2026 2:03:51 AM"),
+        (0x4A, "6/12/2026 3:04:05 PM", "12/06/2026 2:03:51 AM"),
+        (0x02, "6/12/2026 15:04:05", "12/6/2026 2:03:51"),
+    ] {
+        assert_eq!(shown(en_with(flags), en, "6/12/2026 15:04:05"), june, "{flags:02X}");
+        assert_eq!(shown(en_with(flags), en, "12/6/2026 2:03:51"), dec, "{flags:02X}");
+    }
+    // V51 `73` (the Japanese flags) in the English file: no marker.
+    assert!(!shown(en_with(0x73), en, "12/6/2026 2:03:51").ends_with('M'));
+    // V53: a record made after clearing the bit (🔸 an older record's
+    // form of entry is not kept: it takes the current header's).
+    assert_eq!(shown(en_with(0x02), en, "12/6/2026 7:07:17"), "12/6/2026 7:07:17");
+    // V52: the French file, `F3` then `FB`: 12 hours with no marker.
+    let fr = fmlocale::fr_fr();
+    let fr_file = |flags| {
+        file(
+            header(0x18, flags, ';', '\u{202F}', ',', '/', 1),
+            fr,
+            &[],
+            ["1er trimestre", "2ème trimestre", "3ème trimestre", "4ème trimestre"],
+            ["T1", "T2", "T3", "T4"],
+            ["", " ", " ", " ", ""],
+        )
+    };
+    assert_eq!(shown(fr_file(0xF3), fr, "06/12/2026 15:04:05"), "06/12/2026 15:04:05");
+    assert_eq!(shown(fr_file(0xFB), fr, "06/12/2026 15:04:05"), "06/12/2026 03:04:05");
+    // The date order (byte 24) and separators reach the locale.
+    let ja = LocaleData::decode(&ja()).unwrap().apply(fmlocale::ja_jp());
+    assert_eq!(ja.date_order, fmlocale::DateOrder::Ymd);
+    assert!(!ja.twelve_hour && ja.pad_day && ja.pad_month);
+    let de = LocaleData::decode(&de()).unwrap().apply(fmlocale::de_de());
+    assert_eq!((de.date_sep, de.decimal_sep, de.thousands_sep.as_str()), ('.', ',', "."));
 }
 
 /// The file's data replaces the names, quarters and separators of its
