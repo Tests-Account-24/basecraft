@@ -42,18 +42,26 @@ pub fn read_elements(file: &[u8], language: u32) -> Option<calc::Locale> {
 /// 22–24) when the number format asks for it. `None`: the value shows as
 /// stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
+    apply_stored(f, v, None, loc)
+}
+
+/// [`apply`] given the record's stored text of `v` when the caller has
+/// it: « as entered » shows that text under the file's settings (LAY-03
+/// v1.10 §2.11 V56, v1.11 §2.11.1 V57, V63). Without it the text is
+/// produced again from `v` in the file's current form.
+pub fn apply_stored(
+    f: &Format,
+    v: &Value,
+    stored: Option<&str>,
+    loc: &Locale,
+) -> Option<(String, Option<[u8; 3]>)> {
     let cf = &f.fmt;
     let el = elements(loc);
     let year = calc::value::cal_ctx(el).current_year;
     let system = fmlocale::system_locale();
     let use_system = calc::functions::use_system_formats().0;
     let show = |v: &Value, ty| {
-        // The value's stored text (LAY-03 v1.10 §2.11, V56).
-        // ponytail: re-produced from the typed value in the file locale's
-        // current form, so a record entered under another header form
-        // shows « as entered » in today's; pass the record's raw text to
-        // show its own.
-        let stored = crate::stored_text(v, loc);
+        let stored = stored.map_or_else(|| crate::stored_text(v, loc), str::to_string);
         cal01::display::display(&stored, ty, cf, year, el, system, use_system)
     };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
@@ -78,7 +86,8 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
             Some((s, color))
         }
         Value::Date(_) => text(show(v, "Date")),
-        Value::Time(_) if time_as_entered => None,
+        // Under the file's settings the stored text, as stored.
+        Value::Time(_) if time_as_entered && !use_system => stored.map(|s| (s.to_string(), None)),
         Value::Time(_) => text(show(v, "Time")),
         Value::Timestamp(_) => text(show(v, "Timestamp")),
         _ => None,
@@ -250,6 +259,50 @@ mod tests {
         assert_eq!(got.as_deref(), Some("05 janvier 2020 8:05:03"));
     }
 
+    /// LAY-03 v1.11 §2.11.1 (V57, V63): « as entered » objects of the
+    /// English file `n9` show the record's stored text under the file's
+    /// settings, the value again in the system's (French) form under the
+    /// system's.
+    #[test]
+    fn as_entered_shows_the_stored_text() {
+        use fmp12::schema::DataType::{Date, Time, Timestamp};
+        let en = Locale::default();
+        let mut f = Format::new_default();
+        f.fmt.date = D::AsEntered;
+        f.fmt.time.style = TimeStyle::AsEntered;
+        let show = |raw: &str, dt| {
+            let v = crate::typed_in(raw, dt, &en);
+            apply_stored(&f, &v, Some(raw), &en).map(|x| x.0)
+        };
+        calc::functions::set_use_system_formats(false);
+        for (raw, dt) in [
+            ("8:30:00 am", Time),
+            ("6-12-2026", Date),
+            ("1/31/2024 13:45:00", Timestamp),
+        ] {
+            assert_eq!(show(raw, dt).as_deref(), Some(raw));
+        }
+        calc::functions::set_use_system_formats(true);
+        for (raw, dt, want) in [
+            ("8:30", Time, "08:30:00"),
+            ("8:30:00 AM", Time, "08:30"),
+            ("20:15", Time, "20:15:00"),
+            ("8:30:00 am", Time, "08:30"),
+            ("0:00", Time, "00:00:00"),
+            ("8:30:00", Time, "08:30:00"),
+            ("6/12/2026", Date, "12/06/2026"),
+            ("1/2/2003", Date, "02/01/2003"),
+            ("6-12-2026", Date, "12/06/2026"),
+            ("12/6/2026", Date, "06/12/2026"),
+            ("1/31/2024 1:45 PM", Timestamp, "31/01/2024 13:45"),
+            ("1/31/2024 13:45:00", Timestamp, "31/01/2024 13:45"),
+            ("1/31/2024 1:45:00 PM", Timestamp, "31/01/2024 13:45"),
+            ("1/31/2024 0:00", Timestamp, "31/01/2024 00:00"),
+        ] {
+            assert_eq!(show(raw, dt).as_deref(), Some(want), "{raw}");
+        }
+    }
+
     /// 14:05:09 (50709 s) with 2 fixed decimals and system separators:
     /// FileMaker Pro 26's rendering, with LAY-03 v1.2 §2.8.6's correction
     /// that the seconds lose their leading character (`9,00`, not
@@ -266,7 +319,9 @@ mod tests {
             show(&f, Value::Time(calc::num::parse("50709").unwrap()))
         };
         let (no, z, sp) = (Lead::None, Lead::Zero, Lead::Space);
-        assert_eq!(t(T::AsEntered, true, no, no), "=");
+        // « As entered » under system settings: the system's form (v1.11
+        // V63); its object options do not apply.
+        assert_eq!(t(T::AsEntered, true, no, no), "14:05:09");
         assert_eq!(t(T::Hm, true, no, z), "2:05 PM");
         assert_eq!(t(T::Hm, true, z, z), "02:05 PM");
         assert_eq!(t(T::Hm, true, sp, z), " 2:05 PM");

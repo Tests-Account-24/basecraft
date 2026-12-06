@@ -281,11 +281,11 @@ fn as_entered_shows_the_stored_text() {
 
 /// LAY-03 v1.10 §2.11 (V54, V55): byte 4 has no visible role; byte 24 is
 /// the date order: 0 M-D-Y, 1 D-M-Y, 2 Y-M-D (where `1/2/2003` does not
-/// parse), 3 and 4 as 0, 5 refused at open, 6 and 255 no dates.
+/// parse), 3 and 4 as 0, 5 refused at open, 6 to 255 no dates (v1.11).
 #[test]
 fn header_date_order() {
     use fmlocale::DateOrder::{Dmy, Mdy, Ymd};
-    use DateOrderByte::{NoDates, Order, Refused, Unknown};
+    use DateOrderByte::{NoDates, Order, Refused};
     for (b, want) in [
         (0, Order(Mdy)),
         (1, Order(Dmy)),
@@ -295,7 +295,13 @@ fn header_date_order() {
         (5, Refused),
         (6, NoDates),
         (255, NoDates),
-        (7, Unknown),
+        // v1.11 V61: 7, 8, 16, 64, 128 and 254 as 6.
+        (7, NoDates),
+        (8, NoDates),
+        (16, NoDates),
+        (64, NoDates),
+        (128, NoDates),
+        (254, NoDates),
     ] {
         assert_eq!(DateOrderByte::decode(b), want, "{b}");
     }

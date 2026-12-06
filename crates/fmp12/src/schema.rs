@@ -782,6 +782,9 @@ pub struct Locale {
     /// long-date separators (LAY-03 v1.5 §2.11), set by the engine when
     /// the file holds them; `None`: its language's preset.
     pub elements: Option<&'static fmlocale::LocaleElements>,
+    /// Date-order byte 6 to 255 (LAY-03 v1.11 §2.11.1, V61–V62): dates
+    /// are written empty, a timestamp only its time.
+    pub no_dates: bool,
 }
 
 impl Default for Locale {
@@ -799,6 +802,7 @@ impl Default for Locale {
             pm: " PM".into(),
             formats: Vec::new(),
             elements: None,
+            no_dates: false,
         }
     }
 }
@@ -825,8 +829,8 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         decimal: u16c(17)?,
         date_separator: u16c(19)?,
         time_separator: u16c(21)?,
-        // LAY-03 v1.10 V55: 3 and 4 as 0; 🔸 5, 6, 255 and the others
-        // (refused at open, no dates, not observed) read as 0 here.
+        // LAY-03 v1.10 V55: 3 and 4 as 0; 5 (refused at open) and 6–255
+        // (no dates, v1.11) read as 0 here.
         date_order: match DateOrderByte::decode(*b.get(24)?) {
             DateOrderByte::Order(fmlocale::DateOrder::Dmy) => DateOrder::Dmy,
             DateOrderByte::Order(fmlocale::DateOrder::Ymd) => DateOrder::Ymd,
@@ -836,6 +840,7 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         pm,
         formats: Vec::new(),
         elements: None,
+        no_dates: DateOrderByte::decode(*b.get(24)?) == DateOrderByte::NoDates,
     })
 }
 

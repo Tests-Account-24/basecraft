@@ -3171,7 +3171,7 @@ fn draw_field(
                 text(painter, &"\u{2022}".repeat(n), lk);
                 return;
             }
-            match objects::formatted(doc, o, &value) {
+            match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
                 Some((s, color)) => {
                     let mut l2 = lk.clone();
                     l2.color = color.unwrap_or(lk.color);
@@ -3195,7 +3195,8 @@ fn draw_field(
             let shown = if ui.memory(|m| m.has_focus(edit_id)) || controls::concealed(o) {
                 None
             } else {
-                objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep))
+                let stored = doc.db.stored_rep(t, rec, field, rep);
+                objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep), stored)
             };
             if ui.ctx().data(|d| d.get_temp::<u64>(objects::focus_id())) == Some(o.id) {
                 ui.ctx().data_mut(|d| d.remove::<u64>(objects::focus_id()));
@@ -3554,6 +3555,15 @@ fn commit_field(
         .table(t)
         .and_then(|x| x.records.get(rec)?.values.get(&field).cloned())
         .unwrap_or_default();
+    // LAY-03 v1.11 §2.11.1: an incomplete date is completed in the file's
+    // form. ponytail: under the system's settings the editor still shows
+    // the stored (file-form) text, so it is not read in the system's form
+    // here; a refusal keeps the text, with no message yet.
+    let v = if calc::functions::use_system_formats().0 {
+        v
+    } else {
+        db.entered_text(t, field, &v).unwrap_or(v)
+    };
     db.set_values(t, rec, &[(field, v)]);
 }
 

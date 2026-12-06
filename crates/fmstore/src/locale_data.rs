@@ -62,11 +62,10 @@ pub enum DateOrderByte {
     /// version 1.0 de FileMaker et ne peut pas être ouvert par cette
     /// version »).
     Refused,
-    /// 6 and 255: the file opens, but dates are written empty (a
-    /// timestamp shows only its time) and date text does not parse.
+    /// 6 to 255 (v1.11, V61): the file opens, but dates are written
+    /// empty (a timestamp shows only its time) and date text does not
+    /// parse.
     NoDates,
-    /// 🔸 7–254: not observed.
-    Unknown,
 }
 
 impl DateOrderByte {
@@ -76,8 +75,7 @@ impl DateOrderByte {
             1 => Self::Order(DateOrder::Dmy),
             2 => Self::Order(DateOrder::Ymd),
             5 => Self::Refused,
-            6 | 255 => Self::NoDates,
-            _ => Self::Unknown,
+            _ => Self::NoDates,
         }
     }
 }
@@ -163,8 +161,8 @@ impl LocaleData {
             decimal_sep: self.decimal_sep,
             date_sep: self.date_sep,
             time_sep: self.time_sep,
-            // 🔸 no form for « dates written empty » (6, 255): the
-            // preset's order, as for an unobserved value.
+            // No order for « dates written empty » (6–255): the preset's;
+            // the engine writes no date (v1.11 §2.11.1).
             date_order: match self.date_order {
                 DateOrderByte::Order(o) => o,
                 _ => base.date_order,

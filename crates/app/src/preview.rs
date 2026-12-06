@@ -237,7 +237,7 @@ pub fn draw(
             if print::objects::hidden(&doc.db, o, oc) {
                 continue;
             }
-            let value = o.field.and_then(|(to, field, _)| {
+            let at = o.field.and_then(|(to, field, _)| {
                 let to = (to & 0xFFF) as u32;
                 let tbl = doc.db.table_of(to)?.id;
                 // Summaries are computed over the band's records below.
@@ -251,8 +251,9 @@ pub fn draw(
                     band.record
                         .and_then(|r| doc.db.related(layout_to, r, to).first().copied())
                 }?;
-                Some(doc.db.value(tbl, rec, field as u32))
+                Some((tbl, rec, field as u32))
             });
+            let value = at.map(|(t, r, f)| doc.db.value(t, r, f));
             let cond_look;
             let lk = if o.conditions.is_empty() {
                 lk
@@ -280,7 +281,10 @@ pub fn draw(
             }
             if let Some((s, color)) = value
                 .as_ref()
-                .and_then(|v| crate::objects::formatted(doc, o, v))
+                .and_then(|v| {
+                    let stored = at.and_then(|(t, r, f)| doc.db.stored_rep(t, r, f, 1));
+                    crate::objects::formatted(doc, o, v, stored)
+                })
             {
                 let mut l2 = lk.clone();
                 l2.color = color.unwrap_or(lk.color);
