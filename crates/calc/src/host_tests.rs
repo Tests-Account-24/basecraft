@@ -461,7 +461,8 @@ fn records() {
         ("GetNthRecord ( Name ; 0 )", "?"),
         ("Lookup ( Lines::Price )", "1.5"),
         ("Lookup ( Empty::Rel ; \"none\" )", "none"),
-        ("Lookup ( Empty::Rel )", ""),
+        // No related record: `?`, 401 (CAL-17 v1.4 §2.12, LK14).
+        ("Lookup ( Empty::Rel )", "?"),
         // With related records, the first one, as Lookup (CAL-17 v1.3
         // §2.12, LK10).
         ("LookupNext ( Lines::Price ; Higher )", "1.5"),
@@ -789,8 +790,9 @@ fn json_parse_and_values() {
             "[3,1,\"a\"]",
         ),
         (
+            // A path to no array: empty (CAL-18 v1.4 §2.8).
             "JSONUniqueValues ( \"{\\\"a\\\":[1,1]}\" ; \"b\" )",
-            "{\"a\":[1,1]}",
+            "",
         ),
         ("Left ( JSONUniqueValues ( \"[1\" ; \"\" ) ; 1 )", "?"),
     ]);

@@ -54,15 +54,31 @@ pub const CONSTS: &[(u8, &str)] = &[
     (0xB8, "DoubleUnderline"),
     (0xB9, "AllStyles"),
     (0xC8, "HighlightYellow"),
+    // v1.3 (V22): LookupNext's directions, TextFont's scripts.
+    (0xBC, "Lower"),
+    (0xBD, "Higher"),
+    (0xBE, "Roman"),
+    (0xBF, "Greek"),
+    (0xC0, "Cyrillic"),
+    (0xC1, "CentralEurope"),
+    (0xC2, "ShiftJIS"),
+    (0xC3, "TraditionalChinese"),
+    (0xC4, "SimplifiedChinese"),
+    (0xC5, "OEM"),
+    (0xC6, "Symbol"),
+    (0xC7, "Other"),
 ];
+pub const LOWER: u8 = 0xBC;
+pub const HIGHER: u8 = 0xBD;
 pub const PILCROW: u8 = 0x24;
 pub const TRUE: u8 = 0x22;
 pub const FALSE: u8 = 0x23;
 pub const PI: u8 = 0x97;
 
-/// The JSON type constants (CAL-42b §4.3 v1.2): shape C without argument,
-/// `FA` + rank.
-pub const JSON_TYPES: &[(u8, &str)] = &[
+/// The constants of shape C without argument, `FA` + rank (CAL-42b §4.3):
+/// the JSON types (v1.2), the path types and `GetRecordIDsFromFoundSet`'s
+/// (v1.3, V22).
+pub const FIXED_CONSTS: &[(u8, &str)] = &[
     (0x01, "JSONString"),
     (0x02, "JSONNumber"),
     (0x03, "JSONObject"),
@@ -70,7 +86,19 @@ pub const JSON_TYPES: &[(u8, &str)] = &[
     (0x05, "JSONBoolean"),
     (0x06, "JSONNull"),
     (0x07, "JSONRaw"),
+    (0x08, "PosixPath"),
+    (0x09, "URLPath"),
+    (0x0A, "WinPath"),
+    (0x0C, "ValueNumber"),
+    (0x0D, "ValueNumberRanges"),
+    (0x0E, "JSONStringRanges"),
+    (0x0F, "ROWID"),
+    (0x10, "ROWMODID"),
 ];
+
+/// The `[ … ]` group of `Substitute` and `JSONSetElement` in `06`: `19`, a
+/// 2-byte count, the items last first (CAL-42b v1.3 §2.7, V19).
+pub const GROUP: u8 = 0x19;
 
 /// A constant written as a word (not `¶`), case-insensitive: its token,
 /// the same in `05` and `06`.
@@ -83,7 +111,7 @@ pub fn constant_named(name: &str) -> Option<crate::Tok> {
     match find(CONSTS) {
         Some(PILCROW) => None,
         Some(c) => Some(crate::Tok::Const(c)),
-        None => find(JSON_TYPES).map(|rank| {
+        None => find(FIXED_CONSTS).map(|rank| {
             crate::Tok::func(Code::Fixed {
                 prefix: FIXED0,
                 rank,
@@ -170,14 +198,23 @@ impl Func {
 
 pub use crate::codes_table::{FUNCS, GET_PARAMS};
 
-/// Functions added in CAL-42b v1.2 (§4.3, §2.6), outside the 230, with
-/// the argument counts tried (`JSONUniqueValues`: 2 or 3).
+/// Functions added in CAL-42b v1.2 and v1.3 (§4.3, §2.6), outside the
+/// 230, with the argument counts tried (`JSONUniqueValues`: 2 or 3;
+/// `JSONRemoveValues`: 3 or 4).
 #[rustfmt::skip]
 pub const ADDED: &[Func] = &[
     Func { name: "JSONValueExists", category: "JSON", code: Code::Fixed { prefix: 0xFD, rank: 0x05 }, shape: Shape::C, arity: 3, reversed: false, whole: 0x00 },
     Func { name: "JSONAnyValuesExist", category: "JSON", code: Code::Fixed { prefix: 0xFD, rank: 0x07 }, shape: Shape::C, arity: 3, reversed: false, whole: 0x00 },
     Func { name: "JSONUniqueValues", category: "JSON", code: Code::Var(0x0D), shape: Shape::D, arity: 2, reversed: true, whole: 0x00 },
+    Func { name: "JSONValueCount", category: "JSON", code: Code::Fixed { prefix: 0xFD, rank: 0x06 }, shape: Shape::C, arity: 3, reversed: false, whole: 0x00 },
+    Func { name: "JSONRemoveValues", category: "JSON", code: Code::Var(0x0E), shape: Shape::D, arity: 3, reversed: true, whole: 0x00 },
 ];
+
+/// A function also written without parentheses, with no argument:
+/// `WindowNames` (v1.3 §2.7, V20), and those without parameters.
+pub fn bare(f: &Func) -> bool {
+    f.arity == 0 || f.name == "WindowNames"
+}
 
 /// The functions of CAL-42b §4.1, then [`ADDED`].
 pub fn all_functions() -> impl Iterator<Item = &'static Func> {
@@ -194,6 +231,8 @@ pub const CHOOSE: u8 = 0x4D;
 pub const LIST: u8 = 0x87;
 pub const LET: u8 = 0xDF;
 pub const LOOKUP: u8 = 0xE0;
+/// Its field is whole too (CAL-42b v1.3 §4.3: `E1 0002 BC 17 …`).
+pub const LOOKUP_NEXT: u8 = 0xE1;
 /// `Get`: not one of the 230 (§2.2); `9B` + parameter in `06`.
 pub const GET: u8 = 0x9B;
 pub const GET_REPETITION: u8 = 0x89;
@@ -203,12 +242,10 @@ pub const SET_PRECISION: u8 = 0x3D;
 pub const EVALUATE: u8 = 0xDC;
 /// `GetField`: 🔸 its count is the arguments after the first, as `Choose`.
 pub const GET_FIELD: u8 = 0xDD;
-/// `While` (CAL-42b §2.1 v1.2): in `06` `F8 00`, the 2-byte count of the
-/// initial bindings, the bindings, the condition, the 2-byte count of the
-/// loop bindings ([`crate::Tok::Count`]), the loop bindings, the result;
-/// in `05` `F8 00`. 🔸 §2.1's text and §2.7 give 1-byte counts after
-/// `F8 0000`; §4.1's row (`… N3 00 01 E3 …`) and FileMaker's own files
-/// (`F8 00` in `05`, `00 01` before the loop bindings) give these.
+/// `While` (CAL-42b §2.1, corrected in v1.3): in `06` `F8 00`, the 2-byte
+/// count of the initial bindings, the bindings, the condition, the 2-byte
+/// count of the loop bindings ([`crate::Tok::Count`]), the loop bindings,
+/// the result; in `05` `F8 00`.
 pub const WHILE: u8 = 0xF8;
 /// `06`: the assignment of a `Let` / `While` binding, `E3` value
 /// repetition target (CAL-42a §2.3 v1.2).
@@ -251,14 +288,14 @@ pub fn function_name(c: Code) -> Option<&'static str> {
         Code::Fixed {
             prefix: FIXED0,
             rank,
-        } if function(c).is_none() => JSON_TYPES.iter().find(|t| t.0 == rank).map(|t| t.1),
+        } if function(c).is_none() => FIXED_CONSTS.iter().find(|t| t.0 == rank).map(|t| t.1),
         _ => function(c).map(|f| f.name),
     }
 }
 
-/// Shape B codes, followed by a count in `06`.
+/// Shape B codes and [`GROUP`], followed by a count in `06`.
 pub fn counted(b: u8) -> bool {
-    function(Code::Byte(b)).is_some_and(|f| f.shape == Shape::B)
+    b == GROUP || function(Code::Byte(b)).is_some_and(|f| f.shape == Shape::B)
 }
 
 pub fn get_param(c: u8) -> Option<&'static str> {

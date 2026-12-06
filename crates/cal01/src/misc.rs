@@ -56,6 +56,18 @@ pub fn path_constant(lw: &str) -> Option<i64> {
     })
 }
 
+/// The `GetRecordIDsFromFoundSet` types (v1.1.2 §2.3), by lower-cased name.
+pub fn found_set_constant(lw: &str) -> Option<i64> {
+    Some(match lw {
+        "valuenumber" => 0,
+        "rowid" => 1,
+        "valuenumberranges" => 3,
+        "jsonstringranges" => 4,
+        "rowmodid" => 33,
+        _ => return None,
+    })
+}
+
 /// Where a layout's content starts in the window (§2.4: `FieldBounds`
 /// 400 300 against `bounds` 408 435). 🔸 Toolbar and margins unobserved.
 pub const WINDOW_ORIGIN: (i64, i64) = (8, 135);

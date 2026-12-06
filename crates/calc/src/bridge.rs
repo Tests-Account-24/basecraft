@@ -257,6 +257,26 @@ impl cal01::Context for Bridge<'_> {
         self.ctx.borrow_mut().is_number_field(table, name)
     }
 
+    fn found_ids(&self) -> Vec<u64> {
+        self.ctx.borrow_mut().record_ids(None).unwrap_or_default()
+    }
+
+    /// The context occurrence's found set, or a related occurrence's
+    /// records (CAL-21 v1.1.2 §2.3).
+    fn occurrence_ids(&self, name: &str) -> Option<Vec<u64>> {
+        let mut c = self.ctx.borrow_mut();
+        let own = c
+            .current_occurrence()
+            .is_some_and(|o| o.eq_ignore_ascii_case(name));
+        if own {
+            c.record_ids(None).ok()
+        } else if !name.is_empty() && c.is_related(name) {
+            c.record_ids(Some(name)).ok()
+        } else {
+            None
+        }
+    }
+
     fn extra_function(&self, name: &str) -> Option<(&'static str, usize, usize)> {
         functions::signature(name)
     }

@@ -230,10 +230,9 @@ fn spaced(toks: Vec<Tok>) -> Vec<Tok> {
 
 /// Decompiles a source form. `context` is the calculation's table occurrence.
 pub fn decompile(b: &[u8], context: u32, names: &dyn Names) -> Result<String, CalcError> {
-    let clean = fmformula::decode(b, Form::Source)
-        .and_then(|t| fmformula::source_text(&spaced(t), loc(), &Shown { names, context }));
-    // A form outside CAL-42a/b: the earlier reader (module docs).
-    clean.or_else(|e| crate::calc_legacy::decompile(b, context, names).map_err(|_| CalcError(e)))
+    fmformula::decode(b, Form::Source)
+        .and_then(|t| fmformula::source_text(&spaced(t), loc(), &Shown { names, context }))
+        .map_err(CalcError)
 }
 
 /// Compiles `src` for a calculation evaluated from occurrence `context`
@@ -273,12 +272,12 @@ fn compile_with(
         params,
     };
     let c = match fmformula::compile(src, loc(), &typed) {
-        Ok(c) if !legacy_number(&c.source) => c,
-        // Outside CAL-42a/b, or a number FileMaker stores otherwise
-        // (module docs): the earlier compiler; when both refuse, cal01's
-        // error.
+        Ok(c) => c,
+        // Outside CAL-42a/b: the earlier compiler, still needed for the
+        // old `Get` name `PrivilegeSetName` (question sent); when both
+        // refuse, cal01's error.
         clean => {
-            return crate::calc_legacy::compile_with(src, context, params, names)
+            return crate::calc_compile::compile_with(src, context, params, names)
                 .map_err(|old| clean.err().map_or(old, |e| compile_error(src, e)));
         }
     };
@@ -305,24 +304,10 @@ pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
     fmformula::decode(tokens, Form::Source)
         .and_then(|t| fmformula::exec_of_source(&t, &[]))
         .and_then(|t| fmformula::encode(&t, Form::Exec))
-        .or_else(|_| crate::calc_legacy::compiled(tokens, &[]))
-}
-
-/// A number of 17, 18, 26, 27 … decimals: CAL-42b §2.5 v1.2 stores
-/// ⌈decimals / 9⌉ groups, FileMaker's own files one more (two guard
-/// digits, `tests/fixtures/compiled.tsv`), so the earlier compiler writes
-/// it until the analyst settles it.
-fn legacy_number(source: &[u8]) -> bool {
-    let Ok(toks) = fmformula::decode(source, Form::Source) else {
-        return true;
-    };
-    toks.iter().any(|t| match t {
-        Tok::Num(n) => {
-            let l = usize::from(n.scale);
-            (l + 2).div_ceil(9) != l.div_ceil(9)
-        }
-        _ => false,
-    })
+        .map_err(|e| CompileError {
+            at: 0,
+            message: e.to_string(),
+        })
 }
 
 /// The text of a source form that is one text constant.

@@ -398,11 +398,10 @@ pub fn position(s: &str, search: &str, start: i64, occ: i64) -> i64 {
 
 // ------------------------------------------------------------------ spaces
 
-/// `Trim` (§2.10; v1.1 §2.15: also U+200B, U+2002 and U+2003). 🔸 The
-/// other Unicode spaces (U+2000–U+200A, U+202F, U+205F) are untested:
-/// not removed.
+/// `Trim` (§2.10; v1.2 §2.15): U+0020, U+00A0, U+2000–U+200B, U+205F and
+/// U+3000 at both ends, not U+202F (IC02, IC03, IC09).
 pub fn trim(s: &str) -> &str {
-    s.trim_matches([' ', '\u{A0}', '\u{3000}', '\u{200B}', '\u{2002}', '\u{2003}'])
+    s.trim_matches(|c| matches!(c, ' ' | '\u{A0}' | '\u{2000}'..='\u{200B}' | '\u{205F}' | '\u{3000}'))
 }
 
 #[derive(PartialEq)]
@@ -412,8 +411,8 @@ enum Script {
     Other,
 }
 
-/// Roman: Latin letters and digits (🔸 other alphabets, punctuation; `.`
-/// taken as Roman, which v1.1 §2.15 IC06 cannot tell from non-Roman).
+/// Roman: Latin letters, digits and `.` (v1.2 §2.15, IC08; 🔸 other
+/// alphabets and punctuation).
 /// Non-Roman also: the ideographic comma `、` and full-width Latin
 /// letters (v1.1 §2.15, IC04, IC05).
 fn script(c: char) -> Script {

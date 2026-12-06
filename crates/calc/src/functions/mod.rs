@@ -115,7 +115,7 @@ pub static FUNCTIONS: &[Func] = &[
     l("Get", 1, 1, get),
     // fields and repetitions
     e("GetField", 1, 1, get_field),
-    l("GetFieldName", 1, 1, get_field_name),
+    n("GetFieldName", 1, 1),
     l("GetRepetition", 2, 2, get_repetition),
     l("Extend", 1, 1, extend),
     n_or("Last", 1, 1, last),
@@ -254,11 +254,11 @@ pub static FUNCTIONS: &[Func] = &[
     e("JSONMakeArray", 3, 3, json::make_array),
     e("JSONParse", 1, 1, json::json_parse),
     e("JSONParsedState", 1, 1, json::json_parsed_state),
-    e("JSONValueExists", 3, 3, json::value_exists),
+    c("JSONValueExists", 3, 3),
     e("JSONValueCount", 3, 3, json::value_count),
-    e("JSONAnyValuesExist", 3, 3, json::any_values_exist),
+    c("JSONAnyValuesExist", 3, 3),
     e("JSONRemoveValues", 3, 3, json::remove_values),
-    e("JSONUniqueValues", 2, 2, json::unique_values),
+    c("JSONUniqueValues", 2, 2),
     // styled text as HTML/SVG
     c("GetAsCSS", 1, 1),
     c("GetAsSVG", 1, 1),
@@ -317,12 +317,7 @@ pub static FUNCTIONS: &[Func] = &[
     l("GetSummary", 2, 2, design::get_summary),
     n("Lookup", 1, 2),
     n("LookupNext", 2, 2),
-    e(
-        "GetRecordIDsFromFoundSet",
-        1,
-        2,
-        design::get_record_ids_from_found_set,
-    ),
+    n("GetRecordIDsFromFoundSet", 1, 2),
     e("Self", 0, 0, design::self_),
     l("Status", 1, 1, design::status),
     // containers, embeddings and paths
@@ -673,19 +668,6 @@ fn get_field(ev: &mut Evaluator, a: &[Value]) -> R {
     match name.split_once("::") {
         Some((t, f)) => ev.ctx.field(Some(t), f, 1),
         None => ev.ctx.field(None, &name, 1),
-    }
-}
-
-fn get_field_name(_: &mut Evaluator, a: &[Expr]) -> R {
-    match &a[0] {
-        Expr::Field { table, name, .. } => Ok(Value::text(match table {
-            Some(t) => format!("{t}::{name}"),
-            None => name.clone(),
-        })),
-        _ => Err(EvalError::new(
-            code::NAME_MISSING,
-            "GetFieldName needs a field",
-        )),
     }
 }
 

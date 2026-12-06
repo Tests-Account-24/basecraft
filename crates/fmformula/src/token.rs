@@ -65,7 +65,7 @@ impl Str {
 }
 
 /// A number constant (CAL-42a §2.3, CAL-42b §2.5): base-10⁹ integer limbs,
-/// most significant first, and ⌈scale / 9⌉ fraction limbs.
+/// most significant first, and ⌈(scale + 2) / 9⌉ fraction limbs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Num {
     pub int: Vec<u32>,
@@ -80,8 +80,9 @@ const LIMB: u32 = 1_000_000_000;
 /// The smallest scale (CAL-02's D).
 const MIN_SCALE: usize = 16;
 
+/// CAL-42b v1.3 §2.5: ⌈(scale + 2) / 9⌉ fraction limbs (V15).
 fn frac_limbs(scale: u16) -> usize {
-    usize::from(scale).div_ceil(9)
+    (usize::from(scale) + 2).div_ceil(9)
 }
 
 impl Num {

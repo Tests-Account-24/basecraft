@@ -275,12 +275,27 @@ impl P<'_> {
     fn call(&mut self, code: Code) -> Result<Node, Error> {
         let f = codes::function(code).ok_or(Error::UnknownFunction(code))?;
         // A function without parameters is written without parentheses.
-        let args = if f.arity == 0 && self.peek() != Some(&Tok::LParen) {
+        let args = if codes::bare(f) && self.peek() != Some(&Tok::LParen) {
             Vec::new()
         } else if code == Code::Byte(codes::EVALUATE) {
             return self.evaluate();
+        } else if matches!(f.name, "Substitute" | "JSONSetElement") {
+            // A `[ ]` group: `19`, its count, its items last first
+            // (CAL-42b v1.3 §2.7, V19).
+            let mut out = Vec::new();
+            for a in self.args()? {
+                out.push(match a {
+                    Arg::One(n) => n,
+                    Arg::Group(mut g) => {
+                        let tok = counted(Code::Byte(codes::GROUP), g.len())?;
+                        g.reverse();
+                        Node { tok, args: g }
+                    }
+                });
+            }
+            out
         } else {
-            // `Case` refuses a `[ ]` group (CAL-42b §2.6 v1.2).
+            // A `[ ]` group is refused elsewhere (CAL-42b §2.6, §2.7).
             self.plain_args()?
         };
         let n = args.len();
@@ -321,7 +336,7 @@ impl P<'_> {
             .map(|(i, mut a)| {
                 // `Lookup`'s field is a whole-field reference (CAL-42b
                 // §2.6 v1.2: `E0 0001 17 …`).
-                let lookup = code == Code::Byte(codes::LOOKUP) && i == 0;
+                let lookup = matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
                 if (f.whole_arg(i) || lookup)
                     && let Tok::Field { whole, .. } = &mut a.tok
                 {
@@ -385,22 +400,22 @@ impl P<'_> {
 
     /// A `Let` binding, or a `While` initial one: a local name is its
     /// value and takes the next slot; a variable is `E3` value repetition
-    /// variable and uses up a slot (CAL-42a §2.7). 🔸 The slot is taken
-    /// after the value, so a `Let` inside the value numbers from it.
+    /// variable and uses up a slot (CAL-42a §2.7). A name the list already
+    /// binds is `E3` value 1 to the slot of its first binding, and uses up
+    /// a slot too (v1.3, V18). 🔸 The slot is taken after the value, so a
+    /// `Let` inside the value numbers from it.
     fn binding(&mut self) -> Result<Node, Error> {
         let target = self.target()?;
         let value = self.expr(0)?;
         let slot = self.take()?;
         Ok(match target {
-            Target::Local(name) => {
-                // A list that binds a name twice: its `06` is not
-                // described (CAL-42a §2.7 covers only `While`'s loop list).
-                if self.scope[self.list..].iter().any(|s| s.0 == name) {
-                    return Err(Error::Unsupported("a name bound twice in one list"));
+            Target::Local(name) => match self.scope[self.list..].iter().find(|s| s.0 == name) {
+                Some(&(_, first)) => assign(value, None, Node::leaf(Tok::Slot(first)))?,
+                None => {
+                    self.scope.push((name, slot));
+                    value
                 }
-                self.scope.push((name, slot));
-                value
-            }
+            },
             Target::Var(var, rep) => assign(value, rep, var)?,
         })
     }
@@ -432,39 +447,19 @@ impl P<'_> {
     }
 
     /// `F8 00`, the count of initial bindings, the bindings, the
-    /// condition, the count of loop bindings, each as `E3` value
-    /// repetition target, the result (CAL-42b §2.1 v1.2, [`codes::WHILE`]).
+    /// condition, the count of loop bindings, the loop bindings, the result
+    /// (CAL-42b v1.3 §2.1, [`codes::WHILE`]). The initial and loop lists
+    /// are one binding list (CAL-42a v1.3 §2.7).
     fn while_(&mut self) -> Result<Node, Error> {
         let mark = (self.scope.len(), self.next);
         self.expect(&Tok::LParen, "(")?;
         let list = std::mem::replace(&mut self.list, mark.0);
         let init = self.bindings(Self::binding)?;
-        self.list = list;
         self.expect(&Tok::Semi, ";")?;
         let cond = self.expr(0)?;
         self.expect(&Tok::Semi, ";")?;
-        let logic = self.bindings(|p| {
-            let target = p.target()?;
-            let value = p.expr(0)?;
-            let used = p.take()?;
-            let target = match target {
-                // A loop binding writes to the slot of the name's
-                // definition (CAL-42a §2.7). 🔸 A name new in the loop
-                // list gets the number it used up.
-                Target::Local(name) => {
-                    let slot = match p.scope.iter().rev().find(|s| s.0 == name) {
-                        Some(s) => s.1,
-                        None => {
-                            p.scope.push((name, used));
-                            used
-                        }
-                    };
-                    (Node::leaf(Tok::Slot(slot)), None)
-                }
-                Target::Var(v, rep) => (v, rep),
-            };
-            assign(value, target.1, target.0)
-        })?;
+        let logic = self.bindings(Self::binding)?;
+        self.list = list;
         self.expect(&Tok::Semi, ";")?;
         let result = self.expr(0)?;
         self.expect(&Tok::RParen, ")")?;

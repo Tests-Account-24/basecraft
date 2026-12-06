@@ -58,14 +58,45 @@ impl Context for File {
         })
     }
     fn is_related(&self, table: &str) -> bool {
-        table.eq_ignore_ascii_case("C")
+        table.eq_ignore_ascii_case("C") || table.eq_ignore_ascii_case("D")
     }
     fn record_count(&self, table: Option<&str>) -> Result<usize, u32> {
         match table.map(str::to_lowercase).as_deref() {
             None | Some("fnd") => Ok(50),
             Some("c") => Ok(10),
+            Some("d") => Ok(0),
             Some("tasks") => Ok(1),
             _ => Err(106),
+        }
+    }
+    /// `D` has no related record; a lower key gives `x` (LK14).
+    fn lookup_next(&self, _table: &str, _name: &str, higher: bool) -> Result<Value, u32> {
+        if higher {
+            Err(401)
+        } else {
+            Ok(Value::Text("x".into()))
+        }
+    }
+    /// `rp`: a repeating text field, `10`, `9`, empty (MM06).
+    fn repetitions(&self, _table: Option<&str>, name: &str) -> usize {
+        if name.eq_ignore_ascii_case("rp") { 3 } else { 1 }
+    }
+    fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<Value, u32> {
+        if name.eq_ignore_ascii_case("rp") {
+            let r = ["10", "9", ""];
+            return Ok(Value::Text(r.get(rep as usize - 1).unwrap_or(&"").to_string()));
+        }
+        self.record_field(table, name, 1, rep)
+    }
+    /// IDs 1–33 and 52–68 (CAL-21 §2.3).
+    fn found_ids(&self) -> Vec<u64> {
+        (1..=33).chain(52..=68).collect()
+    }
+    fn occurrence_ids(&self, name: &str) -> Option<Vec<u64>> {
+        match name.to_lowercase().as_str() {
+            "fnd" => Some(self.found_ids()),
+            "c" => Some((10..=19).collect()),
+            _ => None,
         }
     }
     fn record_field(
@@ -82,6 +113,8 @@ impl Context for File {
             (Some("c"), "id") => Ok(Value::number(cal02::Number::from_i64(9 + n as i64))),
             (None | Some("fnd"), "t") => Ok(Value::Text("f".into())),
             (None | Some("fnd"), "id") => Ok(Value::number(cal02::Number::from_i64(n as i64))),
+            (None | Some("fnd"), "rp") => self.field_rep(None, "rp", 1),
+            (Some("d"), "t") => Ok(Value::empty()),
             (None | Some("fnd" | "c" | "tasks"), _) => Err(102),
             _ => Err(106),
         }
@@ -401,5 +434,177 @@ fn lk10_lk12() {
 fn hx01() {
     for loc in [en(), fr()] {
         check(loc, &[("Length ( HexDecode ( \"414243\" ; \"x.bin\" ) )", "3", 0)]);
+    }
+}
+
+// ---------------------------------------------------------------- round 2
+// The round-2 answers (2026-12-05): CAL-10a v1.2 (IC07–IC09), CAL-10b
+// v1.0.4 (SC05–SC17), CAL-16 v1.6 (MM05, MM06), CAL-17 v1.4 (LK14),
+// CAL-18 v1.4 §2.8 (J), CAL-21 v1.1.2 (R01, V21).
+
+/// CAL-17 v1.4 §2.12 (LK14): no related record, no fail expression.
+#[test]
+fn lk14_no_related_record() {
+    check(
+        en(),
+        &[
+            ("Lookup ( D::t )", "?", 401),
+            (&ev("Lookup ( D::t )"), "401", 0),
+            ("Lookup ( D::t ; \"none\" )", "none", 0),
+            ("LookupNext ( D::t ; Higher )", "?", 401),
+            ("LookupNext ( D::t ; Lower )", "x", 0),
+        ],
+    );
+}
+
+/// CAL-10b v1.0.4 §2.3.1 (SC05–SC17): integers are not dates.
+#[test]
+fn sc05_sc17_integers_are_not_dates() {
+    let s = |v: &str, k: i32| format!("SortValues ( \"{v}\" ; {k} )");
+    let rows = [
+        (s("2¶1¶x¶1/1/2003", 3), "1/1/2003\r2\r1\rx\r"),
+        (s("x¶1/1/2003¶2¶1", 3), "1/1/2003\rx\r2\r1\r"),
+        (s("1/1/2003¶2¶x", 3), "1/1/2003\r2\rx\r"),
+        (s("2¶x¶1", 3), "2\rx\r1\r"),
+        (s("800000¶2¶1/1/2003", 3), "1/1/2003\r800000\r2\r"),
+        (s("2¶1", 3), "2\r1\r"),
+        (s("2¶1", -3), "2\r1\r"),
+        (s("1¶2", 3), "1\r2\r"),
+        (s("1¶2", -3), "1\r2\r"),
+        (s("2¶x", 3), "2\rx\r"),
+        (s("2¶x", -3), "x\r2\r"),
+        (s("x¶1/1/2003", 3), "1/1/2003\rx\r"),
+        (s("x¶1/1/2003", -3), "x\r1/1/2003\r"),
+        (s("3¶1/1/2003", 3), "1/1/2003\r3\r"),
+        (s("3¶1/1/2003", -3), "1/1/2003\r3\r"),
+        (s("y¶x", 3), "y\rx\r"),
+        (s("y¶x", -3), "y\rx\r"),
+        (s("2¶x¶1/1/2003¶1¶y", 3), "1/1/2003\r2\rx\r1\ry\r"),
+        (s("2¶x¶1/1/2003¶1¶y", -3), "x\ry\r1/1/2003\r2\r1\r"),
+        (s("5/1/2003¶1/1/2003", 3), "1/1/2003\r5/1/2003\r"),
+        (s("5/1/2003¶1/1/2003", -3), "5/1/2003\r1/1/2003\r"),
+        (s("800000¶1/1/2003", 3), "1/1/2003\r800000\r"),
+        (s("800000¶1/1/2003", -3), "1/1/2003\r800000\r"),
+    ];
+    let rows: Vec<(&str, &str, u32)> = rows.iter().map(|(e, t)| (e.as_str(), *t, 0)).collect();
+    check(fr(), &rows);
+}
+
+/// CAL-16 v1.6 §2.8 (MM05, MM06): a left-to-right pass; a repeating text
+/// field compares as text.
+#[test]
+fn mm05_mm06_mixed_and_repeating_text() {
+    check(
+        fr(),
+        &[
+            ("Max ( \"10\" ; \"9\" ; 5 )", "9", 0),
+            ("Max ( \"10\" ; 5 ; \"9\" )", "9", 0),
+            ("Max ( 5 ; \"10\" ; \"9\" )", "9", 0),
+            ("Max ( \"abc\" ; 5 ; \"9\" )", "9", 0),
+            ("Max ( fnd::rp )", "9", 0),
+            ("Min ( fnd::rp )", "10", 0),
+        ],
+    );
+}
+
+/// CAL-10a v1.2 §2.15 (IC07–IC09).
+#[test]
+fn ic07_ic09() {
+    check(
+        fr(),
+        &[
+            ("Code ( Proper ( Char ( 160 ) & \"a\" ) )", "9700160", 0),
+            ("Code ( Proper ( Char ( 160 ) & \"ab\" ) )", "980009700160", 0),
+            ("TrimAll ( \"漢字.\" ; 0 ; 1 )", "漢字 .", 0),
+            ("TrimAll ( \"a.漢字\" ; 0 ; 1 )", "a. 漢字", 0),
+            ("TrimAll ( \"a .\" ; 0 ; 1 )", "a .", 0),
+            ("Code ( Trim ( Char ( 8239 ) & \"a\" & Char ( 8239 ) ) )", "82390009708239", 0),
+            ("Code ( Trim ( Char ( 8192 ) & \"a\" & Char ( 8202 ) ) )", "97", 0),
+            ("Code ( Trim ( Char ( 8287 ) & \"a\" & Char ( 8197 ) ) )", "97", 0),
+        ],
+    );
+}
+
+/// CAL-21 v1.1.2 §2.3 (R01): the second parameter is a table occurrence
+/// name; the type constants.
+#[test]
+fn r01_record_ids_of_an_occurrence() {
+    check(
+        en(),
+        &[
+            ("GetRecordIDsFromFoundSet ( 3 )", "1-33\r52-68", 0),
+            ("GetRecordIDsFromFoundSet ( 3 ; \"fnd\" )", "1-33\r52-68", 0),
+            ("GetRecordIDsFromFoundSet ( 2 ; \"C\" )", "[10,11,12,13,14,15,16,17,18,19]", 0),
+            ("GetRecordIDsFromFoundSet ( 2 ; \"zz\" )", "?", 10),
+            ("GetRecordIDsFromFoundSet ( 2 ; \"\" )", "?", 10),
+            ("GetRecordIDsFromFoundSet ( 2 ; 2 )", "?", 10),
+            (&ev("GetRecordIDsFromFoundSet ( 2 ; \"C\" ; 1 )"), "1202", 0),
+            (
+                "ValueNumber & ROWID & ValueNumberRanges & JSONStringRanges & \"/\" & ROWMODID",
+                "0134/33",
+                0,
+            ),
+            ("Left ( GetRecordIDsFromFoundSet ( ROWID ) ; 8 )", "[\"1\",\"2\"", 0),
+            ("GetRecordIDsFromFoundSet ( ROWMODID )", "?", 1708),
+        ],
+    );
+}
+
+/// CAL-21 v1.1.2 §2.2, CAL-42b v1.3 §2.7 (V21): `GetFieldName` of a
+/// non-field is accepted and is 102.
+#[test]
+fn v21_get_field_name_of_a_non_field() {
+    check(
+        en(),
+        &[
+            ("GetFieldName ( 1 )", "?", 102),
+            (&ev("GetFieldName ( 1 )"), "102", 0),
+            (&ev("GetFieldName ( \"fnd::t\" )"), "102", 0),
+        ],
+    );
+    let mut f = File::new();
+    assert_eq!(
+        cal01::data_viewer("GetFieldName ( 1 )", fr(), &mut f),
+        "<Rubrique manquante>"
+    );
+}
+
+/// CAL-42b v1.3 §2.7 (V20): `WindowNames` alone is accepted.
+#[test]
+fn v20_window_names_alone() {
+    assert!(cal01::parse("WindowNames", en(), &File::new()).is_ok());
+}
+
+/// CAL-18 v1.4 §2.8: JSONValueExists, JSONAnyValuesExist, JSONUniqueValues.
+#[test]
+fn json_unlisted_functions() {
+    check(
+        en(),
+        &[
+            ("JSONValueExists ( \"[1,2,3]\" ; \"\" ; 2 )", "1", 0),
+            ("JSONValueExists ( \"[1,2,3]\" ; \"\" ; \"2\" )", "1", 0),
+            ("JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 2 )", "1", 0),
+            ("JSONValueExists ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; 5 )", "0", 0),
+            ("JSONValueExists ( \"[\\\"x\\\",\\\"y\\\"]\" ; \"\" ; \"y\" )", "1", 0),
+            ("JSONValueExists ( \"{\\\"a\\\":1}\" ; \"a\" ; 1 )", "0", 0),
+            ("JSONValueExists ( \"{\\\"a\\\":1}\" ; \"a\" ; JSONNumber )", "0", 0),
+            ("JSONValueExists ( \"{\\\"a\\\":{\\\"b\\\":1}}\" ; \"a.b\" ; JSONNumber )", "0", 0),
+            ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,2]\" )", "1", 0),
+            ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"\" ; \"[5,6]\" )", "0", 0),
+            ("JSONAnyValuesExist ( \"{\\\"a\\\":[1,2]}\" ; \"a\" ; \"[2]\" )", "1", 0),
+            ("JSONUniqueValues ( \"[1,2,2,3,1]\" ; \"\" )", "[1,2,3]", 0),
+            ("JSONUniqueValues ( \"[\\\"b\\\",\\\"a\\\",\\\"b\\\"]\" ; \"\" )", "[\"b\",\"a\"]", 0),
+            ("JSONUniqueValues ( \"{\\\"a\\\":[1,1,2]}\" ; \"a\" )", "[1,2]", 0),
+            ("JSONUniqueValues ( \"[1,\\\"1\\\",1.0,true]\" ; \"\" )", "[1,1.0,true]", 0),
+            ("JSONUniqueValues ( \"[{\\\"a\\\":1},{\\\"a\\\":2}]\" ; \"a\" )", "", 0),
+        ],
+    );
+    let text = |src: &str| evaluate(src, en(), &mut File::new()).text(en());
+    for (src, start) in [
+        ("JSONValueExists ( \"nope\" ; \"a\" ; JSONString )", "? * Line 1, Column 1"),
+        ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"5¶2\" ; JSONNumber )", "? * Line 1, Column 1"),
+        ("JSONAnyValuesExist ( \"[1,2,3]\" ; \"[5,2]\" ; \"[5]\" )", "? * Offset 2 in \"[5,2]\""),
+    ] {
+        assert!(text(src).starts_with(start), "{src}: {}", text(src));
     }
 }

@@ -574,6 +574,17 @@ pub(crate) fn entries(m: &BTreeMap<String, Json>) -> Vec<(&String, &Json)> {
     v
 }
 
+/// A value's text for the v1.4 §2.8 searches: a string's characters, a
+/// number as JSONGetElement reads it with `.`, else its compact form. So
+/// `"1"` matches `1`, and `1.0` does not (J32).
+pub(crate) fn text_key(j: &Json) -> String {
+    match j {
+        Json::Str(s) => s.clone(),
+        Json::Real(x) => real15(*x),
+        j => compact(j),
+    }
+}
+
 /// Compact JSON: no space, keys sorted (§2.1).
 pub(crate) fn compact(j: &Json) -> String {
     let mut s = String::new();
@@ -724,14 +735,23 @@ pub(crate) fn path(p: &str) -> Result<Vec<Seg>, String> {
                 continue;
             }
             let (inner, after) = r.split_once(']').unwrap_or((r, ""));
+            let syntax = |k: usize| {
+                let at = p.len() - r.len() + k;
+                Err(format!(
+                    "? * Offset {at} in \"{p}\"\r  JSON path syntax error."
+                ))
+            };
             if let Some(d) = inner.strip_prefix('-')
                 && !d.is_empty()
                 && d.bytes().all(|c| c.is_ascii_digit())
             {
-                let at = p.len() - r.len();
-                return Err(format!(
-                    "? * Offset {at} in \"{p}\"\r  JSON path syntax error."
-                ));
+                return syntax(0);
+            }
+            // v1.4 §2.8: digits followed by another character (`[5,2]`)
+            // fail at that character (🔸 only `,` observed).
+            let digits = inner.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && inner.as_bytes().get(digits) == Some(&b',') {
+                return syntax(digits);
             }
             segs.push(match inner.trim() {
                 "+" => Seg::Append,
