@@ -26,6 +26,7 @@ use fmstore::runtime::foundsteps::{self, Dest};
 use fmstore::runtime::navsteps;
 use fmstore::runtime::recordsteps as rs;
 use fmstore::runtime::{editsteps, fieldsteps};
+use fmstore::transactions::{Locks, reverts_on_error};
 use recordsteps::Recs;
 
 mod accounts;
@@ -91,6 +92,10 @@ pub enum Mode {
 /// What a window shows. The host owns it; scripts change it.
 #[derive(Debug, Clone)]
 pub struct Window {
+    /// Identifies the window among the file's windows: the record locks
+    /// of REC-07 §2.5 ([`fmstore::transactions::Locks`]). New Window gives
+    /// the next free one; the host's first window is 0.
+    pub id: u32,
     /// Current layout id (`[4].[5].[L]`).
     pub layout: u32,
     pub mode: Mode,
@@ -190,6 +195,7 @@ impl Default for Window {
     /// 100 %, toolbar and menu bar shown, 800 × 600.
     fn default() -> Window {
         Window {
+            id: 0,
             layout: 0,
             mode: Mode::Browse,
             found: Vec::new(),
@@ -682,6 +688,9 @@ struct Body {
     pres: Option<Vec<(u16, Option<u64>)>>,
     /// The layout when the call started (Go to Layout [original layout]).
     original_layout: u32,
+    /// The caller's revert on error, back when this call returns (REC-07
+    /// §2.4: on at the start of every script).
+    caller_revert_on_error: bool,
 }
 
 /// One script call.
@@ -695,6 +704,7 @@ fn bare_frame(layout: u32) -> Frame {
         kind: Default::default(),
         pres: None,
         original_layout: layout,
+        caller_revert_on_error: true,
     };
     Frame::new(0, Rc::from(""), body, Value::empty())
 }
@@ -873,6 +883,8 @@ pub struct Engine {
     /// Record being edited and its values before the first change
     /// (`None` for a new record), for Revert Record.
     open: Option<(u32, usize, Option<engine::Record>)>,
+    /// REC-07 §2.5: the window holding each open record (record index).
+    locks: Locks,
     /// Trigger information of the run (`Get ( TriggerKeystroke )`…), set
     /// by the host before [`Engine::start`].
     pub trigger: TriggerInfo,
@@ -896,10 +908,10 @@ pub struct Engine {
     /// Text of the last Cut, Copy, Copy Record (also given to
     /// [`Host::set_clipboard`]); Paste uses it when the host has none.
     pub clipboard: Option<String>,
-    /// Open Transaction: the data as it was before it.
+    /// Open Transaction: the records as they were before it.
     transaction: Option<Transaction>,
-    /// Set Revert Transaction on Error (on by default and again when the
-    /// run ends).
+    /// Set Revert Transaction on Error: on at the start of every script,
+    /// the caller's again when it returns (REC-07 §2.4, X12).
     revert_on_error: bool,
     /// Revert Transaction's custom error message (`Get ( LastErrorDetail )`).
     error_detail: String,
@@ -924,10 +936,16 @@ pub struct Timer {
     pub interval: f64,
 }
 
-/// An open transaction: the tables, found set and record before it, and
-/// the call level of the script that opened it (0 until the step ends).
+/// An open transaction (REC-07): each table's records, the found set and
+/// record before it, and the call level of the script that opened it (0
+/// until the step ends). Serial numbers, record ids and globals are not
+/// in it: a revert keeps them (X02, X13).
+// ponytail: the change set is a copy of the records, not fmstore's undo
+// log (`fmstore::transactions::Transaction` writes file bytes; the engine
+// holds its records in memory). Copying every table at Open costs memory
+// on big files.
 struct Transaction {
-    tables: Vec<engine::Table>,
+    records: Vec<(u32, Vec<engine::Record>)>,
     found: Vec<usize>,
     current: usize,
     level: usize,
@@ -1052,6 +1070,24 @@ fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
 
+/// The script editor's check on save (REC-07 §2.1, X14, through
+/// `fmstore::transactions::check_blocks`): unbalanced or nested Open
+/// Transaction blocks give « Action de script incorrecte. » and the
+/// script is not saved.
+pub fn check_transaction_blocks(steps: &[Step]) -> Result<(), &'static str> {
+    use fmstore::transactions::{StepKind, check_blocks};
+    let kinds: Vec<StepKind> = steps
+        .iter()
+        .map(|s| match s.id {
+            steps::sid::OPEN_TRANSACTION => StepKind::Open,
+            steps::sid::COMMIT_TRANSACTION => StepKind::Commit,
+            steps::sid::REVERT_TRANSACTION => StepKind::Revert,
+            _ => StepKind::Other,
+        })
+        .collect();
+    check_blocks(&kinds)
+}
+
 impl Engine {
     pub fn new(scripts: Vec<Script>) -> Engine {
         Engine {
@@ -1059,6 +1095,7 @@ impl Engine {
             session: Session::default(),
             last_choice: 0,
             open: None,
+            locks: Locks::default(),
             trigger: TriggerInfo::default(),
             last_error_location: String::new(),
             windows: Vec::new(),
@@ -1086,7 +1123,7 @@ impl Engine {
         let open = host.window().host.record_open;
         if open == 0 {
             if std::mem::take(&mut self.host_open) {
-                self.open = None;
+                self.close_open();
                 self.host_new = None;
             }
             return;
@@ -1104,6 +1141,7 @@ impl Engine {
                 .cloned();
             self.open = Some((table, r, now));
             self.host_open = true;
+            let _ = self.lock(host, table, r);
         }
         self.host_new = (open == 1).then_some((table, r));
     }
@@ -1197,6 +1235,7 @@ impl Engine {
             kind: Default::default(),
             pres: None,
             original_layout: host.window().layout,
+            caller_revert_on_error: std::mem::replace(&mut self.revert_on_error, true),
         };
         let name = Rc::from(script.name.as_str());
         run.stack.push(Frame::new(script.id, name, body, parameter));
@@ -1212,10 +1251,9 @@ impl Engine {
                 continue;
             }
             let Some(top) = run.stack.top_mut() else {
-                // Halt Script or a cancel reverts an open transaction.
-                if run.halted {
-                    self.revert_transaction(host);
-                }
+                // A block left open when the run ends (Exit Script, Halt
+                // Script, a cancel) is reverted (REC-07 v1.2 §2.7, X20, X21).
+                self.revert_transaction(host);
                 self.revert_on_error = true;
                 return Status::Finished(Outcome {
                     result: std::mem::replace(&mut run.result, Value::empty()),
@@ -1306,18 +1344,18 @@ impl Engine {
                 Self::halt(run);
                 return;
             }
-            // Validation and privilege errors revert an open transaction.
-            let reverts = matches!(err, 200..=299 | 500..=511);
-            if reverts
+            // REC-07 §2.4: an error reverts an open transaction, unless
+            // revert on error is off (fmstore's rule: not 101).
+            if reverts_on_error(err as u16)
                 && self.revert_on_error
                 && let Some(level) = self.revert_transaction(host)
             {
                 self.error_detail = self.last_error_location.clone();
-                return Self::after_revert(run, level);
+                return self.after_revert(run, level);
             }
         }
         match flow {
-            Flow::Reverted(level, _) => Self::after_revert(run, level),
+            Flow::Reverted(level, _) => self.after_revert(run, level),
             Flow::Next => top.pc += 1,
             Flow::Jump(j) => top.pc = j,
             Flow::Exit(v) => self.ret(run, host, v, false),
@@ -1333,18 +1371,71 @@ impl Engine {
     /// script's call level, `None` when no transaction is open.
     fn revert_transaction(&mut self, host: &mut dyn Host) -> Option<usize> {
         let t = self.transaction.take()?;
-        self.open = None;
-        host.db().tables = t.tables;
+        // The front window's open record goes; another window's stays
+        // open there (X16).
+        let me = host.window().id;
+        if let Some((table, r, _)) = self.open
+            && self.locks.holder(table, r as u32).is_none_or(|w| w == me)
+        {
+            self.close_open();
+        }
+        for (id, records) in t.records {
+            if let Some(x) = host.db().tables.iter_mut().find(|x| x.id == id) {
+                x.records = records;
+            }
+        }
         let w = host.window();
         w.found = t.found;
         w.current = t.current;
         Some(t.level)
     }
 
+    /// The open record is committed or dropped: its lock goes.
+    fn close_open(&mut self) {
+        if let Some((table, r, _)) = self.open.take()
+            && let Some(w) = self.locks.holder(table, r as u32)
+        {
+            self.locks.release(w, table, r as u32);
+        }
+    }
+
+    /// Opens record `r` of `table` for editing in the front window: 301
+    /// when another window holds it (REC-07 §2.5, `fmstore`'s [`Locks`]).
+    fn lock(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u16> {
+        let me = host.window().id;
+        // A window closed by the host since holds nothing.
+        if let Some(w) = self.locks.holder(table, r as u32)
+            && w != me
+            && !self.windows.iter().any(|x| x.id == w)
+        {
+            self.locks.close_window(w);
+        }
+        self.locks.open(me, table, r as u32)
+    }
+
+    /// A call was popped: the caller's revert on error is back.
+    fn popped(&mut self, f: Option<Frame>) {
+        if let Some(f) = f {
+            self.revert_on_error = f.body.caller_revert_on_error;
+        }
+    }
+
+    /// The script that opened a block returned without closing it: the
+    /// block is reverted (REC-07 v1.2 §2.7).
+    fn close_block(&mut self, host: &mut dyn Host, depth: usize) {
+        if self.transaction.as_ref().is_some_and(|t| t.level > depth) {
+            self.revert_transaction(host);
+        }
+    }
+
     /// After a revert: back in the script that opened the transaction
     /// (call `level`), on after its Commit Transaction.
-    fn after_revert(run: &mut Run, level: usize) {
-        run.stack.frames.truncate(level.max(1));
+    fn after_revert(&mut self, run: &mut Run, level: usize) {
+        let keep = level.max(1);
+        if let Some(f) = run.stack.frames.get(keep) {
+            self.revert_on_error = f.body.caller_revert_on_error;
+        }
+        run.stack.frames.truncate(keep);
         let Some(top) = run.stack.top_mut() else {
             return;
         };
@@ -1367,19 +1458,24 @@ impl Engine {
     fn ret(&mut self, run: &mut Run, host: &mut dyn Host, result: Value, halted: bool) {
         let kind = run.stack.frames.last().map(|c| c.body.kind);
         if run.stack.depth() <= 1 {
-            run.stack.pop();
+            let f = run.stack.pop();
+            self.popped(f);
             run.result = result;
             run.halted = halted;
             return;
         }
         if kind != Some(triggers::Kind::Script) {
-            run.stack.pop();
+            let f = run.stack.pop();
+            self.popped(f);
+            self.close_block(host, run.stack.depth());
             let kind = kind.unwrap_or_default();
             return self.trigger_returned(run, host, kind, &result);
         }
         // The caller reads the result and goes on after its Perform
         // Script, whose error is the sub-script's last one (SCR-03 §2.2).
-        run.stack.ret((!result.is_empty()).then_some(result));
+        let f = run.stack.ret((!result.is_empty()).then_some(result));
+        self.popped(f);
+        self.close_block(host, run.stack.depth());
         if let Some(top) = run.stack.top_mut() {
             top.pc += 1;
             top.body.pres = None;
@@ -1449,7 +1545,7 @@ impl Engine {
                 let err = match p {
                     _ if !yes => error::USER_CANCELED,
                     Pending::Delete { table, records } => {
-                        self.open = None;
+                        self.close_open();
                         delete_records(host, table, &records);
                         0
                     }
@@ -1678,6 +1774,14 @@ impl Engine {
             }
             return Ok(());
         };
+        // Another window's open record is committed there (REC-07 §2.5).
+        if self
+            .locks
+            .holder(table, r as u32)
+            .is_some_and(|w| w != host.window().id)
+        {
+            return Ok(());
+        }
         let skip = skip || self.transaction.as_ref().is_some_and(|t| t.skip_validation);
         if let Some(e) = host
             .db()
@@ -1700,7 +1804,7 @@ impl Engine {
             None if self.auto_enter() => host.db().assign_serials(table, r, engine::When::Commit),
             None => {}
         }
-        self.open = None;
+        self.close_open();
         self.edits.clear();
         self.last_visited = Some((table, r));
         Ok(())
@@ -2260,7 +2364,7 @@ impl Engine {
             }
             (StepParams::Records { dialog, .. }, id::DELETE_RECORD) => {
                 if host.window().mode == Mode::Find {
-                    self.open = None;
+                    self.close_open();
                     let w = host.window();
                     if w.current_request < w.requests.len() {
                         w.requests.remove(w.current_request);
@@ -2282,7 +2386,7 @@ impl Engine {
                 }
             }
             (StepParams::Records { dialog, .. }, id::DELETE_ALL_RECORDS) => {
-                self.open = None;
+                self.close_open();
                 let (table, _, _) = Self::context(host);
                 let found = host.window().found.clone();
                 if *dialog {
@@ -2680,8 +2784,34 @@ impl Engine {
         let mode = host.window().mode;
         let db = host.db();
         let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
-        t.field(f.field).ok_or(error::FIELD_MISSING)?;
+        let fd = t.field(f.field).ok_or(error::FIELD_MISSING)?;
+        let kind = fd.kind;
+        // A value out of a range validated « always » without override:
+        // 503 from the step itself, nothing written (REC-07 v1.1 X17,
+        // X18; fmstore's runtime does the same).
+        let o = fd.def.store_options();
+        let out_of_range = o.in_range() && o.validate_always() && o.no_override() && {
+            let text = v.to_text();
+            let n = |s: &str| s.trim().parse::<f64>().ok();
+            fd.range.as_ref().is_some_and(|(lo, hi)| {
+                !text.is_empty()
+                    && !(n(lo).is_none_or(|b| n(&text).is_some_and(|x| x >= b))
+                        && n(hi).is_none_or(|b| n(&text).is_some_and(|x| x <= b)))
+            })
+        };
         let tid = t.id;
+        if mode != Mode::Find
+            && matches!(
+                kind,
+                fmp12::schema::FieldKind::Calculated | fmp12::schema::FieldKind::Summary
+            )
+        {
+            // REC-07 X09: a calculation cannot be set.
+            return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
+        }
+        if mode != Mode::Find && out_of_range {
+            return Err(engine::Rule::Range.code());
+        }
         if mode == Mode::Find {
             if tid != table {
                 return Ok(()); // ponytail: related criteria not supported
@@ -2711,10 +2841,19 @@ impl Engine {
             .iter()
             .position(|t| t.id == tid)
             .ok_or(error::FIELD_MISSING)?;
-        // Setting a global opens no record (REC-02 v1.1 §2.3).
-        let global = db.tables[ti].is_global(key);
-        if !global && !matches!(&self.open, Some((ot, or, _)) if *ot == tid && *or == r) {
-            self.open = Some((tid, r, Some(db.tables[ti].records[r].clone())));
+        // Setting a global opens no record (REC-02 v1.1 §2.3), nor needs
+        // a lock; a record another window holds gives 301 (REC-07 §2.5).
+        if !db.tables[ti].is_global(key) {
+            self.lock(host, tid, r).map_err(u32::from)?;
+            if !matches!(&self.open, Some((ot, or, _)) if *ot == tid && *or == r) {
+                self.close_open();
+                let was = host.db().tables[ti].records[r].clone();
+                self.open = Some((tid, r, Some(was)));
+            }
+        } else {
+            // REC-02 v1.2 J02–J06: relationships see it at once, even with
+            // the cursor in the field.
+            host.db().tables[ti].held_globals.remove(&key);
         }
         // Lookups matching on the field copy again, stamps update (not
         // in a transaction that skips auto-enter).

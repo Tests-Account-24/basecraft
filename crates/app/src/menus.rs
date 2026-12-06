@@ -1056,6 +1056,7 @@ impl App {
         let browse = self.mode() == Mode::Browse;
         let target = browse && container::active(ctx).is_some();
         let field = self.insert_target(ctx).is_some();
+        let indexed = field && !self.in_global(ctx);
         let last = field
             && self
                 .edits
@@ -1078,7 +1079,8 @@ impl App {
                 "Current User Name",
             ),
             Sep,
-            it("Index…", "From Index…", "Ctrl+I", field, Act::FromIndex),
+            // REC-02 v1.2 J10: greyed in a global field (no index).
+            it("Index…", "From Index…", "Ctrl+I", indexed, Act::FromIndex),
             it(
                 "Du dernier enregistrement consulté",
                 "From Last Visited Record",

@@ -86,6 +86,11 @@ pub struct Table {
     /// Values of the global fields, by value key (`rep_key`): one per
     /// table, whatever the record (FORMAT.md §13, "Global fields").
     pub globals: BTreeMap<u32, String>,
+    /// REC-02 v1.1/v1.2 §2.2: a global being typed or pasted into in the
+    /// app, by value key: the value relationships keep using until the
+    /// field is exited (the app sets and clears it; a script's Set Field
+    /// is seen at once).
+    pub held_globals: BTreeMap<u32, String>,
     next_record_id: u32,
 }
 
@@ -164,6 +169,7 @@ impl Table {
             records: Vec::new(),
             containers: BTreeMap::new(),
             globals: BTreeMap::new(),
+            held_globals: BTreeMap::new(),
             next_record_id: 0,
         }
     }
@@ -498,6 +504,7 @@ impl Database {
                     fmp12::containers::read(file, t.id)?
                 },
                 globals: read_globals(file.bytes(), t.id)?,
+                held_globals: BTreeMap::new(),
             });
         }
         let saved = SavedRecords::default();
@@ -1078,8 +1085,10 @@ impl Database {
                     .fields
                     .get(&f.id)
                     .and_then(|x| x.side.next_serial.clone());
+                // An emptied next value (Set Next Serial Value `""`) is
+                // written: `0C` present, empty (REC-06 v1.2 V03).
                 if next.as_deref() != Some(f.def.serial_next.as_str())
-                    && !f.def.serial_next.is_empty()
+                    && (next.is_some() || !f.def.serial_next.is_empty())
                 {
                     moves.push((t.id, f.id, f.def.serial_next.clone()));
                 }
@@ -2481,15 +2490,17 @@ impl Database {
         let always = |p: &fmp12::graph::Predicate| {
             p.op == fmp12::graph::JoinOp::Cartesian || tb.is_global(fields(p).1)
         };
-        // This side's values once per record, not once per candidate.
+        // This side's values once per record, not once per candidate; a
+        // global being typed in the app counts with its value before.
+        let key = |r: usize, f: u32| match ta.held_globals.get(&f) {
+            Some(v) => ta
+                .field(f)
+                .map_or_else(Value::empty, |x| typed_in(v, x.data_type, &self.locale)),
+            None => self.value(ta.id, r, f),
+        };
         let sources: Vec<Vec<Value>> = records
             .iter()
-            .map(|&r| {
-                rel.predicates
-                    .iter()
-                    .map(|p| self.value(ta.id, r, fields(p).0))
-                    .collect()
-            })
+            .map(|&r| rel.predicates.iter().map(|p| key(r, fields(p).0)).collect())
             .filter(|vals: &Vec<Value>| {
                 // An empty key matches nothing (except through ×).
                 rel.predicates
@@ -2614,17 +2625,8 @@ fn external_name(t: &Table, dir: &str, name: &str, data: &[u8]) -> String {
             })
         })
     };
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
-        _ => (name, String::new()),
-    };
-    let mut n = name.to_string();
-    let mut i = 1;
-    while taken(&n) {
-        n = format!("{stem}_{i}{ext}");
-        i += 1;
-    }
-    n
+    // REC-08 v1.3 §2.5 (H06): `p_1.png`.
+    fmstore::containers::free_name(name, taken)
 }
 
 /// Number of repetitions of a field (1 for a non-repeating one).

@@ -3319,6 +3319,7 @@ fn draw_field(
             // While its refusal alert is open the field is not left.
             let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
+            let mut start = None;
             if let Some(s) = doc
                 .db
                 .tables
@@ -3327,6 +3328,7 @@ fn draw_field(
                 .and_then(|x| x.raw_mut(rec, key))
             {
                 let before = s.clone();
+                start = Some(before.clone());
                 match choices {
                     Some(values) => {
                         let mut picked = typed
@@ -3621,9 +3623,20 @@ fn draw_field(
                 // opened nor stamped (REC-02 §2.2).
                 if doc.db.table(t).is_some_and(|x| x.is_global(key)) {
                     ui.data_mut(|d| d.insert_temp(global_typed_id(), true));
+                    // REC-02 v1.1 §2.2, v1.2 J07–J09: relationships keep the
+                    // value from before the typing (or paste) until the
+                    // field is exited.
+                    if let (Some(tb), Some(v)) =
+                        (doc.db.tables.iter_mut().find(|x| x.id == t), start)
+                    {
+                        tb.held_globals.entry(key).or_insert(v);
+                    }
                 } else {
                     doc.db.touch(t, rec);
                 }
+            }
+            if left && let Some(tb) = doc.db.tables.iter_mut().find(|x| x.id == t) {
+                tb.held_globals.remove(&key);
             }
             let state = (changed, left, read, refusing);
             let edit = (edit_id, edit_before, sys_loc.as_ref());
@@ -3995,6 +4008,20 @@ impl App {
         self.script_wait_ui(&ctx);
         if let Some(d) = self.doc.as_ref() {
             self.workspace.ui(&ctx, d);
+        }
+        // REC-07 §2.1 (X14): a script with unbalanced or nested transaction
+        // blocks is not saved; the workspace stays open.
+        let refused = self.workspace.save.then(|| {
+            self.workspace
+                .scripts
+                .iter()
+                .find_map(|s| script::check_transaction_blocks(&s.steps).err())
+        });
+        if let Some(Some(msg)) = refused {
+            self.workspace.save = false;
+            self.workspace.open = true;
+            self.workspace.run = None;
+            self.messages.push((String::new(), msg.to_string()));
         }
         if std::mem::take(&mut self.workspace.save)
             && let Some(e) = self.engine.as_mut()

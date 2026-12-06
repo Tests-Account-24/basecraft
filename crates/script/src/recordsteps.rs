@@ -56,12 +56,22 @@ impl Records for Recs<'_> {
         }
     }
 
-    /// No other window holds a record here: the edit privilege only.
+    /// The edit privilege, then REC-07 §2.5: 301 when another window
+    /// holds the record ([`fmstore::transactions::Locks`]).
     fn lock(&mut self) -> Result<(), u16> {
-        self.may(RecordOp::Edit)
+        self.may(RecordOp::Edit)?;
+        match Engine::context(self.host) {
+            (table, _, Some(r)) => self.e.lock(self.host, table, r),
+            _ => Ok(()),
+        }
     }
 
-    fn release(&mut self) {}
+    fn release(&mut self) {
+        if let (table, _, Some(r)) = Engine::context(self.host) {
+            let w = self.host.window().id;
+            self.e.locks.release(w, table, r as u32);
+        }
+    }
 
     /// Another open record (a related one) is committed first.
     fn open(&mut self) -> Result<u16, RecordError> {
@@ -112,7 +122,9 @@ impl Records for Recs<'_> {
     }
 
     fn discard(&mut self) {
-        if let Some((table, r, Some(rec))) = self.e.open.take()
+        let open = self.e.open.clone();
+        self.e.close_open();
+        if let Some((table, r, Some(rec))) = open
             && let Some(t) = self.host.db().tables.iter_mut().find(|t| t.id == table)
             && let Some(x) = t.records.get_mut(r)
         {

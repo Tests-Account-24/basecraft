@@ -42,7 +42,7 @@ fn view_as_cycle_and_preview_pages() {
 use crate::steps::sid;
 
 /// Compiles a calculation in script context.
-fn calc(h: &TestHost, src: &str) -> Calc {
+pub(super) fn calc(h: &TestHost, src: &str) -> Calc {
     text::Names {
         db: &h.db,
         scripts: &[],
@@ -53,7 +53,7 @@ fn calc(h: &TestHost, src: &str) -> Calc {
 
 /// A raw step without inline reference: calculations at `[128 + i]`,
 /// option bits, bytes 22–23.
-fn rawp(id: u16, calcs: &[Calc], options: u32, arg: u16) -> Step {
+pub(super) fn rawp(id: u16, calcs: &[Calc], options: u32, arg: u16) -> Step {
     let mut s = raw_step(id, T, NAME, calcs, options);
     s.raw[6..20].fill(0);
     s.arg = arg;
@@ -95,7 +95,7 @@ fn with_fields(h: &mut TestHost) {
 
 /// Runs `steps` as script 1 with error capture on; the result is the
 /// last step's Exit Script value.
-fn go(h: &mut TestHost, steps: Vec<Step>) -> (Engine, Outcome) {
+pub(super) fn go(h: &mut TestHost, steps: Vec<Step>) -> (Engine, Outcome) {
     let mut all = vec![step(id::SET_ERROR_CAPTURE, StepParams::Switch(true))];
     all.extend(steps);
     let mut e = Engine::new(vec![script(1, all)]);
@@ -103,11 +103,11 @@ fn go(h: &mut TestHost, steps: Vec<Step>) -> (Engine, Outcome) {
     (e, o)
 }
 
-fn exit_c(h: &TestHost, src: &str) -> Step {
+pub(super) fn exit_c(h: &TestHost, src: &str) -> Step {
     step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(calc(h, src))))
 }
 
-fn var_c(h: &TestHost, name: &str, src: &str) -> Step {
+pub(super) fn var_c(h: &TestHost, name: &str, src: &str) -> Step {
     step(
         id::SET_VARIABLE,
         StepParams::SetVariable {
@@ -1109,7 +1109,7 @@ fn transactions() {
         open(),
         set_field(NAME, "\"Yves\""),
         commit(),
-        // No transaction open: error 3.
+        // No transaction open: nothing, 0 (REC-07, fmstore).
         rawp(sid::REVERT_TRANSACTION, &[], 0, 0),
         var_c(&h, "$b", "Get(LastError)"),
         open(),
@@ -1127,7 +1127,7 @@ fn transactions() {
         ),
     ];
     let (_, o) = go(&mut h, steps);
-    assert_eq!(o.result.to_text(), "Ann410Yves35001Nope");
+    assert_eq!(o.result.to_text(), "Ann410Yves05001Nope");
     assert_eq!(h.db.tables[0].records.len(), 4);
     // Halt Script reverts.
     let steps = vec![

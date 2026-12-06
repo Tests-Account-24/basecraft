@@ -323,6 +323,47 @@ fn rec06_e_vectors() {
     s.commit();
     s.new_record();
     assert_eq!(probe(&s), "abc1|-5|A8|2|next=abc2,-7,,A9,3|1", "E06");
+    // v1.2 V04: `A8` in a number field reads as 8 in calculations
+    // (`Database::value`). Gap: `Length ( eE )` is 1 here, 2 in FileMaker
+    // (the calculation values keep no typed text for a number).
+    let v04 = "eE + 0 & \"|\" & GetAsNumber ( eE ) & \"|\" & eE * 1 & \"|\" & (eE = 7) & \"|\" & (eE > 5)";
+    assert_eq!(s.eval(v04), "8|8|8|0|1", "V04");
+    assert_eq!(s.db.value(s.t, s.record(), s.field("eE")).to_text(), "8");
+    // V05: ExecuteSQL.
+    let sql = |q: &str| s.eval(&format!("ExecuteSQL ( \"{q}\" ; \",\" ; \"\" )"));
+    assert_eq!(
+        sql("SELECT eE FROM fnd WHERE eE IS NOT NULL"),
+        "7\r8",
+        "V05"
+    );
+    assert_eq!(sql("SELECT SUM(eE) FROM fnd"), "15", "V05 SUM");
+    // V06–V10: finds read it by its digits.
+    let ee = s.field("eE");
+    let tb = s.db.table(s.t).unwrap();
+    let find = |q: &str| -> Vec<String> {
+        let req = engine::Request {
+            criteria: vec![(ee, q.into())],
+            omit: false,
+        };
+        engine::find_from(&s.db, s.to, &[req])
+            .map(|f| {
+                f.iter()
+                    .map(|&r| tb.raw(r, ee).cloned().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (q, want) in [
+        ("7", "A7"),
+        ("A7", "A7"),
+        ("8", "A8"),
+        ("=A7", "A7"),
+        ("==7", "A7"),
+        (">6", "A7,A8"),
+        ("7...8", "A7,A8"),
+    ] {
+        assert_eq!(find(q).join(","), want, "find {q}");
+    }
     assert_eq!(s.saved_next(&["eA", "eB", "eE", "eF"]), "abc2,-7,A9,3");
 }
 
@@ -353,4 +394,36 @@ fn rec06_s01_next_value_survives_schema_edits() {
     .unwrap();
     assert_eq!(s.next(&["sN"]), "102");
     assert_eq!(s.saved_next(&["sN"]), "102");
+}
+
+/// v1.2 V01–V03: an emptied next value (Set Next Serial Value `""`) is
+/// saved as an empty `0C`; the next new record gets nothing and the next
+/// value becomes `1`, then the records get `1`, `2`.
+#[test]
+fn rec06_v_empty_next_value() {
+    let mut s = ser();
+    let f = s.field("sN");
+    let tb = s.db.tables.iter_mut().find(|x| x.id == s.t).unwrap();
+    tb.fields
+        .iter_mut()
+        .find(|x| x.id == f)
+        .unwrap()
+        .def
+        .serial_next = String::new();
+    assert_eq!(s.saved_next(&["sN"]), "", "V03");
+    s.new_record();
+    assert_eq!(
+        (s.values(&["sN"]), s.next(&["sN"])),
+        (String::new(), "1".into()),
+        "V01"
+    );
+    s.commit();
+    assert_eq!(s.values(&["sN"]), "", "V01 after commit");
+    s.new_record();
+    s.commit();
+    assert_eq!(
+        (s.values(&["sN"]), s.next(&["sN"])),
+        ("1".into(), "2".into()),
+        "V02"
+    );
 }

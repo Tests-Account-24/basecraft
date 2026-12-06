@@ -4159,4 +4159,24 @@ mod kittests {
         assert_eq!(ends(&h), n - 1);
         assert!(order(&h).iter().any(|n| n == "Sort by Name"));
     }
+
+    /// REC-07 §2.1 (X14): a block without Commit Transaction is not saved;
+    /// « Action de script incorrecte. » shows and the workspace stays open.
+    #[test]
+    fn unbalanced_transaction_not_saved() {
+        let Some(mut h) = workspace() else { return };
+        let before = h.state().engine.as_ref().unwrap().scripts.clone();
+        let ws = &mut h.state_mut().workspace;
+        ws.scripts[0].steps.push(Step::new(205));
+        ws.dirty = true;
+        ws.save = true;
+        h.run_steps(2);
+        let app = h.state();
+        assert_eq!(
+            app.messages.first().map(|m| m.1.as_str()),
+            Some("Action de script incorrecte.")
+        );
+        assert_eq!(app.engine.as_ref().unwrap().scripts, before);
+        assert!(app.workspace.open && app.workspace.dirty);
+    }
 }

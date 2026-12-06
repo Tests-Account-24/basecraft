@@ -85,10 +85,10 @@ fn rec08_vectors_round_trip() {
 
     let raw = |db: &Database, r: usize, f: u32| db.tables[0].raw(r, f).cloned().unwrap_or_default();
     let id = |s: String| -> u32 {
-        // C06: two decimal digits, then U+E000.
+        // C06: two upper-case hex digits (v1.3 H01), then U+E000.
         let d = s.strip_suffix('\u{E000}').expect("store reference");
         assert_eq!(d.len(), 2, "{s:?}");
-        d.parse().unwrap()
+        u32::from_str_radix(d, 16).unwrap()
     };
     let store = read_store_of(&saved, t).unwrap();
     let entry = |r: usize, f: u32| &store.entries[&id(raw(&db, r, f))];

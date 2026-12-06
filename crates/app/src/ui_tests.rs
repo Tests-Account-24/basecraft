@@ -3365,6 +3365,13 @@ fn globals_and_serials_in_the_app() {
     h.run_steps(2);
     assert!(h.state().editing.is_none(), "G03: the record is not opened");
     assert_eq!(value(&h, 1, gt), "alpha");
+    // REC-02 v1.2 J07: while the cursor is in it, relationships keep the
+    // value from before the typing; exited (J08), the new one.
+    let held = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        d.db.table(t).unwrap().held_globals.get(&gt).cloned()
+    };
+    assert_eq!(held(&h).as_deref(), Some(""), "J07");
     let d = h.state().doc.as_ref().unwrap();
     let saved = saved_bytes(d, None).unwrap();
     let on_disk = fmstore::records::read_global(&saved, t, u16::try_from(gt).unwrap());
@@ -3372,6 +3379,7 @@ fn globals_and_serials_in_the_app() {
     retype(&mut h, 0, "zz");
     h.run_steps(2);
     assert!(h.state().editing.is_some(), "G17: typing into t opens it");
+    assert_eq!(held(&h), None, "J08: gT was exited");
     // N02–N03 (records 1 and 2 took 1 and 2).
     h.state_mut().new_record();
     h.run_steps(2);

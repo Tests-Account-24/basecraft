@@ -162,12 +162,11 @@ impl Glb {
     }
 }
 
-/// GAP (not REC-02's): the engine evaluates an unstored calculation even
-/// when every field it references is empty, and Manage Database does not
-/// tick « Ne pas évaluer si toutes les rubriques référencées sont vides »,
-/// so `kG` reads `!` where FileMaker shows nothing (G01, P02). The spec's
-/// line, with that difference.
-fn unstored_gap(spec: &str) -> String {
+/// REC-02 v1.2 J01: Manage Database leaves « Ne pas évaluer si toutes
+/// les rubriques référencées sont vides » unchecked on `kG`, and with it
+/// unchecked `gT & "!"` reads `!` when `gT` is empty (G01 and P02 were
+/// read with the option checked).
+fn unchecked(spec: &str) -> String {
     spec.replace("kG=|", "kG=!|")
 }
 
@@ -175,7 +174,7 @@ fn unstored_gap(spec: &str) -> String {
 fn rec02_vectors() {
     let mut g = Glb::new();
     let empty = "gT=|gN=|gR=,,|gD=|kG=|kL=|50";
-    assert_eq!(g.probe(10), unstored_gap(empty), "G01");
+    assert_eq!(g.probe(10), unchecked(empty), "G01");
     assert_eq!(g.dump().1, "", "glb_a");
     g.set(0, "gT", 1, "alpha");
     assert_eq!(g.probe(0), "gT=alpha|gN=|gR=,,|gD=|kG=alpha!|kL=|50", "G03");
@@ -230,7 +229,7 @@ fn rec02_vectors() {
     g.set(51, "gT", 1, "");
     assert_eq!(
         g.probe(51),
-        unstored_gap("gT=|gN=3|gR=r1,r2,r3|gD=05/03/2026|kG=|kL=jean-pierre Martin|52"),
+        unchecked("gT=|gN=3|gR=r1,r2,r3|gD=05/03/2026|kG=|kL=jean-pierre Martin|52"),
         "P02"
     );
     g.set(51, "gR", 2, "");
@@ -276,4 +275,23 @@ fn rec02_global_on_the_target_side() {
     g.set(6, "gN", 1, "");
     assert_eq!(km(&g), "50|50", "H11");
     assert_eq!(g.db.value(g.t, 6, g.f("kL")).to_text(), "|50", "H11");
+}
+
+/// v1.1 H05–H07, v1.2 J07–J09: while the app holds a global being typed
+/// (`Table::held_globals`), relationships keep its value from before; the
+/// field exited, they follow the new one. Reads of the field itself see
+/// the new value at once.
+#[test]
+fn rec02_held_global_while_typing() {
+    let mut g = Glb::new();
+    g.set(6, "gN", 1, "3");
+    let kl = |g: &Glb| g.db.value(g.t, 6, g.f("kL")).to_text();
+    assert_eq!(kl(&g), "jean-pierre Martin|50");
+    let gn = g.f("gN");
+    g.db.tables[0].held_globals.insert(gn, "3".into());
+    g.set(6, "gN", 1, "5");
+    assert_eq!(g.db.value(g.t, 6, gn).to_text(), "5");
+    assert_eq!(kl(&g), "jean-pierre Martin|50", "H05, H06: the old value");
+    g.db.tables[0].held_globals.clear();
+    assert_eq!(kl(&g), "marié|50", "H07: exited");
 }

@@ -265,8 +265,10 @@ pub fn apply_auto_enter(
 /// REC-06 §2.1: the serial fields of `when` (on creation at
 /// [`When::Create`], on commit at [`When::Commit`]) get their next value,
 /// replacing any value `rec` holds (a duplicate's copy), and the next
-/// value advances. 🔸 An empty `0C` assigns nothing. `fields` holds the
-/// next values ([`SideKeys::next_serial`]); the caller stores them.
+/// value advances. An empty `0C` (v1.2, *Set Next Serial Value* `""`)
+/// assigns nothing, and the next value becomes `SerialIncrement` of the
+/// empty text, `1` (V01, V02). `fields` holds the next values
+/// ([`SideKeys::next_serial`]); the caller stores them.
 pub fn serials(rec: &mut Record, fields: &mut [AutoField], when: When) {
     for f in fields {
         let o = f.options;
@@ -274,9 +276,11 @@ pub fn serials(rec: &mut Record, fields: &mut [AutoField], when: When) {
             When::Create => o.serial_on_create(),
             When::Commit => o.serial_on_commit(),
         };
-        if let (true, Some(s)) = (on, f.side.next_serial.clone().filter(|s| !s.is_empty())) {
+        if let (true, Some(s)) = (on, f.side.next_serial.clone()) {
             f.side.next_serial = Some(next_serial(&s, o.serial_increment()));
-            rec.fields.entry(f.id).or_default().insert(1, s);
+            if !s.is_empty() {
+                rec.fields.entry(f.id).or_default().insert(1, s);
+            }
         }
     }
 }
