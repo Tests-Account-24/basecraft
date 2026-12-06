@@ -649,8 +649,11 @@ fn template_list_layout() {
         "(Laptop) Tj",
         "(Desk) Tj",
         "(Purchase Date) Tj",
-        // The total with the field object's currency format, as FileMaker shows it.
-        "($1,500.50) Tj",
+        // The total with the field object's currency format. The object
+        // uses the system's separators (flag 4000, LAY-03 v1.3 §2.9), so
+        // on the default (French) system locale FileMaker shows it
+        // grouped with a narrow no-break space and a decimal comma.
+        "($1\u{202F}500,50) Tj",
     ] {
         assert!(has(&bytes, s), "{s}");
     }
