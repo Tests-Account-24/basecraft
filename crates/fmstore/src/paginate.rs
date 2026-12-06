@@ -29,9 +29,12 @@
 //!   part that does not fit is cut at the limit and continues at the top
 //!   of the next page, after its header ([`PlacedPart::from`]); with
 //!   « Ne pas placer le reste sur la page suivante » (256) the rest is not
-//!   placed at all. A part with no room left on the page is not cut.
-//!   Choice (🔸 how a text cut in the middle is drawn): an object prints
-//!   in the piece holding its top ([`PlacedPart::holds`]).
+//!   placed at all. A part with no room left on the page is not cut. Any
+//!   part with the option is cut, sub-summaries included (v1.5 PR11; 🔸
+//!   grand summaries, never seen cut, are treated the same). A text
+//!   crossing the cut is split between its lines (v1.5 PR12,
+//!   [`line_in_piece`], [`line_shift`]); other objects print in the piece
+//!   holding their top ([`PlacedPart::holds`]).
 //!
 //! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
@@ -190,6 +193,35 @@ impl PlacedPart {
         let whole = self.from == 0.0 && self.height >= part_height;
         whole || (self.from..self.from + self.height).contains(&top)
     }
+
+    /// Whether an object from `top` to `bottom` (part coordinates)
+    /// reaches into this piece.
+    pub fn meets(&self, top: f64, bottom: f64, part_height: f64) -> bool {
+        self.holds(top, part_height) || (top < self.from + self.height && bottom > self.from)
+    }
+
+    /// v1.5 §2.7 (PR12): whether a text line ending at `bottom` (part
+    /// coordinates) prints in this piece ([`line_in_piece`]).
+    pub fn keeps_line(&self, bottom: f64, part_height: f64) -> bool {
+        line_in_piece(self.from, self.height, part_height, bottom)
+    }
+}
+
+/// PRN-01 v1.5 §2.7 (PR12): a text crossing a cut is split between its
+/// lines. A line ending at `bottom` (part coordinates) prints in the
+/// piece from `from`, `height` tall, of a part `part_height` tall, when
+/// it ends inside it: a line crossing the cut goes to the next piece, and
+/// no line is in two pieces. A one-line text is wholly in one piece.
+pub fn line_in_piece(from: f64, height: f64, part_height: f64, bottom: f64) -> bool {
+    let (first, last) = (from <= 0.0, from + height >= part_height);
+    (first || bottom > from) && (last || bottom <= from + height)
+}
+
+/// How far the lines a piece from `from` keeps move down: when the first
+/// one (`first_top`, part coordinates) crossed the cut, to the piece's
+/// top (🔸 PR12 shows the rest « at the top of the next » page).
+pub fn line_shift(from: f64, first_top: f64) -> f64 {
+    (from - first_top).max(0.0)
 }
 
 #[derive(Debug, Clone, PartialEq)]

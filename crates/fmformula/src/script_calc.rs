@@ -81,12 +81,11 @@
 //!   per property); `Self` is the object's field, typed (dates and times
 //!   included). A « La valeur » condition stores its operand (`05`) and
 //!   operator (effects field 3): `Self` is compared with the operand
-//!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12), `IsEmpty`
-//!   (13), `Get ( CurrentDate )` (14–16); v1.1: 1 (between `05` and the
-//!   month/day/year value of `06`, bounds included 🔸); v1.2: 2 (the
-//!   negation of 1); v1.3 §2.6, strict: 17 `Self < today − days`, 18
-//!   `Self > today + days`, 19 `Self > today − days`, 20 `Self < today +
-//!   days` (🔸 other day counts, timestamps, empty values). A condition
+//!   (3–8), `PatternCount` (9, 10), `Left` / `Right` (11, 12); v1.1: 1
+//!   (between `05` and the month/day/year value of `06`, bounds included
+//!   🔸); v1.2: 2 (the negation of 1); v1.4: 13–20 store their whole test
+//!   in `05` (`IsEmpty ( Self )`, `GetAsDate ( Self ) < Get ( CurrentDate
+//!   )`…, [`operator_source`]), evaluated as a formula. A condition
 //!   whose checkbox is off (mask bit 1 clear, v1.2) or without its
 //!   calculation `05` (pasted as XML, v1.3) applies nothing. [`value_condition`], [`between_condition`],
 //!   [`formula_condition`], [`operand_source`] and [`stored_value`] build
@@ -122,8 +121,8 @@ use fmstore::layouts::{
     CondStyle, Condition, DEFAULT_WIDTH, DISPLAY_EDIT, Effects, LayoutObjects, OBJ_BUTTON,
     OBJ_BUTTON_BAR, OBJ_FIELD, OBJ_LINE, OBJ_POPOVER, OBJ_POPOVER_BUTTON, OBJ_PORTAL,
     OBJ_RECTANGLE, OBJ_SLIDE_CONTROL, OBJ_SLIDE_PANEL, OBJ_TAB_CONTROL, OBJ_TAB_PANEL, OBJ_TEXT,
-    OBJ_WEB_VIEWER, OP_BETWEEN, OP_LESS_DAYS_AFTER, OP_LESS_DAYS_BEFORE, OP_MORE_DAYS_AFTER,
-    OP_NOT_BETWEEN, decode_format, display_area, read_layout_list, read_layouts, read_objects,
+    OBJ_WEB_VIEWER, OP_BETWEEN, OP_LESS_DAYS_BEFORE, OP_MORE_DAYS_AFTER, OP_NOT_BETWEEN,
+    decode_format, display_area, read_layout_list, read_layouts, read_objects,
 };
 use fmstore::merge::{self, SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
 use fmstore::occurrences::{read_occurrences, read_sources};
@@ -490,19 +489,14 @@ impl ScriptCalc {
         let Some(calc) = &c.calc else {
             return false;
         };
-        // 13–16 take no value: their operand is not read.
-        let decoded = if (13..=16).contains(&op) {
-            self.context(rt).map(|ctx| (ctx, Expr::Lit(Value::empty())))
-        } else {
-            self.decoded(calc, rt).map(|(ctx, e)| (ctx, (*e).clone()))
-        };
-        let Ok((ctx, operand)) = decoded else {
+        let Ok((ctx, operand)) = self.decoded(calc, rt).map(|(ctx, e)| (ctx, (*e).clone())) else {
             return false;
         };
         let second = matches!(op, OP_BETWEEN | OP_NOT_BETWEEN)
             .then(|| self.second_operand(&c.second, this))
             .flatten();
-        let test = if op == 0 {
+        // A formula, and v1.4 operators 13–20, store the whole test.
+        let test = if op == 0 || (13..=OP_LESS_DAYS_BEFORE).contains(&op) {
             Some(operand)
         } else {
             value_test(op, operand, second)
@@ -570,15 +564,12 @@ fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts:
     read_objects(&rt.file, layout).ok()?.get(id).cloned()
 }
 
-/// LAY-05 §2.2: « La valeur » operator `op` between `Self` and `x` (and
-/// `y` for « est (non) comprise entre », both bounds included 🔸) (module
-/// notes); v1.3 §2.6, all strict: 14 `v < today`, 15 `v = today`, 16
-/// `v > today`, 17 `today − v > x`, 18 `v − today > x`, 19 `today − v <
-/// x`, 20 `v − today < x`.
+/// LAY-05 §2.2: « La valeur » operator `op` (1–12) between `Self` and
+/// `x` (and `y` for « est (non) comprise entre », both bounds included
+/// 🔸) (module notes). 13–20 store their test ([`operator_source`]).
 fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
     let s = || Expr::Call("Self", Vec::new());
     let cmp = |c, a: Expr, b: Expr| Expr::Binary(BinOp::Cmp(c), Box::new(a), Box::new(b));
-    let today = || Expr::Get("CurrentDate");
     Some(match op {
         3 => cmp(Cmp::Eq, s(), x),
         4 => cmp(Cmp::Ne, s(), x),
@@ -596,10 +587,6 @@ fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
             let part = if op == 11 { "Left" } else { "Right" };
             cmp(Cmp::Eq, Expr::Call(part, vec![s(), n]), x)
         }
-        13 => Expr::Call("IsEmpty", vec![s()]),
-        14 => cmp(Cmp::Lt, s(), today()),
-        15 => cmp(Cmp::Eq, s(), today()),
-        16 => cmp(Cmp::Gt, s(), today()),
         OP_BETWEEN => Expr::Binary(
             BinOp::And,
             Box::new(cmp(Cmp::Ge, s(), x)),
@@ -610,21 +597,6 @@ fn value_test(op: u64, x: Expr, y: Option<Expr>) -> Option<Expr> {
             Box::new(cmp(Cmp::Lt, s(), x)),
             Box::new(cmp(Cmp::Gt, s(), y?)),
         ),
-        OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => {
-            // « après » (17, 19): today is after the value, `v` vs today − x;
-            // « avant » (18, 20): `v` vs today + x.
-            let after = matches!(op, OP_MORE_DAYS_AFTER | OP_LESS_DAYS_AFTER);
-            let day = Expr::Binary(
-                if after { BinOp::Sub } else { BinOp::Add },
-                Box::new(today()),
-                Box::new(x),
-            );
-            let c = match op {
-                OP_MORE_DAYS_AFTER | OP_LESS_DAYS_BEFORE => Cmp::Lt,
-                _ => Cmp::Gt,
-            };
-            cmp(c, s(), day)
-        }
         _ => return None,
     })
 }
@@ -689,12 +661,33 @@ fn compiled(
     })
 }
 
+/// LAY-05 v1.4: the calculation (`05`) a confirmed condition with value
+/// operator 13–20 stores, `days` (17–20) compiled as a number; `None`
+/// for other operators (they store their operand).
+pub fn operator_source(op: u64, days: &str, loc: &'static LocaleElements) -> Option<String> {
+    const SINCE: &str = "( Get ( CurrentDate ) - GetAsDate ( Self ) )";
+    const UNTIL: &str = "( GetAsDate ( Self ) - Get ( CurrentDate ) )";
+    let x = || operand_source(days, DataType::Number, loc);
+    Some(match op {
+        13 => "IsEmpty ( Self )".into(),
+        14 => "GetAsDate ( Self ) < Get ( CurrentDate )".into(),
+        15 => "GetAsDate ( Self ) = Get ( CurrentDate )".into(),
+        16 => "GetAsDate ( Self ) > Get ( CurrentDate )".into(),
+        17 => format!("{SINCE} > {}", x()),
+        18 => format!("{UNTIL} > {}", x()),
+        19 => format!("{SINCE} < {}", x()),
+        20 => format!("{UNTIL} < {}", x()),
+        _ => return None,
+    })
+}
+
 /// LAY-05: a « La valeur » condition, operator `op` (3–20, §2.2) with
 /// the typed `text`: the operand compiled from [`operand_source`], the
 /// text kept for `01` (v1.1: a date as month/day/year), `op` in the
-/// effects. Operators 13–16 take no value (empty text; `05` holds `""`
-/// 🔸); 17–20 take a day count (`01`, compiled as a number; v1.2 §2.5:
-/// `06` empty). 1 and 2 go through [`between_condition`].
+/// effects. Operators 13–20 store their whole test in `05`
+/// ([`operator_source`]): 13–16 take no value (empty text), 17–20 a day
+/// count (`01`; v1.2 §2.5: `06` empty). 1 and 2 go through
+/// [`between_condition`].
 pub fn value_condition(
     op: u64,
     text: &str,
@@ -706,18 +699,16 @@ pub fn value_condition(
     if !(3..=OP_LESS_DAYS_BEFORE).contains(&op) {
         return Err(Error::Unsupported("LAY-05 operator without known storage"));
     }
-    let (text, calc) = match op {
-        // v1.3 §2.6: confirmed conditions store a calculation; 🔸 its
-        // form for these operators (an empty text here, never read).
-        13..=16 => (
-            String::new(),
-            compiled(&operand_source("", DataType::Text, loc), loc, names)?,
+    let (text, calc) = match operator_source(op, text, loc) {
+        Some(src) => (
+            if op >= OP_MORE_DAYS_AFTER {
+                text.to_string()
+            } else {
+                String::new()
+            },
+            compiled(&src, loc, names)?,
         ),
-        OP_MORE_DAYS_AFTER..=OP_LESS_DAYS_BEFORE => (
-            text.to_string(),
-            compiled(&operand_source(text, DataType::Number, loc), loc, names)?,
-        ),
-        _ => (
+        None => (
             stored_value(text, ty, loc),
             compiled(&operand_source(text, ty, loc), loc, names)?,
         ),

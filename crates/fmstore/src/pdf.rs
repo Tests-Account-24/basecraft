@@ -440,6 +440,11 @@ pub fn draw_pages(
     opts: &PdfOptions,
 ) -> Vec<PdfPage> {
     let measure = |t: &str| font.width(t, opts.font_size);
+    // One text line's height, as `plain_text` steps it.
+    let units = f64::from(font.units);
+    let line = (f64::from(font.ascent) - f64::from(font.descent) + f64::from(font.line_gap))
+        * opts.font_size
+        / units;
     pages
         .iter()
         .map(|page| PdfPage {
@@ -450,15 +455,18 @@ pub fn draw_pages(
                     let i = part_index(report, &placed.placed)?;
                     let part = parts.get(i)?;
                     // A cut piece (PRN-01 v1.4 §2.7) shows the objects
-                    // whose top is in it, moved up by where it starts.
-                    let top = part.top().unwrap_or(0.0) + placed.from;
+                    // whose top is in it, moved up by where it starts; a
+                    // text reaching into it, the lines it keeps (v1.5).
+                    let part_top = part.top().unwrap_or(0.0);
+                    let top = part_top + placed.from;
                     let height = report.get(i).map_or(0.0, |r| r.height);
                     let objs: Vec<&Object> = objects
                         .iter()
                         .filter(|o| part.objects.contains(&o.id))
                         .filter(|o| {
-                            o.bounds
-                                .is_none_or(|b| placed.holds(b.top - top + placed.from, height))
+                            o.bounds.is_none_or(|b| {
+                                placed.meets(b.top - part_top, b.bottom - part_top, height)
+                            })
                         })
                         .collect();
                     let text = |o: &Object| content(page, placed, o);
@@ -467,20 +475,36 @@ pub fn draw_pages(
                         .iter()
                         .filter_map(|d| {
                             let o = objs.iter().find(|o| o.id == d.id)?;
-                            let bounds = Bounds {
+                            let mut bounds = Bounds {
                                 top: d.bounds.top - top,
                                 bottom: d.bounds.bottom - top,
                                 ..d.bounds
                             };
+                            let rel = d.bounds.top - part_top;
                             if o.kind == OBJ_LINE {
-                                return Some(Shape::Fill {
+                                return placed.holds(rel, height).then_some(Shape::Fill {
                                     bounds,
                                     rgb: opts.line_rgb,
                                 });
                             }
+                            // v1.5 PR12: the lines ending in this piece.
+                            let all = content(page, placed, o)?;
+                            let lines: Vec<(usize, &str)> = all
+                                .split(['\r', '\n'])
+                                .enumerate()
+                                .filter(|(k, _)| {
+                                    placed.keeps_line(rel + (*k as f64 + 1.0) * line, height)
+                                })
+                                .collect();
+                            let first = lines.first()?.0 as f64 * line;
+                            let dy = first + crate::paginate::line_shift(placed.from, rel + first);
+                            bounds.top += dy;
+                            bounds.bottom = (bounds.bottom + dy - first)
+                                .max(bounds.top + lines.len() as f64 * line);
+                            let text: Vec<&str> = lines.iter().map(|l| l.1).collect();
                             Some(Shape::Text {
                                 bounds,
-                                text: content(page, placed, o)?,
+                                text: text.join("\n"),
                                 font: 0,
                                 size: opts.font_size,
                                 rgb: opts.text_rgb,

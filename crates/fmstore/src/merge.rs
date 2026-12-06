@@ -7,8 +7,10 @@
 //!   [`id_value`], `03 D00002`), then 2 for the field (`01 07`), in
 //!   upper-case hex ([`encode_ref`], [`decode_ref`]). The prefix's second
 //!   character is U+0001 for a field written without its occurrence
-//!   (`<<t>>`, [`MERGE_OWN`]), U+0002 with it ([`MERGE_QUALIFIED`]). Both
-//!   prefixes and the bare hex are read; the prefix is always written;
+//!   (`<<t>>`), U+0002 with it; the third is the number of hex digits
+//!   ([`merge_prefix`], v1.3: U+0010 when a field id above 127 takes two
+//!   bytes, `02 80 7F` for field 255). Both prefixes and the bare hex are
+//!   read; the prefix is always written;
 //! - symbols are numbers: `{{1015}}` page, `{{1020}}` record, `{{1002}}`
 //!   date, `{{1029}}` time ([`SYMBOLS`], French names);
 //! - everything else (`<<$$v>>`, an unknown `<<v>>`, `{{PageNumber}}`) is
@@ -17,8 +19,7 @@
 //! [`scan`] finds the `<<…>>` / `{{…}}` placeholders; [`to_stored`] and
 //! [`to_display`] convert between the two forms over the file's names.
 //! Choices (🔸): names match without case; an unqualified `<<field>>`
-//! is a field of the layout's occurrence (`own`); a field id above 127
-//! (3-byte key) is written unpadded (16 digits) after the same prefix;
+//! is a field of the layout's occurrence (`own`);
 //! `{{NomUtilisateur}}`'s number is unknown, so it stays as typed.
 
 use crate::fields::read_fields;
@@ -79,30 +80,41 @@ pub fn encode_ref(r: FieldRef) -> Option<String> {
     Some(b.iter().map(|b| format!("{b:02X}")).collect())
 }
 
-/// LAY-09 v1.2 §2.4: the prefix of a merge field written without its
-/// occurrence name (`<<t>>`).
-pub const MERGE_OWN: &str = "\u{1}\u{1}\u{e}";
-/// The prefix of a merge field written with it (`<<fnd::t>>`).
-pub const MERGE_QUALIFIED: &str = "\u{1}\u{2}\u{e}";
+/// LAY-09 v1.3 §2.4: the prefix before `digits` hex digits: U+0001,
+/// then U+0001 for a field written without its occurrence name (`<<t>>`)
+/// or U+0002 with it (`<<fnd::t>>`), then the number of hex digits
+/// (U+000E for 14, U+0010 for 16).
+pub fn merge_prefix(qualified: bool, digits: usize) -> String {
+    let len = char::from_u32(digits as u32).unwrap_or('\u{e}');
+    format!("\u{1}{}{len}", if qualified { '\u{2}' } else { '\u{1}' })
+}
 
 /// The stored inside of `<<…>>` for field `r`: the prefix (`qualified`:
 /// written with its occurrence name) and the hex.
 pub fn encode_merge(r: FieldRef, qualified: bool) -> Option<String> {
-    let prefix = if qualified {
-        MERGE_QUALIFIED
-    } else {
-        MERGE_OWN
-    };
-    Some(format!("{prefix}{}", encode_ref(r)?))
+    let hex = encode_ref(r)?;
+    Some(format!("{}{hex}", merge_prefix(qualified, hex.len())))
 }
 
-/// The field of a stored merge field's hex, after [`MERGE_OWN`],
-/// [`MERGE_QUALIFIED`] or bare; `None` when it is not one.
+/// The hex of a stored merge field and whether it was written without
+/// its occurrence name: after a [`merge_prefix`] whose length character
+/// matches, or bare (`false`).
+fn strip_prefix(s: &str) -> (&str, bool) {
+    let mut c = s.chars();
+    match (c.next(), c.next(), c.next()) {
+        (Some('\u{1}'), Some(q @ ('\u{1}' | '\u{2}')), Some(n))
+            if n as usize == c.as_str().len() =>
+        {
+            (c.as_str(), q == '\u{1}')
+        }
+        _ => (s, false),
+    }
+}
+
+/// The field of a stored merge field's hex, after [`merge_prefix`] or
+/// bare; `None` when it is not one.
 pub fn decode_ref(s: &str) -> Option<FieldRef> {
-    let s = [MERGE_OWN, MERGE_QUALIFIED]
-        .iter()
-        .find_map(|p| s.strip_prefix(p))
-        .unwrap_or(s);
+    let s = strip_prefix(s).0;
     if s.len() < 14 || !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -146,7 +158,7 @@ pub fn to_stored_with(
 }
 
 /// Stored form → display form; `name` gives `(occurrence, field)`. A
-/// field stored after [`MERGE_OWN`] shows without its occurrence.
+/// field stored after U+0001 U+0001 shows without its occurrence.
 pub fn to_display_with(
     stored: &str,
     name: impl Fn(FieldRef) -> Option<(String, String)>,
@@ -154,7 +166,7 @@ pub fn to_display_with(
     scan(stored, |open, inner| match open {
         '<' => {
             let (o, f) = name(decode_ref(inner)?)?;
-            Some(if inner.starts_with(MERGE_OWN) {
+            Some(if strip_prefix(inner).1 {
                 format!("<<{f}>>")
             } else {
                 format!("<<{o}::{f}>>")
@@ -243,6 +255,24 @@ mod tests {
         );
         assert_eq!(shown, "<<n>> <<C::n>>");
         assert_eq!(decode_ref("v"), None);
+        // v1.3 §2.4, MF06: a two-byte field id takes U+0010 and 16 digits.
+        let at = |field| FieldRef {
+            occurrence: parse_id_value(&[3, 0xD0, 0, 1]).unwrap_or(0),
+            field,
+        };
+        for (f, hex) in [
+            (255, "0003D0000102807F"),
+            (256, "0003D00001028080"),
+            (259, "0003D00001028083"),
+        ] {
+            let want = format!("\u{1}\u{2}\u{10}{hex}");
+            assert_eq!(encode_merge(at(f), true).as_deref(), Some(want.as_str()));
+            assert_eq!(decode_ref(&want), Some(at(f)));
+        }
+        let id = encode_merge(at(11), true);
+        assert_eq!(id.as_deref(), Some("\u{1}\u{2}\u{e}0003D00001010B"));
+        // A length character that does not match is not a prefix.
+        assert_eq!(decode_ref("\u{1}\u{2}\u{e}0003D0000102807F"), None);
         let s = scan("a<<<x>> {{y}} <<z", |o, i| Some(format!("[{o}{i}]")));
         assert_eq!(s, "a[<<x] [{y] <<z");
     }

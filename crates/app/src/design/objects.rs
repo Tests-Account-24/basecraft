@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
-use fmformula::script_calc::{operand_source, stored_value};
+use fmformula::script_calc::{operand_source, operator_source, stored_value};
 use fmp12::formats::{DateFormat, Format, Lead, Negative, Notation, NumberStyle, TimeStyle};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
 use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
@@ -673,13 +673,14 @@ impl CondRow {
             let operand = |t| Some(operand_source(&self.value1, t, loc));
             let (src, value1, value2) = match self.op {
                 op::FORMULA => (Some(self.formula.clone()), String::new(), String::new()),
-                // LAY-05 v1.3 §2.6: a confirmed condition stores a
-                // calculation (🔸 its form here; the operand is not read).
-                op::EMPTY..=op::AFTER_TODAY => {
-                    (operand(DataType::Text), String::new(), String::new())
-                }
+                // LAY-05 v1.4: 13–20 store their whole test.
+                op::EMPTY..=op::AFTER_TODAY => (
+                    operator_source(self.op, "", loc),
+                    String::new(),
+                    String::new(),
+                ),
                 op::MORE_DAYS_AFTER..=op::LESS_DAYS_BEFORE => (
-                    operand(DataType::Number),
+                    operator_source(self.op, &self.value1, loc),
                     self.value1.clone(),
                     String::new(),
                 ),

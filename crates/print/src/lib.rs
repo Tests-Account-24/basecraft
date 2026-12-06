@@ -94,6 +94,29 @@ impl Band {
         let piece = (self.from..self.from + self.height).contains(&(top - p.top));
         top >= p.top && top < p.top + p.height && (whole || piece)
     }
+
+    /// Whether an object from `top` to `bottom` (layout coordinates) in
+    /// part `p` reaches into this band: PRN-01 v1.5 §2.7, a text crossing
+    /// the cut prints the lines ending in each piece ([`Cut`]).
+    pub fn meets(&self, p: &fmp12::layouts::Part, top: f64, bottom: f64) -> bool {
+        let inside = top >= p.top && top < p.top + p.height;
+        self.holds(p, top)
+            || (inside && top - p.top < self.from + self.height && bottom - p.top > self.from)
+    }
+}
+
+/// PRN-01 v1.5 §2.7 (PR12): the band piece an object is drawn into. Text
+/// lines keep those ending in it (`fmstore::paginate::line_in_piece`),
+/// moved down to its top when the first crossed the cut; an object whose
+/// top is in an earlier piece draws its text only.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    /// The page y of the part's top (as if it were not cut).
+    origin: f64,
+    from: f64,
+    height: f64,
+    part: f64,
+    text_only: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -582,6 +605,8 @@ struct Out {
     fonts: Vec<FontFile>,
     /// (family list, bold, italic) → index into `fonts`.
     keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
+    /// The piece of a cut part being drawn (v1.5 §2.7).
+    cut: Option<Cut>,
 }
 
 impl Out {
@@ -595,6 +620,9 @@ impl Out {
     }
 
     fn shape(&mut self, s: Shape) {
+        if self.cut.is_some_and(|c| c.text_only) && !matches!(s, Shape::Block(_)) {
+            return;
+        }
         if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
             g.shapes.push(s);
         }
@@ -761,10 +789,23 @@ impl Out {
             2 => cy + ch - block,
             _ => cy + (ch - block) / 2.0,
         };
+        let (cut, mut shift) = (self.cut, None);
         for ((runs, align, _), lh) in lines.into_iter().zip(heights) {
-            if !runs.is_empty() {
+            let kept = cut.is_none_or(|c| {
+                fmstore::paginate::line_in_piece(c.from, c.height, c.part, top + lh - c.origin)
+            });
+            let s = if kept {
+                *shift.get_or_insert_with(|| {
+                    cut.map_or(0.0, |c| {
+                        fmstore::paginate::line_shift(c.from, top - c.origin)
+                    })
+                })
+            } else {
+                0.0
+            };
+            if kept && !runs.is_empty() {
                 self.shape(Shape::Block(fp::TextBlock {
-                    bounds: bounds((cx, top, cw, lh.max(ch))),
+                    bounds: bounds((cx, top + s, cw, lh.max(ch))),
                     runs,
                     align,
                     wrap: false,
@@ -1058,10 +1099,10 @@ pub fn pdf(
             }
             let at = printed(
                 layout,
-                layout
-                    .objects
-                    .iter()
-                    .filter(|o| band.holds(p, layout.absolute(o).top) && !ctx.skipped(o)),
+                layout.objects.iter().filter(|o| {
+                    let b = layout.absolute(o);
+                    band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
+                }),
                 |o| {
                     o.field
                         .map(|f| ctx.field_text(f, band.record, &group, body))
@@ -1082,6 +1123,13 @@ pub fn pdf(
                 let Some(ab) = at.get(&o.id) else {
                     continue;
                 };
+                out.cut = Some(Cut {
+                    origin: mt + band.y - band.from,
+                    from: band.from,
+                    height: band.height,
+                    part: p.height,
+                    text_only: !band.holds(p, layout.absolute(o).top),
+                });
                 let r = (
                     ml + ab.left,
                     ab.top + dy,
@@ -1098,6 +1146,7 @@ pub fn pdf(
                     portal(&mut out, &ctx, o, &looks, r, band.record);
                 }
             }
+            out.cut = None;
         }
     }
     calc::functions::set_page(0, None);

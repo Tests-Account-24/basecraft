@@ -45,7 +45,9 @@
 //!   (the union of the objects' bounds); one element per line, tabs; no
 //!   trailing line break. Pasted: texts, fields (by occurrence and field
 //!   name), rectangles and lines, at their bounds, in the part holding
-//!   their top; other objects are skipped;
+//!   their top; other objects are skipped. `Object`'s `flags` attribute
+//!   maps to the stored flags through [`layouts::flags_from_xml`] (LAY-06
+//!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸);
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
 use std::collections::BTreeMap;
@@ -1141,7 +1143,7 @@ impl Paster<'_> {
             _ if kid(o, "Field").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });
-        let obj: NewObject = match kind {
+        let mut obj: NewObject = match kind {
             layouts::OBJ_TEXT => {
                 let text = kid(o, "Text")
                     .and_then(|t| kid(t, "StyledText"))
@@ -1187,6 +1189,11 @@ impl Paster<'_> {
                 return Ok(());
             }
         };
+        // LAY-06 v1.3 §2.5: the XML `flags` give field 3.
+        if let Some(f) = num(o, "flags") {
+            obj.record
+                .set(3, layouts::Value::Int(layouts::flags_from_xml(f)));
+        }
         let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
             .map_err(file_err)?;
         let given = o.attr("name").unwrap_or_default();

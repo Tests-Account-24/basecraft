@@ -52,12 +52,12 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
         return false;
     };
     let src = match k.op {
-        op::FORMULA => {
+        // LAY-05 v1.4: operators 13–20 store their whole test, as a formula.
+        op::FORMULA | op::EMPTY..=op::LESS_DAYS_BEFORE => {
             return db
                 .eval_with_self(calc, c.table, c.to, c.record, value, None)
                 .truth();
         }
-        op::EMPTY..=op::AFTER_TODAY => value_test(k.op, "", ""),
         _ => {
             let x = db
                 .calc_source(calc, c.to)
@@ -100,11 +100,9 @@ fn literal(s: &str) -> String {
 /// LAY-05 §2.2: « Value is » operator `op` between `Self` and `x` (`y`:
 /// the second value of 1 and 2), as `fmformula::script_calc` builds it:
 /// 1 with both bounds included, 9–10 `PatternCount`, 11–12 `Left` /
-/// `Right`, 13 `IsEmpty`, 14–16 against `Get ( CurrentDate )`, 17–20
-/// strictly against today ∓ `x` days (LAY-05 v1.3 §2.6), 2 the negation
-/// of 1 (v1.2; the tests of 1 and 2 are 🔸 there too).
+/// `Right`, 2 the negation of 1 (v1.2; the tests of 1 and 2 are 🔸 there
+/// too). 13–20 store their test (LAY-05 v1.4).
 fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
-    let today = "Get ( CurrentDate )";
     Some(match op {
         op::BETWEEN => format!("Self >= ( {x} ) and Self <= ( {y} )"),
         op::NOT_BETWEEN => format!("Self < ( {x} ) or Self > ( {y} )"),
@@ -118,14 +116,6 @@ fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
         op::NOT_CONTAINING => format!("not PatternCount ( Self ; {x} )"),
         op::BEGINNING => format!("Left ( Self ; Length ( {x} ) ) = ( {x} )"),
         op::ENDING => format!("Right ( Self ; Length ( {x} ) ) = ( {x} )"),
-        op::EMPTY => "IsEmpty ( Self )".into(),
-        op::BEFORE_TODAY => format!("Self < {today}"),
-        op::TODAY => format!("Self = {today}"),
-        op::AFTER_TODAY => format!("Self > {today}"),
-        op::MORE_DAYS_AFTER => format!("Self < {today} - ( {x} )"),
-        op::MORE_DAYS_BEFORE => format!("Self > {today} + ( {x} )"),
-        op::LESS_DAYS_AFTER => format!("Self > {today} - ( {x} )"),
-        op::LESS_DAYS_BEFORE => format!("Self < {today} + ( {x} )"),
         _ => return None,
     })
 }
@@ -181,16 +171,6 @@ mod tests {
         assert_eq!(literal("12.5"), "12.5");
         assert_eq!(literal("a\"b"), "\"a\\\"b\"");
         assert_eq!(value_test(op::EQUAL, "0", "").unwrap(), "Self = ( 0 )");
-        assert_eq!(value_test(op::EMPTY, "", "").unwrap(), "IsEmpty ( Self )");
-        assert!(value_test(21, "", "").is_none());
-        // LAY-05 v1.3 §2.6 (M05): 17 today − v > x, 20 v − today < x.
-        assert_eq!(
-            value_test(op::MORE_DAYS_AFTER, "3", "").unwrap(),
-            "Self < Get ( CurrentDate ) - ( 3 )"
-        );
-        assert_eq!(
-            value_test(op::LESS_DAYS_BEFORE, "3", "").unwrap(),
-            "Self < Get ( CurrentDate ) + ( 3 )"
-        );
+        assert!(value_test(op::EMPTY, "", "").is_none());
     }
 }
