@@ -2661,6 +2661,7 @@ mod tests {
         let known: Vec<(String, String)> = include_str!("../tests/app01/known.tsv")
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .filter(|l| cfg!(windows) || !l.contains("ODBC"))
             .map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
                 (f[0].to_string(), format!("{}\t{}", f[1], f[2]))
