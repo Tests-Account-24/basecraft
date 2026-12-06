@@ -191,7 +191,8 @@ mod native {
             s: &Step,
         ) -> Result<Flow, u32> {
             // SCR-13 v1.3 §2.4: a named field the layout does not show is
-            // 102 and nothing written (🔸 checked before the request).
+            // 102 and nothing written, checked before any request (v1.4
+            // V15: none is made).
             if let Target::Field(f) = target(s)
                 && crate::off_layout(host, f)
             {

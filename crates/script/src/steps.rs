@@ -324,10 +324,17 @@ impl Engine {
                     host.window().object.clear();
                     return Ok(Flow::Next);
                 };
+                // v1.4 V16: a field of another occurrence of the current
+                // table takes the table's most recently visited record,
+                // the current one. 🔸 Another table: 101 (not observed).
+                let (ct, cto, cur) = Self::context(host);
                 let db = host.db();
-                if db.table_of(f.to).map(|x| x.id) != Some(t) {
-                    return Err(error::RECORD_MISSING);
-                }
+                let ft = db.table_of(f.to).map(|x| x.id);
+                let (t, r) = match cur {
+                    Some(c) if f.to != cto && ft == Some(ct) => (ct, c),
+                    _ if ft == Some(t) => (t, r),
+                    _ => return Err(error::RECORD_MISSING),
+                };
                 let v = db.value(t, r, f.field).to_text();
                 self.insert(host, f, &v, o & bit::SELECT != 0)?;
                 Ok(Flow::Next)
@@ -1100,12 +1107,13 @@ impl Engine {
 
     /// Copy Record (`all` = Copy All Records, the same order, one record
     /// after the other): each record through `editsteps::record_copy`
-    /// (SCR-12 v1.3 F10, v1.4 §2.8): one value per field object of the
-    /// table, the repetition it shows, top to bottom; a portal's field
-    /// objects its shown rows; hidden tab panels included. 🔸 Related
-    /// fields outside a portal left out.
+    /// (SCR-12 v1.3 F10, v1.4–v1.5 §2.8): one value per field object,
+    /// the repetitions it shows joined by U+001D, top to bottom; a
+    /// portal's field objects their shown rows, left to right; a related
+    /// field outside a portal and each merge field of a text object its
+    /// first related record's value; hidden tab panels included.
     fn copy_records(&mut self, host: &mut dyn Host, all: bool) -> Result<Flow, u32> {
-        let (table, to, rec) = Self::context(host);
+        let (_, to, rec) = Self::context(host);
         let records = if all {
             host.window().found.clone()
         } else {
@@ -1114,16 +1122,39 @@ impl Engine {
         let layout = host.window().layout;
         let db = host.db();
         let l = db.layouts.iter().find(|l| l.id == layout);
+        // Repetition `rep` of field `f` of occurrence `occ` in record `r`
+        // (`None`: the first related record's).
+        let value = |occ: u32, f: u32, rep: u32, r: Option<usize>| {
+            let (Some(t), Some(r)) = (db.table_of(occ), r) else {
+                return String::new();
+            };
+            let v = db.value_rep(t.id, r, f, rep.max(1));
+            v.to_text().replace('\r', "\u{b}")
+        };
+        let source = |occ: u32, r: usize| {
+            if occ == to {
+                Some(r)
+            } else {
+                db.related(to, r, occ).first().copied()
+            }
+        };
         let copy = |r: usize| {
             let Some(l) = l else { return String::new() };
             let mut columns = vec![];
-            for o in l.objects.iter().filter(|o| o.kind == 1) {
-                let Some((t, f, rep)) = o.field else { continue };
-                let tid = db.table_of((t & 0xFFF) as u32).map(|t| t.id);
-                let value = |tid, r| {
-                    let v = db.value_rep(tid, r, f as u32, rep.max(1) as u32);
-                    v.to_text().replace('\r', "\u{b}")
+            for o in &l.objects {
+                let top = l.absolute(o).top;
+                if o.kind == 2
+                    && let Some(text) = &o.text
+                {
+                    for (occ, f) in editsteps::merge_fields(text, |s| db.merge_field(s, to)) {
+                        columns.push(((top, 0.0), vec![value(occ, f, 1, source(occ, r))]));
+                    }
+                    continue;
+                }
+                let Some((t, f, rep)) = o.field.filter(|_| o.kind == 1) else {
+                    continue;
                 };
+                let (occ, f, rep) = ((t & 0xFFF) as u32, f as u32, rep.max(1) as u32);
                 let portal = o
                     .parent
                     .and_then(|p| l.objects.iter().find(|x| x.id == p))
@@ -1133,14 +1164,18 @@ impl Engine {
                     let (a, b) = navsteps::reachable(first, rows, related.len());
                     let mut vals: Vec<String> = (a..=b)
                         .filter_map(|i| related.get(i as usize - 1))
-                        .map(|&rr| tid.map_or(String::new(), |t| value(t, rr)))
+                        .map(|&rr| value(occ, f, rep, Some(rr)))
                         .collect();
                     if vals.is_empty() {
                         vals.push(String::new());
                     }
-                    columns.push((l.absolute(p).top, vals));
-                } else if tid == Some(table) {
-                    columns.push((l.absolute(o).top, vec![value(table, r)]));
+                    columns.push(((l.absolute(p).top, l.absolute(o).left), vals));
+                } else {
+                    let from = source(occ, r);
+                    let n = o.repetitions.max(1) as u32;
+                    let shown: Vec<String> =
+                        (rep..rep + n).map(|i| value(occ, f, i, from)).collect();
+                    columns.push(((top, 0.0), vec![editsteps::repetitions_value(&shown)]));
                 }
             }
             editsteps::record_copy(columns)

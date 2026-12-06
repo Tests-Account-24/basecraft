@@ -162,14 +162,6 @@ fn insert_from_url_post_into_a_field() {
         ("201 Created", "", "{\"ok\":1}"),
     ]);
     let mut h = host("url-post");
-    // SCR-13 v1.3 V14: the field must be on the layout.
-    h.h.db.layouts[0]
-        .objects
-        .push(fmp12::layouts::LayoutObject {
-            kind: 1,
-            field: Some((T as u64, NAME as u64, 1)),
-            ..Default::default()
-        });
     let mut e = Engine::new(Vec::new());
     set_global(&mut e, "$$body", "a=1\r\nb=2");
     // Target People::Name of the first record, select entire contents.
@@ -181,6 +173,18 @@ fn insert_from_url_post_into_a_field() {
         s.options = (s.options & !0x1004) | 1 | if select { 0x1000 } else { 0 };
         s
     };
+    // SCR-13 v1.4 V15: a field not on the layout is 102 and no request
+    // reaches the server.
+    let s = into_name(fetch(&url, "-d @$$body", true), true);
+    assert_eq!(run(&mut e, &mut h, s), 102);
+    assert!(seen.lock().unwrap().is_empty());
+    h.h.db.layouts[0]
+        .objects
+        .push(fmp12::layouts::LayoutObject {
+            kind: 1,
+            field: Some((T as u64, NAME as u64, 1)),
+            ..Default::default()
+        });
     let s = into_name(fetch(&url, "-d @$$body --user ann:pw", true), true);
     assert_eq!(run(&mut e, &mut h, s), 0);
     assert_eq!(h.h.db.tables[0].records[0].values[&NAME], "Zed");
