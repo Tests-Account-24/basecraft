@@ -736,6 +736,7 @@ impl Engine {
                 } else {
                     String::new()
                 },
+                remote: String::new(),
             }
         }))
     }

@@ -57,7 +57,7 @@ pub struct Record {
     pub id: u32,
     /// Stored values as text, by field id ([`rep_key`] for repetitions
     /// after the first). A container value is a store id
-    /// ([`fmp12::containers::ref_text`]) or a reference path.
+    /// (`fmstore::containers::Value`, REC-08 §2.2) or a reference path.
     pub values: BTreeMap<u32, String>,
     /// `Get ( RecordModificationCount )`: commits of changes since the
     /// record was created (the file's record key 252, FORMAT.md §13).
@@ -625,17 +625,24 @@ impl Database {
 
     /// Reads the files of containers kept in open external storage, from
     /// the folder `dir` of the database (FORMAT.md §13). Files that are
-    /// missing stay unread (FileMaker then shows the file name only).
-    /// Secure storage files are found by their MD5 and decrypted.
+    /// missing, or whose size or MD5 is not the stored one (as
+    /// `fmstore::containers::read` refuses them), stay unread (FileMaker
+    /// then shows the file name only). Secure storage files are found by
+    /// their MD5 and decrypted.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
+        use fmstore::containers::{DirDisk, Disk, md5};
         let base = self.external_base(dir);
+        let disk = DirDisk(base.clone());
         let mut secure = None;
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
                 let Some(x) = s.external() else { continue };
                 if let Some(p) = x.path() {
-                    s.external_data = std::fs::read(base.join(p)).ok();
+                    s.external_data = disk
+                        .read(&p)
+                        .ok()
+                        .filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
                     continue;
                 }
                 let files = secure
@@ -658,7 +665,9 @@ impl Database {
         &self,
         dir: &std::path::Path,
     ) -> std::io::Result<Vec<std::path::PathBuf>> {
+        use fmstore::containers::{DirDisk, Disk};
         let base = self.external_base(dir);
+        let mut disk = DirDisk(base.clone());
         let mut out = Vec::new();
         for t in &self.tables {
             for s in t.containers.values() {
@@ -674,14 +683,11 @@ impl Database {
                 ) else {
                     continue;
                 };
-                let path = base.join(p);
+                let path = base.join(&p);
                 if path.exists() {
                     continue;
                 }
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&path, data)?;
+                disk.write(&p, &data)?;
                 out.push(path);
             }
         }
@@ -1221,7 +1227,7 @@ impl Database {
                         id
                     }
                 };
-                fmp12::containers::ref_text(id)
+                fmstore::containers::Value::Entry(id).text()
             }
             Value::Container(c) if container => c.path.clone(),
             _ => stored_text(v, &loc),
@@ -2525,18 +2531,25 @@ pub fn repetitions(f: &Field) -> u32 {
     (f.def.max_repetitions() as u32).max(1)
 }
 
-/// A container field's stored text as a value: the file it refers to in
-/// the table's store, or the path of a file stored by reference.
+/// A container field's stored text as a value (REC-08 §2.2): the file it
+/// refers to in the table's store, or the path of a file stored by
+/// reference.
 // ponytail: referenced files are not read (no bytes, picture or MD5).
 fn container_value(t: &Table, raw: &str) -> Value {
+    use fmstore::containers::Value as Rec;
     if raw.is_empty() {
         return Value::empty();
     }
-    let c = match fmp12::containers::ref_id(raw).and_then(|id| t.containers.get(&id)) {
+    let entry = match Rec::parse(raw) {
+        Some(Rec::Entry(id)) => t.containers.get(&id),
+        _ => None,
+    };
+    let c = match entry {
         Some(s) => calc::value::Container {
             name: s.name.clone(),
             data: s.data().to_vec(),
             path: String::new(),
+            remote: remote_text(s),
         },
         None => calc::value::Container {
             path: raw.to_string(),
@@ -2544,6 +2557,30 @@ fn container_value(t: &Table, raw: &str) -> Value {
         },
     };
     Value::Container(c)
+}
+
+/// `GetAsText` of a file in open external storage (REC-08 §2.6, the form
+/// of `fmstore::containers::get_as_text`, which reads a saved file):
+/// `remote:<name>¶[size:<w>,<h>¶]<TAG>:<folder><file>`; empty for any
+/// other storage (secure storage is not in the spec).
+fn remote_text(s: &Stored) -> String {
+    use fmstore::containers::{SIZE, swap_case};
+    let (Some(x), Some(tag)) = (s.external(), s.tag()) else {
+        return String::new();
+    };
+    if x.storage != fmp12::containers::Storage::Open {
+        return String::new();
+    }
+    let size = match s.streams.get(&SIZE).map(Vec::as_slice) {
+        Some(&[a, b, c, d]) => format!(
+            "size:{},{}\r",
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d])
+        ),
+        _ => String::new(),
+    };
+    let tag = String::from_utf8_lossy(&swap_case(tag)).into_owned();
+    format!("remote:{}\r{size}{tag}:{}{}", s.name, x.dir, x.file)
 }
 
 pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {

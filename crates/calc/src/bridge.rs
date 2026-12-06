@@ -40,7 +40,7 @@ impl<'a> Bridge<'a> {
     fn out(&self, v: Value) -> cal01::Value {
         let c = to_cal01(&v);
         let lossy = matches!(v, Value::Json { .. })
-            || matches!(&v, Value::Container(c) if !c.path.is_empty());
+            || matches!(&v, Value::Container(c) if !c.path.is_empty() || !c.remote.is_empty());
         if lossy {
             self.rich.borrow_mut().push((v.to_text(), v));
         }
@@ -70,11 +70,20 @@ impl<'a> Bridge<'a> {
                 text,
             },
             cal01::Value::Invalid { .. } => Value::text("?"),
-            cal01::Value::Container { name, bytes } => Value::Container(Container {
-                name,
-                data: bytes,
-                ..Default::default()
-            }),
+            // A field's container passed through keeps its reference or
+            // remote text (cal01 carries its text as the name).
+            cal01::Value::Container { name, bytes } => {
+                let rich = self.rich.borrow();
+                let same = |v: &Value| matches!(v, Value::Container(c) if c.data == bytes);
+                match rich.iter().rev().find(|(k, v)| *k == name && same(v)) {
+                    Some((_, v)) => v.clone(),
+                    None => Value::Container(Container {
+                        name,
+                        data: bytes,
+                        ..Default::default()
+                    }),
+                }
+            }
             cal01::Value::Styled(runs) => Value::Styled {
                 text: runs.iter().map(|r| r.text.as_str()).collect(),
                 runs,

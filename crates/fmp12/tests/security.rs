@@ -201,7 +201,6 @@ fn admin_of(s: &Security) -> security::Session {
 /// enters the digest. Without key 02 FileMaker ignores the list.
 #[test]
 fn extended_privilege_bytes() {
-    use md5::{Digest, Md5};
     let file = blank();
     let s = Security::load(&file).unwrap();
     let admin = s.login("Admin", "").unwrap();
@@ -245,12 +244,10 @@ fn extended_privilege_bytes() {
     );
     let list = at(&[base.clone(), vec![vec![5]]].concat());
     assert!(list.contains(&vec![0x00, vid as u8]), "{list:?}");
-    let mut h = Md5::new();
-    let kw: Vec<u8> = "fmrest".encode_utf16().flat_map(u16::to_be_bytes).collect();
-    h.update(kw);
-    h.update([1, 2, 1, vid as u8]);
+    let mut h: Vec<u8> = "fmrest".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    h.extend([1, 2, 1, vid as u8]);
     let mut digest = vec![0x06, 0x04, 0x10];
-    digest.extend(h.finalize());
+    digest.extend(fmstore::containers::md5(&h));
     assert!(own.contains(&digest), "digest");
     let s2 = Security::load(&f2).unwrap();
     assert!(

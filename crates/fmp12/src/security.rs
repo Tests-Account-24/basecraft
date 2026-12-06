@@ -1182,14 +1182,7 @@ fn key_spelling(k: u32) -> Vec<u8> {
 }
 
 fn md5(parts: &[&[u8]]) -> [u8; 16] {
-    use md5::{Digest, Md5};
-    let mut h = Md5::new();
-    for p in parts {
-        h.update(p);
-    }
-    let mut out = [0; 16];
-    out.copy_from_slice(&h.finalize());
-    out
+    fmstore::containers::md5(&parts.concat())
 }
 
 impl Security {

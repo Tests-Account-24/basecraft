@@ -1,7 +1,14 @@
 //! Container data (FORMAT.md §13, "Containers"). A container field's value
-//! in a record is text: either a reference to the table's container store
-//! (`"0A\u{E000}"`: the store id in hex, then U+E000) or the path of a
-//! file stored by reference (`imagewin:/C:/photo.jpg`, `file:report.pdf`).
+//! in a record is text: a reference to the table's container store or the
+//! path of a file stored by reference, read and written by the clean
+//! `fmstore::containers::Value` (REC-08 §2.2).
+//!
+//! REC-08 (`fmstore::containers`) gives the stream forms used here: `FNAM`,
+//! `SIZE`, `FILE` / `PNGf`, `REMO` and the remote stream of open storage,
+//! the directory (key 2) and MD5. What stays here, outside the spec:
+//! JPEG / GIF pictures and `DPI_`, secure storage, key 4 as FileMaker
+//! writes it ([`Stored::hash`]), the layout picture store `[31]`, and the
+//! batch writer [`save_containers`] (recounts uses from the records).
 //!
 //! The store `[T].[31]` keeps each distinct content once:
 //! `[T].[31].[5].[id]` holds the streams (`FNAM` name, `PNGf`/`JPEG`/
@@ -18,12 +25,11 @@
 
 use std::collections::BTreeMap;
 
-use md5::Digest;
+use fmstore::containers::{
+    self as rec08, FILE, FNAM, PNGF, REMO, SIZE, encode_fnam, encode_remote, md5, swap_case,
+};
 
 use crate::{Chunk, Error, File, path_int};
-
-/// Marker ending a store reference in a record value.
-pub const REF_END: char = '\u{E000}';
 
 /// Streams FileMaker stores next to the data, not the data itself.
 /// (`FORK`: 8 bytes next to pictures pasted on layouts, not decoded.)
@@ -47,7 +53,7 @@ pub fn secure_files(dir: &std::path::Path) -> BTreeMap<[u8; 16], std::path::Path
             if p.is_dir() {
                 todo.push(p);
             } else if let Ok(b) = std::fs::read(&p) {
-                out.insert(md5::Md5::digest(&b).into(), p);
+                out.insert(md5(&b), p);
             }
         }
     }
@@ -91,7 +97,7 @@ pub fn describe_external(file: &File, base: &std::path::Path) -> Result<Vec<Stri
                 s.name,
                 flags.unwrap_or(0),
                 rel.as_deref().unwrap_or("missing"),
-                data.map_or("missing".into(), |d| hex(&md5::Md5::digest(&d)))
+                data.map_or("missing".into(), |d| hex(&md5(&d)))
             ));
         }
     }
@@ -171,34 +177,8 @@ impl Stored {
     /// pictures (with their pixel size and resolution), anything else a
     /// file.
     pub fn new(name: &str, data: Vec<u8>) -> Stored {
-        let mut streams = BTreeMap::new();
-        let image = image_tag(&data);
-        let kind = if image.is_some() { "image" } else { "file" };
-        if let Some(tag) = image {
-            if let Some((w, h)) = image_size(&data) {
-                let mut s = (w as u16).to_be_bytes().to_vec();
-                s.extend((h as u16).to_be_bytes());
-                streams.insert(*b"SIZE", s);
-            }
-            if let Some(dpi) = image_dpi(&data) {
-                let mut s = dpi.to_be_bytes().to_vec();
-                s.extend(dpi.to_be_bytes());
-                streams.insert(*b"DPI_", s);
-            }
-            streams.insert(tag, data);
-        } else {
-            streams.insert(*b"FILE", data);
-        }
-        streams.insert(*b"FNAM", fnam(kind, name));
-        Stored {
-            kind: kind.into(),
-            name: name.into(),
-            streams,
-            uses: 0,
-            external_data: None,
-        }
+        Stored::build(name, data, None)
     }
-
     /// The content: the first stream that is not metadata.
     pub fn data(&self) -> &[u8] {
         if self.streams.contains_key(b"REMO") {
@@ -212,41 +192,59 @@ impl Stored {
 
     /// A new container of a field with open external storage: the file
     /// goes to `dir` (under the base directory, `Table/Field/`) as
-    /// `file_name`; the store keeps a reference, as FileMaker Pro 26 writes
-    /// it: `REMO` = 8 zero bytes then the folder and `00`; the data stream
-    /// (the embedded tag with its case swapped: `pngF`, `jpeg`, `gifF`, `file`) = u64 LE size,
-    /// the file's MD5, the file name and `00`.
+    /// `file_name`; the store keeps a reference (REC-08 §2.3): `REMO` and
+    /// the data stream with its tag's case swapped (`pngF`, `file`; `jpeg`,
+    /// `gifF` outside the spec) = size, MD5, file name.
     pub fn new_open(name: &str, file_name: &str, dir: &str, data: Vec<u8>) -> Stored {
-        let mut s = Stored::new(name, Vec::new());
-        let image = image_tag(&data);
-        s.streams.clear();
-        s.kind = if image.is_some() { "image" } else { "file" }.into();
-        if image.is_some() {
+        Stored::build(name, data, Some((dir, file_name)))
+    }
+
+    /// The streams of REC-08 §2.3 from `fmstore::containers::streams_of`
+    /// for PNG pictures and other files; JPEG and GIF pictures (not in the
+    /// spec) the same way under their own tag. Outside the spec too: `DPI_`
+    /// when the picture gives its resolution, and an external file name
+    /// other than the content's (`red_1.png`, FORMAT.md §13).
+    fn build(name: &str, data: Vec<u8>, external: Option<(&str, &str)>) -> Stored {
+        let tag = image_tag(&data);
+        let kind = if tag.is_some() { "image" } else { "file" };
+        let spec = rec08::streams_of(name, &data, external.map(|e| e.0))
+            .filter(|s| tag.is_none() || tag == Some(PNGF) && s.contains_key(&SIZE));
+        let mut streams = spec.unwrap_or_else(|| {
+            let mut s = BTreeMap::new();
+            s.insert(FNAM, encode_fnam(kind, name).unwrap_or_default());
             if let Some((w, h)) = image_size(&data) {
-                let mut x = (w as u16).to_be_bytes().to_vec();
-                x.extend((h as u16).to_be_bytes());
-                s.streams.insert(*b"SIZE", x);
+                s.insert(
+                    SIZE,
+                    [(w as u16).to_be_bytes(), (h as u16).to_be_bytes()].concat(),
+                );
             }
-            if let Some(dpi) = image_dpi(&data) {
-                let mut x = dpi.to_be_bytes().to_vec();
-                x.extend(dpi.to_be_bytes());
-                s.streams.insert(*b"DPI_", x);
-            }
+            let tag = tag.unwrap_or(FILE);
+            match external {
+                None => s.insert(tag, data.clone()),
+                Some((dir, _)) => {
+                    s.insert(REMO, rec08::encode_remo(dir));
+                    s.insert(
+                        swap_case(tag),
+                        encode_remote(data.len() as u64, md5(&data), name),
+                    )
+                }
+            };
+            s
+        });
+        if let Some(dpi) = image_dpi(&data) {
+            streams.insert(*b"DPI_", [dpi.to_be_bytes(), dpi.to_be_bytes()].concat());
         }
-        let mut remo = vec![0; 8];
-        remo.extend(dir.as_bytes());
-        remo.push(0);
-        s.streams.insert(*b"REMO", remo);
-        let mut r = (data.len() as u64).to_le_bytes().to_vec();
-        r.extend(md5::Md5::digest(&data));
-        r.extend(file_name.as_bytes());
-        r.push(0);
-        // The tag of the embedded data with its case swapped: pngF, file.
-        let tag = image.unwrap_or(*b"FILE").map(|c| c ^ 0x20);
-        s.streams.insert(tag, r);
-        s.streams.insert(*b"FNAM", fnam(&s.kind, name));
-        s.external_data = Some(data);
-        s
+        if let Some((_, file)) = external.filter(|e| e.1 != name) {
+            let t = swap_case(tag.unwrap_or(FILE));
+            streams.insert(t, encode_remote(data.len() as u64, md5(&data), file));
+        }
+        Stored {
+            kind: kind.into(),
+            name: name.into(),
+            streams,
+            uses: 0,
+            external_data: external.map(|_| data),
+        }
     }
 
     /// A new container of a field with secure external storage, as
@@ -283,9 +281,7 @@ impl Stored {
         self.streams.insert(*b"ENCR", key);
         let encrypted = self.encrypt_secure()?;
         let tag = self.tag()?;
-        let mut d = size.to_le_bytes().to_vec();
-        d.extend(md5::Md5::digest(&encrypted));
-        d.extend(format!("_{table}\0").as_bytes());
+        let d = encode_remote(size, md5(&encrypted), &format!("_{table}"));
         self.streams.insert(tag, d);
         Some(self)
     }
@@ -327,12 +323,11 @@ impl Stored {
             return None;
         };
         self.external_data.as_ref()?;
-        let mut h = md5::Md5::new();
-        h.update(self.hash());
-        for c in self.tag()?.map(|c| c ^ 0x20) {
-            h.update([0, c]);
+        let mut h = self.hash().to_vec();
+        for c in swap_case(self.tag()?) {
+            h.extend([0, c]);
         }
-        let id: String = h.finalize().iter().map(|b| format!("{b:02X}")).collect();
+        let id: String = md5(&h).iter().map(|b| format!("{b:02X}")).collect();
         let dir = if fewer_folders {
             format!("{}/{}", &id[..1], &id[1..29])
         } else {
@@ -348,33 +343,27 @@ impl Stored {
         Some(format!("Secure/{dir}/{}{}", &id[28..], x.file))
     }
 
-    /// Where the file lies when it is stored outside the database.
+    /// Where the file lies when it is stored outside the database: the
+    /// remote stream read by `fmstore::containers::parse_remote`, the
+    /// folder of open storage by `parse_remo` (REC-08 §2.3). Secure
+    /// storage (`REMO` flags, not in the spec) has no folder.
     pub fn external(&self) -> Option<External> {
-        let remo = self.streams.get(b"REMO")?;
+        let remo = self.streams.get(&REMO)?;
         let flags = *remo.first()?;
         // 1: secure, 2: secure in a file with encryption at rest.
-        let storage = if flags & 3 != 0 {
-            Storage::Secure {
-                fewer_folders: flags & 8 != 0,
-            }
+        let (storage, dir) = if flags & 3 != 0 {
+            let fewer_folders = flags & 8 != 0;
+            (Storage::Secure { fewer_folders }, String::new())
         } else {
-            Storage::Open
+            (Storage::Open, rec08::parse_remo(remo)?)
         };
-        let z = |b: &[u8]| {
-            let end = b.iter().position(|x| *x == 0).unwrap_or(b.len());
-            String::from_utf8_lossy(&b[..end]).into_owned()
-        };
-        let d = self
-            .streams
-            .iter()
-            .find(|(t, _)| !META.contains(t))
-            .map(|(_, d)| d)?;
+        let (size, md5, file) = rec08::parse_remote(self.streams.get(&self.tag()?)?)?;
         Some(External {
             storage,
-            dir: z(remo.get(8..)?),
-            file: z(d.get(24..)?),
-            size: u64::from_le_bytes(d.get(..8)?.try_into().ok()?),
-            md5: d.get(8..24)?.try_into().ok()?,
+            dir,
+            file,
+            size,
+            md5,
         })
     }
 
@@ -423,24 +412,19 @@ impl Stored {
             .collect();
         if let (Some(data), Some(tag)) = (&self.external_data, self.tag()) {
             streams.remove(&tag);
-            streams.insert(tag.map(|c| c ^ 0x20), data);
+            streams.insert(swap_case(tag), data);
         }
-        let mut h = md5::Md5::new();
+        let mut all = Vec::new();
         for (t, d) in streams {
-            h.update(t);
-            h.update(d);
+            all.extend(t);
+            all.extend(d);
         }
-        h.finalize().into()
+        md5(&all)
     }
 
-    /// Key 2: u16 stream count, then each tag and u32 length.
+    /// Key 2, the stream directory (REC-08 §2.3).
     pub fn directory(&self) -> Vec<u8> {
-        let mut out = (self.streams.len() as u16).to_be_bytes().to_vec();
-        for (t, d) in &self.streams {
-            out.extend(t);
-            out.extend((d.len() as u32).to_be_bytes());
-        }
-        out
+        rec08::encode_directory(&self.streams)
     }
 
     /// Size FileMaker reports as "Internal Size": the streams plus 8 bytes each.
@@ -455,28 +439,6 @@ impl Stored {
             .and_then(|d| Some(u16::from_be_bytes([*d.first()?, *d.get(1)?])))
             .unwrap_or(72)
     }
-}
-
-/// `FNAM`: u32 1, kind (length byte + XOR-ed text), u16 length + XOR-ed name.
-fn fnam(kind: &str, name: &str) -> Vec<u8> {
-    let (k, n) = (
-        crate::save::encode_text(kind),
-        crate::save::encode_text(name),
-    );
-    let mut out = 1u32.to_be_bytes().to_vec();
-    out.push(k.len() as u8);
-    out.extend(k);
-    out.extend((n.len() as u16).to_be_bytes());
-    out.extend(n);
-    out
-}
-
-fn parse_fnam(b: &[u8]) -> Option<(String, String)> {
-    let k = *b.get(4)? as usize;
-    let kind = crate::text(b.get(5..5 + k)?);
-    let n = u16::from_be_bytes([*b.get(5 + k)?, *b.get(6 + k)?]) as usize;
-    let name = crate::text(b.get(7 + k..7 + k + n)?);
-    Some((kind, name))
 }
 
 /// Stream tag of picture data FileMaker shows: PNG, JPEG, GIF.
@@ -528,18 +490,6 @@ pub fn image_dpi(d: &[u8]) -> Option<u16> {
     } else {
         None
     }
-}
-
-/// Store id of a record value that refers to the container store.
-pub fn ref_id(value: &str) -> Option<u32> {
-    let hex = value.strip_suffix(REF_END)?;
-    u32::from_str_radix(hex, 16).ok()
-}
-
-/// Record value referring to store id `id`.
-// ponytail: ids above 255 not observed; assumed to grow in hex digits.
-pub fn ref_text(id: u32) -> String {
-    format!("{id:02X}{REF_END}")
 }
 
 /// Every stored container of table `table`, by store id.
@@ -596,7 +546,7 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
         None => file.walk_where(|a, _| a == 31, visit)?,
     }
     for s in out.values_mut() {
-        if let Some((kind, name)) = s.streams.get(b"FNAM").and_then(|f| parse_fnam(f)) {
+        if let Some((kind, name)) = s.streams.get(&FNAM).and_then(|f| rec08::parse_fnam(f)) {
             (s.kind, s.name) = (kind, name);
         }
     }
@@ -641,7 +591,7 @@ pub fn save_containers(
         let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
         for values in crate::schema::records(file, table)?.values() {
             for v in values.values() {
-                if let Some(id) = ref_id(v) {
+                if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v) {
                     *uses.entry(id).or_default() += 1;
                 }
             }
@@ -821,7 +771,7 @@ impl Stored {
     /// in the icon colour) and the `SVG ` stream.
     pub fn new_icon(name: &str, svg: &[u8]) -> Stored {
         let mut streams = BTreeMap::new();
-        streams.insert(*b"FNAM", fnam("image", name));
+        streams.insert(FNAM, encode_fnam("image", name).unwrap_or_default());
         streams.insert(*b"GLPH", vec![1]);
         streams.insert(*b"SVG ", svg.to_vec());
         Stored {
@@ -1038,9 +988,6 @@ mod tests {
 
     #[test]
     fn refs() {
-        assert_eq!(ref_id("0A\u{E000}"), Some(10));
-        assert_eq!(ref_text(10), "0A\u{E000}");
-        assert_eq!(ref_id("imagewin:/C:/x.jpg"), None);
         assert_eq!(ref_name("imagewin:/C:/x/blue.jpg"), "blue.jpg");
     }
 
