@@ -1041,6 +1041,13 @@ fn field_objects(host: &mut dyn Host, to: u32, field: u32) -> Vec<(u64, u64)> {
         .collect()
 }
 
+/// Whether field `f` is neither active nor shown by an object of the
+/// layout: the insert steps give 102 and write nothing (SCR-13 v1.2 V13;
+/// v1.3 §2.4, Insert from URL and Insert from Last Visited).
+fn off_layout(host: &mut dyn Host, f: FieldRef) -> bool {
+    host.window().field != Some(f) && field_objects(host, f.to, f.field).is_empty()
+}
+
 fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
@@ -2114,7 +2121,13 @@ impl Engine {
                     .eval_opt(host, frame, name)?
                     .map(|v| v.to_text())
                     .unwrap_or_default();
-                let r = self.repetition(host, frame, repetition)?;
+                let r = match repetition {
+                    Some(_) => {
+                        let r = self.repetition(host, frame, repetition)?;
+                        Some(u16::try_from(r).unwrap_or(u16::MAX))
+                    }
+                    None => None,
+                };
                 // SCR-11 §2.4: case ignored; 5 for no name, 116 for none.
                 let layout = host.window().layout;
                 let named = host.db().layouts.iter().find(|l| l.id == layout).map_or(
@@ -2126,25 +2139,28 @@ impl Engine {
                     },
                 );
                 let (n, field, shown) = named.map_err(u32::from)?;
-                // SCR-11 v1.3 §2.4: beyond the field's own repetitions, or
-                // one the object does not show, 102 and no field or object
-                // active.
+                // SCR-11 v1.4 §2.9: the repetition given, or the object's
+                // first shown one; otherwise 102 and no field, object or
+                // portal row active (N24).
+                let mut rep = r.unwrap_or(1);
                 if let Some((t, f, first)) = field {
                     let count = host
                         .db()
                         .table_of((t & 0xFFF) as u32)
                         .and_then(|t| t.field(f as u32))
                         .map_or(1, |d| d.def.max_repetitions());
-                    let r = u16::try_from(r).ok();
-                    let shows = |r| object_shows(first, shown, r);
-                    if navsteps::wanted_repetition(r, count, shows).is_none() {
+                    let first = u16::try_from(first.max(1)).unwrap_or(1);
+                    let shown = u16::try_from(shown.max(1)).unwrap_or(u16::MAX);
+                    let Some(r) = navsteps::object_repetition(r, count, first, shown) else {
                         let w = host.window();
                         w.field = None;
                         w.object.clear();
+                        w.portal_row = 0;
                         return Err(error::FIELD_MISSING);
-                    }
+                    };
+                    rep = r;
                 }
-                if !host.go_to_object(&n, r as u32) {
+                if !host.go_to_object(&n, u32::from(rep)) {
                     return Err(error::OBJECT_MISSING);
                 }
                 host.window().object = n;
@@ -2153,7 +2169,7 @@ impl Engine {
                     host.window().field = Some(FieldRef {
                         to: (t & 0xFFF) as u32,
                         field: f as u32,
-                        repetition: r as u16,
+                        repetition: rep,
                     });
                 }
             }
@@ -2615,7 +2631,7 @@ impl Engine {
         text: &str,
         select: bool,
     ) -> Result<(), u32> {
-        if host.window().field != Some(f) && field_objects(host, f.to, f.field).is_empty() {
+        if off_layout(host, f) {
             return Err(error::FIELD_MISSING);
         }
         self.insert(host, f, text, select)

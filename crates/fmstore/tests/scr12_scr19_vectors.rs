@@ -664,7 +664,8 @@ type LayoutCase<'a> = (&'a str, u32, Vec<Step>, u16, &'a str, u8);
 #[test]
 fn v13_layout_cases() {
     use fmstore::layouts::{
-        Bounds, NewKind, Place, add_object, create_layout, field_record, set_object_name,
+        Bounds, NewKind, Place, Value as LValue, add_object, create_layout, field_record,
+        set_object_name,
     };
     let (mut f, t) = ed();
     let field = |f: &mut Vec<u8>, name: &str, reps: u16| {
@@ -716,6 +717,17 @@ fn v13_layout_cases() {
         lay(),
     ));
     let (cp, _) = layout(&mut f, "CP", &[(90.0, n), (10.0, t), (50.0, d)]);
+    // v1.4: `G3` shows `t` at the top and the bottom, and `rp` only
+    // through `rpB`, which shows its repetition 2 (8.2.3 = 2).
+    let (g3, _) = layout(&mut f, "G3", &[(10.0, t), (300.0, t)]);
+    let mut o = field_record(b(100.0), rp, 0, None);
+    let mut f8 = ok(o.block(8).ok_or("8"));
+    let mut rf = ok(f8.block(2).ok_or("8.2"));
+    rf.set(3, LValue::Int(2));
+    f8.set(2, LValue::Bytes(rf.encode()));
+    o.set(8, LValue::Bytes(f8.encode()));
+    let rp_b = ok(add_object(&mut f, g3, o, Place::Auto, WHO, lay()));
+    ok(set_object_name(&mut f, g3, rp_b, Some("rpB"), WHO, lay()));
     let start = |l: u32| {
         vec![
             set_error_capture(true),
@@ -728,7 +740,31 @@ fn v13_layout_cases() {
     let gtf = |fr: FieldRef, rep: u16| go_to_field(Some((fr, rep)), false, None);
     let gto = |rep: &str| scripts::go_to_object(c("\"orp1\""), Some(c(rep)));
     let ins_calc = scripts::insert_calculated_result(f001, c("\"YY\""));
+    let rpb = |rep: Option<&str>| scripts::go_to_object(c("\"rpB\""), rep.map(c));
+    let other = |code: u16, fr: FieldRef| Step {
+        code,
+        parts: Default::default(),
+        ..scripts::insert_current_date(fr)
+    };
+    let (url, device, last) = (
+        scripts::INSERT_FROM_URL,
+        scripts::INSERT_FROM_DEVICE,
+        scripts::INSERT_FROM_LAST_VISITED,
+    );
     let cases: Vec<LayoutCase> = vec![
+        // SCR-11 v1.4 N23, N24.
+        ("N23 rp", g3, vec![gtf(rp, 0)], 102, "/0", 0),
+        ("N23 rp[2]", g3, vec![gtf(rp, 2)], 0, "rp/2", 0),
+        ("N23 rp[1]", g3, vec![gtf(rp, 1)], 102, "/0", 0),
+        ("N23 rpB", g3, vec![rpb(None)], 0, "rp/2", 0),
+        ("N23 rpB 1", g3, vec![rpb(Some("1"))], 102, "/0", 0),
+        ("N23 rpB 2", g3, vec![rpb(Some("2"))], 0, "rp/2", 0),
+        ("N24", pp, vec![gtf(t, 1), gto("2")], 102, "/0", 0),
+        // SCR-13 v1.3 V14.
+        ("V14 url", pp, vec![other(url, f001)], 102, "/0", 0),
+        ("V14 last", pp, vec![other(last, f001)], 102, "/0", 0),
+        ("V14 device", pp, vec![other(device, f001)], 3, "/0", 0),
+        ("V14 device [t]", pp, vec![other(device, t)], 3, "/0", 0),
         ("N22 t[2]", pp, vec![gtf(t, 2)], 102, "/0", 0),
         ("N22 rp[1]", pp, vec![gtf(rp, 1)], 0, "rp/1", 0),
         ("N22 rp[2]", pp, vec![gtf(rp, 1), gtf(rp, 2)], 102, "/0", 0),
@@ -769,6 +805,16 @@ fn v13_layout_cases() {
         copy(None, true),
     ]);
     let copy_id = script(&mut f, "F10", all);
+    let mut all = start(g3);
+    all.extend([
+        scripts::set_field(t, c("\"TT\"")),
+        Step {
+            repetition: 2,
+            ..scripts::set_field(rp, c("\"R2\""))
+        },
+        copy(None, true),
+    ]);
+    let copy_g3 = script(&mut f, "F11 v1.4", all);
     let mut rt = ok(Runtime::new(f, lay(), T));
     rt.clipboard = Box::new(MemClipboard::default());
     let mut ev = Eval {
@@ -794,4 +840,8 @@ fn v13_layout_cases() {
     ok(rt.run(copy_id, Value::empty(), &mut ev));
     assert_eq!(rt.last_error(), 0);
     assert_eq!(rt.clipboard.text().as_deref(), Some("TT\t04/03/2021\t77"));
+    // SCR-12 v1.4 F11: one value per field object, `rpB` its repetition.
+    ok(rt.run(copy_g3, Value::empty(), &mut ev));
+    assert_eq!(rt.last_error(), 0);
+    assert_eq!(rt.clipboard.text().as_deref(), Some("TT\tR2\tTT"));
 }

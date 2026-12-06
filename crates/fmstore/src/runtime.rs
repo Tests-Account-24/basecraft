@@ -1941,6 +1941,22 @@ impl Runtime {
             INSERT_TEXT | INSERT_CURRENT_DATE | INSERT_CURRENT_TIME | INSERT_CURRENT_USER => {
                 self.insert(step, calc)?
             }
+            // SCR-13 v1.3 §2.4: 3 on Windows, before the field is looked at.
+            scripts::INSERT_FROM_DEVICE => COMMAND_UNAVAILABLE,
+            // A named field the layout does not show: 102, nothing written
+            // (V14); otherwise it is entered and the caller runs the step.
+            scripts::INSERT_FROM_URL | scripts::INSERT_FROM_LAST_VISITED => {
+                if let Some(ObjRef::Field(fr)) = step.reference
+                    && self.window().active.field != Some(fr)
+                {
+                    let go = scripts::go_to_field(Some((fr, step.repetition.max(1))), false, None);
+                    let c = self.go_to_field_step(&go, calc)?;
+                    if c != 0 {
+                        return Ok(Some(c));
+                    }
+                }
+                return calc.step(step, self);
+            }
             REPLACE_FIELD_CONTENTS => self.replace(step, calc)?,
             IMPORT_RECORDS | EXPORT_RECORDS => self.transfer(step, calc)?,
             SAVE_RECORDS_AS_EXCEL => self.save_excel(step, calc)?,
@@ -4493,23 +4509,16 @@ impl Runtime {
             return OBJECT_MISSING;
         };
         if let Some(fo) = o.field {
-            // SCR-11 v1.3 §2.4: the repetition given, or 1; beyond the
-            // field's own, or one the object does not show, 102.
-            let rep = navsteps::wanted_repetition(rep, self.field_repetitions(fo.field), |_| true);
-            if rep.is_none() || !self.enter_field(&objs, &o, rep) {
-                // 🔸 §2.4: the field is left and the first portal is active.
-                let po = objs
-                    .objects
-                    .iter()
-                    .find(|p| p.portal.is_some())
-                    .map(|p| p.id);
-                self.front().active = Active {
-                    object: po,
-                    portal: po,
-                    ..Active::default()
-                };
+            // SCR-11 v1.4 §2.9: the repetition given, or the object's
+            // first shown one; otherwise 102 and nothing active (N24).
+            let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
+            let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+            let count = self.field_repetitions(fo.field);
+            let Some(rep) = navsteps::object_repetition(rep, count, first, n) else {
+                self.front().active = Active::default();
                 return FIELD_MISSING;
-            }
+            };
+            self.enter_field(&objs, &o, Some(rep));
         } else if o.portal.is_some() {
             let n = self.portal_rows(&o).len();
             let row = if n == 0 { 0 } else { Self::reachable(&o, n).0 };
@@ -4764,35 +4773,69 @@ impl Runtime {
         Ok(0)
     }
 
-    /// Copy with no field (SCR-12 v1.2 §2.5): the current record's values
-    /// separated by tabs, its table's field objects top to bottom on the
-    /// layout (v1.3 F10, `editsteps::copy_order`; 🔸 repetition 1, merge
-    /// fields left out); with no layout, its table's fields in id order.
+    /// Copy with no field (SCR-12 v1.2 §2.5): the current record through
+    /// `editsteps::record_copy` (v1.3 F10, v1.4 §2.8): one value per field
+    /// object of its table, the repetition it shows, top to bottom; a
+    /// portal's field objects its shown rows; hidden tab panels included.
+    /// 🔸 Merge fields and related fields outside a portal left out. With
+    /// no layout, its table's fields in id order, repetition 1.
     fn copy_record(&mut self) -> Result<u16, RecordError> {
         if !self.has_record()? {
             return Ok(COMMAND_UNAVAILABLE);
         }
         let table = self.window().record.table;
         let fields = read_fields(&self.file, table)?.fields;
-        let order: Vec<u32> = match self.layout_objects() {
-            Some(objs) => editsteps::copy_order(
-                objs.objects
-                    .iter()
-                    .filter_map(|o| Some((o.bounds.as_ref()?.top, o.field?.field)))
-                    .filter(|(_, f)| self.occurrence_table(f.occurrence) == Some(table))
-                    .map(|(top, f)| (top, f.field))
-                    .collect(),
-            ),
-            None => fields.keys().copied().collect(),
+        let mut columns = vec![];
+        let Some(objs) = self.layout_objects() else {
+            for (i, (id, f)) in fields.iter().enumerate() {
+                let v = self.field_text(Some(&(*id, f.clone())), 1)?;
+                columns.push((i as f64, vec![v]));
+            }
+            self.clipboard.set_text(&editsteps::record_copy(columns));
+            return Ok(0);
         };
-        let mut values = vec![];
-        for id in order {
-            if let Some(f) = fields.get(&id) {
-                values.push(self.field_text(Some(&(id, f.clone())), 1)?);
+        let top = |id| objs.absolute_bounds(id).map(|b| b.top);
+        for o in &objs.objects {
+            let Some(fo) = o.field else { continue };
+            let rep = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
+            if let Some(p) = Self::portal_of(&objs, o).and_then(|p| objs.get(p)) {
+                if let Some(at) = top(p.id) {
+                    columns.push((at, self.portal_column(p, fo.field, rep)));
+                }
+            } else if self.occurrence_table(fo.field.occurrence) == Some(table)
+                && let Some(f) = fields.get(&fo.field.field)
+                && let Some(at) = top(o.id)
+            {
+                let v = self.field_text(Some(&(fo.field.field, f.clone())), rep)?;
+                columns.push((at, vec![v]));
             }
         }
-        self.clipboard.set_text(&values.join("\t"));
+        self.clipboard.set_text(&editsteps::record_copy(columns));
         Ok(0)
+    }
+
+    /// What a field object in `portal` copies (SCR-12 v1.4 §2.8, F12):
+    /// repetition `rep` of field `f` in each row the portal shows; one
+    /// empty value when it shows none.
+    fn portal_column(&self, portal: &Object, f: scripts::FieldRef, rep: u16) -> Vec<String> {
+        let rows = self.portal_rows(portal);
+        let (first, last) = Self::reachable(portal, rows.len());
+        let t = self
+            .occurrence_table(f.occurrence)
+            .and_then(|t| table_data(&self.file, t).ok());
+        let fid = u16::try_from(f.field).unwrap_or(0);
+        let value = |id: &u32| {
+            let r = &t.as_ref()?.records.iter().find(|r| r.0 == *id)?.1;
+            r.fields.get(&fid)?.get(&rep).cloned()
+        };
+        let mut out: Vec<String> = (first..=last)
+            .filter_map(|r| rows.get(r as usize - 1))
+            .map(|id| value(id).unwrap_or_default())
+            .collect();
+        if out.is_empty() {
+            out.push(String::new());
+        }
+        out
     }
 
     /// The active field's key for the editing history.

@@ -190,6 +190,13 @@ mod native {
             frame: &mut Frame,
             s: &Step,
         ) -> Result<Flow, u32> {
+            // SCR-13 v1.3 §2.4: a named field the layout does not show is
+            // 102 and nothing written (🔸 checked before the request).
+            if let Target::Field(f) = target(s)
+                && crate::off_layout(host, f)
+            {
+                return Err(error::FIELD_MISSING);
+            }
             let p = &s.raw_params;
             let url = match p.calc(0) {
                 Some(c) => self.eval(host, frame, &c)?.to_text(),

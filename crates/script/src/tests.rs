@@ -1470,3 +1470,149 @@ fn v13_layout_cases() {
     assert_eq!(e.run_step(&mut h, &ins).last_error, 102);
     assert_eq!(h.db.value(T, 0, CITY).to_text(), "Paris");
 }
+
+/// Clients (Id, Name, Rp with 3 repetitions) and Invoices (ClientId,
+/// Note); the Clients layout shows Name at the top and the bottom, `rpB`
+/// (Rp's repetition 2 only) and, on a tab panel, a portal of Invoices
+/// showing Note in 3 rows. SCR-11 v1.4 N23, N24; SCR-12 v1.4 F11–F14;
+/// SCR-13 v1.3 V14.
+#[test]
+fn v14_layout_cases() {
+    use crate::steps::{bit, sid};
+    use fmp12::layouts::{Bounds, LayoutObject};
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{FieldSpec, RelationshipSpec};
+    let mut file =
+        fmp12::File::from_bytes(fmp12::schema_edit::new_file("Clients").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let c_t = db.tables[0].id;
+    let id = db
+        .add_field(&mut file, c_t, &FieldSpec::new("Id", DataType::Number))
+        .unwrap();
+    let name = db
+        .add_field(&mut file, c_t, &FieldSpec::new("Name", DataType::Text))
+        .unwrap();
+    let mut rp = FieldSpec::new("Rp", DataType::Text);
+    rp.storage.repetitions = 3;
+    let rp = db.add_field(&mut file, c_t, &rp).unwrap();
+    let i = db.add_table(&mut file, "Invoices").unwrap();
+    let cid = db
+        .add_field(&mut file, i, &FieldSpec::new("ClientId", DataType::Number))
+        .unwrap();
+    let note = db
+        .add_field(&mut file, i, &FieldSpec::new("Note", DataType::Text))
+        .unwrap();
+    let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (cto, ito) = (to(&db, "Clients"), to(&db, "Invoices"));
+    let rel = RelationshipSpec::equal(cto, id, ito, cid);
+    db.add_relationship(&mut file, &rel).unwrap();
+    for (k, n) in [("1", "TT"), ("2", "T2")] {
+        let r = db.new_record(c_t).unwrap();
+        db.set_values(c_t, r, &[(id, k.into()), (name, n.into())]);
+    }
+    db.set_values(c_t, 0, &[(engine::rep_key(rp, 2), "R2".into())]);
+    for n in ["c", "", "x", "y"] {
+        let r = db.new_record(i).unwrap();
+        db.set_values(i, r, &[(cid, "1".into()), (note, n.into())]);
+    }
+    let layout = db.layouts.iter().find(|l| l.name == "Clients").unwrap().id;
+    let obj = |id: u64, top: f64, parent: Option<u64>| LayoutObject {
+        id,
+        parent,
+        bounds: Bounds {
+            top,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let field = |id, top, parent, to: u32, f: u32, rep| LayoutObject {
+        kind: 1,
+        field: Some((to as u64, f as u64, rep)),
+        ..obj(id, top, parent)
+    };
+    let l = db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects = vec![
+        field(1, 10.0, None, cto, name, 1),
+        LayoutObject {
+            name: "rpB".into(),
+            ..field(2, 100.0, None, cto, rp, 2)
+        },
+        field(3, 300.0, None, cto, name, 1),
+        // A tab panel (front or hidden, copied the same: F13), its portal
+        // at 40 + 10, and the portal's field.
+        obj(4, 40.0, None),
+        LayoutObject {
+            portal: Some((ito as u64, 3, 1)),
+            ..obj(5, 10.0, Some(4))
+        },
+        field(6, 0.0, Some(5), ito, note, 1),
+    ];
+    let win = Window::new(&db, layout);
+    let mut h = TestHost {
+        db,
+        win,
+        answers: VecDeque::new(),
+        dialogs: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut e = Engine::new(vec![]);
+    let gtf = |rep: u16| {
+        let f = FieldRef {
+            to: cto,
+            field: rp,
+            repetition: rep,
+        };
+        let params = StepParams::GoToField {
+            field: Some(f),
+            select: false,
+        };
+        step(id::GO_TO_FIELD, params)
+    };
+    let gto = |rep: Option<&str>| {
+        let params = StepParams::GoToObject {
+            name: Some(c("\"rpB\"")),
+            repetition: rep.map(c),
+        };
+        step(id::GO_TO_OBJECT, params)
+    };
+    // N23: Go to Field takes repetition 1, Go to Object the object's first.
+    for (s, err, rep) in [
+        (gtf(0), 102, None),
+        (gtf(2), 0, Some(2)),
+        (gtf(1), 102, None),
+        (gto(None), 0, Some(2)),
+        (gto(Some("1")), 102, None),
+        (gto(Some("2")), 0, Some(2)),
+    ] {
+        assert_eq!(e.run_step(&mut h, &s).last_error, err, "{s:?}");
+        assert_eq!(h.win.field.map(|f| f.repetition), rep, "{s:?}");
+    }
+    // N24: after 102, no field, no object, portal row 0.
+    h.win.portal_row = 2;
+    assert_eq!(e.run_step(&mut h, &gto(Some("1"))).last_error, 102);
+    let w = &h.win;
+    assert_eq!((w.field, w.object.as_str(), w.portal_row), (None, "", 0));
+    // V14: Insert from URL and Insert from Last Visited naming a field not
+    // on the layout are 102, nothing written; Insert from Device is 3.
+    let url = raw_step(160, cto, id, &[c("\"file:///nowhere\"")], 0);
+    let last = raw_step(sid::INSERT_FROM_LAST_VISITED, cto, id, &[], 0);
+    let device = raw_step(161, cto, name, &[], 0);
+    for (s, err) in [(&url, 102), (&last, 102), (&device, 3)] {
+        assert_eq!(e.run_step(&mut h, s).last_error, err, "{}", s.id);
+        assert_eq!(h.db.value(c_t, 0, id).to_text(), "1");
+        assert_eq!(h.win.field, None);
+    }
+    // F11, F12, F13: one value per field object; the portal's 3 shown
+    // rows, the first in its place, each further one a line.
+    let mut copy = raw_step(sid::COPY, cto, name, &[], bit::SELECT);
+    copy.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
+    let one = "TT\tc\tR2\tTT\r\t\t\t\r\tx\t\t";
+    assert_eq!(e.clipboard.as_deref(), Some(one));
+    // F14: Copy All Records, the same order, one record after the other.
+    let mut all = raw_step(sid::COPY_ALL_RECORDS, cto, name, &[], 0);
+    all.raw[6..20].fill(0);
+    assert_eq!(e.run_step(&mut h, &all).last_error, 0);
+    let both = format!("{one}\rT2\t\t\tT2");
+    assert_eq!(e.clipboard.as_deref(), Some(both.as_str()));
+}

@@ -696,7 +696,13 @@ fn field_steps() {
     let serial = vec![rawf(sid::SET_NEXT_SERIAL, AGE, &[calc(&h, "100")], 0x4000)];
     let (_, o) = go(&mut h, serial);
     assert_eq!(o.last_error, 5);
-    // Insert from Last Visited: the record committed last.
+    // Insert from Last Visited: the record committed last, into a field
+    // on the layout (SCR-13 v1.3 V14).
+    h.db.layouts[0].objects.push(fmp12::layouts::LayoutObject {
+        kind: 1,
+        field: Some((T as u64, CITY as u64, 1)),
+        ..Default::default()
+    });
     let steps = vec![
         plain(id::COMMIT),
         step(

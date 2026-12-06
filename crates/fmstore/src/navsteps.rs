@@ -145,6 +145,16 @@ pub fn wanted_repetition(rep: Option<u16>, count: u16, shown: impl Fn(u16) -> bo
     ((1..=count.max(1)).contains(&rep) && shown(rep)).then_some(rep)
 }
 
+/// The repetition Go to Object activates in a field object showing `n`
+/// repetitions from `first` (SCR-11 v1.4 §2.9): the one given, or the
+/// object's first shown one (where Go to Field takes 1), provided it is
+/// one of the field's own `count` and the object shows it; `None` is 102
+/// with no field, object or portal row active.
+pub fn object_repetition(rep: Option<u16>, count: u16, first: u16, n: u16) -> Option<u16> {
+    let shows = |r| shown_repetition(Some(r), first, n).is_some();
+    wanted_repetition(Some(rep.unwrap_or(first)), count, shows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +175,16 @@ mod tests {
             assert_eq!(wanted_repetition(Some(r), 3, one), None);
         }
         assert_eq!(wanted_repetition(None, 3, one), Some(1));
+        // v1.4 N23: `rpB` shows repetition 2 only of `rp` (3).
+        let rp_b = |r| shown_repetition(Some(r), 2, 1).is_some();
+        assert_eq!(wanted_repetition(None, 3, rp_b), None);
+        assert_eq!(wanted_repetition(Some(2), 3, rp_b), Some(2));
+        assert_eq!(wanted_repetition(Some(1), 3, rp_b), None);
+        assert_eq!(object_repetition(None, 3, 2, 1), Some(2));
+        assert_eq!(object_repetition(Some(1), 3, 2, 1), None);
+        assert_eq!(object_repetition(Some(2), 3, 2, 1), Some(2));
+        // N24: `cn` of the single-repetition `n`, repetition 2.
+        assert_eq!(object_repetition(Some(2), 1, 1, 1), None);
         // N23: a chosen layout of another table, either way.
         assert_eq!(related_layout(Some(7), Some(7)), Ok(()));
         assert_eq!(related_layout(Some(7), Some(8)), Err(414));

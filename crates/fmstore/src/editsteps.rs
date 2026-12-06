@@ -111,24 +111,53 @@ pub fn edit(text: &str, sel: (u32, u32), op: Edit) -> Edited {
     }
 }
 
-/// The order Copy with no field copies the record's fields in (SCR-12
-/// v1.3 §2.5, F10): its field objects, given with their top, from top to
-/// bottom on the layout; not the tab order, object order or field
-/// creation order. 🔸 Objects on one row keep their given order.
-pub fn copy_order<T>(mut objects: Vec<(f64, T)>) -> Vec<T> {
-    objects.sort_by(|a, b| a.0.total_cmp(&b.0));
-    objects.into_iter().map(|o| o.1).collect()
+/// A whole-record copy (SCR-12 v1.3 F10, v1.4 §2.8): one column per
+/// field object, given with its top, top to bottom on the layout (not
+/// the tab order, object order or field creation order), tab-separated.
+/// A column holds one value, or a portal's shown rows: the first row's
+/// value takes the column's place, each further row adds a line (CR)
+/// holding its value in that column and empty values elsewhere.
+/// 🔸 Objects on one row keep their given order.
+pub fn record_copy(mut columns: Vec<(f64, Vec<String>)>) -> String {
+    columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let lines = columns.iter().map(|c| c.1.len()).max().unwrap_or(1).max(1);
+    (0..lines)
+        .map(|i| {
+            let row: Vec<&str> = columns
+                .iter()
+                .map(|c| c.1.get(i).map_or("", String::as_str))
+                .collect();
+            row.join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\r")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// v1.3 F10: `n`, `t`, `d` placed top to bottom as `t`, `d`, `n`.
+    /// v1.3 F10: `n`, `t`, `d` placed top to bottom as `t`, `d`, `n`;
+    /// v1.4 F11, F12: a second `t` object at the bottom, `rpB` (`R2`),
+    /// and a portal of 3 shown rows (`c`, empty, `x`) above `rpB`.
     #[test]
     fn record_copy_order() {
-        let objs = vec![(90.0, "n"), (10.0, "t"), (50.0, "d")];
-        assert_eq!(copy_order(objs), ["t", "d", "n"]);
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let objs = vec![
+            (90.0, v(&["77"])),
+            (10.0, v(&["TT"])),
+            (50.0, v(&["04/03/2021"])),
+        ];
+        assert_eq!(record_copy(objs.clone()), "TT\t04/03/2021\t77");
+        let mut f11 = objs;
+        f11.extend([(200.0, v(&["R2"])), (300.0, v(&["TT"]))]);
+        assert_eq!(record_copy(f11.clone()), "TT\t04/03/2021\t77\tR2\tTT");
+        f11.push((150.0, v(&["c", "", "x"])));
+        assert_eq!(
+            record_copy(f11),
+            "TT\t04/03/2021\t77\tc\tR2\tTT\r\t\t\t\t\t\r\t\t\tx\t\t"
+        );
+        assert_eq!(record_copy(vec![]), "");
     }
 
     #[test]
