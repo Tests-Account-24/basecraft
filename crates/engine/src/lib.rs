@@ -395,9 +395,9 @@ impl Database {
         let occurrences = fmp12::graph::table_occurrences(file)?;
         // Calculation token streams of calculated fields: (table, field) -> (key 4, key 5).
         let mut streams: BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)> = BTreeMap::new();
-        // Validation calculations (sub-node 25) and range bounds (keys 33, 34).
+        // Validation calculations (sub-node 25). (Range bounds, keys 33 and
+        // 34, come with the schema: SCH-03.)
         let mut checks: BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)> = BTreeMap::new();
-        let mut ranges: BTreeMap<(u32, u32), (String, String)> = BTreeMap::new();
         file.walk_where(
             |_, b| b == Some(3),
             |path, c| {
@@ -407,15 +407,6 @@ impl Database {
                 let e = match p.as_slice() {
                     [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
                     [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
-                    [t, 3, 5, f] => {
-                        let r = ranges.entry((*t, *f)).or_default();
-                        match key {
-                            33 => r.0 = fmp12::text(data),
-                            34 => r.1 = fmp12::text(data),
-                            _ => {}
-                        }
-                        return;
-                    }
                     _ => return,
                 };
                 match key {
@@ -468,7 +459,7 @@ impl Database {
                         calc,
                         auto_calc,
                         validation_calc,
-                        range: ranges.get(&(t.id, *id)).filter(|_| v.range).cloned(),
+                        range: v.range.then(|| f.range.clone()),
                         context,
                         def: f.clone(),
                     }

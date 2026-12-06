@@ -24,7 +24,7 @@ use crate::graph::{JoinOp, Predicate, Relationship, SortKey, TableOccurrence};
 use crate::save::{
     AUTHOR, encode_text, entry_kv, fresh_uuid, id_ref, len_int, path_elem, read_len_int,
 };
-use crate::schema::{self, AutoStamp, DataType, Field, FieldKind, Indexing, SummaryOp};
+use crate::schema::{self, AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
 pub use crate::schema::{Lookup, NoMatch};
 use crate::valuelists::{Source, ValueList};
 use crate::write::{self, Entry, Item};
@@ -705,14 +705,7 @@ impl Editor {
     fn store<T>(&mut self, nodes: &[&[u32]], op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
         let nodes: Vec<Vec<Vec<u8>>> = nodes.iter().map(|n| sp(n)).collect();
         let inside = |p: &[Vec<u8>]| nodes.iter().any(|n| p.starts_with(n) || n.starts_with(p));
-        let mut before: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| inside(&e.path))
-            .cloned()
-            .collect();
-        write::sort(&mut before);
-        let mut bytes = write::build(&self.header, &before)?;
+        let (before, mut bytes) = self.image(inside)?;
         let v = op(&mut bytes)?;
         let after = write::entries_to_rewrite(&File::from_bytes(bytes)?)?;
         let key = |e: &Entry| (e.path.clone(), e.item.clone());
@@ -723,6 +716,33 @@ impl Editor {
         self.entries
             .extend(after.into_iter().filter(|e| !was.contains(&key(e))));
         Ok(v)
+    }
+
+    /// The entries whose path `inside` accepts, and a file of them alone.
+    fn image(&self, inside: impl Fn(&[Vec<u8>]) -> bool) -> Result<(Vec<Entry>, Vec<u8>), Error> {
+        let mut part: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| inside(&e.path))
+            .cloned()
+            .collect();
+        write::sort(&mut part);
+        let bytes = write::build(&self.header, &part)?;
+        Ok((part, bytes))
+    }
+
+    /// The base tables and their fields as they are now, read by
+    /// [`schema::tables`] (`fmstore`, SCH-01/02/03) on an image of the
+    /// table catalog `[3].[16]` and the field catalogs `[T].[3]`.
+    fn tables(&self) -> Result<Vec<schema::Table>, Error> {
+        let inside = |p: &[Vec<u8>]| match p {
+            [a] => a == &path_elem(3) || path_int(a).is_some_and(|t| t >= 128),
+            [a, b, ..] if a == &path_elem(3) => b == &path_elem(16),
+            [a, b, ..] => b == &path_elem(3) && path_int(a).is_some_and(|t| t >= 128),
+            [] => false,
+        };
+        let (_, bytes) = self.image(inside)?;
+        schema::tables(&File::from_bytes(bytes)?)
     }
 
     fn uuid(&mut self) -> Vec<u8> {
@@ -930,14 +950,14 @@ impl Editor {
 
     // ---- reading the schema back -----------------------------------------
 
-    /// Tables, fields and occurrences as they are now.
+    /// Tables, fields and occurrences as they are now. The tables and
+    /// fields are [`Editor::tables`]'s; none when their image cannot be
+    /// built (the edits then find no table).
     pub fn names(&self) -> FileNames {
-        let mut tables: BTreeMap<u32, schema::Table> = BTreeMap::new();
         let mut tos: BTreeMap<u32, TableOccurrence> = BTreeMap::new();
-        let mut fields: BTreeMap<(u32, u32), Field> = BTreeMap::new();
         // Names stored as long values in `[node].[16]` (keys 1…n), as in
         // FileMaker's Japanese, Korean and Chinese templates (FORMAT.md §4).
-        let mut long: BTreeMap<Vec<u32>, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
+        let mut long: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
         for e in &self.entries {
             let Some(p) = int_path(&e.path.iter().map(|x| x.as_slice()).collect::<Vec<_>>()) else {
                 continue;
@@ -946,18 +966,8 @@ impl Editor {
                 continue;
             };
             match (p.as_slice(), key) {
-                ([3, 16 | 17, 5, _, 16] | [_, 3, 5, _, 16], 1..) if p[0] >= 128 || p[1] != 3 => {
-                    long.entry(p[..4].to_vec()).or_default().insert(key, data);
-                }
-                ([3, 16, 5, t], 16) => {
-                    tables
-                        .entry(*t)
-                        .or_insert_with(|| schema::Table {
-                            id: *t,
-                            name: String::new(),
-                            fields: BTreeMap::new(),
-                        })
-                        .name = crate::text(&data);
+                ([3, 17, 5, to, 16], 1..) => {
+                    long.entry(*to).or_default().insert(key, data);
                 }
                 ([3, 17, 5, to], 16 | 2) => {
                     let o = tos.entry(*to).or_insert_with(|| TableOccurrence {
@@ -970,54 +980,19 @@ impl Editor {
                         crate::graph::read_occurrence(o, &data);
                     }
                 }
-                ([t, 3, 5, f], 16 | 2 | 7 | 8 | 9 | 11 | 12 | 24) if *t >= 128 => {
-                    let x = fields.entry((*t, *f)).or_default();
-                    match key {
-                        16 => x.name = crate::text(&data),
-                        2 => x.options = data,
-                        7 => x.value_list_raw = data,
-                        8 => x.lookup_raw = data,
-                        11 => x.lookup_constant = crate::text(&data),
-                        24 => x.message = crate::text(&data),
-                        12 => x.serial_next = crate::text(&data),
-                        _ => x.summary_raw = data,
-                    }
-                }
                 _ => {}
             }
         }
-        for (p, parts) in long {
-            let name = crate::text(&parts.into_values().flatten().collect::<Vec<u8>>());
-            match p.as_slice() {
-                [3, 16, 5, t] => {
-                    tables
-                        .entry(*t)
-                        .or_insert_with(|| schema::Table {
-                            id: *t,
-                            name: String::new(),
-                            fields: BTreeMap::new(),
-                        })
-                        .name = name
-                }
-                [3, 17, 5, to] => {
-                    tos.entry(*to)
-                        .or_insert_with(|| TableOccurrence {
-                            id: *to,
-                            ..Default::default()
-                        })
-                        .name = name
-                }
-                [t, 3, 5, f] => fields.entry((*t, *f)).or_default().name = name,
-                _ => {}
-            }
-        }
-        for ((t, f), x) in fields {
-            if let Some(tb) = tables.get_mut(&t) {
-                tb.fields.insert(f, x);
-            }
+        for (to, parts) in long {
+            tos.entry(to)
+                .or_insert_with(|| TableOccurrence {
+                    id: to,
+                    ..Default::default()
+                })
+                .name = crate::text(&parts.into_values().flatten().collect::<Vec<u8>>());
         }
         FileNames {
-            tables: tables.into_values().collect(),
+            tables: self.tables().unwrap_or_default(),
             occurrences: tos.into_values().collect(),
             custom_functions: self
                 .custom_functions()
@@ -2187,7 +2162,9 @@ impl Editor {
 
     /// Next value of the serial number of field `f` (key 12), if it has one.
     pub fn next_serial(&self, t: u32, f: u32) -> Option<String> {
-        self.get(&sp(&[t, 3, 5, f]), 12).map(|d| crate::text(&d))
+        let n = self.names();
+        let x = n.tables.iter().find(|x| x.id == t)?.fields.get(&f)?;
+        (!x.serial_next.is_empty()).then(|| x.serial_next.clone())
     }
 
     /// Sets the next serial value of field `f` (records created elsewhere
@@ -2241,7 +2218,6 @@ impl Editor {
             .get(&f)
             .ok_or_else(|| EditError::NotFound(format!("field {f}")))?;
         let node = sp(&[t, 3, 5, f]);
-        let text = |k: u32| self.get(&node, k).map(|d| crate::text(&d));
         let calc_at = |k: u32| -> Option<String> {
             let mut p = node.clone();
             p.push(path_elem(k));
@@ -2282,16 +2258,18 @@ impl Editor {
         let normal = field_type == FieldType::Normal;
         Ok(FieldSpec {
             name: x.name.clone(),
-            comment: text(3).unwrap_or_default(),
+            comment: x.comment.clone(),
             data_type: x.data_type(),
             auto_enter: AutoEnter {
                 stamp: x.auto_stamp(),
-                serial: x
-                    .auto_serial()
-                    .then(|| text(12).unwrap_or_else(|| "1".into())),
+                serial: x.auto_serial().then(|| {
+                    Some(x.serial_next.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "1".into())
+                }),
                 serial_increment: x.serial_increment(),
                 lookup: x.lookup(),
-                constant: x.auto_constant().then(|| text(13).unwrap_or_default()),
+                constant: x.auto_constant().then(|| x.auto_data.clone()),
                 calculation: if normal && x.auto_calculation() {
                     calc_at(5)
                 } else {
@@ -2307,14 +2285,12 @@ impl Editor {
                 not_empty: v.not_empty,
                 unique: v.unique,
                 existing: v.existing,
-                range: v
-                    .range
-                    .then(|| (text(33).unwrap_or_default(), text(34).unwrap_or_default())),
+                range: v.range.then(|| x.range.clone()),
                 calculation: if v.calculation { calc_at(25) } else { None },
                 value_list: x.validation_value_list(),
                 max_chars: x.max_size(),
                 message: if v.custom_message {
-                    calc_at(32).or_else(|| text(24))
+                    calc_at(32).or_else(|| (!x.message.is_empty()).then(|| x.message.clone()))
                 } else {
                     None
                 },
