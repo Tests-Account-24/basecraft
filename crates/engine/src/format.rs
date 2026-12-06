@@ -5,7 +5,7 @@
 //! › Texte* choice through the session's Use System Formats state (§2.9.8,
 //! LOC-01 §2.3).
 
-use cal01::display::{DateFormat as D, NumberStyle, TimeStyle};
+use cal01::display::{NumberStyle, TimeStyle};
 use calc::Value;
 use fmp12::formats::Format;
 use fmp12::schema::Locale;
@@ -48,18 +48,19 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
     let system = fmlocale::system_locale();
     let use_system = calc::functions::use_system_formats().0;
     let show = |v: &Value, ty| {
-        let stored = crate::stored_text(v, loc);
+        // Dates and timestamps in the file locale's form, the stored
+        // fraction of seconds kept (LAY-03 v1.6 §2.11, V39).
+        let stored = match v {
+            Value::Date(_) | Value::Timestamp(_) => calc::value::to_cal(v).to_text(el),
+            _ => crate::stored_text(v, loc),
+        };
         cal01::display::display(&stored, ty, cf, year, el, system, use_system)
     };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
     let text = |s: String| Some((s, None));
-    // LAY-03 §2.9.6: either part of a timestamp as entered shows the whole
-    // as entered.
-    let entered = match v {
-        Value::Date(_) => cf.date == D::AsEntered,
-        Value::Timestamp(_) => cf.date == D::AsEntered || time_as_entered,
-        _ => false,
-    };
+    // « As entered » dates and timestamps (LAY-03 §2.9.6, v1.4 §2.10,
+    // v1.5–v1.6 §2.11) show through `cal01::display` in the active
+    // locale's form.
     match v {
         Value::Number(_)
             if matches!(
@@ -76,10 +77,6 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
             let color = (neg && cf.number.negative_color).then_some([c[0], c[1], c[2]]);
             Some((s, color))
         }
-        // « As entered » shows in the file's form (as stored) unless the
-        // system's settings apply and differ (LAY-03 v1.4 §2.10, v1.5
-        // §2.11 V47).
-        Value::Date(_) | Value::Timestamp(_) if entered && (!use_system || el == system) => None,
         Value::Date(_) => text(show(v, "Date")),
         Value::Time(_) if time_as_entered => None,
         Value::Time(_) => text(show(v, "Time")),
@@ -91,7 +88,7 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cal01::display::Lead;
+    use cal01::display::{DateFormat as D, Lead};
     use fmp12::schema::DateOrder;
 
     fn fr() -> Locale {
@@ -181,7 +178,7 @@ mod tests {
             show(&f, Value::Date(day))
         };
         let (no, z, sp) = (Lead::None, Lead::Zero, Lead::Space);
-        assert_eq!(d(D::AsEntered, no, no), "=");
+        assert_eq!(d(D::AsEntered, no, no), "07/03/2026");
         assert_eq!(d(D::Short2, z, no), "07/3/26");
         assert_eq!(d(D::Short2, sp, no), " 7/3/26");
         assert_eq!(d(D::Short4, no, z), "7/03/2026");
@@ -224,9 +221,14 @@ mod tests {
     }
 
     /// LAY-03 §2.9.6: a timestamp with either part « as entered » shows as
-    /// stored.
+    /// entered, with system or file settings: the stored fraction and the
+    /// `00:00` midnight form (v1.6 §2.11, V39).
     #[test]
     fn timestamps_as_entered() {
+        let at = |y, m, d, secs: &str| {
+            let t = calc::num::parse(secs).unwrap();
+            Value::Timestamp(calc::value::make_ts(calc::value::day_number(y, m, d), &t))
+        };
         let ts = calc::value::make_ts(
             calc::value::day_number(2020, 1, 5),
             &calc::num::int(8 * 3600 + 5 * 60 + 3),
@@ -234,7 +236,14 @@ mod tests {
         let mut f = Format::new_default();
         f.fmt.date = D::LongMonth;
         f.fmt.time.style = TimeStyle::AsEntered;
-        assert_eq!(apply(&f, &Value::Timestamp(ts.clone()), &fr()), None);
+        for system in [true, false] {
+            calc::functions::set_use_system_formats(system);
+            let got = |v: &Value| apply(&f, v, &fr()).map(|x| x.0);
+            assert_eq!(got(&Value::Timestamp(ts.clone())).as_deref(), Some("05/01/2020 08:05:03"));
+            assert_eq!(got(&at(2020, 11, 25, "49530.5")).as_deref(), Some("25/11/2020 13:45:30,5"));
+            assert_eq!(got(&at(2019, 12, 31, "0")).as_deref(), Some("31/12/2019 00:00"));
+        }
+        calc::functions::set_use_system_formats(true);
         f.fmt.time.style = TimeStyle::Hms;
         f.fmt.time.twelve_hour = false;
         let got = apply(&f, &Value::Timestamp(ts), &fr()).map(|x| x.0);

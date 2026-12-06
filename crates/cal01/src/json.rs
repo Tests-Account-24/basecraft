@@ -585,9 +585,14 @@ pub(crate) fn text_key(j: &Json) -> String {
     }
 }
 
+/// An object or an array.
+pub(crate) fn is_container(j: &Json) -> bool {
+    matches!(j, Json::Obj(_) | Json::Arr(_))
+}
+
 /// What the value-search functions compare: the text form without regard
-/// to case (CAL-18 v1.5 §2.9, J40). JSONValueExists, JSONValueCount and
-/// JSONUniqueValues fail on object and array elements (v1.6 §2.10, J45).
+/// to case (CAL-18 v1.5 §2.9, J40). The five value searches fail on object
+/// and array elements (v1.6–v1.7 §2.10, J45, J47; [`is_container`]).
 pub(crate) fn same_key(j: &Json) -> String {
     text_key(j).to_lowercase()
 }

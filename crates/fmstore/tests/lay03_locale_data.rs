@@ -1,8 +1,9 @@
-//! LAY-03 v1.5 §2.11: the file's locale data (key `02 0D`), read from
-//! values built with the spec's German, English, French and Japanese
-//! quarters and long-date separators, and from a file made by FileMaker
-//! (`blank.fmp12`, French). Shown through `cal01::display` with the
-//! file's settings (V42, V43, V46).
+//! LAY-03 v1.5–v1.6 §2.11: the file's locale data (key `02 0D`), read
+//! from values built with the spec's layout (a 29-byte header, then 57
+//! texts whose length bytes count characters) and German, English, French
+//! and Japanese quarters and long-date separators, and from a file made by
+//! FileMaker (`blank.fmp12`, French). Shown through `cal01::display` with
+//! the file's settings (V42, V43, V46).
 #![allow(clippy::unwrap_used)]
 
 use cal01::display::{DateFormat as D, FieldFormat, display};
@@ -10,23 +11,23 @@ use fmlocale::LocaleElements;
 use fmstore::locale_data::{LocaleData, read};
 use fmstore::text::encode_text;
 
-/// A header of small values (some of them look like length-prefixed
-/// texts), then `texts`, each a length byte and its stored bytes.
+/// The 29-byte header (its first 4 bytes a number that is not its length;
+/// some later bytes look like length-prefixed texts), then `texts`, each
+/// a length byte counting characters and its stored bytes.
 fn value(texts: &[&str]) -> Vec<u8> {
-    let mut v = vec![
-        0, 0, 0, 0x18, 0, 0xF3, 0x3B, 0x20, 0x2F, 0, 0x3A, 2, 1, 3, 1, 0x5C,
-    ];
+    let mut v = vec![0, 0, 0, 0x18, 0, 0xF3, 0x3B, 0x20, 0x2F, 0, 0x3A, 2, 1, 3];
     v.extend([1, 0x71, 1, 0x77]);
+    v.resize(29, 0);
     for t in texts {
-        let b = encode_text(t);
-        v.push(u8::try_from(b.len()).unwrap());
-        v.extend(b);
+        v.push(u8::try_from(t.chars().count()).unwrap());
+        v.extend(encode_text(t));
     }
     v
 }
 
 /// The texts of a file of language `base`, with the spec's quarters and
-/// separators, AM and PM first when given.
+/// separators: AM and PM (empty when not given), the third text, the
+/// currency symbol, `+`, `-`, then the 51 names and separators.
 fn file(
     base: &LocaleElements,
     ampm: &[&str],
@@ -34,7 +35,11 @@ fn file(
     q_ab: [&str; 4],
     seps: [&str; 5],
 ) -> Vec<u8> {
-    let mut t: Vec<&str> = ampm.to_vec();
+    let (am, pm) = match ampm {
+        [a, p] => (*a, *p),
+        _ => ("", ""),
+    };
+    let mut t: Vec<&str> = vec![am, pm, "", &base.currency_symbol, "+", "-"];
     for names in [
         &base.day_names[..],
         &base.day_abbrevs,
@@ -62,7 +67,7 @@ fn de() -> Vec<u8> {
 fn en() -> Vec<u8> {
     file(
         fmlocale::en_us(),
-        &["AM", "PM"],
+        &[" AM", " PM"],
         ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
         ["Q1", "Q2", "Q3", "Q4"],
         ["", ", ", " ", ", ", ""],
@@ -72,7 +77,7 @@ fn en() -> Vec<u8> {
 fn ja() -> Vec<u8> {
     file(
         fmlocale::ja_jp(),
-        &["午前", "午後"],
+        &[" 午前", " 午後"],
         ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
         ["Q1", "Q2", "Q3", "Q4"],
         ["", "年", "月", "日", ""],
@@ -107,8 +112,36 @@ fn decode_the_four_files() {
         j.long_date_seps,
         ["", "年", "月", "日", ""].map(String::from)
     );
+    assert_eq!((j.am.as_str(), j.pm.as_str()), (" 午前", " 午後"));
+    assert_eq!(j.currency_symbol, "¥");
+    assert_eq!(j.apply(fmlocale::ja_jp()), *fmlocale::ja_jp());
+    assert_eq!((e.am.as_str(), e.currency_symbol.as_str()), (" AM", "$"));
+    assert_eq!((d.am.as_str(), d.currency_symbol.as_str()), ("", "€"));
 
     assert_eq!(LocaleData::decode(&[0, 1, 2]), None);
+    // A text past the end, or bytes left after the 57th: not the block.
+    let v = ja();
+    assert_eq!(LocaleData::decode(&v[..v.len() - 1]), None);
+    assert_eq!(LocaleData::decode(&[&v[..], &[0]].concat()), None);
+}
+
+/// v1.6: a length byte counts characters: `日曜日` has length 3 and takes
+/// 7 bytes, `年` length 1 and 3 bytes.
+#[test]
+fn length_counts_characters() {
+    for (t, n, bytes) in [("日曜日", 3, 7), ("年", 1, 3)] {
+        let b = encode_text(t);
+        assert_eq!(b.len(), bytes);
+        let mut tail = b.clone();
+        tail.extend(encode_text("x"));
+        assert_eq!(
+            fmstore::text::decode_text_chars(&tail, n).unwrap(),
+            (t.to_string(), bytes)
+        );
+    }
+    let v = ja();
+    let at = v.windows(7).position(|w| w == encode_text("日曜日")).unwrap();
+    assert_eq!(v[at - 1], 3);
 }
 
 /// The French block, in a file made by FileMaker (§2.11, the French row).

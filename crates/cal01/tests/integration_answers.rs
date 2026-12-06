@@ -798,3 +798,27 @@ fn json_object_elements_and_remove_values_paths() {
         ],
     );
 }
+
+/// CAL-18 v1.7 §2.10 (J47): the failure on object and array elements goes
+/// through `Evaluate`, and JSONAnyValuesExist, JSONRemoveValues and
+/// JSONValueCount fail on them in the array or among the values.
+#[test]
+fn json_object_elements_through_evaluate_and_other_functions() {
+    let u = cal01::UNCATCHABLE;
+    let j = r#"JSONUniqueValues ( "[{\"a\":1},{\"a\":1}]" ; "" )"#;
+    let q = format!("\"{}\"", j.replace('\\', "\\\\").replace('"', "\\\""));
+    check(
+        en(),
+        &[
+            (&format!("Evaluate ( {q} )"), "?", u),
+            (&format!("EvaluationError ( Evaluate ( {q} ) )"), "?", u),
+            (&format!("\"x\" & Evaluate ( {q} ) & \"y\""), "?", u),
+            (r#"JSONAnyValuesExist ( "[[1],2]" ; "" ; "[2]" )"#, "?", u),
+            (r#"JSONRemoveValues ( "[{\"a\":1},2]" ; "" ; "[2]" )"#, "?", u),
+            (r#"JSONValueCount ( "[[1],2]" ; "" ; 2 )"#, "?", u),
+            (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "[[1]]" )"#, "?", u),
+            (r#"JSONRemoveValues ( "[1,2]" ; "" ; "[{\"a\":1}]" )"#, "?", u),
+            (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "[2]" )"#, "1", 0),
+        ],
+    );
+}

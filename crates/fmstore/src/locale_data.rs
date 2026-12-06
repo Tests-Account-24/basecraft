@@ -1,30 +1,31 @@
-//! LAY-03 v1.5 §2.11: the file's own locale data, key `0D` of root node
-//! `02`: a header of small values (🔸 not decoded), then length-prefixed
-//! texts (a length byte, then the text's bytes as STO-04 stores text,
-//! SCSU XOR `5A`): AM and PM (English and Japanese files only), the 7
-//! weekdays (Sunday first) and their 7 abbreviations, the 12 months and
-//! their 12 abbreviations, the 4 quarters and their 4 abbreviations, then
-//! the five long-date separators (before element 1, after elements 1–4).
-//!
-//! Choices (🔸): the length counts bytes; the header's size is unknown,
-//! so the texts are found as the 51 length-prefixed texts that end the
-//! value exactly, starting as late as possible (AM and PM, when present, come before them and are not
-//! needed). The order of the long-date elements is not stored where it
-//! was looked for (§2.11 🔸): it stays the language preset's.
+//! LAY-03 v1.5–v1.6 §2.11: the file's own locale data, key `0D` of root
+//! node `02`: a fixed 29-byte header (🔸 not decoded), then 57 texts in a
+//! fixed order, the last ending the value: AM, PM, a third text (🔸),
+//! the currency symbol, `+`, `-`, the 7 weekdays (Sunday first) and their
+//! 7 abbreviations, the 12 months and their 12 abbreviations, the 4
+//! quarters and their 4 abbreviations, then the five long-date separators
+//! (before element 1, after elements 1–4). Each text is a length byte
+//! counting characters, then the text as STO-04 stores it (SCSU XOR
+//! `5A`). The order of the long-date elements is not stored where it was
+//! looked for (§2.11 🔸): it stays the language preset's.
 
 use fmlocale::LocaleElements;
 
 use crate::stream::FileError;
-use crate::text::decode_text;
+use crate::text::decode_text_chars;
 use crate::tree::lookup;
 
 /// The root node and key of the value.
 pub const NODE: u8 = 0x02;
 pub const KEY: u8 = 0x0D;
 
-/// The names, quarters and long-date separators of a file (§2.11).
+/// The texts of a file's locale data (§2.11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocaleData {
+    /// AM and PM as stored (empty in the German and French files).
+    pub am: String,
+    pub pm: String,
+    pub currency_symbol: String,
     /// Sunday first.
     pub day_names: [String; 7],
     pub day_abbrevs: [String; 7],
@@ -36,39 +37,40 @@ pub struct LocaleData {
     pub long_date_seps: [String; 5],
 }
 
-/// 7 + 7 + 12 + 12 + 4 + 4 + 5.
-const TEXTS: usize = 51;
-
-/// The length-prefixed texts from `at` to the end, if they end the value
-/// exactly and are no more than [`TEXTS`].
-fn texts(v: &[u8], mut at: usize) -> Option<Vec<String>> {
-    let mut out = Vec::with_capacity(TEXTS);
-    while at < v.len() {
-        let n = usize::from(v[at]);
-        let s = v.get(at + 1..at + 1 + n)?;
-        out.push(decode_text(s).ok()?);
-        if out.len() > TEXTS {
-            return None;
-        }
-        at += 1 + n;
-    }
-    Some(out)
-}
+/// The fixed header (v1.6).
+const HEADER: usize = 29;
+/// AM, PM, the third text, the currency symbol, `+`, `-`, then 7 + 7 +
+/// 12 + 12 + 4 + 4 + 5.
+const TEXTS: usize = 57;
 
 fn take<const N: usize>(it: &mut impl Iterator<Item = String>) -> [String; N] {
     std::array::from_fn(|_| it.next().unwrap_or_default())
 }
 
 impl LocaleData {
-    /// Decodes key `02 0D`; `None` when no 51 texts end it.
+    /// Decodes key `02 0D`; `None` when its 57 texts do not end it
+    /// exactly.
     pub fn decode(v: &[u8]) -> Option<Self> {
-        // The last start that works: an earlier one can run a header byte
-        // into the first name as one text.
-        let all = (0..v.len())
-            .rev()
-            .find_map(|at| texts(v, at).filter(|t| t.len() == TEXTS))?;
+        let mut at = HEADER;
+        let mut all = Vec::with_capacity(TEXTS);
+        for _ in 0..TEXTS {
+            let n = usize::from(*v.get(at)?);
+            let (s, len) = decode_text_chars(v.get(at + 1..)?, n).ok()?;
+            if s.chars().count() != n {
+                return None;
+            }
+            all.push(s);
+            at += 1 + len;
+        }
+        if at != v.len() {
+            return None;
+        }
         let it = &mut all.into_iter();
+        let [am, pm, _, currency_symbol, _, _] = take(it);
         Some(LocaleData {
+            am,
+            pm,
+            currency_symbol,
             day_names: take(it),
             day_abbrevs: take(it),
             month_names: take(it),
@@ -79,9 +81,13 @@ impl LocaleData {
         })
     }
 
-    /// `base` with this file's names, quarters and long-date separators.
+    /// `base` with this file's AM/PM texts, currency symbol, names,
+    /// quarters and long-date separators.
     pub fn apply(&self, base: &LocaleElements) -> LocaleElements {
         LocaleElements {
+            am: self.am.clone(),
+            pm: self.pm.clone(),
+            currency_symbol: self.currency_symbol.clone(),
             day_names: self.day_names.clone(),
             day_abbrevs: self.day_abbrevs.clone(),
             month_names: self.month_names.clone(),
