@@ -255,10 +255,10 @@ pub static FUNCTIONS: &[Func] = &[
     e("JSONParse", 1, 1, json::json_parse),
     e("JSONParsedState", 1, 1, json::json_parsed_state),
     c("JSONValueExists", 3, 3),
-    e("JSONValueCount", 3, 3, json::value_count),
+    c("JSONValueCount", 3, 3),
     c("JSONAnyValuesExist", 3, 3),
-    e("JSONRemoveValues", 3, 3, json::remove_values),
-    c("JSONUniqueValues", 2, 2),
+    c("JSONRemoveValues", 3, 4),
+    c("JSONUniqueValues", 2, 3),
     // styled text as HTML/SVG
     c("GetAsCSS", 1, 1),
     c("GetAsSVG", 1, 1),

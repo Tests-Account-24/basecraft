@@ -257,10 +257,10 @@ fn get_coverage() {
         uncompiled.len(),
         uncompiled.join(", ")
     );
-    assert_eq!(flags.len(), 139);
+    assert_eq!(flags.len(), 138);
     assert_eq!(
         (answered.len(), PARTIAL_GET.len(), missing.len()),
-        (107, 8, 24)
+        (106, 8, 24)
     );
 }
 
@@ -408,13 +408,14 @@ fn get_window_and_record_flags() {
         (o.result.to_text(), o.last_error),
         ("|0||/Age|1|Age|City/Peopleann0".to_string(), 0)
     );
-    // The old flag name compiles (to CurrentPrivilegeSetName).
+    // CurrentPrivilegeSetName compiles (CAL-42b v1.4: the old flag name
+    // PrivilegeSetName is refused).
     assert!(
         text::Names {
             db: &h.db,
             scripts: &[]
         }
-        .compile("Get ( PrivilegeSetName )")
+        .compile("Get ( CurrentPrivilegeSetName )")
         .is_ok()
     );
 }

@@ -329,9 +329,11 @@ impl Context for S17 {
             .filter(|&&k| if higher { k > cur } else { k < cur })
             .copied()
             .reduce(|a, b| if higher { a.min(b) } else { a.max(b) });
-        Ok(near
+        // v1.5 (LK15): no lower or higher key is `?` with 401.
+        near
             .and_then(|k| keys.iter().position(|&x| x == Some(k)))
-            .map_or_else(Value::empty, |j| self.value(cb, j, name, 1)))
+            .map(|j| self.value(cb, j, name, 1))
+            .ok_or(401)
     }
 }
 

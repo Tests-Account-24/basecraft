@@ -16,8 +16,10 @@
 //! - Fixed decimals, grouping, the negative form and « Si valeur = 0 »
 //!   apply to Décimal, Devise and Pourcentage alike.
 //! - The system formats ignore the 12-hour option and wrap at 24 hours.
-//! - Quarter names are the French application's (§2.9.7), whatever the
-//!   locale.
+//! - Formats 3–6 (v1.4 §2.10): the weekday, then the active locale's
+//!   long-date elements other than the weekday, in order, the locale's
+//!   separator `i` after position `i`. This reading of the LOC-01
+//!   elements is deduced from the French and English results.
 
 use cal02::Decimal;
 use cal15::cal;
@@ -279,10 +281,14 @@ pub fn display(
     let loc = if use_system { system } else { file };
     match data_type {
         "Number" => number(stored, &fmt.number, file, system),
-        "Date" if fmt.date == DateFormat::AsEntered => stored.into(),
-        "Date" => cal15::text::parse_date(stored, &ctx)
-            .map(|(s, _)| date_text(s, fmt, loc, system))
-            .unwrap_or_default(),
+        // v1.4 §2.10: « as entered » is the date in the active locale's
+        // form (`25/11/2020` with system settings, `11/25/2020` in an
+        // English file with its own); 🔸 an unreadable text as stored.
+        "Date" => match cal15::text::parse_date(stored, &ctx) {
+            Some((s, _)) => date_text(s, fmt, loc, system),
+            None if fmt.date == DateFormat::AsEntered => stored.into(),
+            None => String::new(),
+        },
         "Time" if fmt.time.style == TimeStyle::AsEntered => stored.into(),
         "Time" => cal15::text::parse_time(stored, &ctx)
             .map(|(us, _)| time_text(us, fmt, loc, system))
@@ -350,7 +356,8 @@ fn number(
             }
             .clone();
         }
-        N::Scientific => return scientific(&x, dsep),
+        // v1.4 §2.10 (V45): 🔸 the decimal mark is the file's.
+        N::Scientific => return scientific(&x, loc.decimal_sep),
         N::Percent => x = x.mul(&Decimal::from_i64(100)),
         _ => {}
     }
@@ -449,15 +456,6 @@ fn lead(n: i128, l: Lead) -> String {
     }
 }
 
-fn quarter(m: i64, long: bool) -> String {
-    let q = (m - 1) / 3 + 1;
-    match (long, q) {
-        (false, _) => format!("T{q}"),
-        (true, 1) => "1er trimestre".into(),
-        (true, _) => format!("{q}ème trimestre"),
-    }
-}
-
 fn date_text(
     serial: i64,
     fmt: &FieldFormat,
@@ -481,6 +479,31 @@ fn date_text(
         fmlocale::DateOrder::Dmy => format!("{dd}{s}{mm}{s}{yy}"),
     };
     let (sdn, smo) = (&system.day_names[wd], &system.month_names[mi]);
+    // v1.4 §2.10: the active locale's quarter names (`T4` / `4ème
+    // trimestre`, `Q4` / `4th Quarter`, `Q4` / `4. Quartal`).
+    let (qi, year) = (mi / 3, y.to_string());
+    // Formats 3–6: the weekday (when shown), then the other elements.
+    let long = |abbrev: bool, weekday: bool| {
+        let rest = loc.long_date_elements.iter().filter(|e| *e != "D$");
+        let mut out = String::new();
+        for (i, e) in std::iter::once(&"D$".to_string()).chain(rest).enumerate() {
+            if i == 0 && !weekday {
+                continue;
+            }
+            out += match (e.as_str(), abbrev) {
+                ("D$", true) => dab,
+                ("D$", false) => dn,
+                ("M$", true) => mab,
+                ("M$", false) => mo,
+                ("D#", _) => &dd,
+                ("M#", _) => &mm,
+                ("YYYY#", _) => &year,
+                _ => "",
+            };
+            out += loc.long_date_seps.get(i).map_or("", String::as_str);
+        }
+        out
+    };
     match fmt.date {
         AsEntered => cal15::text::format_date(serial, None, loc),
         Custom => {
@@ -495,8 +518,8 @@ fn date_text(
                     6 => mo.clone(),
                     7 => format!("{:02}", y.rem_euclid(100)),
                     8 => y.to_string(),
-                    9 => quarter(m, false),
-                    10 => quarter(m, true),
+                    9 => loc.quarter_abbrevs[qi].clone(),
+                    10 => loc.quarter_names[qi].clone(),
                     _ => String::new(),
                 };
                 out += sep;
@@ -506,10 +529,10 @@ fn date_text(
         Short2 => numeric(format!("{:02}", y.rem_euclid(100))),
         Short4 => numeric(format!("{y:04}")),
         SystemShort => format!("{d:02}{}{m:02}{}{y:04}", system.date_sep, system.date_sep),
-        AbbrevMonth => format!("{dd} {mab} {y}"),
-        LongMonth => format!("{dd} {mo} {y}"),
-        AbbrevWeekday => format!("{dab} {dd} {mab} {y}"),
-        LongWeekday => format!("{dn} {dd} {mo} {y}"),
+        AbbrevMonth => long(true, false),
+        LongMonth => long(false, false),
+        AbbrevWeekday => long(true, true),
+        LongWeekday => long(false, true),
         SystemLong => format!("{sdn} {d} {smo} {y}"),
     }
 }

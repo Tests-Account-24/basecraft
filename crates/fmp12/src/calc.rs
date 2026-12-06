@@ -271,16 +271,7 @@ fn compile_with(
         context,
         params,
     };
-    let c = match fmformula::compile(src, loc(), &typed) {
-        Ok(c) => c,
-        // Outside CAL-42a/b: the earlier compiler, still needed for the
-        // old `Get` name `PrivilegeSetName` (question sent); when both
-        // refuse, cal01's error.
-        clean => {
-            return crate::calc_compile::compile_with(src, context, params, names)
-                .map_err(|old| clean.err().map_or(old, |e| compile_error(src, e)));
-        }
-    };
+    let c = fmformula::compile(src, loc(), &typed).map_err(|e| compile_error(src, e))?;
     let toks = fmformula::decode(&c.source, Form::Source).map_err(|e| compile_error(src, e))?;
     let mut fields: Vec<(u32, u32)> = toks
         .iter()

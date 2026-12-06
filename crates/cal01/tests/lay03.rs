@@ -830,3 +830,75 @@ fn lay03_v13_vectors() {
     }
     assert!(t.fails.is_empty(), "{:#?}", t.fails);
 }
+
+/// LAY-03 v1.4 §2.10 (V43, V45): an English file on a French system,
+/// 25/11/2020 and 1234,5, system then file settings; objects with no
+/// custom-date elements; quarters 9, 10.
+#[test]
+fn lay03_v14_vectors() {
+    use cal01::display::DateOptions;
+    let q = FieldFormat {
+        date: D::Custom,
+        date_opts: DateOptions {
+            elements: [9, 10, 0, 0],
+            separators: ["", " ", "", "", ""].map(String::from),
+            ..DateOptions::default()
+        },
+        ..FieldFormat::default()
+    };
+    let en = fmlocale::en_us();
+    let mut fails = Vec::new();
+    for (f, system, file) in [
+        (date(D::AsEntered), "25/11/2020", "11/25/2020"),
+        (date(D::AbbrevMonth), "25 nov. 2020", "Nov 25, 2020"),
+        (date(D::LongMonth), "25 novembre 2020", "November 25, 2020"),
+        (
+            date(D::AbbrevWeekday),
+            "mer. 25 nov. 2020",
+            "Wed, Nov 25, 2020",
+        ),
+        (
+            date(D::LongWeekday),
+            "mercredi 25 novembre 2020",
+            "Wednesday, November 25, 2020",
+        ),
+        (q.clone(), "T4 4ème trimestre", "Q4 4th Quarter"),
+    ] {
+        for (use_system, want) in [(true, system), (false, file)] {
+            let got = display("11/25/2020", "Date", &f, 2026, en, loc(), use_system);
+            if got != want {
+                fails.push(format!(
+                    "V43 {:?} {use_system}: got {got:?}, want {want:?}",
+                    f.date
+                ));
+            }
+        }
+    }
+    // The German quarters with the file's settings.
+    let got = display(
+        "25.11.2020",
+        "Date",
+        &q,
+        2026,
+        fmlocale::de_de(),
+        loc(),
+        false,
+    );
+    if got != "Q4 4. Quartal" {
+        fails.push(format!("V43 German quarters: got {got:?}"));
+    }
+    // V45: `8100` shows as `8104`, the decimal mark the file's.
+    let sci = num(N::Scientific);
+    for use_system in [true, false] {
+        for (file, stored, want) in [
+            (en, "1234.5", "1.2345E+3"),
+            (fmlocale::de_de(), "1234,5", "1,2345E+3"),
+        ] {
+            let got = display(stored, "Number", &sci, 2026, file, loc(), use_system);
+            if got != want {
+                fails.push(format!("V45 {use_system}: got {got:?}, want {want:?}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

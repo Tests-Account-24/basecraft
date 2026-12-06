@@ -89,6 +89,10 @@ pub const MISSING_FIELD: u32 = u32::MAX - 1;
 /// The entry refusal « Table non liée » (`Lookup` of an occurrence that is
 /// not related, CAL-17 §2.9). Not a FileMaker code: 🔸 unobserved.
 pub const UNRELATED_TABLE: u32 = u32::MAX - 2;
+/// The code `EvaluationError` shows as −1: the fourth argument of
+/// `JSONRemoveValues` and the third of `JSONUniqueValues` (CAL-18 v1.5
+/// §2.9, J43; 🔸 its meaning).
+pub const MINUS_ONE: u32 = u32::MAX - 3;
 
 impl Value {
     pub fn empty() -> Self {

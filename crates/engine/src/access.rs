@@ -349,7 +349,7 @@ impl Database {
             "accountname" => Value::text(s.account_name()),
             // FileMaker gives the built-in sets' English names, whatever
             // the file's language ("[Data Entry Only]" in a French file).
-            "accountprivilegesetname" | "currentprivilegesetname" | "privilegesetname" => {
+            "accountprivilegesetname" | "currentprivilegesetname" => {
                 Value::text(match s.privileges().id {
                     1 => "[Full Access]".to_string(),
                     2 => "[Data Entry Only]".to_string(),

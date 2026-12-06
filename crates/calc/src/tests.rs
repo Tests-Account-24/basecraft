@@ -810,7 +810,7 @@ fn registry_coverage() {
     println!("Get() flags built in: {builtin} / {}", flags.len());
     assert_eq!(reference.len(), 234);
     assert_eq!((implemented, partial.len()), (234, 34));
-    assert_eq!(flags.len(), 139); // plus the "Get ( flag )" header line
+    assert_eq!(flags.len(), 138); // CAL-42b §4.2: 138 parameters
 }
 
 /// Registered functions short of FileMaker (docs/COVERAGE.md): styled

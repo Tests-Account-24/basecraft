@@ -83,7 +83,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M2 Calculation engine | 12 | 90 % | 197 full + 37 partial of 234 functions; 1,934 of 1,987 oracle rows |
 | M3 Data engine | 12 | 85 % | find/sort/summaries spec-backed; validation and lookups less measured |
 | M4 GUI (browse/find/views) | 15 | 75 % | never compared object by object with FileMaker Pro |
-| M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 139 `Get` flags; 22 of 26 triggers |
+| M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 138 `Get` flags; 22 of 26 triggers |
 | M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
 | M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; consistent writing (STO-05) only behind an option (`in_place_saves`, CLI `--in-place`): saves swap in a whole new file until crash recovery is written |
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |

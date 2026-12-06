@@ -585,6 +585,24 @@ pub(crate) fn text_key(j: &Json) -> String {
     }
 }
 
+/// What the value-search functions compare: the text form without regard
+/// to case (CAL-18 v1.5 §2.9, J40). 🔸 Case is ignored inside objects too.
+pub(crate) fn same_key(j: &Json) -> String {
+    text_key(j).to_lowercase()
+}
+
+/// Elements written back as an array, a real keeping its `.0` (J32: `1.0`).
+pub(crate) fn element_array(items: &[&Json]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|j| match j {
+            Json::Real(_) => text_key(j),
+            j => compact(j),
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 /// Compact JSON: no space, keys sorted (§2.1).
 pub(crate) fn compact(j: &Json) -> String {
     let mut s = String::new();
