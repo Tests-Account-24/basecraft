@@ -5280,7 +5280,11 @@ mod tests {
             format!(r"{tpl}\Assets\fr.fmp12"),
             format!(r"{tpl}\Content_Management\en.fmp12"),
         ];
-        let dir = std::env::temp_dir().join(format!("bc_mdb_fm_{}", std::process::id()));
+        // One folder per call: the tests run in parallel and would copy
+        // over each other's files while they are read.
+        static CALL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("bc_mdb_fm_{}_{n}", std::process::id()));
         let mut out = Vec::new();
         for (i, p) in paths.iter().enumerate() {
             let copy = dir.join(format!("{i}.fmp12"));

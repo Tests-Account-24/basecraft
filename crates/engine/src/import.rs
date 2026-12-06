@@ -775,6 +775,8 @@ mod tests {
         let amount = &mut db.tables[0].fields[1].def.options;
         amount.resize(26, 0);
         amount[11] |= 1 << 1;
+        // Its next value (REC-06 `0C`).
+        db.tables[0].fields[1].def.serial_next = "41".into();
         let rows = read_rows(Format::Csv, b"Name,City\r\nNew,Oslo\r\n,Nowhere\r\n").unwrap();
         let r = import(&mut db, T, &[], rows.clone(), &opts(Format::Csv, Mode::Add)).unwrap();
         assert_eq!(r.added, vec![6]);

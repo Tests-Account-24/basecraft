@@ -1018,6 +1018,11 @@ impl App {
     /// False or validation fails (with a message).
     fn commit_record(&mut self) -> bool {
         if self.editing.is_none() {
+            // A new record left without typing is committed too.
+            if let (Some((t, r)), Some(d)) = (self.created.take(), self.doc.as_mut()) {
+                d.db.assign_serials(t, r, engine::When::Commit);
+                self.dirty = true;
+            }
             return true;
         }
         // OnRecordCommit runs before the commit, the record still open: a
@@ -1037,6 +1042,9 @@ impl App {
         if errs.is_empty() {
             if self.created.take() != Some((t, r)) {
                 d.db.commit_record(t, r);
+            } else {
+                // REC-06 §2.1: a new record's serials on commit.
+                d.db.assign_serials(t, r, engine::When::Commit);
             }
             self.editing = None;
             // APP-04 §2.2: a commit empties the field's history.
@@ -3583,13 +3591,24 @@ fn draw_field(
             }
             if changed {
                 *dirty = true;
-                doc.db.touch(t, rec);
+                // A global's value is the table's: the record is neither
+                // opened nor stamped (REC-02 §2.2).
+                if doc.db.table(t).is_some_and(|x| x.is_global(key)) {
+                    ui.data_mut(|d| d.insert_temp(global_typed_id(), true));
+                } else {
+                    doc.db.touch(t, rec);
+                }
             }
             let state = (changed, left, read, refusing);
             let edit = (edit_id, edit_before, sys_loc.as_ref());
             commit_entry(ui, &mut doc.db, (t, rec, key), state, edit);
         }
     }
+}
+
+/// Set by a field drawn this frame when its typing went to a global.
+fn global_typed_id() -> egui::Id {
+    egui::Id::NULL.with("bc_global_typed")
 }
 
 /// The record's date, time or timestamp being edited in the system's form
@@ -4276,7 +4295,12 @@ impl App {
                         self.content(ui);
                     }
                 });
+            // Typing into a global opens no record (REC-02 §2.2).
+            let global = ui
+                .ctx()
+                .data_mut(|d| d.remove_temp::<bool>(global_typed_id()));
             if self.dirty
+                && global.is_none()
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())
             {

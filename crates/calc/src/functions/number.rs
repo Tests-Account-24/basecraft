@@ -11,7 +11,7 @@ pub fn pi(ev: &mut Evaluator, _: &[Value]) -> R {
 }
 
 /// A random u64 from std's per-process random hasher keys.
-// ponytail: not cryptographic; fine for Random and Get(UUID).
+// ponytail: not cryptographic; fine for Get(UUID).
 pub fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};

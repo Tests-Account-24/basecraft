@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use calc::Value;
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::schema_edit::{CustomFunctionSpec, EditError, Editor, FieldSpec, RelationshipSpec};
+pub use fmstore::records::When;
 
 pub use find::Scope as FindScope;
 pub use find::{
@@ -88,8 +89,51 @@ pub struct Table {
     next_record_id: u32,
 }
 
+/// Table `table`'s global values (REC-02 §2.1, `t/08`, read by
+/// `fmstore`), by value key ([`rep_key`]).
+fn read_globals(bytes: &[u8], table: u32) -> Result<BTreeMap<u32, String>, fmp12::Error> {
+    let g = fmstore::records::read_globals(bytes, table).map_err(fmp12::Error::Record)?;
+    Ok(g.fields
+        .into_iter()
+        .flat_map(|(f, reps)| {
+            reps.into_iter()
+                .map(move |(r, t)| (rep_key(u32::from(f), u32::from(r)), t))
+        })
+        .collect())
+}
+
+/// Writes the global values of `globals` that differ from `bytes`'s, with
+/// `fmstore` (REC-02 §4: an empty value removes its key).
+fn write_globals(
+    bytes: &mut Vec<u8>,
+    table: u32,
+    globals: &BTreeMap<u32, String>,
+) -> Result<(), fmp12::Error> {
+    let disk = read_globals(bytes, table)?;
+    let want: BTreeMap<u32, String> = globals
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+    if disk == want {
+        return Ok(());
+    }
+    let keys: BTreeSet<u32> = disk.keys().chain(want.keys()).copied().collect();
+    for k in keys.into_iter().filter(|k| disk.get(k) != want.get(k)) {
+        let (f, r) = split_rep_key(k);
+        let (Ok(f), Ok(r)) = (u16::try_from(f), u16::try_from(r)) else {
+            continue;
+        };
+        let text = want.get(&k).map_or("", String::as_str);
+        fmstore::records::write_global_rep(bytes, table, f, r, text, Default::default())
+            .map_err(fmp12::Error::Record)?;
+    }
+    Ok(())
+}
+
 impl Table {
-    fn is_global(&self, key: u32) -> bool {
+    /// Whether value key `key` is a global field's (REC-02).
+    pub fn is_global(&self, key: u32) -> bool {
         let f = split_rep_key(key).0;
         self.fields.iter().any(|x| x.id == f && x.def.global())
     }
@@ -453,7 +497,7 @@ impl Database {
                 } else {
                     fmp12::containers::read(file, t.id)?
                 },
-                globals: fmp12::schema::globals(file, t)?,
+                globals: read_globals(file.bytes(), t.id)?,
             });
         }
         let saved = SavedRecords::default();
@@ -585,6 +629,35 @@ impl Database {
                 r.values.retain(|f, _| ids.contains(&split_rep_key(*f).0));
             }
             t.containers = std::mem::take(&mut old.containers);
+            // Global values typed since the last save stay (REC-02 §2.3),
+            // for the fields still global.
+            let globals = std::mem::take(&mut old.globals);
+            t.globals = globals
+                .into_iter()
+                .filter(|(k, _)| t.is_global(*k))
+                .collect();
+            // Serial next values advanced in memory (REC-06 §2.2) stay,
+            // unless the edit set the field's next value itself.
+            let mut before_fields = None;
+            for f in t.fields.iter_mut().filter(|f| f.def.auto_serial()) {
+                let Some(o) = old
+                    .field(f.id)
+                    .filter(|o| o.def.serial_next != f.def.serial_next)
+                else {
+                    continue;
+                };
+                // The file's catalog before the edit, read when needed.
+                let before = before_fields
+                    .get_or_insert_with(|| {
+                        fmstore::fields::read_fields(file.bytes(), t.id).unwrap_or_default()
+                    })
+                    .fields
+                    .get(&f.id)
+                    .and_then(|x| x.side.next_serial.clone());
+                if before.as_deref() == Some(f.def.serial_next.as_str()) {
+                    f.def.serial_next = o.def.serial_next.clone();
+                }
+            }
             t.next_record_id = t.next_record_id.max(old.next_record_id);
         }
         *self = fresh;
@@ -879,8 +952,7 @@ impl Database {
     /// records are written, everything else is kept. Stored calculations
     /// of new and edited records are evaluated first, as FileMaker does on
     /// commit (it does not recompute them when opening a file).
-    /// ponytail: results are written in US formats (`Value::to_text`), and
-    /// auto-enter options (serials, UUIDs, stamps) are not applied yet.
+    /// ponytail: results are written in US formats (`Value::to_text`).
     pub fn save(&self, original: &fmp12::File) -> Result<Vec<u8>, fmp12::Error> {
         let schema = fmp12::schema::tables(original)?;
         // The records the file holds, as fingerprints: those of the last
@@ -963,12 +1035,11 @@ impl Database {
             }
         }
         let bytes = fmp12::save::save_record_changes(original, &data, &counts)?;
-        let globals = self
-            .tables
-            .iter()
-            .map(|t| (t.id, t.globals.clone()))
-            .collect();
-        let bytes = fmp12::save::save_globals(&original.with_records(bytes)?, &globals)?;
+        // Global values (REC-02): `t/08`, written by fmstore.
+        let mut bytes = bytes;
+        for t in &self.tables {
+            write_globals(&mut bytes, t.id, &t.globals)?;
+        }
         // Container data: files inserted since, use counts, unused files.
         let stores = self
             .tables
@@ -976,56 +1047,43 @@ impl Database {
             .map(|t| (t.id, t.containers.clone()))
             .collect();
         let bytes = fmp12::containers::save_containers(&original.with_records(bytes)?, &stores)?;
-        // Serial numbers: the file's next value moves past the numbers
-        // given here, so that FileMaker does not hand them out again.
+        // Serial numbers (REC-06 §2.2): the next value in memory, advanced
+        // by every assignment and by Set Next Serial Value, is the field's
+        // `0C`.
         let saved = original.with_records(bytes)?;
-        // The file's next values (key 12 of the field's node), read
-        // without an editor: opening one costs seconds on a large file.
-        let serials = self
-            .tables
-            .iter()
-            .any(|t| t.fields.iter().any(|f| f.def.auto_serial()));
-        let schema = match serials {
-            true => fmp12::schema::tables(&saved)?,
-            false => Vec::new(),
-        };
         let mut moves = Vec::new();
         for t in &self.tables {
-            for f in t.fields.iter().filter(|f| f.def.auto_serial()) {
-                let max = t
-                    .records
-                    .iter()
-                    .filter_map(|r| r.values.get(&f.id)?.trim().parse::<u64>().ok())
-                    .max();
-                let next = schema
-                    .iter()
-                    .find(|s| s.id == t.id)
-                    .and_then(|s| s.fields.get(&f.id))
-                    .and_then(|d| d.serial_next.trim().parse::<u64>().ok());
-                // The value in memory (Set Next Serial Value, Replace
-                // Field Contents), moved past the numbers given here.
-                let inc = f.def.serial_increment() as u64;
-                let want = match (f.def.serial_next.trim().parse::<u64>().ok(), max) {
-                    (Some(w), Some(m)) if m >= w => Some(m + inc),
-                    (Some(w), _) => Some(w),
-                    (None, m) => m.map(|m| m + inc),
+            let serial = t
+                .fields
+                .iter()
+                .filter(|f| f.def.auto_serial() && !f.def.global());
+            let mut on_disk = None;
+            for f in serial {
+                // Read without an editor: opening one costs seconds on a
+                // large file; the catalog alone is cheap.
+                let fc = match &on_disk {
+                    Some(fc) => fc,
+                    None => on_disk.insert(
+                        fmstore::fields::read_fields(saved.bytes(), t.id)
+                            .map_err(fmp12::Error::Store)?,
+                    ),
                 };
-                if let (Some(want), Some(next)) = (want, next)
-                    && want != next
+                let next = fc
+                    .fields
+                    .get(&f.id)
+                    .and_then(|x| x.side.next_serial.clone());
+                if next.as_deref() != Some(f.def.serial_next.as_str())
+                    && !f.def.serial_next.is_empty()
                 {
-                    moves.push((t.id, f.id, want));
+                    moves.push((t.id, f.id, f.def.serial_next.clone()));
                 }
             }
         }
-        let out = if moves.is_empty() {
-            saved.bytes().to_vec()
-        } else {
-            let mut ed = Editor::open(&saved)?;
-            for (t, f, want) in moves {
-                ed.set_next_serial(t, f, &want.to_string());
-            }
-            ed.finish()?
-        };
+        let mut out = saved.bytes().to_vec();
+        for (t, f, next) in moves {
+            fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
+                .map_err(fmp12::Error::Record)?;
+        }
         let out = self.save_security(out)?;
         // The records of `out`.
         self.saved.put(fingerprint(&out.as_slice()), prints);
@@ -1637,6 +1695,7 @@ impl Database {
         let ti = self.tables.iter().position(|t| t.id == table)?;
         let r = self.tables[ti].new_record();
         if auto {
+            self.assign_serials(table, r, When::Create);
             let fields = self.tables[ti].fields.clone();
             for f in &fields {
                 if let Some(v) = self.auto_value(table, r, f, true) {
@@ -1651,9 +1710,10 @@ impl Database {
     }
 
     /// Duplicate Record: a new record (auto-enter applied) with the values
-    /// of `record`, except the auto-entered ones (serials, stamps,
-    /// auto-enter calculations), which stay those of the new record.
-    /// Returns its index.
+    /// of `record`, except the auto-entered ones (serials on creation,
+    /// stamps, auto-enter calculations), which stay those of the new
+    /// record. A serial on commit keeps the copied value until the commit
+    /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
         let src = self.table(table)?.records.get(record)?.values.clone();
         let r = self.new_record(table)?;
@@ -1662,7 +1722,9 @@ impl Database {
             .fields
             .iter()
             .filter(|f| {
-                f.def.auto_serial() || f.def.auto_stamp().is_some() || f.def.auto_calculation()
+                f.def.store_options().serial_on_create()
+                    || f.def.auto_stamp().is_some()
+                    || f.def.auto_calculation()
             })
             .map(|f| f.id)
             .collect();
@@ -1973,6 +2035,54 @@ impl Database {
         gone
     }
 
+    /// REC-06 §2.1, with `fmstore`'s rule ([`fmstore::records::serials`]):
+    /// the fields serialised at `when` (on creation: a new or duplicated
+    /// record; on commit: the commit of a new record) take their next
+    /// value, replacing a copied one, and the next value advances by
+    /// `SerialIncrement`. It never goes back: a revert or a delete gives
+    /// no number back. The file gets it at the next save (`0C`).
+    pub fn assign_serials(&mut self, table: u32, record: usize, when: When) {
+        let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
+            return;
+        };
+        let Some(rec) = t.records.get_mut(record) else {
+            return;
+        };
+        let mut fields: Vec<fmstore::records::AutoField> = t
+            .fields
+            .iter()
+            .filter(|f| f.kind == FieldKind::Normal && f.def.auto_serial() && !f.def.global())
+            .filter_map(|f| {
+                Some(fmstore::records::AutoField {
+                    id: u16::try_from(f.id).ok()?,
+                    options: f.def.store_options(),
+                    side: fmstore::fields::SideKeys {
+                        next_serial: Some(f.def.serial_next.clone()),
+                        ..Default::default()
+                    },
+                })
+            })
+            .collect();
+        if fields.is_empty() {
+            return;
+        }
+        let mut values = fmstore::record::Record::default();
+        fmstore::records::serials(&mut values, &mut fields, when);
+        for a in fields {
+            if let (Some(next), Some(f)) = (
+                a.side.next_serial,
+                t.fields.iter_mut().find(|f| f.id == u32::from(a.id)),
+            ) {
+                f.def.serial_next = next;
+            }
+        }
+        for (f, reps) in values.fields {
+            for (r, v) in reps {
+                rec.values.insert(rep_key(u32::from(f), u32::from(r)), v);
+            }
+        }
+    }
+
     /// Changes to an existing record were committed: its modification
     /// count goes up (the commit that creates a record does not count;
     /// callers skip it).
@@ -2028,24 +2138,6 @@ impl Database {
         }
         if !creating {
             return None;
-        }
-        if f.def.auto_serial() {
-            // The file's next value, or past the highest value given here.
-            // ponytail: numeric serials only.
-            let t = self.table(table)?;
-            let inc = f.def.serial_increment() as i64;
-            let max = t
-                .records
-                .iter()
-                .filter_map(|r| r.values.get(&f.id)?.trim().parse::<i64>().ok())
-                .max();
-            let stored = f.def.serial_next.trim().parse::<i64>().ok();
-            let next = match (max, stored) {
-                (Some(m), Some(s)) => s.max(m + inc),
-                (Some(m), None) => m + inc,
-                (None, s) => s.unwrap_or(1),
-            };
-            return Some(next.to_string());
         }
         self.auto_calc_value(table, record, f)
     }
@@ -2378,6 +2470,11 @@ impl Database {
                 (p.right_field, p.left_field)
             }
         };
+        // REC-02 §2.5: a global on the other side holds for every record
+        // there, whatever its value (and this side's), like ×.
+        let always = |p: &fmp12::graph::Predicate| {
+            p.op == fmp12::graph::JoinOp::Cartesian || tb.is_global(fields(p).1)
+        };
         // This side's values once per record, not once per candidate.
         let sources: Vec<Vec<Value>> = records
             .iter()
@@ -2389,9 +2486,10 @@ impl Database {
             })
             .filter(|vals: &Vec<Value>| {
                 // An empty key matches nothing (except through ×).
-                rel.predicates.iter().zip(vals).all(|(p, v)| {
-                    p.op == fmp12::graph::JoinOp::Cartesian || !v.to_text().is_empty()
-                })
+                rel.predicates
+                    .iter()
+                    .zip(vals)
+                    .all(|(p, v)| always(p) || !v.to_text().is_empty())
             })
             .collect();
         if sources.is_empty() {
@@ -2403,6 +2501,9 @@ impl Database {
                 let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
                 sources.iter().any(|vals| {
                     rel.predicates.iter().enumerate().all(|(k, p)| {
+                        if always(p) {
+                            return true;
+                        }
                         let vb = theirs[k].get_or_insert_with(|| self.value(tb.id, j, fields(p).1));
                         // The predicate reads left op right.
                         let (l, r) = if forward {

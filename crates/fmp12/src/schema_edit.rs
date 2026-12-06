@@ -2374,6 +2374,42 @@ impl Editor {
                 options[10] &= !0x02;
             }
         }
+        // REC-02 §2.4: a calculation that uses a global of its table is
+        // unstored, whatever was asked (fmstore's rule).
+        if let (FieldType::Calculated { .. }, Some(c), Some(d)) = (
+            &spec.field_type,
+            &main,
+            fmstore::fields::Definition::parse(&options),
+        ) {
+            let refs: Vec<u32> = c
+                .fields
+                .iter()
+                .filter(|(to, _)| {
+                    names
+                        .occurrences
+                        .iter()
+                        .any(|o| o.id == *to && o.base_table == t)
+                })
+                .map(|(_, fid)| *fid)
+                .collect();
+            let mut fc = fmstore::fields::FieldCatalog::default();
+            for tb in names.tables.iter().filter(|x| x.id == t) {
+                for (id, x) in &tb.fields {
+                    let definition = fmstore::fields::Definition::parse(&x.options);
+                    fc.fields.insert(
+                        *id,
+                        fmstore::fields::Field {
+                            id: *id,
+                            definition,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            let kind = fmstore::fields::Kind::Calculation;
+            let o = fmstore::fields::calc_options(&fc, kind, d.options(), &refs);
+            options = d.with_options(o).0.to_vec();
+        }
         if records && options[8] & 0xA8 != 0 {
             // An index FileMaker would read as empty: let it build one on demand.
             options[8] &= !0xA8;

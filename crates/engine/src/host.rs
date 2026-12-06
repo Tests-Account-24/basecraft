@@ -57,6 +57,10 @@ impl Database {
                             indexed: f.def.indexing() != fmp12::schema::Indexing::None,
                             repetitions: f.def.max_repetitions().max(1) as u32,
                             comment: f.def.comment.clone(),
+                            // GetNextSerialValue (REC-06 §2.3): the value
+                            // in memory, advanced by each assignment.
+                            next_serial: (f.def.auto_serial() && !f.def.global())
+                                .then(|| f.def.serial_next.clone()),
                             ..Default::default()
                         })
                         .collect(),

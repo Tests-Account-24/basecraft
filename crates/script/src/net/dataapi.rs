@@ -270,6 +270,9 @@ fn run(host: &mut dyn Host, file: &str, request: &str) -> Result<Json, u32> {
                     return Err(code);
                 }
             }
+            if created {
+                host.db().assign_serials(table, r, engine::When::Commit);
+            }
             let mut out = json!({"modId": "0"});
             if created {
                 out["recordId"] = json!(record_id(host.db(), table, r));
@@ -279,6 +282,7 @@ fn run(host: &mut dyn Host, file: &str, request: &str) -> Result<Json, u32> {
         "duplicate" => {
             let r = by_id(db)?;
             let n = db.duplicate_record(table, r).ok_or(error::RECORD_MISSING)?;
+            db.assign_serials(table, n, engine::When::Commit);
             Ok(json!({"modId": "0", "recordId": record_id(db, table, n)}))
         }
         "delete" => {

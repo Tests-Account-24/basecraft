@@ -65,6 +65,8 @@ pub enum Error {
     Index(fmstore::index::IndexError),
     /// A layout part `fmstore` refused to write (a chart, an icon).
     Layout(String),
+    /// Record data `fmstore` could not read or write (REC-02 globals).
+    Record(fmstore::records::RecordError),
     /// Sectors in use that the leaf chain does not reach
     /// ([`File::unreached_leaves`]): the file is not rewritten.
     Unreached(usize),
@@ -100,6 +102,7 @@ impl std::fmt::Display for Error {
             Error::Store(e) => e.fmt(f),
             Error::Index(e) => e.fmt(f),
             Error::Layout(e) => f.write_str(e),
+            Error::Record(e) => e.fmt(f),
             Error::TooLarge { path, len } => write!(
                 f,
                 "an item of {len} bytes at {path:02X?} does not fit a page: the file is not written"

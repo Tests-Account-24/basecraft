@@ -265,8 +265,9 @@ pub fn apply_auto_enter(
 /// REC-06 §2.1: the serial fields of `when` (on creation at
 /// [`When::Create`], on commit at [`When::Commit`]) get their next value,
 /// replacing any value `rec` holds (a duplicate's copy), and the next
-/// value advances. 🔸 An empty `0C` assigns nothing.
-fn serials(rec: &mut Record, fields: &mut [AutoField], when: When) {
+/// value advances. 🔸 An empty `0C` assigns nothing. `fields` holds the
+/// next values ([`SideKeys::next_serial`]); the caller stores them.
+pub fn serials(rec: &mut Record, fields: &mut [AutoField], when: When) {
     for f in fields {
         let o = f.options;
         let on = match when {
@@ -982,7 +983,9 @@ pub fn read_global_rep(
 /// (field → repetition → text, never empty).
 pub fn read_globals(file: &[u8], table: u32) -> Result<Record, RecordError> {
     let t = table_key(file, table)?;
-    Ok(record_of(&items(file)?, &[t, vec![GLOBALS]]))
+    let at = [t, vec![GLOBALS]];
+    // Only the leaves of `t/08`: a large file's records are not read.
+    Ok(record_of(&crate::tables::items_under(file, &at)?, &at))
 }
 
 /// Sets global field `field` (repetition 1); an empty text clears it.

@@ -1223,6 +1223,8 @@ fn transaction_skips_auto_enter_and_validation() {
         for f in h.db.tables[0].fields.iter_mut().filter(|f| f.id == bit.0) {
             f.def.options.resize(26, 0);
             f.def.options[bit.1] |= bit.2;
+            // A serial field has a next value (REC-06 §2.2, `0C`).
+            f.def.serial_next = "1".into();
         }
         h
     };
@@ -1239,8 +1241,8 @@ fn transaction_skips_auto_enter_and_validation() {
         let s = body(h, o);
         go(h, s).1.result.to_text()
     };
-    // Age a serial number.
-    let mut h = setup((AGE, 10, 1 << 1));
+    // Age a serial number on creation (W5 `0002`).
+    let mut h = setup((AGE, 11, 1 << 1));
     assert_ne!(run(&mut h, 0), "0|");
     assert_eq!(run(&mut h, 0x1000), "0|");
     // Name not empty: validation fails, unless skipped.

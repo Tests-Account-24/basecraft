@@ -523,6 +523,7 @@ impl App {
             }
         }
         self.editing = None;
+        self.created = None;
         self.restore_found(ids);
         self.dirty = true;
     }
@@ -575,6 +576,8 @@ impl App {
         let at = (pos + 1).min(f.len());
         f.insert(at, r);
         self.current.insert(t, at);
+        // A new record: its serials on commit come at its commit (N08).
+        self.created = Some((t, r));
         self.dirty = true;
         self.fire(fmp12::triggers::event::RECORD_LOAD);
     }
