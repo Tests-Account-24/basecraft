@@ -340,7 +340,7 @@ impl Calc for ScriptCalc {
     fn truth(&self, v: &Value) -> bool {
         let l = self.l02();
         match v {
-            Value::Invalid { temporal } => !temporal,
+            Value::Invalid { temporal, .. } => !temporal,
             Value::Number(n) => n.as_ref().is_some_and(|n| !n.visible().is_zero()),
             v => cal02::Value::Text(v.to_text(self.loc))
                 .to_boolean(&l)

@@ -801,7 +801,7 @@ impl Slots for Own<'_> {
         };
         let out = eval(&c.expr, self.db.loc, &mut self.ctx(rep, pending));
         // CAL-04 §2.5: a failed formula holds `?`.
-        out.result.unwrap_or(Value::Invalid { temporal: false })
+        out.result.unwrap_or(Value::Invalid { temporal: false, text: None })
     }
     fn held(&self, f: usize, rep: usize) -> Value {
         self.db.tables[self.t].records[self.rec][f][rep - 1].clone()

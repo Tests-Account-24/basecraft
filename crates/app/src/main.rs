@@ -3771,15 +3771,24 @@ fn refused_id() -> egui::Id {
     egui::Id::NULL.with("bc_refused")
 }
 
-/// The refused-entry alert's size, frame included (LAY-03 v1.13 V71): 152
-/// high, 82 wider than its message box (433 for the timestamp message,
-/// 424 for the date one); centred on the window.
-/// ponytail: the two captured box widths; measure the wrapped text when a
-/// third message appears.
-fn refused_alert_size(msg: &str) -> [f32; 2] {
-    let message_box = if msg.contains("horodatage") { 433.0 } else { 424.0 };
-    [message_box + 82.0, 152.0]
+/// The refused-entry alert's size, frame included (LAY-03 v1.13 V71,
+/// v1.14 V76): 152 high; the message wrapped at word boundaries below
+/// [`REFUSED_WRAP`], its box as wide as the widest line, the alert that
+/// box plus 82 (68 left, 14 right); centred on the window.
+fn refused_alert_size(ctx: &egui::Context, msg: &str) -> [f32; 2] {
+    // FileMaker's box is the line plus 2–3 px; Segoe UI here draws these
+    // lines 1–2 px wider (423 and 432 for its 421 and 431), so plus 1
+    // gives its 424 and 433.
+    let message_box = wpf::wrapped_width(ctx, msg, REFUSED_WRAP) + 1.0;
+    [(message_box + 82.0).max(REFUSED_MIN_WIDTH), 152.0]
 }
+
+/// 🔸 The wrap limit lies between 432 and about 445 px (V76); 438, the
+/// middle, wraps both measured messages where FileMaker does.
+const REFUSED_WRAP: f32 = 438.0;
+/// 🔸 Not measured (no short refusal message): wide enough for « Rétablir
+/// la rubrique » (23 + 117) and « OK » (75, 16 from the edge) 6 px apart.
+const REFUSED_MIN_WIDTH: f32 = 237.0;
 
 /// Puts the insertion point of editor `id` at character `at`.
 fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
@@ -4019,7 +4028,7 @@ impl App {
         let Some(rf) = ctx.data(|d| d.get_temp::<Refused>(refused_id())) else {
             return;
         };
-        let size = refused_alert_size(&rf.msg);
+        let size = refused_alert_size(ctx, &rf.msg);
         let buttons = [
             (tr("Revert Field"), [23.0, 115.0, 117.0, 22.0]),
             ("OK", [size[0] - 91.0, 115.0, 75.0, 22.0]),

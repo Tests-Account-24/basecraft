@@ -66,8 +66,12 @@ pub enum Value {
     /// The `?` a stored calculation field holds when its formula failed
     /// (CAL-04 §2.5): text `?`, no error code. As a number it is `?`
     /// (error 0), or 0 for a date, time or timestamp result (`temporal`).
+    /// `text`: a date or timestamp field's stored text that no longer
+    /// reads as one (date-order byte 6–255, LAY-03 v1.14 V74): its text
+    /// is the stored text, every other use the `?`.
     Invalid {
         temporal: bool,
+        text: Option<String>,
     },
     /// CAL-19: binary data with its file name. Read as a value, it is its
     /// name (`GetAsText`).
@@ -108,7 +112,7 @@ impl Value {
     pub fn to_text(&self, loc: &'static LocaleElements) -> String {
         match self {
             Value::Temporal(v) => v.to_text(loc),
-            Value::Invalid { .. } => "?".into(),
+            Value::Invalid { text, .. } => text.clone().unwrap_or_else(|| "?".into()),
             Value::Container { name, .. } => name.clone(),
             v => v.to_c02().to_text(&eval::c02_locale(loc)),
         }
