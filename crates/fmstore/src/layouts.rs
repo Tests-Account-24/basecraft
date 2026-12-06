@@ -1777,8 +1777,9 @@ fn number_flags(n: &cal01::display::NumberFormat) -> u16 {
     f
 }
 
-/// §2.8.6: byte 151 for a time format (both system formats `90`, 🔸).
-fn time_flags(t: &cal01::display::TimeFormat) -> u8 {
+/// §2.8.6, §2.9.4: bytes 150–151 for a time format (`0290` and `0490`
+/// the system formats).
+fn time_flags(t: &cal01::display::TimeFormat) -> u16 {
     use cal01::display::TimeStyle as T;
     let parts = match t.style {
         T::AsEntered => 0x0F,
@@ -1788,7 +1789,8 @@ fn time_flags(t: &cal01::display::TimeFormat) -> u8 {
         T::H => 0x01,
         T::M => 0x02,
         T::S => 0x04,
-        T::SystemShort | T::SystemLong => 0,
+        T::SystemShort => 0x0200,
+        T::SystemLong => 0x0400,
     };
     0x80 | parts | if t.twelve_hour { 0 } else { 0x10 }
 }
@@ -1797,12 +1799,13 @@ fn time_flags(t: &cal01::display::TimeFormat) -> u8 {
 /// older 179-byte values are read with the same map, the missing bytes as
 /// zero); `None` when shorter than byte 151. Choices (🔸):
 /// - number type, first match: `8000` scientific, `0020` Booléen, `0010`
-///   Pourcentage, `0200` with `0004` Devise (`0200` without a symbol shows
-///   as Décimal), `0100` Général, `0001` Tel que saisi, else Décimal;
+///   with `0004` Pourcentage, `0200` with `0004` Devise, `0100` Général,
+///   `0001` Tel que saisi, else Décimal (§2.9.2: Devise and Pourcentage
+///   without `0004` show a plain number);
 /// - byte 5 above 7, byte 60 above 9 and leading characters above 2 read
 ///   as `-1234`, as entered and none;
-/// - byte 151 with neither `08` nor an hours/minutes/seconds bit reads as
-///   « Heure système courte » (the long one differs in a byte not known);
+/// - byte 150 `04` reads as « Heure système longue »; otherwise byte 151
+///   with neither `08` nor an hours/minutes/seconds bit as « courte »;
 ///   `01 04` alone as `hhmmss`.
 pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
     use cal01::display::{
@@ -1827,7 +1830,7 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
         N::Scientific
     } else if has(0x0020) {
         N::Boolean
-    } else if has(0x0010) {
+    } else if has(0x0010) && has(0x0004) {
         N::Percent
     } else if has(0x0200) && has(0x0004) {
         N::Currency
@@ -1845,7 +1848,9 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
         (true, _) => Notation::After,
     };
     let t = at(151);
-    let time_style = if t & 0x08 != 0 {
+    let time_style = if at(150) == 0x04 {
+        T::SystemLong
+    } else if t & 0x08 != 0 {
         T::AsEntered
     } else {
         match t & 0x07 {
@@ -1872,7 +1877,7 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
                 .copied()
                 .unwrap_or_default(),
             notation,
-            symbol: text(6, 2),
+            symbol: text(6, 12),
             negative_color: has(0x1000),
             color: [at(22), at(23), at(24), at(25)],
             true_label: text(28, 16),
@@ -1902,8 +1907,8 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
 /// read) is returned unchanged when it decodes to `f`; otherwise its
 /// unidentified bytes (🔸) are kept and it grows to [`FORMAT_LEN`]. A new
 /// value starts `00 0C` with zeros elsewhere (2 decimals at byte 27).
-/// Bytes 2–3 and 151 keep their stored bits when they decode to the same
-/// settings.
+/// Bytes 2–3 and 150–151 keep their stored bits when they decode to the
+/// same settings.
 pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Vec<u8> {
     let old = base.and_then(decode_format);
     let mut b = match (base, &old) {
@@ -1938,7 +1943,7 @@ pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Ve
         put_unit(&mut b, 2, number_flags(n));
     }
     b[5] = NEGATIVES.iter().position(|x| *x == n.negative).unwrap_or(0) as u8;
-    put_text(&mut b, 6, 2, &n.symbol);
+    put_text(&mut b, 6, 12, &n.symbol);
     put_ch(&mut b, 18, n.thousands_sep);
     put_ch(&mut b, 20, n.decimal_sep);
     b[22..26].copy_from_slice(&n.color);
@@ -1962,7 +1967,7 @@ pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Ve
         .as_ref()
         .is_none_or(|o| time_flags(&o.time) != time_flags(t))
     {
-        b[151] = time_flags(t);
+        put_unit(&mut b, 150, time_flags(t));
     }
     b[153] = lead(t.hour_lead);
     b[154] = lead(t.minsec_lead);

@@ -52,7 +52,7 @@ struct Tally {
 
 impl Tally {
     fn is(&mut self, id: &str, stored: &str, ty: &str, f: &FieldFormat, want: &str) {
-        let got = display(stored, ty, f, 2026, loc());
+        let got = display(stored, ty, f, 2026, loc(), loc(), true);
         if got == want {
             self.pass += 1;
         } else {
@@ -651,6 +651,177 @@ fn lay03_v12_vectors() {
 
     println!(
         "LAY-03 v1.2: {} / {} checks pass",
+        t.pass,
+        t.pass + t.fails.len()
+    );
+    for f in &t.fails {
+        println!("  FAIL {f}");
+    }
+    assert!(t.fails.is_empty(), "{:#?}", t.fails);
+}
+
+/// LAY-03 v1.3 §2.9 (V33, V35, V38–V40, V42) in fr-FR: n = 1500,5; h =
+/// 8:05:03,99 / 13:45:30 / 0:05:03,456 / 23:59:59,5; ts = 05/01/2020
+/// 8:05:03 / 25/11/2020 13:45:30,5 / 31/12/2019 0:00:00.
+#[test]
+fn lay03_v13_vectors() {
+    use cal01::display::{DateOptions, Lead};
+    let mut t = Tally::default();
+
+    // §2.9.1 (V33): « Paramètres système » groups without `0002`.
+    let sys = |style, notation| {
+        numf(NumberFormat {
+            style,
+            notation,
+            decimals: Some(2),
+            system_separators: true,
+            ..NumberFormat::default()
+        })
+    };
+    let g = "1\u{202F}500,50";
+    t.is(
+        "V33 4008",
+        "1500,5",
+        "Number",
+        &sys(N::Decimal, Notation::None),
+        g,
+    );
+    let cur = sys(N::Currency, Notation::SignSymbol);
+    t.is("V33 4A0C", "1500,5", "Number", &cur, "€1\u{202F}500,50");
+    let mut obj = cur.clone();
+    obj.number.system_separators = false;
+    t.is("V33 0A0C", "1500,5", "Number", &obj, "€1500,50");
+    // §2.9.2 (V35): the position bits do not move the `%`.
+    for notation in [Notation::After, Notation::SignSymbol, Notation::SymbolSign] {
+        let mut p = sys(N::Percent, notation);
+        p.number.system_separators = false;
+        t.is("V35", "-0,25", "Number", &p, "-25,00%");
+    }
+
+    // §2.9.5 (V38): 12 hours, `AM` / `PM`, appended to every format.
+    let hs = ["08:05:03,99", "13:45:30", "00:05:03,456", "23:59:59,5"];
+    let twelve = |style| FieldFormat {
+        time: TimeFormat {
+            style,
+            twelve_hour: true,
+            am: "AM".into(),
+            pm: "PM".into(),
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    for (style, wants) in [
+        (T::Ms, ["485:03AM", "825:30PM", "05:03AM", "1439:59PM"]),
+        (T::M, ["485AM", "825PM", "05AM", "1439PM"]),
+        (T::S, ["29103AM", "49530PM", "303AM", "86399PM"]),
+        (T::Hm, ["8:05AM", "1:45PM", "12:05AM", "11:59PM"]),
+    ] {
+        for (v, w) in hs.iter().zip(wants) {
+            t.is(&format!("V38 {style:?}"), v, "Time", &twelve(style), w);
+        }
+    }
+
+    // §2.9.6 (V39): either part « as entered » shows the whole as entered.
+    let ts = |date, style| FieldFormat {
+        date,
+        time: TimeFormat {
+            style,
+            ..TimeFormat::default()
+        },
+        ..FieldFormat::default()
+    };
+    for v in ["05/01/2020 08:05:03", "25/11/2020 13:45:30,5"] {
+        t.is(
+            "V39 4 + as entered",
+            v,
+            "Timestamp",
+            &ts(D::LongMonth, T::AsEntered),
+            v,
+        );
+        t.is(
+            "V39 as entered + hms",
+            v,
+            "Timestamp",
+            &ts(D::AsEntered, T::Hms),
+            v,
+        );
+    }
+    for (v, w) in [
+        ("05/01/2020 08:05:03", "05 janvier 2020 8:05:03"),
+        ("25/11/2020 13:45:30,5", "25 novembre 2020 13:45:30"),
+        ("31/12/2019 00:00:00", "31 décembre 2019 0:00:00"),
+    ] {
+        t.is("V39 4 + hms", v, "Timestamp", &ts(D::LongMonth, T::Hms), w);
+    }
+
+    // §2.9.7 (V40): the quarter names.
+    let q = FieldFormat {
+        date: D::Custom,
+        date_opts: DateOptions {
+            elements: [9, 10, 0, 0],
+            separators: ["", " ", "", "", ""].map(String::from),
+            ..DateOptions::default()
+        },
+        ..FieldFormat::default()
+    };
+    for (v, w) in [
+        ("15/02/2020", "T1 1er trimestre"),
+        ("15/05/2020", "T2 2ème trimestre"),
+        ("15/08/2020", "T3 3ème trimestre"),
+        ("15/11/2020", "T4 4ème trimestre"),
+    ] {
+        t.is("V40", v, "Date", &q, w);
+    }
+
+    // §2.9.8 (V42): a German file on a French system, 25/11/2020; names
+    // from the system or the file, the « système » formats always from
+    // the system.
+    let custom = FieldFormat {
+        date: D::Custom,
+        date_opts: DateOptions {
+            day_lead: Lead::None,
+            elements: [3, 1, 6, 8],
+            separators: ["", ", ", " ", " ", ""].map(String::from),
+            ..DateOptions::default()
+        },
+        ..FieldFormat::default()
+    };
+    for (id, f, use_system, want) in [
+        (
+            "custom, system",
+            &custom,
+            true,
+            "mercredi, 25 novembre 2020",
+        ),
+        ("custom, file", &custom, false, "Mittwoch, 25 November 2020"),
+        ("7, file", &date(D::Short4), false, "25/11/2020"),
+        ("8, file", &date(D::SystemShort), false, "25/11/2020"),
+        (
+            "9, file",
+            &date(D::SystemLong),
+            false,
+            "mercredi 25 novembre 2020",
+        ),
+    ] {
+        let got = display(
+            "25.11.2020",
+            "Date",
+            f,
+            2026,
+            fmlocale::de_de(),
+            loc(),
+            use_system,
+        );
+        if got == want {
+            t.pass += 1;
+        } else {
+            t.fails
+                .push(format!("V42 {id}: got {got:?}, want {want:?}"));
+        }
+    }
+
+    println!(
+        "LAY-03 v1.3: {} / {} checks pass",
         t.pass,
         t.pass + t.fails.len()
     );

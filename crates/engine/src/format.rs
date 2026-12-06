@@ -1,13 +1,14 @@
 //! A field object's data formats applied to a value, as FileMaker Pro 26
-//! shows it in Browse mode, Preview mode and print: LAY-03 v1.2, the
+//! shows it in Browse mode, Preview mode and print: LAY-03 v1.3, the
 //! object's key 13 as `fmstore` decodes it, shown by `cal01::display`.
-//! Kept from before (outside the spec, which observed fr-FR only): the
-//! date formats of files in other languages (`Saturday, March 7, 2026`).
+//! Names and the numeric date order follow the file's *Options de fichier
+//! › Texte* choice through the session's Use System Formats state (§2.9.8,
+//! LOC-01 §2.3).
 
-use cal01::display::{DateFormat as D, FieldFormat, Lead, NumberStyle, TimeStyle};
+use cal01::display::{DateFormat as D, NumberStyle, TimeStyle};
 use calc::Value;
 use fmp12::formats::Format;
-use fmp12::schema::{DateOrder, Locale};
+use fmp12::schema::Locale;
 
 /// The text a field shows for `v`, and the negative colour (RGB, bytes
 /// 22–24) when the number format asks for it. `None`: the value shows as
@@ -16,9 +17,12 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
     let cf = &f.fmt;
     let el = calc::value::preset(loc.language);
     let year = calc::value::cal_ctx(el).current_year;
-    let show =
-        |v: &Value, ty| cal01::display::display(&crate::stored_text(v, loc), ty, cf, year, el);
-    let other = !french(loc);
+    let system = fmlocale::system_locale();
+    let use_system = calc::functions::use_system_formats().0;
+    let show = |v: &Value, ty| {
+        let stored = crate::stored_text(v, loc);
+        cal01::display::display(&stored, ty, cf, year, el, system, use_system)
+    };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
     let text = |s: String| Some((s, None));
     match v {
@@ -31,150 +35,28 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
             None
         }
         Value::Number(n) => {
-            // Oracle conflict, kept: FileMaker groups thousands with the
-            // system's separators even without bit `0002` (`4A0C` gives
-            // `$1,500.50` in its Assets template); LAY-03 §2.8.3 says only
-            // `0002` groups but has no vector with « Paramètres système »
-            // and `0002` cleared.
-            let s = if cf.number.system_separators && !cf.number.thousands {
-                let mut g = cf.clone();
-                g.number.thousands = true;
-                let stored = crate::stored_text(v, loc);
-                cal01::display::display(&stored, "Number", &g, year, el)
-            } else {
-                show(v, "Number")
-            };
+            let s = show(v, "Number");
             let neg = n.to_f64() < 0.0 && s.chars().any(|c| c.is_ascii_digit() && c != '0');
             let c = cf.number.color;
             let color = (neg && cf.number.negative_color).then_some([c[0], c[1], c[2]]);
             Some((s, color))
         }
-        Value::Date(d) if other => text(date_other(cf, *d, loc)?),
         Value::Date(_) if cf.date == D::AsEntered => None,
         Value::Date(_) => text(show(v, "Date")),
         Value::Time(_) if time_as_entered => None,
         Value::Time(_) => text(show(v, "Time")),
-        Value::Timestamp(_) if cf.date == D::AsEntered && time_as_entered => None,
-        Value::Timestamp(ts) if other => {
-            let day = calc::value::ts_date(ts);
-            let d = date_other(cf, day, loc)
-                .unwrap_or_else(|| crate::stored_text(&Value::Date(day), loc));
-            let t = Value::Time(calc::value::ts_time(ts));
-            let t = if time_as_entered {
-                crate::stored_text(&t, loc)
-            } else {
-                show(&t, "Time")
-            };
-            text(format!("{d} {t}"))
-        }
+        // LAY-03 §2.9.6: either part as entered shows the whole as entered.
+        Value::Timestamp(_) if cf.date == D::AsEntered || time_as_entered => None,
         Value::Timestamp(_) => text(show(v, "Timestamp")),
         _ => None,
     }
 }
 
-fn french(loc: &Locale) -> bool {
-    loc.language == 24
-}
-
-const MONTHS_EN: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const DAYS_EN: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
-fn month(m: i64, abbr: bool) -> String {
-    let s = MONTHS_EN[(m - 1).clamp(0, 11) as usize];
-    if abbr { s[..3].into() } else { s.into() }
-}
-
-fn weekday(day: i64, abbr: bool) -> String {
-    let s = DAYS_EN[(calc::value::day_of_week(day) - 1).rem_euclid(7) as usize];
-    if abbr { s[..3].into() } else { s.into() }
-}
-
-fn padded(n: i64, l: Lead) -> String {
-    match l {
-        Lead::Zero => format!("{n:02}"),
-        Lead::Space => format!("{n:>2}"),
-        Lead::None => n.to_string(),
-    }
-}
-
-/// A date in a file of another language than French: English names, the
-/// file's date order; `None` for the stored text.
-fn date_other(f: &FieldFormat, day: i64, loc: &Locale) -> Option<String> {
-    let o = &f.date_opts;
-    let (y, m, d) = calc::value::civil(day);
-    let long = |abbr: bool| format!("{} {d}, {y}", month(m, abbr));
-    let numeric = |year: String| {
-        let sep = if o.separator == '\0' {
-            String::new()
-        } else {
-            o.separator.to_string()
-        };
-        let (dd, mm) = (padded(d, o.day_lead), padded(m, o.month_lead));
-        match loc.date_order {
-            DateOrder::Mdy => format!("{mm}{sep}{dd}{sep}{year}"),
-            DateOrder::Dmy => format!("{dd}{sep}{mm}{sep}{year}"),
-            DateOrder::Ymd => format!("{year}{sep}{mm}{sep}{dd}"),
-        }
-    };
-    Some(match f.date {
-        D::Custom => {
-            let mut s = o.separators[0].clone();
-            for (e, sep) in o.elements.iter().zip(&o.separators[1..]) {
-                s += &match e {
-                    1 => padded(d, o.day_lead),
-                    2 => weekday(day, true),
-                    3 => weekday(day, false),
-                    4 => padded(m, o.month_lead),
-                    5 => month(m, true),
-                    6 => month(m, false),
-                    7 => format!("{:02}", y % 100),
-                    8 => y.to_string(),
-                    9 => format!("Q{}", (m - 1) / 3 + 1),
-                    10 => {
-                        let q = (m - 1) / 3 + 1;
-                        let th = ["st", "nd", "rd", "th"][(q - 1) as usize];
-                        format!("{q}{th} Quarter")
-                    }
-                    _ => String::new(),
-                };
-                s += sep;
-            }
-            s
-        }
-        D::Short2 => numeric(format!("{:02}", y % 100)),
-        D::Short4 => numeric(y.to_string()),
-        D::AbbrevMonth => long(true),
-        D::LongMonth => long(false),
-        D::AbbrevWeekday => format!("{}, {}", weekday(day, true), long(true)),
-        D::LongWeekday | D::SystemLong => format!("{}, {}", weekday(day, false), long(false)),
-        D::AsEntered | D::SystemShort => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cal01::display::Lead;
+    use fmp12::schema::DateOrder;
 
     fn fr() -> Locale {
         Locale {
@@ -211,9 +93,9 @@ mod tests {
 
     /// -1234.5678 in a French file, one format option at a time
     /// (thousands ",", decimal ".", 2 digits, "€"): FileMaker Pro 26's
-    /// rendering. With system separators, FileMaker groups thousands
-    /// without `0002` (`4A0C`), against LAY-03 §2.8.3 (kept); the system
-    /// thousands separator is LAY-03's U+202F.
+    /// rendering. With system separators the system groups whatever
+    /// `0002` says (`4A0C`, LAY-03 §2.9.1); its thousands separator is
+    /// LAY-03's U+202F.
     #[test]
     fn numbers() {
         let cases: &[(u16, u8, &str)] = &[
@@ -286,11 +168,40 @@ mod tests {
         assert_eq!(show(&f, Value::Date(day)), " 7/sam.-samedi.3!");
         f.fmt.date_opts.elements = [5, 7, 9, 10];
         assert_eq!(show(&f, Value::Date(day)), " mars/26-T1.1er trimestre!");
-        // Another language: English names, the file's order.
+        // LAY-03 §2.9.8, an English file: names and the numeric order
+        // from the system (French here) with system settings, from the
+        // file with the file's; « Date système longue » from the system.
         let en = Locale::default();
+        let got = |f: &Format| apply(f, &Value::Date(day), &en).map(|x| x.0);
         f.fmt.date = D::LongWeekday;
-        let got = apply(&f, &Value::Date(day), &en).map(|x| x.0);
-        assert_eq!(got.as_deref(), Some("Saturday, March 7, 2026"));
+        assert_eq!(got(&f).as_deref(), Some("samedi 7 mars 2026"));
+        calc::functions::set_use_system_formats(false);
+        assert_eq!(got(&f).as_deref(), Some("Saturday 7 March 2026"));
+        f.fmt.date = D::Short4;
+        assert_eq!(got(&f).as_deref(), Some("3/7/2026"));
+        f.fmt.date = D::SystemLong;
+        assert_eq!(got(&f).as_deref(), Some("samedi 7 mars 2026"));
+        calc::functions::set_use_system_formats(true);
+        f.fmt.date = D::Short4;
+        assert_eq!(got(&f).as_deref(), Some("7/3/2026"));
+    }
+
+    /// LAY-03 §2.9.6: a timestamp with either part « as entered » shows as
+    /// stored.
+    #[test]
+    fn timestamps_as_entered() {
+        let ts = calc::value::make_ts(
+            calc::value::day_number(2020, 1, 5),
+            &calc::num::int(8 * 3600 + 5 * 60 + 3),
+        );
+        let mut f = Format::new_default();
+        f.fmt.date = D::LongMonth;
+        f.fmt.time.style = TimeStyle::AsEntered;
+        assert_eq!(apply(&f, &Value::Timestamp(ts.clone()), &fr()), None);
+        f.fmt.time.style = TimeStyle::Hms;
+        f.fmt.time.twelve_hour = false;
+        let got = apply(&f, &Value::Timestamp(ts), &fr()).map(|x| x.0);
+        assert_eq!(got.as_deref(), Some("05 janvier 2020 8:05:03"));
     }
 
     /// 14:05:09 (50709 s) with 2 fixed decimals and system separators:

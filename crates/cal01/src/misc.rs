@@ -327,7 +327,17 @@ pub fn layout_object_attribute(
                         .map(|f| f.data_type)
                         .unwrap_or_default();
                     let stored = d.field_text(oc, fd).unwrap_or_else(text);
-                    crate::display::display(&stored, &ty, fmt, ctx.current_year(), loc)
+                    let use_system = ctx.data_entry() != fmlocale::DataEntryOption::AlwaysFile;
+                    let sys = fmlocale::system_locale();
+                    crate::display::display(
+                        &stored,
+                        &ty,
+                        fmt,
+                        ctx.current_year(),
+                        loc,
+                        sys,
+                        use_system,
+                    )
                 }
                 _ => text(),
             }
