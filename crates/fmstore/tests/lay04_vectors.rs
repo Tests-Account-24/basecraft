@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, DISPLAY_EDIT, NewKind, OBJ_FLAGS, PROP_BOLD, Prop, add_object, create_layout,
-    field_record, read_layouts, read_objects, set_layout_theme,
+    Bounds, DISPLAY_EDIT, NewKind, OBJ_FLAGS, PROP_BOLD, Prop, SELECTED_AT_SAVE, Value, add_object,
+    create_layout, field_record, read_layouts, read_objects, set_layout_theme, text_record,
 };
 use fmstore::scripts::FieldRef;
 use fmstore::stream::FullKey;
@@ -196,6 +196,44 @@ fn t04() -> R {
     check(r.flags == OBJ_FLAGS, || format!("{:#X}", r.flags))
 }
 
+/// T08 (v1.1): a text made bold, not selected at saving (`30000000`):
+/// the same three local properties, and its flags stay without
+/// `00400000`; a local override does not set the bit.
+fn t08() -> R {
+    let (mut f, l, _) = built()?;
+    let mut rec = text_record(Bounds {
+        top: 160.0,
+        left: 20.0,
+        bottom: 180.0,
+        right: 81.0,
+    });
+    rec.set(3, Value::Int(OBJ_FLAGS & !SELECTED_AT_SAVE));
+    let o = e(add_object(
+        &mut f,
+        l,
+        rec,
+        fmstore::layouts::Place::Auto,
+        WHO,
+        st(),
+    ))?;
+    e(set_local_bold(
+        &mut f,
+        l,
+        o,
+        Some(("Arial", "Arial-BoldMT")),
+        WHO,
+        st(),
+    ))?;
+    let obj = e(read_objects(&f, l))?;
+    let r = obj.get(o).ok_or("no object")?;
+    let s = object_style(r).ok_or("no style")?;
+    let keys: Vec<u64> = s.local.keys().copied().collect();
+    check(keys == [PROP_FONT, PROP_BOLD, PROP_ROTATION], || {
+        format!("{keys:?}")
+    })?;
+    check(r.flags == 0x3000_0000, || format!("{:#X}", r.flags))
+}
+
 /// T05: the font entry `Arial` / `Arial-BoldMT` / `0100`, 2-byte key.
 fn t05() -> R {
     let (mut f, _, _) = bold()?;
@@ -339,7 +377,7 @@ fn round_trip() -> R {
 
 type Vector = (&'static str, fn() -> R);
 
-const LAY04: [Vector; 8] = [
+const LAY04: [Vector; 9] = [
     ("T01", t01),
     ("T02", t02),
     ("T03", t03),
@@ -347,6 +385,7 @@ const LAY04: [Vector; 8] = [
     ("T05", t05),
     ("T06", t06),
     ("T07", t07),
+    ("T08", t08),
     ("round trip", round_trip),
 ];
 

@@ -100,3 +100,57 @@ fn v27_pdf_turns_a_rotated_object_with_a_matrix() {
     // e = cx + cy = 261, f = cy − cx = 87.
     assert!(text.contains("0 1 -1 0 261 87 cm"), "{text}");
 }
+
+/// LAY-06 v1.8 V28: `O1` 61 × 20, W − H odd: a half point rounded up each
+/// turn, so four turns do not give the start back.
+#[test]
+fn v28_odd_sides_drift_half_a_point_a_turn() {
+    let mut o1 = b(625.0, 327.0, 645.0, 388.0);
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        o1 = o1.quarter_turn();
+        seen.push(o1);
+    }
+    assert_eq!(
+        seen[..4],
+        [
+            b(605.0, 348.0, 666.0, 368.0),
+            b(626.0, 328.0, 646.0, 389.0),
+            b(606.0, 349.0, 667.0, 369.0),
+            b(627.0, 329.0, 647.0, 390.0),
+        ]
+    );
+    assert_eq!(seen[7], b(629.0, 331.0, 649.0, 392.0));
+}
+
+/// LAY-06 v1.8: a turned rectangle starting above the layout is moved to
+/// 0 (top −20.5 → 0), its size kept.
+#[test]
+fn v28_turned_bounds_stay_inside_the_layout() {
+    assert_eq!(
+        b(0.0, 0.0, 20.0, 61.0).quarter_turn(),
+        b(0.0, 21.0, 61.0, 41.0)
+    );
+}
+
+/// LAY-06 v1.8 V29: an angle that is not a multiple of 90° is kept (drawn
+/// unrotated), *Rotation* adds 270° modulo 360° and turns the bounds.
+#[test]
+fn v29_other_angles_turn_by_270() {
+    let mut t = 450;
+    let mut r45 = b(625.0, 527.0, 655.0, 647.0);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        t = (t + ROTATE_STEP) % 3600;
+        r45 = r45.quarter_turn();
+        seen.push((t, r45));
+    }
+    let (a, c) = (b(580.0, 572.0, 700.0, 602.0), b(625.0, 527.0, 655.0, 647.0));
+    assert_eq!(seen, [(3150, a), (2250, c), (1350, a), (450, c)]);
+    for t in [450, 300, 1350, 3150] {
+        assert_eq!(clockwise_quarters(t), None);
+        assert_eq!(c.unrotated(t), c);
+    }
+    let raw = with_rotation(&ObjectStyle::default_for(70).encode().encode(), 450);
+    assert_eq!(style_rotation(&raw), 450);
+}

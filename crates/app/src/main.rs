@@ -2176,9 +2176,36 @@ impl App {
                     continue;
                 }
                 // LAY-06 v1.7: a rotated object is drawn turned, text
-                // included (🔸 its editor and clicks keep the unrotated
-                // rectangle).
-                let (r, _turn) = display::Turn::start(&painter, o, r);
+                // included. v1.8 (V30): a field turned by quarters takes
+                // clicks in its rotated rectangle; while it is edited it is
+                // drawn unrotated at that rectangle's top-left, the
+                // rectangle outlined in dots.
+                let rotated = r;
+                let turned = browse
+                    .then(|| turned_field(ui, doc, o, (t, layout_to, rec), r))
+                    .flatten();
+                let editing = turned
+                    .as_ref()
+                    .is_some_and(|(ids, ..)| ids.iter().any(|id| ui.memory(|m| m.has_focus(*id))));
+                let (r, _turn) = match &turned {
+                    Some((_, _, size)) if editing => {
+                        let (a, b, c, d) = (
+                            r.left_top(),
+                            r.right_top(),
+                            r.right_bottom(),
+                            r.left_bottom(),
+                        );
+                        let dots = Stroke::new(1.0, Color32::from_gray(90));
+                        painter.extend(egui::Shape::dotted_line(
+                            &[a, b, c, d, a],
+                            dots.color,
+                            3.0,
+                            0.5,
+                        ));
+                        (Rect::from_min_size(r.min, *size), None)
+                    }
+                    _ => display::Turn::start(&painter, o, r),
+                };
                 // LAY-05 v1.2 §2.5: conditional formatting applies in
                 // Find mode too, `Self` being the typed request.
                 let cond_look;
@@ -2479,6 +2506,19 @@ impl App {
                             &mut self.dirty,
                             &mut self.obj_events,
                         );
+                    }
+                }
+                // V30: over the field's own widgets, a click in the
+                // unrotated frame only does nothing, one in the rotated
+                // rectangle enters the field.
+                if let Some((_, click, _)) = turned.filter(|_| !editing) {
+                    let id = ui.scope_id().with(("turned", o.id, rec));
+                    ui.interact(r, id.with(0), egui::Sense::click());
+                    if ui
+                        .interact(rotated, id.with(1), egui::Sense::click())
+                        .clicked()
+                    {
+                        ui.memory_mut(|m| m.request_focus(click));
                     }
                 }
             }
@@ -2912,6 +2952,41 @@ fn draw_object(
             StrokeKind::Inside,
         );
     }
+}
+
+/// LAY-06 v1.8 (V30): for field object `o` turned by quarters, shown at
+/// `r` (its rotated rectangle) for record `rec`: the ids of its
+/// repetitions' editors (as [`draw_field`] names them), the one a click
+/// enters (its first shown repetition), and its unrotated size.
+fn turned_field(
+    ui: &egui::Ui,
+    doc: &Doc,
+    o: &fmp12::layouts::LayoutObject,
+    (t, layout_to, rec): (u32, u32, Option<usize>),
+    r: Rect,
+) -> Option<(Vec<egui::Id>, egui::Id, Vec2)> {
+    if o.kind != 1 {
+        return None;
+    }
+    let tenths = fmstore::themes::style_rotation(&o.style_raw);
+    let q = fmstore::layouts::clockwise_quarters(tenths).filter(|q| *q != 0)?;
+    let (_, field, first) = o.field?;
+    let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+        return None;
+    };
+    let reps = doc
+        .db
+        .table(ft)
+        .and_then(|x| x.field(field as u32))
+        .map_or(1, engine::repetitions);
+    let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+    let ids = (1..=reps).map(id).collect();
+    let size = if q % 2 == 1 {
+        Vec2::new(r.height(), r.width())
+    } else {
+        r.size()
+    };
+    Some((ids, id((first as u32).clamp(1, reps)), size))
 }
 
 /// A portal's rows: the related records, through its filter when it is
