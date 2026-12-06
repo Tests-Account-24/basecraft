@@ -121,6 +121,7 @@ pub fn tr(key: &'static str) -> &'static str {
         }
         "Do you want to leave this field empty?" => "Voulez-vous laisser cette rubrique vide ?",
         "Revert Record" => "Rétablir l'enregistrement",
+        "Revert Field" => "Rétablir la rubrique",
         "Save layout changes automatically (do not ask)" => {
             "Enregistrer automatiquement les modifications de modèle (sans confirmation)"
         }

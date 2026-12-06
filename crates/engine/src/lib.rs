@@ -1266,6 +1266,29 @@ impl Database {
             _ => ct::parse_timestamp(typed, &ctx)
                 .map(|us| Value::Timestamp(calc::value::seconds(us))),
         };
+        // The examples are 12/25/2013 11:09:03 PM, in the file's form
+        // under the file's settings, the system's under the system's (V64).
+        let day = calc::value::day_number(2013, 12, 25);
+        let date = typed.trim().split(char::is_whitespace).next().unwrap_or("");
+        let date_only = date.len() == typed.trim().len() && ct::parse_date(typed, &ctx).is_some();
+        if dt == DataType::Timestamp && (date_only || !system && loc.no_dates) {
+            let ts = Value::Timestamp(calc::value::make_ts(
+                day,
+                &calc::num::int(23 * 3600 + 9 * 60 + 3),
+            ));
+            let example = if system {
+                format::apply_stored(&fmp12::formats::Format::new_default(), &ts, None, loc)
+                    .map_or_else(|| stored_text(&ts, loc), |x| x.0)
+            } else if loc.no_dates {
+                format!(" {}", stored_text(&ts, loc))
+            } else {
+                stored_text(&ts, loc)
+            };
+            return Err(format!(
+                "La valeur de cette rubrique doit être un horodatage valable compris entre \
+                 1 et 4000 et inclure une heure correcte au format “{example}”."
+            ));
+        }
         if system {
             return Ok(match parsed {
                 Some(v) if loc.no_dates && dt == DataType::Timestamp => {
@@ -1275,27 +1298,16 @@ impl Database {
                 None => typed.to_string(),
             });
         }
+        // A time is kept as typed, out of the clock too (`25:00`, `8:75`:
+        // durations, v1.12 §2.11.2 V65), and never written again.
         if dt == DataType::Time {
             return kept;
         }
-        // The examples are 12/25/2013 11:09:03 PM in the file's form.
-        let day = calc::value::day_number(2013, 12, 25);
         if dt == DataType::Date && loc.no_dates {
             return Err(format!(
                 "La valeur de cette rubrique doit être une date valable comprise entre \
                  l'an 1 et l'an 4000 au format “{}”.",
                 stored_text(&Value::Date(day), loc)
-            ));
-        }
-        let date = typed.trim().split(char::is_whitespace).next().unwrap_or("");
-        let date_only = date.len() == typed.trim().len() && ct::parse_date(typed, &ctx).is_some();
-        if dt == DataType::Timestamp && (loc.no_dates || date_only) {
-            let ts = calc::value::make_ts(day, &calc::num::int(23 * 3600 + 9 * 60 + 3));
-            let space = if loc.no_dates { " " } else { "" };
-            return Err(format!(
-                "La valeur de cette rubrique doit être un horodatage valable compris entre \
-                 1 et 4000 et inclure une heure correcte au format “{space}{}”.",
-                stored_text(&Value::Timestamp(ts), loc)
             ));
         }
         let groups: Vec<&str> = date
@@ -1308,6 +1320,19 @@ impl Database {
         };
         match parsed {
             Some(v) if year.len() < 3 => Ok(stored_text(&v, loc)),
+            // A 3-digit year is that year, written with four digits
+            // (`1/2/203` → `1/2/0203`, v1.12 V65).
+            Some(_) if year.len() == 3 => {
+                let lead = typed.len() - typed.trim_start().len();
+                let at = if ctx.locale.date_order == fmlocale::DateOrder::Ymd {
+                    date.find(year)
+                } else {
+                    date.rfind(year)
+                };
+                let mut s = typed.to_string();
+                s.insert(lead + at.unwrap_or(0), '0');
+                Ok(s)
+            }
             _ => kept,
         }
     }
@@ -2461,9 +2486,7 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
             hour_only: false,
         }
         .to_text(el),
-        Value::Date(_) | Value::Timestamp(_) | Value::Time(_) => {
-            calc::value::to_cal(v).to_text(el)
-        }
+        Value::Date(_) | Value::Timestamp(_) | Value::Time(_) => calc::value::to_cal(v).to_text(el),
         Value::Number(_) if loc.decimal != '.' => {
             v.to_text().replace('.', &loc.decimal.to_string())
         }
@@ -2524,6 +2547,15 @@ fn container_value(t: &Table, raw: &str) -> Value {
 }
 
 pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
+    // Date-order byte 6–255 (LAY-03 v1.12 V68): a timestamp stored as its
+    // time alone (` 1:45 PM`) reads as that time on 1/1/0001; one stored
+    // earlier with its date gives `?`.
+    if dt == DataType::Timestamp && loc.no_dates && !raw.trim().is_empty() {
+        return calc::value::parse_time(&to_us(raw, DataType::Time, loc)).map_or_else(
+            || Value::text("?"),
+            |t| Value::Timestamp(calc::value::make_ts(1, &t)),
+        );
+    }
     typed(&to_us(raw, dt, loc), dt)
 }
 
@@ -3251,8 +3283,11 @@ pub(crate) mod tests {
     fn stored_text_of_dates_and_times() {
         let mut db = sample();
         let t = db.tables.iter_mut().find(|t| t.id == T).unwrap();
-        t.fields
-            .extend([field(10, "T", 1, 4), field(11, "TS", 1, 5), field(12, "D", 1, 3)]);
+        t.fields.extend([
+            field(10, "T", 1, 4),
+            field(11, "TS", 1, 5),
+            field(12, "D", 1, 3),
+        ]);
         let (tm, ts, d) = (10, 11, 12);
         let time = |h: i64, m: i64| Value::Time(calc::num::int(h * 3600 + m * 60));
         let jan31 = calc::value::make_ts(
@@ -3264,13 +3299,19 @@ pub(crate) mod tests {
         let en = &db.locale;
         assert_eq!(stored_text(&time(8, 30), en), "8:30:00");
         assert_eq!(stored_text(&time(20, 15), en), "20:15:00");
-        assert_eq!(stored_text(&Value::Timestamp(jan31.clone()), en), "1/31/2024 1:45 PM");
+        assert_eq!(
+            stored_text(&Value::Timestamp(jan31.clone()), en),
+            "1/31/2024 1:45 PM"
+        );
         assert_eq!(stored_text(&dec6, en), "12/6/2026");
         let creation = calc::value::make_ts(
             calc::value::day_number(2026, 12, 6),
             &calc::num::int(9 * 3600 + 25 * 60 + 49),
         );
-        assert_eq!(stored_text(&Value::Timestamp(creation), en), "12/6/2026 9:25:49 AM");
+        assert_eq!(
+            stored_text(&Value::Timestamp(creation), en),
+            "12/6/2026 9:25:49 AM"
+        );
         // V57: typed under the file's settings.
         calc::functions::set_use_system_formats(false);
         let year = calc::value::cal_ctx(db.file_locale()).current_year;
@@ -3300,9 +3341,11 @@ pub(crate) mod tests {
         }
         assert_eq!(
             typed(ts, "1/31/2024"),
-            Err("La valeur de cette rubrique doit être un horodatage valable compris entre 1 \
+            Err(
+                "La valeur de cette rubrique doit être un horodatage valable compris entre 1 \
                  et 4000 et inclure une heure correcte au format “12/25/2013 11:09:03 PM”."
-                .into())
+                    .into()
+            )
         );
         // V59: typed under the system's settings (French: D-M-Y, 24 hours).
         calc::functions::set_use_system_formats(true);
@@ -3319,19 +3362,87 @@ pub(crate) mod tests {
         assert_eq!(stored_text(&dec6, n96), "");
         assert_eq!(stored_text(&Value::Timestamp(jan31), n96), "1:45 PM");
         assert_eq!(db.entered_text(T, d, "06/12/2026").as_deref(), Ok(""));
-        assert_eq!(db.entered_text(T, ts, "31/01/2024 13:45").as_deref(), Ok(" 1:45 PM"));
+        assert_eq!(
+            db.entered_text(T, ts, "31/01/2024 13:45").as_deref(),
+            Ok(" 1:45 PM")
+        );
         calc::functions::set_use_system_formats(false);
         assert_eq!(
             db.entered_text(T, d, "6/12/2026"),
-            Err("La valeur de cette rubrique doit être une date valable comprise entre l'an 1 \
+            Err(
+                "La valeur de cette rubrique doit être une date valable comprise entre l'an 1 \
                  et l'an 4000 au format “”."
-                .into())
+                    .into()
+            )
         );
         assert_eq!(
             db.entered_text(T, ts, "1/31/2024 1:45 PM"),
-            Err("La valeur de cette rubrique doit être un horodatage valable compris entre 1 \
+            Err(
+                "La valeur de cette rubrique doit être un horodatage valable compris entre 1 \
                  et 4000 et inclure une heure correcte au format “ 11:09:03 PM”."
-                .into())
+                    .into()
+            )
+        );
+        calc::functions::set_use_system_formats(true);
+    }
+
+    /// LAY-03 v1.12 §2.11.2 (V64, V65, V68), file `n10` (M-D-Y, 12-hour),
+    /// the system French.
+    #[test]
+    fn entry_details_and_refusals() {
+        let mut db = sample();
+        let t = db.tables.iter_mut().find(|t| t.id == T).unwrap();
+        t.fields.extend([
+            field(10, "T", 1, 4),
+            field(11, "TS", 1, 5),
+            field(12, "D", 1, 3),
+        ]);
+        let (tm, ts, d) = (10, 11, 12);
+        // V64: a timestamp with no time is refused under system settings
+        // too, the example in the system's form.
+        calc::functions::set_use_system_formats(true);
+        assert_eq!(
+            db.entered_text(T, ts, "31/01/2024"),
+            Err(
+                "La valeur de cette rubrique doit être un horodatage valable compris entre 1 \
+                 et 4000 et inclure une heure correcte au format “25/12/2013 23:09:03”."
+                    .into()
+            )
+        );
+        // V65: out-of-range times kept as typed, read as durations; a
+        // 3-digit year padded to four digits.
+        calc::functions::set_use_system_formats(false);
+        let loc = db.locale.clone();
+        for (s, n) in [("25:00", 90000), ("24:00", 86400), ("8:75", 33300)] {
+            assert_eq!(db.entered_text(T, tm, s).as_deref(), Ok(s));
+            let v = typed_in(s, DataType::Time, &loc);
+            assert_eq!(v, Value::Time(calc::num::int(n)), "{s}");
+        }
+        assert_eq!(db.entered_text(T, d, "1/2/203").as_deref(), Ok("1/2/0203"));
+        assert_eq!(db.entered_text(T, d, "1/2/0203").as_deref(), Ok("1/2/0203"));
+        assert_eq!(
+            typed_in("1/2/0203", DataType::Date, &loc),
+            Value::Date(calc::value::day_number(203, 1, 2))
+        );
+        assert_eq!(calc::value::day_number(203, 1, 2), 73780);
+        // V68: byte 24 = 6, a timestamp stored as its time alone.
+        db.locale.no_dates = true;
+        let compile = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
+        let tokens = compile(
+            "GetAsNumber ( Self ) & \"|\" & Hour ( Self ) & \":\" & Minute ( Self ) & \"|\" & \
+             Day ( Self ) & \"|\" & Year ( Self ) & \"|\" & IsEmpty ( Self )",
+        );
+        for raw in [" 1:45 PM", "1:45 PM"] {
+            let v = typed_in(raw, DataType::Timestamp, &db.locale);
+            assert_eq!(v, Value::Timestamp(calc::num::int(49500)), "{raw:?}");
+            let got = db
+                .eval_with_self(&tokens, T, 0, Some(0), &v, None)
+                .to_text();
+            assert_eq!(got, "49500|13:45|1|1|0", "{raw:?}");
+        }
+        assert_eq!(
+            typed_in("1/31/2024 1:45 PM", DataType::Timestamp, &db.locale).to_text(),
+            "?"
         );
         calc::functions::set_use_system_formats(true);
     }

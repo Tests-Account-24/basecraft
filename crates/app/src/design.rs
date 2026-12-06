@@ -4936,6 +4936,71 @@ pub(crate) mod tests {
         }
     }
 
+    /// LAY-06 v1.9 V33: with a text, a field and a portal selected, Arrange
+    /// › Rotate is active; each text and field turns about its own centre,
+    /// the portal is left unchanged.
+    #[test]
+    fn rotation_of_a_mixed_selection() {
+        let Some(d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        let b = |top: f64, left: f64, w: f64, h: f64| Bounds {
+            top,
+            left,
+            bottom: top + h,
+            right: left + w,
+        };
+        let objs = vec![
+            LayoutObject {
+                kind: kind::TEXT,
+                bounds: b(629.0, 331.0, 39.0, 22.0),
+                ..Default::default()
+            },
+            LayoutObject {
+                kind: kind::FIELD,
+                bounds: b(700.0, 100.0, 160.0, 24.0),
+                ..Default::default()
+            },
+            LayoutObject {
+                kind: kind::PORTAL,
+                bounds: b(955.0, 617.0, 122.0, 140.0),
+                ..Default::default()
+            },
+        ];
+        let mut ids = Vec::new();
+        for o in objs {
+            ds.paste_objects(vec![o], 0.0);
+            ids.extend(ds.sel.iter().copied());
+        }
+        ds.sel = ids.iter().copied().collect();
+        assert_eq!(ds.sel.len(), 3);
+        assert!(ds.can_rotate());
+        let before: Vec<Bounds> = ids
+            .iter()
+            .map(|i| ds.object(*i).unwrap().bounds.clone())
+            .collect();
+        ds.rotate();
+        let rot = |ds: &Designer, i: u64| {
+            fmstore::themes::style_rotation(&ds.object(i).unwrap().style_raw)
+        };
+        for (i, was) in ids.iter().zip(&before) {
+            let o = ds.object(*i).unwrap();
+            if o.kind == kind::PORTAL {
+                assert_eq!((rot(&ds, *i), &o.bounds), (0, was));
+            } else {
+                assert_eq!(rot(&ds, *i), 2700, "kind {}", o.kind);
+                let c = |b: &Bounds| ((b.top + b.bottom) / 2.0, (b.left + b.right) / 2.0);
+                assert!((c(&o.bounds).0 - c(was).0).abs() <= 0.5, "own centre");
+            }
+            if o.kind == kind::TEXT {
+                let ob = &o.bounds;
+                assert_eq!(
+                    (ob.top, ob.left, ob.bottom, ob.right),
+                    (621.0, 340.0, 660.0, 362.0)
+                );
+            }
+        }
+    }
+
     /// LAY-06 v1.7 / LAY-02 v1.8: Arrange › Rotate (V26), the label link
     /// of a field placed with its label, its fate on paste (V23), and the
     /// selection stored at saving (V24).
