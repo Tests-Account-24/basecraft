@@ -464,6 +464,155 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// A new English file (M-D-Y, 12-hour) whose table Dates holds D (date),
+/// TS (timestamp) and T (time), shown by objects 100–102 with the default
+/// formats (« as entered »); one record `1/2/2003` (2 January),
+/// `1/31/2024 10:00 AM`, `8:30:00 AM`.
+fn dates_app() -> (App, u32, [u32; 3]) {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Dates").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut ids = [0; 3];
+    for (i, (n, dt)) in [
+        ("D", DataType::Date),
+        ("TS", DataType::Timestamp),
+        ("T", DataType::Time),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ids[i] = db.add_field(&mut file, t, &FieldSpec::new(n, dt)).unwrap();
+    }
+    let r = db.new_record(t).unwrap();
+    let vals = ["1/2/2003", "1/31/2024 10:00 AM", "8:30:00 AM"];
+    let vals: Vec<(u32, String)> = ids.iter().zip(vals).map(|(f, v)| (*f, v.into())).collect();
+    db.set_values(t, r, &vals);
+    let to = db
+        .occurrences
+        .iter()
+        .find(|o| o.name == "Dates")
+        .unwrap()
+        .id;
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+    let lay = layouts.iter_mut().find(|l| l.name == "Dates").unwrap();
+    let top = lay.parts.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    for (n, f) in ids.into_iter().enumerate() {
+        let left = 10.0 + 200.0 * n as f64;
+        lay.objects.push(fmp12::layouts::LayoutObject {
+            id: 100 + n as u64,
+            kind: 1,
+            bounds: fmp12::layouts::Bounds {
+                top,
+                left,
+                bottom: top + 22.0,
+                right: left + 190.0,
+            },
+            field: Some((0x104000 | to as u64, f as u64, 1)),
+            format: Some(fmp12::formats::Format::new_default()),
+            ..Default::default()
+        });
+    }
+    let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
+    let mut app = App::default();
+    app.open("Dates".into(), bytes);
+    // (a new file is French: the English form, as the analyst's `n10`)
+    app.doc.as_mut().unwrap().db.locale = fmp12::schema::Locale::default();
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Dates").unwrap();
+    (app, t, ids)
+}
+
+/// LAY-03 v1.12 §2.11.2 V64, V66: under the system's settings (French,
+/// D-M-Y) in an M-D-Y file the edit box shows the system's form; left
+/// unchanged the stored text stays; typed text is read in the system's
+/// form and stored in the file's. A timestamp typed without a time is
+/// refused: the alert's OK keeps the text in the active field, « Revert
+/// Field » gives the value back and leaves it.
+#[test]
+fn date_entry_in_the_system_form_and_refusal() {
+    let (app, t, [d, ts, tm]) = dates_app();
+    let mut h = harness_for(app);
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(3);
+    let stored = |h: &Harness<'_, App>, f: u32| {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        db.stored_rep(t, 0, f, 1).unwrap_or_default().to_string()
+    };
+    let enter = |h: &mut Harness<'_, App>, o: u64| {
+        h.ctx.data_mut(|x| x.insert_temp(objects::focus_id(), o));
+        h.run_steps(3);
+    };
+    let editor = |h: &Harness<'_, App>| {
+        let f = toolbar::last_focus(&h.ctx).unwrap();
+        assert!(h.ctx.memory(|m| m.has_focus(f.id)), "not in a field");
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .filter(below_toolbar)
+            .find(|n| n.accesskit_node().is_focused())
+            .and_then(|n| n.accesskit_node().value())
+            .unwrap_or_default()
+    };
+    // V66: the system's form; left unchanged, nothing written.
+    for (o, f, shown, raw) in [
+        (100, d, "02/01/2003", "1/2/2003"),
+        (101, ts, "31/01/2024 10:00", "1/31/2024 10:00 AM"),
+        (102, tm, "08:30", "8:30:00 AM"),
+    ] {
+        enter(&mut h, o);
+        assert_eq!(editor(&h), shown);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(stored(&h, f), raw);
+    }
+    // Typed in the system's form, stored in the file's.
+    enter(&mut h, 100);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("31/01/2024".into()));
+    h.run_steps(2);
+    assert_eq!(editor(&h), "31/01/2024");
+    assert_eq!(
+        stored(&h, d),
+        "1/2/2003",
+        "the record keeps its text while edited"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(stored(&h, d), "1/31/2024");
+    // V64: a timestamp without a time.
+    let refuse = |h: &mut Harness<'_, App>| {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        h.get_by_label_contains("25/12/2013 23:09:03");
+    };
+    enter(&mut h, 101);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("31/01/2024".into()));
+    h.run_steps(2);
+    refuse(&mut h);
+    shot(&mut h, "lay03_refused_entry");
+    assert_eq!(stored(&h, ts), "1/31/2024 10:00 AM");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(editor(&h), "31/01/2024");
+    let id = toolbar::last_focus(&h.ctx).unwrap().id;
+    let st = egui::TextEdit::load_state(&h.ctx, id).unwrap();
+    assert_eq!(st.cursor.char_range().unwrap().primary.index.0, 10);
+    // Leaving again asks again; « Revert Field » gives the value back.
+    refuse(&mut h);
+    h.get_by_label(tr("Revert Field")).click();
+    h.run_steps(3);
+    assert!(!h.ctx.memory(|m| m.has_focus(id)));
+    assert_eq!(stored(&h, ts), "1/31/2024 10:00 AM");
+    assert!(h.query_by_label_contains("25/12/2013").is_none());
+    // Under the file's settings the edit box shows the stored text (V67).
+    calc::functions::set_use_system_formats(false);
+    enter(&mut h, 101);
+    assert_eq!(editor(&h), "1/31/2024 10:00 AM");
+    calc::functions::set_use_system_formats(true);
+}
+
 /// Clicks the `n`-th text input from the left, selects its text and types `text`.
 pub(crate) fn retype(h: &mut Harness<'_, App>, n: usize, text: &str) {
     click_input(h, n);
@@ -2587,6 +2736,33 @@ fn rotated_field_clicks_and_editing() {
     h.run_steps(3);
     assert_eq!(node(&h).center(), c);
     shot(&mut h, "lay06_rotated_field_committed");
+    // LAY-06 v1.9 V32: the insertion point is placed as if the click were
+    // in the horizontal box: on its line before the nearest character,
+    // below it at the end.
+    {
+        let app = h.state_mut();
+        let t = app.table().unwrap();
+        let d = app.doc.as_mut().unwrap();
+        d.db.set_values(t, 0, &[(job, "ABCDEF".into())]);
+    }
+    let caret = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        click(h, at);
+        let id = h.ctx.memory(|m| m.focused()).unwrap();
+        let st = egui::TextEdit::load_state(&h.ctx, id).unwrap();
+        let i = st.cursor.char_range().unwrap().primary.index.0;
+        h.ctx.memory_mut(|m| m.surrender_focus(id));
+        h.run_steps(3);
+        i
+    };
+    let line = rotated.top() + frame.height() / 2.0;
+    let first = caret(&mut h, egui::pos2(rotated.left() + 1.0, line));
+    let second = caret(&mut h, egui::pos2(rotated.left() + 18.0, line));
+    let below = caret(&mut h, egui::pos2(rotated.center().x, rotated.top() + 60.0));
+    assert!(
+        first <= 1 && second > first && second <= 3,
+        "{first} {second}"
+    );
+    assert_eq!(below, 6);
 }
 
 /// FND-07 §2.1, §2.5: Inspector › Data › Behavior « Include field for

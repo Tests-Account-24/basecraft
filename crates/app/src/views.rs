@@ -449,7 +449,17 @@ impl App {
                     dirty = true;
                     d.db.touch(t, rec);
                 }
-                commit_field(ui, &mut d.db, (t, rec, f), r.changed(), r.lost_focus());
+                // ponytail: Table view reads typed text under the file's
+                // settings only, and a refusal keeps it with no alert.
+                let read = !calc::functions::use_system_formats().0;
+                commit_field(
+                    ui,
+                    &mut d.db,
+                    (t, rec, f),
+                    r.changed(),
+                    r.lost_focus(),
+                    read,
+                );
             }
             for (k, (to, f, name)) in related.iter().enumerate() {
                 let w = rel_widths[k];
