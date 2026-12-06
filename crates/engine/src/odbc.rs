@@ -191,7 +191,8 @@ mod tests {
         assert_eq!(rows[1][1], "5/1/1990");
         // LAY-03 v1.10 V56: stored in the produced form (LOC-01: `:SS` omitted when 0).
         assert_eq!(rows[1][2], "1/31/2024 1:45 PM");
-        assert_eq!(rows[1][3], "8:30:00 AM");
+        // v1.11 V58, V60: a time keeps its seconds, with no AM/PM text.
+        assert_eq!(rows[1][3], "8:30:00");
         assert_eq!(rows[2], ["", "", "not a date", ""]);
     }
 

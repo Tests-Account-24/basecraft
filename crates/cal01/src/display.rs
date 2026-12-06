@@ -300,7 +300,16 @@ pub fn display(
             None if fmt.date == DateFormat::AsEntered => stored.into(),
             None => String::new(),
         },
-        "Time" if fmt.time.style == TimeStyle::AsEntered => stored.into(),
+        "Time" if fmt.time.style == TimeStyle::AsEntered && !use_system => stored.into(),
+        // v1.11 §2.11.1 (V63): under the system's settings the time in the
+        // system's form, its seconds always unless it was stored with an
+        // AM/PM text (`8:30` → `08:30:00`, `8:30:00 AM` → `08:30`); 🔸 an
+        // unreadable text as stored.
+        "Time" if fmt.time.style == TimeStyle::AsEntered => cal15::text::parse_time(stored, &ctx)
+            .map_or_else(
+                || stored.into(),
+                |(us, twelve)| cal15::text::format_time(us, twelve, system),
+            ),
         "Time" => cal15::text::parse_time(stored, &ctx)
             .map(|(us, _)| time_text(us, fmt, loc, system))
             .unwrap_or_default(),

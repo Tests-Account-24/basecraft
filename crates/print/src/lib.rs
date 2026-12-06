@@ -481,6 +481,19 @@ impl Ctx<'_> {
             .next()
     }
 
+    /// The record's stored text of a field object's value, which « as
+    /// entered » shows (LAY-03 v1.11 §2.11.1).
+    // ponytail: fields of the layout's own table only; a related field's
+    // text is produced again from its value.
+    fn field_stored(&self, field: Option<(u64, u64, u64)>, record: Option<usize>) -> Option<&str> {
+        let (to, fid, _) = field?;
+        let to = (to & 0xFFF) as u32;
+        if to != layout_to(self.layout) {
+            return None;
+        }
+        self.db.stored_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
+    }
+
     /// `<<Field>>`, `<<TO::Field>>` and the `{{Symbol}}`s ([`symbols`]) in layout text.
     fn merge(&self, text: &str, record: Option<usize>, group: &[usize], body: bool) -> String {
         let to = layout_to(self.layout);
@@ -1394,7 +1407,12 @@ fn draw(
     }
     let text = if o.field.is_some() {
         match (&value, &o.format) {
-            (Some(v), Some(f)) => match format::apply(f, v, &ctx.db.locale) {
+            (Some(v), Some(f)) => match format::apply_stored(
+                f,
+                v,
+                ctx.field_stored(o.field, record),
+                &ctx.db.locale,
+            ) {
                 Some((s, Some(c))) => {
                     let mut red = lk.clone();
                     red.color = look::rgb(c);

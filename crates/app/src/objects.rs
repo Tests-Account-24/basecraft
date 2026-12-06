@@ -157,13 +157,15 @@ pub fn conditional_look(
     look::resolve(theme, &fmp12::theme::ObjectStyle::parse(&style))
 }
 
-/// A field's value as its data formats show it, with the negative colour.
+/// A field's value as its data formats show it, with the negative colour;
+/// `stored`: the record's stored text of it, which « as entered » shows.
 pub fn formatted(
     doc: &Doc,
     o: &LayoutObject,
     v: &calc::Value,
+    stored: Option<&str>,
 ) -> Option<(String, Option<Color32>)> {
-    let (s, c) = print::format::apply(o.format.as_ref()?, v, &doc.db.locale)?;
+    let (s, c) = print::format::apply_stored(o.format.as_ref()?, v, stored, &doc.db.locale)?;
     Some((s, c.map(|c| Color32::from_rgb(c[0], c[1], c[2]))))
 }
 
