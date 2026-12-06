@@ -362,8 +362,7 @@ fn crash_mid_commit() {
     for (name, edit) in &cases {
         for first in [true, false] {
             // The state committed before the measured commit.
-            let mut before =
-                Session::open(MemIo::new(b.clone())).map_or_else(|e| panic!("{e:?}"), |s| s);
+            let mut before = ok(Session::open(MemIo::new(b.clone())));
             if !first {
                 ok(before.commit(|f| {
                     update_record_with(f, table, ids[0], &rec(field, "earlier"), w, lay)
