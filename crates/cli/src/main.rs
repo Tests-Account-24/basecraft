@@ -523,6 +523,8 @@ fn new_record(d: &mut Doc, table: &str, values: &[(String, String)]) -> Res<Json
         None => return denied(d).and(Err("no table".into())),
     };
     set_fields(d, tid, idx, values)?;
+    // Created and committed at once: its serials on commit (REC-06 §2.1).
+    d.db.assign_serials(tid, idx, engine::When::Commit);
     let errs = d.db.validate(tid, idx);
     let t = d.db.table(tid).ok_or("no table")?;
     Ok(

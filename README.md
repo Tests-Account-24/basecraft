@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 125 of 131 milestones are
-specified, and 97 are already integrated (fully or in part) into the engine.
+specified, and 99 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -139,8 +139,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
-| REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | — |
-| REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | — |
+| REC-06 Serials and UUIDs | ✅ v1.0 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )` |
+| REC-02 Global fields | ✅ v1.0 | ✅ `fmstore` + `fmfind` | 🟡 `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships, finds; relationships see a typed global at once |
 | REC-07 Locking and transactions | ✅ v1.0 | ✅ `fmstore` | — |
 | SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
 | SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`) |

@@ -1690,10 +1690,15 @@ impl Engine {
         // Counted when an existing record changed (`old` is `None` for a
         // record this edit created).
         let now = host.db().table(table).and_then(|t| t.records.get(r));
-        if let Some(o) = old
-            && now.is_some_and(|n| n.values != o.values)
-        {
-            host.db().commit_record(table, r);
+        match old {
+            Some(o) if now.is_some_and(|n| n.values != o.values) => {
+                host.db().commit_record(table, r);
+            }
+            Some(_) => {}
+            // A new record takes its on-commit serials (REC-06 §2.1),
+            // unless auto-enter is skipped.
+            None if self.auto_enter() => host.db().assign_serials(table, r, engine::When::Commit),
+            None => {}
         }
         self.open = None;
         self.edits.clear();
@@ -2706,7 +2711,9 @@ impl Engine {
             .iter()
             .position(|t| t.id == tid)
             .ok_or(error::FIELD_MISSING)?;
-        if !matches!(&self.open, Some((ot, or, _)) if *ot == tid && *or == r) {
+        // Setting a global opens no record (REC-02 v1.1 §2.3).
+        let global = db.tables[ti].is_global(key);
+        if !global && !matches!(&self.open, Some((ot, or, _)) if *ot == tid && *or == r) {
             self.open = Some((tid, r, Some(db.tables[ti].records[r].clone())));
         }
         // Lookups matching on the field copy again, stamps update (not

@@ -77,24 +77,6 @@ fn now_utc_micros() -> i128 {
     epoch + since.as_micros() as i128
 }
 
-fn uuid() -> String {
-    use super::number::random_u64;
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&random_u64().to_le_bytes());
-    b[8..].copy_from_slice(&random_u64().to_le_bytes());
-    b[6] = (b[6] & 0x0F) | 0x40;
-    b[8] = (b[8] & 0x3F) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
-}
-
 thread_local! {
     static USER_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -128,7 +110,11 @@ pub fn builtin_get(flag: &str) -> Option<Value> {
         "CurrentTimestamp" | "CurrentHostTimestamp" => Value::Timestamp(secs),
         "CurrentTimeUTCMilliseconds" => Value::int((micros / 1000) as i64),
         "CurrentTimeUTCMicroseconds" => Value::int(micros as i64),
-        "UUID" => Value::Text(uuid()),
+        // REC-06 §2.4: cal01's format (the `4` third in the third
+        // group); calc's random bits, which the web build has too.
+        "UUID" => Value::Text(cal01::uuid_text(&cal01::uuid_bytes(
+            &mut super::number::random_u64,
+        ))),
         "CalculationRepetitionNumber" => Value::int(1),
         "UserName" => Value::Text(user_name()),
         "SystemPlatform" => Value::int(match std::env::consts::OS {

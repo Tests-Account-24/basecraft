@@ -35,8 +35,9 @@ fn a_global_has_one_value_per_table_and_is_saved() {
 
     // Saved at [T].[8], read back from there.
     let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
-    let table = fmp12::schema::tables(&file).unwrap().remove(0);
-    assert_eq!(fmp12::schema::globals(&file, &table).unwrap()[&g], "no");
+    let g16 = u16::try_from(g).unwrap();
+    let saved = fmstore::records::read_global(file.bytes(), t, g16).unwrap();
+    assert_eq!(saved.as_deref(), Some("no"));
     let db = Database::load(&file).unwrap();
     assert_eq!(db.value(t, 1, g).to_text(), "no");
     assert_eq!(db.value(t, 0, name).to_text(), "Ada");

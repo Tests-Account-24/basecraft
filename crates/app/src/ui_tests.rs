@@ -3295,3 +3295,94 @@ fn closing_the_workspace_asks() {
     assert!(engine_has(&h));
     assert!(h.state().dirty, "the new file now asks on close");
 }
+
+/// REC-02 §2.2 and REC-06 §2.1 in the app: typing into a global opens no
+/// record (`Get ( RecordOpenState )` 0, G03), every record sees it and it
+/// reaches the file; typing into `t` opens it (G17). A new record takes
+/// its on-creation serial at once and its on-commit serial at the commit
+/// (N02–N03), a duplicate keeps the copy until its commit (N07–N08).
+#[test]
+fn globals_and_serials_in_the_app() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let to = db.occurrences[0].id;
+    let txt = FieldSpec::new("t", DataType::Text);
+    let txt = db.add_field(&mut file, t, &txt).unwrap();
+    let mut g = FieldSpec::new("gT", DataType::Text);
+    g.storage.global = true;
+    let gt = db.add_field(&mut file, t, &g).unwrap();
+    let mut s = FieldSpec::new("sN", DataType::Number);
+    s.auto_enter.serial = Some("1".into());
+    let sn = db.add_field(&mut file, t, &s).unwrap();
+    // `sC`: on commit, A7 by 2 (no Manage Database option for it yet).
+    let mut bytes = file.bytes().to_vec();
+    let mut spec = fmstore::fields::NewField::standard(fmstore::fields::DataType::Text);
+    spec.options = fmstore::options::Options::PLAIN
+        .with_serial_on_commit(true)
+        .with_serial_increment(2);
+    spec.side.next_serial = Some("A7".into());
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let (sc, _) =
+        fmstore::fields::create_field(&mut bytes, t, "sC", &spec, who, Default::default()).unwrap();
+    db.reload_schema(&mut file, bytes).unwrap();
+    for _ in 0..2 {
+        db.new_record(t).unwrap();
+    }
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+    let lay = &mut layouts[0];
+    let top = lay.parts.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    for (n, f) in [txt, gt].into_iter().enumerate() {
+        let left = 10.0 + 130.0 * n as f64;
+        lay.objects.push(fmp12::layouts::LayoutObject {
+            id: 100 + n as u64,
+            kind: 1,
+            bounds: fmp12::layouts::Bounds {
+                top,
+                left,
+                bottom: top + 22.0,
+                right: left + 120.0,
+            },
+            field: Some((0x104000 | to as u64, f as u64, 1)),
+            ..Default::default()
+        });
+    }
+    let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
+    let mut app = App::default();
+    app.open("fnd".into(), bytes);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let value = |h: &Harness<'_, App>, r: usize, f: u32| {
+        h.state().doc.as_ref().unwrap().db.value(t, r, f).to_text()
+    };
+    retype(&mut h, 1, "alpha");
+    h.run_steps(2);
+    assert!(h.state().editing.is_none(), "G03: the record is not opened");
+    assert_eq!(value(&h, 1, gt), "alpha");
+    let d = h.state().doc.as_ref().unwrap();
+    let saved = saved_bytes(d, None).unwrap();
+    let on_disk = fmstore::records::read_global(&saved, t, u16::try_from(gt).unwrap());
+    assert_eq!(on_disk.unwrap().as_deref(), Some("alpha"));
+    retype(&mut h, 0, "zz");
+    h.run_steps(2);
+    assert!(h.state().editing.is_some(), "G17: typing into t opens it");
+    // N02–N03 (records 1 and 2 took 1 and 2).
+    h.state_mut().new_record();
+    h.run_steps(2);
+    let both = |h: &Harness<'_, App>, r| (value(h, r, sn), value(h, r, sc));
+    assert_eq!(both(&h, 2), ("3".into(), "".into()), "N02");
+    assert!(h.state_mut().commit_record());
+    assert_eq!(value(&h, 2, sc), "A7", "N03");
+    // N07–N08: the copy holds A7 until its commit.
+    h.state_mut().duplicate_record();
+    h.run_steps(2);
+    assert_eq!(both(&h, 3), ("4".into(), "A7".into()), "N07");
+    assert!(h.state_mut().commit_record());
+    assert_eq!(value(&h, 3, sc), "A9", "N08");
+}

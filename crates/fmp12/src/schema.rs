@@ -589,7 +589,7 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
 /// record that are not fields of the table (e.g. 252, a modification
 /// count) are left out.
 pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
-    Ok(raw_values(file, table, true)?
+    Ok(raw_values(file, table)?
         .into_iter()
         .map(|(r, vals)| (r, vals.into_iter().map(|(f, b)| (f, text(&b))).collect()))
         .collect())
@@ -673,28 +673,12 @@ pub fn modification_counts(file: &File, table: u32) -> Result<BTreeMap<u32, u32>
     Ok(counts)
 }
 
-/// Values of the table's global fields, by value key (as a record's):
-/// FileMaker keeps them once per table at `[T].[8]`, stored like a
-/// record's values (FORMAT.md §13, "Global fields").
-pub fn globals(file: &File, table: &Table) -> Result<BTreeMap<u32, String>, Error> {
-    Ok(raw_values(file, table, false)?
-        .remove(&0)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(f, b)| (f, text(&b)))
-        .collect())
-}
-
-/// Raw values under `[T].[5].[R]` (`records`, by record id) or `[T].[8]`
-/// (the globals, as record 0).
-fn raw_values(
-    file: &File,
-    table: &Table,
-    records: bool,
-) -> Result<BTreeMap<u32, BTreeMap<u32, Vec<u8>>>, Error> {
+/// Raw values under `[T].[5].[R]`, by record id. (Global values, `[T].[8]`,
+/// are read by `fmstore::records::read_globals`, REC-02.)
+fn raw_values(file: &File, table: &Table) -> Result<BTreeMap<u32, BTreeMap<u32, Vec<u8>>>, Error> {
     let t = table.id;
     let mut raw: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    let want = if records { 5 } else { 8 };
+    let want = 5;
     file.walk_where(
         |a, b| a == t && b == Some(want),
         |path, c| {
@@ -706,12 +690,11 @@ fn raw_values(
                 return;
             }
             let (r, rest) = match rest {
-                [rec, rest @ ..] if records => match crate::save::key_int(rec) {
+                [rec, rest @ ..] => match crate::save::key_int(rec) {
                     Some(r) => (r, rest),
                     None => return,
                 },
-                _ if records => return,
-                _ => (0, rest),
+                _ => return,
             };
             match (rest, c) {
                 ([], Chunk::Kv { key, data }) => {
