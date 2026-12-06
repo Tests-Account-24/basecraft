@@ -220,8 +220,8 @@ fn lay03_storage() {
     );
 
     // Round trip: unchanged values come back as read, 🔸 bytes included.
-    let mut odd = with(179, &[(4, 0x55), (150, 0x02), (152, 0x33), (157, 0x44)]);
-    odd[10] = 0x66;
+    let mut odd = with(179, &[(4, 0x55), (152, 0x33), (157, 0x44)]);
+    odd[61] = 0x66;
     check(
         "179 unchanged",
         encode_format(&dec(&odd), Some(&odd)) == odd,
@@ -260,7 +260,7 @@ fn lay03_storage() {
         "new value",
         b.len() == FORMAT_LEN
             && b[..2] == [0x00, 0x0C]
-            && b[2..4] == [0x40, 0x01]
+            && b[2..4] == [0x00, 0x01]
             && b[22..26] == [0xDD, 0, 0, 0]
             && b[27] == 2
             && b[151] == 0x9F
@@ -316,7 +316,7 @@ fn lay03_storage() {
         let f = dec(&v);
         for (x, w) in values.iter().zip(wants) {
             if !w.is_empty() {
-                let got = display(x, ty, &f, 2026, loc);
+                let got = display(x, ty, &f, 2026, loc, loc, true);
                 check(&format!("{id} [{x}]"), got == w, got);
             }
         }
@@ -333,28 +333,28 @@ fn lay03_storage() {
     );
     obj(
         "V05",
-        with(213, &[(2, 0x4A), (3, 0x0C)]),
+        with(213, &[(2, 0x0A), (3, 0x0C)]),
         "Number",
         ns,
         ["-€1234,50", "€1234,50", "€0,00"],
     );
     obj(
         "V08",
-        with(213, &[(2, 0x4E), (3, 0x0C), (5, 2)]),
+        with(213, &[(2, 0x0E), (3, 0x0C), (5, 2)]),
         "Number",
         ns,
         ["€(1234,50)", "€1234,50", "€0,00"],
     );
     obj(
         "V10",
-        with(213, &[(3, 0x08), (5, 6)]),
+        with(213, &[(2, 0x00), (3, 0x08), (5, 6)]),
         "Number",
         ns,
         ["1234,50", "1234,50", "0,00"],
     );
     obj(
         "V10",
-        with(213, &[(3, 0x08), (5, 7)]),
+        with(213, &[(2, 0x00), (3, 0x08), (5, 7)]),
         "Number",
         ns,
         ["1234,50", "", ""],
@@ -389,6 +389,114 @@ fn lay03_storage() {
         hs,
         ["8:05:3,00", "0:05:3,00", "13:45:30,00"],
     );
+
+    // v1.3 (§2.9): V33–V37 and V41; n = 1500,5 / −0,25 / −1234,5.
+    let mut late: Vec<(String, bool, String)> = vec![];
+    let flags = |f: u16, more: &[(usize, u8)]| {
+        let [b2, b3] = f.to_be_bytes();
+        let mut v = with(213, &[(2, b2), (3, b3)]);
+        for &(i, b) in more {
+            v[i] = b;
+        }
+        v
+    };
+    let ns = ["1500,5", "-0,25", "-1234,5"];
+    for (f, want) in [
+        (0x4A0C, ["€1\u{202F}500,50", "", ""]),
+        (0x4A0E, ["€1\u{202F}500,50", "", ""]),
+        (0x4008, ["1\u{202F}500,50", "", ""]),
+        (0x400A, ["1\u{202F}500,50", "", ""]),
+        (0x0A0C, ["€1500,50", "", ""]),
+        (0x0A0E, ["€1\u{202F}500,50", "", ""]),
+        (0x0200, ["1500,5", "", "-1234,5"]),
+        (0x0208, ["1500,50", "", "-1234,50"]),
+        (0x0A08, ["1500,50", "", "-1234,50"]),
+        (0x0E08, ["1500,50", "", "-1234,50"]),
+        (0x001C, ["150050,00%", "-25,00%", ""]),
+        (0x081C, ["150050,00%", "-25,00%", ""]),
+        (0x0C1C, ["150050,00%", "-25,00%", ""]),
+        (0x0018, ["1500,50", "-0,25", ""]),
+    ] {
+        obj(
+            &format!("V33–V35 {f:04X}"),
+            flags(f, &[]),
+            "Number",
+            ns,
+            want,
+        );
+    }
+    obj(
+        "V35 0014",
+        flags(0x0014, &[(27, 0)]),
+        "Number",
+        ns,
+        ["150050%", "-25%", ""],
+    );
+    // V36: the symbol is bytes 6–17, up to 6 characters.
+    for (sym, kept, want) in [
+        ("EUR", "EUR", "1500,50EUR"),
+        ("ABCDEFGH", "ABCDEF", "1500,50ABCDEF"),
+        ("$", "$", "1500,50$"),
+    ] {
+        let mut v = flags(0x020C, &[]);
+        v[6..18].fill(0);
+        utf16(&mut v, 6, kept);
+        obj(
+            &format!("V36 {sym}"),
+            v.clone(),
+            "Number",
+            ns,
+            [want, "", ""],
+        );
+        let mut g = dec(&flags(0x020C, &[]));
+        g.number.symbol = sym.into();
+        let b = encode_format(&g, Some(&flags(0x020C, &[])));
+        late.push((
+            format!("V36 {sym} written"),
+            b[6..18] == v[6..18] && dec(&b).number.symbol == kept,
+            format!("{:02X?}", &b[6..18]),
+        ));
+    }
+    // V37: bytes 150–151 `0290` / `0490`; h = 8:05:03,99 / 13:45:30 /
+    // 23:59:59,5.
+    let hs = ["08:05:03,99", "13:45:30", "23:59:59,5"];
+    for (b150, style, want) in [
+        (0x02, T::SystemShort, ["08:05", "13:45", "23:59"]),
+        (0x04, T::SystemLong, ["08:05:03", "13:45:30", "23:59:59"]),
+    ] {
+        let v = with(213, &[(150, b150), (151, 0x90)]);
+        let f = dec(&v);
+        late.push((
+            format!("V37 {b150:02X} read"),
+            f.time.style == style && !f.time.twelve_hour,
+            format!("{:?}", f.time),
+        ));
+        obj(&format!("V37 {b150:02X}"), v.clone(), "Time", hs, want);
+        let b = encode_format(&f, Some(&with(213, &[(151, 0x97)])));
+        late.push((
+            format!("V37 {b150:02X} written"),
+            b[150..152] == [b150, 0x90] && dec(&b) == f,
+            format!("{:02X?}", &b[150..152]),
+        ));
+    }
+    // V41: fixed decimals on seconds are always zeros.
+    obj(
+        "V41 1",
+        with(213, &[(3, 0x08), (27, 1), (151, 0x97)]),
+        "Time",
+        ["08:05:03,99", "13:45:30", "23:59:59,5"],
+        ["8:05:3,0", "13:45:30,0", "23:59:59,0"],
+    );
+    obj(
+        "V41 3",
+        with(213, &[(3, 0x08), (27, 3), (151, 0x97)]),
+        "Time",
+        ["00:05:03,456", "", ""],
+        ["0:05:3,000", "", ""],
+    );
+    for (id, good, got) in late {
+        check(&id, good, got);
+    }
 
     println!("LAY-03 storage: {pass}/{} pass", pass + fails.len());
     for f in &fails {

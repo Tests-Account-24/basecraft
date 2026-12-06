@@ -1,9 +1,12 @@
-//! LAY-03 v1.2: what a field object displays under its data format.
+//! LAY-03 v1.3: what a field object displays under its data format.
 //!
 //! [`display`] turns a field's stored text, its data type and the object's
-//! [`FieldFormat`] into the shown text, as observed for fr-FR. Names and
-//! the « Paramètres système » separators come from the [`LocaleElements`];
-//! every other label and separator is the object's own (§2.8.1). The
+//! [`FieldFormat`] into the shown text, as observed for fr-FR. Month and
+//! day names and the numeric date order come from the active
+//! [`LocaleElements`] (the system's or the file's, §2.9.8); the
+//! « système » formats and the « Paramètres système » separators always
+//! from the system's. Every other label and separator is the object's own
+//! (§2.8.1). The
 //! stored form (key `0D`, §2.8) is read and written by the storage layer
 //! (`fmstore::layouts::{decode_format, encode_format}`).
 //!
@@ -11,13 +14,10 @@
 //! - « Tel que saisi » and « Général » show the stored text; every other
 //!   number format shows empty when CAL-02 text → number finds no digit.
 //! - Fixed decimals, grouping, the negative form and « Si valeur = 0 »
-//!   apply to Décimal, Devise and Pourcentage alike; `%` always follows.
-//! - A 12-hour marker is appended to every FileMaker time format; the
-//!   system formats ignore the 12-hour option and wrap at 24 hours.
-//! - Fixed decimals on seconds are written as zeros (§2.8.6, only ,25
-//!   was tried).
-//! - Quarter names: `T1`…`T4`, `1er trimestre`, then `<n>ème trimestre`
-//!   (2 and 3 not seen).
+//!   apply to Décimal, Devise and Pourcentage alike.
+//! - The system formats ignore the 12-hour option and wrap at 24 hours.
+//! - Quarter names are the French application's (§2.9.7), whatever the
+//!   locale.
 
 use cal02::Decimal;
 use cal15::cal;
@@ -76,7 +76,9 @@ pub enum Negative {
 }
 
 /// Where the symbol goes (bits `0004`, `0800`, `0C00`, §2.8.2), for
-/// Décimal (notation) and Devise (currency position).
+/// Décimal (notation) and Devise (currency position). Devise and
+/// Pourcentage always carry `0004` (§2.9.2: without it they are a plain
+/// number, read as Décimal); the `%` does not move.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Notation {
     /// « Aucun »: no symbol (Devise: after, the French default).
@@ -99,7 +101,8 @@ pub struct NumberFormat {
     pub hide_zero: bool,
     /// « Utiliser le séparateur de milliers » (bit `0002`).
     pub thousands: bool,
-    /// « Paramètres système »: both separators from the locale.
+    /// « Paramètres système »: both separators from the system, and the
+    /// thousands grouped whatever `thousands` says (§2.9.1).
     pub system_separators: bool,
     /// The object's separators (bytes 18–19, 20–21), used without
     /// « Paramètres système ».
@@ -107,7 +110,7 @@ pub struct NumberFormat {
     pub decimal_sep: char,
     pub negative: Negative,
     pub notation: Notation,
-    /// The symbol (bytes 6–7): currency or notation.
+    /// The symbol (bytes 6–17, up to 6 characters): currency or notation.
     pub symbol: String,
     /// A colour for negative values (bit `1000`); `color` is bytes 22–25.
     pub negative_color: bool,
@@ -118,14 +121,15 @@ pub struct NumberFormat {
 }
 
 impl Default for NumberFormat {
-    /// The fr-FR defaults of §2.2 and §2.8.1.
+    /// The fr-FR defaults of §2.2 and §2.8.1 (« Paramètres système » off:
+    /// the default Décimal does not group, §2.2).
     fn default() -> Self {
         NumberFormat {
             style: NumberStyle::AsEntered,
             decimals: None,
             hide_zero: false,
             thousands: false,
-            system_separators: true,
+            system_separators: false,
             thousands_sep: '\u{202F}',
             decimal_sep: ',',
             negative: Negative::Minus,
@@ -254,29 +258,38 @@ impl Default for TimeFormat {
 /// The displayed text of `stored` for a field of type `data_type`
 /// (`Number`, `Date`, `Time`, `Timestamp`; anything else is text, shown
 /// as stored). `current_year` resolves 2-digit years of the stored text.
+/// `file` is the locale of the stored text and `system` the system's (the
+/// « système » formats and separators). `use_system` is the file's
+/// *Options de fichier › Texte* choice, as the session's Use System
+/// Formats state: names and the numeric date order come from `system`
+/// when set, else from `file` (§2.9.8).
 pub fn display(
     stored: &str,
     data_type: &str,
     fmt: &FieldFormat,
     current_year: i32,
-    loc: &'static LocaleElements,
+    file: &'static LocaleElements,
+    system: &'static LocaleElements,
+    use_system: bool,
 ) -> String {
     let ctx = cal15::Ctx {
-        locale: loc,
+        locale: file,
         current_year,
     };
+    let loc = if use_system { system } else { file };
     match data_type {
-        "Number" => number(stored, &fmt.number, loc),
+        "Number" => number(stored, &fmt.number, file, system),
         "Date" if fmt.date == DateFormat::AsEntered => stored.into(),
         "Date" => cal15::text::parse_date(stored, &ctx)
-            .map(|(s, _)| date_text(s, fmt, loc))
+            .map(|(s, _)| date_text(s, fmt, loc, system))
             .unwrap_or_default(),
         "Time" if fmt.time.style == TimeStyle::AsEntered => stored.into(),
         "Time" => cal15::text::parse_time(stored, &ctx)
-            .map(|(us, _)| time_text(us, fmt, loc))
+            .map(|(us, _)| time_text(us, fmt, loc, system))
             .unwrap_or_default(),
+        // §2.9.6: either part as entered shows the whole as entered.
         "Timestamp"
-            if fmt.date == DateFormat::AsEntered && fmt.time.style == TimeStyle::AsEntered =>
+            if fmt.date == DateFormat::AsEntered || fmt.time.style == TimeStyle::AsEntered =>
         {
             stored.into()
         }
@@ -285,8 +298,8 @@ pub fn display(
                 let serial = i64::try_from(us.div_euclid(DAY_US)).unwrap_or(0) + 1;
                 format!(
                     "{} {}",
-                    date_text(serial, fmt, loc),
-                    time_text(us.rem_euclid(DAY_US), fmt, loc)
+                    date_text(serial, fmt, loc, system),
+                    time_text(us.rem_euclid(DAY_US), fmt, loc, system)
                 )
             })
             .unwrap_or_default(),
@@ -296,16 +309,25 @@ pub fn display(
 
 const DAY_US: i128 = 86_400 * 1_000_000;
 
-/// The (thousands, decimal) separators the number format uses (§2.8.3).
-fn separators(f: &NumberFormat, loc: &LocaleElements) -> (String, char) {
+/// The (thousands, decimal) separators the number format uses, and
+/// whether it groups (§2.8.3, §2.9.1).
+fn separators(f: &NumberFormat, system: &LocaleElements) -> (Option<String>, char) {
     if f.system_separators {
-        (loc.thousands_sep.clone(), loc.decimal_sep)
+        (Some(system.thousands_sep.clone()), system.decimal_sep)
     } else {
-        (f.thousands_sep.to_string(), f.decimal_sep)
+        (
+            f.thousands.then(|| f.thousands_sep.to_string()),
+            f.decimal_sep,
+        )
     }
 }
 
-fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> String {
+fn number(
+    stored: &str,
+    f: &NumberFormat,
+    loc: &'static LocaleElements,
+    system: &'static LocaleElements,
+) -> String {
     use NumberStyle as N;
     if matches!(f.style, N::AsEntered | N::General) {
         return stored.into();
@@ -318,7 +340,7 @@ fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> Strin
         return String::new();
     };
     let mut x = n.visible();
-    let (tsep, dsep) = separators(f, loc);
+    let (tsep, dsep) = separators(f, system);
     match f.style {
         N::Boolean => {
             return if x.is_zero() {
@@ -338,7 +360,7 @@ fn number(stored: &str, f: &NumberFormat, loc: &'static LocaleElements) -> Strin
     if f.hide_zero && x.is_zero() {
         return String::new();
     }
-    let body = plain(&x, f.decimals, f.thousands.then_some(tsep.as_str()), dsep);
+    let body = plain(&x, f.decimals, tsep.as_deref(), dsep);
     let sym = f.symbol.as_str();
     // The symbol and its position; `outside`: before the negative form.
     let (inner, outside) = match (f.style, f.notation) {
@@ -436,7 +458,12 @@ fn quarter(m: i64, long: bool) -> String {
     }
 }
 
-fn date_text(serial: i64, fmt: &FieldFormat, loc: &'static LocaleElements) -> String {
+fn date_text(
+    serial: i64,
+    fmt: &FieldFormat,
+    loc: &'static LocaleElements,
+    system: &'static LocaleElements,
+) -> String {
     use DateFormat::*;
     let o = &fmt.date_opts;
     let (y, m, d) = cal::ymd(serial);
@@ -447,6 +474,13 @@ fn date_text(serial: i64, fmt: &FieldFormat, loc: &'static LocaleElements) -> St
     let dd = lead(i128::from(d), o.day_lead);
     let mm = lead(i128::from(m), o.month_lead);
     let s = o.separator;
+    // Formats 2 and 7: the active locale's element order (§2.9.8).
+    let numeric = |yy: String| match loc.date_order {
+        fmlocale::DateOrder::Mdy => format!("{mm}{s}{dd}{s}{yy}"),
+        fmlocale::DateOrder::Ymd => format!("{yy}{s}{mm}{s}{dd}"),
+        fmlocale::DateOrder::Dmy => format!("{dd}{s}{mm}{s}{yy}"),
+    };
+    let (sdn, smo) = (&system.day_names[wd], &system.month_names[mi]);
     match fmt.date {
         AsEntered => cal15::text::format_date(serial, None, loc),
         Custom => {
@@ -469,18 +503,23 @@ fn date_text(serial: i64, fmt: &FieldFormat, loc: &'static LocaleElements) -> St
             }
             out
         }
-        Short2 => format!("{dd}{s}{mm}{s}{:02}", y.rem_euclid(100)),
-        Short4 => format!("{dd}{s}{mm}{s}{y:04}"),
-        SystemShort => format!("{d:02}{}{m:02}{}{y:04}", loc.date_sep, loc.date_sep),
+        Short2 => numeric(format!("{:02}", y.rem_euclid(100))),
+        Short4 => numeric(format!("{y:04}")),
+        SystemShort => format!("{d:02}{}{m:02}{}{y:04}", system.date_sep, system.date_sep),
         AbbrevMonth => format!("{dd} {mab} {y}"),
         LongMonth => format!("{dd} {mo} {y}"),
         AbbrevWeekday => format!("{dab} {dd} {mab} {y}"),
         LongWeekday => format!("{dn} {dd} {mo} {y}"),
-        SystemLong => format!("{dn} {d} {mo} {y}"),
+        SystemLong => format!("{sdn} {d} {smo} {y}"),
     }
 }
 
-fn time_text(us: i128, fmt: &FieldFormat, loc: &'static LocaleElements) -> String {
+fn time_text(
+    us: i128,
+    fmt: &FieldFormat,
+    loc: &'static LocaleElements,
+    system: &'static LocaleElements,
+) -> String {
     use TimeStyle::*;
     let f = &fmt.time;
     let sign = if us < 0 { "-" } else { "" };
@@ -493,10 +532,11 @@ fn time_text(us: i128, fmt: &FieldFormat, loc: &'static LocaleElements) -> Strin
     } else {
         (h, "")
     };
-    // §2.8.6: fixed decimals give the seconds zero decimals and no lead.
+    // §2.8.6, §2.9.7: fixed decimals give the seconds zero decimals (never
+    // the value's) and no lead.
     let secs = |s: i128| match fmt.number.decimals {
         Some(d) if d > 0 => {
-            let (_, dec) = separators(&fmt.number, loc);
+            let (_, dec) = separators(&fmt.number, system);
             format!("{s}{dec}{}", "0".repeat(d as usize))
         }
         _ => lead(s, f.minsec_lead),
@@ -513,5 +553,7 @@ fn time_text(us: i128, fmt: &FieldFormat, loc: &'static LocaleElements) -> Strin
         SystemShort => return format!("{sign}{:02}:{m:02}", t / 3600 % 24),
         SystemLong => return format!("{sign}{:02}:{m:02}:{s:02}", t / 3600 % 24),
     };
+    // §2.9.5: the AM/PM text, chosen by the hour, follows every FileMaker
+    // format, `mmss`, `mm` and `ss` included.
     format!("{sign}{body}{mark}")
 }
