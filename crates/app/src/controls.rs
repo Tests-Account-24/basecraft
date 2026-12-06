@@ -258,6 +258,13 @@ pub(crate) fn calendar(
                             }
                         }
                     });
+                // « Aujourd'hui : 06/12/2026 »: the system's words and date
+                // form, under the file's settings too (LAY-03 v1.14 V77).
+                if let Some(t) = today {
+                    let system = calc::Context::system_locale(&calc::MemoryContext::default());
+                    let date = calc::value::to_cal(&calc::Value::Date(t)).to_text(system);
+                    ui.label(format!("{}{date}", crate::tr("Today: ")));
+                }
             })
         });
     ui.data_mut(|d| d.insert_temp(shown, (y, m)));

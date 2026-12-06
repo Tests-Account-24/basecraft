@@ -2550,19 +2550,18 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     // Date-order byte 6–255 (LAY-03 v1.12 V68): a timestamp stored as its
     // time alone (` 1:45 PM`) reads as that time on 1/1/0001; one stored
     // earlier with its date gives `?`.
+    // V70, V74: a date (or a timestamp with its date) stored earlier no
+    // longer reads as one: `?` as a date, its stored text as text.
+    let unread = || Value::Shown {
+        value: Box::new(Value::text("?")),
+        text: raw.to_string(),
+    };
     if dt == DataType::Timestamp && loc.no_dates && !raw.trim().is_empty() {
-        return calc::value::parse_time(&to_us(raw, DataType::Time, loc)).map_or_else(
-            || Value::text("?"),
-            |t| Value::Timestamp(calc::value::make_ts(1, &t)),
-        );
+        return calc::value::parse_time(&to_us(raw, DataType::Time, loc))
+            .map_or_else(unread, |t| Value::Timestamp(calc::value::make_ts(1, &t)));
     }
-    // V70: a date stored earlier no longer reads as a date: `?`, 0 as a
-    // number (cal01's invalid date); it still shows its text.
     if dt == DataType::Date && loc.no_dates && !raw.trim().is_empty() {
-        return Value::Shown {
-            value: Box::new(Value::text("?")),
-            text: raw.to_string(),
-        };
+        return unread();
     }
     typed(&to_us(raw, dt, loc), dt)
 }
@@ -3448,9 +3447,11 @@ pub(crate) mod tests {
                 .to_text();
             assert_eq!(got, "49500|13:45|1|1|0", "{raw:?}");
         }
+        // V74: it keeps its stored text (its other uses `?`, see
+        // stored_text_and_timestamps_with_no_date_order).
         assert_eq!(
             typed_in("1/31/2024 1:45 PM", DataType::Timestamp, &db.locale).to_text(),
-            "?"
+            "1/31/2024 1:45 PM"
         );
         calc::functions::set_use_system_formats(true);
     }
@@ -3546,5 +3547,49 @@ pub(crate) mod tests {
         db.locale.no_dates = false;
         let got = db.eval_with_self(&text, T, 0, Some(0), &Value::empty(), None);
         assert_eq!(got.to_text(), "6/12/2026");
+    }
+
+    /// LAY-03 v1.14 V74, V75, byte 24 = 6 (`n126`): a stored date or
+    /// timestamp field gives its stored text as text, `?` only as a date;
+    /// a timestamp's text is the empty date, a space and the time.
+    #[test]
+    fn stored_text_and_timestamps_with_no_date_order() {
+        let mut db = sample();
+        db.locale.no_dates = true;
+        let compile = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
+        let eval = |db: &Database, f: &str, v: &Value| {
+            db.eval_with_self(&compile(f), T, 0, Some(0), v, None)
+                .to_text()
+        };
+        // V74
+        for raw in ["6/12/2026", "11/25/2020"] {
+            let d = typed_in(raw, DataType::Date, &db.locale);
+            let probe = "Self & \"|\" & GetAsText ( Self ) & \"|\" & Length ( Self ) & \"|\" & \
+                         GetAsDate ( Self ) & \"|\" & GetAsNumber ( Self )";
+            let want = format!("{raw}|{raw}|{}|?|0", raw.len());
+            assert_eq!(eval(&db, probe, &d), want);
+            assert_eq!(eval(&db, "Self", &d), raw);
+        }
+        let ts = typed_in("1/31/2024 1:45 PM", DataType::Timestamp, &db.locale);
+        assert_eq!(
+            eval(&db, "Self & \"|\" & GetAsText ( Self )", &ts),
+            "1/31/2024 1:45 PM|1/31/2024 1:45 PM"
+        );
+        // V68: the timestamp stored with its date is `?` otherwise.
+        let probe = "GetAsNumber ( Self ) & \"|\" & Day ( Self ) & \"|\" & GetAsDate ( Self )";
+        assert_eq!(eval(&db, probe, &ts), "?|?|?");
+        // V75
+        let e = Value::empty();
+        assert_eq!(eval(&db, "GetAsTimestamp ( \"1/31/2024 1:45 PM\" )", &e), "?");
+        for arg in ["\"1:45 PM\"", "\" 1:45 PM\"", "49500"] {
+            let f = format!(
+                "Let ( t = GetAsTimestamp ( {arg} ) ; \"[\" & t & \"]\" & GetAsNumber ( t ) & \
+                 \"|\" & Year ( t ) )"
+            );
+            assert_eq!(eval(&db, &f, &e), "[ 1:45 PM]49500|1", "{arg}");
+        }
+        let f = "Let ( t = Timestamp ( Date ( 1 ; 31 ; 2024 ) ; Time ( 13 ; 45 ; 0 ) ) ; \
+                 \"[\" & t & \"]\" & GetAsNumber ( t ) )";
+        assert_eq!(eval(&db, f, &e), "[ 1:45 PM]63842305500");
     }
 }

@@ -62,6 +62,11 @@ impl<'a> Bridge<'a> {
             cal01::Value::Temporal(t) => {
                 from_cal(t, self.loc).unwrap_or_else(|e| Value::Text(e.message))
             }
+            // A date field's unreadable text (V74) keeps it.
+            cal01::Value::Invalid { text: Some(text), .. } => Value::Shown {
+                value: Box::new(Value::text("?")),
+                text,
+            },
             cal01::Value::Invalid { .. } => Value::text("?"),
             cal01::Value::Container { name, bytes } => Value::Container(Container {
                 name,

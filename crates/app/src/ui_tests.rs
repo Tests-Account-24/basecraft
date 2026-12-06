@@ -621,8 +621,14 @@ fn date_entry_in_the_system_form_and_refusal() {
 fn table_view_refusal_alert() {
     let (app, t, [_, ts, _]) = dates_app();
     let mut h = harness_for(app);
+    // The app's font: the alert's width follows its text (V76).
+    crate::fonts::install_ui_font(&h.ctx);
     calc::functions::set_use_system_formats(true);
     h.run_steps(3);
+    let ts_msg = "La valeur de cette rubrique doit être un horodatage valable compris entre \
+                  1 et 4000 et inclure une heure correcte au format “25/12/2013 23:09:03”.";
+    let date = "La valeur de cette rubrique doit être une date valable comprise entre \
+                l'an 1 et l'an 4000 au format “”.";
     h.state_mut().set_view(View::Table);
     h.run_steps(3);
     let stored = |h: &Harness<'_, App>| {
@@ -667,13 +673,13 @@ fn table_view_refusal_alert() {
     assert!(cell(&h).is_none(), "the cell is left");
     assert_eq!(stored(&h), "1/31/2024 10:00 AM");
     assert!(h.query_by_label_contains("25/12/2013").is_none());
-    // V71: 515 × 152 for the timestamp message, 506 × 152 for the date one.
-    let ts_msg = "La valeur de cette rubrique doit être un horodatage valable compris entre \
-                  1 et 4000 et inclure une heure correcte au format “25/12/2013 23:09:03”.";
-    let date = "La valeur de cette rubrique doit être une date valable comprise entre \
-                l'an 1 et l'an 4000 au format “”.";
-    assert_eq!(crate::refused_alert_size(ts_msg), [515.0, 152.0]);
-    assert_eq!(crate::refused_alert_size(date), [506.0, 152.0]);
+    // V71, V76: in Segoe UI (the app's font on Windows) the messages wrap
+    // after « … 1 et 4000 » and « … l'an 1 et l'an »: 515 × 152 for the
+    // timestamp message, 506 × 152 for the date one; a short one keeps
+    // the buttons apart.
+    assert_eq!(crate::refused_alert_size(&h.ctx, ts_msg), [515.0, 152.0]);
+    assert_eq!(crate::refused_alert_size(&h.ctx, date), [506.0, 152.0]);
+    assert_eq!(crate::refused_alert_size(&h.ctx, "Non."), [237.0, 152.0]);
 }
 
 /// Clicks the `n`-th text input from the left, selects its text and types `text`.
@@ -2138,6 +2144,41 @@ fn calendar_under_system_settings() {
     let shown = crate::system_form(&raw, fmp12::schema::DataType::Date, &db.locale);
     assert_eq!(shown, "17/12/2026");
     crate::i18n::set_french(None);
+}
+
+/// LAY-03 v1.14 V77 (`n12`): under the file's settings the calendar is
+/// still the system's (French names, Monday first, « Aujourd'hui : » with
+/// today in the system's form); only the stored value is the file's.
+#[test]
+fn calendar_under_file_settings() {
+    let mut app = controls_app();
+    let d = app.doc.as_mut().unwrap();
+    d.db.locale = fmp12::schema::Locale::default();
+    let t = d.db.tables[0].id;
+    let due = d.db.tables[0].field_by_name("Due").unwrap().id;
+    d.db.set_values(t, 0, &[(due, "12/6/2026".into())]);
+    let mut h = harness_for(app);
+    calc::functions::set_use_system_formats(false);
+    crate::i18n::set_french(Some(true));
+    h.run_steps(3);
+    click_input(&mut h, 0);
+    h.get_by_label("décembre 2026");
+    let heads: Vec<f32> = ["lun.", "dim."]
+        .map(|s| h.get_by_label(s).rect().left())
+        .into();
+    assert!(heads[0] < heads[1], "Monday first");
+    let today = calc::functions::builtin_get("CurrentDate")
+        .and_then(|v| v.to_date())
+        .unwrap();
+    let (y, m, d) = calc::value::civil(today);
+    h.get_by_label(&format!("Aujourd'hui : {d:02}/{m:02}/{y}"));
+    h.get_by_label("17").click();
+    h.run_steps(3);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    let raw = db.stored_rep(t, 0, due, 1).unwrap_or_default().to_string();
+    assert_eq!(raw, "12/17/2026");
+    crate::i18n::set_french(None);
+    calc::functions::set_use_system_formats(true);
 }
 
 /// A file with encryption at rest asks for its encryption password (with

@@ -254,9 +254,19 @@ fn layout(
     wrap: Option<f32>,
     line_h: Option<f32>,
 ) -> std::sync::Arc<egui::Galley> {
+    layout_in(ui.ctx(), s, ink, wrap, line_h)
+}
+
+fn layout_in(
+    ctx: &egui::Context,
+    s: &str,
+    ink: Color32,
+    wrap: Option<f32>,
+    line_h: Option<f32>,
+) -> std::sync::Arc<egui::Galley> {
     let fid = font(PX);
     let mut job = egui::text::LayoutJob::default();
-    ui.ctx().fonts_mut(|f| {
+    ctx.fonts_mut(|f| {
         let mut buf = [0; 4];
         for c in s.chars() {
             let adv = f.glyph_width(&fid, c);
@@ -273,7 +283,7 @@ fn layout(
     if let Some(w) = wrap {
         job.wrap.max_width = w;
     }
-    ui.painter().layout_job(job)
+    ctx.fonts_mut(|f| f.layout_job(job))
 }
 
 fn galley(ui: &Ui, s: &str, ink: Color32) -> std::sync::Arc<egui::Galley> {
@@ -289,7 +299,20 @@ fn centred(ui: &Ui, c: Pos2, s: &str, ink: Color32) {
 
 /// The width of `s` in the dialogs' font.
 pub fn width(ui: &Ui, s: &str) -> f32 {
-    galley(ui, s, INK).size().x.round()
+    text_width(ui.ctx(), s)
+}
+
+fn text_width(ctx: &egui::Context, s: &str) -> f32 {
+    layout_in(ctx, s, INK, None, None).size().x.round()
+}
+
+/// The widest line of `msg` wrapped at word boundaries below `limit` px,
+/// as [`alert`] wraps it (LAY-03 v1.14 V76).
+pub fn wrapped_width(ctx: &egui::Context, msg: &str, limit: f32) -> f32 {
+    breaks(ctx, msg, limit)
+        .lines()
+        .map(|l| text_width(ctx, l))
+        .fold(0.0, f32::max)
 }
 
 /// `s` with its top-left at `(x, y)`: a 15 px high text box; clicks reach it.
@@ -1362,7 +1385,7 @@ fn alert_with(
     let shut = dialog_with(ctx, key, ALERT_TITLE, client, flags, |ui| {
         let o = origin(ui);
         warning(ui.painter(), at(o, [icon[0], icon[1], 32.0, 32.0]));
-        let shown = breaks(ui, msg, size[0] - 81.0);
+        let shown = breaks(ui.ctx(), msg, size[0] - 81.0);
         let g = layout(ui, &shown, INK, None, Some(15.0));
         // WPF's text block: 2 px wider than the text (VIS-55 to VIS-59).
         let r = Rect::from_min_size(
@@ -1392,7 +1415,7 @@ fn alert_with(
 
 /// `s` with a line break wherever the next word (cut after a space or a
 /// hyphen) would end past `wrap` px; its own breaks kept.
-fn breaks(ui: &Ui, s: &str, wrap: f32) -> String {
+fn breaks(ctx: &egui::Context, s: &str, wrap: f32) -> String {
     let mut out = String::new();
     for (n, para) in s.split('\n').enumerate() {
         if n > 0 {
@@ -1401,7 +1424,7 @@ fn breaks(ui: &Ui, s: &str, wrap: f32) -> String {
         let mut line = String::new();
         for word in para.split_inclusive([' ', '-']) {
             let next = format!("{line}{word}");
-            if !line.is_empty() && width(ui, next.trim_end()) > wrap {
+            if !line.is_empty() && text_width(ctx, next.trim_end()) > wrap {
                 out.push_str(line.trim_end());
                 out.push('\n');
                 line = word.to_owned();

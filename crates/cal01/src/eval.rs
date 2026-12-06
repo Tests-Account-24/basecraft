@@ -343,7 +343,7 @@ impl<'c> Eval<'c> {
     /// code, or 0 for a temporal field.
     fn number(&self, v: &Value) -> Result<Option<Number>, u32> {
         match v {
-            Value::Invalid { temporal: true } => Ok(Some(Number::zero())),
+            Value::Invalid { temporal: true, .. } => Ok(Some(Number::zero())),
             Value::Invalid { .. } => Err(0),
             v => v.to_c02().to_number(&self.l02()).map_err(code),
         }
@@ -884,7 +884,7 @@ impl<'c> Eval<'c> {
                 self.cf_missing |= missing;
                 self.recorded = if keep { saved.or(Some(102)) } else { saved };
                 let n = if f == "IsValid" {
-                    i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true })))
+                    i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true, .. })))
                 } else if c == crate::MINUS_ONE {
                     -1
                 } else {
@@ -1909,7 +1909,10 @@ impl<'c> Eval<'c> {
             "GetAsText" => Ok(Value::Text(v[0].to_text(self.loc))),
             // The invalid number read from text is a valid `?` (CAL-17 §2.3).
             "GetAsNumber" => match self.number(&v[0]) {
-                Err(0) if matches!(v[0], Value::Text(_)) => Ok(Value::Invalid { temporal: false }),
+                Err(0) if matches!(v[0], Value::Text(_)) => Ok(Value::Invalid {
+                    temporal: false,
+                    text: None,
+                }),
                 n => Ok(Value::Number(n?)),
             },
             "Sqrt" => unary(&|n| n.sqrt(p)),
