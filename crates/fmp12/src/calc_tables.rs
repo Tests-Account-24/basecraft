@@ -1,37 +1,6 @@
 //! Calculation token tables, recovered from FileMaker by mutating token bytes
 //! in copies of real files and reading the XML export (`tools/oracle`).
 
-/// Single-byte operators and punctuation.
-pub const OPS: &[(u8, &str)] = &[
-    (0x03, ";"),
-    (0x04, "("),
-    (0x05, ")"),
-    (0x06, "["),
-    (0x07, "]"),
-    (0x1E, "not"),
-    (0x1F, "and"),
-    (0x20, "or"),
-    (0x21, "xor"),
-    (0x22, "True"),
-    (0x23, "False"),
-    (0x25, "+"),
-    (0x26, "-"),
-    (0x27, "*"),
-    (0x28, "/"),
-    (0x29, "^"),
-    (0x2C, "-"),
-    (0x41, "<"),
-    (0x42, "<="),
-    (0x43, "≤"),
-    (0x44, "="),
-    (0x45, "<>"),
-    (0x46, "≠"),
-    (0x47, ">="),
-    (0x48, "≥"),
-    (0x49, ">"),
-    (0x50, "&"),
-];
-
 /// Single-byte function tokens.
 pub const FUNCTIONS: &[(u8, &str)] = &[
     (0x2A, "Div"),

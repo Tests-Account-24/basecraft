@@ -140,7 +140,7 @@ fn exec(
             out.push(counted(Code::Byte(codes::LET), defs.len())?);
             let mark = scope.len();
             for (t, v) in defs {
-                binding(t, v, names, scope, out)?;
+                binding(t, v, names, scope, out, mark)?;
             }
             exec(body, names, scope, out, tail)?;
             scope.truncate(mark);
@@ -155,39 +155,14 @@ fn exec(
             out.push(counted(Code::Byte(codes::WHILE), init.len())?);
             let mark = scope.len();
             for (t, v) in init {
-                binding(t, v, names, scope, out)?;
+                binding(t, v, names, scope, out, mark)?;
             }
             go(cond, scope, out)?;
             out.push(Tok::Count(
                 u16::try_from(logic.len()).map_err(|_| Error::Unsupported("count"))?,
             ));
             for (t, v) in logic {
-                out.push(Tok::func(Code::Byte(codes::ASSIGN)));
-                go(v, scope, out)?;
-                match t {
-                    Target::Local(n) => {
-                        out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
-                        // The defining binding's slot; 🔸 a new name gets
-                        // the number it uses up.
-                        let slot = match scope.iter().rposition(|s| s == n) {
-                            Some(s) => s,
-                            None => scope.len(),
-                        };
-                        scope.push(if slot == scope.len() {
-                            n.clone()
-                        } else {
-                            String::new()
-                        });
-                        out.push(Tok::Slot(
-                            u16::try_from(slot).map_err(|_| Error::Unsupported("slots"))?,
-                        ));
-                    }
-                    Target::Var(name, rep) => {
-                        repetition(rep.as_deref(), names, scope, out)?;
-                        out.push(Tok::Var(Str::new(name)));
-                        scope.push(String::new());
-                    }
-                }
+                binding(t, v, names, scope, out, mark)?;
             }
             go(result, scope, out)?;
             scope.truncate(mark);
@@ -255,7 +230,7 @@ fn exec(
                 let branch = tail && matches!(code, Code::Byte(codes::IF | codes::CHOOSE)) && i > 0;
                 exec(&args[i], names, scope, &mut arg, branch)?;
                 // `Lookup`'s field is whole (CAL-42b §2.6 v1.2).
-                let lookup = code == Code::Byte(codes::LOOKUP) && i == 0;
+                let lookup = matches!(code, Code::Byte(codes::LOOKUP | codes::LOOKUP_NEXT)) && i == 0;
                 if (func.whole_arg(i) || lookup)
                     && let [Tok::Field { whole, .. }] = arg.as_mut_slice()
                 {
@@ -271,21 +246,35 @@ fn exec(
     Ok(())
 }
 
-/// A `Let` or `While` initial binding: a local name is its value and takes
-/// the next slot; a variable is `E3` value repetition variable and uses
-/// up a slot (CAL-42a §2.3, §2.7 v1.2).
+/// A binding of a `Let` or `While` list starting at `list` in `scope`: a
+/// new local name is its value and takes the next slot; a name the list
+/// already binds is `E3` value 1 to its first slot, and a variable `E3`
+/// value repetition variable, both using up a slot (CAL-42a §2.3, v1.3
+/// §2.7).
 fn binding(
     t: &Target,
     v: &Expr,
     names: &dyn Names,
     scope: &mut Vec<String>,
     out: &mut Vec<Tok>,
+    list: usize,
 ) -> Result<(), Error> {
     match t {
-        Target::Local(n) => {
-            exec(v, names, scope, out, false)?;
-            scope.push(n.clone());
-        }
+        Target::Local(n) => match scope[list..].iter().position(|s| s == n) {
+            Some(first) => {
+                out.push(Tok::func(Code::Byte(codes::ASSIGN)));
+                exec(v, names, scope, out, false)?;
+                out.push(Tok::Num(one().ok_or(Error::Malformed("1"))?));
+                out.push(Tok::Slot(
+                    u16::try_from(list + first).map_err(|_| Error::Unsupported("slots"))?,
+                ));
+                scope.push(String::new());
+            }
+            None => {
+                exec(v, names, scope, out, false)?;
+                scope.push(n.clone());
+            }
+        },
         Target::Var(name, rep) => {
             out.push(Tok::func(Code::Byte(codes::ASSIGN)));
             exec(v, names, scope, out, false)?;
@@ -389,41 +378,47 @@ impl Back<'_> {
             .unwrap_or_else(|| format!("_{}", self.defs))
     }
 
-    /// A `Let` or `While` initial binding; each takes a slot (CAL-42a
-    /// §2.7), a variable's without a name.
+    /// A binding of a `Let` or `While` list; each takes a slot (CAL-42a
+    /// §2.7): a plain value defines a name; `E3` value repetition target
+    /// assigns a variable (no name) or a name already bound, by its slot
+    /// (v1.3, V18).
     fn binding(&mut self, v: &Node) -> Result<(Target, Expr), Error> {
-        if let Some((value, target)) = self.assignment(v)? {
-            self.scope.push(String::new());
-            return Ok((target, value));
+        if v.tok == Tok::func(Code::Byte(codes::ASSIGN))
+            && let [value, rep, target] = v.args.as_slice()
+        {
+            match &target.tok {
+                Tok::Var(s) => {
+                    let rep = match Some(&rep.tok) == one().map(Tok::Num).as_ref() {
+                        true => None,
+                        false => Some(Box::new(self.expr(rep)?)),
+                    };
+                    let value = self.expr(value)?;
+                    self.scope.push(String::new());
+                    return Ok((Target::Var(s.as_str().into(), rep), value));
+                }
+                Tok::Slot(s) => {
+                    // The name as `05` writes it again.
+                    let name = self.next_name();
+                    let value = self.expr(value)?;
+                    let s = usize::from(*s);
+                    let target = match self.scope.get(s) {
+                        Some(t) if !t.is_empty() => t.clone(),
+                        _ => name,
+                    };
+                    // 🔸 Our v1.2 writer gave a new loop name its own slot.
+                    self.scope.push(match s == self.scope.len() {
+                        true => target.clone(),
+                        false => String::new(),
+                    });
+                    return Ok((Target::Local(target), value));
+                }
+                _ => {}
+            }
         }
         let name = self.next_name();
         let value = self.expr(v)?;
         self.scope.push(name.clone());
         Ok((Target::Local(name), value))
-    }
-
-    /// `E3` value repetition variable, when `v` is one with a variable
-    /// target.
-    fn assignment(&mut self, v: &Node) -> Result<Option<(Expr, Target)>, Error> {
-        if v.tok != Tok::func(Code::Byte(codes::ASSIGN)) {
-            return Ok(None);
-        }
-        let [
-            value,
-            rep,
-            Node {
-                tok: Tok::Var(s), ..
-            },
-        ] = v.args.as_slice()
-        else {
-            return Ok(None);
-        };
-        let rep = match Some(&rep.tok) == one().map(Tok::Num).as_ref() {
-            true => None,
-            false => Some(Box::new(self.expr(rep)?)),
-        };
-        let value = self.expr(value)?;
-        Ok(Some((value, Target::Var(s.as_str().into(), rep))))
     }
 
     /// The initial bindings, the condition, the loop count and bindings
@@ -449,34 +444,7 @@ impl Back<'_> {
         let cond = Box::new(self.expr(&a[k])?);
         let mut logic = Vec::new();
         for v in &a[k + 2..k + 2 + m] {
-            if let Some((value, target)) = self.assignment(v)? {
-                self.scope.push(String::new());
-                logic.push((target, value));
-                continue;
-            }
-            let [
-                value,
-                _,
-                Node {
-                    tok: Tok::Slot(s), ..
-                },
-            ] = v.args.as_slice()
-            else {
-                return Err(Error::Malformed("While loop binding"));
-            };
-            // The loop binding's name in `05`; it writes to slot `s`.
-            let name = self.next_name();
-            let value = self.expr(value)?;
-            let s = usize::from(*s);
-            let target = match self.scope.get(s) {
-                Some(t) if !t.is_empty() => t.clone(),
-                _ => name,
-            };
-            self.scope.push(match s == self.scope.len() {
-                true => target.clone(),
-                false => String::new(),
-            });
-            logic.push((Target::Local(target), value));
+            logic.push(self.binding(v)?);
         }
         let result = Box::new(self.expr(&a[k + 2 + m])?);
         self.scope.truncate(mark);
@@ -508,6 +476,10 @@ impl Back<'_> {
             Tok::Const(codes::TRUE) => Expr::Lit(Value::boolean(true)),
             Tok::Const(codes::FALSE) => Expr::Lit(Value::boolean(false)),
             Tok::Const(codes::PI) => Expr::Lit(Value::number(pi())),
+            // `LookupNext`'s direction, as cal01 reads the keyword.
+            Tok::Const(c @ (codes::LOWER | codes::HIGHER)) => Expr::Lit(Value::Text(
+                if *c == codes::LOWER { "lower" } else { "higher" }.into(),
+            )),
             // A style constant: cal01's value of its name.
             Tok::Const(c) => {
                 self.constant(codes::constant(*c).ok_or(Error::Malformed("unknown constant"))?)?
@@ -588,11 +560,22 @@ impl Back<'_> {
                     order.reverse();
                 }
                 // The operands in source order, so Let definitions are
-                // named in the order `05` holds them.
-                let mut args = order
-                    .into_iter()
-                    .map(|a| self.expr(a))
-                    .collect::<Result<Vec<_>, _>>()?;
+                // named in the order `05` holds them. A `[ ]` group's items
+                // follow flat, as cal01 holds them (CAL-42b v1.3 §2.7).
+                let mut args = Vec::new();
+                for a in order {
+                    match a.tok {
+                        Tok::Function {
+                            code: Code::Byte(codes::GROUP),
+                            ..
+                        } => {
+                            for g in a.args.iter().rev() {
+                                args.push(self.expr(g)?);
+                            }
+                        }
+                        _ => args.push(self.expr(a)?),
+                    }
+                }
                 // Case: a last pair whose test is the constant 1 is the
                 // default (🔸 so an explicit last test 1 reads as one).
                 let l = n.args.len();

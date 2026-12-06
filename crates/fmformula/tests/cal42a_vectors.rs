@@ -304,16 +304,16 @@ fn tokens_and_functions() -> R {
 /// operand count `05` shows.
 #[test]
 fn unknown_function() -> R {
-    // `05`: C5 ( 1 ; 2 ), `06`: C5 1 2 (C5, C6: no CAL-42b code).
-    let s = h("C5 04 N1 03 N2 05", true);
-    let x = h("C5 N1 N2", false);
+    // `05`: C9 ( 1 ; 2 ), `06`: C9 1 2 (C9, CA: no CAL-42b code).
+    let s = h("C9 04 N1 03 N2 05", true);
+    let x = h("C9 N1 N2", false);
     let src = roundtrip(&s, Form::Source)?;
     roundtrip(&x, Form::Exec)?;
     let node = parse_exec(&x, &arity_hints(&src))?;
     assert_eq!(
         node.tok,
         Tok::Function {
-            code: Code::Byte(0xC5),
+            code: Code::Byte(0xC9),
             count: None
         }
     );
@@ -321,18 +321,18 @@ fn unknown_function() -> R {
     assert_eq!(node.encode()?, x);
     assert_eq!(
         to_expr(&node, &names(), &[]),
-        Err(Error::UnknownFunction(Code::Byte(0xC5)))
+        Err(Error::UnknownFunction(Code::Byte(0xC9)))
     );
     assert_eq!(
         parse_exec(&x, &BTreeMap::new()),
-        Err(Error::UnknownFunction(Code::Byte(0xC5)))
+        Err(Error::UnknownFunction(Code::Byte(0xC9)))
     );
     // A counted unknown code (followed by 00).
-    let x = h("C6 0002 N1 N2", false);
+    let x = h("CA 0002 N1 N2", false);
     assert_eq!(
         roundtrip(&x, Form::Exec)?[0],
         Tok::Function {
-            code: Code::Byte(0xC6),
+            code: Code::Byte(0xCA),
             count: Some(2)
         }
     );

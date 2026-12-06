@@ -468,8 +468,10 @@ fn vectors() -> Vec<(&'static str, String, String)> {
         ),
         ("T11", s("GetFieldName ( fnd::t )"), s("fnd::t#0")),
         ("T12", s("GetFieldName ( C::t )"), s("C::t#0")),
-        ("T13", s("GetFieldName ( \"fnd::t\" )"), s("refused")),
-        ("T14", s("GetFieldName ( $x )"), s("refused")),
+        // v1.1.2 §2.2 (V21): accepted outside the field calculation
+        // dialog, 102 when evaluated.
+        ("T13", s("GetFieldName ( \"fnd::t\" )"), s("?#102")),
+        ("T14", s("GetFieldName ( $x )"), s("?#102")),
         (
             "T15",
             s("GetFieldName ( Evaluate ( \"fnd::t\" ) )"),

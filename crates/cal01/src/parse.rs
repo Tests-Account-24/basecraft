@@ -122,6 +122,7 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("GetSummary", 2, 2),
     ("GetValue", 2, 2),
     ("If", 2, 3),
+    ("JSONAnyValuesExist", 3, 3),
     ("JSONDeleteElement", 2, 2),
     ("JSONFormatElements", 1, 1),
     ("JSONGetElement", 2, 2),
@@ -129,6 +130,8 @@ const FUNCS: &[(&str, usize, usize)] = &[
     ("JSONListKeys", 2, 2),
     ("JSONListValues", 2, 2),
     ("JSONSetElement", 4, 4),
+    ("JSONUniqueValues", 2, 3),
+    ("JSONValueExists", 3, 3),
     ("Int", 1, 1),
     ("IsEmpty", 1, 1),
     ("IsValid", 1, 1),
@@ -638,6 +641,7 @@ impl Parser<'_> {
         let call = self.toks.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen);
         json_constant(lw)
             .or_else(|| crate::misc::path_constant(lw))
+            .or_else(|| crate::misc::found_set_constant(lw))
             .or_else(|| crate::style::style_constant(lw).filter(|_| !call))
     }
 
@@ -883,8 +887,11 @@ impl Parser<'_> {
             },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
             // CAL-21 §2.2: a field, or `Evaluate` of one; a text or a
-            // variable is refused (🔸 the code is unobserved).
-            "GetFieldName" | "GetBaseTableName"
+            // variable is refused (🔸 the code is unobserved). v1.1.2:
+            // `GetFieldName` takes anything (102 when evaluated, CAL-42b
+            // v1.3 §2.7, V21). 🔸 The field calculation dialog's refusal of
+            // a text or a variable is not told apart.
+            "GetBaseTableName"
                 if !field(&args[0]) && !matches!(args[0], Expr::Call("Evaluate", _)) =>
             {
                 self.err(1214, starts[0])

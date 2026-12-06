@@ -43,6 +43,10 @@ impl Context for Resolve<'_> {
         };
         Some((f.name, f.arity, most))
     }
+    /// The 138 `Get` parameters of CAL-42b §4.2.
+    fn extra_get(&self, param: &str) -> Option<&'static str> {
+        codes::get_code(param).and_then(codes::get_param)
+    }
     fn variable(&self, _: &str, _: i64) -> Value {
         Value::empty()
     }
@@ -342,9 +346,13 @@ enum Frame {
     Paren,
     Bracket,
     Get,
-    /// A `Let ( … )`; `defs` while its definitions are not finished.
+    /// A `Let ( … )` or `While ( … )`; `defs` while in a definition list
+    /// (a `While`'s initial list and its loop list, its argument 2), `arg`
+    /// the argument number.
     Let {
         defs: bool,
+        is_while: bool,
+        arg: u8,
     },
     /// The `[ … ]` definitions of a `Let`.
     Defs,
@@ -421,7 +429,11 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     };
                     // 🔸 `While` names its variables as `Let` does.
                     next_frame = match code {
-                        Code::Byte(codes::LET | codes::WHILE) => Frame::Let { defs: true },
+                        Code::Byte(c @ (codes::LET | codes::WHILE)) => Frame::Let {
+                            defs: true,
+                            is_while: c == codes::WHILE,
+                            arg: 0,
+                        },
                         Code::Byte(codes::GET) => Frame::Get,
                         _ => Frame::Paren,
                     };
@@ -432,8 +444,9 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     // `True`, `False`, the styles, the JSON types
                     // (CAL-42b §4.3 v1.2).
                     c
-                } else if let Some(f) = codes::function_named(w).filter(|f| f.arity == 0) {
-                    // `Random`, `Self`: written without parentheses.
+                } else if let Some(f) = codes::function_named(w).filter(|f| codes::bare(f)) {
+                    // `Random`, `Self`, `WindowNames`: written without
+                    // parentheses.
                     Tok::func(f.code)
                 } else if let Some((id, _)) = names.custom_function_id(w) {
                     // 🔸 Before a field of the same name, as cal01 does.
@@ -468,7 +481,7 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     && !matches!(sig(i + 1), Some(Raw::Tok(Tok::LBracket)));
             }
             Tok::LBracket => {
-                let defs = matches!(frames.last(), Some((Frame::Let { defs: true }, ..)));
+                let defs = matches!(frames.last(), Some((Frame::Let { defs: true, .. }, ..)));
                 frames.push((
                     if defs { Frame::Defs } else { Frame::Bracket },
                     scope.len(),
@@ -481,9 +494,20 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     scope.extend(pending.take());
                     def_here = true;
                 }
-                Some((Frame::Let { defs }, ..)) => {
+                // A `While`'s loop list defines its new names too
+                // (CAL-42a v1.3 §2.7).
+                Some((
+                    Frame::Let {
+                        defs,
+                        is_while,
+                        arg,
+                    },
+                    ..,
+                )) => {
                     scope.extend(pending.take());
-                    *defs = false;
+                    *arg = arg.saturating_add(1);
+                    *defs = *is_while && *arg == 2;
+                    def_here = *defs && !matches!(sig(i + 1), Some(Raw::Tok(Tok::LBracket)));
                 }
                 _ => {}
             },
@@ -491,7 +515,7 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                 if let Some((f, _, outer)) = frames.pop() {
                     if f == Frame::Defs {
                         scope.extend(pending.take());
-                        if let Some((Frame::Let { defs }, ..)) = frames.last_mut() {
+                        if let Some((Frame::Let { defs, .. }, ..)) = frames.last_mut() {
                             *defs = false;
                         }
                     }

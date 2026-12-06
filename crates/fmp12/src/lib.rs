@@ -6,7 +6,6 @@
 
 pub mod calc;
 mod calc_compile;
-mod calc_legacy;
 mod calc_tables;
 pub mod chunk;
 pub mod collate;

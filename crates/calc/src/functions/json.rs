@@ -557,9 +557,10 @@ pub fn json_parsed_state(_: &mut Evaluator, a: &[Value]) -> R {
     }))
 }
 
-// JSONValueExists & co. (undocumented FileMaker 26 functions) match values
-// by their FileMaker text, case-insensitively, and only inside arrays
-// (oracle: ["1"] contains 1, {"a":1} contains nothing).
+// JSONValueCount and JSONRemoveValues (undocumented FileMaker 26 functions,
+// 🔸 results unspecified by CAL-18 v1.4 §2.8; JSONValueExists,
+// JSONAnyValuesExist and JSONUniqueValues are cal01's) match values by
+// their FileMaker text, case-insensitively, and only inside arrays.
 
 /// Matching key of a JSON value: its FileMaker text, case-insensitive, so
 /// the number 1 matches "1" and "a" matches "A".
@@ -586,13 +587,6 @@ pub fn value_count(_: &mut Evaluator, a: &[Value]) -> R {
     count_of(a)
 }
 
-pub fn value_exists(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(match count_of(a)? {
-        Value::Number(n) => Value::bool(!n.is_zero()),
-        v => v,
-    })
-}
-
 /// The values of a JSON array argument (`jsonValuesArray...`).
 fn wanted(v: &Value) -> Result<Vec<String>, String> {
     match parse_value(&v.to_text()) {
@@ -600,16 +594,6 @@ fn wanted(v: &Value) -> Result<Vec<String>, String> {
         Some(j) => Ok(vec![key(&j)]),
         None => parse(&v.to_text()).map(|j| vec![key(&j)]),
     }
-}
-
-pub fn any_values_exist(_: &mut Evaluator, a: &[Value]) -> R {
-    let want = match wanted(&a[2]) {
-        Ok(w) => w,
-        Err(e) => return Ok(err_text(e)),
-    };
-    at(a, |j| {
-        Value::bool(members(j).iter().any(|m| want.contains(m)))
-    })
 }
 
 /// Rewrites the array or object at the path with `keep`, returning the
@@ -657,18 +641,6 @@ pub fn remove_values(_: &mut Evaluator, a: &[Value]) -> R {
         Err(e) => return Ok(err_text(e)),
     };
     filter_at(a, |m| !drop.iter().any(|d| d == m))
-}
-
-/// Keeps the first of equal values.
-pub fn unique_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let mut seen: Vec<String> = vec![];
-    filter_at(a, |m| {
-        let new = !seen.iter().any(|s| s == m);
-        if new {
-            seen.push(m.to_string());
-        }
-        new
-    })
 }
 
 pub fn make_array(_: &mut Evaluator, a: &[Value]) -> R {

@@ -225,9 +225,9 @@ pub trait Context {
     /// `LookupNext` with no related record (CAL-17 §2.9): `name` in the
     /// first record, in creation order, of the related table's records
     /// whose match key is the nearest below (`higher` false) or above the
-    /// current value; empty when there is none.
+    /// current value; `Err(401)` when there is none (v1.4 §2.12, LK14).
     fn lookup_next(&self, _table: &str, _name: &str, _higher: bool) -> Result<Value, u32> {
-        Ok(Value::empty())
+        Err(401)
     }
     /// Whether a field is a summary field (CAL-17 §2.10).
     fn is_summary(&self, _table: Option<&str>, _name: &str) -> bool {
@@ -251,6 +251,13 @@ pub trait Context {
     /// CAL-21 §2.3: the record IDs of the found set, in found-set order.
     fn found_ids(&self) -> Vec<u64> {
         Vec::new()
+    }
+    /// CAL-21 v1.1.2 §2.3 (R01): the record IDs for `GetRecordIDsFromFoundSet`'s
+    /// second parameter, the table occurrence `name`: the found set for the
+    /// context occurrence, the current record's related records through
+    /// another one. `None` (error 10) for any other name, a layout's too.
+    fn occurrence_ids(&self, _name: &str) -> Option<Vec<u64>> {
+        None
     }
     /// CAL-21 §2.1: whether paths follow Windows (the observed platform).
     fn windows(&self) -> bool {

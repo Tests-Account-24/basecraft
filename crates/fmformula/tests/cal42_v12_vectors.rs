@@ -192,9 +192,8 @@ fn q1_constants_and_json_functions() -> R {
     Ok(())
 }
 
-/// Question 1 (`While`), CAL-42b §2.1 V13 and CAL-42a §2.7 V08. 🔸 The
-/// loop count is written as two bytes, as §4.1's row and FileMaker's own
-/// files hold it; §2.1's text and §2.7 show one byte.
+/// Question 1 (`While`), CAL-42b §2.1 V13 and CAL-42a §2.7 V08. The loop
+/// count is two bytes (v1.3, round 2 question 4).
 #[test]
 fn q1_while_and_slots() -> R {
     same_expr(
@@ -264,8 +263,8 @@ fn q2_shape_e_count() -> R {
     Ok(())
 }
 
-/// Question 3: numbers with 17 and 18 decimals keep two fraction groups
-/// (CAL-42b §2.5, V15).
+/// Question 3, corrected by v1.3 (round 2, question 1): ⌈(s + 2) / 9⌉
+/// fraction groups, so 17 and 18 decimals take 3 (CAL-42b v1.3 §2.5, V15).
 #[test]
 fn q3_decimals() -> R {
     let num = |s: &str| format!("10 02 0001 {s}");
@@ -277,12 +276,23 @@ fn q3_decimals() -> R {
     both(
         ",12345678901234567",
         None,
-        &num("0011 00000000 075BCD15 00BC6146"),
+        &num("0011 00000000 075BCD15 00BC6146 00000000"),
     )?;
     both(
         ",123456789012345678",
         None,
-        &num("0012 00000000 075BCD15 00BC614E"),
+        &num("0012 00000000 075BCD15 00BC614E 00000000"),
+    )?;
+    // 25 decimals: 3 groups; 26 to 28: 4.
+    both(
+        ",1234567890123456789012345",
+        None,
+        &num("0019 00000000 075BCD15 00BC614E 35B7BF44"),
+    )?;
+    both(
+        ",1234567890123456789012345678",
+        None,
+        &num("001C 00000000 075BCD15 00BC614E 35B7BF87 2FAF0800"),
     )?;
     Ok(())
 }
@@ -381,4 +391,176 @@ fn q6_accepted_at_entry() -> R {
         assert!(compile(refused, loc(), &names()).is_err(), "{refused}");
     }
     Ok(())
+}
+
+// ------------------------------------------------------------- round 2
+// CAL-42a and CAL-42b v1.3: the answers to the round-2 questions of
+// 2026-12-05 (question 1, the decimals, is `q3_decimals` above; question
+// 4, the `While` counts, `q1_while_and_slots`).
+
+/// [`both`], and `06` reads back as cal01's parse of the text.
+fn reads_back(text: &str, exec: &str) -> R {
+    both(text, None, exec)?;
+    let n = names();
+    let src = lex_source(text, loc(), &n)?;
+    let node = parse_exec(&h(exec, false), &arity_hints(&src))?;
+    let e = to_expr(&node, &n, &let_names(&src))?;
+    assert_eq!(e, source_expr(&src, loc(), &n)?, "{text} Expr");
+    Ok(())
+}
+
+/// Round 2, question 2: a name bound again in one list is `E3` to its
+/// first slot and uses up a number; a nested `Let` shadows (CAL-42a v1.3
+/// §2.7, V18).
+#[test]
+fn r2_q2_name_bound_twice() -> R {
+    same_expr(
+        "Let ( [ x = 1 ; x = x + 1 ] ; x )",
+        "DF 0002 N1 E3 25 S0 N1 N1 S0 S0",
+    )?;
+    same_expr(
+        "Let ( [ x = 1 ; y = x ; x = y + 1 ] ; x )",
+        "DF 0003 N1 S0 E3 25 S1 N1 N1 S0 S0",
+    )?;
+    same_expr(
+        "Let ( [ x = 1 ; x = 2 ; z = 3 ] ; z )",
+        "DF 0003 N1 E3 N2 N1 S0 N3 S2",
+    )?;
+    same_expr("Let ( x = 1 ; Let ( x = 2 ; x ) )", "DF 0001 N1 DF 0001 N2 S1")?;
+    same_expr(
+        "Let ( x = 1 ; Let ( [ y = 2 ; x = 3 ] ; x + y ) )",
+        "DF 0001 N1 DF 0002 N2 N3 25 S2 S1",
+    )
+}
+
+/// Round 2, question 3: a new name in a `While` loop list is a plain
+/// value (CAL-42a v1.3 §2.7, CAL-42b v1.3 §2.1, V18).
+#[test]
+fn r2_q3_new_name_in_loop_list() -> R {
+    same_expr(
+        "While ( [ i = 0 ; j = 0 ] ; i < 3 ; [ i = i + 1 ; k = i ] ; k )",
+        "F8 00 0002 N0 N0 41 S0 N3 0002 E3 25 S0 N1 N1 S0 S0 S3",
+    )?;
+    same_expr(
+        "While ( [ i = 0 ] ; i < 3 ; [ k = i ; i = i + 1 ] ; Let ( z = 1 ; z + k ) )",
+        "F8 00 0001 N0 41 S0 N3 0002 S0 E3 25 S0 N1 N1 S0 DF 0001 N1 25 S3 S1",
+    )
+}
+
+/// Round 2, question 5: `[ ]` groups, `19` count items last first, in
+/// `Substitute` and `JSONSetElement` only (CAL-42b v1.3 §2.7, V19).
+#[test]
+fn r2_q5_groups() -> R {
+    reads_back(
+        "Substitute ( \"abc\" ; [ \"a\" ; \"b\" ] )",
+        "63 0002 19 0002 \"b\" \"a\" \"abc\"",
+    )?;
+    reads_back(
+        "Substitute ( \"abc\" ; [ \"a\" ; \"b\" ] ; [ \"b\" ; \"c\" ] )",
+        "63 0003 19 0002 \"c\" \"b\" 19 0002 \"b\" \"a\" \"abc\"",
+    )?;
+    reads_back(
+        "JSONSetElement ( \"{}\" ; [ \"a\" ; 1 ; JSONNumber ] ; [ \"b\" ; 2 ; JSONNumber ] )",
+        "F9 07 0003 19 0003 FA02 N2 \"b\" 19 0003 FA02 N1 \"a\" \"{}\"",
+    )?;
+    reads_back(
+        "JSONSetElement ( \"{}\" ; [ \"a\" ; 1 ; JSONNumber ] )",
+        "F9 07 0002 19 0003 FA02 N1 \"a\" \"{}\"",
+    )?;
+    for refused in [
+        "List ( [ 1 ; 2 ] )",
+        "Sum ( [ 1 ; 2 ] )",
+        "Max ( [ 1 ; 2 ] )",
+        "Choose ( 1 ; [ 2 ; 3 ] )",
+        "GetValue ( [ \"a\" ; 1 ] )",
+        "ExecuteSQL ( \"a\" ; \"\" ; \"\" ; [ 1 ; 2 ] )",
+    ] {
+        assert!(compile(refused, loc(), &names()).is_err(), "{refused}");
+    }
+    Ok(())
+}
+
+/// Round 2, question 6: the constants and functions of CAL-42b v1.3 §4.3
+/// (V22), the same token in both forms for a constant.
+#[test]
+fn r2_q6_more_codes() -> R {
+    for (name, token) in [
+        ("PosixPath", "FA08"),
+        ("URLPath", "FA09"),
+        ("WinPath", "FA0A"),
+        ("ValueNumber", "FA0C"),
+        ("ValueNumberRanges", "FA0D"),
+        ("JSONStringRanges", "FA0E"),
+        ("ROWID", "FA0F"),
+        ("ROWMODID", "FA10"),
+        ("Lower", "BC"),
+        ("Higher", "BD"),
+        ("Roman", "BE"),
+        ("Greek", "BF"),
+        ("Cyrillic", "C0"),
+        ("CentralEurope", "C1"),
+        ("ShiftJIS", "C2"),
+        ("TraditionalChinese", "C3"),
+        ("SimplifiedChinese", "C4"),
+        ("OEM", "C5"),
+        ("Symbol", "C6"),
+        ("Other", "C7"),
+    ] {
+        both(name, Some(token), token)?;
+    }
+    // Their values (CAL-21 §2.1, v1.1.2 §2.3).
+    for (token, value) in [("FA0A", 2), ("FA08", 1), ("FA09", 3), ("FA0F", 1), ("FA10", 33)] {
+        let node = parse_exec(&h(token, false), &Default::default())?;
+        let want = Expr::Lit(cal01::Value::number(cal02::Number::from_i64(value)));
+        assert_eq!(to_expr(&node, &names(), &[])?, want, "{token}");
+    }
+    reads_back(
+        "LookupNext ( C::t ; Lower )",
+        "E1 0002 BC 17 04 04 03 D00002 02 01 06 0001",
+    )?;
+    reads_back(
+        "LookupNext ( C::t ; Higher )",
+        "E1 0002 BD 17 04 04 03 D00002 02 01 06 0001",
+    )?;
+    reads_back(
+        "TextFont ( \"a\" ; \"Arial\" ; Roman )",
+        "A2 0003 BE \"Arial\" \"a\"",
+    )?;
+    both(
+        "JSONRemoveValues ( \"[1,2]\" ; \"\" ; \"[2]\" )",
+        None,
+        "F90E 0003 \"[2]\" \"\" \"[1,2]\"",
+    )?;
+    both(
+        "JSONRemoveValues ( \"\" ; \"\" ; \"\" ; 1 )",
+        None,
+        "F90E 0004 N1 \"\" \"\" \"\"",
+    )?;
+    both(
+        "JSONValueCount ( \"[1]\" ; \"\" ; 1 )",
+        None,
+        "FD06 \"[1]\" \"\" N1",
+    )?;
+    for refused in [
+        "JSONValueCount ( \"[1]\" ; \"\" )",
+        "JSONValueCount ( \"[1]\" ; \"\" ; 1 ; 2 )",
+        "JSONRemoveValues ( \"[1]\" ; \"\" )",
+    ] {
+        assert!(compile(refused, loc(), &names()).is_err(), "{refused}");
+    }
+    Ok(())
+}
+
+/// Round 2, question 7: `WindowNames` alone (CAL-42b v1.3 §2.7, V20).
+#[test]
+fn r2_q7_window_names_alone() -> R {
+    let x = "1D 0000 15 464D4452 00 13";
+    both("WindowNames", Some(x), x)
+}
+
+/// Round 2, question 8: `GetFieldName ( 1 )` is accepted (CAL-42b v1.3
+/// §2.7, CAL-21 v1.1.2 §2.2, V21).
+#[test]
+fn r2_q8_get_field_name_of_a_number() -> R {
+    reads_back("GetFieldName ( 1 )", "FB 01 N1")
 }

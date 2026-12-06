@@ -830,7 +830,9 @@ impl<'c> Eval<'c> {
                     return self.ctx.record_field(Some(table), name, 1, 1);
                 }
                 match second {
-                    None => Ok(Value::empty()),
+                    // v1.4 §2.12 (LK14): no related record and no fail
+                    // expression is the error result `?`, 401.
+                    None => Err(401),
                     Some(r) if f == "Lookup" => r,
                     // 🔸 Any text but `Higher` is read as `Lower` (§2.9).
                     Some(r) => {
@@ -924,6 +926,9 @@ impl<'c> Eval<'c> {
                             Err(e) => return Err(e.code),
                         }
                     }
+                    // CAL-21 v1.1.2 §2.2, CAL-42b v1.3 §2.7 (V21): a number,
+                    // a text or a variable is accepted, and is 102.
+                    _ if f == "GetFieldName" => return Err(102),
                     _ => return Err(1214),
                 };
                 let d = self.ctx.design();
@@ -997,7 +1002,6 @@ impl<'c> Eval<'c> {
     /// expression for one value. Error values are skipped, their code
     /// recorded (CAL-04 §2.2); `List` shows them as `?`.
     fn aggregate(&mut self, f: &str, args: &[Expr]) -> R {
-        // (value, read from a related number field, a constant argument)
         // §2.1: a single argument that is not a field is refused (1214),
         // here when the parser left the check to evaluation.
         if let [a] = args
@@ -1006,7 +1010,9 @@ impl<'c> Eval<'c> {
         {
             return Err(1214);
         }
-        let mut vals: Vec<(R, bool, bool)> = Vec::new();
+        // (value, read from a related number field, a constant argument,
+        // read from a number field)
+        let mut vals: Vec<(R, bool, bool, bool)> = Vec::new();
         let mut related = false;
         for a in args {
             // CAL-16 v1.2 §2.1: a lone parameter is the field it received
@@ -1028,18 +1034,19 @@ impl<'c> Eval<'c> {
                 a => a,
             };
             let Expr::Field { table, name } = a else {
-                vals.push((catchable(self.eval(a))?, false, true));
+                vals.push((catchable(self.eval(a))?, false, true, false));
                 continue;
             };
             let t = table.as_deref();
+            let number = self.ctx.is_number_field(t, name);
             if t.is_some_and(|t| self.ctx.is_related(t)) {
                 related = true;
-                let number = self.ctx.is_number_field(t, name);
                 for n in 1..=self.ctx.record_count(t)? {
                     vals.push((
                         catchable(self.ctx.record_field(t, name, n, 1))?,
                         number,
                         false,
+                        number,
                     ));
                 }
             } else {
@@ -1048,6 +1055,7 @@ impl<'c> Eval<'c> {
                         catchable(self.ctx.field_rep(t, name, r as i64))?,
                         false,
                         false,
+                        number,
                     ));
                 }
             }
@@ -1080,36 +1088,29 @@ impl<'c> Eval<'c> {
                 .collect();
             return Ok(Value::Text(items.join("\r")));
         }
-        // Numbers; a non-empty text without a digit is `texts`, with
-        // whether it is a constant argument.
-        let (mut nums, mut texts) = (Vec::new(), Vec::new());
-        // The values behind `nums`, for Min and Max.
-        let mut originals = Vec::new();
-        // Only constant texts: Min and Max compare them as texts (v1.5
-        // §2.8, MM01: `Max ( "10" ; "9" )` = 9).
-        let mut all_texts = true;
+        // The numbers; for Min and Max every present value, with its
+        // number, whether it is a text, and whether it is a field's.
+        let mut nums = Vec::new();
+        let mut items = Vec::new();
         let mut count = 0;
-        for (v, number_field, constant) in vals
+        for (v, number_field, constant, numeric) in vals
             .iter()
-            .filter_map(|(r, nf, c)| Some((r.as_ref().ok()?, *nf, *c)))
+            .filter_map(|(r, nf, c, n)| Some((r.as_ref().ok()?, *nf, *c, *n)))
         {
             if !present(v) {
                 continue;
             }
             count += 1;
-            all_texts &= constant && matches!(v, Value::Text(_));
+            let text = !numeric && matches!(v, Value::Text(_) | Value::Styled(_));
             // A stored `?` is `?` (CAL-04 §2.5), but counted by Count.
             match self.number(v) {
-                Ok(Some(n)) => {
-                    nums.push(n);
-                    originals.push(v);
-                }
-                Ok(None) => {
+                Ok(n) => {
                     // 🔸 §2.2 v1.1: Count leaves out a text in a related
                     // number field (`17, 18, 19, abc` → 3; 4 in an earlier
                     // session), not among arguments or repetitions.
-                    count -= i64::from(number_field);
-                    texts.push((v, constant));
+                    count -= i64::from(n.is_none() && number_field);
+                    nums.extend(n.clone());
+                    items.push((v, n, text, numeric && !constant));
                 }
                 Err(e) if f != "Count" => return Err(e),
                 Err(_) => {}
@@ -1134,52 +1135,45 @@ impl<'c> Eval<'c> {
                         .map_err(code)?,
                 ),
             },
-            // v1.4: a constant text without a number sorts below every
-            // number, texts compare as text (`Min ( "a" ; 1 )` = a,
-            // `Max ( "x" ; 5 )` = 5, `Min ( "a" ; "b" )` = a). A field's
-            // text is ignored when numbers are present (§2.2: related
-            // `17, 18, 19, abc`; 🔸 repetitions taken alike).
-            // v1.5 §2.8: two texts compare as texts, and a date, time or
-            // timestamp result keeps its type (MM01–MM03).
+            // v1.6 §2.8 (MM05, MM06): a pass from left to right keeps the
+            // larger (smaller) of the current value and the next. Two texts
+            // compare as texts (a text field's too), anything else as
+            // numbers, where a text without a number is below every number
+            // (v1.4: `Min ( "a" ; 1 )` = a, `Max ( "x" ; 5 )` = 5). A
+            // number field's text without a number is left out when
+            // numbers are present (§2.2: related `17, 18, 19, abc`; 🔸
+            // repetitions taken alike). The result keeps its type (v1.5,
+            // MM02, MM03). 🔸 `Min` mixed is unobserved, taken alike.
             "Min" | "Max" => {
                 let want = if f == "Min" {
                     Ordering::Less
                 } else {
                     Ordering::Greater
                 };
-                let texts: Vec<&Value> = if all_texts {
-                    vals.iter()
-                        .filter_map(|(r, ..)| r.as_ref().ok())
-                        .filter(|v| present(v))
-                        .collect()
-                } else {
-                    texts
-                        .iter()
-                        .filter(|(_, c)| *c || nums.is_empty())
-                        .map(|(v, _)| *v)
-                        .collect()
-                };
-                let num = (0..nums.len())
-                    .filter(|_| !all_texts)
-                    .reduce(|a, i| if nums[i].compare(&nums[a]) == want { i } else { a });
-                match num {
-                    Some(i) if f == "Max" || texts.is_empty() => match originals[i] {
-                        t @ Value::Temporal(_) => t.clone(),
-                        _ => Value::number(nums[i].clone()),
-                    },
-                    _ => texts
-                        .into_iter()
-                        .reduce(|a, b| {
-                            let (x, y) = (a.to_text(self.loc), b.to_text(self.loc));
-                            if cal02::compare_text(&y, &x) == want {
-                                b
-                            } else {
-                                a
-                            }
-                        })
-                        .cloned()
-                        .unwrap_or_else(Value::empty),
-                }
+                let numbers = !nums.is_empty();
+                items
+                    .into_iter()
+                    .filter(|(_, n, _, field)| !(*field && n.is_none() && numbers))
+                    .reduce(|a, b| {
+                        let o = match (&a, &b) {
+                            ((x, _, true, _), (y, _, true, _)) => cal02::compare_text(
+                                &y.to_text(self.loc),
+                                &x.to_text(self.loc),
+                            ),
+                            ((_, x, ..), (_, y, ..)) => match (x, y) {
+                                (Some(x), Some(y)) => y.compare(x),
+                                (Some(_), None) => Ordering::Less,
+                                (None, Some(_)) => Ordering::Greater,
+                                (None, None) => Ordering::Equal,
+                            },
+                        };
+                        if o == want { b } else { a }
+                    })
+                    .map_or_else(Value::empty, |w| match w {
+                        (Value::Temporal(t), ..) => Value::Temporal(t.clone()),
+                        (_, Some(n), false, _) => Value::number(n),
+                        (v, ..) => v.clone(),
+                    })
             }
             // StDev, StDevP, Variance, VarianceP: numbers only. One value
             // (§2.1 v1.1): StDevP 0, the others `?` (🔸 VarianceP seen
@@ -1296,24 +1290,29 @@ impl<'c> Eval<'c> {
             // unconverted, converted, empties.
             let (empty, rest): (Vec<usize>, Vec<usize>) =
                 idx.into_iter().partition(|&i| vals[i].is_empty());
-            // Sorting dates descending, an integer is a date below the
-            // others, 🔸 as its day number (v1.0.3 §2.3.1, SC01–SC04).
-            let day = |v: &str| {
-                let digits = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
-                (desc && t == 3 && digits).then(|| v.parse().ok().map(Number::from_i64))
-            };
+            // Dates: an integer is not one (v1.0.4 §2.3.1, SC05–SC17).
+            let integer = |v: &str| t == 3 && v.bytes().all(|b| b.is_ascii_digit());
             let nums: Vec<Option<Number>> = vals
                 .iter()
-                .map(|v| day(v).unwrap_or_else(|| self.typed(v, t)))
+                .map(|v| self.typed(v, t).filter(|_| !integer(v)))
                 .collect();
-            let (mut ok, bad): (Vec<usize>, Vec<usize>) =
+            let (mut ok, mut bad): (Vec<usize>, Vec<usize>) =
                 rest.into_iter().partition(|&i| nums[i].is_some());
             ok.sort_by(|&a, &b| match (&nums[a], &nums[b]) {
                 (Some(x), Some(y)) => ord(x.compare(y)),
                 _ => Ordering::Equal,
             });
+            // Dates descending: the texts that are not numbers, the dates,
+            // then the numbers, each in input order.
+            let mut numbers = Vec::new();
+            if desc && t == 3 {
+                let number = |i: &usize| {
+                    matches!(self.number(&Value::Text(vals[*i].into())), Ok(Some(_)))
+                };
+                (numbers, bad) = bad.into_iter().partition(number);
+            }
             idx = if desc {
-                [bad, ok, empty].concat()
+                [bad, ok, numbers, empty].concat()
             } else {
                 [empty, ok, bad].concat()
             };
@@ -1563,6 +1562,21 @@ impl<'c> Eval<'c> {
         if f == "JSONFormatElements" {
             return Ok(Value::Text(json::formatted(&doc)));
         }
+        // CAL-18 v1.4 §2.8: the values a search looks for, by text; the
+        // array of `JSONAnyValuesExist` is read before the path (J09).
+        let want: Vec<String> = match f {
+            "JSONValueExists" => vec![match &v[2] {
+                Value::Number(Some(n)) => decimal_to_text(&n.visible(), '.'),
+                x => x.to_text(self.loc),
+            }],
+            "JSONAnyValuesExist" => match json::parse_doc(&text(2)) {
+                Ok(Json::Arr(a)) => a.iter().map(json::text_key).collect(),
+                // 🔸 An object is unobserved: no values.
+                Ok(_) => Vec::new(),
+                Err(e) => return Ok(Value::Text(e)),
+            },
+            _ => Vec::new(),
+        };
         let path = match self.json_path(&v[1]) {
             Ok(p) => p,
             Err(e) => return Ok(Value::Text(e)),
@@ -1600,6 +1614,36 @@ impl<'c> Eval<'c> {
                     Json::Bool(_) => 5,
                     Json::Null => 6,
                 })),
+            },
+            // 1 when the array at the path holds one of the values; a path
+            // to anything else is 0.
+            "JSONValueExists" | "JSONAnyValuesExist" => Value::boolean(matches!(
+                json::get(&doc, &path),
+                Some(Json::Arr(a)) if a.iter().any(|j| want.contains(&json::text_key(j)))
+            )),
+            // The distinct values of the array at the path, first
+            // occurrences in order (`"1"` equals `1`, `1.0` does not); a
+            // path to anything else is empty. 🔸 A third argument (`?`,
+            // EvaluationError −1) is ignored.
+            "JSONUniqueValues" => match json::get(&doc, &path) {
+                Some(Json::Arr(a)) => {
+                    // A real keeps its `.0` (J32: `1.0`).
+                    let mut seen = Vec::new();
+                    let kept: Vec<String> = a
+                        .iter()
+                        .filter_map(|j| {
+                            let k = json::text_key(j);
+                            let new = !seen.contains(&k);
+                            seen.push(k.clone());
+                            new.then(|| match j {
+                                Json::Real(_) => k,
+                                j => json::compact(j),
+                            })
+                        })
+                        .collect();
+                    Value::Text(format!("[{}]", kept.join(",")))
+                }
+                _ => Value::empty(),
             },
             "JSONListKeys" => match json::get(&doc, &path) {
                 Some(Json::Obj(m)) => lines(json::entries(m).iter().map(|e| e.0.clone()).collect()),
@@ -1958,12 +2002,20 @@ impl<'c> Eval<'c> {
                 };
                 r.map(Value::Text)
             }
-            // The second argument parses, but fails with 10 (CAL-01 v1.4
-            // §2.8, SY03).
-            "GetRecordIDsFromFoundSet" if v.len() > 1 => Err(10),
-            "GetRecordIDsFromFoundSet" => misc::record_ids(&self.ctx.found_ids(), self.int(&v[0])?)
-                .map(Value::Text)
-                .ok_or(0),
+            // CAL-21 v1.1.2 §2.3 (R01): the second argument names a table
+            // occurrence; anything else fails with 10 (CAL-01 v1.4 §2.8,
+            // SY03). `ROWMODID` (33) fails with 1708.
+            "GetRecordIDsFromFoundSet" => {
+                let ids = match v.get(1) {
+                    None => self.ctx.found_ids(),
+                    Some(Value::Number(_)) => return Err(10),
+                    Some(t) => self.ctx.occurrence_ids(&t.to_text(self.loc)).ok_or(10u32)?,
+                };
+                match self.int(&v[0])? {
+                    33 => Err(1708),
+                    k => misc::record_ids(&ids, k).map(Value::Text).ok_or(0),
+                }
+            }
             "GetLayoutObjectAttribute" => Ok(Value::Text(misc::layout_object_attribute(
                 &mut *self.ctx,
                 &v[0].to_text(self.loc),
