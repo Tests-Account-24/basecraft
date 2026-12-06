@@ -3283,9 +3283,7 @@ fn draw_field(
                 .map(|d| (d, doc.db.locale.clone()));
             let mut read = !calc::functions::use_system_formats().0;
             // While its refusal alert is open the field is not left.
-            let refusing = ui
-                .data(|d| d.get_temp::<Refused>(refused_id()))
-                .is_some_and(|x| x.edit == edit_id);
+            let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
             if let Some(s) = doc
                 .db
@@ -3387,20 +3385,7 @@ fn draw_field(
                     }
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
-                        // The edit box's text in the system's form, kept
-                        // with the form it started from while edited.
-                        let sys_id = edit_id.with("system_form");
-                        let held = sys_loc.as_ref().and_then(|(dt, loc)| {
-                            let kept = ui.data(|d| d.get_temp::<(String, String)>(sys_id));
-                            if !focused && kept.is_none() {
-                                return None;
-                            }
-                            let (init, buf) = kept.unwrap_or_else(|| {
-                                let f = system_form(s, *dt, loc);
-                                (f.clone(), f)
-                            });
-                            Some((std::mem::replace(s, buf), init))
-                        });
+                        let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
                             l2.color = Color32::from_gray(170);
@@ -3572,25 +3557,12 @@ fn draw_field(
                         }
                         // Clicking the refusal alert leaves nothing.
                         left &= !refusing;
-                        if let Some((raw, init)) = held {
-                            let typed = std::mem::replace(s, raw);
-                            // Left, also when the focus went elsewhere
-                            // without the editor reporting it.
-                            if left || !focused && !refusing {
-                                left = true;
-                                ui.data_mut(|d| d.remove_temp::<(String, String)>(sys_id));
-                                if typed == init {
-                                    // Unchanged: the stored text stays.
-                                    changed = false;
-                                    let m = egui::Id::NULL.with(("modified", t, rec, key));
-                                    ui.data_mut(|d| d.remove_temp::<bool>(m));
-                                } else {
-                                    edit_before = Some(std::mem::replace(s, typed));
-                                    read = true;
-                                }
-                            } else {
-                                ui.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
-                            }
+                        let edit = (edit_id, (t, rec, key), focused, refusing);
+                        if let Some(b) =
+                            system_edit_end(ui, edit, s, held, &mut left, &mut changed)
+                        {
+                            edit_before = Some(b);
+                            read = true;
                         }
                         if leaving.is_some() {
                             // A modified field: OnObjectValidate (which can
@@ -3614,56 +3586,134 @@ fn draw_field(
                 *dirty = true;
                 doc.db.touch(t, rec);
             }
-            let first = edit_id.with("refused_was");
-            match commit_field(ui, &mut doc.db, (t, rec, key), changed, left, read) {
-                // LAY-03 v1.12 §2.11.2 (V64, V69): the typed text stays in
-                // the active field, the insertion point after it, nothing
-                // stored; the alert asks.
-                Some(msg) => {
-                    let was = ui
-                        .data(|d| d.get_temp::<String>(first))
-                        .or(edit_before)
-                        .or_else(|| ui.data(|d| d.get_temp::<String>(edit_id.with("before"))))
-                        .unwrap_or_default();
-                    let raw = doc
-                        .db
-                        .tables
-                        .iter_mut()
-                        .find(|x| x.id == t)
-                        .and_then(|x| x.raw_mut(rec, key));
-                    let typed = raw.as_ref().map_or(0, |s| s.chars().count());
-                    if let (Some(s), Some((dt, loc))) = (raw, &sys_loc) {
-                        // Under the system's settings the record keeps its
-                        // text; the edit box keeps the typed one.
-                        let typed = std::mem::replace(s, was.clone());
-                        let init = system_form(&was, *dt, loc);
-                        let sys_id = edit_id.with("system_form");
-                        ui.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
-                    }
-                    ui.data_mut(|d| {
-                        d.insert_temp(first, was.clone());
-                        d.insert_temp(edit_id.with("refocus"), true);
-                        d.insert_temp(
-                            refused_id(),
-                            Refused {
-                                msg,
-                                edit: edit_id,
-                                at: (t, rec, key),
-                                was,
-                                typed,
-                            },
-                        );
-                    });
-                    ui.memory_mut(|m| m.request_focus(edit_id));
-                    set_cursor(ui.ctx(), edit_id, typed);
-                }
-                None if left && !refusing => {
-                    ui.data_mut(|d| d.remove_temp::<String>(first));
-                }
-                None => {}
-            }
+            let state = (changed, left, read, refusing);
+            let edit = (edit_id, edit_before, sys_loc.as_ref());
+            commit_entry(ui, &mut doc.db, (t, rec, key), state, edit);
         }
     }
+}
+
+/// The record's date, time or timestamp being edited in the system's form
+/// (LAY-03 v1.12 V66), `sys_loc` its type and the file's locale: before
+/// the editor, `s` (the record's text) becomes the edit box's text, kept
+/// with the form it started from while edited. Returns the record's text
+/// and that form, for [`system_edit_end`].
+pub(crate) fn system_edit(
+    ui: &egui::Ui,
+    edit_id: egui::Id,
+    s: &mut String,
+    sys_loc: Option<&(fmp12::schema::DataType, fmp12::schema::Locale)>,
+) -> Option<(String, String)> {
+    let (dt, loc) = sys_loc?;
+    let focused = ui.memory(|m| m.has_focus(edit_id));
+    let kept = ui.data(|d| d.get_temp::<(String, String)>(edit_id.with("system_form")));
+    if !focused && kept.is_none() {
+        return None;
+    }
+    let (init, buf) = kept.unwrap_or_else(|| {
+        let f = system_form(s, *dt, loc);
+        (f.clone(), f)
+    });
+    Some((std::mem::replace(s, buf), init))
+}
+
+/// After the editor of [`system_edit`]: the record's text back in `s`.
+/// Left (also when the focus went elsewhere without the editor saying so,
+/// `focused` its state before the editor) unchanged, nothing is written;
+/// changed, `s` holds the typed text to read and the record's text is
+/// returned.
+pub(crate) fn system_edit_end(
+    ui: &egui::Ui,
+    (edit_id, (t, rec, key), focused, refusing): (egui::Id, (u32, usize, u32), bool, bool),
+    s: &mut String,
+    held: Option<(String, String)>,
+    left: &mut bool,
+    changed: &mut bool,
+) -> Option<String> {
+    let (raw, init) = held?;
+    let sys_id = edit_id.with("system_form");
+    let typed = std::mem::replace(s, raw);
+    if !*left && (focused || refusing) {
+        ui.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
+        return None;
+    }
+    *left = true;
+    ui.data_mut(|d| d.remove_temp::<(String, String)>(sys_id));
+    if typed == init {
+        // Unchanged: the stored text stays.
+        *changed = false;
+        let m = egui::Id::NULL.with(("modified", t, rec, key));
+        ui.data_mut(|d| d.remove_temp::<bool>(m));
+        return None;
+    }
+    Some(std::mem::replace(s, typed))
+}
+
+/// [`commit_field`] for an editor `edit_id` (form or Table view):
+/// `state` is (changed, left, read, refusing), `edit_before` the
+/// record's text before the edit when known. A refused entry (LAY-03
+/// v1.12 §2.11.2, V64, V69, V72) keeps the typed text in the active
+/// field, the insertion point after it, nothing stored; the alert asks.
+pub(crate) fn commit_entry(
+    ui: &egui::Ui,
+    db: &mut Database,
+    (t, rec, key): (u32, usize, u32),
+    (changed, left, read, refusing): (bool, bool, bool, bool),
+    (edit_id, edit_before, sys_loc): (
+        egui::Id,
+        Option<String>,
+        Option<&(fmp12::schema::DataType, fmp12::schema::Locale)>,
+    ),
+) {
+    let first = edit_id.with("refused_was");
+    let Some(msg) = commit_field(ui, db, (t, rec, key), changed, left, read) else {
+        if left && !refusing {
+            ui.data_mut(|d| d.remove_temp::<String>(first));
+        }
+        return;
+    };
+    let was = ui
+        .data(|d| d.get_temp::<String>(first))
+        .or(edit_before)
+        .or_else(|| ui.data(|d| d.get_temp::<String>(edit_id.with("before"))))
+        .unwrap_or_default();
+    let raw = db
+        .tables
+        .iter_mut()
+        .find(|x| x.id == t)
+        .and_then(|x| x.raw_mut(rec, key));
+    let typed = raw.as_ref().map_or(0, |s| s.chars().count());
+    if let (Some(s), Some((dt, loc))) = (raw, sys_loc) {
+        // Under the system's settings the record keeps its text; the edit
+        // box keeps the typed one.
+        let typed = std::mem::replace(s, was.clone());
+        let init = system_form(&was, *dt, loc);
+        let sys_id = edit_id.with("system_form");
+        ui.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(first, was.clone());
+        d.insert_temp(edit_id.with("refocus"), true);
+        d.insert_temp(
+            refused_id(),
+            Refused {
+                msg,
+                edit: edit_id,
+                at: (t, rec, key),
+                was,
+                typed,
+            },
+        );
+    });
+    ui.memory_mut(|m| m.request_focus(edit_id));
+    set_cursor(ui.ctx(), edit_id, typed);
+}
+
+/// Whether the refusal alert of editor `edit_id` is open: the field is not
+/// left meanwhile.
+pub(crate) fn refusing(ui: &egui::Ui, edit_id: egui::Id) -> bool {
+    ui.data(|d| d.get_temp::<Refused>(refused_id()))
+        .is_some_and(|x| x.edit == edit_id)
 }
 /// Once a field changed and is left (or a value is picked), lookups
 /// matching on it copy again, as in FileMaker. `read`: the text is the
@@ -3719,6 +3769,16 @@ struct Refused {
 
 fn refused_id() -> egui::Id {
     egui::Id::NULL.with("bc_refused")
+}
+
+/// The refused-entry alert's size, frame included (LAY-03 v1.13 V71): 152
+/// high, 82 wider than its message box (433 for the timestamp message,
+/// 424 for the date one); centred on the window.
+/// ponytail: the two captured box widths; measure the wrapped text when a
+/// third message appears.
+fn refused_alert_size(msg: &str) -> [f32; 2] {
+    let message_box = if msg.contains("horodatage") { 433.0 } else { 424.0 };
+    [message_box + 82.0, 152.0]
 }
 
 /// Puts the insertion point of editor `id` at character `at`.
@@ -3955,22 +4015,21 @@ impl App {
     /// (the default) on the right. OK goes back to the field, its typed
     /// text and the insertion point after it; Rétablir gives the field its
     /// value before the edit back and leaves it, nothing stored.
-    /// ponytail: the window's size and the buttons' places are not
-    /// captured (VIS-57's buttons, a window wide enough for the message).
     fn refused_alert(&mut self, ctx: &egui::Context) {
         let Some(rf) = ctx.data(|d| d.get_temp::<Refused>(refused_id())) else {
             return;
         };
+        let size = refused_alert_size(&rf.msg);
         let buttons = [
-            (tr("Revert Field"), [11.0, 135.0, 137.0, 22.0]),
-            ("OK", [385.0, 135.0, 60.0, 22.0]),
+            (tr("Revert Field"), [23.0, 115.0, 117.0, 22.0]),
+            ("OK", [size[0] - 91.0, 115.0, 75.0, 22.0]),
         ];
-        let Some(i) = wpf::alert(
+        let Some(i) = wpf::centred_alert(
             ctx,
             "refused_entry",
-            [454.0, 165.0],
-            (&rf.msg, [61.0, 42.0]),
-            None,
+            size,
+            [18.0, 41.0],
+            (&rf.msg, [68.0, 42.0]),
             &buttons,
         ) else {
             return;

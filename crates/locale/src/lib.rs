@@ -81,6 +81,9 @@ pub struct LocaleElements {
     pub pad_month: bool,
     pub four_digit_year: bool,
     pub date_order: DateOrder,
+    /// LAY-03 v1.11–v1.13 (V61, V70): a file whose date-order byte is
+    /// 6–255. No text reads as a date, and a date's text is empty.
+    pub no_dates: bool,
     pub date_sep: char,
     pub id_num: i64,
     /// `LocaleID.IDStr`, also written as `LocaleID.LID`.
@@ -170,6 +173,7 @@ fn build_fr_fr() -> LocaleElements {
         pad_month: true,
         four_digit_year: true,
         date_order: DateOrder::Dmy,
+        no_dates: false,
         date_sep: '/',
         id_num: 24,
         id_str: "French".into(),
@@ -234,6 +238,7 @@ fn build_en_us() -> LocaleElements {
         pad_day: false,
         pad_month: false,
         date_order: DateOrder::Mdy,
+        no_dates: false,
         id_num: 21,
         id_str: "English".into(),
         iso_lang_code: "en".into(),
@@ -325,6 +330,7 @@ fn build_ja_jp() -> LocaleElements {
         format_order: ["YYYY#", "M#", "D#", "YYYY#"],
         format_seps: strs(["", "年", "月", "日", ""]),
         date_order: DateOrder::Ymd,
+        no_dates: false,
         id_num: 31,
         id_str: "Japanese".into(),
         iso_lang_code: "ja".into(),

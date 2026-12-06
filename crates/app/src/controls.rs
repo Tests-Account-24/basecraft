@@ -231,14 +231,21 @@ pub(crate) fn calendar(
                 } else {
                     day_number(y, m + 1, 1)
                 };
+                // In the system's language (LAY-03 v1.13 V73): French weeks
+                // start on Monday, `lun.` … `dim.`.
+                let (heads, week_start) = if crate::i18n::french() {
+                    (["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."], 2)
+                } else {
+                    (["S", "M", "T", "W", "T", "F", "S"], 1)
+                };
                 egui::Grid::new(id.with("grid"))
                     .spacing([2.0, 2.0])
                     .show(ui, |ui| {
-                        for d in ["S", "M", "T", "W", "T", "F", "S"] {
+                        for d in heads {
                             ui.label(d);
                         }
                         ui.end_row();
-                        for _ in 1..day_of_week(first) {
+                        for _ in 0..(day_of_week(first) - week_start).rem_euclid(7) {
                             ui.label("");
                         }
                         for d in first..next {
@@ -246,7 +253,7 @@ pub(crate) fn calendar(
                             if ui.selectable_label(Some(d) == day, label).clicked() {
                                 picked = Some(d);
                             }
-                            if day_of_week(d) == 7 {
+                            if day_of_week(d) == (week_start + 5) % 7 + 1 {
                                 ui.end_row();
                             }
                         }

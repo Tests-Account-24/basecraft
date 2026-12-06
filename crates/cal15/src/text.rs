@@ -37,6 +37,10 @@ fn padded(n: impl std::fmt::Display, pad: bool, width: usize) -> String {
 /// 🔸 `YYyy` false (not observed) writes the year unpadded.
 pub fn format_date(serial: i64, sep: Option<char>, loc: impl AsLocale) -> String {
     let e = loc.elements();
+    // LAY-03 v1.13 V70: with no date order a date's text is empty.
+    if e.no_dates {
+        return String::new();
+    }
     let (y, m, d) = cal::ymd(serial);
     let sep = sep.unwrap_or(e.date_sep);
     let (d, m, y) = (
@@ -163,6 +167,10 @@ fn split_date<'a>(text: &'a str, ctx: &Ctx<impl AsLocale>) -> Option<(i64, char,
         None => (t, ""),
     };
     let e = ctx.locale.elements();
+    // LAY-03 v1.13 V70: a file with no date order reads no date.
+    if e.no_dates {
+        return None;
+    }
     let sep = t.chars().find(|c| !c.is_ascii_digit())?;
     // `/`, `-`, `.` and `Date.Sep`, but never `Time.Sep` (LOC-01 §2.6 🔸,
     // fr-custom refuses `.`).

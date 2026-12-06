@@ -613,6 +613,69 @@ fn date_entry_in_the_system_form_and_refusal() {
     calc::functions::set_use_system_formats(true);
 }
 
+/// LAY-03 v1.13 V71, V72: in Table view, under the system's settings, a
+/// timestamp typed without a time shows the same alert (515 × 152,
+/// « Rétablir la rubrique » 117 × 22 at 23, « OK » 75 × 22 at 424); OK
+/// keeps the text in the active cell, Rétablir gives the value back.
+#[test]
+fn table_view_refusal_alert() {
+    let (app, t, [_, ts, _]) = dates_app();
+    let mut h = harness_for(app);
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(3);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(3);
+    let stored = |h: &Harness<'_, App>| {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        db.stored_rep(t, 0, ts, 1).unwrap_or_default().to_string()
+    };
+    let cell = |h: &Harness<'_, App>| {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .filter(below_toolbar)
+            .find(|n| n.accesskit_node().is_focused())
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+    };
+    click_input(&mut h, 1);
+    assert_eq!(cell(&h).as_deref(), Some("31/01/2024 10:00"), "the system's form");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("31/01/2024".into()));
+    h.run_steps(2);
+    let refuse = |h: &mut Harness<'_, App>| {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        h.get_by_label_contains("25/12/2013 23:09:03");
+    };
+    refuse(&mut h);
+    shot(&mut h, "lay03_table_refused_entry");
+    assert_eq!(stored(&h), "1/31/2024 10:00 AM");
+    let revert = h.get_by_label(tr("Revert Field")).rect();
+    let ok = h.get_by_label("OK").rect();
+    assert_eq!(revert.size(), egui::vec2(117.0, 22.0));
+    assert_eq!(ok.size(), egui::vec2(75.0, 22.0));
+    assert_eq!(ok.left() - revert.left(), 424.0 - 23.0);
+    assert_eq!(ok.top(), revert.top());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(cell(&h).as_deref(), Some("31/01/2024"));
+    let id = h.ctx.memory(|m| m.focused()).expect("the cell stays active");
+    let st = egui::TextEdit::load_state(&h.ctx, id).unwrap();
+    assert_eq!(st.cursor.char_range().unwrap().primary.index.0, 10);
+    // Leaving again asks again; Rétablir gives the value back.
+    refuse(&mut h);
+    h.get_by_label(tr("Revert Field")).click();
+    h.run_steps(3);
+    assert!(cell(&h).is_none(), "the cell is left");
+    assert_eq!(stored(&h), "1/31/2024 10:00 AM");
+    assert!(h.query_by_label_contains("25/12/2013").is_none());
+    // V71: 515 × 152 for the timestamp message, 506 × 152 for the date one.
+    let ts_msg = "La valeur de cette rubrique doit être un horodatage valable compris entre \
+                  1 et 4000 et inclure une heure correcte au format “25/12/2013 23:09:03”.";
+    let date = "La valeur de cette rubrique doit être une date valable comprise entre \
+                l'an 1 et l'an 4000 au format “”.";
+    assert_eq!(crate::refused_alert_size(ts_msg), [515.0, 152.0]);
+    assert_eq!(crate::refused_alert_size(date), [506.0, 152.0]);
+}
+
 /// Clicks the `n`-th text input from the left, selects its text and types `text`.
 pub(crate) fn retype(h: &mut Harness<'_, App>, n: usize, text: &str) {
     click_input(h, n);
@@ -2045,6 +2108,36 @@ fn control_styles_in_browse_and_find() {
         h.state().request.get(&colors).map(String::as_str),
         Some("Green")
     );
+}
+
+/// LAY-03 v1.13 V73 (`n11`): under the system's settings (French) the
+/// drop-down calendar is in French, its weeks from Monday; picking 17
+/// December 2026 stores the file's form `12/17/2026`, shown `17/12/2026`.
+#[test]
+fn calendar_under_system_settings() {
+    let mut app = controls_app();
+    let d = app.doc.as_mut().unwrap();
+    d.db.locale = fmp12::schema::Locale::default();
+    let t = d.db.tables[0].id;
+    let due = d.db.tables[0].field_by_name("Due").unwrap().id;
+    d.db.set_values(t, 0, &[(due, "12/6/2026".into())]);
+    let mut h = harness_for(app);
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(3);
+    crate::i18n::set_french(Some(true));
+    h.run_steps(2);
+    click_input(&mut h, 0);
+    h.get_by_label("décembre 2026");
+    h.get_by_label("lun.");
+    h.get_by_label("dim.");
+    h.get_by_label("17").click();
+    h.run_steps(3);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    let raw = db.stored_rep(t, 0, due, 1).unwrap_or_default().to_string();
+    assert_eq!(raw, "12/17/2026");
+    let shown = crate::system_form(&raw, fmp12::schema::DataType::Date, &db.locale);
+    assert_eq!(shown, "17/12/2026");
+    crate::i18n::set_french(None);
 }
 
 /// A file with encryption at rest asks for its encryption password (with

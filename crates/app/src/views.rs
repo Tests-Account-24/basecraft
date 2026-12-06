@@ -12,7 +12,7 @@ use fmp12::layouts::Layout;
 
 use crate::chrome::{self, rgb};
 use crate::look::Look;
-use crate::{App, commit_field, i18n, tr};
+use crate::{App, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -421,6 +421,19 @@ impl App {
                     cell_text(ui, cell, &v, &name, f);
                     continue;
                 }
+                // LAY-03 v1.13 V72: dates, times and timestamps are edited
+                // and read as in a form (in the system's form under its
+                // settings), and a refused entry shows the same alert.
+                use fmp12::schema::DataType as Dt;
+                let system = calc::functions::use_system_formats().0;
+                let sys_loc =
+                    d.db.table(t)
+                        .and_then(|x| x.field(f))
+                        .map(|x| x.data_type)
+                        .filter(|x| system && matches!(x, Dt::Date | Dt::Time | Dt::Timestamp))
+                        .map(|x| (x, d.db.locale.clone()));
+                let edit_id = ui.scope_id().with(("cell", rec, f));
+                let refusing = crate::refusing(ui, edit_id);
                 let Some(s) =
                     d.db.tables
                         .iter_mut()
@@ -429,11 +442,13 @@ impl App {
                 else {
                     continue;
                 };
+                let focused = ui.memory(|m| m.has_focus(edit_id));
+                let held = crate::system_edit(ui, edit_id, s, sys_loc.as_ref());
                 let (family, font, size) = field_look(Some(f));
                 let r = ui.put(
                     cell,
                     egui::TextEdit::singleline(s)
-                        .id(ui.scope_id().with(("cell", rec, f)))
+                        .id(edit_id)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::symmetric(2, 0))
                         .align(egui::Align2::LEFT_CENTER)
@@ -442,24 +457,26 @@ impl App {
                         .min_size(cell.size()),
                 );
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
+                let mut changed = r.changed();
+                let mut left = r.lost_focus() && !refusing;
+                let edit = (edit_id, (t, rec, f), focused, refusing);
+                let edit_before =
+                    crate::system_edit_end(ui, edit, s, held, &mut left, &mut changed);
                 if r.gained_focus() {
                     clicked_row = Some(i);
+                    ui.data_mut(|x| {
+                        x.remove_temp::<bool>(edit_id.with("refocus"));
+                        x.insert_temp(edit_id.with("before"), s.clone());
+                    });
                 }
-                if r.changed() {
+                if changed {
                     dirty = true;
                     d.db.touch(t, rec);
                 }
-                // ponytail: Table view reads typed text under the file's
-                // settings only, and a refusal keeps it with no alert.
-                let read = !calc::functions::use_system_formats().0;
-                commit_field(
-                    ui,
-                    &mut d.db,
-                    (t, rec, f),
-                    r.changed(),
-                    r.lost_focus(),
-                    read,
-                );
+                let read = !system || edit_before.is_some();
+                let state = (changed, left, read, refusing);
+                let edit = (edit_id, edit_before, sys_loc.as_ref());
+                crate::commit_entry(ui, &mut d.db, (t, rec, f), state, edit);
             }
             for (k, (to, f, name)) in related.iter().enumerate() {
                 let w = rel_widths[k];
