@@ -715,6 +715,12 @@ impl Engine {
         s: &Step,
     ) -> Option<Result<calc::value::Container, u32>> {
         let path = self.paths(frame, s).into_iter().next()?;
+        let reference = s.options & REFERENCE != 0;
+        // REC-08 v1.3 R06: Insert Picture by reference refuses a file path.
+        let picture = s.id == crate::INSERT_PICTURE;
+        if picture && reference && path.starts_with("file") {
+            return Some(Err(crate::files::FILE_MISSING));
+        }
         let path = match path.strip_prefix("image") {
             Some(rest) => format!("file{rest}"),
             None => path,
@@ -723,23 +729,60 @@ impl Engine {
             Err(error::UNAVAILABLE) => return None,
             r => r,
         };
-        Some(data.map(|data| {
-            calc::value::Container {
-                name: path
-                    .rsplit(['/', ':'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                data,
-                path: if s.options & REFERENCE != 0 {
-                    path.clone()
-                } else {
-                    String::new()
-                },
-                remote: String::new(),
-            }
+        let data = match data {
+            Ok(d) => d,
+            Err(e) => return Some(Err(e)),
+        };
+        let name = path_name(&path).to_string();
+        let path = if reference {
+            Self::reference(host, &path, picture.then(|| image_size(&data)))
+        } else {
+            String::new()
+        };
+        Some(Ok(calc::value::Container {
+            name,
+            data,
+            path,
+            remote: String::new(),
         }))
     }
+
+    /// The record text of an insert by reference (REC-08 v1.3 R01–R05):
+    /// the path relative to the database's folder, then the absolute one
+    /// (`fmstore::containers::reference_text`); a picture starts with its
+    /// size.
+    fn reference(host: &mut dyn Host, path: &str, picture: Option<(u16, u16)>) -> String {
+        let folder = host.database_folder();
+        let fm = |p: &std::path::Path| {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if s.starts_with('/') {
+                s
+            } else {
+                format!("/{s}")
+            }
+        };
+        let Some((abs, _)) = crate::files::resolve(path, folder.as_deref()) else {
+            return path.to_string();
+        };
+        let abs = fm(&abs);
+        let relative = match &folder {
+            Some(f) => fmstore::containers::relative_path(&fm(f), &abs),
+            None => abs.clone(),
+        };
+        let platform = if cfg!(windows) { "win" } else { "mac" };
+        fmstore::containers::reference_text(picture, &relative, &abs, platform)
+    }
+}
+
+/// A picture's width and height (`fmstore::containers::image_info`); 0, 0
+/// for a file it does not read.
+fn image_size(data: &[u8]) -> (u16, u16) {
+    fmstore::containers::image_info(data).map_or((0, 0), |i| i.size)
+}
+
+/// The file name at the end of a path.
+fn path_name(path: &str) -> &str {
+    path.rsplit(['/', ':']).next().unwrap_or_default()
 }
 
 #[cfg(test)]

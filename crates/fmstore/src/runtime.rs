@@ -1891,11 +1891,25 @@ impl Runtime {
                 0
             }
             OPEN_TRANSACTION => {
-                if self.tx.open_state() == 0 {
-                    self.tx_owner = self.stack.depth();
+                // REC-07 v1.3 §2.2 (X22): a record being edited is
+                // committed first, outside the block.
+                let c = if self.tx.open_state() == 0 && self.window().record.open_state() != 0 {
+                    self.commit_records()?
+                } else {
+                    0
+                };
+                if c == 0 {
+                    if self.tx.open_state() == 0 {
+                        self.tx_owner = self.stack.depth();
+                    }
+                    self.tx.open();
                 }
-                self.tx.open();
-                0
+                c
+            }
+            // Outside a block: 3, no alert, the script goes on (v1.3 §2.8).
+            REVERT_TRANSACTION if self.tx.open_state() == 0 => {
+                self.step_alert = Some(StepAlert::Silent);
+                crate::transactions::NO_TRANSACTION
             }
             COMMIT_TRANSACTION => match self.unique_violation()? {
                 Some(c) => c,

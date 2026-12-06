@@ -49,9 +49,12 @@ pub const STORE: u8 = 0x1F;
 /// The marker after the entry number in a record value (§2.2): SCSU
 /// `1B 68 80` = U+E000 (v1.1: window code `68` is offset E000).
 pub const MARKER: char = '\u{E000}';
-/// The base folder of open storage (🔸 §2.1: `fnd`, probably the file's
-/// original name).
-pub const BASE_FOLDER: &str = "fnd";
+/// The base-directory catalogue (v1.3 §2.1).
+const BASE_DIRECTORIES: u8 = 38;
+/// The entry key `D8` (v1.4 §2.3).
+const D8: u8 = 0xD8;
+/// The entry key `FC` and its `FC01`–`FC03`.
+const FC: u8 = 0xFC;
 /// Definition byte 10 of a field with open external storage.
 pub const EXTERNAL_BYTE: u8 = 0x30;
 
@@ -185,10 +188,36 @@ impl Disk for DirDisk {
     }
 }
 
-/// The disk path of an external file (§2.5): base folder, `REMO` folder,
-/// name.
-pub fn disk_path(folder: &str, name: &str) -> String {
-    format!("{BASE_FOLDER}/{folder}{name}")
+/// The disk path of an external file (§2.5, v1.3 B01): the base folder
+/// ([`base_folder`], `fnd/`), the `REMO` folder, the name.
+pub fn disk_path(base: &str, folder: &str, name: &str) -> String {
+    format!("{base}{folder}{name}")
+}
+
+/// The base folder of open storage, relative to the database's folder
+/// (v1.3 §2.1): catalogue 38, entry 0, key `10` (XOR-5A text), `fnd/` in
+/// the analyst's files; empty when the file has none.
+pub fn base_folder(file: &[u8]) -> Result<String, ContainerError> {
+    let cat = [vec![BASE_DIRECTORIES]];
+    Ok(base_folder_in(&tables::items_under(file, &cat)?))
+}
+
+fn base_folder_in(m: &Items) -> String {
+    // Entry 0, its key in the one-byte or the four-byte number form.
+    [vec![0u8], vec![0u8; 4]]
+        .into_iter()
+        .find_map(|id| {
+            tables::get_text(
+                m,
+                &[
+                    vec![BASE_DIRECTORIES],
+                    vec![ENTRIES],
+                    id,
+                    vec![tables::NAME],
+                ],
+            )
+        })
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- MD5
@@ -473,9 +502,9 @@ pub fn entry_md5(streams: &Streams, content: &[u8]) -> [u8; 16] {
     md5(&all)
 }
 
-/// The name a new external file takes in its folder (v1.3 §2.5, H06):
-/// `name`, or `<stem>_1.<ext>` when `taken` (a file of that name with
-/// other content is there). 🔸 Chosen: `_2`, `_3`… after that.
+/// The name a new external file takes in its folder (v1.3 §2.5, H06;
+/// v1.4 H08): `name`, or while `taken` (a file of that name with other
+/// content is there) the next free `<stem>_1.<ext>`, `_2`, `_3`…
 pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
@@ -584,7 +613,14 @@ pub fn read_store_of(file: &[u8], table: u32) -> Result<Store, ContainerError> {
 /// stream; one over 1 000 bytes as a node (marker, 4-byte length header,
 /// 1 000-byte pieces, STO-04).
 fn put_entry(m: &mut Items, at: &[Key], e: &Entry) -> Result<(), EncodeError> {
-    remove_under(m, at);
+    // `D8` and `FC…` stay as they are (v1.4: FileMaker keeps `D8`).
+    let meta = |k: &ItemKey| {
+        matches!(
+            k.full.get(at.len()).and_then(|x| x.first()),
+            Some(&(D8 | FC))
+        )
+    };
+    m.retain(|k, _| !k.full.starts_with(at) || meta(k));
     marker(m, at);
     let mut put = |k: &[u8], v: Vec<u8>| m.insert(ItemKey::value(join(at, &[k])), v);
     put(&[DIRECTORY], encode_directory(&e.streams));
@@ -645,7 +681,13 @@ fn add_entry(
     m.insert(ItemKey::value(join(&h, &[&[PRESENT], &key])), Vec::new());
     marker(m, &join(&h, &[&[BY_UID]]));
     m.insert(ItemKey::value(join(&h, &[&[BY_UID], &entry.uid])), idv);
-    put_entry(m, &join(base, &[&[ENTRIES], &key]), &entry)?;
+    // v1.4: a random `D8` on the new entry, and on the header when it has
+    // none; no `FC` (FileMaker writes a new entry without it).
+    let at = join(base, &[&[ENTRIES], &key]);
+    put_entry(m, &at, &entry)?;
+    m.insert(ItemKey::value(join(&at, &[&[D8]])), tables::new_uid());
+    m.entry(ItemKey::value(join(&h, &[&[D8]])))
+        .or_insert_with(tables::new_uid);
     store.last_id = Some(id);
     store.count += 1;
     store.entries.insert(id, entry);
@@ -780,10 +822,11 @@ pub fn insert(
         commit(file, &before, &m, layout)?;
         return Ok(Value::Entry(entry.id));
     }
-    // A name taken on disk by other content: `p_1.png` (H06).
+    // A name taken on disk by other content: `p_1.png` (H06, H08).
+    let dir = base_folder_in(&m);
     let on_disk = match folder {
         Some(f) => free_name(name, |n| {
-            disk.read(&disk_path(f, n)).is_ok_and(|b| b != bytes)
+            disk.read(&disk_path(&dir, f, n)).is_ok_and(|b| b != bytes)
         }),
         None => name.to_string(),
     };
@@ -795,10 +838,40 @@ pub fn insert(
     };
     let id = add_entry(&mut m, &base, &mut store, streams, uid, 1)?;
     if let Some(f) = folder {
-        disk.write(&disk_path(f, &on_disk), bytes)?;
+        disk.write(&disk_path(&dir, f, &on_disk), bytes)?;
     }
     commit(file, &before, &m, layout)?;
     Ok(Value::Entry(id))
+}
+
+/// `absolute` (a FileMaker absolute path, `/C:/…/sto8src/ref.txt`)
+/// relative to the database's folder `folder` (`/C:/…/ctn/`), as the
+/// `file:` / `image:` line of a reference (v1.3 R01–R05):
+/// `../sto8src/ref.txt`; `ref.txt` beside the file.
+pub fn relative_path(folder: &str, absolute: &str) -> String {
+    let dir: Vec<&str> = folder.split('/').filter(|s| !s.is_empty()).collect();
+    let abs: Vec<&str> = absolute.split('/').filter(|s| !s.is_empty()).collect();
+    let common = dir.iter().zip(&abs).take_while(|(a, b)| a == b).count();
+    let ups = std::iter::repeat_n("..", dir.len() - common);
+    ups.chain(abs[common..].iter().copied())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The record text of an insert by reference (v1.3 §2.2, R01–R05), the
+/// absolute line's kind ending in `platform` (`win`): a file,
+/// `file:<relative>` CR `filewin:<absolute>`; a picture of `size`,
+/// `size:<w>,<h>` CR `image:<relative>` CR `imagewin:<absolute>`.
+pub fn reference_text(
+    picture: Option<(u16, u16)>,
+    relative: &str,
+    absolute: &str,
+    platform: &str,
+) -> String {
+    match picture {
+        None => format!("file:{relative}\rfile{platform}:{absolute}"),
+        Some((w, h)) => format!("size:{w},{h}\rimage:{relative}\rimage{platform}:{absolute}"),
+    }
 }
 
 /// The record value of a content stored by reference (§2.2): no store
@@ -846,7 +919,7 @@ pub fn release(
     let entry = drop_entry(&mut m, &base, &mut store, id)?;
     commit(file, &before, &m, layout)?;
     if let Some((folder, name)) = remote_of(&entry).map(|(f, _, n, _)| (f, n)) {
-        disk.remove(&disk_path(&folder, &name))?;
+        disk.remove(&disk_path(&base_folder_in(&m), &folder, &name))?;
     }
     Ok(())
 }
@@ -897,6 +970,7 @@ pub fn embed_external(
     let mut store = read_store(&m, &base);
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut changed: BTreeSet<u32> = BTreeSet::new();
+    let dir = base_folder_in(&m);
     let externals: Vec<u32> = store
         .entries
         .values()
@@ -907,7 +981,7 @@ pub fn embed_external(
         let Some((folder, size, name, hash)) = store.entries.get(&id).and_then(remote_of) else {
             continue;
         };
-        let Ok(bytes) = disk.read(&disk_path(&folder, &name)) else {
+        let Ok(bytes) = disk.read(&disk_path(&dir, &folder, &name)) else {
             continue;
         };
         if bytes.len() as u64 != size || md5(&bytes) != hash {
@@ -1089,7 +1163,8 @@ pub fn read(
             });
         }
     };
-    let e = entry_of(&tables::items(file)?, table, id)?;
+    let m = tables::items(file)?;
+    let e = entry_of(&m, table, id)?;
     let (_, name) = e
         .streams
         .get(&FNAM)
@@ -1097,7 +1172,7 @@ pub fn read(
         .ok_or(ContainerError::BadEntry(id))?;
     let image = image_of(&e);
     if let Some((folder, size, rname, hash)) = remote_of(&e) {
-        let path = disk_path(&folder, &rname);
+        let path = disk_path(&base_folder_in(&m), &folder, &rname);
         let bytes = disk.read(&path)?;
         if bytes.len() as u64 != size || md5(&bytes) != hash {
             return Err(ContainerError::Mismatch(path));

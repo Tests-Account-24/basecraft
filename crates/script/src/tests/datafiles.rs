@@ -28,6 +28,9 @@ impl Host for FileHost {
     fn file_read(&mut self, path: &str) -> Result<Vec<u8>, u32> {
         self.disk.read(path)
     }
+    fn database_folder(&mut self) -> Option<std::path::PathBuf> {
+        self.disk.folder.clone()
+    }
     fn folder_source(
         &mut self,
         path: &str,
@@ -841,4 +844,93 @@ fn import_stored_xml_with_style_sheet() {
             false => crate::io::ODBC_UNAVAILABLE,
         }
     );
+}
+
+/// REC-08 v1.3 R01–R06: Insert File by reference stores `file:` +
+/// the path relative to the database's folder, then the absolute line;
+/// Insert Picture `size:w,h`, `image:` + the relative path, then the
+/// absolute line; Insert Picture given a file path: 100, nothing stored.
+#[test]
+fn insert_by_reference() {
+    const C: u32 = 20;
+    let mut h = host("ref");
+    let def = fmp12::schema::Field {
+        name: "C".into(),
+        options: [&[1u8, 6][..], &fmstore::options::Options::PLAIN.bytes()].concat(),
+        ..Default::default()
+    };
+    h.h.db.tables[0].fields.push(engine::Field {
+        id: C,
+        name: "C".into(),
+        kind: def.kind(),
+        data_type: def.data_type(),
+        calc: None,
+        auto_calc: None,
+        validation_calc: None,
+        range: None,
+        context: 0,
+        def,
+    });
+    let src_name = format!("basecraft-df-src-{}", std::process::id());
+    let src = h
+        .disk
+        .folder
+        .clone()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(&src_name);
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("ref.txt"), b"a reference file....").unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(src.join("pn.png"), &png).unwrap();
+    let fm = |p: std::path::PathBuf| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            s
+        } else {
+            format!("/{s}")
+        }
+    };
+    let plat = if cfg!(windows) { "win" } else { "mac" };
+    let mut e = Engine::new(vec![]);
+    let mut insert = |h: &mut FileHost, id: u16, path: &str| {
+        let mut s = raw_step(id, T, C, &[], crate::io::REFERENCE);
+        s.raw_params
+            .kv
+            .insert((vec![128], 130), encode_path_list(&[path]));
+        let code = e.run_step(h, &s).last_error;
+        let text = h.h.db.tables[0]
+            .raw(0, engine::rep_key(C, 1))
+            .cloned()
+            .unwrap_or_default();
+        (code, text)
+    };
+    let rel = format!("../{src_name}/ref.txt");
+    let abs = fm(src.join("ref.txt"));
+    let want = (0, format!("file:{rel}\rfile{plat}:{abs}"));
+    assert_eq!(insert(&mut h, 131, &format!("file:{rel}")), want, "R03");
+    if cfg!(windows) {
+        assert_eq!(insert(&mut h, 131, &format!("filewin:{abs}")), want, "R01");
+    }
+    h.h.db.tables[0].records[0]
+        .values
+        .remove(&engine::rep_key(C, 1));
+    let rel = format!("../{src_name}/pn.png");
+    let abs = fm(src.join("pn.png"));
+    assert_eq!(
+        insert(&mut h, 56, &format!("image:{rel}")),
+        (0, format!("size:3,2\rimage:{rel}\rimage{plat}:{abs}")),
+        "R04"
+    );
+    h.h.db.tables[0].records[0]
+        .values
+        .remove(&engine::rep_key(C, 1));
+    assert_eq!(
+        insert(&mut h, 56, &format!("file:{rel}")),
+        (100, String::new()),
+        "R06"
+    );
+    let _ = std::fs::remove_dir_all(&src);
 }

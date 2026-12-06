@@ -434,7 +434,7 @@ impl Remote {
             data_entry: Default::default(),
             access: Default::default(),
             custom_functions: Default::default(),
-            base_directories: Vec::new(),
+            base_folder: String::new(),
             encrypted_at_rest: false,
             pictures: Default::default(),
             saved: Default::default(),

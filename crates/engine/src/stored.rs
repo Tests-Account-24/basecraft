@@ -275,6 +275,34 @@ impl Database {
             .clone()
     }
 
+    /// Whether calculation `field` has « Ne pas évaluer si toutes les
+    /// rubriques référencées sont vides » (W5 `0020`) and every field it
+    /// references is empty in `record`: then it has no value, in every
+    /// context (REC-02 v1.3 §2.4, K01–K06; the stored ones are
+    /// `cal01::recalc`'s).
+    pub(crate) fn refs_all_empty(&self, table: u32, record: usize, field: u32, rep: u32) -> bool {
+        use calc::Context;
+        let plan = self.plan(table);
+        let Some(i) = plan.ids.iter().position(|x| *x == field) else {
+            return false;
+        };
+        // Out of the lock: reading a reference may come back here.
+        let refs = {
+            let m = plan.model.lock().unwrap_or_else(PoisonError::into_inner);
+            match m.tables[0].fields[i].calc.as_ref() {
+                Some(c) if c.skip_empty && !c.refs.is_empty() => c.refs.clone(),
+                _ => return false,
+            }
+        };
+        let scope = Scope::default();
+        let mut ctx = RecordContext::new(self, table, 0, Some(record), &scope, None);
+        ctx.rep = rep;
+        refs.iter().all(|r| {
+            ctx.field(r.table.as_deref(), &r.name, 1)
+                .is_ok_and(|v| v.is_empty())
+        })
+    }
+
     /// Whether a record keeps results (`Some`), and whether they are
     /// those of its values (`Some(true)`, see [`crate::Record::calc_basis`]).
     fn kept(&self, table: u32, record: usize) -> Option<bool> {

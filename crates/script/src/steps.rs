@@ -791,6 +791,8 @@ impl Engine {
             // Transactions (REC-07): the records as they were at Open
             // Transaction. One already open goes on (`fmstore`'s
             // `Transaction::open`: a sub-script sees its caller's, §2.7).
+            // The record being edited is committed first, outside the
+            // block (v1.3 §2.2, X22, X23).
             OPEN_TRANSACTION => (|| {
                 if self.transaction.is_some() {
                     return Ok(Flow::Next);
@@ -810,40 +812,58 @@ impl Engine {
                     level: 0,
                     skip_auto: o & 0x1000 != 0,
                     skip_validation: o & 0x100 != 0,
+                    entered: Vec::new(),
                 });
                 Ok(Flow::Next)
             })(),
             // Outside a block: the record is committed, 0 (`fmstore`'s
-            // `Transaction::commit`).
+            // `Transaction::commit`; the editor refuses it, v1.3 §2.8). A
+            // validation that fails here reverts the whole block, whatever
+            // revert on error says; the detail names this step (§2.10, X42,
+            // X46).
             COMMIT_TRANSACTION => (|| {
-                self.commit(host)?;
+                if let Err(c) = self.commit(host) {
+                    let Some(level) = self.revert_transaction(host) else {
+                        return Err(c);
+                    };
+                    self.error_detail = crate::location(frame, s);
+                    return Ok(Flow::Reverted(level, c));
+                }
                 self.transaction = None;
                 Ok(Flow::Next)
             })(),
             // Revert Transaction: `0x100` with a condition ([128]), `0x200`
             // with an error code ([129]) and its message ([130]), as FileMaker
-            // 26 writes them; a slot without its bit does not count.
-            // Outside a block: nothing, 0 (`fmstore`'s `Transaction::revert`).
+            // 26 writes them. With its options on, it reverts only when the
+            // condition is a non-zero number (no condition: never, X33);
+            // the code and message are `fmstore`'s `revert_error` (v1.3
+            // §2.9). Outside a block: 3, no alert, on (§2.8).
             REVERT_TRANSACTION => (|| {
                 if self.transaction.is_none() {
-                    return Ok(Flow::Next);
+                    return Err(fmstore::transactions::NO_TRANSACTION.into());
                 }
-                let cond = p.calc(0).filter(|_| o & 0x100 != 0);
-                if cond.is_some() && !self.truth(host, frame, &cond)? {
-                    return Ok(Flow::Next);
+                if o & 0x300 != 0 {
+                    let cond = p.calc(0).filter(|_| o & 0x100 != 0);
+                    if !self.truth(host, frame, &cond)? {
+                        return Ok(Flow::Next);
+                    }
                 }
                 let code = match p.calc(1).filter(|_| o & 0x200 != 0) {
-                    Some(c) => self.eval(host, frame, &c)?.to_text().trim().parse().ok(),
+                    Some(c) => Some(self.eval(host, frame, &c)?.to_text()),
                     None => None,
-                }
-                .filter(|c| (5000..=5499).contains(c));
-                let detail = match (code, p.calc(2)) {
-                    (Some(_), Some(c)) => self.eval(host, frame, &c)?.to_text(),
-                    _ => String::new(),
                 };
+                let message = match p.calc(2).filter(|_| o & 0x200 != 0) {
+                    Some(c) => self.eval(host, frame, &c)?.to_text(),
+                    None => String::new(),
+                };
+                let (code, detail) = fmstore::transactions::revert_error(
+                    code.as_deref(),
+                    &message,
+                    &crate::location(frame, s),
+                );
                 let level = self.revert_transaction(host).unwrap_or(1);
                 self.error_detail = detail;
-                Ok(Flow::Reverted(level, code.unwrap_or(0)))
+                Ok(Flow::Reverted(level, code.into()))
             })(),
             SET_ALLOWED_ORIENTATIONS => Err(err::UNKNOWN_COMMAND),
             // iOS notifications and AI accounts: 5 with no parameters

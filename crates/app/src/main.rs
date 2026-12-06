@@ -2902,6 +2902,9 @@ impl script::Host for AppHost<'_> {
     fn file_read(&mut self, path: &str) -> Result<Vec<u8>, u32> {
         self.disk.read(path)
     }
+    fn database_folder(&mut self) -> Option<std::path::PathBuf> {
+        self.disk.folder.clone()
+    }
     fn folder_source(
         &mut self,
         path: &str,

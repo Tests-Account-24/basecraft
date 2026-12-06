@@ -100,10 +100,81 @@ struct Ctn {
     values: BTreeMap<&'static str, (Value, Option<Value>)>,
 }
 
+/// The base folder `fnd/` of the analyst's files: catalogue 38, entry 0,
+/// key `10` (v1.3 §2.1).
+fn base_folder_items(path: &str) -> Vec<(ItemKey, Vec<u8>)> {
+    let e = vec![vec![38], vec![5], vec![0]];
+    vec![
+        (ItemKey::marker(e.clone()), vec![]),
+        (
+            ItemKey::value([e, vec![vec![0x10]]].concat()),
+            fmstore::text::encode_text(path),
+        ),
+    ]
+}
+
+/// v1.3 B01: the base folder is catalogue 38's (`xyz/` here); v1.4 B08:
+/// a new entry and the header get a 16-byte `D8`, the entry no `FC`, and
+/// a rewritten entry keeps its `D8`; H08: `p_1.png`, `p_2.png`, `p_3.png`.
+#[test]
+fn rec08_v13_v14_base_folder_d8_clashes() {
+    let items0 = base_folder_items("xyz/");
+    let mut file = ok(build_items(Header::new(0x1000), &items0, Layout::default()));
+    ok(create_table(&mut file, "fnd", WHO, Layout::default()));
+    let folder = containers::default_folder("fnd", "fE");
+    ok(create_container_field(
+        &mut file,
+        T,
+        "fE",
+        Some((&folder, FND)),
+        WHO,
+        Layout::default(),
+    ));
+    assert_eq!(ok(containers::base_folder(&file)), "xyz/");
+    let mut disk = MemDisk::default();
+    let mut ins = |file: &mut Vec<u8>, name: &str, bytes: &[u8]| {
+        ok(insert(
+            file,
+            T,
+            name,
+            bytes,
+            Some(&folder),
+            &mut disk,
+            Layout::default(),
+        ))
+    };
+    ins(&mut file, "q.txt", b"q");
+    for bytes in [b"p0", b"p1", b"p2", b"p3"] {
+        ins(&mut file, "p.png", bytes);
+    }
+    let names: Vec<&str> = disk.0.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "xyz/fnd/fE/p.png",
+            "xyz/fnd/fE/p_1.png",
+            "xyz/fnd/fE/p_2.png",
+            "xyz/fnd/fE/p_3.png",
+            "xyz/fnd/fE/q.txt"
+        ],
+        "B01, H08"
+    );
+    let d8 = |f: &[u8], s: &str| val(f, s).map(|v| v.len());
+    assert_eq!(d8(&file, "8001/1F/01/D8"), Some(16), "header D8");
+    let e1 = d8(&file, "8001/1F/05/01/D8");
+    assert_eq!(e1, Some(16), "B08: entry D8");
+    assert_ne!(
+        val(&file, "8001/1F/05/01/D8"),
+        val(&file, "8001/1F/05/02/D8")
+    );
+    assert_eq!(val(&file, "8001/1F/05/01/FC"), None, "B08: no FC");
+}
+
 /// `ctn` (§3 method): table `fnd`, fields `fC` (6, embedded) and `fE`
 /// (7, open storage `fnd/fE/`), records k1–k5.
 fn build_ctn() -> Ctn {
-    let mut file = ok(build_items(Header::new(0x1000), &[], Layout::default()));
+    let items = base_folder_items("fnd/");
+    let mut file = ok(build_items(Header::new(0x1000), &items, Layout::default()));
     let t = ok(create_table(&mut file, "fnd", WHO, Layout::default()));
     assert_eq!((t.id, t.occurrence), (T, FND));
     let (fc, _) = ok(create_container_field(

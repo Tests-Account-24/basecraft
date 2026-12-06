@@ -136,26 +136,6 @@ impl External {
     }
 }
 
-/// The base directories of external container storage (`[38].[5].[id]`
-/// key 16, File › Manage › Containers): (id, path). A relative path is
-/// relative to the database's folder (`Files/<file name>/` by default).
-pub fn base_directories(file: &File) -> Result<Vec<(u32, String)>, Error> {
-    let mut out = Vec::new();
-    file.walk_where(
-        |a, _| a == 38,
-        |path, c| {
-            if let ([cat, five, id], Chunk::Kv { key: 16, data }) = (path, c)
-                && path_int(cat) == Some(38)
-                && path_int(five) == Some(5)
-                && let Ok(id) = <[u8; 4]>::try_from(*id)
-            {
-                out.push((u32::from_be_bytes(id), crate::text(data)));
-            }
-        },
-    )?;
-    Ok(out)
-}
-
 /// One stored container: its name and streams.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Stored {
