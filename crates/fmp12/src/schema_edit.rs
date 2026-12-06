@@ -2657,7 +2657,7 @@ impl Editor {
         let node = sp(&[16, 5, id]);
         self.set(node.clone(), 16, encode_text(&spec.name));
         self.set(sp(&[16, 1, 7, id]), 16, encode_text(&spec.name));
-        let c = calc::compile_function(&spec.formula, &spec.params, &self.names())?;
+        // Parameters first: a recursive call is checked against them.
         let n = spec.params.len() as u16;
         self.set(
             node.clone(),
@@ -2669,6 +2669,7 @@ impl Editor {
         } else {
             self.set(node.clone(), 33, encode_text(&spec.params.join(";")));
         }
+        let c = calc::compile_function(&spec.formula, &spec.params, &self.names())?;
         let mut cp = node.clone();
         cp.push(path_elem(35));
         self.set_long(cp.clone(), 5, c.tokens);
