@@ -24,6 +24,7 @@ use fmstore::scripts::{
     Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
 };
 use fmstore::tables::{Author, TABLES, create_table, id_value, read_catalog};
+use fmstore::themes::{save_style_to_theme, set_local_bold};
 use fmstore::tree::{ItemKey, build_items};
 use fmstore::update::Layout;
 use fmstore::valuelists::{CUSTOM, VlDef, create_value_list, read_value_lists};
@@ -680,6 +681,77 @@ fn io08_vectors() {
             && signed == unsigned
             && copy.contains(" flags=\"-1879048192\" rotation=\"0\">"),
         || format!("{signed:X?} {unsigned:X?} {copy}"),
+    );
+
+    // LAY-06 v1.6 §2.5 (V21–V22): a field's `LabelKey` is field 51 (none
+    // for 0), `rotation` the style's entry 613; both kept on paste and
+    // written back on copy, the bounds as given (the rotated rectangle).
+    let field_xml = c1s
+        .split("<Object type=\"Field\"")
+        .nth(1)
+        .and_then(|s| s.split("</Object>").next())
+        .map(|s| format!("<Object type=\"Field\"{s}</Object>"))
+        .unwrap_or_default();
+    let rotated = field_xml
+        .replacen("LabelKey=\"0\"", "LabelKey=\"5\"", 1)
+        .replacen("rotation=\"0\"", "rotation=\"2700\"", 1);
+    let mut g = f.clone();
+    let x = format!(
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{rotated}{field_xml}</Layout></fmxmlsnippet>"
+    );
+    let p = ok(paste(&mut g, &x, Target::Layout(fx.layout), None, WHO, lay));
+    let objs = ok(read_objects(&g, fx.layout)).objects;
+    let new: Vec<_> = p
+        .created
+        .iter()
+        .filter_map(|c| objs.iter().find(|o| o.id == c.1))
+        .collect();
+    let stored: Vec<_> = new.iter().map(|o| (o.label_key(), o.rotation())).collect();
+    t.check(
+        "LAY-06 v1.6 V21-V22 LabelKey in field 51, rotation in entry 613",
+        stored == [(Some(5), 2700), (None, 0)],
+        || format!("{stored:?} {x}"),
+    );
+    let ids: Vec<u32> = new.iter().map(|o| o.id).collect();
+    let back = copied(
+        &g,
+        Selection::LayoutObjects {
+            layout: fx.layout,
+            ids: &ids,
+        },
+    )
+    .1;
+    t.check(
+        "LAY-06 v1.6 LabelKey and rotation copied back",
+        back.contains(" LabelKey=\"5\" flags=\"0\" rotation=\"2700\">")
+            && back.contains(" LabelKey=\"0\" flags=\"0\" rotation=\"0\">"),
+        || back.clone(),
+    );
+    // Writing the object's style back (Gras on, then off; a new style
+    // from it) keeps 613.
+    for face in [Some(("Arial", "Bold")), None] {
+        ok(set_local_bold(&mut g, fx.layout, ids[0], face, WHO, lay));
+    }
+    ok(set_local_bold(
+        &mut g,
+        fx.layout,
+        ids[0],
+        Some(("Arial", "Bold")),
+        WHO,
+        lay,
+    ));
+    ok(save_style_to_theme(
+        &mut g, fx.layout, ids[0], "R", WHO, lay,
+    ));
+    let kept = ok(read_objects(&g, fx.layout))
+        .objects
+        .into_iter()
+        .find(|o| o.id == ids[0])
+        .map(|o| (o.label_key(), o.rotation()));
+    t.check(
+        "LAY-06 v1.6 a style write keeps the rotation",
+        kept == Some((Some(5), 2700)),
+        || format!("{kept:?}"),
     );
 
     // A formula the compiler refuses is retried as a comment (LOC-01).

@@ -2686,9 +2686,8 @@ pub fn layout_objects(
     for o in ids.iter().filter_map(|id| objs.get(*id)) {
         // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
         // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
-        // the XML form), `rotation` (tenths of a degree). 🔸 Where the
-        // label link and the rotation are stored is not specified:
-        // `LabelKey` and `rotation` are written 0.
+        // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
+        // is field 51 (0 without), `rotation` the style's entry 613.
         let ty = match o.kind {
             layouts::OBJ_FIELD => "Field".to_string(),
             _ => object_type(o),
@@ -2697,13 +2696,13 @@ pub fn layout_objects(
         let mut attrs = vec![
             ("type", ty),
             ("key", o.id.to_string()),
-            ("LabelKey", "0".to_string()),
+            ("LabelKey", o.label_key().unwrap_or(0).to_string()),
         ];
         if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
             attrs.push(("name", n.to_string()));
         }
         attrs.push(("flags", flags.to_string()));
-        attrs.push(("rotation", "0".to_string()));
+        attrs.push(("rotation", o.rotation().to_string()));
         x.el("Object", &attrs, |x| ctx.object_content(x, layout, objs, o));
     }
     Ok(x.s)

@@ -50,8 +50,9 @@
 //!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸).
 //!   An `Object` carries `type`, `key`, `LabelKey`, `name`, `flags`,
 //!   `rotation` (LAY-06 v1.5); `key` is ignored on paste (new objects get
-//!   new keys); 🔸 `LabelKey` and `rotation` are not stored (their
-//!   storage is not specified), so a re-copy writes 0;
+//!   new keys); a field's `LabelKey` is kept as written (field 51) and
+//!   `rotation` stored in the style's entry 613 (v1.6), the bounds as
+//!   given (already the rotated rectangle);
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
 use std::collections::BTreeMap;
@@ -67,6 +68,7 @@ use crate::occurrences::OccDef;
 use crate::options::{IndexLang, Options as FieldOptions};
 use crate::scripts::{self, Calc, FieldRef, ObjRef, Part, ScriptDef, Step};
 use crate::tables::{self, Author, Catalog, create_table, id_value, parse_id_value};
+use crate::themes::{ObjectStyle, PROP_ROTATION};
 use crate::tree::ItemKey;
 use crate::update::Layout as Storage;
 use crate::valuelists::{self, VlDef, create_value_list, read_value_lists};
@@ -1199,6 +1201,21 @@ impl Paster<'_> {
             let f = u64::from(f as u32);
             obj.record
                 .set(3, layouts::Value::Int(layouts::flags_from_xml(f)));
+        }
+        // LAY-06 v1.6 §2.5: a field's `LabelKey` is kept as written (field
+        // 51, none for 0); `rotation` goes to the style's entry 613.
+        if kind == layouts::OBJ_FIELD
+            && let Some(k) = num::<u64>(o, "LabelKey").filter(|&k| k != 0)
+        {
+            obj.record
+                .set(layouts::OBJ_LABEL_KEY, layouts::Value::Int(k));
+        }
+        if let Some(r) = num::<u64>(o, "rotation").filter(|&r| r != 0)
+            && let Some(mut s) = ObjectStyle::of(&obj.record)
+        {
+            s.local.insert(PROP_ROTATION, layouts::Prop::Int(r));
+            obj.record
+                .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
         let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
             .map_err(file_err)?;
