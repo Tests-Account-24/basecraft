@@ -280,11 +280,21 @@ pub fn display(
         current_year,
     };
     let loc = if use_system { system } else { file };
+    // v1.10 §2.11 (V53, V56): the record keeps a date or timestamp as text
+    // in the form it was produced, and « as entered » under the file's
+    // settings is that text; under the system's it is the value in the
+    // system's form (v1.4 §2.10, V47, V49).
     match data_type {
+        "Date" | "Timestamp"
+            if !use_system
+                && (fmt.date == DateFormat::AsEntered
+                    || (data_type == "Timestamp" && fmt.time.style == TimeStyle::AsEntered)) =>
+        {
+            stored.into()
+        }
         "Number" => number(stored, &fmt.number, file, system),
-        // v1.4 §2.10: « as entered » is the date in the active locale's
-        // form (`25/11/2020` with system settings, `11/25/2020` in an
-        // English file with its own); 🔸 an unreadable text as stored.
+        // v1.4 §2.10: « as entered » here is the date in the system's
+        // form; 🔸 an unreadable text as stored.
         "Date" => match cal15::text::parse_date(stored, &ctx) {
             Some((s, _)) => date_text(s, fmt, loc, system),
             None if fmt.date == DateFormat::AsEntered => stored.into(),
@@ -294,9 +304,9 @@ pub fn display(
         "Time" => cal15::text::parse_time(stored, &ctx)
             .map(|(us, _)| time_text(us, fmt, loc, system))
             .unwrap_or_default(),
-        // §2.9.6: either part as entered shows the whole as entered, in
-        // the active locale's form (v1.5 §2.11, V47); 🔸 an unreadable
-        // text as stored.
+        // §2.9.6: either part as entered shows the whole as entered, here
+        // in the system's form (v1.5 §2.11, V47); 🔸 an unreadable text as
+        // stored.
         "Timestamp"
             if fmt.date == DateFormat::AsEntered || fmt.time.style == TimeStyle::AsEntered =>
         {

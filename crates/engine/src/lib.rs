@@ -2349,25 +2349,10 @@ fn joins_key(op: fmp12::graph::JoinOp, left: &Value, right: &Value) -> bool {
 /// English one.
 /// Formats a value the way FileMaker stores it in this file's formats
 /// (`2/1/2026 2:13:33 PM` in an English file, `01/02/2026 14:35:26` in a
-/// French one).
+/// French one). Dates and timestamps are written in the form they are
+/// produced in, the file locale's (its header's order, leading zeros and
+/// 12-hour form), and keep it (LAY-03 v1.10 §2.11, V56).
 pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
-    use fmp12::schema::DateOrder;
-    // ponytail: zero padding follows the observed samples (US unpadded, D/M/Y padded).
-    let pad = loc.date_order != DateOrder::Mdy;
-    let date = |day: i64| {
-        let (y, m, d) = calc::value::civil(day);
-        let (m, d) = if pad {
-            (format!("{m:02}"), format!("{d:02}"))
-        } else {
-            (m.to_string(), d.to_string())
-        };
-        let sep = loc.date_separator;
-        match loc.date_order {
-            DateOrder::Mdy => format!("{m}{sep}{d}{sep}{y}"),
-            DateOrder::Dmy => format!("{d}{sep}{m}{sep}{y}"),
-            DateOrder::Ymd => format!("{y}{sep}{m}{sep}{d}"),
-        }
-    };
     let time = |t: &calc::num::Num| {
         let secs = t.to_f64().round() as i64;
         let (h, mi, se) = (secs / 3600, secs / 60 % 60, secs % 60);
@@ -2385,13 +2370,10 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
         }
     };
     match v {
-        Value::Date(d) => date(*d),
+        Value::Date(_) | Value::Timestamp(_) => {
+            calc::value::to_cal(v).to_text(format::elements(loc))
+        }
         Value::Time(t) => time(t),
-        Value::Timestamp(ts) => format!(
-            "{} {}",
-            date(calc::value::ts_date(ts)),
-            time(&calc::value::ts_time(ts))
-        ),
         Value::Number(_) if loc.decimal != '.' => {
             v.to_text().replace('.', &loc.decimal.to_string())
         }
@@ -3153,7 +3135,9 @@ pub(crate) mod tests {
             stored_text(&Value::Timestamp(ts.clone()), &en),
             "2/1/2026 2:05:09 PM"
         );
+        // A French file: its locale (and so its dates' form) is French.
         let fr = Locale {
+            language: 24,
             date_order: DateOrder::Dmy,
             decimal: ',',
             am: String::new(),

@@ -808,6 +808,7 @@ impl Default for Locale {
 /// `02`, date order (0 MDY, 1 DMY, 2 YMD), 4 format bytes, then the AM and
 /// PM strings (length byte + XOR-ed text).
 pub fn parse_locale(b: &[u8]) -> Option<Locale> {
+    use fmstore::locale_data::DateOrderByte;
     let u16c = |i: usize| char::from_u32(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32);
     let mut i = 29;
     let mut pascal = || {
@@ -824,9 +825,11 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         decimal: u16c(17)?,
         date_separator: u16c(19)?,
         time_separator: u16c(21)?,
-        date_order: match b.get(24)? {
-            1 => DateOrder::Dmy,
-            2 => DateOrder::Ymd,
+        // LAY-03 v1.10 V55: 3 and 4 as 0; 🔸 5, 6, 255 and the others
+        // (refused at open, no dates, not observed) read as 0 here.
+        date_order: match DateOrderByte::decode(*b.get(24)?) {
+            DateOrderByte::Order(fmlocale::DateOrder::Dmy) => DateOrder::Dmy,
+            DateOrderByte::Order(fmlocale::DateOrder::Ymd) => DateOrder::Ymd,
             _ => DateOrder::Mdy,
         },
         am,
@@ -836,18 +839,31 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
     })
 }
 
-/// The file's locale, or English (US) when the block is missing.
+/// The file's locale, or English (US) when the block is missing. A
+/// date-order byte 5 is refused as FileMaker refuses it, with the
+/// « version 1.0 » message (LAY-03 v1.10 V55).
 pub fn locale(file: &File) -> Result<Locale, Error> {
+    use fmstore::locale_data::DateOrderByte;
     let mut out = None;
+    let mut refused = false;
     let mut formats = Vec::new();
     file.walk_where(
         |a, _| a == 2,
         |path, c| match (int_path(path).as_deref(), c) {
-            (Some([2]), Chunk::Kv { key: 13, data }) => out = parse_locale(data),
+            (Some([2]), Chunk::Kv { key: 13, data }) => {
+                refused = data.get(24).copied().map(DateOrderByte::decode)
+                    == Some(DateOrderByte::Refused);
+                out = parse_locale(data);
+            }
             (Some([2]), Chunk::Kv { key: 134, data }) => formats = data.to_vec(),
             _ => {}
         },
     )?;
+    if refused {
+        return Err(Error::Header(
+            fmstore::header::HeaderError::UnsupportedVersion,
+        ));
+    }
     Ok(Locale {
         formats,
         ..out.unwrap_or_default()

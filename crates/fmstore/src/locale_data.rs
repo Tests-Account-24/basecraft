@@ -1,7 +1,7 @@
 //! LAY-03 v1.5–v1.9 §2.11: the file's own locale data, key `0D` of root
-//! node `02`: a fixed 29-byte header (v1.8–v1.9: byte 5 the time flags,
-//! 2-byte separators from byte 9, byte 24 the date order; 🔸 the other
-//! bytes not decoded), then 57 texts in a
+//! node `02`: a fixed 29-byte header (v1.8–v1.10: byte 5 the time flags,
+//! 2-byte separators from byte 9, byte 24 the date order; byte 4 has no
+//! visible role (V54); 🔸 the other bytes not decoded), then 57 texts in a
 //! fixed order, the last ending the value: AM, PM, a third text (🔸),
 //! the currency symbol, `+`, `-`, the 7 weekdays (Sunday first) and their
 //! 7 abbreviations, the 12 months and their 12 abbreviations, the 4
@@ -48,9 +48,38 @@ pub struct LocaleData {
     pub decimal_sep: char,
     pub date_sep: char,
     pub time_sep: char,
-    /// Header byte 24 (v1.8): 0 M-D-Y, 1 D-M-Y, 2 Y-M-D; `None` for
-    /// another value (the preset's kept).
-    pub date_order: Option<DateOrder>,
+    /// Header byte 24.
+    pub date_order: DateOrderByte,
+}
+
+/// Header byte 24, the date order (v1.8, v1.10 V55). A writer uses only
+/// 0, 1 or 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateOrderByte {
+    /// 0, 3 and 4: M-D-Y; 1: D-M-Y; 2: Y-M-D.
+    Order(DateOrder),
+    /// 5: FileMaker refuses to open the file (« … a été créé par la
+    /// version 1.0 de FileMaker et ne peut pas être ouvert par cette
+    /// version »).
+    Refused,
+    /// 6 and 255: the file opens, but dates are written empty (a
+    /// timestamp shows only its time) and date text does not parse.
+    NoDates,
+    /// 🔸 7–254: not observed.
+    Unknown,
+}
+
+impl DateOrderByte {
+    pub fn decode(b: u8) -> Self {
+        match b {
+            0 | 3 | 4 => Self::Order(DateOrder::Mdy),
+            1 => Self::Order(DateOrder::Dmy),
+            2 => Self::Order(DateOrder::Ymd),
+            5 => Self::Refused,
+            6 | 255 => Self::NoDates,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// The fixed header (v1.6).
@@ -103,20 +132,15 @@ impl LocaleData {
             decimal_sep: ch(17)?,
             date_sep: ch(19)?,
             time_sep: ch(21)?,
-            date_order: match v[24] {
-                0 => Some(DateOrder::Mdy),
-                1 => Some(DateOrder::Dmy),
-                2 => Some(DateOrder::Ymd),
-                _ => None,
-            },
+            date_order: DateOrderByte::decode(v[24]),
         })
     }
 
     /// `base` with this file's AM/PM texts, currency symbol, names,
     /// quarters, long-date separators, and the header's 12-hour form,
-    /// leading zeros, separators and date order (v1.8–v1.9). 🔸 An « as
-    /// entered » value keeps the form it was entered in (v1.9), stored
-    /// somewhere not found: it takes the current header's.
+    /// leading zeros, separators and date order (v1.8–v1.10): the form a
+    /// value is produced in. An « as entered » value keeps its own form
+    /// in the record's stored text (v1.10 V56), not this one.
     pub fn apply(&self, base: &LocaleElements) -> LocaleElements {
         LocaleElements {
             am: self.am.clone(),
@@ -139,7 +163,12 @@ impl LocaleData {
             decimal_sep: self.decimal_sep,
             date_sep: self.date_sep,
             time_sep: self.time_sep,
-            date_order: self.date_order.unwrap_or(base.date_order),
+            // 🔸 no form for « dates written empty » (6, 255): the
+            // preset's order, as for an unobserved value.
+            date_order: match self.date_order {
+                DateOrderByte::Order(o) => o,
+                _ => base.date_order,
+            },
             ..base.clone()
         }
     }

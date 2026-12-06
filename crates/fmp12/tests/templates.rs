@@ -200,6 +200,34 @@ fn locales() {
     assert_eq!((l("sv").date_order, l("sv").date_separator), (Ymd, '-'));
 }
 
+/// LAY-03 v1.10 V55: locale header byte 24 = 5 is refused with the
+/// « version 1.0 » message; 3 and 4 read as 0 (M-D-Y), 2 as Y-M-D.
+#[test]
+fn date_order_byte() {
+    use fmp12::schema::DateOrder::*;
+    let blank = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/blank.fmp12")).unwrap();
+    // The French header (§2.11): `00000018`, `00F3`, `00`.
+    let at = blank
+        .windows(7)
+        .position(|w| w == [0, 0, 0, 0x18, 0, 0xF3, 0])
+        .unwrap();
+    let with = |b: u8| {
+        let mut f = blank.clone();
+        f[at + 24] = b;
+        fmp12::schema::locale(&fmp12::File::from_bytes(f).unwrap())
+    };
+    assert_eq!(with(1).unwrap().date_order, Dmy);
+    assert_eq!(with(2).unwrap().date_order, Ymd);
+    assert_eq!(with(3).unwrap().date_order, Mdy);
+    assert_eq!(with(4).unwrap().date_order, Mdy);
+    assert!(matches!(
+        with(5),
+        Err(fmp12::Error::Header(
+            fmstore::header::HeaderError::UnsupportedVersion
+        ))
+    ));
+}
+
 /// `write::sort_key` reproduces FileMaker's store order on every template.
 #[test]
 fn entries_are_in_store_order() {

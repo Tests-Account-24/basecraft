@@ -48,12 +48,12 @@ pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8;
     let system = fmlocale::system_locale();
     let use_system = calc::functions::use_system_formats().0;
     let show = |v: &Value, ty| {
-        // Dates and timestamps in the file locale's form, the stored
-        // fraction of seconds kept (LAY-03 v1.6 §2.11, V39).
-        let stored = match v {
-            Value::Date(_) | Value::Timestamp(_) => calc::value::to_cal(v).to_text(el),
-            _ => crate::stored_text(v, loc),
-        };
+        // The value's stored text (LAY-03 v1.10 §2.11, V56).
+        // ponytail: re-produced from the typed value in the file locale's
+        // current form, so a record entered under another header form
+        // shows « as entered » in today's; pass the record's raw text to
+        // show its own.
+        let stored = crate::stored_text(v, loc);
         cal01::display::display(&stored, ty, cf, year, el, system, use_system)
     };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
