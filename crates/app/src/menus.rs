@@ -2651,7 +2651,7 @@ mod tests {
             let bar = app.menu_bar_model(&ctx);
             for d in diff(&annex(text), &rows(&bar)) {
                 // Greyed where the machine has no ODBC driver (CI on Linux).
-                if !cfg!(windows) && d.contains("ODBC") {
+                if !cfg!(windows) && mode == "browse" && d.contains("Source de données ODBC") {
                     continue;
                 }
                 found.push(format!("{mode}\t{d}"));
@@ -2661,7 +2661,6 @@ mod tests {
         let known: Vec<(String, String)> = include_str!("../tests/app01/known.tsv")
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .filter(|l| cfg!(windows) || !l.contains("ODBC"))
             .map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
                 (f[0].to_string(), format!("{}\t{}", f[1], f[2]))
