@@ -227,8 +227,21 @@ impl App {
         self.insert_text(ctx, f, &text);
     }
 
-    /// Insert › From Index…: the field's values in all records, sorted.
+    /// Whether the insert target is a global field (REC-02 v1.2 J10).
+    pub(crate) fn in_global(&mut self, ctx: &egui::Context) -> bool {
+        let (Some(f), Some(d)) = (self.insert_target(ctx), self.doc.as_ref()) else {
+            return false;
+        };
+        f.record
+            .is_some_and(|(t, _, key)| d.db.table(t).is_some_and(|x| x.is_global(key)))
+    }
+
+    /// Insert › From Index…: the field's values in all records, sorted;
+    /// nothing in a global field (J10).
     pub(crate) fn open_index(&mut self, ctx: &egui::Context) {
+        if self.in_global(ctx) {
+            return;
+        }
         let Some(f) = self.insert_target(ctx) else {
             return;
         };

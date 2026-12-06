@@ -373,7 +373,7 @@ impl Engine {
                     .ok_or(err::TABLE_MISSING)?
                     .records
                     .len();
-                self.open = None;
+                self.close_open();
                 let all: Vec<usize> = (0..n).collect();
                 if dialog {
                     return Ok(confirm_delete(
@@ -487,10 +487,12 @@ impl Engine {
                 if let Some(name) = self.window_name(host, frame, s)?
                     && let Some(i) = self.window_at(host, &name)?
                 {
-                    self.windows.remove(i);
+                    let w = self.windows.remove(i);
+                    self.locks.close_window(w.id);
                     return Ok(Flow::Next);
                 }
                 self.commit(host)?;
+                self.locks.close_window(host.window().id);
                 match self.windows.pop() {
                     Some(w) => {
                         *host.window() = w;
@@ -786,16 +788,23 @@ impl Engine {
                 w.sort = fields;
                 Ok(Flow::Next)
             })(),
-            // Transactions: every table as it was at Open Transaction. A
-            // sub-script's Open and Commit (one already open) are skipped.
+            // Transactions (REC-07): the records as they were at Open
+            // Transaction. One already open goes on (`fmstore`'s
+            // `Transaction::open`: a sub-script sees its caller's, §2.7).
             OPEN_TRANSACTION => (|| {
                 if self.transaction.is_some() {
-                    return Err(error::UNAVAILABLE);
+                    return Ok(Flow::Next);
                 }
                 self.commit(host)?;
                 let w = host.window().clone();
+                let records = host
+                    .db()
+                    .tables
+                    .iter()
+                    .map(|t| (t.id, t.records.clone()))
+                    .collect();
                 self.transaction = Some(crate::Transaction {
-                    tables: host.db().tables.clone(),
+                    records,
                     found: w.found,
                     current: w.current,
                     level: 0,
@@ -804,17 +813,20 @@ impl Engine {
                 });
                 Ok(Flow::Next)
             })(),
+            // Outside a block: the record is committed, 0 (`fmstore`'s
+            // `Transaction::commit`).
             COMMIT_TRANSACTION => (|| {
                 self.commit(host)?;
-                self.transaction.take().ok_or(err::COMMAND_INVALID)?;
+                self.transaction = None;
                 Ok(Flow::Next)
             })(),
             // Revert Transaction: `0x100` with a condition ([128]), `0x200`
             // with an error code ([129]) and its message ([130]), as FileMaker
             // 26 writes them; a slot without its bit does not count.
+            // Outside a block: nothing, 0 (`fmstore`'s `Transaction::revert`).
             REVERT_TRANSACTION => (|| {
                 if self.transaction.is_none() {
-                    return Err(error::UNAVAILABLE);
+                    return Ok(Flow::Next);
                 }
                 let cond = p.calc(0).filter(|_| o & 0x100 != 0);
                 if cond.is_some() && !self.truth(host, frame, &cond)? {
@@ -1329,7 +1341,8 @@ impl Engine {
         s: &Step,
         layout: Option<u32>,
     ) -> Result<Flow, u32> {
-        self.commit(host)?;
+        // The record stays open, held by the window left behind (REC-07
+        // §2.5, X10).
         let name = match s.raw_params.calc(0) {
             Some(c) => self.eval(host, frame, &c)?.to_text(),
             None => String::new(),
@@ -1343,6 +1356,7 @@ impl Engine {
             name
         };
         let mut w = host.window().clone();
+        w.id = 1 + self.windows.iter().map(|x| x.id).fold(w.id, u32::max);
         w.name = name;
         w.field = None;
         w.object.clear();
