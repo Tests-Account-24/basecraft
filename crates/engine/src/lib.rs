@@ -213,9 +213,10 @@ pub struct Database {
     pub access: Access,
     /// File › Manage › Custom Functions.
     pub custom_functions: CustomFunctions,
-    /// Base directories of external container storage: (id, path relative
-    /// to the database's folder), [`fmp12::containers::base_directories`].
-    pub base_directories: Vec<(u32, String)>,
+    /// The base folder of external container storage, relative to the
+    /// database's folder (REC-08 v1.3 §2.1,
+    /// [`fmstore::containers::base_folder`]).
+    pub base_folder: String,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -539,7 +540,7 @@ impl Database {
                 .unwrap_or_default(),
             occurrences,
             custom_functions,
-            base_directories: fmp12::containers::base_directories(file)?,
+            base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -817,16 +818,11 @@ impl Database {
         Ok(changed)
     }
 
-    /// Folder of the first base directory ("[database location]/…").
+    /// The base folder of external storage ("[database location]/…").
     // ponytail: other base directories and absolute ones are not used.
     #[cfg(not(target_arch = "wasm32"))]
     fn external_base(&self, dir: &std::path::Path) -> std::path::PathBuf {
-        let rel = self
-            .base_directories
-            .iter()
-            .min_by_key(|(id, _)| *id)
-            .map_or("", |(_, p)| p.as_str());
-        dir.join(rel)
+        dir.join(&self.base_folder)
     }
 
     /// Adds a table (with its occurrence and layout); returns its id.
@@ -3362,7 +3358,7 @@ pub(crate) mod tests {
             locale: Locale::default(),
             data_entry: Default::default(),
             custom_functions: Default::default(),
-            base_directories: vec![],
+            base_folder: String::new(),
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),

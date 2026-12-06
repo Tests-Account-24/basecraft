@@ -131,6 +131,29 @@ fn h07_key_04() {
     assert_eq!(entry_md5(&renamed, bytes), entry_md5(&ext, bytes));
 }
 
+/// R01–R05: the reference lines, the relative one computed.
+#[test]
+fn r01_r05_reference_lines() {
+    use fmstore::containers::{reference_text, relative_path};
+    let abs = "/C:/u/sto8src/ref.txt";
+    let rel = relative_path("/C:/u/ctn/", abs);
+    assert_eq!(rel, "../sto8src/ref.txt");
+    assert_eq!(relative_path("/C:/u/ctn/", "/C:/u/ctn/ref.txt"), "ref.txt");
+    assert_eq!(
+        reference_text(None, &rel, abs, "win"),
+        "file:../sto8src/ref.txt\rfilewin:/C:/u/sto8src/ref.txt"
+    );
+    assert_eq!(
+        reference_text(
+            Some((3, 2)),
+            "../sto8src/pn.png",
+            "/C:/u/sto8src/pn.png",
+            "win"
+        ),
+        "size:3,2\rimage:../sto8src/pn.png\rimagewin:/C:/u/sto8src/pn.png"
+    );
+}
+
 #[test]
 fn h06_name_clash() {
     assert_eq!(free_name("p.png", |_| false), "p.png");

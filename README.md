@@ -139,9 +139,9 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
 | SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
-| REC-06 Serials and UUIDs | ✅ v1.2 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )` |
-| REC-02 Global fields | ✅ v1.2 | ✅ `fmstore` + `fmfind` | 🟡 `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » on calculations not read |
-| REC-07 Locking and transactions | ✅ v1.2 | ✅ `fmstore` | ✅ `script` (revert on error, editor check, locks between windows; records copied at Open Transaction) |
+| REC-06 Serials and UUIDs | ✅ v1.3 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )`; v1.3 `Length` of a text serial in a number field not yet (needs cal01's number to keep its typed text) |
+| REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |
+| REC-07 Locking and transactions | ✅ v1.3 | ✅ `fmstore` | ✅ `script` (revert on error by the v1.3 rule, editor check, locks between windows, Revert and Open options, errors at commit; records copied at Open Transaction) |
 | SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
 | SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`) |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts, the error state around trigger scripts (`callstack`) |
@@ -154,7 +154,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
-| REC-08 Containers | ✅ v1.3 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage |
+| REC-08 Containers | ✅ v1.4 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage, base folder from catalogue 38, `D8` on new entries, by-reference lines, GetContainerAttribute storage types |
 | STO-05 Consistent writing | ✅ v1.1 | ✅ `fmstore` | ✅ in place by default (app and CLI `--in-place`); check at an unclean opening with `Recuperer.log`, damaged files refused; opt-out `in_place_saves=false` / `--whole-file`; encrypted files and the web build are written whole |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
 | SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |

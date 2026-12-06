@@ -288,12 +288,19 @@ fn transparent(d: &[u8]) -> bool {
 /// Bytes FileMaker stores for a container: each stream plus 8 (the data,
 /// `FNAM` with the kind and the name, and `SIZE` and `DPI_` for pictures);
 /// for a reference, the path.
+/// In open storage (REC-08 v1.3 A01, A02) the content stays out: `FNAM`,
+/// `REMO` (8 bytes, the folder, `00`) and the picture streams (49 for a
+/// 9-byte text, 73 for a PNG at 96 dpi).
 fn internal_size(c: &Container, picture: bool) -> usize {
     if !c.path.is_empty() {
         return c.path.len();
     }
     let kind = if picture { 5 } else { 4 };
-    let mut n = c.data.len() + 8 + 4 + 1 + kind + 2 + c.name.len() + 8;
+    let content = match external_folder(c) {
+        Some(folder) => 8 + folder.len() + 1,
+        None => c.data.len(),
+    };
+    let mut n = content + 8 + 4 + 1 + kind + 2 + c.name.len() + 8;
     if picture {
         n += 12;
         if image_dpi(&c.data).is_some() {
@@ -301,6 +308,14 @@ fn internal_size(c: &Container, picture: bool) -> usize {
         }
     }
     n
+}
+
+/// The folder of a file in open storage, from its `GetAsText`
+/// (`remote:p.png¶…¶PNGf:fnd/fE/p_1.png` → `fnd/fE/`).
+fn external_folder(c: &Container) -> Option<&str> {
+    let last = c.remote.rsplit('\r').next()?;
+    let path = last.split_once(':')?.1;
+    Some(&path[..path.rfind('/').map_or(0, |i| i + 1)])
 }
 
 /// GetContainerAttribute ( field ; attributeName ): the General, Image and
@@ -342,18 +357,24 @@ fn attribute(c: &Container, attr: &str) -> Value {
     };
     let dpi = image_dpi(&c.data).unwrap_or(72);
     let num = |n: usize| Value::int(n as i64);
+    // REC-08 v1.3 §2.6 (A01–A03): embedded, open storage, reference.
+    let outside = reference || external_folder(c).is_some();
+    let storage = if reference {
+        "File Reference"
+    } else if outside {
+        "External (Open)"
+    } else {
+        "Embedded"
+    };
+    let external_size = if outside { c.data.len() } else { 0 };
     match attr.to_ascii_lowercase().as_str() {
         "filename" => Value::text(name),
-        "storagetype" => Value::text(if reference {
-            "File Reference"
-        } else {
-            "Embedded"
-        }),
+        "storagetype" => Value::text(storage),
         "md5" => Value::Text(md5()),
         "filesize" => num(c.data.len()),
         "internalsize" => num(internal_size(c, picture)),
-        "externalsize" => num(if reference { c.data.len() } else { 0 }),
-        "externalfiles" => num(reference as usize),
+        "externalsize" => num(external_size),
+        "externalfiles" => num(outside as usize),
         "width" => size.map_or_else(Value::empty, |s| num(s.0 as usize)),
         "height" => size.map_or_else(Value::empty, |s| num(s.1 as usize)),
         "dpiwidth" | "dpiheight" if picture => num(dpi as usize),
@@ -361,17 +382,11 @@ fn attribute(c: &Container, attr: &str) -> Value {
         "orientation" if jpeg => num(1),
         "all" => {
             let mut s = format!(
-                "[General]\rFilename: {name}\rStorage Type: {}\rMD5: {}\rFile Size: {}\rInternal Size: {}\rExternal Size: {}\rExternal Files: {}",
-                if reference {
-                    "File Reference"
-                } else {
-                    "Embedded"
-                },
+                "[General]\rFilename: {name}\rStorage Type: {storage}\rMD5: {}\rFile Size: {}\rInternal Size: {}\rExternal Size: {external_size}\rExternal Files: {}",
                 md5(),
                 c.data.len(),
                 internal_size(c, picture),
-                if reference { c.data.len() } else { 0 },
-                reference as u8,
+                outside as u8,
             );
             if let Some((w, h)) = size {
                 let t = transparent(&c.data);
@@ -478,6 +493,43 @@ mod tests {
         assert_eq!(attribute(&r, "filename").to_text(), "blue.jpg");
         assert_eq!(attribute(&r, "storageType").to_text(), "File Reference");
         assert_eq!(attribute(&r, "internalSize").to_text(), "28");
+    }
+
+    /// REC-08 v1.3 A01, A02: open storage keeps `FNAM`, `REMO` and the
+    /// picture streams inside; the file is outside.
+    #[test]
+    fn container_attributes_open_storage() {
+        let general = |c: &Container| {
+            [
+                "storageType",
+                "fileSize",
+                "internalSize",
+                "externalSize",
+                "externalFiles",
+            ]
+            .map(|a| attribute(c, a).to_text())
+            .join("|")
+        };
+        let f1 = Container {
+            name: "f1.txt".into(),
+            data: b"content 1".to_vec(),
+            remote: "remote:f1.txt\rFILE:fnd/fE/f1.txt".into(),
+            ..Default::default()
+        };
+        assert_eq!(general(&f1), "External (Open)|9|49|9|1", "A02");
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png.extend(b"\0\0\0\x09pHYs");
+        png.extend([0, 0, 0x0E, 0xC4, 0, 0, 0x0E, 0xC4, 1]);
+        let p = Container {
+            name: "p.png".into(),
+            data: png,
+            remote: "remote:p.png\rsize:3,2\rDPI:96\rPNGf:fnd/fE/p.png".into(),
+            ..Default::default()
+        };
+        let n = p.data.len();
+        assert_eq!(general(&p), format!("External (Open)|{n}|73|{n}|1"), "A01");
+        assert_eq!(attribute(&p, "dpiWidth").to_text(), "96");
     }
 
     #[test]

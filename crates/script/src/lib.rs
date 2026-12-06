@@ -343,6 +343,12 @@ pub trait Host {
         let _ = path;
         Err(error::UNAVAILABLE)
     }
+    /// The database file's folder ([`files::Disk::folder`]): the relative
+    /// line of an insert by reference (REC-08 v1.3 R01–R05). `None` for a
+    /// file never saved.
+    fn database_folder(&mut self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Import Records from a folder (IO-06): [`files::Disk::folder`].
     fn folder_source(
         &mut self,
