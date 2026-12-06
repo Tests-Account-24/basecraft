@@ -668,20 +668,15 @@ struct Raw {
 /// Occurrence and field id of a merge field stored by reference in a text
 /// object's `.[1]` node (the text between `<<` and `>>`), read by
 /// `fmstore::merge::decode_ref` (LAY-09 §2.3: `0003D000020106` is
-/// occurrence `03 D00002`, field 6; v1.2 §2.4: bare or after U+0001
-/// U+0001 / U+0002 U+000E). `None` for a merge field by name.
-///
-/// 🔸 Kept from the old reader: other leading control characters (U+0001
-/// U+0002 U+0010 before a 16-digit reference, not in LAY-09) are skipped
-/// too.
+/// occurrence `03 D00002`, field 6; v1.3 §2.4: bare or after U+0001
+/// U+0001 / U+0002 and the digit count). `None` for a merge field by name.
 pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
-    let r = fmstore::merge::decode_ref(inner)
-        .or_else(|| fmstore::merge::decode_ref(inner.trim_start_matches(|c: char| c < ' ')))?;
+    let r = fmstore::merge::decode_ref(inner)?;
     Some((crate::store_id(r.occurrence), crate::store_id(r.field)))
 }
 
 /// The stored reference of field `field` of occurrence `to` (the inverse
-/// of [`merge_ref`]): LAY-09 v1.2 §2.4's prefix (`qualified`: written
+/// of [`merge_ref`]): LAY-09 v1.3 §2.4's prefix (`qualified`: written
 /// with its occurrence name, `<<TO::Field>>`), then the hex.
 pub fn merge_ref_text(to: u32, field: u32, qualified: bool) -> String {
     let hex: String = break_field_bytes(to, field)
@@ -689,12 +684,10 @@ pub fn merge_ref_text(to: u32, field: u32, qualified: bool) -> String {
         .skip(2)
         .map(|b| format!("{b:02X}"))
         .collect();
-    let prefix = if qualified {
-        fmstore::merge::MERGE_QUALIFIED
-    } else {
-        fmstore::merge::MERGE_OWN
-    };
-    format!("{prefix}{hex}")
+    format!(
+        "{}{hex}",
+        fmstore::merge::merge_prefix(qualified, hex.len())
+    )
 }
 
 /// Character style of a run of a text object (`.[1].[255]` key 1,

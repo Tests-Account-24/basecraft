@@ -556,6 +556,65 @@ fn io08_vectors() {
         || format!("{p:?}"),
     );
 
+    // LAY-06 v1.3 §2.5 (V02): XML `flags` → stored field 3, and the
+    // copy writes them back in the XML form.
+    let v02: [(u64, u64); 14] = [
+        (0, 0x3000_0000),
+        (0x1000_0000, 0x2000_0000),
+        (0x2000_0000, 0x1000_0000),
+        (0x4000_0000, 0x7000_0000),
+        (0x8000_0000, 0xB000_0000),
+        (0x1, 0x3000_0001),
+        (0x4, 0x3000_0004),
+        (0x1_0000, 0x3001_0000),
+        (0x20_0000, 0x3020_0000),
+        (0x800_0000, 0x3800_0000),
+        (0x2, 0x3000_0000),
+        (0x2_0000, 0x3000_0000),
+        (0x40_0000, 0x3000_0000),
+        (0x80_0000, 0x3000_0000),
+    ];
+    let body: String = v02
+        .iter()
+        .enumerate()
+        .map(|(i, (x, _))| {
+            format!(
+                "<Object type=\"Text\" flags=\"{x}\"><Bounds top=\"{}\" left=\"0\" bottom=\"{}\" right=\"40\"/><Text><StyledText><Data>v02-{i}</Data></StyledText></Text></Object>",
+                10 * i,
+                10 * i + 8
+            )
+        })
+        .collect();
+    let snippet =
+        format!("<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{body}</Layout></fmxmlsnippet>");
+    let mut g = f.clone();
+    ok(paste(
+        &mut g,
+        &snippet,
+        Target::Layout(fx.layout),
+        None,
+        WHO,
+        lay,
+    ));
+    let objs = ok(read_objects(&g, fx.layout));
+    let got: Vec<u64> = (0..v02.len())
+        .map(|i| {
+            let t = format!("v02-{i}");
+            objs.objects
+                .iter()
+                .find(|o| o.text.as_deref() == Some(t.as_str()))
+                .map_or(0, |o| o.flags)
+        })
+        .collect();
+    let want: Vec<u64> = v02.iter().map(|v| v.1).collect();
+    t.check("LAY-06 V02 pasted flags", got == want, || {
+        format!("{got:X?}")
+    });
+    let written = c1b.windows(9).filter(|w| w == b"flags=\"0\"").count();
+    t.check("LAY-06 copied objects carry flags", written == 26, || {
+        format!("{written}")
+    });
+
     // A formula the compiler refuses is retried as a comment (LOC-01).
     let mut g = f.clone();
     let bad = "<fmxmlsnippet type=\"FMObjectList\"><Step enable=\"True\" id=\"103\" name=\"x\"><Calculation><![CDATA[1 !! 2]]></Calculation></Step></fmxmlsnippet>";

@@ -202,16 +202,25 @@ fn page_count(pdf: &[u8]) -> usize {
 /// each `<glyphs> Tj` shown as `(text) Tj` through its font's ToUnicode
 /// map (text escaped as in a PDF string).
 fn view(pdf: &[u8]) -> String {
+    String::from_utf8_lossy(pdf).into_owned() + &page_views(pdf).concat()
+}
+
+/// Each page's content streams as [`view`] shows them, in object order.
+fn page_views(pdf: &[u8]) -> Vec<String> {
     use fmstore::pdf::{PdfObj, PdfReader};
     use std::collections::HashMap;
     let rd = PdfReader::parse(pdf).unwrap();
     let get = |o: &PdfObj| rd.resolve(o).unwrap();
-    let mut out = String::from_utf8_lossy(pdf).into_owned();
+    let mut pages = Vec::new();
     for &n in rd.xref.keys() {
         let Some(page) = rd.object(n) else { continue };
         if page.get("Type").and_then(PdfObj::name) != Some("Page") {
             continue;
         }
+        pages.push(String::new());
+        let Some(out) = pages.last_mut() else {
+            continue;
+        };
         let res = get(page.get("Resources").unwrap());
         let mut fonts: HashMap<String, HashMap<String, String>> = HashMap::new();
         if let Some(f) = res.get("Font") {
@@ -262,7 +271,7 @@ fn view(pdf: &[u8]) -> String {
             }
         }
     }
-    out
+    pages
 }
 
 /// `/BaseFont` of font resource `name` (`FN1`…) of the first page.
@@ -566,6 +575,39 @@ fn running_totals_in_bodies_and_sub_summaries() {
         })
         .collect();
     assert_eq!(body, ["40", "60", "70", "100", "100"]);
+}
+
+/// PRN-01 v1.5 §2.7 (PR12): a body cut across pages (option 64) splits
+/// its 40-line text between its lines; no line is printed twice.
+#[test]
+fn cut_text_splits_between_lines() {
+    let mut db = db(&[("Ada", "X", "1"), ("Bob", "X", "1")]);
+    let l = &mut db.layouts[0];
+    // Body 600 pt: record 2 has 60 pt left on page 1 (720 − 40 − 20).
+    l.parts[2].height = 600.0;
+    l.parts[2].options = 64;
+    for p in &mut l.parts[3..] {
+        p.top += 580.0;
+    }
+    for o in &mut l.objects[5..] {
+        o.bounds.top += 580.0;
+        o.bounds.bottom += 580.0;
+    }
+    let text: Vec<String> = (1..=40).map(|k| format!("L{k}")).collect();
+    let mut t = obj(9, 61.0, 300.0, None, Some(&text.join("\r")));
+    t.bounds.bottom = 640.0;
+    l.objects.push(t);
+    let (bytes, n) = pdf(&db, &Charts::new(), 1, &[0, 1], &[], &Paper::letter(), None).unwrap();
+    assert_eq!(n, 2);
+    let pages = page_views(&bytes);
+    let count = |p: &str, k: usize| p.matches(&format!("(L{k}) Tj")).count();
+    let first: Vec<usize> = (1..=40).filter(|&k| count(&pages[0], k) == 2).collect();
+    // Page 1: record 1 whole, record 2's first lines; page 2 the rest.
+    assert!(!first.is_empty() && first.len() < 10, "{first:?}");
+    for k in 1..=40 {
+        assert_eq!(count(&pages[0], k) + count(&pages[1], k), 2, "L{k}");
+    }
+    assert_eq!(count(&pages[1], 40), 1);
 }
 
 #[test]

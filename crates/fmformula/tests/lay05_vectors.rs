@@ -816,6 +816,50 @@ fn lay05_vectors() {
     );
     t.section("v1.3 Find-mode flag, operators 14–20, pasted conditions", m);
 
+    // v1.4 M07: the calculation `05` of operators 13–20 (x = 3).
+    let m = t.mark();
+    for (op, src) in [
+        (13, "IsEmpty ( Self )"),
+        (14, "GetAsDate ( Self ) < Get ( CurrentDate )"),
+        (15, "GetAsDate ( Self ) = Get ( CurrentDate )"),
+        (16, "GetAsDate ( Self ) > Get ( CurrentDate )"),
+        (17, "( Get ( CurrentDate ) - GetAsDate ( Self ) ) > 3"),
+        (18, "( GetAsDate ( Self ) - Get ( CurrentDate ) ) > 3"),
+        (19, "( Get ( CurrentDate ) - GetAsDate ( Self ) ) < 3"),
+        (20, "( GetAsDate ( Self ) - Get ( CurrentDate ) ) < 3"),
+    ] {
+        let c = ok(value_condition(
+            op,
+            if op >= 17 { "3" } else { "" },
+            DataType::Date,
+            &style(true, false, None),
+            loc(),
+            &cf.names,
+        ));
+        t.check(
+            &format!("M07 operator {op}: 05 = {src}"),
+            c.calc == Some(cf.c(src)),
+            || format!("{:?}", c.calc),
+        );
+    }
+    for (op, exec) in [(13, "4EFA00"), (14, "416BFA009B02")] {
+        let c = ok(value_condition(
+            op,
+            "",
+            DataType::Date,
+            &style(true, false, None),
+            loc(),
+            &cf.names,
+        ));
+        let got = c.calc.map(|c| x(&c.exec)).unwrap_or_default();
+        t.check(
+            &format!("M07 operator {op}: 06 = {exec}"),
+            got == exec,
+            || got.clone(),
+        );
+    }
+    t.section("v1.4 stored calculations of operators 13–20", m);
+
     println!("LAY-05 summary:");
     for l in &t.lines {
         println!("  {l}");

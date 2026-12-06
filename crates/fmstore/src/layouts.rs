@@ -223,6 +223,19 @@ pub const ANCHOR_TOP: u64 = 0x2000_0000;
 pub const ANCHOR_RIGHT: u64 = 0x4000_0000;
 pub const ANCHOR_BOTTOM: u64 = 0x8000_0000;
 pub const ANCHORS: u64 = 0xF000_0000;
+/// LAY-06 v1.3 §2.5: the bits of clipboard layout XML's `flags` copied
+/// into field 3 as they are: 1, 4 … `00010000`, `00200000`, `01000000` …
+/// `08000000`. The others below the anchors (2, `00020000` … `00100000`,
+/// `00400000`, `00800000`) are dropped.
+pub const XML_FLAGS_COPIED: u64 = 0x0F21_FFFD;
+
+/// LAY-06 v1.3 §2.5: field 3 from clipboard layout XML's `flags`: the
+/// left and top anchor bits inverted (set = no anchor), right and bottom
+/// as they are, [`XML_FLAGS_COPIED`] copied, the rest dropped. The same
+/// mapping gives the XML `flags` of a stored word (the kept bits).
+pub fn flags_from_xml(xml: u64) -> u64 {
+    (!xml & (ANCHOR_LEFT | ANCHOR_TOP)) | (xml & (ANCHOR_RIGHT | ANCHOR_BOTTOM | XML_FLAGS_COPIED))
+}
 /// PRN-01 v1.2 §2.5: field 3's « Masquer à l'impression » and « Glisser
 /// vers la gauche » bits.
 pub const OBJ_HIDE_WHEN_PRINTING: u64 = 0x0000_0200;
