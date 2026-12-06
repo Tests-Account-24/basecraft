@@ -608,3 +608,139 @@ fn json_unlisted_functions() {
         assert!(text(src).starts_with(start), "{src}: {}", text(src));
     }
 }
+
+// ---------------------------------------------------------------- round 3
+// The round-3 answers (2026-12-06): CAL-16 v1.7 (MM07), CAL-18 v1.5 §2.9
+// (J40–J44). CAL-17 v1.5 (LK15) is in `cal17.rs`'s host.
+
+/// CAL-16 v1.7 §2.8 (MM07): `Min` is the same pass as `Max`; a text with
+/// no number compares as 0 against a number.
+#[test]
+fn mm07_min_and_text_as_zero() {
+    let rows: Vec<(&str, &str, u32)> = [
+        (r#"Min ( "10" ; "9" ; 5 )"#, "5"),
+        (r#"Min ( 5 ; "10" ; "9" )"#, "5"),
+        (r#"Min ( "abc" ; 5 ; "9" )"#, "9"),
+        (r#"Min ( 5 ; "abc" )"#, "abc"),
+        (r#"Min ( "abc" ; 5 )"#, "abc"),
+        (r#"Max ( 5 ; "abc" )"#, "5"),
+        (r#"Min ( "abc" ; -5 )"#, "-5"),
+        (r#"Max ( "abc" ; -5 )"#, "abc"),
+        (r#"Min ( "abc" ; "b" )"#, "abc"),
+        (r#"Min ( "9" ; 10 )"#, "9"),
+        (r#"Max ( "9" ; 10 )"#, "10"),
+        (r#"Min ( "x" ; "abc" ; 5 )"#, "abc"),
+        (r#"Max ( "abc" ; "x" ; 5 )"#, "5"),
+        (r#"Min ( 5 ; "x" ; "abc" )"#, "abc"),
+    ]
+    .iter()
+    .map(|&(s, t)| (s, t, 0))
+    .collect();
+    check(fr(), &rows);
+}
+
+/// CAL-18 v1.5 §2.9: case ignored (J40), JSONValueCount (J41),
+/// JSONRemoveValues (J42), the extra arguments (J43), an object as
+/// JSONAnyValuesExist's values (J44).
+#[test]
+fn json_unlisted_functions_continued() {
+    let m1 = cal01::MINUS_ONE;
+    check(
+        en(),
+        &[
+            (
+                r#"JSONUniqueValues ( "[\"a\",\"A\",\"a\"]" ; "" )"#,
+                r#"["a"]"#,
+                0,
+            ),
+            (
+                r#"JSONUniqueValues ( "[\"A\",\"a\",\"b\",\"B\"]" ; "" )"#,
+                r#"["A","b"]"#,
+                0,
+            ),
+            (r#"JSONValueExists ( "[\"a\",\"b\"]" ; "" ; "A" )"#, "1", 0),
+            (r#"JSONValueExists ( "[\"A\"]" ; "" ; "a" )"#, "1", 0),
+            (
+                r#"JSONAnyValuesExist ( "[\"a\"]" ; "" ; "[\"A\"]" )"#,
+                "1",
+                0,
+            ),
+            (r#"JSONValueCount ( "[1,2,2,3]" ; "" ; 2 )"#, "2", 0),
+            (r#"JSONValueCount ( "[1,2,2,3]" ; "" ; 5 )"#, "0", 0),
+            (r#"JSONValueCount ( "{\"a\":[1,1,2]}" ; "a" ; 1 )"#, "2", 0),
+            (
+                r#"JSONValueCount ( "[\"x\",\"X\",\"x\"]" ; "" ; "x" )"#,
+                "3",
+                0,
+            ),
+            (r#"JSONValueCount ( "[1,\"\",2]" ; "" ; "" )"#, "1", 0),
+            (r#"JSONValueCount ( "[1,\"1\",1.0]" ; "" ; "1" )"#, "2", 0),
+            (
+                r#"JSONValueCount ( "[1,\"1\",1.0,true]" ; "" ; 1 )"#,
+                "2",
+                0,
+            ),
+            (r#"JSONValueCount ( "{\"a\":1}" ; "a" ; 1 )"#, "0", 0),
+            (r#"JSONValueCount ( "{\"a\":1,\"b\":1}" ; "" ; 1 )"#, "0", 0),
+            (r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "[1,3]" )"#, "[2]", 0),
+            (
+                r#"JSONRemoveValues ( "[\"a\",\"A\",\"b\"]" ; "" ; "[\"a\"]" )"#,
+                r#"["b"]"#,
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "[1,\"1\",1.0]" ; "" ; "[1]" )"#,
+                "[1.0]",
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "{\"a\":[1,2,1],\"b\":1}" ; "a" ; "[1]" )"#,
+                "[2]",
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "{\"a\":1,\"b\":2}" ; "" ; "[1]" )"#,
+                r#"{"a":1,"b":2}"#,
+                0,
+            ),
+            (
+                r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "[2]" ; 1 )"#,
+                "?",
+                m1,
+            ),
+            (r#"JSONUniqueValues ( "[1,1]" ; "" ; 1 )"#, "?", m1),
+            (r#"JSONUniqueValues ( "[]" ; "" ; JSONString )"#, "?", m1),
+            (&ev(r#"JSONUniqueValues ( "[1,1]" ; "" ; 0 )"#), "-1", 0),
+            (
+                &ev(r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "[2]" ; "x" )"#),
+                "-1",
+                0,
+            ),
+            (
+                r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "{\"x\":2}" )"#,
+                "0",
+                0,
+            ),
+            (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "{}" )"#, "0", 0),
+            (r#"JSONAnyValuesExist ( "[1,2]" ; "" ; "[]" )"#, "0", 0),
+            (
+                r#"JSONAnyValuesExist ( "{\"k\":[1,2]}" ; "k" ; "{\"k\":2}" )"#,
+                "0",
+                0,
+            ),
+        ],
+    );
+    let text = |src: &str| evaluate(src, en(), &mut File::new()).text(en());
+    for src in [
+        r#"JSONRemoveValues ( "[1,2,3]" ; "" ; 2 )"#,
+        r#"JSONRemoveValues ( "[1,2,3]" ; "" ; "a" )"#,
+    ] {
+        let t = text(src);
+        assert!(
+            t.starts_with("? ")
+                && t.contains("A valid JSON document must be either an array or an object value."),
+            "{src}: {t}"
+        );
+    }
+    assert!(text(r#"JSONValueCount ( "nope" ; "" ; 1 )"#).starts_with("? * Line 1, Column 1"));
+}

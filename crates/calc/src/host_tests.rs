@@ -278,7 +278,7 @@ fn ctx() -> MemoryContext {
     c.self_value = Some(Value::int(5));
     c.flags.insert("recordid".into(), Value::int(7));
     c.flags
-        .insert("privilegesetname".into(), Value::text("[Full Access]"));
+        .insert("currentprivilegesetname".into(), Value::text("[Full Access]"));
     c
 }
 
@@ -783,7 +783,7 @@ fn json_parse_and_values() {
         ("JSONAnyValuesExist ( \"[1,2]\" ; \"\" ; \"[5,6]\" )", "0"),
         (
             "JSONRemoveValues ( \"{\\\"a\\\":[1,2,3,2]}\" ; \"a\" ; \"[2]\" )",
-            "{\"a\":[1,3]}",
+            "[1,3]",
         ),
         (
             "JSONUniqueValues ( \"[3,1,3,\\\"a\\\",\\\"a\\\"]\" ; \"\" )",

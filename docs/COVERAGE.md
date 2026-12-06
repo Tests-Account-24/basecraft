@@ -14,7 +14,7 @@ test until this page and the test are updated together.
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 234 | 200 | 34 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
-| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 139 | 107 | 8 | 24 | `cargo test -p script get_coverage -- --nocapture` |
+| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 106 | 8 | 24 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 132 | 28 | 0 (+62 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
@@ -32,7 +32,7 @@ open-storage folder calculations and base directories other than the first are n
 ## How each list was made
 
 * **Functions, `Get()` flags**: extracted from DBEngine.dll's strings in an earlier round
-  (234 lines, `Status` twice, so 233 functions; 139 flags after the `Get ( flag )` header).
+  (234 lines, `Status` twice, so 233 functions; 138 flags after the `Get ( flag )` header).
 * **Script steps**: the reverse oracle (`tools/oracle/step_ids.py`): every step id of a
   template copy overwritten with 0…365 and the file exported as XML by FileMaker 26.
 * **Script triggers**: the 26 trigger names in DBEngine.dll's string table (it also lists

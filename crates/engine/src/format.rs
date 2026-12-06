@@ -170,13 +170,14 @@ mod tests {
         assert_eq!(show(&f, Value::Date(day)), " mars/26-T1.1er trimestre!");
         // LAY-03 §2.9.8, an English file: names and the numeric order
         // from the system (French here) with system settings, from the
-        // file with the file's; « Date système longue » from the system.
+        // file with the file's (v1.4 §2.10: its long-date order too);
+        // « Date système longue » from the system.
         let en = Locale::default();
         let got = |f: &Format| apply(f, &Value::Date(day), &en).map(|x| x.0);
         f.fmt.date = D::LongWeekday;
         assert_eq!(got(&f).as_deref(), Some("samedi 7 mars 2026"));
         calc::functions::set_use_system_formats(false);
-        assert_eq!(got(&f).as_deref(), Some("Saturday 7 March 2026"));
+        assert_eq!(got(&f).as_deref(), Some("Saturday, March 7, 2026"));
         f.fmt.date = D::Short4;
         assert_eq!(got(&f).as_deref(), Some("3/7/2026"));
         f.fmt.date = D::SystemLong;

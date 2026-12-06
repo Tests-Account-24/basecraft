@@ -203,6 +203,8 @@ fn lay03_storage() {
         (0x0100, N::General, Notation::None),
         (0x0001, N::AsEntered, Notation::None),
         (0x8104, N::Scientific, Notation::After),
+        // v1.4 §2.10 (V45): without `0004` it is the same.
+        (0x8100, N::Scientific, Notation::None),
     ] {
         let [b2, b3] = u16::to_be_bytes(flags);
         let f = dec(&with(213, &[(2, b2), (3, b3)]));

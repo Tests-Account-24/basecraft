@@ -885,6 +885,8 @@ impl<'c> Eval<'c> {
                 self.recorded = if keep { saved.or(Some(102)) } else { saved };
                 let n = if f == "IsValid" {
                     i64::from(!matches!(r, Err(_) | Ok(Value::Invalid { temporal: true })))
+                } else if c == crate::MINUS_ONE {
+                    -1
                 } else {
                     i64::from(c)
                 };
@@ -1138,12 +1140,12 @@ impl<'c> Eval<'c> {
             // v1.6 §2.8 (MM05, MM06): a pass from left to right keeps the
             // larger (smaller) of the current value and the next. Two texts
             // compare as texts (a text field's too), anything else as
-            // numbers, where a text without a number is below every number
-            // (v1.4: `Min ( "a" ; 1 )` = a, `Max ( "x" ; 5 )` = 5). A
-            // number field's text without a number is left out when
-            // numbers are present (§2.2: related `17, 18, 19, abc`; 🔸
-            // repetitions taken alike). The result keeps its type (v1.5,
-            // MM02, MM03). 🔸 `Min` mixed is unobserved, taken alike.
+            // numbers, where a text without a number is 0 (v1.7, MM07:
+            // `Max ( "abc" ; -5 )` = abc, `Min ( "abc" ; 5 )` = abc), the
+            // winning text itself returned. A number field's text without
+            // a number is left out when numbers are present (§2.2: related
+            // `17, 18, 19, abc`; 🔸 repetitions taken alike). The result
+            // keeps its type (v1.5, MM02, MM03).
             "Min" | "Max" => {
                 let want = if f == "Min" {
                     Ordering::Less
@@ -1156,16 +1158,15 @@ impl<'c> Eval<'c> {
                     .filter(|(_, n, _, field)| !(*field && n.is_none() && numbers))
                     .reduce(|a, b| {
                         let o = match (&a, &b) {
-                            ((x, _, true, _), (y, _, true, _)) => cal02::compare_text(
-                                &y.to_text(self.loc),
-                                &x.to_text(self.loc),
-                            ),
-                            ((_, x, ..), (_, y, ..)) => match (x, y) {
-                                (Some(x), Some(y)) => y.compare(x),
-                                (Some(_), None) => Ordering::Less,
-                                (None, Some(_)) => Ordering::Greater,
-                                (None, None) => Ordering::Equal,
-                            },
+                            ((x, _, true, _), (y, _, true, _)) => {
+                                cal02::compare_text(&y.to_text(self.loc), &x.to_text(self.loc))
+                            }
+                            ((_, x, ..), (_, y, ..)) => {
+                                let zero = Number::zero();
+                                y.as_ref()
+                                    .unwrap_or(&zero)
+                                    .compare(x.as_ref().unwrap_or(&zero))
+                            }
                         };
                         if o == want { b } else { a }
                     })
@@ -1562,16 +1563,24 @@ impl<'c> Eval<'c> {
         if f == "JSONFormatElements" {
             return Ok(Value::Text(json::formatted(&doc)));
         }
-        // CAL-18 v1.4 §2.8: the values a search looks for, by text; the
-        // array of `JSONAnyValuesExist` is read before the path (J09).
+        // v1.5 §2.9 (J43): every value tried as the fourth argument of
+        // JSONRemoveValues or the third of JSONUniqueValues gave `?`, −1.
+        if (f == "JSONUniqueValues" && v.len() > 2) || (f == "JSONRemoveValues" && v.len() > 3) {
+            return Err(crate::MINUS_ONE);
+        }
+        // CAL-18 v1.4 §2.8, v1.5 §2.9: the values a search looks for, by
+        // text without regard to case; a values array is read before the
+        // path (J09), and an object there is no values (J44).
         let want: Vec<String> = match f {
-            "JSONValueExists" => vec![match &v[2] {
-                Value::Number(Some(n)) => decimal_to_text(&n.visible(), '.'),
-                x => x.to_text(self.loc),
-            }],
-            "JSONAnyValuesExist" => match json::parse_doc(&text(2)) {
-                Ok(Json::Arr(a)) => a.iter().map(json::text_key).collect(),
-                // 🔸 An object is unobserved: no values.
+            "JSONValueExists" | "JSONValueCount" => vec![
+                match &v[2] {
+                    Value::Number(Some(n)) => decimal_to_text(&n.visible(), '.'),
+                    x => x.to_text(self.loc),
+                }
+                .to_lowercase(),
+            ],
+            "JSONAnyValuesExist" | "JSONRemoveValues" => match json::parse_doc(&text(2)) {
+                Ok(Json::Arr(a)) => a.iter().map(json::same_key).collect(),
                 Ok(_) => Vec::new(),
                 Err(e) => return Ok(Value::Text(e)),
             },
@@ -1619,31 +1628,47 @@ impl<'c> Eval<'c> {
             // to anything else is 0.
             "JSONValueExists" | "JSONAnyValuesExist" => Value::boolean(matches!(
                 json::get(&doc, &path),
-                Some(Json::Arr(a)) if a.iter().any(|j| want.contains(&json::text_key(j)))
+                Some(Json::Arr(a)) if a.iter().any(|j| want.contains(&json::same_key(j)))
             )),
+            // v1.5 §2.9 (J41): how many elements of the array at the path
+            // equal the value; a path to anything else is 0.
+            "JSONValueCount" => Value::number(Number::from_i64(match json::get(&doc, &path) {
+                Some(Json::Arr(a)) => a
+                    .iter()
+                    .filter(|j| want.contains(&json::same_key(j)))
+                    .count() as i64,
+                _ => 0,
+            })),
             // The distinct values of the array at the path, first
-            // occurrences in order (`"1"` equals `1`, `1.0` does not); a
-            // path to anything else is empty. 🔸 A third argument (`?`,
-            // EvaluationError −1) is ignored.
+            // occurrences (and spellings, v1.5) in order (`"1"` equals `1`,
+            // `1.0` does not); a path to anything else is empty.
             "JSONUniqueValues" => match json::get(&doc, &path) {
                 Some(Json::Arr(a)) => {
-                    // A real keeps its `.0` (J32: `1.0`).
                     let mut seen = Vec::new();
-                    let kept: Vec<String> = a
+                    let kept: Vec<&Json> = a
                         .iter()
-                        .filter_map(|j| {
-                            let k = json::text_key(j);
+                        .filter(|j| {
+                            let k = json::same_key(j);
                             let new = !seen.contains(&k);
-                            seen.push(k.clone());
-                            new.then(|| match j {
-                                Json::Real(_) => k,
-                                j => json::compact(j),
-                            })
+                            seen.push(k);
+                            new
                         })
                         .collect();
-                    Value::Text(format!("[{}]", kept.join(",")))
+                    Value::Text(json::element_array(&kept))
                 }
                 _ => Value::empty(),
+            },
+            // v1.5 §2.9 (J42): the array at the path (not the document)
+            // without the values; anything else at the path unchanged.
+            // 🔸 A path to nothing is empty (unobserved).
+            "JSONRemoveValues" => match json::get(&doc, &path) {
+                Some(Json::Arr(a)) => Value::Text(json::element_array(
+                    &a.iter()
+                        .filter(|j| !want.contains(&json::same_key(j)))
+                        .collect::<Vec<_>>(),
+                )),
+                Some(j) => Value::Text(json::compact(j)),
+                None => Value::empty(),
             },
             "JSONListKeys" => match json::get(&doc, &path) {
                 Some(Json::Obj(m)) => lines(json::entries(m).iter().map(|e| e.0.clone()).collect()),

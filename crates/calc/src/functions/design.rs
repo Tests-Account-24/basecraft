@@ -382,7 +382,7 @@ pub fn status(ev: &mut Evaluator, a: &[Expr]) -> R {
         }],
     };
     if name.eq_ignore_ascii_case("CurrentGroups") {
-        return ev.eval(&get("PrivilegeSetName"));
+        return ev.eval(&get("CurrentPrivilegeSetName"));
     }
     // Status ( CurrentDate ) is Get ( CurrentDate ); Status ( CurrentRecordID )
     // is Get ( RecordID ).

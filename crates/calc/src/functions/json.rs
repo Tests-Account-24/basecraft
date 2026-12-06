@@ -200,80 +200,6 @@ fn parse_value(s: &str) -> Option<J> {
     serde_json::from_str(s).ok()
 }
 
-#[derive(Debug, PartialEq)]
-enum Seg {
-    Key(String),
-    Index(usize),
-    Last,
-    Append,
-}
-
-/// `a.b[2]['c.d'][:][+]`. Errors use JsonCpp's path message.
-fn parse_path(p: &str) -> Result<Vec<Seg>, String> {
-    parse_path_at(p).map_err(|at| format!("* Offset {at} in \"{p}\"\r  JSON path syntax error."))
-}
-
-fn parse_path_at(p: &str) -> Result<Vec<Seg>, usize> {
-    let c: Vec<char> = p.chars().collect();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < c.len() {
-        match c[i] {
-            '.' => i += 1,
-            '[' => {
-                let close = if matches!(c.get(i + 1), Some('\'' | '"')) {
-                    let q = c[i + 1];
-                    let end = (i + 2..c.len()).find(|&j| c[j] == q).ok_or(i + 1)?;
-                    out.push(Seg::Key(c[i + 2..end].iter().collect()));
-                    end + 1
-                } else {
-                    let end = (i..c.len()).find(|&j| c[j] == ']').ok_or(i + 1)?;
-                    let inner: String = c[i + 1..end].iter().collect();
-                    out.push(match inner.trim() {
-                        ":" => Seg::Last,
-                        "+" => Seg::Append,
-                        n => Seg::Index(n.parse().map_err(|_| i + 1)?),
-                    });
-                    end
-                };
-                if c.get(close) != Some(&']') {
-                    return Err(close);
-                }
-                i = close + 1;
-            }
-            _ => {
-                let start = i;
-                while i < c.len() && c[i] != '.' && c[i] != '[' {
-                    i += 1;
-                }
-                out.push(Seg::Key(c[start..i].iter().collect()));
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn index(node: &J, seg: &Seg) -> Option<usize> {
-    let J::Array(a) = node else { return None };
-    match seg {
-        Seg::Index(i) => Some(*i),
-        Seg::Key(k) => k.parse().ok(),
-        Seg::Last => a.len().checked_sub(1),
-        Seg::Append => None,
-    }
-}
-
-fn get<'a>(mut node: &'a J, path: &[Seg]) -> Option<&'a J> {
-    for seg in path {
-        node = match (node, seg) {
-            (J::Object(m), Seg::Key(k)) => m.get(k)?,
-            (J::Array(a), s) => a.get(index(node, s)?)?,
-            _ => return None,
-        };
-    }
-    Some(node)
-}
-
 /// JsonCpp's number text: integers as written, other numbers as doubles
 /// with 15 significant digits (`%.15g`), ".0" added when that looks whole
 /// (1e3 -> 1000.0, 12345678901234567890123 -> 1.23456789012346e+22).
@@ -418,33 +344,6 @@ fn write_compact(j: &J, out: &mut String, colon: &str) {
     }
 }
 
-/// The FileMaker value of an element: strings unquoted (line feeds become
-/// returns), numbers as JsonCpp writes them, booleans as 1/0, null as
-/// empty, containers as compact JSON.
-fn element(j: &J) -> Value {
-    match j {
-        J::Null => Value::empty(),
-        J::Bool(b) => Value::bool(*b),
-        J::Number(n) => Value::Text(number_text(n)),
-        J::String(s) => Value::text(s.replace("\r\n", "\r").replace('\n', "\r")),
-        j => Value::Text(compact(j)),
-    }
-}
-
-/// Parses `json` and runs `f` on the element at `path`; parse errors become
-/// `? message` text.
-fn at(a: &[Value], f: impl FnOnce(Option<&J>) -> Value) -> R {
-    let root = match parse(&txt(a, 0)) {
-        Ok(j) => j,
-        Err(e) => return Ok(err_text(e)),
-    };
-    let path = match parse_path(&txt(a, 1)) {
-        Ok(p) => p,
-        Err(e) => return Ok(err_text(e)),
-    };
-    Ok(f(get(&root, &path)))
-}
-
 /// Converts a calculation value to JSON according to a JSONString... type.
 fn typed(v: &Value, ty: i64) -> Result<J, String> {
     Ok(match ty {
@@ -557,92 +456,6 @@ pub fn json_parsed_state(_: &mut Evaluator, a: &[Value]) -> R {
     }))
 }
 
-// JSONValueCount and JSONRemoveValues (undocumented FileMaker 26 functions,
-// 🔸 results unspecified by CAL-18 v1.4 §2.8; JSONValueExists,
-// JSONAnyValuesExist and JSONUniqueValues are cal01's) match values by
-// their FileMaker text, case-insensitively, and only inside arrays.
-
-/// Matching key of a JSON value: its FileMaker text, case-insensitive, so
-/// the number 1 matches "1" and "a" matches "A".
-fn key(j: &J) -> String {
-    element(j).to_text().to_lowercase()
-}
-
-/// The values of the array at the path (objects are not searched).
-fn members(j: Option<&J>) -> Vec<String> {
-    match j {
-        Some(J::Array(a)) => a.iter().map(key).collect(),
-        _ => vec![],
-    }
-}
-
-fn count_of(a: &[Value]) -> R {
-    let want = a[2].to_text().to_lowercase();
-    at(a, |j| {
-        Value::int(members(j).iter().filter(|m| **m == want).count() as i64)
-    })
-}
-
-pub fn value_count(_: &mut Evaluator, a: &[Value]) -> R {
-    count_of(a)
-}
-
-/// The values of a JSON array argument (`jsonValuesArray...`).
-fn wanted(v: &Value) -> Result<Vec<String>, String> {
-    match parse_value(&v.to_text()) {
-        Some(J::Array(a)) => Ok(a.iter().map(key).collect()),
-        Some(j) => Ok(vec![key(&j)]),
-        None => parse(&v.to_text()).map(|j| vec![key(&j)]),
-    }
-}
-
-/// Rewrites the array or object at the path with `keep`, returning the
-/// whole document.
-fn filter_at(a: &[Value], mut keep: impl FnMut(&str) -> bool) -> R {
-    let mut root = match parse(&txt(a, 0)) {
-        Ok(j) => j,
-        Err(e) => return Ok(err_text(e)),
-    };
-    let path = match parse_path(&txt(a, 1)) {
-        Ok(p) => p,
-        Err(e) => return Ok(err_text(e)),
-    };
-    let mut node = &mut root;
-    for seg in &path {
-        let next = match node {
-            J::Object(m) => match seg {
-                Seg::Key(k) => m.get_mut(k),
-                _ => None,
-            },
-            J::Array(_) => {
-                let i = index(node, seg);
-                i.and_then(|i| node.get_mut(i))
-            }
-            _ => None,
-        };
-        match next {
-            Some(n) => node = n,
-            None => return Ok(Value::Text(compact(&root_copy(a)))),
-        }
-    }
-    if let J::Array(v) = node {
-        v.retain(|x| keep(&key(x)));
-    }
-    Ok(Value::Text(compact(&root)))
-}
-
-fn root_copy(a: &[Value]) -> J {
-    parse(&txt(a, 0)).unwrap_or(J::Null)
-}
-
-pub fn remove_values(_: &mut Evaluator, a: &[Value]) -> R {
-    let drop = match wanted(&a[2]) {
-        Ok(w) => w,
-        Err(e) => return Ok(err_text(e)),
-    };
-    filter_at(a, |m| !drop.iter().any(|d| d == m))
-}
-
 pub fn make_array(_: &mut Evaluator, a: &[Value]) -> R {
     let list = txt(a, 0);
     let sep = txt(a, 1);
@@ -663,25 +476,4 @@ pub fn make_array(_: &mut Evaluator, a: &[Value]) -> R {
         }
     }
     Ok(Value::Text(compact(&J::Array(out))))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths() {
-        assert_eq!(
-            parse_path("a.b[2]['c.d'][:][+]").unwrap(),
-            vec![
-                Seg::Key("a".into()),
-                Seg::Key("b".into()),
-                Seg::Index(2),
-                Seg::Key("c.d".into()),
-                Seg::Last,
-                Seg::Append
-            ]
-        );
-        assert_eq!(parse_path("bakery.product[1]name").unwrap().len(), 4);
-    }
 }
