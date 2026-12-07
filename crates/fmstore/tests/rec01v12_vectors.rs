@@ -1,7 +1,8 @@
 //! REC-01 v1.2 vectors: the record set `t/0D` of large tables (V09–V29,
 //! entry level: growth, the 3 968 grid, deletions and later additions),
 //! the record counter forms of §2.2.1, and V27–V29 through the record
-//! writer on a synthetic file. Names "user1ab" / "Admin".
+//! writer on a synthetic file; v1.3 V30 (`FC` past 255) and V31 (record
+//! keys past 16 511). Names "user1ab" / "Admin".
 #![allow(clippy::panic)]
 
 use std::collections::BTreeSet;
@@ -253,4 +254,70 @@ fn writer_v27_v29() {
     ok(create_record(&mut f, t, &rec, &info, Layout::default()));
     assert_eq!(set_of(&f), (true, vec![(vec![0], hex("0000000C"))]));
     assert_eq!(ok(last_record_id(&f, t)), 3);
+}
+
+// ---------------------------------------------------------------- v1.3
+
+/// V30: one record modified 300 times: the count reads 255, 256, 300 and
+/// `FC` = `02 80AC` (a length byte, then the key number; no cap at 255).
+#[test]
+fn v13_v30_mod_count_past_255() {
+    use fmstore::records::{mod_count, read_record_of, update_record};
+    let mut f = ok(build_items(Header::new(0x1000), &[], Layout::default()));
+    ok(create_table(&mut f, "t", WHO, Layout::default()));
+    let t = 129;
+    let info = FieldInfo::default();
+    let id = ok(create_record(
+        &mut f,
+        t,
+        &Record::default(),
+        &info,
+        Layout::default(),
+    ));
+    let mut seen = Vec::new();
+    for n in 1..=300u32 {
+        ok(update_record(
+            &mut f,
+            t,
+            id,
+            &Record::default(),
+            &info,
+            Layout::default(),
+        ));
+        if [127, 128, 255, 256, 300].contains(&n) {
+            let r = ok(read_record_of(&f, t, id)).unwrap_or_default();
+            let fc = r.other.get(&vec![vec![0xFC]]).cloned();
+            seen.push((ok(mod_count(&r)), fc));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (127, Some(hex("017F"))),
+            (128, Some(hex("028000"))),
+            (255, Some(hex("02807F"))),
+            (256, Some(hex("028080"))),
+            (300, Some(hex("0280AC"))),
+        ]
+    );
+}
+
+/// V31: a table filled to record id 16 640: one-byte keys up to `7F`,
+/// two-byte `8000`–`BFFF` (16 384 keys), three-byte `C00000`–`C00080`
+/// (129 keys); the counter `03 C00080`.
+#[test]
+fn v13_v31_record_keys_past_16_511() {
+    use fmstore::records::record_path;
+    let width = |n: u32| key_number(n).map_or(0, |k| k.len());
+    let count = |w: usize| (1..=16_640u32).filter(|&n| width(n) == w).count();
+    assert_eq!((count(1), count(2), count(3)), (127, 16_384, 129));
+    assert_eq!(key_number(16_511), Some(hex("BFFF")));
+    assert_eq!(key_number(16_512), Some(hex("C00000")));
+    assert_eq!(key_number(16_640), Some(hex("C00080")));
+    assert_eq!(id_value(16_640), Some(hex("03C00080")));
+    assert_eq!(parse_id_value(&hex("03C00080")), Some(16_640));
+    assert_eq!(
+        record_path(129, 16_640),
+        Some(vec![hex("8001"), vec![0x05], hex("C00080")])
+    );
 }

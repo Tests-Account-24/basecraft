@@ -16,9 +16,9 @@ pub use datetime::{builtin_get, set_user_name, user_name};
 pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{
-    APPLICATION_VERSION, fm_folder, fm_path, nic_addresses, set_application_language,
-    set_encryption_state, set_page, set_use_system_formats, storage_available, use_system_formats,
-    utc_offset_secs,
+    APPLICATION_VERSION, fm_folder, fm_path, next_cache_number, nic_addresses,
+    set_application_language, set_cache_number, set_encryption_state, set_page,
+    set_use_system_formats, storage_available, use_system_formats, utc_offset_secs,
 };
 
 use crate::ast::Expr;

@@ -1186,11 +1186,11 @@ pub fn delete_field(
     for r in records {
         m.retain(|k, _| !(k.full.len() > 3 && k.full.starts_with(&r) && gone(&k.full[3])));
         let fck = ItemKey::value(join(&r, &[&[MOD_COUNT_KEY]]));
-        let n = match m.get(&fck).map(Vec::as_slice) {
-            Some(&[1, c]) => c.saturating_add(1),
-            _ => 1,
-        };
-        m.insert(fck, vec![1, n]);
+        // REC-01 v1.3: a length byte, then the count's key number.
+        let n = m.get(&fck).and_then(|v| crate::tables::parse_id_value(v));
+        if let Some(v) = crate::tables::id_value(n.unwrap_or(0) + 1) {
+            m.insert(fck, v);
+        }
     }
     commit(file, &before, &m, layout)?;
     Ok(())

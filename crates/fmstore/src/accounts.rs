@@ -1,4 +1,4 @@
-//! SEC-01 v1.2: accounts and authentication: reading, checking, writing.
+//! SEC-01 v1.4: accounts and authentication: reading, checking, writing.
 //!
 //! - [`read_accounts`]: the account records of catalogue `17/01` (§2.6):
 //!   name, verifier, password-set time and flags, privilege set,
@@ -27,6 +27,12 @@
 //! holds (`10/00`–`10/01`); new = old in the forced change is compared
 //! after NFD (L19); [`MAX_ATTEMPTS`] counts wrong passwords, inactive
 //! accounts (L16) and wrong old passwords in the change dialog (L14).
+//!
+//! v1.3: [`create_account`] numbers a new account header `00` (the last
+//! number used) + 1 and updates `00` and the count `04`; deleted numbers
+//! are never reused (L22). `0A` is the local time the caller gives (L23).
+//! [`password_expired`]: the login's expiry check by calendar days (L24).
+//! v1.4 (L25): [`login`] checks the account's state before the password.
 //!
 //! Limits:
 //! - [`nfd`] decomposes Latin-1 Supplement and Latin Extended-A
@@ -305,6 +311,18 @@ pub fn login<'a>(
         return Err(Refusal::Invalid);
     }
     Ok(a)
+}
+
+/// §2.6a (v1.3, L24): at login, a password set at `set` (key `0A`, local
+/// time) has expired when its calendar date plus `days` is `today` (local)
+/// or earlier; the time of day does not count. `days` 0: no expiry.
+/// (`Get ( AccountPasswordDaysRemaining )` counts 24-hour periods
+/// instead, CAL-30 §2.4.)
+pub fn password_expired(set: &SetTime, today: (i32, u8, u8), days: u32) -> bool {
+    let day = |y: i64, m: u8, d: u8| cal15::cal::serial(y, i64::from(m), i64::from(d));
+    days != 0
+        && day(i64::from(set.year), set.month, set.day) + i64::from(days)
+            <= day(i64::from(today.0), today.1, today.2)
 }
 
 /// What the forced change dialog does with its input (§2.4).

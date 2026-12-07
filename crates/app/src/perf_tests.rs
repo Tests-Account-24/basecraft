@@ -211,7 +211,7 @@ fn breakdown(d: &crate::Doc) {
 #[ignore = "timing; run with --release --ignored --nocapture"]
 fn perf_large_file() {
     // Built once, kept between runs (the same bytes every time).
-    let cache = std::env::temp_dir().join("basecraft_perf_fixture_v2.fmp12");
+    let cache = std::env::temp_dir().join("basecraft_perf_fixture_v3.fmp12");
     if !cache.exists() {
         let t = Instant::now();
         let bytes = big_file();

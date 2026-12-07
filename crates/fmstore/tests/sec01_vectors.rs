@@ -1,6 +1,8 @@
 //! SEC-01 v1.0 §3: the password transform and hash (P01–P08), key `0A`
 //! (T01–T07), the matching rules (L01–L05) and the forced change (L08);
-//! RFC 2202 / RFC 6070 vectors for HMAC-SHA1 and PBKDF2-HMAC-SHA1.
+//! RFC 2202 / RFC 6070 vectors for HMAC-SHA1 and PBKDF2-HMAC-SHA1; the
+//! v1.1–v1.4 writer, tag, numbering (L22), expiry (L24) and state (L25)
+//! vectors.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -637,4 +639,74 @@ fn l19_same_after_nfd() {
         accounts::check_change(a, "é€😀", new, new),
         Err(ChangeRefusal::Same)
     );
+}
+
+// ---------------------------------------------------------------- v1.3–v1.4
+
+/// L22: accounts 1–9, delete 8 and 9 (count 7), then two new accounts
+/// get `0A` and `0B` (numbers are not reused); header `00` = `01 0B`,
+/// count 9.
+#[test]
+fn l22_account_numbers() {
+    let who = Author {
+        user: "tester",
+        account: "Admin",
+    };
+    let mut f = blank();
+    let add = |f: &mut Vec<u8>, n: &str| {
+        accounts::create_account(f, n, &accounts::new_verifier("x"), 3, now(), who).unwrap()
+    };
+    for i in 3..=9 {
+        assert_eq!(add(&mut f, &format!("k{i}")), i);
+    }
+    let header = |f: &[u8], k: u8| {
+        fmstore::tree::lookup(f, &[vec![0x17], vec![0x01], vec![0x01]], &[k]).unwrap()
+    };
+    assert_eq!(header(&f, 0x00), Some(hex("01 09")));
+    accounts::delete_account(&mut f, 8, who).unwrap();
+    accounts::delete_account(&mut f, 9, who).unwrap();
+    assert_eq!(header(&f, 0x04), Some(hex("00000007")));
+    assert_eq!(add(&mut f, "kA"), 0x0A);
+    assert_eq!(add(&mut f, "kB"), 0x0B);
+    assert_eq!(header(&f, 0x00), Some(hex("01 0B")));
+    assert_eq!(header(&f, 0x04), Some(hex("00000009")));
+    assert_eq!(accounts::check_tags(&f).unwrap(), Vec::<u32>::new());
+}
+
+/// L24 (§2.6a): with 30 days, at local 2026-12-07 ~04:40, a password set
+/// 2026-11-08 05:00 is accepted (29 calendar days); 2026-11-07 05:00,
+/// 2026-11-07 03:00 and 2026-11-06 23:00 are refused (211), though less
+/// than 30 × 24 h passed for the first. No expiry when the set has none.
+#[test]
+fn l24_password_expiry_by_calendar_days() {
+    let at = |m: u8, d: u8, h: u32| SetTime {
+        year: 2026,
+        month: m,
+        day: d,
+        seconds: h * 3600,
+        micros: 0,
+    };
+    let today = (2026, 12, 7);
+    let expired = |t: SetTime| accounts::password_expired(&t, today, 30);
+    assert!(!expired(at(11, 8, 5)));
+    assert!(expired(at(11, 7, 5)));
+    assert!(expired(at(11, 7, 3)));
+    assert!(expired(at(11, 6, 23)));
+    assert!(!accounts::password_expired(&at(1, 1, 0), today, 0));
+}
+
+/// L25: the account's state is checked before the password: an inactive
+/// account is refused as inactive with its right or a wrong password; an
+/// active account with a wrong password, or an unknown name, is refused
+/// as invalid.
+#[test]
+fn l25_inactive_before_password() {
+    let mut a = file_accounts();
+    a[2].set_time = SetTime::decode(&hex("0B 9FAB06 80 05 95 64 56 35 39 90")); // k1 inactive
+    assert_eq!(accounts::login(&a, "k1", "pw1"), Err(Refusal::Inactive));
+    assert_eq!(accounts::login(&a, "k1", "wrong"), Err(Refusal::Inactive));
+    let a = file_accounts();
+    assert_eq!(accounts::login(&a, "k1", "wrong"), Err(Refusal::Invalid));
+    assert_eq!(accounts::login(&a, "nobody", "pw1"), Err(Refusal::Invalid));
+    assert!(accounts::login(&a, "k1", "pw1").is_ok());
 }

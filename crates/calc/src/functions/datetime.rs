@@ -62,23 +62,10 @@ pub fn set_user_name(name: Option<String>) {
     USER_NAME.with(|u| *u.borrow_mut() = name);
 }
 
-/// `Get ( PersistentID )` (CAL-30 §2.5): the same for every file and
-/// after a restart. 🔸 How FileMaker makes it is not known; chosen: the
-/// MD5 of the system account's and the computer's names.
+/// `Get ( PersistentID )` (CAL-30 v1.1 §2.5): cal01's MD5 of the
+/// machine's SMBIOS system UUID (`system::system_uuid`).
 fn persistent_id() -> String {
-    let var = |k: &str| std::env::var(k).unwrap_or_default();
-    let who = [
-        var("USERNAME"),
-        var("USER"),
-        var("COMPUTERNAME"),
-        var("HOSTNAME"),
-    ]
-    .join("\n");
-    let mut id = [0u8; 16];
-    if let Some(d) = cal01::digest("md5", who.as_bytes()) {
-        id.copy_from_slice(&d[..16]);
-    }
-    cal01::persistent_id(&id)
+    cal01::persistent_id_of_uuid(super::system::system_uuid())
 }
 
 /// `Get ( UserName )`; also the login dialog's pre-filled account name.

@@ -29,7 +29,8 @@
 //!
 //! SEC-01 v1.2 (L20): on a read-only file every account step but
 //! Re-Login gives [`READ_ONLY`] and changes nothing
-//! ([`AccountStore::read_only`]).
+//! ([`AccountStore::read_only`]); v1.4 (L26): as the last check, after
+//! the empty name (5), an existing (12) or unknown (212) name and 217.
 //!
 //! Choices (spec silent or 🔸):
 //! - 🔸 Change Password only stores and parses; running it gives 0 and
@@ -611,9 +612,9 @@ pub fn relogin(name: &str, password: Option<&Calc>, store: &mut dyn AccountStore
 /// runtime calls [`relogin`] with the step's.
 pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountStore) -> u16 {
     let name = name.unwrap_or("");
-    if store.read_only() && *action != AccountAction::ReLogin {
-        return READ_ONLY;
-    }
+    // SEC-01 v1.4 (L26): 6 is the last check; only an operation that is
+    // otherwise valid gives it on a read-only file.
+    let read_only = store.read_only();
     match *action {
         AccountAction::Add {
             set,
@@ -623,13 +624,16 @@ pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountSt
                 COMMAND_INVALID
             } else if store.exists(name) {
                 NAME_EXISTS
+            } else if read_only {
+                READ_ONLY
             } else {
                 store.add(name, set, change_on_next_login);
                 0
             }
         }
         AccountAction::ReLogin => relogin(name, None, store),
-        // 🔸 not run (§1): nothing is touched.
+        // 🔸 not run (§1): nothing is touched (6 on a read-only file, L20).
+        AccountAction::ChangePassword if read_only => READ_ONLY,
         AccountAction::ChangePassword => 0,
         AccountAction::Delete | AccountAction::Enable { deactivate: true }
             if store.is_current_admin(name) =>
@@ -637,6 +641,7 @@ pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountSt
             ADMIN_ACCOUNT
         }
         _ if !store.exists(name) => INVALID_ACCOUNT,
+        _ if read_only => READ_ONLY,
         AccountAction::Delete => {
             store.delete(name);
             0

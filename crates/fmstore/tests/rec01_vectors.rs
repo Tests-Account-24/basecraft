@@ -336,7 +336,7 @@ struct Model {
     counter: u32,
     ever: BTreeSet<u32>,
     /// id → (fields, FC count).
-    recs: BTreeMap<u32, (Fields, u8)>,
+    recs: BTreeMap<u32, (Fields, u32)>,
     global: Option<String>,
 }
 

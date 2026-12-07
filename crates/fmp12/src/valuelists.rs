@@ -45,11 +45,12 @@ pub(crate) fn occ(to: u32) -> u32 {
     fmstore::tables::parse_key_number(&crate::graph::len_to(to)[2..]).unwrap_or(0)
 }
 
-/// Definition (key 2), encoded by `fmstore` ([`VlDef::encode`]).
+/// Definition (key 2), encoded by `fmstore` ([`VlDef::encode`]): the
+/// second field's options in byte 2 (SCH-06 v1.2).
 ///
-/// The option bits go in byte 2, `fmstore`'s reserved byte: that is where
-/// FileMaker Pro 26 wrote them in `definitions_match_filemaker`, while
-/// SCH-06 §2.2 puts them in byte 1 (a conflict, kept as observed here).
+/// Kept outside SCH-06 (conflict): the related-values bit `01` goes in
+/// byte 2 too, where FileMaker Pro 26 wrote it in
+/// `definitions_match_filemaker`; SCH-06 v1.2 keeps it in byte 1 (🔸).
 pub fn definition(source: &Source) -> Vec<u8> {
     let r = |(to, f): (u32, u32)| FieldRef::new(occ(to), f);
     let d = match source {
@@ -61,9 +62,10 @@ pub fn definition(source: &Source) -> Vec<u8> {
             sort_by_second,
             related_from,
         } => VlDef {
-            reserved: (related_from.map_or(0, |_| RELATED_ONLY)
+            second_options: (related_from.map_or(0, |_| RELATED_ONLY)
                 | if *second_only { SECOND_ONLY } else { 0 }
-                | if *sort_by_second { SORT_BY_SECOND } else { 0 }) as u8,
+                | if *sort_by_second { SORT_BY_SECOND } else { 0 })
+                as u8,
             second: second.map(r).unwrap_or_default(),
             related_from: related_from.map_or(0, occ),
             ..VlDef::field(r((*to, *field)))
@@ -74,8 +76,9 @@ pub fn definition(source: &Source) -> Vec<u8> {
 }
 
 /// The [`Source`] of a definition `02` decoded by [`VlDef::parse`], with
-/// the custom values (`03`, one per line). The option bits are read in
-/// byte 1 (SCH-06) and byte 2 (FileMaker Pro 26, see [`definition`]).
+/// the custom values (`03`, one per line). The second field's options are
+/// read in byte 2 only (SCH-06 v1.2); the related-values bit in byte 1
+/// (SCH-06) or byte 2 (kept, see [`definition`]).
 fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
     let Some(d) = VlDef::parse(raw) else {
         return Source::Unknown(raw.first().copied().unwrap_or(0));
@@ -83,7 +86,8 @@ fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
     let pair = |r: FieldRef| {
         (!r.is_none() && r.occurrence != 0).then(|| (store_id(r.occurrence), store_id(r.field)))
     };
-    let flags = u16::from(d.options | d.reserved);
+    let second = u16::from(d.second_options);
+    let related = u16::from(d.options | d.second_options) & RELATED_ONLY != 0;
     match d.kind {
         CUSTOM => Source::Custom(custom()),
         FIELD => match pair(d.first) {
@@ -91,10 +95,9 @@ fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
                 to,
                 field,
                 second: pair(d.second),
-                second_only: flags & SECOND_ONLY != 0,
-                sort_by_second: flags & SORT_BY_SECOND != 0,
-                related_from: (flags & RELATED_ONLY != 0 && d.related_from != 0)
-                    .then(|| store_id(d.related_from)),
+                second_only: second & SECOND_ONLY != 0,
+                sort_by_second: second & SORT_BY_SECOND != 0,
+                related_from: (related && d.related_from != 0).then(|| store_id(d.related_from)),
             },
             None => Source::Unknown(FIELD),
         },
@@ -174,6 +177,29 @@ mod tests {
         ] {
             assert_eq!(source(&hex(h), String::new), src);
             assert_eq!(definition(&src), hex(h));
+        }
+    }
+
+    /// SCH-06 v1.2 V31: the second field's options in byte 1 are not
+    /// read (`01 06 00`, `01 02 00` read as no option); byte 2 is.
+    #[test]
+    fn second_field_options_in_byte_2_only() {
+        let rest = "0403d0000102010600010403d000010201070001020100020100020100017a";
+        for (head, only, sort) in [
+            ("010600", false, false),
+            ("010200", false, false),
+            ("010006", true, true),
+            ("010002", false, true),
+        ] {
+            let Source::Field {
+                second_only,
+                sort_by_second,
+                ..
+            } = source(&hex(&format!("{head}{rest}")), String::new)
+            else {
+                panic!("{head}");
+            };
+            assert_eq!((second_only, sort_by_second), (only, sort), "{head}");
         }
     }
 }

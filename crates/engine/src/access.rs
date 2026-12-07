@@ -25,6 +25,14 @@ pub const FIELD_DENIED: u32 = 201;
 /// FileMaker's alert when a privilege does not allow an action.
 pub const DENIED_MESSAGE: &str = "Your access privileges do not allow you to perform this action.";
 
+/// The file's accounts and privileges, with the accounts' clock set to
+/// local time first (SEC-01 v1.3: key `0A` and the expiry check are
+/// local, calc's clock).
+pub(crate) fn load_security(file: &fmp12::File) -> Result<Security, fmp12::Error> {
+    security::set_utc_offset(calc::functions::utc_offset_secs);
+    Security::load(file)
+}
+
 /// The actions of a record privilege.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -42,7 +50,7 @@ impl Database {
         account: &str,
         password: &str,
     ) -> Result<Self, fmp12::Error> {
-        let sec = Security::load(file)?;
+        let sec = load_security(file)?;
         let session = sec.login(account, password).map_err(fmp12::Error::Login)?;
         Self::load_with(file, Some(session))
     }
@@ -50,7 +58,7 @@ impl Database {
     /// Opens a file as `[Guest]` (the login dialog's guest button, SEC-01
     /// §2.3): no password; the guest account must be active.
     pub fn load_as_guest(file: &fmp12::File) -> Result<Self, fmp12::Error> {
-        let sec = Security::load(file)?;
+        let sec = load_security(file)?;
         let session = sec.login_guest().map_err(fmp12::Error::Login)?;
         Self::load_with(file, Some(session))
     }
@@ -64,7 +72,7 @@ impl Database {
         old: &str,
         new: &str,
     ) -> Result<Self, fmp12::Error> {
-        let mut sec = Security::load(file)?;
+        let mut sec = load_security(file)?;
         let session = sec
             .change_password(account, old, new)
             .map_err(|e| match e {
@@ -85,7 +93,7 @@ impl Database {
     /// changed `file`; the logged-in account keeps its session with its
     /// privileges as they are now.
     pub fn refresh_security(&mut self, file: &fmp12::File) -> Result<(), fmp12::Error> {
-        let sec = Security::load(file)?;
+        let sec = load_security(file)?;
         self.set_security(sec);
         self.access.pending.clear();
         Ok(())
@@ -106,8 +114,10 @@ impl Database {
     }
 
     /// Re-Login: another account of the file, one attempt. On failure
-    /// the account logged in stays, with no alert (FileMaker's 212, 210 or
-    /// 211; SEC-01 v1.2 L15).
+    /// the account logged in stays, with no alert (SEC-01 v1.2 L15). An
+    /// inactive account gives 210 whatever the password (its state is
+    /// checked first, v1.4 L25); a wrong password or an unknown name 212;
+    /// an expired password 211 (v1.3 L24).
     pub fn relogin(&mut self, account: &str, password: &str) -> Result<(), u32> {
         let sec = self.access.security.as_ref().ok_or(PRIVILEGES)?;
         let s = sec.login(account, password).map_err(|e| e.code())?;
@@ -115,20 +125,21 @@ impl Database {
         Ok(())
     }
 
-    /// Change Password of the logged-in account (206, 208, 209, 212).
+    /// Change Password of the logged-in account (206, 208, 209, 212); on
+    /// a read-only file a change that is otherwise valid gives 6 and
+    /// changes nothing (SEC-01 v1.4 L27: 6 last).
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), u32> {
-        self.writable()?;
         let name = self.session().ok_or(PRIVILEGES)?.account_name().to_string();
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let s = sec.change_password(&name, old, new).map_err(|e| e.code())?;
+        self.writable()?;
         self.record(sec);
         self.access.session = Some(s);
         Ok(())
     }
 
-    /// Whether the account may add, delete, reset or enable accounts of
-    /// privilege set `set`: full access, or "manage accounts" for sets
-    /// other than [Full Access] (FileMaker's 9 and 217).
+    /// 6 on a read-only file: the last check of the account steps (SEC-01
+    /// v1.4 L26), after the privilege (9), name (5, 212) and other checks.
     fn writable(&self) -> Result<(), u32> {
         if self.access.read_only {
             return Err(READ_ONLY);
@@ -136,14 +147,21 @@ impl Database {
         Ok(())
     }
 
-    fn may_manage(&self, set: u32) -> Result<(), u32> {
-        if self.full_access() {
+    /// Whether the account may manage accounts at all: full access or
+    /// "manage accounts" (9). Checked first (SEC-01 v1.4 L26).
+    fn may_manage_accounts(&self) -> Result<(), u32> {
+        if self.full_access() || self.allows(security::flag::MANAGE_ACCOUNTS) {
             return Ok(());
         }
-        if !self.allows(security::flag::MANAGE_ACCOUNTS) {
-            return Err(PRIVILEGES);
-        }
-        if set == 1 {
+        Err(PRIVILEGES)
+    }
+
+    /// Whether the account may add, delete, reset or enable accounts of
+    /// privilege set `set`: full access, or "manage accounts" for sets
+    /// other than [Full Access] (FileMaker's 9 and 217).
+    fn may_manage(&self, set: u32) -> Result<(), u32> {
+        self.may_manage_accounts()?;
+        if !self.full_access() && set == 1 {
             return Err(ADMIN_ACCOUNT);
         }
         Ok(())
@@ -155,7 +173,7 @@ impl Database {
         name: &str,
         f: impl FnOnce(&mut security::Account),
     ) -> Result<(), u32> {
-        self.writable()?;
+        self.may_manage_accounts()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let a = sec.account_named(name).ok_or(NO_ACCOUNT)?;
         self.may_manage(a.privilege_set)?;
@@ -167,7 +185,8 @@ impl Database {
     }
 
     /// Keeps `sec` if FileMaker's rules allow it (one active full access
-    /// account stays…); written by [`Database::save`].
+    /// account stays…), then 6 on a read-only file (last); written by
+    /// [`Database::save`].
     fn store(&mut self, sec: Security) -> Result<(), u32> {
         let ok = sec.accounts.iter().any(|a| {
             a.privilege_set == 1
@@ -178,6 +197,7 @@ impl Database {
         if !ok {
             return Err(ADMIN_ACCOUNT);
         }
+        self.writable()?;
         self.record(sec);
         Ok(())
     }
@@ -201,7 +221,6 @@ impl Database {
         set: &str,
         must_change: bool,
     ) -> Result<(), u32> {
-        self.writable()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let set = sec.set_named(set).ok_or(PRIVILEGES)?.id;
         self.may_manage(set)?;
@@ -219,7 +238,7 @@ impl Database {
 
     /// Delete Account (not the account logged in).
     pub fn delete_account(&mut self, name: &str) -> Result<(), u32> {
-        self.writable()?;
+        self.may_manage_accounts()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let a = sec.account_named(name).ok_or(NO_ACCOUNT)?;
         self.may_manage(a.privilege_set)?;
@@ -428,6 +447,16 @@ mod tests {
         fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec()).unwrap()
     }
 
+    /// The name of [Accès en lecture seule] (set 3) in the file.
+    fn ro_set(db: &Database) -> String {
+        db.privilege_sets
+            .iter()
+            .find(|p| p.id == 3)
+            .unwrap()
+            .name
+            .clone()
+    }
+
     /// A blank file with "clerk" (view only, no export) and "ro" ([Read-Only Access]).
     fn protected() -> fmp12::File {
         let f = blank();
@@ -517,7 +546,7 @@ mod tests {
         db.access.read_only = true;
         let before = db.security().cloned();
         assert_eq!(
-            db.add_account("k9", "x", "[Read-Only Access]", false),
+            db.add_account("k9", "x", &ro_set(&db), false),
             Err(READ_ONLY)
         );
         assert_eq!(db.delete_account("ro"), Err(READ_ONLY));
@@ -528,6 +557,59 @@ mod tests {
         assert_eq!(db.security().cloned(), before);
         assert!(db.access.pending.is_empty());
         assert_eq!(db.relogin("ro", "test123"), Ok(()));
+    }
+
+    /// SEC-01 v1.4 L25: Re-Login to an inactive account gives 210 with its
+    /// right or a wrong password (the state is checked first); a wrong
+    /// password or an unknown name 212; the session keeps its account.
+    /// L26: on a read-only file 6 comes last: 9 (no privilege) before 5
+    /// (empty name), 5 and 212 (unknown name) before 6.
+    #[test]
+    fn v14_relogin_inactive_and_read_only_order() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        assert_eq!(db.enable_account("ro", false), Ok(()));
+        assert_eq!(db.relogin("ro", "test123"), Err(210));
+        assert_eq!(db.relogin("ro", "wrong"), Err(210));
+        assert_eq!(db.relogin("clerk", "wrong"), Err(NO_ACCOUNT));
+        assert_eq!(db.relogin("nobody", "test123"), Err(NO_ACCOUNT));
+        assert_eq!(db.session().unwrap().account_name(), "Admin");
+        assert_eq!(db.enable_account("ro", true), Ok(()));
+
+        db.access.read_only = true;
+        let before = db.security().cloned();
+        let ro_set = &ro_set(&db);
+        assert_eq!(db.add_account("", "x", ro_set, false), Err(INVALID));
+        assert_eq!(db.add_account("zz1", "x", ro_set, false), Err(READ_ONLY));
+        assert_eq!(db.delete_account("zz1"), Err(NO_ACCOUNT));
+        assert_eq!(db.relogin("ro", "test123"), Ok(()));
+        assert_eq!(db.add_account("zz2", "x", ro_set, false), Err(PRIVILEGES));
+        assert_eq!(db.add_account("", "x", ro_set, false), Err(PRIVILEGES));
+        assert_eq!(db.delete_account("clerk"), Err(PRIVILEGES));
+        assert_eq!(db.delete_account("nobody"), Err(PRIVILEGES));
+        assert_eq!(db.enable_account("clerk", false), Err(PRIVILEGES));
+        assert_eq!(db.security().cloned(), before);
+    }
+
+    /// SEC-01 v1.3 L23: an account added now has key `0A` in local time
+    /// (the engine's clock: calc's offset from UTC).
+    #[test]
+    fn v13_set_time_is_local() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        let utc = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let local = utc + calc::functions::utc_offset_secs();
+        assert_eq!(db.add_account("k9", "x", &ro_set(&db), false), Ok(()));
+        let s = db.security().unwrap().account_named("k9").unwrap().stamp;
+        let want = security::Stamp::at(local, 0);
+        let secs = |s: &security::Stamp| {
+            cal15::cal::serial(i64::from(s.year), i64::from(s.month), i64::from(s.day)) * 86_400
+                + i64::from(s.seconds)
+        };
+        assert!((secs(&s) - secs(&want)).abs() <= 5, "{s:?} {want:?}");
     }
 
     #[test]

@@ -468,42 +468,27 @@ pub fn split_rep_key(key: u32) -> (u32, u32) {
     (key & 0xFFFF, (key >> 16).max(1))
 }
 
-/// Key bytes of a value in a record node (FORMAT.md §13): the field id
-/// (one byte below 128, else a 2-byte path integer with its top bit set),
-/// then for repetition n ≥ 2 a byte n (`07 02` = field 7, repetition 2;
-/// `80 03 03` = field 131, repetition 3). The same bytes name the sub-path
-/// of a long value.
-// ponytail: repetitions above 255 not observed; their spelling is a guess.
+/// Key bytes of a value in a record node: `fmstore::record::field_key`
+/// (STO-04 v1.2 §2.1: the field's key number, then for repetition n ≥ 2
+/// a byte n, `07 02`, `80 1F 03`). The same bytes name the sub-path of a
+/// long value. A key fmstore has no form for (repetitions above 255,
+/// 🔸) gets an empty key, which no reader takes for a value.
 pub fn value_key_bytes(field: u32, rep: u32) -> Vec<u8> {
-    let mut k = crate::save::path_elem(field);
-    if rep > 1 {
-        k.push(rep as u8);
-    }
-    k
+    u16::try_from(field)
+        .ok()
+        .zip(u16::try_from(rep.max(1)).ok())
+        .and_then(|(f, r)| fmstore::record::field_key(f, r).ok())
+        .unwrap_or_default()
 }
 
-/// The [`rep_key`] a record key spelled `raw` stores, if it is a value of
-/// one of the table's fields (not a record key such as 252).
+/// The [`rep_key`] a record key spelled `raw` stores
+/// (`fmstore::record::parse_field_key`), if it is a value of one of the
+/// table's fields and a repetition it allows (not a record key such as
+/// 252).
 pub fn value_key(raw: &[u8], table: &Table) -> Option<u32> {
-    let has = |f: u32| table.fields.contains_key(&f);
-    let repeats = |f: u32, r: u8| {
-        r >= 2
-            && table
-                .fields
-                .get(&f)
-                .is_some_and(|d| d.max_repetitions() >= r as u16)
-    };
-    match *raw {
-        [f] => has(f as u32).then_some(f as u32),
-        // A field below 128 and a repetition (top bit clear).
-        [f, r] if f < 0x80 => repeats(f as u32, r).then(|| rep_key(f as u32, r as u32)),
-        [_, _] => crate::path_int(raw).filter(|f| has(*f)),
-        [_, _, r] => {
-            let f = crate::path_int(&raw[..2])?;
-            repeats(f, r).then(|| rep_key(f, r as u32))
-        }
-        _ => None,
-    }
+    let (f, r) = fmstore::record::parse_field_key(raw)?;
+    let def = table.fields.get(&u32::from(f))?;
+    (r == 1 || def.max_repetitions() >= r).then(|| rep_key(f.into(), r.into()))
 }
 
 /// The base tables and their fields, read by `fmstore`: the catalog
@@ -603,9 +588,10 @@ pub fn records_counted(file: &File, table: &Table) -> Result<BTreeMap<u32, Count
     let read = |items: Vec<fmstore::tree::Item>| -> Read {
         group_records(items)
             .into_iter()
-            // A key number, as REC-01 stores ids. Kept from `fmp12`,
-            // outside REC-01: ids from 16 512 that BaseCraft spelled as
-            // 2-byte path integers (`C0 xx`) before writing key numbers.
+            // A key number, as REC-01 stores ids (v1.3: `C00000` from
+            // 16 512). Legacy, outside REC-01 ([`crate::save::key_int`]):
+            // the 2-byte `C0 xx` ids older BaseCraft wrote from 16 512,
+            // read as long as files it wrote may hold them.
             .filter_map(|(k, rec)| {
                 let n = mod_count(&rec);
                 Some((crate::save::key_int(&k)?, (values_of(rec, table), n)))
@@ -660,20 +646,22 @@ pub fn modification_counts(file: &File, table: &Table) -> Result<BTreeMap<u32, u
         .collect())
 }
 
-/// `FC` read by `fmstore::records::mod_count` (`01` + 1 byte). Kept from
-/// `fmp12`: a longer length-prefixed count (`02 01 2C` = 300), which
-/// BaseCraft writes past 255 and REC-01 does not give.
+/// `FC` read by `fmstore::records::mod_count` (REC-01 v1.3: a length
+/// byte, then the key number).
 fn mod_count(rec: &fmstore::record::Record) -> u32 {
-    fmstore::records::mod_count(rec).map_or_else(
-        |_| {
-            rec.other
-                .get(&vec![vec![fmstore::record::MOD_COUNT_KEY]])
-                .and_then(|v| crate::save::read_len_int(v))
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(0)
-        },
-        u32::from,
-    )
+    fmstore::records::mod_count(rec).unwrap_or_else(|_| {
+        rec.other
+            .get(&vec![vec![fmstore::record::MOD_COUNT_KEY]])
+            .and_then(|v| legacy_mod_count(v))
+            .unwrap_or(0)
+    })
+}
+
+/// Legacy, outside REC-01: the length-prefixed big-endian count older
+/// BaseCraft wrote for `FC` from 128 on (`01 C8` = 200, `02 01 2C` =
+/// 300), read as long as files it wrote may hold it.
+pub(crate) fn legacy_mod_count(v: &[u8]) -> Option<u32> {
+    crate::save::read_len_int(v).and_then(|n| u32::try_from(n).ok())
 }
 
 /// The values of `rec` that are values of `table`'s fields, by
@@ -685,20 +673,9 @@ fn values_of(rec: fmstore::record::Record, table: &Table) -> BTreeMap<u32, Strin
             continue;
         };
         for (r, text) in reps {
-            // (`fmstore` reads repetitions 2 and up of fields below 128.)
             if r == 1 || def.max_repetitions() >= r {
                 out.insert(rep_key(f.into(), r.into()), text);
             }
-        }
-    }
-    // Kept from `fmp12` (STO-04 conflict): a repetition of a field from
-    // 128 on, key `80 03 03`, which `fmstore::record` leaves raw.
-    for (k, v) in &rec.other {
-        if let [key] = k.as_slice()
-            && key.len() == 3
-            && let Some(f) = value_key(key, table)
-        {
-            out.insert(f, text(v));
         }
     }
     out

@@ -161,3 +161,35 @@ fn cal30_local_file() {
     assert_eq!(cal01::password_days_remaining(30, 86_400), 29);
     assert_eq!(cal01::password_days_remaining(0, 86_400), -1);
 }
+
+/// v1.1 G19: whole 24-hour periods since `0A` (local), read at
+/// 2026-12-07 04:35: set 2026-12-07 00:00 → 30, 2026-12-06 23:00 → 30
+/// (the previous calendar day), 2026-11-08 05:00 (28 days 23.6 h) → 2.
+#[test]
+fn cal30_v11_g19_days_remaining() {
+    let read = 4 * 3600 + 35 * 60;
+    for (elapsed, want) in [
+        (read, 30),
+        (read + 3600, 30),
+        (28 * 86_400 + 19 * 3600 + read, 2),
+    ] {
+        assert_eq!(
+            cal01::password_days_remaining(30, elapsed),
+            want,
+            "{elapsed}"
+        );
+    }
+}
+
+/// v1.1 G20: the MD5 of the SMBIOS UUID's upper-case text form, UTF-16BE,
+/// in upper-case hexadecimal (an invented UUID; lower case is taken in
+/// its usual upper-case form).
+#[test]
+fn cal30_v11_g20_persistent_id() {
+    let id = cal01::persistent_id_of_uuid("12345678-9ABC-DEF0-1234-56789ABCDEF0");
+    assert_eq!(id, "047939D4082C034903D17E5FA380DCBD");
+    assert_eq!(
+        cal01::persistent_id_of_uuid("12345678-9abc-def0-1234-56789abcdef0"),
+        id
+    );
+}

@@ -1,4 +1,5 @@
-//! SCH-06 v1.0 vectors: the 15 stored definitions of §2.2 byte for byte,
+//! SCH-06 v1.0–v1.2 vectors: the 15 stored definitions of §2.2 byte for
+//! byte (v1.2: the second field's options in byte 2),
 //! the catalog `21` of §2.1, and the 35 black-box vectors of §3
 //! (`sch06/vectors.tsv`, from `gen_sch06.py`) on the test file `vls`
 //! rebuilt in memory (`sch06/data.tsv`). Run with `--nocapture` for the
@@ -68,9 +69,11 @@ fn observed() -> Vec<(u32, &'static str, String)> {
     let f1t = |field: &str| {
         format!("01 00 00 0403D00001 {field} 0001 {none} {none} 0001 {none} {none} {none} 017A")
     };
+    // v1.2 correction: the second field's options are in byte 2 (the
+    // v1.0 table's byte-1 form of f3, f4 and r3 is withdrawn).
     let f2 = |opt: &str| {
         format!(
-            "01 {opt} 00 0403D00001 020106 0001 0403D00001 020107 0001 {none} {none} {none} 017A"
+            "01 00 {opt} 0403D00001 020106 0001 0403D00001 020107 0001 {none} {none} {none} 017A"
         )
     };
     let block = "00 00 00 01 02 01 00 02 01 00 00 01 02 01 00 02 01 00 00 01 00 00";
@@ -103,7 +106,9 @@ fn observed() -> Vec<(u32, &'static str, String)> {
         (
             11,
             "r3",
-            "01 07 00 0403D00002 020106 0001 0403D00002 020107 0001 0403D00001 020100 020100 017A"
+            // 🔸 v1.2: related (01) kept in byte 1, show only the 2nd (06)
+            // in byte 2.
+            "01 01 06 0403D00002 020106 0001 0403D00002 020107 0001 0403D00001 020100 020100 017A"
                 .into(),
         ),
         (
@@ -122,8 +127,8 @@ fn observed() -> Vec<(u32, &'static str, String)> {
 /// The definitions of §2.2 built through the API.
 fn def(name: &str) -> VlDef {
     let t = FieldRef::new(FND, T);
-    let two = |options| VlDef {
-        options,
+    let two = |second_options| VlDef {
+        second_options,
         second: FieldRef::new(FND, N),
         ..VlDef::field(t)
     };
@@ -149,7 +154,8 @@ fn def(name: &str) -> VlDef {
         },
         "r2" => VlDef::field(FieldRef::new(C, T)),
         "r3" => VlDef {
-            options: RELATED | BY_SECOND | SECOND_ONLY,
+            options: RELATED,
+            second_options: BY_SECOND | SECOND_ONLY,
             second: FieldRef::new(C, N),
             related_from: FND,
             ..VlDef::field(FieldRef::new(C, T))

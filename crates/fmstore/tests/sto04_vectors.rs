@@ -1,4 +1,4 @@
-//! STO-04 v1.0 vectors (§2.1, §2.3, §2.4, §3), UTS #6 decoder cases, and
+//! STO-04 v1.0–v1.2 vectors (§2.1, §2.3, §2.4, §3, E37–E39), UTS #6 decoder cases, and
 //! the round-trip property test. Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -298,13 +298,73 @@ fn sto04_vectors() {
         field_key(0x11, 1) == Ok(vec![0x11])
             && field_key(0x11, 3) == Ok(vec![0x11, 0x03])
             && field_key(200, 1) == Ok(vec![0x80, 0x48])
-            && field_key(200, 2).is_err()
             && field_key(0, 1).is_err()
             && parse_field_key(&[0x80, 0x48]) == Some((200, 1))
             && parse_field_key(&[0xFC]).is_none()
             && parse_field_key(&[0x11, 0x01]).is_none(),
         String::new,
     );
+
+    // v1.2 E37–E39: field 159 (`801F`), repetition n → key `801F` + n;
+    // repetition 1 under `801F`; field 131 repetition 3 → `80 03 03`.
+    t.check(
+        "E37 field keys from 128",
+        field_key(159, 1) == Ok(hex("801F"))
+            && field_key(159, 3) == Ok(hex("801F03"))
+            && field_key(131, 3) == Ok(hex("800303"))
+            && parse_field_key(&hex("801F03")) == Some((159, 3))
+            && parse_field_key(&hex("801F")) == Some((159, 1))
+            && parse_field_key(&hex("801F01")).is_none(),
+        String::new,
+    );
+    let p3 = rec_path(3);
+    let mut h = empty_file();
+    let mut r3 = Record::default();
+    r3.fields
+        .insert(159, BTreeMap::from([(1, "x1".into()), (3, "x3".into())]));
+    ok(write_record(&mut h, &p3, &r3, Layout::default()));
+    let got = raw(&h, &p3);
+    let want: BTreeMap<FullKey, Vec<u8>> = [
+        (vec![hex("801F")], xor(b"x1")),
+        (vec![hex("801F03")], xor(b"x3")),
+    ]
+    .into_iter()
+    .collect();
+    t.check("E37 stored", got == want, || format!("{got:02X?}"));
+    // E38: 300 × `L` in repetition 3, a plain value; E39: `€x` in
+    // repetition 2 a node `801F02` (`00000003 00000002`), 1 200 × `L` in
+    // repetition 3 a node `801F03` (12-byte header, slices 1 000 + 200).
+    let mut r38 = Record::default();
+    r38.fields
+        .insert(159, BTreeMap::from([(3, "L".repeat(300))]));
+    let mut h38 = empty_file();
+    ok(write_record(&mut h38, &p3, &r38, Layout::default()));
+    let got = raw(&h38, &p3);
+    t.check(
+        "E38 plain value",
+        got.len() == 1 && got.get(&vec![hex("801F03")]).map(Vec::len) == Some(300),
+        || format!("{:02X?}", got.keys().collect::<Vec<_>>()),
+    );
+    let mut r39 = Record::default();
+    r39.fields.insert(
+        159,
+        BTreeMap::from([(2, "€x".into()), (3, "L".repeat(1200))]),
+    );
+    let mut h39 = empty_file();
+    ok(write_record(&mut h39, &p3, &r39, Layout::default()));
+    let got = raw(&h39, &p3);
+    let at = |k: &str, s: u8| got.get(&vec![hex(k), vec![s]]).cloned();
+    t.check(
+        "E39 nodes",
+        at("801F02", 0) == Some(hex("00000003 00000002"))
+            && at("801F02", 1).map(|v| v.len()) == Some(3)
+            && at("801F03", 0) == Some(hex("000004B0 000004B0 00000004"))
+            && at("801F03", 1).map(|v| v.len()) == Some(1000)
+            && at("801F03", 2).map(|v| v.len()) == Some(200),
+        || format!("{:02X?}", got.keys().collect::<Vec<_>>()),
+    );
+    let back = ok(read_record(&h39, &p3));
+    t.check("E39 read back", back == r39, || format!("{back:?}"));
 
     // A record written by FileMaker with the 12-byte form on a short text
     // (`ÿĀ`) and a 1 001-byte text, read back.

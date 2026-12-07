@@ -1,28 +1,31 @@
-//! STO-04 v1.1 §2.1: a record's field values.
+//! STO-04 v1.2 §2.1: a record's field values.
 //!
 //! A record is a node; each field value is stored under its field number
-//! (key-number form of §2.5), repetition n ≥ 2 under the 2-byte key
-//! (field, n), as text ([`crate::text`]). An empty field has no value.
-//! Values stay text: numbers, dates and times are interpreted by the calc
-//! and locale layers (§2.2), not here.
+//! (key-number form of §2.5), repetition n ≥ 2 under that key followed by
+//! one byte n (v1.2: `80 1F 03` for field 159, a node of that name when
+//! the text needs one), as text ([`crate::text`]). An empty field has no
+//! value. Values stay text: numbers, dates and times are interpreted by
+//! the calc and locale layers (§2.2), not here.
 //!
 //! - [`read_record`] / [`write_record`]: field → repetition → text, over
 //!   [`crate::tree::scan_items`] and [`crate::update`].
 //! - Everything under the record that is not a readable field value,
-//!   including key `FC` (`01` + `Get ( RecordModificationCount )`, SCH-01
-//!   §2.4), is kept opaque in [`Record::other`] and written back unchanged.
+//!   including key `FC` (a length byte, then `Get ( RecordModificationCount )`
+//!   in the key-number form, REC-01 v1.3), is kept opaque in
+//!   [`Record::other`] and written back unchanged.
 //! - A field value stored as a node is written with its node marker `80`
 //!   (v1.1, [`crate::text::text_items`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::stream::{EncodeError, FullKey, Key, View, join_slices, slice_key};
+use crate::stream::{EncodeError, FullKey, Key, View, join_slices};
+use crate::tables::{key_number, parse_key_number};
 use crate::text::{decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items};
 use crate::update::{Layout, UpdateError, delete, put};
 
-/// Record key `FC`: `01` then the modification count (§2.1, checked in
-/// SCH-01).
+/// Record key `FC`: a length byte, then the modification count in the
+/// key-number form (§2.1; REC-01 v1.3 V30: `02 80AC` = 300).
 pub const MOD_COUNT_KEY: u8 = 0xFC;
 
 /// A record's contents.
@@ -35,24 +38,30 @@ pub struct Record {
     pub other: BTreeMap<FullKey, Vec<u8>>,
 }
 
-/// The key of (field, repetition): repetition 1 under the field number
-/// (1 byte up to 127, `8000 + (n − 128)` above); repetition n ≥ 2 under
-/// (field, n), only for fields 1–127 and n ≤ 255 (🔸 larger ones were not
-/// observed). Anything else is [`EncodeError::KeyOverflow`].
+/// The key of (field, repetition) (v1.2): the field number in the
+/// key-number form (§2.5), then for repetition n ≥ 2 one byte n (`11 03`;
+/// field 159 → `80 1F 03`, E37). n ≤ 255 (🔸 above 127 not observed);
+/// anything else is [`EncodeError::KeyOverflow`].
 pub fn field_key(field: u16, rep: u16) -> Result<Key, EncodeError> {
+    let k = key_number(u32::from(field)).ok_or(EncodeError::KeyOverflow)?;
     match (field, rep) {
-        (1.., 1) => slice_key(usize::from(field)),
-        (1..=127, 2..=255) => Ok(vec![field as u8, rep as u8]),
+        (1.., 1) => Ok(k),
+        (1.., 2..=255) => Ok([k, vec![rep as u8]].concat()),
         _ => Err(EncodeError::KeyOverflow),
     }
 }
 
 /// The (field, repetition) of a key, if it is a [`field_key`].
 pub fn parse_field_key(k: &[u8]) -> Option<(u16, u16)> {
+    let field = |k: &[u8]| {
+        parse_key_number(k)
+            .and_then(|f| u16::try_from(f).ok())
+            .filter(|&f| f >= 1)
+    };
     match *k {
-        [f @ 1..=0x7F] => Some((u16::from(f), 1)),
-        [hi @ 0x80..=0xFF, lo] => Some((128 + (u16::from(hi & 0x7F) << 8 | u16::from(lo)), 1)),
-        [f @ 1..=0x7F, n @ 2..=0xFF] => Some((u16::from(f), u16::from(n))),
+        [0x01..=0x7F] | [0x80..=0xBF, _] | [0xC0..=0xFF, _, _] => Some((field(k)?, 1)),
+        [f @ 0x01..=0x7F, n @ 2..=0xFF] => Some((u16::from(f), u16::from(n))),
+        [a @ 0x80..=0xBF, b, n @ 2..=0xFF] => Some((field(&[a, b])?, u16::from(n))),
         _ => None,
     }
 }

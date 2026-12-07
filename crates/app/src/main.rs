@@ -158,6 +158,9 @@ type Incoming = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 
 #[derive(Default)]
 struct App {
+    /// The open file's number in `Get ( CacheFileName )` (CAL-31 v1.2):
+    /// taken when it opened, kept by its windows.
+    cache_number: u32,
     /// Tools › Data Viewer: open flag, watched expressions, new expression.
     data_viewer: bool,
     watches: Vec<String>,
@@ -733,8 +736,10 @@ impl App {
                     incoming: self.incoming.clone(),
                     others: std::mem::take(&mut self.others),
                     wins: windows::State::new(),
+                    cache_number: calc::functions::next_cache_number(),
                     ..Default::default()
                 };
+                calc::functions::set_cache_number(self.cache_number);
                 // The first window opens on File Options' "Switch to
                 // layout" (else the first layout): its layout triggers,
                 // then the file's OnFirstWindowOpen.
@@ -3908,7 +3913,9 @@ impl App {
         if let Some((name, bytes)) = picked {
             self.open_more(name, bytes);
         }
-        // Get ( EncryptionState ) of this file, for every calculation.
+        // Get ( CacheFileName ) and Get ( EncryptionState ) of this file,
+        // for every calculation.
+        calc::functions::set_cache_number(self.cache_number.max(1));
         calc::functions::set_encryption_state(
             self.doc
                 .as_ref()

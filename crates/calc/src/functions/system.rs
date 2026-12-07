@@ -65,6 +65,28 @@ pub fn use_system_formats() -> fmlocale::UseSystemFormats {
     fmlocale::UseSystemFormats(USE_SYSTEM_FORMATS.with(|s| s.get()))
 }
 
+/// File openings of this instance (CAL-31 v1.2, F11): `_1` exists from
+/// the launch, so the first file opened takes 2.
+static OPENINGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// The number of a file opening (CAL-31 v1.2, F11): 2 for the first file
+/// opened, then 3, 4…; never reused after a file closes. The host takes
+/// one per opening and keeps it for the file (a second window keeps it).
+pub fn next_cache_number() -> u32 {
+    OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+thread_local! {
+    /// The cache number of the file the host shows ([`set_cache_number`]).
+    static CACHE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
+/// `Get ( CacheFileName )`'s `_<n>`: the shown file's opening number
+/// ([`next_cache_number`]), set by the host for its thread.
+pub fn set_cache_number(n: u32) {
+    CACHE_NUMBER.with(|c| c.set(n));
+}
+
 pub(super) fn system_get(flag: &str) -> Option<Value> {
     let path = |p: Option<PathBuf>| Value::text(p.map(|p| fm_folder(&p)).unwrap_or_default());
     Some(match flag {
@@ -102,11 +124,14 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
         ),
         "SystemDrive" => Value::text(system_drive()),
         // CAL-31 v1.1: the user's temporary folder, and a file name made
-        // of the process ID. 🔸 The `_<n>` number (`_2` seen): BaseCraft
-        // has one cache, `_1`.
+        // of the process ID and (v1.2, F11) the file's opening number.
         "CacheFilePath" => path(temporary()),
         "CacheFileName" if cfg!(target_arch = "wasm32") => Value::empty(),
-        "CacheFileName" => Value::text(format!("FMTEMPFM{}_1.tmp", std::process::id())),
+        "CacheFileName" => Value::text(format!(
+            "FMTEMPFM{}_{}.tmp",
+            std::process::id(),
+            CACHE_NUMBER.with(|n| n.get())
+        )),
         // Without a file (a script gives the file's drive): the system's.
         "SystemStorageAvailable" => storage_available(""),
         "PageNumber" => Value::int(PAGE.with(|p| p.get().0) as i64),
@@ -349,6 +374,32 @@ fn mac_lines(text: &str) -> String {
         }
     }
     out.join("\r")
+}
+
+/// The machine's SMBIOS system UUID (CAL-30 v1.1 §2.5, for
+/// `Get ( PersistentID )`), read once: Windows' computer system product
+/// UUID, Linux's `/sys/class/dmi/id/product_uuid` (may need root), macOS's
+/// `IOPlatformUUID`. Empty when unknown (and in the browser). Never logged.
+pub(super) fn system_uuid() -> &'static str {
+    static UUID: OnceLock<String> = OnceLock::new();
+    UUID.get_or_init(|| {
+        if cfg!(windows) {
+            let cmd = "(Get-CimInstance Win32_ComputerSystemProduct).UUID";
+            command(
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", cmd],
+            )
+        } else if cfg!(target_os = "macos") {
+            command("ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"]).and_then(|o| {
+                let l = o.lines().find(|l| l.contains("IOPlatformUUID"))?;
+                Some(l.rsplit('"').nth(1)?.to_string())
+            })
+        } else {
+            std::fs::read_to_string("/sys/class/dmi/id/product_uuid").ok()
+        }
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+    })
 }
 
 /// The computer's name (FileMaker: "the current registered computer name"
@@ -640,5 +691,26 @@ mod tests {
             "file:/x.fmp12"
         };
         assert!(storage_available(drive).to_text().parse::<u64>().is_ok());
+    }
+
+    /// CAL-31 v1.2 F11: `_1` from the launch; each file opening takes the
+    /// next number, which the file keeps (a second window too) and which
+    /// is not reused after it closes (`hrw` → `_2`, `h2` → `_3`, `h2`
+    /// reopened → `_4`).
+    #[test]
+    fn cache_file_numbers() {
+        let pid = std::process::id();
+        let name = || system_get("CacheFileName").map(|v| v.to_text());
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        assert_eq!(name(), Some(format!("FMTEMPFM{pid}_1.tmp")));
+        let hrw = next_cache_number();
+        let h2 = next_cache_number();
+        let reopened = next_cache_number();
+        assert!(hrw >= 2 && h2 == hrw + 1 && reopened == h2 + 1);
+        set_cache_number(h2);
+        assert_eq!(name(), Some(format!("FMTEMPFM{pid}_{h2}.tmp")));
+        set_cache_number(1);
     }
 }
