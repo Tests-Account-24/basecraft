@@ -1189,6 +1189,19 @@ fn x04_x06() -> R {
     let mut f = cp(42)?;
     let before = spatial(&f)?;
     check(before.len() == 8, || format!("8 fields: {before:?}"))?;
+    // v1.10: fields 05 and 07 hold the layout's 213-byte format block.
+    let mut fmt = vec![0x00, 0x0C, 0x01, 0x00];
+    fmt.resize(213, 0);
+    fmt[212] = 0x05;
+    let mut items = e(scan_items(&f))?;
+    for id in ["05", "07"] {
+        items.push((
+            ItemKey::value(p(&format!("04/05/01/05/{id}/0D"))),
+            fmt.clone(),
+        ));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    f = e(build_items(Header::new(0x1000), &items, l))?;
     let o = NewObject {
         name: Some("cn 2".into()),
         ..NewObject::from(field_record(
@@ -1208,6 +1221,10 @@ fn x04_x06() -> R {
     is(&f, "04/05/01/08/123D136D020A1207000000", Some("01 2B"))?;
     is(&f, "04/05/01/05/2B/10", Some("39 34 7A 68"))?;
     is(&f, "04/05/01/05/2B/8A/04", Some("0000"))?;
+    // v1.10: the other fields' format block; no `07`, no `D9`.
+    is(&f, "04/05/01/05/2B/0D", Some(&x(&fmt)))?;
+    is(&f, "04/05/01/05/2B/07", None)?;
+    is(&f, "04/05/01/05/2B/D9", None)?;
     check(
         val(&f, "04/05/01/05/2B/D8")?.is_some_and(|v| v.len() == 16),
         || "D8".into(),
@@ -1440,12 +1457,279 @@ fn containers() -> R {
     check(!part_list(&f, 1)?.contains(&c), || "body list".into())
 }
 
+// ------------------------------------------------------------ LAY-02 v1.10
+
+/// The `05/<id>/07` of each object of layout 1, in tab order.
+fn ranks(f: &[u8]) -> Result<Vec<Option<String>>, String> {
+    let o = e(read_objects(f, 1))?;
+    o.tab_order
+        .iter()
+        .map(|id| Ok(val(f, &format!("04/05/01/05/{id:02X}/07"))?.map(|v| x(&v))))
+        .collect()
+}
+
+/// X09–X10: the order set by hand (`07` on every object) is kept when an
+/// object moves above another.
+fn x09_x10() -> R {
+    let l = lay();
+    let mut f = cp(8)?;
+    // Fields added: `15` only, no `07`.
+    check(ranks(&f)?.iter().all(Option::is_none), || "no 07".into())?;
+    // X09: three objects clicked, then the rest added.
+    let order = [7, 5, 2, 1, 3, 4, 6, 8];
+    e(fmstore::layouts::set_tab_order(&mut f, 1, &order, WHO, l))?;
+    is(&f, "04/05/01/05/07/07", Some("0001"))?;
+    is(&f, "04/05/01/05/05/07", Some("0002"))?;
+    is(&f, "04/05/01/05/02/07", Some("0003"))?;
+    is(&f, "04/05/01/15/0001", Some("000201070000000001"))?;
+    check(ranks(&f)?.iter().all(Option::is_some), || {
+        "07 on all".into()
+    })?;
+    // X10: object 7 (top 220) moved to 112, above 4 (150).
+    e(set_object_bounds(
+        &mut f,
+        1,
+        7,
+        b(112.0, 20.0, 134.0, 120.0),
+        WHO,
+        l,
+    ))?;
+    let o = e(read_objects(&f, 1))?;
+    check(o.tab_order == order, || format!("{:?}", o.tab_order))?;
+    is(&f, "04/05/01/05/07/07", Some("0001"))
+}
+
+/// X05 with hand-set objects: a layout whose three header fields have
+/// `07` = 1–3 and five body fields none; a field pasted (9th) and moved
+/// to 100, 300 becomes 4th, behind the hand-set ones, and gets no `07`.
+fn x05_merge() -> R {
+    let l = lay();
+    let mut f = cp(8)?;
+    e(delete_objects(&mut f, 1, &[4, 5, 6, 7, 8], WHO, l))?;
+    e(fmstore::layouts::set_tab_order(
+        &mut f,
+        1,
+        &[3, 2, 1],
+        WHO,
+        l,
+    ))?;
+    let mut body = vec![];
+    for t in [150.0, 180.0, 200.0, 220.0, 240.0] {
+        let r = field_record(b(t, 20.0, t + 22.0, 120.0), fr(6), DISPLAY_EDIT, None);
+        body.push(e(add_object(&mut f, 1, r, Place::Auto, WHO, l))?);
+    }
+    let r = field_record(b(264.0, 591.0, 286.0, 791.0), fr(7), DISPLAY_EDIT, None);
+    let id = e(add_object(&mut f, 1, r, Place::Auto, WHO, l))?;
+    let o = e(read_objects(&f, 1))?;
+    check(o.tab_order.get(8) == Some(&id), || {
+        format!("{:?}", o.tab_order)
+    })?;
+    e(set_object_bounds(
+        &mut f,
+        1,
+        id,
+        b(100.0, 300.0, 120.0, 500.0),
+        WHO,
+        l,
+    ))?;
+    let o = e(read_objects(&f, 1))?;
+    let want: Vec<u32> = [3, 2, 1, id].into_iter().chain(body).collect();
+    check(o.tab_order == want, || format!("{:?}", o.tab_order))?;
+    let r = ranks(&f)?;
+    check(
+        r[..3]
+            == [
+                Some("0001".to_string()),
+                Some("0002".into()),
+                Some("0003".into()),
+            ]
+            && r[3..].iter().all(Option::is_none),
+        || format!("{r:?}"),
+    )?;
+    // A delete closes the order up; the hand-set ones keep theirs.
+    e(delete_objects(&mut f, 1, &[2], WHO, l))?;
+    let r = ranks(&f)?;
+    check(
+        r[..2] == [Some("0001".to_string()), Some("0002".into())]
+            && r[2..].iter().all(Option::is_none),
+        || format!("{r:?}"),
+    )
+}
+
+/// The `0A` key of object `id` (top, left, id − 1), when it has one.
+fn spatial_of(f: &[u8], id: u32) -> Result<Option<String>, String> {
+    let v = format!("000201{id:02X}0000000001");
+    Ok(spatial(f)?.into_iter().find(|s| s.1 == v).map(|s| s.0))
+}
+
+/// X11: fields, buttons, button bars, tab controls and web viewers are in
+/// `0A`; texts, rectangles, lines, portals, tab panels and a portal's
+/// contents are not. The third word is id − 1 for each.
+fn x11() -> R {
+    let l = lay();
+    let mut f = cp(0)?;
+    let body = Place::Auto;
+    let btn = e(button_record(
+        b(400.0, 10.0, 430.0, 100.0),
+        &go_to_record(GoTo::First),
+        None,
+    ))?;
+    let bt = e(add_object(&mut f, 1, btn, body, WHO, l))?;
+    let (bar, segs) = e(fmstore::layouts::add_button_bar(
+        &mut f,
+        1,
+        b(440.0, 10.0, 480.0, 310.0),
+        &[go_to_record(GoTo::First)],
+        body,
+        WHO,
+        l,
+    ))?;
+    let (tc, panels) = e(fmstore::layouts::add_tab_control(
+        &mut f,
+        1,
+        b(500.0, 10.0, 600.0, 300.0),
+        &[("Un", 54)],
+        body,
+        WHO,
+        l,
+    ))?;
+    let wv = e(fmstore::layouts::add_web_viewer(
+        &mut f,
+        1,
+        b(610.0, 10.0, 700.0, 300.0),
+        e(fmstore::layouts::text_calc("x"))?,
+        body,
+        WHO,
+        l,
+    ))?;
+    let txt = e(add_object(
+        &mut f,
+        1,
+        text_record(b(400.0, 400.0, 420.0, 450.0)),
+        body,
+        WHO,
+        l,
+    ))?;
+    let rect = e(add_object(
+        &mut f,
+        1,
+        shape_record(b(430.0, 400.0, 450.0, 450.0), OBJ_RECTANGLE),
+        body,
+        WHO,
+        l,
+    ))?;
+    let line = e(add_object(
+        &mut f,
+        1,
+        shape_record(b(460.0, 400.0, 460.0, 450.0), OBJ_LINE),
+        body,
+        WHO,
+        l,
+    ))?;
+    let portal = e(add_object(
+        &mut f,
+        1,
+        portal_record(b(500.0, 400.0, 600.0, 700.0), D2, 1, 4.0, 0),
+        body,
+        WHO,
+        l,
+    ))?;
+    let inner = field_record(b(5.0, 5.0, 25.0, 100.0), fr(6), DISPLAY_EDIT, None);
+    let pf = e(add_object(&mut f, 1, inner, Place::Portal(portal), WHO, l))?;
+    let mut ins = vec![bt, bar, tc, wv];
+    ins.extend(&segs);
+    for id in ins {
+        let k = spatial_of(&f, id)?.ok_or(format!("{id} not in 0A"))?;
+        check(k.ends_with(&format!("{:04X}", id - 1)), || {
+            format!("{id}: {k}")
+        })?;
+    }
+    let v = format!("000201{bt:02X}0000000001");
+    is(
+        &f,
+        &format!("04/05/01/0A/0190000A{:04X}", bt - 1),
+        Some(v.as_str()),
+    )?;
+    for id in [txt, rect, line, portal, pf, panels[0]] {
+        check(spatial_of(&f, id)?.is_none(), || format!("{id} in 0A"))?;
+    }
+    // A move rewrites a button's key; a delete removes it.
+    e(set_object_bounds(
+        &mut f,
+        1,
+        bt,
+        b(410.0, 20.0, 440.0, 110.0),
+        WHO,
+        l,
+    ))?;
+    check(
+        spatial_of(&f, bt)? == Some(format!("019A0014{:04X}", bt - 1)),
+        || format!("{:?}", spatial_of(&f, bt)),
+    )?;
+    e(delete_objects(&mut f, 1, &[bt, wv], WHO, l))?;
+    check(
+        spatial_of(&f, bt)?.is_none() && spatial_of(&f, wv)?.is_none(),
+        || "deleted".into(),
+    )
+}
+
+/// X12: a button on a tab panel, the control at 116, 349, stored at 60,
+/// 610: its key is at 176, 959; moving the control moves it.
+fn x12() -> R {
+    let l = lay();
+    let mut f = cp(0)?;
+    let (tc, panels) = e(fmstore::layouts::add_tab_control(
+        &mut f,
+        1,
+        b(116.0, 349.0, 416.0, 1049.0),
+        &[("Un", 54), ("Deux", 71)],
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    let btn = e(button_record(
+        b(60.0, 610.0, 90.0, 690.0),
+        &go_to_record(GoTo::First),
+        None,
+    ))?;
+    let bt = e(add_object(
+        &mut f,
+        1,
+        btn,
+        Place::Container(panels[1]),
+        WHO,
+        l,
+    ))?;
+    check(
+        spatial_of(&f, bt)? == Some(format!("00B003BF{:04X}", bt - 1)),
+        || format!("{:?}", spatial_of(&f, bt)),
+    )?;
+    e(set_object_bounds(
+        &mut f,
+        1,
+        tc,
+        b(126.0, 349.0, 426.0, 1049.0),
+        WHO,
+        l,
+    ))?;
+    check(
+        spatial_of(&f, bt)? == Some(format!("00BA03BF{:04X}", bt - 1)),
+        || format!("{:?}", spatial_of(&f, bt)),
+    )?;
+    e(delete_objects(&mut f, 1, &[tc], WHO, l))?;
+    check(spatial(&f)?.len() == 8, || format!("{:?}", spatial(&f)))
+}
+
 vectors!(LAY02V19:
     x04_x06 = "X04–X06, Y06",
     x08_y07 = "X08, Y07",
     y05 = "Y05",
     x01_x03 = "X01–X03",
     containers = "v1.5 containers",
+    x09_x10 = "v1.10 X09–X10",
+    x05_merge = "v1.10 X05 with hand-set objects",
+    x11 = "v1.10 X11",
+    x12 = "v1.10 X12",
 );
 
 #[test]

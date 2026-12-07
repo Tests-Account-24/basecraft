@@ -716,8 +716,20 @@ fn run_list(b: &[u8]) -> Option<Vec<(usize, &[u8])>> {
 /// Character runs (`.[1].[255]` key 1), read by
 /// `fmstore::layouts::StyledText::decode` (LAY-02 v1.9 §2.4). How
 /// the style is applied is BaseCraft's (🔸): mask bits 1 font, 2 size, 4
-/// colour, 0x10 face; the font id − 128; the face bits of [`face`].
+/// colour, 0x10 face; the font id − 128. LAY-02 v1.10: the stored face is
+/// the IO-08 `Face` bits (bold 1, 🔸 italic 2, underline 4 untested),
+/// turned into [`face`]'s bits; other bits are dropped.
 pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
+    let faces = |stored: u16| {
+        [
+            (fmstore::layouts::FACE_BOLD, face::BOLD),
+            (2, face::ITALIC),
+            (4, face::UNDERLINE),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| stored & bit != 0)
+        .fold(0, |f, (_, ours)| f | ours)
+    };
     let Some(fmstore::layouts::StyledText { runs, styles, .. }) =
         fmstore::layouts::StyledText::decode("", b)
     else {
@@ -730,7 +742,7 @@ pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
             let style = CharStyle {
                 font: on(1).then(|| u32::from(s.font()) + 128),
                 size: on(2).then(|| s.size()),
-                face: on(0x10).then(|| s.face()),
+                face: on(0x10).then(|| faces(s.face())),
                 color: on(4).then(|| s.rgba()),
             };
             Some((start as usize, style))

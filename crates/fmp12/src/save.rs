@@ -1396,11 +1396,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
             }
             add.extend(node_entries(n, Some(o)));
-            // 🔸 Key `D9` (217), not in LAY-02, as BaseCraft wrote it before.
-            if added.contains(&n.id) {
-                let seed = (l as u64) << 32 | n.id;
-                add.push(kv_entry(&node(n.id), 217, fresh_uuid(seed)));
-            }
+            // LAY-02 v1.10: no `D9` on a new object (FileMaker writes none).
         }
 
         // Tab order (`fmstore::layouts::set_tab_order`, below): the
