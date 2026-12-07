@@ -146,6 +146,7 @@ fn obj(kind: u64, id: u32, bounds: Bounds) -> Object {
         label: None,
         address: None,
         name: None,
+        styled: None,
         record: Block::default(),
     }
 }

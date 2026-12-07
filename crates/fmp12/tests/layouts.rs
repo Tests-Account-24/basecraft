@@ -97,7 +97,7 @@ fn layout_messages_roundtrip_byte_for_byte() {
                 objects += 1;
             }
             let l = decoded.iter().find(|l| l.id == id).unwrap();
-            let again = fmp12::layouts::encode_objects(&blob, l, l, &|_| None);
+            let again = fmp12::layouts::encode_objects(&blob, l, l);
             assert!(again == blob, "{name}: object list rebuilt from the model");
             layouts += 1;
         }

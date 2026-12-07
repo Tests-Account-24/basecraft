@@ -1,4 +1,4 @@
-//! LAY-01 v1.3 (layouts, parts, themes) and LAY-02 v1.2 (layout
+//! LAY-01 v1.5 (layouts, parts, themes) and LAY-02 v1.9 (layout
 //! objects): the catalog `04` and the theme catalog `06`.
 //!
 //! - [`Block`]: the tagged-field blocks (tag byte = number × 8 + kind;
@@ -38,16 +38,34 @@
 //!   sample;
 //! - the object block is stored whole up to 1 000 bytes, else as STO-04
 //!   slices (`07/00` = 4-byte length, 1 000-byte pieces, v1.2);
-//! - a new object: its id is one above `05/00` and every record; its
-//!   stacking entry goes after the last field-1 entry and its record at
-//!   the end; it joins the part given, or ([`Place::Auto`]) the part
-//!   whose span holds its top (the last part otherwise), unless it is
-//!   inside a portal (§2.7's portal, top 949, was in the body 264–922, so
-//!   FileMaker does not go by the top alone); a field object joins the tab
-//!   order (2-byte position from 1, value `00 02 01 <id> 00000000 01`) and
-//!   the field index; a portal its `01/<occ>/00` entry (`09`); the
-//!   record's style subfields other than 5.3 and the spatial index `0A`
-//!   are not written;
+//! - a new object (v1.9 §2.10, [`edit_objects`]): its id is one above
+//!   `05/00` and every record (🔸 or [`NewObject::id`] when above them);
+//!   a top-level object's stacking entry goes after the last field-1 entry
+//!   (LAY-01 v1.5: an object inside a portal or container has none) and
+//!   its record at the end; it joins the part given, or ([`Place::Auto`])
+//!   the part whose span holds its top (the last part below them all), and
+//!   the last part grows to its bottom (Y07; 🔸 also when only its bottom
+//!   is below); a field object joins the tab order (2-byte position from
+//!   1, value `00 02 01 <id> 00000000 01`), the field index and `0A`; a
+//!   portal its `01/<occ>/00` entry (`09`); `0D` = `000C` for a text, none
+//!   for a field (🔸 « a longer block » not given); the record's style
+//!   subfields other than 5.3 are not written;
+//! - v1.9 `0A`: the key's top and left are whole points (🔸 rounded,
+//!   clamped to 0–65 535) of the object's position on the layout (🔸 for
+//!   an object in a container, its container's offset added); a move
+//!   rewrites the entry of the object and of what it holds when they have
+//!   one (a field always); the third word wraps above 65 536 (🔸);
+//! - v1.9 moves: the part lists follow the top (Y06); the whole tab order
+//!   is re-sorted by (top, left) when the moved object or one it holds is
+//!   in it (X05; 🔸 a tab order set by hand is re-sorted too); a resize
+//!   alone changes field 4 only;
+//! - v1.9 deletes: what field 6 holds goes too (panels, segments, a
+//!   portal's first object; 🔸 a portal's other objects are the caller's);
+//!   ids left in another record's field 6 are removed; empty field-index
+//!   nodes are removed (🔸);
+//! - v1.9 §2.4: a styled text whose header's last word has bit `01` is
+//!   read whatever its other bits (🔸 words 6 and 7); written with 5, a
+//!   node text without runs with 4 (« where a plain text node has 4 »);
 //! - a button's 16.3 is read as a step: 16.3.1 code, 16.3.2 parameter
 //!   (🔸 « a small number »: Go to Record [First] had 1), 16.3.3 flags,
 //!   16.3.4 = the reference (record bytes 6–15) + 4 zeros; any other form
@@ -123,7 +141,7 @@
 //! `0000000F18F3` and `21`; byte 7 decodes by bit (`40` Table, else `02`
 //! List, else Form), so an absent `F1` is Form with every view allowed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::scripts::{
     self, Calc, F0_END, F0_FOLDER, F0_HIDDEN, FieldRef, ScriptError, SortEntry, Step, add_to,
@@ -166,6 +184,10 @@ const CONDITIONS: u8 = 0x8A;
 const TAB_RANK: u8 = 0x07;
 /// LAY-02 v1.4 §2.9: an object's name (*Nom*), XOR-5A text.
 const OBJECT_NAME: u8 = 0x10;
+/// LAY-02 v1.9 §2.10: the index of field objects by position.
+const SPATIAL: u8 = 0x0A;
+/// LAY-02 v1.9 §2.1: the object-name index.
+const NAME_INDEX: u8 = 0x08;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -1431,6 +1453,9 @@ pub struct Object {
     /// v1.4 §2.9 `05/<id>/10`: the object's name; a tab or slide control
     /// has none.
     pub name: Option<String>,
+    /// v1.9 §2.4: `05/<id>/01` when it is a styled node ([`Object::text`]
+    /// is its text).
+    pub styled: Option<StyledText>,
     /// The record as stored.
     pub record: Block,
 }
@@ -1469,6 +1494,7 @@ impl Object {
             label: None,
             address: None,
             name: None,
+            styled: None,
             record: Block::default(),
         }
     }
@@ -1705,7 +1731,9 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         })
     });
     let on = join(e, &[&[PER_OBJECT], &knum(id)?]);
-    let text = get_text(m, &join(&on, &[&[TEXT]]));
+    let styled = styled_at(m, &join(&on, &[&[TEXT]]));
+    let text =
+        get_text(m, &join(&on, &[&[TEXT]])).or_else(|| styled.as_ref().map(|s| s.text.clone()));
     Ok(Object {
         kind: r.int(1).unwrap_or(0),
         id,
@@ -1749,6 +1777,7 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             _ => calc_at(m, &join(&on, &[&[0, 0], &[0x05]])),
         },
         name: get_text(m, &join(&on, &[&[OBJECT_NAME]])),
+        styled,
         record: r,
     })
 }
@@ -2401,8 +2430,13 @@ pub fn set_object_name(
                 .ok_or(TableError::NotFound(object))?;
         }
         let at = join(&object_node(m, e, named)?, &[&[OBJECT_NAME]]);
-        set_text(m, &at, name.unwrap_or(""))?;
-        Ok(())
+        if let Some(old) = objs.get(named).and_then(|o| o.name.as_deref()) {
+            name_entry(m, e, old, named, false)?;
+        }
+        let name = name.unwrap_or("");
+        set_text(m, &at, name)?;
+        // v1.9 §2.1: the object-name index.
+        name_entry(m, e, name, named, true)
     })?;
     Ok(named)
 }
@@ -3082,6 +3116,15 @@ pub struct NewObject {
     pub label: Option<Calc>,
     /// `0000/05`: a web viewer's address (§2.8).
     pub address: Option<Calc>,
+    /// v1.9 §2.10: `10` the name, with its `08` entry and `8A/04` = 0.
+    pub name: Option<String>,
+    /// v1.9 §2.4: `01` as a styled node (then `text` is not used).
+    pub styled: Option<StyledText>,
+    /// 🔸 An id chosen by the caller, kept when it is above the last id
+    /// before the [`edit_objects`] call and not taken (the ids skipped stay
+    /// unused, as deleted ones do); otherwise, and by default, the last
+    /// id + 1 (§2.10).
+    pub id: Option<u32>,
 }
 
 impl From<Block> for NewObject {
@@ -3108,42 +3151,203 @@ pub enum Place {
     Container(u32),
 }
 
-/// Adds `obj` to layout `id`; returns the new object id (module notes).
-pub fn add_object(
-    file: &mut Vec<u8>,
-    id: u32,
-    obj: impl Into<NewObject>,
+/// v1.9 §2.10: the position of `b` in the spatial index `0A`, whole
+/// points (🔸 rounded, and clamped to 0…65 535).
+fn spatial_key(b: Bounds, id: u32) -> Vec<u8> {
+    let w = |x: f64| (x.round().clamp(0.0, 65_535.0) as u16).to_be_bytes();
+    // The third word is id − 1 (§2.10; 🔸 wider ids wrap).
+    let n = (id.wrapping_sub(1) as u16).to_be_bytes();
+    [w(b.top), w(b.left), n].concat()
+}
+
+/// `00 <len> <id value> 00000000 01`: a tab-order or `0A` value (§2.1).
+fn index_ref(id: u32) -> Result<Vec<u8>, ScriptError> {
+    let v = idv(id)?;
+    Ok([&[0, v.len() as u8][..], &v, &[0, 0, 0, 0, 1]].concat())
+}
+
+/// v1.9 §2.10: removes every `0A` entry of `ids`.
+fn drop_spatial(m: &mut Items, e: &[Key], ids: &BTreeSet<u32>) -> Result<(), ScriptError> {
+    let refs = ids
+        .iter()
+        .map(|&i| index_ref(i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = join(e, &[&[SPATIAL]]);
+    let hit: Vec<ItemKey> = crate::tables::under(m, &at)
+        .filter(|(k, v)| {
+            k.kind == ItemKind::Value && k.full.len() == at.len() + 1 && refs.contains(v)
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in hit {
+        m.remove(&k);
+    }
+    Ok(())
+}
+
+/// v1.9 §2.10: (re)writes the `0A` entry of each of `ids` at its position
+/// on the layout ([`LayoutObjects::absolute_bounds`], 🔸 for an object in
+/// a container): a field always, another object only when it has one.
+fn respatial(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
+    let objs = objects_of(m, e)?;
+    let at = join(e, &[&[SPATIAL]]);
+    for &id in ids {
+        let r = index_ref(id)?;
+        let had: Vec<ItemKey> = crate::tables::under(m, &at)
+            .filter(|(k, v)| k.kind == ItemKind::Value && k.full.len() == at.len() + 1 && **v == r)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let field = objs.get(id).is_some_and(|o| o.field.is_some());
+        if had.is_empty() && !field {
+            continue;
+        }
+        for k in had {
+            m.remove(&k);
+        }
+        if let Some(b) = objs.absolute_bounds(id) {
+            insert_empty(m, join(&at, &[&spatial_key(b, id)]), r);
+        }
+    }
+    Ok(())
+}
+
+/// `id` and the objects its field 6 holds, recursively (not a portal's).
+fn with_children(objs: &LayoutObjects, id: u32) -> Vec<u32> {
+    let mut out = vec![id];
+    let mut i = 0;
+    while let Some(&x) = out.get(i) {
+        if let Some(o) = objs.get(x) {
+            for c in &o.children {
+                if !out.contains(c) {
+                    out.push(*c);
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// v1.9 §2.1: the object-name index `08` entry of `name` → `id`; `put`
+/// false removes it (when it still points to `id`).
+fn name_entry(m: &mut Items, e: &[Key], name: &str, id: u32, put: bool) -> Result<(), ScriptError> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    let at = join(e, &[&[NAME_INDEX], &crate::tables::collation_key(name).0]);
+    let v = idv(id)?;
+    if put {
+        insert_empty(m, at, v);
+    } else if get(m, at.clone()) == Some(&v) {
+        m.remove(&ItemKey::value(at));
+    }
+    Ok(())
+}
+
+/// Removes the empty nodes below `at` (markers with nothing under them),
+/// deepest first.
+fn prune(m: &mut Items, at: &[Key]) {
+    let nodes: Vec<FullKey> = crate::tables::under(m, at)
+        .filter(|(k, _)| k.kind != ItemKind::Value && k.full.len() > at.len())
+        .map(|(k, _)| k.full.clone())
+        .collect();
+    for n in nodes.into_iter().rev() {
+        if !crate::tables::under(m, &n).any(|(k, _)| k.full.len() > n.len()) {
+            m.retain(|k, _| k.full != n);
+        }
+    }
+}
+
+/// LAY-01 v1.5 §2.3: the index of the part holding `top`; below the last
+/// part, the last.
+fn part_at(parts: &[Part], top: f64) -> Option<usize> {
+    let last = parts.len().checked_sub(1)?;
+    Some(
+        parts
+            .iter()
+            .position(|p| top < p.top().unwrap_or(0.0) + p.height().unwrap_or(0.0))
+            .unwrap_or(last),
+    )
+}
+
+fn part_key(e: &[Key], i: usize, k: u8) -> Result<FullKey, ScriptError> {
+    let n = u32::try_from(i + 1).map_err(|_| malformed("parts"))?;
+    Ok(join(e, &[&[PARTS], &knum(n)?, &[k]]))
+}
+
+fn write_part_list(m: &mut Items, e: &[Key], i: usize, ids: &[u32]) -> Result<(), ScriptError> {
+    let at = part_key(e, i, OBJECTS)?;
+    m.insert(ItemKey::value(at), encode_id_list(ids)?);
+    Ok(())
+}
+
+/// LAY-06 §2.3: rewrites key `15` and every object's `05/<id>/07`.
+fn write_tab_order(
+    m: &mut Items,
+    e: &[Key],
+    objs: &LayoutObjects,
+    order: &[u32],
+) -> Result<(), ScriptError> {
+    remove_under(m, &join(e, &[&[TAB_ORDER]]));
+    for o in &objs.objects {
+        m.remove(&ItemKey::value(join(
+            e,
+            &[&[PER_OBJECT], &knum(o.id)?, &[TAB_RANK]],
+        )));
+    }
+    for (pos, &id) in (1u16..).zip(order) {
+        put_tab_entry(m, e, pos, id)?;
+    }
+    Ok(())
+}
+
+/// v1.9 §2.10: an object's `05/<id>/0D` when new: `00 0C` for a text.
+/// A field's « longer block » is not given (🔸): none is written, and a
+/// caller sets it ([`encode_format`]); nothing for the other kinds.
+fn new_format(kind: u64) -> Option<Vec<u8>> {
+    (kind == OBJ_TEXT).then(|| vec![0x00, 0x0C])
+}
+
+/// Adds `obj` to the layout at `e` (v1.9 §2.10); returns its id.
+fn add_in(
+    m: &mut Items,
+    e: &[Key],
+    obj: NewObject,
     place: Place,
-    who: Author<'_>,
-    storage: Storage,
+    floor: u32,
 ) -> Result<u32, ScriptError> {
-    let obj: NewObject = obj.into();
     let mut record = obj.record;
     let portal = match place {
         Place::Portal(p) => Some(p),
         _ => None,
     };
-    let (before, e) = layout_items(file, id)?;
-    let mut m = before.clone();
-    let mut objs = objects_of(&m, &e)?;
-    let new = objs
+    let inside = portal.is_some() || matches!(place, Place::Container(_));
+    let mut objs = objects_of(m, e)?;
+    let last = objs
         .objects
         .iter()
         .map(|o| o.id)
         .chain(objs.last_id)
         .max()
-        .unwrap_or(0)
-        + 1;
+        .unwrap_or(0);
+    let used = |i: u32| objs.objects.iter().any(|o| o.id == i);
+    let new = obj
+        .id
+        .filter(|&i| i > floor && !used(i))
+        .unwrap_or(last + 1);
     record.set(2, Value::Int(u64::from(new)));
     if portal.is_some() {
         let f = record.int(3).unwrap_or(OBJ_FLAGS) | IN_PORTAL;
         record.set(3, Value::Int(f));
     }
-    let probe = object_of(&record.encode(), &m, &e)?;
-    // The object block: stacking entry, record, and the portal's field 6.
+    let probe = object_of(&record.encode(), m, e)?;
+    // 2. The object block. LAY-01 v1.5: an object inside a container is
+    // not in the stacking order. Then the record, the container's field 6.
     let b = &mut objs.block.0;
-    let at = b.iter().rposition(|f| f.0 == 1).map_or(0, |i| i + 1);
-    b.insert(at, (1, Value::Int(u64::from(new))));
+    if !inside {
+        let at = b.iter().rposition(|f| f.0 == 1).map_or(0, |i| i + 1);
+        b.insert(at, (1, Value::Int(u64::from(new))));
+    }
     b.push((2, Value::Bytes(record.encode())));
     if let Some(p) = portal {
         let slot = record_slot(&mut objs.block, p).ok_or(TableError::NotFound(p))?;
@@ -3161,28 +3365,39 @@ pub fn add_object(
         cr.0.insert(at, (6, Value::Int(u64::from(new))));
         *slot = cr.encode();
     }
-    write_object_bytes(&mut m, &e, &objs.block.encode())?;
-    // 05: last id, the object's node, its text.
-    let po = join(&e, &[&[PER_OBJECT]]);
-    marker(&mut m, &po);
+    write_object_bytes(m, e, &objs.block.encode())?;
+    // 1, 3. `05/00` = the last id; the object's node.
+    let po = join(e, &[&[PER_OBJECT]]);
+    marker(m, &po);
     m.insert(ItemKey::value(join(&po, &[&[0]])), idv(new)?);
     let on = join(&po, &[&knum(new)?]);
-    marker(&mut m, &on);
+    marker(m, &on);
+    if let Some(s) = &obj.styled {
+        put_text(m, &join(&on, &[&[TEXT]]), &s.text, Some(s))?;
+    } else if let Some(t) = &obj.text {
+        put_text(m, &join(&on, &[&[TEXT]]), t, None)?;
+    }
+    if let Some(f) = new_format(probe.kind) {
+        m.insert(ItemKey::value(join(&on, &[&[FORMAT]])), f);
+    }
     m.insert(ItemKey::value(join(&on, &[&[UID]])), new_uid());
-    if let Some(t) = &obj.text {
-        set_text(&mut m, &join(&on, &[&[TEXT]]), t)?;
+    if let Some(n) = obj.name.as_deref().filter(|n| !n.is_empty()) {
+        set_text(m, &join(&on, &[&[OBJECT_NAME]]), n)?;
+        insert_empty(m, join(&on, &[&[CONDITIONS], &[0x04]]), vec![0, 0]);
+        // 6. The name index.
+        name_entry(m, e, n, new, true)?;
     }
     if let Some(c) = &obj.step_calc {
-        put_calc(&mut m, &join(&on, &[&[STEP_CALC], &[0, 0], &[0x05]]), c);
+        put_calc(m, &join(&on, &[&[STEP_CALC], &[0, 0], &[0x05]]), c);
     }
     if let Some(c) = &obj.filter {
-        put_calc(&mut m, &join(&on, &[&[FILTER]]), c);
+        put_calc(m, &join(&on, &[&[FILTER]]), c);
     }
     if let Some(c) = &obj.label {
-        put_calc(&mut m, &join(&on, &[&[LABEL]]), c);
+        put_calc(m, &join(&on, &[&[LABEL]]), c);
     }
     if let Some(c) = &obj.address {
-        put_calc(&mut m, &join(&on, &[&[0, 0], &[0x05]]), c);
+        put_calc(m, &join(&on, &[&[0, 0], &[0x05]]), c);
     }
     let mut uses = obj.uses.clone();
     if let Some(order) = &obj.sort {
@@ -3197,29 +3412,28 @@ pub fn add_object(
         }
         m.insert(ItemKey::value(join(&on, &[&[SORT]])), v);
     }
-    // The part list.
-    if portal.is_none() && !matches!(place, Place::Container(_)) {
-        let mut parts = parts_of(&m, &e)?.unwrap_or_default();
-        let top = probe.bounds.map_or(0.0, |b| b.top);
+    // 4. The part list; the last part grows to hold the object (Y07).
+    if !inside {
+        let mut parts = parts_of(m, e)?.unwrap_or_default();
         let i = match place {
             Place::Part(n) => usize::try_from(n).ok().and_then(|n| n.checked_sub(1)),
-            _ => parts
-                .iter()
-                .position(|p| {
-                    let (t, h) = (p.top().unwrap_or(0.0), p.height().unwrap_or(0.0));
-                    top >= t && top < t + h
-                })
-                .or(parts.len().checked_sub(1)),
+            _ => part_at(&parts, probe.bounds.map_or(0.0, |b| b.top)),
         };
         if let Some(i) = i.filter(|&i| i < parts.len()) {
             parts[i].objects.push(new);
-            let n = u32::try_from(i + 1).map_err(|_| malformed("parts"))?;
-            let pl = join(&e, &[&[PARTS], &knum(n)?, &[OBJECTS]]);
-            m.insert(ItemKey::value(pl), encode_id_list(&parts[i].objects)?);
+            write_part_list(m, e, i, &parts[i].objects)?;
+        }
+        if let (Some(b), Some(n)) = (probe.bounds, parts.len().checked_sub(1)) {
+            let last = &mut parts[n];
+            let top = last.top().unwrap_or(0.0);
+            if b.bottom > top + last.height().unwrap_or(0.0) {
+                last.block.set(5, Value::Float(b.bottom - top));
+                m.insert(ItemKey::value(part_key(e, n, PROPS)?), last.block.encode());
+            }
         }
     }
-    // The field index and tab order.
-    let fi = join(&e, &[&[FIELD_INDEX]]);
+    // 3, 5. The field index, the tab order and `0A`.
+    let fi = join(e, &[&[FIELD_INDEX]]);
     if let Some(f) = probe.field {
         let path = join(
             &fi,
@@ -3229,19 +3443,417 @@ pub fn add_object(
                 &knum(new)?,
             ],
         );
-        insert_empty(&mut m, path, vec![]);
+        insert_empty(m, path, vec![]);
         let pos = u16::try_from(objs.tab_order.len() + 1).map_err(|_| malformed("tab order"))?;
-        put_tab_entry(&mut m, &e, pos, new)?;
+        put_tab_entry(m, e, pos, new)?;
+        respatial(m, e, &[new])?;
     }
     if let Some(p) = probe.portal {
         let path = join(&fi, &[&knum(p.occurrence)?, &[0], &knum(new)?]);
-        insert_empty(&mut m, path, vec![0x09]);
+        insert_empty(m, path, vec![0x09]);
     }
     for f in uses {
         let path = join(&fi, &[&knum(f.occurrence)?, &knum(f.field)?, &knum(new)?]);
-        insert_empty(&mut m, path, vec![0x09]);
+        insert_empty(m, path, vec![0x09]);
     }
-    touch(&mut m, &e, who)?;
-    commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(new)
+}
+
+/// Sets the bounds of `id` (a move, a resize or both, v1.9 §2.10): field
+/// 4; when its top or left changes, its `0A` key (a field), its part list
+/// (LAY-01 v1.5, Y06) and, when it is in the tab order, the tab order
+/// re-sorted by position (X05).
+fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptError> {
+    let mut objs = objects_of(m, e)?;
+    let o = objs.get(id).ok_or(TableError::NotFound(id))?.clone();
+    let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
+    let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+    let mut f = r.block(4).unwrap_or_default();
+    for (n, v) in [(1, b.top), (2, b.left), (3, b.bottom), (4, b.right)] {
+        f.set(n, Value::Float(v));
+    }
+    r.set(4, nested(&f));
+    *slot = r.encode();
+    write_object_bytes(m, e, &objs.block.encode())?;
+    if o.bounds
+        .is_some_and(|old| (old.top, old.left) == (b.top, b.left))
+    {
+        return Ok(());
+    }
+    respatial(m, e, &with_children(&objs, id))?;
+    if let Some(mut parts) = parts_of(m, e)?
+        && let Some(from) = parts.iter().position(|p| p.objects.contains(&id))
+        && let Some(to) = part_at(&parts, b.top).filter(|&to| to != from)
+    {
+        parts[from].objects.retain(|&x| x != id);
+        parts[to].objects.push(id);
+        write_part_list(m, e, from, &parts[from].objects)?;
+        write_part_list(m, e, to, &parts[to].objects)?;
+    }
+    if with_children(&objs, id)
+        .iter()
+        .any(|i| objs.tab_order.contains(i))
+    {
+        let objs = objects_of(m, e)?;
+        let at = |i: &u32| {
+            objs.absolute_bounds(*i)
+                .map_or((0.0, 0.0), |b| (b.top, b.left))
+        };
+        let mut order = objs.tab_order.clone();
+        order.sort_by(|a, b| {
+            at(a)
+                .partial_cmp(&at(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if order != objs.tab_order {
+            write_tab_order(m, e, &objs, &order)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes `ids` and what their field 6 holds (panels, segments, a
+/// portal's first object), recursively (v1.9 §2.10, X06): stacking
+/// order, records and containers' field 6, part lists, `05/<id>`, the
+/// field index, `0A`, `08`, the tab order closed up. `05/00` is kept.
+fn delete_in(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
+    let mut objs = objects_of(m, e)?;
+    let mut gone: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = ids.to_vec();
+    while let Some(id) = todo.pop() {
+        let o = objs.get(id).ok_or(TableError::NotFound(id))?;
+        if gone.insert(id) {
+            todo.extend(o.record.all(6).filter_map(|v| match v {
+                Value::Int(c) => u32::try_from(*c).ok().filter(|c| objs.get(*c).is_some()),
+                _ => None,
+            }));
+        }
+    }
+    let is_gone = |v: &Value| matches!(v, Value::Int(i) if u32::try_from(*i).is_ok_and(|i| gone.contains(&i)));
+    let mut kept = Vec::with_capacity(objs.block.0.len());
+    for (n, v) in std::mem::take(&mut objs.block.0) {
+        match (n, &v) {
+            (1, _) if is_gone(&v) => {}
+            (2, Value::Bytes(r)) => {
+                let mut rb = Block::decode(r).ok_or(malformed("object record"))?;
+                let id = rb.int(2).and_then(|i| u32::try_from(i).ok());
+                if id.is_some_and(|i| gone.contains(&i)) {
+                    continue;
+                }
+                if rb.0.iter().any(|(k, x)| *k == 6 && is_gone(x)) {
+                    rb.0.retain(|(k, x)| !(*k == 6 && is_gone(x)));
+                    kept.push((2, Value::Bytes(rb.encode())));
+                } else {
+                    kept.push((n, v));
+                }
+            }
+            _ => kept.push((n, v)),
+        }
+    }
+    objs.block.0 = kept;
+    write_object_bytes(m, e, &objs.block.encode())?;
+    if let Some(parts) = parts_of(m, e)? {
+        for (i, p) in parts.iter().enumerate() {
+            if p.objects.iter().any(|x| gone.contains(x)) {
+                let left: Vec<u32> = p
+                    .objects
+                    .iter()
+                    .copied()
+                    .filter(|x| !gone.contains(x))
+                    .collect();
+                write_part_list(m, e, i, &left)?;
+            }
+        }
+    }
+    for &id in &gone {
+        if let Some(n) = objs.get(id).and_then(|o| o.name.clone()) {
+            name_entry(m, e, &n, id, false)?;
+        }
+        remove_under(m, &join(e, &[&[PER_OBJECT], &knum(id)?]));
+    }
+    let fi = join(e, &[&[FIELD_INDEX]]);
+    let keys: Vec<Key> = gone.iter().map(|&i| knum(i)).collect::<Result<_, _>>()?;
+    let hit: Vec<ItemKey> = crate::tables::under(m, &fi)
+        .filter(|(k, _)| k.full.len() == fi.len() + 3 && keys.contains(&k.full[fi.len() + 2]))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in hit {
+        m.remove(&k);
+    }
+    prune(m, &fi);
+    drop_spatial(m, e, &gone)?;
+    if objs.tab_order.iter().any(|x| gone.contains(x)) {
+        let order: Vec<u32> = objs
+            .tab_order
+            .iter()
+            .copied()
+            .filter(|x| !gone.contains(x))
+            .collect();
+        write_tab_order(m, e, &objs, &order)?;
+    }
+    Ok(())
+}
+
+/// One change of [`edit_objects`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObjectEdit {
+    /// [`add_object`].
+    Add(Box<NewObject>, Place),
+    /// [`set_object_bounds`].
+    Bounds(u32, Bounds),
+    /// [`delete_objects`].
+    Delete(Vec<u32>),
+}
+
+/// Applies `edits` in order to layout `id` in one write; returns the ids
+/// of the objects added, in order.
+pub fn edit_objects(
+    file: &mut Vec<u8>,
+    id: u32,
+    edits: Vec<ObjectEdit>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<Vec<u32>, ScriptError> {
+    let mut added = vec![];
+    edit_layout(file, id, who, storage, |m, e| {
+        // 🔸 [`NewObject::id`] is kept above the last id before this edit.
+        let o = objects_of(m, e)?;
+        let floor = o
+            .objects
+            .iter()
+            .map(|o| o.id)
+            .chain(o.last_id)
+            .max()
+            .unwrap_or(0);
+        for x in edits {
+            match x {
+                ObjectEdit::Add(o, p) => added.push(add_in(m, e, *o, p, floor)?),
+                ObjectEdit::Bounds(o, b) => bounds_in(m, e, o, b)?,
+                ObjectEdit::Delete(ids) => delete_in(m, e, &ids)?,
+            }
+        }
+        Ok(())
+    })?;
+    Ok(added)
+}
+
+/// Adds `obj` to layout `id`; returns the new object id (v1.9 §2.10,
+/// module notes).
+pub fn add_object(
+    file: &mut Vec<u8>,
+    id: u32,
+    obj: impl Into<NewObject>,
+    place: Place,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let edit = ObjectEdit::Add(Box::new(obj.into()), place);
+    let v = edit_objects(file, id, vec![edit], who, storage)?;
+    v.first().copied().ok_or(malformed("object"))
+}
+
+/// Moves or resizes `object` of layout `layout` to `b`
+/// ([`ObjectEdit::Bounds`]).
+pub fn set_object_bounds(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    b: Bounds,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let edit = ObjectEdit::Bounds(object, b);
+    edit_objects(file, layout, vec![edit], who, storage).map(|_| ())
+}
+
+/// Deletes `objects` of layout `layout` and their contents
+/// ([`ObjectEdit::Delete`]).
+pub fn delete_objects(
+    file: &mut Vec<u8>,
+    layout: u32,
+    objects: &[u32],
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let edit = ObjectEdit::Delete(objects.to_vec());
+    edit_objects(file, layout, vec![edit], who, storage).map(|_| ())
+}
+
+// ---------------------------------------------------------------- styled text
+
+/// v1.9 §2.4: [`CharStyle::mask`] with every attribute set.
+pub const STYLE_ALL: u16 = 0x7FB7;
+/// v1.9 §2.4: face bit « bold ».
+pub const FACE_BOLD: u16 = 0x0001;
+
+/// v1.9 §2.4: one 21-byte style record of a styled text: `00000001`,
+/// `0000000D` (🔸 both), mask, font, face, size, RGBA, `00`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharStyle(pub [u8; 21]);
+
+impl CharStyle {
+    pub fn new(mask: u16, font: u16, face: u16, size: u16, rgba: [u8; 4]) -> Self {
+        let mut r = [0u8; 21];
+        r[3] = 1;
+        r[7] = 0x0D;
+        for (i, w) in [mask, font, face, size].into_iter().enumerate() {
+            r[8 + 2 * i..10 + 2 * i].copy_from_slice(&w.to_be_bytes());
+        }
+        r[16..20].copy_from_slice(&rgba);
+        Self(r)
+    }
+    fn word(&self, i: usize) -> u16 {
+        u16::from_be_bytes([self.0[i], self.0[i + 1]])
+    }
+    /// The attribute mask: 0 = the object's own style applies.
+    pub fn mask(&self) -> u16 {
+        self.word(8)
+    }
+    /// The font number (0 = the object's; 🔸 the font table).
+    pub fn font(&self) -> u16 {
+        self.word(10)
+    }
+    /// The face bits ([`FACE_BOLD`]).
+    pub fn face(&self) -> u16 {
+        self.word(12)
+    }
+    /// The size in points.
+    pub fn size(&self) -> u16 {
+        self.word(14)
+    }
+    /// The colour, RGBA.
+    pub fn rgba(&self) -> [u8; 4] {
+        [self.0[16], self.0[17], self.0[18], self.0[19]]
+    }
+}
+
+/// v1.9 §2.4: a text with character styles: runs `(first character,
+/// style index)` into `styles`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StyledText {
+    pub text: String,
+    pub runs: Vec<(u32, u32)>,
+    pub styles: Vec<CharStyle>,
+}
+
+/// The node key of the runs (`FF`, value `01`).
+const RUNS: u8 = 0xFF;
+
+impl StyledText {
+    /// The `FF/01` value: R, R pairs, S, S records, big-endian.
+    pub fn encode_runs(&self) -> Vec<u8> {
+        let mut v = (self.runs.len() as u32).to_be_bytes().to_vec();
+        for &(c, s) in &self.runs {
+            v.extend(c.to_be_bytes());
+            v.extend(s.to_be_bytes());
+        }
+        v.extend((self.styles.len() as u32).to_be_bytes());
+        for s in &self.styles {
+            v.extend(s.0);
+        }
+        v
+    }
+
+    /// `text` with the runs and styles of an `FF/01` value.
+    pub fn decode(text: &str, v: &[u8]) -> Option<StyledText> {
+        let mut r = v;
+        let mut word = || -> Option<u32> {
+            let (w, rest) = r.split_first_chunk::<4>()?;
+            r = rest;
+            Some(u32::from_be_bytes(*w))
+        };
+        let n = word()?;
+        let runs = (0..n)
+            .map(|_| Some((word()?, word()?)))
+            .collect::<Option<Vec<_>>>()?;
+        let s = word()?;
+        let mut styles = vec![];
+        for _ in 0..s {
+            let (x, rest) = r.split_first_chunk::<21>()?;
+            styles.push(CharStyle(*x));
+            r = rest;
+        }
+        r.is_empty().then(|| StyledText {
+            text: text.to_string(),
+            runs,
+            styles,
+        })
+    }
+}
+
+/// v1.9 §2.4: the styled text node at `at` (a 12-byte header whose last
+/// word has bit `01`; 🔸 words 6 and 7 read the same), else `None`.
+fn styled_at(m: &Items, at: &[Key]) -> Option<StyledText> {
+    let h = get(m, join(at, &[&[0]]))?;
+    let (len, flags) = match **h {
+        [a, b, c, d, _, _, _, _, w, x, y, z] => (
+            u32::from_be_bytes([a, b, c, d]) as usize,
+            u32::from_be_bytes([w, x, y, z]),
+        ),
+        _ => return None,
+    };
+    if flags & 1 == 0 {
+        return None;
+    }
+    let mut data = vec![];
+    for n in 1.. {
+        let k = crate::stream::slice_key(n).ok()?;
+        match get(m, join(at, &[&k])) {
+            Some(v) if data.len() < len => data.extend_from_slice(v),
+            _ => break,
+        }
+    }
+    (data.len() == len).then_some(())?;
+    let text = crate::text::decode_text(&data).ok()?;
+    StyledText::decode(&text, get(m, join(at, &[&[RUNS], &[0x01]]))?)
+}
+
+/// v1.9 §2.4: an object's text at `at`. Plain, it is the value itself
+/// when its bytes are its characters (up to 1 000, STO-04); otherwise, or
+/// with `styled` runs, a node: the 12-byte header (bytes, characters,
+/// last word 4, or 5 with runs), the text in 1 000-byte pieces from `01`,
+/// and `FF/01` the runs. The empty plain text removes it.
+fn put_text(
+    m: &mut Items,
+    at: &[Key],
+    text: &str,
+    styled: Option<&StyledText>,
+) -> Result<(), ScriptError> {
+    let b = crate::text::encode_text(text);
+    let n = crate::text::char_count(text);
+    if styled.is_none() && b.len() == n && b.len() <= crate::stream::SLICE_LEN {
+        return Ok(set_text(m, at, text)?);
+    }
+    remove_under(m, at);
+    let len = u32::try_from(b.len()).map_err(|_| malformed("text"))?;
+    let chars = u32::try_from(n).map_err(|_| malformed("text"))?;
+    let flags: u32 = if styled.is_some() { 5 } else { 4 };
+    marker(m, at);
+    let h = [len.to_be_bytes(), chars.to_be_bytes(), flags.to_be_bytes()].concat();
+    m.insert(ItemKey::value(join(at, &[&[0]])), h);
+    for (i, c) in b.chunks(crate::stream::SLICE_LEN).enumerate() {
+        let k = crate::stream::slice_key(i + 1).map_err(|_| malformed("text"))?;
+        m.insert(ItemKey::value(join(at, &[&k])), c.to_vec());
+    }
+    if let Some(s) = styled {
+        insert_empty(m, join(at, &[&[RUNS], &[0x01]]), s.encode_runs());
+    }
+    Ok(())
+}
+
+/// Replaces the text of `object` (`05/<id>/01`): `text`, or the styled
+/// text `styled` (v1.9 §2.4, then `text` is not used).
+pub fn set_object_text(
+    file: &mut Vec<u8>,
+    layout: u32,
+    object: u32,
+    text: &str,
+    styled: Option<&StyledText>,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_layout(file, layout, who, storage, |m, e| {
+        let at = join(&object_node(m, e, object)?, &[&[TEXT]]);
+        put_text(m, &at, styled.map_or(text, |s| &s.text), styled)
+    })
 }

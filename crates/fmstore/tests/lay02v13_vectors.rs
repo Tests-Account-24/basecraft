@@ -182,7 +182,8 @@ fn kinds() -> R {
         (15, OBJ_WEB_VIEWER),
     ];
     check(got == want, || format!("{got:?}"))?;
-    check(o.stacking == (1..=15).collect::<Vec<_>>(), || {
+    // LAY-01 v1.5 §2.3: panels and segments are not in the stacking order.
+    check(o.stacking == [1, 2, 5, 9, 10, 11, 15], || {
         format!("stacking {:?}", o.stacking)
     })
 }
