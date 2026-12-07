@@ -185,4 +185,56 @@ mod tests {
         assert!(a("vec4").check_password("test456"));
         assert!(sec.account_named("vec5").is_none() && sec.account_named("vec6").is_none());
     }
+
+    /// CAL-30 G02 / G06: inside a full-access script the current set is
+    /// [Full Access] and its keywords, the account's values stay.
+    #[test]
+    fn full_access_script_gets() {
+        let blank =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let s = Security::load(&blank).unwrap();
+        let admin = s.login("Admin", "").unwrap();
+        let mut new = s.clone();
+        new.add_account(fmp12::security::Account::new("k5", "", 3));
+        let f =
+            fmp12::File::from_bytes(fmp12::security::save(&blank, &admin, &new).unwrap()).unwrap();
+        let db = Database::load_as(&f, "k5", "").unwrap();
+        let layout = db.layouts.first().map_or(0, |l| l.id);
+        let win = Window::new(&db, layout);
+        let full = db.full_access_extended();
+        let src = "Get ( AccountName ) & \"|\" & Get ( AccountPrivilegeSetName ) & \"|\" & Get ( CurrentPrivilegeSetName ) & \"|\" & Get ( CurrentExtendedPrivileges )";
+        let c = crate::text::Names {
+            db: &db,
+            scripts: &[],
+        }
+        .compile(src)
+        .unwrap();
+        let exit = Step {
+            id: crate::id::EXIT_SCRIPT,
+            enabled: true,
+            params: crate::StepParams::ExitScript(Some(c)),
+            ..Default::default()
+        };
+        let mut h = H {
+            db,
+            win,
+            errors: Vec::new(),
+        };
+        let mut e = Engine::new(vec![Script {
+            id: 1,
+            name: "F5".into(),
+            options: 8,
+            steps: vec![exit],
+        }]);
+        let own = cal01::extended_privileges_get(h.db.session().unwrap().extended());
+        let out = e.perform(&mut h, 1, None).result.to_text();
+        assert_eq!(
+            out,
+            format!("k5|[Read-Only Access]|[Read-Only Access]|{own}")
+        );
+        e.full_access.insert(1);
+        let out = e.perform(&mut h, 1, None).result.to_text();
+        assert_eq!(out, format!("k5|[Read-Only Access]|[Full Access]|{full}"));
+    }
 }

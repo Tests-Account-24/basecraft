@@ -307,3 +307,264 @@ fn l08_forced_change() {
     assert!(!ChangeRefusal::Mismatch.back_to_login());
     assert_eq!(ChangeRefusal::WrongOld.message(), accounts::REFUSED);
 }
+
+// ---------------------------------------------------------------- v1.1
+
+use fmstore::accounts::{AccountChange, AccountError, TagParts};
+use fmstore::tables::Author;
+
+const P01_VERIFIER: &str =
+    "01 C5BE1483125C6B06C6C4 1745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1 D2FBA447FB";
+const I01_SEED: &str = "D828B3B39B37884A808A4742CF95B675 6B0CCBCA";
+
+fn i01_tag(v: &[u8]) -> [u8; 16] {
+    let (t, s) = (hex("08 9FAB06 80 05 95 64 50"), hex("01 03"));
+    accounts::tag(
+        &hex(I01_SEED),
+        &TagParts {
+            id: 3,
+            name: "k1",
+            verifier: v,
+            set_time: Some(&t),
+            privilege_set: Some(&s),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn i01_k1_tag() {
+    let (v, t, s) = (
+        hex(P01_VERIFIER),
+        hex("08 9FAB06 80 05 95 64 50"),
+        hex("01 03"),
+    );
+    let p = TagParts {
+        id: 3,
+        name: "k1",
+        verifier: &v,
+        set_time: Some(&t),
+        privilege_set: Some(&s),
+        ..Default::default()
+    };
+    let input = accounts::tag_input(&hex(I01_SEED), &p).unwrap();
+    assert_eq!(
+        input,
+        hex(
+            "D828B3B39B37884A808A4742CF95B675 6B0CCBCA 020103 00 006B0031
+             01C5BE1483125C6B06C6C41745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1
+             09089FAB068005956450 020103"
+        )
+    );
+    assert_eq!(input.len(), 72);
+    assert_eq!(
+        i01_tag(&v).to_vec(),
+        hex("E28FF7CF2D2456305C05FF0DAF0F929A")
+    );
+}
+
+#[test]
+fn i02_guest_name_part() {
+    let p = TagParts {
+        id: 1,
+        name: "[Invité]",
+        ..Default::default()
+    };
+    // 02 01 01, type 00, the guest name, no verifier, absent 0A / 0B.
+    assert_eq!(
+        accounts::tag_input(&[], &p).unwrap(),
+        hex("020101 00 005BE002005D 06059000418000 020100")
+    );
+}
+
+#[test]
+fn i03_i04_tail() {
+    let v = hex(P01_VERIFIER);
+    assert_eq!(v[12] & 0x1F, 5);
+    assert_eq!(accounts::verifier_tail(&v).unwrap(), hex("D2FBA447FB"));
+    assert_eq!(v[31], 0x17 ^ 0xC5);
+    assert!(accounts::verifier_valid(&v));
+    assert!(accounts::verifier_valid(&v[..31])); // no tail: valid (deduced)
+    assert!(!accounts::verifier_valid(&v[..30]));
+    assert!(!accounts::verifier_valid(&v[..35]));
+    let mut b = v.clone();
+    b[0] = 2;
+    assert!(!accounts::verifier_valid(&b));
+    // I04: any tail byte changed → invalid → part 5 dropped → mismatch.
+    for i in 31..36 {
+        let mut bad = v.clone();
+        bad[i] ^= 1;
+        assert!(!accounts::verifier_valid(&bad));
+        assert_ne!(i01_tag(&bad), i01_tag(&v));
+        assert_eq!(i01_tag(&bad), i01_tag(&[]));
+    }
+}
+
+#[test]
+fn verifier_made_with_tail() {
+    let salt: [u8; 10] = hex("C5BE1483125C6B06C6C4").try_into().unwrap();
+    assert_eq!(accounts::make_verifier("pw1", &salt), hex(P01_VERIFIER));
+    let n = accounts::new_verifier("pw1");
+    assert!(accounts::verifier_valid(&n) && accounts::check_verifier(&n, "pw1"));
+    assert_ne!(n[1..11], accounts::new_verifier("pw1")[1..11]);
+}
+
+#[test]
+fn record_key_128_refused() {
+    let p = TagParts {
+        id: 128,
+        ..Default::default()
+    };
+    assert!(matches!(
+        accounts::tag_input(&[], &p),
+        Err(AccountError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn t01_t06_encode() {
+    for s in [
+        "08 9FAB06 80 05 95 64 50",
+        "0B 9FAB06 80 05 95 64 56 35 39 90",
+        "0B 9FAB06 80 05 95 65 93 73 25 50",
+        "08 900041 80 00 63 53 99",
+        "05 900041 80 00",
+        "07 9FAADE 80 04 86 25",
+    ] {
+        assert_eq!(SetTime::decode(&hex(s)).unwrap().encode(), hex(s), "{s}");
+    }
+    assert_eq!(
+        SetTime::guest(INACTIVE).encode(),
+        hex("08 900041 80 00 63 53 99")
+    );
+}
+
+fn blank() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fmp12/assets/blank.fmp12"
+    ))
+    .unwrap()
+}
+
+/// I06 on the repo's FileMaker-made file: every stored `04` recomputes.
+#[test]
+fn i06_blank_file_tags() {
+    let f = blank();
+    assert!(accounts::file_seed(&f).unwrap().is_some());
+    assert_eq!(accounts::check_tags(&f).unwrap(), Vec::<u32>::new());
+    let a = accounts::read_accounts(&f).unwrap();
+    assert!(a.iter().all(|a| accounts::verifier_valid(&a.verifier)));
+}
+
+fn change(f: &mut Vec<u8>, id: u32, c: AccountChange) -> Result<(), AccountError> {
+    let who = Author {
+        user: "tester",
+        account: "Admin",
+    };
+    accounts::change_account(f, id, &c, now(), who)
+}
+
+fn now() -> SetTime {
+    SetTime::decode(&hex("08 9FAB06 80 05 95 64 50")).unwrap()
+}
+
+/// I05-like round trip in a temp copy: create, change, delete, reopen,
+/// recompute every tag, check the passwords set here.
+#[test]
+fn i05_round_trip() {
+    let dir = std::env::temp_dir().join(format!("sec01_rt_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rt.fmp12");
+    std::fs::write(&path, blank()).unwrap();
+    let who = Author {
+        user: "tester",
+        account: "Admin",
+    };
+    let mut f = std::fs::read(&path).unwrap();
+    let add = |f: &mut Vec<u8>, n: &str, p: &str, s: u32| {
+        accounts::create_account(f, n, &accounts::new_verifier(p), s, now(), who)
+    };
+    assert_eq!(add(&mut f, "k1", "pw1", 3), Ok(3));
+    assert_eq!(add(&mut f, "k2", "é€😀", 2), Ok(4));
+    assert_eq!(add(&mut f, "k3", "", 3), Ok(5));
+    assert_eq!(add(&mut f, "K1", "x", 3), Err(AccountError::Duplicate));
+    assert_eq!(add(&mut f, "", "x", 3), Err(AccountError::EmptyName));
+    let short = &hex(P01_VERIFIER)[..31]; // N = 5, tail cut
+    assert!(matches!(
+        accounts::create_account(&mut f, "k9", short, 3, now(), who),
+        Err(AccountError::Unsupported(_))
+    ));
+    // N = 0: 31 bytes is the whole verifier; written, then deleted.
+    let zero = (0u8..=255)
+        .map(|i| accounts::make_verifier("z", &[i; 10]))
+        .find(|v| v.len() == 31)
+        .unwrap();
+    let kz = accounts::create_account(&mut f, "kz", &zero, 3, now(), who).unwrap();
+    accounts::delete_account(&mut f, kz, who).unwrap();
+    change(
+        &mut f,
+        3,
+        AccountChange {
+            privilege_set: Some(2),
+            description: Some("desc é".into()),
+            change_required: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    change(
+        &mut f,
+        4,
+        AccountChange {
+            verifier: Some(accounts::new_verifier("pw9")),
+            name: Some("k2b".into()),
+            active: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let on = AccountChange {
+        active: Some(true),
+        ..Default::default()
+    };
+    change(&mut f, 1, on).unwrap();
+    let pw = AccountChange {
+        verifier: Some(accounts::new_verifier("x")),
+        ..Default::default()
+    };
+    assert_eq!(change(&mut f, 1, pw), Err(AccountError::Guest));
+    accounts::delete_account(&mut f, 5, who).unwrap();
+    assert_eq!(
+        accounts::delete_account(&mut f, 1, who),
+        Err(AccountError::Guest)
+    );
+    std::fs::write(&path, &f).unwrap();
+
+    let f = std::fs::read(&path).unwrap();
+    assert_eq!(accounts::check_tags(&f).unwrap(), Vec::<u32>::new());
+    let a = accounts::read_accounts(&f).unwrap();
+    let names: Vec<&str> = a.iter().skip(1).map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["Admin", "k1", "k2b"]);
+    assert!(a[0].active());
+    let k1 = accounts::login(&a, "K1", "pw1").unwrap();
+    assert!(k1.change_required() && k1.privilege_set == 2);
+    assert_eq!(k1.description, "desc é");
+    assert_eq!(accounts::login(&a, "k2b", "pw9"), Err(Refusal::Inactive));
+    let k2 = accounts::find(&a, "k2b").unwrap();
+    assert!(accounts::verify(k2, "pw9") && !accounts::verify(k2, "é€😀"));
+    assert!(accounts::find(&a, "k3").is_none());
+    assert!(a.iter().all(|a| accounts::verifier_valid(&a.verifier)));
+    // Clearing the flag restores 0A exactly (T07).
+    let mut f2 = f.clone();
+    let off = AccountChange {
+        change_required: Some(false),
+        ..Default::default()
+    };
+    change(&mut f2, 3, off).unwrap();
+    let a2 = accounts::read_accounts(&f2).unwrap();
+    assert_eq!(a2[2].set_time, Some(now()));
+    assert_eq!(accounts::check_tags(&f2).unwrap(), Vec::<u32>::new());
+    std::fs::remove_dir_all(&dir).ok();
+}

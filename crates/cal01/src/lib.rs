@@ -41,7 +41,10 @@ mod values;
 pub use design::Design;
 pub use digest::digest;
 pub use fmlocale::LocaleElements;
-pub use get::get_default;
+pub use get::{
+    GUEST_ACCOUNT_NAME, account_type, extended_privileges_get, get_default,
+    password_days_remaining, persistent_id, privilege_set_get_name,
+};
 pub use lex::Cmp;
 pub use parse::{BinOp, Expr, Target, UnOp, json_constant, parse, parse_function};
 pub use sql::{SqlError, SqlTable};

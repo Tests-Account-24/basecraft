@@ -89,8 +89,8 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 126 of 131 milestones are
-specified, and 113 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. 127 of 131 milestones are
+specified, and 114 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -100,7 +100,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 124 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
+**Specified: 127 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
 
 **Usable: 52 of 79 capabilities** through the UI, checked by a from-scratch user
 journey test: [docs/USABILITY.md](docs/USABILITY.md)
@@ -216,7 +216,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
-| SEC-01 Accounts and authentication | ✅ v1.0 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors | 🟡 accounts read and passwords checked through `fmstore::accounts`; login dialog with the guest button, 4 attempts, forced-change dialog. Writing accounts still uses the old `fmp12` code (key `04` and the verifier tail are not specified yet) |
+| SEC-01 Accounts and authentication | ✅ v1.1 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors, I01–I06 (tag `04`, verifier tail) and a write round trip | ✅ accounts read, checked and written through `fmstore::accounts` (verifier with its tail, tag `04`); login dialog with the guest button, 4 attempts, forced-change dialog. The old account writer is deleted. Refused, not guessed: 128 accounts or more, files without a seed (`02/05` ≤ 10) |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
@@ -225,6 +225,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
+| CAL-30 Session and account Get functions | ✅ v1.0 | ✅ `cal01`: G01–G07, G10–G12, G14, G15 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts, days left (-1 without expiry), empty session id and group, PersistentID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system); not SystemStorageAvailable or the cache file, FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 

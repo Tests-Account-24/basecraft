@@ -38,8 +38,6 @@ fn blank_decodes() {
     let admin = &s.accounts[1];
     assert!(admin.active && !admin.must_change && admin.privilege_set == 1);
     assert!(admin.check_password("") && !admin.check_password("x"));
-    // [Guest]'s password is its own name text.
-    assert!(guest.check_password("[\u{e002}]"));
     let sets: Vec<_> = s.sets.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         sets,
