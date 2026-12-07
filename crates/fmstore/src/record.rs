@@ -67,8 +67,9 @@ pub fn read_record(file: &[u8], path: &[Key]) -> Result<Record, crate::stream::F
     Ok(record_of(&crate::tables::items(file)?, path))
 }
 
-/// [`read_record`] over items already scanned.
-pub(crate) fn record_of(m: &crate::tables::Items, path: &[Key]) -> Record {
+/// [`read_record`] over items already scanned (those under `path` at
+/// least).
+pub fn record_of(m: &BTreeMap<ItemKey, Vec<u8>>, path: &[Key]) -> Record {
     // Every key under `path` sorts after the marker at `path` and before
     // any key outside it, so a range walk replaces a whole-map scan.
     let raw: View = m
@@ -77,6 +78,28 @@ pub(crate) fn record_of(m: &crate::tables::Items, path: &[Key]) -> Record {
         .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() > path.len())
         .map(|(k, v)| (k.full[path.len()..].to_vec(), v.clone()))
         .collect();
+    record_from(raw.into_iter().collect())
+}
+
+/// The record whose values are `raw` (key relative to the record →
+/// stored bytes, in key order), as [`record_of`] reads it.
+pub(crate) fn record_from(raw: Vec<(FullKey, Vec<u8>)>) -> Record {
+    // Only direct values: nothing to join (the common case, read fast).
+    if raw.iter().all(|(k, _)| k.len() == 1) {
+        let mut rec = Record::default();
+        for (k, v) in raw {
+            match (parse_field_key(&k[0]), decode_text(&v)) {
+                (Some((f, r)), Ok(text)) if !text.is_empty() => {
+                    rec.fields.entry(f).or_default().insert(r, text);
+                }
+                _ => {
+                    rec.other.insert(k, v);
+                }
+            }
+        }
+        return rec;
+    }
+    let raw: View = raw.into_iter().collect();
     let mut joined = raw.clone();
     let heads: BTreeSet<FullKey> = join_slices(&mut joined).into_iter().collect();
     let mut rec = Record::default();

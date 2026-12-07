@@ -123,6 +123,12 @@ impl From<fmstore::stream::FileError> for Error {
     }
 }
 
+impl From<fmstore::records::RecordError> for Error {
+    fn from(e: fmstore::records::RecordError) -> Self {
+        Error::Record(e)
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(e)

@@ -470,13 +470,12 @@ impl Database {
             let records: Vec<Record> = if skip {
                 Vec::new()
             } else {
-                let counts = fmp12::schema::modification_counts(file, t.id)?;
-                fmp12::schema::records(file, t)?
+                fmp12::schema::records_counted(file, t)?
                     .into_iter()
-                    .map(|(id, values)| Record {
+                    .map(|(id, (values, modifications))| Record {
                         id,
                         values,
-                        modifications: counts.get(&id).copied().unwrap_or(0),
+                        modifications,
                         // FileMaker stores the results in the record.
                         calc_basis: Some(FROM_FILE),
                     })
