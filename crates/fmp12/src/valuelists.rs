@@ -45,12 +45,8 @@ pub(crate) fn occ(to: u32) -> u32 {
     fmstore::tables::parse_key_number(&crate::graph::len_to(to)[2..]).unwrap_or(0)
 }
 
-/// Definition (key 2), encoded by `fmstore` ([`VlDef::encode`]): the
-/// second field's options in byte 2 (SCH-06 v1.2).
-///
-/// Kept outside SCH-06 (conflict): the related-values bit `01` goes in
-/// byte 2 too, where FileMaker Pro 26 wrote it in
-/// `definitions_match_filemaker`; SCH-06 v1.2 keeps it in byte 1 (🔸).
+/// Definition (key 2), encoded by `fmstore` ([`VlDef::encode`]): all
+/// three option bits in byte 2 (SCH-06 v1.3).
 pub fn definition(source: &Source) -> Vec<u8> {
     let r = |(to, f): (u32, u32)| FieldRef::new(occ(to), f);
     let d = match source {
@@ -76,9 +72,8 @@ pub fn definition(source: &Source) -> Vec<u8> {
 }
 
 /// The [`Source`] of a definition `02` decoded by [`VlDef::parse`], with
-/// the custom values (`03`, one per line). The second field's options are
-/// read in byte 2 only (SCH-06 v1.2); the related-values bit in byte 1
-/// (SCH-06) or byte 2 (kept, see [`definition`]).
+/// the custom values (`03`, one per line). The options are read in byte 2
+/// only (SCH-06 v1.3).
 fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
     let Some(d) = VlDef::parse(raw) else {
         return Source::Unknown(raw.first().copied().unwrap_or(0));
@@ -87,7 +82,7 @@ fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
         (!r.is_none() && r.occurrence != 0).then(|| (store_id(r.occurrence), store_id(r.field)))
     };
     let second = u16::from(d.second_options);
-    let related = u16::from(d.options | d.second_options) & RELATED_ONLY != 0;
+    let related = second & RELATED_ONLY != 0;
     match d.kind {
         CUSTOM => Source::Custom(custom()),
         FIELD => match pair(d.first) {

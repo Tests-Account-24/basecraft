@@ -1425,7 +1425,16 @@ impl App {
         let Some(act) = self.active.as_mut() else {
             return;
         };
+        let mut alert = None;
         match &act.wait {
+            script::Suspend::Dialog(d) if d.account.is_some() => {
+                if let Some(a) = security_ui::change_password_step_ui(ctx, d, &mut act.inputs) {
+                    match a {
+                        Ok(a) => answer = Some(a),
+                        Err(e) => alert = Some(e),
+                    }
+                }
+            }
             script::Suspend::Dialog(d) => {
                 let d = d.clone();
                 egui::Modal::new(egui::Id::NULL.with("script_dialog")).show(ctx, |ui| {
@@ -1477,6 +1486,9 @@ impl App {
             }
             // Driven by the debugger window; Ui requests are handled above.
             script::Suspend::Breakpoint | script::Suspend::Ui(_) => {}
+        }
+        if let Some(e) = alert {
+            self.messages.push((String::new(), e));
         }
         if let Some(a) = answer {
             self.answer(a, now);

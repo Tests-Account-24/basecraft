@@ -1895,6 +1895,84 @@ fn hidden_layouts_and_manage_security() {
     assert!(h.query_all_by_label("Viewers").count() >= 2);
 }
 
+/// SEC-01 v1.5 L29: Change Password [With dialog] with the step's old
+/// and new passwords opens pre-filled (old; new twice, masked; *Qualité*
+/// of the new one); what the fields hold at OK counts: retyped new
+/// passwords become the password, OK unchanged makes the step's new one
+/// the password. The step returns 0 both times.
+#[test]
+fn change_password_step_dialog_prefilled() {
+    use fmstore::accounts::{CHANGE_LABELS, CHANGE_STEP_TEXT};
+    for typed in [Some("typed2"), None] {
+        let mut app = App::default();
+        app.open("Sec".into(), protected_blank(false));
+        let l = app.security.login.take().unwrap();
+        let db = Database::load_as(&l.file, "viewer", "test123").unwrap();
+        app.opened(l.name, db, l.file);
+        app.trigger_queue.clear();
+        let d = app.doc.as_ref().unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        // Change Password [With dialog], old and new from the step.
+        let mut cp = Step::new(83);
+        for (p, v) in [(128u32, "\"test123\""), (129, "\"stepNew1\"")] {
+            cp.raw_params
+                .kv
+                .insert((vec![p, 5], 5), names.compile(v).unwrap().0);
+        }
+        let mut err = Step::new(id::SET_VARIABLE);
+        err.params = StepParams::SetVariable {
+            name: "$$err".into(),
+            value: Some(names.compile("Get ( LastError )").unwrap()),
+            repetition: None,
+        };
+        app.engine
+            .as_mut()
+            .unwrap()
+            .scripts
+            .push(fmp12::scripts::Script {
+                id: 902,
+                name: "cp".into(),
+                options: 8,
+                steps: vec![cp, err],
+            });
+        app.pending_script = Some(902);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        shot(&mut h, "s05_change_password_step");
+        assert_eq!(
+            h.state().active.as_ref().unwrap().inputs,
+            ["test123", "stepNew1", "stepNew1"]
+        );
+        h.get_by_label(CHANGE_STEP_TEXT);
+        h.get_by_label(CHANGE_LABELS[0]);
+        h.get_by_label("viewer");
+        for label in &CHANGE_LABELS[1..] {
+            h.get_by_label(label);
+        }
+        h.get_by_label("Faible");
+        h.get_by_label("Annuler");
+        if let Some(t) = typed {
+            let inputs = &mut h.state_mut().active.as_mut().unwrap().inputs;
+            inputs[1] = t.into();
+            inputs[2] = t.into();
+            h.run_steps(2);
+        }
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().active.is_none());
+        assert_eq!(global(&h, "$$err").as_deref(), Some("0"));
+        let now = typed.unwrap_or("stepNew1");
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        for pw in ["test123", "stepNew1", "typed2"] {
+            let want = if pw == now { Ok(()) } else { Err(212) };
+            assert_eq!(db.relogin("viewer", pw), want, "{now}");
+        }
+    }
+}
+
 #[track_caller]
 fn sign_in(h: &mut Harness<'static, App>, password: &str) {
     h.get_by_label(security_ui::t("Password:")).focus();

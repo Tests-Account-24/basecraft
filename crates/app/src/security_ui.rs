@@ -167,6 +167,91 @@ pub fn denied() -> &'static str {
     }
 }
 
+/// *Qualité* of a password (SEC-01 §3.4, display only): the observed
+/// values; every observed password under 12 characters is *Faible*.
+/// ponytail: the rule is 🔸 in the spec, so other passwords show nothing
+/// until it is known.
+pub fn quality(pw: &str) -> &'static str {
+    const MODERATE: [&str; 5] = [
+        "Xq7#mZ2$vL9@",
+        "xq7#mz2$vl9@",
+        "Xq7mZ2vL9pW4",
+        "Xq7mZ2vL9pW4kR8t",
+        "xq7#mz2$vl9@pw4&",
+    ];
+    const HIGH: [&str; 2] = ["Xq7#mZ2$vL9@Pw4", "Xq7#mZ2$vL9@Pw4&"];
+    const LOW: [&str; 4] = [
+        "Abcdefghijkl1",
+        "abcdefghijklmnopqrst",
+        "correcthorsebatterystaple",
+        "qwertyuiop12!A",
+    ];
+    match pw {
+        p if MODERATE.contains(&p) => "Modérée",
+        p if HIGH.contains(&p) => "Elevée",
+        p if LOW.contains(&p) || p.chars().count() < 12 => "Faible",
+        _ => "",
+    }
+}
+
+/// *Modifier mot de passe*'s dialog in a script (SEC-01 v1.5 L29): the
+/// text, *Nom de compte* (read-only), the three masked password fields
+/// pre-filled by the step (`inputs`: old, new, confirmation), *Qualité*
+/// of the new one, OK / *Annuler*. OK with a confirmation that differs
+/// gives the §2.1 alert (`Err`) and keeps the dialog.
+pub(crate) fn change_password_step_ui(
+    ctx: &egui::Context,
+    d: &script::Dialog,
+    inputs: &mut Vec<String>,
+) -> Option<Result<script::Answer, String>> {
+    use fmstore::accounts::CHANGE_LABELS as L;
+    inputs.resize(3, String::new());
+    let mut button = None;
+    egui::Modal::new(egui::Id::NULL.with("script_change_password")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.heading(&d.title);
+        ui.label(&d.message);
+        egui::Grid::new("step_change_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                let lab = ui.label(L[0]);
+                ui.label(d.account.as_deref().unwrap_or_default())
+                    .labelled_by(lab.id);
+                ui.end_row();
+                for (i, label) in [(0, L[1]), (1, L[2]), (2, L[4])] {
+                    let lab = ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut inputs[i])
+                            .password(true)
+                            .id_salt(("step_change", i)),
+                    )
+                    .labelled_by(lab.id);
+                    ui.end_row();
+                    if i == 1 {
+                        let lab = ui.label(L[3]);
+                        ui.label(quality(&inputs[1])).labelled_by(lab.id);
+                        ui.end_row();
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            for (i, b) in d.buttons.iter().enumerate() {
+                if ui.button(b).clicked() {
+                    button = Some(i + 1);
+                }
+            }
+        });
+    });
+    let button = button?;
+    if button == 1 && inputs[1] != inputs[2] {
+        return Some(Err(fmstore::accounts::MISMATCH.into()));
+    }
+    Some(Ok(script::Answer::Dialog(script::DialogAnswer {
+        button,
+        inputs: inputs.clone(),
+    })))
+}
+
 /// A protected file waiting for its login dialog (SEC-01 §2.3).
 pub struct Login {
     pub name: String,

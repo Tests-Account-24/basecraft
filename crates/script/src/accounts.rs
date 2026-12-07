@@ -13,7 +13,7 @@
 //! (Enable Account). Option `0x80` = without dialog (Re-Login, Change
 //! Password).
 
-use fmp12::scripts::{Calc, Step};
+use fmp12::scripts::{Calc, FieldRef, Step};
 
 use crate::{Engine, Frame, Host};
 
@@ -57,7 +57,8 @@ impl Engine {
 
     /// Change Password with its dialog (SEC-01 v1.4 L27): the dialog is
     /// shown first, whatever the file; its answer is
-    /// [`Engine::answer_change_password`].
+    /// [`Engine::answer_change_password`]. v1.5 (L29): pre-filled with the
+    /// step's old password, and its new one as new and confirmation.
     pub(crate) fn change_password_dialog(
         &mut self,
         host: &mut dyn Host,
@@ -66,10 +67,15 @@ impl Engine {
     ) -> Result<crate::Flow, u32> {
         let old = self.param_text(host, frame, s, 0)?;
         let new = self.param_text(host, frame, s, 1)?;
+        use fmstore::accounts::{CHANGE_LABELS as L, CHANGE_STEP_TEXT, CHANGE_TITLE};
+        let account = host.db().session().map(|s| s.account_name().to_string());
+        let input = |label: &str, v: &str| (FieldRef::default(), label.into(), v.into());
         let d = crate::Dialog {
-            title: fmstore::accounts::CHANGE_TITLE.into(),
+            title: CHANGE_TITLE.into(),
+            message: CHANGE_STEP_TEXT.into(),
             buttons: vec!["OK".into(), "Annuler".into()],
-            ..Default::default()
+            inputs: vec![input(L[1], &old), input(L[2], &new), input(L[4], &new)],
+            account: Some(account.unwrap_or_default()),
         };
         Ok(crate::Flow::Suspend(
             crate::Suspend::Dialog(d),
@@ -78,7 +84,8 @@ impl Engine {
     }
 
     /// The dialog's answer: Cancel returns 1; OK changes the password with
-    /// the step's values (on a read-only file 6, with no alert).
+    /// what the old and new fields hold (v1.5 L29; the step's values when
+    /// the answer has none), 6 on a read-only file, with no alert.
     pub(crate) fn answer_change_password(
         host: &mut dyn Host,
         answer: &crate::Answer,
@@ -88,6 +95,11 @@ impl Engine {
         match answer {
             crate::Answer::Dialog(d) if d.button != 1 => crate::error::USER_CANCELED,
             crate::Answer::Cancel => crate::error::USER_CANCELED,
+            crate::Answer::Dialog(d) if d.inputs.len() >= 2 => host
+                .db()
+                .change_password(&d.inputs[0], &d.inputs[1])
+                .err()
+                .unwrap_or(0),
             _ => host.db().change_password(old, new).err().unwrap_or(0),
         }
     }

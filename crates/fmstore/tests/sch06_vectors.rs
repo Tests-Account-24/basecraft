@@ -1,5 +1,5 @@
-//! SCH-06 v1.0–v1.2 vectors: the 15 stored definitions of §2.2 byte for
-//! byte (v1.2: the second field's options in byte 2),
+//! SCH-06 v1.0–v1.3 vectors: the 15 stored definitions of §2.2 byte for
+//! byte (v1.3: all three options in byte 2, V33),
 //! the catalog `21` of §2.1, and the 35 black-box vectors of §3
 //! (`sch06/vectors.tsv`, from `gen_sch06.py`) on the test file `vls`
 //! rebuilt in memory (`sch06/data.tsv`). Run with `--nocapture` for the
@@ -95,7 +95,7 @@ fn observed() -> Vec<(u32, &'static str, String)> {
         (
             9,
             "r1",
-            "01 01 00 0403D00002 020106 0001 020100 020100 0001 0403D00001 020100 020100 017A"
+            "01 00 01 0403D00002 020106 0001 020100 020100 0001 0403D00001 020100 020100 017A"
                 .into(),
         ),
         (
@@ -106,9 +106,8 @@ fn observed() -> Vec<(u32, &'static str, String)> {
         (
             11,
             "r3",
-            // 🔸 v1.2: related (01) kept in byte 1, show only the 2nd (06)
-            // in byte 2.
-            "01 01 06 0403D00002 020106 0001 0403D00002 020107 0001 0403D00001 020100 020100 017A"
+            // v1.3: related (01) and show only the 2nd (06) in byte 2.
+            "01 00 07 0403D00002 020106 0001 0403D00002 020107 0001 0403D00001 020100 020100 017A"
                 .into(),
         ),
         (
@@ -148,14 +147,13 @@ fn def(name: &str) -> VlDef {
         "f6" => VlDef::field(FieldRef::new(FND, N)),
         "f7" => VlDef::field(FieldRef::new(FND, D)),
         "r1" => VlDef {
-            options: RELATED,
+            second_options: RELATED,
             related_from: FND,
             ..VlDef::field(FieldRef::new(C, T))
         },
         "r2" => VlDef::field(FieldRef::new(C, T)),
         "r3" => VlDef {
-            options: RELATED,
-            second_options: BY_SECOND | SECOND_ONLY,
+            second_options: RELATED | BY_SECOND | SECOND_ONLY,
             second: FieldRef::new(C, N),
             related_from: FND,
             ..VlDef::field(FieldRef::new(C, T))
@@ -371,6 +369,39 @@ fn sch06_vectors() {
             && VlDef::parse(&[hex(&observed()[1].2), vec![0]].concat()).is_none(),
         String::new,
     );
+
+    // V33 (v1.3): two-table file, `Clients` = D00002, `Factures` =
+    // D00003; related-only from `Clients` puts `04 03 D00002` in the
+    // context reference.
+    let fac = |f| FieldRef::new(C + 1, f);
+    let rel = |second_options, second: Option<u32>| VlDef {
+        second_options,
+        second: second.map(fac).unwrap_or_default(),
+        related_from: if second_options & RELATED != 0 { C } else { 0 },
+        ..VlDef::field(fac(6))
+    };
+    for (name, d, head) in [
+        ("ra", rel(RELATED, None), "01 00 01"),
+        (
+            "rb",
+            rel(RELATED | BY_SECOND | SECOND_ONLY, Some(7)),
+            "01 00 07",
+        ),
+        ("rc", rel(RELATED | BY_SECOND, Some(7)), "01 00 03"),
+        ("rd", rel(BY_SECOND | SECOND_ONLY, Some(7)), "01 00 06"),
+    ] {
+        let e = d.encode().unwrap_or_default();
+        let ctx = [hex("0403D00002"), hex("020100")].concat();
+        let has_ctx = e.windows(ctx.len()).any(|w| w == ctx.as_slice());
+        s.check(
+            "§2.2 definitions",
+            &format!("V33 {name}"),
+            e.starts_with(&hex(head))
+                && has_ctx == (d.second_options & RELATED != 0)
+                && VlDef::parse(&e).as_ref() == Some(&d),
+            || format!("{e:02X?}"),
+        );
+    }
 
     // §2.1: header and entries.
     let sec = "§2.1 storage";

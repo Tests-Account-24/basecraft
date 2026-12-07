@@ -255,6 +255,10 @@ pub struct Dialog {
     pub buttons: Vec<String>,
     /// Input fields: (field, label, current value).
     pub inputs: Vec<(FieldRef, String, String)>,
+    /// Change Password's dialog (SEC-01 v1.5 L29): the account name, shown
+    /// read-only; the inputs are the old, new and confirmation passwords,
+    /// masked.
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -622,7 +626,8 @@ enum Pending {
     },
     /// Delete Record's confirmation (button 1 deletes).
     DeleteRecord,
-    /// Change Password's dialog (button 1 changes it, SEC-01 v1.4 L27).
+    /// Change Password's dialog (button 1 changes it, SEC-01 v1.4 L27):
+    /// the step's passwords, used when the answer has no inputs.
     ChangePassword {
         old: String,
         new: String,

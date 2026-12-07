@@ -3224,8 +3224,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         text.split('\r').map(String::from).collect(),
                     ),
                     // The options as `fmp12::valuelists` reads them (SCH-06
-                    // v1.2: related in byte 1, the second field's in byte
-                    // 2); the ids are the engine's.
+                    // v1.3: all three in byte 2); the ids are the engine's.
                     Source::Field {
                         to,
                         field,
@@ -3235,8 +3234,8 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         related_from,
                     } => (
                         VlDef {
-                            options: related_from.map_or(0, |_| RELATED),
-                            second_options: if *sort_by_second { BY_SECOND } else { 0 }
+                            second_options: related_from.map_or(0, |_| RELATED)
+                                | if *sort_by_second { BY_SECOND } else { 0 }
                                 | if *second_only { SECOND_ONLY } else { 0 },
                             second: second.map(r).unwrap_or_default(),
                             related_from: related_from.unwrap_or(0),
