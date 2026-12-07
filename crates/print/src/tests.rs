@@ -482,8 +482,9 @@ fn pdf_styled_text() {
             block(
                 &[(0, 0), (3, 1)],
                 &[
-                    style(0x16, 256, 24, [255, 0, 0, 255]),
-                    style(0x10, 512, 0, [0; 4]),
+                    // LAY-02 v1.10: stored face bits, bold 1, italic 2.
+                    style(0x16, 1, 24, [255, 0, 0, 255]),
+                    style(0x10, 2, 0, [0; 4]),
                 ],
             ),
         ),

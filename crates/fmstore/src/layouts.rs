@@ -46,19 +46,27 @@
 //!   the part whose span holds its top (the last part below them all), and
 //!   the last part grows to its bottom (Y07; 🔸 also when only its bottom
 //!   is below); a field object joins the tab order (2-byte position from
-//!   1, value `00 02 01 <id> 00000000 01`), the field index and `0A`; a
-//!   portal its `01/<occ>/00` entry (`09`); `0D` = `000C` for a text, none
-//!   for a field (🔸 « a longer block » not given); the record's style
+//!   1, value `00 02 01 <id> 00000000 01`; no `05/<id>/07`, v1.10) and the
+//!   field index; `0D` = `000C` for a text, for a field (v1.10) the
+//!   213-byte block of the layout's other fields (🔸 the first one's; the
+//!   §2.10 hex is one digit short); `D9` is not written;
+//!   a portal its `01/<occ>/00` entry (`09`); the record's style
 //!   subfields other than 5.3 are not written;
-//! - v1.9 `0A`: the key's top and left are whole points (🔸 rounded,
-//!   clamped to 0–65 535) of the object's position on the layout (🔸 for
-//!   an object in a container, its container's offset added); a move
-//!   rewrites the entry of the object and of what it holds when they have
-//!   one (a field always); the third word wraps above 65 536 (🔸);
-//! - v1.9 moves: the part lists follow the top (Y06); the whole tab order
-//!   is re-sorted by (top, left) when the moved object or one it holds is
-//!   in it (X05; 🔸 a tab order set by hand is re-sorted too); a resize
-//!   alone changes field 4 only;
+//! - v1.10 `0A`: an entry for each field, button (kind 10, 🔸 button-bar
+//!   segments included), button bar, tab control and web viewer outside
+//!   a portal ([`in_spatial_index`]; 🔸 the starter files leave some out,
+//!   the rule is not settled); the key's top and left are whole points
+//!   (🔸 rounded, clamped to 0–65 535) of the object's absolute position
+//!   (X12: a container's offset added); an add, a move (the object and
+//!   what it holds) and a delete keep it; an entry of another kind is
+//!   removed when its object moves; the third word is id − 1 and wraps
+//!   above 65 536 (🔸);
+//! - v1.9 moves: the part lists follow the top (Y06); when the moved
+//!   object or one it holds is in the tab order, the order becomes the
+//!   objects with a hand-set position (`05/<id>/07`, v1.10) in their
+//!   order, then the others by (top, left) (X05, X09–X10; 🔸 the merge
+//!   rule is BaseCraft's simplest fit); `07` is rewritten only on objects
+//!   that had it; a resize alone changes field 4 only;
 //! - v1.9 deletes: what field 6 holds goes too (panels, segments, a
 //!   portal's first object; 🔸 a portal's other objects are the caller's);
 //!   ids left in another record's field 6 are removed; empty field-index
@@ -125,8 +133,9 @@
 //! [`set_object_hide`] / [`set_conditions`] keep [`HAS_HIDE`] /
 //! [`HAS_CONDITIONS`] in step with `8D` / `8A`; the tab order is key `15`
 //! and each object's `05/<id>/07` ([`Object::tab_rank`]), written together
-//! by [`set_tab_order`] and [`add_object`] (key `15` is read first, the
-//! ranks only without it). Choices (🔸): [`display_area`]'s frame (16 ×
+//! by [`set_tab_order`] (LAY-02 v1.10: `07` is a hand-set position;
+//! [`add_object`] writes `15` only; key `15` is read first, the ranks only
+//! without it). Choices (🔸): [`display_area`]'s frame (16 ×
 //! 143 points, a 17-point scroll bar when the layout is taller) fits the
 //! three measured windows; growth is never negative. v1.2 §2.5: no anchor
 //! on top nor bottom moves the object down by half the vertical growth.
@@ -184,7 +193,7 @@ const CONDITIONS: u8 = 0x8A;
 const TAB_RANK: u8 = 0x07;
 /// LAY-02 v1.4 §2.9: an object's name (*Nom*), XOR-5A text.
 const OBJECT_NAME: u8 = 0x10;
-/// LAY-02 v1.9 §2.10: the index of field objects by position.
+/// LAY-02 v1.10 §2.10: the index of tab-stop objects by position.
 const SPATIAL: u8 = 0x0A;
 /// LAY-02 v1.9 §2.1: the object-name index.
 const NAME_INDEX: u8 = 0x08;
@@ -2568,14 +2577,22 @@ pub(crate) fn set_label_key(
     })
 }
 
-/// Tab-order position `pos` (from 1) = `object`, in both places (§2.3):
-/// `15/<pos>` = `00 02 01 <id> 00000000 01`, `05/<id>/07` = `pos`.
-fn put_tab_entry(m: &mut Items, e: &[Key], pos: u16, object: u32) -> Result<(), ScriptError> {
-    let v = idv(object)?;
-    let value = [&[0, v.len() as u8][..], &v, &[0, 0, 0, 0, 1]].concat();
-    insert_empty(m, join(e, &[&[TAB_ORDER], &pos.to_be_bytes()]), value);
-    let rank = join(e, &[&[PER_OBJECT], &knum(object)?, &[TAB_RANK]]);
-    insert_empty(m, rank, pos.to_be_bytes().to_vec());
+/// Tab-order position `pos` (from 1) = `object` (§2.3): `15/<pos>` =
+/// `00 02 01 <id> 00000000 01`, and when `rank` (a hand-set position,
+/// LAY-02 v1.10) `05/<id>/07` = `pos`.
+fn put_tab_entry(
+    m: &mut Items,
+    e: &[Key],
+    pos: u16,
+    object: u32,
+    rank: bool,
+) -> Result<(), ScriptError> {
+    let at = join(e, &[&[TAB_ORDER], &pos.to_be_bytes()]);
+    insert_empty(m, at, index_ref(object)?);
+    if rank {
+        let at = join(e, &[&[PER_OBJECT], &knum(object)?, &[TAB_RANK]]);
+        insert_empty(m, at, pos.to_be_bytes().to_vec());
+    }
     Ok(())
 }
 
@@ -2610,17 +2627,8 @@ pub fn set_tab_order(
         if let Some(&id) = order.iter().find(|&&id| objs.get(id).is_none()) {
             return Err(TableError::NotFound(id).into());
         }
-        remove_under(m, &join(e, &[&[TAB_ORDER]]));
-        for o in &objs.objects {
-            m.remove(&ItemKey::value(join(
-                e,
-                &[&[PER_OBJECT], &knum(o.id)?, &[TAB_RANK]],
-            )));
-        }
-        for (pos, &id) in (1u16..).zip(order) {
-            put_tab_entry(m, e, pos, id)?;
-        }
-        Ok(())
+        // v1.10 X09: the order set by hand, `07` on every object in it.
+        write_tab_order(m, e, &objs, order, |_| true)
     })
 }
 
@@ -3185,9 +3193,19 @@ fn drop_spatial(m: &mut Items, e: &[Key], ids: &BTreeSet<u32>) -> Result<(), Scr
     Ok(())
 }
 
-/// v1.9 §2.10: (re)writes the `0A` entry of each of `ids` at its position
-/// on the layout ([`LayoutObjects::absolute_bounds`], 🔸 for an object in
-/// a container): a field always, another object only when it has one.
+/// v1.10 §2.10 (X11): whether `o` has an `0A` entry: a field, button,
+/// button bar, tab control or web viewer, not inside a portal (🔸 some of
+/// these are missing in the starter files; the rule is not settled).
+pub fn in_spatial_index(o: &Object) -> bool {
+    matches!(
+        o.kind,
+        OBJ_FIELD | OBJ_BUTTON | OBJ_BUTTON_BAR | OBJ_TAB_CONTROL | OBJ_WEB_VIEWER
+    ) && !o.in_portal()
+}
+
+/// v1.10 §2.10: (re)writes the `0A` entry of each of `ids` at its absolute
+/// position ([`LayoutObjects::absolute_bounds`], X12) when
+/// [`in_spatial_index`]; any other entry of theirs is removed.
 fn respatial(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
     let objs = objects_of(m, e)?;
     let at = join(e, &[&[SPATIAL]]);
@@ -3197,12 +3215,11 @@ fn respatial(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
             .filter(|(k, v)| k.kind == ItemKind::Value && k.full.len() == at.len() + 1 && **v == r)
             .map(|(k, _)| k.clone())
             .collect();
-        let field = objs.get(id).is_some_and(|o| o.field.is_some());
-        if had.is_empty() && !field {
-            continue;
-        }
         for k in had {
             m.remove(&k);
+        }
+        if !objs.get(id).is_some_and(in_spatial_index) {
+            continue;
         }
         if let Some(b) = objs.absolute_bounds(id) {
             insert_empty(m, join(&at, &[&spatial_key(b, id)]), r);
@@ -3281,12 +3298,14 @@ fn write_part_list(m: &mut Items, e: &[Key], i: usize, ids: &[u32]) -> Result<()
     Ok(())
 }
 
-/// LAY-06 §2.3: rewrites key `15` and every object's `05/<id>/07`.
+/// LAY-06 §2.3: rewrites key `15` and every object's `05/<id>/07`, `07`
+/// only on the objects `ranked` keeps (LAY-02 v1.10: a hand-set position).
 fn write_tab_order(
     m: &mut Items,
     e: &[Key],
     objs: &LayoutObjects,
     order: &[u32],
+    ranked: impl Fn(u32) -> bool,
 ) -> Result<(), ScriptError> {
     remove_under(m, &join(e, &[&[TAB_ORDER]]));
     for o in &objs.objects {
@@ -3296,16 +3315,50 @@ fn write_tab_order(
         )));
     }
     for (pos, &id) in (1u16..).zip(order) {
-        put_tab_entry(m, e, pos, id)?;
+        put_tab_entry(m, e, pos, id, ranked(id))?;
     }
     Ok(())
 }
 
-/// v1.9 §2.10: an object's `05/<id>/0D` when new: `00 0C` for a text.
-/// A field's « longer block » is not given (🔸): none is written, and a
-/// caller sets it ([`encode_format`]); nothing for the other kinds.
-fn new_format(kind: u64) -> Option<Vec<u8>> {
-    (kind == OBJ_TEXT).then(|| vec![0x00, 0x0C])
+/// Whether `id` has a hand-set tab position (`05/<id>/07`, v1.10).
+fn hand_set(objs: &LayoutObjects, id: u32) -> bool {
+    objs.get(id).is_some_and(|o| o.tab_rank.is_some())
+}
+
+/// v1.10 §2.10 (X05, X09–X10; 🔸 the merge rule): the objects with a
+/// hand-set position in their order, then the others by absolute (top,
+/// left).
+fn merged_tab_order(objs: &LayoutObjects) -> Vec<u32> {
+    let (mut order, mut free): (Vec<u32>, Vec<u32>) =
+        objs.tab_order.iter().partition(|&&i| hand_set(objs, i));
+    let at = |i: &u32| {
+        objs.absolute_bounds(*i)
+            .map_or((0.0, 0.0), |b| (b.top, b.left))
+    };
+    free.sort_by(|a, b| {
+        at(a)
+            .partial_cmp(&at(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    order.append(&mut free);
+    order
+}
+
+/// v1.9–v1.10 §2.10: an object's `05/<id>/0D` when new: `00 0C` for a
+/// text; for a field « the same block as the layout's other fields »: the
+/// first field's [`FORMAT_LEN`]-byte `0D` (🔸 the hex given in §2.10 is
+/// one digit short, so it is not used; none when no field has one);
+/// nothing for the other kinds.
+fn new_format(kind: u64, objs: &LayoutObjects) -> Option<Vec<u8>> {
+    match kind {
+        OBJ_TEXT => Some(vec![0x00, 0x0C]),
+        OBJ_FIELD => objs
+            .objects
+            .iter()
+            .filter(|o| o.kind == OBJ_FIELD)
+            .find_map(|o| o.format.clone().filter(|f| f.len() == FORMAT_LEN)),
+        _ => None,
+    }
 }
 
 /// Adds `obj` to the layout at `e` (v1.9 §2.10); returns its id.
@@ -3377,7 +3430,7 @@ fn add_in(
     } else if let Some(t) = &obj.text {
         put_text(m, &join(&on, &[&[TEXT]]), t, None)?;
     }
-    if let Some(f) = new_format(probe.kind) {
+    if let Some(f) = new_format(probe.kind, &objs) {
         m.insert(ItemKey::value(join(&on, &[&[FORMAT]])), f);
     }
     m.insert(ItemKey::value(join(&on, &[&[UID]])), new_uid());
@@ -3444,10 +3497,11 @@ fn add_in(
             ],
         );
         insert_empty(m, path, vec![]);
+        // v1.10: appended, without a hand-set position (`07`).
         let pos = u16::try_from(objs.tab_order.len() + 1).map_err(|_| malformed("tab order"))?;
-        put_tab_entry(m, e, pos, new)?;
-        respatial(m, e, &[new])?;
+        put_tab_entry(m, e, pos, new, false)?;
     }
+    respatial(m, e, &[new])?;
     if let Some(p) = probe.portal {
         let path = join(&fi, &[&knum(p.occurrence)?, &[0], &knum(new)?]);
         insert_empty(m, path, vec![0x09]);
@@ -3460,9 +3514,9 @@ fn add_in(
 }
 
 /// Sets the bounds of `id` (a move, a resize or both, v1.9 §2.10): field
-/// 4; when its top or left changes, its `0A` key (a field), its part list
+/// 4; when its top or left changes, its `0A` key, its part list
 /// (LAY-01 v1.5, Y06) and, when it is in the tab order, the tab order
-/// re-sorted by position (X05).
+/// merged ([`merged_tab_order`], X05, X09–X10).
 fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptError> {
     let mut objs = objects_of(m, e)?;
     let o = objs.get(id).ok_or(TableError::NotFound(id))?.clone();
@@ -3495,18 +3549,9 @@ fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptE
         .any(|i| objs.tab_order.contains(i))
     {
         let objs = objects_of(m, e)?;
-        let at = |i: &u32| {
-            objs.absolute_bounds(*i)
-                .map_or((0.0, 0.0), |b| (b.top, b.left))
-        };
-        let mut order = objs.tab_order.clone();
-        order.sort_by(|a, b| {
-            at(a)
-                .partial_cmp(&at(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let order = merged_tab_order(&objs);
         if order != objs.tab_order {
-            write_tab_order(m, e, &objs, &order)?;
+            write_tab_order(m, e, &objs, &order, |i| hand_set(&objs, i))?;
         }
     }
     Ok(())
@@ -3589,7 +3634,7 @@ fn delete_in(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
             .copied()
             .filter(|x| !gone.contains(x))
             .collect();
-        write_tab_order(m, e, &objs, &order)?;
+        write_tab_order(m, e, &objs, &order, |i| hand_set(&objs, i))?;
     }
     Ok(())
 }
