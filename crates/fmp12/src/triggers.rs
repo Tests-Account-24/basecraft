@@ -15,14 +15,15 @@
 //!
 //! and its parameter is a calculation in `[128 + event].[49]` (keys 4, 5, 6).
 //!
-//! File triggers are slots of the file options record `[2]` key 24 (see
-//! [`file_triggers`]). ponytail: their parameter was not found (FileMaker's
-//! File Options dialog offered none to the UI driver); `parameter` is `None`.
+//! File triggers are references in the file options, key `02 18`
+//! ([`file_options`], APP-02 §2.1); they take no parameter (§2.3).
 
 use std::collections::BTreeMap;
 
 use crate::scripts::Calc;
-use crate::{Chunk, Error, File, int_path, path_int};
+use fmstore::file_options::{self, FileOptions};
+
+use crate::{Error, File};
 
 /// Trigger events by id (XML `ScriptTrigger id`).
 pub mod event {
@@ -143,19 +144,6 @@ impl Triggers {
     }
 }
 
-/// A length-prefixed script slot at `b[i]`: (script id if any, bytes used).
-fn slot(b: &[u8], i: usize) -> Option<(Option<u32>, usize)> {
-    let n = *b.get(i)? as usize;
-    let s = b.get(i + 1..i + 1 + n)?;
-    let id = match s {
-        [] => None,
-        // The byte count of the id: `01 7F` = 127, `02 80 23` = 163.
-        [1 | 2, rest @ ..] => Some(path_int(rest)?),
-        _ => return None,
-    };
-    Some((id, 1 + n))
-}
-
 /// An `fmstore::triggers::Trigger` (SCR-04 §2.5) as the app's.
 fn of_store(t: fmstore::triggers::Trigger) -> Trigger {
     Trigger {
@@ -189,74 +177,70 @@ pub fn split(
     (layouts, objects)
 }
 
-/// File triggers in the file options record (`[2]` key 24): u32, two
-/// bytes, then script slots and fixed fields in this order:
-/// OnFirstWindowOpen, OnLastWindowClose, the layout to show on open,
-/// u16, u32, u16, two bytes, OnWindowOpen, OnWindowClose, u32,
-/// OnFileAVPlayerChange, u16, u16, OnWindowTransaction (absent in older
-/// files). A slot is `00` when empty.
-pub fn file_triggers(b: &[u8]) -> Vec<Trigger> {
-    use event::*;
-    // (event, or None for a slot that is not a trigger) and the fixed bytes after it.
-    let plan: [(Option<u16>, usize); 8] = [
-        (Some(FIRST_WINDOW_OPEN), 0),
-        (Some(LAST_WINDOW_CLOSE), 0),
-        (None, 10),
-        (Some(WINDOW_OPEN), 0),
-        (Some(WINDOW_CLOSE), 4),
-        (Some(FILE_AVPLAYER_CHANGE), 4),
-        (Some(WINDOW_TRANSACTION), 0),
-        (None, 0),
-    ];
-    let mut out = Vec::new();
-    let mut i = 6;
-    for (ev, skip) in plan {
-        let Some((script, n)) = slot(b, i) else { break };
-        i += n + skip;
-        if let (Some(event), Some(script)) = (ev, script) {
-            out.push(Trigger {
-                event,
-                script,
-                modes: 0,
-                parameter: None,
-            });
-        }
-    }
-    out
+/// File options (APP-02 §2.1), key `02 18`, read by
+/// `fmstore::file_options`. Kept here, outside the clean crate: a value
+/// that ends after `00 64 00 01` (older files, the starter templates
+/// among them: 32 bytes) is read as if OnWindowTransaction and its field
+/// byte were there and empty.
+pub fn file_options(bytes: &[u8]) -> Result<Option<FileOptions>, Error> {
+    let raw = fmstore::tree::lookup(bytes, &[vec![file_options::NODE]], &[file_options::KEY])?;
+    Ok(raw.and_then(|v| decode_options(&v)))
 }
 
-/// The layout slot of the file options record (`[2]` key 24), after the
-/// OnFirstWindowOpen and OnLastWindowClose slots.
+/// [`file_options`] on the value itself.
+pub fn decode_options(v: &[u8]) -> Option<FileOptions> {
+    FileOptions::decode(v).or_else(|| FileOptions::decode(&[v, &[0, 0]].concat()))
+}
+
+/// The file triggers of `o`, in the order of the *Déclencheurs de script*
+/// tab (APP-02 §2.3). They take no parameter.
+pub fn file_triggers(o: &FileOptions) -> Vec<Trigger> {
+    use event::*;
+    [
+        (FIRST_WINDOW_OPEN, o.on_first_window_open),
+        (LAST_WINDOW_CLOSE, o.on_last_window_close),
+        (WINDOW_OPEN, o.on_window_open),
+        (WINDOW_CLOSE, o.on_window_close),
+        (FILE_AVPLAYER_CHANGE, o.on_file_av_player_change),
+        (WINDOW_TRANSACTION, o.on_window_transaction),
+    ]
+    .into_iter()
+    .filter_map(|(event, s)| {
+        Some(Trigger {
+            event,
+            script: s?,
+            modes: 0,
+            parameter: None,
+        })
+    })
+    .collect()
+}
+
+/// The layout the first window opens on: « Activer le modèle » (bit
+/// `0040`, APP-02 §2.2) and its layout reference, kept when the bit is
+/// off (A13).
 ///
-/// ponytail: the slot always names a layout; the u16 after it is taken as
-/// the "Switch to layout" switch (2 on, 1 off), from the starter templates
-/// (1, open on their first layout) and one user file (2, opens on the slot's
-/// layout). Confirm by toggling the option in FileMaker's File Options.
-pub fn open_layout(b: &[u8]) -> Option<u32> {
-    let mut i = 6;
-    for _ in 0..2 {
-        i += slot(b, i)?.1;
-    }
-    let (layout, n) = slot(b, i)?;
-    let on = b.get(i + n..i + n + 2)? == [0, 2];
-    if on { layout } else { None }
+/// Kept from before APP-02, outside the clean crate: the switch also
+/// needs `02` in the second byte of the 10-byte group (🔸 in the spec).
+/// The starter templates have the bit on and name layout 3 with `01`
+/// there, yet open on their first layout (Contacts' list sorts itself
+/// from its OnLayoutEnter); the one user file seen opening on its layout
+/// has `02`.
+pub fn open_layout(o: &FileOptions) -> Option<u32> {
+    (o.flags.switch_layout && o.fixed2[1] == 2)
+        .then_some(o.open_layout)
+        .flatten()
 }
 
 /// Every trigger of the file: the layouts' and objects' through
-/// `fmstore::triggers::read_triggers` (SCR-04), the file's from `[2]`.
+/// `fmstore::triggers::read_triggers` (SCR-04), the file's through
+/// [`file_options`] (APP-02).
 pub fn triggers(file: &File) -> Result<Triggers, Error> {
     let mut out = Triggers::default();
-    file.walk_where(
-        |a, _| a == 2,
-        |path, c| {
-            if int_path(path).as_deref() == Some(&[2])
-                && let Chunk::Kv { key: 24, data } = c
-            {
-                out.file = file_triggers(data);
-                out.open_layout = open_layout(data);
-            }
-        },
-    )?;
+    if let Some(o) = file_options(file.bytes())? {
+        out.file = file_triggers(&o);
+        out.open_layout = open_layout(&o);
+    }
     (out.layouts, out.objects) = split(fmstore::triggers::read_triggers(file.bytes())?);
     Ok(out)
 }
@@ -265,37 +249,40 @@ pub fn triggers(file: &File) -> Result<Triggers, Error> {
 mod tests {
     use super::*;
 
+    fn decode(s: &str) -> FileOptions {
+        let s: String = s.split_whitespace().collect();
+        let b: Vec<u8> = (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect();
+        decode_options(&b).unwrap()
+    }
+
     #[test]
     fn file_trigger_slots() {
-        let hex = "000004430101020102020103020103000100000001000002000201040201050000000002010603e7000102010700";
-        let b: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect();
-        let got: Vec<(u16, u32)> = file_triggers(&b)
+        // APP-02 §2.1: the six triggers on scripts 3–8.
+        let o = decode(
+            "0000 021C 0101 020103 020104 020101 0001000000010000 0200 020105 020106 \
+             00000000 020107 00640001 020108 00",
+        );
+        let got: Vec<(u16, u32)> = file_triggers(&o)
             .iter()
             .map(|t| (t.event, t.script))
             .collect();
         assert_eq!(
             got,
-            [(201, 2), (202, 3), (204, 4), (205, 5), (206, 6), (209, 7)]
+            [(201, 3), (202, 4), (204, 5), (205, 6), (206, 7), (209, 8)]
         );
-        // No triggers in the templates.
-        let tpl = "0000044301010000020103000100000001000002000000000000000003e70001";
-        let b: Vec<u8> = (0..tpl.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&tpl[i..i + 2], 16).unwrap())
-            .collect();
-        assert!(file_triggers(&b).is_empty());
-        // The templates name layout 3 but open on their first layout.
-        assert_eq!(open_layout(&b), None);
-        // "Switch to layout" with layout 100 and no file triggers.
-        let user = "0000044304010000020164000200000001000002000000000000000000640001";
-        let b: Vec<u8> = (0..user.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&user[i..i + 2], 16).unwrap())
-            .collect();
-        assert!(file_triggers(&b).is_empty());
-        assert_eq!(open_layout(&b), Some(100));
+        // A13: « Activer le modèle » off keeps the reference, no switch.
+        assert_eq!((o.open_layout, open_layout(&o)), (Some(1), None));
+        // The templates (32 bytes, no OnWindowTransaction): no triggers;
+        // bit `0040` and layout 3, but they open on their first layout.
+        let tpl = decode("0000044301010000020103000100000001000002000000000000000003e70001");
+        assert!(file_triggers(&tpl).is_empty());
+        assert_eq!((tpl.open_layout, open_layout(&tpl)), (Some(3), None));
+        // A user file: « Activer le modèle » on layout 100.
+        let user = decode("0000044304010000020164000200000001000002000000000000000000640001");
+        assert!(file_triggers(&user).is_empty());
+        assert_eq!(open_layout(&user), Some(100));
     }
 }

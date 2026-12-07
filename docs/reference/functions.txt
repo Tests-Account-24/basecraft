@@ -30,6 +30,7 @@ CryptEncrypt ( data ; key )
 CryptEncryptBase64 ( data ; key )
 CryptGenerateSignature ( data ; algorithm ; privateRSAKey ; keyPassword )
 CryptVerifySignature ( data ; algorithm ; publicRSAKey ; signature )
+DatabaseNames
 Date ( month ; day ; year )
 Day ( date )
 DayName ( date )

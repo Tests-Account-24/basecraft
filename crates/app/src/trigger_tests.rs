@@ -579,3 +579,61 @@ fn web_calls_run_in_their_window() {
     assert_eq!(h.state().front_name(), second);
     assert_eq!(global(&h, "$$mark"), second);
 }
+
+/// APP-02 through the file: key `02 18` written by `fmstore::file_options`
+/// and read back on opening. A02: « Activer le modèle » on a layout and
+/// the toolbars hidden; A14: OnFirstWindowOpen then OnWindowOpen on
+/// opening, OnWindowClose then OnLastWindowClose on closing the last
+/// window; A15: New Window runs OnWindowOpen only, closing it
+/// OnWindowClose only.
+#[test]
+fn file_options_from_the_file() {
+    use fmstore::file_options::{FileOptions, Flags, write_file_options};
+    let shop = shop_app();
+    let d = shop.doc.as_ref().unwrap();
+    let to = d.layouts.iter().find(|l| l.name == "Clients").unwrap().id;
+    let mut b = d.file.bytes().to_vec();
+    let o = FileOptions {
+        flags: Flags::from_word(0xC443),
+        open_layout: Some(to),
+        // As the user file that opens on its layout (`fmp12::triggers::open_layout`).
+        fixed2: [0, 2, 0, 0, 0, 1, 0, 0, 2, 0],
+        on_first_window_open: Some(90),
+        on_window_open: Some(91),
+        on_window_close: Some(92),
+        on_last_window_close: Some(93),
+        ..FileOptions::default()
+    };
+    write_file_options(&mut b, &o, Default::default()).unwrap();
+    let mut app = App::default();
+    app.open("Shop".into(), b);
+    assert_eq!(layout_id(&app), to, "A02 open layout");
+    assert!(!app.win.toolbar, "A02 toolbars hidden");
+    for (id, name, result) in [
+        (90, "TFW", None),
+        (91, "TWO", None),
+        (92, "TWC", None),
+        // False keeps the last window, so the log can be read.
+        (93, "TLW", Some("0")),
+    ] {
+        script(&mut app, id, "log", &format!("$$log & \"{name} \""), result);
+    }
+    let mut h = harness_for(app);
+    h.run_steps(4);
+    assert_eq!(global(&h, "$$log"), "TFW TWO ", "A14 opening");
+    h.get_by_label(tr("Window")).click();
+    h.run_steps(2);
+    h.get_by_label(tr("New Window")).click();
+    h.run_steps(4);
+    assert_eq!(global(&h, "$$log"), "TFW TWO TWO ", "A15 New Window");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$log"), "TFW TWO TWO TWC ", "A15 Close Window");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+    h.run_steps(3);
+    assert_eq!(
+        global(&h, "$$log"),
+        "TFW TWO TWO TWC TWC TLW ",
+        "A14 closing"
+    );
+}

@@ -59,6 +59,7 @@ mod recover_ui;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
+mod sources_ui;
 mod spelling_ui;
 mod svg;
 mod toolbar;
@@ -718,11 +719,20 @@ impl App {
                     .collect();
                 let engine = script::Engine::load(&file).ok();
                 let triggers = fmp12::triggers::triggers(&file).unwrap_or_default();
+                // APP-02 §2.2: « Masquer toutes les barres d'outils ».
+                let hide = fmp12::triggers::file_options(file.bytes())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|o| o.flags.hide_toolbars);
+                let win = script::Window {
+                    name: name.clone(),
+                    ..Default::default()
+                };
                 *self = App {
                     engine,
                     win: script::Window {
-                        name: name.clone(),
-                        ..Default::default()
+                        toolbar: win.toolbar && !hide,
+                        ..win
                     },
                     doc: Some(Doc {
                         name,
@@ -1882,7 +1892,7 @@ impl App {
     /// Leaves the layout (exit, other layout, new layout): FileMaker asks
     /// whether to save the changes first.
     fn leave_layout(&mut self, then: design::Then) {
-        let silent = prefs::get().extra.contains_key(SAVE_LAYOUTS_SILENTLY);
+        let silent = prefs::get().flag(SAVE_LAYOUTS_SILENTLY);
         match (self.designer.as_mut(), self.doc.as_mut()) {
             // VIS-58's check box: saved without asking.
             (Some(ds), Some(d)) if ds.changed() && silent => {
@@ -3969,6 +3979,7 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        self.data_sources_dialog(&ctx);
         self.manage_database_dialog(&ctx);
         self.value_lists_dialog(&ctx);
         self.manage_layouts_window(&ctx);
@@ -4465,8 +4476,12 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let mut app = App::default();
+    let start = prefs::get();
     if let Some(p) = std::env::args_os().nth(1) {
         app.open_path(std::path::Path::new(&p));
+    } else if start.flag("open_at_start") && !start.value("start_file").is_empty() {
+        // APP-03 §2.2: « Ouvrir fichier au démarrage ».
+        app.open_path(std::path::Path::new(start.value("start_file")));
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1060.0, 980.0])

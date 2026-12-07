@@ -440,10 +440,16 @@ impl App {
         let mut open_window = None;
         let title = format!("{} ({})", t("Manage Layouts"), d.name);
         let can_open = self.designer.is_none() && self.engine.is_some();
+        // SCH-08: a custom set by its name (`fmstore::menus`, read by the
+        // script engine at load).
+        let sets = self.engine.as_ref().map(|e| &e.menu_sets);
         let menu_name = |l: &Layout| match l.menu_set {
             0 => t("[File Default]").to_string(),
             1 => t("[Standard menus]").to_string(),
-            n => format!("#{n}"),
+            n => u32::try_from(n)
+                .ok()
+                .and_then(|n| sets?.get(&n).filter(|s| !s.is_empty()).cloned())
+                .unwrap_or_else(|| format!("#{n}")),
         };
         // VIS-06: a 439 × 381 px client area at least; the list and the
         // right-hand controls follow the window's size.

@@ -24,6 +24,9 @@ pub struct State {
     /// File › Save a Copy As…: the type chosen and whether to open the
     /// copy, while the dialog is open.
     copy: Option<(CopyKind, bool)>,
+    /// SCH-08: the file's custom menus and menu sets, read once by
+    /// `fmstore::menus` (`None`: not read yet).
+    pub(crate) custom: Option<CustomMenus>,
     /// The field being edited, kept while a menu is open (opening the
     /// menu takes the keyboard from it): Edit › Cut, Copy… act on it.
     pub(crate) field: Option<toolbar::Focus>,
@@ -88,6 +91,7 @@ enum Act {
     Security,
     ValueLists,
     CustomFunctions,
+    DataSources,
     Print,
     ImportFile,
     ImportFolder,
@@ -279,6 +283,12 @@ fn sub_on(fr: &str, en: &str, on: bool, items: Vec<Node>) -> Node {
     }
 }
 
+/// The custom menus and the menu sets of a file, by id (SCH-08).
+pub(crate) type CustomMenus = (
+    std::collections::BTreeMap<u32, fmstore::menus::Menu>,
+    std::collections::BTreeMap<u32, fmstore::menus::MenuSet>,
+);
+
 fn menu(fr: &str, en: &str, items: Vec<Node>) -> Menu {
     Menu {
         label: l(fr, en),
@@ -349,6 +359,9 @@ impl App {
 
     /// The menu bar of the current mode (APP-01 §2.1).
     pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
+        if let Some(bar) = self.custom_bar(ctx) {
+            return bar;
+        }
         let mode = self.mode();
         let mut bar = vec![
             menu("Fichier", "File", self.file_menu()),
@@ -370,6 +383,67 @@ impl App {
         bar.push(menu("Fenêtre", "Window", self.window_menu(ctx)));
         bar.push(menu("Aide", "Help", help_menu()));
         bar
+    }
+
+    /// The bar of the current layout's custom menu set in Browse mode
+    /// (SCH-08 §2.2, `fmstore::menus::menu_bar`): its menus in order,
+    /// *Outils* with full access, *Quitter* (Ctrl+Q) ending the first
+    /// menu. Titles, item names and *Installer si* are evaluated on the
+    /// current record. A standard menu of the set is the app's own menu
+    /// of that title when it has one (Format, Scripts, Fenêtre), else
+    /// empty; a command item does the app's command (Copy, Quit), others
+    /// nothing (🔸 item actions). `None`: the standard set, or the file
+    /// default (🔸 taken as standard).
+    fn custom_bar(&mut self, ctx: &egui::Context) -> Option<Vec<Menu>> {
+        use fmstore::menus::{FIRST_MENU, STANDARD_SET, menu_bar};
+        if self.mode() != Mode::Browse {
+            return None;
+        }
+        let set = self.doc.as_ref()?.layouts.get(self.layout)?.menu_set;
+        let set = u32::try_from(set).ok().filter(|&s| s > STANDARD_SET)?;
+        let (t, rec) = (self.table(), self.current_record());
+        let d = self.doc.as_ref()?;
+        let to = (d.layouts.get(self.layout)?.table_occurrence & 0xFFF) as u32;
+        let (menus, sets) = self.menu_state.custom.get_or_insert_with(|| {
+            let b = d.file.bytes();
+            (
+                fmstore::menus::read_menus(b).unwrap_or_default(),
+                fmstore::menus::read_menu_sets(b).unwrap_or_default(),
+            )
+        });
+        let eval = |c: &fmstore::scripts::Calc| {
+            fmstore::menus::constant_value(c)
+                .or_else(|| Some(d.db.eval_tokens(&c.source, t?, to, rec).to_text()))
+        };
+        let bar = menu_bar(menus, sets.get(&set)?, d.db.full_access(), &eval);
+        Some(
+            bar.into_iter()
+                .map(|b| {
+                    // A standard menu shows under its own title (§2.2).
+                    let (label, items) = match b.id {
+                        0 => (l("Outils", "Tools"), self.tools_menu()),
+                        1 => (l("Format", "Format"), self.format_menu()),
+                        2 => (l("Scripts", "Scripts"), self.scripts_menu()),
+                        3 => (l("Fenêtre", "Window"), self.window_menu(ctx)),
+                        4..FIRST_MENU => (b.title, Vec::new()),
+                        _ => {
+                            let items = b.items.iter().map(|x| {
+                                // The shortcut is the command's own (§2.1).
+                                let act = match x.shortcut {
+                                    _ if x.separator => return Sep,
+                                    Some("Ctrl+C") => Act::Copy,
+                                    Some("Ctrl+Q") => Act::Exit,
+                                    _ => Act::None,
+                                };
+                                item(x.name.clone(), x.shortcut.unwrap_or(""), true, act)
+                            });
+                            (b.title, items.collect())
+                        }
+                    };
+                    Menu { label, items }
+                })
+                .collect(),
+        )
     }
 
     fn file_menu(&self) -> Vec<Node> {
@@ -437,7 +511,7 @@ impl App {
         // APP-01 v1.1: Récent after Favoris (no recent files on the web).
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let recent = prefs::get().recent;
+            let recent = prefs::recent();
             let files: Vec<Node> = recent
                 .iter()
                 .map(|r| {
@@ -1337,7 +1411,13 @@ impl App {
                 self.engine.is_some(),
                 Act::Workspace,
             ),
-            grey("Sources de données externes…", "External Data Sources…", ""),
+            it(
+                "Sources de données externes…",
+                "External Data Sources…",
+                "",
+                full,
+                Act::DataSources,
+            ),
             grey("Conteneurs…", "Containers…", ""),
             item(
                 custom_functions::t("Custom Functions…").into(),
@@ -2102,6 +2182,7 @@ impl App {
             Act::Security => self.open_security(),
             Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),
+            Act::DataSources => self.open_data_sources(ctx),
             Act::Print => self.print(ctx, true),
             Act::ImportFile => self.pick_import_file(ctx),
             Act::ImportFolder => self.ask_import_folder(),
@@ -2776,5 +2857,103 @@ mod tests {
             new.join("\n"),
             stale.join("\n")
         );
+    }
+
+    /// SCH-08 §2.2 through BaseCraft: menu `MM` (title « Mon menu »,
+    /// items `It1`, a separator, *Copier*) and set `MS1` = `MM` +
+    /// `[Fenêtre]` written by `fmstore::menus`, `MS1` on layout Invoices;
+    /// the file reopened. M01, M02 in the menu bar of Browse mode, M03 by
+    /// `Get ( CustomMenuSetName )`, M04 / M05 as read back; another
+    /// layout keeps the standard bar.
+    #[test]
+    fn custom_menu_set_vectors() {
+        use fmstore::menus::{COPY, NewItem, NewMenu, OPTIONS_OBSERVED};
+        use fmstore::scripts::Calc;
+        let text = |t: &str| {
+            let c = fmstore::containers::text_constant(t).unwrap();
+            Calc {
+                source: c.clone(),
+                exec: c,
+            }
+        };
+        let shop = crate::ui_tests::shop_app();
+        let d = shop.doc.as_ref().unwrap();
+        let inv = d.layouts.iter().find(|l| l.name == "Invoices").unwrap().id;
+        let mut b = d.file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let mm = NewMenu {
+            name: "MM",
+            comment: "c1",
+            title: Some(text("Mon menu")),
+            options: OPTIONS_OBSERVED,
+        };
+        let mm = fmstore::menus::create_menu(&mut b, &mm, who, st).unwrap();
+        assert_eq!(mm, 25, "M04");
+        for it in [
+            NewItem::Command {
+                command: 0,
+                name: Some(text("It1")),
+            },
+            NewItem::Separator,
+            NewItem::Command {
+                command: COPY,
+                name: None,
+            },
+        ] {
+            fmstore::menus::add_menu_item(&mut b, mm, &it, None, who, st).unwrap();
+        }
+        let ms1 = fmstore::menus::create_menu_set(&mut b, "MS1", "k1", &[mm, 3], who, st).unwrap();
+        fmstore::layouts::set_layout_menu_set(&mut b, inv, ms1, who, st).unwrap();
+        let sets = fmstore::menus::read_menu_sets(&b).unwrap();
+        assert_eq!(sets[&ms1].menus, [25, 3], "M05");
+        let mut app = App::default();
+        app.open("Shop".into(), b);
+        let ctx = egui::Context::default();
+        let show = |app: &mut App| {
+            let bar = app.menu_bar_model(&ctx);
+            let labels: Vec<String> = bar.iter().map(|m| m.label.clone()).collect();
+            let items: Vec<String> = bar.first().map_or(Vec::new(), |m| {
+                m.items
+                    .iter()
+                    .map(|n| match n {
+                        Node::Item(i) if i.keys.is_empty() => i.label.clone(),
+                        Node::Item(i) => format!("{} {}", i.label, i.keys),
+                        _ => "-".into(),
+                    })
+                    .collect()
+            });
+            (labels, items)
+        };
+        let (labels, _) = show(&mut app);
+        assert!(labels.len() > 3, "the standard bar elsewhere: {labels:?}");
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.id == inv).unwrap();
+        let (labels, items) = show(&mut app);
+        let window = l("Fenêtre", "Window");
+        assert_eq!(
+            labels,
+            ["Mon menu".to_string(), l("Outils", "Tools"), window],
+            "M01"
+        );
+        assert_eq!(
+            items,
+            [
+                "It1",
+                "-",
+                &format!("Copier {}", keys("Ctrl+C")),
+                &format!("Quitter {}", keys("Ctrl+Q"))
+            ],
+            "M02"
+        );
+        let d = app.doc.as_ref().unwrap();
+        let e = app.engine.as_ref().unwrap();
+        let c = script::text::Names {
+            db: &d.db,
+            scripts: &e.scripts,
+        }
+        .compile("Get ( CustomMenuSetName )")
+        .unwrap();
+        let v = app.with_host(|e, h| e.evaluate(h, &c)).unwrap().unwrap();
+        assert_eq!(v.to_text(), "MS1", "M03");
     }
 }

@@ -3,9 +3,19 @@
 //! recent files and their number. Kept on desktop in a small text file
 //! (`%APPDATA%\BaseCraft\preferences.txt`, `~/.config/basecraft/…`, or
 //! `BASECRAFT_CONFIG`); in the browser for the session only. The dialog
-//! is FileMaker's WPF « Réglages » as measured (VIS-10, `wpf.rs`); its
-//! General-tab options BaseCraft has no use for (update notices, font
-//! smoothing, the startup file…) are kept in [`Prefs::extra`].
+//! is FileMaker's WPF « Réglages » as measured (VIS-10, `wpf.rs`).
+//!
+//! APP-03: the five tabs hold the spec's settings with its defaults
+//! ([`TABLE`] for those kept in [`Prefs::extra`]), applied on OK, dropped
+//! on Cancel. BaseCraft keeps its own file (`key=value` lines, not the
+//! registry); as there, a setting is written once changed and a missing
+//! one is its default. Effects: the recent files list and its size,
+//! drag and drop, the user name, the language, the default fields of new
+//! files (their file option bit `8000`, APP-02), automatic layout saves
+//! (the VIS-58 check box's setting), the file opened at startup. The
+//! others are stored only (§5: their effects were not observed).
+//! BaseCraft's own: the layout units, the theme, « Same as system » for
+//! the language, the dictionary, favourites, `in_place_saves` (STO-05).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -37,8 +47,46 @@ pub fn t(key: &'static str) -> &'static str {
         "Reset" => "Rétablir",
         "User name" => "Utilisateur",
         "Font smoothing style:" => "Style de lissage de police :",
-        "Light smoothing" => "Clair",
-        "Medium smoothing" => "Moyen",
+        "Always lock layout tools" => "Verrouiller systématiquement les outils de modèle",
+        "Save layout changes automatically (do not ask)" => {
+            "Enregistrer automatiquement les modifications de modèle (sans confirmation)"
+        }
+        "Update layout when schema changes" => {
+            "Mettre à jour le modèle en cas de modification du schéma"
+        }
+        "Add newly defined fields to current layout" => {
+            "Ajouter toutes les nouvelles rubriques au modèle actif"
+        }
+        "Save changes to layout view as default for all users:" => {
+            "Enregistrer les modifications de la vue du modèle en tant que vue par défaut pour tous les utilisateurs :"
+        }
+        "Ask" => "Demander",
+        "Yes" => "Oui",
+        "No" => "Non",
+        "Add default fields to newly defined tables in new files" => {
+            "Ajouter des rubriques par défaut aux tables nouvellement définis dans les nouveaux fichiers"
+        }
+        "File cache settings" => "Paramètres de cache de fichier",
+        "Set cache to:" => "Fixer le cache à :",
+        "Cache size" => "Taille du cache",
+        "MB" => "Mo",
+        "The default size is 128 MB." => "La taille par défaut est de 128 Mo.",
+        "Save cache contents:" => "Enregistrer le contenu du cache :",
+        "During idle time" => "Lorsque l'ordinateur est inactif",
+        "Every" => "Toutes les",
+        "10 minutes" => "10 minutes",
+        "15 minutes" => "15 minutes",
+        "30 minutes" => "30 minutes",
+        "1 hour" => "1 heure",
+        "Allow solutions to install files" => "Autoriser les solutions à installer des fichiers",
+        "Host address or plug-in" => "Adresse de l'hôte ou plug-in",
+        "Message" => "Message",
+        "Clear All" => "Tout effacer",
+        "Warn me before an fmp URL opens a file" => {
+            "M'avertir avant qu'une URL fmp n'ouvre un fichier"
+        }
+        "Light smoothing" => "Lisse, léger",
+        "Darker smoothing" => "Plus foncé",
         "Dark smoothing" => "Foncé",
         "Delete temporary cache files:" => "Supprimer les fichiers temporaires du cache :",
         "Delete" => "Supprimer",
@@ -108,10 +156,54 @@ pub struct Prefs {
     pub extra: BTreeMap<String, String>,
 }
 
+/// APP-03's preferences kept in [`Prefs::extra`]: key, default (§2.2–2.5,
+/// the values seen), FileMaker's registry value in the comment. A missing
+/// key is its default; a key is written once it has been changed (§2.6).
+/// The others are [`Prefs`]' own fields: `Drag and Drop Text`
+/// ([`Prefs::drag_drop`]), `Recent Files Max` ([`Prefs::recent_max`]),
+/// *Utilisateur* ([`Prefs::user`]), `Language` ([`Prefs::french`]).
+const TABLE: &[(&str, &str)] = &[
+    // General.
+    ("show_recent", "true"),    // Show Recent Files
+    ("manage_db_new", "true"),  // Use Manage Database dialog to create new files
+    ("smoothing", "dark"),      // Font Smoothing: darker, dark, light
+    ("update_notice", "true"),  // Hide Update Notification Dialog (inverted)
+    ("upgrade_notice", "true"), // Notify Major Upgrade
+    ("version_notice", "true"), // Hide New Version Notification Dialog (inverted)
+    ("announcements", "true"),  // Show Product Announcements
+    ("advanced_tools", "true"), // Use Advanced Tools (🔸 default)
+    ("open_at_start", "false"), // UseInitialfile
+    ("start_file", ""),         // Initialfile
+    ("https_tunnel", "false"),  // Use HTTP protocol
+    // Layout.
+    ("lock_tools", "false"),            // Lock Tools
+    ("save_layouts_silently", "false"), // Automatically Save Layout
+    ("update_layout", "true"),          // No Auto Update (inverted)
+    ("add_fields_to_layout", "true"),   // Add Fields to Layout
+    ("view_changes", "ask"),            // Default View Changes: ask, yes, no
+    ("default_fields", "true"),         // Add default fields to newly defined tables in new files
+    // Memory.
+    ("cache_mb", "128"),    // Cache Size (KB in the registry)
+    ("save_cache", "idle"), // Save Changes: idle, or the minutes (10, 15, 30, 60)
+    // Plug-ins, Permitted.
+    ("install_plugins", "true"), // Allow To Install Plugins
+    ("warn_fmp_url", "false"),   // Warn me before an fmp URL opens a file
+];
+
 impl Prefs {
-    /// Setting `key` of [`Prefs::extra`] as a check box (`default` if unset).
-    fn flag(&self, key: &str, default: bool) -> bool {
-        self.extra.get(key).map_or(default, |v| v == "true")
+    /// Setting `key` of [`Prefs::extra`], else its [`TABLE`] default
+    /// (BaseCraft's own settings: empty).
+    pub fn value(&self, key: &str) -> &str {
+        self.extra
+            .get(key)
+            .map(String::as_str)
+            .or_else(|| TABLE.iter().find(|(k, _)| *k == key).map(|(_, v)| *v))
+            .unwrap_or("")
+    }
+
+    /// [`Prefs::value`] as a check box.
+    pub fn flag(&self, key: &str) -> bool {
+        self.value(key) == "true"
     }
 }
 
@@ -251,7 +343,7 @@ pub fn get() -> Prefs {
 /// off: each save then writes a whole new file and swaps it in.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn in_place_saves() -> bool {
-    get().flag("in_place_saves", true)
+    get().value("in_place_saves") != "false"
 }
 
 /// Changes the preferences: applied at once and written to the settings file.
@@ -294,6 +386,34 @@ pub fn unit() -> (f64, &'static str) {
     }
 }
 
+/// The recent files shown (File › Open Recent, the Launch Center): none
+/// while « Liste des fichiers récents » is off (APP-03 §2.2); the list is
+/// kept.
+pub fn recent() -> Vec<String> {
+    let p = get();
+    if p.flag("show_recent") {
+        p.recent
+    } else {
+        Vec::new()
+    }
+}
+
+/// A new file with table `table`: « Ajouter des rubriques par défaut aux
+/// tables nouvellement définis dans les nouveaux fichiers » (APP-03 §2.3)
+/// becomes its file option bit `8000` (APP-02 §2.2), which Manage
+/// Database's *Créer* follows.
+pub fn new_file(table: &str) -> Result<Vec<u8>, String> {
+    let mut b = fmp12::schema_edit::new_file(table).map_err(|e| e.to_string())?;
+    if !get().flag("default_fields")
+        && let Some(mut o) = fmp12::triggers::file_options(&b).map_err(|e| e.to_string())?
+    {
+        o.flags.default_fields = false;
+        let lay = fmstore::update::Layout::default();
+        fmstore::file_options::write_file_options(&mut b, &o, lay).map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(b)
+}
+
 /// File › Open Recent: a file opened (most recent first).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn add_recent(p: &std::path::Path) {
@@ -329,10 +449,15 @@ impl App {
             if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, tab, page) {
                 tab = i;
             }
-            // A check box kept in `extra`.
-            let flag = |ui: &egui::Ui, p: &mut Prefs, y: f32, key: &str, label, default, x| {
-                let mut on = p.flag(key, default);
-                let enabled = key != "upgrade_notice" || p.flag("update_notice", true);
+            // A check box kept in `extra`; a sub-option is greyed while
+            // its option is off (§2.2, §2.3).
+            let flag = |ui: &egui::Ui, p: &mut Prefs, y: f32, key: &str, label, x| {
+                let mut on = p.flag(key);
+                let enabled = match key {
+                    "upgrade_notice" => p.flag("update_notice"),
+                    "add_fields_to_layout" => p.flag("update_layout"),
+                    _ => true,
+                };
                 if wpf::check(ui, o, x, y, label, &mut on, enabled).clicked() {
                     p.extra.insert(key.into(), on.to_string());
                 }
@@ -362,20 +487,8 @@ impl App {
                         &mut p.drag_drop,
                         true,
                     );
-                    let mut recent = p.recent_max > 0;
-                    if wpf::check(
-                        ui,
-                        o,
-                        33.0,
-                        115.0,
-                        t("Recent files list:"),
-                        &mut recent,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        p.recent_max = if recent { 10 } else { 0 };
-                    }
+                    // `Show Recent Files` and `Recent Files Max` (§2.2).
+                    let recent = flag(ui, p, 115.0, "show_recent", t("Recent files list:"), 33.0);
                     let mut n = p.recent_max.to_string();
                     let r = at(o, [209.0, 111.0, 30.0, 22.0]);
                     wpf::text_box(ui, r, &mut n, t("Recent files count"), recent);
@@ -383,7 +496,7 @@ impl App {
                         p.recent_max = n.min(30);
                     }
                     let label = t("Use Manage Database dialog to create files");
-                    flag(ui, p, 138.0, "manage_db_new", label, true, 33.0);
+                    flag(ui, p, 138.0, "manage_db_new", label, 33.0);
                     wpf::text(
                         ui,
                         o,
@@ -419,12 +532,14 @@ impl App {
                         p.french = v;
                     }
                     wpf::text(ui, o, 35.0, 252.0, t("Font smoothing style:"), INK);
+                    // §2.2's choices, in its order.
                     let styles = [
-                        ("light", t("Light smoothing")),
-                        ("medium", t("Medium smoothing")),
+                        ("darker", t("Darker smoothing")),
                         ("dark", t("Dark smoothing")),
+                        ("light", t("Light smoothing")),
                     ];
-                    let now = p.extra.get("smoothing").map_or("dark", |s| s.as_str());
+                    let now = p.value("smoothing").to_string();
+                    let now = now.as_str();
                     let cur = styles.iter().find(|s| s.0 == now).map_or("", |s| s.1);
                     let items: Vec<_> = styles.iter().map(|&(v, n)| (v, n, v == now)).collect();
                     let r = at(o, [232.0, 248.0, 206.0, 21.0]);
@@ -467,7 +582,7 @@ impl App {
                         ),
                         (397.0, "advanced_tools", "Use advanced tools", 33.0),
                     ] {
-                        flag(ui, p, y, key, t(label), true, x);
+                        flag(ui, p, y, key, t(label), x);
                     }
                     let start = flag(
                         ui,
@@ -475,10 +590,9 @@ impl App {
                         421.0,
                         "open_at_start",
                         t("Open file at startup"),
-                        false,
                         33.0,
                     );
-                    let mut path = p.extra.get("start_file").cloned().unwrap_or_default();
+                    let mut path = p.value("start_file").to_string();
                     let r = at(o, [53.0, 441.0, 543.0, 22.0]);
                     if wpf::text_box(ui, r, &mut path, t("Startup file path"), start).changed() {
                         p.extra.insert("start_file".into(), path);
@@ -495,18 +609,50 @@ impl App {
                         p.extra
                             .insert("start_file".into(), f.to_string_lossy().into_owned());
                     }
-                    flag(
-                        ui,
-                        p,
-                        470.0,
-                        "https_tunnel",
-                        t("HTTPS tunneling"),
-                        false,
-                        33.0,
-                    );
+                    flag(ui, p, 470.0, "https_tunnel", t("HTTPS tunneling"), 33.0);
                 }
                 1 => {
-                    wpf::text(ui, o, 33.0, 80.0, t("Ruler units:"), INK);
+                    // §2.3: Options de modèle, Options de la base de données.
+                    for (y, key, label, x) in [
+                        (80.0, "lock_tools", "Always lock layout tools", 33.0),
+                        (
+                            103.0,
+                            "save_layouts_silently",
+                            "Save layout changes automatically (do not ask)",
+                            33.0,
+                        ),
+                        (
+                            126.0,
+                            "update_layout",
+                            "Update layout when schema changes",
+                            33.0,
+                        ),
+                        (
+                            149.0,
+                            "add_fields_to_layout",
+                            "Add newly defined fields to current layout",
+                            54.0,
+                        ),
+                    ] {
+                        flag(ui, p, y, key, t(label), x);
+                    }
+                    let caption = t("Save changes to layout view as default for all users:");
+                    wpf::text(ui, o, 33.0, 176.0, caption, INK);
+                    let views = [("ask", t("Ask")), ("yes", t("Yes")), ("no", t("No"))];
+                    let now = p.value("view_changes").to_string();
+                    let cur = views.iter().find(|v| v.0 == now).map_or("", |v| v.1);
+                    let items: Vec<_> = views.iter().map(|&(v, n)| (v, n, v == now)).collect();
+                    let r = at(
+                        o,
+                        [33.0 + wpf::width(ui, caption) + 8.0, 172.0, 120.0, 21.0],
+                    );
+                    if let Some(v) = wpf::combo(ui, r, "prefs_view_changes", cur, true, &items) {
+                        p.extra.insert("view_changes".into(), v.into());
+                    }
+                    let label = t("Add default fields to newly defined tables in new files");
+                    flag(ui, p, 203.0, "default_fields", label, 33.0);
+                    // BaseCraft's own: layout units and the theme.
+                    wpf::text(ui, o, 33.0, 250.0, t("Ruler units:"), INK);
                     for (i, (u, label)) in [
                         (Units::Points, t("Points")),
                         (Units::Inches, t("Inches")),
@@ -519,7 +665,7 @@ impl App {
                             ui,
                             o,
                             33.0,
-                            101.0 + 20.0 * i as f32,
+                            271.0 + 20.0 * i as f32,
                             label,
                             p.units == u,
                             true,
@@ -527,7 +673,7 @@ impl App {
                             p.units = u;
                         }
                     }
-                    wpf::text(ui, o, 33.0, 170.0, t("Theme:"), INK);
+                    wpf::text(ui, o, 300.0, 250.0, t("Theme:"), INK);
                     for (i, (d, label)) in [
                         (Some(false), t("Light")),
                         (Some(true), t("Dark")),
@@ -539,8 +685,8 @@ impl App {
                         if wpf::radio(
                             ui,
                             o,
-                            33.0,
-                            191.0 + 20.0 * i as f32,
+                            300.0,
+                            271.0 + 20.0 * i as f32,
                             label,
                             p.dark == d,
                             true,
@@ -548,6 +694,70 @@ impl App {
                             p.dark = d;
                         }
                     }
+                }
+                // §2.4: the file cache (BaseCraft keeps none: stored only).
+                2 => {
+                    let title = t("File cache settings");
+                    wpf::group(
+                        ui,
+                        o,
+                        [24.0, 84.0, 674.0, 150.0],
+                        title,
+                        egui::Color32::WHITE,
+                    );
+                    wpf::text(ui, o, 35.0, 110.0, t("Set cache to:"), INK);
+                    let mut mb = p.value("cache_mb").to_string();
+                    let r = at(o, [160.0, 106.0, 60.0, 22.0]);
+                    if wpf::text_box(ui, r, &mut mb, t("Cache size"), true).changed()
+                        && let Ok(n) = mb.trim().parse::<u32>()
+                    {
+                        p.extra.insert("cache_mb".into(), n.max(1).to_string());
+                    }
+                    wpf::text(ui, o, 226.0, 110.0, t("MB"), INK);
+                    let note = t("The default size is 128 MB.");
+                    wpf::text(ui, o, 35.0, 138.0, note, INK);
+                    wpf::text(ui, o, 35.0, 166.0, t("Save cache contents:"), INK);
+                    let idle = p.value("save_cache") == "idle";
+                    if wpf::radio(ui, o, 35.0, 188.0, t("During idle time"), idle, true) {
+                        p.extra.insert("save_cache".into(), "idle".into());
+                    }
+                    let every = t("Every");
+                    if wpf::radio(ui, o, 35.0, 210.0, every, !idle, true) && idle {
+                        p.extra.insert("save_cache".into(), "10".into());
+                    }
+                    let mins = [
+                        ("10", t("10 minutes")),
+                        ("15", t("15 minutes")),
+                        ("30", t("30 minutes")),
+                        ("60", t("1 hour")),
+                    ];
+                    let now = if idle {
+                        "10".to_string()
+                    } else {
+                        p.value("save_cache").to_string()
+                    };
+                    let cur = mins.iter().find(|m| m.0 == now).map_or("", |m| m.1);
+                    let items: Vec<_> = mins.iter().map(|&(v, n)| (v, n, v == now)).collect();
+                    let r = at(o, [60.0 + wpf::width(ui, every) + 4.0, 206.0, 110.0, 21.0]);
+                    if let Some(v) = wpf::combo(ui, r, "prefs_save_cache", cur, !idle, &items) {
+                        p.extra.insert("save_cache".into(), v.into());
+                    }
+                }
+                // §2.5: the plug-in list is Tools › Add-ons' own.
+                3 => {
+                    let label = t("Allow solutions to install files");
+                    flag(ui, p, 80.0, "install_plugins", label, 33.0);
+                }
+                // §2.5: the host and plug-in list is not kept (empty).
+                4 => {
+                    wpf::list_box(ui, at(o, [24.0, 80.0, 674.0, 330.0]), rgb(0x828790));
+                    let r = at(o, [25.0, 81.0, 336.0, 22.0]);
+                    wpf::header_cell(ui, r, t("Host address or plug-in"));
+                    wpf::header_cell(ui, at(o, [361.0, 81.0, 336.0, 22.0]), t("Message"));
+                    let r = at(o, [24.0, 420.0, 90.0, 22.0]);
+                    wpf::button(ui, r, t("Clear All"), false, false);
+                    let label = t("Warn me before an fmp URL opens a file");
+                    flag(ui, p, 456.0, "warn_fmp_url", label, 24.0);
                 }
                 _ => {}
             }
@@ -619,5 +829,93 @@ mod tests {
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
         assert_eq!(Prefs::from_text(""), Prefs::default());
+    }
+
+    /// APP-03 through the Preferences dialog's OK and Cancel (P01–P09 in
+    /// BaseCraft's file: a setting at its default is not written, a
+    /// changed one is, §2.6), then the two verified effects: the recent
+    /// files list (§2.2) and the default fields of new files (§2.3).
+    #[test]
+    fn preferences_vectors() {
+        #![allow(clippy::unwrap_used)]
+        use egui_kittest::kittest::Queryable;
+        let fresh = Prefs::default();
+        // §2.2–2.5: the values seen, a missing setting being its default.
+        for (key, want) in [
+            ("show_recent", "true"),
+            ("smoothing", "dark"),
+            ("advanced_tools", "true"),
+            ("open_at_start", "false"),
+            ("lock_tools", "false"),
+            ("update_layout", "true"),
+            ("view_changes", "ask"),
+            ("default_fields", "true"),
+            ("cache_mb", "128"),
+            ("save_cache", "idle"),
+            ("install_plugins", "true"),
+            ("warn_fmp_url", "false"),
+        ] {
+            assert_eq!(fresh.value(key), want, "{key}");
+        }
+        assert!(fresh.drag_drop && fresh.recent_max == 10);
+        assert!(!fresh.to_text().contains("lock_tools"), "§2.6");
+        let mut h = crate::ui_tests::harness_for(App::default());
+        let mut dialog = |change: &dyn Fn(&mut Prefs), button: &'static str| {
+            let mut p = get();
+            change(&mut p);
+            h.state_mut().prefs = Some(p);
+            h.run_steps(2);
+            h.get_by_label(t(button)).click();
+            h.run_steps(2);
+            get()
+        };
+        let set = |k: &'static str, v: &'static str| {
+            move |p: &mut Prefs| {
+                p.extra.insert(k.into(), v.into());
+            }
+        };
+        let got = dialog(&|p| p.recent_max = 7, "OK");
+        assert!(got.to_text().contains("recent_max=7\n"), "P01");
+        for (id, key, value) in [
+            ("P02", "cache_mb", "256"),
+            ("P03", "lock_tools", "true"),
+            ("P04", "save_cache", "10"),
+            ("P05", "update_layout", "false"),
+            ("P06", "smoothing", "light"),
+            ("P07", "view_changes", "no"),
+            ("P08", "warn_fmp_url", "true"),
+        ] {
+            let got = dialog(&set(key, value), "OK");
+            assert!(got.to_text().contains(&format!("{key}={value}\n")), "{id}");
+            assert_eq!(got.value(key), value, "{id}");
+        }
+        let before = get();
+        let got = dialog(&|p| p.recent_max = 3, "Cancel");
+        assert_eq!(got, before, "P09");
+        // The recent files list: hidden while off, kept.
+        set_recent_for_test(vec!["C:\\a.fmp12".into()]);
+        assert_eq!(recent().len(), 1);
+        dialog(&set("show_recent", "false"), "OK");
+        assert!(
+            recent().is_empty() && !get().recent.is_empty(),
+            "§2.2 recent off"
+        );
+        // New files: the file option bit `8000` and Create › Blank's fields.
+        let bits = |b: &[u8]| {
+            let o = fmp12::triggers::file_options(b).unwrap().unwrap();
+            o.flags.default_fields
+        };
+        assert!(bits(&new_file("T").unwrap()));
+        dialog(&set("default_fields", "false"), "OK");
+        assert!(!bits(&new_file("T").unwrap()), "§2.3 default fields off");
+        let blank = fmp12::File::from_bytes(crate::launch::blank_file().unwrap()).unwrap();
+        let db = engine::Database::load(&blank).unwrap();
+        assert!(db.tables[0].fields.is_empty(), "§2.3 Create › Blank");
+    }
+
+    fn set_recent_for_test(recent: Vec<String>) {
+        let mut p = get();
+        p.recent = recent;
+        set(p);
     }
 }

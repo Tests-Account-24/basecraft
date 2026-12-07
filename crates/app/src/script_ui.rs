@@ -221,9 +221,9 @@ impl App {
                     ..Default::default()
                 };
             }
-            Some(After::New) => match fmp12::schema_edit::new_file("Table 1") {
+            Some(After::New) => match crate::prefs::new_file("Table 1") {
                 Ok(b) => self.open("Untitled".into(), b),
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.error = Some(e),
             },
             None => {}
         }

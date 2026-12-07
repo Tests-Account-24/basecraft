@@ -4,7 +4,6 @@
 # is greyed as FileMaker greys it; "fixture" comes from the test file.
 # selection	menu path	reason
 *	File > Favorites > Add Current File to Favorites	fixture: the test file was never saved, so it has no path to add
-*	File > Manage > External Data Sources...	BaseCraft lacks it: no External Data Sources dialog
 *	File > Manage > Containers...	BaseCraft lacks it: no Manage Containers dialog
 *	File > Manage > Custom Menus...	BaseCraft lacks it: no custom menus
 *	File > Manage > Themes...	BaseCraft lacks it: no Manage Themes dialog

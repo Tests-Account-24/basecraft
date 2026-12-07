@@ -832,6 +832,75 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// SCH-05 §4: the local path of line `l`: `file:` from `dir`, the
+/// current file's folder (`..` allowed), `filewin:` absolute; `.fmp12`
+/// added to a name without extension when `ext`. `filemac:` (on
+/// Windows), `fmnet:` and others: none.
+pub fn source_path(dir: &Path, l: &SourcePath, ext: bool) -> Option<PathBuf> {
+    let mut name = l.name.clone();
+    if ext && Path::new(&name).extension().is_none() {
+        name.push_str(".fmp12");
+    }
+    let folder = l.folder();
+    let p = match l.scheme.to_ascii_lowercase().as_str() {
+        "file" => dir.join(folder).join(name),
+        "filewin" => {
+            let f = folder.strip_prefix('/').unwrap_or(&folder);
+            PathBuf::from(format!("{f}{name}"))
+        }
+        _ => return None,
+    };
+    Some(normalize(&p))
+}
+
+/// The local paths of `lines` in order ([`source_path`]), a variable
+/// line read now through `var` (its value as text) as path lines, and
+/// the error when none is found: 100, or 802 when a variable was empty.
+pub fn source_candidates(
+    dir: &Path,
+    lines: &[SourcePath],
+    ext: bool,
+    var: &dyn Fn(&str) -> String,
+) -> (Vec<PathBuf>, u16) {
+    let mut code = FILE_MISSING;
+    let mut out = vec![];
+    for p in lines {
+        let lines = if p.is_variable() {
+            let v = var(&p.name);
+            if v.trim().is_empty() {
+                code = PATH_EMPTY;
+                continue;
+            }
+            v.split(['\r', '\n'])
+                .filter(|s| !s.trim().is_empty())
+                .map(SourcePath::parse)
+                .collect()
+        } else {
+            vec![p.clone()]
+        };
+        out.extend(
+            lines
+                .iter()
+                .filter(|l| !l.is_variable())
+                .filter_map(|l| source_path(dir, l, ext)),
+        );
+    }
+    (out, code)
+}
+
+/// The file of a data source's `lines` (SCH-05 §2.4): the first file
+/// found in [`source_candidates`] order. None found: 100, or 802 when a
+/// variable was empty (🔸 with other lines).
+pub fn resolve_paths(
+    dir: &Path,
+    lines: &[SourcePath],
+    var: &dyn Fn(&str) -> String,
+    fs: &dyn FileSystem,
+) -> Result<PathBuf, u16> {
+    let (paths, code) = source_candidates(dir, lines, true, var);
+    paths.into_iter().find(|p| fs.is_file(p)).ok_or(code)
+}
+
 /// Sets the given values of `g` (height, width, top, left) on `w`
 /// ([`windowsteps::place`]).
 fn place(w: &mut Window, g: [Option<i32>; 4]) {
@@ -2945,72 +3014,27 @@ impl Runtime {
             .collect()
     }
 
-    /// The local path of line `l`: `file:` from this file's folder (`..`
-    /// allowed), `filewin:` absolute; `.fmp12` added to a name without
-    /// extension. `filemac:` (on Windows), `fmnet:` and others: none.
-    fn local_path(&self, l: &SourcePath, ext: bool) -> Option<PathBuf> {
-        let mut name = l.name.clone();
-        if ext && Path::new(&name).extension().is_none() {
-            name.push_str(".fmp12");
-        }
-        let folder = l.folder();
-        let p = match l.scheme.to_ascii_lowercase().as_str() {
-            "file" => self
-                .path
-                .parent()
-                .unwrap_or(Path::new(""))
-                .join(folder)
-                .join(name),
-            "filewin" => {
-                let f = folder.strip_prefix('/').unwrap_or(&folder);
-                PathBuf::from(format!("{f}{name}"))
-            }
-            _ => return None,
-        };
-        Some(normalize(&p))
-    }
-
-    /// The file of data source `id` (SCH-05 §2.4): its lines in order, the
-    /// first file found; a variable line is read now as path lines. None
-    /// found: 100, or 802 when a variable was empty (🔸 with other lines).
-    /// A missing source: 100.
+    /// The file of data source `id` (SCH-05 §2.4): [`resolve_paths`] on
+    /// its lines from this file's folder. A missing source: 100.
     pub fn resolve_source(&self, id: u32) -> Result<PathBuf, u16> {
         let src = read_sources(&self.file)
             .ok()
             .and_then(|mut s| s.remove(&id))
             .ok_or(FILE_MISSING)?;
-        let (paths, code) = self.candidates(&src.paths, true);
-        paths.into_iter().find(|p| self.fs.is_file(p)).ok_or(code)
+        let var = |n: &str| self.variable(n, 1).to_text(self.locale);
+        resolve_paths(self.folder(), &src.paths, &var, &*self.fs)
     }
 
-    /// The local paths of `lines` in order, a variable line read now as
-    /// path lines, and the error when none is found: 100, or 802 when a
-    /// variable was empty. `.fmp12` is added to a bare name when `ext`.
+    /// This file's folder.
+    fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new(""))
+    }
+
+    /// [`source_candidates`] from this file's folder, its variables read
+    /// now.
     pub(crate) fn candidates(&self, lines: &[SourcePath], ext: bool) -> (Vec<PathBuf>, u16) {
-        let mut code = FILE_MISSING;
-        let mut out = vec![];
-        for p in lines {
-            let lines = if p.is_variable() {
-                let v = self.variable(&p.name, 1).to_text(self.locale);
-                if v.trim().is_empty() {
-                    code = PATH_EMPTY;
-                    continue;
-                }
-                v.split(['\r', '\n'])
-                    .filter(|s| !s.trim().is_empty())
-                    .map(SourcePath::parse)
-                    .collect()
-            } else {
-                vec![p.clone()]
-            };
-            out.extend(
-                lines
-                    .iter()
-                    .filter(|l| !l.is_variable())
-                    .filter_map(|l| self.local_path(l, ext)),
-            );
-        }
-        (out, code)
+        let var = |n: &str| self.variable(n, 1).to_text(self.locale);
+        source_candidates(self.folder(), lines, ext, &var)
     }
 
     /// Open File on source `id`: the file joins `DatabaseNames` (not

@@ -284,6 +284,12 @@ pub fn execute_sql(ev: &mut Evaluator, a: &[Value]) -> R {
 
 /// A CAL-20 design function on `cal01::design`, over the current file.
 pub fn design(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
+    // SCH-05: the files a script opened through a data source.
+    if name == "DatabaseNames"
+        && let Some(r) = ev.ctx.host_function(name, a)
+    {
+        return r;
+    }
     let d = schema_design(&mut *ev.ctx);
     let args: Vec<String> = a.iter().map(Value::to_text).collect();
     Ok(Value::Text(cal01::design::call(

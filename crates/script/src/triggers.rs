@@ -264,10 +264,19 @@ impl Engine {
             })
             .unwrap_or_else(calc::Value::empty);
         self.push(host, run, i, value);
+        // A file trigger's script (APP-02, as `fmstore::runtime` runs it)
+        // starts as a launch and leaves the error state as it found it.
+        let file = ev.0 >= event::FIRST_WINDOW_OPEN;
+        let saved = file.then(|| self.session.save());
         if let Some(c) = run.stack.top_mut() {
             c.body.kind = kind;
+            c.body.saved = saved;
         }
-        self.session.last_error = 0;
+        if file {
+            self.session.launch();
+        } else {
+            self.session.last_error = 0;
+        }
         true
     }
 

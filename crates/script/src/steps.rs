@@ -600,6 +600,20 @@ impl Engine {
             }
             // Files.
             NEW_FILE => ui(UiRequest::NewFile),
+            // SCH-05 §2.3: a data source in the step node (key `20`).
+            OPEN_FILE | CLOSE_FILE if p.get(&[], 0x20).is_some() => {
+                let id = p
+                    .get(&[], 0x20)
+                    .and_then(|v| fmstore::tables::parse_id_value(&v))
+                    .unwrap_or(0);
+                if s.id == CLOSE_FILE {
+                    // 🔸 a source not open: nothing, error 0.
+                    self.more.open_sources.retain(|(src, _)| *src != id);
+                    Ok(Flow::Next)
+                } else {
+                    self.open_source(host, frame, id)
+                }
+            }
             OPEN_FILE => ui(UiRequest::OpenFile),
             // Closing the current file stops the script.
             CLOSE_FILE => Ok(Flow::Suspend(

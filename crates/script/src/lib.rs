@@ -18,7 +18,7 @@
 //! run to the end, answering dialogs through [`Host::dialog`] (button 1 by
 //! default) and continuing pauses: the CLI and MCP server use those.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
@@ -707,6 +707,9 @@ struct Body {
     /// The caller's revert on error, back when this call returns (REC-07
     /// §2.4: on at the start of every script).
     caller_revert_on_error: bool,
+    /// A file trigger's script (APP-02): the error state it put aside,
+    /// back when it returns ([`callstack::Session::restore`]).
+    saved: Option<callstack::Saved>,
 }
 
 /// One script call.
@@ -721,6 +724,7 @@ fn bare_frame(layout: u32) -> Frame {
         pres: None,
         original_layout: layout,
         caller_revert_on_error: true,
+        saved: None,
     };
     Frame::new(0, Rc::from(""), body, Value::empty())
 }
@@ -948,6 +952,9 @@ pub struct Engine {
     /// record it is when that record is new.
     host_open: bool,
     host_new: Option<(u32, usize)>,
+    /// SCH-08: `Get ( CustomMenuSetName )` of each menu set id, from
+    /// `fmstore::menus::custom_menu_set_name` at load.
+    pub menu_sets: BTreeMap<u32, String>,
 }
 
 /// Install OnTimer Script.
@@ -1035,6 +1042,9 @@ struct ScriptEnv<'a> {
     globals: &'a mut Vars,
     flags: HashMap<&'static str, Value>,
     seen: hostfns::Seen<'a>,
+    /// SCH-05: the files Open File opened through a data source, after
+    /// this one in `DatabaseNames`.
+    sources: &'a [(u32, std::path::PathBuf)],
 }
 
 impl engine::Env for ScriptEnv<'_> {
@@ -1063,6 +1073,18 @@ impl engine::Env for ScriptEnv<'_> {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, calc::EvalError>> {
+        if name == "DatabaseNames" && !self.sources.is_empty() {
+            let file = self.flags.get("filename").map(Value::to_text);
+            let names: Vec<String> = file
+                .into_iter()
+                .chain(self.sources.iter().map(|(_, p)| {
+                    p.file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                }))
+                .collect();
+            return Some(Ok(Value::text(names.join("\r"))));
+        }
         self.seen.call(name, args).map(Ok)
     }
 }
@@ -1153,6 +1175,7 @@ impl Engine {
             fetch: Default::default(),
             host_open: false,
             host_new: None,
+            menu_sets: BTreeMap::new(),
         }
     }
 
@@ -1213,6 +1236,32 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default();
+        // Each read walks the whole tree: only when the catalogue has
+        // entries (its header's key `04`, one lookup).
+        let b = file.bytes();
+        let above = |c: u8, min: u64| {
+            fmstore::tree::lookup(b, &[vec![c], vec![0x01]], &[0x04])
+                .ok()
+                .flatten()
+                .is_some_and(|v| v.iter().fold(0u64, |a, &x| a << 8 | u64::from(x)) > min)
+        };
+        if above(fmstore::occurrences::SOURCES, 0) {
+            e.more.sources = fmstore::occurrences::read_sources(b)
+                .map(|m| m.into_iter().map(|(id, s)| (id, s.paths)).collect())
+                .unwrap_or_default();
+        }
+        // Set 1 is the standard one: no name (`custom_menu_set_name`).
+        if above(
+            fmstore::menus::MENU_SETS,
+            u64::from(fmstore::menus::STANDARD_SET),
+        ) {
+            e.menu_sets = fmstore::menus::read_menu_sets(b)
+                .unwrap_or_default()
+                .into_values()
+                .filter(|s| !s.standard && s.id > fmstore::menus::STANDARD_SET)
+                .map(|s| (s.id, s.name))
+                .collect();
+        }
         Ok(e)
     }
 
@@ -1285,6 +1334,7 @@ impl Engine {
             pres: None,
             original_layout: host.window().layout,
             caller_revert_on_error: std::mem::replace(&mut self.revert_on_error, true),
+            saved: None,
         };
         let name = Rc::from(script.name.as_str());
         run.stack.push(Frame::new(script.id, name, body, parameter));
@@ -1461,6 +1511,9 @@ impl Engine {
     fn popped(&mut self, f: Option<Frame>) {
         if let Some(f) = f {
             self.revert_on_error = f.body.caller_revert_on_error;
+            if let Some(s) = f.body.saved {
+                self.session.restore(s);
+            }
         }
     }
 
@@ -1659,6 +1712,13 @@ impl Engine {
         );
         flags.insert("scriptanimationstate", num(self.animation as usize));
         flags.insert("windowname", Value::text(&w.name));
+        // SCH-08 §2.2 (CAL-32): the layout's menu set, empty for the
+        // standard set and the file default.
+        let set = layout.and_then(|l| self.menu_sets.get(&u32::try_from(l.menu_set).ok()?));
+        flags.insert(
+            "custommenusetname",
+            Value::text(set.map_or("", String::as_str)),
+        );
         flags.insert("textrulervisible", num(w.ruler as usize));
         flags.insert(
             "requestomitstate",
@@ -1758,6 +1818,7 @@ impl Engine {
                 record,
                 persistent: &self.more.persistent,
             },
+            sources: &self.more.open_sources,
         };
         // The window's found set and sort: summary fields, GetSummary,
         // GetNthRecord.

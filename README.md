@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 127 of 131 milestones are
-specified, and 122 are already integrated (fully or in part) into the engine.
+specified, and 126 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -157,9 +157,9 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-08 Containers | ✅ v1.4 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage, base folder from catalogue 38, `D8` on new entries, by-reference lines, GetContainerAttribute storage types |
 | STO-05 Consistent writing | ✅ v1.1 | ✅ `fmstore` | ✅ in place by default (app and CLI `--in-place`); check at an unclean opening with `Recuperer.log`, damaged files refused; opt-out `in_place_saves=false` / `--whole-file`; encrypted files and the web build are written whole |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`) |
-| SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | — |
+| SCH-05 External data sources | ✅ v1.1 | ✅ `fmstore` | 🟡 Manage External Data Sources (list, add), Open File / Close File on a source (`resolve_paths`, hidden opens, `DatabaseNames`); not editing or deleting a source |
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
-| APP-02 File options | ✅ v1.0 | ✅ `fmstore` | — |
+| APP-02 File options | ✅ v1.0 | ✅ `fmstore` | ✅ key `02 18` read and written through `fmstore` (File Options dialog), open layout, hidden toolbars, default fields, file triggers |
 | FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (partial: name and ID lists, value list items, field functions; not LayoutObjectNames, RelationInfo) |
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
@@ -176,7 +176,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: stored views through `fmstore::layouts::Views`, View As cycling, preview pages in scripts (not `Get ( PageNumber )` after leaving Preview) |
 | IO-02 Excel export and import | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (not the sheet/title/author options or layout columns) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not WindowStyle, WindowDesktop*, WindowUUID, menu set, printer) |
-| SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | — |
+| SCH-08 Custom menus | ✅ v1.0 | ✅ `fmstore` | 🟡 a custom set's menu bar in Browse mode, `Get ( CustomMenuSetName )`, set names in Layout Setup and Manage Layouts; not Manage Custom Menus |
 | STO-07 Save a Copy As | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside) |
 | CHT-01 Charts | ✅ v1.0 | ✅ `fmstore` | ✅ yes: Chart tool and Chart Setup through `fmstore::charts` (default block, type, source, titles, series, legend, grid, pie options, related table and sort); Browse, Preview and PDF from `series_related` |
 | CHT-02 Chart settings block | ✅ v1.3 | ✅ `fmstore` | ✅ yes: with CHT-01; text styles, colours and number formats kept, not edited |
@@ -198,7 +198,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | APP-01 Standard windows and menus | ✅ v1.1 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D v1.1 (File › Manage, File › Récent); toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | ✅ yes: icon library and field 16 written through `fmstore`, segment edges, icons drawn from `svg_icon_paths`; `PLACEHOLDER_SVG` and the user's SVGs only |
-| APP-03 Preferences | ✅ v1.0 | — | — |
+| APP-03 Preferences | ✅ v1.0 | — | 🟡 app only: the five tabs' settings and defaults in BaseCraft's settings file; recent files list, default fields of new files, automatic layout saves, startup file applied |
 | APP-05 Manage Database dialog | ✅ v1.1 | — (UI) | 🟡 `app`: File › Manage › Database… (Ctrl+Shift+D, Layout mode's Manage button): Tables, Fields (8 types, Ctrl+letter, Options… for auto-enter, validation, storage, calculation, summary), occurrences and relationships as a list, « Modifier le lien » (several pairs, create / delete / sort options per side); a working copy committed on OK through `reload_schema`; APP-05's messages; no Copy/Paste, Import, Print, graph |
 | CAL-37 Device and hardware Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `script` screen, modifier keys and NIC addresses through `cal01`; UUIDNumber from `cal01` |
 | LOC-03 Spelling | ✅ v1.1 | ✅ `fmstore` | ✅ yes: Edit › Spelling (Check Selection / Record / All, Select Dictionaries, Edit User Dictionary with Import / Export), File › File Options › Spelling, underline while typing. No dictionary is shipped: pick a word list (one word per line) in Select Dictionaries; the user dictionary is `User.upr` in BaseCraft's settings folder |

@@ -296,13 +296,18 @@ pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
 
 /// Create › Blank's file: one table with FileMaker's default fields
 /// (primary key, creation and modification stamps) and its layout.
-fn blank_file() -> Result<Vec<u8>, String> {
+pub(crate) fn blank_file() -> Result<Vec<u8>, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
-    let bytes = fmp12::schema_edit::new_file(t("Untitled")).map_err(|x| e(&x))?;
+    let bytes = prefs::new_file(t("Untitled"))?;
     let mut file = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
     let mut db = Database::load(&file).map_err(|x| e(&x))?;
     let table = db.tables.first().map(|x| x.id).ok_or("no table")?;
-    for f in crate::manage_db::standard_fields() {
+    // APP-03 §2.3: the default fields only when the preference is on.
+    let defaults = prefs::get().flag("default_fields");
+    for f in crate::manage_db::standard_fields()
+        .into_iter()
+        .filter(|_| defaults)
+    {
         db.add_field(&mut file, table, &f).map_err(|x| e(&x))?;
     }
     Ok(file.bytes().to_vec())
@@ -384,7 +389,8 @@ impl App {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let p = prefs::get();
-        let tab = self.launch.tab.unwrap_or(if p.recent.is_empty() {
+        let recent = prefs::recent();
+        let tab = self.launch.tab.unwrap_or(if recent.is_empty() {
             Tab::Create
         } else {
             Tab::Recent
@@ -449,8 +455,8 @@ impl App {
         };
         let mut act = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match tab {
-            Tab::Recent if !phone => self.recent_list(ui, &p.recent, &mut act),
-            Tab::Recent => self.recent_tab(ui, &p.recent, &mut act),
+            Tab::Recent if !phone => self.recent_list(ui, &recent, &mut act),
+            Tab::Recent => self.recent_tab(ui, &recent, &mut act),
             Tab::Favorites => favorites_tab(ui, &p.favorites, &mut act),
             Tab::Create if !phone => self.create_tiles(ui, &mut act),
             Tab::Create => self.create_tab(ui, &mut act),

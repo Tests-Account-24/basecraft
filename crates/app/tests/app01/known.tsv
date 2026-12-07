@@ -34,7 +34,6 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Aide > Documentation produit	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft saves by itself as FileMaker does; Save names a new file (FileMaker names it at creation) and writes a file that could not be written
-*	Fichier > Gérer > Sources de données externes...	grey	no external data sources (no other files or ODBC sources in the graph)
 *	Fichier > Gérer > Conteneurs...	grey	no Manage Containers dialog (external storage settings, thumbnails)
 *	Fichier > Gérer > Menus personnalisés...	grey	no custom menus (SCH-08)
 *	Fichier > Gérer > Thèmes...	grey	no Manage Themes dialog
