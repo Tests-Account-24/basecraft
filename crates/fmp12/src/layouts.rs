@@ -716,15 +716,17 @@ fn run_list(b: &[u8]) -> Option<Vec<(usize, &[u8])>> {
 /// Character runs (`.[1].[255]` key 1), read by
 /// `fmstore::layouts::StyledText::decode` (LAY-02 v1.9 §2.4). How
 /// the style is applied is BaseCraft's (🔸): mask bits 1 font, 2 size, 4
-/// colour, 0x10 face; the font id − 128. LAY-02 v1.10: the stored face is
-/// the IO-08 `Face` bits (bold 1, 🔸 italic 2, underline 4 untested),
-/// turned into [`face`]'s bits; other bits are dropped.
+/// colour, 0x10 face; the font id − 128. LAY-02 v1.11: the stored face is
+/// the IO-08 `Face` bits (bold 1, italic 2, underline 4, X13), turned into
+/// [`face`]'s bits for drawing; the other bits are not drawn (🔸, X14) but
+/// stay in the stored runs ([`LayoutObject::text_runs`]), written back as
+/// read.
 pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
     let faces = |stored: u16| {
         [
             (fmstore::layouts::FACE_BOLD, face::BOLD),
-            (2, face::ITALIC),
-            (4, face::UNDERLINE),
+            (fmstore::layouts::FACE_ITALIC, face::ITALIC),
+            (fmstore::layouts::FACE_UNDERLINE, face::UNDERLINE),
         ]
         .into_iter()
         .filter(|(bit, _)| stored & bit != 0)

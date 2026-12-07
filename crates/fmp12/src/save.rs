@@ -1250,6 +1250,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     let mut widths: Vec<(u32, f64)> = Vec::new();
     let mut part_sets: Vec<(u32, Vec<fmstore::layouts::Part>)> = Vec::new();
     let mut tab_sets: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut tab_appends: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut trigger_sets: Vec<(u32, Option<u32>, &[crate::triggers::Trigger])> = Vec::new();
     let store_parts =
         fmstore::layouts::read_layouts(file.bytes()).map_err(|e| Error::Layout(e.to_string()))?;
@@ -1400,9 +1401,11 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         }
 
         // Tab order (`fmstore::layouts::set_tab_order`, below): the
-        // file's as `fmstore` left it (fields appended, re-sorted on a move,
-        // LAY-02 v1.9) unless the app changed it; then 🔸 new web viewers,
-        // slide controls and button bars, as BaseCraft added them before.
+        // file's as `fmstore` left it (new fields, button bars, web viewers
+        // and slide controls appended, re-sorted on a move, LAY-02 v1.11)
+        // unless the app changed it; then the new ones the app's order
+        // left out, appended to `15` without `07`
+        // (`fmstore::layouts::append_tab_order`, X15–X16).
         let alive = |ids: &[u64]| -> Vec<u64> {
             ids.iter()
                 .copied()
@@ -1413,21 +1416,27 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             .iter()
             .find(|f| f.id == l)
             .map(|f| alive(&f.tab_order));
-        let mut tabs = if before.as_deref() == Some(&alive(&new.tab_order)) {
+        let tabs = if before.as_deref() == Some(&alive(&new.tab_order)) {
             old.tab_order.clone()
         } else {
             alive(&new.tab_order)
         };
-        for n in new.objects.iter().filter(|n| added.contains(&n.id)) {
-            let web = n
-                .external
-                .is_some_and(|e| e.0 == crate::layouts::WEB_VIEWER);
-            if (matches!(n.kind, 1 | 16 | 18) || web) && !tabs.contains(&n.id) {
-                tabs.push(n.id);
-            }
-        }
+        let tail: Vec<u32> = new
+            .objects
+            .iter()
+            .filter(|n| added.contains(&n.id) && !tabs.contains(&n.id))
+            .filter(|n| {
+                matches!(n.kind, 1 | 16 | 18)
+                    || n.external
+                        .is_some_and(|e| e.0 == crate::layouts::WEB_VIEWER)
+            })
+            .map(|n| n.id as u32)
+            .collect();
         if tabs != old.tab_order {
             tab_sets.push((l, tabs.iter().map(|&i| i as u32).collect()));
+        }
+        if !tail.is_empty() {
+            tab_appends.push((l, tail));
         }
 
         // Parts (`fmstore::layouts::set_parts`, below), when the app
@@ -1625,6 +1634,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     }
     for (l, ids) in tab_sets {
         fmstore::layouts::set_tab_order(&mut out, l, &ids, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, ids) in tab_appends {
+        fmstore::layouts::append_tab_order(&mut out, l, &ids, AUTHOR, storage()).map_err(err)?;
     }
     for (l, object, ts) in trigger_sets {
         let ts: Vec<fmstore::triggers::Trigger> = ts.iter().map(store_trigger).collect();
