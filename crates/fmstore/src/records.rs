@@ -635,6 +635,28 @@ pub fn read_record_of(file: &[u8], table: u32, id: u32) -> Result<Option<Record>
     Ok((!m.is_empty()).then(|| record_of(&m, &path)))
 }
 
+/// [`read_record_of`] for each of `ids`, the leaves read once for the
+/// batch ([`crate::tree::scan_under_each`]).
+pub fn read_records_of(
+    file: &[u8],
+    table: u32,
+    ids: &[u32],
+) -> Result<Vec<Option<Record>>, RecordError> {
+    let paths = ids
+        .iter()
+        .map(|&id| record_path(table, id).ok_or(RecordError::NotFound(id)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let found = crate::tree::scan_under_each(file, &paths)?;
+    Ok(paths
+        .iter()
+        .zip(found)
+        .map(|(path, items)| {
+            let m: Items = items.into_iter().collect();
+            (!m.is_empty()).then(|| record_of(&m, path))
+        })
+        .collect())
+}
+
 /// `Get ( RecordModificationCount )`: the key number in `FC` after its
 /// length byte (v1.3: `02 80AC` = 300), 0 when absent.
 pub fn mod_count(rec: &Record) -> Result<u32, RecordError> {

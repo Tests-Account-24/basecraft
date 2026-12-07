@@ -302,6 +302,60 @@ pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
     Ok(out)
 }
 
+/// [`scan_under`] for each of `prefixes`, in one pass: the same items, and
+/// the same error, as calling it for each, but every index page and leaf
+/// is decoded once for the whole batch rather than once per prefix (a
+/// save of many records reads the same few leaves for neighbouring
+/// records).
+///
+/// ponytail: the leaf cache is dropped past 256 leaves; prefixes in key
+/// order (records by id) hit it best.
+pub fn scan_under_each(file: &[u8], prefixes: &[Vec<Key>]) -> Result<Vec<Vec<Item>>, FileError> {
+    use std::collections::HashMap;
+    let mut index: HashMap<u32, Vec<IndexEntry>> = HashMap::new();
+    let mut leaves: HashMap<u32, Vec<Item>> = HashMap::new();
+    let mut out = Vec::with_capacity(prefixes.len());
+    for prefix in prefixes {
+        let first = ItemKey::marker(prefix.clone());
+        let mut page = Page::read(file, ROOT_PAGE)?;
+        while page.kind() != KIND_LEAF {
+            let entries = match index.entry(page.number()) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(index_entries(&page)?),
+            };
+            let e = entries
+                .iter()
+                .rev()
+                .find(|e| e.start.le_item(&first))
+                .or(entries.first())
+                .ok_or(FileError::Entry {
+                    page: page.number(),
+                    offset: 0,
+                })?;
+            page = child_page(file, &page, e.child)?;
+        }
+        let mut found = Vec::new();
+        'chain: for p in ascending_from(file, page.number(), KIND_LEAF) {
+            let n = p.number();
+            if !leaves.contains_key(&n) {
+                if leaves.len() >= 256 {
+                    leaves.clear();
+                }
+                leaves.insert(n, leaf_items(&Page::read(file, n)?)?);
+            }
+            for (k, v) in &leaves[&n] {
+                if k.full.starts_with(prefix) {
+                    found.push((k.clone(), v.clone()));
+                } else if *k > first {
+                    break 'chain;
+                }
+            }
+        }
+        out.push(found);
+    }
+    Ok(out)
+}
+
 /// Reads `child` as a child of `parent`: it must have the parent's kind
 /// minus 1 (§2.3).
 pub(crate) fn child_page<'a>(

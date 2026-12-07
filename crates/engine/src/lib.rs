@@ -1003,13 +1003,13 @@ impl Database {
             // The file's values of the other records.
             let old = match known {
                 Some(_) => {
-                    let mut old = BTreeMap::new();
-                    for r in t.records.iter().filter(|r| !same(r)) {
-                        if let Some(v) = fmp12::schema::record(original, s, r.id)? {
-                            old.insert(r.id, v);
-                        }
-                    }
-                    old
+                    let ids: Vec<u32> = t
+                        .records
+                        .iter()
+                        .filter(|r| !same(r))
+                        .map(|r| r.id)
+                        .collect();
+                    fmp12::schema::records_of(original, s, &ids)?
                 }
                 None => fmp12::schema::records(original, s)?,
             };

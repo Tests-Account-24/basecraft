@@ -871,14 +871,19 @@ pub fn update_indexes(
             key_number(r).ok_or(IndexError::NoTable(table))?,
         ]);
     }
+    // The catalogs first: with no index to rebuild, the records are not
+    // read (they do not change which fields are).
     let mut before = Items::new();
-    for p in &prefixes {
-        before.extend(crate::tree::scan_under(file, p)?);
+    for items in crate::tree::scan_under_each(file, &prefixes[..3])? {
+        before.extend(items);
     }
     let t = table_key(&before, table)?;
     let fields = rebuilt_fields(&before, &t);
     if fields.is_empty() {
         return Ok(Vec::new());
+    }
+    for items in crate::tree::scan_under_each(file, &prefixes[3..])? {
+        before.extend(items);
     }
     let stored = indexed_fields(&before, &t);
     if !fields.is_subset(&stored) {
