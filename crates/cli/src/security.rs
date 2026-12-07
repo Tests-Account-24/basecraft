@@ -1,8 +1,6 @@
 //! `accounts` and `privileges`: File › Manage › Security from the command
 //! line. Changes need a login with full access (`--account`/`--password`,
-//! or the file's own "Log in using"). Accounts are read-only for now
-//! (SEC-01 §2.7: their integrity tag is not known): `accounts add / set /
-//! delete` are refused by `fmp12::security::save`.
+//! or the file's own "Log in using").
 //!
 //! ```text
 //! accounts   <file>                                   list accounts

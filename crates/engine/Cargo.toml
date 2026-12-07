@@ -34,7 +34,5 @@ odbc = ["dep:odbc-api"]
 workspace = true
 
 [dev-dependencies]
-# Protected test files in memory (`fmp12::security::save_test_accounts`).
-fmp12 = { path = "../fmp12", features = ["test-accounts"] }
 # Checks that exported XML parses.
 roxmltree = "0.21.2"

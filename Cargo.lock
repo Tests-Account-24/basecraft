@@ -1783,7 +1783,6 @@ dependencies = [
  "fmcollate",
  "fmformula",
  "fmlocale",
- "fmp12",
  "fmstore",
  "getrandom 0.4.3",
  "hmac",

@@ -23,9 +23,5 @@ engine = { version = "0.1.0", path = "../engine", features = ["odbc"] }
 [features]
 odbc = ["engine/odbc"]
 
-[dev-dependencies]
-# Protected test files in memory (`fmp12::security::save_test_accounts`).
-fmp12 = { path = "../fmp12", features = ["test-accounts"] }
-
 [lints]
 workspace = true

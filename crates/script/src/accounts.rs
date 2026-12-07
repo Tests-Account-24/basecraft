@@ -130,11 +130,11 @@ mod tests {
         s
     }
 
-    /// The account steps that would write an account are refused with 3
-    /// (SEC-01 §2.7: the integrity tag `04` is not known); the checks
-    /// before the write still give FileMaker's codes: 212 for a missing
-    /// account and a wrong Re-Login, 9 for Add Account without the
-    /// privilege. The saved file keeps its accounts.
+    /// The steps FileMaker 26 ran in `tools/oracle/account_steps.xml`, with
+    /// the error codes it gave: 212 for a missing account and a wrong
+    /// Re-Login, 12 for a duplicate name, 9 for Add Account without the
+    /// privilege. The file BaseCraft then writes logs in with the new
+    /// passwords and its digests match.
     #[test]
     fn account_steps_as_in_filemaker() {
         let blank =
@@ -150,11 +150,19 @@ mod tests {
         };
         let steps = vec![
             step(ADD_ACCOUNT, "vec1", Some("test123"), 2, false),
-            step(ENABLE_ACCOUNT, "Admin", None, 0, true),
-            step(RESET_ACCOUNT_PASSWORD, "Admin", Some("test456"), 0, false),
+            step(ADD_ACCOUNT, "vec2", Some("Test-é123"), 3, true),
+            step(ADD_ACCOUNT, "vec3", Some("test123"), 2, false),
+            step(ENABLE_ACCOUNT, "vec3", None, 0, true),
+            step(ADD_ACCOUNT, "vec4", Some("test123"), 2, false),
+            step(RESET_ACCOUNT_PASSWORD, "vec4", Some("test456"), 0, false),
+            step(ADD_ACCOUNT, "vec5", Some("test123"), 2, false),
+            step(DELETE_ACCOUNT, "vec5", None, 0, false),
             step(DELETE_ACCOUNT, "nobody", None, 0, false),
-            step(RE_LOGIN, "Admin", Some("wrong1"), 0, false),
-            step(CHANGE_PASSWORD, "", Some("test789"), 0, false),
+            step(ADD_ACCOUNT, "vec1", Some("test123"), 2, false),
+            step(RE_LOGIN, "vec1", Some("wrong1"), 0, false),
+            step(RE_LOGIN, "vec1", Some("test123"), 0, false),
+            step(ADD_ACCOUNT, "vec6", Some("test123"), 2, false),
+            step(CHANGE_PASSWORD, "test123", Some("test789"), 0, false),
         ];
         let mut e = Engine::new(vec![Script {
             id: 1,
@@ -163,12 +171,18 @@ mod tests {
             steps,
         }]);
         e.perform(&mut h, 1, None);
-        assert_eq!(h.errors, [3, 217, 3, 212, 212, 3]);
-        assert_eq!(h.db.session().unwrap().account_name(), "Admin");
+        assert_eq!(h.errors, [212, 12, 212, 9]);
+        let s = h.db.session().unwrap();
+        assert_eq!(s.account_name(), "vec1");
+
         let out = fmp12::File::from_bytes(h.db.save(&blank).unwrap()).unwrap();
-        assert_eq!(
-            Security::load(&out).unwrap().accounts,
-            Security::load(&blank).unwrap().accounts
-        );
+        assert!(Security::check(&out).unwrap().is_empty());
+        let sec = Security::load(&out).unwrap();
+        let a = |n: &str| sec.account_named(n).unwrap();
+        assert!(a("vec1").check_password("test789"));
+        assert!(a("vec2").check_password("Test-é123") && a("vec2").must_change);
+        assert!(!a("vec3").active);
+        assert!(a("vec4").check_password("test456"));
+        assert!(sec.account_named("vec5").is_none() && sec.account_named("vec6").is_none());
     }
 }

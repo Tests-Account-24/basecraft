@@ -216,7 +216,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
-| SEC-01 Accounts and authentication | ✅ v1.0 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors | 🟡 reading and checking only: accounts are read and passwords checked through `fmstore::accounts`; login dialog with the guest button, 4 attempts, forced-change dialog. Accounts cannot be created or changed (Manage Security, CLI, MCP, script steps) until the integrity tag `04` is known |
+| SEC-01 Accounts and authentication | ✅ v1.0 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors | 🟡 accounts read and passwords checked through `fmstore::accounts`; login dialog with the guest button, 4 attempts, forced-change dialog. Writing accounts still uses the old `fmp12` code (key `04` and the verifier tail are not specified yet) |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |

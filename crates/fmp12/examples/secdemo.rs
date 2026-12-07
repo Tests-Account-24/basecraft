@@ -100,8 +100,7 @@ fn main() {
     if let Some(a) = new.accounts.iter_mut().find(|a| a.name == "Admin") {
         a.set_password(admin_pw);
     }
-    // Accounts are read-only in BaseCraft (SEC-01 §2.7): the test-only writer.
-    let out = security::save_test_accounts(&file, &session, &new).unwrap();
+    let out = security::save(&file, &session, &new).unwrap();
     let check = Security::check(&fmp12::File::from_bytes(out.clone()).unwrap()).unwrap();
     assert!(check.is_empty(), "{check:?}");
     std::fs::write(&args[2], out).unwrap();

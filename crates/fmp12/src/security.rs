@@ -1293,19 +1293,11 @@ pub enum SaveError {
     /// A rule FileMaker enforces in Manage Security (message).
     Rule(String),
     File(Error),
-    /// The accounts changed: not written (SEC-01 §2.7, the integrity tag
-    /// `04` is not known, so FileMaker would refuse the file).
-    AccountsReadOnly,
 }
-
-/// Why accounts cannot be created or changed yet.
-pub const ACCOUNTS_READ_ONLY: &str =
-    "Accounts cannot be created or changed yet: the account integrity tag is unknown.";
 
 impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SaveError::AccountsReadOnly => f.write_str(ACCOUNTS_READ_ONLY),
             SaveError::NotFullAccess => {
                 f.write_str("Only an account with full access can change accounts and privileges.")
             }
@@ -1414,34 +1406,14 @@ fn validate(new: &Security, session: &Session) -> Result<(), SaveError> {
     Ok(())
 }
 
-/// Rebuilds `file` with the privilege sets, extended privileges and
-/// "Log in using" of `new`, logged in as `session` (full access required).
-/// Accounts are read-only (SEC-01 §2.7): [`SaveError::AccountsReadOnly`]
-/// when `new`'s differ from the file's, nothing written.
-pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
-    if Security::load(file)?.accounts != new.accounts {
-        return Err(SaveError::AccountsReadOnly);
-    }
-    write_security(file, session, new)
-}
-
-/// [`save`] with account changes, for building protected test files in
-/// memory only: the accounts' key 04 it writes is BaseCraft's own, which
-/// FileMaker may refuse (SEC-01 §2.7).
-#[cfg(feature = "test-accounts")]
-pub fn save_test_accounts(
-    file: &File,
-    session: &Session,
-    new: &Security,
-) -> Result<Vec<u8>, SaveError> {
-    write_security(file, session, new)
-}
-
+/// Rebuilds `file` with the accounts, privilege sets and extended
+/// privileges of `new`, logged in as `session` (full access required).
 /// Changed and new members are rewritten with their digests (key 04),
 /// deleted ones removed with their index entries; untouched members keep
 /// their bytes. Password data comes from [`Account::new`] and
-/// [`Account::set_password`] only.
-fn write_security(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
+/// [`Account::set_password`] only. (Old code kept until SEC-01 covers key
+/// 04 and the verifier tail.)
+pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
     let mut entries = write::entries_to_rewrite(file)?;
     let mut old = parse(&entries);
     old.accounts = read_accounts(file, &entries)?;

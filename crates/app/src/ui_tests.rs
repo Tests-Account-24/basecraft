@@ -1787,7 +1787,7 @@ fn protected_blank(hide_layouts: bool) -> Vec<u8> {
     for a in new.accounts.iter_mut().filter(|a| a.name == "Admin") {
         a.set_password("test123");
     }
-    security::save_test_accounts(&f, &admin, &new).unwrap()
+    security::save(&f, &admin, &new).unwrap()
 }
 
 /// A protected file asks for an account; a wrong password gets
@@ -1906,17 +1906,10 @@ fn sign_in(h: &mut Harness<'static, App>, password: &str) {
     h.run_steps(3);
 }
 
-#[track_caller]
-fn type_into(h: &mut Harness<'static, App>, label: &'static str, text: &str) {
-    h.get_by_label(security_ui::t(label)).focus();
-    h.get_by_label(security_ui::t(label)).type_text(text);
-    h.run_steps(1);
-}
-
 /// SEC-01 §2.3–2.4: the 4th failed login abandons the opening; an account
 /// that must change its password gets « Modifier mot de passe », where a
-/// wrong old password goes back to the login dialog and a valid change is
-/// refused (accounts are read-only until key 04 is known).
+/// wrong old password goes back to the login dialog, a confirmation that
+/// differs keeps the dialog, and a valid change opens the file.
 #[test]
 fn login_attempts_and_forced_change() {
     use fmp12::security::{self, Security};
@@ -1931,7 +1924,7 @@ fn login_attempts_and_forced_change() {
     for a in new.accounts.iter_mut().filter(|a| a.name == "Admin") {
         a.set_password("test123");
     }
-    let bytes = security::save_test_accounts(&f, &admin, &new).unwrap();
+    let bytes = security::save(&f, &admin, &new).unwrap();
     let open = || {
         let mut app = App::default();
         app.open("Sec".into(), bytes.clone());
@@ -1951,11 +1944,13 @@ fn login_attempts_and_forced_change() {
 
     let mut h = open();
     sign_in(&mut h, "test123");
-    let l = h.state().security.login.as_ref().unwrap();
-    assert!(l.change.is_some(), "{:?}", l.error);
+    assert!(h.state().security.login.as_ref().unwrap().change.is_some());
     h.run_steps(1);
     h.get_by_label(security_ui::t("Change Password"));
-    type_into(&mut h, "Old password:", "nope");
+    h.get_by_label(security_ui::t("Old password:")).focus();
+    h.get_by_label(security_ui::t("Old password:"))
+        .type_text("nope");
+    h.run_steps(1);
     h.get_by_label("OK").click();
     h.run_steps(2);
     h.get_by_label(security_ui::wrong_password());
@@ -1965,38 +1960,29 @@ fn login_attempts_and_forced_change() {
     h.run_steps(5);
     h.get_by_label(security_ui::t("Sign In")).click();
     h.run_steps(3);
-    let l = h.state().security.login.as_ref().unwrap();
-    assert!(
-        l.change.is_some(),
-        "{:?} {:?} {}",
-        l.error,
-        l.account,
-        l.password
-    );
-    let c = h.state_mut().security.login.as_mut().unwrap();
-    *c.change.as_mut().unwrap() = security_ui::Change {
-        old: "test123".into(),
-        new: "test456".into(),
-        confirm: "test789".into(),
-        error: None,
+    let set = |h: &mut Harness<'static, App>, confirm: &str| {
+        let l = h.state_mut().security.login.as_mut().unwrap();
+        *l.change.as_mut().unwrap() = security_ui::Change {
+            old: "test123".into(),
+            new: "test456".into(),
+            confirm: confirm.into(),
+            error: None,
+        };
+        h.run_steps(5);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
     };
-    h.run_steps(5);
-    h.get_by_label("OK").click();
-    h.run_steps(2);
-    h.get_by_label(security_ui::t(
-        "The passwords in the “New password” and “Confirm password” fields do not match. Try again.",
-    ));
-    let l = h.state_mut().security.login.as_mut().unwrap();
-    l.change.as_mut().unwrap().confirm = "test456".into();
-    h.run_steps(5);
-    h.get_by_label("OK").click();
-    h.run_steps(2);
+    set(&mut h, "test789");
     let c = h.state().security.login.as_ref().unwrap().change.as_ref();
     assert_eq!(
         c.unwrap().error.as_deref(),
-        Some(security_ui::t(fmp12::security::ACCOUNTS_READ_ONLY))
+        Some(security_ui::t(
+            "The passwords in the “New password” and “Confirm password” fields do not match. Try again."
+        ))
     );
-    assert!(h.state().doc.is_none());
+    set(&mut h, "test456");
+    let d = h.state().doc.as_ref().expect("opened");
+    assert_eq!(d.db.session().unwrap().account_name(), "carol");
 }
 
 /// The fixture `blank.fmp12` on disk.

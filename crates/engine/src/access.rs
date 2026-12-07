@@ -20,10 +20,6 @@ pub const NAME_EXISTS: u32 = 12;
 pub const ADMIN_ACCOUNT: u32 = 217;
 /// "Field access is denied".
 pub const FIELD_DENIED: u32 = 201;
-/// "Command is unavailable": the account steps that would write an
-/// account (SEC-01 §2.7: the integrity tag `04` is not known, so FileMaker
-/// would refuse the file). BaseCraft's choice.
-pub const ACCOUNTS_READ_ONLY: u32 = 3;
 /// FileMaker's alert when a privilege does not allow an action.
 pub const DENIED_MESSAGE: &str = "Your access privileges do not allow you to perform this action.";
 
@@ -57,6 +53,27 @@ impl Database {
         Self::load_with(file, Some(session))
     }
 
+    /// Opens a file with an account that must change its password (or
+    /// whose password expired): logs in with the old password and sets the
+    /// new one, saved with the file.
+    pub fn load_changing_password(
+        file: &fmp12::File,
+        account: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<Self, fmp12::Error> {
+        let mut sec = Security::load(file)?;
+        let session = sec
+            .change_password(account, old, new)
+            .map_err(|e| match e {
+                security::ChangeError::Login(e) => fmp12::Error::Login(e),
+                e => fmp12::Error::Security(e.to_string()),
+            })?;
+        let mut db = Self::load_with(file, Some(session))?;
+        db.record(sec);
+        Ok(db)
+    }
+
     /// The account logged in, `None` for a database built in memory.
     pub fn session(&self) -> Option<&Session> {
         self.access.session.as_ref()
@@ -68,6 +85,7 @@ impl Database {
     pub fn refresh_security(&mut self, file: &fmp12::File) -> Result<(), fmp12::Error> {
         let sec = Security::load(file)?;
         self.set_security(sec);
+        self.access.pending.clear();
         Ok(())
     }
 
@@ -94,13 +112,14 @@ impl Database {
         Ok(())
     }
 
-    /// Change Password of the logged-in account (206, 208, 209, 212), then
-    /// [`ACCOUNTS_READ_ONLY`]: the new password is not kept.
+    /// Change Password of the logged-in account (206, 208, 209, 212).
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), u32> {
         let name = self.session().ok_or(PRIVILEGES)?.account_name().to_string();
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
-        sec.change_password(&name, old, new).map_err(|e| e.code())?;
-        Err(ACCOUNTS_READ_ONLY)
+        let s = sec.change_password(&name, old, new).map_err(|e| e.code())?;
+        self.record(sec);
+        self.access.session = Some(s);
+        Ok(())
     }
 
     /// Whether the account may add, delete, reset or enable accounts of
@@ -135,8 +154,8 @@ impl Database {
         self.store(sec)
     }
 
-    /// FileMaker's rules (one active full access account stays…), then
-    /// [`ACCOUNTS_READ_ONLY`]: `sec` is not kept (SEC-01 §2.7).
+    /// Keeps `sec` if FileMaker's rules allow it (one active full access
+    /// account stays…); written by [`Database::save`].
     fn store(&mut self, sec: Security) -> Result<(), u32> {
         let ok = sec.accounts.iter().any(|a| {
             a.privilege_set == 1
@@ -147,7 +166,19 @@ impl Database {
         if !ok {
             return Err(ADMIN_ACCOUNT);
         }
-        Err(ACCOUNTS_READ_ONLY)
+        self.record(sec);
+        Ok(())
+    }
+
+    /// Keeps a change made by the logged-in account, for [`Database::save`].
+    fn record(&mut self, sec: Security) {
+        if let Some(s) = self.access.session.clone() {
+            match self.access.pending.last_mut() {
+                Some((by, last)) if *by == s => *last = sec.clone(),
+                _ => self.access.pending.push((s, sec.clone())),
+            }
+        }
+        self.set_security(sec);
     }
 
     /// Add Account: a FileMaker account with privilege set `set` (by name).
@@ -202,6 +233,17 @@ impl Database {
     /// Enable Account: activate or deactivate.
     pub fn enable_account(&mut self, name: &str, active: bool) -> Result<(), u32> {
         self.edit_account(name, |a| a.active = active)
+    }
+
+    /// Writes the accounts changed by script steps into `bytes` (the rest
+    /// of [`Database::save`]), as the logged-in account.
+    pub(crate) fn save_security(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, fmp12::Error> {
+        for (s, sec) in &self.access.pending {
+            let file = fmp12::File::from_bytes(bytes)?;
+            bytes =
+                security::save(&file, s, sec).map_err(|e| fmp12::Error::Security(e.to_string()))?;
+        }
+        Ok(bytes)
     }
 
     fn set(&self) -> Option<&PrivilegeSet> {
@@ -370,7 +412,7 @@ mod tests {
         new.add_account(security::Account::new("ro", "test123", 3));
         let a = new.accounts.iter_mut().find(|a| a.name == "Admin").unwrap();
         a.set_password("test123");
-        fmp12::File::from_bytes(security::save_test_accounts(&f, &admin, &new).unwrap()).unwrap()
+        fmp12::File::from_bytes(security::save(&f, &admin, &new).unwrap()).unwrap()
     }
 
     #[test]
@@ -379,6 +421,11 @@ mod tests {
         assert!(matches!(
             Database::load(&f),
             Err(fmp12::Error::LoginRequired)
+        ));
+        // [Guest] is inactive in the blank file: no guest login.
+        assert!(matches!(
+            Database::load_as_guest(&f),
+            Err(fmp12::Error::Login(security::LoginError::Inactive))
         ));
         assert!(matches!(
             Database::load_as(&f, "clerk", "wrong"),
@@ -391,11 +438,10 @@ mod tests {
         assert_eq!(db.session().unwrap().account_name(), "Admin");
     }
 
-    /// An account that must change its password does not open the file
-    /// (the app's change dialog follows); the guest opens it once active.
-    /// Nothing writes accounts: the steps that would are refused with 3.
+    /// An account that must change its password opens the file only with
+    /// a new one, which the saved file keeps (FileMaker's change dialog).
     #[test]
-    fn must_change_guest_and_read_only_accounts() {
+    fn must_change_password_at_login() {
         let f = blank();
         let s = Security::load(&f).unwrap();
         let admin = s.login("Admin", "").unwrap();
@@ -403,30 +449,16 @@ mod tests {
         let mut carol = security::Account::new("carol", "test123", 2);
         carol.must_change = true;
         new.add_account(carol);
-        assert!(matches!(
-            security::save(&f, &admin, &new),
-            Err(security::SaveError::AccountsReadOnly)
-        ));
-        let f = fmp12::File::from_bytes(security::save_test_accounts(&f, &admin, &new).unwrap())
-            .unwrap();
+        let f = fmp12::File::from_bytes(security::save(&f, &admin, &new).unwrap()).unwrap();
         assert!(matches!(
             Database::load_as(&f, "carol", "test123"),
             Err(fmp12::Error::Login(security::LoginError::MustChange))
         ));
-        assert!(matches!(
-            Database::load_as_guest(&f),
-            Err(fmp12::Error::Login(security::LoginError::Inactive))
-        ));
-        let mut db = Database::load(&blank()).unwrap();
-        let set = db.privilege_sets[1].name.clone();
-        assert_eq!(
-            db.add_account("dan", "x", &set, false),
-            Err(ACCOUNTS_READ_ONLY)
-        );
-        assert_eq!(db.change_password("wrong", "new"), Err(212));
-        assert_eq!(db.change_password("", "new"), Err(ACCOUNTS_READ_ONLY));
-        let out = fmp12::File::from_bytes(db.save(&blank()).unwrap()).unwrap();
-        assert_eq!(Security::load(&out).unwrap().accounts, s.accounts);
+        assert!(Database::load_changing_password(&f, "carol", "wrong", "test456").is_err());
+        let db = Database::load_changing_password(&f, "carol", "test123", "test456").unwrap();
+        let out = fmp12::File::from_bytes(db.save(&f).unwrap()).unwrap();
+        assert!(Security::check(&out).unwrap().is_empty());
+        assert!(Database::load_as(&out, "carol", "test456").is_ok());
     }
 
     #[test]

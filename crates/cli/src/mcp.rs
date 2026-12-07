@@ -1116,9 +1116,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Accounts and privilege sets through MCP: accounts are read-only
-    /// (SEC-01 §2.7), a protected file (made in memory for the test) opens
-    /// only with the right password, and the account's privileges apply.
+    /// Accounts and privilege sets through MCP: a protected file opens only
+    /// with the right password, and the account's privileges apply.
     #[test]
     fn accounts_and_privileges() {
         let dir = std::env::temp_dir().join(format!("basecraft-mcp-sec-{}", std::process::id()));
@@ -1154,31 +1153,17 @@ mod tests {
             "set_privileges",
             json!({"name": "Readers", "create": true, "records": "view", "deny": ["export"]}),
         );
-        let (err, text) = call(
+        ok(
             &mut doc,
             "add_account",
             json!({"name": "reader", "password": "test123", "privilege_set": "Readers"}),
         );
-        assert!(err && text.contains("integrity tag"), "{text}");
+        ok(
+            &mut doc,
+            "update_account",
+            json!({"name": "Admin", "password": "test123"}),
+        );
         ok(&mut doc, "save_file", json!({}));
-        doc = None;
-        {
-            use fmp12::security::{self, Account, Security};
-            let f = fmp12::File::open(&path).unwrap();
-            let s = Security::load(&f).unwrap();
-            let admin = s.login("Admin", "").unwrap();
-            let mut new = s.clone();
-            let set = new.set_named("Readers").unwrap().id;
-            new.add_account(Account::new("reader", "test123", set));
-            for a in new.accounts.iter_mut().filter(|a| a.name == "Admin") {
-                a.set_password("test123");
-            }
-            std::fs::write(
-                &path,
-                security::save_test_accounts(&f, &admin, &new).unwrap(),
-            )
-            .unwrap();
-        }
 
         // No credentials, then a wrong password: refused.
         let (err, text) = call(&mut doc, "open_file", json!({"path": path}));
@@ -1219,7 +1204,7 @@ mod tests {
         );
         assert!(who.contains("reader|Readers"), "{who}");
 
-        // Admin lists both; deleting the reader is refused.
+        // Admin lists both and may delete the reader.
         ok(
             &mut doc,
             "open_file",
@@ -1230,8 +1215,12 @@ mod tests {
             list.contains("reader") && list.contains("Readers"),
             "{list}"
         );
-        let (err, text) = call(&mut doc, "delete_account", json!({"name": "reader"}));
-        assert!(err && text.contains("integrity tag"), "{text}");
+        ok(&mut doc, "delete_account", json!({"name": "reader"}));
+        ok(&mut doc, "save_file", json!({}));
+        let f = fmp12::File::open(&path).unwrap();
+        assert!(fmp12::security::Security::check(&f).unwrap().is_empty());
+        let sec = fmp12::security::Security::load(&f).unwrap();
+        assert!(sec.account_named("reader").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 

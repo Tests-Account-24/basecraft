@@ -113,12 +113,7 @@ fn accounts_round_trip() {
     custom.set_flag(security::flag::EXPORT, false);
     let vid = new.add_set(custom);
     new.extended[0].sets.insert(vid);
-    // BaseCraft's own save refuses account changes (SEC-01 §2.7).
-    assert!(matches!(
-        security::save(&file, &admin, &new),
-        Err(security::SaveError::AccountsReadOnly)
-    ));
-    let out = security::save_test_accounts(&file, &admin, &new).unwrap();
+    let out = security::save(&file, &admin, &new).unwrap();
     let f2 = fmp12::File::from_bytes(out).unwrap();
     assert!(Security::check(&f2).unwrap().is_empty());
     let s2 = Security::load(&f2).unwrap();
@@ -146,8 +141,7 @@ fn accounts_round_trip() {
     let mut back = s2.clone();
     back.accounts.retain(|a| a.id != alice);
     back.sets.retain(|s| s.id != vid);
-    let f3 = fmp12::File::from_bytes(security::save_test_accounts(&f2, &admin2, &back).unwrap())
-        .unwrap();
+    let f3 = fmp12::File::from_bytes(security::save(&f2, &admin2, &back).unwrap()).unwrap();
     assert!(Security::check(&f3).unwrap().is_empty());
     let s3 = Security::load(&f3).unwrap();
     assert!(s3.account(alice).is_none() && s3.set(vid).is_none());
@@ -161,8 +155,7 @@ fn only_full_access_writes() {
     let admin = s.login("Admin", "").unwrap();
     let mut new = s.clone();
     new.add_account(Account::new("clerk", "test123", 2));
-    let f2 = fmp12::File::from_bytes(security::save_test_accounts(&file, &admin, &new).unwrap())
-        .unwrap();
+    let f2 = fmp12::File::from_bytes(security::save(&file, &admin, &new).unwrap()).unwrap();
     let s2 = Security::load(&f2).unwrap();
     let clerk = s2.login("clerk", "test123").unwrap();
     // Without full access (or "manage accounts"): no new account, no
@@ -177,15 +170,14 @@ fn only_full_access_writes() {
     }
     for bad in [more, set, other] {
         assert!(matches!(
-            security::save_test_accounts(&f2, &clerk, &bad),
+            security::save(&f2, &clerk, &bad),
             Err(security::SaveError::NotFullAccess)
         ));
     }
     // Its own password (Change Password): allowed.
     let mut own = s2.clone();
     own.change_password("clerk", "test123", "test456").unwrap();
-    let f3 =
-        fmp12::File::from_bytes(security::save_test_accounts(&f2, &clerk, &own).unwrap()).unwrap();
+    let f3 = fmp12::File::from_bytes(security::save(&f2, &clerk, &own).unwrap()).unwrap();
     assert!(Security::check(&f3).unwrap().is_empty());
     assert!(
         Security::load(&f3)
@@ -196,7 +188,7 @@ fn only_full_access_writes() {
     // The last full access account cannot go.
     let mut bad = s2.clone();
     bad.accounts.retain(|a| a.name != "Admin");
-    assert!(security::save_test_accounts(&f2, &admin_of(&s2), &bad).is_err());
+    assert!(security::save(&f2, &admin_of(&s2), &bad).is_err());
 }
 
 fn admin_of(s: &Security) -> security::Session {
@@ -223,8 +215,7 @@ fn extended_privilege_bytes() {
         .unwrap();
     rest.sets.insert(vid);
     let rid = rest.id;
-    let f2 = fmp12::File::from_bytes(security::save_test_accounts(&file, &admin, &new).unwrap())
-        .unwrap();
+    let f2 = fmp12::File::from_bytes(security::save(&file, &admin, &new).unwrap()).unwrap();
     assert!(Security::check(&f2).unwrap().is_empty());
 
     let base: Vec<Vec<u8>> = vec![vec![23], vec![3], vec![5], vec![rid as u8]];
@@ -279,9 +270,7 @@ fn extended_privilege_bytes() {
     for e in &mut back.extended {
         e.sets.remove(&vid);
     }
-    let f4 =
-        fmp12::File::from_bytes(security::save_test_accounts(&f2, &admin_of(&s2), &back).unwrap())
-            .unwrap();
+    let f4 = fmp12::File::from_bytes(security::save(&f2, &admin_of(&s2), &back).unwrap()).unwrap();
     assert!(Security::check(&f4).unwrap().is_empty());
     let es4 = fmp12::write::entries(&f4).unwrap();
     assert!(
