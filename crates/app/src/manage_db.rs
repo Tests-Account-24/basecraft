@@ -1593,6 +1593,18 @@ impl Dialog {
             }
         }
         let mut drag = None;
+        let mut linked = None;
+        let pointer = g.ctx().pointer_latest_pos();
+        // Each box's key and field ids, in drawing order.
+        let rows = |to: u32| -> (Vec<u32>, Vec<u32>) {
+            (
+                keys.get(&to).cloned().unwrap_or_default(),
+                self.db
+                    .table_of(to)
+                    .map(|t| t.fields.iter().map(|x| x.id).collect())
+                    .unwrap_or_default(),
+            )
+        };
         for to in &self.db.occurrences {
             let b = boxes[&to.id];
             // Out of sight (the graph does not scroll yet): not drawn.
@@ -1633,12 +1645,41 @@ impl Dialog {
                 self.graph.to_sel = Some(to.id);
                 self.rel_sel = None;
             }
-            if resp.dragged() {
+            // A drag from a field row draws a link (FileMaker: drag one
+            // field onto another); from elsewhere it moves the box.
+            if resp.drag_started() {
+                let (k, f) = rows(to.id);
+                self.graph.link = g
+                    .ctx()
+                    .input(|i| i.pointer.press_origin())
+                    .and_then(|p| graph_field_at(b, &k, &f, p).map(|fid| (to.id, fid, p)));
+            }
+            let linking = self.graph.link.is_some_and(|l| l.0 == to.id);
+            if resp.dragged() && !linking {
                 drag = Some((to.id, b.min - frame.min + resp.drag_delta()));
+            }
+            if resp.drag_stopped()
+                && let Some((from, ff, _)) = self.graph.link.take()
+                && let Some(p) = pointer
+            {
+                linked = boxes.iter().find_map(|(&id, &bx)| {
+                    let (k, f) = rows(id);
+                    graph_field_at(bx, &k, &f, p)
+                        .filter(|_| id != from)
+                        .map(|tf| RelationshipSpec::equal(from, ff, id, tf))
+                });
             }
         }
         if let Some((id, at)) = drag {
             self.graph.at.insert(id, at.round());
+        }
+        // The link being drawn: a line from the press to the pointer.
+        if let (Some((_, _, from)), Some(p)) = (self.graph.link, pointer) {
+            g.painter()
+                .line_segment([from, p], Stroke::new(1.0, rgb(0x646464)));
+        }
+        if let Some(spec) = linked {
+            self.edit(move |ed| ed.add_relationship(&spec));
         }
         let to_name = |db: &Database, id: u32| {
             db.occurrences
@@ -2691,6 +2732,26 @@ const GRAPH_BOX: egui::Vec2 = egui::vec2(131.0, 113.0);
 pub(crate) struct Graph {
     at: BTreeMap<u32, egui::Vec2>,
     to_sel: Option<u32>,
+    /// A link being drawn: from occurrence, field, and the press point.
+    link: Option<(u32, u32, egui::Pos2)>,
+}
+
+/// The field row of an occurrence box `b` under `p`: a key row (20 px
+/// down, 14 px each) or a field row (13 px each, under the grey band).
+fn graph_field_at(b: egui::Rect, keys: &[u32], fields: &[u32], p: egui::Pos2) -> Option<u32> {
+    if !b.contains(p) {
+        return None;
+    }
+    let y = p.y - b.top();
+    let kn = keys.len() as f32;
+    if (20.0..20.0 + 14.0 * kn).contains(&y) {
+        return keys.get(((y - 20.0) / 14.0) as usize).copied();
+    }
+    let body = 20.0 + 14.0 * kn + 8.0;
+    if (body..107.0).contains(&y) {
+        return fields.get(((y - body) / 13.0) as usize).copied();
+    }
+    None
 }
 
 /// The graph's scroll bars, 17 px inside its frame (`o`: the sheet's
@@ -4815,6 +4876,88 @@ mod tests {
             assert!(r.contains_rect(*x), "{label}: {x:?} outside {r:?}");
         }
         v
+    }
+
+    fn drag(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(a));
+        h.run_steps(1);
+        h.event(button(a, true));
+        h.run_steps(1);
+        for i in 1..=4 {
+            h.event(egui::Event::PointerMoved(a + (b - a) * (i as f32 / 4.0)));
+            h.run_steps(1);
+        }
+        h.event(button(b, false));
+        h.run_steps(2);
+    }
+
+    /// A drag from a field of one occurrence onto a field of another adds
+    /// `a::f = b::g`; a drag from the header still moves the box.
+    #[test]
+    fn graph_drag_field_to_field_links() {
+        let mut h = harness();
+        let first = dlg(&mut h).db.tables[0].id;
+        let field = |name: &str| FieldSpec::new(name, DataType::Text);
+        let (k, t2_to, by) = dlg(&mut h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &field("Clé"))?;
+                let (t2, t2_to, _) = ed.add_table("T2")?;
+                let by = ed.add_field(t2, &field("Réf"))?;
+                Ok((k, t2_to, by))
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        let n0 = dlg(&mut h).db.relationships.len();
+        let first_to = dlg(&mut h).db.occurrences[0].id;
+        let rect = |h: &Harness<'_, App>, to: u32| {
+            let name = h
+                .state()
+                .manage_db
+                .as_ref()
+                .unwrap()
+                .db
+                .occurrences
+                .iter()
+                .find(|o| o.id == to)
+                .unwrap()
+                .name
+                .clone();
+            h.get_by_label(&format!("occurrence {name}")).rect()
+        };
+        let row = |h: &Harness<'_, App>, to: u32, f: u32| {
+            let d = h.state().manage_db.as_ref().unwrap();
+            let t = d.db.table_of(to).unwrap();
+            let i = t.fields.iter().position(|x| x.id == f).unwrap() as f32;
+            // No key rows yet: the fields start 28 px down.
+            let b = rect(h, to);
+            egui::pos2(b.left() + 30.0, b.top() + 28.0 + 13.0 * i + 6.0)
+        };
+        let (a, b) = (row(&h, first_to, k), row(&h, t2_to, by));
+        drag(&mut h, a, b);
+        let d = dlg(&mut h);
+        assert_eq!(d.db.relationships.len(), n0 + 1, "no relationship added");
+        let r = d.db.relationships.last().unwrap();
+        assert_eq!((r.left, r.right), (first_to, t2_to));
+        assert_eq!(
+            (r.predicates[0].left_field, r.predicates[0].right_field),
+            (k, by)
+        );
+        // The header moves the box and adds nothing.
+        let top = rect(&h, t2_to);
+        let head = top.left_top() + egui::vec2(40.0, 10.0);
+        drag(&mut h, head, head + egui::vec2(30.0, 20.0));
+        assert_eq!(dlg(&mut h).db.relationships.len(), n0 + 1);
+        let moved = rect(&h, t2_to).min - top.min;
+        assert!(
+            (moved - egui::vec2(30.0, 20.0)).length() < 4.0,
+            "moved {moved:?}"
+        );
     }
 
     /// The Liens tab at Manage Database's 714 × 484 size, « Modifier le
