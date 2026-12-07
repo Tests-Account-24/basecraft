@@ -392,15 +392,22 @@ impl App {
     /// current record. A standard menu of the set is the app's own menu
     /// of that title when it has one (Format, Scripts, Fenêtre), else
     /// empty; a command item does the app's command (Copy, Quit), others
-    /// nothing (🔸 item actions). `None`: the standard set, or the file
-    /// default (🔸 taken as standard).
+    /// nothing (🔸 item actions). `None`: the standard set. A layout on
+    /// set 0 uses the file's default set (SCH-08 v1.1 §2.4).
     fn custom_bar(&mut self, ctx: &egui::Context) -> Option<Vec<Menu>> {
-        use fmstore::menus::{FIRST_MENU, STANDARD_SET, menu_bar};
+        use fmstore::menus::{FIRST_MENU, STANDARD_SET, layout_set, menu_bar};
         if self.mode() != Mode::Browse {
             return None;
         }
         let set = self.doc.as_ref()?.layouts.get(self.layout)?.menu_set;
-        let set = u32::try_from(set).ok().filter(|&s| s > STANDARD_SET)?;
+        let default = self
+            .engine
+            .as_ref()
+            .map_or(STANDARD_SET, |e| e.default_menu_set);
+        let set = u32::try_from(set)
+            .ok()
+            .map(|s| layout_set(s, default))
+            .filter(|&s| s > STANDARD_SET)?;
         let (t, rec) = (self.table(), self.current_record());
         let d = self.doc.as_ref()?;
         let to = (d.layouts.get(self.layout)?.table_occurrence & 0xFFF) as u32;
@@ -2955,5 +2962,36 @@ mod tests {
         .unwrap();
         let v = app.with_host(|e, h| e.evaluate(h, &c)).unwrap().unwrap();
         assert_eq!(v.to_text(), "MS1", "M03");
+
+        // SCH-08 v1.1 §2.4: a layout on set 0 uses the file's default set.
+        let d = app.doc.as_ref().unwrap();
+        let mut b = d.file.bytes().to_vec();
+        let other = d
+            .layouts
+            .iter()
+            .find(|l| l.id != inv && l.is_layout())
+            .unwrap()
+            .id;
+        fmstore::layouts::set_layout_menu_set(&mut b, other, 0, who, st).unwrap();
+        let on_other = |b: Vec<u8>| {
+            let mut app = App::default();
+            app.open("Shop".into(), b);
+            let d = app.doc.as_ref().unwrap();
+            app.layout = d.layouts.iter().position(|l| l.id == other).unwrap();
+            show(&mut app).0
+        };
+        let labels = on_other(b.clone());
+        assert!(labels.len() > 3, "the standard default: {labels:?}");
+        fmstore::menus::write_default_set(&mut b, ms1, st).unwrap();
+        let labels = on_other(b);
+        assert_eq!(
+            labels,
+            [
+                "Mon menu".to_string(),
+                l("Outils", "Tools"),
+                l("Fenêtre", "Window")
+            ],
+            "§2.4 default set"
+        );
     }
 }

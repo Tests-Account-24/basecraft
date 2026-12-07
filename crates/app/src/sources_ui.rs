@@ -207,22 +207,24 @@ mod tests {
             ("var", script(vec![open_file(id["var"], true)])),
             ("X05", script(vec![open_file(id["mac"], true)])),
             ("rel", script(vec![open_file(id["rel"], true)])),
+            ("X10", script(vec![open_file(id["multi"], false)])),
         ];
         d.file = d.file.replaced(b).unwrap();
         d.path = Some(dir.join("ds").join("ds.fmp12"));
         app.engine = script::Engine::load(&d.file).ok();
-        let names = |app: &mut App| {
+        let eval = |app: &mut App, src: &str| {
             let d = app.doc.as_ref().unwrap();
             let e = app.engine.as_ref().unwrap();
             let c = script::text::Names {
                 db: &d.db,
                 scripts: &e.scripts,
             }
-            .compile("DatabaseNames")
+            .compile(src)
             .unwrap();
             let v = app.with_host(|e, h| e.evaluate(h, &c)).unwrap().unwrap();
             v.to_text().replace('\r', ",")
         };
+        let names = |app: &mut App| eval(app, "DatabaseNames");
         let run = |app: &mut App, case: &str, chemin: Option<&str>| {
             let e = app.engine.as_mut().unwrap();
             if let Some(v) = chemin {
@@ -241,6 +243,23 @@ mod tests {
         assert!(!app.window_names().iter().any(|w| w == "dsx"), "X01 hidden");
         assert_eq!(run(&mut app, "X02", None), 0, "X02");
         assert_eq!(names(&mut app), file, "X02 DatabaseNames");
+        // SCH-05 v1.2 X10: « masqué » off; the script stays in its window.
+        let win = app.front_name();
+        assert_eq!(run(&mut app, "X10", None), 0, "X10");
+        assert_eq!(eval(&mut app, "Get ( WindowName )"), win, "X10 window");
+        // X11 with the other file's window open (as `UiRequest::ShowFile`
+        // opens it; its fake file here cannot be read).
+        let mut m2 = shop_app();
+        m2.doc.as_mut().unwrap().name = "M2".into();
+        m2.win.name = "M2".into();
+        app.others.push(m2);
+        assert_eq!(eval(&mut app, "WindowNames"), format!("{win},M2"), "X11");
+        assert_eq!(eval(&mut app, "WindowNames ( \"\" )"), win, "X11 \"\"");
+        let own = format!("WindowNames ( \"{file}\" )");
+        assert_eq!(eval(&mut app, &own), win, "X11 own");
+        assert_eq!(eval(&mut app, "WindowNames ( \"M2\" )"), "M2", "X11 M2");
+        app.others.clear();
+        assert_eq!(run(&mut app, "X02", None), 0, "X02 again");
         assert_eq!(run(&mut app, "X03", None), 100, "X03");
         assert_eq!(run(&mut app, "var", Some("")), 802, "X04");
         assert_eq!(

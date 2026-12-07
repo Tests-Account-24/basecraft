@@ -611,7 +611,8 @@ impl Engine {
                     self.more.open_sources.retain(|(src, _)| *src != id);
                     Ok(Flow::Next)
                 } else {
-                    self.open_source(host, frame, id)
+                    let hidden = s.options & u32::from(fmstore::scripts::OPEN_HIDDEN) != 0;
+                    self.open_source(host, frame, id, hidden)
                 }
             }
             OPEN_FILE => ui(UiRequest::OpenFile),

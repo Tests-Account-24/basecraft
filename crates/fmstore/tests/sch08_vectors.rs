@@ -1,5 +1,6 @@
-//! SCH-08 v1.0 §2.3 and §3 (custom menus, menu sets): the test menu `MM`
-//! and set `MS1` rebuilt on a synthetic file, then read back. Run with
+//! SCH-08 v1.1 §2.3, §2.4 and §3 (custom menus, menu sets, the file
+//! default set): the test menu `MM` and set `MS1` rebuilt on a synthetic
+//! file, then read back. Run with
 //! `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -10,8 +11,8 @@ use fmstore::header::Header;
 use fmstore::layouts::{NewKind, create_layout, read_layouts, set_layout_menu_set};
 use fmstore::menus::{
     COPY, FIRST_MENU, NewItem, NewMenu, OPTIONS_OBSERVED, add_menu_item, calc_one, command_info,
-    constant_value, create_menu, create_menu_set, custom_menu_set_name, menu_bar, name_key,
-    read_menu_sets, read_menus, remove_menu_item,
+    constant_value, create_menu, create_menu_set, custom_menu_set_name, layout_set, menu_bar,
+    name_key, read_default_set, read_menu_sets, read_menus, remove_menu_item, write_default_set,
 };
 use fmstore::scripts::Calc;
 use fmstore::tables::{Author, create_table};
@@ -342,5 +343,40 @@ fn sch08_vectors() {
         String::new,
     );
 
-    t.report("SCH-08");
+    // v1.1 §2.4: the file default set, key `40/01/18`.
+    let before = ok(read_default_set(&f));
+    let name0 = ok(custom_menu_set_name(&f, 0));
+    let others: Vec<_> = ok(scan_items(&f));
+    ok(write_default_set(&mut f, ms1, lay));
+    let key = value(&f, &[&[0x40], &[0x01], &[0x18]]);
+    let changed: Vec<_> = ok(scan_items(&f))
+        .into_iter()
+        .filter(|kv| !others.contains(kv))
+        .map(|(k, _)| k)
+        .collect();
+    t.check(
+        "§2.4 M10 default set 01 02, nothing else",
+        before == 1
+            && name0.is_empty()
+            && key.as_deref().map(hex).as_deref() == Some("0102")
+            && ok(read_default_set(&f)) == ms1
+            && changed.len() == 1,
+        || format!("{before} {key:?} {changed:?}"),
+    );
+    t.check(
+        "§2.4 set 0 uses the default set",
+        ok(custom_menu_set_name(&f, 0)) == "MS1"
+            && layout_set(0, ms1) == ms1
+            && layout_set(3, ms1) == 3,
+        String::new,
+    );
+    ok(write_default_set(&mut f, 1, lay));
+    let key = value(&f, &[&[0x40], &[0x01], &[0x18]]);
+    t.check(
+        "§2.4 a new file's 01 01",
+        key.as_deref().map(hex).as_deref() == Some("0101"),
+        || format!("{key:?}"),
+    );
+
+    t.report("SCH-08 v1.1");
 }

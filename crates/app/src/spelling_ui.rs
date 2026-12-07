@@ -957,7 +957,8 @@ impl App {
                         wpf::check(ui, o, x, y, l(fr, en), &mut on, false);
                     }
                     // APP-02 §2.2: bits `0040` and `4000`, and the layout
-                    // reference (kept when the switch is off).
+                    // reference (kept when the switch is off; the file opens
+                    // on it either way, §2.6).
                     let on = opts.is_some();
                     let mut none = Default::default();
                     let f = opts.as_mut().map_or(&mut none, |o| &mut o.flags);
@@ -1132,9 +1133,6 @@ impl App {
                 let w = match self.spell.file_opts.take() {
                     Some(mut o) => {
                         o.flags.underline_questionable = on;
-                        // Kept outside the clean crate (`fmp12::triggers::open_layout`):
-                        // the switch also reads `02` in the 10-byte group.
-                        o.fixed2[1] = if o.flags.switch_layout { 2 } else { 1 };
                         let e = o.flags.text_entry;
                         fmstore::file_options::write_file_options(&mut b, &o, lay)
                             .and_then(|_| {

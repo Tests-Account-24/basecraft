@@ -596,8 +596,6 @@ fn file_options_from_the_file() {
     let o = FileOptions {
         flags: Flags::from_word(0xC443),
         open_layout: Some(to),
-        // As the user file that opens on its layout (`fmp12::triggers::open_layout`).
-        fixed2: [0, 2, 0, 0, 0, 1, 0, 0, 2, 0],
         on_first_window_open: Some(90),
         on_window_open: Some(91),
         on_window_close: Some(92),

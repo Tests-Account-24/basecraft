@@ -230,6 +230,7 @@ VerifyContainer ( field )
 WeekOfYear ( date )
 WeekOfYearFiscal ( date ; startingDay )
 While ( [ initialVariable ] ; condition ; [ logic ] ; result )
+WindowNames {( fileName )}
 WordCount ( text )
 Year ( date )
 YearName ( date ; format )

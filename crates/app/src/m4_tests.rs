@@ -586,7 +586,7 @@ fn preferences_dialog() {
     h.get_by_label(prefs::t("User name")).focus();
     h.run_steps(1);
     h.get_by_label(prefs::t("User name")).type_text("Grace");
-    h.get_all_by_label(prefs::t("Layout"))
+    h.get_all_by_label(prefs::t("Schema"))
         .last()
         .unwrap()
         .click();

@@ -17,6 +17,47 @@ use eframe::egui;
 
 use crate::{App, Mode, design};
 
+thread_local! {
+    /// SCH-05 v1.2: every open file's `(file, windows)`, in opening order,
+    /// listed by the main window each frame ([`list_files`]).
+    static FILES: std::cell::RefCell<Vec<(String, Vec<String>)>> = Default::default();
+}
+
+/// Lists the main window's file and the other open files for
+/// [`App::other_windows`].
+pub fn list_files(main: &App) {
+    let all = std::iter::once(main)
+        .chain(&main.others)
+        .filter_map(App::file_windows)
+        .collect();
+    FILES.with_borrow_mut(|f| *f = all);
+}
+
+impl App {
+    fn file_windows(&self) -> Option<(String, Vec<String>)> {
+        Some((self.doc.as_ref()?.name.clone(), self.window_names()))
+    }
+
+    /// SCH-05 v1.2 (`WindowNames`): the other open files' windows as
+    /// `(file, window)`: those listed this frame, with this file's own
+    /// other files as they are now (one a script just opened).
+    pub fn other_windows(&self) -> Vec<(String, String)> {
+        let own = self.doc.as_ref().map(|d| d.name.as_str());
+        let mut files = FILES.with_borrow(Clone::clone);
+        for (name, wins) in self.others.iter().filter_map(App::file_windows) {
+            match files.iter_mut().find(|(n, _)| *n == name) {
+                Some(f) => f.1 = wins,
+                None => files.push((name, wins)),
+            }
+        }
+        files
+            .into_iter()
+            .filter(|(n, _)| Some(n.as_str()) != own)
+            .flat_map(|(n, ws)| ws.into_iter().map(move |w| (n.clone(), w)))
+            .collect()
+    }
+}
+
 /// What a window keeps besides its `script::Window`: the found sets of the
 /// other tables, the find requests being edited, Layout mode.
 #[derive(Default)]

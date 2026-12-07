@@ -1,4 +1,4 @@
-//! APP-02 v1.0 vectors: key `02 18` (§2.1 samples, A01–A13) through
+//! APP-02 v1.1 vectors: key `02 18` (§2.1 samples, A01–A13, §2.6 O1–O6) through
 //! [`fmstore::file_options`], and the trigger order (A14, A15, §2.3)
 //! through [`fmstore::runtime`] on a synthetic file: table `fnd` with a
 //! text field `log` and one record, layouts `fnd` and `P`, and the six
@@ -112,6 +112,13 @@ fn samples(t: &mut Tally) {
         e.windows(4).any(|w| w == [3, 1, 0x12, 0x34])
             && FileOptions::decode(&e) == Some(big.clone()),
         || format!("{e:02X?}"),
+    );
+    // §2.6 O6: the 32-byte form reads as the 34-byte one, written as 34.
+    let short = FileOptions::decode(&a[..32]);
+    t.check(
+        "O6 32-byte form: empty OnWindowTransaction and field, written as 34",
+        short.as_ref().map(FileOptions::encode) == Some(a.clone()) && short == da,
+        || format!("{short:?}"),
     );
     t.check(
         "malformed refused",
@@ -402,8 +409,8 @@ fn runtime(t: &mut Tally) {
         || var(&rt, "$$p"),
     );
     t.check(
-        "option 0040 off: open layout not applied",
-        rt.window().layout.is_none(),
+        "O4 option 0040 off: the named layout is still applied",
+        rt.window().layout == Some(app.layouts.1),
         || format!("{:?}", rt.window().layout),
     );
     ok(rt.close_file(&mut calc));
@@ -477,8 +484,19 @@ fn runtime(t: &mut Tally) {
     let mut rt = ok(Runtime::new(app.f, lay(), T));
     ok(rt.open_file(&mut calc));
     t.check(
-        "A02 option 0040: open layout applied before the triggers",
+        "O1 option 0040: open layout applied before the triggers",
         rt.window().layout == Some(p) && calc.field(&rt).starts_with("TFW@app/1;"),
+        || format!("{:?}", rt.window().layout),
+    );
+    // O2: the 10-byte group's second byte `02` changes nothing.
+    let (mut app, mut o) = triggered(false, flags);
+    o.fixed2[1] = 2;
+    ok(write_file_options(&mut app.f, &o, lay()));
+    let mut rt = ok(Runtime::new(app.f, lay(), T));
+    ok(rt.open_file(&mut calc));
+    t.check(
+        "O2 group byte 02: same layout",
+        rt.window().layout == Some(app.layouts.1),
         || format!("{:?}", rt.window().layout),
     );
 
@@ -500,5 +518,5 @@ fn app02_vectors() {
     samples(&mut t);
     words(&mut t);
     runtime(&mut t);
-    t.report("APP-02 v1.0");
+    t.report("APP-02 v1.1");
 }

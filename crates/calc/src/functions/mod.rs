@@ -289,6 +289,8 @@ pub static FUNCTIONS: &[Func] = &[
     c("BaseTableComment", 2, 2),
     // SCH-05: the files a script opened through a data source too.
     c("DatabaseNames", 0, 0),
+    // SCH-05 v1.2: every open file's windows, or one file's.
+    c("WindowNames", 0, 1),
     c("BaseTableIDs", 1, 1),
     c("BaseTableNames", 1, 1),
     e("FieldAnnotation", 2, 2, design::field_annotation),

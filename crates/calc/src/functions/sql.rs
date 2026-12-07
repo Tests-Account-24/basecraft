@@ -284,8 +284,9 @@ pub fn execute_sql(ev: &mut Evaluator, a: &[Value]) -> R {
 
 /// A CAL-20 design function on `cal01::design`, over the current file.
 pub fn design(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
-    // SCH-05: the files a script opened through a data source.
-    if name == "DatabaseNames"
+    // SCH-05: the files a script opened through a data source, and
+    // (v1.2) every open file's windows.
+    if matches!(name, "DatabaseNames" | "WindowNames")
         && let Some(r) = ev.ctx.host_function(name, a)
     {
         return r;

@@ -1227,6 +1227,7 @@ impl App {
     ) -> Option<R> {
         let mode = self.mode();
         let window = self.script_window()?;
+        let other_windows = self.other_windows();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
         let before = data_fingerprint(&d.db);
@@ -1244,6 +1245,7 @@ impl App {
             disk,
             finds: Vec::new(),
             triggers: (!self.from_trigger).then_some(&d.triggers),
+            other_windows,
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -1513,6 +1515,7 @@ impl App {
         // Evaluated like FileMaker's: in the window's context (Get
         // functions see the found set and record) with the script globals.
         let window = self.script_window();
+        let other_windows = self.other_windows();
         let values: Vec<String> = match (self.doc.as_mut(), self.engine.as_mut(), window) {
             (Some(d), Some(e), Some(window)) => {
                 let mut host = AppHost {
@@ -1522,6 +1525,7 @@ impl App {
                     disk: Default::default(),
                     finds: Vec::new(),
                     triggers: None,
+                    other_windows,
                 };
                 self.watches
                     .iter()
@@ -2852,11 +2856,16 @@ struct AppHost<'a> {
     /// The file's script triggers, fired by steps (`None` in a triggered
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
+    /// SCH-05 v1.2: the other open files' windows ([`App::other_windows`]).
+    other_windows: Vec<(String, String)>,
 }
 
 impl script::Host for AppHost<'_> {
     fn db(&mut self) -> &mut Database {
         self.db
+    }
+    fn other_windows(&mut self) -> Vec<(String, String)> {
+        self.other_windows.clone()
     }
     fn preview_pages(&mut self) -> usize {
         let w = &self.window;
@@ -3912,6 +3921,7 @@ fn system_form(raw: &str, dt: fmp12::schema::DataType, loc: &fmp12::schema::Loca
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         windows::begin_frame(ui.ctx());
+        windows::list_files(self);
         // Quitting: everything is written first, or asked about.
         if ui.input(|i| i.viewport().close_requested()) && !self.quit() {
             ui.ctx()
@@ -4542,13 +4552,24 @@ pub(crate) mod tests {
         Some(app)
     }
 
-    /// Contacts runs "Sort by Name" from the Contact List's OnLayoutEnter
-    /// trigger when it opens.
+    /// Contacts opens on the layout its file options name, Contact Details
+    /// (APP-02 v1.1 §2.6: bit `0040` and layout 3; the old rule opened the
+    /// first layout), which has no OnLayoutEnter. Going to the Contact
+    /// List runs its OnLayoutEnter, "Sort by Name".
     #[test]
     fn layout_enter_trigger_on_open() {
         let Some(mut app) = template("Contacts") else {
             return;
         };
+        let d = app.doc.as_ref().unwrap();
+        assert_eq!(d.layouts[app.layout].name, "Contact Details");
+        assert!(app.trigger_queue.is_empty());
+        let list = d
+            .layouts
+            .iter()
+            .position(|l| l.name == "Contact List")
+            .unwrap();
+        app.go_to_layout(list);
         assert_eq!(app.trigger_queue.front().map(|t| t.0), Some(3));
         app.run_triggers();
         let t = app.table().unwrap();
