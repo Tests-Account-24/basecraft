@@ -2973,17 +2973,29 @@ mod tests {
             .unwrap()
             .id;
         fmstore::layouts::set_layout_menu_set(&mut b, other, 0, who, st).unwrap();
+        // v1.2 M11: there `Get ( CustomMenuSetName )` is the default
+        // set's name, empty for the standard set.
         let on_other = |b: Vec<u8>| {
             let mut app = App::default();
             app.open("Shop".into(), b);
             let d = app.doc.as_ref().unwrap();
             app.layout = d.layouts.iter().position(|l| l.id == other).unwrap();
-            show(&mut app).0
+            let e = app.engine.as_ref().unwrap();
+            let c = script::text::Names {
+                db: &d.db,
+                scripts: &e.scripts,
+            }
+            .compile("Get ( CustomMenuSetName )")
+            .unwrap();
+            let v = app.with_host(|e, h| e.evaluate(h, &c)).unwrap().unwrap();
+            (show(&mut app).0, v.to_text())
         };
-        let labels = on_other(b.clone());
+        let (labels, name) = on_other(b.clone());
         assert!(labels.len() > 3, "the standard default: {labels:?}");
+        assert_eq!(name, "", "M11 standard default");
         fmstore::menus::write_default_set(&mut b, ms1, st).unwrap();
-        let labels = on_other(b);
+        let (labels, name) = on_other(b);
+        assert_eq!(name, "MS1", "M11 custom default");
         assert_eq!(
             labels,
             [
@@ -2992,6 +3004,27 @@ mod tests {
                 l("Fenêtre", "Window")
             ],
             "§2.4 default set"
+        );
+    }
+
+    /// SCH-08 v1.3 M12: Create › Blank's file has `40/01` keys `00` =
+    /// `01 01`, `04` = `00000001`, `18` = `01 01`, `20` = `01`.
+    #[test]
+    fn blank_file_menu_set_header() {
+        let b = crate::launch::blank_file().unwrap();
+        let items = fmstore::tree::scan_items(&b).unwrap();
+        let key = |k: u8| {
+            let k = fmstore::tree::ItemKey::value(vec![vec![0x40], vec![0x01], vec![k]]);
+            let v = items.iter().find(|(i, _)| *i == k).map(|(_, v)| v.clone());
+            v.map(|v| v.iter().map(|x| format!("{x:02X}")).collect::<String>())
+        };
+        let got: Vec<_> = [0x00, 0x04, 0x18, 0x20].map(key).into();
+        let want = ["0101", "00000001", "0101", "01"].map(|s| Some(s.to_string()));
+        assert_eq!(got, want, "M12");
+        assert_eq!(
+            fmstore::menus::read_default_set(&b).unwrap(),
+            1,
+            "M12 read back"
         );
     }
 }

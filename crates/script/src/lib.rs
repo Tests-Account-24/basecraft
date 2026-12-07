@@ -147,6 +147,16 @@ pub struct Window {
     pub object: String,
     /// What only the application knows: the file, the screen, Quick Find.
     pub host: HostInfo,
+    /// SCH-05 v1.4: its place in the stacking order of every open file's
+    /// windows, higher in front ([`stack_stamp`]).
+    pub z: u64,
+}
+
+/// SCH-05 v1.4: a stamp above every one given before, for the window
+/// brought to the front ([`Window::z`]).
+pub fn stack_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The host's answers to `Get ( FileName )`, `Get ( ScreenWidth )`…,
@@ -223,6 +233,7 @@ impl Default for Window {
             last_find: Vec::new(),
             object: String::new(),
             host: HostInfo::default(),
+            z: 0,
         }
     }
 }
@@ -353,10 +364,21 @@ pub trait Host {
     fn database_folder(&mut self) -> Option<std::path::PathBuf> {
         None
     }
-    /// SCH-05 v1.2: the other open files' windows as `(file, window)`,
-    /// for `WindowNames`.
-    fn other_windows(&mut self) -> Vec<(String, String)> {
+    /// SCH-05 v1.2: the other open files' windows as `(file, window,`
+    /// [`Window::z`]`)`, for `WindowNames`.
+    fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         Vec::new()
+    }
+    /// SCH-05 v1.4 (X13): Select Window on another file's window `name`
+    /// brings it to the front; false when no such window.
+    fn raise_window(&mut self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+    /// SCH-05 v1.3 (X12): Close File on a data source closes the window
+    /// Open File opened for the file at `path`.
+    fn close_source_file(&mut self, path: &std::path::Path) {
+        let _ = path;
     }
     /// Import Records from a folder (IO-06): [`files::Disk::folder`].
     fn folder_source(
@@ -1058,9 +1080,6 @@ struct ScriptEnv<'a> {
     /// SCH-05: the files Open File opened through a data source, after
     /// this one in `DatabaseNames`.
     sources: &'a [(u32, std::path::PathBuf)],
-    /// SCH-05 v1.2: every open file's windows as `(file, window)`, this
-    /// file's first (the script's window, then the others, front first).
-    windows: Vec<(String, String)>,
 }
 
 impl engine::Env for ScriptEnv<'_> {
@@ -1098,22 +1117,6 @@ impl engine::Env for ScriptEnv<'_> {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 }))
-                .collect();
-            return Some(Ok(Value::text(names.join("\r"))));
-        }
-        // SCH-05 v1.2 X11: no argument, every file's windows; `""` this
-        // file's; a name, that file's.
-        if name == "WindowNames" {
-            let want = match args.first().map(Value::to_text) {
-                None => None,
-                Some(f) if f.is_empty() => self.windows.first().map(|(f, _)| f.clone()),
-                Some(f) => Some(f),
-            };
-            let names: Vec<&str> = self
-                .windows
-                .iter()
-                .filter(|(f, _)| want.as_ref().is_none_or(|w| w.eq_ignore_ascii_case(f)))
-                .map(|(_, w)| w.as_str())
                 .collect();
             return Some(Ok(Value::text(names.join("\r"))));
         }
@@ -1712,7 +1715,20 @@ impl Engine {
     fn eval(&mut self, host: &mut dyn Host, frame: &mut Frame, c: &Calc) -> Result<Value, u32> {
         let (table, to, record) = Self::context(host);
         let w = host.window().clone();
-        let others = host.other_windows();
+        // SCH-05 v1.4 (X13): every open file's windows in stacking order,
+        // front first, for `WindowNames` (the record's calculation fields
+        // too, through the database).
+        let own = w.host.file_name.clone();
+        let mut all: Vec<(u64, String, String)> = std::iter::once(&w)
+            .chain(self.windows.iter().rev())
+            .map(|x| (x.z, own.clone(), x.name.clone()))
+            .chain(host.other_windows().into_iter().map(|(f, n, z)| (z, f, n)))
+            .collect();
+        all.sort_by_key(|x| std::cmp::Reverse(x.0));
+        host.db().windows = engine::Windows {
+            file: own,
+            all: all.into_iter().map(|(_, f, n)| (f, n)).collect(),
+        };
         let db = host.db();
         let layout = db.layouts.iter().find(|l| l.id == w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
@@ -1846,12 +1862,6 @@ impl Engine {
         flags.insert("recordopenstate", num(state));
         flags.insert("recordopencount", num(self.open.is_some() as usize));
         let db: &Database = db;
-        let own = w.host.file_name.clone();
-        let windows = std::iter::once(&w.name)
-            .chain(self.windows.iter().rev().map(|x| &x.name))
-            .map(|n| (own.clone(), n.clone()))
-            .chain(others)
-            .collect();
         let mut env = ScriptEnv {
             locals: &mut frame.locals,
             globals: &mut self.session.globals,
@@ -1865,7 +1875,6 @@ impl Engine {
                 persistent: &self.more.persistent,
             },
             sources: &self.more.open_sources,
-            windows,
         };
         // The window's found set and sort: summary fields, GetSummary,
         // GetNthRecord.

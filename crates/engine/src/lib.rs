@@ -227,6 +227,35 @@ pub struct Database {
     pub saved: SavedRecords,
     /// What the stored calculations depend on, per table (CAL-03).
     pub recalc: Recalc,
+    /// SCH-05 v1.4: the open files' windows, for `WindowNames` in any
+    /// calculation; set by the application and a running script.
+    pub windows: Windows,
+}
+
+/// SCH-05 v1.4 (X13): this file's name and every open file's windows as
+/// `(file, window)`, in stacking order, front first.
+#[derive(Debug, Clone, Default)]
+pub struct Windows {
+    pub file: String,
+    pub all: Vec<(String, String)>,
+}
+
+impl Windows {
+    /// `WindowNames` (no argument: every file's windows; `""`: this
+    /// file's; a name: that file's).
+    pub fn names(&self, file: Option<&str>) -> String {
+        let want = match file {
+            Some("") => Some(self.file.as_str()),
+            f => f,
+        };
+        let names: Vec<&str> = self
+            .all
+            .iter()
+            .filter(|(f, _)| want.is_none_or(|w| w.eq_ignore_ascii_case(f)))
+            .map(|(_, w)| w.as_str())
+            .collect();
+        names.join("\r")
+    }
 }
 
 /// Fingerprints of the records of the last file images loaded or saved
@@ -514,6 +543,7 @@ impl Database {
         Ok(Database {
             saved,
             recalc: Recalc::default(),
+            windows: Windows::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -3102,7 +3132,15 @@ impl calc::Context for RecordContext<'_, '_> {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, calc::EvalError>> {
-        self.env.as_mut()?.host_function(name, args)
+        if let Some(r) = self.env.as_mut().and_then(|e| e.host_function(name, args)) {
+            return Some(r);
+        }
+        // SCH-05 v1.4: every open file's windows, a calculation field too.
+        let w = &self.db.windows;
+        (name == "WindowNames" && !w.all.is_empty()).then(|| {
+            let file = args.first().map(Value::to_text);
+            Ok(Value::text(w.names(file.as_deref())))
+        })
     }
 
     fn variable(&mut self, name: &str, repetition: usize) -> Value {
@@ -3411,6 +3449,7 @@ pub(crate) mod tests {
             pictures: BTreeMap::new(),
             saved: Default::default(),
             recalc: Default::default(),
+            windows: Default::default(),
         }
     }
 

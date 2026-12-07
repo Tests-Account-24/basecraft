@@ -174,6 +174,8 @@ impl App {
                 if !self.others.iter().chain([&*self]).any(|a| a.is_file(path)) {
                     let mut a = App::default();
                     a.load_path(path);
+                    // SCH-05 v1.4: in front of every file's windows.
+                    a.win.z = script::stack_stamp();
                     self.others.push(a);
                 }
                 #[cfg(target_arch = "wasm32")]

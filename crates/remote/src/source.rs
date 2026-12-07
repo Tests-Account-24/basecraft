@@ -439,6 +439,7 @@ impl Remote {
             pictures: Default::default(),
             saved: Default::default(),
             recalc: Default::default(),
+            windows: Default::default(),
         };
         let mut layouts = Vec::new();
         for name in names {

@@ -479,6 +479,11 @@ impl Engine {
             NEW_WINDOW => self.new_window(host, frame, s, s.inline_id().filter(|_| s.arg == 5)),
             SELECT_WINDOW => (|| {
                 if let Some(name) = self.window_name(host, frame, s)? {
+                    // SCH-05 v1.4 X13: another file's window comes to the
+                    // front; the script stays in its file's front window.
+                    if self.window_at(host, &name).is_err() && host.raise_window(&name) {
+                        return Ok(Flow::Next);
+                    }
                     self.select_window(host, &name)?;
                 }
                 Ok(Flow::Next)
@@ -607,7 +612,11 @@ impl Engine {
                     .and_then(|v| fmstore::tables::parse_id_value(&v))
                     .unwrap_or(0);
                 if s.id == CLOSE_FILE {
-                    // 🔸 a source not open: nothing, error 0.
+                    // 🔸 a source not open: nothing, error 0. Its window
+                    // closes too (v1.3 X12).
+                    for (_, p) in self.more.open_sources.iter().filter(|(src, _)| *src == id) {
+                        host.close_source_file(p);
+                    }
                     self.more.open_sources.retain(|(src, _)| *src != id);
                     Ok(Flow::Next)
                 } else {
@@ -1326,7 +1335,8 @@ impl Engine {
             return Ok(());
         };
         self.commit(host)?;
-        let w = self.windows.remove(i);
+        let mut w = self.windows.remove(i);
+        w.z = crate::stack_stamp();
         let old = std::mem::replace(host.window(), w);
         self.windows.push(old);
         Ok(())
@@ -1397,6 +1407,7 @@ impl Engine {
         w.object.clear();
         w.portal_row = 0;
         w.hidden = false;
+        w.z = crate::stack_stamp();
         apply_geometry(&mut w, geo);
         let old = std::mem::replace(host.window(), w);
         self.windows.push(old);

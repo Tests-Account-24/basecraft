@@ -11,37 +11,59 @@
 //! (the browser, the UI tests). Activating a window brings it to the front.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 
 use crate::{App, Mode, design};
 
+/// A file's windows, front first, with their [`script::Window::z`].
+type Stacked = Vec<(String, u64)>;
+
 thread_local! {
     /// SCH-05 v1.2: every open file's `(file, windows)`, in opening order,
     /// listed by the main window each frame ([`list_files`]).
-    static FILES: std::cell::RefCell<Vec<(String, Vec<String>)>> = Default::default();
+    static FILES: std::cell::RefCell<Vec<(String, Stacked)>> = Default::default();
 }
 
 /// Lists the main window's file and the other open files for
-/// [`App::other_windows`].
-pub fn list_files(main: &App) {
-    let all = std::iter::once(main)
+/// [`App::other_windows`], and gives each file's calculations every
+/// file's windows (SCH-05 v1.4: `WindowNames` in a calculation field).
+pub fn list_files(main: &mut App) {
+    let all = std::iter::once(&*main)
         .chain(&main.others)
         .filter_map(App::file_windows)
         .collect();
     FILES.with_borrow_mut(|f| *f = all);
+    let lists: Vec<_> = std::iter::once(&*main)
+        .chain(&main.others)
+        .map(App::all_windows)
+        .collect();
+    let docs =
+        std::iter::once(main.doc.as_mut()).chain(main.others.iter_mut().map(|a| a.doc.as_mut()));
+    for (d, all) in docs.zip(lists) {
+        if let Some(d) = d {
+            d.db.windows = engine::Windows {
+                file: d.name.clone(),
+                all,
+            };
+        }
+    }
 }
 
 impl App {
-    fn file_windows(&self) -> Option<(String, Vec<String>)> {
-        Some((self.doc.as_ref()?.name.clone(), self.window_names()))
+    fn file_windows(&self) -> Option<(String, Stacked)> {
+        let front = std::iter::once((self.front_name(), self.win.z));
+        let back = self.engine.iter().flat_map(|e| e.windows.iter().rev());
+        let all = front.chain(back.map(|w| (w.name.clone(), w.z))).collect();
+        Some((self.doc.as_ref()?.name.clone(), all))
     }
 
     /// SCH-05 v1.2 (`WindowNames`): the other open files' windows as
-    /// `(file, window)`: those listed this frame, with this file's own
+    /// `(file, window, z)`: those listed this frame, with this file's own
     /// other files as they are now (one a script just opened).
-    pub fn other_windows(&self) -> Vec<(String, String)> {
+    pub fn other_windows(&self) -> Vec<(String, String, u64)> {
         let own = self.doc.as_ref().map(|d| d.name.as_str());
         let mut files = FILES.with_borrow(Clone::clone);
         for (name, wins) in self.others.iter().filter_map(App::file_windows) {
@@ -53,8 +75,46 @@ impl App {
         files
             .into_iter()
             .filter(|(n, _)| Some(n.as_str()) != own)
-            .flat_map(|(n, ws)| ws.into_iter().map(move |w| (n.clone(), w)))
+            .flat_map(|(n, ws)| ws.into_iter().map(move |(w, z)| (n.clone(), w, z)))
             .collect()
+    }
+
+    /// SCH-05 v1.4 (X13): every open file's windows as `(file, window)`,
+    /// in stacking order, front first.
+    pub fn all_windows(&self) -> Vec<(String, String)> {
+        let Some((own, mine)) = self.file_windows() else {
+            return Vec::new();
+        };
+        let mine = mine.into_iter().map(|(w, z)| (own.clone(), w, z));
+        let mut all: Vec<_> = mine.chain(self.other_windows()).collect();
+        all.sort_by_key(|w| std::cmp::Reverse(w.2));
+        all.into_iter().map(|(f, w, _)| (f, w)).collect()
+    }
+
+    /// After a script: the other files' windows Select Window brought
+    /// forward, and the files Close File closed (SCH-05 v1.3 X12, v1.4).
+    // ponytail: only this file's own other files (those its Open File
+    // opened); a raise of another file's window is lost.
+    pub fn other_files_changed(&mut self, raised: &[(String, String, u64)], closed: &[PathBuf]) {
+        for a in &mut self.others {
+            let Some(name) = a.doc.as_ref().map(|d| d.name.clone()) else {
+                continue;
+            };
+            for (_, w, z) in raised.iter().filter(|r| r.0 == name) {
+                if *w == a.front_name() {
+                    a.win.z = *z;
+                } else if let Some(i) = a.bg_index(w)
+                    && let Some(e) = a.engine.as_mut()
+                {
+                    e.windows[i].z = *z;
+                }
+            }
+            if closed.iter().any(|p| a.is_file(p)) {
+                a.close_file();
+                FILES.with_borrow_mut(|f| f.retain(|(n, _)| *n != name));
+            }
+        }
+        self.others.retain(App::busy);
     }
 }
 
@@ -257,6 +317,7 @@ impl App {
             // The window left behind is now the most recently active.
             let w = e.windows.remove(i);
             e.windows.push(w);
+            self.win.z = script::stack_stamp();
         }
     }
 
@@ -448,12 +509,15 @@ impl App {
         if let Some(n) = self.wins.close.take() {
             self.close_named(&n);
         }
-        if let Some(n) = self.wins.activate.take()
-            && n != self.front_name()
-        {
-            self.select_window(&n);
-            // The user chose it: no focus command back to it.
-            self.wins.last_front = self.front_name();
+        if let Some(n) = self.wins.activate.take() {
+            if n != self.front_name() {
+                self.select_window(&n);
+                // The user chose it: no focus command back to it.
+                self.wins.last_front = self.front_name();
+            } else {
+                // SCH-05 v1.4: in front of every file's windows.
+                self.win.z = script::stack_stamp();
+            }
         }
     }
 

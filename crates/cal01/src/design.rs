@@ -112,8 +112,8 @@ pub trait Design {
     fn database_names(&self) -> Vec<String>;
     /// `WindowNames`: front first.
     fn window_names(&self) -> Vec<String>;
-    /// SCH-05 v1.2: every open file's windows as `(file, window)`, the
-    /// current file's first. Default: the current file's only.
+    /// SCH-05 v1.4: every open file's windows as `(file, window)`, in
+    /// stacking order, front first. Default: the current file's only.
     fn all_windows(&self) -> Vec<(String, String)> {
         let f = self.file_name();
         self.window_names()
@@ -218,8 +218,8 @@ pub fn call(f: &str, args: &[String], d: Option<&dyn Design>) -> String {
     let current = file.is_empty() || same(file, &d.file_name());
     match f {
         "DatabaseNames" => return lines(d.database_names()),
-        // SCH-05 v1.2 (X11): no argument lists every file's windows, `""`
-        // the current file's, a name that file's.
+        // SCH-05 v1.2 (X11), v1.4 (X13): no argument lists every file's
+        // windows, `""` the current file's, a name that file's, front first.
         "WindowNames" if args.is_empty() => {
             return lines(d.all_windows().into_iter().map(|(_, w)| w));
         }
