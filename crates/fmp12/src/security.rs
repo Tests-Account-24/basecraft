@@ -510,14 +510,66 @@ impl Account {
         self.id == 1
     }
 
-    /// Whether `password` is this account's password.
+    /// Whether `password` is this account's password (SEC-01 §2.5,
+    /// `fmstore::accounts::verify`).
     pub fn check_password(&self, password: &str) -> bool {
-        let Some(salt) = self.password.get(1..11) else {
-            return false;
-        };
-        self.kind == 0
-            && self.password.first() == Some(&1)
-            && self.password.get(11..31) == Some(&password_hash(password, salt)[..])
+        fmstore::accounts::verify(&self.to_store(), &nfd(password))
+    }
+
+    /// The account as `fmstore::accounts` reads it (an account that is not
+    /// a FileMaker one has no verifier: it never matches).
+    pub fn to_store(&self) -> fmstore::accounts::Account {
+        let s = self.status();
+        fmstore::accounts::Account {
+            id: self.id,
+            name: self.name.clone(),
+            verifier: if self.kind == 0 {
+                self.password.clone()
+            } else {
+                Vec::new()
+            },
+            privilege_set: self.privilege_set,
+            description: self.description.clone(),
+            set_time: Some(fmstore::accounts::SetTime {
+                year: s.year,
+                month: s.month,
+                day: s.day,
+                seconds: s.seconds,
+                micros: s.micros,
+            }),
+        }
+    }
+
+    /// An account read by `fmstore::accounts` (SEC-01 §2.6); `kind` is key
+    /// 02 (SEC-05, read here).
+    fn from_store(a: fmstore::accounts::Account, kind: u8) -> Account {
+        let t = a.set_time.unwrap_or(fmstore::accounts::SetTime {
+            year: 1024,
+            month: 1,
+            day: 1,
+            seconds: 0,
+            micros: 0,
+        });
+        Account {
+            id: a.id,
+            name: localize(&a.name),
+            privilege_set: a.privilege_set,
+            kind,
+            active: a.active(),
+            must_change: a.change_required(),
+            // The flags live in `active` and `must_change` ([`Account::status`]
+            // puts them back), so equal accounts compare equal.
+            stamp: Stamp {
+                year: t.year,
+                month: t.month,
+                day: t.day,
+                seconds: t.seconds,
+                micros: t.micros & !(INACTIVE | MUST_CHANGE),
+            },
+            password: a.verifier,
+            description: a.description,
+            raw_name: a.name,
+        }
     }
 
     /// Sets a new password (new salt), stamped now, flags kept.
@@ -565,89 +617,19 @@ pub struct Security {
 
 // ---------------------------------------------------------------- passwords
 
-/// FileMaker's fixed 30-byte pepper.
-const PEPPER: &[u8; 30] =
-    b"FileMaker, Inc.\0\xca\x3c\x23\x90\xa5\x5b\x71\x74\xb6\x1d\xf5\xb2\x6d\x00";
+/// A password in NFD (UAX #15), as SEC-01 §2.5 hashes it: fmstore's own
+/// table covers Latin letters only, so the full normaliser runs here.
+pub fn nfd(password: &str) -> String {
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(password)
+        .into_owned()
+}
 
-/// Precomposed Latin letters (U+00C0–U+017F) and their decomposition: a
-/// password's text is decomposed before it is hashed.
-/// ponytail: Latin-1 and Latin Extended-A only; other text is hashed as
-/// typed (right for characters FileMaker does not decompose).
-#[rustfmt::skip]
-const DECOMPOSE: &[(u16, u16, u16)] = &[
-    (0x00C0, 0x0041, 0x0300), (0x00C1, 0x0041, 0x0301), (0x00C2, 0x0041, 0x0302), (0x00C3, 0x0041, 0x0303),
-    (0x00C4, 0x0041, 0x0308), (0x00C5, 0x0041, 0x030A), (0x00C7, 0x0043, 0x0327), (0x00C8, 0x0045, 0x0300),
-    (0x00C9, 0x0045, 0x0301), (0x00CA, 0x0045, 0x0302), (0x00CB, 0x0045, 0x0308), (0x00CC, 0x0049, 0x0300),
-    (0x00CD, 0x0049, 0x0301), (0x00CE, 0x0049, 0x0302), (0x00CF, 0x0049, 0x0308), (0x00D1, 0x004E, 0x0303),
-    (0x00D2, 0x004F, 0x0300), (0x00D3, 0x004F, 0x0301), (0x00D4, 0x004F, 0x0302), (0x00D5, 0x004F, 0x0303),
-    (0x00D6, 0x004F, 0x0308), (0x00D9, 0x0055, 0x0300), (0x00DA, 0x0055, 0x0301), (0x00DB, 0x0055, 0x0302),
-    (0x00DC, 0x0055, 0x0308), (0x00DD, 0x0059, 0x0301), (0x00E0, 0x0061, 0x0300), (0x00E1, 0x0061, 0x0301),
-    (0x00E2, 0x0061, 0x0302), (0x00E3, 0x0061, 0x0303), (0x00E4, 0x0061, 0x0308), (0x00E5, 0x0061, 0x030A),
-    (0x00E7, 0x0063, 0x0327), (0x00E8, 0x0065, 0x0300), (0x00E9, 0x0065, 0x0301), (0x00EA, 0x0065, 0x0302),
-    (0x00EB, 0x0065, 0x0308), (0x00EC, 0x0069, 0x0300), (0x00ED, 0x0069, 0x0301), (0x00EE, 0x0069, 0x0302),
-    (0x00EF, 0x0069, 0x0308), (0x00F1, 0x006E, 0x0303), (0x00F2, 0x006F, 0x0300), (0x00F3, 0x006F, 0x0301),
-    (0x00F4, 0x006F, 0x0302), (0x00F5, 0x006F, 0x0303), (0x00F6, 0x006F, 0x0308), (0x00F9, 0x0075, 0x0300),
-    (0x00FA, 0x0075, 0x0301), (0x00FB, 0x0075, 0x0302), (0x00FC, 0x0075, 0x0308), (0x00FD, 0x0079, 0x0301),
-    (0x00FF, 0x0079, 0x0308), (0x0100, 0x0041, 0x0304), (0x0101, 0x0061, 0x0304), (0x0102, 0x0041, 0x0306),
-    (0x0103, 0x0061, 0x0306), (0x0104, 0x0041, 0x0328), (0x0105, 0x0061, 0x0328), (0x0106, 0x0043, 0x0301),
-    (0x0107, 0x0063, 0x0301), (0x0108, 0x0043, 0x0302), (0x0109, 0x0063, 0x0302), (0x010A, 0x0043, 0x0307),
-    (0x010B, 0x0063, 0x0307), (0x010C, 0x0043, 0x030C), (0x010D, 0x0063, 0x030C), (0x010E, 0x0044, 0x030C),
-    (0x010F, 0x0064, 0x030C), (0x0112, 0x0045, 0x0304), (0x0113, 0x0065, 0x0304), (0x0114, 0x0045, 0x0306),
-    (0x0115, 0x0065, 0x0306), (0x0116, 0x0045, 0x0307), (0x0117, 0x0065, 0x0307), (0x0118, 0x0045, 0x0328),
-    (0x0119, 0x0065, 0x0328), (0x011A, 0x0045, 0x030C), (0x011B, 0x0065, 0x030C), (0x011C, 0x0047, 0x0302),
-    (0x011D, 0x0067, 0x0302), (0x011E, 0x0047, 0x0306), (0x011F, 0x0067, 0x0306), (0x0120, 0x0047, 0x0307),
-    (0x0121, 0x0067, 0x0307), (0x0122, 0x0047, 0x0327), (0x0123, 0x0067, 0x0327), (0x0124, 0x0048, 0x0302),
-    (0x0125, 0x0068, 0x0302), (0x0128, 0x0049, 0x0303), (0x0129, 0x0069, 0x0303), (0x012A, 0x0049, 0x0304),
-    (0x012B, 0x0069, 0x0304), (0x012C, 0x0049, 0x0306), (0x012D, 0x0069, 0x0306), (0x012E, 0x0049, 0x0328),
-    (0x012F, 0x0069, 0x0328), (0x0130, 0x0049, 0x0307), (0x0134, 0x004A, 0x0302), (0x0135, 0x006A, 0x0302),
-    (0x0136, 0x004B, 0x0327), (0x0137, 0x006B, 0x0327), (0x0139, 0x004C, 0x0301), (0x013A, 0x006C, 0x0301),
-    (0x013B, 0x004C, 0x0327), (0x013C, 0x006C, 0x0327), (0x013D, 0x004C, 0x030C), (0x013E, 0x006C, 0x030C),
-    (0x0143, 0x004E, 0x0301), (0x0144, 0x006E, 0x0301), (0x0145, 0x004E, 0x0327), (0x0146, 0x006E, 0x0327),
-    (0x0147, 0x004E, 0x030C), (0x0148, 0x006E, 0x030C), (0x014C, 0x004F, 0x0304), (0x014D, 0x006F, 0x0304),
-    (0x014E, 0x004F, 0x0306), (0x014F, 0x006F, 0x0306), (0x0150, 0x004F, 0x030B), (0x0151, 0x006F, 0x030B),
-    (0x0154, 0x0052, 0x0301), (0x0155, 0x0072, 0x0301), (0x0156, 0x0052, 0x0327), (0x0157, 0x0072, 0x0327),
-    (0x0158, 0x0052, 0x030C), (0x0159, 0x0072, 0x030C), (0x015A, 0x0053, 0x0301), (0x015B, 0x0073, 0x0301),
-    (0x015C, 0x0053, 0x0302), (0x015D, 0x0073, 0x0302), (0x015E, 0x0053, 0x0327), (0x015F, 0x0073, 0x0327),
-    (0x0160, 0x0053, 0x030C), (0x0161, 0x0073, 0x030C), (0x0162, 0x0054, 0x0327), (0x0163, 0x0074, 0x0327),
-    (0x0164, 0x0054, 0x030C), (0x0165, 0x0074, 0x030C), (0x0168, 0x0055, 0x0303), (0x0169, 0x0075, 0x0303),
-    (0x016A, 0x0055, 0x0304), (0x016B, 0x0075, 0x0304), (0x016C, 0x0055, 0x0306), (0x016D, 0x0075, 0x0306),
-    (0x016E, 0x0055, 0x030A), (0x016F, 0x0075, 0x030A), (0x0170, 0x0055, 0x030B), (0x0171, 0x0075, 0x030B),
-    (0x0172, 0x0055, 0x0328), (0x0173, 0x0075, 0x0328), (0x0174, 0x0057, 0x0302), (0x0175, 0x0077, 0x0302),
-    (0x0176, 0x0059, 0x0302), (0x0177, 0x0079, 0x0302), (0x0178, 0x0059, 0x0308), (0x0179, 0x005A, 0x0301),
-    (0x017A, 0x007A, 0x0301), (0x017B, 0x005A, 0x0307), (0x017C, 0x007A, 0x0307), (0x017D, 0x005A, 0x030C),
-    (0x017E, 0x007A, 0x030C),
-];
-
-/// FileMaker's password hash: the text's UTF-16 units (decomposed; a space
-/// before a leading combining mark), each XOR-ed with two bytes of the
-/// pepper, then PBKDF2-HMAC-SHA1 with the 10-byte salt, 1 iteration, 20
-/// bytes. One iteration of PBKDF2 for 20 bytes is HMAC(P, salt ‖ 00000001).
+/// SEC-01 §2.5: PBKDF2-HMAC-SHA1 of the masked UTF-16BE NFD password,
+/// through `fmstore::accounts`.
 pub fn password_hash(password: &str, salt: &[u8]) -> [u8; 20] {
-    use hmac::{KeyInit, Mac};
-    let mut units: Vec<u16> = Vec::new();
-    for u in password.encode_utf16() {
-        if units.is_empty() && (0x300..0x370).contains(&u) {
-            units.push(0x20);
-        }
-        match DECOMPOSE.binary_search_by_key(&u, |d| d.0) {
-            Ok(i) => units.extend([DECOMPOSE[i].1, DECOMPOSE[i].2]),
-            Err(_) => units.push(u),
-        }
-    }
-    let p: Vec<u8> = units
-        .iter()
-        .enumerate()
-        .flat_map(|(i, u)| {
-            let k = (PEPPER[2 * i % 30] as u16) << 8 | PEPPER[(2 * i + 1) % 30] as u16;
-            (u ^ k).to_be_bytes()
-        })
-        .collect();
     let mut out = [0; 20];
-    if let Ok(mut m) = hmac::Hmac::<sha1::Sha1>::new_from_slice(&p) {
-        m.update(salt);
-        m.update(&[0, 0, 0, 1]);
-        out.copy_from_slice(&m.finalize().into_bytes());
-    }
+    out.copy_from_slice(&fmstore::accounts::password_hash(&nfd(password), salt));
     out
 }
 
@@ -746,7 +728,9 @@ impl Security {
     pub fn load(file: &File) -> Result<Security, Error> {
         // [`parse`] reads `[2]` and `[23]` only.
         let entries = write::entries_where(file, |a, _| a == 2 || a == 23)?;
-        Ok(parse(&entries))
+        let mut sec = parse(&entries);
+        sec.accounts = read_accounts(file, &entries)?;
+        Ok(sec)
     }
 
     pub fn account(&self, id: u32) -> Option<&Account> {
@@ -758,27 +742,25 @@ impl Security {
     }
 
     /// Account names are not case-sensitive.
+    /// (SEC-01 §2.8: `fmstore::accounts::find`, not trimmed, never the guest.)
     pub fn account_named(&self, name: &str) -> Option<&Account> {
-        let n = name.to_lowercase();
-        self.accounts
-            .iter()
-            .find(|a| !a.is_guest() && a.name.to_lowercase() == n)
+        let all: Vec<_> = self.accounts.iter().map(Account::to_store).collect();
+        self.account(fmstore::accounts::find(&all, name)?.id)
     }
 
     /// Logs in with an account name and password, as FileMaker does: the
     /// inactive check comes before the password, the password-change check
     /// after it.
     pub fn login(&self, name: &str, password: &str) -> Result<Session, LoginError> {
-        let a = self.account_named(name).ok_or(LoginError::Invalid)?;
-        if a.kind != 0 {
-            return Err(LoginError::Invalid);
-        }
-        if !a.active {
-            return Err(LoginError::Inactive);
-        }
-        if !a.check_password(password) {
-            return Err(LoginError::Invalid);
-        }
+        use fmstore::accounts::{self as store, Refusal};
+        let all: Vec<store::Account> = self.accounts.iter().map(Account::to_store).collect();
+        let id = store::login(&all, name, &nfd(password))
+            .map_err(|r| match r {
+                Refusal::Invalid => LoginError::Invalid,
+                Refusal::Inactive => LoginError::Inactive,
+            })?
+            .id;
+        let a = self.account(id).ok_or(LoginError::Invalid)?;
         if a.must_change || self.expired(a) {
             return Err(LoginError::MustChange);
         }
@@ -957,6 +939,27 @@ pub fn localize(s: &str) -> String {
     s.replace('\u{e002}', "Guest")
 }
 
+/// The accounts, read by `fmstore::accounts` (SEC-01 §2.6). Key 02 (the
+/// authentication type, SEC-05) is read here; so is the guest's name when
+/// fmstore leaves it empty (its `10/00`–`10/01` form, 🔸).
+fn read_accounts(file: &File, entries: &[Entry]) -> Result<Vec<Account>, Error> {
+    let legacy = members(entries, &[23, 1, 5]);
+    Ok(fmstore::accounts::read_accounts(file.bytes())?
+        .into_iter()
+        .map(|mut a| {
+            let m = legacy.get(&a.id);
+            if a.name.is_empty() {
+                a.name = m.map(|m| text_at(m, &[], 16)).unwrap_or_default();
+            }
+            let kind = m
+                .and_then(|m| get(m, &[], 2))
+                .and_then(|v| v.first().copied())
+                .unwrap_or(0);
+            Account::from_store(a, kind)
+        })
+        .collect())
+}
+
 pub fn accounts(file: &File) -> Result<Vec<Account>, Error> {
     Ok(Security::load(file)?.accounts)
 }
@@ -1061,33 +1064,6 @@ fn parse(entries: &[Entry]) -> Security {
     let login = text_at(&acc_head, &[], 16);
     if !login.is_empty() {
         sec.auto_login = Some((login, text_at(&acc_head, &[], 6)));
-    }
-    for (id, m) in members(entries, &[23, 1, 5]) {
-        let raw_name = text_at(&m, &[], 16);
-        let stamp = get(&m, &[], 0x0A)
-            .and_then(|v| Stamp::decode(v))
-            .unwrap_or_default();
-        sec.accounts.push(Account {
-            id,
-            name: localize(&raw_name),
-            raw_name,
-            privilege_set: get(&m, &[], 0x0B)
-                .and_then(|v| read_len_int(v))
-                .unwrap_or(0) as u32,
-            kind: get(&m, &[], 2)
-                .and_then(|v| v.first().copied())
-                .unwrap_or(0),
-            description: text_at(&m, &[], 3),
-            active: stamp.micros & INACTIVE == 0,
-            must_change: stamp.micros & MUST_CHANGE != 0,
-            // The flags live in `active` and `must_change` ([`Account::status`]
-            // puts them back), so equal accounts compare equal.
-            stamp: Stamp {
-                micros: stamp.micros & !(INACTIVE | MUST_CHANGE),
-                ..stamp
-            },
-            password: get(&m, &[], 6).cloned().unwrap_or_default(),
-        });
     }
     for (id, m) in members(entries, &[23, 2, 5]) {
         let mut s = PrivilegeSet {
@@ -1317,11 +1293,19 @@ pub enum SaveError {
     /// A rule FileMaker enforces in Manage Security (message).
     Rule(String),
     File(Error),
+    /// The accounts changed: not written (SEC-01 §2.7, the integrity tag
+    /// `04` is not known, so FileMaker would refuse the file).
+    AccountsReadOnly,
 }
+
+/// Why accounts cannot be created or changed yet.
+pub const ACCOUNTS_READ_ONLY: &str =
+    "Accounts cannot be created or changed yet: the account integrity tag is unknown.";
 
 impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SaveError::AccountsReadOnly => f.write_str(ACCOUNTS_READ_ONLY),
             SaveError::NotFullAccess => {
                 f.write_str("Only an account with full access can change accounts and privileges.")
             }
@@ -1430,15 +1414,37 @@ fn validate(new: &Security, session: &Session) -> Result<(), SaveError> {
     Ok(())
 }
 
-/// Rebuilds `file` with the accounts, privilege sets and extended
-/// privileges of `new`, logged in as `session` (full access required).
+/// Rebuilds `file` with the privilege sets, extended privileges and
+/// "Log in using" of `new`, logged in as `session` (full access required).
+/// Accounts are read-only (SEC-01 §2.7): [`SaveError::AccountsReadOnly`]
+/// when `new`'s differ from the file's, nothing written.
+pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
+    if Security::load(file)?.accounts != new.accounts {
+        return Err(SaveError::AccountsReadOnly);
+    }
+    write_security(file, session, new)
+}
+
+/// [`save`] with account changes, for building protected test files in
+/// memory only: the accounts' key 04 it writes is BaseCraft's own, which
+/// FileMaker may refuse (SEC-01 §2.7).
+#[cfg(feature = "test-accounts")]
+pub fn save_test_accounts(
+    file: &File,
+    session: &Session,
+    new: &Security,
+) -> Result<Vec<u8>, SaveError> {
+    write_security(file, session, new)
+}
+
 /// Changed and new members are rewritten with their digests (key 04),
 /// deleted ones removed with their index entries; untouched members keep
 /// their bytes. Password data comes from [`Account::new`] and
 /// [`Account::set_password`] only.
-pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
+fn write_security(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
     let mut entries = write::entries_to_rewrite(file)?;
-    let old = parse(&entries);
+    let mut old = parse(&entries);
+    old.accounts = read_accounts(file, &entries)?;
     authorize(&old, new, session)?;
     validate(new, session)?;
     let mut add: Vec<Entry> = Vec::new();

@@ -13,7 +13,7 @@ mod sql;
 mod system;
 mod text;
 
-pub use datetime::{builtin_get, set_user_name};
+pub use datetime::{builtin_get, set_user_name, user_name};
 pub use json::to_cal01;
 pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, nic_addresses, set_application_language,

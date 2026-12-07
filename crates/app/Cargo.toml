@@ -69,6 +69,8 @@ odbc = ["engine/odbc"]
 workspace = true
 
 [dev-dependencies]
+# Protected test files in memory (`fmp12::security::save_test_accounts`).
+fmp12 = { path = "../fmp12", features = ["test-accounts"] }
 egui_kittest = { version = "0.37.0", features = ["eframe", "wgpu", "snapshot"] }
 egui_system_font_provider = "0.37.0"
 # Crops the visual snapshots (already in the build through egui_kittest).

@@ -88,7 +88,8 @@ pub fn set_user_name(name: Option<String>) {
     USER_NAME.with(|u| *u.borrow_mut() = name);
 }
 
-fn user_name() -> String {
+/// `Get ( UserName )`; also the login dialog's pre-filled account name.
+pub fn user_name() -> String {
     USER_NAME
         .with(|u| u.borrow().clone())
         .or_else(|| std::env::var("USERNAME").ok())

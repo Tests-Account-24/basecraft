@@ -1,7 +1,8 @@
 //! Accounts and privileges in the app: the login dialog a protected file
-//! shows when it opens, File › Manage › Security… (accounts and privilege
-//! sets, saved with their digests by `fmp12::security::save`), and the
-//! alert for actions the account's privileges refuse.
+//! shows when it opens (SEC-01 §2.3–2.4), File › Manage › Security…
+//! (accounts shown read-only, SEC-01 §2.7; privilege sets saved by
+//! `fmp12::security::save`), and the alert for actions the account's
+//! privileges refuse.
 //!
 //! Nothing here opens a file, or changes its security, without a login:
 //! the file opens only with an account name and password that match, and
@@ -127,9 +128,20 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Confirm Full Access Login" => "Confirmer la connexion avec accès intégral",
         "Confirm new password:" => "Confirmation du mot de passe :",
-        "The new passwords do not match." => "Les nouveaux mots de passe ne correspondent pas.",
-        "The password for this account must be changed." => {
-            "Vous devez modifier le mot de passe de votre compte FileMaker avant d'ouvrir ce fichier. Veuillez entrer votre ancien mot de passe une fois et votre nouveau mot de passe deux fois."
+        "Old password:" => "Ancien mot de passe :",
+        "Change Password" => fmstore::accounts::CHANGE_TITLE,
+        "Sign In as Guest" => fmstore::accounts::GUEST_BUTTON,
+        "You must change the password of your FileMaker account before opening this file.  Enter your old password once and your new password twice." => {
+            fmstore::accounts::CHANGE_TEXT
+        }
+        "The new password must be different from the old password." => {
+            fmstore::accounts::SAME_PASSWORD
+        }
+        "The passwords in the “New password” and “Confirm password” fields do not match. Try again." => {
+            fmstore::accounts::MISMATCH
+        }
+        "Accounts cannot be created or changed yet: the account integrity tag is unknown." => {
+            "Les comptes ne peuvent pas encore être créés ni modifiés : la balise d'intégrité des comptes est inconnue."
         }
         "Enter a full access account name and password to save these changes." => {
             "Saisissez le nom et le mot de passe d'un compte à accès intégral pour enregistrer ces modifications."
@@ -159,15 +171,28 @@ pub fn denied() -> &'static str {
     }
 }
 
-/// A protected file waiting for its login dialog.
+/// A protected file waiting for its login dialog (SEC-01 §2.3).
 pub struct Login {
     pub name: String,
     pub file: fmp12::File,
     pub path: Option<std::path::PathBuf>,
     pub account: String,
     pub password: String,
-    /// The account must change its password: the new one, typed twice.
-    pub change: Option<(String, String)>,
+    /// Failed logins of this opening: the 4th abandons it.
+    pub attempts: u32,
+    /// `[Guest]` is active: the dialog has the guest button.
+    pub guest: bool,
+    /// The account must change its password: « Modifier mot de passe ».
+    pub change: Option<Change>,
+    pub error: Option<String>,
+}
+
+/// The forced password change dialog (SEC-01 §2.4).
+#[derive(Default)]
+pub struct Change {
+    pub old: String,
+    pub new: String,
+    pub confirm: String,
     pub error: Option<String>,
 }
 
@@ -178,8 +203,6 @@ pub struct Manage {
     advanced: bool,
     account: Option<u32>,
     set: Option<u32>,
-    /// New password typed for an account (account id → text).
-    passwords: std::collections::BTreeMap<u32, String>,
     /// Calculations of limited record actions being typed: (set, table, action).
     limits: std::collections::BTreeMap<(u32, u32, usize), String>,
     /// The full access login asked for on OK.
@@ -277,12 +300,19 @@ fn level_label(l: Level) -> &'static str {
 impl App {
     /// Opens a file that needs a login: keeps it for the login dialog.
     pub(crate) fn ask_login(&mut self, name: String, file: fmp12::File) {
+        let guest = Security::load(&file)
+            .ok()
+            .and_then(|s| s.account(fmstore::accounts::GUEST).map(|g| g.active))
+            .unwrap_or(false);
         self.security.login = Some(Login {
             name,
             file,
             path: None,
-            account: String::new(),
+            // The user name of the preferences (Get ( UserName )).
+            account: calc::functions::user_name(),
             password: String::new(),
+            attempts: 0,
+            guest,
             change: None,
             error: None,
         });
@@ -420,14 +450,23 @@ impl App {
         }
     }
 
-    /// The login dialog ("Open <file>"): FileMaker's account name and
-    /// password check; the file opens only with a matching pair.
+    /// The login dialog ("Open <file>", SEC-01 §2.3): account name and
+    /// password checked by `fmstore::accounts` (names ignoring case, not
+    /// trimmed; passwords exact), the guest button while `[Guest]` is
+    /// active, 4 failed attempts then the opening is abandoned.
     fn login_ui(&mut self, ctx: &egui::Context) {
+        if self
+            .security
+            .login
+            .as_ref()
+            .is_some_and(|l| l.change.is_some())
+        {
+            return self.change_password_ui(ctx);
+        }
         let Some(l) = self.security.login.as_mut() else {
             return;
         };
-        let mut submit = false;
-        let mut cancel = false;
+        let (mut submit, mut cancel, mut guest) = (false, false, false);
         egui::Modal::new(egui::Id::NULL.with("login")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.heading(format!("{} « {} »", t("Open"), l.name));
@@ -449,27 +488,19 @@ impl App {
                     submit = true;
                 }
                 ui.end_row();
-                if let Some((new, again)) = l.change.as_mut() {
-                    for (label, v, id) in [
-                        ("New password:", new, "login_new"),
-                        ("Confirm new password:", again, "login_again"),
-                    ] {
-                        let lab = ui.label(t(label));
-                        ui.add(egui::TextEdit::singleline(v).password(true).id_salt(id))
-                            .labelled_by(lab.id);
-                        ui.end_row();
-                    }
-                }
             });
             if let Some(e) = &l.error {
                 ui.colored_label(egui::Color32::RED, e);
             }
             ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    cancel = true;
+                if l.guest && ui.button(t("Sign In as Guest")).clicked() {
+                    guest = true;
                 }
                 if ui.button(t("Sign In")).clicked() {
                     submit = true;
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    cancel = true;
                 }
             });
         });
@@ -477,18 +508,12 @@ impl App {
             self.security.login = None;
             return;
         }
-        if !submit {
+        let r = if guest {
+            Database::load_as_guest(&l.file)
+        } else if submit {
+            Database::load_as(&l.file, &l.account, &l.password)
+        } else {
             return;
-        }
-        let r = match &l.change {
-            Some((new, again)) if new != again => {
-                l.error = Some(t("The new passwords do not match.").to_string());
-                return;
-            }
-            Some((new, _)) => {
-                Database::load_changing_password(&l.file, &l.account, &l.password, new)
-            }
-            None => Database::load_as(&l.file, &l.account, &l.password),
         };
         match r {
             Ok(db) => {
@@ -500,22 +525,97 @@ impl App {
                     d.path = l.path;
                 }
             }
-            // FileMaker asks for a new password, then opens the file.
-            Err(fmp12::Error::Login(security::LoginError::MustChange)) if l.change.is_none() => {
-                l.change = Some(Default::default());
-                l.error = Some(t("The password for this account must be changed.").to_string());
+            // A correct login whose account must change its password.
+            Err(fmp12::Error::Login(security::LoginError::MustChange)) => {
+                l.password.clear();
+                l.error = None;
+                l.change = Some(Change::default());
             }
-            // Wrong name or password, or an inactive account: one alert.
+            // Wrong name or password, or an inactive account: one alert;
+            // after the 4th failure the dialog does not come back.
             Err(fmp12::Error::Login(_)) => {
+                l.attempts += 1;
+                if l.attempts >= fmstore::accounts::MAX_ATTEMPTS {
+                    self.security.login = None;
+                    return;
+                }
                 l.error = Some(wrong_password().to_string());
                 l.password.clear();
-                l.change = None;
             }
             Err(fmp12::Error::Security(e)) => l.error = Some(e),
             Err(e) => {
                 self.error = Some(e.to_string());
                 self.security.login = None;
             }
+        }
+    }
+
+    /// « Modifier mot de passe » (SEC-01 §2.4): a wrong old password, or a
+    /// new one equal to it, goes back to the login dialog with its alert; a
+    /// confirmation that differs keeps the dialog. A valid change is
+    /// refused: writing the account needs its integrity tag (§2.7).
+    fn change_password_ui(&mut self, ctx: &egui::Context) {
+        let Some(l) = self.security.login.as_mut() else {
+            return;
+        };
+        let Some(c) = l.change.as_mut() else { return };
+        let (mut ok, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::NULL.with("change_password")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(t("Change Password"));
+            ui.label(t("You must change the password of your FileMaker account before opening this file.  Enter your old password once and your new password twice."));
+            egui::Grid::new("change_grid").num_columns(2).show(ui, |ui| {
+                let lab = ui.label(t("Account Name:"));
+                ui.label(&l.account).labelled_by(lab.id);
+                ui.end_row();
+                for (label, v, id) in [
+                    ("Old password:", &mut c.old, "change_old"),
+                    ("New password:", &mut c.new, "change_new"),
+                    ("Confirm new password:", &mut c.confirm, "change_confirm"),
+                ] {
+                    let lab = ui.label(t(label));
+                    ui.add(egui::TextEdit::singleline(v).password(true).id_salt(id))
+                        .labelled_by(lab.id);
+                    ui.end_row();
+                }
+            });
+            if let Some(e) = &c.error {
+                ui.colored_label(egui::Color32::RED, e);
+            }
+            ui.horizontal(|ui| {
+                ok = ui.button(t("OK")).clicked();
+                cancel = ui.button(t("Cancel")).clicked();
+            });
+        });
+        if cancel {
+            l.change = None;
+            return;
+        }
+        if !ok {
+            return;
+        }
+        let account = Security::load(&l.file)
+            .ok()
+            .and_then(|s| s.account_named(&l.account).map(Account::to_store))
+            .unwrap_or_default();
+        let nfd = security::nfd;
+        let r =
+            fmstore::accounts::check_change(&account, &nfd(&c.old), &nfd(&c.new), &nfd(&c.confirm));
+        use fmstore::accounts::ChangeRefusal;
+        let message = |r: ChangeRefusal| match r {
+            ChangeRefusal::WrongOld => wrong_password(),
+            ChangeRefusal::Same => t("The new password must be different from the old password."),
+            ChangeRefusal::Mismatch => t(
+                "The passwords in the “New password” and “Confirm password” fields do not match. Try again.",
+            ),
+        };
+        match r {
+            Err(r) if r.back_to_login() => {
+                l.error = Some(message(r).to_string());
+                l.change = None;
+            }
+            Err(r) => c.error = Some(message(r).to_string()),
+            Ok(()) => c.error = Some(t(security::ACCOUNTS_READ_ONLY).to_string()),
         }
     }
 
@@ -536,7 +636,6 @@ impl App {
                     set: sec.sets.first().map(|s| s.id),
                     sec,
                     advanced: false,
-                    passwords: Default::default(),
                     limits: Default::default(),
                     confirm: None,
                     error: None,
@@ -617,10 +716,13 @@ impl App {
                 m.advanced = true;
             }
             caption(ui, at(o, [56.0, 463.0, 113.0, 15.0]), adv);
-            if let Some(e) = &m.error {
-                let r = at(o, [200.0, 463.0, 460.0, 15.0]);
-                wpf::text_in(ui, r, e, e, egui::Color32::RED);
-            }
+            // Accounts are read-only (SEC-01 §2.7): said until an error shows.
+            let r = at(o, [200.0, 463.0, 460.0, 15.0]);
+            let (note, ink) = match &m.error {
+                Some(e) => (e.as_str(), egui::Color32::RED),
+                None => (t(security::ACCOUNTS_READ_ONLY), INK),
+            };
+            wpf::text_in(ui, r, note, note, ink);
             if wpf::button(ui, at(o, [674.0, 459.0, 75.0, 23.0]), "OK", true, true).clicked() {
                 close = Some(true);
             }
@@ -723,13 +825,6 @@ impl App {
             return Err(denied().to_string());
         }
         let mut new = m.sec.clone();
-        for (id, p) in &m.passwords {
-            if let Some(a) = new.accounts.iter_mut().find(|a| a.id == *id)
-                && !p.is_empty()
-            {
-                a.set_password(p);
-            }
-        }
         for ((set, table, action), src) in &m.limits {
             let to = names
                 .occurrences
@@ -820,7 +915,7 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         let n = (i + 1).to_string();
         hits.push(wpf::text(&ui, o, 18.0, y + 5.0, &n, INK));
         let r = at(o, [60.0, y + 4.0, 16.0, 16.0]);
-        wpf::check_bare(&ui, r, t("Active"), &mut a.active, true);
+        wpf::check_bare(&ui, r, t("Active"), &mut a.active, false);
         hits.push(wpf::text(&ui, o, 89.0, y + 5.0, t("FileMaker File"), INK));
         let nm = shown(&a.name);
         let w = wpf::styled_width(&ui, &nm, [true, false]);
@@ -835,9 +930,9 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         let resp = ui.interact(
             r,
             ui.scope_id().with(("sec_set", a.id)),
-            egui::Sense::click(),
+            egui::Sense::hover(),
         );
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &set));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, false, &set));
         let p = ui.painter();
         if resp.hovered() {
             p.rect_stroke(
@@ -862,13 +957,6 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
             p.line_segment([c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0)], s);
             p.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)], s);
         }
-        egui::Popup::menu(&resp).show(|ui| {
-            for (sid, n, _) in &sets {
-                if ui.selectable_label(a.privilege_set == *sid, n).clicked() {
-                    a.privilege_set = *sid;
-                }
-            }
-        });
         let r = at(o, [462.0, y + 5.0, 0.0, 15.0]);
         hits.push(wpf::cell(&ui, r, 290.0, &a.description, INK));
         if hits.iter().any(egui::Response::clicked) {
@@ -880,7 +968,8 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         }
         y += 24.0;
     }
-    // + New, duplicate (greyed: BaseCraft copies no account), − Delete.
+    // + New, duplicate, − Delete: greyed, accounts are read-only (SEC-01
+    // §2.7, the integrity tag `04` is not known).
     let bar = [rgb(0xDDDDDD), rgb(0xB4B4B4)];
     let strip = at(o, [12.0, 430.0, width - 2.0, 18.0]);
     ui.painter().rect_filled(strip, 0.0, bar[0]);
@@ -889,11 +978,11 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         strip.top() + 0.5,
         egui::Stroke::new(1.0, bar[1]),
     );
-    let new = wpf::tool_button(
+    wpf::tool_button(
         &ui,
         at(o, [11.0, 430.0, 77.0, 19.0]),
         t("New"),
-        true,
+        false,
         bar,
         |p, r, ink| {
             let c = r.left_center() + egui::vec2(11.0, 0.0);
@@ -903,15 +992,6 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         },
     );
     wpf::text(&ui, o, 32.0, 432.0, t("New"), INK);
-    if new.clicked() {
-        let n = (1..)
-            .map(|i| format!("{} {i}", t("Account")))
-            .find(|n| m.sec.account_named(n).is_none())
-            .unwrap_or_default();
-        let mut a = Account::new(&n, "", 2);
-        a.must_change = true;
-        m.account = Some(m.sec.add_account(a));
-    }
     let r = at(o, [88.0, 430.0, 18.0, 19.0]);
     wpf::tool_button(&ui, r, t("Duplicate"), false, bar, |p, r, ink| {
         let s = egui::Stroke::new(1.0, ink);
@@ -929,62 +1009,40 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
             egui::StrokeKind::Inside,
         );
     });
-    let can_delete = m.account.is_some_and(|id| id != 1);
     let r = at(o, [106.0, 430.0, 20.0, 19.0]);
-    let del = wpf::tool_button(&ui, r, "−", can_delete, bar, |p, r, ink| {
+    wpf::tool_button(&ui, r, "−", false, bar, |p, r, ink| {
         let c = r.center();
         let s = egui::Stroke::new(1.5, ink);
         p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], s);
     });
-    if del.clicked()
-        && let Some(id) = m.account.take()
-    {
-        m.sec.accounts.retain(|a| a.id != id);
-        m.passwords.remove(&id);
-    }
 }
 
-/// The selected account's details: name, password, set, description.
+/// The selected account's details, read-only (SEC-01 §2.7): name, set,
+/// description, the change flag.
 fn account_panel(ui: &mut egui::Ui, m: &mut Manage, id: u32) {
-    let sets: Vec<(u32, String)> = m.sec.sets.iter().map(|s| (s.id, shown(&s.name))).collect();
-    let pw = m.passwords.entry(id).or_default();
-    let Some(a) = m.sec.accounts.iter_mut().find(|a| a.id == id) else {
+    let Some(a) = m.sec.account(id) else {
         return;
     };
-    ui.label(t("Name:"));
-    ui.add_enabled(
-        !a.is_guest(),
-        egui::TextEdit::singleline(&mut a.name).id_salt("acc_name"),
-    );
+    let set = m
+        .sec
+        .set(a.privilege_set)
+        .map_or(String::new(), |s| shown(&s.name));
+    let field = |ui: &mut egui::Ui, label: &'static str, text: &str| {
+        ui.label(t(label));
+        let mut v = text.to_string();
+        ui.add_enabled(false, egui::TextEdit::singleline(&mut v));
+    };
+    field(ui, "Name:", &shown(&a.name));
+    field(ui, "Privilege Set", &set);
+    field(ui, "Description:", &a.description);
     if !a.is_guest() {
-        ui.label(t("New password:"));
-        ui.add(
-            egui::TextEdit::singleline(pw)
-                .password(true)
-                .hint_text(t("(unchanged)"))
-                .id_salt("acc_password"),
+        let mut c = a.must_change;
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut c, t("User must change password on next sign-in")),
         );
     }
-    ui.label(t("Privilege Set"));
-    egui::ComboBox::from_id_salt("acc_set")
-        .selected_text(
-            sets.iter()
-                .find(|s| s.0 == a.privilege_set)
-                .map_or("", |s| s.1.as_str()),
-        )
-        .show_ui(ui, |ui| {
-            for (sid, n) in &sets {
-                ui.selectable_value(&mut a.privilege_set, *sid, n);
-            }
-        });
-    ui.label(t("Description:"));
-    ui.add(egui::TextEdit::singleline(&mut a.description).id_salt("acc_desc"));
-    if !a.is_guest() {
-        ui.checkbox(
-            &mut a.must_change,
-            t("User must change password on next sign-in"),
-        );
-    }
+    ui.label(t(security::ACCOUNTS_READ_ONLY));
 }
 
 fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {

@@ -1297,7 +1297,8 @@ fn dialog_steps() {
     let admin = sec.login("Admin", "").unwrap();
     let mut new = sec.clone();
     new.add_account(fmp12::security::Account::new("ro", "test123", 3));
-    let f = fmp12::File::from_bytes(fmp12::security::save(&f, &admin, &new).unwrap()).unwrap();
+    let f = fmp12::File::from_bytes(fmp12::security::save_test_accounts(&f, &admin, &new).unwrap())
+        .unwrap();
     h.db = Database::load_as(&f, "ro", "test123").unwrap();
     assert!(!h.db.full_access());
     h.win = Window::new(&h.db, h.db.layouts.first().map_or(0, |l| l.id));

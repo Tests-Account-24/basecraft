@@ -32,8 +32,14 @@ fmcollate = { path = "../collate" }
 # Clean-room storage layer (STO / SCH): pages, block tree and catalogues.
 fmstore = { path = "../fmstore" }
 
+[features]
+# `security::save_test_accounts`: builds protected test files in memory
+# (account writing is off in BaseCraft until SEC-01's key 04 is known).
+test-accounts = []
+
 [dev-dependencies]
 cal02 = { path = "../cal02" }
+fmp12 = { path = ".", features = ["test-accounts"] }
 roxmltree = "0.21.2"
 
 [lints]

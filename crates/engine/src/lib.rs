@@ -326,14 +326,8 @@ pub use access::{
 pub struct Access {
     pub session: Option<fmp12::security::Session>,
     pub denied: Option<u32>,
-    /// The file's accounts and privileges, with the changes script steps
-    /// made (Add Account, Change Password…).
+    /// The file's accounts and privileges (read-only: SEC-01 §2.7).
     pub security: Option<fmp12::security::Security>,
-    /// Those changes, each with the account that made it: FileMaker
-    /// commits a step's change as the account running it, so
-    /// [`Database::save`] writes them in order, each authorized by its own
-    /// session.
-    pub pending: Vec<(fmp12::security::Session, fmp12::security::Security)>,
 }
 
 /// Names for decompiling calculations into `calc`-parsable source.
@@ -547,7 +541,6 @@ impl Database {
                 session,
                 denied: None,
                 security: Some(fmp12::security::Security::load(file)?),
-                pending: Vec::new(),
             },
         })
     }
@@ -1095,7 +1088,6 @@ impl Database {
             fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
                 .map_err(fmp12::Error::Record)?;
         }
-        let out = self.save_security(out)?;
         // The records of `out`.
         self.saved.put(fingerprint(&out.as_slice()), prints);
         Ok(out)
