@@ -75,12 +75,9 @@ mod native {
 
     /// Option bits (record bytes 24–27).
     const SELECT: u32 = 0x1000;
-    const VERIFY_SSL: u32 = 0x1000_0000;
     const FINE_TUNING: u32 = 0x1000;
     /// Save Records as JSONL: the inline field is the completion field.
     const COMPLETION: u32 = 0x1;
-    /// Insert from URL: "Do not automatically encode URL".
-    const NO_ENCODE: u32 = 0x100;
     const CREATE_FOLDERS: u32 = 0x200;
     /// Save Records as JSONL: a table ([128] key 17).
     const TABLE: u32 = 0x100;
@@ -184,12 +181,15 @@ mod native {
             }
         }
 
+        /// NET-03: the request, the storage rules and the codes are
+        /// `fmstore::urlfetch`'s; the exchange is [`curl`]'s.
         fn insert_from_url(
             &mut self,
             host: &mut dyn Host,
             frame: &mut Frame,
             s: &Step,
         ) -> Result<Flow, u32> {
+            use fmstore::urlfetch::{self as uf, Source, Stored};
             // SCR-13 v1.3 §2.4: a named field the layout does not show is
             // 102 and nothing written, checked before any request (v1.4
             // V15: none is made).
@@ -200,55 +200,77 @@ mod native {
             }
             let p = &s.raw_params;
             let url = match p.calc(0) {
-                Some(c) => self.eval(host, frame, &c)?.to_text(),
+                Some(c) => self.eval(host, frame, &c)?.to_text().trim().to_string(),
                 None => String::new(),
             };
             let opts = match p.calc(1) {
                 Some(c) => self.eval(host, frame, &c)?.to_text(),
                 None => String::new(),
             };
-            let o = curl::parse(&opts);
-            // `$var` values of the options (`-d @$data`, `-b $cookies`…).
+            let (o, x) = curl::parse(&opts);
+            // `$var` values of the options (`--data @$var`, `-T $var`…).
             let globals = &self.session.globals;
-            let read = |name: &str| variable(globals, frame, name);
-            let url = if s.options & NO_ENCODE != 0 {
-                url
-            } else {
-                curl::encode_url(&url)
+            let read = |name: &str| match variable(globals, frame, name) {
+                Value::Container(c) => c.data,
+                v => v.to_text().into_bytes(),
             };
-            let (req, result) = curl::request(&url, &o, s.options & VERIFY_SSL != 0, &read);
-            let req = req?;
-            // ponytail: the step runs twice in the background case (to
-            // start the request, then to take its response), so its
-            // calculations are evaluated twice; keep the request in the
-            // pending state if one ever has side effects that matter.
-            let outcome = match self.fetch.0.take() {
-                Some((u, h)) if u == req.url => h.join().unwrap_or_else(|_| curl::Outcome {
-                    response: None,
-                    code: curl::CONNECTION_FAILED,
-                    detail: String::new(),
-                }),
-                _ if host.background_requests() => {
-                    let (r, opts) = (req.clone(), o.clone());
-                    let h = std::thread::spawn(move || curl::exchange(&r, &opts));
-                    self.fetch.0 = Some((req.url.clone(), h));
-                    return Ok(Flow::Suspend(
-                        Suspend::Ui(UiRequest::Fetch { url: req.url }),
-                        Pending::Ui(UiPending::Rerun),
-                    ));
+            let dont_encode = s.options & uf::DONT_ENCODE_URL != 0;
+            let (resp, code, keep) = match uf::request(&url, dont_encode, &o, &read)? {
+                Source::File(path) => {
+                    let body = std::fs::read(&path).map_err(|_| curl::CONNECTION_FAILED)?;
+                    let (code, keep) = uf::status_error(200, &Default::default(), body.is_empty());
+                    let r = remote::http::Response {
+                        body,
+                        ..Default::default()
+                    };
+                    (r, u32::from(code), keep)
                 }
-                _ => curl::exchange(&req, &o),
+                Source::Http(r) => {
+                    let verify = s.options & uf::VERIFY_SSL != 0;
+                    let req = curl::request(r, &o, &x, verify, &read);
+                    // ponytail: the step runs twice in the background case
+                    // (to start the request, then to take its response),
+                    // so its calculations are evaluated twice; keep the
+                    // request in the pending state if one ever has side
+                    // effects that matter.
+                    let outcome = match self.fetch.0.take() {
+                        Some((u, h)) if u == req.url => {
+                            h.join().unwrap_or_else(|_| curl::Outcome {
+                                response: None,
+                                store: false,
+                                code: curl::CONNECTION_FAILED,
+                                detail: String::new(),
+                            })
+                        }
+                        _ if host.background_requests() => {
+                            let (r, opts) = (req.clone(), o.clone());
+                            let h = std::thread::spawn(move || curl::exchange(&r, &opts));
+                            self.fetch.0 = Some((req.url.clone(), h));
+                            return Ok(Flow::Suspend(
+                                Suspend::Ui(UiRequest::Fetch { url: req.url }),
+                                Pending::Ui(UiPending::Rerun),
+                            ));
+                        }
+                        _ => curl::exchange(&req, &o),
+                    };
+                    if let Some(v) = &o.dump_header {
+                        let text = outcome.response.as_ref().map(|r| r.header_text());
+                        let val = Value::text(uf::dumped_headers(&text.unwrap_or_default()));
+                        self.put_var(frame, v, 1, val);
+                    }
+                    self.step_detail = outcome.detail;
+                    let Some(resp) = outcome.response else {
+                        return Err(outcome.code);
+                    };
+                    (resp, outcome.code, outcome.store)
+                }
             };
-            if let Some(v) = &o.dump_header {
-                let text = outcome.response.as_ref().map(|r| r.header_text());
-                let val = Value::text(text.unwrap_or_default());
-                self.put_var(frame, v, 1, val);
+            // §2.5: nothing stored after `--fail`, a redirect, an empty
+            // body; 401 and `--show-error` store the body with their code.
+            if !keep {
+                return Err(code);
             }
-            self.step_detail = outcome.detail.clone();
-            let Some(resp) = outcome.response else {
-                return Err(outcome.code);
-            };
-            let container = o.container
+            let container = x.container
                 || match target(s) {
                     Target::Field(f) => host
                         .db()
@@ -257,25 +279,28 @@ mod native {
                         .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container),
                     _ => false,
                 };
-            let empty = resp.body.is_empty() && !req.method.eq_ignore_ascii_case("HEAD");
-            let v = if req.method.eq_ignore_ascii_case("HEAD") {
+            let v = if o.head {
+                // §2.3: `-I`'s headers keep their CR LF.
                 Value::text(resp.header_text())
-            } else if container {
-                Value::Container(calc::value::Container {
-                    name: result.name.clone(),
-                    data: resp.body.clone(),
-                    ..Default::default()
-                })
             } else {
-                Value::text(curl::decode(&resp))
+                let (ct, cd) = (
+                    resp.header("Content-Type"),
+                    resp.header("Content-Disposition"),
+                );
+                match uf::store(&url, ct, cd, &resp.body, container) {
+                    Ok(Stored::Text(t)) => Value::text(t),
+                    Ok(Stored::File { name, data }) => Value::Container(calc::value::Container {
+                        name: x.output.unwrap_or(name),
+                        data,
+                        ..Default::default()
+                    }),
+                    Err(c) => return Err(c.into()),
+                }
             };
-            if !empty {
-                self.deliver(host, frame, s, v, s.options & SELECT != 0)?;
-            }
-            match outcome.code {
-                0 if empty => Err(10),
+            self.deliver(host, frame, s, v, s.options & uf::SELECT_ALL != 0)?;
+            match code {
                 0 => Ok(Flow::Next),
-                code => Err(code),
+                c => Err(c),
             }
         }
 

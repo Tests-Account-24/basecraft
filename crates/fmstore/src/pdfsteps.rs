@@ -500,22 +500,22 @@ impl PdfStep {
 // ------------------------------------------------------------ mini XML
 
 #[derive(Debug, Default)]
-struct Node {
+pub(crate) struct Node {
     name: String,
     attrs: Vec<(String, String)>,
     kids: Vec<Node>,
-    text: String,
+    pub(crate) text: String,
 }
 
 impl Node {
-    fn attr(&self, k: &str) -> Option<&str> {
+    pub(crate) fn attr(&self, k: &str) -> Option<&str> {
         self.attrs.iter().find(|a| a.0 == k).map(|a| a.1.as_str())
     }
-    fn child(&self, k: &str) -> Option<&Node> {
+    pub(crate) fn child(&self, k: &str) -> Option<&Node> {
         self.kids.iter().find(|n| n.name == k)
     }
     /// Depth first, `self` included.
-    fn find(&self, k: &str) -> Option<&Node> {
+    pub(crate) fn find(&self, k: &str) -> Option<&Node> {
         if self.name == k {
             return Some(self);
         }
@@ -532,7 +532,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// Elements, attributes, text and CDATA; enough for a step's XML.
-fn parse_xml(s: &str) -> Option<Node> {
+pub(crate) fn parse_xml(s: &str) -> Option<Node> {
     let mut stack = vec![Node::default()];
     let mut rest = s;
     while !rest.is_empty() {

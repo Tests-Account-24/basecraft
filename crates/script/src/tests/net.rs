@@ -29,8 +29,8 @@ impl Seen {
 
 /// Answers one connection per reply (status line, headers, body), in
 /// order; returns the base URL and what the server got.
-fn serve(
-    replies: Vec<(&'static str, &'static str, &'static str)>,
+fn serve<B: AsRef<[u8]> + Send + 'static>(
+    replies: Vec<(&'static str, &'static str, B)>,
 ) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -64,12 +64,18 @@ fn serve(
             let mut got = vec![0; len];
             r.read_exact(&mut got).unwrap();
             seen.body = String::from_utf8(got).unwrap();
+            let head = seen.method == "HEAD";
             log.lock().unwrap().push(seen);
-            let reply = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            let body = body.as_ref();
+            let mut reply = format!(
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
-            );
-            s.write_all(reply.as_bytes()).unwrap();
+            )
+            .into_bytes();
+            if !head {
+                reply.extend(body);
+            }
+            s.write_all(&reply).unwrap();
         }
     });
     (url, seen)
@@ -121,37 +127,56 @@ fn insert_from_url_get_and_dump_header() {
     );
     assert_eq!(run(&mut e, &mut h, s), 0);
     assert_eq!(g(&e, "$$r"), "héllo");
+    // NET-03 §2.3: `-D` gives one break per line.
+    let hd = g(&e, "$$h");
     assert!(
-        g(&e, "$$h").starts_with("HTTP/1.1 200 OK\r\n"),
-        "{}",
-        g(&e, "$$h")
+        hd.starts_with("HTTP/1.1 200 OK\r") && !hd.contains('\n'),
+        "{hd:?}"
     );
-    assert!(g(&e, "$$h").to_lowercase().contains("x-test: yes"));
+    assert!(hd.to_lowercase().contains("\rx-test: yes\r"), "{hd:?}");
     let r = seen.lock().unwrap()[0].clone();
     assert_eq!((r.method.as_str(), r.path.as_str()), ("GET", "/a%20b?x=1"));
     assert_eq!(r.header("X-A"), Some("1"));
     assert_eq!(r.header("User-Agent"), Some("Tester"));
 }
 
-/// Option `0x100` ("Do not automatically encode URL", FileMaker 26) sends
-/// the URL as given.
+/// NET-03 §2.2: the default headers, each sent once; N19: the URL
+/// encoded, or with `DontEncodeURL` (`0x100`) a space is 1630 and nothing
+/// is sent.
 #[test]
-fn insert_from_url_without_encoding() {
+fn insert_from_url_default_headers_and_encoding() {
     let (url, seen) = serve(vec![("200 OK", "", "a"), ("200 OK", "", "b")]);
     let mut h = host("url-raw");
     let mut e = Engine::new(Vec::new());
-    let s = fetch(&format!("{url}/p|q"), "", true);
+    let s = fetch(&format!("{url}/echo?q=a b é"), "", true);
     assert_eq!(run(&mut e, &mut h, s), 0);
+    let mut s = fetch(&format!("{url}/echo?q=a b é"), "", true);
+    s.options |= 0x100;
+    assert_eq!(run(&mut e, &mut h, s), 1630);
     let mut s = fetch(&format!("{url}/p|q"), "", true);
     s.options |= 0x100;
     assert_eq!(run(&mut e, &mut h, s), 0);
-    let paths: Vec<String> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| r.path.clone())
-        .collect();
-    assert_eq!(paths, ["/p%7Cq", "/p|q"]);
+    let r = seen.lock().unwrap().clone();
+    assert_eq!(r.len(), 2);
+    assert_eq!(
+        (r[0].method.as_str(), r[0].path.as_str()),
+        ("GET", "/echo?q=a%20b%20%C3%A9")
+    );
+    assert_eq!(r[1].path, "/p|q");
+    for (k, v) in [
+        ("User-Agent", "FileMaker/26.0"),
+        ("Accept", "*/*"),
+        ("Accept-Encoding", "deflate, gzip"),
+    ] {
+        let all: Vec<&str> = r[0]
+            .headers
+            .iter()
+            .filter(|(x, _)| x.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(all, [v], "{k}");
+    }
+    assert!(r[0].header("Host").is_some());
 }
 
 #[test]
@@ -192,7 +217,7 @@ fn insert_from_url_post_into_a_field() {
     let s = into_name(fetch(&url, "", false), false);
     assert_eq!(run(&mut e, &mut h, s), 0);
     assert_eq!(h.h.db.tables[0].records[0].values[&NAME], "Zed!");
-    // -X, --data-binary keeps line ends, a header sets the type.
+    // -X, --data-binary (read as --data), a header sets the type.
     let s = fetch(
         &url,
         r#"-X PUT --data-binary @$$body -H "Content-Type: application/json""#,
@@ -202,6 +227,7 @@ fn insert_from_url_post_into_a_field() {
     assert_eq!(g(&e, "$$r"), "{\"ok\":1}");
     let r = seen.lock().unwrap().clone();
     assert_eq!(r[0].method, "POST");
+    // NET-03 v1.1 §2.4: `--data @$var` drops CR and LF.
     assert_eq!(r[0].body, "a=1b=2");
     assert_eq!(
         r[0].header("Content-Type"),
@@ -226,12 +252,16 @@ fn insert_from_url_errors_as_filemaker() {
     ]);
     let mut h = host("url-err");
     let mut e = Engine::new(Vec::new());
-    // 401: 1627 whatever the options.
+    // NET-03 v1.1 N24: 401 is 1627 with the body stored.
     assert_eq!(run(&mut e, &mut h, fetch(&url, "", true)), 1627);
-    // 500 without --show-error: no error; with it, 1631 and the code.
+    assert_eq!(g(&e, "$$r"), "no");
+    // §2.7: a 500 is no error without --fail; v1.1 N26: with
+    // --show-error alone, 1631, the body stored, "Response code".
     assert_eq!(run(&mut e, &mut h, fetch(&url, "", true)), 0);
     assert_eq!(g(&e, "$$r"), "boom");
+    set_global(&mut e, "$$r", "");
     assert_eq!(run(&mut e, &mut h, fetch(&url, "--show-error", true)), 1631);
+    assert_eq!(g(&e, "$$r"), "boom");
     assert_eq!(detail(&e), "Response code: 500");
     // No content: 10.
     assert_eq!(run(&mut e, &mut h, fetch(&url, "", true)), 10);
@@ -252,14 +282,303 @@ fn insert_from_url_errors_as_filemaker() {
         run(&mut e, &mut h, fetch(&dead, "-S --connect-timeout 5", true)),
         1631
     );
-    assert!(!detail(&e).is_empty());
-    // The next step clears the detail.
-    assert_eq!(
-        run(&mut e, &mut h, fetch("ftp://127.0.0.1/x", "", true)),
-        1626
+    // N18: curl's message.
+    let d = detail(&e);
+    assert!(
+        d.starts_with(&format!(
+            "Failed to connect to 127.0.0.1 port {port} after "
+        )) && d.ends_with(" ms: Could not connect to server"),
+        "{d}"
     );
+    // The next step clears the detail; N17: an unknown scheme is 5.
+    assert_eq!(run(&mut e, &mut h, fetch("htp://127.0.0.1/x", "", true)), 5);
     assert_eq!(detail(&e), "");
     assert_eq!(run(&mut e, &mut h, fetch("no url", "", true)), 1630);
+}
+
+/// A gzip member of `data` (RFC 1952).
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    out.extend(fmstore::xlsx::deflate(data));
+    out.extend(fmstore::xlsx::crc32(data).to_le_bytes());
+    out.extend((data.len() as u32).to_le_bytes());
+    out
+}
+
+/// A host whose People table has a container field `C` (20), embedded,
+/// shown on the layout with Name.
+fn container_host(name: &str) -> FileHost {
+    let mut h = host(name);
+    let def = fmp12::schema::Field {
+        name: "C".into(),
+        options: [&[1u8, 6][..], &fmstore::options::Options::PLAIN.bytes()].concat(),
+        ..Default::default()
+    };
+    h.h.db.tables[0].fields.push(engine::Field {
+        id: CONTAINER,
+        name: "C".into(),
+        kind: def.kind(),
+        data_type: def.data_type(),
+        calc: None,
+        auto_calc: None,
+        validation_calc: None,
+        range: None,
+        context: 0,
+        def,
+    });
+    for f in [NAME, CONTAINER] {
+        h.h.db.layouts[0]
+            .objects
+            .push(fmp12::layouts::LayoutObject {
+                kind: 1,
+                field: Some((T as u64, f as u64, 1)),
+                ..Default::default()
+            });
+    }
+    h
+}
+
+const CONTAINER: u32 = 20;
+
+/// The step aimed at People field `f` of the current record.
+fn into_field(mut s: Step, f: u32) -> Step {
+    s.raw_params.kv.remove(&(vec![160], 1));
+    s.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+    s.raw[12..15].copy_from_slice(&[2, 1, f as u8]);
+    s.raw[18..20].copy_from_slice(&[0, 1]);
+    s.options = (s.options & !0x4) | 1;
+    s
+}
+
+fn container_of(h: &FileHost) -> (String, Vec<u8>) {
+    match h.h.db.value(T, 0, CONTAINER) {
+        Value::Container(c) => (c.name, c.data),
+        v => panic!("{v:?}"),
+    }
+}
+
+/// NET-03 §3 vectors against a local server: charsets, binary replies,
+/// container names, HTTP statuses, cURL options, a gzip reply.
+#[test]
+fn net03_vectors() {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let text = "Content-Type: text/plain\r\n";
+    let named =
+        "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\"named.txt\"\r\n";
+    let replies: Vec<(&str, &str, Vec<u8>)> = vec![
+        (
+            "200 OK",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "é€😀".into(),
+        ),
+        (
+            "200 OK",
+            "Content-Type: text/plain; charset=ISO-8859-1\r\n",
+            b"\xE9".into(),
+        ),
+        ("200 OK", text, b"\xE9".into()),
+        ("200 OK", "Content-Type: image/png\r\n", png.clone()),
+        ("200 OK", "Content-Type: image/png\r\n", png.clone()),
+        ("200 OK", "Content-Type: image/png\r\n", png.clone()),
+        ("200 OK", named, b"named".into()),
+        ("200 OK", named, b"named".into()),
+        (
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            b"{\"a\":1}".into(),
+        ),
+        ("404 Not Found", text, b"nf".into()),
+        ("500 Internal Server Error", text, b"err".into()),
+        ("404 Not Found", text, b"nf".into()),
+        ("302 Found", "Location: /text\r\n", b"moved".into()),
+        ("200 OK", text, b"".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", "X-Test: abc\r\nSet-Cookie: k=v\r\n", b"h".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", text, b"ok".into()),
+        ("200 OK", "Content-Encoding: gzip\r\n", gzip(b"zipped")),
+    ];
+    let (url, seen) = serve(replies);
+    let mut h = container_host("net03");
+    let mut e = Engine::new(Vec::new());
+    let get = |opts: &str| fetch(&format!("{url}/x"), opts, true);
+    // N02–N04.
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "é€😀");
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "é");
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "\u{FFFD}");
+    // N05: 507 into a variable and a text field, nothing stored; into the
+    // container, embedded, named `png`.
+    assert_eq!(
+        run(&mut e, &mut h, fetch(&format!("{url}/png"), "", true)),
+        507
+    );
+    assert_eq!(g(&e, "$$r"), "\u{FFFD}");
+    let s = into_field(fetch(&format!("{url}/png"), "", true), NAME);
+    assert_eq!(run(&mut e, &mut h, s), 507);
+    assert_eq!(h.h.db.tables[0].records[0].values[&NAME], "Ann");
+    let s = into_field(fetch(&format!("{url}/png"), "", true), CONTAINER);
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    assert_eq!(container_of(&h), ("png".into(), png));
+    // N07: Content-Disposition names the file; text into a variable.
+    let s = into_field(fetch(&format!("{url}/cd"), "", true), CONTAINER);
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    assert_eq!(container_of(&h), ("named.txt".into(), b"named".to_vec()));
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "named");
+    // JSON is text.
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "{\"a\":1}");
+    // N08: 0 and the body; N09: --fail 1631, nothing stored.
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "nf");
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "err");
+    assert_eq!(run(&mut e, &mut h, get("--fail --show-error")), 1631);
+    assert_eq!(g(&e, "$$r"), "err");
+    assert_eq!(detail(&e), "The requested URL returned error: 404");
+    // N10: a redirect not followed is 10, nothing stored; N12: empty 10.
+    assert_eq!(run(&mut e, &mut h, get("")), 10);
+    assert_eq!(g(&e, "$$r"), "err");
+    assert_eq!(run(&mut e, &mut h, get("")), 10);
+    // N13, N14.
+    assert_eq!(run(&mut e, &mut h, get(r#"--data "a=1&b=é""#)), 0);
+    assert_eq!(run(&mut e, &mut h, get("--user u1:p1")), 0);
+    // N15: -D; the body to the target.
+    assert_eq!(run(&mut e, &mut h, get("-D $hd")), 0);
+    assert_eq!(g(&e, "$$r"), "h");
+    // N16: an unknown option is ignored.
+    assert_eq!(run(&mut e, &mut h, get("--foobar")), 0);
+    // --form, --data-urlencode, -X, -I.
+    assert_eq!(run(&mut e, &mut h, get(r#"--form "f=1""#)), 0);
+    assert_eq!(run(&mut e, &mut h, get(r#"--data-urlencode "q=a b""#)), 0);
+    assert_eq!(run(&mut e, &mut h, get("-X PUT --data x")), 0);
+    assert_eq!(run(&mut e, &mut h, get("-I")), 0);
+    let head = g(&e, "$$r");
+    assert!(
+        head.starts_with("HTTP/1.1 200 OK\r\n") && head.ends_with("\r\n\r\n"),
+        "{head:?}"
+    );
+    // 🔸 a gzip reply is decoded.
+    assert_eq!(run(&mut e, &mut h, get("")), 0);
+    assert_eq!(g(&e, "$$r"), "zipped");
+    // N17: no request for an unknown scheme.
+    assert_eq!(run(&mut e, &mut h, fetch("htp://127.0.0.1/x", "", true)), 5);
+    let r = seen.lock().unwrap().clone();
+    assert_eq!(r.len(), 23);
+    let n13 = &r[14];
+    assert_eq!(
+        (n13.method.as_str(), n13.body.as_str()),
+        ("POST", "a=1&b=é")
+    );
+    assert_eq!(
+        n13.header("Content-Type"),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(r[15].header("Authorization"), Some("Basic dTE6cDE="));
+    assert_eq!(r[17].method, "GET");
+    let form = &r[18];
+    let ct = form.header("Content-Type").unwrap();
+    let b = ct.strip_prefix("multipart/form-data; boundary=").unwrap();
+    assert_eq!(
+        form.body,
+        format!("--{b}\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n1\r\n--{b}--\r\n")
+    );
+    assert_eq!(r[19].body, "q=a%20b");
+    assert_eq!((r[20].method.as_str(), r[20].body.as_str()), ("PUT", "x"));
+    assert_eq!(r[21].method, "HEAD");
+}
+
+/// N15: `$hd` holds the reply's headers.
+#[test]
+fn net03_dump_header_variable() {
+    let (url, _) = serve(vec![("200 OK", "X-Test: abc\r\nSet-Cookie: k=v\r\n", "h")]);
+    let mut h = host("net03-d");
+    let mut e = Engine::new(Vec::new());
+    assert_eq!(run(&mut e, &mut h, fetch(&url, "-D $$hd", true)), 0);
+    let hd = g(&e, "$$hd").to_lowercase();
+    assert!(hd.starts_with("http/1.1 200 ok\r"), "{hd:?}");
+    assert!(
+        hd.contains("\rx-test: abc\r") && hd.contains("\rset-cookie: k=v\r"),
+        "{hd:?}"
+    );
+    assert_eq!(g(&e, "$$r"), "h");
+}
+
+/// N11: `--max-time` reached is 1629, nothing stored.
+#[test]
+fn net03_timeout() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/slow", l.local_addr().unwrap());
+    let t = std::thread::spawn(move || {
+        let (s, _) = l.accept().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(s);
+    });
+    let mut h = host("net03-t");
+    let mut e = Engine::new(Vec::new());
+    assert_eq!(
+        run(&mut e, &mut h, fetch(&url, "--max-time 0.3", true)),
+        1629
+    );
+    assert_eq!(g(&e, "$$r"), "");
+    t.join().unwrap();
+}
+
+/// N20–N22, §2.6: the three `file:` forms into a text field, a variable
+/// (🔸 NET-03 §4: 0 and the text) and the container (named after the
+/// file); a missing file is 1631, `filewin:` 5.
+#[test]
+fn net03_file_urls() {
+    let dir = std::env::temp_dir().join(format!("basecraft-net03-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("f.txt");
+    std::fs::write(&f, "file-ok é").unwrap();
+    let p = f.to_string_lossy().replace('\\', "/");
+    let p = p.trim_start_matches('/');
+    let mut h = container_host("net03-f");
+    let mut e = Engine::new(Vec::new());
+    for u in [
+        format!("file:/{p}"),
+        format!("file://{p}"),
+        format!("file:///{p}"),
+    ] {
+        h.h.db.tables[0].records[0]
+            .values
+            .insert(NAME, String::new());
+        assert_eq!(
+            run(&mut e, &mut h, into_field(fetch(&u, "", true), NAME)),
+            0,
+            "{u}"
+        );
+        assert_eq!(
+            h.h.db.tables[0].records[0].values[&NAME], "file-ok é",
+            "{u}"
+        );
+        assert_eq!(run(&mut e, &mut h, fetch(&u, "", true)), 0, "{u}");
+        assert_eq!(g(&e, "$$r"), "file-ok é", "{u}");
+        assert_eq!(
+            run(&mut e, &mut h, into_field(fetch(&u, "", true), CONTAINER)),
+            0
+        );
+        assert_eq!(
+            container_of(&h),
+            ("f.txt".into(), "file-ok é".as_bytes().to_vec())
+        );
+    }
+    let missing = format!("file:/{}", p.replace("f.txt", "nope.txt"));
+    assert_eq!(run(&mut e, &mut h, fetch(&missing, "", true)), 1631);
+    assert_eq!(
+        run(&mut e, &mut h, fetch(&format!("filewin:/{p}"), "", true)),
+        5
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// People with a portal of their Pets on layout 1.
@@ -567,4 +886,154 @@ fn insert_from_url_in_the_background() {
     assert_eq!(o.last_error, 0);
     assert_eq!(g(&e, "$$r"), "later");
     assert!(e.fetch_done());
+}
+
+/// NET-03 v1.1 vectors N23–N30 against a local server.
+#[test]
+fn net03_v11_vectors() {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let all: Vec<u8> = (0..=255).collect();
+    let text = "Content-Type: text/plain\r\n";
+    let ok = || ("200 OK", text, b"ok".to_vec());
+    let replies: Vec<(&str, &str, Vec<u8>)> = vec![
+        // N23.
+        ("200 OK", text, b"ab\0cd".to_vec()),
+        ("200 OK", text, png.clone()),
+        ("200 OK", "Content-Type: image/png\r\n", b"hello".to_vec()),
+        ("200 OK", "Content-Type: image/png\r\n", png.clone()),
+        (
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n",
+            b"hello".to_vec(),
+        ),
+        ("200 OK", "Content-Type: application/octet-stream\r\n", all),
+        ("200 OK", "", b"hello".to_vec()),
+        ("200 OK", "", b"ab\0cd".to_vec()),
+        // N24.
+        ("401 Unauthorized", text, b"unauth".to_vec()),
+        ("401 Unauthorized", text, b"unauth".to_vec()),
+        // N25.
+        (
+            "200 OK",
+            "X-MiXeD-Case: 1\r\nx-lower-case: 2\r\nX-UPPER: 3\r\n",
+            b"m".to_vec(),
+        ),
+        ("200 OK", "X-MiXeD-Case: 1\r\n", b"m".to_vec()),
+        // N26.
+        ("404 Not Found", text, b"nf".to_vec()),
+        ("404 Not Found", text, b"nf".to_vec()),
+        ("404 Not Found", text, b"nf".to_vec()),
+        // N27.
+        ok(),
+        ok(),
+        ok(),
+        // N28.
+        ok(),
+        ok(),
+        // N29.
+        ok(),
+        ok(),
+        ok(),
+        ok(),
+    ];
+    let (url, seen) = serve(replies);
+    let mut h = container_host("net03-v11");
+    let mut e = Engine::new(Vec::new());
+    let get = |opts: &str| fetch(&format!("{url}/x"), opts, true);
+    // N23: 0, 17, 507, 507, 0, 507, 0, 507; nothing stored on an error,
+    // and no detail for 17 even with --show-error.
+    for (want, r) in [
+        (0, "ab\0cd"),
+        (17, "ab\0cd"),
+        (507, "ab\0cd"),
+        (507, "ab\0cd"),
+        (0, "hello"),
+        (507, "hello"),
+        (0, "hello"),
+        (507, "hello"),
+    ] {
+        assert_eq!(run(&mut e, &mut h, get("--show-error")), want, "{r:?}");
+        assert_eq!(g(&e, "$$r"), r);
+        assert_eq!(detail(&e), "");
+    }
+    // N24.
+    assert_eq!(run(&mut e, &mut h, get("")), 1627);
+    assert_eq!(g(&e, "$$r"), "unauth");
+    set_global(&mut e, "$$r", "");
+    assert_eq!(run(&mut e, &mut h, get("--fail")), 1631);
+    assert_eq!(g(&e, "$$r"), "");
+    // N25: status line, one break per line, the block ends with an empty
+    // line. 🔸 the names come back lower case (the transport's).
+    assert_eq!(run(&mut e, &mut h, get("-D $$h")), 0);
+    let hd = g(&e, "$$h");
+    assert!(
+        hd.starts_with("HTTP/1.1 200 OK\r") && hd.ends_with("\r\r"),
+        "{hd:?}"
+    );
+    for l in ["x-mixed-case: 1", "x-lower-case: 2", "x-upper: 3"] {
+        assert!(hd.to_lowercase().contains(&format!("\r{l}\r")), "{hd:?}");
+    }
+    assert_eq!(run(&mut e, &mut h, get("-I")), 0);
+    let head = g(&e, "$$r");
+    assert!(
+        head.starts_with("HTTP/1.1 200 OK\r\n") && head.ends_with("\r\n\r\n"),
+        "{head:?}"
+    );
+    // N26.
+    set_global(&mut e, "$$r", "");
+    assert_eq!(run(&mut e, &mut h, get("--fail --show-error")), 1631);
+    assert_eq!(detail(&e), "The requested URL returned error: 404");
+    assert_eq!(run(&mut e, &mut h, get("--fail")), 1631);
+    assert_eq!(detail(&e), "");
+    assert_eq!(g(&e, "$$r"), "");
+    assert_eq!(run(&mut e, &mut h, get("--show-error")), 1631);
+    assert_eq!(detail(&e), "Response code: 404");
+    assert_eq!(g(&e, "$$r"), "nf");
+    // N27.
+    set_global(&mut e, "$$d", "a\r\nb\rc\nd");
+    for o in ["--data @$$d", "--data-binary @$$d", "--data-raw $$d"] {
+        assert_eq!(run(&mut e, &mut h, get(o)), 0, "{o}");
+    }
+    // N28: encoded; with encoding off, as typed.
+    let q = format!("{url}/echo?q=|{{}}\"<>\\^`x");
+    assert_eq!(run(&mut e, &mut h, fetch(&q, "", true)), 0);
+    let mut s = fetch(&q, "", true);
+    s.options |= 0x100;
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    // N29: container names.
+    let port = url.rsplit(':').next().unwrap().to_string();
+    for (u, name) in [
+        (format!("{url}/dir/"), "dir"),
+        (format!("{url}/dir/?a=1"), ""),
+        (format!("{url}/dir/x.png"), "x.png"),
+        (url.clone(), port.as_str()),
+    ] {
+        let s = into_field(fetch(&u, "", true), CONTAINER);
+        assert_eq!(run(&mut e, &mut h, s), 0, "{u}");
+        assert_eq!(container_of(&h).0, name, "{u}");
+    }
+    let r = seen.lock().unwrap().clone();
+    assert_eq!(r.len(), 24);
+    assert_eq!(r[15].body.as_bytes(), b"abcd");
+    assert_eq!(r[16].body.as_bytes(), b"a\r\nb\rc\nd");
+    assert_eq!(r[17].body.as_bytes(), b"$$d");
+    assert_eq!(r[18].path, "/echo?q=%7C%7B%7D%22%3C%3E%5C%5E%60x");
+    // 🔸 the transport refuses `"<>\^`{}` raw: they go encoded, `|` as is.
+    assert_eq!(r[19].path, "/echo?q=|%7B%7D%22%3C%3E%5C%5E%60x");
+    // N30: other schemes to a closed port.
+    for (scheme, code) in [
+        ("ftp", 1631),
+        ("sftp", 1631),
+        ("ldap", 1631),
+        ("smb", 1630),
+        ("gopher", 5),
+        ("dict", 5),
+        ("tftp", 5),
+        ("telnet", 5),
+        ("scp", 5),
+        ("foo", 5),
+    ] {
+        let u = format!("{scheme}://127.0.0.1:1/x");
+        assert_eq!(run(&mut e, &mut h, fetch(&u, "", true)), code, "{u}");
+    }
 }
